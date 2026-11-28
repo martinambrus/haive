@@ -2,6 +2,7 @@ import { basename, join } from 'node:path';
 import { and, desc, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { decideTaskWorktree, type TaskWorktreeDecision } from '@haive/shared';
+import { isBranchName } from '@haive/shared/git-args';
 import { lstatNoFollow } from '@haive/shared/fs-safe';
 import { WORKTREE_SUBDIR, worktreeDirName } from './worktree-paths.js';
 
@@ -46,6 +47,24 @@ export async function loadTaskWorktreeDecision(
     latestStatus: latest?.status,
     output: latest?.output,
   });
+}
+
+/** The branch a task's worktree was cut from, as 01-worktree-setup's LATEST round recorded it, or
+ *  null: no such round, a skipped one (the task works at the repository root, which has no fork
+ *  point), or an output without a name git accepts as a branch. Never guessed from the repository's
+ *  current branch, since a wrong base picks a wrong fork point and so a wrong reviewer persona. */
+export async function loadTaskBaseBranch(db: Database, taskId: string): Promise<string | null> {
+  const latest = await db.query.taskSteps.findFirst({
+    where: and(
+      eq(schema.taskSteps.taskId, taskId),
+      eq(schema.taskSteps.stepId, '01-worktree-setup'),
+    ),
+    orderBy: [desc(schema.taskSteps.round)],
+    columns: { status: true, output: true },
+  });
+  if (!latest || latest.status === 'skipped') return null;
+  const name = (latest.output as { baseBranch?: unknown } | null)?.baseBranch;
+  return typeof name === 'string' && isBranchName(name) ? name : null;
 }
 
 /** The worker path of a repository's root: where 01-worktree-setup puts its worktrees. Null when

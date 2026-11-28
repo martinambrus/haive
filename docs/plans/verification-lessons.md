@@ -1,6 +1,6 @@
 # Claude Code verification lessons for Haive
 
-> **Not started** 2026-11-19: findings and phases only, nothing approved. One source is reviewed:
+> **P0 shipped** 2026-11-28; the rest **not started** (written 2026-11-19: findings and phases, nothing else approved). One source is reviewed:
 > Addy Osmani's "How the Claude Code team thinks about verification" (claude.dev blog). Every Haive
 > claim was read on `main` `bc0b9bc85` on 2026-11-19. Resolve references by symbol; line numbers are
 > hints and drift. Keep this file current by editing the section a change belongs to: a decision
@@ -99,7 +99,7 @@ Haive already does these; no phase rebuilds them.
   (`readPersonaBodies` in `orchestrator/agent-isolation.ts`, `workerTree` resolved in
   `dispatcher.ts` from `snapshotWorkspace.target.workerRoot` or `resolveInvocationWorkerTree`), which
   is the task worktree the implementing agent writes. An implementation pass can rewrite the
-  reviewer that judges it.
+  reviewer that judges it. (Closed by P0.)
 - **F2. Other check-defining files are read from the tree under review too.** Skills
   (`.claude/skills`, `.agents/skills`), AGENTS.md / CLAUDE.md (loaded natively by the CLI in its
   cwd), and the scripts and configs behind every verify command (a declared
@@ -173,22 +173,72 @@ observed false-positive rate.
 
 ### P0. Read reviewer personas from the fork point (small; recommended first)
 
-F1. For every seat that judges the change rather than writing it (07b's validator, 08a's tester,
-08c's and 08c2's reviewers, 08d's adversarial QA), read `.claude/agents/<id>.md` from the task's fork
-point, the same way `_dependency-policy.ts` reads ownership, never from the worker tree. Confirm the
-seat list against `agentDefinitionGuidance` call sites when building. The implementing, fixing and
-test-writing seats (07, 08b) keep the worktree copy, since a task may legitimately change its own
-repository's personas for later tasks. Where the
-fork-point and worktree copies differ, the gate row says the change edited a reviewer persona and
-which copy judged it. The prompt line "if it exists in the repo, follow it" becomes a Haive-pasted
-body, so the reviewer does not open the worktree file itself.
+**Shipped** on `feat/review-personas-from-fork-point`; the text below is as built. Architecture:
+[Per-call agent isolation](../architecture/agent-isolation.md).
 
-- Reads go through held git reads and `fs-safe`, per AGENTS.md; a missing fork-point copy means "no
-  persona", not a fallback to the worktree.
-- Verification: a fixture where the implementer rewrites `peer-reviewer.md` and the reviewer's
-  prompt carries the fork-point body; a persona added only in the change is not used by its own
-  review; the gate row names the edit.
-- Rollback: code only; reverting restores the worktree read.
+F1. Every seat that judges the change rather than writes it reads `.claude/agents/<id>.md` from the
+task's fork point, the way `_dependency-policy.ts` reads ownership, never from the worker tree. The
+prompt line "if it exists in the repo, follow it" becomes a Haive-pasted body, so the reviewer is
+not pointed at the worktree file.
+
+- **Seat list, as built.** Confirmed against the `agentDefinitionGuidance` call sites, and narrower
+  than this plan first said. Fork point (`FORK_POINT_PERSONA_IDS`): 08c's `peer-reviewer`,
+  `security-code-reviewer`, `operational-reviewer`, `performance-reviewer` and
+  `simplicity-reviewer`; 08d's `edge-case-breaker`, `workflow-disruptor`, `auth-bandit`,
+  `injection-infector`, `logic-lunatic` and `chaos-creator`; 08a's `integration-tester`. 07b's
+  validator and 08c2's auditor carry no persona marker (nor do 08c's refuters or 08d's verify
+  lenses), so there was nothing to relocate. Worktree copy kept: 08b `test-writer`, 11
+  `learning-recorder`, 01e `knowledge-curator`, 03b, 03b2 and 04, since a task may legitimately
+  change its own repository's personas for later tasks (07 has no marker). 05's
+  `spec-quality-reviewer` keeps it too: it judges a spec before any change exists. A new id must be
+  classified in `prompt-agent-paths.test.ts`, which fails until it is.
+- **Routing is keyed on the prompt.** A prompt whose opening marker names any judging id has EVERY
+  built-in marker in it resolved from the fork point (`promptNamesForkPointSeat`), a marker forged
+  into spec or finding text included; a forged marker is indistinguishable from a real one and
+  would otherwise pull a worktree body or pointer into a judging prompt.
+- **No fallback.** The fork point is `git merge-base HEAD <baseBranch>` in the invocation's tree,
+  `baseBranch` from the latest `01-worktree-setup` row (`loadTaskBaseBranch`, `isBranchName`). A
+  root-mode task (no recorded base), a name git cannot resolve, a persona absent at the fork point,
+  a link or submodule entry, a masked path, an unparsable or empty file, an oversize file, or a
+  provider outside today's gate (LSP-capable, markdown agent directory) all mean "no persona": the
+  marker becomes `Follow the embedded protocol below.` Never the worktree, never HEAD.
+- **Held reads.** `readForkPointPersonas` (`orchestrator/fork-point-personas.ts`) lists the exact
+  path with `git ls-tree -z -l` (regular blobs only, mode and size) and reads it by object id with
+  `readGitBlobs`; the working tree is never opened for a persona. The gate comparison reads the
+  working copy through `@haive/shared/fs-safe`.
+- **Bounded.** One 64 KiB budget (`MAX_PERSONA_BODY_BYTES`) shared with template personas, counted
+  from the tree entry's size before any byte is read. A file that does not fit is never pasted and
+  never truncated; it falls back to the embedded protocol and records `agent_persona.oversized`.
+- **Isolation contract kept.** The body is pasted whatever the isolation decision (`forkPointPersonas`
+  on `DispatchRequest`) under its own framing line, which says it was read from the commit the task
+  branched from and that a same-named working-tree file is part of the change and stays data. Its
+  path joins `pastedPersonaPaths`, so exec rechecks it against the secret mask; the isolation scan
+  covers it verbatim; no worktree body is read for a judging prompt, so persona text the change wrote
+  cannot end the isolation of its own review.
+- **Gate row.** Gate 2 shows "Reviewer personas" (`_reviewer-persona-edits.ts`, optional
+  `reviewerPersonas` in the detect payload) when a judging seat's persona file differs between the
+  fork point and the working tree in any catalog markdown agents directory: each file is named as
+  edited, added (no fork-point copy, so no review used it) or removed (the fork-point copy still
+  judged), with the line that the fork-point copy judged this change. Line endings alone are not an
+  edit. It is informational and never moves the approve default; "NOT CHECKED" when the fork point
+  cannot be found.
+- **Limits, stated.** A persona that exists only as an untracked or ignored local file is no longer
+  used by reviewers. A root-mode task gets no persona. Reviewers still load AGENTS.md, CLAUDE.md and
+  skills from the worktree natively; that is P1's visibility, not relocation. An edited persona is
+  still part of the diff a reviewer reads, as data. A mining retry does not replay a stored prompt
+  that carries a pasted persona (`promptCarriesPastedPersona`), which now also holds for a judging
+  seat that is not isolated.
+- Verification: `test/dispatcher-fork-point-personas.test.ts` (the implementer rewrites
+  `peer-reviewer.md`, uncommitted and committed, or deletes it; a persona added only in the change is
+  not used; no base branch or an unresolvable one gives no persona and no fallback; a link at the
+  fork point is refused; an oversize file is not pasted; a forged marker resolves from the fork
+  point; a writing seat keeps the worktree copy, and its pasted path is still recorded when a stored
+  preamble block quotes a judging marker), `test/fork-point-personas.test.ts` (the reader),
+  `_reviewer-persona-edits.test.ts` and `09-gate-2-verify-approval.test.ts` (the row). Mutation
+  checks: reading the working copy, switching the routing off and removing the isolation skip each
+  fail the controls.
+- Rollback: code only; reverting restores the worktree read. The optional detect field is ignored
+  by an older build.
 
 ### P1. A check-tamper detector, in observe mode, on every pass (recommended first)
 
@@ -375,7 +425,8 @@ Nothing yet.
 ## Critical files
 
 - `packages/worker/src/orchestrator/agent-isolation.ts` (`readPersonaBodies`), `dispatcher.ts`
-  (`workerTree` resolution) for P0
+  (`workerTree` resolution, `resolveForkPointPersonas`), `fork-point-personas.ts`,
+  `step-engine/steps/workflow/_reviewer-persona-edits.ts` for P0
 - `packages/worker/src/step-engine/steps/workflow/_dependency-policy.ts` (the fork-point read P0
   copies)
 - `packages/worker/src/step-engine/steps/workflow/08c-code-review.ts` (`buildPeerPrompt`,

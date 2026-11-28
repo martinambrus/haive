@@ -1,0 +1,147 @@
+/**
+ * Did the change under review touch the persona of a seat that judges it?
+ *
+ * Those seats read their persona from the commit the task branched from (`readForkPointPersonas`),
+ * so an edit to one never applied to this review. The gate says so: which files differ from the fork
+ * point, and that the fork-point copy is the one that judged. The edit itself is part of the change
+ * and is reviewed as such; this only keeps a person from assuming the reviewers followed it.
+ */
+import type { StatusSummaryItem } from '@haive/shared';
+import { readFileNoFollow } from '@haive/shared/fs-safe';
+import type { StepContext } from '../../step-definition.js';
+import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
+import { listForkPointFiles, resolveForkPoint } from '../../../orchestrator/fork-point-personas.js';
+import { readGitBlobs } from '../../../repo/git-blobs.js';
+import { MARKDOWN_AGENT_DIRS } from '../../../orchestrator/agent-isolation.js';
+import { workspaceAnchor } from '../../../repo/worktree-paths.js';
+import { FORK_POINT_PERSONA_IDS } from '../_retrieval-guidance.js';
+
+/** A persona larger than this is never used by any seat (the paste budget is far smaller), so it is
+ *  not compared. */
+const COMPARE_MAX_BYTES = 1024 * 1024;
+
+export interface ReviewerPersonaEdit {
+  id: string;
+  rel: string;
+  /** `added` has no fork-point copy, so no review used it; `removed` still judged from its fork-point copy. */
+  change: 'edited' | 'added' | 'removed';
+}
+
+/** `unknown`: the fork point could not be established, so reviewers had no persona to compare with. */
+export type ReviewerPersonaCheck =
+  { state: 'unchanged' } | { state: 'unknown' } | { state: 'edited'; edits: ReviewerPersonaEdit[] };
+
+const lf = (bytes: Buffer): string => bytes.toString('utf8').replaceAll('\r\n', '\n');
+
+/** The working copy: its text, `absent`, or `refused` for anything that is not a regular file
+ *  (a link, a directory) or that is too large to compare. */
+async function workingCopy(
+  workspace: string,
+  rel: string,
+): Promise<{ kind: 'file'; text: string } | { kind: 'absent' } | { kind: 'refused' }> {
+  const { anchor, prefix } = workspaceAnchor(workspace);
+  try {
+    const read = await readFileNoFollow(anchor, `${prefix}${rel}`, {
+      maxBytes: COMPARE_MAX_BYTES,
+      strict: true,
+    });
+    if (read === null) return { kind: 'absent' };
+    return read.truncated ? { kind: 'refused' } : { kind: 'file', text: lf(read.data) };
+  } catch {
+    return { kind: 'refused' };
+  }
+}
+
+/** Compare every judging seat's persona file, in every markdown agents directory, between the fork
+ *  point and the working tree. Line endings alone are not an edit. */
+export async function checkReviewerPersonas(
+  workspace: string,
+  baseBranch: string | null,
+): Promise<ReviewerPersonaCheck> {
+  const commit = baseBranch === null ? null : await resolveForkPoint(workspace, baseBranch);
+  if (commit === null) return { state: 'unknown' };
+  const candidates = FORK_POINT_PERSONA_IDS.flatMap((id) =>
+    MARKDOWN_AGENT_DIRS.map((dir) => ({ id, rel: `${dir}/${id}.md` })),
+  );
+  const atFork = await listForkPointFiles(
+    workspace,
+    commit,
+    candidates.map((c) => c.rel),
+  );
+  const edits: ReviewerPersonaEdit[] = [];
+  for (const { id, rel } of candidates) {
+    const forkEntry = atFork.get(rel);
+    const fork =
+      forkEntry === undefined || forkEntry.size > COMPARE_MAX_BYTES
+        ? null
+        : ((await readGitBlobs(workspace, [forkEntry], forkEntry.size)).get(forkEntry.oid) ?? null);
+    const working = await workingCopy(workspace, rel);
+    if (fork === null) {
+      if (working.kind === 'file') edits.push({ id, rel, change: 'added' });
+    } else if (working.kind === 'absent') {
+      edits.push({ id, rel, change: 'removed' });
+    } else if (working.kind === 'refused' || working.text !== lf(fork)) {
+      edits.push({ id, rel, change: 'edited' });
+    }
+  }
+  return edits.length > 0 ? { state: 'edited', edits } : { state: 'unchanged' };
+}
+
+/** The check for a task's own worktree, from what `01-worktree-setup` recorded (the same two fields
+ *  `taskChangeFingerprint` reads). Undefined when the task has no worktree to compare, so no row.
+ *  Informational: a comparison that fails is reported as `unknown`, never thrown into the gate. The
+ *  read of the recorded output is not guarded: the gate's own reads of the database fail the same way. */
+export async function loadTaskReviewerPersonaCheck(
+  ctx: Pick<StepContext, 'db' | 'taskId' | 'logger'>,
+): Promise<ReviewerPersonaCheck | undefined> {
+  const setup = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
+  const made = (setup?.output ?? {}) as { worktreePath?: unknown; baseBranch?: unknown };
+  if (typeof made.worktreePath !== 'string' || made.worktreePath === '') return undefined;
+  try {
+    return await checkReviewerPersonas(
+      made.worktreePath,
+      typeof made.baseBranch === 'string' ? made.baseBranch : null,
+    );
+  } catch (err) {
+    ctx.logger.warn({ err }, 'could not compare the reviewer personas with the fork point');
+    return { state: 'unknown' };
+  }
+}
+
+const WHAT_HAPPENED: Record<ReviewerPersonaEdit['change'], string> = {
+  edited:
+    'edited. The fork-point copy judged this change; the edited copy did not judge this change.',
+  added:
+    'added. No copy exists at the fork point, so no persona was used for it, and this file did not judge this change.',
+  removed: 'removed. The fork-point copy still judged this change.',
+};
+
+/** The gate row, or null when there is nothing to say: no persona differs, or nothing was checked. */
+export function reviewerPersonasRow(
+  check: ReviewerPersonaCheck | undefined,
+): StatusSummaryItem | null {
+  if (check === undefined || check.state === 'unchanged') return null;
+  if (check.state === 'unknown') {
+    return {
+      label: 'Reviewer personas',
+      status: 'info',
+      statusLabel: 'NOT CHECKED',
+      detail: 'the fork point could not be found',
+      body: 'Reviewers read their persona from the commit this task branched from. That fork point could not be established, so they ran on their built-in protocol, and edits to a reviewer persona file could not be compared.',
+      defaultOpen: false,
+    };
+  }
+  const count = check.edits.length;
+  return {
+    label: 'Reviewer personas',
+    status: 'warn',
+    statusLabel: 'EDITED',
+    detail: `${count} reviewer persona ${count === 1 ? 'file differs' : 'files differ'} from the fork point`,
+    body: [
+      'Reviewers read their persona from a copy from the commit this task branched from, so an edit made by the change under review cannot steer the review of that change. Read these edits as part of the change.',
+      '',
+      ...check.edits.map((e) => `- \`${e.rel}\`: ${WHAT_HAPPENED[e.change]}`),
+    ].join('\n'),
+    defaultOpen: true,
+  };
+}

@@ -1,0 +1,218 @@
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const m = vi.hoisted(() => ({ loadPreviousStepOutput: vi.fn() }));
+vi.mock('../onboarding/_helpers.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../onboarding/_helpers.js')>()),
+  loadPreviousStepOutput: m.loadPreviousStepOutput,
+}));
+
+import {
+  checkReviewerPersonas,
+  loadTaskReviewerPersonaCheck,
+  reviewerPersonasRow,
+} from './_reviewer-persona-edits.js';
+
+// What a person at the gate is told when the change under review touched the persona of a seat that
+// judges it. Reviewers read their persona from the fork point, so an edit never applied to this
+// review; the row says which files, and which copy judged.
+
+const exec = promisify(execFile);
+const env = {
+  ...process.env,
+  GIT_AUTHOR_NAME: 'Test',
+  GIT_AUTHOR_EMAIL: 't@example.test',
+  GIT_COMMITTER_NAME: 'Test',
+  GIT_COMMITTER_EMAIL: 't@example.test',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+};
+const git = async (cwd: string, ...args: string[]) =>
+  (await exec('git', ['-c', 'gc.auto=0', ...args], { cwd, env })).stdout.trim();
+
+const persona = (body: string) => `---\nname: x\ndescription: d\n---\n\n${body}\n`;
+const PEER = '.claude/agents/peer-reviewer.md';
+const SECURITY = '.claude/agents/security-code-reviewer.md';
+const WRITER = '.claude/agents/test-writer.md';
+
+let root: string;
+let tree: string;
+
+async function put(rel: string, content: string, base = tree): Promise<void> {
+  const abs = join(base, rel);
+  await mkdir(dirname(abs), { recursive: true });
+  await writeFile(abs, content);
+}
+
+async function seed(files: Record<string, string>): Promise<void> {
+  await git(root, 'init', '-q', '-b', 'main');
+  for (const [rel, content] of Object.entries(files)) await put(rel, content, root);
+  await git(root, 'add', '-A');
+  await git(root, 'commit', '-qm', 'base');
+  tree = join(root, 'wt');
+  await git(root, 'worktree', 'add', '-q', '-b', 'feature/x', tree, 'main');
+}
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'haive-persona-edits-'));
+});
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+describe('checkReviewerPersonas', () => {
+  it('reports nothing when no reviewer persona differs from the fork point', async () => {
+    await seed({ [PEER]: persona('SAME'), [WRITER]: persona('W') });
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({ state: 'unchanged' });
+  });
+
+  it('names an edited reviewer persona, uncommitted or committed', async () => {
+    await seed({ [PEER]: persona('BEFORE') });
+    await put(PEER, persona('AFTER'));
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({
+      state: 'edited',
+      edits: [{ id: 'peer-reviewer', rel: PEER, change: 'edited' }],
+    });
+    await git(tree, 'add', '-A');
+    await git(tree, 'commit', '-qm', 'commit the edit');
+    expect(await checkReviewerPersonas(tree, 'main')).toMatchObject({ state: 'edited' });
+  });
+
+  it('names a persona the change added, which no review used', async () => {
+    await seed({ 'a.txt': 'a' });
+    await put(SECURITY, persona('ADDED'));
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({
+      state: 'edited',
+      edits: [{ id: 'security-code-reviewer', rel: SECURITY, change: 'added' }],
+    });
+  });
+
+  it('names a persona the change removed', async () => {
+    await seed({ [PEER]: persona('BEFORE') });
+    await rm(join(tree, PEER));
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({
+      state: 'edited',
+      edits: [{ id: 'peer-reviewer', rel: PEER, change: 'removed' }],
+    });
+  });
+
+  it('names a persona replaced by a link', async () => {
+    await seed({ [PEER]: persona('BEFORE') });
+    await rm(join(tree, PEER));
+    await symlink('/etc/hostname', join(tree, PEER));
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({
+      state: 'edited',
+      edits: [{ id: 'peer-reviewer', rel: PEER, change: 'edited' }],
+    });
+  });
+
+  it('does not report the persona of a seat that writes', async () => {
+    await seed({ [WRITER]: persona('BEFORE') });
+    await put(WRITER, persona('AFTER'));
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({ state: 'unchanged' });
+  });
+
+  it('does not report a change of line endings alone', async () => {
+    await seed({ [PEER]: persona('A\nB') });
+    await put(PEER, persona('A\nB').replaceAll('\n', '\r\n'));
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({ state: 'unchanged' });
+  });
+
+  it('looks in every markdown agents directory', async () => {
+    await seed({ '.grok/agents/simplicity-reviewer.md': persona('BEFORE') });
+    await put('.grok/agents/simplicity-reviewer.md', persona('AFTER'));
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({
+      state: 'edited',
+      edits: [
+        {
+          id: 'simplicity-reviewer',
+          rel: '.grok/agents/simplicity-reviewer.md',
+          change: 'edited',
+        },
+      ],
+    });
+  });
+
+  it('is unknown when the fork point cannot be found', async () => {
+    await seed({ [PEER]: persona('BEFORE') });
+    await put(PEER, persona('AFTER'));
+    for (const base of [null, 'gone', '--bad']) {
+      expect(await checkReviewerPersonas(tree, base), String(base)).toEqual({ state: 'unknown' });
+    }
+  });
+});
+
+describe('loadTaskReviewerPersonaCheck', () => {
+  const warn = vi.fn();
+  const ctx = { db: {}, taskId: 'task-1', logger: { warn } } as never;
+  const recorded = (output: unknown) => m.loadPreviousStepOutput.mockResolvedValue({ output });
+
+  beforeEach(() => {
+    m.loadPreviousStepOutput.mockReset();
+    warn.mockReset();
+  });
+
+  it('compares the worktree 01-worktree-setup recorded with its fork point', async () => {
+    await seed({ [PEER]: persona('BEFORE') });
+    await put(PEER, persona('AFTER'));
+    recorded({ worktreePath: tree, baseBranch: 'main' });
+    expect(await loadTaskReviewerPersonaCheck(ctx)).toMatchObject({ state: 'edited' });
+    expect(m.loadPreviousStepOutput).toHaveBeenCalledWith({}, 'task-1', '01-worktree-setup');
+  });
+
+  it.each([
+    ['no row', null],
+    ['no worktree path', { mode: 'root' }],
+    ['an empty worktree path', { worktreePath: '' }],
+  ])('has nothing to compare with %s', async (_label, output) => {
+    m.loadPreviousStepOutput.mockResolvedValue(output === null ? null : { output });
+    expect(await loadTaskReviewerPersonaCheck(ctx)).toBeUndefined();
+  });
+
+  it('is unknown, never an error, when the base branch is not recorded or the tree is gone', async () => {
+    await seed({ [PEER]: persona('BEFORE') });
+    recorded({ worktreePath: tree });
+    expect(await loadTaskReviewerPersonaCheck(ctx)).toEqual({ state: 'unknown' });
+    recorded({ worktreePath: join(root, 'no-such-tree'), baseBranch: 'main' });
+    expect(await loadTaskReviewerPersonaCheck(ctx)).toEqual({ state: 'unknown' });
+  });
+});
+
+describe('reviewerPersonasRow', () => {
+  it('adds no row when nothing was edited or nothing was checked', () => {
+    expect(reviewerPersonasRow({ state: 'unchanged' })).toBeNull();
+    expect(reviewerPersonasRow(undefined)).toBeNull();
+  });
+
+  it('warns, names each file with what happened to it, and says which copy judged', () => {
+    const row = reviewerPersonasRow({
+      state: 'edited',
+      edits: [
+        { id: 'peer-reviewer', rel: PEER, change: 'edited' },
+        { id: 'security-code-reviewer', rel: SECURITY, change: 'added' },
+      ],
+    })!;
+    expect(row.label).toBe('Reviewer personas');
+    expect(row.status).toBe('warn');
+    expect(row.statusLabel).toBe('EDITED');
+    expect(row.defaultOpen).toBe(true);
+    expect(row.detail).toBe('2 reviewer persona files differ from the fork point');
+    expect(row.body).toContain(PEER);
+    expect(row.body).toContain('edited');
+    expect(row.body).toContain(SECURITY);
+    expect(row.body).toContain('added');
+    expect(row.body).toContain('copy from the commit this task branched from');
+    expect(row.body).toContain('did not judge this change');
+  });
+
+  it('says plainly when it could not tell', () => {
+    const row = reviewerPersonasRow({ state: 'unknown' })!;
+    expect(row.status).toBe('info');
+    expect(row.statusLabel).toBe('NOT CHECKED');
+    expect(row.body).toContain('fork point');
+  });
+});

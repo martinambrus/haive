@@ -54,6 +54,7 @@ import { splitSubAgentForProvider } from '../sub-agent-emulator/splitter.js';
 import {
   adaptPromptForCliCapabilities,
   agentGuidanceIds,
+  promptNamesForkPointSeat,
   stripAgentGuidanceBlocks,
   templatePersonaIds,
 } from '../step-engine/steps/_retrieval-guidance.js';
@@ -62,6 +63,8 @@ import type { HouseRulesStamp } from '@haive/shared/global-kb';
 import { lspDispatchState } from '../lsp/configured-lsp.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import { resolveInvocationWorkerTree } from '../repo/worktree-git-boundary.js';
+import { loadTaskBaseBranch } from '../repo/task-worktree.js';
+import { readForkPointPersonas } from './fork-point-personas.js';
 import {
   MAX_PERSONA_BODY_BYTES,
   instructionsNameAgentPath,
@@ -278,6 +281,12 @@ export interface DispatchRequest {
    *  provider is known; exposed on the pure resolver only for tests. Pasted whatever the isolation
    *  decision, and scanned like the built-in bodies when it is made. */
   templatePersonas?: Record<string, { body: string; rel: string }>;
+  /** Persona bodies read at dispatch from the commit the task branched from, for a prompt that names a
+   *  judging seat (`promptNamesForkPointSeat`), keyed by marker id with the repository-relative path
+   *  each came from. Resolved by `resolveTaskDispatch` after the provider is known; exposed on the
+   *  pure resolver only for tests. Pasted whatever the isolation decision, in place of the pointer and
+   *  of `agentBodies`, and scanned like them when that decision is made. */
+  forkPointPersonas?: Record<string, { body: string; rel: string }>;
   /** Set only by a prompt step's dispatch (a `custom.*` step id): the ids of the
    *  `[[HAIVE_TEMPLATE_PERSONA:<id>]]` markers in its RENDERED TEMPLATE, taken before the attachment
    *  notice, ledger and learned guidance are appended. Only these are resolved. Every other marker,
@@ -346,6 +355,9 @@ export function agentIsolationApplies(req: DispatchRequest, injectedRules?: stri
     if (promptNamesAgentPath(body, SANDBOX_WORKDIR)) return false;
   }
   for (const { body } of Object.values(req.templatePersonas ?? {})) {
+    if (promptNamesAgentPath(body, SANDBOX_WORKDIR)) return false;
+  }
+  for (const { body } of Object.values(req.forkPointPersonas ?? {})) {
     if (promptNamesAgentPath(body, SANDBOX_WORKDIR)) return false;
   }
   // EXTERNAL text the dispatcher appends AFTER this decision, which the prompt argument cannot answer
@@ -535,7 +547,9 @@ async function resolveTaskDispatchOnTree(
   }
   const withTemplates: SnapshotDispatchRequest =
     templated === null ? resolved : { ...resolved, templatePersonas: templated.personas };
-  const isolation = await resolveAgentIsolation(
+  // A judging seat's persona comes from the fork point and joins the request before the isolation
+  // decision, which scans every body a prompt will carry.
+  const forkPointed = await resolveForkPointPersonas(
     db,
     taskId,
     withTemplates,
@@ -543,10 +557,22 @@ async function resolveTaskDispatchOnTree(
     adapter,
     templated?.used ?? 0,
   );
+  const withForkPoint: SnapshotDispatchRequest =
+    forkPointed === null ? withTemplates : { ...withTemplates, forkPointPersonas: forkPointed };
+  const isolation = await resolveAgentIsolation(
+    db,
+    taskId,
+    withForkPoint,
+    provider,
+    adapter,
+    templated?.used ?? 0,
+  );
 
-  if (verdict === null && isolation === null && templated === null) return plan;
+  if (verdict === null && isolation === null && templated === null && forkPointed === null) {
+    return plan;
+  }
   return resolveDispatch({
-    ...withTemplates,
+    ...withForkPoint,
     ...(verdict ? { codexAppServer: { ...codexAppServer!, [provider.id]: verdict } } : {}),
     ...(isolation ?? {}),
   });
@@ -621,6 +647,54 @@ async function resolveTemplatePersonas(
   return result.ok ? { personas: result.personas, used: result.used } : { failure: result.failure };
 }
 
+/** The persona bodies a judging seat's prompt carries, read from the commit the task branched from,
+ *  or null when there are none to paste: the prompt names no judging seat, the invocation has no
+ *  committed tree or no recorded base branch (so no fork point), the provider takes no persona, the
+ *  secret-mask policy cannot be evaluated, or the fork point holds none of the ids. Null leaves every
+ *  marker as the embedded protocol, which is what the first pass already rendered, so a failure here
+ *  can only remove a persona, never substitute the working copy. Reads ids from the whole prompt, a
+ *  marker a change forged into it among them: `adaptPromptForCliCapabilities` resolves all of those
+ *  from this same set. */
+async function resolveForkPointPersonas(
+  db: Database,
+  taskId: string,
+  resolved: SnapshotDispatchRequest,
+  provider: CliProviderRecord,
+  adapter: BaseCliAdapter,
+  templateBytes: number,
+): Promise<Record<string, { body: string; rel: string }> | null> {
+  if (resolved.input.kind !== 'prompt' || resolved.snapshotWorkspace) return null;
+  const prompt = stripHaivePreamble(resolved.input.prompt);
+  if (!promptNamesForkPointSeat(prompt)) return null;
+  // The gate a persona survives at all (see `resolveAgentIsolation`): outside it the marker is the
+  // embedded line and there is nothing to paste.
+  const metadata = getCliProviderMetadata(provider.name);
+  if (
+    !metadata.projectAgentsDir ||
+    metadata.agentFileFormat !== 'markdown' ||
+    !adapter.supportsLsp ||
+    (resolved.lspByProvider?.[provider.id] ?? resolved.lspConfigured) !== true
+  ) {
+    return null;
+  }
+  const workerTree = await resolveInvocationWorkerTree(db, taskId, resolved.worktreeRel);
+  const baseBranch = workerTree === null ? null : await loadTaskBaseBranch(db, taskId);
+  if (workerTree === null || baseBranch === null) return null;
+  const mask = await resolvePersonaMaskPolicy(db, taskId, workerTree);
+  if (mask === null) return null;
+  const { personas, oversized } = await readForkPointPersonas({
+    workerTree,
+    baseBranch,
+    projectAgentsDir: metadata.projectAgentsDir,
+    ids: agentGuidanceIds(prompt),
+    policy: mask.policy,
+    loadTracked: mask.loadTracked,
+    budget: MAX_PERSONA_BODY_BYTES - templateBytes,
+  });
+  await recordOversizedPersonas(db, taskId, oversized);
+  return Object.keys(personas).length > 0 ? personas : null;
+}
+
 /** The instruction verdict and the persona bodies, or null when nothing new was learned.
  *
  *  Runs only when the pure rule already holds on everything that does not need IO, so a dispatch
@@ -650,6 +724,16 @@ async function resolveAgentIsolation(
     rulesFileMode: adapter.rulesFileMode === 'import' ? 'import' : 'native',
   });
   if (namesAgentPath) return { instructionsNameAgentPath: true };
+
+  // A judging seat's persona comes from the fork point, so no body is read from this tree for it. An
+  // unused body would still count in the scan above, and a change could name an agent path in one to
+  // end the isolation of the review that judges it.
+  if (
+    resolved.input.kind === 'prompt' &&
+    promptNamesForkPointSeat(stripHaivePreamble(resolved.input.prompt))
+  ) {
+    return { instructionsNameAgentPath: false };
+  }
 
   // The same four-condition gate today's pointer survives (Decision 1): outside it the prompt is
   // unchanged, so there is no body to read and nothing to paste.
@@ -878,6 +962,7 @@ function buildCliSidePlan(
         isolated,
         agentBodies: req.agentBodies,
         templatePersonas: req.templatePersonas,
+        forkPointPersonas: req.forkPointPersonas,
       },
     );
     // Both boundaries ride the same predicate: an invocation isolated to a worktree is
@@ -1029,12 +1114,18 @@ function buildCliSidePlan(
     // is pasted whatever the decision. Every key of `agentBodies` came from this prompt's own marker
     // ids — the reader was handed `agentGuidanceIds(prompt)` and returns only ids it could read — so
     // the keys ARE the pasted set and need no re-filtering.
+    // A judging seat's prompt never pastes `agentBodies`; its fork-point bodies are pasted whatever the
+    // isolation decision, and exec rechecks their paths like any other.
     const builtInPaths =
-      isolated && providerMetadata.projectAgentsDir && req.agentBodies
+      isolated &&
+      providerMetadata.projectAgentsDir &&
+      req.agentBodies &&
+      !promptNamesForkPointSeat(stripHaivePreamble(req.input.prompt))
         ? Object.keys(req.agentBodies).map((id) => `${providerMetadata.projectAgentsDir}/${id}.md`)
         : [];
     const templatePaths = Object.values(req.templatePersonas ?? {}).map((p) => p.rel);
-    const pasted = [...new Set([...builtInPaths, ...templatePaths])];
+    const forkPointPaths = Object.values(req.forkPointPersonas ?? {}).map((p) => p.rel);
+    const pasted = [...new Set([...builtInPaths, ...templatePaths, ...forkPointPaths])];
     if (pasted.length > 0) spec.pastedPersonaPaths = pasted;
     return {
       mode: 'cli',

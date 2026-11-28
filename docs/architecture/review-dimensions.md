@@ -36,8 +36,10 @@ reader, because failing closed would silently produce a review that scored nothi
 **The on-disk agent definition outranks the inline persona.** 04, 05 and 08c each wrap their
 prompt in `agentDefinitionGuidance`, which says "if a `.claude/agents/<id>.md` exists in the
 repo, follow it; otherwise follow the protocol below" — and `technical-spec-writer`,
-`spec-quality-reviewer` and `peer-reviewer` all name the full 14 on disk. Editing only the
-inline TypeScript persona narrows NOTHING for an onboarded repo. Making the templates
+`spec-quality-reviewer` and `peer-reviewer` all name the full 14 on disk (for 08c's reviewers, the
+copy committed at the task's fork point, never the worktree: [Per-call agent
+isolation](agent-isolation.md)). Editing only the inline TypeScript persona narrows NOTHING for an
+onboarded repo. Making the templates
 dimension-aware is not the alternative either: their bytes are hashed against `REFERENCE_CONTEXT`
 (`template-manifest.ts`) and compared at `api/routes/upgrades.ts`, so a per-repo body reads as
 drifted and is reverted on the next onboarding upgrade. So `dimensionScopeOverride` is APPENDED

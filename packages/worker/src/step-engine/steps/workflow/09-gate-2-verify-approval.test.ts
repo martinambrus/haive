@@ -1045,6 +1045,66 @@ describe('gate-2 house rules', () => {
   });
 });
 
+describe('gate-2 reviewer personas', () => {
+  const ran = { ran: true, passed: true, output: '' };
+  const base = {
+    verify: { test: ran, lint: ran, typecheck: ran },
+    allPassed: true,
+    validation: null,
+    testManagement: null,
+    browser: null,
+    codeReview: null,
+    codeAudit: null,
+    adversarial: null,
+    liveBrowser: null,
+    runtimeSmoke: { ran: true, passed: true, httpStatus: 200, url: 'u', errorExcerpt: '' },
+  };
+  const form = (detected: unknown) =>
+    gate2VerifyApprovalStep.form!({} as never, detected as never)!;
+  const edited = {
+    state: 'edited' as const,
+    edits: [
+      { id: 'peer-reviewer', rel: '.claude/agents/peer-reviewer.md', change: 'edited' as const },
+    ],
+  };
+
+  it('names the persona the change edited, and says the fork-point copy judged', () => {
+    const row = (form({ ...base, reviewerPersonas: edited }).statusSummary ?? []).find(
+      (r) => r.label === 'Reviewer personas',
+    )!;
+    expect(row.status).toBe('warn');
+    expect(row.statusLabel).toBe('EDITED');
+    expect(row.defaultOpen).toBe(true);
+    expect(row.body).toContain('.claude/agents/peer-reviewer.md');
+    expect(row.body).toContain('The fork-point copy judged this change');
+  });
+
+  it('says so when the fork point could not be checked', () => {
+    const row = (
+      form({ ...base, reviewerPersonas: { state: 'unknown' } }).statusSummary ?? []
+    ).find((r) => r.label === 'Reviewer personas')!;
+    expect(row.statusLabel).toBe('NOT CHECKED');
+    expect(row.status).toBe('info');
+  });
+
+  it('renders a payload persisted before the field existed, or one with nothing edited, exactly as before', () => {
+    const before = JSON.stringify(form(base));
+    expect(before).not.toContain('Reviewer personas');
+    expect(JSON.stringify(form({ ...base, reviewerPersonas: undefined }))).toBe(before);
+    expect(JSON.stringify(form({ ...base, reviewerPersonas: { state: 'unchanged' } }))).toBe(
+      before,
+    );
+  });
+
+  it('never moves the decision default', () => {
+    const decision = (d: unknown) =>
+      (form(d).fields.find((f) => f.id === 'decision') as { default?: string }).default;
+    expect(decision(base)).toBe('approve');
+    expect(decision({ ...base, reviewerPersonas: edited })).toBe('approve');
+    expect(decision({ ...base, reviewerPersonas: { state: 'unknown' } })).toBe('approve');
+  });
+});
+
 describe('recurrenceTag', () => {
   const map = new Map<string, number[]>([
     [recurrenceKey('peer-reviewer', 'src/a.ts'), [0, 2]],
@@ -1948,6 +2008,33 @@ describe('gate-2 verification results read from 08', () => {
     };
     expect(await options.currentFingerprint()).toBeNull();
     expect(m.changeFingerprint).not.toHaveBeenCalled();
+  });
+
+  it('records the reviewer persona check of the task worktree, and nothing when there is none', async () => {
+    m.loadPreviousStepOutput.mockImplementation(
+      async (_db: unknown, _task: unknown, id: StepSelector) => {
+        if (selectorId(id) === '08-phase-5-verify')
+          return { output: { passed: true, runtimeSmoke: null } };
+        if (selectorId(id) === '01-worktree-setup') {
+          return {
+            output: { worktreePath: '/nonexistent/haive-no-such-worktree', baseBranch: 'main' },
+          };
+        }
+        return null;
+      },
+    );
+    // A tree git cannot read has no fork point: the gate says it did not check, and does not fail.
+    expect((await gate2VerifyApprovalStep.detect!(ctx)).reviewerPersonas).toEqual({
+      state: 'unknown',
+    });
+
+    m.loadPreviousStepOutput.mockImplementation(
+      async (_db: unknown, _task: unknown, id: StepSelector) =>
+        selectorId(id) === '08-phase-5-verify'
+          ? { output: { passed: true, runtimeSmoke: null } }
+          : null,
+    );
+    expect('reviewerPersonas' in (await gate2VerifyApprovalStep.detect!(ctx))).toBe(false);
   });
 
   it('names the rule on a peer finding that carries one, and writes the others as it always did', async () => {
