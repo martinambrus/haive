@@ -136,7 +136,8 @@ usage, and report a range. No token-history machine or scratch transcript is req
 to implement P1: persist the chosen pilot table here before running the matrix.
 
 **Build order.** P0 → minimal P6 schema/module and pack codec → P1 capture/runner → P2 reference
-pack and P3 deterministic graders → P4 pilot/matrix → P5/P6 views → P7 sharing. P1 writes P6's
+pack and P3 deterministic graders → P4 pilot/matrix → P1b prompt A/Bs (they need P4's floors) →
+P5/P6 views → P7 sharing. P1 writes P6's
 store, so P6's storage is a prerequisite, despite its section number. P4's cost approval remains
 separate from this documentation review.
 
@@ -238,6 +239,53 @@ result row replayed twice gives a byte-identical grade. A stale fixture is refus
 
 **Rollback.** The switch defaults off and the runner is a separate entry point. Revert the commits
 and delete the result store.
+
+## P1b — Prompt A/B: one step's change measured across two builds
+
+P1 and P6 compare results only within one `haive_build`, and P2's holdout pack expects a prompt or
+step change to be tuned on the reference pack and confirmed on the holdout. A prompt change is a new
+build by definition, so as written no comparison can show whether it helped. This section is the
+one sanctioned exception, the loop DSPy-style prompt work relies on: freeze the inputs, change the
+instruction, grade, keep the change only if the grade moves past the floor.
+
+- **Eligible pair.** Two builds, a **base** and a **candidate**, whose results are compared on one
+  step only when every other cohort input in P1 matches: pack hash (input and key), fixture/unit,
+  requested model, effort level and source, CLI version, grader version, tool surface, sandbox image
+  digest, rules and retrieval snapshot. The step-source hash of the step under test must differ; the
+  step-source hash of every other step must not. Shared prompt helpers (`_retrieval-guidance.ts`,
+  `_untrusted-repo.ts`, the adapters) are inside no single step's hash, so a pair whose diff touches
+  one also changes every step that reads it and is refused unless the A/B names each such step.
+  The runner checks the pair from the two builds' recorded hashes and refuses anything else, rather
+  than trusting a label.
+- **Arms.** Both arms run on the same fixtures at the same k, interleaved, so a provider-side change
+  during the matrix hits both. The prompt is re-rendered from each build's own step code (P1), never
+  replayed from a stored prompt: the inputs are what stay fixed. The A/A floor is measured on the base
+  build per (step, pack) as in P4 and applies to the difference.
+- **Tune, then confirm.** A candidate is chosen on the reference pack (or any public pack) and counts
+  as an improvement only after a fresh run on the holdout pack shows the same sign past the floor. A
+  candidate tried and rejected on the holdout is recorded, so a second attempt at the same change is
+  visibly a second look at the holdout and not a clean confirmation.
+- **What a candidate may change.** Code reviewed and merged like any other change. Nothing here
+  writes a prompt: no optimizer edits `buildPrompt`, and no database row overrides one, for the
+  reasons `lexical-jingling-dawn` gives (the adapter rewrites and agent-definition markers run on the
+  built prompt, and a model grading its own rewrite on its own scenario degrades accuracy). A
+  machine-proposed variant is at most a draft a person turns into the candidate.
+- **Result.** One A/B record per (step, pack): base and candidate builds, the step-source hashes,
+  per-arm grade means, n, the paired difference with the floor it does or does not exceed, tokens,
+  cost and wall time per arm, and the holdout confirmation when run. Stored in P6's tables beside
+  model results and shown on its own view; an A/B never enters a model ranking.
+
+**Not taken here.** An automated prompt search (DSPy, Ax or a propose-and-score loop). Each trial is
+a full sandboxed CLI run at k ≥ 2 above an A/A floor, which subscription allowances cannot fund at
+the volume such a search needs, and every candidate it emitted would still need the review above.
+Revisit only if hand-written A/Bs show steps whose grades move with wording.
+
+**Check.** A pair that differs in a second step's source hash, in a shared helper not named by the
+A/B, or in any other cohort input is refused. An A/B of a build against itself reports a difference
+within the floor. A difference is published only with its holdout confirmation, or labelled
+reference-pack-only.
+
+**Rollback.** Tooling only: drop the A/B records and the view.
 
 ## P2 — Topic packs, and the reference pack
 
@@ -508,6 +556,9 @@ verdict or called live as a separately costed observation.
   recorded with a reason and re-grade by replay; two traps test false premises and embedded
   instructions; the judge is blind and calibrated for length; a bundle that would change a
   ranking is re-run before acceptance.
+- 2026-12-06: a prompt A/B mode (P1b) compares two builds that differ in one step's source only,
+  tuned on the reference pack and confirmed on the holdout; prompts change only through reviewed
+  code, and an automated prompt search is not planned.
 
 ## Relation to other plans
 
