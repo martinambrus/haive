@@ -155,6 +155,7 @@ and conditional phase gates.
 | `serena-lsp-bridge` | Serena LSP bridge for CLIs without LSP | **Not started** 2026-11-27: P0 spike not run, nothing approved. |
 | `tranquil-hugging-willow` | Editor origin isolation (T613) | **Shipped** 2026-11-12, five PRs (#1100 `3c87c6f02`, #1102 `24f309b1`, ...); T627 residuals accepted by the owner. |
 | `typed-step-ports` | Typed step ports: roles in addition to step ids | **Core shipped; PR7 optional.** T685: #1214, #1216, #1220, #1224, #1225, #1226, #1227, #1228, #1229. PR7 (review-lens fan-in, onboarding context DTOs) only when a concrete consumer needs it. |
+| `cross-task-claims` | Cross-task claims: active tasks on one repository see each other's files and components; a later task parks only the DAG issues that collide with an earlier claim, then syncs, revisits and continues; structured inter-task facts and `announce` | **Not started** 2026-12-07: design decided with the owner (partial park, first claim wins, Proceed anyway, hotspot exemptions, release on landing, 60-minute human-wait threshold); five slices, slice 1 read-only. |
 
 ## Cross-plan dependencies
 
