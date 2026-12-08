@@ -312,10 +312,10 @@
     "@haive/database": "workspace:*",
     "@vscode/tree-sitter-wasm": "0.3.1",
     "drizzle-orm": "0.45.2",
-    "ioredis": "^6.0.0",
+    "ioredis": "^6.1.1",
     "pino": "^10.4.0",
-    "postgres": "^4.1.1",
-    "web-tree-sitter": "0.25.10",
+    "postgres": "^4.2.0",
+    "web-tree-sitter": "0.27.2",
     "zod": "^4.6.6"
   },
   "devDependencies": {

@@ -30,18 +30,18 @@
     "@xyflow/react": "12.9.3",
     "clsx": "^2.1.1",
     "diff": "^9.0.0",
-    "lucide-react": "^1.83.0",
+    "lucide-react": "^1.88.0",
     "mermaid": "^11.17.2",
-    "next": "^16.4.6",
+    "next": "^16.5.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
-    "recharts": "^3.11.2",
+    "recharts": "^3.11.3",
     "rehype-highlight": "^7.0.2",
     "remark-gfm": "^4.0.1",
-    "tailwind-merge": "^3.7.1",
+    "tailwind-merge": "^3.7.3",
     "tiptap-markdown": "^0.9.0",
-    "tldts": "^7.6.2"
+    "tldts": "^7.6.4"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",
