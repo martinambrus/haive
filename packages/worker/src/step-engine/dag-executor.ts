@@ -1403,7 +1403,9 @@ async function prepareReviewAgent(
         (role === 'coder'
           ? '\n' +
             attemptsPrompt(
-              (await observeAttempts(ra.db, ra.taskId, (tx) => loadAttempts(tx, ra.taskId))) ?? [],
+              (await observeAttempts(ra.db, ra.taskId, (tx) =>
+                loadAttempts(tx, ra.taskId, { preferredIssueId: issue.id }),
+              )) ?? [],
               { issueId: issue.id },
             )
           : ''),

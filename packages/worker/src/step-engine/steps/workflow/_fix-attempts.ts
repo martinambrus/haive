@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { canonicalUuid, schema, type Database, type DbTx } from '@haive/database';
 import { logger, type FormSchema } from '@haive/shared';
 import type { StepContext } from '../../step-definition.js';
@@ -366,36 +366,57 @@ async function currentStart(db: Database | DbTx, taskId: string): Promise<string
   return start?.id ?? null;
 }
 
+export const ATTEMPT_READ_LIMIT = 100;
 export async function loadAttempts(
   db: Database | DbTx,
   taskId: string,
-  allStarts = false,
+  {
+    limit = ATTEMPT_READ_LIMIT,
+    preferredIssueId,
+  }: { limit?: number; preferredIssueId?: string } = {},
 ): Promise<Attempt[]> {
   const startEventId = await currentStart(db, taskId);
+  const scope = and(
+    eq(schema.taskEvents.taskId, taskId),
+    sql`${schema.taskEvents.payload}->>'startEventId' IS NOT DISTINCT FROM ${startEventId}::text`,
+  );
   const events = await db
-    .select({ eventType: schema.taskEvents.eventType, payload: schema.taskEvents.payload })
+    .select({ payload: schema.taskEvents.payload })
+    .from(schema.taskEvents)
+    .where(and(scope, eq(schema.taskEvents.eventType, ATTEMPT_EVENT)))
+    .orderBy(
+      ...(preferredIssueId
+        ? [
+            sql`case when ${schema.taskEvents.payload}->>'issueId' = ${preferredIssueId} then 0 else 1 end`,
+          ]
+        : []),
+      desc(schema.taskEvents.createdAt),
+      desc(schema.taskEvents.id),
+    )
+    .limit(limit);
+  const attempts = events
+    .filter((e) => e.payload?.version === 1)
+    .map((e) => e.payload as unknown as Attempt)
+    .reverse();
+  if (!attempts.length) return [];
+  const scores = await db
+    .select({ payload: schema.taskEvents.payload })
     .from(schema.taskEvents)
     .where(
       and(
-        eq(schema.taskEvents.taskId, taskId),
-        inArray(schema.taskEvents.eventType, [ATTEMPT_EVENT, SCORE_EVENT]),
-        allStarts
-          ? undefined
-          : sql`${schema.taskEvents.payload}->>'startEventId' IS NOT DISTINCT FROM ${startEventId}::text`,
+        scope,
+        eq(schema.taskEvents.eventType, SCORE_EVENT),
+        inArray(
+          sql`${schema.taskEvents.payload}->>'key'`,
+          attempts.map((a) => a.key),
+        ),
       ),
     )
-    .orderBy(asc(schema.taskEvents.createdAt), asc(schema.taskEvents.id));
-  const scores = new Map(
-    events
-      .filter((e) => e.eventType === SCORE_EVENT)
-      .map((e) => [object(e.payload).key, object(e.payload).score as Score]),
+    .limit(limit);
+  const byKey = new Map(
+    scores.map((e) => [object(e.payload).key, object(e.payload).score as Score]),
   );
-  return events
-    .filter((e) => e.eventType === ATTEMPT_EVENT && e.payload?.version === 1)
-    .map((e) => {
-      const a = e.payload as unknown as Attempt;
-      return { ...a, ...(scores.has(a.key) ? { score: scores.get(a.key)! } : {}) };
-    });
+  return attempts.map((a) => ({ ...a, ...(byKey.has(a.key) ? { score: byKey.get(a.key)! } : {}) }));
 }
 
 /** Observe-only work gets its own transaction/savepoint: a SQL error must not poison a hand-off. */
@@ -472,12 +493,35 @@ export async function recordAttempt(
   await withAttemptOwner(ctx, async (tx) => {
     const startEventId = await currentStart(tx, ctx.taskId);
     const key = `${startEventId ?? 'legacy'}:${identity ? `dag:${identity.issueId}:${identity.iteration}` : `07:${ctx.round}`}`;
-    const earlier = await loadAttempts(tx, ctx.taskId, true);
+    const earlier = await loadAttempts(tx, ctx.taskId);
     if (earlier.some((a) => a.key === key)) return;
     const claim = parseAttempt(
       reply,
       [ctx.workspacePath, ctx.sandboxWorkdir].filter((p): p is string => typeof p === 'string'),
     );
+    // Causes are task-wide even though prompts and scores are START-scoped. Read only
+    // allocation metadata rather than loading old claims or their diagnosis/prose.
+    const cited = /^R\d+\b/i.exec(claim.rootCause)?.[0].toUpperCase() ?? null;
+    const [causes] = await tx
+      .select({
+        max: sql<number>`coalesce(max(case when ${schema.taskEvents.payload}->>'rootCauseId' ~ '^R[0-9]+$' then substring(${schema.taskEvents.payload}->>'rootCauseId' from 2)::integer end), 0)`,
+        known: sql<boolean>`coalesce(bool_or(${schema.taskEvents.payload}->>'rootCauseId' = ${cited}), false)`,
+      })
+      .from(schema.taskEvents)
+      .where(
+        and(
+          eq(schema.taskEvents.taskId, ctx.taskId),
+          eq(schema.taskEvents.eventType, ATTEMPT_EVENT),
+        ),
+      );
+    const rootCauseId =
+      claim.state === 'unstated'
+        ? null
+        : cited
+          ? causes?.known
+            ? cited
+            : null
+          : `R${Number(causes?.max ?? 0) + 1}`;
     const payload: Attempt = {
       version: 1,
       startEventId,
@@ -485,7 +529,7 @@ export async function recordAttempt(
       round: ctx.round,
       ...identity,
       ...claim,
-      ...assignRootCause(claim, earlier),
+      rootCauseId,
     };
     await tx
       .insert(schema.taskEvents)
@@ -524,8 +568,7 @@ async function observations(
       stepId: schema.taskSteps.stepId,
       agentId: schema.taskStepAgentMinings.agentId,
       status: schema.taskStepAgentMinings.status,
-      output: schema.taskStepAgentMinings.output,
-      rawOutput: schema.taskStepAgentMinings.rawOutput,
+      output: sql<unknown>`coalesce(${schema.taskStepAgentMinings.output}, to_jsonb(${schema.taskStepAgentMinings.rawOutput}))`,
     })
     .from(schema.taskStepAgentMinings)
     .innerJoin(schema.taskSteps, eq(schema.taskSteps.id, schema.taskStepAgentMinings.taskStepId))
@@ -538,8 +581,7 @@ async function observations(
     );
   const audits = await db
     .select({
-      output: schema.cliInvocations.parsedOutput,
-      rawOutput: schema.cliInvocations.rawOutput,
+      output: sql<unknown>`coalesce(${schema.cliInvocations.parsedOutput}, to_jsonb(${schema.cliInvocations.rawOutput}))`,
     })
     .from(schema.cliInvocations)
     .innerJoin(schema.taskSteps, eq(schema.taskSteps.id, schema.cliInvocations.taskStepId))
@@ -559,14 +601,13 @@ async function observations(
       agentId: 'code-auditor',
       status: 'done' as const,
       output: a.output,
-      rawOutput: a.rawOutput,
     })),
   );
   // These definitions import the fix-loop helpers themselves. Resolve their pure
   // parsers after module initialization, rather than duplicating their validation.
   const seatEvidence = await Promise.all(
     minings.map(async (m) => {
-      const raw = m.output ?? m.rawOutput;
+      const raw = m.output;
       let readable = false;
       if (m.status === 'done' && raw != null) {
         if (m.stepId === '08c-code-review') {
@@ -590,12 +631,13 @@ async function observations(
     }),
   );
   const requests = await db
-    .select({ payload: schema.taskEvents.payload })
+    .select({ sourceStepId: sql<string>`${schema.taskEvents.payload}->>'sourceStepId'` })
     .from(schema.taskEvents)
     .where(
       and(
         eq(schema.taskEvents.taskId, taskId),
         eq(schema.taskEvents.eventType, 'fix_loop.requested'),
+        sql`${schema.taskEvents.payload}->>'round' = ${String(round + 1)}`,
         sql`${schema.taskEvents.payload}->>'startEventId' IS NOT DISTINCT FROM ${startEventId}::text`,
       ),
     );
@@ -603,10 +645,8 @@ async function observations(
     ...new Set([
       ...(returningCheck ? [returningCheck] : []),
       ...requests
-        .filter(
-          (e) => e.payload?.round === round + 1 && e.payload?.sourceStepId !== 'fix-loop-gate',
-        )
-        .map((e) => String(e.payload?.sourceStepId)),
+        .filter((e) => e.sourceStepId && e.sourceStepId !== 'fix-loop-gate')
+        .map((e) => e.sourceStepId),
     ]),
   ];
   return {
@@ -639,10 +679,14 @@ export async function finalizeAttempts(
         : !a.issueId && a.round <= round),
   );
   if (!attempts.length) return;
+  const rounds = new Map<number, Promise<Observations>>();
   for (const a of attempts) {
-    const obs =
-      dag?.observations ??
-      (await observations(db, taskId, a.round, a.round === round ? returningCheck : undefined));
+    if (!dag && !rounds.has(a.round))
+      rounds.set(
+        a.round,
+        observations(db, taskId, a.round, a.round === round ? returningCheck : undefined),
+      );
+    const obs = dag?.observations ?? (await rounds.get(a.round)!);
     await db
       .insert(schema.taskEvents)
       .values({
@@ -663,7 +707,11 @@ export async function finalizeAttempts(
 /** Live preview at a gate; only check boundaries persist a score. A parked old schema needs no new input. */
 export async function loadAttemptPreview(db: Database | DbTx, taskId: string): Promise<Attempt[]> {
   const attempts = await loadAttempts(db, taskId);
-  for (const a of attempts)
-    if (!a.score && !a.issueId) a.score = scoreAttempt(a, await observations(db, taskId, a.round));
+  const rounds = new Map<number, Promise<Observations>>();
+  for (const a of attempts) {
+    if (a.score || a.issueId) continue;
+    if (!rounds.has(a.round)) rounds.set(a.round, observations(db, taskId, a.round));
+    a.score = scoreAttempt(a, await rounds.get(a.round)!);
+  }
   return attempts;
 }

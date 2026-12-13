@@ -136,6 +136,17 @@ describe.skipIf(!url)('fix attempt journal', () => {
     expect(events.map((e) => e.payload?.startEventId)).toContain(first!.id);
   });
 
+  it('bounds loaded attempts while retaining their newest complete scores', async () => {
+    const { ctx } = await seed();
+    await recordAttempt(ctx, claim);
+    await recordAttempt({ ...ctx, round: 2 }, claim);
+    await finalizeAttempts(db, ctx.taskId, 2);
+    const newest = await loadAttempts(db, ctx.taskId, { limit: 1 });
+    expect(newest).toHaveLength(1);
+    expect(newest[0]?.round).toBe(2);
+    expect(newest[0]?.score).toBeDefined();
+  });
+
   it('records 07 replies, including absent/malformed blocks, without failing apply', async () => {
     for (const raw of [null, { summary: 'ok', fix_attempt: { targets: 'bad' } }]) {
       const { ctx } = await seed();
