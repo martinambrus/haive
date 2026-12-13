@@ -136,14 +136,17 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
   it('exempts defaults and repository hotspots, including after a settings change', async () => {
     const a = await task(),
       b = await task();
+    await claim(a, ['pnpm-lock.yaml', 'src/generated.ts']);
+    await claim(b, ['pnpm-lock.yaml', 'src/generated.ts']);
+    expect((await panel(b)).claims[0]!.overlappingFiles).toEqual(['src/generated.ts']);
+    expect(await events(b)).toHaveLength(1);
     await db
       .update(schema.repositories)
       .set({ claimHotspots: ['src/generated.ts'] })
       .where(eq(schema.repositories.id, repo));
-    await claim(a, ['pnpm-lock.yaml', 'src/generated.ts']);
     await claim(b, ['pnpm-lock.yaml', 'src/generated.ts']);
     expect((await panel(b)).claims[0]!.overlappingFiles).toEqual([]);
-    expect(await events(b)).toHaveLength(0);
+    expect(await events(b)).toHaveLength(1);
   });
   it('projects another user to paths and component names only; components never emit events', async () => {
     const a = await task(),
@@ -175,6 +178,36 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
     ])
       expect(text).not.toContain(hidden);
     expect(await events(b)).toHaveLength(0);
+  });
+  it('projects overlapping cross-user claims as paths and component names only', async () => {
+    const a = await task(),
+      b = await task(foreign);
+    await claim(a, ['shared.ts'], [component]);
+    await claim(b, ['shared.ts'], [component]);
+    expect(await panel(a)).toEqual({
+      claims: [
+        {
+          expectedFiles: ['shared.ts'],
+          actualFiles: [],
+          expectedFilesTruncated: false,
+          actualFilesTruncated: false,
+          components: ['Shared component'],
+          overlappingFiles: ['shared.ts'],
+          sharedComponents: ['Shared component'],
+          priority: 'later',
+        },
+      ],
+    });
+    expect((await events(b)).map((e) => e.payload)).toEqual([
+      { version: 1, files: ['shared.ts'], readOnly: true },
+    ]);
+  });
+  it('filters malformed component ids before PostgreSQL uuid lookup', async () => {
+    const a = await task(),
+      b = await task();
+    await claim(a, ['a.ts']);
+    await claim(b, ['b.ts'], ['not-a-uuid', component.toUpperCase()]);
+    expect((await panel(a)).claims[0]!.components).toEqual(['Shared component']);
   });
   it('bounds stored lists, legacy response lists and overlap evaluation at the cap', async () => {
     const a = await task(),
@@ -223,6 +256,31 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
     expect(
       (await db.select().from(schema.taskClaims).where(eq(schema.taskClaims.taskId, a)))[0],
     ).toMatchObject({ expectedFilesTruncated: false, actualFilesTruncated: false });
+  });
+  it('returns before the repository transaction for a task with no claim', async () => {
+    const id = await task();
+    const transaction = vi.spyOn(db, 'transaction');
+    try {
+      await refreshTaskClaim(db, id, ['a.ts'], new Date());
+      expect(transaction).not.toHaveBeenCalled();
+    } finally {
+      transaction.mockRestore();
+    }
+  });
+  it('orders a new claim after a future claim even when the wall clock is behind', async () => {
+    const a = await task(),
+      b = await task();
+    await claim(a, ['a.ts']);
+    await db
+      .update(schema.taskClaims)
+      .set({ claimedAt: '9998-01-01 00:00:00.000000' })
+      .where(eq(schema.taskClaims.taskId, a));
+    await claim(b, ['a.ts']);
+    const result = await db.execute(
+      sql`select (select claimed_at from task_claims where task_id = ${b}::uuid) = (select claimed_at + interval '1 microsecond' from task_claims where task_id = ${a}::uuid) as bumped`,
+    );
+    expect(result[0]!.bumped).toBe(true);
+    expect(await events(b)).toHaveLength(1);
   });
   it('keeps claimed_at on reapply and strictly orders concurrent claims', async () => {
     const a = await task(),

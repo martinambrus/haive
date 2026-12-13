@@ -214,6 +214,12 @@ export async function refreshTaskClaim(
   beforeWrite?: Guard,
   limits: Partial<ClaimWriteLimits> = {},
 ): Promise<void> {
+  if (!(await claimsEnabled())) return;
+  const claim = await db.query.taskClaims.findFirst({
+    where: eq(schema.taskClaims.taskId, taskId),
+    columns: { taskId: true },
+  });
+  if (!claim) return;
   const actual = boundClaimPaths(files, limits.maxFiles ?? MAX_TASK_CLAIM_FILES);
   await mutateClaim(
     db,
@@ -253,7 +259,9 @@ export async function readTaskClaims(
       columns: { claimHotspots: true },
     }),
   ]);
-  const ids = [...new Set(claims.flatMap((c) => c.componentIds))];
+  const ids = [...new Set(claims.flatMap((c) => c.componentIds).map(canonicalUuid))].filter((id) =>
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id),
+  );
   const nodes = ids.length
     ? await db
         .select({ id: schema.planNodes.id, title: schema.planNodes.title })
@@ -267,7 +275,7 @@ export async function readTaskClaims(
     : [];
   const names = new Map(nodes.map((n) => [n.id, n.title]));
   const componentNames = (nodeIds: string[]) =>
-    nodeIds.flatMap((id) => (names.has(id) ? [names.get(id)!] : []));
+    nodeIds.map(canonicalUuid).flatMap((id) => (names.has(id) ? [names.get(id)!] : []));
   const selfIndex = claims.findIndex((c) => c.taskId === taskId);
   const self = claims[selfIndex];
   return claims.flatMap((other, index) => {
