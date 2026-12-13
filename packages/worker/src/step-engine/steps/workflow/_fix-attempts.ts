@@ -163,7 +163,15 @@ export function completedTargets(
     if (s.status !== 'done') continue;
     const o = object(s.output);
     const coverage = object(o.coverage ?? o.changedFilesCoverage);
-    if (coverage.truncated === true || coverage.scanFailed === true) continue;
+    // A capped list (listed < total, as gate 2 reads 07b's) checked only part of the change.
+    if (
+      coverage.truncated === true ||
+      coverage.scanFailed === true ||
+      (typeof coverage.listed === 'number' &&
+        typeof coverage.total === 'number' &&
+        coverage.listed < coverage.total)
+    )
+      continue;
     const add = (kind: Target['kind'], id: string) => out.push({ kind, id, path: '' });
     if (s.stepId === '08-phase-5-verify') {
       if (['test', 'lint', 'phpLint', 'typecheck'].some((k) => object(o[k]).ran === true))

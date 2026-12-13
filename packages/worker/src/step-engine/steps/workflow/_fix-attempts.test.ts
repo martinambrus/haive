@@ -170,6 +170,21 @@ describe('host scoring', () => {
       scoreAttempt(attempt(), { raised: [other], completed: [], returningChecks: [] }).unpredicted,
     ).toEqual([other]);
   });
+  it('a validator given a capped change list completes nothing', () => {
+    const validated = (coverage: Record<string, unknown>) =>
+      completedTargets([
+        {
+          stepId: '07b-phase-4-validate',
+          status: 'done',
+          output: { verdict: 'VALID', changedFilesCoverage: coverage },
+        },
+      ]);
+    expect(validated({ listed: 2, total: 3 })).toEqual([]);
+    expect(validated({ listed: 3, total: 3 }).map((t) => t.id)).toEqual([
+      '07b-phase-4-validate',
+      'validator',
+    ]);
+  });
   it('a replacement producer without a physical review row proves no absence', () => {
     const completed = completedTargets(
       [{ stepId: 'module:replacement', status: 'done', output: { reviewed: true } }],
