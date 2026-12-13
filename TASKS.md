@@ -1228,6 +1228,41 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T813 · FNF[ACW] · auto-compact window leftovers after #1430 (+6)
+
+status: open · kind: fix · found: ACW-1 reviews and the 2026-12-13 measurement · priority: P4
+
+#1430 (66e50a408, migration 0258) shipped the per-provider auto-compact window. Open items:
+
+1. Measure the window claude 2.1.332 reports (`modelUsage[<model>].contextWindow`) for a zai `glm-*` model, a muse model and an OpenRouter `anthropic/claude-*` slug (owner approved short one-prompt runs on existing rows, never on hands-off rows), then confirm or narrow the INFERRED sentence in `docs/architecture/cli-adapters.md` ~:113, the form help text (`web/src/components/cli-provider-form.tsx` ~:1179, pinned by `cli-provider-auto-compact.test.tsx` ~:52) and the warning (~:1191). Measured so far: 1,000,000 for an unrecognised Ollama model on 2.1.332, 200,000 on 2.1.220-2.1.234.
+2. The plan's settled open-questions bullet (`docs/plans/auto-compact-window.md` ~:180-184) says "not capped" without the inferred qualifier `cli-adapters.md` now carries. Cosmetic.
+3. The step context badge divides by the binary's reported window, which for a non-Anthropic model is the binary's assumed 1,000,000, not the real one. PRE-EXISTING.
+4. The codex 90% clamp is not applied to the badge denominator. LOW, cosmetic.
+5. The context-window table is best effort: claude rows 200k against a binary-reported 1M for opus-5/sonnet-5, gpt-5 400k against 272k, muse. LOW.
+6. The binary contract (env var read before settings) has no CI job; the manual binary test is documented in `cli-adapters.md`. A form warning for a `cliVersion` pin below 2.1.75 (where the env var first appears) is not built; no row is pinned below it.
+
+### T812 · design · persona markers: nothing tells a Haive marker from a forged one
+
+status: open · kind: design · found: VL-P0 analysis (2026-11-28) · priority: P3
+
+Persona markers are rewritten syntactically, and no scrubber tells a Haive-written marker from one forged in change text (`worker/src/step-engine/steps/_retrieval-guidance.ts` ~:155-163, rewrite ~:366-408). #1428 closes the path for every prompt whose opening marker names a judging seat (fork-point mode for the whole prompt); prompts of seats with no marker of their own still carry change-influenced text (07b validator via `fencedAgentBlock`, 08b and 08c2 spec, `planImpact` and hints un-neutralised). Forged markers can also crowd the shared 64 KiB persona budget in marker order (`orchestrator/fork-point-personas.ts`; worst case the embedded protocol, never worktree text). PRE-EXISTING. Needs a design: an unforgeable marker (per-dispatch nonce) or neutralising marker syntax in every untrusted block.
+
+### T811 · FNF[VL-P0] · fork-point persona reads: lows and leftovers after #1428 (+9)
+
+status: open · kind: fix · found: VL-P0 reviews and PR #1428 gate (2026-11-28 to 2026-12-13) · priority: P4
+
+#1428 (24c7ec2ed) makes judging seats read their persona from the task's fork point. Open items:
+
+1. `worker/src/step-engine/steps/workflow/_dependency-policy.ts` ~:193-199 reads the fork point with its own logic: it falls back to `rev-parse HEAD` (the change itself once committed) when no base branch is recorded, and passes the base branch to `merge-base` without the `isBranchName` check `resolveForkPoint` applies (`orchestrator/fork-point-personas.ts` ~:35-48). PRE-EXISTING. Fix: one shared resolver with the strict rule.
+2. Host git reads of the fork point lack `--no-replace-objects`, so `refs/replace` in the repository can change what a fork-point read returns. PRE-EXISTING.
+3. Template personas of custom judging steps (task types) are still read from the worktree. PRE-EXISTING.
+4. Isolation turns off when the change names a persona file (existing rule), so a judging seat on such a task runs non-isolated. PRE-EXISTING.
+5. `step-runner.ts` ~:6058 skips replay of a stored prompt carrying a pasted persona; judging seats on non-isolated invocations now carry one, so worker-restart recovery leaves them where they were. Accepted consequence; a replay path that re-reads the fork point would remove it.
+6. Legacy pre-deploy prompt handling: the detector hardcodes `.claude/agents` (grok and codex pointers replay verbatim), is keyed on prompt text (a writer quoting a judging path is rewritten), and the last-occurrence rule is weaker for text appended after the marker. LOW.
+7. Edge cases: a tag-ambiguous base-branch name for `merge-base`; a fork point read after the task was reopened post-merge; root mode inferred from a missing base-branch row. LOW.
+8. Tests: the oversize control does not pin each bound alone (add a fork-only and a working-copy-only oversize control); snapshot churn in `09-gate-2` (vitest re-wraps its formatting on every run). LOW.
+9. Docs: `docs/architecture/agent-isolation.md` ~:7 names only a missing fork point for NOT CHECKED, not a failed persona tree read or a thrown error.
+
 ### T810 · FNF[T803] · host radio groups have no group semantics
 
 status: open · kind: a11y · found: T803 review (2026-12-13) · priority: P4
