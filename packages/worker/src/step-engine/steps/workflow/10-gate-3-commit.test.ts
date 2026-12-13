@@ -1039,6 +1039,10 @@ it('C2: detects a manual tree edit after the durable gate-2 decision through the
   const gateRow = 'c2000000-0000-4000-8000-000000000002';
   fake.insert(schema.tasks, {
     id: taskId,
+    userId: taskId,
+    currentStepId: '09-gate-2-verify-approval',
+    currentRound: 0,
+    deadAt: null,
     type: 'workflow',
     status: 'running',
     repositoryId: null,
@@ -1064,6 +1068,7 @@ it('C2: detects a manual tree edit after the durable gate-2 decision through the
   });
   const ctx = {
     ...mkCtx(dir),
+    userId: taskId,
     db: fake.db,
     taskId,
     taskStepId: gateRow,

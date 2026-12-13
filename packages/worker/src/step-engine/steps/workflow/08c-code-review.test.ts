@@ -1991,7 +1991,14 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
       taskStepAgentMinings: schema.taskStepAgentMinings,
       tasks: schema.tasks,
     });
-    fake.insert(schema.tasks, { id: TASK, status: 'running' });
+    fake.insert(schema.tasks, {
+      id: TASK,
+      status: 'running',
+      userId: TASK,
+      currentStepId: '08c-code-review',
+      currentRound: 0,
+      deadAt: null,
+    });
     fake.insert(schema.taskSteps, {
       id: 'aaaaaaaa-0000-4000-8000-000000000002',
       taskId: TASK,
@@ -2034,6 +2041,7 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
     };
     const ctx = {
       logger: logger.child({ test: '08c-rules' }),
+      userId: TASK,
       taskId: TASK,
       taskStepId: 'aaaaaaaa-0000-4000-8000-000000000002',
       round: 0,

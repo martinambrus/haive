@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { taskWriteTarget, type StatusSummaryItem } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
@@ -72,13 +72,19 @@ async function record(ctx: StepContext, stamp: Stamp): Promise<void> {
             inArray(schema.taskSteps.status, ['running', 'waiting_cli', 'waiting_form']),
           ),
         )
-        .for('update');
+        .for('no key update');
       if (!step) return;
       const [task] = await tx
         .select({ id: schema.tasks.id })
         .from(schema.tasks)
         .where(
-          taskWriteTarget(ctx.taskId, ctx.epoch == null ? undefined : { epoch: ctx.epoch }, true),
+          and(
+            taskWriteTarget(ctx.taskId, ctx.epoch == null ? undefined : { epoch: ctx.epoch }, true),
+            eq(schema.tasks.userId, ctx.userId),
+            eq(schema.tasks.currentStepId, stamp.stepId),
+            eq(schema.tasks.currentRound, ctx.round),
+            isNull(schema.tasks.deadAt),
+          ),
         )
         .for('share');
       if (!task) return;

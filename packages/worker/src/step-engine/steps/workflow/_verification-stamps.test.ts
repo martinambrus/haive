@@ -122,7 +122,15 @@ function fixture(stepId = '08c-code-review') {
     taskEvents: schema.taskEvents,
     taskStepAgentMinings: schema.taskStepAgentMinings,
   });
-  fake.insert(schema.tasks, { id: taskId, status: 'running', orchestrationEpoch: 0 });
+  fake.insert(schema.tasks, {
+    id: taskId,
+    status: 'running',
+    orchestrationEpoch: 0,
+    userId: '00000000-0000-4000-8000-000000000010',
+    currentStepId: stepId,
+    currentRound: 0,
+    deadAt: null,
+  });
   fake.insert(schema.taskSteps, {
     id: rowId,
     taskId,
@@ -138,6 +146,8 @@ function fixture(stepId = '08c-code-review') {
     db: fake.db,
     taskId,
     taskStepId: rowId,
+    userId: '00000000-0000-4000-8000-000000000010',
+    epoch: 0,
     round: 0,
     rerunGeneration: 0,
     logger: { warn: vi.fn(), info: vi.fn() },
@@ -542,6 +552,19 @@ describe('verification tree stamps (observe only)', () => {
       .where(eq(schema.taskSteps.id, rowId));
     expect((await loadVerificationFreshness(f.ctx, async () => 'tree-A'))[0]?.state).toBe('fresh');
     expect(m.fingerprint).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['current step', { currentStepId: 'another-step' }],
+    ['dead task', { deadAt: new Date() }],
+    ['user', { userId: '00000000-0000-4000-8000-000000000011' }],
+    ['round', { currentRound: 1 }],
+    ['epoch', { orchestrationEpoch: 1 }],
+  ])('D4: refuses a stale %s observation', async (_label, patch) => {
+    const f = fixture('09-gate-2-verify-approval');
+    await f.db.update(schema.tasks).set(patch).where(eq(schema.tasks.id, taskId));
+    await recordGate2Tree(f.ctx, 'approve');
+    expect(f.rows(schema.taskEvents)).toEqual([]);
   });
 
   it('a stale generation cannot publish an observation onto a retried check', async () => {
