@@ -1467,6 +1467,7 @@ async function resolveLlmPhase(
         pass: upcomingIteration,
         epoch: ctx.epoch,
         workspace: await resolveInvocationWorkerTree(db, params.taskId, worktreeRel),
+        worktreeRel,
       });
   } catch (err) {
     if (

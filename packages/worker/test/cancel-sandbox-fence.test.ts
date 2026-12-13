@@ -53,7 +53,7 @@ import {
 } from '../src/step-engine/steps/workflow/_insight-batch.js';
 import { insightsTriageStep } from '../src/step-engine/steps/workflow/08e-insights-triage.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { copyFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { cp, copyFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -73,6 +73,7 @@ import {
   FIX_TEST_RECORD_LIMIT,
   FIX_TEST_PENDING_COUNT,
 } from '../src/step-engine/steps/workflow/_fix-test-store.js';
+import * as treeBoundary from '../src/repo/worktree-git-boundary.js';
 import { gitExec } from '../src/repo/git-exec.js';
 import { captureTestImage } from '../src/step-engine/steps/workflow/_fix-test-edits.js';
 
@@ -111,6 +112,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on Postgres', () => {
   let db: Database;
   let userId: string;
+  let template: string;
   const dirs: string[] = [];
   beforeAll(async () => {
     db = createDatabase(url!);
@@ -121,17 +123,26 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
       emailBlindIndex: userId,
       passwordHash: randomBytes(16).toString('hex'),
     });
+    template = await mkdtemp(join(tmpdir(), 'fix-evidence-template-'));
+    dirs.push(template);
+    await mkdir(join(template, 'tests'));
+    await writeFile(join(template, 'tests/a.test.ts'), 'before');
+    await gitExec(['init', '-b', 'main'], { cwd: template });
+    await gitExec(['add', '.'], { cwd: template });
+    await gitExec(
+      ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'base'],
+      { cwd: template },
+    );
   });
   afterAll(async () => {
     await db.delete(schema.users).where(eq(schema.users.id, userId));
     await db.$client.end({ timeout: 5 });
     await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true })));
   });
-  const seed = async () => {
+  const seed = async (withFork = true) => {
     const workspace = await mkdtemp(join(tmpdir(), 'fix-evidence-'));
     dirs.push(workspace);
-    await mkdir(join(workspace, 'tests'));
-    await writeFile(join(workspace, 'tests/a.test.ts'), 'before');
+    await cp(template, workspace, { recursive: true });
     const [task] = await db
       .insert(schema.tasks)
       .values({ userId, type: 'workflow', title: 'fix evidence', status: 'running' })
@@ -155,6 +166,16 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
       .update(schema.tasks)
       .set({ worktreePath: workspace })
       .where(eq(schema.tasks.id, task!.id));
+    if (withFork) {
+      await db.insert(schema.taskSteps).values({
+        taskId: task!.id,
+        stepId: '01-worktree-setup',
+        stepIndex: 0,
+        title: 'setup',
+        status: 'done',
+        output: { baseBranch: 'main', worktreePath: workspace },
+      });
+    }
     return {
       taskId: task!.id,
       taskStepId: step!.id,
@@ -173,27 +194,42 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
       .where(eq(schema.cliInvocations.id, id));
   };
 
+  it('D4: a task without a fork point writes no images, events or blobs', async () => {
+    const meta = await seed(false);
+    const capture = vi.fn(captureTestImage);
+    await beginFixTestCapture(db, meta, { capture });
+    await end(meta.invocationId);
+    await finishFixTestCapture(db, meta.invocationId, { capture });
+    expect(capture).not.toHaveBeenCalled();
+    expect(
+      await db.query.taskEvents.findMany({ where: eq(schema.taskEvents.taskId, meta.taskId) }),
+    ).toEqual([]);
+    expect(
+      await db.query.fixTestBlobs.findMany({ where: eq(schema.fixTestBlobs.taskId, meta.taskId) }),
+    ).toEqual([]);
+  });
+
+  it('D4: finish resolves the worktreeRel recorded at begin', async () => {
+    const meta = await seed();
+    const resolver = vi
+      .spyOn(treeBoundary, 'resolveInvocationWorkerTree')
+      .mockResolvedValue(meta.workspace);
+    const capture = vi.fn(async () => ({ state: 'captured' as const, files: [] }));
+    try {
+      await beginFixTestCapture(db, { ...meta, worktreeRel: 'nested/tree' }, { capture });
+      await end(meta.invocationId);
+      await finishFixTestCapture(db, meta.invocationId, { capture });
+      expect(resolver).toHaveBeenCalledWith(db, meta.taskId, 'nested/tree');
+      expect(capture).toHaveBeenCalledTimes(2);
+      expect(capture.mock.calls[0]).toEqual(capture.mock.calls[1]);
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+
   it('P1: first-pass flags survive Retry and process-local image eviction, replay once, and stay bounded', async () => {
     const meta = await seed();
-    await gitExec(['init', '-b', 'main'], { cwd: meta.workspace });
-    await gitExec(['add', '.'], { cwd: meta.workspace });
-    await gitExec(
-      ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'base'],
-      { cwd: meta.workspace },
-    );
     await gitExec(['switch', '-c', 'task'], { cwd: meta.workspace });
-    await db.insert(schema.taskSteps).values({
-      taskId: meta.taskId,
-      stepId: '01-worktree-setup',
-      stepIndex: 0,
-      title: 'setup',
-      status: 'done',
-      output: { baseBranch: 'main', worktreePath: meta.workspace },
-    });
-    await db
-      .update(schema.tasks)
-      .set({ worktreePath: meta.workspace })
-      .where(eq(schema.tasks.id, meta.taskId));
     // No provisional bytes survive; finishing must use the recorded fork, not old in-memory content.
     await beginFixTestCapture(db, { ...meta, pass: 0 }, { pendingCount: 0 });
     await writeFile(
@@ -237,7 +273,7 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
     });
     const bounded = await loadTamperHistory(db, meta.taskId);
     expect(bounded?.records).toHaveLength(2);
-    expect(bounded?.records[0]?.omitted).toBe(1);
+    expect(bounded?.records[0]?.omitted).toBe(0);
     expect(bounded?.omittedPasses).toBe(1);
     expect(bounded?.omittedFlags).toBe(1);
     expect(JSON.stringify(bounded)).not.toContain('spec requested');

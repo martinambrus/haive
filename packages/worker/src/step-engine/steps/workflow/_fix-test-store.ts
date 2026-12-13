@@ -46,6 +46,7 @@ interface CaptureMeta {
   round: number;
   pass: number;
   workspace: string | null;
+  worktreeRel?: string;
   epoch?: number | null;
 }
 interface Reference {
@@ -56,6 +57,7 @@ interface Reference {
   epoch?: number | null;
   beforeEventId?: string;
   tamperForkPoint?: string | null;
+  worktreeRel?: string;
   manifestHash?: string;
   fileCount: number;
   state: TestImage['state'];
@@ -417,9 +419,6 @@ export async function beginFixTestCapture(
   meta: CaptureMeta,
   options: CaptureOptions = {},
 ): Promise<void> {
-  await closeTerminalCaptures(db, meta.taskId, meta.invocationId);
-  if (await stored(db, meta.taskId, meta.invocationId, FIX_TEST_BEFORE)) return;
-  const image = await capture(db, meta, options);
   let tamperForkPoint: string | null = null;
   try {
     const setup = await loadPreviousStepOutput(db, meta.taskId, '01-worktree-setup');
@@ -428,6 +427,10 @@ export async function beginFixTestCapture(
   } catch (err) {
     logger.warn({ err }, 'check tamper fork point unavailable (non-fatal)');
   }
+  if (!tamperForkPoint) return;
+  await closeTerminalCaptures(db, meta.taskId, meta.invocationId);
+  if (await stored(db, meta.taskId, meta.invocationId, FIX_TEST_BEFORE)) return;
+  const image = await capture(db, meta, options);
   await db.transaction(async (tx) => {
     const owns = await owned(tx, meta, false);
     if (await stored(tx, meta.taskId, meta.invocationId, FIX_TEST_BEFORE)) return;
@@ -440,7 +443,11 @@ export async function beginFixTestCapture(
       taskId: meta.taskId,
       taskStepId: meta.taskStepId,
       eventType: FIX_TEST_BEFORE,
-      payload: { ...ref, tamperForkPoint },
+      payload: {
+        ...ref,
+        tamperForkPoint,
+        ...(meta.worktreeRel !== undefined ? { worktreeRel: meta.worktreeRel } : {}),
+      },
     });
     if (owns) remember(meta.invocationId, image, options);
   });
@@ -460,6 +467,7 @@ export async function finishFixTestCapture(
   const before = await stored(db, run.taskId, invocationId, FIX_TEST_BEFORE);
   if (!before || (await stored(db, run.taskId, invocationId, FIX_TEST_AFTER))) return;
   const ref = before.payload as unknown as Reference;
+  if (!ref.tamperForkPoint) return;
   const task = await db.query.tasks.findFirst({ where: eq(schema.tasks.id, run.taskId) });
   const agentRun =
     run.mode === 'dag_parallel'
@@ -479,9 +487,11 @@ export async function finishFixTestCapture(
     taskId: run.taskId,
     taskStepId: before.taskStepId!,
     workspace:
-      issue?.worktreePath ??
-      task?.worktreePath ??
-      (await resolveInvocationWorkerTree(db, run.taskId)),
+      ref.worktreeRel !== undefined
+        ? await resolveInvocationWorkerTree(db, run.taskId, ref.worktreeRel)
+        : (issue?.worktreePath ??
+          task?.worktreePath ??
+          (await resolveInvocationWorkerTree(db, run.taskId))),
   };
   const beforeManifest = (await readManifests(db, run.taskId, [ref])).get(
     ref.manifestHash ?? '',
