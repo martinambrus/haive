@@ -53,7 +53,9 @@ func beatRecord(t *testing.T, path string) {
 }
 
 func fastLock(b *bridge) {
-	b.lockCfg = lockConfig{stale: 20 * time.Millisecond, poll: time.Millisecond}
+	// Callers fake sleep, so contenders age virtually through twenty polls. Keep
+	// the real heartbeat and safety deadline well above coarse Windows timers.
+	b.lockCfg = lockConfig{beat: 100 * time.Millisecond, stale: time.Second, poll: 50 * time.Millisecond}
 }
 
 type trace struct{ ls, compose, other int }
@@ -186,7 +188,7 @@ func TestStackLockCrashedHolderClears(t *testing.T) {
 	for _, req := range []request{startReq(), stopReq()} {
 		t.Run(req.Action, func(t *testing.T) {
 			b := fixture(t)
-			b.lockCfg = lockConfig{stale: 5 * time.Millisecond, poll: time.Millisecond}
+			fastLock(&b)
 			b.sleep = func(time.Duration) {}
 			if err := os.WriteFile(lockPathOf(b), rawRecord(randomHex(t), "updater", 7), 0644); err != nil {
 				t.Fatal(err)
@@ -208,7 +210,8 @@ func TestStackLockCrashedHolderClears(t *testing.T) {
 
 func TestStackLockStaleBoundary(t *testing.T) {
 	b := fixture(t)
-	b.lockCfg = lockConfig{stale: 5 * time.Millisecond, poll: time.Millisecond}
+	fastLock(&b)
+	b.lockCfg.poll = 200 * time.Millisecond
 	path := lockPathOf(b)
 	original := rawRecord(randomHex(t), "updater", 3)
 	if err := os.WriteFile(path, original, 0644); err != nil {
@@ -296,7 +299,7 @@ func TestStackLockOldUpdaterWithoutLock(t *testing.T) {
 func TestStackLockTwoWindows(t *testing.T) {
 	b := fixture(t)
 	second := b
-	second.lockCfg = lockConfig{stale: 20 * time.Millisecond, poll: time.Millisecond}
+	fastLock(&second)
 	second.sleep = func(time.Duration) {
 		beatRecord(t, lockPathOf(b))
 		beatRecord(t, b.dir+".extension-lock")
@@ -454,7 +457,7 @@ func TestStackLockProtocolExampleIsLiveUpdater(t *testing.T) {
 func TestStackLockUnparseableRecordsClear(t *testing.T) {
 	for _, content := range []string{"", "garbage", `{"v":1,"tok`} {
 		b := fixture(t)
-		b.lockCfg = lockConfig{stale: 3 * time.Millisecond, poll: time.Millisecond}
+		fastLock(&b)
 		b.sleep = func(time.Duration) {}
 		os.WriteFile(lockPathOf(b), []byte(content), 0644)
 		l, err := b.acquireStackLock(context.Background())
@@ -804,6 +807,8 @@ func TestStackLockPollBelowOneMillisecondCountsAsOne(t *testing.T) {
 	for _, poll := range []time.Duration{-1, 500 * time.Microsecond} {
 		b := fixture(t)
 		b.lockCfg = lockConfig{stale: 5 * time.Millisecond, poll: poll}
+		// This boundary needs five 1ms polls; keep lease age virtual as well.
+		b.lockCfg.now = func() time.Time { return time.Unix(0, 0) }
 		var sleeps []time.Duration
 		b.sleep = func(d time.Duration) { sleeps = append(sleeps, d) }
 		os.WriteFile(lockPathOf(b), rawRecord(randomHex(t), "updater", 1), 0644)
@@ -902,7 +907,8 @@ func TestStackLockHolderReadsHonorTheCap(t *testing.T) {
 
 func TestStackLockOversizeFileIsStale(t *testing.T) {
 	b := fixture(t)
-	b.lockCfg = lockConfig{stale: 3 * time.Millisecond, poll: time.Millisecond, maxBytes: 16}
+	fastLock(&b)
+	b.lockCfg.maxBytes = 16
 	b.sleep = func(time.Duration) {}
 	os.WriteFile(lockPathOf(b), bytes.Repeat([]byte("a"), 100), 0644)
 	l, err := b.acquireStackLock(context.Background())
@@ -915,7 +921,8 @@ func TestStackLockOversizeFileIsStale(t *testing.T) {
 func TestStackLockComparesOnlyTheCappedPrefix(t *testing.T) {
 	for _, at := range []int{90, 3} {
 		b := fixture(t)
-		b.lockCfg = lockConfig{stale: 3 * time.Millisecond, poll: time.Millisecond, maxBytes: 16}
+		fastLock(&b)
+		b.lockCfg.maxBytes = 16
 		path := lockPathOf(b)
 		os.WriteFile(path, bytes.Repeat([]byte("a"), 100), 0644)
 		b.sleep = func(time.Duration) {
@@ -1014,7 +1021,7 @@ func TestStackLockBeatAfterReleaseNeverRecreates(t *testing.T) {
 
 func TestStackLockTombRemovalFailureAfterEqualReadIsNotBusy(t *testing.T) {
 	b := fixture(t)
-	b.lockCfg = lockConfig{stale: 3 * time.Millisecond, poll: time.Millisecond}
+	fastLock(&b)
 	b.sleep = func(time.Duration) {}
 	b.lockCfg.remove = func(path string) error {
 		if strings.Contains(path, ".stale.") {
