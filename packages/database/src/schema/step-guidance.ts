@@ -42,7 +42,9 @@ export type StepGuidanceStatus = 'active' | 'rejected' | 'archived';
  *  NO STATISTICAL VALIDATION. Sample counts per (step, repo) are far too low to
  *  show that a given item helped. `occurrences` is the honest substitute —
  *  repeated INDEPENDENT observation of the same defect, surfaced to the human who
- *  decides. Nothing here claims a measured improvement.
+ *  decides. Nothing here claims a measured improvement. `injected_tasks` and
+ *  `re_raised_after_injection` only count what the host observed and prove nothing
+ *  about whether the guidance works.
  *
  *  `provider_family` is recorded but NOT filtered on in v1: a lesson learned under
  *  one CLI family is applied to all of them. It is displayed in the UI so a
@@ -86,6 +88,12 @@ export const stepGuidance = pgTable(
     sourceStepId: text('source_step_id'),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
+    /** Tasks whose prompt carried this item at least once. A host observation: it says the
+     *  item was shown, not that it was read or helped. */
+    injectedTasks: integer('injected_tasks').notNull().default(0),
+    /** Tasks where this item was in the prompt and the same defect was reported again after.
+     *  A host observation: it does not show the guidance failed or that its absence would differ. */
+    reRaisedAfterInjection: integer('re_raised_after_injection').notNull().default(0),
   },
   (table) => [
     // One row per (step, fingerprint) within a scope. Two PARTIAL uniques rather

@@ -1225,7 +1225,11 @@ async function resolveLlmPhase(
   // through resolveTaskDispatch and its per-CLI capability adaptation below. No-op
   // (byte-identical prompt) when the feature is off or nothing matches.
   prompt = await augmentWithin(prompt, 'after', (p) =>
-    augmentPromptWithLearnedGuidance(db, params.taskId, stepDef.metadata.id, p),
+    augmentPromptWithLearnedGuidance(db, params.taskId, stepDef.metadata.id, p, {
+      taskStepId: current.id,
+      round: current.round,
+      rerunGeneration: current.rerunGeneration ?? 0,
+    }),
   );
   // Append the global, admin-configured terseness directive (prose only; structured
   // output and reasoning are carved out / untouched). Default level is 'full'.

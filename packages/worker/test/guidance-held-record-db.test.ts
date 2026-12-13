@@ -1,0 +1,645 @@
+import { randomUUID } from 'node:crypto';
+import { and, eq, sql } from 'drizzle-orm';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDatabase, schema, type Database } from '@haive/database';
+import { configService } from '@haive/shared';
+import type { StepContext } from '@haive/shared/step';
+import { augmentPromptWithLearnedGuidance } from '../src/step-engine/guidance-context.js';
+import { promptDefectFingerprint } from '../src/step-engine/steps/workflow/_prompt-defect.js';
+import { promptGuidanceStep } from '../src/step-engine/steps/workflow/11e-prompt-guidance.js';
+
+const url = process.env.GUIDANCE_HELD_RECORD_TEST_URL;
+if (url && !new URL(url).pathname.startsWith('/guidance_held_record_test'))
+  throw new Error('Use a dedicated guidance_held_record_test database for guidance record tests');
+
+const TARGET = '07-phase-2-implement';
+const REPORTER = '07b-phase-4-validate';
+const HOUR = 3_600_000;
+const OLD = new Date('2020-01-01T00:00:00.000Z');
+// Synthetic, letters only: the fingerprint strips digits, so numbered texts would collide.
+const WORDS = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot'];
+const textOf = (word: string) => `Synthetic lesson about ${word}`;
+const PROMPT = 'Implement the change described in the spec.';
+const OUTCOME_RE = {
+  re_raised: /re-raised after it was in this task['’]s prompt/,
+  observed: /seen again, but it was not in this task['’]s prompt before the report/,
+};
+
+describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
+  const EMAIL_INDEX = 'guidance-held-record-test-user';
+  let db: Database;
+  let userId: string;
+  let taskId: string;
+  let codexId: string;
+  let claudeId: string;
+
+  beforeAll(async () => {
+    db = createDatabase(url as string);
+    await db.delete(schema.users).where(eq(schema.users.emailBlindIndex, EMAIL_INDEX));
+    const [user] = await db
+      .insert(schema.users)
+      .values({
+        emailEncrypted: 'guidance-held-record-test@test.local',
+        emailBlindIndex: EMAIL_INDEX,
+        passwordHash: 'not-real',
+        role: 'user',
+        status: 'active',
+        tokenVersion: 0,
+      })
+      .returning();
+    userId = user!.id;
+    const provider = async (name: 'codex' | 'claude-code') =>
+      (
+        await db
+          .insert(schema.cliProviders)
+          .values({ userId, name, label: `held-record ${name}` })
+          .returning()
+      )[0]!.id;
+    codexId = await provider('codex');
+    claudeId = await provider('claude-code');
+  });
+
+  beforeEach(async () => {
+    vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+    await db.delete(schema.stepGuidance);
+    await db.delete(schema.tasks).where(eq(schema.tasks.userId, userId));
+    taskId = await newTask();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterAll(async () => {
+    await db.delete(schema.stepGuidance);
+    await db.delete(schema.tasks).where(eq(schema.tasks.userId, userId));
+    await db.delete(schema.cliProviders).where(eq(schema.cliProviders.userId, userId));
+    await db.delete(schema.users).where(eq(schema.users.emailBlindIndex, EMAIL_INDEX));
+    await db.$client.end({ timeout: 5 });
+  });
+
+  async function newTask(): Promise<string> {
+    const [task] = await db
+      .insert(schema.tasks)
+      .values({ userId, type: 'workflow', title: 'guidance held record' })
+      .returning();
+    return task!.id;
+  }
+
+  let rowCount = 0;
+  async function stepRow(task: string, stepId: string, round = 0): Promise<string> {
+    const [row] = await db
+      .insert(schema.taskSteps)
+      .values({
+        taskId: task,
+        stepId,
+        stepIndex: 100 + round + rowCount++,
+        runSeq: 0,
+        round,
+        title: stepId,
+        status: 'done',
+      })
+      .returning();
+    return row!.id;
+  }
+
+  /** One active global item per word, ranked by `occurrences` (first word highest). */
+  async function seedItems(
+    words: string[],
+    extra: Record<string, unknown> = {},
+    text: (word: string) => string = textOf,
+  ) {
+    const ids: string[] = [];
+    for (const [i, word] of words.entries()) {
+      const [row] = await db
+        .insert(schema.stepGuidance)
+        .values({
+          stepId: TARGET,
+          scope: 'global',
+          repositoryId: null,
+          facets: {},
+          cause: 'prompt_ambiguity',
+          guidance: text(word),
+          status: 'active',
+          fingerprint: promptDefectFingerprint(TARGET, 'prompt_ambiguity', text(word)),
+          occurrences: 20 - i,
+          updatedAt: OLD,
+          ...extra,
+        })
+        .returning();
+      ids.push(row!.id);
+    }
+    return ids;
+  }
+
+  let reportRound = 0;
+  /** A reporting invocation naming these words as PROMPT-DEFECT lines, created at `at`. */
+  async function seedReport(words: string[], at: Date, task = taskId) {
+    const stepId = await stepRow(task, REPORTER, ++reportRound);
+    const raw = [
+      'Verdict follows.',
+      '## PROMPT-DEFECT',
+      ...words.map((w) => `- DEFECT: prompt_ambiguity | ${textOf(w)} | a.ts:1`),
+    ].join('\n');
+    await db.insert(schema.cliInvocations).values({
+      taskId: task,
+      taskStepId: stepId,
+      mode: 'cli',
+      prompt: 'synthetic',
+      rawOutput: raw,
+      createdAt: at,
+    });
+  }
+
+  const inject = async (
+    dispatch?: { taskStepId: string; round: number; rerunGeneration: number },
+    task = taskId,
+    db_: Database = db,
+  ) =>
+    (augmentPromptWithLearnedGuidance as (...args: unknown[]) => Promise<string>)(
+      db_,
+      task,
+      TARGET,
+      PROMPT,
+      dispatch,
+    );
+
+  const events = (type: string, task = taskId) =>
+    db
+      .select()
+      .from(schema.taskEvents)
+      .where(and(eq(schema.taskEvents.taskId, task), eq(schema.taskEvents.eventType, type)));
+  const items = () => db.select().from(schema.stepGuidance);
+  const byId = async (id: string) =>
+    (await db.select().from(schema.stepGuidance).where(eq(schema.stepGuidance.id, id)))[0]!;
+
+  let reviewRound = 1000;
+  const quiet = () => ({ info() {}, warn() {}, error() {}, debug() {} });
+  async function reviewStep(task = taskId, round = 0, rerunGeneration = 0) {
+    const taskStepId = await stepRow(task, '11e-prompt-guidance', ++reviewRound);
+    return {
+      db,
+      taskId: task,
+      taskStepId,
+      userId,
+      round,
+      rerunGeneration,
+      logger: quiet(),
+    } as unknown as StepContext;
+  }
+  const applyArgs = (detected: unknown, formValues: Record<string, unknown> = {}) =>
+    ({ detected, formValues }) as never;
+  async function runApply(ctx: StepContext, formValues: Record<string, unknown> = {}) {
+    const detected = await promptGuidanceStep.detect(ctx);
+    return promptGuidanceStep.apply(ctx, applyArgs(detected, formValues));
+  }
+  async function dispatchRow(round = 0, rerunGeneration = 0, task = taskId) {
+    return { taskStepId: await stepRow(task, TARGET, round), round, rerunGeneration };
+  }
+
+  describe('injection', () => {
+    it('a: writes one event with the exact payload and bumps each shown item once', async () => {
+      const ids = await seedItems(['alpha', 'bravo']);
+      const dispatch = await dispatchRow();
+      const plain = await inject();
+      const recorded = await inject(dispatch);
+      expect(recorded).toBe(plain);
+      expect(recorded).toContain(textOf('alpha'));
+
+      const rows = await events('guidance.injected');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.taskStepId).toBe(dispatch.taskStepId);
+      expect(rows[0]!.payload).toEqual({
+        version: 1,
+        stepId: TARGET,
+        shown: ids,
+        omitted: [],
+        attempt: { round: 0, generation: 0, invocationId: null },
+      });
+      expect(JSON.stringify(rows[0]!.payload)).not.toContain('Synthetic');
+      for (const id of ids) {
+        const row = await byId(id);
+        expect(row.injectedTasks).toBe(1);
+        expect(row.updatedAt).toEqual(OLD);
+      }
+      expect((await byId(ids[0]!)).occurrences).toBe(20);
+      expect((await byId(ids[1]!)).occurrences).toBe(19);
+    });
+
+    it('b: replaying a dispatch, alone or concurrently, records one event and one bump', async () => {
+      const [id] = await seedItems(['alpha']);
+      const dispatch = await dispatchRow();
+      await inject(dispatch);
+      await inject(dispatch);
+      expect(await events('guidance.injected')).toHaveLength(1);
+      expect((await byId(id!)).injectedTasks).toBe(1);
+
+      const other = await newTask();
+      const otherDispatch = await dispatchRow(0, 0, other);
+      await Promise.all([inject(otherDispatch, other), inject(otherDispatch, other)]);
+      expect(await events('guidance.injected', other)).toHaveLength(1);
+      expect((await byId(id!)).injectedTasks).toBe(2);
+    });
+
+    it('c: a later dispatch of the same task adds an event but no bump; another task bumps again', async () => {
+      const [id] = await seedItems(['alpha']);
+      await inject(await dispatchRow(0));
+      await inject(await dispatchRow(1));
+      expect(await events('guidance.injected')).toHaveLength(2);
+      expect((await byId(id!)).injectedTasks).toBe(1);
+
+      const other = await newTask();
+      await inject(await dispatchRow(0, 0, other), other);
+      expect((await byId(id!)).injectedTasks).toBe(2);
+    });
+
+    it('c: two different dispatches of one task at once bump exactly once', async () => {
+      const [id] = await seedItems(['alpha']);
+      const first = await dispatchRow(0);
+      const second = await dispatchRow(1);
+      await Promise.all([inject(first), inject(second)]);
+      expect(await events('guidance.injected')).toHaveLength(2);
+      expect((await byId(id!)).injectedTasks).toBe(1);
+    });
+
+    it('d: six eligible items show five, name the sixth as omitted, and bump only the five', async () => {
+      const ids = await seedItems(WORDS);
+      await inject(await dispatchRow());
+      const [event] = await events('guidance.injected');
+      expect(event!.payload).toMatchObject({ shown: ids.slice(0, 5), omitted: [ids[5]] });
+      for (const id of ids.slice(0, 5)) expect((await byId(id)).injectedTasks).toBe(1);
+      expect((await byId(ids[5]!)).injectedTasks).toBe(0);
+    });
+
+    it('d2: items the character cap drops are named as omitted as well', async () => {
+      // About 415 characters a line, so the fourth line is the first past the 1500 cap.
+      const long = (word: string) => `${textOf(word)} ${'padding '.repeat(48)}`;
+      const ids = await seedItems(WORDS.slice(0, 5), {}, long);
+      await inject(await dispatchRow());
+      const [event] = await events('guidance.injected');
+      expect(event!.payload).toMatchObject({ shown: ids.slice(0, 3), omitted: ids.slice(3) });
+      for (const id of ids.slice(0, 3)) expect((await byId(id)).injectedTasks).toBe(1);
+      for (const id of ids.slice(3)) expect((await byId(id)).injectedTasks).toBe(0);
+    });
+
+    it('n: an injection that shows nothing writes nothing', async () => {
+      const dispatch = await dispatchRow();
+      expect(await inject(dispatch)).toBe(PROMPT);
+      expect(await events('guidance.injected')).toHaveLength(0);
+    });
+
+    it('e: a recording that cannot run leaves the returned prompt untouched', async () => {
+      await seedItems(['alpha']);
+      const dispatch = await dispatchRow();
+      const plain = await inject();
+      const transaction = vi.fn(() => Promise.reject(new Error('synthetic transaction failure')));
+      const broken = new Proxy(db, {
+        get: (target, prop) =>
+          prop === 'transaction' ? transaction : Reflect.get(target, prop, target),
+      });
+      const recorded = await inject(dispatch, taskId, broken);
+      expect(transaction).toHaveBeenCalled();
+      expect(recorded).toBe(plain);
+      expect(recorded).toContain(textOf('alpha'));
+      expect(await events('guidance.injected')).toHaveLength(0);
+    });
+  });
+
+  describe('recurrence', () => {
+    it('f: an item that was in the prompt and is reported again counts as re-raised only', async () => {
+      const [id] = await seedItems(['alpha']);
+      await inject(await dispatchRow());
+      await seedReport(['alpha'], new Date(Date.now() + HOUR));
+      const ctx = await reviewStep();
+
+      const out = await runApply(ctx);
+      expect(out).toMatchObject({ recurred: 1, reRaisedAfterInjection: 1, observedNotInjected: 0 });
+      const row = await byId(id!);
+      expect(row.reRaisedAfterInjection).toBe(1);
+      expect(row.injectedTasks).toBe(1);
+      expect(row.occurrences).toBe(20);
+      expect(row.updatedAt).toEqual(OLD);
+      const recurred = await events('guidance.recurred');
+      expect(recurred).toHaveLength(1);
+      expect(recurred[0]!.payload).toEqual({
+        version: 1,
+        stepId: TARGET,
+        itemId: id,
+        outcome: 're_raised_after_injection',
+        cli: null,
+        reportedBy: REPORTER,
+        attempt: { round: 0, generation: 0 },
+      });
+
+      await runApply(ctx);
+      const again = await reviewStep(taskId, 0, 1);
+      await runApply(again);
+      expect(await events('guidance.recurred')).toHaveLength(1);
+      const after = await byId(id!);
+      expect(after.reRaisedAfterInjection).toBe(1);
+      expect(after.occurrences).toBe(20);
+      expect(after.updatedAt).toEqual(OLD);
+    });
+
+    it('g: an item the cap left out of the prompt is only observed', async () => {
+      const ids = await seedItems(WORDS);
+      await inject(await dispatchRow());
+      await seedReport(['foxtrot'], new Date(Date.now() + HOUR));
+
+      const out = await runApply(await reviewStep());
+      expect(out).toMatchObject({ recurred: 1, reRaisedAfterInjection: 0, observedNotInjected: 1 });
+      const row = await byId(ids[5]!);
+      expect(row.occurrences).toBe(15 + 1);
+      expect(row.updatedAt.getTime()).toBeGreaterThan(OLD.getTime() + HOUR);
+      expect(row.reRaisedAfterInjection).toBe(0);
+      const [event] = await events('guidance.recurred');
+      expect(event!.payload).toMatchObject({
+        itemId: ids[5],
+        outcome: 'observed_not_injected',
+        cli: null,
+      });
+    });
+
+    it.each([
+      ['an injection that came after the report', true],
+      ['an item that was never injected', false],
+    ])('h: %s is only observed', async (_what, injectAfter) => {
+      const [id] = await seedItems(['alpha']);
+      await seedReport(['alpha'], new Date(Date.now() - HOUR));
+      if (injectAfter) await inject(await dispatchRow());
+
+      const out = await runApply(await reviewStep());
+      expect(out).toMatchObject({ reRaisedAfterInjection: 0, observedNotInjected: 1 });
+      const row = await byId(id!);
+      expect(row.reRaisedAfterInjection).toBe(0);
+      expect(row.occurrences).toBe(21);
+      expect(row.updatedAt.getTime()).toBeGreaterThan(OLD.getTime() + HOUR);
+      const [event] = await events('guidance.recurred');
+      expect(event!.payload).toMatchObject({ outcome: 'observed_not_injected' });
+    });
+
+    it('h: the newest report decides, so a report before the injection and one after is re-raised', async () => {
+      const [id] = await seedItems(['alpha']);
+      await seedReport(['alpha'], new Date(Date.now() - HOUR));
+      await inject(await dispatchRow());
+      await seedReport(['alpha'], new Date(Date.now() + HOUR));
+
+      const out = await runApply(await reviewStep());
+      expect(out).toMatchObject({ reRaisedAfterInjection: 1, observedNotInjected: 0 });
+      const row = await byId(id!);
+      expect(row.reRaisedAfterInjection).toBe(1);
+      expect(row.occurrences).toBe(20);
+    });
+
+    it('h: chooses the newest report even when timestamps differ only in microseconds', async () => {
+      await seedItems(['alpha']);
+      await inject(await dispatchRow());
+      await db
+        .update(schema.taskEvents)
+        .set({ createdAt: sql`timestamp '2030-01-01 00:00:00.000500'` })
+        .where(
+          and(
+            eq(schema.taskEvents.taskId, taskId),
+            eq(schema.taskEvents.eventType, 'guidance.injected'),
+          ),
+        );
+      const taskStepId = await stepRow(taskId, REPORTER);
+      // The older report has the larger UUID, so a millisecond-only comparison chooses it.
+      await db.insert(schema.cliInvocations).values([
+        {
+          id: 'ffffffff-ffff-4fff-afff-ffffffffffff',
+          taskId,
+          taskStepId,
+          mode: 'cli',
+          prompt: 'synthetic',
+          endedAt: new Date('2030-01-01T00:00:01.000Z'),
+          rawOutput: `## PROMPT-DEFECT\n- DEFECT: prompt_ambiguity | ${textOf('alpha')} | a.ts:1`,
+          createdAt: sql`timestamp '2030-01-01 00:00:00.000400'`,
+        },
+        {
+          id: '00000000-0000-4000-a000-000000000001',
+          taskId,
+          taskStepId,
+          mode: 'cli',
+          prompt: 'synthetic',
+          endedAt: new Date('2030-01-01T00:00:01.000Z'),
+          rawOutput: `## PROMPT-DEFECT\n- DEFECT: prompt_ambiguity | ${textOf('alpha')} | a.ts:1`,
+          createdAt: sql`timestamp '2030-01-01 00:00:00.000600'`,
+        },
+      ]);
+      expect(await runApply(await reviewStep())).toMatchObject({
+        reRaisedAfterInjection: 1,
+        observedNotInjected: 0,
+      });
+    });
+
+    it('rolls back the recurrence event when its counter update fails, then retries safely', async () => {
+      const [id] = await seedItems(['alpha']);
+      await inject(await dispatchRow());
+      await seedReport(['alpha'], new Date(Date.now() + HOUR));
+      const ctx = await reviewStep();
+      await db.execute(sql`
+        create function guidance_counter_failure() returns trigger language plpgsql as $$
+        begin raise exception 'synthetic counter failure'; end $$`);
+      await db.execute(sql`
+        create trigger guidance_counter_failure before update on step_guidance
+        for each row execute function guidance_counter_failure()`);
+      try {
+        await expect(runApply(ctx)).rejects.toThrow();
+        expect(await events('guidance.recurred')).toHaveLength(0);
+        expect((await byId(id!)).reRaisedAfterInjection).toBe(0);
+        expect((await byId(id!)).occurrences).toBe(20);
+      } finally {
+        await db.execute(sql`drop trigger guidance_counter_failure on step_guidance`);
+        await db.execute(sql`drop function guidance_counter_failure()`);
+      }
+      expect(await runApply(ctx)).toMatchObject({ reRaisedAfterInjection: 1 });
+      expect(await events('guidance.recurred')).toHaveLength(1);
+      expect((await byId(id!)).reRaisedAfterInjection).toBe(1);
+    });
+
+    it('l: one fingerprint on a repository row and a global row is classified per row', async () => {
+      const [repository] = await db
+        .insert(schema.repositories)
+        .values({
+          userId,
+          name: `held-${randomUUID()}`,
+          source: 'local_path',
+          localPath: '/tmp',
+          storagePath: '/tmp',
+          status: 'ready',
+        })
+        .returning();
+      const [task] = await db
+        .insert(schema.tasks)
+        .values({ userId, type: 'workflow', title: 'dual rows', repositoryId: repository!.id })
+        .returning();
+      const repoRow = (word: string, occurrences: number) =>
+        db
+          .insert(schema.stepGuidance)
+          .values({
+            stepId: TARGET,
+            scope: 'repo',
+            repositoryId: repository!.id,
+            facets: {},
+            cause: 'prompt_ambiguity',
+            guidance: textOf(word),
+            status: 'active',
+            fingerprint: promptDefectFingerprint(TARGET, 'prompt_ambiguity', textOf(word)),
+            occurrences,
+            updatedAt: OLD,
+          })
+          .returning();
+      // Five repository items fill the prompt, so the global twin of the first is left out.
+      const [shared] = await repoRow('alpha', 50);
+      for (const [i, word] of ['bravo', 'charlie', 'delta', 'echo'].entries())
+        await repoRow(word, 40 - i);
+      const [twin] = await seedItems(['alpha'], { occurrences: 5 });
+
+      await inject(await dispatchRow(0, 0, task!.id), task!.id);
+      await seedReport(['alpha'], new Date(Date.now() + HOUR), task!.id);
+
+      const out = await runApply(await reviewStep(task!.id));
+      expect(out).toMatchObject({ recurred: 1, reRaisedAfterInjection: 1, observedNotInjected: 1 });
+      const held = await byId(shared!.id);
+      expect(held.reRaisedAfterInjection).toBe(1);
+      expect(held.occurrences).toBe(50);
+      const left = await byId(twin!);
+      expect(left.reRaisedAfterInjection).toBe(0);
+      expect(left.occurrences).toBe(6);
+      expect(await events('guidance.recurred', task!.id)).toHaveLength(2);
+    });
+
+    it('k: names the cli of the first invocation of the injected step from the event on', async () => {
+      await seedItems(['alpha']);
+      const dispatch = await dispatchRow();
+      const invocation = (cliProviderId: string, at: Date) =>
+        db.insert(schema.cliInvocations).values({
+          taskId,
+          taskStepId: dispatch.taskStepId,
+          cliProviderId,
+          mode: 'cli',
+          prompt: 'synthetic',
+          createdAt: at,
+          endedAt: at,
+        });
+      await invocation(claudeId, new Date(Date.now() - HOUR));
+      await inject(dispatch);
+      await invocation(codexId, new Date(Date.now() + HOUR / 2));
+      await invocation(claudeId, new Date(Date.now() + (HOUR * 3) / 4));
+      await seedReport(['alpha'], new Date(Date.now() + 2 * HOUR));
+
+      await runApply(await reviewStep());
+      const [event] = await events('guidance.recurred');
+      expect(event!.payload).toMatchObject({ outcome: 're_raised_after_injection', cli: 'codex' });
+    });
+
+    it('k: is null when the injected step has no invocation from the event on', async () => {
+      await seedItems(['alpha']);
+      await inject(await dispatchRow());
+      await seedReport(['alpha'], new Date(Date.now() + HOUR));
+
+      await runApply(await reviewStep());
+      const [event] = await events('guidance.recurred');
+      expect(event!.payload).toMatchObject({ outcome: 're_raised_after_injection', cli: null });
+    });
+  });
+
+  describe('11e step', () => {
+    it('pre-existing: a reported stored item is an active candidate and an unstored one is new', async () => {
+      await seedItems(['alpha']);
+      await seedReport(['alpha', 'bravo'], new Date());
+      const detected = await promptGuidanceStep.detect(await reviewStep());
+      expect(detected.candidates.map((c) => c.disposition).sort()).toEqual(['active', 'new']);
+    });
+
+    it('i: active items alone still run, with an info-only form that applies without input', async () => {
+      const [id] = await seedItems(['alpha']);
+      await inject(await dispatchRow());
+      await seedReport(['alpha'], new Date(Date.now() + HOUR));
+      const ctx = await reviewStep();
+
+      expect(await promptGuidanceStep.shouldRun!(ctx)).toBe(true);
+      const detected = await promptGuidanceStep.detect(ctx);
+      const form = await promptGuidanceStep.form!(ctx, detected);
+      expect(form).toMatchObject({ fields: [], autoSubmit: true });
+      expect(form.infoSections?.[0]?.body).toMatch(/applied in 1 task, re-raised in 1 of them/);
+      await expect(promptGuidanceStep.apply(ctx, applyArgs(detected))).resolves.toMatchObject({
+        recurred: 1,
+      });
+      expect((await byId(id!)).reRaisedAfterInjection).toBe(1);
+    });
+
+    it('i: a new candidate keeps the multi-select form and still lists the active item', async () => {
+      await seedItems(['alpha']);
+      await inject(await dispatchRow());
+      await seedReport(['alpha', 'bravo'], new Date(Date.now() + HOUR));
+      const ctx = await reviewStep();
+
+      expect(await promptGuidanceStep.shouldRun!(ctx)).toBe(true);
+      const form = await promptGuidanceStep.form!(ctx, await promptGuidanceStep.detect(ctx));
+      expect(form.fields.map((f) => f.type)).toEqual(['multi-select', 'multi-select']);
+      expect(form.autoSubmit).not.toBe(true);
+      expect(JSON.stringify(form)).toMatch(/applied in 1 task, re-raised in 1 of them/);
+    });
+
+    it('i: display-only candidates alone do not run the step', async () => {
+      const stepId = await stepRow(taskId, REPORTER);
+      await db.insert(schema.cliInvocations).values({
+        taskId,
+        taskStepId: stepId,
+        mode: 'cli',
+        prompt: 'synthetic',
+        rawOutput: `## PROMPT-DEFECT\n- DEFECT: task_description_defect | ${textOf('alpha')} | a.ts:1`,
+        createdAt: new Date(),
+      });
+      expect(await promptGuidanceStep.shouldRun!(await reviewStep())).toBe(false);
+    });
+
+    it('j: projects the re-raise into the counts before apply and shows the same counts after', async () => {
+      await seedItems(['alpha'], { injectedTasks: 2, reRaisedAfterInjection: 1 });
+      await inject(await dispatchRow());
+      await seedReport(['alpha'], new Date(Date.now() + HOUR));
+      const ctx = await reviewStep();
+      const counts = /applied in 3 tasks, re-raised in 2 of them/;
+
+      const before = await promptGuidanceStep.detect(ctx);
+      const formBefore = JSON.stringify(await promptGuidanceStep.form!(ctx, before));
+      expect(formBefore).toMatch(counts);
+      expect(formBefore).toMatch(OUTCOME_RE.re_raised);
+
+      await promptGuidanceStep.apply(ctx, applyArgs(before));
+      const after = await promptGuidanceStep.detect(ctx);
+      const formAfter = JSON.stringify(await promptGuidanceStep.form!(ctx, after));
+      expect(formAfter).toMatch(counts);
+      expect(formAfter).toMatch(OUTCOME_RE.re_raised);
+    });
+
+    it('j: says "1 task" in the singular and words an unheld item as seen again', async () => {
+      await seedItems(['alpha']);
+      await inject(await dispatchRow());
+      await seedReport(['alpha'], new Date(Date.now() + HOUR));
+      const ctx = await reviewStep();
+      const form = JSON.stringify(
+        await promptGuidanceStep.form!(ctx, await promptGuidanceStep.detect(ctx)),
+      );
+      expect(form).toMatch(/applied in 1 task, re-raised in 1 of them/);
+      expect(form).not.toMatch(/applied in 1 tasks/);
+
+      const other = await newTask();
+      await seedReport(['alpha'], new Date(Date.now() - HOUR), other);
+      const otherCtx = await reviewStep(other);
+      const otherForm = JSON.stringify(
+        await promptGuidanceStep.form!(otherCtx, await promptGuidanceStep.detect(otherCtx)),
+      );
+      expect(otherForm).toMatch(OUTCOME_RE.observed);
+    });
+  });
+
+  it('a new item starts with both counters at zero', async () => {
+    await seedItems(['alpha']);
+    const [row] = await items();
+    expect(row!.injectedTasks).toBe(0);
+    expect(row!.reRaisedAfterInjection).toBe(0);
+  });
+});
