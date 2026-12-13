@@ -47,6 +47,11 @@ export function antigravityStdinPrompt(prompt: string): string {
 export class AntigravityAdapter extends BaseCliAdapter {
   readonly providerName = 'antigravity' as const;
   readonly defaultExecutable = 'agy';
+  // autoCompactWindow stays inherited null: checked installer image's agy 1.4.0.
+  // AGY_CLI_AUTO_COMPACT_OVERRIDE appears in the binary, but static inspection of
+  // AutoCompactOverride shows an empty input spec; no working per-run lever was
+  // verified. The 1.5.15 changelog documents token/percentage overrides, which
+  // does not establish support in 1.4.0. The automatic trigger's default is unknown.
   // agy is a full agentic CLI with native subagents, so Haive dispatches a
   // single native invocation (one `agy -p` call with an assembled multi-subagent
   // prompt) rather than sequential emulation. The splitter keeps a sequential

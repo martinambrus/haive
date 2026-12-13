@@ -1,6 +1,6 @@
 # Per-provider auto-compact window
 
-> Status: steps 1-4, 6 and 7 built 2026-12-13 (migration 0258; topic: `docs/architecture/cli-adapters.md`, "Auto-compact window per provider"); step 5 (other CLIs) not started. Planned 2026-12-06 against `main` at `31efb9fb5`.
+> Status: steps 1-4, 6 and 7 built 2026-12-13 (migration 0258; topic: `docs/architecture/cli-adapters.md`, "Auto-compact window per provider"); step 5 done 2026-12-14 (findings recorded, no new lever implemented). Planned 2026-12-06 against `main` at `31efb9fb5`.
 >
 > Owner decisions (2026-12-06): build it now, without first measuring how often runs compact;
 > Haive passes a window ONLY when the user set one on the provider, never a default of its own.
@@ -112,7 +112,7 @@ and `DISABLE_AUTO_COMPACT`.
   binary knows the key and `app-server` takes `-c`. From the rust-v0.165.0 source, with the
   default `total` scope codex uses `min(value, 90% of the model's resolved window)`, the value as is
   when no window is known; recorded in the `codex.ts` comment and the form's codex warning.
-- gemini, amp, grok, antigravity: `null` until checked (Step 5).
+- gemini, amp, grok, antigravity: `null`; Step 5 records the checked versions, units and limitations.
 
 ### 3. Web form
 
@@ -140,13 +140,7 @@ faster, and the terminal precedence note from Decision 5. Inline warnings from D
 
 ### 5. Check the other CLIs (one PR, docs only unless a lever is found)
 
-For gemini, amp, grok and antigravity, on each CLI's pinned version, record: does it compact on its own, what
-is the knob, can it be set for one run (env var or flag) without writing a shared file in the
-auth volume. Gemini's knob is believed to be a fraction in settings.json (`model.compressionThreshold`
-in recent versions, `chatCompression.contextPercentageThreshold` earlier), which is a
-different unit and a shared file; `gemini.ts:56` already notes that Haive has no runtime
-settings.json writer. A CLI whose only lever is a shared file stays `null`; write down the
-reason in the adapter.
+Done 2026-12-14: Gemini 0.6.0 / 0.73.0 use fractional file settings (70% / 50% fallback; a private system-file path is possible), Amp 0.0.1788264042-g14606a defaults to 90% with a percentage file setting that workspace settings can override, and Grok 1.0.94 has the per-run percentage env `GROK_AUTO_COMPACT_THRESHOLD_PERCENT`. Antigravity's checked installer image reports 1.4.0, with no verified working per-run lever or exact default; later 1.5.15 docs describe token/percentage env overrides, so all four remain `null`, with evidence and version limits in the topic's "Auto-compact window per provider" section and adapter comments; no new lever is implemented.
 
 ### 6. Tests
 

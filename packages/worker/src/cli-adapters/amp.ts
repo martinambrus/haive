@@ -6,6 +6,11 @@ import { steeringUserMessageLine } from './steering.js';
 export class AmpAdapter extends BaseCliAdapter {
   readonly providerName = 'amp' as const;
   readonly defaultExecutable = 'amp';
+  // autoCompactWindow stays inherited null: checked 0.0.1788264042-g14606a.
+  // Auto-compaction defaults to 90%; amp.internal.compactionThresholdPercent is
+  // a JSON percentage setting. --settings-file / AMP_SETTINGS_FILE select a file,
+  // which workspace settings can override; no scalar threshold env/flag was found.
+  // Plugin compactionThresholdTokens defines an agent, not a CLI config override.
   readonly supportsSubagents = false;
   // amp reads NDJSON user-messages from stdin under `--stream-json-input` and honours a
   // top-level `steer: true` as "apply at the next interruption point while the agent is
