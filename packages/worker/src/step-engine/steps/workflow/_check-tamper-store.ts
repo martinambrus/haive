@@ -32,6 +32,20 @@ export async function retainTamperPass(
   await tx.execute(
     sql`select pg_advisory_xact_lock(hashtext(${CHECK_TAMPER_EVENT}), hashtext(${taskId}))`,
   );
+  // The immutable P6 after reference outlives the bounded display window. The first
+  // observation and that reference commit together; a later retry is already settled.
+  const [settled] = await tx
+    .select({ id: schema.taskEvents.id })
+    .from(schema.taskEvents)
+    .where(
+      and(
+        eq(schema.taskEvents.taskId, taskId),
+        eq(schema.taskEvents.eventType, 'fix_tests.after'),
+        sql`${schema.taskEvents.payload}->>'invocationId' = ${pass.invocationId}`,
+      ),
+    )
+    .limit(1);
+  if (settled) return;
   const prior = await readHistory(tx, taskId);
   const payload = boundTamperHistory(prior, pass, limits);
   await tx

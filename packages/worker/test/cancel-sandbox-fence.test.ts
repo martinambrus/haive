@@ -209,6 +209,44 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
     ).toEqual([]);
   });
 
+  it('D10: refused finish leaves the tamper journal untouched', async () => {
+    const meta = await seed();
+    await beginFixTestCapture(db, meta);
+    await end(meta.invocationId);
+    await db
+      .update(schema.cliInvocations)
+      .set({ supersededAt: new Date() })
+      .where(eq(schema.cliInvocations.id, meta.invocationId));
+    const before = await loadTamperHistory(db, meta.taskId);
+    await finishFixTestCapture(db, meta.invocationId);
+    expect(await loadTamperHistory(db, meta.taskId)).toEqual(before);
+  });
+
+  it('D10: retried observation after window eviction does not count twice', async () => {
+    const meta = await seed();
+    await beginFixTestCapture(db, meta);
+    await writeFile(join(meta.workspace, 'tests/a.test.ts'), 'test.skip("x", f)');
+    await end(meta.invocationId);
+    await finishFixTestCapture(db, meta.invocationId);
+    const pass = (await loadTamperHistory(db, meta.taskId))!.records[0]!;
+    await db.transaction(async (tx) => {
+      for (let i = 0; i < 3; i++)
+        await retainTamperPass(
+          tx,
+          meta.taskId,
+          { ...pass, invocationId: randomUUID() },
+          { passes: 2 },
+        );
+    });
+    const before = await loadTamperHistory(db, meta.taskId);
+    expect(before!.records.some((r) => r.invocationId === meta.invocationId)).toBe(false);
+    await db.transaction(async (tx) => {
+      await retainTamperPass(tx, meta.taskId, pass, { passes: 2 });
+      await retainTamperPass(tx, meta.taskId, pass, { passes: 2 });
+    });
+    expect(await loadTamperHistory(db, meta.taskId)).toEqual(before);
+  });
+
   it('D4: finish resolves the worktreeRel recorded at begin', async () => {
     const meta = await seed();
     const resolver = vi
@@ -730,12 +768,8 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
     const events = await db.query.taskEvents.findMany({
       where: eq(schema.taskEvents.taskId, meta.taskId),
     });
-    expect(events.map((e) => e.eventType)).toEqual([
-      FIX_TEST_BEFORE,
-      FIX_TEST_AFTER,
-      CHECK_TAMPER_EVENT,
-    ]);
-    expect((await loadTamperHistory(db, meta.taskId))?.records[0]?.state).toBe('unknown');
+    expect(events.map((e) => e.eventType)).toEqual([FIX_TEST_BEFORE, FIX_TEST_AFTER]);
+    expect(await loadTamperHistory(db, meta.taskId)).toBeUndefined();
     expect(events[1]!.payload).toMatchObject({ state: 'not captured', protectedChanged: true });
   });
 

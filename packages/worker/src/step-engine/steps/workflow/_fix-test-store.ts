@@ -382,15 +382,7 @@ async function closeTerminalCapture(db: Database, taskId: string, invocationId: 
       eventType: FIX_TEST_AFTER,
       payload: { ...ref, beforeEventId: before.id, protectedChanged: true },
     });
-    await observeTamperPass(tx, taskId, {
-      invocationId,
-      stepId: refBefore.stepId,
-      round: refBefore.round,
-      pass: refBefore.pass,
-      state: 'unknown',
-      flags: [],
-      omitted: 0,
-    });
+    // Ownership loss may close P6's unavailable endpoint, but cannot publish a P1 pass.
     closed = true;
   });
   if (closed) forget(invocationId);
