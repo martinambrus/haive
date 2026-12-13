@@ -148,6 +148,23 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
     expect((await panel(b)).claims[0]!.overlappingFiles).toEqual([]);
     expect(await events(b)).toHaveLength(1);
   });
+  it('filters a newly configured hotspot on a third claim write, retaining ordinary overlaps', async () => {
+    const a = await task(),
+      b = await task(),
+      c = await task();
+    await claim(a, ['src/generated.ts']);
+    await claim(b, ['src/ordinary.ts']);
+    await db
+      .update(schema.repositories)
+      .set({ claimHotspots: ['src/generated.ts'] })
+      .where(eq(schema.repositories.id, repo));
+    await claim(c, ['src/generated.ts']);
+    expect(await events(c)).toEqual([]);
+    await claim(c, ['src/generated.ts', 'src/ordinary.ts']);
+    expect((await events(c)).map((event) => event.payload)).toEqual([
+      { version: 1, files: ['src/ordinary.ts'], readOnly: true },
+    ]);
+  });
   it('projects another user to paths and component names only; components never emit events', async () => {
     const a = await task(),
       b = await task(foreign);
