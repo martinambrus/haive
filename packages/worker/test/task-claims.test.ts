@@ -1,7 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ git: vi.fn(), refresh: vi.fn(), close: vi.fn() }));
-vi.mock('@haive/shared/task-claims', () => ({ refreshTaskClaim: h.refresh }));
+const h = vi.hoisted(() => ({
+  git: vi.fn(),
+  refresh: vi.fn(),
+  write: vi.fn(),
+  close: vi.fn(),
+  claim: vi.fn(),
+}));
+vi.mock('@haive/shared/task-claims', () => ({
+  refreshTaskClaim: h.refresh,
+  writeTaskClaim: h.write,
+}));
 vi.mock('@haive/shared/fs-safe', () => ({
   openDirNoFollow: async () => ({ fd: 42, close: h.close }),
   relUnder: () => '.haive/worktrees/task',
@@ -11,8 +20,13 @@ vi.mock('../src/step-engine/steps/onboarding/_helpers.js', () => ({
   loadPreviousStepOutput: async () => ({ output: { baseBranch: 'main' } }),
 }));
 import { configService } from '@haive/shared';
-import { CLAIM_GIT_TIMEOUT_MS, refreshClaimActualFiles } from '../src/step-engine/task-claims.js';
-import type { StepContext } from '../src/step-engine/step-definition.js';
+import {
+  CLAIM_GIT_TIMEOUT_MS,
+  refreshClaimActualFiles,
+  recordSprintClaim,
+} from '../src/step-engine/task-claims.js';
+import { TaskCancelledError, type StepContext } from '../src/step-engine/step-definition.js';
+import { StepSupersededError } from '../src/step-engine/step-ownership.js';
 const context = () =>
   ({
     repoPath: '/fixture',
@@ -20,9 +34,11 @@ const context = () =>
     taskId: randomUUID(),
     db: {
       query: {
+        taskClaims: { findFirst: h.claim },
         tasks: {
           findFirst: async () => ({
             type: 'workflow',
+            repositoryId: randomUUID(),
             worktreePath: '/fixture/.haive/worktrees/task',
           }),
         },
@@ -33,8 +49,27 @@ const context = () =>
   }) as unknown as StepContext;
 beforeEach(() => {
   vi.clearAllMocks();
+  h.claim.mockResolvedValue({ taskId: randomUUID() });
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
 });
+
+it.each([new TaskCancelledError(), new StepSupersededError(randomUUID())])(
+  'never falls back after a fence refusal: %s',
+  async (err) => {
+    const ctx = context();
+    h.write.mockRejectedValueOnce(err);
+    const persist = vi.fn();
+    await expect(
+      recordSprintClaim(
+        ctx,
+        { mode: 'single', rationale: '', max_parallel: 1, issues: [], levels: [] },
+        persist,
+      ),
+    ).rejects.toBe(err);
+    expect(persist).not.toHaveBeenCalled();
+    expect(ctx.logger.warn).not.toHaveBeenCalled();
+  },
+);
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -81,4 +116,41 @@ describe('actual-file claim refresh', () => {
     expect(h.git).not.toHaveBeenCalled();
     expect(h.refresh).not.toHaveBeenCalled();
   });
+  it('does no Git read for a workflow task that has never claimed', async () => {
+    h.claim.mockResolvedValue(undefined);
+    await refreshClaimActualFiles(context());
+    expect(h.git).not.toHaveBeenCalled();
+    expect(h.refresh).not.toHaveBeenCalled();
+  });
+  it('propagates a cancellation that aborts the git child before logging', async () => {
+    h.git.mockRejectedValue(new Error('AbortError'));
+    const ctx = context();
+    ctx.throwIfCancelled = () => {
+      throw new TaskCancelledError(ctx.taskId);
+    };
+    await expect(refreshClaimActualFiles(ctx)).rejects.toBeInstanceOf(TaskCancelledError);
+    expect(ctx.logger.warn).not.toHaveBeenCalled();
+  });
 });
+
+it.each(['disabled', 'non-workflow'])(
+  'persists directly with no new transaction or fence when %s',
+  async (mode) => {
+    const ctx = context();
+    const transaction = vi.fn(() => {
+      throw new Error('ordinary planning acquired a new transaction');
+    });
+    ctx.db.transaction = transaction as never;
+    if (mode === 'disabled') vi.mocked(configService.getBoolean).mockResolvedValue(false);
+    else ctx.db.query.tasks.findFirst = vi.fn().mockResolvedValue({ type: 'onboarding' });
+    const persist = vi.fn();
+    await recordSprintClaim(
+      ctx,
+      { mode: 'single', rationale: '', max_parallel: 1, issues: [], levels: [] },
+      persist,
+    );
+    expect(persist).toHaveBeenCalledExactlyOnceWith(ctx.db);
+    expect(transaction).not.toHaveBeenCalled();
+    expect(h.write).not.toHaveBeenCalled();
+  },
+);

@@ -1,5 +1,5 @@
 import { and, eq, isNull } from 'drizzle-orm';
-import { boundedLockWait, LATE_LOCK_WAIT_MS, schema, type DbTx } from '@haive/database';
+import { schema, type DbTx } from '@haive/database';
 import { CONFIG_KEYS, configService, type SprintPlan } from '@haive/shared';
 import { refreshTaskClaim, writeTaskClaim } from '@haive/shared/task-claims';
 import { openDirNoFollow, relUnder } from '@haive/shared/fs-safe';
@@ -43,62 +43,73 @@ async function guardClaimWrite(ctx: StepContext, tx: DbTx): Promise<void> {
   if (!task) throw new StepSupersededError(ctx.taskStepId);
 }
 
-/** The plan and its claim commit together. Off keeps the ordinary planning behavior. */
+/** Plan and claim commit together when observation succeeds; a rolled-back observation
+ * falls back to one fenced plan commit. Inactive claims retain the original persist path. */
 export async function recordSprintClaim(
   ctx: StepContext,
   plan: SprintPlan,
   persist: (db: StepContext['db']) => Promise<void>,
 ): Promise<void> {
-  const persistOnly = () =>
-    ctx.db.transaction((tx) =>
-      boundedLockWait(
-        tx,
-        async () => {
-          // DAG rows precede the owned step/task fence, matching Retry's lock order.
-          // A refused fence rolls the plan writes back with the observation.
-          await persist(tx as unknown as StepContext['db']);
-          await guardClaimWrite(ctx, tx);
-        },
-        LATE_LOCK_WAIT_MS,
-      ),
-    );
-  if (!(await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true))) {
-    await persistOnly();
-    return;
+  const observationFailed = (err: unknown) => {
+    if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
+    ctx.throwIfCancelled();
+    ctx.logger.warn({ err }, 'cross-task claim failed; retaining sprint plan');
+  };
+  let task;
+  try {
+    if (await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true)) {
+      task = await ctx.db.query.tasks.findFirst({
+        where: eq(schema.tasks.id, ctx.taskId),
+        columns: { type: true, repositoryId: true },
+      });
+    }
+  } catch (err) {
+    observationFailed(err);
   }
-  const task = await ctx.db.query.tasks.findFirst({
-    where: eq(schema.tasks.id, ctx.taskId),
-    columns: { type: true, repositoryId: true },
-  });
   if (task?.type !== 'workflow' || !task.repositoryId) {
-    await persistOnly();
+    await persist(ctx.db);
     return;
   }
-  const spec = await loadPreviousStepOutput(ctx.db, ctx.taskId, '04-phase-0b-pre-planning');
-  const named =
-    (spec?.output as { affectedComponents?: { named?: { id: string }[] } } | null)
-      ?.affectedComponents?.named ?? [];
   let persisted = false;
-  await writeTaskClaim(
-    ctx.db,
-    {
-      taskId: ctx.taskId,
-      expectedFiles:
-        plan.mode === 'single'
-          ? (plan.estimated_files ?? [])
-          : plan.issues.flatMap((issue) => issue.estimated_files),
-      componentIds: named.map((n) => n.id),
-    },
-    async (tx) => {
-      // DAG rows precede the owned step/task fence, matching Retry's lock order.
-      // A refused fence rolls the plan writes back with the observation.
+  let planningFailed = false;
+  const persistFenced = async (tx: DbTx) => {
+    try {
       await persist(tx as unknown as StepContext['db']);
-      await guardClaimWrite(ctx, tx);
-      persisted = true;
-    },
-  );
+    } catch (err) {
+      planningFailed = true;
+      throw err;
+    }
+    // DAG rows precede the owned step/task fence, matching Retry's lock order.
+    await guardClaimWrite(ctx, tx);
+    persisted = true;
+  };
+  try {
+    const spec = await loadPreviousStepOutput(ctx.db, ctx.taskId, '04-phase-0b-pre-planning');
+    const named =
+      (spec?.output as { affectedComponents?: { named?: { id: string }[] } } | null)
+        ?.affectedComponents?.named ?? [];
+    await writeTaskClaim(
+      ctx.db,
+      {
+        taskId: ctx.taskId,
+        expectedFiles:
+          plan.mode === 'single'
+            ? (plan.estimated_files ?? [])
+            : plan.issues.flatMap((issue) => issue.estimated_files),
+        componentIds: named.map((n) => n.id),
+      },
+      persistFenced,
+    );
+  } catch (err) {
+    // writeTaskClaim has fully rolled back, including any planning callback writes.
+    // Do not mistake a genuine planning error for an optional observation failure.
+    if (planningFailed) throw err;
+    observationFailed(err);
+    persisted = false;
+  }
   // A disable or repository/task change between admission reads must not silently skip planning.
-  if (!persisted) await persistOnly();
+  // The fallback has no observation lock timeout; ownership refusals still roll it back.
+  if (!persisted) await ctx.db.transaction(persistFenced);
 }
 
 /** Best-effort host observation; a failed read leaves both cached files and their timestamp intact. */
@@ -114,6 +125,11 @@ export async function refreshClaimActualFiles(
       columns: { type: true, worktreePath: true },
     });
     if (task?.type !== 'workflow') return;
+    const claim = await ctx.db.query.taskClaims.findFirst({
+      where: eq(schema.taskClaims.taskId, ctx.taskId),
+      columns: { taskId: true },
+    });
+    if (!claim) return;
     const workspace = task.worktreePath ?? ctx.workspacePath;
     const prefix = relUnder(ctx.repoPath, workspace);
     if (!prefix) throw new Error('Claim worktree unavailable');
@@ -156,6 +172,7 @@ export async function refreshClaimActualFiles(
     await refreshTaskClaim(ctx.db, ctx.taskId, files, new Date(), (tx) => guardClaimWrite(ctx, tx));
   } catch (err) {
     if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
+    ctx.throwIfCancelled();
     ctx.logger.warn({ err }, 'cross-task actual-file refresh failed; retaining previous cache');
   }
 }
