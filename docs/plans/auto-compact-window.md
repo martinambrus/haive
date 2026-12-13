@@ -140,7 +140,7 @@ faster, and the terminal precedence note from Decision 5. Inline warnings from D
 
 ### 5. Check the other CLIs (one PR, docs only unless a lever is found)
 
-Done 2026-12-14: Gemini 0.6.0 / 0.73.0 use fractional file settings (70% / 50% fallback; a private system-file path is possible), Amp 0.0.1788264042-g14606a defaults to 90% with a percentage file setting that workspace settings can override, and Grok 1.0.94 has the per-run percentage env `GROK_AUTO_COMPACT_THRESHOLD_PERCENT`. Antigravity's checked installer image reports 1.4.0, with no verified working per-run lever or exact default; later 1.5.15 docs describe token/percentage env overrides, so all four remain `null`, with evidence and version limits in the topic's "Auto-compact window per provider" section and adapter comments; no new lever is implemented.
+Done 2026-12-14: Gemini 0.6.0 / 0.73.0 use fractional file settings (70% / 50% fallback; a private system-file path is possible), Amp 0.0.1788264042-g14606a defaults to 90% with a percentage file setting that workspace settings can override, and Grok 1.0.94 has the per-run percentage env `GROK_AUTO_COMPACT_THRESHOLD_PERCENT`. Antigravity's checked installer image reports 1.4.0, with no verified working per-run lever or exact default; the 1.5.15 changelog adds customizable thresholds (env name and units not verified), so all four remain `null`, with evidence and version limits in the topic's "Auto-compact window per provider" section and adapter comments; no new lever is implemented.
 
 ### 6. Tests
 

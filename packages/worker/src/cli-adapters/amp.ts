@@ -8,8 +8,10 @@ export class AmpAdapter extends BaseCliAdapter {
   readonly defaultExecutable = 'amp';
   // autoCompactWindow stays inherited null: checked 0.0.1788264042-g14606a.
   // Auto-compaction defaults to 90%; amp.internal.compactionThresholdPercent is
-  // a JSON percentage setting. --settings-file / AMP_SETTINGS_FILE select a file,
-  // which workspace settings can override; no scalar threshold env/flag was found.
+  // a JSON percentage setting. No scalar threshold env/flag was found. Haive already
+  // passes --settings-file /etc/haive-amp-settings.json (its reject rules, built in the
+  // sandbox Dockerfile), so a per-run threshold file would have to replace or merge it,
+  // and workspace settings can override a custom user file anyway.
   // Plugin compactionThresholdTokens defines an agent, not a CLI config override.
   readonly supportsSubagents = false;
   // amp reads NDJSON user-messages from stdin under `--stream-json-input` and honours a
