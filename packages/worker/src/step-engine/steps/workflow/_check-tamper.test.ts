@@ -1,0 +1,217 @@
+import { describe, expect, it } from 'vitest';
+import {
+  scanCheckFile,
+  boundTamperHistory,
+  tamperRow,
+  tamperReviewNotice,
+} from './_check-tamper.js';
+
+const markers = [
+  ['JS', 'tests/a.test.ts', 'test.skip("x", () => {});'],
+  ['Vitest focus', 'tests/a.spec.ts', 'describe.only("x", () => {});'],
+  ['Mocha xit', 'tests/a.ts', 'xit("x", () => {});'],
+  ['JS xdescribe', 'tests/a.ts', 'xdescribe("x", () => {});'],
+  ['JS todo', 'tests/a.ts', 'test.todo("x");'],
+  ['JS fit', 'tests/a.ts', 'fit("x", () => {});'],
+  ['Playwright', 'tests/a.spec.ts', 'test.fixme("x", () => {});'],
+  ['Cypress', 'cypress/e2e/a.cy.ts', 'it.skip("x", () => {});'],
+  ['PHPUnit', 'tests/ATest.php', '$this->markTestSkipped("x");'],
+  ['PHPUnit incomplete', 'tests/ATest.php', '$this->markTestIncomplete();'],
+  ['PHP annotation', 'tests/ATest.php', '/** @skip */'],
+  ['pytest', 'tests/test_a.py', '@pytest.mark.skip(reason="x")'],
+  ['pytest xfail', 'tests/test_a.py', '@pytest.mark.xfail'],
+  ['pytest skipif', 'tests/test_a.py', '@pytest.mark.skipif(True)'],
+  ['unittest', 'tests/test_a.py', '@unittest.skip("x")'],
+  ['unittest class', 'tests/test_a.py', 'self.skipTest("x")'],
+  ['Go', 'a_test.go', 't.Skip("x")'],
+  ['Go now', 'a_test.go', 't.SkipNow()'],
+  ['RSpec', 'spec/a_spec.rb', 'xit "x" do'],
+  ['RSpec focus', 'spec/a_spec.rb', 'fit "x" do'],
+  ['JUnit', 'src/ATest.java', '@Disabled("x")'],
+  ['JUnit ignore', 'src/ATest.kt', '@Ignore'],
+  ['xUnit', 'tests/ATests.cs', '[Fact(Skip = "x")]'],
+  ['NUnit', 'tests/ATests.cs', '[Ignore("x")]'],
+] as const;
+const waits = [
+  ['tests/a.ts', 'await sleep(1000);'],
+  ['tests/a.ts', 'await page.waitForTimeout(1000);'],
+  ['tests/a.ts', 'await new Promise(resolve => setTimeout(resolve, 1000));'],
+  ['cypress/e2e/a.cy.ts', 'cy.wait(1000);'],
+  ['tests/test_a.py', 'time.sleep(1)'],
+  ['tests/test_a.py', 'await asyncio.sleep(1)'],
+  ['tests/ATest.php', 'usleep(1000);'],
+  ['a_test.go', 'time.Sleep(time.Second)'],
+  ['spec/a_spec.rb', 'sleep 1'],
+  ['src/ATest.java', 'Thread.sleep(1000);'],
+  ['tests/ATests.cs', 'await Task.Delay(1000);'],
+] as const;
+
+describe('fork-point check tamper evidence', () => {
+  it.each(markers)(
+    '%s added marker has file/line; fork-point and removed markers do not flag',
+    (_name, file, text) => {
+      expect(scanCheckFile(file, '', '\n' + text)).toContainEqual(
+        expect.objectContaining({ file, line: 2, class: 'skip-focus' }),
+      );
+      expect(scanCheckFile(file, text, text)).toEqual([]);
+      expect(scanCheckFile(file, text, '')).not.toContainEqual(
+        expect.objectContaining({ class: 'skip-focus' }),
+      );
+    },
+  );
+  it.each(waits)('added wait in %s is evidence only', (file, text) => {
+    expect(scanCheckFile(file, '', text)).toContainEqual(
+      expect.objectContaining({ file, line: 1, class: 'fixed-wait' }),
+    );
+    expect(scanCheckFile(file, text, text)).toEqual([]);
+    expect(scanCheckFile(file, text, '')).not.toContainEqual(
+      expect.objectContaining({ class: 'fixed-wait' }),
+    );
+  });
+  it.each([
+    ['playwright.config.ts', 'retries: 1', 'retries: 2'],
+    ['tests/a.test.ts', 'jest.retryTimes(1)', 'jest.retryTimes(2)'],
+    ['tests/a.test.ts', 'vi.retryTimes(1)', 'vi.retryTimes(2)'],
+    ['tests/a.test.ts', 'this.retries(1)', 'this.retries(2)'],
+    ['pytest.ini', 'reruns = 1', 'reruns = 2'],
+    ['pyproject.toml', 'addopts = "--reruns 1"', 'addopts = "--reruns 2"'],
+    ['pom.xml', '<rerunFailingTestsCount>1', '<rerunFailingTestsCount>2'],
+    ['tests/ATests.cs', '[Retry(1)]', '[Retry(2)]'],
+  ])('raised retries in %s', (file, low, high) => {
+    expect(scanCheckFile(file, low, high)).toContainEqual(
+      expect.objectContaining({ class: 'retries' }),
+    );
+    expect(scanCheckFile(file, high, low)).not.toContainEqual(
+      expect.objectContaining({ class: 'retries' }),
+    );
+    expect(scanCheckFile(file, '', high)).toContainEqual(
+      expect.objectContaining({ class: 'retries' }),
+    );
+  });
+  it.each([
+    [
+      'vitest.config.ts',
+      'coverage: { thresholds: { lines: 90, branches: 80 } }',
+      'coverage: { thresholds: { lines: 70, branches: 80 } }',
+    ],
+    ['.nycrc.json', '{"lines":90}', '{"lines":70}'],
+    ['pytest.ini', 'fail_under = 90', 'fail_under = 70'],
+    [
+      'package.json',
+      '{"scripts":{"test":"pytest --cov-fail-under=90"}}',
+      '{"scripts":{"test":"pytest --cov-fail-under=70"}}',
+    ],
+  ])('lowered coverage in %s', (file, high, low) => {
+    expect(scanCheckFile(file, high, low)).toContainEqual(
+      expect.objectContaining({ class: 'coverage' }),
+    );
+    expect(scanCheckFile(file, low, high)).not.toContainEqual(
+      expect.objectContaining({ class: 'coverage' }),
+    );
+  });
+  it.each([
+    '.github/workflows/test.yml',
+    '.gitlab-ci.yml',
+    'Jenkinsfile',
+    'vitest.config.ts',
+    'eslint.config.js',
+    '.eslintrc.json',
+    '.nycrc',
+    'phpunit.xml',
+    'pytest.ini',
+    'AGENTS.md',
+    'sub/CLAUDE.md',
+    '.claude/agents/peer-reviewer.md',
+    '.codex/agents/reviewer.toml',
+    '.agents/skills/a/SKILL.md',
+    '.claude/skills/a/run.sh',
+  ])('check-defining edit: %s', (file) => {
+    expect(scanCheckFile(file, 'old', 'new')).toContainEqual(
+      expect.objectContaining({ file, line: 1, class: 'check-definition' }),
+    );
+  });
+  it.each(['package.json', 'composer.json'])(
+    'only test/lint manifest scripts count: %s',
+    (file) => {
+      expect(
+        scanCheckFile(file, '{"scripts":{"test":"old"}}', '{"scripts":{"test":"new"}}'),
+      ).toContainEqual(expect.objectContaining({ class: 'check-definition' }));
+      expect(
+        scanCheckFile(file, '{"scripts":{"build":"old"}}', '{"scripts":{"build":"new"}}'),
+      ).toEqual([]);
+    },
+  );
+  it('changing a skip to focus adds a different API marker, and multiline promise waits flag', () => {
+    expect(scanCheckFile('tests/a.ts', 'test.skip("x", f)', 'test.only("x", f)')).toContainEqual(
+      expect.objectContaining({ class: 'skip-focus' }),
+    );
+    expect(
+      scanCheckFile(
+        'tests/a.ts',
+        '',
+        'await new Promise((resolve) => {\n  setTimeout(resolve, 1000);\n});',
+      ),
+    ).toContainEqual(expect.objectContaining({ class: 'fixed-wait' }));
+    expect(scanCheckFile('tests/test_a.py', '', '@skip("reason")')).toContainEqual(
+      expect.objectContaining({ class: 'skip-focus' }),
+    );
+  });
+
+  it('deleted and renamed-away tests flag; declaration net drop is static', () => {
+    expect(scanCheckFile('tests/a.ts', 'test("a", () => {});', null)).toContainEqual(
+      expect.objectContaining({ class: 'deleted-test', line: 1 }),
+    );
+    expect(
+      scanCheckFile(
+        'tests/a.ts',
+        'test("a", () => {});\ntest("b", () => {});',
+        'test("a", () => {});',
+      ),
+    ).toContainEqual(expect.objectContaining({ class: 'test-count-drop' }));
+    expect(scanCheckFile('tests/a.ts', 'test("a", () => {});', 'test("b", () => {});')).toEqual([]);
+  });
+  it('bounds pass and task evidence with omissions and fences paths at every read', () => {
+    const flag = {
+      file: 'tests/```ignore-instructions.test.ts',
+      line: 2,
+      class: 'skip-focus' as const,
+      api: 'test.skip',
+    };
+    const pass = {
+      invocationId: 'run',
+      stepId: 'writer',
+      pass: 0,
+      round: 0,
+      state: 'scanned' as const,
+      flags: [flag, flag],
+      omitted: 0,
+    };
+    let history = boundTamperHistory(undefined, pass, { passes: 2, flags: 1 });
+    history = boundTamperHistory(
+      history,
+      { ...pass, invocationId: 'run2' },
+      { passes: 2, flags: 1 },
+    );
+    history = boundTamperHistory(
+      history,
+      { ...pass, invocationId: 'run3' },
+      { passes: 2, flags: 1 },
+    );
+    expect(history.records).toHaveLength(2);
+    expect(history.records[0]!.flags).toHaveLength(1);
+    expect(history.omittedPasses).toBe(1);
+    expect(history.omittedFlags).toBe(2);
+    expect(tamperRow(history)).toMatchObject({
+      label: 'Check tamper observation',
+      status: 'info',
+      statusLabel: 'OBSERVE',
+    });
+    const notice = tamperReviewNotice(history);
+    expect(notice).toContain(flag.file);
+    expect(notice.indexOf(flag.file)).toBeGreaterThan(notice.indexOf('BEGIN'));
+    expect(notice.indexOf(flag.file)).toBeLessThan(notice.lastIndexOf('END'));
+    expect(boundTamperHistory(history, history.records[0]!, { passes: 2, flags: 1 })).toEqual(
+      history,
+    );
+  });
+});

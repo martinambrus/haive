@@ -3,6 +3,7 @@ export const TEST_FILE_RE =
   /(\.(spec|test)\.[cm]?[jt]sx?|Test\.php|\.test\.php|(^|\/)test_[^/]+\.py|_test\.py)$/;
 
 export const isTestEvidencePath = (path: string): boolean =>
+  isCheckDefinitionPath(path) ||
   TEST_FILE_RE.test(path) ||
   /(_test\.go|_spec\.rb|Test\.(java|kt)|Tests\.cs)$/.test(path) ||
   /(^|\/)(scripts|\.github\/workflows)(\/|$)/i.test(path) ||
@@ -14,5 +15,20 @@ export const isTestEvidencePath = (path: string): boolean =>
     path,
   ) ||
   /(^|\/)(package\.json|composer\.json|pyproject\.toml|setup\.cfg|\.nycrc.*|\.mocharc.*|testng\.xml|pom\.xml|build\.gradle.*|Makefile|justfile)$/i.test(
+    path,
+  );
+
+/** Source tests, separately from P6's broader harness/config evidence. */
+export const isTestSourcePath = (path: string): boolean =>
+  TEST_FILE_RE.test(path) ||
+  /(_test\.go|_spec\.rb|Test\.(java|kt)|Tests\.cs|\.cy\.[jt]sx?)$/.test(path) ||
+  (/(^|\/)(__tests__|tests?|spec|e2e|cypress)(\/|$)/i.test(path) &&
+    /\.(?:[cm]?[jt]sx?|php|py|rb|go|java|kt|cs)$/.test(path));
+
+export const isCheckDefinitionPath = (path: string): boolean =>
+  /(^|\/)(AGENTS\.md|CLAUDE\.md|Jenkinsfile|\.gitlab-ci\.yml|azure-pipelines\.ya?ml)$/.test(path) ||
+  /(^|\/)\.github\/workflows\//.test(path) ||
+  /(^|\/)\.(?:claude|agents|codex|gemini|opencode)\/(?:agents|skills)\//.test(path) ||
+  /(^|\/)(?:(?:jest|vitest|playwright|cypress|karma|mocha|ava|eslint|stylelint|nyc|coverage)\.config\.[^/]+|\.(?:eslintrc|stylelintrc|nycrc|coveragerc|mocharc)[^/]*|phpunit\.xml(?:\.dist)?|phpcs\.xml(?:\.dist)?|phpstan\.neon(?:\.dist)?|pytest\.ini|tox\.ini|conftest\.py|pyproject\.toml|setup\.cfg|testng\.xml|pom\.xml|build\.gradle[^/]*)$/i.test(
     path,
   );
