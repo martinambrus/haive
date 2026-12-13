@@ -1,3 +1,4 @@
+import { refreshClaimActualFiles } from '../../task-claims.js';
 import { CHECK_RESULT_INPUTS } from '@haive/shared/step-ports';
 import { pendingInsightApproval } from '../../../queues/insight-gate3-return.js';
 import { changeInsightPage, insightPageOffset, insightPageField } from './_insight-page.js';
@@ -592,6 +593,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
   },
 
   async apply(ctx, args): Promise<CommitGateApply> {
+    await refreshClaimActualFiles(ctx);
     if (await pendingInsightApproval(ctx.db, ctx.taskId))
       return {
         committed: false,

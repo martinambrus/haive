@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { activityEvents } from './activity-events';
 
 describe('Activity events', () => {
+  it('hides read-only claim observations from the human feed', () => {
+    expect(
+      activityEvents([{ eventType: 'task.claim_overlap_observed' }, { eventType: 'task.started' }]),
+    ).toEqual([{ eventType: 'task.started' }]);
+  });
   it('hides reconcile measurements and insight journals while retaining user actions and unknown event types', () => {
     const events = [
       { eventType: 'learning.accepted' },

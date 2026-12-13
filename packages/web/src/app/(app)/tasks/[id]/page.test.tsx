@@ -190,6 +190,8 @@ async function fakeFetch(input: unknown, init?: { body?: string; method?: string
     net.attachmentFetches.push(path);
     return { ok: true, status: 200, json: async () => ({ attachments: [] }) };
   }
+  if (path === '/tasks/t1/claims' || path === '/tasks/t2/claims')
+    return { ok: true, status: 200, json: async () => ({ claims: [] }) };
   if (path === '/tasks/t1/integrations' || path === '/tasks/t2/integrations')
     return {
       ok: true,

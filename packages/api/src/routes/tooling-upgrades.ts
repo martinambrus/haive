@@ -1,3 +1,4 @@
+import { claimHotspotsSchema } from '@haive/shared/task-claim-paths';
 import { isDeepStrictEqual } from 'node:util';
 import { UserPostgresDsnError } from '@haive/shared/egress';
 import { Hono } from 'hono';
@@ -496,6 +497,7 @@ toolingUpgradeRoutes.get('/:id/tooling-config', async (c) => {
       lspServers: true,
       lspServerVersions: true,
       chromeDevtoolsMcpVersion: true,
+      claimHotspots: true,
       secretMaskEnabled: true,
       secretMaskAllow: true,
       secretMaskDenyExtend: true,
@@ -564,6 +566,7 @@ toolingUpgradeRoutes.get('/:id/tooling-config', async (c) => {
     browserTesting: !!deps.browserTesting,
     lspServers: repo.lspServers ?? deps.lspServers ?? [],
     lspServerVersions: repo.lspServerVersions ?? {},
+    claimHotspots: repo.claimHotspots ?? [],
     secretMaskEnabled: repo.secretMaskEnabled,
     secretMaskAllow: repo.secretMaskAllow ?? [],
     secretMaskDenyExtend: repo.secretMaskDenyExtend ?? [],
@@ -745,6 +748,7 @@ const toolingPatchBodySchema = z.looseObject({
   lspServers: z.array(z.string()).optional(),
   lspServerVersions: z.record(z.string(), z.string().nullable()).optional(),
   chromeDevtoolsMcpVersion: z.string().nullable().optional(),
+  claimHotspots: claimHotspotsSchema.optional(),
   secretMaskEnabled: z.boolean().optional(),
   secretMaskAllow: z.array(z.string()).optional(),
   secretMaskDenyExtend: z.array(z.string()).optional(),
@@ -920,6 +924,7 @@ toolingUpgradeRoutes.patch('/:id/tooling', async (c) => {
       }
       updates.lspServerVersions = clean;
     }
+    if (body.claimHotspots !== undefined) updates.claimHotspots = body.claimHotspots;
     if (typeof body.secretMaskEnabled === 'boolean') {
       updates.secretMaskEnabled = body.secretMaskEnabled;
     }

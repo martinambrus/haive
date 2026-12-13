@@ -38,6 +38,11 @@ export type DagIssue = z.infer<typeof dagIssueSchema>;
  * the live fan-out by min(max_parallel, the admin MAX_PARALLEL_AGENTS cap).
  */
 export const sprintPlanSchema = z.object({
+  estimated_files: z
+    .array(z.unknown())
+    .transform((files) => files.filter((file): file is string => typeof file === 'string'))
+    .optional()
+    .catch(undefined),
   mode: z.enum(['single', 'dag']),
   rationale: z.string().default(''),
   max_parallel: z.number().int().min(1).default(1),

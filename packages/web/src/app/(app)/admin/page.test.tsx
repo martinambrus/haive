@@ -31,6 +31,9 @@ vi.mock('next/link', async () => {
       createElement('a', { href }, children as never),
   };
 });
+vi.mock('@/components/markdown/markdown-view', () => ({
+  MarkdownView: ({ body }: { body: string }) => <p>{body}</p>,
+}));
 vi.mock('@/lib/use-page-title', () => ({ usePageTitle: () => {} }));
 
 const CUSTOM_TOOLS_PATH = '/admin/config/custom-tools';
@@ -63,6 +66,7 @@ const GETS: Record<string, unknown> = {
   '/admin/config/cli-soft-timeout': { enabled: true, percent: 80 },
   '/admin/config/cli-timeout-ladder': { baseMinutes: 30, ladder: '30,60', rungs: [30, 60] },
   '/admin/config/ide': on,
+  '/admin/config/cross-task-claims': on,
   '/admin/config/plan-canvas': on,
   '/admin/config/task-types': { customEnabled: false, moduleEnabled: false },
   '/admin/config/registration-mode': { mode: 'open' },

@@ -8,6 +8,7 @@ export function activityEvents<T extends { eventType: string }>(events: readonly
       event.eventType !== 'guidance.recurred' &&
       event.eventType !== 'insight.batch' &&
       event.eventType !== 'insight.page' &&
-      event.eventType !== 'task.markdown_report',
+      event.eventType !== 'task.markdown_report' &&
+      event.eventType !== 'task.claim_overlap_observed',
   );
 }

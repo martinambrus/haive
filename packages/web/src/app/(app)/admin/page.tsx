@@ -1,4 +1,6 @@
 'use client';
+
+import { MarkdownView } from '@/components/markdown/markdown-view';
 import { LinkButton } from '@/components/ui';
 import { AdminMailCard } from '@/components/admin-mail-card';
 
@@ -228,6 +230,8 @@ function AdminPageInner() {
   const [savingUsageAlert, setSavingUsageAlert] = useState(false);
   const [ideEnabled, setIdeEnabled] = useState<boolean | null>(null);
   const [savingIde, setSavingIde] = useState(false);
+  const [claimsEnabled, setClaimsEnabled] = useState<boolean | null>(null);
+  const [savingClaims, setSavingClaims] = useState(false);
   const [planCanvasEnabled, setPlanCanvasEnabled] = useState<boolean | null>(null);
   const [registrationMode, setRegistrationMode] = useState<RegistrationMode | null>(null);
   const [savingRegistrationMode, setSavingRegistrationMode] = useState(false);
@@ -325,6 +329,7 @@ function AdminPageInner() {
         softTimeoutData,
         timeoutLadderData,
         ideData,
+        claimsData,
         planCanvasData,
         taskTypesData,
         registrationModeData,
@@ -372,6 +377,7 @@ function AdminPageInner() {
           '/admin/config/cli-timeout-ladder',
         ),
         api.get<{ enabled: boolean }>('/admin/config/ide'),
+        api.get<{ enabled: boolean }>('/admin/config/cross-task-claims'),
         api.get<{ enabled: boolean }>('/admin/config/plan-canvas'),
         api.get<{ customEnabled: boolean; moduleEnabled: boolean }>('/admin/config/task-types'),
         api.get<{ mode: RegistrationMode }>('/admin/config/registration-mode'),
@@ -432,6 +438,7 @@ function AdminPageInner() {
       setTimeoutLadderInput(timeoutLadderData.ladder);
       setTimeoutRungs(timeoutLadderData.rungs);
       setIdeEnabled(ideData.enabled);
+      setClaimsEnabled(claimsData.enabled);
       setPlanCanvasEnabled(planCanvasData.enabled);
       setTaskTypes(taskTypesData);
       setRegistrationMode(registrationModeData.mode);
@@ -1049,6 +1056,20 @@ function AdminPageInner() {
       setError((err as Error).message ?? 'Failed to update editor switch');
     } finally {
       setSavingIde(false);
+    }
+  }
+
+  async function setClaims(next: boolean) {
+    setSavingClaims(true);
+    try {
+      const result = await api.put<{ enabled: boolean }>('/admin/config/cross-task-claims', {
+        enabled: next,
+      });
+      setClaimsEnabled(result.enabled);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Failed to save claims setting');
+    } finally {
+      setSavingClaims(false);
     }
   }
 
@@ -2641,6 +2662,24 @@ function AdminPageInner() {
               {savingPrivateAllowlist ? 'Saving...' : 'Save'}
             </Button>
           </div>
+        </Card>
+      )}
+
+      {tab === 'workflow' && claimsEnabled !== null && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Cross-task claims</CardTitle>
+          </CardHeader>
+          <MarkdownView body="Observe overlapping files and shared components across workflow tasks. Enabled by default. Disabling stops claim writes, refreshes and overlap events, and hides the task panel. Tasks continue normally. Changes take effect within about 30 seconds." />
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={claimsEnabled}
+              disabled={savingClaims}
+              onChange={(e) => void setClaims(e.target.checked)}
+            />
+            {claimsEnabled ? 'Enabled' : 'Disabled'}
+          </label>
         </Card>
       )}
 
