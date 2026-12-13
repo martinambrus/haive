@@ -13,6 +13,7 @@ import { scanCheckFile, TAMPER_PASS_FLAGS, type TamperPass } from './_check-tamp
 
 export const TAMPER_SCAN_FILES = 1000;
 export const TAMPER_SCAN_BYTES = 16 * 1024 * 1024;
+export const TAMPER_SCAN_DEADLINE_MS = 20_000;
 export const TAMPER_GIT_TIMEOUT_MS = 10_000;
 
 /** Git enumerates both rename endpoints (--no-renames) and committed DAG changes; P6's held
@@ -23,14 +24,31 @@ export async function scanCheckTamper(
   forkPoint: string | null | undefined,
   image: TestImage,
   policy?: SecretMaskPolicy,
-  limits: { files?: number; bytes?: number; flags?: number; gitTimeoutMs?: number } = {},
-): Promise<Pick<TamperPass, 'state' | 'flags' | 'omitted' | 'unavailable' | 'forkPoint'>> {
-  const result: Pick<TamperPass, 'state' | 'flags' | 'omitted' | 'unavailable' | 'forkPoint'> = {
+  limits: {
+    files?: number;
+    bytes?: number;
+    flags?: number;
+    gitTimeoutMs?: number;
+    deadlineMs?: number;
+  } = {},
+): Promise<
+  Pick<TamperPass, 'state' | 'flags' | 'omitted' | 'unavailable' | 'forkPoint' | 'reason'>
+> {
+  const result: Pick<
+    TamperPass,
+    'state' | 'flags' | 'omitted' | 'unavailable' | 'forkPoint' | 'reason'
+  > = {
     state: 'unknown',
     flags: [],
     omitted: 0,
     unavailable: 0,
   };
+  const deadlineMs = limits.deadlineMs ?? TAMPER_SCAN_DEADLINE_MS;
+  const deadline = performance.now() + Math.max(0, deadlineMs);
+  const remaining = () => Math.max(0, Math.ceil(deadline - performance.now()));
+  const unknown = (reason: string) => ({ ...result, state: 'unknown' as const, flags: [], reason });
+  const timedOut = () => unknown(`Scan deadline exceeded (${deadlineMs} ms).`);
+  if (!remaining()) return timedOut();
   if (
     !workspace ||
     !forkPoint ||
@@ -41,12 +59,15 @@ export async function scanCheckTamper(
   result.forkPoint = forkPoint;
   const run = (args: string[]) =>
     gitRun(workspace, ['--no-optional-locks', ...args], undefined, {
-      timeout: limits.gitTimeoutMs ?? TAMPER_GIT_TIMEOUT_MS,
+      timeout: Math.max(1, Math.min(remaining(), limits.gitTimeoutMs ?? TAMPER_GIT_TIMEOUT_MS)),
       maxBuffer: TAMPER_SCAN_BYTES,
     });
   const changed = await run(['diff', '--name-status', '-z', '--no-renames', forkPoint, '--']);
+  if (!remaining()) return timedOut();
   const untracked = await run(['ls-files', '--others', '--exclude-standard', '-z']);
-  if (changed.code !== 0 || untracked.code !== 0) return result;
+  if (!remaining()) return timedOut();
+  if (changed.code !== 0 || untracked.code !== 0)
+    return unknown('Git change enumeration unavailable.');
   const changedPaths: string[] = [];
   const deleted = new Set<string>();
   const entries = changed.stdout.split('\0');
@@ -71,8 +92,17 @@ export async function scanCheckTamper(
     return valid;
   });
   if (!safe.length) return { ...result, state: 'scanned' };
-  const listing = await run(['ls-tree', '-r', '-z', '-l', forkPoint]);
-  if (listing.code !== 0) return result;
+  const listing = await run([
+    'ls-tree',
+    '-r',
+    '-z',
+    '-l',
+    forkPoint,
+    '--',
+    ...safe.map((p) => `:(literal)${p}`),
+  ]);
+  if (!remaining()) return timedOut();
+  if (listing.code !== 0) return unknown('Git fork tree unavailable.');
   const wanted = new Set(safe);
   const base = new Map<string, { oid: string; size: number; mode: string }>();
   for (const row of listing.stdout.split('\0')) {
@@ -89,7 +119,9 @@ export async function scanCheckTamper(
       else result.omitted++;
     }
   };
+  const readable: string[] = [];
   for (const path of safe) {
+    if (!remaining()) return timedOut();
     const a = base.get(path),
       b = after.get(path);
     if (
@@ -109,7 +141,26 @@ export async function scanCheckTamper(
       );
       continue;
     }
-    const old = a ? (await readGitBlobs(workspace, [a], bytes)).get(a.oid) : null;
+    bytes -= (a?.size ?? 0) + (b?.size ?? 0);
+    readable.push(path);
+  }
+  let blobs: Map<string, Buffer>;
+  try {
+    blobs = await readGitBlobs(
+      workspace,
+      readable.flatMap((p) => (base.has(p) ? [base.get(p)!] : [])),
+      limits.bytes ?? TAMPER_SCAN_BYTES,
+      { timeout: Math.max(1, remaining()) },
+    );
+  } catch {
+    return remaining() ? unknown('Git blob batch unavailable.') : timedOut();
+  }
+  if (!remaining()) return timedOut();
+  for (const path of readable) {
+    if (!remaining()) return timedOut();
+    const a = base.get(path),
+      b = after.get(path);
+    const old = a ? blobs.get(a.oid) : null;
     const next = b ? Buffer.from(b.base64!, 'base64') : null;
     if (
       (a && !old) ||
@@ -119,8 +170,7 @@ export async function scanCheckTamper(
       result.unavailable!++;
       continue;
     }
-    bytes -= (old?.length ?? 0) + (next?.length ?? 0);
     emit(scanCheckFile(path, old?.toString() ?? null, next?.toString() ?? null));
   }
-  return { ...result, state: 'scanned' };
+  return remaining() ? { ...result, state: 'scanned' } : timedOut();
 }

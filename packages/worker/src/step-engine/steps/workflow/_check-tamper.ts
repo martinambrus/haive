@@ -286,6 +286,7 @@ export interface TamperPass {
   pass: number;
   state: 'scanned' | 'unknown';
   forkPoint?: string;
+  reason?: string;
   flags: TamperFlag[];
   omitted: number;
   unavailable?: number;

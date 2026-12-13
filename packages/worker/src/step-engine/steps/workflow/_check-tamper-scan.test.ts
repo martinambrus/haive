@@ -1,8 +1,9 @@
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, writeFile, rm, rename, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import * as git from '../../../repo/git-exec.js';
 import { gitExec } from '../../../repo/git-exec.js';
 import { captureTestImage } from './_fix-test-edits.js';
 import { scanCheckTamper } from './_check-tamper-scan.js';
@@ -75,4 +76,50 @@ it('a tracked test omitted by the image walk is unavailable, never deleted', asy
   const result = await scanCheckTamper(root, fork, await captureTestImage(root, ''));
   expect(result.flags.filter((f) => f.file === 'build/a.test.ts')).toEqual([]);
   expect(result.unavailable).toBe(3);
+});
+
+it('D5 uses one blob batch and a candidate-only ls-tree', async () => {
+  const spy = vi.spyOn(git, 'gitRun');
+  try {
+    await scanCheckTamper(root, fork, await captureTestImage(root, ''));
+    expect(spy.mock.calls.filter(([, args]) => args.includes('cat-file'))).toHaveLength(1);
+    const listing = spy.mock.calls.find(([, args]) => args.includes('ls-tree'))![1];
+    expect(listing).toContain('--');
+    expect(listing).toContain(':(literal)tests/old.test.ts');
+  } finally {
+    spy.mockRestore();
+  }
+});
+it('D5 exhausted total deadline is unknown with a reason, never partial clean', async () => {
+  expect(
+    await scanCheckTamper(root, fork, await captureTestImage(root, ''), undefined, {
+      deadlineMs: 0,
+    }),
+  ).toMatchObject({ state: 'unknown', reason: expect.stringContaining('deadline'), flags: [] });
+});
+
+it('D5 the batch shares the total deadline with earlier git reads', async () => {
+  const image = await captureTestImage(root, '');
+  const realRun = git.gitRun;
+  let now = 0;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const runner = vi.spyOn(git, 'gitRun').mockImplementation(async (cwd, args, env, io) => {
+    // Real git exercises its batch protocol; the fake clock alone consumes the scan budget.
+    const result = await realRun(cwd, args, env, { ...io, timeout: 10_000 });
+    now += 6000;
+    return result;
+  });
+  try {
+    const result = await scanCheckTamper(root, fork, image);
+    expect(result).toMatchObject({
+      state: 'unknown',
+      flags: [],
+      reason: expect.stringContaining('deadline'),
+    });
+    const batch = runner.mock.calls.find(([, args]) => args.includes('cat-file'))!;
+    expect(batch[3]?.timeout).toBe(2000);
+  } finally {
+    runner.mockRestore();
+    clock.mockRestore();
+  }
 });
