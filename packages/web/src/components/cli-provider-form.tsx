@@ -27,6 +27,11 @@ import {
   type CliSandboxBuildStatus,
   type OpenRouterModelEntry,
 } from '@/lib/api-client';
+import {
+  configArgValue,
+  normalizeCliArgsArray,
+  resolveContextWindow,
+} from '@haive/shared/auto-compact';
 import { Button, FormError, Input, Label } from '@/components/ui';
 import { LatestRefresh } from '@/components/latest-refresh';
 import { RefreshFailures } from '@/components/refresh-failures';
@@ -35,6 +40,7 @@ import { OllamaModelDownload } from '@/components/ollama-model-download';
 import { OpenRouterModelPicker } from '@/components/openrouter-model-picker';
 import { Dialog } from '@/components/dialog';
 import { IMAGE_BUILDING_REASON, IMAGE_FAILED_REASON } from '@/lib/cli-image-build';
+import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { MarkdownView } from '@/components/markdown/markdown-view';
 
 interface ProviderDisableImpact {
@@ -83,6 +89,7 @@ interface FormState {
   authMode: CliAuthMode;
   cliVersion: string;
   effortLevel: string;
+  autoCompactWindow: string;
   model: string;
   modelfile: string;
   sandboxDockerfileExtra: string;
@@ -159,6 +166,7 @@ function statesEqual(a: FormState, b: FormState): boolean {
     a.authMode === b.authMode &&
     a.cliVersion === b.cliVersion &&
     a.effortLevel === b.effortLevel &&
+    a.autoCompactWindow === b.autoCompactWindow &&
     a.model === b.model &&
     a.modelfile === b.modelfile &&
     a.sandboxDockerfileExtra === b.sandboxDockerfileExtra &&
@@ -293,6 +301,8 @@ export function CliProviderForm({
         ? (metadata.versionCache?.versions[0] ?? metadata.versionCache?.latestVersion ?? '')
         : ''),
     effortLevel: metadata.effortScale ? (provider?.effortLevel ?? metadata.effortScale.max) : '',
+    autoCompactWindow:
+      provider?.autoCompactWindow == null ? '' : String(provider.autoCompactWindow),
     model: provider?.model ?? metadata.defaultModel ?? '',
     modelfile: provider?.modelfile ?? '',
     sandboxDockerfileExtra: provider?.sandboxDockerfileExtra ?? '',
@@ -311,6 +321,34 @@ export function CliProviderForm({
   // FAILS OPEN (the selector stays visible) rather than hiding a control we are not
   // sure about.
   const [openRouterModel, setOpenRouterModel] = useState<OpenRouterModelEntry | null>(null);
+
+  const compactLever = metadata.autoCompactWindow;
+  const compactValue =
+    state.autoCompactWindow.trim() === '' ? null : Number(state.autoCompactWindow);
+  const knownCompactWindow = resolveContextWindow(
+    metadata.name,
+    state.model,
+    openRouterModel?.id === state.model ? openRouterModel.contextLength : null,
+  );
+  const compactConflict =
+    compactLever?.kind === 'env'
+      ? Object.hasOwn(parseEnvVars(state.envVarsText), compactLever.name)
+      : compactLever?.kind === 'config-arg'
+        ? configArgValue(
+            normalizeCliArgsArray(parseCliArgs(state.cliArgsText)),
+            compactLever.key,
+          ) !== undefined
+        : false;
+
+  function compactSetting(snapshot: FormState): { autoCompactWindow?: number | null } {
+    if (!compactLever) return {};
+    if (snapshot.autoCompactWindow.trim() === '') return { autoCompactWindow: null };
+    const value = Number(snapshot.autoCompactWindow);
+    if (!Number.isInteger(value) || value < 100000 || value > 10000000) {
+      throw new Error('Auto-compact window must be an integer from 100,000 to 10,000,000 tokens.');
+    }
+    return { autoCompactWindow: value };
+  }
 
   // Full snapshot of the last known saved form state. Any field that diverges
   // from this snapshot is considered unsaved, and the edit page uses that to
@@ -578,6 +616,7 @@ export function CliProviderForm({
       authMode: snapshot.authMode,
       cliVersion: snapshot.cliVersion || null,
       effortLevel: metadata.effortScale ? snapshot.effortLevel || null : null,
+      ...compactSetting(snapshot),
       model: metadata.supportsModelSelection ? snapshot.model.trim() || null : null,
       modelfile: snapshot.modelfile.trim() || null,
       sandboxDockerfileExtra: snapshot.sandboxDockerfileExtra,
@@ -694,6 +733,7 @@ export function CliProviderForm({
           authMode: state.authMode,
           cliVersion: state.cliVersion || null,
           effortLevel: metadata.effortScale ? state.effortLevel || null : null,
+          ...compactSetting(state),
           model: metadata.supportsModelSelection ? state.model.trim() || null : null,
           modelfile: state.modelfile.trim() || null,
           sandboxDockerfileExtra: state.sandboxDockerfileExtra,
@@ -1109,6 +1149,46 @@ export function CliProviderForm({
               empty response without turning thinking off.
             </p>
           </div>
+        </div>
+      )}
+
+      {compactLever && (
+        <div>
+          <Label htmlFor="autoCompactWindow">Auto-compact window (tokens)</Label>
+          <Input
+            id="autoCompactWindow"
+            type="number"
+            min={100000}
+            max={10000000}
+            step={1}
+            placeholder="CLI default"
+            value={state.autoCompactWindow}
+            onChange={(e) => update('autoCompactWindow', e.target.value)}
+          />
+          <div className="mt-1 text-xs text-neutral-400">
+            <InlineMarkdown
+              body={
+                compactLever.kind === 'env'
+                  ? 'Empty keeps the CLI default. Claude Code uses 400,000 tokens unless the model has its own default, and caps a configured window at the model’s window. This also applies to manual terminal runs: `/autocompact` reports that the environment variable takes precedence.'
+                  : 'Empty keeps the CLI default. This sets Codex’s auto-compaction threshold for orchestrated runs; it does not increase the model’s context window.'
+              }
+            />
+            <InlineMarkdown body="A larger window can cost more per call after crossing a price tier and use up subscription limits faster." />
+          </div>
+          {compactValue != null && compactValue > knownCompactWindow && (
+            <div className="mt-1 text-xs text-amber-400">
+              <InlineMarkdown
+                body={`This is above the provider’s known model window (${knownCompactWindow.toLocaleString()} tokens). ${compactLever.kind === 'env' ? 'The CLI will use the model’s window instead.' : 'It cannot increase the model’s context window.'}`}
+              />
+            </div>
+          )}
+          {compactValue != null && compactConflict && (
+            <div className="mt-1 text-xs text-amber-400">
+              <InlineMarkdown
+                body={`The raw override in ${compactLever.kind === 'env' ? 'environment variables' : 'CLI arguments'} wins; this field is ignored.`}
+              />
+            </div>
+          )}
         </div>
       )}
 
