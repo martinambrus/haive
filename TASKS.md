@@ -1229,13 +1229,20 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T823 · FNF[T820] · call-budget form: leftovers after T820 (+2)
+
+status: open · kind: fix · repo: haive-module-translator · found: T820 reviews (2026-12-14) · priority: P4
+
+1. The blocked note "No permitted call or attempt extension can lift the binding limit." (`src/protocol/call-budget.ts` ~:95) does not say how far the blocking counts are over, so a person cannot tell the cause. Cosmetic.
+2. Operator history and abandoned-intent limits (`src/db/passes.ts` ~:632, ~:613) can block an extend that `callCheckAvailable` still offers a Check again for; the re-park shows the unchanged form. PRE-EXISTING, harmless (Check again spends nothing).
+
 ### T822 · Task events route returns every event, unbounded; Activity downloads hidden telemetry
 
 status: open · kind: perf · found: SIM-P1 fix round 1 driver (2026-12-13) · priority: P4
 
 `GET /tasks/:id/events` (`api/src/routes/tasks/index.ts` ~:2107-2142) with no `?type=` selects every event of the task with no limit, and the Activity tab asks for everything, then hides the telemetry types in the browser (`web/src/lib/activity-events.ts`). Each observe-only journal adds weight (`guidance.injected`, verification stamps, `fix_loop.attempt`/`attempt_scored`, insight journals). PRE-EXISTING. Fix direction: the route excludes the hidden types unless asked for by `?type=` (one shared list with the web filter), and pages by `createdAt`.
 
-### T821 · FNF[SIM-P1] · fix attempts: leftovers after review 2 (+3)
+### T821 · FNF[SIM-P1] · fix attempts: leftovers after reviews 2-4 (+9)
 
 status: open · kind: fix · found: SIM-P1 review 2 (2026-12-13) · priority: P4
 
@@ -1244,6 +1251,12 @@ In `worker/src/step-engine/steps/workflow/_fix-attempts.ts` unless named:
 1. `loadAttempts` reads the newest 100 attempt events of the START (~:374-401); in a very large DAG START an attempt can leave the window before its re-review scores it, and is then never scored or shown. Edge. Fix direction: score from a read of unscored attempts, not the display window.
 2. `observeAttempts` opens an empty BEGIN/COMMIT for each DAG reviewer ingestion with no verdict (`dag-executor.ts` ~:1732). Nit.
 3. `attemptsPrompt` with `issueId` lists newest-first while the 07 call lists oldest-first (~:282-306). Cosmetic.
+4. R3-3: 07 records the repo storage path and `/haive/workdir` as path prefixes, not the task worktree (`.haive/worktrees/<dir>`), so a reviewer path absolute to the worktree and a relative claim score `not_re_raised`. PRE-EXISTING (incomplete R2-2 for 07). Fix: add the 01 worktree's sandbox and host paths to 07's prefix list.
+5. R3-1: a finding re-raised with identical text in the next START on the reset-in-place step row is dropped by the `review_findings` dedupe index while the START predicate hides the old row; masked today because the parsed seat supplies the raise. Fix: a control with an identical fingerprint plus a readable seat, or key the read on START and step identity.
+6. The escalation preview read (`task-queue.ts` ~:2878-2880) has no failing control for a read failure. Test gap.
+7. Stored `fix_loop.attempt_scored` payloads keep every unpredicted raised target uncapped (`finalizeAttempts`); only the prompt and gate row are bounded. PRE-EXISTING.
+8. `ATTEMPT_INSTRUCTION` never says an empty reviewer path means whole-reviewer. Nit.
+9. A claim path that normalises to `''` (`./`) becomes a whole-reviewer target (safe direction). Nit.
 
 ### T820 · Translator call-budget form: offer only the decisions that can work
 
