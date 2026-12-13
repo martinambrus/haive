@@ -292,6 +292,14 @@ describe.skipIf(!url)('fix attempt journal', () => {
     ).toEqual(['R2', 'R2']);
   });
 
+  it('hides legacy unstamped attempts once a START exists', async () => {
+    const { ctx } = await seed();
+    await recordAttempt(ctx, claim);
+    expect(await loadAttempts(db, ctx.taskId)).toHaveLength(1);
+    await db.insert(schema.taskEvents).values({ taskId: ctx.taskId, eventType: 'task.running' });
+    expect(await loadAttempts(db, ctx.taskId)).toEqual([]);
+  });
+
   it('bounds loaded attempts while retaining their newest complete scores', async () => {
     const { ctx } = await seed();
     await recordAttempt(ctx, claim);

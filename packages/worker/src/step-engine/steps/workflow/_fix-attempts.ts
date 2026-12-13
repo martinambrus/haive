@@ -385,6 +385,8 @@ export async function loadAttempts(
   }: { limit?: number; preferredIssueId?: string } = {},
 ): Promise<Attempt[]> {
   const startEventId = await currentStart(db, taskId);
+  // Legacy events without startEventId are visible only before any task.running event.
+  // The feature never shipped on main; dev-only unstamped attempts are intentionally hidden after START.
   const scope = and(
     eq(schema.taskEvents.taskId, taskId),
     sql`${schema.taskEvents.payload}->>'startEventId' IS NOT DISTINCT FROM ${startEventId}::text`,
