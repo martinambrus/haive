@@ -44,12 +44,20 @@ export async function scanCheckTamper(
       timeout: limits.gitTimeoutMs ?? TAMPER_GIT_TIMEOUT_MS,
       maxBuffer: TAMPER_SCAN_BYTES,
     });
-  const changed = await run(['diff', '--name-only', '-z', '--no-renames', forkPoint, '--']);
+  const changed = await run(['diff', '--name-status', '-z', '--no-renames', forkPoint, '--']);
   const untracked = await run(['ls-files', '--others', '--exclude-standard', '-z']);
   if (changed.code !== 0 || untracked.code !== 0) return result;
+  const changedPaths: string[] = [];
+  const deleted = new Set<string>();
+  const entries = changed.stdout.split('\0');
+  for (let i = 0; i + 1 < entries.length; i += 2) {
+    const path = entries[i + 1]!;
+    changedPaths.push(path);
+    if (entries[i] === 'D') deleted.add(path);
+  }
   const paths = [
     ...new Set(
-      (changed.stdout + untracked.stdout).split('\0').filter((p) => p && isTestEvidencePath(p)),
+      [...changedPaths, ...untracked.stdout.split('\0')].filter((p) => p && isTestEvidencePath(p)),
     ),
   ].sort();
   const cap = Math.max(0, limits.files ?? TAMPER_SCAN_FILES);
@@ -85,6 +93,7 @@ export async function scanCheckTamper(
     const a = base.get(path),
       b = after.get(path);
     if (
+      (!b && !deleted.has(path)) ||
       denied(path) ||
       (a && !['100644', '100755'].includes(a.mode)) ||
       (b && b.base64 === undefined) ||
@@ -94,7 +103,7 @@ export async function scanCheckTamper(
       // Git already proves the path changed. Deletion/config identity evidence needs no
       // secret or unavailable bytes; marker and declaration evidence still stays unknown.
       emit(
-        scanCheckFile(path, a ? '' : null, b ? 'unavailable' : null).filter(
+        scanCheckFile(path, a ? '' : null, deleted.has(path) ? null : 'unavailable').filter(
           (f) => f.class === 'deleted-test' || f.class === 'check-definition',
         ),
       );

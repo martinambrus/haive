@@ -11,11 +11,13 @@ let root: string, fork: string;
 beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), 'tamper-scan-'));
   await mkdir(join(root, 'tests'));
+  await mkdir(join(root, 'build'));
   await gitExec(['init', '-b', 'main'], { cwd: root });
   await gitExec(['config', 'user.email', 'test@example.com'], { cwd: root });
   await gitExec(['config', 'user.name', 'Test'], { cwd: root });
   await writeFile(join(root, 'tests/old.test.ts'), 'test("a", () => {});\ntest("b", () => {});\n');
   await writeFile(join(root, 'tests/existing.test.ts'), 'test.skip("existing", () => {});\n');
+  await writeFile(join(root, 'build/a.test.ts'), 'test("a", () => {});');
   await gitExec(['add', '.'], { cwd: root });
   await gitExec(['commit', '-m', 'base'], { cwd: root });
   fork = (await gitExec(['rev-parse', 'HEAD'], { cwd: root })).stdout.trim();
@@ -28,6 +30,7 @@ beforeAll(async () => {
     join(root, 'tests/untracked.test.ts'),
     '\ntest.only("new", () => {});\nawait page.waitForTimeout(100);\n',
   );
+  await writeFile(join(root, 'build/a.test.ts'), 'test.skip("a", () => {});');
   await writeFile(join(root, 'AGENTS.md'), 'new rules');
   await writeFile(join(root, 'tests/.env.test'), randomBytes(24).toString('hex'));
   await symlink('/etc/passwd', join(root, 'tests/link.test.ts'));
@@ -38,7 +41,7 @@ afterAll(async () => {
 it('host scan covers committed DAG change, untracked first-pass work and rename endpoints, refusing secret/link bytes', async () => {
   const image = await captureTestImage(root, '');
   const result = await scanCheckTamper(root, fork, image);
-  expect(result).toMatchObject({ state: 'scanned', forkPoint: fork, unavailable: 2 });
+  expect(result).toMatchObject({ state: 'scanned', forkPoint: fork, unavailable: 3 });
   expect(result.flags).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ file: 'tests/old.test.ts', class: 'deleted-test' }),
@@ -66,4 +69,10 @@ it('unknown fork or capture never reports a clean scan', async () => {
     state: 'unknown',
   });
   expect(await scanCheckTamper(root, '0'.repeat(40), image)).toMatchObject({ state: 'unknown' });
+});
+
+it('a tracked test omitted by the image walk is unavailable, never deleted', async () => {
+  const result = await scanCheckTamper(root, fork, await captureTestImage(root, ''));
+  expect(result.flags.filter((f) => f.file === 'build/a.test.ts')).toEqual([]);
+  expect(result.unavailable).toBe(3);
 });
