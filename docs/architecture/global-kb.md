@@ -519,8 +519,10 @@ completed stamp for the current round and the step's current rerun generation, s
 old stamp until the re-run completes. A row is **stale** when the tree moved after completion (naming
 any later step flagged `editsCodeOrTests` that finished after the read), **changed during the check**
 when the read and completion trees differ but the tree still matches the completion (a check's own
-artifacts land here; no writer is guessed), and **unknown** when either fingerprint is null. An
-unchanged result adds no row, nor does a check that finished before the deploy (it has no stamp). Gate 3 also compares with the tree
+artifacts land here; no writer is guessed), and **unknown** when the completion or the current
+fingerprint is null. A missing pre-work read only drops the "changed during the check" signal: the row
+is then judged on the completion alone (T816). An unchanged result adds no row, nor does a check that
+finished before the deploy (it has no stamp). Gate 3 also compares with the tree
 recorded at gate 2's decision (`recordGate2Tree`), and gate 3's submit records its own tree as data
 only (`recordGate3Tree`). Nothing blocks, re-runs or changes a decision: D1 and D5 of
 `docs/plans/verification-lessons.md` stay open. The rows are `statusSummary` entries built in
