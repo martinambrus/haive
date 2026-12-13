@@ -175,11 +175,7 @@ the context-left figure is described there.
 
 ## Open questions to settle during the work
 
-- Which claude version first read `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. A provider pinned
-  (`cliVersion`) to an older one ignores it silently. If the floor can be found, the form warns
-  below it.
-- For the non-Anthropic models on the claude binary (zai GLM, ollama, openrouter, muse), what model
-  window the binary assumes (it has an "unknown model" window path,
-  `CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT`). If it assumes 200k, the `min` caps
-  the setting at 200k there whatever the user enters. Measure with one run each, and write down the
-  result next to the lever.
+- Settled 2026-12-13 (`docs/architecture/cli-adapters.md`, "Auto-compact window per provider"): the
+  env var first appears in 2.1.75; the binary assumes 1,000,000 for an unrecognised model on 2.1.332
+  (200,000 on 2.1.220 to 2.1.234), so on non-Anthropic rows the setting is not capped at the model's
+  real window. A form warning below 2.1.75 is not built (no row is pinned below it).

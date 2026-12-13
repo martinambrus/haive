@@ -1176,7 +1176,7 @@ export function CliProviderForm({
             <InlineMarkdown
               body={
                 compactLever.kind === 'env'
-                  ? 'Empty keeps the CLI default. Claude Code uses 400,000 tokens unless the model has its own default, and caps a configured window at the model’s window. This also applies to manual terminal runs: `/autocompact` reports that the environment variable takes precedence.'
+                  ? 'Empty keeps the CLI default. Claude Code uses 400,000 tokens unless the model has its own default, and caps a configured window at the window it assumes for the model. It does not know the real window of a non-Anthropic model, so for one set this below that model’s window, or the provider may reject a long run before it compacts. This also applies to manual terminal runs: `/autocompact` reports that the environment variable takes precedence.'
                   : 'Empty keeps the CLI default. This sets Codex’s auto-compaction threshold for orchestrated runs; it does not increase the model’s context window.'
               }
             />
@@ -1188,7 +1188,7 @@ export function CliProviderForm({
             compactValue > compactWarningThreshold && (
               <div className="mt-1 text-xs text-amber-400">
                 <InlineMarkdown
-                  body={`This is above ${compactLever.kind === 'config-arg' ? '90% of ' : ''}the provider’s known model window (${knownCompactWindow.toLocaleString()} tokens). ${compactLever.kind === 'env' ? 'The CLI will use the model’s window instead.' : 'Codex caps it at 90% of the model’s window.'}`}
+                  body={`This is above ${compactLever.kind === 'config-arg' ? '90% of ' : ''}the provider’s known model window (${knownCompactWindow.toLocaleString()} tokens). ${compactLever.kind === 'env' ? 'Claude Code does not know this model’s window and will not compact before it, so the provider may reject a long run.' : 'Codex caps it at 90% of the model’s window.'}`}
                 />
               </div>
             )}

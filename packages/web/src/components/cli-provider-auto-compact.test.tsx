@@ -49,6 +49,7 @@ it('shows default, pricing and terminal precedence help', () => {
   expect(screen.getByPlaceholderText('CLI default')).toBeTruthy();
   expect(screen.getByText(/400,000/)).toBeTruthy();
   expect(screen.getByText(/subscription limits/)).toBeTruthy();
+  expect(screen.getByText(/real window of a non-Anthropic model/)).toBeTruthy();
   expect(screen.getByText(/autocompact/)).toBeTruthy();
 });
 it.each(['create', 'edit'] as const)('saves integer and clears to null (%s)', async (mode) => {
@@ -115,6 +116,8 @@ it.each([200000, 200001])('warns only above the env model window (%i)', (value) 
     />,
   );
   expect(screen.queryByText(/above.*known.*window/i) !== null).toBe(value > 200000);
+  expect(screen.queryByText(/will not compact before it/) !== null).toBe(value > 200000);
+  expect(screen.queryByText(/use the model.s window instead/)).toBeNull();
 });
 it('warns above a 272,000-token OpenRouter catalog window', async () => {
   h.get.mockImplementation(async (path: string) =>
