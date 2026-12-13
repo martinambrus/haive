@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   readForkPointPersonas,
   resolveForkPoint,
@@ -35,6 +35,7 @@ const persona = (body: string) => `---\nname: x\ndescription: d\n---\n\n${body}\
 const open = personaSecretMaskPolicy({ maskingEnabled: false, repoMaskEnabled: false });
 const noTracked = async () => null;
 
+let template: string;
 let root: string;
 let tree: string;
 
@@ -49,13 +50,11 @@ async function seed(
   files: Record<string, string>,
   opts: { executable?: string[] } = {},
 ): Promise<string> {
-  await git(root, 'init', '-q', '-b', 'main');
   for (const [rel, content] of Object.entries(files)) await put(rel, content, root);
   for (const rel of opts.executable ?? []) await chmod(join(root, rel), 0o755);
   await git(root, 'add', '-A');
-  await git(root, 'commit', '-qm', 'base');
-  tree = join(root, 'wt');
-  await git(root, 'worktree', 'add', '-q', '-b', 'feature/x', tree, 'main');
+  await git(root, 'commit', '-qm', 'different base');
+  await git(tree, 'reset', '--hard', 'main');
   return git(root, 'rev-parse', 'main');
 }
 
@@ -70,8 +69,23 @@ const read = (ids: string[], over: Partial<Parameters<typeof readForkPointPerson
     ...over,
   });
 
+beforeAll(async () => {
+  template = await mkdtemp(join(tmpdir(), 'haive-fork-point-template-'));
+  await git(template, 'init', '-q', '-b', 'main');
+  await put('a.txt', 'a', template);
+  await put(`${DIR}/peer-reviewer.md`, persona('FORK BODY'), template);
+  await writeFile(join(template, '.git/info/exclude'), 'wt/\n');
+  await git(template, 'add', '-A');
+  await git(template, 'commit', '-qm', 'base');
+});
+afterAll(async () => {
+  await rm(template, { recursive: true, force: true });
+});
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'haive-fork-point-'));
+  await cp(template, root, { recursive: true });
+  tree = join(root, 'wt');
+  await git(root, 'worktree', 'add', '-q', '-b', 'feature/x', tree, 'main');
 });
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
@@ -79,7 +93,7 @@ afterEach(async () => {
 
 describe('resolveForkPoint', () => {
   it('is the commit the branch left, however far either side has moved on', async () => {
-    const base = await seed({ 'a.txt': 'a' });
+    const base = await git(root, 'rev-parse', 'main');
     await put('b.txt', 'b');
     await git(tree, 'add', '-A');
     await git(tree, 'commit', '-qm', 'task work');
@@ -96,18 +110,17 @@ describe('resolveForkPoint', () => {
     ['an empty name', ''],
     ['a range', 'main..feature/x'],
   ])('is null for %s', async (_label, name) => {
-    await seed({ 'a.txt': 'a' });
     expect(await resolveForkPoint(tree, name)).toBeNull();
   });
 
   it('is null outside a repository', async () => {
+    await rm(join(root, '.git'), { recursive: true });
     expect(await resolveForkPoint(root, 'main')).toBeNull();
   });
 });
 
 describe('readForkPointPersonas', () => {
   it('reads the body committed at the fork point, never the working copy', async () => {
-    await seed({ [`${DIR}/peer-reviewer.md`]: persona('FORK BODY') });
     await put(`${DIR}/peer-reviewer.md`, persona('WORKTREE BODY'));
     const result = await read(['peer-reviewer']);
     expect(result.personas).toEqual({
@@ -117,7 +130,8 @@ describe('readForkPointPersonas', () => {
   });
 
   it('ignores a persona committed on the branch after the fork point', async () => {
-    await seed({ 'a.txt': 'a' });
+    await rm(join(root, DIR, 'peer-reviewer.md'));
+    await seed({});
     await put(`${DIR}/peer-reviewer.md`, persona('ADDED LATER'));
     await git(tree, 'add', '-A');
     await git(tree, 'commit', '-qm', 'the change adds its reviewer');
@@ -136,14 +150,13 @@ describe('readForkPointPersonas', () => {
   });
 
   it('refuses a persona that is a link at the fork point', async () => {
-    await mkdir(join(root, DIR), { recursive: true });
+    await rm(join(root, DIR, 'peer-reviewer.md'));
     await symlink('/etc/hostname', join(root, DIR, 'peer-reviewer.md'));
-    await seed({ 'a.txt': 'a' });
+    await seed({});
     expect((await read(['peer-reviewer'])).personas).toEqual({});
   });
 
   it('refuses a persona that is a submodule entry at the fork point', async () => {
-    await seed({ 'a.txt': 'a' });
     const head = await git(root, 'rev-parse', 'HEAD');
     await git(
       root,
@@ -153,15 +166,16 @@ describe('readForkPointPersonas', () => {
       `160000,${head},${DIR}/peer-reviewer.md`,
     );
     await git(root, 'commit', '-qm', 'gitlink');
+    await git(tree, 'reset', '--hard', 'main');
     await git(root, 'branch', '-f', 'base2', 'main');
     expect((await read(['peer-reviewer'], { baseBranch: 'base2' })).personas).toEqual({});
   });
 
   it('refuses a persona reached through a linked directory', async () => {
-    await mkdir(join(root, '.claude'), { recursive: true });
+    await rm(join(root, DIR), { recursive: true });
     await put('real/peer-reviewer.md', persona('THROUGH A LINK'), root);
     await symlink('../real', join(root, '.claude', 'agents'));
-    await seed({ 'a.txt': 'a' });
+    await seed({});
     expect((await read(['peer-reviewer'])).personas).toEqual({});
   });
 
@@ -208,7 +222,6 @@ describe('readForkPointPersonas', () => {
   });
 
   it('treats a path the mask policy denies as missing unless the worktree tracks it', async () => {
-    await seed({ [`${DIR}/peer-reviewer.md`]: persona('FORK BODY') });
     const deny = secretMaskPolicy({ denyExtend: ['**/peer-reviewer.md'] });
     expect((await read(['peer-reviewer'], { policy: deny })).personas).toEqual({});
     const tracked = await read(['peer-reviewer'], {
@@ -219,14 +232,12 @@ describe('readForkPointPersonas', () => {
   });
 
   it('reads nothing when the fork point cannot be resolved', async () => {
-    await seed({ [`${DIR}/peer-reviewer.md`]: persona('FORK BODY') });
     for (const baseBranch of ['gone', '--bad', '']) {
       expect((await read(['peer-reviewer'], { baseBranch })).personas, baseBranch).toEqual({});
     }
   });
 
   it('reads nothing for an id that is not a plain persona id', async () => {
-    await seed({ [`${DIR}/peer-reviewer.md`]: persona('FORK BODY') });
     const result = await read(['../agents/peer-reviewer', 'peer-reviewer\n', '*']);
     expect(result.personas).toEqual({});
   });

@@ -18,7 +18,7 @@ import { FORK_POINT_PERSONA_IDS } from '../_retrieval-guidance.js';
 
 /** A persona larger than this is never used by any seat (the paste budget is far smaller), so it is
  *  not compared. */
-const COMPARE_MAX_BYTES = 1024 * 1024;
+export const COMPARE_MAX_BYTES = 1024 * 1024;
 
 export interface ReviewerPersonaEdit {
   id: string;
@@ -40,11 +40,12 @@ const lf = (bytes: Buffer): string => bytes.toString('utf8').replaceAll('\r\n', 
 async function workingCopy(
   workspace: string,
   rel: string,
+  maxBytes: number,
 ): Promise<{ kind: 'file'; text: string } | { kind: 'absent' } | { kind: 'refused' }> {
   const { anchor, prefix } = workspaceAnchor(workspace);
   try {
     const read = await readFileNoFollow(anchor, `${prefix}${rel}`, {
-      maxBytes: COMPARE_MAX_BYTES,
+      maxBytes,
       strict: true,
     });
     if (read === null) return { kind: 'absent' };
@@ -59,6 +60,7 @@ async function workingCopy(
 export async function checkReviewerPersonas(
   workspace: string,
   baseBranch: string | null,
+  { maxBytes = COMPARE_MAX_BYTES }: { maxBytes?: number } = {},
 ): Promise<ReviewerPersonaCheck> {
   const commit = baseBranch === null ? null : await resolveForkPoint(workspace, baseBranch);
   if (commit === null) return { state: 'unknown' };
@@ -74,10 +76,10 @@ export async function checkReviewerPersonas(
   for (const { id, rel } of candidates) {
     const forkEntry = atFork.get(rel);
     const fork =
-      forkEntry === undefined || forkEntry.size > COMPARE_MAX_BYTES
+      forkEntry === undefined || forkEntry.size > maxBytes
         ? null
         : ((await readGitBlobs(workspace, [forkEntry], forkEntry.size)).get(forkEntry.oid) ?? null);
-    const working = await workingCopy(workspace, rel);
+    const working = await workingCopy(workspace, rel, maxBytes);
     if (forkEntry === undefined) {
       // A link or an oversize file is an addition too: listed, never followed or read.
       if (working.kind !== 'absent') edits.push({ id, rel, change: 'added' });

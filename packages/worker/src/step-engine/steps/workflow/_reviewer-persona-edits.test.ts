@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({ loadPreviousStepOutput: vi.fn() }));
 vi.mock('../onboarding/_helpers.js', async (importOriginal) => ({
@@ -12,6 +12,7 @@ vi.mock('../onboarding/_helpers.js', async (importOriginal) => ({
 }));
 
 import {
+  COMPARE_MAX_BYTES,
   checkReviewerPersonas,
   loadTaskReviewerPersonaCheck,
   reviewerPersonasRow,
@@ -39,6 +40,7 @@ const PEER = '.claude/agents/peer-reviewer.md';
 const SECURITY = '.claude/agents/security-code-reviewer.md';
 const WRITER = '.claude/agents/test-writer.md';
 
+let template: string;
 let root: string;
 let tree: string;
 
@@ -48,17 +50,31 @@ async function put(rel: string, content: string, base = tree): Promise<void> {
   await writeFile(abs, content);
 }
 
-async function seed(files: Record<string, string>): Promise<void> {
-  await git(root, 'init', '-q', '-b', 'main');
-  for (const [rel, content] of Object.entries(files)) await put(rel, content, root);
-  await git(root, 'add', '-A');
-  await git(root, 'commit', '-qm', 'base');
-  tree = join(root, 'wt');
-  await git(root, 'worktree', 'add', '-q', '-b', 'feature/x', tree, 'main');
+// Most controls use this base; only controls about a different fork-point body commit in their copy.
+beforeAll(async () => {
+  template = await mkdtemp(join(tmpdir(), 'haive-persona-edits-template-'));
+  await git(template, 'init', '-q', '-b', 'main');
+  await put(PEER, persona('BEFORE'), template);
+  await put(WRITER, persona('BEFORE'), template);
+  await git(template, 'add', '-A');
+  await git(template, 'commit', '-qm', 'base');
+});
+afterAll(async () => {
+  await rm(template, { recursive: true, force: true });
+});
+
+async function changeBase(rel: string, content: string): Promise<void> {
+  await put(rel, content, root);
+  await git(root, 'add', '--', rel);
+  await git(root, 'commit', '-qm', 'different base');
+  await git(tree, 'reset', '--hard', 'main');
 }
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'haive-persona-edits-'));
+  await cp(template, root, { recursive: true });
+  tree = join(root, 'wt');
+  await git(root, 'worktree', 'add', '-q', '-b', 'feature/x', tree, 'main');
 });
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
@@ -66,12 +82,10 @@ afterEach(async () => {
 
 describe('checkReviewerPersonas', () => {
   it('reports nothing when no reviewer persona differs from the fork point', async () => {
-    await seed({ [PEER]: persona('SAME'), [WRITER]: persona('W') });
     expect(await checkReviewerPersonas(tree, 'main')).toEqual({ state: 'unchanged' });
   });
 
   it('names an edited reviewer persona, uncommitted or committed', async () => {
-    await seed({ [PEER]: persona('BEFORE') });
     await put(PEER, persona('AFTER'));
     expect(await checkReviewerPersonas(tree, 'main')).toEqual({
       state: 'edited',
@@ -83,7 +97,6 @@ describe('checkReviewerPersonas', () => {
   });
 
   it('names a persona the change added, which no review used', async () => {
-    await seed({ 'a.txt': 'a' });
     await put(SECURITY, persona('ADDED'));
     expect(await checkReviewerPersonas(tree, 'main')).toEqual({
       state: 'edited',
@@ -92,7 +105,6 @@ describe('checkReviewerPersonas', () => {
   });
 
   it('names a persona the change added as a link, without following it', async () => {
-    await seed({ 'a.txt': 'a' });
     await mkdir(join(tree, '.claude/agents'), { recursive: true });
     await symlink('/etc/hostname', join(tree, SECURITY));
     expect(await checkReviewerPersonas(tree, 'main')).toEqual({
@@ -102,16 +114,17 @@ describe('checkReviewerPersonas', () => {
   });
 
   it('names a persona whose fork-point copy is too large to compare, never calling it added or unchanged', async () => {
-    const big = persona('X'.repeat(1024 * 1024));
-    await seed({ [PEER]: big });
-    expect(await checkReviewerPersonas(tree, 'main')).toEqual({
+    expect(COMPARE_MAX_BYTES).toBe(1024 * 1024);
+    const maxBytes = 64;
+    const big = persona('X'.repeat(maxBytes));
+    await changeBase(PEER, big);
+    expect(await checkReviewerPersonas(tree, 'main', { maxBytes })).toEqual({
       state: 'edited',
       edits: [{ id: 'peer-reviewer', rel: PEER, change: 'edited' }],
     });
   });
 
   it('names a persona the change removed', async () => {
-    await seed({ [PEER]: persona('BEFORE') });
     await rm(join(tree, PEER));
     expect(await checkReviewerPersonas(tree, 'main')).toEqual({
       state: 'edited',
@@ -120,7 +133,6 @@ describe('checkReviewerPersonas', () => {
   });
 
   it('names a persona replaced by a link', async () => {
-    await seed({ [PEER]: persona('BEFORE') });
     await rm(join(tree, PEER));
     await symlink('/etc/hostname', join(tree, PEER));
     expect(await checkReviewerPersonas(tree, 'main')).toEqual({
@@ -130,19 +142,18 @@ describe('checkReviewerPersonas', () => {
   });
 
   it('does not report the persona of a seat that writes', async () => {
-    await seed({ [WRITER]: persona('BEFORE') });
     await put(WRITER, persona('AFTER'));
     expect(await checkReviewerPersonas(tree, 'main')).toEqual({ state: 'unchanged' });
   });
 
   it('does not report a change of line endings alone', async () => {
-    await seed({ [PEER]: persona('A\nB') });
+    await changeBase(PEER, persona('A\nB'));
     await put(PEER, persona('A\nB').replaceAll('\n', '\r\n'));
     expect(await checkReviewerPersonas(tree, 'main')).toEqual({ state: 'unchanged' });
   });
 
   it('looks in every markdown agents directory', async () => {
-    await seed({ '.grok/agents/simplicity-reviewer.md': persona('BEFORE') });
+    await changeBase('.grok/agents/simplicity-reviewer.md', persona('BEFORE'));
     await put('.grok/agents/simplicity-reviewer.md', persona('AFTER'));
     expect(await checkReviewerPersonas(tree, 'main')).toEqual({
       state: 'edited',
@@ -157,7 +168,6 @@ describe('checkReviewerPersonas', () => {
   });
 
   it('is unknown when the fork point cannot be found', async () => {
-    await seed({ [PEER]: persona('BEFORE') });
     await put(PEER, persona('AFTER'));
     for (const base of [null, 'gone', '--bad']) {
       expect(await checkReviewerPersonas(tree, base), String(base)).toEqual({ state: 'unknown' });
@@ -176,7 +186,6 @@ describe('loadTaskReviewerPersonaCheck', () => {
   });
 
   it('compares the worktree 01-worktree-setup recorded with its fork point', async () => {
-    await seed({ [PEER]: persona('BEFORE') });
     await put(PEER, persona('AFTER'));
     recorded({ worktreePath: tree, baseBranch: 'main' });
     expect(await loadTaskReviewerPersonaCheck(ctx)).toMatchObject({ state: 'edited' });
@@ -195,7 +204,6 @@ describe('loadTaskReviewerPersonaCheck', () => {
   });
 
   it('is unknown, never an error, when the base branch is not recorded or the tree is gone', async () => {
-    await seed({ [PEER]: persona('BEFORE') });
     recorded({ worktreePath: tree });
     expect(await loadTaskReviewerPersonaCheck(ctx)).toEqual({ state: 'unknown' });
     recorded({ worktreePath: join(root, 'no-such-tree'), baseBranch: 'main' });
