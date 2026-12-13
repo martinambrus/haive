@@ -367,14 +367,15 @@ const portTries = 50
 
 var portKeys = []string{"HAIVE_WEB_PORT", "HAIVE_API_PORT", "HAIVE_MAILPIT_PORT"}
 
-// Check both host listener families. Bind probes also detect reserved/unavailable
-// host ports. Unsupported IPv6 is harmless on hosts with IPv6 disabled.
+// Check wildcard and loopback listeners in both families: Windows may allow a
+// wildcard bind beside a loopback listener. Bind probes also detect reserved ports.
+// Unsupported IPv6 is harmless on hosts with IPv6 disabled.
 func hostPortInUse(port int) bool {
 	return hostPortInUseWithListen(port, net.Listen)
 }
 
 func hostPortInUseWithListen(port int, listen func(string, string) (net.Listener, error)) bool {
-	for _, family := range []struct{ network, host string }{{"tcp4", "0.0.0.0"}, {"tcp6", "::"}} {
+	for _, family := range []struct{ network, host string }{{"tcp4", "0.0.0.0"}, {"tcp6", "::"}, {"tcp4", "127.0.0.1"}, {"tcp6", "::1"}} {
 		listener, err := listen(family.network, net.JoinHostPort(family.host, strconv.Itoa(port)))
 		if err != nil {
 			if family.network == "tcp6" && !bindConflict(err) {

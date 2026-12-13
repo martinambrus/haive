@@ -814,6 +814,23 @@ func TestEnvironmentPortRewriteRefusesAmbiguousOrLinkedAssignments(t *testing.T)
 	}
 }
 
+// Windows can allow a wildcard bind alongside a loopback-only listener.
+func TestHostListenerProbeChecksLoopbackAfterWildcards(t *testing.T) {
+	for _, held := range []string{"127.0.0.1:3010", "[::1]:3010"} {
+		t.Run(held, func(t *testing.T) {
+			busy := hostPortInUseWithListen(3010, func(network, address string) (net.Listener, error) {
+				if address == held {
+					return nil, &net.OpError{Op: "listen", Net: network, Err: &os.SyscallError{Syscall: "bind", Err: addressInUse}}
+				}
+				return &probeListener{}, nil
+			})
+			if !busy {
+				t.Fatal("loopback listener missed when wildcard binds succeed")
+			}
+		})
+	}
+}
+
 func TestRealHostListenerProbe(t *testing.T) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -993,7 +1010,11 @@ func TestIPv6UnavailableDoesNotConflictAfterIPv4Passes(t *testing.T) {
 				}
 				return nil, &net.OpError{Op: "listen", Net: network, Err: &os.SyscallError{Syscall: "bind", Err: tc.err}}
 			})
-			if busy != tc.busy || calls != 2 {
+			wantCalls := 4
+			if tc.busy {
+				wantCalls = 2
+			}
+			if busy != tc.busy || calls != wantCalls {
 				t.Fatalf("busy=%v calls=%d", busy, calls)
 			}
 		})
