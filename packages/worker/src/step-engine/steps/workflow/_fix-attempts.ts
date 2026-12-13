@@ -724,9 +724,14 @@ export async function finalizeAttempts(
   round: number,
   returningCheck?: string,
   dag?: { issueId: string; iteration: number; observations: Observations },
+  { readLimit = ATTEMPT_READ_LIMIT }: { readLimit?: number } = {},
 ): Promise<void> {
   const attempts = (
-    await loadAttempts(db, taskId, dag ? { preferredIssueId: dag.issueId } : {})
+    await loadAttempts(
+      db,
+      taskId,
+      dag ? { preferredIssueId: dag.issueId, limit: readLimit } : { limit: readLimit },
+    )
   ).filter(
     (a) =>
       !a.score &&

@@ -656,18 +656,25 @@ describe.skipIf(!url)('fix attempt journal', () => {
       (await loadAttemptPreview(db, ctx.taskId))[0]!.score!.targets.map((t) => t.result),
     ).toEqual(['not_re_raised']);
   });
-  it('finalizes the requested DAG issue even when 100 newer attempts exist', async () => {
+  it('finalizes the requested DAG issue even when newer attempts fill the read limit', async () => {
     const { ctx } = await seed();
     const slow = 'c0d0e000-0000-4000-8000-0000000000aa';
     const busy = 'c0d0e000-0000-4000-8000-0000000000bb';
     await recordAttempt(ctx, claim, { issueId: slow, iteration: 1 });
-    for (let i = 1; i <= 100; i++) await recordAttempt(ctx, claim, { issueId: busy, iteration: i });
+    for (let i = 1; i <= 3; i++) await recordAttempt(ctx, claim, { issueId: busy, iteration: i });
     await withAttemptOwner(ctx, (tx) =>
-      finalizeAttempts(tx, ctx.taskId, 1, undefined, {
-        issueId: slow,
-        iteration: 1,
-        observations: { raised: [], completed: [], returningChecks: [] },
-      }),
+      finalizeAttempts(
+        tx,
+        ctx.taskId,
+        1,
+        undefined,
+        {
+          issueId: slow,
+          iteration: 1,
+          observations: { raised: [], completed: [], returningChecks: [] },
+        },
+        { readLimit: 2 },
+      ),
     );
     const scored = await loadAttempts(db, ctx.taskId, { preferredIssueId: slow, limit: 1 });
     expect(scored[0]).toMatchObject({ issueId: slow, iteration: 1 });

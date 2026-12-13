@@ -6,6 +6,7 @@ import {
   attemptsPrompt,
   attemptsRow,
   ATTEMPT_ROW_ENTRY_LIMIT,
+  ATTEMPT_READ_LIMIT,
   completedTargets,
   type Attempt,
 } from './_fix-attempts.js';
@@ -256,6 +257,7 @@ describe('attempt context and gates', () => {
   });
   it('bounds gate entries, prose and each target list while keeping newest observations', () => {
     expect(ATTEMPT_ROW_ENTRY_LIMIT).toBe(10);
+    expect(ATTEMPT_READ_LIMIT).toBe(100);
     const targets = Array.from({ length: 4 }, (_, i) => ({
       ...target,
       path: `${i}/` + 'x'.repeat(80),
