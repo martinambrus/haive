@@ -915,6 +915,16 @@ async function dispatchMergeFixAgent(
     throw err;
   }
   await onInserted(invId);
+  await beginFixTestCapture(db, {
+    invocationId: invId,
+    taskId: params.taskId,
+    taskStepId: current.id,
+    stepId: stepDef.metadata.id,
+    round: current.round,
+    pass: 0,
+    epoch: params.epoch,
+    workspace: integration.path,
+  });
   await enqueueReservedInvocation(db, deps, {
     invocationId: invId,
     taskId: params.taskId,
@@ -955,6 +965,7 @@ async function runLevelMerge(
     if (!inv || runIsLive(inv)) {
       return { status: 'waiting', row: m.current };
     }
+    await finishFixTestCapture(db, inv.id);
     if (inv.supersededAt != null) await assertOwnsStep(db, m.current.id);
     await db
       .update(schema.cliInvocations)
@@ -3385,6 +3396,16 @@ export async function resolveDagPhase(
             .where(eq(schema.cliInvocations.id, invId));
           continue;
         }
+        await beginFixTestCapture(db, {
+          invocationId: invId,
+          taskId: ctx.taskId,
+          taskStepId: current.id,
+          stepId: stepDef.metadata.id,
+          round: current.round,
+          pass: 0,
+          epoch: ctx.epoch,
+          workspace: issue.worktreePath,
+        });
         await deps.enqueueCliInvocation({
           invocationId: invId,
           taskId: ctx.taskId,
@@ -3446,6 +3467,7 @@ export async function resolveDagPhase(
           continue;
         }
         if (inv.supersededAt != null) await assertOwnsStep(db, current.id);
+        await finishFixTestCapture(db, inv.id);
         const result = parseCoderResult(inv);
         const refused =
           inv.errorMessage?.startsWith(PROVIDER_FATAL_HEADLINES.content_filter) === true;

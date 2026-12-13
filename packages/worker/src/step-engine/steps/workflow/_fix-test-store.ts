@@ -1,3 +1,8 @@
+import { logger } from '@haive/shared';
+import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
+import { resolveForkPoint } from '../../../orchestrator/fork-point-personas.js';
+import { scanCheckTamper } from './_check-tamper-scan.js';
+import { retainTamperPass } from './_check-tamper-store.js';
 import { CREDENTIAL_WITHHELD, redactCredentialText } from '@haive/shared/credential-scan';
 import { isUtf8 } from 'node:buffer';
 import { gzipSync, gunzipSync } from 'node:zlib';
@@ -50,6 +55,7 @@ interface Reference {
   pass: number;
   epoch?: number | null;
   beforeEventId?: string;
+  tamperForkPoint?: string | null;
   manifestHash?: string;
   fileCount: number;
   state: TestImage['state'];
@@ -373,6 +379,15 @@ async function closeTerminalCapture(db: Database, taskId: string, invocationId: 
       eventType: FIX_TEST_AFTER,
       payload: { ...ref, beforeEventId: before.id, protectedChanged: true },
     });
+    await observeTamperPass(tx, taskId, {
+      invocationId,
+      stepId: refBefore.stepId,
+      round: refBefore.round,
+      pass: refBefore.pass,
+      state: 'unknown',
+      flags: [],
+      omitted: 0,
+    });
     closed = true;
   });
   if (closed) forget(invocationId);
@@ -405,6 +420,14 @@ export async function beginFixTestCapture(
   await closeTerminalCaptures(db, meta.taskId, meta.invocationId);
   if (await stored(db, meta.taskId, meta.invocationId, FIX_TEST_BEFORE)) return;
   const image = await capture(db, meta, options);
+  let tamperForkPoint: string | null = null;
+  try {
+    const setup = await loadPreviousStepOutput(db, meta.taskId, '01-worktree-setup');
+    const base = (setup?.output as { baseBranch?: string } | null)?.baseBranch;
+    if (base && meta.workspace) tamperForkPoint = await resolveForkPoint(meta.workspace, base);
+  } catch (err) {
+    logger.warn({ err }, 'check tamper fork point unavailable (non-fatal)');
+  }
   await db.transaction(async (tx) => {
     const owns = await owned(tx, meta, false);
     if (await stored(tx, meta.taskId, meta.invocationId, FIX_TEST_BEFORE)) return;
@@ -417,7 +440,7 @@ export async function beginFixTestCapture(
       taskId: meta.taskId,
       taskStepId: meta.taskStepId,
       eventType: FIX_TEST_BEFORE,
-      payload: { ...ref },
+      payload: { ...ref, tamperForkPoint },
     });
     if (owns) remember(meta.invocationId, image, options);
   });
@@ -448,7 +471,9 @@ export async function finishFixTestCapture(
     ? await db.query.taskDagIssues.findFirst({
         where: eq(schema.taskDagIssues.id, agentRun.dagIssueId),
       })
-    : undefined;
+    : await db.query.taskDagIssues.findFirst({
+        where: eq(schema.taskDagIssues.cliInvocationId, invocationId),
+      });
   const meta: CaptureMeta = {
     ...ref,
     taskId: run.taskId,
@@ -467,6 +492,24 @@ export async function finishFixTestCapture(
   const finishDeniesPath = compileSecretMaskPolicy(
     (await taskSecretMaskPolicy(db, meta.taskId)) ?? secretMaskPolicy({}),
   );
+  let tamper: Awaited<ReturnType<typeof scanCheckTamper>> = {
+    state: 'unknown',
+    flags: [],
+    omitted: 0,
+  };
+  const interruptedPass = run.exitCode == null || [-1, 137, 124].includes(run.exitCode);
+  if (!interruptedPass) {
+    try {
+      tamper = await scanCheckTamper(
+        meta.workspace,
+        ref.tamperForkPoint,
+        after,
+        (await taskSecretMaskPolicy(db, meta.taskId)) ?? undefined,
+      );
+    } catch (err) {
+      logger.warn({ err }, 'check tamper scan unavailable (non-fatal)');
+    }
+  }
   await db.transaction(async (tx) => {
     if (!(await owned(tx, meta, true))) return;
     if (await stored(tx, run.taskId, invocationId, FIX_TEST_AFTER)) return;
@@ -512,6 +555,13 @@ export async function finishFixTestCapture(
         changed.flatMap((p) => [old.get(p), next.get(p)].filter((f): f is TestFile => !!f)),
         options,
       );
+    await observeTamperPass(tx, run.taskId, {
+      invocationId,
+      stepId: ref.stepId,
+      round: ref.round,
+      pass: ref.pass,
+      ...tamper,
+    });
     const measured = interrupted
       ? { state: 'not captured' as const, reason: 'Invocation interrupted.' }
       : after;
@@ -662,4 +712,18 @@ export async function loadFixTestRecords(
       };
     })
     .reverse();
+}
+
+/** A savepoint contains optional observation failures without poisoning P6's required capture
+ * transaction. Successful observation and settlement still commit atomically. */
+async function observeTamperPass(
+  tx: Tx,
+  taskId: string,
+  pass: Parameters<typeof retainTamperPass>[2],
+) {
+  try {
+    await tx.transaction(async (savepoint) => retainTamperPass(savepoint, taskId, pass));
+  } catch (err) {
+    logger.warn({ err, taskId }, 'check tamper retention unavailable (non-fatal)');
+  }
 }

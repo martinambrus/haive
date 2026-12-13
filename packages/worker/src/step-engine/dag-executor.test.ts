@@ -4507,9 +4507,14 @@ describe('every DAG ownership check stops a pass whose row a Retry took', () => 
       expect(h.getStepStatus()).toBe('failed');
     });
 
-    it('still parks the step on the coder it sent', async () => {
+    it('captures the first DAG coder before enqueue and still parks on the coder it sent', async () => {
+      vi.mocked(beginFixTestCapture).mockClear();
       const { h, outcome, enqueued } = await dispatchLevel(workingDispatchPlan);
       expect(enqueued, 'the coder went out').toHaveLength(1);
+      expect(beginFixTestCapture).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ stepId: '06c-dag-execute', pass: 0 }),
+      );
       expect(outcome).toMatchObject({ resolved: false, result: { status: 'waiting_cli' } });
       expect(h.getStepStatus()).toBe('waiting_cli');
     });

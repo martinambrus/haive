@@ -147,7 +147,7 @@ describe('host fix-pass test evidence', () => {
         record(),
         record({ state: 'not captured', reason: 'Missing manifest.' }),
       ]),
-    ).toBe('1 repair passes were not captured; absence of edits is unknown.');
+    ).toBe('1 writing passes were not captured; absence of edits is unknown.');
     expect(fixTestReviewNotice([record()])).toBe('');
     expect(fixTestReviewNotice([])).toBe('');
   });
@@ -296,7 +296,7 @@ describe('host fix-pass test evidence', () => {
     expect(result.changes[1]).toMatchObject({ path: 'tests/z', patch: '', cut: true });
   });
 
-  it('spends the gate patch budget on the newest repair passes first and states cuts', () => {
+  it('spends the gate patch budget on the newest writing passes first and states cuts', () => {
     const records = [1, 2, 3].map((pass) =>
       record({ pass, changes: [{ path: 'tests/a', kind: 'modified', patch: '+first\n+last' }] }),
     );

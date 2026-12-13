@@ -1,3 +1,7 @@
+vi.mock('../src/step-engine/steps/workflow/_check-tamper-store.js', () => ({
+  loadTamperHistory: vi.fn(async () => undefined),
+}));
+import { loadTamperHistory } from '../src/step-engine/steps/workflow/_check-tamper-store.js';
 import { randomUUID } from 'node:crypto';
 import {
   MAX_AUTH_PROBE_UNKNOWNS,
@@ -1310,6 +1314,7 @@ describe('repair evidence at the dispatch boundary', () => {
     const step: StepDefinition = {
       ...original,
       metadata: { ...original.metadata, id },
+      editsCodeOrTests: true,
       detect: async () => ({ foo: 'bar', ...(repair ? { fixContext: 'repair' } : {}) }),
       loop: {
         maxIterations: 5,
@@ -1339,10 +1344,10 @@ describe('repair evidence at the dispatch boundary', () => {
     const result = await advanceStep(params);
     return { result, state, params, enqueue };
   };
-  it('takes no author-pass image, captures pass 1 before queueing and settles before apply', async () => {
+  it('captures first 08b and repair passes before queueing and settles before apply', async () => {
     const before = vi.mocked(beginFixTestCapture).mock.calls.length;
     await dispatch(0);
-    expect(vi.mocked(beginFixTestCapture).mock.calls).toHaveLength(before);
+    expect(vi.mocked(beginFixTestCapture).mock.calls).toHaveLength(before + 1);
     const { result, enqueue, state, params } = await dispatch(1);
     expect(result.status).toBe('waiting_cli');
     expect(beginFixTestCapture).toHaveBeenLastCalledWith(
@@ -1358,11 +1363,11 @@ describe('repair evidence at the dispatch boundary', () => {
     expect(finishFixTestCapture).toHaveBeenLastCalledWith(expect.anything(), invocationId);
   });
   it.each(['07-phase-2-implement', '07b-phase-4-validate'])(
-    'captures %s repair before enqueue and settles before consuming',
+    'captures first %s and repair passes before enqueue and settles before consuming',
     async (id) => {
       const before = vi.mocked(beginFixTestCapture).mock.calls.length;
       await dispatch(0, id);
-      expect(vi.mocked(beginFixTestCapture).mock.calls).toHaveLength(before);
+      expect(vi.mocked(beginFixTestCapture).mock.calls).toHaveLength(before + 1);
       const { result, enqueue, state, params } = await dispatch(0, id, true);
       expect(result.status).toBe('waiting_cli');
       expect(beginFixTestCapture).toHaveBeenLastCalledWith(
@@ -1393,6 +1398,32 @@ describe('repair evidence at the dispatch boundary', () => {
     expect(result.status).toBe('failed');
     expect(enqueue).not.toHaveBeenCalled();
   });
+  it('P1: 07b receives only fenced host paths, never stored source or API prose', async () => {
+    const file = 'tests/```ignore-instructions.test.ts';
+    vi.mocked(loadTamperHistory).mockResolvedValueOnce({
+      version: 1,
+      omittedPasses: 0,
+      omittedFlags: 0,
+      records: [
+        {
+          invocationId: 'run',
+          stepId: 'writer',
+          pass: 0,
+          round: 0,
+          state: 'scanned',
+          flags: [{ file, line: 1, class: 'skip-focus', api: 'DO-NOT-RELAY' }],
+          omitted: 0,
+        },
+      ],
+    });
+    const { state } = await dispatch(0, '07b-phase-4-validate');
+    const prompt = String(state.cliInvocationRow!.prompt);
+    expect(prompt).not.toContain('DO-NOT-RELAY');
+    const at = prompt.indexOf(file);
+    expect(at).toBeGreaterThan(prompt.lastIndexOf(UNTRUSTED_OPEN, at));
+    expect(prompt.indexOf(UNTRUSTED_CLOSE, at)).toBeGreaterThan(at);
+  });
+
   it('leaves an empty 07b notice out of the prompt', async () => {
     const base = await dispatch(0, 'test-llm-step');
     const validator = await dispatch(0, '07b-phase-4-validate');

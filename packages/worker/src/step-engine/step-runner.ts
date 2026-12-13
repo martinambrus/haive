@@ -1,3 +1,5 @@
+import { tamperReviewNotice } from './steps/workflow/_check-tamper.js';
+import { loadTamperHistory } from './steps/workflow/_check-tamper-store.js';
 import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
 import { resolveRunTitle } from './run-title.js';
 import { finalizeCanonicalCheckResult } from './check-result-output.js';
@@ -200,7 +202,7 @@ import {
   updateOwnedStep,
   stepWarningAppend,
 } from './step-ownership.js';
-import { isPinnedFixConsumer, isPinnedFixRepair, stepRunDecision } from './fix-consumer.js';
+import { isPinnedFixConsumer, stepRunDecision } from './fix-consumer.js';
 import { isFixLoopSuppressed } from './steps/workflow/_fix-loop.js';
 import { resolveCuratedSummary } from './_step-summary.js';
 import {
@@ -875,6 +877,8 @@ async function resolveLlmPhase(
       ['07-phase-2-implement', '08b-test-management', '07b-phase-4-validate'].includes(
         stepDef.metadata.id,
       ) ||
+      llmSpec.requiredCapabilities.includes('file_write') ||
+      stepDef.editsCodeOrTests === true ||
       stepDef.fixConsumer !== undefined
     )
       await finishFixTestCapture(db, invocation.id);
@@ -1195,6 +1199,8 @@ async function resolveLlmPhase(
       await loadFixTestRecords(db, params.taskId, 30, { patches: false }),
     );
     if (notice) prompt += '\n\n' + notice;
+    const tamperNotice = tamperReviewNotice(await loadTamperHistory(db, params.taskId));
+    if (tamperNotice) prompt += '\n\n' + tamperNotice;
   }
   // Read before anything is appended: a marker in an attachment name, a ledger entry or learned
   // guidance is quoted text, not a persona the prompt step's author chose.
@@ -1445,13 +1451,13 @@ async function resolveLlmPhase(
     if (llmSpec.prepareWorkspace)
       await llmSpec.prepareWorkspace({ ctx, detected, formValues: formValues ?? {} });
     inPrepareWorkspace = false;
-    const repairPass =
-      (stepDef.metadata.id === '07-phase-2-implement' &&
-        !!(detected as { fixContext?: unknown } | null)?.fixContext) ||
-      (stepDef.metadata.id === '08b-test-management' && upcomingIteration > 0) ||
-      (stepDef.metadata.id === '07b-phase-4-validate' && role === 'fixer') ||
-      (stepDef.fixConsumer !== undefined && (await isPinnedFixRepair(ctx, stepDef)));
-    if (repairPass)
+    // First authors and repairs share the same durable pass boundary. The capability
+    // marker also covers pinned module fix consumers; read-only steps stay out.
+    const writingPass =
+      llmSpec.requiredCapabilities.includes('file_write') ||
+      stepDef.editsCodeOrTests === true ||
+      stepDef.fixConsumer !== undefined;
+    if (writingPass)
       await beginFixTestCapture(db, {
         invocationId: invRow.id,
         taskId: params.taskId,
@@ -1594,6 +1600,7 @@ async function resolveAiFixPhase(
   const invocation = latest[0];
 
   if (invocation && invocation.endedAt !== null) {
+    await finishFixTestCapture(db, invocation.id);
     // The fix agent finished (whether or not it succeeded). Consume it + clear
     // the marker, then let apply re-run against whatever the agent changed. If
     // the fix didn't help, apply fails again and re-surfaces the error.
@@ -1724,6 +1731,16 @@ async function resolveAiFixPhase(
     );
     return { resolved: false, result: { status: 'waiting_cli', row: current } };
   }
+  await beginFixTestCapture(db, {
+    invocationId: invRow.id,
+    taskId: params.taskId,
+    taskStepId: current.id,
+    stepId: stepDef.metadata.id,
+    round: current.round,
+    pass: stepIterationsAsRecords(current).length,
+    epoch: ctx.epoch,
+    workspace: await resolveInvocationWorkerTree(db, params.taskId),
+  });
   await enqueueReservedInvocation(db, params.deps, {
     invocationId: invRow.id,
     taskId: params.taskId,
@@ -1990,11 +2007,13 @@ async function resolveAgentMiningPhase(
     // the one that hit the wall. Only unconsumed rows can newly fail a barrier: apply has
     // already folded consumed failures into its durable outcome before continuing or reopening.
     // A content-filter refusal is that one agent's failure and degrades like any other.
-    if (stepDef.metadata.id === INSIGHT_STEP) {
-      for (const row of existing) {
-        if (row.cliInvocationId) await finishFixTestCapture(db, row.cliInvocationId);
-        ctx.throwIfCancelled();
-      }
+    for (const row of existing) {
+      if (
+        row.cliInvocationId &&
+        (row.capabilities ?? spec.requiredCapabilities).includes('file_write')
+      )
+        await finishFixTestCapture(db, row.cliInvocationId);
+      ctx.throwIfCancelled();
     }
     const fatalAgent = existing.find(
       (r) =>
@@ -3303,6 +3322,8 @@ async function dispatchMiningAgents(
       if (stepDef.metadata.id === INSIGHT_STEP && !classifier) {
         await recordInsightInvocation(ctx, dispatch.agentId, target.id, invRow.id);
         ctx.throwIfCancelled();
+      }
+      if ((dispatch.capabilities ?? spec.requiredCapabilities).includes('file_write')) {
         await beginFixTestCapture(db, {
           invocationId: invRow.id,
           taskId: params.taskId,
@@ -3313,6 +3334,8 @@ async function dispatchMiningAgents(
           epoch: ctx.epoch,
           workspace: await resolveInvocationWorkerTree(db, params.taskId),
         });
+      }
+      if (stepDef.metadata.id === INSIGHT_STEP && !classifier) {
         // Capture may wait on the filesystem or policy. Re-read the owned task fence
         // afterwards so a pause or Stop that arrived during it prevents enqueue too.
         await recordInsightInvocation(ctx, dispatch.agentId, target.id, invRow.id);

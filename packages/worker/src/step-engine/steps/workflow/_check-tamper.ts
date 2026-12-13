@@ -38,7 +38,7 @@ const JAVASCRIPT_TEST_MARKERS = [
   api(
     'test/it/describe.skip|only|todo',
     'skip-focus',
-    /\b(?:test|it|describe|suite)(?:\.(?:concurrent|serial|each)(?:\([^\n]*?\))?)*\.(?:skip|only|todo)\b/g,
+    /\b(?:test|it|describe|suite|context|specify)(?:\.(?:concurrent|serial))*\.(?:skip|skipIf|runIf|only|todo|fails|failing)\b/g,
   ),
   api(
     'xit/xdescribe/fit/fdescribe',
@@ -74,7 +74,7 @@ export const JAVASCRIPT_WAIT_APIS = [
   api(
     'Promise.setTimeout',
     'fixed-wait',
-    /\bnew\s+Promise\s*\(\s*(?:\([^)]*\)|\w+)\s*=>\s*(?:\{\s*)?setTimeout\s*\([^,\n]+,\s*\d/g,
+    /\bnew\s+Promise\s*\(\s*(?:\([^()\n]{0,200}\)|\w+)\s*=>\s*(?:\{\s*)?setTimeout\s*\(\s*[\w.]+\s*,\s*\d/g,
   ),
 ];
 export const PHPUNIT_APIS = [
@@ -171,7 +171,7 @@ const declarations = (file: string, text: string): number => {
             ? /@(?:Test|ParameterizedTest|RepeatedTest)\b/g
             : /\.cs$/.test(file)
               ? /\[(?:Fact|Theory|Test|TestCase)(?:\]|\()/g
-              : /\b(?:test|it|specify|xit|fit)(?:\.(?:skip|only|todo|concurrent|each)(?:\([^\n]*?\))?)*\s*\(/g;
+              : /\b(?:test|it|specify|xit|fit)(?:\.(?:skip|only|todo|concurrent|each|skipIf|runIf|fails|failing))*\s*\(/g;
   return [...text.matchAll(pattern)].length;
 };
 const lineOf = (text: string, index: number) => text.slice(0, index).split('\n').length;

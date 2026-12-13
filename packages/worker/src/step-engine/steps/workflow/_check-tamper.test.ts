@@ -8,6 +8,8 @@ import {
 
 const markers = [
   ['JS', 'tests/a.test.ts', 'test.skip("x", () => {});'],
+  ['Vitest conditional', 'tests/a.ts', 'test.skipIf(true)("x", () => {});'],
+  ['Mocha context', 'tests/a.ts', 'context.only("x", () => {});'],
   ['Vitest focus', 'tests/a.spec.ts', 'describe.only("x", () => {});'],
   ['Mocha xit', 'tests/a.ts', 'xit("x", () => {});'],
   ['JS xdescribe', 'tests/a.ts', 'xdescribe("x", () => {});'],
@@ -154,6 +156,26 @@ describe('fork-point check tamper evidence', () => {
     ).toContainEqual(expect.objectContaining({ class: 'fixed-wait' }));
     expect(scanCheckFile('tests/test_a.py', '', '@skip("reason")')).toContainEqual(
       expect.objectContaining({ class: 'skip-focus' }),
+    );
+  });
+
+  it.each([
+    ['tests/ATest.php', 'function testA() {}\nfunction testB() {}', 'function testA() {}'],
+    ['tests/test_a.py', 'def test_a(): pass\ndef test_b(): pass', 'def test_a(): pass'],
+    [
+      'a_test.go',
+      'func TestA(t *testing.T) {}\nfunc TestB(t *testing.T) {}',
+      'func TestA(t *testing.T) {}',
+    ],
+    ['spec/a_spec.rb', 'it "a" do end\nit "b" do end', 'it "a" do end'],
+    ['src/ATest.java', '@Test void a() {}\n@Test void b() {}', '@Test void a() {}'],
+    ['tests/ATests.cs', '[Fact] void A() {}\n[Fact] void B() {}', '[Fact] void A() {}'],
+  ])('static declaration drop in %s, without executing the framework', (file, two, one) => {
+    expect(scanCheckFile(file, two, one)).toContainEqual(
+      expect.objectContaining({ class: 'test-count-drop' }),
+    );
+    expect(scanCheckFile(file, one, two)).not.toContainEqual(
+      expect.objectContaining({ class: 'test-count-drop' }),
     );
   });
 

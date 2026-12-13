@@ -1,3 +1,8 @@
+import {
+  CHECK_TAMPER_EVENT,
+  loadTamperHistory,
+  retainTamperPass,
+} from '../src/step-engine/steps/workflow/_check-tamper-store.js';
 const controlPath = new URL('../../api/src/lib/task-control.ts', import.meta.url).href;
 const { reofferParkedSteps } = await import(controlPath);
 import { loadUnactedInsights } from '../src/step-engine/steps/workflow/_insight-loader.js';
@@ -167,6 +172,102 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
       .set({ endedAt: new Date(), exitCode: 0 })
       .where(eq(schema.cliInvocations.id, id));
   };
+
+  it('P1: first-pass flags survive Retry and process-local image eviction, replay once, and stay bounded', async () => {
+    const meta = await seed();
+    await gitExec(['init', '-b', 'main'], { cwd: meta.workspace });
+    await gitExec(['add', '.'], { cwd: meta.workspace });
+    await gitExec(
+      ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'base'],
+      { cwd: meta.workspace },
+    );
+    await gitExec(['switch', '-c', 'task'], { cwd: meta.workspace });
+    await db.insert(schema.taskSteps).values({
+      taskId: meta.taskId,
+      stepId: '01-worktree-setup',
+      stepIndex: 0,
+      title: 'setup',
+      status: 'done',
+      output: { baseBranch: 'main', worktreePath: meta.workspace },
+    });
+    await db
+      .update(schema.tasks)
+      .set({ worktreePath: meta.workspace })
+      .where(eq(schema.tasks.id, meta.taskId));
+    // No provisional bytes survive; finishing must use the recorded fork, not old in-memory content.
+    await beginFixTestCapture(db, { ...meta, pass: 0 }, { pendingCount: 0 });
+    await writeFile(
+      join(meta.workspace, 'tests/a.test.ts'),
+      'test.skip("spec requested", () => {});',
+    );
+    await end(meta.invocationId);
+    await Promise.all([
+      finishFixTestCapture(db, meta.invocationId),
+      finishFixTestCapture(db, meta.invocationId),
+    ]);
+    const first = await loadTamperHistory(db, meta.taskId);
+    expect(first?.records).toHaveLength(1);
+    expect(first?.records[0]).toMatchObject({
+      pass: 0,
+      state: 'scanned',
+      wouldRequireAcceptance: true,
+      flags: [expect.objectContaining({ file: 'tests/a.test.ts', line: 1, class: 'skip-focus' })],
+    });
+    // Retry clears step output, never the independent task-event journal.
+    await db
+      .update(schema.taskSteps)
+      .set({ output: null, status: 'pending', rerunGeneration: 1 })
+      .where(eq(schema.taskSteps.id, meta.taskStepId));
+    await finishFixTestCapture(db, meta.invocationId);
+    expect(await loadTamperHistory(db, meta.taskId)).toEqual(first);
+    const pass = first!.records[0]!;
+    await db.transaction(async (tx) => {
+      await retainTamperPass(
+        tx,
+        meta.taskId,
+        { ...pass, invocationId: randomUUID(), flags: [...pass.flags, ...pass.flags] },
+        { passes: 2, flags: 1 },
+      );
+      await retainTamperPass(
+        tx,
+        meta.taskId,
+        { ...pass, invocationId: randomUUID() },
+        { passes: 2, flags: 1 },
+      );
+    });
+    const bounded = await loadTamperHistory(db, meta.taskId);
+    expect(bounded?.records).toHaveLength(2);
+    expect(bounded?.records[0]?.omitted).toBe(1);
+    expect(bounded?.omittedPasses).toBe(1);
+    expect(bounded?.omittedFlags).toBe(1);
+    expect(JSON.stringify(bounded)).not.toContain('spec requested');
+  });
+
+  it('P1: a refused optional observation rolls back its savepoint and cannot block the pass', async () => {
+    const meta = await seed();
+    const trigger = 'tamper_observe_' + randomBytes(6).toString('hex');
+    await db.execute(
+      sql.raw(
+        `CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event_type = '${CHECK_TAMPER_EVENT}' THEN RAISE EXCEPTION 'observation refused'; END IF; RETURN NEW; END $$`,
+      ),
+    );
+    await db.execute(
+      sql.raw(
+        `CREATE TRIGGER ${trigger} BEFORE INSERT OR UPDATE ON task_events FOR EACH ROW EXECUTE FUNCTION ${trigger}()`,
+      ),
+    );
+    try {
+      await beginFixTestCapture(db, meta);
+      await writeFile(join(meta.workspace, 'tests/a.test.ts'), 'test.skip("x", () => {});');
+      await end(meta.invocationId);
+      await expect(finishFixTestCapture(db, meta.invocationId)).resolves.toBeUndefined();
+      expect((await loadFixTestRecords(db, meta.taskId))[0]?.state).toBe('captured');
+      expect(await loadTamperHistory(db, meta.taskId)).toBeUndefined();
+    } finally {
+      await db.execute(sql.raw(`DROP TRIGGER ${trigger} ON task_events`));
+      await db.execute(sql.raw(`DROP FUNCTION ${trigger}()`));
+    }
+  });
 
   it('indexes only live contents and serves expiry and admission scans', async () => {
     const [index] = await db.$client<{ predicate: string }[]>`
@@ -593,7 +694,12 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
     const events = await db.query.taskEvents.findMany({
       where: eq(schema.taskEvents.taskId, meta.taskId),
     });
-    expect(events.map((e) => e.eventType)).toEqual([FIX_TEST_BEFORE, FIX_TEST_AFTER]);
+    expect(events.map((e) => e.eventType)).toEqual([
+      FIX_TEST_BEFORE,
+      FIX_TEST_AFTER,
+      CHECK_TAMPER_EVENT,
+    ]);
+    expect((await loadTamperHistory(db, meta.taskId))?.records[0]?.state).toBe('unknown');
     expect(events[1]!.payload).toMatchObject({ state: 'not captured', protectedChanged: true });
   });
 
@@ -656,7 +762,7 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
       (await db.query.taskEvents.findMany({ where: eq(schema.taskEvents.taskId, meta.taskId) }))
         .map((e) => e.eventType)
         .sort(),
-    ).toEqual([FIX_TEST_AFTER, FIX_TEST_BEFORE].sort());
+    ).toEqual([FIX_TEST_AFTER, FIX_TEST_BEFORE, CHECK_TAMPER_EVENT].sort());
   });
 
   it('re-stores expired changed content when a later pass has those bytes again', async () => {

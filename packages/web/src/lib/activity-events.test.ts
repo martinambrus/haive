@@ -36,6 +36,7 @@ it('hides verification tree measurements while retaining unknown events', () => 
   expect(
     activityEvents([
       { eventType: 'verification.tree' },
+      { eventType: 'verification.check_tamper' },
       { eventType: 'verification.future_action' },
     ]),
   ).toEqual([{ eventType: 'verification.future_action' }]);

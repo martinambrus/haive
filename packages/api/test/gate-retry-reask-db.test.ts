@@ -189,6 +189,71 @@ describe.skipIf(!url)('Retry over a fix-loop gate row on Postgres', () => {
   });
 
   it.each([
+    ['09-gate-2-verify-approval', 'decision', 'approve'],
+    ['10-gate-3-commit', 'commit', 'yes'],
+  ])(
+    'P1: an old frozen %s schema still renders and submits beside observation evidence',
+    async (stepId, field, value) => {
+      const task = await seedTask('running');
+      await db
+        .update(schema.tasks)
+        .set({ currentStepId: stepId })
+        .where(eq(schema.tasks.id, task.id));
+      const oldSchema = {
+        title: 'Gate parked before P1',
+        fields: [
+          {
+            type: 'radio',
+            id: field,
+            label: 'Decision',
+            options: [{ value, label: 'Approve' }],
+            required: true,
+          },
+        ],
+      };
+      const row = await seedRow(task.id, {
+        stepId,
+        formSchema: oldSchema,
+        formValues: null,
+        waitingStartedAt: new Date(),
+      });
+      await db.insert(schema.taskEvents).values({
+        taskId: task.id,
+        eventType: 'verification.check_tamper',
+        payload: {
+          version: 1,
+          omittedPasses: 0,
+          omittedFlags: 0,
+          records: [
+            {
+              invocationId: 'run',
+              stepId: 'writer',
+              pass: 0,
+              round: 1,
+              state: 'scanned',
+              flags: [{ file: 'tests/a.ts', line: 1, class: 'skip-focus', api: 'test.skip' }],
+              omitted: 0,
+              wouldRequireAcceptance: true,
+            },
+          ],
+        },
+      });
+      const get = await app.request(`/tasks/${task.id}/steps`);
+      expect(get.status).toBe(200);
+      expect(JSON.stringify(await get.json())).toContain('Gate parked before P1');
+      const res = await post(`/tasks/${task.id}/steps/${stepId}/submit`, {
+        values: { [field]: value },
+      });
+      expect(res.status).toBe(200);
+      const after = await rowOf(row.id);
+      expect(after.formSchema).toEqual(oldSchema);
+      expect(after.formValues).toEqual({ [field]: value });
+      expect(after.waitingStartedAt).toBeNull();
+      expect(h.queued).toHaveLength(1);
+    },
+  );
+
+  it.each([
     { fixLoopAction: 'continue', fixLoopInstruction: 'x' },
     { fixLoopAction: 'accept' },
     { fixLoopAction: 'abort' },
