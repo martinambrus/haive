@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -168,6 +169,10 @@ func TestLinkedBundleAndEnvironmentRefused(t *testing.T) {
 			b := fixture(t)
 			os.Remove(filepath.Join(b.dir, name))
 			if err := os.Symlink(filepath.Join(b.dir, "docker-compose.run.yml"), filepath.Join(b.dir, name)); err != nil {
+				// Windows reports missing symlink privilege as ERROR_PRIVILEGE_NOT_HELD (1314).
+				if errors.Is(err, os.ErrPermission) || (runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314))) {
+					t.Skipf("symlink creation requires permission or privilege: %v", err)
+				}
 				t.Fatal(err)
 			}
 			if _, err := b.inspect(context.Background()); err == nil {
@@ -644,7 +649,7 @@ func TestRepickPreservesEnvironmentBytes(t *testing.T) {
 				t.Fatal("missing port move status")
 			}
 			info, _ := os.Stat(path)
-			if info.Mode().Perm() != 0640 {
+			if runtime.GOOS != "windows" && info.Mode().Perm() != 0640 {
 				t.Fatal("environment mode changed")
 			}
 		})
