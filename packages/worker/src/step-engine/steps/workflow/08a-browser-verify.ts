@@ -1,3 +1,4 @@
+import { stampVerificationStep } from './_verification-stamps.js';
 import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
 import { CHECK_RESULT_ROLES, STEP_ROLE_REGISTRY } from '@haive/shared/step-outputs';
 import { z } from 'zod';
@@ -845,6 +846,7 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
     return { ...skipped, output: 'verified hands-on at gate 2' };
   },
 };
+stampVerificationStep(browserVerifyStep, 'browser');
 
 /** Signature of a fatal in the app's own error channel.
  *

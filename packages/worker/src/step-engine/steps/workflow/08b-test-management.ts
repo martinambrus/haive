@@ -1,3 +1,4 @@
+import { stampVerificationStep } from './_verification-stamps.js';
 import { CHECK_RESULT_ROLES, TEST_MANAGEMENT_OUTPUT_CONTRACT } from '@haive/shared/step-outputs';
 import { TEST_FILE_RE } from './_test-paths.js';
 import path from 'node:path';
@@ -1209,3 +1210,4 @@ export const testManagementStep: StepDefinition<TestManagementDetect, TestManage
     };
   },
 };
+stampVerificationStep(testManagementStep, 'tests');

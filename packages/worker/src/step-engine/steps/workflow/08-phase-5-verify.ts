@@ -1,3 +1,4 @@
+import { stampVerificationStep } from './_verification-stamps.js';
 import { VERIFY_SKIPPED_OUTPUT } from '../../check-result-output.js';
 import { CHECK_RESULT_INPUTS } from '@haive/shared/step-ports';
 import { readRole } from '../../read-role.js';
@@ -1243,3 +1244,4 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
     };
   },
 };
+stampVerificationStep(phase5VerifyStep, 'verify');

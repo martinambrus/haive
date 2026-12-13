@@ -1,4 +1,4 @@
-/** Reconcile and guidance measurements and insight journals remain available through the events API.
+/** Reconcile, guidance and verification measurements and insight journals remain available through the events API.
  * Keep them out of the human Activity feed, including future payload versions. */
 export function activityEvents<T extends { eventType: string }>(events: readonly T[]): T[] {
   return events.filter(
@@ -9,6 +9,7 @@ export function activityEvents<T extends { eventType: string }>(events: readonly
       event.eventType !== 'insight.batch' &&
       event.eventType !== 'insight.page' &&
       event.eventType !== 'task.markdown_report' &&
+      event.eventType !== 'verification.tree' &&
       event.eventType !== 'task.claim_overlap_observed',
   );
 }

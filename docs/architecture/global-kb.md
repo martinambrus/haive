@@ -502,13 +502,36 @@ both checks'; without one it is 07b's row. Gate 3 reads 07b alone.
 
 **The row says when the change moved after the last check.** Each check stores `changeFingerprint`,
 a sha256 over the change set and each changed file's bytes (read through fs-safe, at most 8 MiB a
-file): the 07b validator (a fixer pass carries it) and 08c's peer. Gate 2, and gate 3 when no gate 2
+file): the 07b validator (a fixer pass carries it) and 08c's peer, taken when 08c completes. Gate 2, and gate 3 when no gate 2
 ran, recompute it from the task worktree. When it differs from the last check's and rules were in
 play (entries, or `filesRulesUnmatched`, since a later write may be the first to match a rule), the
 row is PARTIAL and holds Approve: "the change was modified after the last house-rules check". That
 covers 08e's writes and quick_bugfix's 08b; a leftover untracked file trips it too. MEASURED: 112-170
 ms per fingerprint on a 90-file change. A capped file list is attributed to the check it was given to
 ("the validator" or "the code review").
+
+**Every verify and review result is stamped with the tree it read (observe mode).** 08, 08a (tester
+passes only), 08b, 08c, 08c2 and 08d each write hidden `verification.tree` task events
+(`_verification-stamps.ts`): a read stamp before the check's own work and, only when the check ran, a
+completed stamp with `changeFingerprint` at completion. Events, not step output, since a reset clears
+output. Gates 2 and 3 read the current tree once per detect and compare it with each check's latest
+completed stamp for the current round and the step's current rerun generation, so a Retry hides the
+old stamp until the re-run completes. A row is **stale** when the tree moved after completion (naming
+any later step flagged `editsCodeOrTests` that finished after the read), **changed during the check**
+when the read and completion trees differ but the tree still matches the completion (a check's own
+artifacts land here; no writer is guessed), and **unknown** when the completion or the current
+fingerprint is null. A missing pre-work read only drops the "changed during the check" signal: the row
+is then judged on the completion alone (T816). An unchanged result adds no row, nor does a check that
+finished before the deploy (it has no stamp). Gate 3 also compares with the tree
+recorded at gate 2's decision (`recordGate2Tree`), and gate 3's submit records its own tree as data
+only (`recordGate3Tree`). Nothing blocks, re-runs or changes a decision: D1 and D5 of
+`docs/plans/verification-lessons.md` stay open. The rows are `statusSummary` entries built in
+`form()`, so a gate parked before the deploy renders and submits unchanged. Each write is its own
+short transaction (`VERIFICATION_STAMP_WRITE_TIMEOUT_MS`) fenced like `guardClaimWrite` (step row
+`FOR NO KEY UPDATE`, task owner, current step, round, epoch, not dead); a refused or failed write
+only warns. 08c's House rules fingerprint above never depends on these stamps. Limits: the rows are
+computed at detect and frozen in the parked form, so an edit made while a gate waits shows only
+after a re-detect (T817); the fingerprint reads at most 8 MiB of a file (T816).
 
 ## Onboarding re-route recovery
 
