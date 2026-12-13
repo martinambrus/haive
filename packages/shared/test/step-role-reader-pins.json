@@ -4849,7 +4849,7 @@
   },
   {
     "file": "packages/worker/src/step-engine/steps/workflow/_fix-attempts.ts",
-    "symbol": "observations.seatEvidence",
+    "symbol": "observations.seatEvidence.parsed",
     "context": "import",
     "value": "./08d-adversarial-qa.js",
     "count": 1,
@@ -4860,6 +4860,14 @@
     "symbol": "observations.seatEvidence",
     "context": "EqualsEqualsEqualsToken",
     "value": "08c2-code-audit",
+    "count": 1,
+    "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_fix-attempts.ts",
+    "symbol": "observations.raised",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "07b-phase-4-validate",
     "count": 1,
     "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
   }

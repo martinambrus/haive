@@ -269,6 +269,63 @@ describe.skipIf(!url)('fix attempt journal', () => {
         ),
     ).toHaveLength(1);
   });
+  it('does not infer absence when a parsed seat reports a finding missing from the journal', async () => {
+    const { ctx } = await seed();
+    await recordAttempt(ctx, claim);
+    const [review] = await db
+      .insert(schema.taskSteps)
+      .values({
+        taskId: ctx.taskId,
+        stepId: '08c-code-review',
+        stepIndex: 9,
+        title: 'Review',
+        round: 1,
+        status: 'done',
+        output: { reviewed: true, reviewIncomplete: false },
+      })
+      .returning();
+    await db.insert(schema.taskStepAgentMinings).values({
+      taskStepId: review!.id,
+      agentId: 'peer-reviewer',
+      status: 'done',
+      output: {
+        verdict: 'REQUEST_CHANGES',
+        findings: [{ severity: 'high', path: 'src/a.ts', issue: 'Still stale' }],
+      },
+    });
+    expect((await loadAttemptPreview(db, ctx.taskId))[0]?.score?.targets[0]?.result).toBe(
+      're_raised',
+    );
+  });
+
+  it('retains a validator finding even when its findings insert was lost', async () => {
+    const { ctx } = await seed();
+    await recordAttempt(ctx, {
+      fix_attempt: {
+        ...claim.fix_attempt,
+        targets: [{ kind: 'reviewer', id: 'validator', path: 'src/a.ts' }],
+      },
+    });
+    await db
+      .insert(schema.taskSteps)
+      .values({
+        taskId: ctx.taskId,
+        stepId: '07b-phase-4-validate',
+        stepIndex: 8,
+        title: 'Validate',
+        round: 1,
+        status: 'done',
+        output: {
+          source: 'validator',
+          verdict: 'ISSUES_FOUND',
+          issues: [{ file: 'src/a.ts:10', description: 'Still stale', severity: 'high' }],
+        },
+      });
+    expect((await loadAttemptPreview(db, ctx.taskId))[0]?.score?.targets[0]?.result).toBe(
+      're_raised',
+    );
+  });
+
   it('proves absence only for a completed seat and check, with skipped seats unknown', async () => {
     const { ctx } = await seed();
     await recordAttempt(ctx, {

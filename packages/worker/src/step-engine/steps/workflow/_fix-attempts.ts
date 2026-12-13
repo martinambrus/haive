@@ -6,7 +6,7 @@ import type { StepContext } from '../../step-definition.js';
 import { StepSupersededError, taskWriteTarget } from '../../step-ownership.js';
 import { parseJsonLoose } from '../_fenced-json.js';
 import { balanceFences, collapseToLine, fencedAgentBlock } from '../_untrusted-repo.js';
-import { recurrenceKey } from './_review-findings.js';
+import { recurrenceKey, splitLocation } from './_review-findings.js';
 
 export const ATTEMPT_EVENT = 'fix_loop.attempt';
 export const SCORE_EVENT = 'fix_loop.attempt_scored';
@@ -609,6 +609,7 @@ async function observations(
     minings.map(async (m) => {
       const raw = m.output;
       let readable = false;
+      let reported: unknown[] = [];
       if (m.status === 'done' && raw != null) {
         if (m.stepId === '08c-code-review') {
           const parsers = await import('./08c-code-review.js');
@@ -618,16 +619,29 @@ async function observations(
               : m.agentId === 'security-code-reviewer'
                 ? parsers.parseSecurityReview
                 : parsers.parseReviewLens;
-          readable = parse(raw) !== null;
+          const parsed = parse(raw);
+          readable = parsed !== null;
+          reported = parsed?.findings ?? [];
         } else if (m.stepId === '08d-adversarial-qa') {
-          readable = (await import('./08d-adversarial-qa.js')).parseAdversaryOutput(raw) !== null;
+          const parsed = (await import('./08d-adversarial-qa.js')).parseAdversaryOutput(raw);
+          readable = parsed !== null;
+          reported = parsed ?? [];
         } else if (m.stepId === '08c2-code-audit') {
-          readable = Array.isArray(
-            object(typeof raw === 'string' ? parseJsonLoose(raw) : raw).findings,
-          );
+          const parsed = object(typeof raw === 'string' ? parseJsonLoose(raw) : raw).findings;
+          readable = Array.isArray(parsed);
+          reported = Array.isArray(parsed) ? parsed : [];
         }
       }
-      return { ...m, readable };
+      const raised: Target[] = reported.map((f) => {
+        const finding = object(f);
+        const location = finding.path ?? finding.location;
+        return {
+          kind: 'reviewer',
+          id: m.agentId,
+          path: normalizePath(splitLocation(typeof location === 'string' ? location : '').path),
+        };
+      });
+      return { ...m, readable, raised };
     }),
   );
   const requests = await db
@@ -651,6 +665,20 @@ async function observations(
   ];
   return {
     raised: [
+      ...seatEvidence.flatMap((m) => m.raised),
+      ...steps
+        .filter((s) => s.stepId === '07b-phase-4-validate' && s.status === 'done')
+        .flatMap((s) => {
+          const issues = object(s.output).issues;
+          return (Array.isArray(issues) ? issues : []).map((f) => ({
+            kind: 'reviewer' as const,
+            id: 'validator',
+            path: normalizePath(
+              splitLocation(typeof object(f).file === 'string' ? (object(f).file as string) : '')
+                .path,
+            ),
+          }));
+        }),
       ...findings.map((f) => ({
         kind: 'reviewer' as const,
         id: f.id,
