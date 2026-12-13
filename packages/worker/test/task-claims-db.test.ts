@@ -48,7 +48,7 @@ describe.skipIf(!url)('06b claims (real PostgreSQL)', () => {
     });
     return id;
   }
-  it.each(['claim', 'event'])(
+  it.each(['claim', 'event', 'bounded planning'])(
     'persists 06b exactly once when the %s write fails with 55P03',
     async (failure) => {
       const id = await task(),
@@ -69,9 +69,21 @@ describe.skipIf(!url)('06b claims (real PostgreSQL)', () => {
         title: 'Planning',
         status: 'running',
       });
-      const table = failure === 'claim' ? 'task_claims' : 'task_events';
+      const table =
+        failure === 'claim'
+          ? 'task_claims'
+          : failure === 'event'
+            ? 'task_events'
+            : 'task_dag_plans';
       await db.execute(
-        sql`create or replace function refuse_claim_test() returns trigger language plpgsql as $$ begin raise exception 'test observation refusal' using errcode = '55P03'; end $$`,
+        // The observation's late-write bound also applies inside the planning callback.
+        // Its fallback has no observation timeout and must be able to commit the plan.
+        sql`create or replace function refuse_claim_test() returns trigger language plpgsql as $$ begin
+          if TG_TABLE_NAME <> 'task_dag_plans' or current_setting('lock_timeout') <> '0' then
+            raise exception 'test observation refusal' using errcode = '55P03';
+          end if;
+          return NEW;
+        end $$`,
       );
       await db.execute(
         sql.raw(

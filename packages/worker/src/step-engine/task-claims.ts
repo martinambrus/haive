@@ -71,14 +71,8 @@ export async function recordSprintClaim(
     return;
   }
   let persisted = false;
-  let planningFailed = false;
   const persistFenced = async (tx: DbTx) => {
-    try {
-      await persist(tx as unknown as StepContext['db']);
-    } catch (err) {
-      planningFailed = true;
-      throw err;
-    }
+    await persist(tx as unknown as StepContext['db']);
     // DAG rows precede the owned step/task fence, matching Retry's lock order.
     await guardClaimWrite(ctx, tx);
     persisted = true;
@@ -102,8 +96,8 @@ export async function recordSprintClaim(
     );
   } catch (err) {
     // writeTaskClaim has fully rolled back, including any planning callback writes.
-    // Do not mistake a genuine planning error for an optional observation failure.
-    if (planningFailed) throw err;
+    // Its late-write timeout can abort the planning callback too. Retry outside that
+    // observation bound; a genuine persistence failure still rejects in the fallback.
     observationFailed(err);
     persisted = false;
   }
