@@ -1387,7 +1387,7 @@ derived choices are candidate-local. Clear binding removes an author choice. No 
 graph store is saved. Catalog entries now retain data declarations; old v1/v2 pin bytes and
 reads remain unchanged. For a core input absent from a valid v3 pin, history adds the canonical
 compatibility edge that the worker reads, without changing the pin.
-`@xyflow/react` is pinned to 12.9.3; its stylesheet and inline positioning styles pass the
+`@xyflow/react` is pinned to 13.0.3; its stylesheet and inline positioning styles pass the
 existing CSP without a policy change.
 
 ## Prompt-template steps
