@@ -379,6 +379,38 @@ describe('verification tree stamps (observe only)', () => {
     );
   });
 
+  it('D2: gate 3 records the submit tree without changing the form or failing a submit on write failure', async () => {
+    const f = fixture('10-gate-3-commit');
+    const args = { detected: {}, formValues: { commit: false } } as never;
+    const expected = { committed: false, commitSha: null, message: 'commit skipped' };
+    m.fingerprint.mockResolvedValue('tree-at-submit');
+    expect(await gate3CommitStep.apply(f.ctx, args)).toEqual(expected);
+    expect(f.rows(schema.taskEvents)).toEqual([
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          stepId: '10-gate-3-commit',
+          phase: 'submit',
+          changeFingerprint: 'tree-at-submit',
+        }),
+      }),
+    ]);
+    await f.db
+      .update(schema.taskSteps)
+      .set({ status: 'done' })
+      .where(eq(schema.taskSteps.id, rowId));
+    expect(
+      await loadVerificationFreshness(f.ctx, async () => 'later', { withGate2: true }),
+    ).toEqual([]);
+    f.ctx.db = {
+      ...f.ctx.db,
+      transaction: async () => {
+        throw new Error('store unavailable');
+      },
+    } as never;
+    expect(await gate3CommitStep.apply(f.ctx, args)).toEqual(expected);
+    expect(f.ctx.logger.warn).toHaveBeenCalled();
+  });
+
   it('C3: an unchanged tree adds no gate copy; an empty history does not read the tree', async () => {
     const f = fixture();
     const read = vi.fn(async () => 'tree-A');

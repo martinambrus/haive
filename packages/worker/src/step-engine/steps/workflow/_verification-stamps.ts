@@ -14,7 +14,7 @@ interface TreeRead {
 }
 interface Stamp extends TreeRead {
   version: 1;
-  phase: 'read' | 'completed' | 'decision';
+  phase: 'read' | 'completed' | 'decision' | 'submit';
   stepId: string;
   round: number;
   rerunGeneration: number;
@@ -39,6 +39,7 @@ const CHECKS = [
   '08a-browser-verify',
 ];
 const GATE2 = '09-gate-2-verify-approval';
+const GATE3 = '10-gate-3-commit';
 const warn = (ctx: StepContext, err: unknown) =>
   ctx?.logger?.warn?.({ err }, 'verification tree observation unavailable (non-fatal)');
 
@@ -117,8 +118,8 @@ function parse(value: unknown): Stamp | null {
   if (!value || typeof value !== 'object') return null;
   const p = value as Stamp;
   return p.version === 1 &&
-    (CHECKS.includes(p.stepId) || p.stepId === GATE2) &&
-    ['read', 'completed', 'decision'].includes(p.phase) &&
+    (CHECKS.includes(p.stepId) || p.stepId === GATE2 || p.stepId === GATE3) &&
+    ['read', 'completed', 'decision', 'submit'].includes(p.phase) &&
     Number.isInteger(p.round) &&
     Number.isInteger(p.rerunGeneration) &&
     Number.isInteger(p.iteration) &&
@@ -298,6 +299,11 @@ export async function recordGate2Tree(
   await record(ctx, { ...stamp(ctx, GATE2, 0, 'decision', await readTree(ctx)), decision });
 }
 
+/** Submission observation only; never used to reopen, block or change a gate row. */
+export async function recordGate3Tree(ctx: StepContext): Promise<void> {
+  await record(ctx, stamp(ctx, GATE3, 0, 'submit', await readTree(ctx)));
+}
+
 /** Latest result per check in this round and its current Retry generation. Step output is
  * deliberately not consulted: explicit resets clear it. Skipped/unfinished rows attest nothing. */
 export async function loadVerificationFreshness(
@@ -329,7 +335,7 @@ export async function loadVerificationFreshness(
       if (
         !p ||
         p.round > (ctx?.round ?? 0) ||
-        p.phase === 'read' ||
+        (p.phase !== 'completed' && p.phase !== 'decision') ||
         (p.phase === 'completed' && p.round !== (ctx?.round ?? 0)) ||
         (p.phase === 'decision' && !withGate2)
       )

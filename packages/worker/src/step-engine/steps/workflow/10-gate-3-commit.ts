@@ -1,5 +1,6 @@
 import {
   loadVerificationFreshness,
+  recordGate3Tree,
   verificationFreshnessRows,
   type VerificationFreshness,
 } from './_verification-stamps.js';
@@ -606,6 +607,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
   },
 
   async apply(ctx, args): Promise<CommitGateApply> {
+    await recordGate3Tree(ctx);
     await refreshClaimActualFiles(ctx);
     if (await pendingInsightApproval(ctx.db, ctx.taskId))
       return {
