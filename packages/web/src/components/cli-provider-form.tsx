@@ -325,10 +325,12 @@ export function CliProviderForm({
   const compactLever = metadata.autoCompactWindow;
   const compactValue =
     state.autoCompactWindow.trim() === '' ? null : Number(state.autoCompactWindow);
-  const knownCompactWindow = resolveModelContextWindow(
-    state.model,
-    openRouterModel?.id === state.model ? openRouterModel.contextLength : null,
-  );
+  const knownCompactWindow = metadata.supportsModelSelection
+    ? resolveModelContextWindow(
+        state.model,
+        openRouterModel?.id === state.model ? openRouterModel.contextLength : null,
+      )
+    : null;
   const compactWarningThreshold =
     knownCompactWindow == null
       ? null

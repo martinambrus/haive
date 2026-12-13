@@ -16,6 +16,8 @@ const meta = (
     displayName: 'Claude Code',
     defaultExecutable: 'claude',
     defaultAuthMode: 'subscription',
+    defaultModel: 'claude-sonnet-4-20250514',
+    supportsModelSelection: false,
     effortScale: null,
     autoCompactWindow,
     versionPinnable: false,
@@ -26,6 +28,7 @@ const provider = {
   name: 'claude-code',
   label: 'CLI',
   enabled: true,
+  model: null,
   autoCompactWindow: null,
 } as CliProvider;
 beforeEach(() => {
@@ -80,12 +83,25 @@ it.each(['create', 'edit'] as const)('saves integer and clears to null (%s)', as
     expect.objectContaining({ autoCompactWindow: null }),
   );
 });
+it.each([
+  ['claude-code', 'claude-sonnet-4-20250514'],
+  ['zai', 'glm-4.6'],
+] as const)('does not warn from an unselectable default model (%s)', (name, defaultModel) => {
+  render(
+    <CliProviderForm
+      mode="edit"
+      provider={{ ...provider, name, model: null, autoCompactWindow: 800000 }}
+      metadata={{ ...meta(), name, defaultModel }}
+    />,
+  );
+  expect(screen.queryByText(/above.*known.*window/i)).toBeNull();
+});
 it.each([null, 'unlisted-model'])('does not warn from a provider fallback (%s)', (model) => {
   render(
     <CliProviderForm
       mode="edit"
-      provider={{ ...provider, model, autoCompactWindow: 800000 }}
-      metadata={meta()}
+      provider={{ ...provider, name: 'ollama', model, autoCompactWindow: 800000 }}
+      metadata={{ ...meta(), name: 'ollama', defaultModel: null, supportsModelSelection: true }}
     />,
   );
   expect(screen.queryByText(/above.*known.*window/i)).toBeNull();
@@ -94,8 +110,8 @@ it.each([200000, 200001])('warns only above the env model window (%i)', (value) 
   render(
     <CliProviderForm
       mode="edit"
-      provider={{ ...provider, model: 'claude-sonnet-4', autoCompactWindow: value }}
-      metadata={meta()}
+      provider={{ ...provider, name: 'ollama', model: 'glm-4.6', autoCompactWindow: value }}
+      metadata={{ ...meta(), name: 'ollama', defaultModel: null, supportsModelSelection: true }}
     />,
   );
   expect(screen.queryByText(/above.*known.*window/i) !== null).toBe(value > 200000);
@@ -136,6 +152,8 @@ it.each([359999, 360000, 360001])('warns only above 90% of a Codex model window 
       metadata={{
         ...meta({ kind: 'config-arg', key: 'model_auto_compact_token_limit' }),
         name: 'codex',
+        defaultModel: 'gpt-5.6-sol',
+        supportsModelSelection: true,
       }}
     />,
   );
@@ -199,6 +217,8 @@ it('warns on a raw codex config override', () => {
       metadata={{
         ...meta({ kind: 'config-arg', key: 'model_auto_compact_token_limit' }),
         name: 'codex',
+        defaultModel: 'gpt-5.6-sol',
+        supportsModelSelection: true,
       }}
     />,
   );
