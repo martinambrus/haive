@@ -61,11 +61,12 @@ Git 2.54.1 and 2.56.1, the explicit bare invocation reads through the descriptor
 `hardenGitArgs`, disables replacement objects and lazy fetches, ignores system/global Git
 configuration and supplies its own `safe.directory=*`; `runTool` retains uid 65534 and its
 PATH/LANG-only ambient environment.
+
 MEASURED in the root worker on Git 2.54.0, an absolute `/proc/self/fd/N` gitdir was resolved back
 through the root-owned 0700 stage parent and refused uid 65534 access. Git's optional commit-graph
-and multi-pack-index validators also re-open canonical paths, so this connectivity-only invocation
-disables those acceleration-cache reads/validators and checks the actual objects, refs, reflogs
-and index instead. The stored non-bare config, ownership, permissions and private stage stay as
+and multi-pack-index validators also re-open canonical paths, so the import's connectivity-only
+`fsck` disables those acceleration-cache reads/validators and checks the objects reachable from
+refs and reflogs instead. The stored non-bare config, ownership, permissions and private stage stay as
 they were. Parser, structure and connectivity failures use fixed, actionable wording,
 retain the previous destination and keep the source archive for Retry. Source-only uploads
 remain supported. Generic bundle/attachment extraction keeps Git-named files as data and does
