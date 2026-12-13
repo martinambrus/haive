@@ -1228,6 +1228,12 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T804 · Git 2.56.1 in a fresh worker image breaks descriptor-based repository reads
+
+status: in work 2026-12-13 (/codex-sonnet, branch `fix/git-2-56-fd-reads`) · kind: fix · found: DEPS-1213 sweep (fresh-host CI job, run 48022309551) · priority: P1
+
+A worker image built from a fresh `node:26-alpine` base gets git 2.56.1; under it the reads that run git as uid 65534 inside a held descriptor (`cd /proc/self/fd/3`, `committed-snapshot.ts`, `import-git-config.ts`) fail with `fatal: Invalid path ... Permission denied` (34 extraction test failures; 2.54.1 passes). The dev stack is unaffected while its cached image keeps 2.54.1 (`dev.sh` builds without `--pull`); CI's fresh-host job, fresh installs and release images are broken. Fix keyed on git's documented options, keeping uid 65534, the held descriptor and the hardened env; no apk version pin, no root reads, no widened storage permissions.
+
 ### T803 · Translator review: one Apply / Ignore / Later choice per correction
 
 status: in work 2026-12-13 (/codex-sonnet, module branch `feat/review-choice-radios` from cf8bad0) · kind: ux · found: owner request 2026-12-13 while running ae8fb29c · priority: P2
