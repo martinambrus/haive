@@ -307,6 +307,7 @@ const ROUTES: Route[] = [
     b: { enabled: true },
   },
   flag('browser-access', true),
+  flag('cross-task-claims', true),
   flag('plan-canvas', true),
   {
     name: 'task-types',
@@ -475,7 +476,7 @@ describe('every PUT /admin/config route', () => {
       .map((route) => route.path.slice('/config/'.length))
       .sort();
     expect(registered).toEqual(ROUTES.map((route) => route.name).sort());
-    expect(ROUTES).toHaveLength(41);
+    expect(ROUTES).toHaveLength(42);
   });
 
   it('does not save the Ollama allowlist when its required audit row fails', async () => {

@@ -176,6 +176,7 @@ import {
 import { browserAccessRoutes } from './browser-access.js';
 import { attachmentRoutes } from './attachments.js';
 import { mergeRoutes } from './merges.js';
+import { taskClaimRoutes } from './claims.js';
 import { taskIntegrationRoutes } from './integrations.js';
 
 export const taskRoutes = new Hono<AppEnv>();
@@ -2162,3 +2163,5 @@ taskRoutes.route('/', attachmentRoutes);
 
 // Integration choices (/:id/integrations...): which connection serves each category for this task.
 taskRoutes.route('/', taskIntegrationRoutes);
+
+taskRoutes.route('/', taskClaimRoutes);

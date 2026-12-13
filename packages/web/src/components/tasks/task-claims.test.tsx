@@ -1,0 +1,83 @@
+import { randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { TaskClaims } from './task-claims';
+import { createRenderer, findAll, textOf } from '../../../test/render-tree';
+vi.mock('react', async (original) => ({
+  ...(await original<typeof import('react')>()),
+  ...(await import('../../../test/render-tree')).reactHooks,
+}));
+vi.mock('next/link', () => ({
+  default: ({ children, ...props }: { children: unknown }) => <a {...props}>{children as never}</a>,
+}));
+vi.mock('@/components/markdown/markdown-view', () => ({
+  MarkdownView: ({ body }: { body: string }) => <p>{body}</p>,
+}));
+const taskId = randomUUID(),
+  nextTaskId = randomUUID(),
+  otherTaskId = randomUUID();
+const api = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock('@/lib/api-client', () => ({ api }));
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+});
+afterEach(() => {
+  vi.clearAllTimers();
+  vi.useRealTimers();
+});
+it('renders nothing for a disabled/empty panel or failed read', async () => {
+  api.get.mockResolvedValue({ claims: [] });
+  const view = createRenderer(() => <TaskClaims taskId={taskId} />);
+  await view.flush();
+  expect(textOf(view.tree())).toBe('');
+  api.get.mockRejectedValue(new Error('unavailable'));
+  const failed = createRenderer(() => <TaskClaims taskId={nextTaskId} />);
+  await failed.flush();
+  expect(textOf(failed.tree())).toBe('');
+});
+it('shows file overlaps, shared components and priority without inventing a foreign identity', async () => {
+  api.get.mockResolvedValue({
+    claims: [
+      {
+        expectedFiles: ['a.ts'],
+        actualFiles: [],
+        components: ['Parser'],
+        overlappingFiles: ['a.ts'],
+        sharedComponents: ['Parser'],
+        priority: 'earlier',
+      },
+    ],
+  });
+  const view = createRenderer(() => <TaskClaims taskId={taskId} />);
+  await view.flush();
+  const text = textOf(view.tree());
+  expect(text).toContain('a.ts');
+  expect(text).toContain('Parser');
+  expect(text).toContain('Claimed earlier');
+  expect(text).not.toContain('undefined');
+});
+
+it('links same-user work and removes the panel on the next disabled poll', async () => {
+  api.get.mockResolvedValueOnce({
+    claims: [
+      {
+        task: { id: otherTaskId, title: 'Update parser' },
+        expectedFiles: [],
+        actualFiles: [],
+        components: [],
+        overlappingFiles: [],
+        sharedComponents: [],
+        priority: 'later',
+      },
+    ],
+  });
+  const view = createRenderer(() => <TaskClaims taskId={taskId} />);
+  await view.flush();
+  const links = findAll(view.tree(), (host) => host.tag === 'a');
+  expect(links[0]!.props.href).toBe(`/tasks/${otherTaskId}`);
+  expect(textOf(links[0]!)).toBe('Update parser');
+  api.get.mockResolvedValue({ claims: [] });
+  await vi.advanceTimersByTimeAsync(30_000);
+  await view.flush();
+  expect(textOf(view.tree())).toBe('');
+});

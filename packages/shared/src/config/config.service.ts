@@ -164,6 +164,7 @@ export const CONFIG_KEYS = {
   // Global kill-switch for secret-file masking (hides deny-listed files from AI
   // CLI agents in the cli-exec sandbox). Default true; set 'false' to disable
   // masking for every repo without per-repo edits or a redeploy.
+  CROSS_TASK_CLAIMS_ENABLED: 'config:workflow:crossTaskClaimsEnabled',
   SECRET_MASK_ENABLED: 'config:sandbox:secretMaskEnabled',
   // Global kill-switch for per-call agent isolation (an invocation that neither writes files
   // nor names an agent path is given empty agent directories, and the persona it needs is
@@ -699,6 +700,7 @@ const DEFAULT_CONFIG: Record<string, string> = {
   [CONFIG_KEYS.MODULE_TASK_TYPES_ENABLED]: 'false',
   [CONFIG_KEYS.REGISTRATION_MODE]: 'closed',
   [CONFIG_KEYS.EXTERNAL_SYNC_ENABLED]: 'true',
+  [CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED]: 'true',
   [CONFIG_KEYS.SECRET_MASK_ENABLED]: 'true',
   [CONFIG_KEYS.AGENT_ISOLATION_ENABLED]: 'true',
   [CONFIG_KEYS.AGENT_RULES_INJECTION_ENABLED]: 'true',

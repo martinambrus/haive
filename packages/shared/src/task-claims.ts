@@ -1,0 +1,267 @@
+import { createHash } from 'node:crypto';
+import { and, asc, eq, inArray, notInArray, sql } from 'drizzle-orm';
+import {
+  boundedLockWait,
+  canonicalUuid,
+  LATE_LOCK_WAIT_MS,
+  schema,
+  type Database,
+  type DbTx,
+} from '@haive/database';
+import { CONFIG_KEYS, configService } from './config/config.service.js';
+import { claimOverlap, normalizeClaimPaths, type TaskClaimView } from './task-claim-paths.js';
+
+export const CLAIM_WRITE_LIMITS = {
+  repositoryLockMs: 1000,
+  lateLockMs: LATE_LOCK_WAIT_MS,
+} as const;
+export type ClaimWriteLimits = { [K in keyof typeof CLAIM_WRITE_LIMITS]: number };
+export const CLAIM_OVERLAP_EVENT = 'task.claim_overlap_observed';
+const ended = ['completed', 'cancelled', 'failed'] as const;
+export const claimsEnabled = () =>
+  configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true);
+
+export function taskClaimsLockKey(repositoryId: string): string {
+  return `task-claims:${canonicalUuid(repositoryId)}`;
+}
+
+async function liveClaims(db: Database | DbTx, repositoryId: string) {
+  return db
+    .select({
+      taskId: schema.taskClaims.taskId,
+      userId: schema.tasks.userId,
+      title: schema.tasks.title,
+      expectedFiles: schema.taskClaims.expectedFiles,
+      actualFiles: schema.taskClaims.actualFiles,
+      componentIds: schema.taskClaims.componentIds,
+    })
+    .from(schema.taskClaims)
+    .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskClaims.taskId))
+    .where(
+      and(
+        eq(schema.taskClaims.repositoryId, repositoryId),
+        eq(schema.tasks.repositoryId, repositoryId),
+        eq(schema.tasks.type, 'workflow'),
+        notInArray(schema.tasks.status, [...ended]),
+      ),
+    )
+    .orderBy(asc(schema.taskClaims.claimedAt));
+}
+
+async function recordOverlaps(tx: DbTx, repositoryId: string, hotspots: string[]) {
+  const claims = await liveClaims(tx, repositoryId);
+  for (let laterIndex = 1; laterIndex < claims.length; laterIndex++) {
+    const later = claims[laterIndex]!;
+    for (const earlier of claims.slice(0, laterIndex)) {
+      const files = claimOverlap(
+        later.expectedFiles,
+        [...earlier.expectedFiles, ...earlier.actualFiles],
+        hotspots,
+      );
+      if (!files.length) continue;
+      // A stable event key deduplicates replay and a recurring identical set, without retaining
+      // another user's identity in the payload served by the task's ordinary Activity endpoint.
+      const hex = createHash('sha256')
+        .update(JSON.stringify([CLAIM_OVERLAP_EVENT, later.taskId, earlier.taskId, files]))
+        .digest('hex');
+      const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+      await tx
+        .insert(schema.taskEvents)
+        .values({
+          id,
+          taskId: later.taskId,
+          eventType: CLAIM_OVERLAP_EVENT,
+          payload: { version: 1, files, readOnly: true },
+        })
+        .onConflictDoNothing();
+    }
+  }
+}
+
+type ClaimInput = { taskId: string; expectedFiles: string[]; componentIds: string[] };
+type Guard = (tx: DbTx) => Promise<void>;
+
+/** Repository key -> repository KEY SHARE -> caller's owned step/task -> claim/event rows.
+ * Callers can persist the sprint plan in beforeWrite, in this same transaction. */
+async function mutateClaim(
+  db: Database,
+  taskId: string,
+  write: (tx: DbTx, repositoryId: string) => Promise<void>,
+  beforeWrite: Guard | undefined,
+  limits: ClaimWriteLimits,
+) {
+  if (!(await claimsEnabled())) return;
+  const task = await db.query.tasks.findFirst({
+    where: eq(schema.tasks.id, taskId),
+    columns: { repositoryId: true, type: true },
+  });
+  if (!task?.repositoryId || task.type !== 'workflow') return;
+  const repositoryId = task.repositoryId;
+  await db.transaction(async (tx) => {
+    await boundedLockWait(
+      tx,
+      async () => {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${taskClaimsLockKey(repositoryId)}, 0))`,
+        );
+      },
+      limits.repositoryLockMs,
+    );
+    const [repo] = await boundedLockWait(
+      tx,
+      () =>
+        tx
+          .select({ hotspots: schema.repositories.claimHotspots })
+          .from(schema.repositories)
+          .where(eq(schema.repositories.id, repositoryId))
+          .for('key share'),
+      limits.repositoryLockMs,
+    );
+    if (!repo || !(await claimsEnabled())) return;
+    // The planning callback writes DAG rows before the step/task fence; bound each late wait
+    // so a concurrent task delete or Retry cannot pin the repository observation transaction.
+    if (beforeWrite) await boundedLockWait(tx, () => beforeWrite(tx), limits.lateLockMs);
+    const current = await tx.query.tasks.findFirst({
+      where: and(
+        eq(schema.tasks.id, taskId),
+        eq(schema.tasks.repositoryId, repositoryId),
+        eq(schema.tasks.type, 'workflow'),
+        notInArray(schema.tasks.status, [...ended]),
+      ),
+      columns: { id: true },
+    });
+    if (!current) return;
+    await write(tx, repositoryId);
+    // Foreign task event FKs must not wait indefinitely behind a concurrent task deletion.
+    await boundedLockWait(
+      tx,
+      () => recordOverlaps(tx, repositoryId, repo.hotspots),
+      limits.lateLockMs,
+    );
+  });
+}
+
+export async function writeTaskClaim(
+  db: Database,
+  input: ClaimInput,
+  beforeWrite?: Guard,
+  limits: Partial<ClaimWriteLimits> = {},
+): Promise<void> {
+  await mutateClaim(
+    db,
+    input.taskId,
+    async (tx, repositoryId) => {
+      const expectedFiles = normalizeClaimPaths(input.expectedFiles);
+      const componentIds = [...new Set(input.componentIds.map(canonicalUuid))].sort();
+      await tx
+        .insert(schema.taskClaims)
+        .values({
+          taskId: input.taskId,
+          repositoryId,
+          expectedFiles,
+          componentIds,
+          claimedAt: sql`greatest(clock_timestamp()::timestamp, (select max(claimed_at) + interval '1 microsecond' from task_claims where repository_id = ${repositoryId}::uuid))`,
+        })
+        .onConflictDoUpdate({
+          target: schema.taskClaims.taskId,
+          set: { expectedFiles, componentIds },
+        });
+    },
+    beforeWrite,
+    { ...CLAIM_WRITE_LIMITS, ...limits },
+  );
+}
+
+export async function refreshTaskClaim(
+  db: Database,
+  taskId: string,
+  files: string[],
+  readAt: Date,
+  beforeWrite?: Guard,
+  limits: Partial<ClaimWriteLimits> = {},
+): Promise<void> {
+  await mutateClaim(
+    db,
+    taskId,
+    async (tx) => {
+      await tx
+        .update(schema.taskClaims)
+        .set({ actualFiles: normalizeClaimPaths(files), actualFilesReadAt: readAt })
+        .where(eq(schema.taskClaims.taskId, taskId));
+    },
+    beforeWrite,
+    { ...CLAIM_WRITE_LIMITS, ...limits },
+  );
+}
+
+/** Only this projection crosses the API boundary. No foreign task or component identifiers. */
+export async function readTaskClaims(
+  db: Database,
+  taskId: string,
+  userId: string,
+): Promise<TaskClaimView[]> {
+  if (!(await claimsEnabled())) return [];
+  const task = await db.query.tasks.findFirst({
+    where: and(eq(schema.tasks.id, taskId), eq(schema.tasks.userId, userId)),
+    columns: { repositoryId: true, type: true },
+  });
+  if (!task?.repositoryId || task.type !== 'workflow') return [];
+  const [claims, repo] = await Promise.all([
+    liveClaims(db, task.repositoryId),
+    db.query.repositories.findFirst({
+      where: eq(schema.repositories.id, task.repositoryId),
+      columns: { claimHotspots: true },
+    }),
+  ]);
+  const ids = [...new Set(claims.flatMap((c) => c.componentIds))];
+  const nodes = ids.length
+    ? await db
+        .select({ id: schema.planNodes.id, title: schema.planNodes.title })
+        .from(schema.planNodes)
+        .where(
+          and(
+            eq(schema.planNodes.repositoryId, task.repositoryId),
+            inArray(schema.planNodes.id, ids),
+          ),
+        )
+    : [];
+  const names = new Map(nodes.map((n) => [n.id, n.title]));
+  const componentNames = (nodeIds: string[]) =>
+    nodeIds.flatMap((id) => (names.has(id) ? [names.get(id)!] : []));
+  const selfIndex = claims.findIndex((c) => c.taskId === taskId);
+  const self = claims[selfIndex];
+  return claims.flatMap((other, index) => {
+    if (other.taskId === taskId) return [];
+    const earlier = selfIndex >= 0 && index < selfIndex;
+    const files = self
+      ? earlier
+        ? claimOverlap(
+            self.expectedFiles,
+            [...other.expectedFiles, ...other.actualFiles],
+            repo?.claimHotspots ?? [],
+          )
+        : claimOverlap(
+            other.expectedFiles,
+            [...self.expectedFiles, ...self.actualFiles],
+            repo?.claimHotspots ?? [],
+          )
+      : [];
+    return [
+      {
+        ...(other.userId === userId ? { task: { id: other.taskId, title: other.title } } : {}),
+        expectedFiles: other.expectedFiles,
+        actualFiles: other.actualFiles,
+        components: componentNames(other.componentIds),
+        overlappingFiles: files,
+        sharedComponents: componentNames(
+          other.componentIds.filter((id) => self?.componentIds.includes(id)),
+        ),
+        priority: self
+          ? earlier
+            ? ('earlier' as const)
+            : ('later' as const)
+          : ('unclaimed' as const),
+      },
+    ];
+  });
+}

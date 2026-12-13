@@ -1,0 +1,198 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { createDatabase, schema, type Database } from '@haive/database';
+import { configService } from '@haive/shared';
+import { writeTaskClaim } from '@haive/shared/task-claims';
+import { sprintPlanningStep } from '../src/step-engine/steps/workflow/06b-sprint-planning.js';
+import type { StepContext } from '../src/step-engine/step-definition.js';
+const url = process.env.TASK_CLAIMS_WORKER_TEST_URL;
+if (url && !new URL(url).pathname.startsWith('/task_claims_worker_test'))
+  throw new Error('Use a dedicated task_claims_worker_test database');
+describe.skipIf(!url)('06b claims (real PostgreSQL)', () => {
+  let db: Database;
+  const owner = randomUUID(),
+    repo = randomUUID(),
+    component = randomUUID();
+  const h = { enabled: true };
+  beforeAll(async () => {
+    db = createDatabase(url!);
+    await db
+      .insert(schema.users)
+      .values({ id: owner, emailEncrypted: 'test', emailBlindIndex: owner, passwordHash: 'test' });
+    await db
+      .insert(schema.repositories)
+      .values({ id: repo, userId: owner, name: 'claims worker fixture', source: 'blank' });
+    vi.spyOn(configService, 'getBoolean').mockImplementation(async () => h.enabled);
+  });
+  beforeEach(async () => {
+    h.enabled = true;
+    await db.delete(schema.tasks).where(eq(schema.tasks.repositoryId, repo));
+  });
+  afterAll(async () => {
+    vi.restoreAllMocks();
+    if (!db) return;
+    await db.delete(schema.repositories).where(eq(schema.repositories.id, repo));
+    await db.delete(schema.users).where(eq(schema.users.id, owner));
+    await db.$client.end({ timeout: 5 });
+  });
+  async function task() {
+    const id = randomUUID();
+    await db.insert(schema.tasks).values({
+      id,
+      userId: owner,
+      repositoryId: repo,
+      type: 'workflow',
+      title: 'claims task',
+      status: 'running',
+    });
+    return id;
+  }
+  it('06b reapply claims single estimates and only named spec nodes, keeping claim order', async () => {
+    const id = await task(),
+      stepId = randomUUID(),
+      reached = randomUUID();
+    await db
+      .update(schema.tasks)
+      .set({ currentStepId: '06b-sprint-planning' })
+      .where(eq(schema.tasks.id, id));
+    await db.insert(schema.taskSteps).values([
+      {
+        id: stepId,
+        taskId: id,
+        stepId: '06b-sprint-planning',
+        stepIndex: 6.2,
+        title: 'Planning',
+        status: 'running',
+      },
+      {
+        taskId: id,
+        stepId: '04-phase-0b-pre-planning',
+        stepIndex: 4,
+        title: 'Spec',
+        status: 'done',
+        output: {
+          affectedComponents: { named: [{ id: component }], reached: [{ id: reached, depth: 1 }] },
+        },
+      },
+    ]);
+    const ctx = {
+      db,
+      taskId: id,
+      taskStepId: stepId,
+      userId: owner,
+      round: 0,
+      epoch: 0,
+      rerunGeneration: 0,
+      logger: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as StepContext;
+    const args = {
+      detected: {} as never,
+      iteration: 0,
+      previousIterations: [],
+      llmOutput: { mode: 'single', estimated_files: ['./src/a.ts'] },
+      formValues: {},
+    };
+    await sprintPlanningStep.apply(ctx, args);
+    const [before] = await db
+      .select()
+      .from(schema.taskClaims)
+      .where(eq(schema.taskClaims.taskId, id));
+    expect(before).toMatchObject({ expectedFiles: ['src/a.ts'], componentIds: [component] });
+    await sprintPlanningStep.apply(ctx, args);
+    const [after] = await db
+      .select()
+      .from(schema.taskClaims)
+      .where(eq(schema.taskClaims.taskId, id));
+    expect(after!.claimedAt).toBe(before!.claimedAt);
+    // A Retry reset refuses a stale observation, preserving the existing claim.
+    await db
+      .update(schema.taskSteps)
+      .set({ status: 'pending', rerunGeneration: 1 })
+      .where(eq(schema.taskSteps.id, stepId));
+    await expect(
+      sprintPlanningStep.apply(ctx, {
+        ...args,
+        llmOutput: { mode: 'single', estimated_files: ['stale.ts'] },
+      }),
+    ).rejects.toThrow('reset, skipped or stopped');
+    expect(
+      (await db.select().from(schema.taskClaims).where(eq(schema.taskClaims.taskId, id)))[0]!
+        .expectedFiles,
+    ).toEqual(['src/a.ts']);
+    await db
+      .update(schema.taskSteps)
+      .set({ status: 'running' })
+      .where(eq(schema.taskSteps.id, stepId));
+    await db.update(schema.tasks).set({ orchestrationEpoch: 1 }).where(eq(schema.tasks.id, id));
+    await sprintPlanningStep.apply({ ...ctx, epoch: 1, rerunGeneration: 1 }, args);
+    expect(
+      (await db.select().from(schema.taskClaims).where(eq(schema.taskClaims.taskId, id)))[0]!
+        .claimedAt,
+    ).toBe(before!.claimedAt);
+    await sprintPlanningStep.apply(
+      { ...ctx, epoch: 1, rerunGeneration: 1 },
+      {
+        ...args,
+        llmOutput: {
+          mode: 'dag',
+          estimated_files: ['ignored-single-estimate.ts'],
+          issues: [{ id: 'A', title: 'A', estimated_files: ['src/dag.ts'] }],
+          levels: [['A']],
+        },
+      },
+    );
+    expect(
+      (await db.select().from(schema.taskClaims).where(eq(schema.taskClaims.taskId, id)))[0]!
+        .expectedFiles,
+    ).toEqual(['src/dag.ts']);
+  });
+  it('rolls back a claim with a rejected planning write and preserves planning with the switch off', async () => {
+    const id = await task();
+    await expect(
+      writeTaskClaim(db, { taskId: id, expectedFiles: ['a.ts'], componentIds: [] }, async () => {
+        throw new Error('plan write refused');
+      }),
+    ).rejects.toThrow('plan write refused');
+    expect(await db.select().from(schema.taskClaims)).toHaveLength(0);
+    const stepId = randomUUID();
+    await db
+      .update(schema.tasks)
+      .set({ currentStepId: '06b-sprint-planning' })
+      .where(eq(schema.tasks.id, id));
+    await db.insert(schema.taskSteps).values({
+      id: stepId,
+      taskId: id,
+      stepId: '06b-sprint-planning',
+      stepIndex: 6.2,
+      title: 'Planning',
+      status: 'running',
+    });
+    h.enabled = false;
+    const ctx = {
+      db,
+      taskId: id,
+      taskStepId: stepId,
+      userId: owner,
+      round: 0,
+      epoch: 0,
+      rerunGeneration: 0,
+      logger: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as StepContext;
+    await sprintPlanningStep.apply(ctx, {
+      detected: {} as never,
+      iteration: 0,
+      previousIterations: [],
+      llmOutput: {
+        mode: 'dag',
+        issues: [{ id: 'A', title: 'A', estimated_files: ['a.ts'] }],
+        levels: [['A']],
+      },
+      formValues: {},
+    });
+    expect(await db.select().from(schema.taskClaims)).toHaveLength(0);
+    expect(
+      await db.select().from(schema.taskDagPlans).where(eq(schema.taskDagPlans.taskId, id)),
+    ).toHaveLength(1);
+  });
+});

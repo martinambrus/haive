@@ -55,6 +55,7 @@ interface ToolingConfig {
   browserTesting: boolean;
   lspServers: string[];
   lspServerVersions: Record<string, string | null>;
+  claimHotspots: string[];
   secretMaskEnabled: boolean;
   secretMaskAllow: string[];
   secretMaskDenyExtend: string[];
@@ -149,6 +150,7 @@ export default function RepoToolingPage() {
   const [chromeVersion, setChromeVersion] = useState('');
   const [lspChecked, setLspChecked] = useState<Set<string>>(new Set());
   const [lspVersions, setLspVersions] = useState<Record<string, string>>({});
+  const [claimHotspots, setClaimHotspots] = useState('');
   const [secretMaskEnabled, setSecretMaskEnabled] = useState(true);
   const [secretMaskAllow, setSecretMaskAllow] = useState('');
   const [secretMaskDenyExtend, setSecretMaskDenyExtend] = useState('');
@@ -261,6 +263,7 @@ export default function RepoToolingPage() {
         const lv: Record<string, string> = {};
         for (const [k, v] of Object.entries(cfg.lspServerVersions)) if (v) lv[k] = v;
         setLspVersions(lv);
+        setClaimHotspots((cfg.claimHotspots ?? []).join('\n'));
         setSecretMaskEnabled(cfg.secretMaskEnabled);
         setSecretMaskAllow((cfg.secretMaskAllow ?? []).join('\n'));
         setSecretMaskDenyExtend((cfg.secretMaskDenyExtend ?? []).join('\n'));
@@ -393,6 +396,10 @@ export default function RepoToolingPage() {
         chromeDevtoolsMcpVersion: chromeVersion || null,
         lspServers: [...lspChecked],
         lspServerVersions,
+        claimHotspots: claimHotspots
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean),
         secretMaskEnabled,
         secretMaskAllow: secretMaskAllow
           .split('\n')
@@ -682,6 +689,21 @@ export default function RepoToolingPage() {
                 }}
               />
               <Label htmlFor="secretMaskEnabled">Mask secret files from agents</Label>
+            </div>
+            <div className="mt-4 flex flex-col gap-1.5">
+              <Label htmlFor="claimHotspots">
+                Cross-task hotspot paths — one exact repository path per line
+              </Label>
+              <textarea
+                id="claimHotspots"
+                className="min-h-20 rounded-md border border-neutral-800 bg-neutral-950 px-2 py-1.5 font-mono text-xs text-neutral-100"
+                value={claimHotspots}
+                onChange={(e) => {
+                  setClaimHotspots(e.target.value);
+                  markDirty();
+                }}
+                rows={4}
+              />
             </div>
             <div className="mt-4 flex flex-col gap-1.5">
               <Label htmlFor="secretMaskAllow">Allow (un-mask) — one glob per line</Label>

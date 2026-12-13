@@ -1,0 +1,58 @@
+import { describe, expect, it } from 'vitest';
+import {
+  normalizeClaimPaths,
+  claimOverlap,
+  isClaimHotspot,
+  claimHotspotsSchema,
+  createClaimHotspotsSchema,
+  CLAIM_HOTSPOT_LIMITS,
+} from '../src/task-claim-paths.js';
+import { sprintPlanSchema } from '../src/schemas/dag.js';
+
+describe('claim file policy', () => {
+  it('normalizes repository-relative POSIX paths once and rejects escapes', () => {
+    expect(
+      normalizeClaimPaths([
+        './src/a.ts',
+        'src\\a.ts',
+        'src/x/../b.ts',
+        '../escape',
+        '/abs',
+        'C:\\abs',
+        'x\nsecret',
+      ]),
+    ).toEqual(['src/a.ts', 'src/b.ts']);
+  });
+  it('ignores default lockfiles/changelogs and exact repository hotspots', () => {
+    for (const path of ['pnpm-lock.yaml', 'pkg/Cargo.lock', 'CHANGELOG.md', 'docs/changelog.rst'])
+      expect(isClaimHotspot(path, [])).toBe(true);
+    expect(
+      claimOverlap(
+        ['pnpm-lock.yaml', 'src/generated.ts'],
+        ['pnpm-lock.yaml', 'src/generated.ts'],
+        ['src/generated.ts'],
+      ),
+    ).toEqual([]);
+    expect(claimOverlap(['index.ts'], ['index.ts'], [])).toEqual(['index.ts']);
+  });
+  it('keeps old single plans parseable and accepts expected files', () => {
+    expect(sprintPlanSchema.parse({ mode: 'single' }).estimated_files).toBeUndefined();
+    expect(
+      sprintPlanSchema.parse({ mode: 'single', estimated_files: ['src/a.ts'] }).estimated_files,
+    ).toEqual(['src/a.ts']);
+  });
+});
+
+it('validates repository hotspot settings and rejects absolute or escaping input', () => {
+  expect(claimHotspotsSchema.parse([' ./src/a.ts ', 'src/a.ts'])).toEqual(['src/a.ts']);
+  for (const path of ['../escape', '/absolute', 'x\nsecret'])
+    expect(claimHotspotsSchema.safeParse([path]).success).toBe(false);
+});
+
+it('enforces hotspot bounds with small injectable limits', () => {
+  expect(CLAIM_HOTSPOT_LIMITS).toEqual({ maxPaths: 256, maxPathLength: 1024 });
+  const schema = createClaimHotspotsSchema({ maxPaths: 2, maxPathLength: 8 });
+  expect(schema.safeParse(['a.ts', 'b.ts']).success).toBe(true);
+  expect(schema.safeParse(['a.ts', 'b.ts', 'c.ts']).success).toBe(false);
+  expect(schema.safeParse(['long-file.ts']).success).toBe(false);
+});

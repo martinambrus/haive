@@ -1272,3 +1272,10 @@ describe('Save tooling and the AGENTS.md rules', () => {
     expect(editor(view)!.props.value).toBe('Custom\n');
   });
 });
+
+it('loads and saves repository claim hotspots through the tooling settings', async () => {
+  const view = await mount();
+  view.enter('claimHotspots', 'src/generated.ts\nindex.ts');
+  await view.press('Save tooling');
+  expect(lastBody()).toMatchObject({ claimHotspots: ['src/generated.ts', 'index.ts'] });
+});

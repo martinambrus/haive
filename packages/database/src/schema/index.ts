@@ -29,3 +29,4 @@ export * from './task-check-runs.js';
 export * from './modules.js';
 export * from './module-sources.js';
 export * from './fix-test-blobs.js';
+export * from './task-claims.js';

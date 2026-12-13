@@ -1,3 +1,4 @@
+import { refreshClaimActualFiles } from '../../task-claims.js';
 import {
   IMPLEMENTATION_SUMMARY_ROLE,
   IMPLEMENTATION_SUMMARY_OUTPUT_CONTRACT,
@@ -576,6 +577,7 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
   },
 
   async apply(ctx, args): Promise<ImplementApply> {
+    await refreshClaimActualFiles(ctx);
     // The ledger, not `task_steps.output`, is what later steps read: a step reset nulls
     // the output column, and a fact this agent paid to establish must outlive that.
     // Each call is a no-op for an empty string.

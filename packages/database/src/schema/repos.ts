@@ -316,6 +316,8 @@ export const repositories = pgTable(
     checkoutAsidePaths: jsonb('checkout_aside_paths').$type<string[]>().notNull().default([]),
     /** Preparation whose rebuild owes an aside notice, including redelivery. LAST for parity. */
     checkoutAsideJobId: text('checkout_aside_job_id'),
+    /** Exact repository-relative paths exempt from cross-task file overlap. LAST for parity. */
+    claimHotspots: jsonb('claim_hotspots').$type<string[]>().notNull().default([]),
   },
   (table) => [
     index('repositories_user_id_idx').on(table.userId),

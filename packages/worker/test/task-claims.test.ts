@@ -1,0 +1,84 @@
+import { randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+const h = vi.hoisted(() => ({ git: vi.fn(), refresh: vi.fn(), close: vi.fn() }));
+vi.mock('@haive/shared/task-claims', () => ({ refreshTaskClaim: h.refresh }));
+vi.mock('@haive/shared/fs-safe', () => ({
+  openDirNoFollow: async () => ({ fd: 42, close: h.close }),
+  relUnder: () => '.haive/worktrees/task',
+}));
+vi.mock('../src/repo/git-exec.js', () => ({ gitExec: h.git }));
+vi.mock('../src/step-engine/steps/onboarding/_helpers.js', () => ({
+  loadPreviousStepOutput: async () => ({ output: { baseBranch: 'main' } }),
+}));
+import { configService } from '@haive/shared';
+import { CLAIM_GIT_TIMEOUT_MS, refreshClaimActualFiles } from '../src/step-engine/task-claims.js';
+import type { StepContext } from '../src/step-engine/step-definition.js';
+const context = () =>
+  ({
+    repoPath: '/fixture',
+    workspacePath: '/fixture/.haive/worktrees/task',
+    taskId: randomUUID(),
+    db: {
+      query: {
+        tasks: {
+          findFirst: async () => ({
+            type: 'workflow',
+            worktreePath: '/fixture/.haive/worktrees/task',
+          }),
+        },
+      },
+    },
+    logger: { warn: vi.fn() },
+    throwIfCancelled() {},
+  }) as unknown as StepContext;
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+describe('actual-file claim refresh', () => {
+  it('keeps the previous cache when the hardened git read fails and does not fail the step', async () => {
+    h.git.mockRejectedValue(new Error('git read failed'));
+    const ctx = context();
+    await expect(refreshClaimActualFiles(ctx)).resolves.toBeUndefined();
+    expect(ctx.logger.warn).toHaveBeenCalled();
+    expect(h.refresh).not.toHaveBeenCalled();
+    expect(h.close).toHaveBeenCalled();
+  });
+  it('reads committed, dirty and untracked paths through held host Git, with no sandbox', async () => {
+    const oid = 'a'.repeat(40);
+    h.git
+      .mockResolvedValueOnce({ stdout: `${oid}\n` })
+      .mockResolvedValueOnce({ stdout: 'src/dirty.ts\0deleted.ts\0' })
+      .mockResolvedValueOnce({ stdout: 'new.ts\0' });
+    const ctx = context();
+    expect(CLAIM_GIT_TIMEOUT_MS).toBe(10_000);
+    await refreshClaimActualFiles(ctx, { gitTimeoutMs: 5 });
+    expect(h.git.mock.calls.map(([args]) => args)).toEqual([
+      ['merge-base', '--end-of-options', 'HEAD', 'main'],
+      ['--no-optional-locks', 'diff', '--name-only', '-z', '--no-renames', oid, '--'],
+      ['--no-optional-locks', 'ls-files', '--others', '--exclude-standard', '-z'],
+    ]);
+    expect(
+      h.git.mock.calls.every(
+        ([, options]) => options.cwd === '/proc/self/fd/42' && options.timeout === 5,
+      ),
+    ).toBe(true);
+    expect(h.refresh).toHaveBeenCalledWith(
+      ctx.db,
+      ctx.taskId,
+      ['src/dirty.ts', 'deleted.ts', 'new.ts'],
+      expect.any(Date),
+      expect.any(Function),
+    );
+    expect(h.close).toHaveBeenCalled();
+  });
+  it('does no Git read or cache write with the kill switch off', async () => {
+    vi.mocked(configService.getBoolean).mockResolvedValue(false);
+    await refreshClaimActualFiles(context());
+    expect(h.git).not.toHaveBeenCalled();
+    expect(h.refresh).not.toHaveBeenCalled();
+  });
+});
