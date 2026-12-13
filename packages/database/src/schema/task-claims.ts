@@ -1,4 +1,4 @@
-import { pgTable, uuid, timestamp, jsonb, index, uniqueIndex } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, timestamp, jsonb, boolean, uniqueIndex } from 'drizzle-orm/pg-core';
 import { repositories } from './repos.js';
 import { tasks } from './tasks.js';
 
@@ -18,9 +18,10 @@ export const taskClaims = pgTable(
     actualFiles: jsonb('actual_files').$type<string[]>().notNull().default([]),
     actualFilesReadAt: timestamp('actual_files_read_at'),
     componentIds: jsonb('component_ids').$type<string[]>().notNull().default([]),
+    expectedFilesTruncated: boolean('expected_files_truncated').notNull().default(false),
+    actualFilesTruncated: boolean('actual_files_truncated').notNull().default(false),
   },
   (table) => [
-    index('task_claims_repository_id_idx').on(table.repositoryId),
     uniqueIndex('task_claims_repository_order_idx').on(table.repositoryId, table.claimedAt),
   ],
 );

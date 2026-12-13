@@ -9,11 +9,17 @@ import {
   type DbTx,
 } from '@haive/database';
 import { CONFIG_KEYS, configService } from './config/config.service.js';
-import { claimOverlap, normalizeClaimPaths, type TaskClaimView } from './task-claim-paths.js';
+import {
+  boundClaimPaths,
+  claimOverlap,
+  MAX_TASK_CLAIM_FILES,
+  type TaskClaimView,
+} from './task-claim-paths.js';
 
 export const CLAIM_WRITE_LIMITS = {
   repositoryLockMs: 1000,
   lateLockMs: LATE_LOCK_WAIT_MS,
+  maxFiles: MAX_TASK_CLAIM_FILES,
 } as const;
 export type ClaimWriteLimits = { [K in keyof typeof CLAIM_WRITE_LIMITS]: number };
 export const CLAIM_OVERLAP_EVENT = 'task.claim_overlap_observed';
@@ -25,14 +31,20 @@ export function taskClaimsLockKey(repositoryId: string): string {
   return `task-claims:${canonicalUuid(repositoryId)}`;
 }
 
-async function liveClaims(db: Database | DbTx, repositoryId: string) {
-  return db
+async function liveClaims(
+  db: Database | DbTx,
+  repositoryId: string,
+  maxFiles = MAX_TASK_CLAIM_FILES,
+) {
+  const rows = await db
     .select({
       taskId: schema.taskClaims.taskId,
       userId: schema.tasks.userId,
       title: schema.tasks.title,
       expectedFiles: schema.taskClaims.expectedFiles,
       actualFiles: schema.taskClaims.actualFiles,
+      expectedFilesTruncated: schema.taskClaims.expectedFilesTruncated,
+      actualFilesTruncated: schema.taskClaims.actualFilesTruncated,
       componentIds: schema.taskClaims.componentIds,
     })
     .from(schema.taskClaims)
@@ -46,10 +58,27 @@ async function liveClaims(db: Database | DbTx, repositoryId: string) {
       ),
     )
     .orderBy(asc(schema.taskClaims.claimedAt));
+  // Bound legacy rows too, before either overlap evaluation or API projection.
+  return rows.map((row) => {
+    const expected = boundClaimPaths(row.expectedFiles, maxFiles);
+    const actual = boundClaimPaths(row.actualFiles, maxFiles);
+    return {
+      ...row,
+      expectedFiles: expected.files,
+      actualFiles: actual.files,
+      expectedFilesTruncated: row.expectedFilesTruncated || expected.truncated,
+      actualFilesTruncated: row.actualFilesTruncated || actual.truncated,
+    };
+  });
 }
 
-async function recordOverlaps(tx: DbTx, repositoryId: string, hotspots: string[]) {
-  const claims = await liveClaims(tx, repositoryId);
+async function recordOverlaps(
+  tx: DbTx,
+  repositoryId: string,
+  hotspots: string[],
+  maxFiles: number,
+) {
+  const claims = await liveClaims(tx, repositoryId, maxFiles);
   for (let laterIndex = 1; laterIndex < claims.length; laterIndex++) {
     const later = claims[laterIndex]!;
     for (const earlier of claims.slice(0, laterIndex)) {
@@ -135,7 +164,7 @@ async function mutateClaim(
     // Foreign task event FKs must not wait indefinitely behind a concurrent task deletion.
     await boundedLockWait(
       tx,
-      () => recordOverlaps(tx, repositoryId, repo.hotspots),
+      () => recordOverlaps(tx, repositoryId, repo.hotspots, limits.maxFiles),
       limits.lateLockMs,
     );
   });
@@ -147,11 +176,15 @@ export async function writeTaskClaim(
   beforeWrite?: Guard,
   limits: Partial<ClaimWriteLimits> = {},
 ): Promise<void> {
+  const maxFiles = limits.maxFiles ?? MAX_TASK_CLAIM_FILES;
   await mutateClaim(
     db,
     input.taskId,
     async (tx, repositoryId) => {
-      const expectedFiles = normalizeClaimPaths(input.expectedFiles);
+      const { files: expectedFiles, truncated: expectedFilesTruncated } = boundClaimPaths(
+        input.expectedFiles,
+        maxFiles,
+      );
       const componentIds = [...new Set(input.componentIds.map(canonicalUuid))].sort();
       await tx
         .insert(schema.taskClaims)
@@ -159,12 +192,13 @@ export async function writeTaskClaim(
           taskId: input.taskId,
           repositoryId,
           expectedFiles,
+          expectedFilesTruncated,
           componentIds,
           claimedAt: sql`greatest(clock_timestamp()::timestamp, (select max(claimed_at) + interval '1 microsecond' from task_claims where repository_id = ${repositoryId}::uuid))`,
         })
         .onConflictDoUpdate({
           target: schema.taskClaims.taskId,
-          set: { expectedFiles, componentIds },
+          set: { expectedFiles, expectedFilesTruncated, componentIds },
         });
     },
     beforeWrite,
@@ -180,13 +214,18 @@ export async function refreshTaskClaim(
   beforeWrite?: Guard,
   limits: Partial<ClaimWriteLimits> = {},
 ): Promise<void> {
+  const actual = boundClaimPaths(files, limits.maxFiles ?? MAX_TASK_CLAIM_FILES);
   await mutateClaim(
     db,
     taskId,
     async (tx) => {
       await tx
         .update(schema.taskClaims)
-        .set({ actualFiles: normalizeClaimPaths(files), actualFilesReadAt: readAt })
+        .set({
+          actualFiles: actual.files,
+          actualFilesTruncated: actual.truncated,
+          actualFilesReadAt: readAt,
+        })
         .where(eq(schema.taskClaims.taskId, taskId));
     },
     beforeWrite,
@@ -199,6 +238,7 @@ export async function readTaskClaims(
   db: Database,
   taskId: string,
   userId: string,
+  maxFiles = MAX_TASK_CLAIM_FILES,
 ): Promise<TaskClaimView[]> {
   if (!(await claimsEnabled())) return [];
   const task = await db.query.tasks.findFirst({
@@ -207,7 +247,7 @@ export async function readTaskClaims(
   });
   if (!task?.repositoryId || task.type !== 'workflow') return [];
   const [claims, repo] = await Promise.all([
-    liveClaims(db, task.repositoryId),
+    liveClaims(db, task.repositoryId, maxFiles),
     db.query.repositories.findFirst({
       where: eq(schema.repositories.id, task.repositoryId),
       columns: { claimHotspots: true },
@@ -251,6 +291,8 @@ export async function readTaskClaims(
         ...(other.userId === userId ? { task: { id: other.taskId, title: other.title } } : {}),
         expectedFiles: other.expectedFiles,
         actualFiles: other.actualFiles,
+        expectedFilesTruncated: other.expectedFilesTruncated,
+        actualFilesTruncated: other.actualFilesTruncated,
         components: componentNames(other.componentIds),
         overlappingFiles: files,
         sharedComponents: componentNames(

@@ -57,6 +57,26 @@ it('shows file overlaps, shared components and priority without inventing a fore
   expect(text).not.toContain('undefined');
 });
 
+it('discloses omitted paths beside each truncated file list', async () => {
+  api.get.mockResolvedValue({
+    claims: [
+      {
+        expectedFiles: ['a.ts'],
+        actualFiles: ['b.ts'],
+        expectedFilesTruncated: true,
+        actualFilesTruncated: true,
+        components: [],
+        overlappingFiles: [],
+        sharedComponents: [],
+        priority: 'earlier',
+      },
+    ],
+  });
+  const view = createRenderer(() => <TaskClaims taskId={taskId} />);
+  await view.flush();
+  expect(textOf(view.tree()).match(/Additional paths omitted/g)).toHaveLength(2);
+});
+
 it('links same-user work and removes the panel on the next disabled poll', async () => {
   api.get.mockResolvedValueOnce({
     claims: [

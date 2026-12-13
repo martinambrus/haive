@@ -11,6 +11,13 @@ export const DEFAULT_CLAIM_HOTSPOTS = [
   'Gemfile.lock',
 ] as const;
 
+/** Same per-list budget as tasks.changed_paths; omissions remain explicit to readers. */
+export const MAX_TASK_CLAIM_FILES = 200;
+export function boundClaimPaths(paths: readonly string[], maxFiles = MAX_TASK_CLAIM_FILES) {
+  const files = normalizeClaimPaths(paths);
+  return { files: files.slice(0, maxFiles), truncated: files.length > maxFiles };
+}
+
 /** Normalize once at ingestion. Never turn an absolute or escaping path into a claim. */
 export function normalizeClaimPaths(paths: readonly string[]): string[] {
   const normalized = new Set<string>();
@@ -61,6 +68,8 @@ export interface TaskClaimView {
   task?: { id: string; title: string };
   expectedFiles: string[];
   actualFiles: string[];
+  expectedFilesTruncated: boolean;
+  actualFilesTruncated: boolean;
   components: string[];
   overlappingFiles: string[];
   sharedComponents: string[];

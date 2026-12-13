@@ -10,6 +10,7 @@ import {
   CLAIM_OVERLAP_EVENT,
   CLAIM_WRITE_LIMITS,
   taskClaimsLockKey,
+  readTaskClaims,
 } from '@haive/shared/task-claims';
 import { configService } from '@haive/shared';
 import type { AppEnv } from '../src/context.js';
@@ -154,6 +155,8 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
     expect(response.claims[0]).toEqual({
       expectedFiles: ['b.ts'],
       actualFiles: [],
+      expectedFilesTruncated: false,
+      actualFilesTruncated: false,
       components: ['Shared component'],
       overlappingFiles: [],
       sharedComponents: ['Shared component'],
@@ -172,6 +175,54 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
     ])
       expect(text).not.toContain(hidden);
     expect(await events(b)).toHaveLength(0);
+  });
+  it('bounds stored lists, legacy response lists and overlap evaluation at the cap', async () => {
+    const a = await task(),
+      b = await task();
+    const files = ['a.ts', 'b.ts', 'c.ts'];
+    await writeTaskClaim(db, { taskId: a, expectedFiles: files, componentIds: [] }, undefined, {
+      maxFiles: 2,
+    });
+    await refreshTaskClaim(db, a, files, new Date(), undefined, { maxFiles: 2 });
+    const [stored] = await db
+      .select()
+      .from(schema.taskClaims)
+      .where(eq(schema.taskClaims.taskId, a));
+    expect(stored).toMatchObject({
+      expectedFiles: files.slice(0, 2),
+      actualFiles: files.slice(0, 2),
+      expectedFilesTruncated: true,
+      actualFilesTruncated: true,
+    });
+    await claim(b, ['c.ts']);
+    expect(await events(b)).toHaveLength(0);
+    // Older oversized rows are bounded at the read boundary too.
+    await db
+      .update(schema.taskClaims)
+      .set({
+        expectedFiles: files,
+        actualFiles: files,
+        expectedFilesTruncated: false,
+        actualFilesTruncated: false,
+      })
+      .where(eq(schema.taskClaims.taskId, a));
+    expect((await readTaskClaims(db, b, owner, 2))[0]).toMatchObject({
+      expectedFiles: files.slice(0, 2),
+      actualFiles: files.slice(0, 2),
+      expectedFilesTruncated: true,
+      actualFilesTruncated: true,
+      overlappingFiles: [],
+    });
+    await writeTaskClaim(
+      db,
+      { taskId: a, expectedFiles: files.slice(0, 2), componentIds: [] },
+      undefined,
+      { maxFiles: 2 },
+    );
+    await refreshTaskClaim(db, a, files.slice(0, 2), new Date(), undefined, { maxFiles: 2 });
+    expect(
+      (await db.select().from(schema.taskClaims).where(eq(schema.taskClaims.taskId, a)))[0],
+    ).toMatchObject({ expectedFilesTruncated: false, actualFilesTruncated: false });
   });
   it('keeps claimed_at on reapply and strictly orders concurrent claims', async () => {
     const a = await task(),
@@ -200,7 +251,7 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
     expect((await panel(b)).claims).toEqual([]);
   });
   it('shares the advisory key across UUID spellings and rolls back a bounded lock refusal', async () => {
-    expect(CLAIM_WRITE_LIMITS).toEqual({ repositoryLockMs: 1000, lateLockMs: 250 });
+    expect(CLAIM_WRITE_LIMITS).toEqual({ repositoryLockMs: 1000, lateLockMs: 250, maxFiles: 200 });
     const id = await task();
     const taken = Promise.withResolvers<void>(),
       release = Promise.withResolvers<void>();

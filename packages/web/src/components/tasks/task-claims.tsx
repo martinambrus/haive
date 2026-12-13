@@ -74,8 +74,16 @@ export function TaskClaims({ taskId }: { taskId: string }) {
                   ? 'Claimed later'
                   : 'Your task has no active claim'}
             </div>
-            <ClaimList label="Expected files" values={claim.expectedFiles} />
-            <ClaimList label="Actual files (cached)" values={claim.actualFiles} />
+            <ClaimList
+              label="Expected files"
+              values={claim.expectedFiles}
+              truncated={claim.expectedFilesTruncated}
+            />
+            <ClaimList
+              label="Actual files (cached)"
+              values={claim.actualFiles}
+              truncated={claim.actualFilesTruncated}
+            />
             <ClaimList label="Components" values={claim.components} />
             <ClaimList label="Overlapping files" values={claim.overlappingFiles} />
             <ClaimList label="Shared components" values={claim.sharedComponents} />
@@ -85,8 +93,16 @@ export function TaskClaims({ taskId }: { taskId: string }) {
     </section>
   );
 }
-function ClaimList({ label, values }: { label: string; values: string[] }) {
-  if (!values.length) return null;
+function ClaimList({
+  label,
+  values,
+  truncated,
+}: {
+  label: string;
+  values: string[];
+  truncated?: boolean;
+}) {
+  if (!values.length && !truncated) return null;
   return (
     <div className="mt-2 text-sm">
       <div className="font-medium">{label}</div>
@@ -97,6 +113,9 @@ function ClaimList({ label, values }: { label: string; values: string[] }) {
           </li>
         ))}
       </ul>
+      {truncated && (
+        <MarkdownView body="Additional paths omitted; this list and its overlap check are incomplete." />
+      )}
     </div>
   );
 }

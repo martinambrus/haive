@@ -6,6 +6,8 @@ import {
   claimHotspotsSchema,
   createClaimHotspotsSchema,
   CLAIM_HOTSPOT_LIMITS,
+  MAX_TASK_CLAIM_FILES,
+  boundClaimPaths,
 } from '../src/task-claim-paths.js';
 import { sprintPlanSchema } from '../src/schemas/dag.js';
 
@@ -70,7 +72,17 @@ describe('claim file policy', () => {
     ])
       expect(claimOverlap([path], [path], [])).toEqual([path]);
   });
-
+  it('bounds normalized file sets and marks only omitted unique paths', () => {
+    expect(MAX_TASK_CLAIM_FILES).toBe(200);
+    expect(boundClaimPaths(['b.ts', './a.ts', 'a.ts'], 2)).toEqual({
+      files: ['a.ts', 'b.ts'],
+      truncated: false,
+    });
+    expect(boundClaimPaths(['b.ts', 'a.ts', 'c.ts'], 2)).toEqual({
+      files: ['a.ts', 'b.ts'],
+      truncated: true,
+    });
+  });
 });
 
 it('validates repository hotspot settings and rejects absolute or escaping input', () => {
