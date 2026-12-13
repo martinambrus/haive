@@ -1,3 +1,4 @@
+import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
 import { and, desc, eq, or } from 'drizzle-orm';
 import type { Database } from '@haive/database';
 import { schema } from '@haive/database';
@@ -213,7 +214,7 @@ export async function augmentPromptWithLearnedGuidance(
       GUIDANCE_MARKER +
       '\n' +
       'Lessons a human approved after earlier runs of this step went wrong. Follow them.\n' +
-      lines.join('\n') +
+      neutralisePersonaMarkers(lines.join('\n')) +
       (notice ? `\n${notice}` : '');
 
     // Recorded AFTER the text is final and on its own try/catch: a measurement must never change

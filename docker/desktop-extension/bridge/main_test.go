@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -168,6 +169,10 @@ func TestLinkedBundleAndEnvironmentRefused(t *testing.T) {
 			b := fixture(t)
 			os.Remove(filepath.Join(b.dir, name))
 			if err := os.Symlink(filepath.Join(b.dir, "docker-compose.run.yml"), filepath.Join(b.dir, name)); err != nil {
+				// Windows reports missing symlink privilege as ERROR_PRIVILEGE_NOT_HELD (1314).
+				if errors.Is(err, os.ErrPermission) || (runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314))) {
+					t.Skipf("symlink creation requires permission or privilege: %v", err)
+				}
 				t.Fatal(err)
 			}
 			if _, err := b.inspect(context.Background()); err == nil {
@@ -571,9 +576,9 @@ func TestStartFailureReasonMapping(t *testing.T) {
 	for _, tc := range []struct{ name, service, status, detail, want string }{
 		{"web allocation", "web", "created", "Bind for 0.0.0.0:3010 failed: port is already allocated", "Port 3010"},
 		{"api allocation", "api", "created", "port is already allocated", "Port 3011"},
-		{"generic", "api", "created", "private daemon details", "Compose failed"},
-		{"stale error on running container", "web", "running", "port is already allocated", "Compose failed"},
-		{"unrelated service", "redis", "created", "port is already allocated", "Compose failed"},
+		{"generic", "api", "created", "private daemon details", "The operation did not finish"},
+		{"stale error on running container", "web", "running", "port is already allocated", "The operation did not finish"},
+		{"unrelated service", "redis", "created", "port is already allocated", "The operation did not finish"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := fixture(t)
@@ -602,6 +607,41 @@ func TestStartFailureReasonMapping(t *testing.T) {
 			}
 			if !s.Installed || !strings.Contains(string(s.Services), tc.service) {
 				t.Fatalf("lost failure status: %+v", s)
+			}
+		})
+	}
+}
+
+func TestComposeFailureExplainsInterruptionAndRetry(t *testing.T) {
+	for _, req := range []request{startReq(), stopReq()} {
+		t.Run(req.Action, func(t *testing.T) {
+			b := fixture(t)
+			base := b.run
+			b.run = func(ctx context.Context, exe string, args []string, dir string, log io.Writer) (string, error) {
+				if log != nil {
+					return "", errors.New("private command failure")
+				}
+				return base(ctx, exe, args, dir, log)
+			}
+			_, err := b.handle(context.Background(), req)
+			if err == nil {
+				t.Fatal("Compose failure was not reported")
+			}
+			for _, text := range []string{"The operation did not finish", "failed or was interrupted", "safe to retry Start or Stop after any checks required by a lease warning", b.dir + ".extension.log"} {
+				if !strings.Contains(err.Error(), text) {
+					t.Errorf("missing %q in %v", text, err)
+				}
+			}
+			if strings.Contains(err.Error(), "private") {
+				t.Fatal("private command error exposed")
+			}
+			if strings.Contains(err.Error(), "60 s") || strings.Contains(err.Error(), "abandoned install lease") {
+				t.Fatalf("cleanly released leases advertised an abandoned-lease wait: %v", err)
+			}
+			for _, path := range []string{lockPathOf(b), windowPathOf(b)} {
+				if _, statErr := os.Lstat(path); !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("lease left after Compose failure at %s: %v", path, statErr)
+				}
 			}
 		})
 	}
@@ -644,7 +684,7 @@ func TestRepickPreservesEnvironmentBytes(t *testing.T) {
 				t.Fatal("missing port move status")
 			}
 			info, _ := os.Stat(path)
-			if info.Mode().Perm() != 0640 {
+			if runtime.GOOS != "windows" && info.Mode().Perm() != 0640 {
 				t.Fatal("environment mode changed")
 			}
 		})
@@ -811,6 +851,23 @@ func TestEnvironmentPortRewriteRefusesAmbiguousOrLinkedAssignments(t *testing.T)
 		if string(before) != string(after) {
 			t.Fatal("refusal changed bytes")
 		}
+	}
+}
+
+// Windows can allow a wildcard bind alongside a loopback-only listener.
+func TestHostListenerProbeChecksLoopbackAfterWildcards(t *testing.T) {
+	for _, held := range []string{"127.0.0.1:3010", "[::1]:3010"} {
+		t.Run(held, func(t *testing.T) {
+			busy := hostPortInUseWithListen(3010, func(network, address string) (net.Listener, error) {
+				if address == held {
+					return nil, &net.OpError{Op: "listen", Net: network, Err: &os.SyscallError{Syscall: "bind", Err: addressInUse}}
+				}
+				return &probeListener{}, nil
+			})
+			if !busy {
+				t.Fatal("loopback listener missed when wildcard binds succeed")
+			}
+		})
 	}
 }
 
@@ -993,7 +1050,11 @@ func TestIPv6UnavailableDoesNotConflictAfterIPv4Passes(t *testing.T) {
 				}
 				return nil, &net.OpError{Op: "listen", Net: network, Err: &os.SyscallError{Syscall: "bind", Err: tc.err}}
 			})
-			if busy != tc.busy || calls != 2 {
+			wantCalls := 4
+			if tc.busy {
+				wantCalls = 2
+			}
+			if busy != tc.busy || calls != wantCalls {
 				t.Fatalf("busy=%v calls=%d", busy, calls)
 			}
 		})

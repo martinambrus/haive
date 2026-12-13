@@ -143,6 +143,9 @@ export interface LlmBuildArgs {
 }
 
 export interface LlmInvocationSpec {
+  /** Host-declared persona assignments for this pass, before any untrusted prompt additions.
+   * Judging ids resolve only from the fork point. A loop can assign different seats per pass. */
+  personaIds?: (args: LlmBuildArgs) => string[];
   requiredCapabilities: StepCapability[];
   buildPrompt: (args: LlmBuildArgs) => string;
   /** Optional plain-text run label, computed host-side at each fresh dispatch with
@@ -381,6 +384,9 @@ export interface AgentMiningSelectArgs {
 }
 
 export interface AgentMiningSpec {
+  /** Stable persona assignments for recovered/reserved seats whose original dispatch object
+   * is gone. Determined by the step and structured seat id, never by a stored prompt. */
+  personaIds?: (agentId: string) => string[];
   /** Picks the agents to dispatch and builds each agent's prompt. Runs once
    *  per step run, after the selector llm output is available. Return [] to
    *  skip mining entirely (apply runs with empty agentMiningResults). */

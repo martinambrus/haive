@@ -11,6 +11,11 @@ import {
   type FixTestRecord,
 } from './_fix-test-edits.js';
 import { findingUpstream, type UpstreamKind } from './_dependency-policy.js';
+import {
+  loadTaskReviewerPersonaCheck,
+  reviewerPersonasRow,
+  type ReviewerPersonaCheck,
+} from './_reviewer-persona-edits.js';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { CONFIG_KEYS, configService } from '@haive/shared';
@@ -277,6 +282,10 @@ interface VerifyGateDetect {
   /** What the validator was given of the house rules and what it found. Optional for the same
    *  reason as `similarSites`. */
   houseRules?: GateHouseRules | null;
+  /** Whether the change edited the persona of a seat that judges it, which reviewers read from the
+   *  fork point rather than the working tree. Optional for the same reason as `similarSites`;
+   *  absent when the task has no worktree to compare. */
+  reviewerPersonas?: ReviewerPersonaCheck;
 }
 
 interface Phase8dOutput {
@@ -887,6 +896,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       consumer: ctx,
       currentFingerprint: () => taskChangeFingerprint(ctx),
     });
+    const reviewerPersonas = await loadTaskReviewerPersonaCheck(ctx);
 
     return {
       verify: {
@@ -921,6 +931,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       outOfScopeInsights: gateInsights(insights.insights),
       outOfScopeInsightsOmitted: insights.omitted,
       houseRules,
+      ...(reviewerPersonas === undefined ? {} : { reviewerPersonas }),
     };
   },
 
@@ -1429,6 +1440,8 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     if (similarRow) rows.push(similarRow);
     const testRow = fixTestEditsRow(displayTestRecords.get(detected) ?? []);
     if (testRow) rows.push(testRow);
+    const personasRow = reviewerPersonasRow(detected.reviewerPersonas);
+    if (personasRow) rows.push(personasRow);
     const insightRow = insightsRow(
       detected.outOfScopeInsights ?? [],
       detected.outOfScopeInsightsOmitted ?? 0,

@@ -233,22 +233,22 @@ describe('resolveDispatch', () => {
       providers: [makeProvider({ id: 'claude', name: 'claude-code', supportsSubagents: true })],
       input: {
         kind: 'prompt',
-        prompt: `${agentDefinitionGuidance('peer-reviewer', 'Read .claude/agents/peer-reviewer.md.')}\nReview the changes.`,
+        prompt: `${agentDefinitionGuidance('test-writer', 'Read .claude/agents/test-writer.md.')}\nReview the changes.`,
         capabilities: ['tool_use'],
       },
       invokeOpts: {},
       agentIsolation: true,
       lspConfigured: true,
-      agentBodies: { 'peer-reviewer': 'Custom personality: challenge assumptions with evidence.' },
+      agentBodies: { 'test-writer': 'Custom personality: challenge assumptions with evidence.' },
     });
     expect(plan.mode).toBe('cli');
     expect(plan.invocation?.kind).toBe('cli');
     expect(plan.effectivePrompt).toContain(
       'Custom personality: challenge assumptions with evidence.',
     );
-    expect(plan.effectivePrompt).not.toContain('.claude/agents/peer-reviewer.md');
+    expect(plan.effectivePrompt).not.toContain('.claude/agents/test-writer.md');
     const spec = plan.invocation?.kind === 'cli' ? plan.invocation.spec : null;
-    expect(spec?.assignedAgentIds).toEqual(['peer-reviewer']);
+    expect(spec?.assignedAgentIds).toEqual(['test-writer']);
     expect(spec?.maskAgentDefinitions).toBe(true);
   });
 

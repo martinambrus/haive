@@ -1706,7 +1706,12 @@ describe('08c mining seats', () => {
         level: 'enterprise',
       },
     } as never);
-    for (const a of agents) expect(a.roleKey, a.agentId).toBe(a.agentId);
+    for (const a of agents) {
+      expect(a.roleKey, a.agentId).toBe(a.agentId);
+      expect(a.personaIds).toEqual([a.agentId]);
+      expect(codeReviewStep.agentMining!.personaIds!(a.agentId)).toEqual([a.agentId]);
+    }
+    expect(codeReviewStep.agentMining!.personaIds!('refute-forged')).toEqual([]);
   });
 
   it('registers every seat both waves can dispatch', async () => {

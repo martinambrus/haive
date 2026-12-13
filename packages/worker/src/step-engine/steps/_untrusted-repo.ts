@@ -1,4 +1,5 @@
 export {
+  neutralisePersonaMarkers,
   REPO_IS_DATA_LINES,
   REPO_IS_DATA_ACTING_LINES,
   REPO_IS_DATA_AUTHORING_LINES,
@@ -9,7 +10,13 @@ export {
   UNTRUSTED_CLOSE,
   fenceSafe,
 } from '@haive/shared/step/prompts';
-import { UNTRUSTED_OPEN, UNTRUSTED_CLOSE, fenceSafe, LINE_BREAK } from '@haive/shared/step/prompts';
+import {
+  neutralisePersonaMarkers,
+  UNTRUSTED_OPEN,
+  UNTRUSTED_CLOSE,
+  fenceSafe,
+  LINE_BREAK,
+} from '@haive/shared/step/prompts';
 import { collapseToLine, TASK_SCOPE_RULES } from '@haive/shared';
 
 // Every agent that reads the repository is reading text somebody wrote, and a
@@ -196,7 +203,7 @@ export const isSingleLine = (s: string): boolean => !LINE_BREAK.test(s);
  *  read as one. Capped as well, so a title cannot crowd out the prompt that follows it. */
 export const SAFE_TITLE_CHARS = 200;
 export const safeTitle = (t: string | null | undefined): string => {
-  const s = collapseToLine(t).slice(0, SAFE_TITLE_CHARS);
+  const s = neutralisePersonaMarkers(collapseToLine(t).slice(0, SAFE_TITLE_CHARS));
   return s.length > 0 ? s : '(untitled)';
 };
 
@@ -206,7 +213,7 @@ export const safeTitle = (t: string | null | undefined): string => {
  *  ellipsis states the cut, so a truncated note never reads as a complete one. */
 export const SAFE_NOTE_CHARS = 300;
 export const safeNote = (s: string | null | undefined): string => {
-  const line = collapseToLine(s);
+  const line = neutralisePersonaMarkers(collapseToLine(s));
   return line.length > SAFE_NOTE_CHARS ? `${line.slice(0, SAFE_NOTE_CHARS - 1)}…` : line;
 };
 

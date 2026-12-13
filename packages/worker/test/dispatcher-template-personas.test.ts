@@ -291,10 +291,7 @@ describe('template persona paste at dispatch', () => {
   });
 
   it('pastes a built-in and a template body in one prompt and records both paths when isolated', () => {
-    const builtIn = agentDefinitionGuidance(
-      'peer-reviewer',
-      'Read .claude/agents/peer-reviewer.md.',
-    );
+    const builtIn = agentDefinitionGuidance('test-writer', 'Read .claude/agents/test-writer.md.');
     const plan = resolveDispatch({
       providers: [provider('claude-code')],
       input: {
@@ -305,15 +302,15 @@ describe('template persona paste at dispatch', () => {
       invokeOpts: {},
       agentIsolation: true,
       lspConfigured: true,
-      agentBodies: { 'peer-reviewer': 'Built-in body.' },
+      agentBodies: { 'test-writer': 'Built-in body.' },
       templatePersonas: { reviewer: { body: 'Template body.', rel: '.claude/agents/reviewer.md' } },
     });
     expect(plan.effectivePrompt).toContain('Built-in body.');
     expect(plan.effectivePrompt).toContain('Template body.');
     expect(specOf(plan)?.maskAgentDefinitions).toBe(true);
     expect(specOf(plan)?.pastedPersonaPaths?.sort()).toEqual([
-      '.claude/agents/peer-reviewer.md',
       '.claude/agents/reviewer.md',
+      '.claude/agents/test-writer.md',
     ]);
   });
 
@@ -452,10 +449,7 @@ describe('template markers the template did not name', () => {
 
   it('unions the template persona with a built-in marker id and a caller id', async () => {
     await put('.claude/agents/reviewer.md', persona('Review with care.'));
-    const builtIn = agentDefinitionGuidance(
-      'peer-reviewer',
-      'Read .claude/agents/peer-reviewer.md.',
-    );
+    const builtIn = agentDefinitionGuidance('test-writer', 'Read .claude/agents/test-writer.md.');
     const plan = await resolveTaskDispatch(fakeDb(), 'task-1', {
       providers: [provider('claude-code')],
       promptStepPersonaIds: ['reviewer'],
@@ -464,7 +458,7 @@ describe('template markers the template did not name', () => {
       input: { kind: 'prompt', prompt: `${builtIn}\n${MARKER('reviewer')}`, capabilities: [] },
       invokeOpts: {},
     });
-    expect(specOf(plan)?.assignedAgentIds).toEqual(['peer-reviewer', 'reviewer', 'zeta']);
+    expect(specOf(plan)?.assignedAgentIds).toEqual(['reviewer', 'test-writer', 'zeta']);
   });
 });
 

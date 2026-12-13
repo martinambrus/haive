@@ -474,7 +474,7 @@ Corrected attempt stopped 2026-11-01T16:55Z: T293 reproduced during normal09_3. 
 
 ### T298 · house rules PR8 · switch similarity on with per-rule floors
 
-status: open (owner approved 2026-11-16 a bounded paid collection of graded selection data on owned fixtures, ~$10-15) · was blocked-by: graded evaluation data · priority: P3
+status: open, APPROVED STANDALONE 2026-12-13 (owner: untied from the parked T300 run; run after the current in-progress queue, capped at $15, through normal dispatch on a subscription row); owner approved 2026-11-16 a bounded paid collection of graded selection data on owned fixtures, ~$10-15 · was blocked-by: graded evaluation data · priority: P3
 
 Validation scheduling decision 2026-11-01: attach to the dedicated capped T300 run before feature work; actual evidence/data prerequisites remain, and no successful live result is inferred.
 
@@ -1228,6 +1228,41 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T813 · FNF[ACW] · auto-compact window leftovers after #1430 (+6)
+
+status: open · kind: fix · found: ACW-1 reviews and the 2026-12-13 measurement · priority: P4
+
+#1430 (66e50a408, migration 0258) shipped the per-provider auto-compact window. Open items:
+
+1. Measure the window claude 2.1.332 reports (`modelUsage[<model>].contextWindow`) for a zai `glm-*` model, a muse model and an OpenRouter `anthropic/claude-*` slug (owner approved short one-prompt runs on existing rows, never on hands-off rows), then confirm or narrow the INFERRED sentence in `docs/architecture/cli-adapters.md` ~:113, the form help text (`web/src/components/cli-provider-form.tsx` ~:1179, pinned by `cli-provider-auto-compact.test.tsx` ~:52) and the warning (~:1191). Measured so far: 1,000,000 for an unrecognised Ollama model on 2.1.332, 200,000 on 2.1.220-2.1.234.
+2. The plan's settled open-questions bullet (`docs/plans/auto-compact-window.md` ~:180-184) says "not capped" without the inferred qualifier `cli-adapters.md` now carries. Cosmetic.
+3. The step context badge divides by the binary's reported window, which for a non-Anthropic model is the binary's assumed 1,000,000, not the real one. PRE-EXISTING.
+4. The codex 90% clamp is not applied to the badge denominator. LOW, cosmetic.
+5. The context-window table is best effort: claude rows 200k against a binary-reported 1M for opus-5/sonnet-5, gpt-5 400k against 272k, muse. LOW.
+6. The binary contract (env var read before settings) has no CI job; the manual binary test is documented in `cli-adapters.md`. A form warning for a `cliVersion` pin below 2.1.75 (where the env var first appears) is not built; no row is pinned below it.
+
+### T812 · design · persona markers: nothing tells a Haive marker from a forged one
+
+status: open · kind: design · found: VL-P0 analysis (2026-11-28) · priority: P3
+
+Persona markers are rewritten syntactically, and no scrubber tells a Haive-written marker from one forged in change text (`worker/src/step-engine/steps/_retrieval-guidance.ts` ~:155-163, rewrite ~:366-408). #1428 closes the path for every prompt whose opening marker names a judging seat (fork-point mode for the whole prompt); prompts of seats with no marker of their own still carry change-influenced text (07b validator via `fencedAgentBlock`, 08b and 08c2 spec, `planImpact` and hints un-neutralised). Forged markers can also crowd the shared 64 KiB persona budget in marker order (`orchestrator/fork-point-personas.ts`; worst case the embedded protocol, never worktree text). PRE-EXISTING. Needs a design: an unforgeable marker (per-dispatch nonce) or neutralising marker syntax in every untrusted block.
+
+### T811 · FNF[VL-P0] · fork-point persona reads: lows and leftovers after #1428 (+9)
+
+status: open · kind: fix · found: VL-P0 reviews and PR #1428 gate (2026-11-28 to 2026-12-13) · priority: P4
+
+#1428 (24c7ec2ed) makes judging seats read their persona from the task's fork point. Open items:
+
+1. `worker/src/step-engine/steps/workflow/_dependency-policy.ts` ~:193-199 reads the fork point with its own logic: it falls back to `rev-parse HEAD` (the change itself once committed) when no base branch is recorded, and passes the base branch to `merge-base` without the `isBranchName` check `resolveForkPoint` applies (`orchestrator/fork-point-personas.ts` ~:35-48). PRE-EXISTING. Fix: one shared resolver with the strict rule.
+2. Host git reads of the fork point lack `--no-replace-objects`, so `refs/replace` in the repository can change what a fork-point read returns. PRE-EXISTING.
+3. Template personas of custom judging steps (task types) are still read from the worktree. PRE-EXISTING.
+4. Isolation turns off when the change names a persona file (existing rule), so a judging seat on such a task runs non-isolated. PRE-EXISTING.
+5. `step-runner.ts` ~:6058 skips replay of a stored prompt carrying a pasted persona; judging seats on non-isolated invocations now carry one, so worker-restart recovery leaves them where they were. Accepted consequence; a replay path that re-reads the fork point would remove it.
+6. Legacy pre-deploy prompt handling: the detector hardcodes `.claude/agents` (grok and codex pointers replay verbatim), is keyed on prompt text (a writer quoting a judging path is rewritten), and the last-occurrence rule is weaker for text appended after the marker. LOW.
+7. Edge cases: a tag-ambiguous base-branch name for `merge-base`; a fork point read after the task was reopened post-merge; root mode inferred from a missing base-branch row. LOW.
+8. Tests: the oversize control does not pin each bound alone (add a fork-only and a working-copy-only oversize control); snapshot churn in `09-gate-2` (vitest re-wraps its formatting on every run). LOW.
+9. Docs: `docs/architecture/agent-isolation.md` ~:7 names only a missing fork point for NOT CHECKED, not a failed persona tree read or a thrown error.
+
 ### T810 · FNF[T803] · host radio groups have no group semantics
 
 status: open · kind: a11y · found: T803 review (2026-12-13) · priority: P4
@@ -1374,7 +1409,7 @@ Owner: upgrading CLIs rebuilds their sandbox images with no indicator anywhere; 
 
 ### T793 · Desktop bridge: Windows-only failures from the first native test run
 
-status: open · kind: bug · found: T758 live Windows check 2026-11-28 · priority: P3
+status: done 2026-12-13 #1431 (b5d958634): port probe also binds `127.0.0.1` and `::1`; symlink test skips only on missing privilege (incl. Windows error 1314), mode check off Windows; real-lease test windows widened (`fastLock` beat 100 ms, stale 1 s); Compose-failure messages drop the lease-wait claim, killed-bridge UI text keeps it; native Windows 3 of 3 runs green (118 top-level pass, 272 subtests pass, 4 symlink skips, 0 fail); lows in T706 (f)-(h) · kind: bug · found: T758 live Windows check 2026-11-28 · priority: P3
 
 The bridge package run natively on Windows (cross-compiled `go test -c`, owner's machine): 258 pass, 1 skip, 4 fail; CI only compiles the Windows tests. (a) REAL: `hostPortInUse` (`docker/desktop-extension/bridge/main.go` ~:376) probes by binding `0.0.0.0` and `::`; on Windows that bind succeeds beside another process's `127.0.0.1` listener (`TestRealHostListenerProbe`: "host listener missed"), so Start's port re-pick can keep or choose a port a loopback-only program holds and `localhost:<port>` then reaches that program; also probe `127.0.0.1`/`::1` (or bind exclusively) on Windows, the existing test is the red control natively. (b) Test portability: `TestLinkedBundleAndEnvironmentRefused` needs symlink privilege (skip when `os.Symlink` is not permitted, or cover with a Windows-native link), `TestRepickPreservesEnvironmentBytes` asserts mode 0640, which Windows cannot represent. (c) `TestStackLockCrashedHolderClears` fails natively with its 5 ms stale window ("install lease was lost"); live, a dead holder's lease was broken and Start recovered with production timings, so suspected Windows timer granularity (~15.6 ms) in the test; prove by widening the test's windows, product unchanged unless that fails. (d) Low, UI wording: a killed bridge shows "Operation failed. Refresh status and check Docker Desktop logs." and a supervisor-only kill "Compose failed. ... then retry."; say the operation was interrupted, that retry is safe, and that the next operation may wait up to 60 s for the lease. (e) Consider a `windows-latest` CI job running the package natively (would have caught a-c). Evidence: session scratchpad t758 logs; rebuild with the cross-compile recipe (scratch copy with `install/install.sh` and `install/install.ps1` for the embeds).
 
@@ -1746,11 +1781,11 @@ status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor o
 
 Small leftovers, none blocking: (a) an existing PHP template with a SQLite, Postgres or MySQL database and no `ext-*` requirement keeps its saved Dockerfile without the driver until its declared dependencies change or someone edits it; a self-heal like `dockerfileTargetsUnbuildablePhp` would force a rebuild, so only do it if wanted; (b) `04-verify-environment` checks only `php --version`, so an image missing the PDO driver verifies green; add a `php -m` module check for the declared database.
 
-### T706 · Desktop extension lows after the live check
+### T706 · Desktop extension lows after the live check (+3)
 
 status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: bug · found: Desktop extension reviews (#1259) · priority: P4
 
-Small leftovers, none blocking: (a) `TestStatusAndStopDoNotRequireMailpitPort` asserts no `.env` bytes before/after; add a busy-8025-without-key refusal case and an invalid `HAIVE_MAILPIT_PORT` Start case; (b) the crash-loop flicker reopens the 5 s window per starting episode (bounded, polling never stalls); (c) Windows `.env` rename retry budget (~150 ms) is unmeasured against antivirus, and a read error during retry refuses rather than retries; (d) drift test takes the first `ENTRYPOINT` line and gives a bare SyntaxError on a non-JSON array; (e) the hung-updater refusal could name the updater's recovery command. Native Windows/macOS acceptance beyond the 2026-11-17 owner check stays manual.
+Small leftovers, none blocking: (a) `TestStatusAndStopDoNotRequireMailpitPort` asserts no `.env` bytes before/after; add a busy-8025-without-key refusal case and an invalid `HAIVE_MAILPIT_PORT` Start case; (b) the crash-loop flicker reopens the 5 s window per starting episode (bounded, polling never stalls); (c) Windows `.env` rename retry budget (~150 ms) is unmeasured against antivirus, and a read error during retry refuses rather than retries; (d) drift test takes the first `ENTRYPOINT` line and gives a bare SyntaxError on a non-JSON array; (e) the hung-updater refusal could name the updater's recovery command. Native Windows/macOS acceptance beyond the 2026-11-17 owner check stays manual. From T793 (#1431, PRE-EXISTING): (f) CI only cross-compiles the bridge's Windows tests (`.github/workflows/ci.yml` ~:194); a `windows-latest` job running the package would catch this class; (g) without symlink privilege the linked-bundle refusal (`TestLinkedBundleAndEnvironmentRefused`) is not exercised natively on Windows, a Windows-native link (junction) could cover it; (h) no guard keeps real-clock test windows (`fastLock` and siblings in `stack_lock_test.go`) above the ~15.6 ms Windows timer floor.
 
 ### T705 · Updater and Desktop extension share one lock
 
@@ -1773,7 +1808,7 @@ status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor o
 
 ### T703 · Check claude-code and grok reported totals on tiered prompts
 
-status: open, Grok half only (Claude half DONE 2026-11-17: Claude Code 2.1.325 reported totals include the tier exactly on two `claude-haiku-5-5` runs over 234k prompt tokens, $0.25 notional, recorded in model-pricing.md (#1262); owner: Grok waits until all plans are finished, then one month of Grok subscription covers this check plus benchmarks)
+status: [parked: owner, Grok month] 2026-12-13 (owner: after all other tasks are finished, the owner buys Grok, Antigravity and Muse later this month for the benchmarks; resume this check then; Haive's largest Grok prompt so far ~176k, under Grok's 200k tier, so no past run was affected); was: open, Grok half only (Claude half DONE 2026-11-17: Claude Code 2.1.325 reported totals include the tier exactly on two `claude-haiku-5-5` runs over 234k prompt tokens, $0.25 notional, recorded in model-pricing.md (#1262); owner: Grok waits until all plans are finished, then one month of Grok subscription covers this check plus benchmarks)
 
 Plan `docs/plans/context-tiered-pricing.md` "PR 4": `reported` wins for claude-code and grok, so a CLI whose own price table ignores the prompt-size tier would understate tiered runs. Three direct-sandbox attempts on 2026-11-17 spent nothing and measured nothing: the first two stopped on the brief's own gates, the third reached both CLIs, and both answered "not logged in" from the per-task auth copies built outside a normal dispatch (the owner's claude-code auth works through normal dispatch, see the 2026-11-16 capped run). Evidence `.claude/tmp/codex-run/TCK-S/report3.md`. Next: drive one claude-code request over 100,000 prompt tokens on `claude-haiku-5-5` and one grok request at 200,000 or more on `grok-4.6` through a normal dispatch that writes a `cli_invocations` row (a prompt-step task type or a minimal workflow), then compare `total_cost_usd` with the stored `cost` snapshot. Notional only on subscription rows; budget about $5.
 
@@ -2846,7 +2881,7 @@ Candidates:
 
 ### T369 · FNF[usage-fallback-verify] · ollama/antigravity live usage fallbacks unverified; zai/muse killed runs store zero usage (+10)
 
-status: open (member 3 DONE #1150; the rest measurement-gated) (VERIFIED 2026-11-13, MSC probe, opt-in `MSC_PROBES=1` `worker/test/msc-usage-probes.test.ts` on branch `verify/misc-probes`: member 3 CONFIRMED, a zai or muse run killed before `result` after zero-valued assistant events stores `{0,0,0}` instead of unknown (`cli-exec/stream.ts` ~:519, persisted at `handlers.ts` ~:422), understating statistics; fix: an all-zero assistant fallback means null, authoritative result usage kept. Member 5 NEEDS LIVE EVIDENCE: the parser replaces both values (`stream.ts` ~:237) and a constructed cumulative two-result stream passes; a captured steered claude run with two results must show whether the second result's usage is per-turn or cumulative before summing. Others stay measurement-gated) · executable: 3 · was modular #237 · priority: P2
+status: open, LIVE CAPTURES APPROVED 2026-12-13 on the local ollama row (qwen3.5:0.8b) and the amp row only: one-prompt runs through normal tasks, no logins, sign-outs, Tests or edits (members 1, 4, 7, 8); antigravity members 2 and 6 wait for the owner's Antigravity purchase later this month; no gemini row (member 6 gemini half unmeasured) (member 3 DONE #1150; the rest measurement-gated) (VERIFIED 2026-11-13, MSC probe, opt-in `MSC_PROBES=1` `worker/test/msc-usage-probes.test.ts` on branch `verify/misc-probes`: member 3 CONFIRMED, a zai or muse run killed before `result` after zero-valued assistant events stores `{0,0,0}` instead of unknown (`cli-exec/stream.ts` ~:519, persisted at `handlers.ts` ~:422), understating statistics; fix: an all-zero assistant fallback means null, authoritative result usage kept. Member 5 NEEDS LIVE EVIDENCE: the parser replaces both values (`stream.ts` ~:237) and a constructed cumulative two-result stream passes; a captured steered claude run with two results must show whether the second result's usage is per-turn or cumulative before summing. Others stay measurement-gated) · executable: 3 · was modular #237 · priority: P2
 
 1. ollama puts message_start values on assistant events, so a killed run under-reports output.
 2. Whether antigravity's running usage is per-step or cumulative is unmeasured.

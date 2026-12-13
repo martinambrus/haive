@@ -6,8 +6,17 @@ export const UNTRUSTED_OPEN = '===== BEGIN UNTRUSTED AGENT TEXT =====';
 /** Closing banner; host plumbing, not part of the module contract. */
 export const UNTRUSTED_CLOSE = '===== END UNTRUSTED AGENT TEXT =====';
 
-/** Collapse structural fence runs; host plumbing, not part of the module contract. */
-export const fenceSafe = (s: string): string => s.replace(/={4,}/g, '===');
+/** Reserved dispatch syntax in quoted text must stay text, including incomplete openings.
+ * One space breaks recognition without concealing what was quoted. */
+export const neutralisePersonaMarkers = (s: string): string =>
+  s.replace(
+    /\[\[(HAIVE_AGENT_DEFINITION:|HAIVE_AGENT_DEFINITION_END\]\]|HAIVE_PASTED_PERSONA:|HAIVE_TEMPLATE_PERSONA:)/g,
+    '[[ $1',
+  );
+
+/** Collapse structural fence runs and break persona syntax in untrusted text. */
+export const fenceSafe = (s: string): string =>
+  neutralisePersonaMarkers(s.replace(/={4,}/g, '==='));
 
 /** Controls that cannot appear on a prompt line (TAB excepted);
  *  host plumbing, not part of the module contract. */

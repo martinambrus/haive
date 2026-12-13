@@ -15,8 +15,10 @@ import { promptStepEntrySchema } from '@haive/shared/modularity';
 import { StepRegistry } from '../registry.js';
 import { SANDBOX_WORKDIR } from '../../sandbox/sandbox-runner.js';
 import {
+  FORK_POINT_PERSONA_IDS,
   adaptPromptForCliCapabilities,
   agentDefinitionGuidance,
+  agentGuidanceIds,
   buildRetrievalGuidance,
   stripAgentGuidanceBlocks,
 } from './_retrieval-guidance.js';
@@ -1112,6 +1114,8 @@ const NOT_A_DISPATCHED_PROMPT: Record<string, string> = {
   'cli-adapters/prompt-delivery.ts#PROMPT_FILE_PATH':
     'the in-container path a long prompt is written to, not text',
   'step-engine/steps/_retrieval-guidance.ts#promptCarriesPastedPersona':
+    'a predicate ABOUT a prompt; contributes no text',
+  'step-engine/steps/_retrieval-guidance.ts#promptNamesForkPointSeat':
     'a predicate ABOUT a prompt; contributes no text',
   'step-engine/steps/workflow/_prompt-defect.ts#promptDefectFingerprint':
     'a fingerprint over a defect, not prompt text',
@@ -2368,6 +2372,35 @@ describe('built-in prompt builders vs agentIsolationApplies', () => {
     // The marker each lens embeds interpolates its own id, so the prompts DO name an agent path before
     // stripping — and come out clean after it. That is the marker path working, not a gap.
     expect(all).toContain('[[HAIVE_AGENT_DEFINITION:operational-reviewer]]');
+  });
+
+  it('puts every persona a built prompt names on one side: the fork point or the worktree', async () => {
+    // A seat that JUDGES the change reads its persona from the commit the task branched from, so the
+    // change under review cannot rewrite the reviewer that judges it. A seat that writes keeps the
+    // worktree copy. A new seat's id sits in neither list until someone decides which side it is on,
+    // and this fails until they do — the default for an unlisted id is the worktree, which is the
+    // unsafe side for a seat that judges.
+    const WRITES = [
+      'business-requirements-writer',
+      'knowledge-curator',
+      'learning-recorder',
+      'markdown-humanizer',
+      'spec-quality-reviewer',
+      'technical-spec-writer',
+      'test-writer',
+    ];
+    const built = (
+      await Promise.all(
+        promptSources().map(async (source) => builtEntries(source, await source.build())),
+      )
+    ).flat();
+    const named = new Set(built.flatMap((b) => agentGuidanceIds(b.prompt)));
+    const unclassified = [...named].filter(
+      (id) => !FORK_POINT_PERSONA_IDS.includes(id) && !WRITES.includes(id),
+    );
+    expect(unclassified, 'classify these persona ids in _retrieval-guidance.ts').toEqual([]);
+    // The judging half is not stale either: every id on the fork-point list is still built somewhere.
+    expect(FORK_POINT_PERSONA_IDS.filter((id) => !named.has(id))).toEqual([]);
   });
 
   it('strips ONLY the marker blocks — the prose around them survives', () => {

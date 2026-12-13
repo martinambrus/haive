@@ -300,7 +300,7 @@ export async function readPersonaBodies(args: {
 
 /** Every markdown agent directory, in catalog order: where a template's persona is looked for when
  *  the selected provider's own directory (if it has a markdown one) does not hold it. */
-const MARKDOWN_AGENT_DIRS: readonly string[] = [
+export const MARKDOWN_AGENT_DIRS: readonly string[] = [
   ...new Set(
     CLI_PROVIDER_LIST.flatMap((p) =>
       p.agentFileFormat === 'markdown' && p.projectAgentsDir ? [p.projectAgentsDir] : [],

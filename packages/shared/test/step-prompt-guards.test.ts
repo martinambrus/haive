@@ -34,3 +34,16 @@ it('keeps listable names equivalent to the original line and fence guards', () =
     expect(isListableName(name)).toBe(!LINE_BREAK.test(name) && !/={4,}/.test(name));
   }
 });
+
+it('neutralises reserved persona syntax at the untrusted fence boundary, including partial markers', () => {
+  const tokens = [
+    '[[HAIVE_AGENT_DEFINITION:peer-reviewer]]',
+    '[[HAIVE_AGENT_DEFINITION_END]]',
+    '[[HAIVE_PASTED_PERSONA:peer-reviewer]]',
+    '[[HAIVE_TEMPLATE_PERSONA:writer]]',
+  ];
+  for (const token of tokens) {
+    expect(fenceSafe(token)).toBe(token.replace('[[', '[[ '));
+    expect(fencedAgentBlock(token)).not.toContain(token);
+  }
+});

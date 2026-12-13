@@ -1,3 +1,4 @@
+import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
 import { asc, eq } from 'drizzle-orm';
 import type { Database } from '@haive/database';
 import { schema } from '@haive/database';
@@ -74,7 +75,7 @@ export async function augmentPromptWithAttachments(
     '',
     '',
   ].join('\n');
-  return notice + prompt;
+  return neutralisePersonaMarkers(notice) + prompt;
 }
 
 /**
