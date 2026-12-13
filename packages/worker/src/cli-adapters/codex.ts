@@ -68,10 +68,12 @@ export class CodexAdapter extends BaseCliAdapter {
   readonly rulesFile = 'AGENTS.md';
   readonly rulesFileMode = 'native' as const;
   override readonly effortScale = CODEX_EFFORT_SCALE;
-  // 0.165.0: app-server --help accepts -c; its config.schema.json documents this
-  // as an independent int64 threshold, with no stated clamp to model_context_window.
-  // Binary strings confirm the key but do not prove arithmetic. Do not claim a
-  // verified clamp or raise model_context_window here; the CLI owns that policy.
+  // 0.165.0 (source, rust-v0.165.0): app-server accepts -c. With the default
+  // model_auto_compact_token_limit_scope `total`, the limit used is
+  // min(value, 90% of the model's resolved window) (protocol/src/openai_models.rs
+  // `auto_compact_token_limit`); with no known window the value is used as is.
+  // Independently, 95% of the window always forces compaction
+  // (core/src/session/context_window.rs). Never raise model_context_window here.
   override readonly autoCompactWindow = CODEX_AUTO_COMPACT;
   override readonly defaultEgressDomains = ['api.openai.com', 'chatgpt.com'];
   /** Steerable through codex's [experimental] app-server protocol: `codex exec` reads its prompt

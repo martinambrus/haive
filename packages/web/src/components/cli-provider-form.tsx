@@ -1178,7 +1178,7 @@ export function CliProviderForm({
           {compactValue != null && compactValue > knownCompactWindow && (
             <div className="mt-1 text-xs text-amber-400">
               <InlineMarkdown
-                body={`This is above the provider’s known model window (${knownCompactWindow.toLocaleString()} tokens). ${compactLever.kind === 'env' ? 'The CLI will use the model’s window instead.' : 'It cannot increase the model’s context window.'}`}
+                body={`This is above the provider’s known model window (${knownCompactWindow.toLocaleString()} tokens). ${compactLever.kind === 'env' ? 'The CLI will use the model’s window instead.' : 'Codex caps it at 90% of the model’s window.'}`}
               />
             </div>
           )}
