@@ -28,6 +28,8 @@ export interface Attempt extends Claim {
   startEventId?: string | null;
   round: number;
   rootCauseId: string | null;
+  /** Host-owned workspace prefixes, shared by claims and subsequent observations. */
+  pathPrefixes?: string[];
   issueId?: string;
   iteration?: number;
   score?: Score;
@@ -129,7 +131,11 @@ export const ATTEMPT_INSTRUCTION = [
 ].join('\n');
 
 export function scoreAttempt(attempt: Attempt, obs: Observations): Score {
-  const raised = new Set(obs.raised.map(keyOf));
+  const observed = obs.raised.map((t) => ({
+    ...t,
+    path: normalizePath(splitLocation(t.path).path, attempt.pathPrefixes),
+  }));
+  const raised = new Set(observed.map(keyOf));
   const completed = new Set(obs.completed.map((t) => `${t.kind}\0${t.id}`));
   const predicted = new Set(attempt.targets.map(keyOf));
   return {
@@ -142,7 +148,7 @@ export function scoreAttempt(attempt: Attempt, obs: Observations): Score {
             ? 'not_re_raised'
             : 'not_checked',
     })),
-    unpredicted: unique(obs.raised).filter(
+    unpredicted: unique(observed).filter(
       (t) =>
         !predicted.has(keyOf(t)) &&
         !(t.kind === 'check' && attempt.targets.some((p) => p.kind === 'check' && p.id === t.id)),
@@ -534,6 +540,9 @@ export async function recordAttempt(
       ...identity,
       ...claim,
       rootCauseId,
+      pathPrefixes: [ctx.workspacePath, ctx.sandboxWorkdir].filter(
+        (p): p is string => typeof p === 'string',
+      ),
     };
     await tx
       .insert(schema.taskEvents)

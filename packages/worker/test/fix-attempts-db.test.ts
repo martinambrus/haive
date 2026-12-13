@@ -136,6 +136,28 @@ describe.skipIf(!url)('fix attempt journal', () => {
     expect(events.map((e) => e.payload?.startEventId)).toContain(first!.id);
   });
 
+  it.each(['/workspace/src/a.ts', '/fixture/src/a.ts'])(
+    'matches a prefixed observed reviewer path %s to a relative claim',
+    async (path) => {
+      const { ctx } = await seed();
+      await recordAttempt({ ...ctx, sandboxWorkdir: '/workspace' }, claim);
+      await db.insert(schema.reviewFindings).values({
+        taskId: ctx.taskId,
+        taskStepId: ctx.taskStepId,
+        stepId: '08c-code-review',
+        round: 1,
+        reviewerId: 'peer-reviewer',
+        severity: 'high',
+        issue: 'Still stale',
+        path,
+        fingerprint: randomBytes(32).toString('hex'),
+      });
+      expect((await loadAttemptPreview(db, ctx.taskId))[0]?.score?.targets[0]?.result).toBe(
+        're_raised',
+      );
+    },
+  );
+
   it('bounds loaded attempts while retaining their newest complete scores', async () => {
     const { ctx } = await seed();
     await recordAttempt(ctx, claim);
@@ -290,7 +312,7 @@ describe.skipIf(!url)('fix attempt journal', () => {
       status: 'done',
       output: {
         verdict: 'REQUEST_CHANGES',
-        findings: [{ severity: 'high', path: 'src/a.ts', issue: 'Still stale' }],
+        findings: [{ severity: 'high', path: '/fixture/src/a.ts', issue: 'Still stale' }],
       },
     });
     expect((await loadAttemptPreview(db, ctx.taskId))[0]?.score?.targets[0]?.result).toBe(
@@ -316,7 +338,7 @@ describe.skipIf(!url)('fix attempt journal', () => {
       output: {
         source: 'validator',
         verdict: 'ISSUES_FOUND',
-        issues: [{ file: 'src/a.ts:10', description: 'Still stale', severity: 'high' }],
+        issues: [{ file: '/fixture/src/a.ts:10', description: 'Still stale', severity: 'high' }],
       },
     });
     expect((await loadAttemptPreview(db, ctx.taskId))[0]?.score?.targets[0]?.result).toBe(
@@ -541,7 +563,7 @@ describe.skipIf(!url)('fix attempt journal', () => {
         issues: [
           {
             severity: 'low',
-            file: ' A.TS ',
+            file: ' /FIXTURE/A.TS ',
             description: 'the cache is still stale, in new words',
           },
         ],
