@@ -7,7 +7,9 @@ export const isTestEvidencePath = (path: string): boolean =>
   TEST_FILE_RE.test(path) ||
   /(_test\.go|_spec\.rb|Test\.(java|kt)|Tests\.cs)$/.test(path) ||
   /(^|\/)(scripts|\.github\/workflows)(\/|$)/i.test(path) ||
-  /(^|\/)(setupTests|test[-_]setup|test[-_]harness|Jenkinsfile|\.gitlab-ci)(\.|$)/i.test(path) ||
+  /(^|\/)((?:jest|vitest)\.setup|setupTests|test[-_]setup|test[-_]harness|Jenkinsfile|\.gitlab-ci)(\.|$)/i.test(
+    path,
+  ) ||
   /(^|\/)(__tests__|__fixtures__|__snapshots__|tests?|spec|testing|fixtures?|harness|e2e|cypress|playwright)(\/|$)/i.test(
     path,
   ) ||
@@ -27,7 +29,10 @@ export const isTestSourcePath = (path: string): boolean =>
 
 export const isCheckDefinitionPath = (path: string): boolean =>
   /(^|\/)(AGENTS\.md|CLAUDE\.md|Jenkinsfile|\.gitlab-ci\.yml|azure-pipelines\.ya?ml)$/.test(path) ||
-  /(^|\/)\.github\/workflows\//.test(path) ||
+  /(^|\/)(?:\.github\/workflows|\.circleci)\//.test(path) ||
+  /(^|\/)(?:\.travis\.yml|bitbucket-pipelines\.yml|codecov\.yml|ruff\.toml|\.flake8|mypy\.ini|\.golangci\.yml|\.rubocop\.yml|tsconfig[^/]*\.json)$/.test(
+    path,
+  ) ||
   /(^|\/)\.(?:claude|agents|codex|gemini|opencode)\/(?:agents|skills)\//.test(path) ||
   /(^|\/)(?:(?:jest|vitest|playwright|cypress|karma|mocha|ava|eslint|stylelint|nyc|coverage)\.config\.[^/]+|\.(?:eslintrc|stylelintrc|nycrc|coveragerc|mocharc)[^/]*|phpunit\.xml(?:\.dist)?|phpcs\.xml(?:\.dist)?|phpstan\.neon(?:\.dist)?|pytest\.ini|tox\.ini|conftest\.py|pyproject\.toml|setup\.cfg|testng\.xml|pom\.xml|build\.gradle[^/]*)$/i.test(
     path,

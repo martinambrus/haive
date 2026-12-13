@@ -1,3 +1,4 @@
+import { isTestEvidencePath } from './_test-paths.js';
 import { describe, expect, it } from 'vitest';
 import {
   scanCheckFile,
@@ -329,4 +330,60 @@ it('D2 a second skip in pass 2 and a newly raised setting belong to pass 2', () 
     pass('3', 'test.skip("a", f);\ntest.skip("b", f);\njest.retryTimes(2);'),
   );
   expect(third.records[2]).toMatchObject({ flags: [], wouldRequireAcceptance: false });
+});
+
+it.each([
+  ['jest.setup.ts', 'jest.retryTimes(3)'],
+  ['vitest.setup.js', 'vi.retryTimes(3)'],
+  ['setupTests.ts', 'this.retries(3)'],
+  ['playwright.config.ts', 'retries: process.env.CI ? 2 : 0'],
+  ['vitest.config.ts', 'retry: 3'],
+  ['tests/a.ts', 'test.describe.fixme("reason", f)'],
+  ['tests/ATest.java', '@Test(enabled = false) void a() {}'],
+])('D3 detects specified API in %s', (file, text) => {
+  expect(isTestEvidencePath(file)).toBe(true);
+  expect(scanCheckFile(file, '', text)).toContainEqual(
+    expect.objectContaining({
+      class: text.includes('fixme') || text.includes('enabled') ? 'skip-focus' : 'retries',
+    }),
+  );
+});
+it.each(
+  ['pretest', 'posttest', 'typecheck', 'verify', 'ci', 'e2e'].flatMap((k) => [k, k + ':unit']),
+)('D3 check script %s', (key) => {
+  expect(
+    scanCheckFile(
+      'package.json',
+      JSON.stringify({ scripts: { [key]: 'old' } }),
+      JSON.stringify({ scripts: { [key]: 'new' } }),
+    ),
+  ).toContainEqual(expect.objectContaining({ class: 'check-definition' }));
+});
+it.each(['testPathIgnorePatterns', 'testMatch', 'testRegex', 'eslintConfig'])(
+  'D3 manifest check definition %s',
+  (key) => {
+    const value = (v: string) =>
+      JSON.stringify(key === 'eslintConfig' ? { [key]: v } : { jest: { [key]: v } });
+    expect(scanCheckFile('package.json', value('old'), value('new'))).toContainEqual(
+      expect.objectContaining({ class: 'check-definition' }),
+    );
+  },
+);
+it.each([
+  '.circleci/config.yml',
+  '.travis.yml',
+  'bitbucket-pipelines.yml',
+  'codecov.yml',
+  'ruff.toml',
+  '.flake8',
+  'mypy.ini',
+  '.golangci.yml',
+  '.rubocop.yml',
+  'tsconfig.json',
+  'tsconfig.build.json',
+])('D3 check definition class %s', (file) => {
+  expect(isTestEvidencePath(file)).toBe(true);
+  expect(scanCheckFile(file, 'old', 'new')).toContainEqual(
+    expect.objectContaining({ class: 'check-definition' }),
+  );
 });

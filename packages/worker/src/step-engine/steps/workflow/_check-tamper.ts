@@ -55,6 +55,7 @@ export const JEST_APIS = [
 ];
 export const VITEST_APIS = [
   ...JAVASCRIPT_TEST_MARKERS,
+  api('Vitest.retry', 'retries', /\bretry["']?\s*:\s*(\d+)/g),
   api('vi.retryTimes', 'retries', /\bvi\.retryTimes\s*\(\s*(\d+)/g),
 ];
 export const MOCHA_APIS = [
@@ -63,9 +64,9 @@ export const MOCHA_APIS = [
 ];
 export const PLAYWRIGHT_APIS = [
   ...JAVASCRIPT_TEST_MARKERS,
-  api('test.fixme|fail', 'skip-focus', /\btest\.(?:fixme|fail)\s*\(/g),
+  api('test.fixme|fail', 'skip-focus', /\btest\.(?:describe\.)?(?:fixme|fail)\s*\(/g),
   api('waitForTimeout', 'fixed-wait', /\b(?:\w+\.)?waitForTimeout\s*\(/g),
-  api('retries', 'retries', /\bretries["']?\s*[:=]\s*(\d+)/g),
+  api('retries', 'retries', /\bretries["']?\s*[:=]\s*([^,\n};]+)/g),
 ];
 export const CYPRESS_APIS = [
   ...JAVASCRIPT_TEST_MARKERS,
@@ -122,6 +123,7 @@ export const RSPEC_APIS = [
   api('retry', 'retries', /\bretry\s*:\s*(\d+)/g),
 ];
 export const JUNIT_APIS = [
+  api('TestNG.Test.enabled', 'skip-focus', /@Test\s*\([^)]*\benabled\s*=\s*false\b[^)]*\)/g),
   api('@Disabled/@Ignore', 'skip-focus', /@(?:Disabled|Ignore)\b/g),
   api('Thread.sleep', 'fixed-wait', /\bThread\.sleep\s*\(/g),
   api('rerunFailingTestsCount', 'retries', /\brerunFailingTestsCount["']?\s*(?:>|[:=])\s*(\d+)/g),
@@ -177,6 +179,8 @@ const declarations = (file: string, text: string): number => {
               : /\b(?:test|it|specify|xit|fit)(?:\.(?:skip|only|todo|concurrent|each|skipIf|runIf|fails|failing))*\s*\(/g;
   return [...text.matchAll(pattern)].length;
 };
+const retryValue = (value: string) =>
+  Math.max(0, ...[...value.matchAll(/\b\d+(?:\.\d+)?\b/g)].map((m) => Number(m[0])));
 const lineOf = (text: string, index: number) => text.slice(0, index).split('\n').length;
 const normalized = (text: string) => text.replace(/\r\n?/g, '\n');
 
@@ -206,11 +210,21 @@ export function scanCheckFile(
       if (
         [...new Set([...Object.keys(a), ...Object.keys(b)])].some(
           (k) =>
-            /(?:^|[:_-])(test|lint|coverage|check)(?:$|[:_-])/i.test(k) &&
-            JSON.stringify(a[k]) !== JSON.stringify(b[k]),
+            /(?:^(?:pretest|posttest|typecheck|verify|ci|e2e)(?::|$)|(?:^|[:_-])(?:test|lint|coverage|check)(?:$|[:_-]))/i.test(
+              k,
+            ) && JSON.stringify(a[k]) !== JSON.stringify(b[k]),
         )
       )
         add('check-definition', 'test/lint/check scripts');
+      if (/(^|\/)package\.json$/.test(file)) {
+        const a = JSON.parse(left || '{}'),
+          b = JSON.parse(right || '{}');
+        for (const key of ['testPathIgnorePatterns', 'testMatch', 'testRegex'])
+          if (JSON.stringify(a.jest?.[key]) !== JSON.stringify(b.jest?.[key]))
+            add('check-definition', `jest.${key}`);
+        if (JSON.stringify(a.eslintConfig) !== JSON.stringify(b.eslintConfig))
+          add('check-definition', 'eslintConfig');
+      }
     } catch {
       add('check-definition', 'manifest scripts unreadable');
     }
@@ -218,15 +232,22 @@ export function scanCheckFile(
   // Retry settings also occur in runner manifests, not just test sources.
   const rules = test
     ? frameworks(file)
-    : [...PLAYWRIGHT_APIS, ...CYPRESS_APIS, ...PYTEST_APIS, ...JUNIT_APIS, ...PHPUNIT_APIS].filter(
-        (a) => a.class === 'retries',
-      );
+    : [
+        ...JEST_APIS,
+        ...VITEST_APIS,
+        ...MOCHA_APIS,
+        ...PLAYWRIGHT_APIS,
+        ...CYPRESS_APIS,
+        ...PYTEST_APIS,
+        ...JUNIT_APIS,
+        ...PHPUNIT_APIS,
+      ].filter((a) => a.class === 'retries');
   for (const rule of new Set(rules)) {
     const old = [...left.matchAll(rule.pattern)];
     const next = [...right.matchAll(rule.pattern)];
     if (rule.class === 'retries') {
       next.forEach((m, i) => {
-        if (old[i] === undefined || Number(m[1]) > Number(old[i]![1]))
+        if (old[i] === undefined || retryValue(m[1]!) > retryValue(old[i]![1]!))
           add(rule.class, rule.name, lineOf(right, m.index));
       });
     } else {
