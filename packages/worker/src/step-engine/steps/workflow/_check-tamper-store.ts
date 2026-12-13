@@ -9,6 +9,8 @@ import {
   type TamperPass,
 } from './_check-tamper.js';
 
+import { FIX_TEST_AFTER } from './_fix-test-events.js';
+
 export const CHECK_TAMPER_EVENT = 'verification.check_tamper';
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
 const eventId = (taskId: string) => {
@@ -40,7 +42,7 @@ export async function retainTamperPass(
     .where(
       and(
         eq(schema.taskEvents.taskId, taskId),
-        eq(schema.taskEvents.eventType, 'fix_tests.after'),
+        eq(schema.taskEvents.eventType, FIX_TEST_AFTER),
         sql`${schema.taskEvents.payload}->>'invocationId' = ${pass.invocationId}`,
       ),
     )

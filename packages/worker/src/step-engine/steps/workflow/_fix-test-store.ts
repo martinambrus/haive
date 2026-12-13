@@ -31,8 +31,8 @@ import {
   type TestFile,
 } from './_fix-test-edits.js';
 
-export const FIX_TEST_BEFORE = 'fix_tests.before';
-export const FIX_TEST_AFTER = 'fix_tests.after';
+import { FIX_TEST_BEFORE, FIX_TEST_AFTER } from './_fix-test-events.js';
+export { FIX_TEST_BEFORE, FIX_TEST_AFTER } from './_fix-test-events.js';
 export const FIX_TEST_RETENTION_DAYS = 30;
 export const FIX_TEST_TASK_BYTES = 16 * 1024 * 1024;
 export const FIX_TEST_STORE_BYTES = 64 * 1024 * 1024;
