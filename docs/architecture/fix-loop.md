@@ -389,6 +389,9 @@ only checks that actually ran count as evidence. This phase does not replay old 
 Before enqueueing each 07 fix invocation, a pinned fix target's invocation at a round a
 request of the current START entered, 08b pass after its author pass, DAG review fix coder, and 07b
 validator fixer, the host measures a complete classified-path manifest.
+With check-tamper observation on (verification-lessons P1), every writing pass of a task with a
+fork point is captured the same way, first authors included; see
+[Check-tamper evidence](review-scope.md#check-tamper-evidence).
 It captures the after manifest before consuming the ended invocation or starting another
 pass. Each `fix_tests.before` / `fix_tests.after` event carries only invocation/pass/round,
 manifest hash, file count, state/reason and before-event reference, never full manifests, file content, patches
