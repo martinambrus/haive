@@ -25,8 +25,9 @@ const OUTCOME_RE = {
   observed: /seen again, but it was not in this task['’]s prompt before the report/,
 };
 
-// Keep the production lock deadline for concurrency; controls lower it to exercise fail-open.
-const injectionLimits = vi.hoisted(() => ({ lockTimeoutMs: 2_000, statementTimeoutMs: 300 }));
+// Keep production deadlines for concurrency (a waiter's advisory-lock wait counts toward both);
+// the controls lower one each to exercise fail-open.
+const injectionLimits = vi.hoisted(() => ({ lockTimeoutMs: 2_000, statementTimeoutMs: 5_000 }));
 vi.mock('../src/step-engine/guidance-events.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/step-engine/guidance-events.js')>();
   return {
@@ -76,7 +77,7 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
 
   beforeEach(async () => {
     injectionLimits.lockTimeoutMs = 2_000;
-    injectionLimits.statementTimeoutMs = 300;
+    injectionLimits.statementTimeoutMs = 5_000;
     vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
     await db.delete(schema.stepGuidance);
     await db.delete(schema.tasks).where(eq(schema.tasks.userId, userId));
@@ -269,6 +270,7 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
       const dispatch = await dispatchRow();
       const plain = await inject();
       const before = await byId(id!);
+      injectionLimits.statementTimeoutMs = 300;
       await db.execute(sql`drop trigger if exists guidance_injection_slow on step_guidance`);
       await db.execute(sql`drop function if exists guidance_injection_slow()`);
       await db.execute(sql`
