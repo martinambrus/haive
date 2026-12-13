@@ -4,6 +4,14 @@ import type { StepContext } from '../../step-definition.js';
 import { describe, it, expect, vi } from 'vitest';
 import { parseSprintPlan, sprintPlanningStep } from './06b-sprint-planning.js';
 
+vi.mock('../../task-claims.js', () => ({
+  recordSprintClaim: async (
+    ctx: StepContext,
+    _plan: unknown,
+    persist: (db: StepContext['db']) => Promise<void>,
+  ) => persist(ctx.db),
+}));
+
 it('plans against the original request even when the approved spec widens it', () => {
   const prompt = sprintPlanningStep.llm!.buildPrompt!({
     detected: {

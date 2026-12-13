@@ -122,6 +122,9 @@ describe('PATCH tooling reads its body', () => {
 
 /** A field of the right name and the wrong type. */
 const REFUSED: [field: string, value: unknown][] = [
+  ['claimHotspots', 'src/a.ts'],
+  ['claimHotspots', ['../escape']],
+  ['claimHotspots', ['/absolute']],
   ['rtkVersion', 5],
   ['chromeDevtoolsMcpVersion', true],
   ['secretMaskAllow', [5]],
@@ -305,4 +308,13 @@ describe('PATCH tooling still accepts what the Tooling page sends', () => {
     expect(res.status).toBe(200);
     expect(fake.rows(schema.repositories)[0]).toMatchObject(stored);
   });
+});
+
+it('persists normalized exact claim hotspot paths in the repository settings', async () => {
+  const fake = setup();
+  const response = await patch(
+    JSON.stringify({ claimHotspots: ['./src/generated.ts', 'src/generated.ts'] }),
+  );
+  expect(response.status).toBe(200);
+  expect(fake.rows(schema.repositories)[0]!.claimHotspots).toEqual(['src/generated.ts']);
 });

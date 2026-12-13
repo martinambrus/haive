@@ -12,6 +12,9 @@ import { gate3CommitStep } from '../src/step-engine/steps/workflow/10-gate-3-com
 import { skillSyncStep } from '../src/step-engine/steps/workflow/11d-skill-sync.js';
 import { runAppReadyStep } from '../src/step-engine/steps/run-app/99-run-app-ready.js';
 
+// Claim Git/SQL and cancellation have dedicated controls; these contexts model commit decisions.
+vi.mock('../src/step-engine/task-claims.js', () => ({ refreshClaimActualFiles: vi.fn() }));
+
 const control = vi.hoisted(() => ({ result: vi.fn() }));
 vi.mock('../src/repo/git-exec.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('../src/repo/git-exec.js')>();

@@ -302,6 +302,14 @@
     "./composed-image-references": {
       "types": "./dist/cli-providers/composed-image-references.d.ts",
       "import": "./dist/cli-providers/composed-image-references.js"
+    },
+    "./task-claims": {
+      "types": "./dist/task-claims.d.ts",
+      "import": "./dist/task-claims.js"
+    },
+    "./task-claim-paths": {
+      "types": "./dist/task-claim-paths.d.ts",
+      "import": "./dist/task-claim-paths.js"
     }
   },
   "scripts": {

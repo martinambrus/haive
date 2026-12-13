@@ -40,6 +40,9 @@ import {
   loadDagOutcomeCounts,
 } from './dag-outcomes.js';
 
+// Claim Git/SQL and cancellation have dedicated controls; these contexts model DAG outcomes.
+vi.mock('./task-claims.js', () => ({ refreshClaimActualFiles: vi.fn() }));
+
 vi.mock('./steps/workflow/_fix-test-store.js', () => ({
   beginFixTestCapture: vi.fn(),
   finishFixTestCapture: vi.fn(),

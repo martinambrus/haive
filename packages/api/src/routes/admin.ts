@@ -1474,6 +1474,19 @@ adminRoutes.put('/config/plan-canvas', async (c) => {
   return c.json({ enabled });
 });
 
+adminRoutes.get('/config/cross-task-claims', async (c) => {
+  return c.json({
+    enabled: await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true),
+  });
+});
+adminRoutes.put('/config/cross-task-claims', async (c) => {
+  const { enabled } = planCanvasSchema.parse(await c.req.json());
+  await saveConfig(c.get('userId'), 'cross-task-claims', {
+    enabled: [CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, enabled, true],
+  });
+  return c.json({ enabled });
+});
+
 const taskTypesSchema = z.object({ customEnabled: z.boolean(), moduleEnabled: z.boolean() });
 
 adminRoutes.get('/config/task-types', async (c) => {

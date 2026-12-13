@@ -147,6 +147,7 @@ import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { TaskLeftMergeBanner } from '@/components/task-left-merge-banner';
 import { PersistedDetails } from '@/components/persisted-details';
 import { SlotWaitBadge } from '@/components/slot-wait-badge';
+import { TaskClaims } from '@/components/tasks/task-claims';
 import { TaskIntegrations } from '@/components/integrations/task-integrations';
 import { TaskToolUsagePanel } from '@/components/task-tool-usage-table';
 import {
@@ -2291,6 +2292,8 @@ export default function TaskDetailPage() {
       {tab === 'integrations' && task.id === id && (
         <TaskIntegrations taskId={task.id} status={task.status} dead={taskDead} />
       )}
+
+      {tab === 'steps' && task.id === id && <TaskClaims key={task.id} taskId={task.id} />}
 
       {tab === 'steps' && (
         <div ref={stepsContainerRef} className="flex flex-col gap-3">

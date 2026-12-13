@@ -23,6 +23,9 @@ import {
 import { filterCandidates } from '../src/step-engine/steps/workflow/11e-prompt-guidance.js';
 import { loadRoleTaskPin } from '../src/step-engine/role-task-pin.js';
 
+// Claim Git/SQL and cancellation have dedicated controls; these contexts model summary roles.
+vi.mock('../src/step-engine/task-claims.js', () => ({ refreshClaimActualFiles: vi.fn() }));
+
 vi.mock('../src/step-engine/task-ledger.js', () => ({ recordLedgerEntry: async () => {} }));
 vi.mock('../src/repo/git-exec.js', () => ({
   gitExec: async (args: string[]) => ({

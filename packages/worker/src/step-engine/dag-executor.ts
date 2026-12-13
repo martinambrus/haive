@@ -1,3 +1,4 @@
+import { refreshClaimActualFiles } from './task-claims.js';
 import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
 import {
   DAG_NO_CHANGE_MARKER,
@@ -3234,6 +3235,7 @@ export async function resolveDagPhase(
         .update(schema.taskDagLevels)
         .set({ phase: 'checkpointed', checkpointedAt: new Date(), updatedAt: new Date() })
         .where(eq(schema.taskDagLevels.id, curLevel.id));
+      await refreshClaimActualFiles(ctx);
       continue;
     }
 
@@ -3868,6 +3870,7 @@ export async function resolveDagPhase(
       .set({ debtAggregate: agg, updatedAt: new Date() })
       .where(eq(schema.taskDagPlans.id, plan.id));
 
+    await refreshClaimActualFiles(ctx);
     ctx.logger.info({ level: curLevel.level, planId: plan.id }, 'dag level checkpointed');
   }
 }

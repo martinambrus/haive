@@ -1,3 +1,4 @@
+import { recordSprintClaim } from '../../task-claims.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import {
@@ -156,6 +157,7 @@ const PLANNER_RULES = [
   '  "mode": "single" | "dag",',
   '  "rationale": "<one or two sentences on why>",',
   '  "max_parallel": <integer >= 1>,',
+  '  "estimated_files": ["paths this task expects to change when mode=single"],',
   '  "issues": [',
   '    {',
   '      "id": "ISSUE-001",',
@@ -172,6 +174,7 @@ const PLANNER_RULES = [
   '  ],',
   '  "levels": [ ["ISSUE-001", "ISSUE-002"], ["ISSUE-003"] ]',
   '}',
+  'For mode=single include top-level estimated_files with repository-relative file paths.',
   'For mode=single return empty "issues" and "levels" and max_parallel 1. "levels" is an array of',
   'waves; each wave lists the issue ids that run in parallel at that dependency level. Every issue',
   'id MUST appear in exactly one wave, ordered by dependency.',
@@ -256,7 +259,7 @@ async function fanOutDag(
  *  00b estimate could only predict. Overwrites the current estimate on the task row
  *  (tasks.ai_estimated_time_hours) and records the delta; leaves the user's CONFIRMED
  *  estimated_time_hours untouched. Best-effort and no-op unless the planner decomposed
- *  (single mode emits no estimated_files) AND enough prior tasks overlap — a metadata
+ *  (single-mode file hints are not used here) AND enough prior tasks overlap — a metadata
  *  refinement must never fail the planning step. */
 async function refineEstimateFromPlan(ctx: StepContext, plan: SprintPlan): Promise<void> {
   try {
@@ -524,12 +527,15 @@ export const sprintPlanningStep: StepDefinition<SprintPlanningDetect, SprintPlan
     let planId: string | null = null;
     let issueCount = 0;
     let levelCount = 0;
-    if (mode === 'dag') {
-      planId = await persistPlan(ctx, plan, mode, autoResolve, reviewEnabled);
-      const counts = await fanOutDag(ctx, planId, plan);
-      issueCount = counts.issueCount;
-      levelCount = counts.levelCount;
-    }
+    await recordSprintClaim(ctx, plan, async (db) => {
+      const planningCtx = { ...ctx, db };
+      if (mode === 'dag') {
+        planId = await persistPlan(planningCtx, plan, mode, autoResolve, reviewEnabled);
+        const counts = await fanOutDag(planningCtx, planId, plan);
+        issueCount = counts.issueCount;
+        levelCount = counts.levelCount;
+      }
+    });
 
     if (degraded) {
       ctx.logger.warn('sprint planner output unparseable — single-agent fallback (degraded)');
@@ -537,7 +543,7 @@ export const sprintPlanningStep: StepDefinition<SprintPlanningDetect, SprintPlan
     ctx.logger.info({ mode, planId, issueCount, levelCount, degraded }, 'sprint plan recorded');
     // Sharpen the pre-flight effort estimate now that the plan names the files the task
     // will touch: anchor on prior tasks that actually changed those files. Best-effort,
-    // dag-only in practice (single mode emits no estimated_files). Never fails the step.
+    // dag-only in practice (single-mode file hints are not used here). Never fails the step.
     await refineEstimateFromPlan(ctx, plan);
     return {
       mode,

@@ -1228,11 +1228,13 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
-### T815 · Flaky test: egress guard timing reads the wall clock
+### T815 · Flaky tests: egress guard timing reads the wall clock (+1)
 
 status: open · kind: test · found: CTC-1 fix-2 full shared suite 2026-12-13 · priority: P4
 
 `packages/shared/test/egress-guard.test.ts:1310` ("is cancelled once when the deadline falls, and the call fails as request-timeout") measured `elapsed = Date.now() - startedAt` as -265 ms and failed `toBeGreaterThanOrEqual(250)`: the wall clock stepped back (a WSL clock correction). It passed on origin/main and on an isolated rerun. The file has 10 `Date.now() - ` measurements. Fix: measure elapsed with `performance.now()` (monotonic) across the file.
+
+2. `packages/worker/test/cancel-sandbox-fence.test.ts:443` (gated, `CANCEL_FENCE_TEST_URL`): failed once in CTC-1 fix-3's green run (202/1/0) with the two fix-test records in reverse order (`records[0]` held the later pass's patch); the rerun passed 203/0/0. `loadFixTestRecords` (`_fix-test-store.ts`) orders by a value two quick inserts can tie on. PRE-EXISTING, unverified cause. Fix direction: order by a strict sequence (or the insert order the store already records) and assert on that, not on wall-clock ties.
 
 ### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+10)
 
@@ -3659,6 +3661,7 @@ All low unless marked.
 
 ## Done
 
+- Cross-task claims, read-only slice 1 (#1432, 837375bae): one `task_claims` row per workflow task written at `06b` apply in the plan's transaction (a failed claim never loses the plan), actual files refreshed from host git at DAG checkpoints and the ends of `07`/`10`, overlap recorded as `task.claim_overlap_observed` (hidden from Activity), "Other in-flight work" panel (another user's task: paths and component names only), per-repository hotspots, kill switch `CROSS_TASK_CLAIMS_ENABLED` default on; migration 0259 additive. Topic file `docs/architecture/cross-task-claims.md`. Leftovers: T814. 2026-12-13.
 - Contracted review and audit replacements for derived task types (#1211, 2332a1ba0): a module step declaring `replaces` + a matching output contract can fill the review or audit role in a derived type; v2 plan pins `roleBindings`; host keeps fix/skip policy; bound replacement output validated, failures disclosed incomplete. Lows to T679.
 - Committed snapshot mounts (#1210, 103075277): mining agents with a snapshot ref run against an immutable host-owned view verified before reservation and before execution (one held-fd `git cat-file --batch-command` child, shallow clones supported, alternates/links/gitlinks/`.git`/extra files refused, exact 0444/0555 modes, inventory cap shared by issue and resolve); budget starts after the scratch lock; snapshot agents get `rag_only`, no git MCP, no LSP; transient DB faults rethrown; failures fail the step. Every ref is NULL in production until an issuer lands. Lows T683; isolation decision T684.
 - Insight batch journal (#1213, 7f87aa3b4): manual 08e picks persist as `insight.batch` task_events (seat `implementer`) with per-item outcomes parsed strictly (`readInsightOutcome`); an outage on a user-requested 08e run settles without the fatal-agent guard only on Resume. T681 PR3a. Open low (accepted, review-4): a crash between the marker clear and apply needs a second Resume to settle (no data loss).

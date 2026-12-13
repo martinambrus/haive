@@ -36,7 +36,7 @@ const ctx = {
   rerunGeneration: 0,
   workspacePath: '/repo',
   throwIfCancelled() {},
-  logger: { info() {} },
+  logger: { info() {}, warn() {} },
 } as unknown as StepContext;
 const detected = {
   hasGit: true,

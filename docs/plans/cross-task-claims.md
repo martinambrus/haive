@@ -1,6 +1,8 @@
 # Cross-task claims: tasks that see each other's work and park only the part that collides
 
-> Status: not started. Planned 2026-12-07 against `main` at `bac4fc700`. No board ticket yet.
+> Status: slice 1 shipped 2026-12-13 in #1432 (read-only claims, overlap events, task-page panel, kill switch
+> `CROSS_TASK_CLAIMS_ENABLED`, migration `0259`; topic file `docs/architecture/cross-task-claims.md`). Slices 2 to 5 not
+> started. Planned 2026-12-07 against `main` at `bac4fc700`.
 >
 > Owner decisions (2026-12-07, brainstormed in one session):
 > - Response to an overlap is the **partial park** (DAG issues that collide wait, the rest run).
@@ -246,6 +248,10 @@ Settle shapes at implementation. Allocate migration numbers then, columns last
    install shows how often it would fire before anything waits. Acceptance: two tasks on one
    repository with intersecting expected files each show the other; a hotspot-only intersection
    shows nothing; another user's task shows paths and component names only.
+   **As built** (#1432): one claim per workflow task, written at `06b` apply in the plan's own transaction (a failed claim
+   never loses the plan); expected files come from the DAG issues or an optional single-mode `estimated_files`;
+   overlaps are recorded as `task.claim_overlap_observed`, hidden from the Activity feed; the kill switch ships on
+   (owner, 2026-12-13). Open follow-ups: T814 on the board.
 2. **Partial park.** Planner input, external dependencies, the `claim` park kind, release on
    landing per the table above, the base merge, the revisit pass, the single-mode whole-task park,
    Proceed anyway, and the human-wait threshold. Acceptance: a waiter runs its free levels, parks,

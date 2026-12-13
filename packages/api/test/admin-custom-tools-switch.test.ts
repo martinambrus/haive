@@ -94,3 +94,22 @@ describe('/admin/config/custom-tools', () => {
     expect(h.writes).toEqual([]);
   });
 });
+
+describe('/admin/config/cross-task-claims', () => {
+  const request = (method: string, body?: unknown) =>
+    app.request('/admin/config/cross-task-claims', {
+      method,
+      headers: { 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  it('defaults on, persists the switch, validates values and refuses non-admins', async () => {
+    expect(await (await request('GET')).json()).toEqual({ enabled: true });
+    expect((await request('PUT', { enabled: false })).status).toBe(200);
+    expect(h.writes).toEqual([[CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, 'false']]);
+    expect(await (await request('GET')).json()).toEqual({ enabled: false });
+    expect((await request('PUT', { enabled: 'false' })).status).toBe(400);
+    h.role = 'user';
+    expect((await request('GET')).status).toBe(403);
+    expect((await request('PUT', { enabled: true })).status).toBe(403);
+  });
+});

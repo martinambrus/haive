@@ -1,0 +1,101 @@
+# Cross-task claims
+
+Slice 1 of [the plan](../plans/cross-task-claims.md): claims, the overlap check and hotspots,
+read-only. Nothing parks. Slices 2 to 5 (partial park, holder awareness, facts, requests) are not
+built.
+
+## The claim
+
+One `task_claims` row per workflow task (migration `0259`). The worker writes it at `06b` apply
+(`recordSprintClaim`, `worker/src/step-engine/task-claims.ts`) through `writeTaskClaim`
+(`@haive/shared/task-claims`).
+
+- **Expected files:** the DAG issues' `estimated_files`, or the single-mode top-level
+  `estimated_files`. The top-level field keeps only its string elements and falls back to
+  `undefined` for a non-array, so a malformed hint never fails a plan parse.
+- **Components:** the `affectedComponents.named` ids of `04-phase-0b-pre-planning`, spelled
+  through `canonicalUuid`. A non-string id is skipped.
+- **Actual files:** `refreshClaimActualFiles` runs after every DAG level checkpoint, at the end of
+  `07` and at `10`. It reads the host git through the held worktree descriptor
+  (`openDirNoFollow`), with a 10 s timeout: `merge-base HEAD <baseBranch>`, then
+  `diff --name-only` against that fork plus untracked files. A failed read keeps the previous
+  cache and its timestamp. A task with no claim row runs no git.
+- **Paths:** normalised once at the write (`normalizeClaimPaths`: relative POSIX paths, no `..`
+  escape, no control characters), sorted, and capped at 200 per list (`MAX_TASK_CLAIM_FILES`).
+  The `*_truncated` flags are stored and shown. Readers bound legacy rows again.
+- **Order:** `claimed_at` is strictly increasing per repository (`greatest(clock_timestamp(),
+max + 1 microsecond)`), backed by the unique index `(repository_id, claimed_at)`. A re-plan
+  rewrites files and components and keeps `claimed_at`.
+- **Live:** a claim counts while its task is a workflow task that is not `completed`, `cancelled`
+  or `failed`. There is no release column yet; landing is slice 2.
+
+Not claimed: tasks on the `quick_bugfix` path (it has no `06b`). A task marked `dead_at` but not
+terminal still shows. Both are inherited for slice 2.
+
+## Write path and the failure rule
+
+Lock order. Steps 1 to 4 and the overlap events wait under `boundedLockWait` (repository 1 s,
+later waits `LATE_LOCK_WAIT_MS`):
+
+1. the repository advisory transaction lock (`taskClaimsLockKey`);
+2. the repository row, KEY SHARE;
+3. the caller's plan write;
+4. the step and task ownership fence (`guardClaimWrite`);
+5. the claim row (its wait is not bounded), then the overlap events (bounded again).
+
+The sprint plan commits with the claim in one transaction. Any other failure in the observation
+(lock timeout `55P03`, a claim or event write error) rolls the whole transaction back. The plan is
+then persisted again in one fenced transaction with no observation bound. Fence errors
+(`StepSupersededError`, `TaskCancelledError`) still reject. So a claim may be missing; the plan
+never is.
+
+With the kill switch off, or for a non-workflow task or a task without a repository, the plan
+persists exactly as before: no transaction, fence or lock.
+
+## Overlap
+
+`claimOverlap(later.expected, earlier.expected + earlier.actual, hotspots)`: only the later
+claim's expected files are compared, after hotspots are removed. Components only inform. Shared
+components are listed, never counted as an overlap.
+
+**Hotspots:**
+
+- `DEFAULT_CLAIM_HOTSPOTS`: lockfiles, matched by basename.
+- Changelogs, by basename: no extension, or `md`, `mdx`, `rst`, `txt`.
+- The repository's `claim_hotspots`: exact repository-relative paths, edited on the repository's
+  Tooling page; at most 256 paths of 1,024 characters, no wildcards.
+
+Barrel `index` files and files marked as generated are not defaults.
+
+**Events:** each claim write records one `task.claim_overlap_observed` event on the later task
+per (later task, earlier task, file set), with payload `{ version: 1, files, readOnly: true }`.
+The event id is a hash of that tuple, so a replay and a recurring identical set dedupe.
+`activityEvents` hides it from the Activity feed. These rows are the install's would-park count
+before slice 2.
+
+## Visibility
+
+`GET /tasks/:id/claims` (owner only, `no-store`) returns `readTaskClaims`, the only projection
+that crosses the api.
+
+- **Another user's claim:** file lists, component names, overlapping files, shared components
+  and priority (`earlier`, `later`, `unclaimed`). No task id, title, owner name or timestamp
+  (owner decision 2026-12-13).
+- **Every entry:** `overlapIncomplete` is true when any list its overlap compared (the viewer's
+  or the peer's) was cut to the cap; the panel then shows the omission note under "Overlapping
+  files".
+- **The same user's claim:** adds the task id and title.
+- `readTaskClaims` filters `component_ids` to uuids before the `plan_nodes` lookup, so a bad
+  stored id cannot fail the panel.
+
+The task page shows it in the panel "Other in-flight work" (`web/src/components/tasks/task-claims.tsx`).
+
+**Kill switch:** `CROSS_TASK_CLAIMS_ENABLED`, default on, with an admin card and
+`GET/PUT /admin/config/cross-task-claims`. Off: no writes and no refresh, and the api returns an
+empty list. Existing rows stay.
+
+## Rollback
+
+Switch the kill switch off to stop every read and write. Migration `0259` is additive (one table,
+one `repositories` column) and rolls forward only
+([Database migrations](migrations.md)).
