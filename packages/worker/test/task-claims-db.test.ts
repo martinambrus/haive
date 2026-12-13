@@ -61,16 +61,14 @@ describe.skipIf(!url)('06b claims (real PostgreSQL)', () => {
         .update(schema.tasks)
         .set({ currentStepId: '06b-sprint-planning' })
         .where(eq(schema.tasks.id, id));
-      await db
-        .insert(schema.taskSteps)
-        .values({
-          id: stepId,
-          taskId: id,
-          stepId: '06b-sprint-planning',
-          stepIndex: 6.2,
-          title: 'Planning',
-          status: 'running',
-        });
+      await db.insert(schema.taskSteps).values({
+        id: stepId,
+        taskId: id,
+        stepId: '06b-sprint-planning',
+        stepIndex: 6.2,
+        title: 'Planning',
+        status: 'running',
+      });
       const table = failure === 'claim' ? 'task_claims' : 'task_events';
       await db.execute(
         sql`create or replace function refuse_claim_test() returns trigger language plpgsql as $$ begin raise exception 'test observation refusal' using errcode = '55P03'; end $$`,
