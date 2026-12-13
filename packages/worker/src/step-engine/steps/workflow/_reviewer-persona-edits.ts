@@ -78,8 +78,13 @@ export async function checkReviewerPersonas(
         ? null
         : ((await readGitBlobs(workspace, [forkEntry], forkEntry.size)).get(forkEntry.oid) ?? null);
     const working = await workingCopy(workspace, rel);
-    if (fork === null) {
-      if (working.kind === 'file') edits.push({ id, rel, change: 'added' });
+    if (forkEntry === undefined) {
+      // A link or an oversize file is an addition too: listed, never followed or read.
+      if (working.kind !== 'absent') edits.push({ id, rel, change: 'added' });
+    } else if (fork === null) {
+      // The fork-point copy exists but cannot be compared (oversize or unreadable): name the file
+      // rather than call it unchanged.
+      edits.push({ id, rel, change: working.kind === 'absent' ? 'removed' : 'edited' });
     } else if (working.kind === 'absent') {
       edits.push({ id, rel, change: 'removed' });
     } else if (working.kind === 'refused' || working.text !== lf(fork)) {
@@ -136,7 +141,7 @@ export function reviewerPersonasRow(
       body:
         check.reason === 'root-mode'
           ? 'This task runs at the repository root and has no task fork point. Judging seats use their built-in protocol; reviewer persona edits were not compared.'
-          : 'Reviewers receive a persona only from the commit this task branched from. That fork point could not be established, so they ran on their built-in protocol, and edits to a reviewer persona file could not be compared.',
+          : 'Reviewers receive a persona only from the commit this task branched from. That fork point cannot be established now, so edits to a reviewer persona file could not be compared. This row does not say which persona earlier reviews received.',
       defaultOpen: false,
     };
   }

@@ -91,6 +91,25 @@ describe('checkReviewerPersonas', () => {
     });
   });
 
+  it('names a persona the change added as a link, without following it', async () => {
+    await seed({ 'a.txt': 'a' });
+    await mkdir(join(tree, '.claude/agents'), { recursive: true });
+    await symlink('/etc/hostname', join(tree, SECURITY));
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({
+      state: 'edited',
+      edits: [{ id: 'security-code-reviewer', rel: SECURITY, change: 'added' }],
+    });
+  });
+
+  it('names a persona whose fork-point copy is too large to compare, never calling it added or unchanged', async () => {
+    const big = persona('X'.repeat(1024 * 1024));
+    await seed({ [PEER]: big });
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({
+      state: 'edited',
+      edits: [{ id: 'peer-reviewer', rel: PEER, change: 'edited' }],
+    });
+  });
+
   it('names a persona the change removed', async () => {
     await seed({ [PEER]: persona('BEFORE') });
     await rm(join(tree, PEER));
@@ -218,5 +237,7 @@ describe('reviewerPersonasRow', () => {
     expect(row.status).toBe('info');
     expect(row.statusLabel).toBe('NOT CHECKED');
     expect(row.body).toContain('fork point');
+    expect(row.body).toContain('does not say which persona earlier reviews received');
+    expect(row.body).not.toContain('built-in protocol');
   });
 });
