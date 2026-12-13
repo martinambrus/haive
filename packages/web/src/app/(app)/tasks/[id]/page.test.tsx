@@ -565,6 +565,20 @@ describe('task page Stop controls (#395)', () => {
 });
 
 describe('task page: step usage stamp', () => {
+  it('shows observed compaction beside the context gauge', async () => {
+    const view = await mount({ pausedAt: null }, [
+      {
+        ...stepRow(),
+        status: 'done',
+        endedAt: PAUSED_AT,
+        contextLeftPercent: 60,
+        contextTokens: 400000,
+        contextWindowSize: 1000000,
+        compactedAtTokens: 390000,
+      },
+    ]);
+    expect(textOf(view.tree())).toContain('compacted at 390,000 tokens');
+  });
   it('hides the finished attempt stamp when that row is reopened', async () => {
     const step = {
       ...stepRow(),

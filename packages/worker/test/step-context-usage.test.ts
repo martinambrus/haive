@@ -360,3 +360,45 @@ describe('step usage stamp completion ownership', () => {
     },
   );
 });
+
+describe('auto-compact gauge denominator', () => {
+  it.each([
+    [400000, 400000, 25],
+    [2000000, 1000000, 70],
+  ])('uses min(model window, passed %s)', async (autoCompactWindow, windowSize, leftPct) => {
+    const { db, updates } = fakeDb([
+      {
+        cliProviderId: 'p1',
+        tokenUsage: {
+          inputTokens: 300000,
+          outputTokens: 1,
+          totalTokens: 300001,
+          peakPromptTokens: 300000,
+          contextWindow: 1000000,
+          autoCompactWindow,
+        },
+      },
+    ]);
+    await writeStepContextUsage(db, 's1', FINISHED_AT);
+    expect(updates[0]).toMatchObject({
+      contextWindowSize: windowSize,
+      contextLeftPercent: leftPct,
+    });
+  });
+  it('does not invent a default compact threshold', async () => {
+    const { db, updates } = fakeDb([
+      {
+        cliProviderId: 'p1',
+        tokenUsage: {
+          inputTokens: 300000,
+          outputTokens: 1,
+          totalTokens: 300001,
+          peakPromptTokens: 300000,
+          contextWindow: 1000000,
+        },
+      },
+    ]);
+    await writeStepContextUsage(db, 's1', FINISHED_AT);
+    expect(updates[0]).toMatchObject({ contextWindowSize: 1000000, contextLeftPercent: 70 });
+  });
+});

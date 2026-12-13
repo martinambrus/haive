@@ -1,5 +1,6 @@
 import {
   pgTable,
+  integer,
   uuid,
   text,
   varchar,
@@ -135,6 +136,7 @@ export const cliProviders = pgTable(
     // build/pull or lose compensation just because the other kind was saved.
     sandboxImageEnqueueId: uuid('sandbox_image_enqueue_id'),
     modelProvisionEnqueueId: uuid('model_provision_enqueue_id'),
+    autoCompactWindow: integer('auto_compact_window'),
   },
   (table) => [index('cli_providers_user_id_idx').on(table.userId)],
 );

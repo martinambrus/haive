@@ -1,4 +1,5 @@
 import { buildLspMarketplaceCommands } from './_lsp-marketplace.js';
+import { CLAUDE_FAMILY_AUTO_COMPACT } from '@haive/shared';
 import { BaseCliAdapter } from './base-adapter.js';
 import { claudeFamilyOutputTokenEnv } from './model-capabilities.js';
 import { CLAUDE_FAMILY_SKILLS_ENV, claudeFamilyArgs, steeringUserMessageLine } from './steering.js';
@@ -33,6 +34,7 @@ export class ClaudeCodeAdapter extends BaseCliAdapter {
   readonly rulesFileMode = 'import' as const;
   override readonly effortScale = CLAUDE_EFFORT_SCALE;
   override readonly defaultEgressDomains = ['api.anthropic.com'];
+  override readonly autoCompactWindow = CLAUDE_FAMILY_AUTO_COMPACT;
   override readonly supportsSteering = true;
   override readonly supportsDisableTools = true;
 
@@ -50,6 +52,7 @@ export class ClaudeCodeAdapter extends BaseCliAdapter {
     });
     const spec: CliCommandSpec = {
       command: this.resolveExecutable(provider),
+      autoCompactLever: this.autoCompactWindow,
       args: this.mergedArgs(provider, invocation.args),
       env: {
         // Claude Code caps a single response at 32000 output tokens by default and
@@ -65,6 +68,7 @@ export class ClaudeCodeAdapter extends BaseCliAdapter {
         // mergedEnv spreads last).
         ...CLAUDE_FAMILY_SKILLS_ENV,
         ...claudeFamilyOutputTokenEnv(provider),
+        ...this.autoCompactEnv(provider),
         ...this.mergedEnv(provider, opts),
       },
       cwd: opts.cwd,

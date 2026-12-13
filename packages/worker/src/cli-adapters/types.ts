@@ -89,6 +89,9 @@ export type CliOutputFormat =
   | 'gemini-json';
 
 export interface CliCommandSpec {
+  /** Adapter capability at build time, for recording final env/args after raw overrides.
+   * Queued specs from before the setting existed have no declaration. */
+  autoCompactLever?: import('@haive/shared').AutoCompactLever | null;
   /** Advisory fact identity and original prompt, for the final image recheck. */
   sandboxToolchain?: import('../sandbox/toolchain-prompt.js').SandboxToolchainStamp;
   planSnapshot?: import('../plan/chat-snapshot.js').PlanChatSnapshot;

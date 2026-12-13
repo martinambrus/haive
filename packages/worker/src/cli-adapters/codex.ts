@@ -1,3 +1,4 @@
+import { CODEX_AUTO_COMPACT } from '@haive/shared';
 import { BaseCliAdapter } from './base-adapter.js';
 import type {
   CliCommandSpec,
@@ -67,6 +68,11 @@ export class CodexAdapter extends BaseCliAdapter {
   readonly rulesFile = 'AGENTS.md';
   readonly rulesFileMode = 'native' as const;
   override readonly effortScale = CODEX_EFFORT_SCALE;
+  // 0.165.0: app-server --help accepts -c; its config.schema.json documents this
+  // as an independent int64 threshold, with no stated clamp to model_context_window.
+  // Binary strings confirm the key but do not prove arithmetic. Do not claim a
+  // verified clamp or raise model_context_window here; the CLI owns that policy.
+  override readonly autoCompactWindow = CODEX_AUTO_COMPACT;
   override readonly defaultEgressDomains = ['api.openai.com', 'chatgpt.com'];
   /** Steerable through codex's [experimental] app-server protocol: `codex exec` reads its prompt
    *  to EOF and never listens again. Whether a given run may use it is decided per task, by
@@ -91,7 +97,11 @@ export class CodexAdapter extends BaseCliAdapter {
     if (opts.steeringMode) {
       return {
         command: this.resolveExecutable(provider),
-        args: this.mergedArgs(provider, [...CODEX_APP_SERVER_ARGS]),
+        autoCompactLever: this.autoCompactWindow,
+        args: this.mergedArgs(provider, [
+          ...CODEX_APP_SERVER_ARGS,
+          ...this.autoCompactArgs(provider),
+        ]),
         env: this.mergedEnv(provider, opts),
         cwd: opts.cwd,
         outputFormat: 'codex-app-server',
@@ -110,6 +120,7 @@ export class CodexAdapter extends BaseCliAdapter {
     const delivery = deliverPrompt(prompt, { adapter: 'codex', stdin: true });
     return {
       command: this.resolveExecutable(provider),
+      autoCompactLever: this.autoCompactWindow,
       args: this.mergedArgs(provider, [...this.execBaseArgs(provider, effort), ...delivery.argv]),
       ...(delivery.stdinPrompt ? { stdinPrompt: delivery.stdinPrompt } : {}),
       env: this.mergedEnv(provider, opts),
@@ -150,6 +161,7 @@ export class CodexAdapter extends BaseCliAdapter {
       ...CODEX_MULTI_AGENT_OFF,
       ...CODEX_BUNDLED_SKILLS_OFF,
       ...reasoningArgs,
+      ...this.autoCompactArgs(provider),
       ...modelArgs,
       '--skip-git-repo-check',
     ];
@@ -165,6 +177,7 @@ export function codexExecFallbackSpec(spec: CliCommandSpec): CliCommandSpec | nu
   if (!turn) return null;
   return {
     command: spec.command,
+    ...(spec.autoCompactLever ? { autoCompactLever: spec.autoCompactLever } : {}),
     args: turn.execArgs,
     env: spec.env,
     cwd: spec.cwd,

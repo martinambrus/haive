@@ -85,3 +85,6 @@ packages/database/.drizzle/
 
 # Next rewrites these imports for dev versus production builds
 /packages/web/next-env.d.ts
+
+# Optional, locally supplied CLI binaries for byte-only contract checks.
+packages/worker/test/fixtures/auto-compact-binaries/

@@ -1,0 +1,47 @@
+/** The per-run lever an adapter actually implements. Null means no verified lever. */
+export type AutoCompactLever = { kind: 'env'; name: string } | { kind: 'config-arg'; key: string };
+
+export const CLAUDE_FAMILY_AUTO_COMPACT: AutoCompactLever = {
+  kind: 'env',
+  name: 'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
+};
+export const CODEX_AUTO_COMPACT: AutoCompactLever = {
+  kind: 'config-arg',
+  key: 'model_auto_compact_token_limit',
+};
+
+/** Read already-tokenized Codex argv. Repeated config keys use the last assignment.
+ * Normalize provider textarea lines before calling; never tokenize a completed spec's prompt. */
+export function configArgValue(args: readonly string[], key: string): string | undefined {
+  let value: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--') break;
+    let entry: string | undefined;
+    if (arg === '-c' || arg === '--config') entry = args[++i];
+    else if (arg.startsWith('--config=')) entry = arg.slice('--config='.length);
+    else if (arg.startsWith('-c') && arg.length > 2) entry = arg.slice(2).replace(/^=/, '');
+    if (entry === undefined) continue;
+    const at = entry.indexOf('=');
+    if (at >= 0 && entry.slice(0, at).trim() === key) value = entry.slice(at + 1).trim();
+  }
+  return value;
+}
+
+/** Largest observed pre_tokens, never a guess at the CLI's default threshold. */
+export function observedCompactionTokens(
+  compactions: readonly { events: readonly { preTokens: number | null }[] }[] | null | undefined,
+): number | null {
+  let peak = 0;
+  for (const compaction of compactions ?? []) {
+    for (const event of compaction.events) {
+      if (typeof event.preTokens === 'number' && Number.isFinite(event.preTokens)) {
+        peak = Math.max(peak, event.preTokens);
+      }
+    }
+  }
+  return peak > 0 ? peak : null;
+}
+
+export { normalizeCliArgsArray } from '../utils/shell-tokenize.js';
+export { resolveContextWindow } from './context-windows.js';

@@ -1,3 +1,4 @@
+import { withAutoCompactWindow } from '../cli-adapters/auto-compact-usage.js';
 import { requestedFromSpec } from '../queues/cli-exec/model-identity.js';
 import type { CliTokenUsage } from '@haive/shared';
 import type {
@@ -193,6 +194,7 @@ async function runOneStep(
       requestUsage = extracted.requestUsage;
     }
   }
+  tokenUsage = withAutoCompactWindow(tokenUsage, spec);
   const parsed = outputLimit === undefined ? safeParse(step.expectJsonOutput, text) : null;
   return {
     id: step.id,

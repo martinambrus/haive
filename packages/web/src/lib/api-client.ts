@@ -540,6 +540,7 @@ export interface CliProviderMetadata {
   authConfigPaths: string[];
   docsUrl?: string;
   effortScale: EffortScaleMetadata | null;
+  autoCompactWindow: import('@haive/shared/auto-compact').AutoCompactLever | null;
 }
 
 export interface CliPackageVersionsEntry {
@@ -594,6 +595,7 @@ export interface CliProvider {
   authMode: CliAuthMode;
   cliVersion: string | null;
   effortLevel: string | null;
+  autoCompactWindow: number | null;
   /** The adapter's effort scale (reasoning levels), or null for CLIs with no effort
    *  knob. Attached by GET /cli-providers so the task UI can build the per-step
    *  effort dropdown and hide it for knob-less CLIs. */
@@ -1089,6 +1091,8 @@ export interface TaskStep {
   contextLeftPercent: number | null;
   contextTokens: number | null;
   contextWindowSize: number | null;
+  /** Observed pre-compaction prompt size on a run without a recorded configured window. */
+  compactedAtTokens?: number | null;
   /** Surface B audit trail: subscription-allowance USED% (0-100) frozen at step
    *  completion from the step provider's usage snapshot (UI shows remaining =
    *  100 - used). Null on deterministic steps / when usage tracking isn't connected. */

@@ -208,6 +208,16 @@ function resolveEffortLevelForSave(name: CliProviderName, requested: string | nu
   return scale.values.includes(requested) ? requested : null;
 }
 
+function assertAutoCompactSupported(name: CliProviderName, value: number | null | undefined): void {
+  if (value != null && !CLI_PROVIDER_CATALOG[name].autoCompactWindow) {
+    throw new HttpError(
+      400,
+      'This CLI has no supported auto-compact window setting',
+      'auto_compact_unsupported',
+    );
+  }
+}
+
 // Reject auth modes the selected provider does not offer, mirroring the web
 // form's option gating: the subscription option is shown only when
 // defaultAuthMode !== 'api_key', and the api_key option only when apiKeyEnvName
@@ -538,6 +548,7 @@ const PROVIDER_SECURITY_FIELDS = [
   'authMode',
   'isolateAuth',
   'cliVersion',
+  'autoCompactWindow',
   'rulesContent',
   'modelfile',
 ] as const;
@@ -555,6 +566,7 @@ cliProviderRoutes.post('/', requireNewWorkAllowed, async (c) => {
   const body = createCliProviderRequestSchema.parse(await c.req.json());
   const meta = CLI_PROVIDER_CATALOG[body.name];
   assertAuthModeSupported(body.name, body.authMode);
+  assertAutoCompactSupported(body.name, body.autoCompactWindow);
   assertOllamaHasModel(body.name, body.model);
 
   const db = getDb();
@@ -611,6 +623,7 @@ cliProviderRoutes.post('/', requireNewWorkAllowed, async (c) => {
             authMode: body.authMode,
             cliVersion: resolvedVersion,
             effortLevel: resolveEffortLevelForSave(body.name, body.effortLevel ?? null),
+            autoCompactWindow: body.autoCompactWindow ?? null,
             model,
             modelfile: body.modelfile?.trim() || null,
             sandboxDockerfileExtra: body.sandboxDockerfileExtra?.length
@@ -754,7 +767,9 @@ cliProviderRoutes.patch('/:id', async (c) => {
 
   if (body.model !== undefined) assertOllamaHasModel(existing.name, body.model);
 
+  assertAutoCompactSupported(existing.name, body.autoCompactWindow);
   const updates: Partial<typeof schema.cliProviders.$inferInsert> = { updatedAt: new Date() };
+  if (body.autoCompactWindow !== undefined) updates.autoCompactWindow = body.autoCompactWindow;
   if (body.label !== undefined) updates.label = body.label;
   if (body.executablePath !== undefined) {
     updates.executablePath = body.executablePath.trim() || null;
@@ -1344,6 +1359,7 @@ cliProviderRoutes.post('/:id/clone', requireNewWorkAllowed, async (c) => {
             authMode: source.authMode,
             cliVersion: source.cliVersion,
             effortLevel: source.effortLevel,
+            autoCompactWindow: source.autoCompactWindow,
             model: source.model,
             modelfile: source.modelfile,
             sandboxDockerfileExtra: source.sandboxDockerfileExtra,

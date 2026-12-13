@@ -3,6 +3,7 @@ import { schema } from '@haive/database';
 import { getTableColumns } from 'drizzle-orm';
 import { composedRequestedInputsHash } from '../src/lsp/composed-image-refs.js';
 import {
+  lspProviderIdentity,
   LSP_PROVIDER_IDENTITY_FIELDS,
   LSP_PROVIDER_IDENTITY_IGNORED_FIELDS,
 } from '../src/lsp/composed-evidence.js';
@@ -36,4 +37,11 @@ it('classifies every provider schema column exactly once for LSP identity', () =
   const fields = [...LSP_PROVIDER_IDENTITY_FIELDS, ...LSP_PROVIDER_IDENTITY_IGNORED_FIELDS];
   expect(new Set(fields).size).toBe(fields.length);
   expect([...fields].sort()).toEqual(Object.keys(getTableColumns(schema.cliProviders)).sort());
+});
+
+it('a runtime compact-window edit preserves installed-plugin identity', () => {
+  const provider = { name: 'claude-code', cliVersion: '2.1.332', autoCompactWindow: 400000 };
+  expect(lspProviderIdentity({ ...provider, autoCompactWindow: 800000 })).toBe(
+    lspProviderIdentity(provider),
+  );
 });

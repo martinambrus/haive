@@ -7,6 +7,10 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./auto-compact": {
+      "types": "./dist/cli-providers/auto-compact.d.ts",
+      "import": "./dist/cli-providers/auto-compact.js"
+    },
     "./ollama-url": {
       "types": "./dist/ollama-url.d.ts",
       "import": "./dist/ollama-url.js"
