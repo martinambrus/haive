@@ -1,4 +1,17 @@
-import { link, mkdtemp, open, readlink, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  link,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  readdir,
+  readlink,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -6,6 +19,8 @@ import JSZip from 'jszip';
 import { statSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EXTRACT_UID, FIRST_SLOT, childFd, runTool, toolReadable } from '../src/repo/tool-spawn.js';
+import { runGitTool } from '../src/repo/git-tool.js';
+import { openDirNoFollow } from '@haive/shared/fs-safe';
 
 /** The mode each tool copy had at the moment its name was removed. */
 const modesAtRemoval = vi.hoisted(() => [] as number[]);
@@ -45,6 +60,58 @@ describe('runTool', () => {
     await writeFile(path.join(dir, name), content, { mode: 0o644 });
     return open(path.join(dir, name), 'r');
   };
+
+  it('reads only held Git metadata behind a private parent after its name is redirected', async () => {
+    const repo = path.join(dir, 'repo');
+    await mkdir(repo);
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+    git('init', '-q');
+    git('config', 'user.name', 'Test');
+    git('config', 'user.email', 'test@example.invalid');
+    await writeFile(path.join(repo, 'file'), 'held bytes');
+    git('add', '.');
+    git('commit', '-qm', 'fixture');
+    const oid = git('rev-parse', 'HEAD:file');
+    const config = await readFile(path.join(repo, '.git/config'), 'utf8');
+    const metadata = await openDirNoFollow(repo, '.git');
+    try {
+      expect((await stat(dir)).mode & 0o777).toBe(0o700);
+      // Replacing the name after acquisition must not retarget the child.
+      await rename(path.join(repo, '.git'), path.join(repo, 'held-metadata'));
+      await mkdir(path.join(dir, 'redirect'));
+      await symlink(path.join(dir, 'redirect'), path.join(repo, '.git'));
+      await expect(openDirNoFollow(repo, '.git')).rejects.toThrow();
+      // Neither ambient repository selection nor command-scope config reaches Git.
+      vi.stubEnv('GIT_DIR', '/does-not-exist');
+      vi.stubEnv('GIT_WORK_TREE', '/does-not-exist');
+      vi.stubEnv('GIT_CONFIG_COUNT', '1');
+      vi.stubEnv('GIT_CONFIG_KEY_0', 'core.worktree');
+      vi.stubEnv('GIT_CONFIG_VALUE_0', '/does-not-exist');
+      const { stdout } = await runGitTool(metadata, ['cat-file', 'blob', oid], {
+        maxStdout: 1024,
+      });
+      expect(stdout).toBe('held bytes');
+      await runGitTool(
+        metadata,
+        [
+          '-c',
+          'core.commitGraph=false',
+          '-c',
+          'core.multiPackIndex=false',
+          'fsck',
+          '--connectivity-only',
+          '--no-dangling',
+        ],
+        { maxStdout: 1024 },
+      );
+      expect(await readFile(path.join(repo, 'held-metadata/config'), 'utf8')).toBe(config);
+      expect(await readdir(path.join(dir, 'redirect'))).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      await metadata.close();
+    }
+  });
 
   it('exchanges multiple requests with one child over a held descriptor', async () => {
     const file = await held('dialogue.txt', 'owned');
