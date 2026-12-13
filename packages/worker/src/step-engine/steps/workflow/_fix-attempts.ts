@@ -135,24 +135,23 @@ export function scoreAttempt(attempt: Attempt, obs: Observations): Score {
     ...t,
     path: normalizePath(splitLocation(t.path).path, attempt.pathPrefixes),
   }));
-  const raised = new Set(observed.map(keyOf));
   const completed = new Set(obs.completed.map((t) => `${t.kind}\0${t.id}`));
-  const predicted = new Set(attempt.targets.map(keyOf));
+  const matches = (prediction: Target, finding: Target) =>
+    prediction.kind === finding.kind &&
+    prediction.id === finding.id &&
+    (prediction.kind === 'check' || !prediction.path || keyOf(prediction) === keyOf(finding));
   return {
     targets: attempt.targets.map((t) => ({
       ...t,
       result:
-        raised.has(keyOf(t)) || (t.kind === 'check' && obs.returningChecks.includes(t.id))
+        observed.some((finding) => matches(t, finding)) ||
+        (t.kind === 'check' && obs.returningChecks.includes(t.id))
           ? 're_raised'
           : completed.has(`${t.kind}\0${t.id}`)
             ? 'not_re_raised'
             : 'not_checked',
     })),
-    unpredicted: unique(observed).filter(
-      (t) =>
-        !predicted.has(keyOf(t)) &&
-        !(t.kind === 'check' && attempt.targets.some((p) => p.kind === 'check' && p.id === t.id)),
-    ),
+    unpredicted: unique(observed).filter((t) => !attempt.targets.some((p) => matches(p, t))),
   };
 }
 

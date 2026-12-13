@@ -119,6 +119,20 @@ describe('host scoring', () => {
     });
     expect(scored.targets.map((t) => t.result)).toEqual(['re_raised', 're_raised']);
   });
+  it('matches whole-reviewer predictions without swallowing other reviewer findings', () => {
+    const other = { ...target, id: 'security-code-reviewer' };
+    const scored = scoreAttempt(
+      { ...attempt(), targets: [{ ...target, path: '' }] },
+      {
+        raised: [target, { ...target, path: 'b.ts' }, other],
+        completed: [target],
+        returningChecks: [],
+      },
+    );
+    expect(scored.targets[0]?.result).toBe('re_raised');
+    expect(scored.unpredicted).toEqual([other]);
+  });
+
   it('uses completion evidence for absence, and never treats skipped work as a clean check', () => {
     expect(
       scoreAttempt(attempt(), {
