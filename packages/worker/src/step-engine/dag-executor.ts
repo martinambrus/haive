@@ -1404,6 +1404,7 @@ async function prepareReviewAgent(
           ? '\n' +
             attemptsPrompt(
               (await observeAttempts(ra.db, ra.taskId, (tx) => loadAttempts(tx, ra.taskId))) ?? [],
+              { issueId: issue.id },
             )
           : ''),
       excludedLedgerSteps,

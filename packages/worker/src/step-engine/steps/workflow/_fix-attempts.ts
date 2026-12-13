@@ -44,7 +44,8 @@ export interface Observations {
 const unstated = (): Claim => ({ state: 'unstated', rootCause: '', change: '', targets: [] });
 const object = (v: unknown): Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
-const keyOf = (t: Target): string => `${t.kind}\0${recurrenceKey(t.id, t.kind === 'check' ? '' : t.path)}`;
+const keyOf = (t: Target): string =>
+  `${t.kind}\0${recurrenceKey(t.id, t.kind === 'check' ? '' : t.path)}`;
 const unique = (ts: Target[]): Target[] => [...new Map(ts.map((t) => [keyOf(t), t])).values()];
 
 /** Optional agent claim inside the existing reply envelope. Bad claims never fail a repair. */
@@ -81,7 +82,11 @@ export function parseAttempt(reply: unknown): Claim {
         t.path.length > 1024
       )
         return unstated();
-      targets.push({ kind: t.kind, id: t.id.trim(), path: t.kind === 'check' ? '' : t.path.trim().toLowerCase() });
+      targets.push({
+        kind: t.kind,
+        id: t.id.trim(),
+        path: t.kind === 'check' ? '' : t.path.trim().toLowerCase(),
+      });
     }
     return {
       state: 'stated',
@@ -213,40 +218,78 @@ export function completedTargets(
   return out;
 }
 
-function attemptLine(a: Attempt): string {
+function targetList(
+  targets: (Target & { result?: string })[],
+  unpredicted: boolean,
+  limit: number,
+  chars: number,
+): string {
+  const shown = targets.slice(0, limit).map((t) => {
+    const scope = t.kind === 'check' ? 'whole check' : t.path || 'whole reviewer';
+    const short = (v: string) => (v.length > chars ? v.slice(0, chars) + '…' : v);
+    return `${unpredicted ? 'unpredicted ' : ''}${t.kind} ${short(t.id)} (${short(scope)}): ${t.result ?? 'raised'}`;
+  });
+  if (targets.length > shown.length) shown.push(`+${targets.length - shown.length} more`);
+  return shown.join('; ');
+}
+
+function attemptLine(a: Attempt, targetLimit: number, targetChars: number): string {
   const score = a.score ?? {
     targets: a.targets.map((t) => ({ ...t, result: 'not_checked' })),
     unpredicted: [],
   };
   return (
     `Round ${a.round}${a.issueId ? ` / issue ${a.issueId} / pass ${a.iteration}` : ''} | ${a.rootCauseId ?? a.state} | ${a.rootCause} | ${a.change} | ` +
-    score.targets
-      .map((t) => `${t.kind} ${t.id} (${t.kind === 'check' ? 'whole check' : t.path || 'whole reviewer'}): ${t.result}`)
-      .join('; ') +
-    score.unpredicted
-      .map((t) => `; unpredicted ${t.kind} ${t.id} (${t.kind === 'check' ? 'whole check' : t.path || 'whole reviewer'}): raised`)
-      .join('')
+    [
+      targetList(score.targets, false, targetLimit, targetChars),
+      targetList(score.unpredicted, true, targetLimit, targetChars),
+    ]
+      .filter(Boolean)
+      .join('; ')
   );
 }
 
 export function attemptsPrompt(
   attempts: Attempt[],
-  { entryChars = 400, blockChars = 4000 } = {},
+  {
+    entryChars = 400,
+    blockChars = 4000,
+    targetLimit = 3,
+    targetChars = 96,
+    issueId,
+  }: {
+    entryChars?: number;
+    blockChars?: number;
+    targetLimit?: number;
+    targetChars?: number;
+    issueId?: string;
+  } = {},
 ): string {
   if (!attempts.length) return '';
-  // Bound prose, keep every target/result together, then drop whole oldest entries.
-  const lines = attempts.map((a) =>
+  // An issue's newest attempts have first claim on its coder's context budget.
+  const ordered = issueId
+    ? [
+        ...attempts.filter((a) => a.issueId === issueId).reverse(),
+        ...attempts.filter((a) => a.issueId !== issueId).reverse(),
+      ]
+    : attempts;
+  const lines = ordered.map((a) =>
     collapseToLine(
-      attemptLine({
-        ...a,
-        rootCause: collapseToLine(a.rootCause).slice(0, Math.floor(entryChars / 4)),
-        change: collapseToLine(a.change).slice(0, Math.floor((entryChars * 3) / 4)),
-      }),
+      attemptLine(
+        {
+          ...a,
+          rootCause: collapseToLine(a.rootCause).slice(0, Math.floor(entryChars / 4)),
+          change: collapseToLine(a.change).slice(0, Math.floor((entryChars * 3) / 4)),
+        },
+        targetLimit,
+        targetChars,
+      ),
     ),
   );
   let dropped = 0;
-  while (lines.length && lines.join('\n').length + (dropped ? 65 : 0) > blockChars) {
-    lines.shift();
+  while (lines.length > 1 && lines.join('\n').length + (dropped ? 65 : 0) > blockChars) {
+    if (issueId) lines.pop();
+    else lines.shift();
     dropped++;
   }
   return [
@@ -275,10 +318,14 @@ export function attemptsRow(
           const score =
             a.score ?? scoreAttempt(a, { raised: [], completed: [], returningChecks: [] });
           const targets = score.targets
-            .map((t) => `${t.kind} ${t.id} (${t.kind === 'check' ? 'whole check' : t.path || 'whole reviewer'}): ${t.result}`)
+            .map(
+              (t) =>
+                `${t.kind} ${t.id} (${t.kind === 'check' ? 'whole check' : t.path || 'whole reviewer'}): ${t.result}`,
+            )
             .concat(
               score.unpredicted.map(
-                (t) => `unpredicted ${t.kind} ${t.id} (${t.kind === 'check' ? 'whole check' : t.path || 'whole reviewer'}): raised`,
+                (t) =>
+                  `unpredicted ${t.kind} ${t.id} (${t.kind === 'check' ? 'whole check' : t.path || 'whole reviewer'}): raised`,
               ),
             )
             .join('; ');

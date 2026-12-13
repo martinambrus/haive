@@ -32,9 +32,11 @@ const attempt = (round = 1): Attempt => ({
 
 describe('fix attempt claims', () => {
   it('normalizes check predictions to a whole check and renders that scope', () => {
-    const parsed = parseAttempt({fix_attempt: {...claim, targets: [{...check, path: 'src/a.ts'}]}});
-    expect(parsed.targets).toEqual([{...check, path: ''}]);
-    const text = attemptsRow([{...attempt(), ...parsed}])!.body!;
+    const parsed = parseAttempt({
+      fix_attempt: { ...claim, targets: [{ ...check, path: 'src/a.ts' }] },
+    });
+    expect(parsed.targets).toEqual([{ ...check, path: '' }]);
+    const text = attemptsRow([{ ...attempt(), ...parsed }])!.body!;
     expect(text).toContain('08b-test-management (whole check)');
   });
 
@@ -95,7 +97,10 @@ describe('host scoring', () => {
     ).toEqual(['not_checked', 'not_checked']);
   });
   it('labels first-time unpredicted observations as raised in prompts and gates', () => {
-    const a = {...attempt(), score: {targets: [], unpredicted: [{...target, path: 'new.ts'}]}};
+    const a = {
+      ...attempt(),
+      score: { targets: [], unpredicted: [{ ...target, path: 'new.ts' }] },
+    };
     for (const text of [attemptsPrompt([a]), attemptsRow([a])!.body!]) {
       expect(text).toContain('new.ts): raised');
       expect(text).not.toContain('new.ts): re_raised');
@@ -171,6 +176,39 @@ describe('host scoring', () => {
 });
 
 describe('attempt context and gates', () => {
+  it('caps each target list and retains the newest oversized entry', () => {
+    const targets = Array.from({ length: 5 }, (_, i) => ({
+      ...target,
+      path: `${i}/` + 'x'.repeat(200),
+    }));
+    const a = {
+      ...attempt(9),
+      targets,
+      score: {
+        targets: targets.map((t) => ({ ...t, result: 'not_checked' as const })),
+        unpredicted: targets,
+      },
+    };
+    const text = attemptsPrompt([attempt(), a], {
+      blockChars: 500,
+      targetLimit: 2,
+      targetChars: 60,
+    } as never);
+    expect(text).toContain('Round 9');
+    expect(text).toContain('+3 more');
+    expect(text).not.toContain('x'.repeat(200));
+  });
+  it('puts a DAG coder own issue attempts first and protects them from other issues', () => {
+    const text = attemptsPrompt(
+      [
+        { ...attempt(), issueId: 'other' },
+        { ...attempt(2), issueId: 'mine' },
+      ],
+      { issueId: 'mine' } as never,
+    );
+    expect(text.indexOf('issue mine')).toBeLessThan(text.indexOf('issue other'));
+  });
+
   it('fences hostile agent text, and drops whole oldest entries under one omission line', () => {
     const items = [
       attempt(1),
