@@ -5,6 +5,8 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import * as gitExec from '../../../repo/git-exec.js';
+
 const m = vi.hoisted(() => ({ loadPreviousStepOutput: vi.fn() }));
 vi.mock('../onboarding/_helpers.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../onboarding/_helpers.js')>()),
@@ -77,10 +79,29 @@ beforeEach(async () => {
   await git(root, 'worktree', 'add', '-q', '-b', 'feature/x', tree, 'main');
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await rm(root, { recursive: true, force: true });
 });
 
 describe('checkReviewerPersonas', () => {
+  it('is unknown without added edits when the fork point resolves but its tree read fails', async () => {
+    const realGitRun = gitExec.gitRun;
+    const run = vi
+      .spyOn(gitExec, 'gitRun')
+      .mockImplementation(async (cwd, args, ...rest) =>
+        args.includes('ls-tree')
+          ? { code: 128, stdout: '', stderr: 'injected tree read failure' }
+          : realGitRun(cwd, args, ...rest),
+      );
+    const check = await checkReviewerPersonas(tree, 'main');
+    expect(run.mock.calls.some(([, args]) => args.includes('ls-tree'))).toBe(true);
+    expect(check).toEqual({ state: 'unknown' });
+    expect(check).not.toHaveProperty('edits');
+    const row = reviewerPersonasRow(check);
+    expect(row?.statusLabel).toBe('NOT CHECKED');
+    expect(row?.body).not.toContain('added');
+  });
+
   it('reports nothing when no reviewer persona differs from the fork point', async () => {
     expect(await checkReviewerPersonas(tree, 'main')).toEqual({ state: 'unchanged' });
   });

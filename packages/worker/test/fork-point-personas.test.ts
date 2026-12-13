@@ -3,8 +3,9 @@ import { chmod, cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  listForkPointFiles,
   readForkPointPersonas,
   resolveForkPoint,
 } from '../src/orchestrator/fork-point-personas.js';
@@ -12,6 +13,7 @@ import {
   MAX_PERSONA_BODY_BYTES,
   personaSecretMaskPolicy,
 } from '../src/orchestrator/agent-isolation.js';
+import * as gitExec from '../src/repo/git-exec.js';
 import { secretMaskPolicy } from '../src/queues/cli-exec/secret-mask-policy.js';
 
 // The reader behind every judging seat's persona: bytes come from the commit the task branched from,
@@ -88,6 +90,7 @@ beforeEach(async () => {
   await git(root, 'worktree', 'add', '-q', '-b', 'feature/x', tree, 'main');
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await rm(root, { recursive: true, force: true });
 });
 
@@ -119,7 +122,38 @@ describe('resolveForkPoint', () => {
   });
 });
 
+describe('listForkPointFiles', () => {
+  it('distinguishes a failed tree read from an empty lookup', async () => {
+    const commit = await resolveForkPoint(tree, 'main');
+    expect(commit).not.toBeNull();
+    expect(await listForkPointFiles(tree, commit!, [])).toEqual(new Map());
+    expect(await listForkPointFiles(tree, commit!, [`${DIR}/missing.md`])).toEqual(new Map());
+    const realGitRun = gitExec.gitRun;
+    const run = vi
+      .spyOn(gitExec, 'gitRun')
+      .mockImplementation(async (cwd, args, ...rest) =>
+        args.includes('ls-tree')
+          ? { code: 128, stdout: '', stderr: 'injected tree read failure' }
+          : realGitRun(cwd, args, ...rest),
+      );
+    expect(await listForkPointFiles(tree, commit!, [`${DIR}/peer-reviewer.md`])).toBeNull();
+    expect(run).toHaveBeenCalled();
+  });
+});
+
 describe('readForkPointPersonas', () => {
+  it('reads nothing when the fork point resolves but its tree read fails', async () => {
+    const commit = await resolveForkPoint(tree, 'main');
+    expect(commit).not.toBeNull();
+    const realGitRun = gitExec.gitRun;
+    vi.spyOn(gitExec, 'gitRun').mockImplementation(async (cwd, args, ...rest) =>
+      args.includes('ls-tree')
+        ? { code: 128, stdout: '', stderr: 'injected tree read failure' }
+        : realGitRun(cwd, args, ...rest),
+    );
+    expect(await read(['peer-reviewer'])).toEqual({ personas: {}, oversized: [], used: 0 });
+  });
+
   it('reads the body committed at the fork point, never the working copy', async () => {
     await put(`${DIR}/peer-reviewer.md`, persona('WORKTREE BODY'));
     const result = await read(['peer-reviewer']);

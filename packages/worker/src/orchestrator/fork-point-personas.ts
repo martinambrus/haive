@@ -48,12 +48,13 @@ export async function resolveForkPoint(
 }
 
 /** The regular files `rels` name in the tree of `commit`, by exact path: object id and size. A path
- *  reached through a linked directory is not in the tree, and a link or submodule entry is dropped. */
+ *  reached through a linked directory is not in the tree, and a link or submodule entry is dropped.
+ *  Null means the tree read failed; an empty map means no regular files matched. */
 export async function listForkPointFiles(
   workerTree: string,
   commit: string,
   rels: readonly string[],
-): Promise<Map<string, { oid: string; size: number }>> {
+): Promise<Map<string, { oid: string; size: number }> | null> {
   const found = new Map<string, { oid: string; size: number }>();
   if (rels.length === 0) return found;
   const wanted = new Set(rels);
@@ -66,7 +67,7 @@ export async function listForkPointFiles(
     '--',
     ...rels,
   ]);
-  if (result.code !== 0) return found;
+  if (result.code !== 0) return null;
   for (const record of result.stdout.split('\0')) {
     const match = LS_TREE_RECORD.exec(record);
     if (!match || match[2] !== 'blob' || !REGULAR_FILE_MODES.has(match[1]!)) continue;
@@ -111,6 +112,7 @@ export async function readForkPointPersonas(args: {
   const ids = [...new Set(args.ids)].filter((id) => PERSONA_ID.test(id));
   const relOf = (id: string): string => `${args.projectAgentsDir}/${id}.md`;
   const entries = await listForkPointFiles(args.workerTree, commit, ids.map(relOf));
+  if (entries === null) return result;
   let tracked: Promise<Set<string> | null> | undefined;
   let remaining = args.budget ?? MAX_PERSONA_BODY_BYTES;
 

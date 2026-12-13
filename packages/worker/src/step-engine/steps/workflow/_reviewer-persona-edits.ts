@@ -27,7 +27,7 @@ export interface ReviewerPersonaEdit {
   change: 'edited' | 'added' | 'removed';
 }
 
-/** `unknown`: the fork point could not be established, so reviewers had no persona to compare with. */
+/** `unknown`: the fork point could not be established or its persona tree could not be read. */
 export type ReviewerPersonaCheck =
   | { state: 'unchanged' }
   | { state: 'unknown'; reason?: 'root-mode' }
@@ -72,6 +72,7 @@ export async function checkReviewerPersonas(
     commit,
     candidates.map((c) => c.rel),
   );
+  if (atFork === null) return { state: 'unknown' };
   const edits: ReviewerPersonaEdit[] = [];
   for (const { id, rel } of candidates) {
     const forkEntry = atFork.get(rel);

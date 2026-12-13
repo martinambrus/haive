@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { Database } from '@haive/database';
 import { CONFIG_KEYS, configService } from '@haive/shared';
 import { fencedAgentBlock, UNTRUSTED_CLOSE } from '@haive/shared/step/prompts';
+import * as gitExec from '../src/repo/git-exec.js';
 import { resolveTaskDispatch } from '../src/orchestrator/dispatcher.js';
 import { MAX_PERSONA_BODY_BYTES } from '../src/orchestrator/agent-isolation.js';
 import { withAgentRules } from '../src/orchestrator/agent-rules.js';
@@ -218,6 +219,29 @@ describe.each([
     isolation = on;
   });
   const caps = [...capabilities];
+
+  it('pastes nothing when the fork point resolves but its tree read fails', async () => {
+    await put(fx.worktreePath, `${AGENTS}/peer-reviewer.md`, persona('WORKTREE BODY'));
+    const realGitRun = gitExec.gitRun;
+    const run = vi
+      .spyOn(gitExec, 'gitRun')
+      .mockImplementation(async (cwd, args, ...rest) =>
+        args.includes('ls-tree')
+          ? { code: 128, stdout: '', stderr: 'injected tree read failure' }
+          : realGitRun(cwd, args, ...rest),
+      );
+    const plan = await dispatch(`${GUIDE('peer-reviewer')}\nReview the change.`, {
+      capabilities: caps,
+    });
+    expect(run.mock.calls.some(([, args]) => args.includes('ls-tree'))).toBe(true);
+    expect(plan.mode).toBe('cli');
+    expect(plan.effectivePrompt).toContain(EMBEDDED);
+    expect(plan.effectivePrompt).not.toContain('FORK-POINT BODY');
+    expect(plan.effectivePrompt).not.toContain('WORKTREE BODY');
+    expect(plan.effectivePrompt).not.toContain(PASTED);
+    expect(plan.effectivePrompt).not.toContain(`${AGENTS}/`);
+    expect(specOf(plan)?.pastedPersonaPaths).toBeUndefined();
+  });
 
   it('carries the fork-point body when the implementer rewrote the persona', async () => {
     const wt = fx.worktreePath;
