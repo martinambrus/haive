@@ -1,3 +1,4 @@
+import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
 import { CHECK_RESULT_INPUTS } from '@haive/shared/step-ports';
 import { CHECK_RESULT_ROLES, STEP_ROLE_REGISTRY } from '@haive/shared/step-outputs';
 import { createHash } from 'node:crypto';
@@ -791,18 +792,22 @@ export function buildVerifyPrompt(
     ...REPO_IS_DATA_LINES,
     '',
     `=== The finding${many ? 's' : ''} you are verifying ===`,
-    ...group.findings.flatMap((f, i) => [
-      `--- Finding ${i + 1} of ${group.findings.length} ---`,
-      `Severity as filed: ${f.severity}`,
-      `Location: ${f.location ?? '(none given)'}`,
-      `Category: ${f.category ?? '(none given)'}`,
-      `Impact claimed: ${f.impact ?? '(none given)'}`,
-      `Proof of concept: ${f.poc ?? '(none given — that alone is grounds for not reproduced)'}`,
-      '',
-    ]),
+    ...group.findings
+      .flatMap((f, i) => [
+        `--- Finding ${i + 1} of ${group.findings.length} ---`,
+        `Severity as filed: ${f.severity}`,
+        `Location: ${f.location ?? '(none given)'}`,
+        `Category: ${f.category ?? '(none given)'}`,
+        `Impact claimed: ${f.impact ?? '(none given)'}`,
+        `Proof of concept: ${f.poc ?? '(none given — that alone is grounds for not reproduced)'}`,
+        '',
+      ])
+      .map(neutralisePersonaMarkers),
     // Address and reachability come from the dispatcher's reach block; see buildAdversaryPrompt.
     ...(d.appUrl
-      ? appAuthPromptLines(d.appLogin ?? { attempted: false, ok: false, reason: '' })
+      ? appAuthPromptLines(d.appLogin ?? { attempted: false, ok: false, reason: '' }).map(
+          neutralisePersonaMarkers,
+        )
       : []),
     '',
     'Do NOT edit code and do NOT run git.',
@@ -877,7 +882,9 @@ export function buildAdversaryPrompt(a: AdversaryDef, d: AdversarialDetect): str
     // the method, which is the shape that had agents reaching for a curl the sandbox could
     // not make. The login state is not in that block, so it stays.
     ...(d.appUrl
-      ? appAuthPromptLines(d.appLogin ?? { attempted: false, ok: false, reason: '' })
+      ? appAuthPromptLines(d.appLogin ?? { attempted: false, ok: false, reason: '' }).map(
+          neutralisePersonaMarkers,
+        )
       : []),
     d.debtBlock ? `\n${fencedDebtBlock(d.debtBlock)}` : '',
     'Do NOT edit code and do NOT run git.',
@@ -887,7 +894,7 @@ export function buildAdversaryPrompt(a: AdversaryDef, d: AdversarialDetect): str
     '{ "verdict": "PASS|NEEDS_FIXES|FAIL", "findings": [{ "severity": "critical|high|medium|low", "category": "<attack type>", "location": "file:line or URL", "poc": "<non-destructive proof>", "impact": "<what could happen>", "fix": "<recommendation>" }] }',
     '',
     '=== Spec (the intended behavior) ===',
-    d.spec || '(no spec recorded)',
+    neutralisePersonaMarkers(d.spec || '(no spec recorded)'),
     '',
     INSIGHTS_INSTRUCTION,
     d.promptDefectCapture ? `\n${PROMPT_DEFECT_INSTRUCTION}` : '',
@@ -995,6 +1002,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
   },
 
   agentMining: {
+    personaIds: (id) => (rosterForLevel('enterprise').some((a) => a.id === id) ? [id] : []),
     // NO toolProfile on purpose — this is the one fan-out that needs the full surface.
     // buildAdversaryPrompt hands each agent the running app's URL "for runtime attacks"
     // and asks for a proof located at a URL, so chrome-devtools and ddev-control are the
@@ -1018,6 +1026,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
       // already the stable seat STEP_MINING_SEATS enumerates.
       return rosterForLevel(d.level).map((a) => ({
         agentId: a.id,
+        personaIds: [a.id],
         agentTitle: a.title,
         prompt: buildAdversaryPrompt(a, d),
         roleKey: a.id,

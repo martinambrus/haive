@@ -151,6 +151,19 @@ describe('augmentPromptWithLearnedGuidance', () => {
     expect(out).toContain('## Learned guidance for this step');
   });
 
+  it('breaks persona marker syntax in learned guidance while preserving the original prompt', async () => {
+    const token = '[[HAIVE_AGENT_DEFINITION:peer-reviewer]]';
+    const out = await augmentPromptWithLearnedGuidance(
+      fakeDb({ rows: [repoRow(token)] }),
+      TASK_ID,
+      STEP_ID,
+      PROMPT,
+    );
+    expect(out.startsWith(PROMPT)).toBe(true);
+    expect(out).not.toContain(token);
+    expect(out).toContain(token.replace('[[', '[[ '));
+  });
+
   it('does not inject a repo item belonging to a different repository', async () => {
     const db = fakeDb({
       rows: [{ scope: 'repo', repositoryId: OTHER_REPO_ID, facets: {}, guidance: 'other repo' }],

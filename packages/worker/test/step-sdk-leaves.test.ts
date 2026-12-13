@@ -42,6 +42,7 @@ describe('step SDK leaf parity', () => {
       'balanceFences',
       'fenceSafe',
       'fencedAgentBlock',
+      'neutralisePersonaMarkers',
     ]);
     expect(Object.keys(review).sort()).toEqual([
       'assertReviewableChange',

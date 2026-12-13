@@ -857,3 +857,11 @@ describe('08a re-test after a fix pass', () => {
     expect(prompt.replace(UNREAD, '')).toBe(firstPrompt(detected));
   });
 });
+
+it('declares the integration-tester only for testing passes, including retests', () => {
+  const ids = browserVerifyStep.llm!.personaIds!;
+  for (const iteration of [0, 2, 4])
+    expect(ids({ detected: {}, formValues: {}, iteration })).toEqual(['integration-tester']);
+  for (const iteration of [1, 3])
+    expect(ids({ detected: {}, formValues: {}, iteration })).toEqual([]);
+});

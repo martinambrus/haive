@@ -1,3 +1,4 @@
+import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
 import { CHECK_RESULT_ROLES, STEP_ROLE_REGISTRY } from '@haive/shared/step-outputs';
 import { z } from 'zod';
 import { STEP_CLI_ROLES } from '@haive/shared';
@@ -692,6 +693,8 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
   },
 
   llm: {
+    personaIds: ({ iteration = 0 }) =>
+      roleForIteration(iteration) === ROLE_TESTER ? ['integration-tester'] : [],
     requiredCapabilities: ['tool_use', 'file_write'],
     timeoutMs: 30 * 60 * 1000,
     // Only mcp dispatches a CLI; the other modes resolve in apply.
@@ -1166,9 +1169,11 @@ function buildTesterPrompt(d: BrowserVerifyDetect, appUrl: string, changeUnread 
   return [
     'You are the browser integration-tester. Test the implemented feature in a REAL browser using',
     'the chrome-devtools MCP tools (the browser is already running — connect to it).',
-    `Application URL: ${appUrl}`,
+    `Application URL: ${neutralisePersonaMarkers(appUrl)}`,
     '',
-    ...appAuthPromptLines(d.appLogin ?? { attempted: false, ok: false, reason: '' }),
+    ...appAuthPromptLines(d.appLogin ?? { attempted: false, ok: false, reason: '' }).map(
+      neutralisePersonaMarkers,
+    ),
     '',
     agentDefinitionGuidance(
       'integration-tester',
@@ -1179,7 +1184,7 @@ function buildTesterPrompt(d: BrowserVerifyDetect, appUrl: string, changeUnread 
     ),
     changedFilesBlock(d.implementationFiles, 'Changed files (focus your testing here)', ''),
     ...(changeUnread ? CHANGE_UNREAD_AFTER_FIX : []),
-    ...(d.planImpact ? ['', d.planImpact] : []),
+    ...(d.planImpact ? ['', neutralisePersonaMarkers(d.planImpact)] : []),
     '',
     'Test the spec acceptance criteria end-to-end from the user perspective. MCP clicks are REAL',
     'tests — if an interaction fails, it is a bug.',
@@ -1205,7 +1210,7 @@ function buildTesterPrompt(d: BrowserVerifyDetect, appUrl: string, changeUnread 
     'routes back to the implementation agent). When passed=true, fix_scope is ignored.',
     '',
     '=== Spec (acceptance criteria) ===',
-    d.spec || '(no spec recorded)',
+    neutralisePersonaMarkers(d.spec || '(no spec recorded)'),
     d.promptDefectCapture ? `\n${PROMPT_DEFECT_INSTRUCTION}` : '',
   ]
     .filter(Boolean)
@@ -1255,7 +1260,7 @@ function buildFixerPrompt(d: BrowserVerifyDetect, failures: TestFailure[]): stri
     'your notes so they need not re-derive it.',
     '',
     '=== Spec (the expected behavior) ===',
-    d.spec || '(no spec recorded)',
+    neutralisePersonaMarkers(d.spec || '(no spec recorded)'),
   ]
     .filter(Boolean)
     .join('\n');

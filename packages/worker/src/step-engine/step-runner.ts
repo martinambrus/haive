@@ -203,8 +203,13 @@ import {
 import { isPinnedFixConsumer, isPinnedFixRepair, stepRunDecision } from './fix-consumer.js';
 import { isFixLoopSuppressed } from './steps/workflow/_fix-loop.js';
 import { resolveCuratedSummary } from './_step-summary.js';
-import { promptCarriesPastedPersona, templatePersonaIds } from './steps/_retrieval-guidance.js';
-import { fencedAgentBlock } from './steps/_untrusted-repo.js';
+import {
+  agentDefinitionGuidance,
+  FORK_POINT_PERSONA_IDS,
+  promptCarriesPastedPersona,
+  templatePersonaIds,
+} from './steps/_retrieval-guidance.js';
+import { fencedAgentBlock, neutralisePersonaMarkers } from './steps/_untrusted-repo.js';
 import { ensureArchivesExpanded } from '../attachments/expand-archives.js';
 import { augmentPromptWithAttachments } from './attachments-context.js';
 import { augmentPromptWithLedger, capSummaryForLedger, recordLedgerEntry } from './task-ledger.js';
@@ -1289,6 +1294,7 @@ async function resolveLlmPhase(
     ...(custom ? { customTools: custom.names, requiresMcp: true } : {}),
     ...(stamp.bindings.length > 0 ? { integrations: stamp.bindings } : {}),
     agentPool: llmSpec.agentPool,
+    assignedAgentIds: llmSpec.personaIds?.({ ...buildArgs, iteration: upcomingIteration }),
     ...(promptStepPersonaIds ? { promptStepPersonaIds } : {}),
     skipAgentRules: llmSpec.skipAgentRules,
     houseRules: houseRulesFor(
@@ -3174,7 +3180,7 @@ async function dispatchMiningAgents(
             preferVision: dispatch.preferVision === true,
             // A mining agent that IS a persona (03's roster) is an assignment its prompt never
             // marks; the dispatch names it and the dispatcher unions it with the marker ids.
-            assignedAgentIds: dispatch.personaIds,
+            assignedAgentIds: dispatch.personaIds ?? spec.personaIds?.(dispatch.agentId),
             toolProfile,
             ...(dispatch.snapshotRef == null && stamp.bindings.length > 0
               ? { integrations: stamp.bindings }
@@ -6073,11 +6079,39 @@ async function retryMiningAgents(
       // verbatim replay records no `pastedPersonaPaths` for `assertPastedPersonasStillAllowed`
       // (queues/cli-exec/secret-mask.ts) to recheck at exec — so re-sending would hand the
       // provider a body nothing rechecks. Skipping leaves the agent exactly where it was before
-      // recovery existed. A stored prompt carrying today's POINTER instead is fine: it pasted
-      // nothing, and the pointer names its own agent file, so the path scan leaves that retry
-      // unisolated.
+      // recovery existed. Legacy judging pointers take the marker path below; writing-seat
+      // pointers can still be replayed because they carry no body.
       if (promptCarriesPastedPersona(prompt)) {
         skippedPastedPersona.push(agentId);
+        continue;
+      }
+      // Pre-deploy unisolated judges stored a working-copy pointer, rather than a marker.
+      // Re-enter capability adaptation with markers: only the step's structured declaration
+      // below may resolve a body; a quoted foreign pointer never assigns another seat.
+      const legacyJudges = FORK_POINT_PERSONA_IDS.filter((id) =>
+        prompt.includes(`.claude/agents/${id}.md`),
+      );
+      if (legacyJudges.length > 0) {
+        // Scrub the entire historical prompt (including its old ledger), then add fresh,
+        // standalone markers outside any quoting/backticks in the old pointer sentence.
+        let context = neutralisePersonaMarkers(prompt);
+        for (const id of legacyJudges) {
+          context = context.replaceAll(
+            `.claude/agents/${id}.md`,
+            '(persona supplied above when available)',
+          );
+        }
+        const declared = stepDef.agentMining?.personaIds?.(agentId) ?? [];
+        const markers = (declared.length > 0 ? declared : legacyJudges).map((id) =>
+          agentDefinitionGuidance(id, `Follow .claude/agents/${id}.md if it exists.`),
+        );
+        const marked = [...markers, context].join('\n\n');
+        dispatches.push({
+          agentId,
+          agentTitle: row?.agentTitle ?? null,
+          prompt: marked,
+          ...recordedRequirements(row),
+        });
         continue;
       }
       // In the seat and under the requirements its last dispatch recorded, so the retry runs
