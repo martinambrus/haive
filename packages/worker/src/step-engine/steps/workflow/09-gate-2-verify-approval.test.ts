@@ -1,7 +1,8 @@
 vi.mock('./_fix-attempts.js', async (original) => ({
   ...(await original<typeof import('./_fix-attempts.js')>()),
   loadAttempts: async () => [],
-  loadAttemptPreview: async () => [],
+  loadAttemptPreview: (...args: unknown[]) => m.loadAttemptPreview(...args),
+  observeAttempts: async (db: unknown, _id: string, fn: (tx: unknown) => unknown) => fn(db),
   recordAttempt: async () => {},
   finalizeAttempts: async () => {},
   withAttemptOwner: async (_ctx: unknown, fn: (tx: unknown) => unknown) => fn({}),
@@ -21,6 +22,7 @@ const selectorId = (step: StepSelector) => (typeof step === 'string' ? step : st
 
 const m = vi.hoisted(() => ({
   loadPreviousStepOutput: vi.fn(),
+  loadAttemptPreview: vi.fn(async (..._args: unknown[]) => [] as unknown[]),
   getTaskEnvTemplate: vi.fn(),
   hasWorkspaceEntry: vi.fn(),
   resolveTaskDirectAccess: vi.fn(),
@@ -812,6 +814,32 @@ describe('gate-2 similar sites', () => {
   };
   const form = (detected: unknown) =>
     gate2VerifyApprovalStep.form!({} as never, detected as never)!;
+
+  it('loads a seeded journal during prepareForm and renders its observation row', async () => {
+    m.loadAttemptPreview.mockResolvedValueOnce([
+      {
+        version: 1,
+        key: '07:1',
+        round: 1,
+        state: 'stated',
+        rootCauseId: 'R1',
+        rootCause: 'cache',
+        change: 'Clear cached data',
+        targets: [],
+      },
+    ]);
+    const detected = { ...base };
+    await gate2VerifyApprovalStep.prepareForm!(
+      { taskId: 'task', db: {} } as never,
+      detected as never,
+    );
+    expect(form(detected).statusSummary).toContainEqual(
+      expect.objectContaining({
+        label: 'Fix attempts',
+        body: expect.stringContaining('Clear cached data'),
+      }),
+    );
+  });
 
   it('loads repair patches while preparing the form, keeping detect metadata patch-free', async () => {
     const detected = {

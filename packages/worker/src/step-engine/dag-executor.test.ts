@@ -8,6 +8,7 @@ vi.mock('./steps/workflow/_fix-attempts.js', async (original) => ({
   loadAttempts: async () => attemptJournal.earlier,
   loadAttemptPreview: async () => [],
   recordAttempt: attemptJournal.record,
+  observeAttempts: async (db: unknown, _id: string, fn: (tx: unknown) => unknown) => fn(db),
   finalizeAttempts: attemptJournal.finalize,
   withAttemptOwner: async (_ctx: unknown, fn: (tx: unknown) => unknown) => fn({}),
 }));
@@ -4860,6 +4861,48 @@ describe('resolveEscalationPhase: an issue the provider refused', () => {
 });
 
 describe('DAG fix attempt boundaries', () => {
+  it('records the advisor fix coder through the real level-coder ingestion path', async () => {
+    attemptJournal.record.mockClear();
+    const raw = JSON.stringify({
+      issue_id: 'ISSUE-1',
+      outcome: 'completed',
+      files_modified: [],
+      debt_items: [],
+      concerns: '',
+    });
+    const h = makeDagMergeWaitDb({
+      integrationDir: '/absent',
+      autoResolveConflicts: false,
+      invocation: {
+        id: 'advisor-fix',
+        endedAt: new Date(),
+        supersededAt: null,
+        exitCode: 0,
+        rawOutput: raw,
+      },
+      issue: { outcome: 'running', cliInvocationId: 'advisor-fix', innerIteration: 2 },
+      agentRuns: [{ iteration: 2, role: 'coder', cliInvocationId: 'advisor-fix' }],
+      checkpointAfterFirstRead: true,
+    });
+    await resolveDagPhase(
+      h.db as never,
+      dagExecuteStep as never,
+      { id: 'step1', round: 0, status: 'running' } as never,
+      { taskId: 'task1', userId: 'user1', logger, emitProgress: async () => {} } as never,
+      {
+        taskId: 'task1',
+        userId: 'user1',
+        providers: [],
+        deps: { enqueueCliInvocation: async () => {} },
+      } as never,
+    );
+    expect(attemptJournal.record).toHaveBeenCalledWith(
+      expect.objectContaining({ taskStepId: 'step1' }),
+      raw,
+      { issueId: 'issue1', iteration: 2 },
+    );
+  });
+
   it('records a fix coder reply, scores its re-review, and supplies attempts to the next coder', async () => {
     const { db, inserts } = makeSpawnDb();
     const issue = {

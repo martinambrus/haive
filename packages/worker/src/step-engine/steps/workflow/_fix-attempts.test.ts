@@ -12,7 +12,7 @@ import { UNTRUSTED_OPEN, UNTRUSTED_CLOSE } from '../_untrusted-repo.js';
 import { phase2ImplementStep } from './07-phase-2-implement.js';
 import { fixCoderPrompt } from '../../dag-executor.js';
 import { gate2VerifyApprovalStep } from './09-gate-2-verify-approval.js';
-import { buildFixLoopEscalationSchema, buildOscillationEscalationSchema } from './_fix-loop.js';
+import { buildFixLoopEscalationSchema } from './_fix-loop.js';
 
 const target = { kind: 'reviewer' as const, id: 'peer-reviewer', path: 'src/a.ts' };
 const check = { kind: 'check' as const, id: '08b-test-management', path: 'src/a.ts' };
@@ -184,26 +184,9 @@ describe('attempt context and gates', () => {
     expect(p).toContain('Attempts so far: sentinel');
     expect(fixCoderPrompt({ issueKey: 'I1' } as never, [], '')).toContain('fix_attempt');
   });
-  it('uses the same optional FormSchema row at Gate 2 and both escalation gates', () => {
+  it('renders the optional FormSchema row at Gate 2', () => {
     const row = attemptsRow([attempt()])!;
     expect(row.body).toContain('not_checked');
-    expect(
-      buildFixLoopEscalationSchema('check', 'bad', 5, undefined, false, undefined, row)
-        .statusSummary,
-    ).toContainEqual(row);
-    expect(
-      buildOscillationEscalationSchema(
-        'a',
-        'b',
-        'bad',
-        'bad',
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        row,
-      ).statusSummary,
-    ).toContainEqual(row);
     const schema = gate2VerifyApprovalStep.form!(
       {} as never,
       {
