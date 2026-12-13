@@ -443,14 +443,14 @@ export async function observeAttempts<T>(
   }
 }
 
-/** Required journal writes share the owned row/generation and task epoch fence. Retry preserves history. */
+/** Ownership probes must succeed; only the measurement inside their fence is best-effort. */
 export async function withAttemptOwner<T>(
   ctx: Pick<StepContext, 'taskId' | 'taskStepId' | 'epoch' | 'rerunGeneration'> & {
     db: Database | DbTx;
   },
   fn: (tx: DbTx) => Promise<T>,
   allowSkipped = false,
-): Promise<T> {
+): Promise<T | undefined> {
   return ctx.db.transaction(async (tx) => {
     const [step] = await tx
       .select({ id: schema.taskSteps.id })
@@ -486,7 +486,7 @@ export async function withAttemptOwner<T>(
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`fix-attempt:${canonicalUuid(ctx.taskId)}`}, 0))`,
     );
-    return fn(tx);
+    return observeAttempts(tx, ctx.taskId, fn);
   });
 }
 

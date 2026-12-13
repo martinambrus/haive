@@ -1729,39 +1729,37 @@ export async function ingestReviewRun(
           reviewerFailure === 'truncated',
         )
       : undefined;
-  await observeAttempts(ra.db, ra.taskId, async (db) => {
-    if (run.role === 'coder') {
-      await recordAttempt(
-        {
-          ...attemptOwner(ra),
-          db,
-          workspacePath: issue.worktreePath ?? undefined,
-          sandboxWorkdir: issue.sandboxWorktreePath ?? undefined,
+  if (run.role === 'coder') {
+    await recordAttempt(
+      {
+        ...attemptOwner(ra),
+        db: ra.db,
+        workspacePath: issue.worktreePath ?? undefined,
+        sandboxWorkdir: issue.sandboxWorktreePath ?? undefined,
+      },
+      inv.rawOutput ?? inv.parsedOutput,
+      {
+        issueId: issue.id,
+        iteration: run.iteration,
+      },
+    );
+  } else if (verdict) {
+    await withAttemptOwner(attemptOwner(ra), (tx) =>
+      finalizeAttempts(tx, ra.taskId, ra.current.round, undefined, {
+        issueId: issue.id,
+        iteration: run.iteration,
+        observations: {
+          raised: [...verdict.issues, ...(verdict.withheld ?? [])].map((f) => ({
+            kind: 'reviewer' as const,
+            id: 'dag-reviewer',
+            path: (f.file ?? '').trim().toLowerCase(),
+          })),
+          completed: verdict ? [{ kind: 'reviewer', id: 'dag-reviewer', path: '' }] : [],
+          returningChecks: [],
         },
-        inv.rawOutput ?? inv.parsedOutput,
-        {
-          issueId: issue.id,
-          iteration: run.iteration,
-        },
-      );
-    } else if (verdict) {
-      await withAttemptOwner({ ...attemptOwner(ra), db }, (tx) =>
-        finalizeAttempts(tx, ra.taskId, ra.current.round, undefined, {
-          issueId: issue.id,
-          iteration: run.iteration,
-          observations: {
-            raised: [...verdict.issues, ...(verdict.withheld ?? [])].map((f) => ({
-              kind: 'reviewer' as const,
-              id: 'dag-reviewer',
-              path: (f.file ?? '').trim().toLowerCase(),
-            })),
-            completed: verdict ? [{ kind: 'reviewer', id: 'dag-reviewer', path: '' }] : [],
-            returningChecks: [],
-          },
-        }),
-      );
-    }
-  });
+      }),
+    );
+  }
   await consume();
 
   if (run.role === 'reviewer') {
@@ -3680,7 +3678,7 @@ export async function resolveDagPhase(
           }
         }
         // An advisor's fix coder enters through the level-coder ingestion path too.
-        await observeAttempts(db, ctx.taskId, async (measurement) => {
+        const attemptRun = await observeAttempts(db, ctx.taskId, async (measurement) => {
           const [attemptRun] = await measurement
             .select({ iteration: schema.dagAgentRuns.iteration })
             .from(schema.dagAgentRuns)
@@ -3692,18 +3690,19 @@ export async function resolveDagPhase(
               ),
             )
             .limit(1);
-          if (attemptRun && !refused)
-            await recordAttempt(
-              {
-                ...attemptOwner({ db, taskId: ctx.taskId, current, params }),
-                db: measurement,
-                workspacePath: issue.worktreePath ?? undefined,
-                sandboxWorkdir: issue.sandboxWorktreePath ?? undefined,
-              },
-              inv.rawOutput ?? inv.parsedOutput,
-              { issueId: issue.id, iteration: attemptRun.iteration },
-            );
+          return attemptRun;
         });
+        if (attemptRun && !refused)
+          await recordAttempt(
+            {
+              ...attemptOwner({ db, taskId: ctx.taskId, current, params }),
+              db,
+              workspacePath: issue.worktreePath ?? undefined,
+              sandboxWorkdir: issue.sandboxWorktreePath ?? undefined,
+            },
+            inv.rawOutput ?? inv.parsedOutput,
+            { issueId: issue.id, iteration: attemptRun.iteration },
+          );
         await db
           .update(schema.taskDagIssues)
           .set({

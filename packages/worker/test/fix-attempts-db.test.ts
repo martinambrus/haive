@@ -181,6 +181,52 @@ describe.skipIf(!url)('fix attempt journal', () => {
     ).toBeDefined();
   });
 
+  it('propagates ownership probe failures through the 07 caller', async () => {
+    const { ctx } = await seed();
+    await recordFixLoopRequest(db, ctx.taskId, ctx.taskStepId, {
+      round: 1,
+      sourceStepId: '08b-test-management',
+      diagnosis: 'fails',
+    });
+    const failure = new Error('ownership lock timed out');
+    // Fail only the ownership row lock, leaving fix-round detection and measurement reads intact.
+    const wrap = (tx: Database): Database =>
+      new Proxy(tx, {
+        get(target, prop) {
+          if (prop === 'transaction')
+            return (fn: (nested: Database) => unknown) =>
+              target.transaction((nested) => fn(wrap(nested as unknown as Database)) as never);
+          if (prop === 'select')
+            return (...args: unknown[]) => {
+              const query = Reflect.apply(target.select, target, args);
+              const from = query.from.bind(query);
+              query.from = (table: unknown) => {
+                const builder = from(table);
+                if (table !== schema.taskSteps) return builder;
+                const where = builder.where.bind(builder);
+                builder.where = (...conditions: unknown[]) => {
+                  const filtered = where(...conditions);
+                  filtered.for = async () => {
+                    throw failure;
+                  };
+                  return filtered;
+                };
+                return builder;
+              };
+              return query;
+            };
+          const value = Reflect.get(target, prop);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    await expect(
+      phase2ImplementStep.apply({ ...ctx, db: wrap(db) }, {
+        detected: { gateFeedback: '' },
+        llmOutput: claim,
+      } as never),
+    ).rejects.toBe(failure);
+  });
+
   it('bounds loaded attempts while retaining their newest complete scores', async () => {
     const { ctx } = await seed();
     await recordAttempt(ctx, claim);

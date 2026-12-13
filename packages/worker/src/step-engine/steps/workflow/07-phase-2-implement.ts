@@ -600,7 +600,7 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
   async apply(ctx, args): Promise<ImplementApply> {
     await refreshClaimActualFiles(ctx);
     if (await isFixRound(ctx)) {
-      await observeAttempts(ctx.db, ctx.taskId, async (db) => {
+      const observed = await observeAttempts(ctx.db, ctx.taskId, async (db) => {
         // The runner may pass only the parsed main result; the optional trailer lives in rawOutput.
         const invocation = args.llmInvocationId
           ? await db.query.cliInvocations.findFirst({
@@ -612,8 +612,9 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
               columns: { rawOutput: true },
             })
           : undefined;
-        await recordAttempt({ ...ctx, db }, invocation?.rawOutput ?? args.llmOutput ?? null);
+        return { reply: invocation?.rawOutput ?? args.llmOutput ?? null };
       });
+      if (observed) await recordAttempt(ctx, observed.reply);
     }
     // The ledger, not `task_steps.output`, is what later steps read: a step reset nulls
     // the output column, and a fact this agent paid to establish must outlive that.
