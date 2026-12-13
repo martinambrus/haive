@@ -1368,7 +1368,7 @@ A worker image built from a fresh `node:26-alpine` base gets git 2.56.1; under i
 
 ### T803 · Translator review: one Apply / Ignore / Later choice per correction
 
-status: in work 2026-12-13 (/codex-sonnet, module branch `feat/review-choice-radios` from cf8bad0): built and reviewed non-blocking (61f587bd1 + 06c7876, 20/20 controls); rebases onto module main after module #33, then module PR and deploy when idle (owner OK) · kind: ux · found: owner request 2026-12-13 while running ae8fb29c · priority: P2
+status: done 2026-12-13, module PR #34 (e37640b), deployed; the schema CI failure was `test/call-budget-db.test.mjs:288` still reading the removed `approved` list (fixed d0696c6); flake T818 filed. Leftover: T810. Owner submits the ae8fb29c review form next (T735).
 
 In `martinambrus/haive-module-translator`. The `tr-review` page "Review proposed corrections" shows three `multi-select` lists (Apply, Ignore (never), Later), each naming every correction on the page. The owner asked for one section with three radios per correction. Module-only: the host `radio` field already takes options and a field-level diff.
 
@@ -3687,6 +3687,7 @@ All low unless marked.
 
 ## Done
 
+- T803 translator review: one Apply / Ignore / Later radio per correction (module #34, e37640b): replaces the three checkbox lists; parked three-list forms still restore and submit; unticked means Ignore (owner 2026-11-26). Leftover: T810. 2026-12-13.
 - Cross-task claims, read-only slice 1 (#1432, 837375bae): one `task_claims` row per workflow task written at `06b` apply in the plan's transaction (a failed claim never loses the plan), actual files refreshed from host git at DAG checkpoints and the ends of `07`/`10`, overlap recorded as `task.claim_overlap_observed` (hidden from Activity), "Other in-flight work" panel (another user's task: paths and component names only), per-repository hotspots, kill switch `CROSS_TASK_CLAIMS_ENABLED` default on; migration 0259 additive. Topic file `docs/architecture/cross-task-claims.md`. Leftovers: T814. 2026-12-13.
 - Contracted review and audit replacements for derived task types (#1211, 2332a1ba0): a module step declaring `replaces` + a matching output contract can fill the review or audit role in a derived type; v2 plan pins `roleBindings`; host keeps fix/skip policy; bound replacement output validated, failures disclosed incomplete. Lows to T679.
 - Committed snapshot mounts (#1210, 103075277): mining agents with a snapshot ref run against an immutable host-owned view verified before reservation and before execution (one held-fd `git cat-file --batch-command` child, shallow clones supported, alternates/links/gitlinks/`.git`/extra files refused, exact 0444/0555 modes, inventory cap shared by issue and resolve); budget starts after the scratch lock; snapshot agents get `rag_only`, no git MCP, no LSP; transient DB faults rethrown; failures fail the step. Every ref is NULL in production until an issuer lands. Lows T683; isolation decision T684.
