@@ -2477,7 +2477,7 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
     });
   });
 
-  // Gate 2 compares its tree with the read captured before the reviewers dispatch.
+  // The House rules fingerprint is measured at completion, independently of observations.
   describe('the change the review checked', () => {
     const dirs: string[] = [];
     afterEach(async () => {
@@ -2517,7 +2517,7 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
       });
     const DIGEST = /^[0-9a-f]{64}$/;
 
-    it('stores the fingerprint captured before review, the one a gate recomputes', async () => {
+    it('stores the completion fingerprint, the one a gate recomputes', async () => {
       const dir = await checkout();
       const w = worldOf(dir);
       await dispatch(w.ctx);
@@ -2526,7 +2526,7 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
       expect(out.changeFingerprint).toBe(await changeFingerprint(dir, 'main'));
     });
 
-    it('keeps the read through recovery, and stores another on explicit Retry after an edit', async () => {
+    it('recomputes the completion fingerprint through recovery and explicit Retry', async () => {
       const dir = await checkout();
       const w = worldOf(dir);
       const results = () => [peerResult(peerText([])), securityResult()];
@@ -2534,7 +2534,9 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
       const first = await applyReview(w.ctx, results());
       expect((await applyReview(w.ctx, results())).changeFingerprint).toBe(first.changeFingerprint);
       await writeFile(path.join(dir, 'b.php'), '<?php // added by a later step\n');
-      expect((await applyReview(w.ctx, results())).changeFingerprint).toBe(first.changeFingerprint);
+      expect((await applyReview(w.ctx, results())).changeFingerprint).not.toBe(
+        first.changeFingerprint,
+      );
       await w.ctx.db
         .update(schema.taskSteps)
         .set({ rerunGeneration: 1 })
@@ -2544,6 +2546,16 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
       const moved = await applyReview(w.ctx, results());
       expect(moved.changeFingerprint).toMatch(DIGEST);
       expect(moved.changeFingerprint).not.toBe(first.changeFingerprint);
+    });
+
+    it('D1: reads the completion tree even when no read stamp was written', async () => {
+      const dir = await checkout();
+      const w = worldOf(dir);
+      // A dispatch predating the stamp feature, or a failed read-event write.
+      await writeFile(path.join(dir, 'review-artifact.txt'), 'written during review');
+      const out = await applyReview(w.ctx, [peerResult(peerText([])), securityResult()]);
+      expect(out.changeFingerprint).toBe(await changeFingerprint(dir, 'main'));
+      expect(out.changeFingerprint).toMatch(DIGEST);
     });
 
     it.each([

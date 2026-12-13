@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { changeFingerprint } from '../../../orchestrator/house-rules-dispatch.js';
 import { createFakeDb } from '@haive/database/testing';
 import { eq } from 'drizzle-orm';
 import { stepRegistry } from '../../registry.js';
@@ -14,7 +19,7 @@ import {
   VERIFICATION_TREE_EVENT,
 } from './_verification-stamps.js';
 
-const m = vi.hoisted(() => ({ fingerprint: vi.fn() }));
+const m = vi.hoisted(() => ({ fingerprint: vi.fn(), command: vi.fn() }));
 vi.mock('./_gate-house-rules.js', async (original) => ({
   ...(await original<typeof import('./_gate-house-rules.js')>()),
   taskChangeFingerprint: m.fingerprint,
@@ -27,7 +32,7 @@ vi.mock('./_check-runs.js', () => ({
   recordCheckRun: async (_ctx: unknown, _check: unknown, run: () => Promise<unknown>) => run(),
 }));
 vi.mock('../../../sandbox/step-command.js', () => ({
-  runStepCommandInSandbox: async () => ({ ran: true, exitCode: 0, output: 'passed' }),
+  runStepCommandInSandbox: m.command,
 }));
 vi.mock('./_app-runtime.js', async (original) => ({
   ...(await original<typeof import('./_app-runtime.js')>()),
@@ -104,7 +109,7 @@ const clean = { ran: true, passed: true, command: 'check', output: '' };
 const cases = [
   ['08-phase-5-verify', 'verify', { test: clean, lint: clean, typecheck: clean }],
   ['08b-test-management', 'tests', { testRun: clean, testsPassed: true }],
-  ['08c-code-review', 'review', { reviewed: true, peerInvocationId: 'peer' }],
+  ['08c-code-review', 'review', { reviewed: true }],
   ['08c2-code-audit', 'audit', { audited: true }],
   ['08d-adversarial-qa', 'qa', { ran: true }],
   ['08a-browser-verify', 'browser', { ran: true, skipped: false, source: 'tester' }],
@@ -219,6 +224,7 @@ function gate3Form(freshness?: unknown) {
 }
 beforeEach(() => {
   m.fingerprint.mockReset().mockResolvedValue('tree-A');
+  m.command.mockReset().mockResolvedValue({ ran: true, exitCode: 0, output: 'passed' });
 });
 
 describe('verification tree stamps (observe only)', () => {
@@ -261,9 +267,57 @@ describe('verification tree stamps (observe only)', () => {
         events.filter((e) => (e.payload as { phase: string }).phase === 'completed'),
       ).toHaveLength(1);
       expect(events.every((e) => e.eventType === VERIFICATION_TREE_EVENT)).toBe(true);
-      expect(m.fingerprint).toHaveBeenCalledTimes(1);
+      expect(m.fingerprint).toHaveBeenCalledTimes(2);
     },
   );
+
+  it('D3: a check artifact changes the tree during the check, then a later edit is stale', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'haive-check-artifact-'));
+    try {
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
+      git('init', '-q', '-b', 'main');
+      git('config', 'user.email', 'test@test.local');
+      git('config', 'user.name', 'Test');
+      await writeFile(path.join(dir, 'a.ts'), 'base');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'base');
+      await writeFile(path.join(dir, 'a.ts'), 'implementation');
+      const before = await changeFingerprint(dir, 'main');
+      m.fingerprint.mockImplementation(() => changeFingerprint(dir, 'main'));
+      m.command.mockImplementation(async () => {
+        await writeFile(path.join(dir, 'check-artifact.txt'), 'own check output');
+        return { ran: true, exitCode: 0, output: 'passed' };
+      });
+      const f = fixture('08-phase-5-verify');
+      await phase5VerifyStep.apply(f.ctx, realArgs[0] as never);
+      await f.db
+        .update(schema.taskSteps)
+        .set({ status: 'done' })
+        .where(eq(schema.taskSteps.id, rowId));
+      const completion = await changeFingerprint(dir, 'main');
+      expect(completion).not.toBe(before);
+      const rows = await loadVerificationFreshness(f.ctx, () => changeFingerprint(dir, 'main'));
+      expect(rows).toEqual([
+        expect.objectContaining({ state: 'changed_during_check', laterWriters: [] }),
+      ]);
+      expect(gate2Form(rows).statusSummary).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ statusLabel: 'CHANGED DURING THE CHECK' }),
+        ]),
+      );
+      expect(f.rows(schema.taskEvents)[0]?.payload).toMatchObject({
+        phase: 'completed',
+        changeFingerprint: completion,
+        preWork: { changeFingerprint: before },
+      });
+      await writeFile(path.join(dir, 'a.ts'), 'later edit');
+      expect(
+        (await loadVerificationFreshness(f.ctx, () => changeFingerprint(dir, 'main')))[0]?.state,
+      ).toBe('stale');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 
   it('C1: an 08e writer after 08c is named at gate 2 without changing its decision', async () => {
     const f = fixture();
@@ -388,7 +442,7 @@ describe('verification tree stamps (observe only)', () => {
     ).toMatchObject({ committed: false, message: 'commit skipped' });
   });
 
-  it('preserves the read tree through review completion after a concurrent edit', async () => {
+  it('retains the pre-work tree and compares completion after a concurrent edit', async () => {
     const f = fixture();
     const step = synthetic('08c-code-review', 'review', { reviewed: true });
     await step.agentMining!.selectAgents({
@@ -409,8 +463,10 @@ describe('verification tree stamps (observe only)', () => {
       .update(schema.taskSteps)
       .set({ status: 'done' })
       .where(eq(schema.taskSteps.id, rowId));
-    expect((await loadVerificationFreshness(f.ctx, async () => 'tree-B'))[0]?.state).toBe('stale');
-    expect(m.fingerprint).toHaveBeenCalledTimes(1);
+    expect((await loadVerificationFreshness(f.ctx, async () => 'tree-B'))[0]?.state).toBe(
+      'changed_during_check',
+    );
+    expect(m.fingerprint).toHaveBeenCalledTimes(2);
   });
   it('keeps check rounds separate, and compares a gate-2 decision across a late-editor round', async () => {
     const f = fixture('09-gate-2-verify-approval');
@@ -440,7 +496,7 @@ describe('verification tree stamps (observe only)', () => {
     },
   );
 
-  it('an invocation started before deploy has unknown freshness, with no completion-time read', async () => {
+  it('an invocation with no pre-work stamp still measures completion', async () => {
     const f = fixture();
     await synthetic('08c-code-review', 'review', { reviewed: true }).apply(f.ctx, {
       detected: {},
@@ -452,10 +508,8 @@ describe('verification tree stamps (observe only)', () => {
       .update(schema.taskSteps)
       .set({ status: 'done' })
       .where(eq(schema.taskSteps.id, rowId));
-    expect((await loadVerificationFreshness(f.ctx, async () => 'tree-A'))[0]?.state).toBe(
-      'unknown',
-    );
-    expect(m.fingerprint).not.toHaveBeenCalled();
+    expect((await loadVerificationFreshness(f.ctx, async () => 'tree-A'))[0]?.state).toBe('fresh');
+    expect(m.fingerprint).toHaveBeenCalledTimes(1);
   });
 
   it('a stale generation cannot publish an observation onto a retried check', async () => {
@@ -521,7 +575,9 @@ describe('verification tree stamps (observe only)', () => {
       .update(schema.taskSteps)
       .set({ status: 'done' })
       .where(eq(schema.taskSteps.id, rowId));
-    expect((await loadVerificationFreshness(f.ctx, async () => 'tree-B'))[0]?.state).toBe('stale');
-    expect(m.fingerprint).toHaveBeenCalledTimes(1);
+    expect((await loadVerificationFreshness(f.ctx, async () => 'tree-B'))[0]?.state).toBe(
+      'changed_during_check',
+    );
+    expect(m.fingerprint).toHaveBeenCalledTimes(2);
   });
 });

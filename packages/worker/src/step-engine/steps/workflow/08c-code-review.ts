@@ -45,6 +45,7 @@ import {
 } from '../_untrusted-repo.js';
 import { hasAnyKey, parseAgentJson, parseReviewJson } from './_agent-json.js';
 import {
+  taskChangeFingerprint,
   givenRuleIds,
   namesGivenRule,
   parseRuleConflicts,
@@ -1570,6 +1571,8 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
       recurrence,
     );
 
+    // Independent of the observation store: this remains the House rules gate input.
+    const fingerprint = peer !== null && peerInvocationId ? await taskChangeFingerprint(ctx) : null;
     return {
       reviewed: true,
       peer: peerOut,
@@ -1583,6 +1586,7 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
       counts: { peer: peerOut.findings.length, securityCriticalHigh },
       recurringNote,
       ...(peer === null ? {} : { ruleConflicts: peer.ruleConflicts, peerInvocationId }),
+      ...(fingerprint === null ? {} : { changeFingerprint: fingerprint }),
     };
   },
 };

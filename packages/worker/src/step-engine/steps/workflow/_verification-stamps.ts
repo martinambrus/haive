@@ -20,10 +20,12 @@ interface Stamp extends TreeRead {
   rerunGeneration: number;
   iteration: number;
   decision?: 'approve' | 'reject';
+  /** Tree before this check's work; changeFingerprint above is its completion tree. */
+  preWork?: TreeRead;
 }
 export interface VerificationFreshness {
   stepId: string;
-  state: 'fresh' | 'stale' | 'unknown';
+  state: 'fresh' | 'stale' | 'unknown' | 'changed_during_check';
   since: 'check' | 'decision';
   /** Later writers are timeline context, not proof that one caused the difference. */
   laterWriters: string[];
@@ -272,16 +274,17 @@ export function stampVerificationStep<D, O>(
         (process.env.HAIVE_TEST_BYPASS_LLM === '1' && kind !== 'verify' && kind !== 'tests')
       )
         return output;
-      const checked = read ?? (await priorRead(ctx, stepId, iteration)) ?? unknownRead();
-      await record(ctx, stamp(ctx, stepId, iteration, 'completed', checked));
-      // 08c's House rules row uses the same measurement; never compute twice or substitute
-      // the completion tree. Preserve its existing ownership requirement for that row.
-      if (
-        kind === 'review' &&
-        (output as { peerInvocationId?: unknown }).peerInvocationId &&
-        checked.changeFingerprint !== null
-      )
-        return { ...output, changeFingerprint: checked.changeFingerprint };
+      const preWork = read ?? (await priorRead(ctx, stepId, iteration)) ?? unknownRead();
+      // 08c already measured completion for its House rules output, independently of stamps.
+      const completion =
+        kind === 'review' && (output as { peerInvocationId?: unknown }).peerInvocationId
+          ? {
+              changeFingerprint:
+                (output as { changeFingerprint?: string }).changeFingerprint ?? null,
+              readAt: new Date().toISOString(),
+            }
+          : await readTree(ctx);
+      await record(ctx, { ...stamp(ctx, stepId, iteration, 'completed', completion), preWork });
       return output;
     },
   } satisfies StepDefinition<D, O>);
@@ -360,7 +363,10 @@ export async function loadVerificationFreshness(
         p.changeFingerprint === null || now === null
           ? 'unknown'
           : now === p.changeFingerprint
-            ? 'fresh'
+            ? p.preWork?.changeFingerprint != null &&
+              p.preWork.changeFingerprint !== p.changeFingerprint
+              ? 'changed_during_check'
+              : 'fresh'
             : 'stale',
       laterWriters: rows
         .filter(
@@ -389,23 +395,27 @@ export function verificationFreshnessRows(data?: VerificationFreshness[]): Statu
       statusLabel:
         r.state === 'unknown'
           ? 'UNKNOWN'
-          : r.since === 'decision'
-            ? 'STALE SINCE DECISION'
-            : 'STALE SINCE CHECK',
+          : r.state === 'changed_during_check'
+            ? 'CHANGED DURING THE CHECK'
+            : r.since === 'decision'
+              ? 'STALE SINCE DECISION'
+              : 'STALE SINCE CHECK',
       detail:
         r.state === 'unknown'
           ? 'The tree could not be compared; freshness is unknown.'
-          : [
-              r.since === 'decision'
-                ? 'The tree changed since the gate-2 decision.'
-                : 'The tree changed since this check read it.',
-              r.laterWriters.length
-                ? `Later writing steps: ${r.laterWriters.map(code).join(', ')} (manual edits may also contribute).`
-                : '',
-              'Informational only; the gate decision is unchanged.',
-            ]
-              .filter(Boolean)
-              .join(' '),
+          : r.state === 'changed_during_check'
+            ? 'The tree changed during the check and still matches its completion tree. No writer is attributed. Informational only; the gate decision is unchanged.'
+            : [
+                r.since === 'decision'
+                  ? 'The tree changed since the gate-2 decision.'
+                  : 'The tree changed since this check completed.',
+                r.laterWriters.length
+                  ? `Later writing steps: ${r.laterWriters.map(code).join(', ')} (manual edits may also contribute).`
+                  : '',
+                'Informational only; the gate decision is unchanged.',
+              ]
+                .filter(Boolean)
+                .join(' '),
       defaultOpen: true,
     }));
 }
