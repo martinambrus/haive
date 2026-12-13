@@ -55,6 +55,11 @@ describe('claim file policy', () => {
       }
     },
   );
+  it.each(['single', 'dag'])('keeps string file hints from a mixed list in %s mode', (mode) => {
+    expect(
+      sprintPlanSchema.parse({ mode, estimated_files: ['a.ts', null, 1] }).estimated_files,
+    ).toEqual(['a.ts']);
+  });
   it('exempts prose changelogs while source files remain claimable', () => {
     for (const path of [
       'CHANGELOG',
