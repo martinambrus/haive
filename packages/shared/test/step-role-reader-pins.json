@@ -4742,5 +4742,125 @@
     "value": "04-phase-0b-pre-planning",
     "count": 1,
     "reason": "Read-only workflow claims deliberately read the core spec producer affectedComponents.named snapshot, not a role body or a graph walk."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_fix-attempts.ts",
+    "symbol": "completedTargets",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "08-phase-5-verify",
+    "count": 1,
+    "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_fix-attempts.ts",
+    "symbol": "completedTargets",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "08b-test-management",
+    "count": 1,
+    "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_fix-attempts.ts",
+    "symbol": "completedTargets",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "07b-phase-4-validate",
+    "count": 1,
+    "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_fix-attempts.ts",
+    "symbol": "completedTargets",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "08c-code-review",
+    "count": 1,
+    "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_fix-attempts.ts",
+    "symbol": "completedTargets",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "08d-adversarial-qa",
+    "count": 1,
+    "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_fix-attempts.ts",
+    "symbol": "completedTargets",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "08c2-code-audit",
+    "count": 2,
+    "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_fix-attempts.ts",
+    "symbol": "completedTargets.seats",
+    "context": "ExclamationEqualsEqualsToken",
+    "value": "08c-code-review",
+    "count": 1,
+    "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_fix-attempts.ts",
+    "symbol": "completedTargets",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "08a-browser-verify",
+    "count": 1,
+    "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_fix-attempts.ts",
+    "symbol": "observations.audits",
+    "context": "eq",
+    "value": "08c2-code-audit",
+    "count": 1,
+    "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_fix-attempts.ts",
+    "symbol": "observations.stepId",
+    "context": "audits.map",
+    "value": "08c2-code-audit",
+    "count": 1,
+    "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_fix-attempts.ts",
+    "symbol": "observations.seatEvidence",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "08c-code-review",
+    "count": 1,
+    "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_fix-attempts.ts",
+    "symbol": "observations.seatEvidence.parsers",
+    "context": "import",
+    "value": "./08c-code-review.js",
+    "count": 1,
+    "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_fix-attempts.ts",
+    "symbol": "observations.seatEvidence",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "08d-adversarial-qa",
+    "count": 1,
+    "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_fix-attempts.ts",
+    "symbol": "observations.seatEvidence",
+    "context": "import",
+    "value": "./08d-adversarial-qa.js",
+    "count": 1,
+    "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_fix-attempts.ts",
+    "symbol": "observations.seatEvidence",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "08c2-code-audit",
+    "count": 1,
+    "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
   }
 ]

@@ -93,6 +93,24 @@ describe('host scoring', () => {
       scoreAttempt(attempt(), { raised: [other], completed: [], returningChecks: [] }).unpredicted,
     ).toEqual([other]);
   });
+  it('a replacement producer without a physical review row proves no absence', () => {
+    const completed = completedTargets(
+      [{ stepId: 'module:replacement', status: 'done', output: { reviewed: true } }],
+      [
+        {
+          stepId: 'module:replacement',
+          agentId: 'peer-reviewer',
+          status: 'done',
+          readable: true,
+          output: { findings: [] },
+        },
+      ],
+    );
+    expect(
+      scoreAttempt(attempt(), { raised: [], completed, returningChecks: [] }).targets[0]?.result,
+    ).toBe('not_checked');
+  });
+
   it('does not count the approving placeholders of a reviewer that was never dispatched', () => {
     const steps = [
       {
