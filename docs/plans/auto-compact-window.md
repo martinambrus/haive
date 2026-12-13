@@ -1,6 +1,6 @@
 # Per-provider auto-compact window
 
-> Status: not started. Planned 2026-12-06 against `main` at `31efb9fb5`. No board ticket yet.
+> Status: steps 1-4, 6 and 7 built 2026-12-13 (migration 0258; topic: `docs/architecture/cli-adapters.md`, "Auto-compact window per provider"); step 5 (other CLIs) not started. Planned 2026-12-06 against `main` at `31efb9fb5`.
 >
 > Owner decisions (2026-12-06): build it now, without first measuring how often runs compact;
 > Haive passes a window ONLY when the user set one on the provider, never a default of its own.
@@ -41,9 +41,11 @@ Order checked (`function Ag`), highest first:
    (`claude-sonnet-5`: 1M, 500k on some remote surfaces), experiments, else the constant
    `SUs = 400000` for the `cli` / `sdk-cli` / desktop / IDE / SDK entrypoints.
 
-Each path ends in `Math.min(modelWindow, configured)`. A value can RAISE the window above 400k, up
-to the model's real window, and can never go past that window. Setting 1M on a 200k model is
-harmless; it gives 200k.
+Each path ends in `Math.min(modelWindow, configured)`, where `modelWindow` is the window the binary
+ASSUMES. For an Anthropic model that is its real window, so a value can raise the window above 400k
+up to it and never past it. For a model the binary does not recognise it is not the real window
+(measured 2026-12-13: 1,000,000 on 2.1.332, 200,000 on 2.1.220-2.1.234), so a value above the real
+window is not capped there and the provider may reject a long run before the CLI compacts.
 
 How the env var is parsed (`gTi` with `bareThousands: false`): `500000`, `500k` and `1m` are read
 as written. A bare `500` is 500 tokens, below the 100,000 minimum (`_I = 1e5`), so it is clamped
@@ -75,9 +77,9 @@ and `DISABLE_AUTO_COMPACT`.
    default `null`. The form shows the field only for a provider whose adapter declares it, the same
    way `effortScale` decides whether the effort picker shows.
 3. **Validation is the CLI's own floor and no ceiling**: integer, at least 100,000, at most
-   10,000,000 (a sanity cap only; the CLI clamps to the model window anyway). The form warns, but
-   still saves, when the value is above the provider's known window (`resolveContextWindow` /
-   the OpenRouter catalog), saying the CLI will use the model's window instead.
+   10,000,000 (a sanity cap only). The form warns, but still saves, when the value is above a
+   model-specific known window (`resolveModelContextWindow` / the OpenRouter catalog, only for an
+   adapter that can select a model), saying the CLI may not compact before the provider's limit.
 4. **Raw overrides still win.** The adapter applies the field BEFORE `mergedEnv` / `mergedArgs`,
    like `claudeFamilyOutputTokenEnv`, so an `envVars` / `cliArgs` value the user wrote by hand
    still takes effect. The form flags the conflict when both are set (ignored field, not an error).
@@ -107,9 +109,9 @@ and `DISABLE_AUTO_COMPACT`.
 - codex: `{ kind: 'config-arg', key: 'model_auto_compact_token_limit' }`, emitted as `-c
   model_auto_compact_token_limit=<n>` in `execBaseArgs` (which also covers the app-server's exec
   fallback) AND in the app-server argv (`CODEX_APP_SERVER_ARGS` path). Confirmed on 0.165.0: the
-  binary knows the key and `app-server` takes `-c`. NOT yet checked: whether codex clamps it to
-  its own `model_context_window` or treats a value above it differently. Check that on the pinned
-  version before shipping, and write down what you find in a comment, as `codex.ts` does for its other `-c` overrides.
+  binary knows the key and `app-server` takes `-c`. From the rust-v0.165.0 source, with the
+  default `total` scope codex uses `min(value, 90% of the model's resolved window)`, the value as is
+  when no window is known; recorded in the `codex.ts` comment and the form's codex warning.
 - gemini, amp, grok, antigravity: `null` until checked (Step 5).
 
 ### 3. Web form
@@ -117,7 +119,8 @@ and `DISABLE_AUTO_COMPACT`.
 `cli-provider-form.tsx`: one number input, "Auto-compact window (tokens)", empty = "CLI default".
 Only for adapters that declare a lever (the form reads that from the adapter capability list the
 API already serves for `effortScale`). Help text: what the CLI does by default (for Claude Code,
-400k unless the model has its own default), that the CLI caps it at the model's window, that a
+400k unless the model has its own default), that the CLI caps it at the window it assumes for the
+model (the real one only for an Anthropic model), that a
 bigger window costs more per call once it goes past a price tier and uses up subscription limits
 faster, and the terminal precedence note from Decision 5. Inline warnings from Decisions 3 and 4.
 
@@ -175,11 +178,7 @@ the context-left figure is described there.
 
 ## Open questions to settle during the work
 
-- Which claude version first read `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. A provider pinned
-  (`cliVersion`) to an older one ignores it silently. If the floor can be found, the form warns
-  below it.
-- For the non-Anthropic models on the claude binary (zai GLM, ollama, openrouter, muse), what model
-  window the binary assumes (it has an "unknown model" window path,
-  `CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT`). If it assumes 200k, the `min` caps
-  the setting at 200k there whatever the user enters. Measure with one run each, and write down the
-  result next to the lever.
+- Settled 2026-12-13 (`docs/architecture/cli-adapters.md`, "Auto-compact window per provider"): the
+  env var first appears in 2.1.75; the binary assumes 1,000,000 for an unrecognised model on 2.1.332
+  (200,000 on 2.1.220 to 2.1.234), so on non-Anthropic rows the setting is not capped at the model's
+  real window. A form warning below 2.1.75 is not built (no row is pinned below it).

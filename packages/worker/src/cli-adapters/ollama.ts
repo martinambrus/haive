@@ -1,5 +1,6 @@
 import { isOllamaCloudModel, IN_STACK_OLLAMA_URL } from '@haive/shared';
 import { buildLspMarketplaceCommands } from './_lsp-marketplace.js';
+import { CLAUDE_FAMILY_AUTO_COMPACT } from '@haive/shared';
 import { BaseCliAdapter } from './base-adapter.js';
 import { claudeFamilyOutputTokenEnv } from './model-capabilities.js';
 import { CLAUDE_FAMILY_SKILLS_ENV, claudeFamilyArgs, steeringUserMessageLine } from './steering.js';
@@ -85,6 +86,7 @@ export class OllamaAdapter extends BaseCliAdapter {
   // Ollama Cloud host only. Local in-stack models are reached over the models
   // network (not egress); an external remote host is added per provider.
   override readonly defaultEgressDomains = ['ollama.com', '*.ollama.com'];
+  override readonly autoCompactWindow = CLAUDE_FAMILY_AUTO_COMPACT;
   override readonly supportsSteering = true;
   override readonly supportsDisableTools = true;
 
@@ -99,6 +101,7 @@ export class OllamaAdapter extends BaseCliAdapter {
     const env = {
       ...CLAUDE_FAMILY_SKILLS_ENV,
       ...claudeFamilyOutputTokenEnv(provider),
+      ...this.autoCompactEnv(provider),
       ...this.mergedEnv(provider, opts),
     };
     const model = provider.model ?? this.defaultModel;
@@ -134,6 +137,7 @@ export class OllamaAdapter extends BaseCliAdapter {
     });
     const spec: CliCommandSpec = {
       command: this.resolveExecutable(provider),
+      autoCompactLever: this.autoCompactWindow,
       args: this.mergedArgs(provider, invocation.args),
       env,
       cwd: opts.cwd,

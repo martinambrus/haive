@@ -36,6 +36,10 @@ export function sumTokenUsage(
   if (peak > 0) out.peakPromptTokens = peak;
   const windows = [a.contextWindow, b.contextWindow].filter((w): w is number => (w ?? 0) > 0);
   if (windows.length > 0) out.contextWindow = Math.min(...windows);
+  const compactWindows = [a.autoCompactWindow, b.autoCompactWindow].filter(
+    (w): w is number => (w ?? 0) > 0,
+  );
+  if (compactWindows.length > 0) out.autoCompactWindow = Math.min(...compactWindows);
   return out;
 }
 

@@ -107,6 +107,8 @@ export interface CliTokenUsage {
   /** The window in tokens the CLI itself reported for the model that ran the invocation;
    *  absent when the stream states none. */
   contextWindow?: number;
+  /** Explicit window sent in this invocation, after raw overrides. Absent for CLI defaults. */
+  autoCompactWindow?: number;
 }
 
 /** Which model actually answered a CLI invocation, as reported by the CLI itself.

@@ -3162,9 +3162,14 @@ function StepUsageStamp({ step }: { step: TaskStep }) {
       title: `Daily subscription allowance remaining when this step finished — ${r}%`,
     });
   }
-  if (parts.length === 0) return null;
+  if (parts.length === 0 && step.compactedAtTokens == null) return null;
   return (
     <span className="flex shrink-0 items-center gap-1.5 px-2 font-mono text-xs">
+      {step.compactedAtTokens != null && (
+        <span className="text-amber-400">
+          compacted at {step.compactedAtTokens.toLocaleString()} tokens
+        </span>
+      )}
       {parts.map((p, i) => (
         <span key={p.key} className="flex items-center gap-1.5">
           {i > 0 && <span className="h-3 w-px bg-neutral-600" aria-hidden />}

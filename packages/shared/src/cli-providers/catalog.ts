@@ -1,4 +1,9 @@
 import type { AuthMode, CliProviderName } from '../types/index.js';
+import {
+  CLAUDE_FAMILY_AUTO_COMPACT,
+  CODEX_AUTO_COMPACT,
+  type AutoCompactLever,
+} from './auto-compact.js';
 import { isOllamaCloudModel } from './ollama.js';
 
 export interface EffortScaleMetadata {
@@ -48,6 +53,7 @@ export interface CliProviderMetadata {
    *  must render a selector for it. Adapters that don't support such a knob
    *  set this to null and ignore any stored effortLevel. */
   effortScale: EffortScaleMetadata | null;
+  autoCompactWindow: AutoCompactLever | null;
   /** Repo-relative directory where this CLI auto-loads project-level skills.
    *  Used by onboarding step 09_5 to write skills to the active CLI's native
    *  path (claude-based CLIs share `.claude/skills`; codex uses `.agents/skills`;
@@ -164,6 +170,7 @@ export const CLI_PROVIDER_CATALOG: Record<CliProviderName, CliProviderMetadata> 
     authConfigPaths: ['~/.config/claude', '~/.claude'],
     docsUrl: 'https://docs.anthropic.com/en/docs/claude-code',
     effortScale: CLAUDE_CODE_EFFORT_SCALE,
+    autoCompactWindow: CLAUDE_FAMILY_AUTO_COMPACT,
     projectSkillsDir: '.claude/skills',
     projectAgentsDir: '.claude/agents',
     agentFileFormat: 'markdown',
@@ -192,6 +199,7 @@ export const CLI_PROVIDER_CATALOG: Record<CliProviderName, CliProviderMetadata> 
     supportsModelSelection: true,
     authConfigPaths: ['~/.codex'],
     effortScale: CODEX_EFFORT_SCALE,
+    autoCompactWindow: CODEX_AUTO_COMPACT,
     projectSkillsDir: '.agents/skills',
     projectAgentsDir: '.codex/agents',
     agentFileFormat: 'toml',
@@ -221,6 +229,7 @@ export const CLI_PROVIDER_CATALOG: Record<CliProviderName, CliProviderMetadata> 
     supportsModelSelection: false,
     authConfigPaths: ['~/.config/gemini', '~/.gemini'],
     effortScale: null,
+    autoCompactWindow: null,
     projectSkillsDir: '.gemini/skills',
     projectAgentsDir: '.gemini/agents',
     agentFileFormat: 'markdown',
@@ -245,6 +254,7 @@ export const CLI_PROVIDER_CATALOG: Record<CliProviderName, CliProviderMetadata> 
     supportsModelSelection: false,
     authConfigPaths: ['~/.local/share/amp', '~/.config/amp'],
     effortScale: null,
+    autoCompactWindow: null,
     projectSkillsDir: '.claude/skills',
     projectAgentsDir: null,
     agentFileFormat: null,
@@ -268,6 +278,7 @@ export const CLI_PROVIDER_CATALOG: Record<CliProviderName, CliProviderMetadata> 
     supportsModelSelection: false,
     authConfigPaths: ['~/.config/claude', '~/.claude'],
     effortScale: CLAUDE_LIKE_EFFORT_SCALE,
+    autoCompactWindow: CLAUDE_FAMILY_AUTO_COMPACT,
     projectSkillsDir: '.claude/skills',
     projectAgentsDir: '.claude/agents',
     agentFileFormat: 'markdown',
@@ -299,6 +310,7 @@ export const CLI_PROVIDER_CATALOG: Record<CliProviderName, CliProviderMetadata> 
     authConfigPaths: ['~/.gemini/antigravity-cli'],
     docsUrl: 'https://antigravity.google/docs/cli-getting-started',
     effortScale: null,
+    autoCompactWindow: null,
     // agy's workspace skills/agents dirs. MEASURED on 1.2.2 a headless run loads
     // neither, so the sandbox mirrors them into ~/.gemini/config at dispatch
     // (repoMirrors, cli-adapters/antigravity.ts). See AGENTS.md "Skills per CLI".
@@ -336,6 +348,7 @@ export const CLI_PROVIDER_CATALOG: Record<CliProviderName, CliProviderMetadata> 
     authConfigPaths: ['~/.config/claude', '~/.claude'],
     docsUrl: 'https://docs.ollama.com',
     effortScale: OLLAMA_EFFORT_SCALE,
+    autoCompactWindow: CLAUDE_FAMILY_AUTO_COMPACT,
     projectSkillsDir: '.claude/skills',
     projectAgentsDir: '.claude/agents',
     agentFileFormat: 'markdown',
@@ -367,6 +380,7 @@ export const CLI_PROVIDER_CATALOG: Record<CliProviderName, CliProviderMetadata> 
     authConfigPaths: ['~/.config/claude', '~/.claude'],
     docsUrl: 'https://dev.meta.ai/docs',
     effortScale: MUSE_EFFORT_SCALE,
+    autoCompactWindow: CLAUDE_FAMILY_AUTO_COMPACT,
     projectSkillsDir: '.claude/skills',
     projectAgentsDir: '.claude/agents',
     agentFileFormat: 'markdown',
@@ -425,6 +439,7 @@ export const CLI_PROVIDER_CATALOG: Record<CliProviderName, CliProviderMetadata> 
     // grok-4.20-0309-reasoning vs -non-reasoning). Re-measure before adding a
     // scale; do not restore one from xAI's docs.
     effortScale: null,
+    autoCompactWindow: null,
     projectSkillsDir: '.grok/skills',
     projectAgentsDir: '.grok/agents',
     agentFileFormat: 'markdown',
@@ -475,6 +490,7 @@ export const CLI_PROVIDER_CATALOG: Record<CliProviderName, CliProviderMetadata> 
     // unset -> scale.max default is safe here. Keep in sync with the copy in
     // cli-adapters/openrouter.ts; re-probe rather than editing against the docs page.
     effortScale: CLAUDE_CODE_EFFORT_SCALE,
+    autoCompactWindow: CLAUDE_FAMILY_AUTO_COMPACT,
     projectSkillsDir: '.claude/skills',
     projectAgentsDir: '.claude/agents',
     agentFileFormat: 'markdown',

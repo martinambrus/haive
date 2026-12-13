@@ -1,3 +1,4 @@
+import { withAutoCompactWindow } from '../../cli-adapters/auto-compact-usage.js';
 import { recheckInvocationToolchain } from './toolchain-audit.js';
 import { CommittedSnapshotError, snapshotToolProfile } from '../../repo/committed-snapshot.js';
 import { assertSnapshotOwner } from '../../plan/chat-snapshot.js';
@@ -963,7 +964,10 @@ export async function executeCliSpec(
   if (onUsageSnapshot) {
     let lastUsageJson = '';
     usageTimer = setInterval(() => {
-      const usage = (appServer ?? jsonlCollector ?? collector).getTokenUsage();
+      const usage = withAutoCompactWindow(
+        (appServer ?? jsonlCollector ?? collector).getTokenUsage(),
+        mergedSpec,
+      );
       if (!usage) return;
       const json = JSON.stringify(usage);
       if (json === lastUsageJson) return;
@@ -1150,7 +1154,7 @@ export async function executeCliSpec(
         rawOutput: text,
         parsedOutput: tryJsonParse(text),
         errorMessage: formatCliErrorMessage(result.exitCode, result.stderr, text, result.error),
-        tokenUsage: appServer.getTokenUsage(),
+        tokenUsage: withAutoCompactWindow(appServer.getTokenUsage(), mergedSpec),
         requestUsage: appServer.getRequestUsage(),
         modelIdentity,
         toolUsage: appServer.getToolUsage(),
@@ -1168,7 +1172,7 @@ export async function executeCliSpec(
         turnMessage ??
         formatCliErrorMessage(result.exitCode, result.stderr, result.stdout, undefined) ??
         'codex emitted no agent message',
-      tokenUsage: appServer.getTokenUsage(),
+      tokenUsage: withAutoCompactWindow(appServer.getTokenUsage(), mergedSpec),
       requestUsage: appServer.getRequestUsage(),
       modelIdentity,
       toolUsage: appServer.getToolUsage(),
@@ -1183,7 +1187,7 @@ export async function executeCliSpec(
 
   if (jsonlCollector && jsonlCollector.isJsonl()) {
     const jsonlText = jsonlCollector.getResult();
-    const tokenUsage = jsonlCollector.getTokenUsage();
+    const tokenUsage = withAutoCompactWindow(jsonlCollector.getTokenUsage(), mergedSpec);
     // A failed codex turn is judged by its own event, and only on a failing exit: a run Haive
     // killed has no turn.failed, and an exit 0 keeps the answer it printed.
     const turnFailure = result.exitCode === 0 ? null : (codexCollector?.getTurnFailure() ?? null);
@@ -1318,7 +1322,7 @@ export async function executeCliSpec(
           ? `${MCP_SERVER_FAILED_HEADLINE}: ${failedMcp.join(', ')}. The run had no access to ` +
             `${failedMcp.length === 1 ? 'that server' : 'those servers'}, so its result cannot be trusted.`
           : null),
-      tokenUsage: collector.getTokenUsage(),
+      tokenUsage: withAutoCompactWindow(collector.getTokenUsage(), mergedSpec),
       requestUsage: collector.getRequestUsage(),
       modelIdentity: modelIdentityFrom({ stream: collector.getModelIdentity() }),
       compaction: compactionFrom(collector.getCompactions()),
@@ -1361,7 +1365,7 @@ export async function executeCliSpec(
         ) ??
         reason,
       // Tokens were burned even without a result event (e.g. error_max_turns).
-      tokenUsage: collector.getTokenUsage(),
+      tokenUsage: withAutoCompactWindow(collector.getTokenUsage(), mergedSpec),
       requestUsage: collector.getRequestUsage(),
       // Worth keeping on a failed run: the init event still names what was asked
       // for, which is how a task that died on "unrecognized model" shows which
@@ -1396,7 +1400,7 @@ export async function executeCliSpec(
           extracted.responseText,
           result.error,
         ),
-        tokenUsage: extracted.tokenUsage,
+        tokenUsage: withAutoCompactWindow(extracted.tokenUsage, mergedSpec),
         requestUsage: extracted.requestUsage,
         apiDurationMs: extracted.apiDurationMs,
         // gemini names its models only as the keys of stats.models.
@@ -1445,7 +1449,7 @@ export async function executeCliSpec(
       result.stdout,
       result.error,
     ),
-    tokenUsage: collector.getTokenUsage(),
+    tokenUsage: withAutoCompactWindow(collector.getTokenUsage(), mergedSpec),
     requestUsage: unknownRequestUsage(),
     // antigravity lands here. Its captured --log-file is the only place it names a
     // model, and then only as a human label ("Gemini 3.7 Flash (High)").

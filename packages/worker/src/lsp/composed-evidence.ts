@@ -73,6 +73,7 @@ export const LSP_PROVIDER_IDENTITY_IGNORED_FIELDS = [
   'networkPolicy',
   'egressDomains',
   'effortLevel',
+  'autoCompactWindow',
   'model',
   'modelfile',
   'modelProvisionStatus',

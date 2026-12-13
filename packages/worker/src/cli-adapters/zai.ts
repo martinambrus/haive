@@ -1,4 +1,5 @@
 import { buildLspMarketplaceCommands } from './_lsp-marketplace.js';
+import { CLAUDE_FAMILY_AUTO_COMPACT } from '@haive/shared';
 import { BaseCliAdapter } from './base-adapter.js';
 import { claudeFamilyOutputTokenEnv } from './model-capabilities.js';
 import { CLAUDE_FAMILY_SKILLS_ENV, claudeFamilyArgs, steeringUserMessageLine } from './steering.js';
@@ -44,6 +45,7 @@ export class ZaiAdapter extends BaseCliAdapter {
   // Default Z.AI host; a custom Z_AI_API_URL/ANTHROPIC_BASE_URL is added per
   // provider via egressDomains.
   override readonly defaultEgressDomains = ['api.z.ai'];
+  override readonly autoCompactWindow = CLAUDE_FAMILY_AUTO_COMPACT;
   override readonly supportsSteering = true;
   override readonly supportsDisableTools = true;
 
@@ -58,6 +60,7 @@ export class ZaiAdapter extends BaseCliAdapter {
     const env = {
       ...CLAUDE_FAMILY_SKILLS_ENV,
       ...claudeFamilyOutputTokenEnv(provider),
+      ...this.autoCompactEnv(provider),
       ...this.mergedEnv(provider, opts),
     };
     const baseUrl = env.Z_AI_API_URL ?? env.ANTHROPIC_BASE_URL ?? ZAI_DEFAULT_BASE_URL;
@@ -77,6 +80,7 @@ export class ZaiAdapter extends BaseCliAdapter {
     });
     const spec: CliCommandSpec = {
       command: this.resolveExecutable(provider),
+      autoCompactLever: this.autoCompactWindow,
       args: this.mergedArgs(provider, invocation.args),
       env,
       cwd: opts.cwd,

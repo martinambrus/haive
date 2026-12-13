@@ -1,4 +1,11 @@
 export * from './catalog.js';
+export {
+  CLAUDE_FAMILY_AUTO_COMPACT,
+  CODEX_AUTO_COMPACT,
+  configArgValue,
+  observedCompactionTokens,
+  type AutoCompactLever,
+} from './auto-compact.js';
 export * from './install-metadata.js';
 export * from './auth-volume.js';
 export * from './auth-banner-parser.js';

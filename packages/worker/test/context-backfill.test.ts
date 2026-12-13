@@ -129,3 +129,15 @@ describe('historical context evidence', () => {
     ).toBe('ambiguous');
   });
 });
+
+it('an operator repair preserves a modern compact-window stamp', () => {
+  const modern = { tokens: 80020, window: 400000, left: 80 };
+  const invocation = inv();
+  invocation.usage = {
+    ...invocation.usage,
+    peakPromptTokens: 80020,
+    contextWindow: 1000000,
+    autoCompactWindow: 400000,
+  };
+  expect(deriveContext(modern, [invocation])).toMatchObject({ kind: 'unchanged', after: modern });
+});

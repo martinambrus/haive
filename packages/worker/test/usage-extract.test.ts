@@ -70,3 +70,15 @@ describe('sumTokenUsage unknown output', () => {
     });
   });
 });
+
+describe('sumTokenUsage explicit auto-compact windows', () => {
+  it('preserves the compact window across sequential substeps', () => {
+    expect(
+      sumTokenUsage(
+        { ...usage(), autoCompactWindow: 600000 },
+        { ...usage(), autoCompactWindow: 400000 },
+      ),
+    ).toMatchObject({ totalTokens: 30, autoCompactWindow: 400000 });
+    expect(sumTokenUsage(usage(), usage())).not.toHaveProperty('autoCompactWindow');
+  });
+});

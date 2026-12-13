@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { normalizeCliArgsArray } from '@haive/shared';
+import { normalizeCliArgsArray, configArgValue, type AutoCompactLever } from '@haive/shared';
 import { omitWorkerOnlyEnv } from '../secrets/provider-secrets.js';
 import type {
   CliAuthMode,
@@ -43,6 +43,7 @@ export abstract class BaseCliAdapter {
    *  CLI has no such knob. Adapters that override this MUST also override
    *  effortEnv() to translate a level into env vars. */
   readonly effortScale: EffortScale | null = null;
+  readonly autoCompactWindow: AutoCompactLever | null = null;
   /** Domains the CLI must reach for its OWN model/auth servers (e.g.
    *  api.anthropic.com). Merged at runtime with the provider's user-added
    *  egressDomains and fed into the egress gateway so the CLI works under
@@ -135,7 +136,13 @@ export abstract class BaseCliAdapter {
     extraEnv: Record<string, string> = {},
   ): Record<string, string> {
     const effort = this.resolveEffortEnv(provider, {});
-    return { ...omitWorkerOnlyEnv(provider.envVars), ...effort, ...secrets, ...extraEnv };
+    return {
+      ...this.autoCompactEnv(provider),
+      ...omitWorkerOnlyEnv(provider.envVars),
+      ...effort,
+      ...secrets,
+      ...extraEnv,
+    };
   }
 
   protected resolveExecutable(provider: CliProviderRecord): string {
@@ -191,6 +198,23 @@ export abstract class BaseCliAdapter {
     const level = this.resolveEffortLevel(provider, opts);
     if (!level) return {};
     return this.effortEnv(level);
+  }
+
+  protected autoCompactEnv(provider: CliProviderRecord): Record<string, string> {
+    const lever = this.autoCompactWindow;
+    return lever?.kind === 'env' && provider.autoCompactWindow != null
+      ? { [lever.name]: String(provider.autoCompactWindow) }
+      : {};
+  }
+
+  protected autoCompactArgs(provider: CliProviderRecord): string[] {
+    const lever = this.autoCompactWindow;
+    if (lever?.kind !== 'config-arg' || provider.autoCompactWindow == null) return [];
+    // mergedArgs puts base flags last. Omit OUR pair when a raw override exists so
+    // raw args still win, without changing precedence for any unrelated CLI flag.
+    if (configArgValue(normalizeCliArgsArray(provider.cliArgs ?? []), lever.key) !== undefined)
+      return [];
+    return ['-c', `${lever.key}=${provider.autoCompactWindow}`];
   }
 
   protected mergedArgs(provider: CliProviderRecord, base: string[]): string[] {

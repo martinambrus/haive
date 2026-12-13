@@ -1,4 +1,5 @@
 import { buildLspMarketplaceCommands } from './_lsp-marketplace.js';
+import { CLAUDE_FAMILY_AUTO_COMPACT } from '@haive/shared';
 import { BaseCliAdapter } from './base-adapter.js';
 import { claudeFamilyOutputTokenEnv } from './model-capabilities.js';
 import { CLAUDE_FAMILY_SKILLS_ENV, claudeFamilyArgs, steeringUserMessageLine } from './steering.js';
@@ -57,6 +58,7 @@ export class MuseAdapter extends BaseCliAdapter {
   readonly rulesFileMode = 'import' as const;
   override readonly effortScale = MUSE_EFFORT_SCALE;
   override readonly defaultEgressDomains = ['api.meta.ai'];
+  override readonly autoCompactWindow = CLAUDE_FAMILY_AUTO_COMPACT;
   override readonly supportsSteering = true;
   override readonly supportsDisableTools = true;
 
@@ -71,6 +73,7 @@ export class MuseAdapter extends BaseCliAdapter {
     const env = {
       ...CLAUDE_FAMILY_SKILLS_ENV,
       ...claudeFamilyOutputTokenEnv(provider),
+      ...this.autoCompactEnv(provider),
       ...this.mergedEnv(provider, opts),
     };
     env.ANTHROPIC_BASE_URL = env.ANTHROPIC_BASE_URL ?? MUSE_DEFAULT_BASE_URL;
@@ -92,6 +95,7 @@ export class MuseAdapter extends BaseCliAdapter {
     });
     const spec: CliCommandSpec = {
       command: this.resolveExecutable(provider),
+      autoCompactLever: this.autoCompactWindow,
       args: this.mergedArgs(provider, invocation.args),
       env,
       cwd: opts.cwd,

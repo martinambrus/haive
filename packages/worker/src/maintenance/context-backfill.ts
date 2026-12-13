@@ -111,6 +111,7 @@ export function deriveContext(before: ContextStamp, invocations: ContextInvocati
     weight: number;
     peak: number | null;
     window: number | null;
+    autoCompactWindow: number | null;
     providerName?: string | null;
   }> = [];
   for (const inv of invocations) {
@@ -128,12 +129,22 @@ export function deriveContext(before: ContextStamp, invocations: ContextInvocati
       (sum, k) => sum + (positive(inv.usage?.[k]) ? (inv.usage![k] as number) : 0),
       0,
     );
+    const modelWindow = positive(inv.usage?.contextWindow)
+      ? inv.usage.contextWindow
+      : replay.window;
+    const compactWindow = positive(inv.usage?.autoCompactWindow)
+      ? inv.usage.autoCompactWindow
+      : null;
     weighted.push({
       id: inv.id,
       weight: peak ?? total,
       peak,
       providerName: inv.providerName,
-      window: positive(inv.usage?.contextWindow) ? inv.usage.contextWindow : replay.window,
+      window:
+        modelWindow !== null && compactWindow !== null
+          ? Math.min(modelWindow, compactWindow)
+          : modelWindow,
+      autoCompactWindow: compactWindow,
     });
   }
   weighted.sort((a, b) => b.weight - a.weight || a.id.localeCompare(b.id));
@@ -154,7 +165,11 @@ export function deriveContext(before: ContextStamp, invocations: ContextInvocati
     )
       return { kind: 'ambiguous', reason: 'historical OpenRouter catalog denominator unavailable' };
     // Missing raw evidence alone does not invalidate an internally consistent modern stamp.
-    const window = selected.window ?? (before.tokens === selected.peak ? before.window : null);
+    const modelWindow = selected.window ?? (before.tokens === selected.peak ? before.window : null);
+    const window =
+      modelWindow !== null && selected.autoCompactWindow !== null
+        ? Math.min(modelWindow, selected.autoCompactWindow)
+        : modelWindow;
     if (!positive(window))
       return { kind: 'ambiguous', reason: 'historical denominator unavailable' };
     after = {

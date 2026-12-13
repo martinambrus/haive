@@ -47,6 +47,7 @@ const metadata: CliProviderCatalogEntry = {
   defaultModel: null,
   supportsModelSelection: false,
   authConfigPaths: [],
+  autoCompactWindow: { kind: 'env', name: 'CLAUDE_CODE_AUTO_COMPACT_WINDOW' },
   effortScale: null,
   versionPinnable: true,
   installSupported: true,

@@ -27,6 +27,8 @@ import {
   taskScratchSubpath,
   type CliRoleDescriptor,
   type CliTokenUsage,
+  type InvocationCompaction,
+  observedCompactionTokens,
 } from '@haive/shared';
 import { RESOURCE_LIMITS, lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { summarizeThroughput, type ThroughputSummary } from '@haive/shared/stats';
@@ -932,6 +934,7 @@ export async function enrichStepsWithCliStats<T extends { id: string }>(
     tokenUsage: TaskTokenUsage | null;
     throughput: ThroughputSummary;
     summaryError: StepSummaryFailure | null;
+    compactedAtTokens: number | null;
   })[]
 > {
   if (steps.length === 0) return [];
@@ -964,6 +967,13 @@ export async function enrichStepsWithCliStats<T extends { id: string }>(
             and ${schema.taskEvents.taskId} = ${schema.cliInvocations.taskId}
             and ${schema.taskEvents.taskStepId} = ${schema.cliInvocations.taskStepId}
             and ${schema.taskEvents.eventType} = 'step.reply_rejected'))::int`,
+      compactions: sql<
+        InvocationCompaction[] | null
+      >`json_agg(${schema.cliInvocations.compaction}) filter (
+        where ${ownInvocation} and ${schema.cliInvocations.mode} <> 'agent_mining'
+        and ${schema.cliInvocations.compaction} is not null
+        and (${tu} ->> 'autoCompactWindow') is null
+      )`,
       inputTokens: sql<number>`coalesce(sum((${tu} ->> 'inputTokens')::numeric), 0)::int`,
       outputTokens: outputTokensSumSql(tu),
       outputUnknownRuns: outputUnknownRunsSql(tu),
@@ -1005,6 +1015,7 @@ export async function enrichStepsWithCliStats<T extends { id: string }>(
       tokenUsage: TaskTokenUsage | null;
       throughput: ThroughputSummary;
       summaryError: StepSummaryFailure | null;
+      compactedAtTokens: number | null;
     }
   >();
   for (const row of rows) {
@@ -1037,6 +1048,7 @@ export async function enrichStepsWithCliStats<T extends { id: string }>(
         (row.runs ?? []).map(([outputTokens, wallMs, apiMs]) => ({ outputTokens, wallMs, apiMs })),
       ),
       summaryError: resolveSummaryFailure(row.latestSummaryRun),
+      compactedAtTokens: observedCompactionTokens(row.compactions),
     });
   }
   return steps.map((s) => {
@@ -1050,6 +1062,7 @@ export async function enrichStepsWithCliStats<T extends { id: string }>(
       tokenUsage: stat?.tokenUsage ?? null,
       throughput: stat?.throughput ?? summarizeThroughput([]),
       summaryError: stat?.summaryError ?? null,
+      compactedAtTokens: stat?.compactedAtTokens ?? null,
     };
   });
 }
