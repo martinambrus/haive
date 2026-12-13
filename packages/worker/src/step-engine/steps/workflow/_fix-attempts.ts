@@ -566,7 +566,16 @@ async function observations(
   const findings = await db
     .select({ id: schema.reviewFindings.reviewerId, path: schema.reviewFindings.path })
     .from(schema.reviewFindings)
-    .where(and(eq(schema.reviewFindings.taskId, taskId), eq(schema.reviewFindings.round, round)));
+    .where(
+      and(
+        eq(schema.reviewFindings.taskId, taskId),
+        eq(schema.reviewFindings.round, round),
+        // Step rows can be reused by START Retry; their old durable findings must not count.
+        startEventId === null
+          ? undefined
+          : sql`${schema.reviewFindings.createdAt} >= (select ${schema.taskEvents.createdAt} from ${schema.taskEvents} where ${schema.taskEvents.id} = ${startEventId})`,
+      ),
+    );
   const steps = await db
     .select({
       stepId: schema.taskSteps.stepId,

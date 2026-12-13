@@ -227,6 +227,48 @@ describe.skipIf(!url)('fix attempt journal', () => {
     ).rejects.toBe(failure);
   });
 
+  it('ignores a previous START finding at the same round, even when the row is reused', async () => {
+    const { ctx } = await seed();
+    await db
+      .insert(schema.taskEvents)
+      .values({ taskId: ctx.taskId, eventType: 'task.running', createdAt: new Date('2026-01-01') });
+    await recordAttempt(ctx, claim);
+    await db.insert(schema.reviewFindings).values({
+      taskId: ctx.taskId,
+      taskStepId: ctx.taskStepId,
+      stepId: '08c-code-review',
+      round: 1,
+      reviewerId: 'peer-reviewer',
+      severity: 'high',
+      issue: 'Old START only',
+      path: 'src/a.ts',
+      fingerprint: randomBytes(32).toString('hex'),
+      createdAt: new Date('2026-01-01'),
+    });
+    await db
+      .insert(schema.taskEvents)
+      .values({ taskId: ctx.taskId, eventType: 'task.running', createdAt: new Date('2026-01-02') });
+    await recordAttempt(ctx, claim);
+    const preview = (await loadAttemptPreview(db, ctx.taskId))[0]?.score;
+    expect(preview?.targets[0]?.result).toBe('not_checked');
+    expect(preview?.unpredicted).toEqual([]);
+    await db.insert(schema.reviewFindings).values({
+      taskId: ctx.taskId,
+      taskStepId: ctx.taskStepId,
+      stepId: '08c-code-review',
+      round: 1,
+      reviewerId: 'peer-reviewer',
+      severity: 'high',
+      issue: 'Current START finding',
+      path: 'src/a.ts',
+      fingerprint: randomBytes(32).toString('hex'),
+      createdAt: new Date('2026-01-03'),
+    });
+    expect((await loadAttemptPreview(db, ctx.taskId))[0]?.score?.targets[0]?.result).toBe(
+      're_raised',
+    );
+  });
+
   it('bounds loaded attempts while retaining their newest complete scores', async () => {
     const { ctx } = await seed();
     await recordAttempt(ctx, claim);
