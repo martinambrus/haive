@@ -47,6 +47,8 @@ interface CaptureMeta {
   round: number;
   pass: number;
   workspace: string | null;
+  /** Existing P6 repair sites remain capturable without P1's fork point. */
+  repairPass?: boolean;
   worktreeRel?: string;
   epoch?: number | null;
 }
@@ -412,6 +414,7 @@ export async function beginFixTestCapture(
   meta: CaptureMeta,
   options: CaptureOptions = {},
 ): Promise<void> {
+  if (await stored(db, meta.taskId, meta.invocationId, FIX_TEST_BEFORE)) return;
   let tamperForkPoint: string | null = null;
   try {
     const setup = await loadPreviousStepOutput(db, meta.taskId, '01-worktree-setup');
@@ -420,7 +423,7 @@ export async function beginFixTestCapture(
   } catch (err) {
     logger.warn({ err }, 'check tamper fork point unavailable (non-fatal)');
   }
-  if (!tamperForkPoint) return;
+  if (!tamperForkPoint && meta.repairPass === false) return;
   await closeTerminalCaptures(db, meta.taskId, meta.invocationId);
   if (await stored(db, meta.taskId, meta.invocationId, FIX_TEST_BEFORE)) return;
   const image = await capture(db, meta, options);
@@ -460,7 +463,6 @@ export async function finishFixTestCapture(
   const before = await stored(db, run.taskId, invocationId, FIX_TEST_BEFORE);
   if (!before || (await stored(db, run.taskId, invocationId, FIX_TEST_AFTER))) return;
   const ref = before.payload as unknown as Reference;
-  if (!ref.tamperForkPoint) return;
   const task = await db.query.tasks.findFirst({ where: eq(schema.tasks.id, run.taskId) });
   const agentRun =
     run.mode === 'dag_parallel'
@@ -501,7 +503,7 @@ export async function finishFixTestCapture(
     omitted: 0,
   };
   const interruptedPass = run.exitCode == null || [-1, 137, 124].includes(run.exitCode);
-  if (!interruptedPass && TAMPER_OBSERVE_ENABLED) {
+  if (!interruptedPass && TAMPER_OBSERVE_ENABLED && ref.tamperForkPoint) {
     try {
       tamper = await scanCheckTamper(
         meta.workspace,

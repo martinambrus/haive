@@ -1,3 +1,11 @@
+const observeSwitch = vi.hoisted(() => ({ enabled: true }));
+vi.mock('../src/step-engine/steps/workflow/_check-tamper.js', async (original) => ({
+  ...(await original<object>()),
+  get TAMPER_OBSERVE_ENABLED() {
+    return observeSwitch.enabled;
+  },
+}));
+import * as forkPoints from '../src/orchestrator/fork-point-personas.js';
 import {
   CHECK_TAMPER_EVENT,
   loadTamperHistory,
@@ -195,7 +203,7 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
   };
 
   it('D4: a task without a fork point writes no images, events or blobs', async () => {
-    const meta = await seed(false);
+    const meta = { ...(await seed(false)), repairPass: false };
     const capture = vi.fn(captureTestImage);
     await beginFixTestCapture(db, meta, { capture });
     await end(meta.invocationId);
@@ -207,6 +215,84 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
     expect(
       await db.query.fixTestBlobs.findMany({ where: eq(schema.fixTestBlobs.taskId, meta.taskId) }),
     ).toEqual([]);
+  });
+
+  it.each([true, false])('R2 repair survives failed merge-base (observe=%s)', async (enabled) => {
+    observeSwitch.enabled = enabled;
+    const resolver = vi.spyOn(forkPoints, 'resolveForkPoint').mockResolvedValue(null);
+    try {
+      const meta = await seed();
+      await beginFixTestCapture(db, meta);
+      await end(meta.invocationId);
+      await finishFixTestCapture(db, meta.invocationId);
+      const events = await db.query.taskEvents.findMany({
+        where: eq(schema.taskEvents.taskId, meta.taskId),
+      });
+      expect(events.filter((e) => e.eventType === FIX_TEST_BEFORE)).toHaveLength(1);
+      expect(events.find((e) => e.eventType === FIX_TEST_BEFORE)!.payload).toMatchObject({
+        tamperForkPoint: null,
+      });
+      expect(events.filter((e) => e.eventType === FIX_TEST_AFTER)).toHaveLength(1);
+      expect(await loadFixTestRecords(db, meta.taskId)).toMatchObject([{ state: 'captured' }]);
+    } finally {
+      resolver.mockRestore();
+      observeSwitch.enabled = true;
+    }
+  });
+  it.each([true, false])(
+    'R2 null workspace retains unavailable repair evidence (observe=%s)',
+    async (enabled) => {
+      observeSwitch.enabled = enabled;
+      try {
+        const meta = await seed(false);
+        await db
+          .update(schema.tasks)
+          .set({ worktreePath: null })
+          .where(eq(schema.tasks.id, meta.taskId));
+        await beginFixTestCapture(db, { ...meta, workspace: null });
+        await end(meta.invocationId);
+        await finishFixTestCapture(db, meta.invocationId);
+        const events = await db.query.taskEvents.findMany({
+          where: eq(schema.taskEvents.taskId, meta.taskId),
+        });
+        expect(
+          events.filter((e) => e.eventType === FIX_TEST_BEFORE || e.eventType === FIX_TEST_AFTER),
+        ).toHaveLength(2);
+        expect(await loadFixTestRecords(db, meta.taskId)).toMatchObject([
+          { state: 'not captured' },
+        ]);
+      } finally {
+        observeSwitch.enabled = true;
+      }
+    },
+  );
+  it('R2 legacy BEFORE without tamperForkPoint still settles after deploy', async () => {
+    const meta = await seed();
+    await beginFixTestCapture(db, meta);
+    await db.execute(
+      sql`update task_events set payload = payload - 'tamperForkPoint' where task_id = ${meta.taskId} and event_type = ${FIX_TEST_BEFORE}`,
+    );
+    await end(meta.invocationId);
+    await finishFixTestCapture(db, meta.invocationId);
+    expect(
+      await db.query.taskEvents.findMany({
+        where: and(
+          eq(schema.taskEvents.taskId, meta.taskId),
+          eq(schema.taskEvents.eventType, FIX_TEST_AFTER),
+        ),
+      }),
+    ).toHaveLength(1);
+  });
+  it('R2 idempotent begin never resolves the fork point again', async () => {
+    const meta = await seed();
+    await beginFixTestCapture(db, meta);
+    const resolver = vi.spyOn(forkPoints, 'resolveForkPoint');
+    try {
+      await beginFixTestCapture(db, meta);
+      expect(resolver).not.toHaveBeenCalled();
+    } finally {
+      resolver.mockRestore();
+    }
   });
 
   it('D10: refused finish leaves the tamper journal untouched', async () => {

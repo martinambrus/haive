@@ -1459,12 +1459,11 @@ async function resolveLlmPhase(
       stepDef.editsCodeOrTests === true ||
       stepDef.fixConsumer !== undefined;
     const repairPass =
-      !TAMPER_OBSERVE_ENABLED &&
-      ((stepDef.metadata.id === '07-phase-2-implement' &&
+      (stepDef.metadata.id === '07-phase-2-implement' &&
         !!(detected as { fixContext?: unknown } | null)?.fixContext) ||
-        (stepDef.metadata.id === '08b-test-management' && upcomingIteration > 0) ||
-        (stepDef.metadata.id === '07b-phase-4-validate' && role === 'fixer') ||
-        (stepDef.fixConsumer !== undefined && (await isPinnedFixRepair(ctx, stepDef))));
+      (stepDef.metadata.id === '08b-test-management' && upcomingIteration > 0) ||
+      (stepDef.metadata.id === '07b-phase-4-validate' && role === 'fixer') ||
+      (stepDef.fixConsumer !== undefined && (await isPinnedFixRepair(ctx, stepDef)));
     if (TAMPER_OBSERVE_ENABLED ? writingPass : repairPass)
       await beginFixTestCapture(db, {
         invocationId: invRow.id,
@@ -1473,6 +1472,7 @@ async function resolveLlmPhase(
         stepId: stepDef.metadata.id,
         round: current.round,
         pass: upcomingIteration,
+        repairPass,
         epoch: ctx.epoch,
         workspace: await resolveInvocationWorkerTree(db, params.taskId, worktreeRel),
         worktreeRel,
@@ -1749,6 +1749,7 @@ async function resolveAiFixPhase(
         stepId: stepDef.metadata.id,
         round: current.round,
         pass: stepIterationsAsRecords(current).length,
+        repairPass: false,
         epoch: ctx.epoch,
         workspace: await resolveInvocationWorkerTree(db, params.taskId),
       });
@@ -3355,6 +3356,7 @@ async function dispatchMiningAgents(
           stepId: stepDef.metadata.id,
           round: current.round,
           pass: current.rerunGeneration,
+          repairPass: stepDef.metadata.id === INSIGHT_STEP && !classifier,
           epoch: ctx.epoch,
           workspace: await resolveInvocationWorkerTree(db, params.taskId),
         });

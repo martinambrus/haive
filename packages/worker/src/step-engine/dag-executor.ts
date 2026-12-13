@@ -926,6 +926,7 @@ async function dispatchMergeFixAgent(
         stepId: stepDef.metadata.id,
         round: current.round,
         pass: 0,
+        repairPass: false,
         epoch: params.epoch,
         workspace: integration.path,
       });
@@ -3413,6 +3414,7 @@ export async function resolveDagPhase(
               stepId: stepDef.metadata.id,
               round: current.round,
               pass: 0,
+              repairPass: false,
               epoch: ctx.epoch,
               workspace: issue.worktreePath,
             });
