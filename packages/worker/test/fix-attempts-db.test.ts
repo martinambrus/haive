@@ -604,6 +604,75 @@ describe.skipIf(!url)('fix attempt journal', () => {
       (await loadAttemptPreview(db, ctx.taskId))[0]!.score!.targets.map((t) => t.result),
     ).toEqual(['not_checked', 'not_re_raised']);
   });
+  const auditRound = async (taskId: string, rawOutput: string) => {
+    const [audit] = await db
+      .insert(schema.taskSteps)
+      .values({
+        taskId,
+        stepId: '08c2-code-audit',
+        stepIndex: 9,
+        title: 'Audit',
+        round: 1,
+        status: 'done',
+        output: {},
+      })
+      .returning();
+    await db.insert(schema.cliInvocations).values({
+      taskId,
+      taskStepId: audit!.id,
+      mode: 'cli',
+      prompt: 'fixture',
+      rawOutput,
+      endedAt: new Date(),
+    });
+  };
+  const auditClaim = {
+    fix_attempt: {
+      ...claim.fix_attempt,
+      targets: [{ kind: 'reviewer', id: 'code-auditor', path: 'src/a.ts' }],
+    },
+  };
+  it('reads the audit report the audit itself selects, not a quoted JSON object before it', async () => {
+    const { ctx } = await seed();
+    await recordAttempt(ctx, auditClaim);
+    await auditRound(
+      ctx.taskId,
+      'Quoted fixture:\n```json\n{"findings":[]}\n```\nReport:\n```json\n' +
+        JSON.stringify({ findings: [{ severity: 'medium', path: 'src/a.ts', issue: 'x' }] }) +
+        '\n```',
+    );
+    expect(
+      (await loadAttemptPreview(db, ctx.taskId))[0]!.score!.targets.map((t) => t.result),
+    ).toEqual(['re_raised']);
+  });
+  it('counts a valid empty audit report after quoted non-report JSON as a completed check', async () => {
+    const { ctx } = await seed();
+    await recordAttempt(ctx, auditClaim);
+    await auditRound(
+      ctx.taskId,
+      'package.json:\n```json\n{"name":"fixture"}\n```\nReport:\n```json\n{"findings":[]}\n```',
+    );
+    expect(
+      (await loadAttemptPreview(db, ctx.taskId))[0]!.score!.targets.map((t) => t.result),
+    ).toEqual(['not_re_raised']);
+  });
+  it('finalizes the requested DAG issue even when 100 newer attempts exist', async () => {
+    const { ctx } = await seed();
+    const slow = 'c0d0e000-0000-4000-8000-0000000000aa';
+    const busy = 'c0d0e000-0000-4000-8000-0000000000bb';
+    await recordAttempt(ctx, claim, { issueId: slow, iteration: 1 });
+    for (let i = 1; i <= 100; i++) await recordAttempt(ctx, claim, { issueId: busy, iteration: i });
+    await withAttemptOwner(ctx, (tx) =>
+      finalizeAttempts(tx, ctx.taskId, 1, undefined, {
+        issueId: slow,
+        iteration: 1,
+        observations: { raised: [], completed: [], returningChecks: [] },
+      }),
+    );
+    const scored = await loadAttempts(db, ctx.taskId, { preferredIssueId: slow, limit: 1 });
+    expect(scored[0]).toMatchObject({ issueId: slow, iteration: 1 });
+    expect(scored[0]!.score).toBeDefined();
+  });
   it('refuses writes by an overtaken generation, epoch or stopped owner', async () => {
     const { ctx } = await seed();
     await expect(recordAttempt({ ...ctx, rerunGeneration: 99 }, claim)).rejects.toThrow('reset');

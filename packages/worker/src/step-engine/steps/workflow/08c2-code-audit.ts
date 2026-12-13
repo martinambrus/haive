@@ -78,24 +78,27 @@ const AUDIT_RULES = [
 const AUDIT_KEYS = ['findings'] as const;
 
 export function parseCodeAuditFindings(raw: unknown): AuditFinding[] {
-  return (
-    parseAgentJson(raw, (candidate) => {
-      if (!hasAnyKey(candidate, AUDIT_KEYS)) return null;
-      const findings = candidate.findings;
-      if (!Array.isArray(findings)) return null;
-      return findings
-        .filter((f): f is Record<string, unknown> => typeof f === 'object' && f !== null)
-        .map((f) => ({
-          // Advisory step: an unrecognised severity lands on medium, never on the
-          // blocking tier.
-          severity: coerceReviewSeverity(f.severity, 'medium'),
-          path: typeof f.path === 'string' ? f.path : undefined,
-          lines: typeof f.lines === 'string' ? f.lines : undefined,
-          issue: typeof f.issue === 'string' ? f.issue : undefined,
-          fix: typeof f.fix === 'string' ? f.fix : undefined,
-        }));
-    }) ?? []
-  );
+  return parseCodeAuditReport(raw) ?? [];
+}
+
+/** The validated report, or null when no candidate is a findings report (unreadable). */
+export function parseCodeAuditReport(raw: unknown): AuditFinding[] | null {
+  return parseAgentJson(raw, (candidate) => {
+    if (!hasAnyKey(candidate, AUDIT_KEYS)) return null;
+    const findings = candidate.findings;
+    if (!Array.isArray(findings)) return null;
+    return findings
+      .filter((f): f is Record<string, unknown> => typeof f === 'object' && f !== null)
+      .map((f) => ({
+        // Advisory step: an unrecognised severity lands on medium, never on the
+        // blocking tier.
+        severity: coerceReviewSeverity(f.severity, 'medium'),
+        path: typeof f.path === 'string' ? f.path : undefined,
+        lines: typeof f.lines === 'string' ? f.lines : undefined,
+        issue: typeof f.issue === 'string' ? f.issue : undefined,
+        fix: typeof f.fix === 'string' ? f.fix : undefined,
+      }));
+  });
 }
 
 export const codeAuditStep: StepDefinition<CodeAuditDetect, CodeAuditApply> = {

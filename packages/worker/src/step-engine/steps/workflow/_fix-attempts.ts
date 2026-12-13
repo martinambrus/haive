@@ -653,9 +653,9 @@ async function observations(
           readable = parsed !== null;
           reported = parsed ?? [];
         } else if (m.stepId === '08c2-code-audit') {
-          const parsed = object(typeof raw === 'string' ? parseJsonLoose(raw) : raw).findings;
-          readable = Array.isArray(parsed);
-          reported = Array.isArray(parsed) ? parsed : [];
+          const parsed = (await import('./08c2-code-audit.js')).parseCodeAuditReport(raw);
+          readable = parsed !== null;
+          reported = parsed ?? [];
         }
       }
       const raised: Target[] = reported.map((f) => {
@@ -725,7 +725,9 @@ export async function finalizeAttempts(
   returningCheck?: string,
   dag?: { issueId: string; iteration: number; observations: Observations },
 ): Promise<void> {
-  const attempts = (await loadAttempts(db, taskId)).filter(
+  const attempts = (
+    await loadAttempts(db, taskId, dag ? { preferredIssueId: dag.issueId } : {})
+  ).filter(
     (a) =>
       !a.score &&
       (dag
