@@ -1262,7 +1262,7 @@ status: open · kind: perf · found: SIM-P1 fix round 1 driver (2026-12-13) · p
 
 `GET /tasks/:id/events` (`api/src/routes/tasks/index.ts` ~:2107-2142) with no `?type=` selects every event of the task with no limit, and the Activity tab asks for everything, then hides the telemetry types in the browser (`web/src/lib/activity-events.ts`). Each observe-only journal adds weight (`guidance.injected`, verification stamps, `fix_loop.attempt`/`attempt_scored`, insight journals). PRE-EXISTING. Fix direction: the route excludes the hidden types unless asked for by `?type=` (one shared list with the web filter), and pages by `createdAt`.
 
-### T821 · FNF[SIM-P1] · fix attempts: leftovers after reviews 2-4 (+9)
+### T821 · FNF[SIM-P1] · fix attempts: leftovers after reviews 2-4 (+10)
 
 status: open · kind: fix · found: SIM-P1 review 2 (2026-12-13) · priority: P4
 
@@ -1277,6 +1277,7 @@ In `worker/src/step-engine/steps/workflow/_fix-attempts.ts` unless named:
 7. Stored `fix_loop.attempt_scored` payloads keep every unpredicted raised target uncapped (`finalizeAttempts`); only the prompt and gate row are bounded. PRE-EXISTING.
 8. `ATTEMPT_INSTRUCTION` never says an empty reviewer path means whole-reviewer. Nit.
 9. A claim path that normalises to `''` (`./`) becomes a whole-reviewer target (safe direction). Nit.
+10. The 07b "capped" rule (`listed < total`, no `truncated`) is hand-copied in three readers: `check-result-output.ts` ~:39 and ~:103, gate 2 `09-gate-2-verify-approval.ts` ~:628, `_fix-attempts.ts` `completedTargets` ~:166-174 (PR #1435 f62ef59d2); share one helper. No unit row covers 07b with `scanFailed` alone or a coverage with only `total`. From PR #1435 review 7.
 
 ### T820 · Translator call-budget form: offer only the decisions that can work
 
