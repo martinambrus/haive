@@ -269,6 +269,29 @@ describe.skipIf(!url)('fix attempt journal', () => {
     );
   });
 
+  it('keeps cause allocation task-wide but resolves citations only within the current START', async () => {
+    const { ctx } = await seed();
+    await db
+      .insert(schema.taskEvents)
+      .values({ taskId: ctx.taskId, eventType: 'task.running', createdAt: new Date('2026-01-01') });
+    await recordAttempt(ctx, claim);
+    await db
+      .insert(schema.taskEvents)
+      .values({ taskId: ctx.taskId, eventType: 'task.running', createdAt: new Date('2026-01-02') });
+    await recordAttempt(ctx, { fix_attempt: { ...claim.fix_attempt, rootCause: 'R1' } });
+    expect(await loadAttempts(db, ctx.taskId)).toMatchObject([
+      { state: 'stated', rootCause: 'R1', rootCauseId: null },
+    ]);
+    await recordAttempt({ ...ctx, round: 2 }, claim);
+    await recordAttempt(
+      { ...ctx, round: 3 },
+      { fix_attempt: { ...claim.fix_attempt, rootCause: 'R2' } },
+    );
+    expect(
+      (await loadAttempts(db, ctx.taskId)).filter((a) => a.round > 1).map((a) => a.rootCauseId),
+    ).toEqual(['R2', 'R2']);
+  });
+
   it('bounds loaded attempts while retaining their newest complete scores', async () => {
     const { ctx } = await seed();
     await recordAttempt(ctx, claim);

@@ -508,13 +508,13 @@ export async function recordAttempt(
       reply,
       [ctx.workspacePath, ctx.sandboxWorkdir].filter((p): p is string => typeof p === 'string'),
     );
-    // Causes are task-wide even though prompts and scores are START-scoped. Read only
-    // allocation metadata rather than loading old claims or their diagnosis/prose.
+    // Allocation is task-wide; citations resolve only within the START shown in the prompt.
+    // Read allocation metadata without loading earlier claims or their diagnosis/prose.
     const cited = /^R\d+\b/i.exec(claim.rootCause)?.[0].toUpperCase() ?? null;
     const [causes] = await tx
       .select({
         max: sql<number>`coalesce(max(case when ${schema.taskEvents.payload}->>'rootCauseId' ~ '^R[0-9]+$' then substring(${schema.taskEvents.payload}->>'rootCauseId' from 2)::integer end), 0)`,
-        known: sql<boolean>`coalesce(bool_or(${schema.taskEvents.payload}->>'rootCauseId' = ${cited}), false)`,
+        known: sql<boolean>`coalesce(bool_or(${schema.taskEvents.payload}->>'rootCauseId' = ${cited} and ${schema.taskEvents.payload}->>'startEventId' IS NOT DISTINCT FROM ${startEventId}::text), false)`,
       })
       .from(schema.taskEvents)
       .where(
