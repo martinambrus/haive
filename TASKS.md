@@ -1229,6 +1229,18 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T825 · FNF[VL-P1] · check-tamper observation: leftovers after P1 (+7)
+
+status: open, after VL-P1 lands · kind: fnf · found: VL-P1 reviews 2-3 (2026-12-14) · priority: P4
+
+1. `wouldRequireAcceptance` ignores a pass's omitted flags, and sibling DAG worktrees share high-water identities for the same path and marker (`_check-tamper.ts` ~:408). Matters only for enforce (plan D5). REGRESSION (P1-added).
+2. On mode, P6's taint and `protectedChanged` logic sees P1's wider path class (`_fix-test-store.ts` ~:536), so a masked P1-added path stops later content retention for the whole task. Accepted in fix round 2; REGRESSION, rare.
+3. Not in the framework tables: Pest `->skip()` / `->todo()`, PHP attributes, `pytest.importorskip`. Coverage (P1-added).
+4. The TestNG `@Test(... enabled = false ...)` pattern (`_check-tamper.ts` ~:126) can backtrack on many unclosed `@Test(`; `Math.max(-1, ...old.map(...))` (~:266) spreads one argument per match. Theoretical (P1-added).
+5. `step-runner.ts` ~:880 still lists three physical step ids beside the capability test. PRE-EXISTING.
+6. `merge-resolver.ts` LLM merges are not captured by P6 or P1. PRE-EXISTING.
+7. Activity hides P1 and P2 events but shows P6's (`activity-events.ts` ~:7-15); decide one rule. PRE-EXISTING.
+
 ### T824 · design · Auto-compact window: grok's percentage setting and antigravity's later override
 
 status: open, needs an owner decision for grok · kind: design · found: auto-compact plan step 5 (2026-12-14) · priority: P4
