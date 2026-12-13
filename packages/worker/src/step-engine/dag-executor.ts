@@ -86,6 +86,7 @@ import {
 import {
   appendStepWarning,
   assertOwnsStep,
+  StepSupersededError,
   insertOwnedRun,
   updateOwnedStep,
 } from './step-ownership.js';
@@ -915,16 +916,21 @@ async function dispatchMergeFixAgent(
     throw err;
   }
   await onInserted(invId);
-  await beginFixTestCapture(db, {
-    invocationId: invId,
-    taskId: params.taskId,
-    taskStepId: current.id,
-    stepId: stepDef.metadata.id,
-    round: current.round,
-    pass: 0,
-    epoch: params.epoch,
-    workspace: integration.path,
-  });
+  try {
+    await beginFixTestCapture(db, {
+      invocationId: invId,
+      taskId: params.taskId,
+      taskStepId: current.id,
+      stepId: stepDef.metadata.id,
+      round: current.round,
+      pass: 0,
+      epoch: params.epoch,
+      workspace: integration.path,
+    });
+  } catch (err) {
+    if (err instanceof StepSupersededError) throw err;
+    logger.warn({ err, invocationId: invId }, 'test capture unavailable; dispatch continues');
+  }
   await enqueueReservedInvocation(db, deps, {
     invocationId: invId,
     taskId: params.taskId,
@@ -3396,16 +3402,24 @@ export async function resolveDagPhase(
             .where(eq(schema.cliInvocations.id, invId));
           continue;
         }
-        await beginFixTestCapture(db, {
-          invocationId: invId,
-          taskId: ctx.taskId,
-          taskStepId: current.id,
-          stepId: stepDef.metadata.id,
-          round: current.round,
-          pass: 0,
-          epoch: ctx.epoch,
-          workspace: issue.worktreePath,
-        });
+        try {
+          await beginFixTestCapture(db, {
+            invocationId: invId,
+            taskId: ctx.taskId,
+            taskStepId: current.id,
+            stepId: stepDef.metadata.id,
+            round: current.round,
+            pass: 0,
+            epoch: ctx.epoch,
+            workspace: issue.worktreePath,
+          });
+        } catch (err) {
+          if (err instanceof StepSupersededError) throw err;
+          ctx.logger.warn(
+            { err, invocationId: invId },
+            'test capture unavailable; dispatch continues',
+          );
+        }
         await deps.enqueueCliInvocation({
           invocationId: invId,
           taskId: ctx.taskId,

@@ -1732,16 +1732,24 @@ async function resolveAiFixPhase(
     );
     return { resolved: false, result: { status: 'waiting_cli', row: current } };
   }
-  await beginFixTestCapture(db, {
-    invocationId: invRow.id,
-    taskId: params.taskId,
-    taskStepId: current.id,
-    stepId: stepDef.metadata.id,
-    round: current.round,
-    pass: stepIterationsAsRecords(current).length,
-    epoch: ctx.epoch,
-    workspace: await resolveInvocationWorkerTree(db, params.taskId),
-  });
+  try {
+    await beginFixTestCapture(db, {
+      invocationId: invRow.id,
+      taskId: params.taskId,
+      taskStepId: current.id,
+      stepId: stepDef.metadata.id,
+      round: current.round,
+      pass: stepIterationsAsRecords(current).length,
+      epoch: ctx.epoch,
+      workspace: await resolveInvocationWorkerTree(db, params.taskId),
+    });
+  } catch (err) {
+    if (err instanceof StepSupersededError) throw err;
+    ctx.logger.warn(
+      { err, invocationId: invRow.id },
+      'test capture unavailable; dispatch continues',
+    );
+  }
   await enqueueReservedInvocation(db, params.deps, {
     invocationId: invRow.id,
     taskId: params.taskId,

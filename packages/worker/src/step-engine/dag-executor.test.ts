@@ -1694,94 +1694,99 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
     });
   });
 
-  it('auto-resolve dispatch saves fixInvocationId before the enqueue that can fail', async () => {
-    const integrationDir = await setupConflictedIntegration();
-    try {
-      const h = makeDagMergeWaitDb({
-        invocation: undefined,
-        integrationDir,
-        autoResolveConflicts: true,
-      });
-      vi.mocked(resolveTaskDispatch).mockImplementationOnce(
-        async () =>
-          ({
-            mode: 'cli',
-            providerId: 'p1',
-            providerName: 'p1',
-            adapter: null,
-            provider: null,
-            invocation: { kind: 'cli', spec: {} },
-            effectivePrompt: undefined,
-            effort: null,
-            reason: 'test stub',
-          }) as never,
-      );
-      const ctx = {
-        taskId: 'task1',
-        userId: 'user1',
-        repoPath: integrationDir,
-        sandboxWorkdir: integrationDir,
-        logger: logger.child({ test: 'dag-merge-dispatch' }),
-        emitProgress: async () => {},
-      } as unknown as StepContext;
-      const params = {
-        userId: 'user1',
-        taskId: 'task1',
-        cliProviderId: null,
-        ignoreSavedStepClis: false,
-        providers: [{ id: 'p1', enabled: true }],
-        deps: {
-          enqueueCliInvocation: async () => {
-            throw new Error('queue unavailable');
+  it.each([false, true])(
+    'auto-resolve dispatch saves fixInvocationId before enqueue (capture error=%s)',
+    async (captureError) => {
+      if (captureError)
+        vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new Error('capture DB unavailable'));
+      const integrationDir = await setupConflictedIntegration();
+      try {
+        const h = makeDagMergeWaitDb({
+          invocation: undefined,
+          integrationDir,
+          autoResolveConflicts: true,
+        });
+        vi.mocked(resolveTaskDispatch).mockImplementationOnce(
+          async () =>
+            ({
+              mode: 'cli',
+              providerId: 'p1',
+              providerName: 'p1',
+              adapter: null,
+              provider: null,
+              invocation: { kind: 'cli', spec: {} },
+              effectivePrompt: undefined,
+              effort: null,
+              reason: 'test stub',
+            }) as never,
+        );
+        const ctx = {
+          taskId: 'task1',
+          userId: 'user1',
+          repoPath: integrationDir,
+          sandboxWorkdir: integrationDir,
+          logger: logger.child({ test: 'dag-merge-dispatch' }),
+          emitProgress: async () => {},
+        } as unknown as StepContext;
+        const params = {
+          userId: 'user1',
+          taskId: 'task1',
+          cliProviderId: null,
+          ignoreSavedStepClis: false,
+          providers: [{ id: 'p1', enabled: true }],
+          deps: {
+            enqueueCliInvocation: async () => {
+              throw new Error('queue unavailable');
+            },
           },
-        },
-      };
-      await expect(
-        resolveDagPhase(
+        };
+        await expect(
+          resolveDagPhase(
+            h.db as never,
+            dagExecuteStep as never,
+            { id: 'step1', status: 'running', round: 0 } as never,
+            ctx,
+            params as never,
+          ),
+        ).rejects.toThrow('queue unavailable');
+        const state = h.getLevelMergeState() as {
+          fixInvocationId: string | null;
+          activeConflict: string | null;
+        };
+        expect(state.fixInvocationId).toBe('fix-inv-1');
+        expect(state.activeConflict).toBe('ISSUE-1');
+        expect(h.invocationRows).toHaveLength(1);
+        expect(h.invocationRows[0]!.supersededAt).toBeInstanceOf(Date);
+        // Recovery retains the saved id and ingests the actual released reservation.
+        const released = h.invocationRows[0]!;
+        vi.spyOn(h.db.query.cliInvocations, 'findFirst').mockResolvedValue(released as never);
+        vi.mocked(resolveTaskDispatch).mockResolvedValueOnce({
+          mode: 'cli',
+          providerId: 'p1',
+          invocation: { kind: 'cli', spec: {} },
+        } as never);
+        const recovered = await resolveDagPhase(
           h.db as never,
           dagExecuteStep as never,
           { id: 'step1', status: 'running', round: 0 } as never,
           ctx,
-          params as never,
-        ),
-      ).rejects.toThrow('queue unavailable');
-      const state = h.getLevelMergeState() as {
-        fixInvocationId: string | null;
-        activeConflict: string | null;
-      };
-      expect(state.fixInvocationId).toBe('fix-inv-1');
-      expect(state.activeConflict).toBe('ISSUE-1');
-      expect(h.invocationRows).toHaveLength(1);
-      expect(h.invocationRows[0]!.supersededAt).toBeInstanceOf(Date);
-      // Recovery retains the saved id and ingests the actual released reservation.
-      const released = h.invocationRows[0]!;
-      vi.spyOn(h.db.query.cliInvocations, 'findFirst').mockResolvedValue(released as never);
-      vi.mocked(resolveTaskDispatch).mockResolvedValueOnce({
-        mode: 'cli',
-        providerId: 'p1',
-        invocation: { kind: 'cli', spec: {} },
-      } as never);
-      const recovered = await resolveDagPhase(
-        h.db as never,
-        dagExecuteStep as never,
-        { id: 'step1', status: 'running', round: 0 } as never,
-        ctx,
-        { ...params, deps: { enqueueCliInvocation: async () => {} } } as never,
-      );
-      expect(recovered.resolved).toBe(false);
-      if (!recovered.resolved) expect(recovered.result.status).toBe('waiting_cli');
-      expect(released.consumedAt).toBeInstanceOf(Date);
-      expect(h.invocationRows).toHaveLength(2);
-      expect(h.invocationRows[1]!.supersededAt).toBeNull();
-      expect(
-        (h.getLevelMergeState() as { conflictRetries: Record<string, number> }).conflictRetries[
-          'ISSUE-1'
-        ],
-      ).toBe(1);
-    } finally {
-      await rm(integrationDir, { recursive: true, force: true });
-    }
-  });
+          { ...params, deps: { enqueueCliInvocation: async () => {} } } as never,
+        );
+        expect(recovered.resolved).toBe(false);
+        if (!recovered.resolved) expect(recovered.result.status).toBe('waiting_cli');
+        expect(released.consumedAt).toBeInstanceOf(Date);
+        expect(h.invocationRows).toHaveLength(2);
+        expect(h.invocationRows[1]!.supersededAt).toBeNull();
+        expect(
+          (h.getLevelMergeState() as { conflictRetries: Record<string, number> }).conflictRetries[
+            'ISSUE-1'
+          ],
+        ).toBe(1);
+      } finally {
+        await rm(integrationDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('a fix run that started and was superseded: aborts, dispatches again under auto-resolve, conflict counter unchanged net', async () => {
     const integrationDir = await setupConflictedIntegration();
@@ -4507,17 +4512,22 @@ describe('every DAG ownership check stops a pass whose row a Retry took', () => 
       expect(h.getStepStatus()).toBe('failed');
     });
 
-    it('captures the first DAG coder before enqueue and still parks on the coder it sent', async () => {
-      vi.mocked(beginFixTestCapture).mockClear();
-      const { h, outcome, enqueued } = await dispatchLevel(workingDispatchPlan);
-      expect(enqueued, 'the coder went out').toHaveLength(1);
-      expect(beginFixTestCapture).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ stepId: '06c-dag-execute', pass: 0 }),
-      );
-      expect(outcome).toMatchObject({ resolved: false, result: { status: 'waiting_cli' } });
-      expect(h.getStepStatus()).toBe('waiting_cli');
-    });
+    it.each([false, true])(
+      'captures first DAG coder and enqueues even with capture error=%s',
+      async (captureError) => {
+        if (captureError)
+          vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new Error('capture DB unavailable'));
+        vi.mocked(beginFixTestCapture).mockClear();
+        const { h, outcome, enqueued } = await dispatchLevel(workingDispatchPlan);
+        expect(enqueued, 'the coder went out').toHaveLength(1);
+        expect(beginFixTestCapture).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ stepId: '06c-dag-execute', pass: 0 }),
+        );
+        expect(outcome).toMatchObject({ resolved: false, result: { status: 'waiting_cli' } });
+        expect(h.getStepStatus()).toBe('waiting_cli');
+      },
+    );
   });
 });
 
