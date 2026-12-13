@@ -2,13 +2,13 @@
 import { act, render, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { projectStepPorts } from '@haive/shared/step-ports';
-import type { Node, NodeChange } from '@xyflow/react';
+import { NodeChangeset, type Node } from '@xyflow/react';
 const h = vi.hoisted(() => ({
   post: vi.fn(),
   edges: [] as { source: string; target: string }[],
   props: {} as {
     nodes: Node[];
-    onNodesChange?: (changes: NodeChange[]) => void;
+    onNodesChange?: (changes: NodeChangeset) => void;
     onConnect: (connection: import('@xyflow/react').Connection) => void;
     onNodeDragStop: (event: unknown, node: Node) => void;
   },
@@ -53,9 +53,11 @@ it.each(['refused', 'legal'])(
     const instance = view.getByTestId('flow-instance');
     const first = h.props.nodes[0]!;
     act(() =>
-      h.props.onNodesChange?.([
-        { type: 'position', id: first.id, position: { x: 40, y: 300 }, dragging: true },
-      ]),
+      h.props.onNodesChange?.(
+        new NodeChangeset([
+          { type: 'position', id: first.id, position: { x: 40, y: 300 }, dragging: true },
+        ]),
+      ),
     );
     expect(h.props.nodes[0]!.position).toEqual({ x: 40, y: 300 });
     act(() => h.props.onNodeDragStop(null, { ...first, position: { x: 40, y: 300 } }));
