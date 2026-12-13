@@ -14,7 +14,7 @@ One `task_claims` row per workflow task (migration `0259`). The worker writes it
   `estimated_files`. The top-level field keeps only its string elements and falls back to
   `undefined` for a non-array, so a malformed hint never fails a plan parse.
 - **Components:** the `affectedComponents.named` ids of `04-phase-0b-pre-planning`, spelled
-  through `canonicalUuid`.
+  through `canonicalUuid`. A non-string id is skipped.
 - **Actual files:** `refreshClaimActualFiles` runs after every DAG level checkpoint, at the end of
   `07` and at `10`. It reads the host git through the held worktree descriptor
   (`openDirNoFollow`), with a 10 s timeout: `merge-base HEAD <baseBranch>`, then
@@ -34,14 +34,14 @@ terminal still shows. Both are inherited for slice 2.
 
 ## Write path and the failure rule
 
-Lock order, each wait bounded by `boundedLockWait` (repository 1 s, later waits
-`LATE_LOCK_WAIT_MS`):
+Lock order. Steps 1 to 4 and the overlap events wait under `boundedLockWait` (repository 1 s,
+later waits `LATE_LOCK_WAIT_MS`):
 
 1. the repository advisory transaction lock (`taskClaimsLockKey`);
 2. the repository row, KEY SHARE;
 3. the caller's plan write;
 4. the step and task ownership fence (`guardClaimWrite`);
-5. the claim row, then the overlap events.
+5. the claim row (its wait is not bounded), then the overlap events (bounded again).
 
 The sprint plan commits with the claim in one transaction. Any other failure in the observation
 (lock timeout `55P03`, a claim or event write error) rolls the whole transaction back. The plan is
