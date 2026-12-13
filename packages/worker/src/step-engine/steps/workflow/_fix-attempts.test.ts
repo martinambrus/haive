@@ -6,6 +6,7 @@ import {
   scoreAttempt,
   attemptsPrompt,
   attemptsRow,
+  ATTEMPT_ROW_ENTRY_LIMIT,
   completedTargets,
   type Attempt,
 } from './_fix-attempts.js';
@@ -252,6 +253,40 @@ describe('attempt context and gates', () => {
     expect(text).toContain('+3 more');
     expect(text).not.toContain('x'.repeat(200));
   });
+  it('bounds gate entries, prose and each target list while keeping newest observations', () => {
+    expect(ATTEMPT_ROW_ENTRY_LIMIT).toBe(10);
+    const targets = Array.from({ length: 4 }, (_, i) => ({
+      ...target,
+      path: `${i}/` + 'x'.repeat(80),
+    }));
+    const a = {
+      ...attempt(3),
+      rootCause: 'a'.repeat(200),
+      change: 'b'.repeat(200),
+      targets,
+      score: {
+        targets: targets.map((t) => ({ ...t, result: 're_raised' as const })),
+        unpredicted: targets,
+      },
+    };
+    const text = attemptsRow([attempt(1), attempt(2), a], {
+      entryLimit: 2,
+      entryChars: 40,
+      targetLimit: 1,
+      targetChars: 12,
+    })!.body!;
+    expect(text).not.toContain('Round 1');
+    expect(text).toContain('Round 2');
+    expect(text).toContain('Round 3');
+    expect(text.match(/omitted/g)).toHaveLength(1);
+    expect(text).toContain('(1 earlier attempts omitted');
+    expect(text.match(/\+3 more/g)).toHaveLength(2);
+    expect(text).toContain('re_raised');
+    expect(text).not.toContain('a'.repeat(11));
+    expect(text).not.toContain('b'.repeat(31));
+    expect(text).not.toContain('x'.repeat(13));
+  });
+
   it('puts a DAG coder own issue attempts first and protects them from other issues', () => {
     const text = attemptsPrompt(
       [

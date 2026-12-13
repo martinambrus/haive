@@ -317,10 +317,28 @@ export function attemptsPrompt(
   ].join('\n');
 }
 
+export const ATTEMPT_ROW_ENTRY_LIMIT = 10;
 export function attemptsRow(
   attempts: Attempt[],
+  {
+    entryLimit = ATTEMPT_ROW_ENTRY_LIMIT,
+    entryChars = 400,
+    targetLimit = 3,
+    targetChars = 96,
+  }: {
+    entryLimit?: number;
+    entryChars?: number;
+    targetLimit?: number;
+    targetChars?: number;
+  } = {},
 ): NonNullable<FormSchema['statusSummary']>[number] | undefined {
   if (!attempts.length) return undefined;
+  const shown = attempts.slice(-Math.max(1, entryLimit));
+  const dropped = attempts.length - shown.length;
+  const clip = (s: string, chars: number) => {
+    const line = collapseToLine(s);
+    return line.length > chars ? line.slice(0, chars) + '…' : line;
+  };
   const cell = (s: string) =>
     collapseToLine(s)
       .replaceAll('\\', '\\\\')
@@ -333,24 +351,20 @@ export function attemptsRow(
     statusLabel: 'OBSERVED',
     defaultOpen: false,
     body:
-      'Agent claims and host observations; not_re_raised does not mean fixed.\n\n| Round | Cause | Change | Targets and outcomes |\n| --- | --- | --- | --- |\n' +
-      attempts
+      'Agent claims and host observations; not_re_raised does not mean fixed.\n\n' +
+      (dropped ? `(${dropped} earlier attempts omitted for space)\n\n` : '') +
+      '| Round | Cause | Change | Targets and outcomes |\n| --- | --- | --- | --- |\n' +
+      shown
         .map((a) => {
           const score =
             a.score ?? scoreAttempt(a, { raised: [], completed: [], returningChecks: [] });
-          const targets = score.targets
-            .map(
-              (t) =>
-                `${t.kind} ${t.id} (${t.kind === 'check' ? 'whole check' : t.path || 'whole reviewer'}): ${t.result}`,
-            )
-            .concat(
-              score.unpredicted.map(
-                (t) =>
-                  `unpredicted ${t.kind} ${t.id} (${t.kind === 'check' ? 'whole check' : t.path || 'whole reviewer'}): raised`,
-              ),
-            )
+          const targets = [
+            targetList(score.targets, false, targetLimit, targetChars),
+            targetList(score.unpredicted, true, targetLimit, targetChars),
+          ]
+            .filter(Boolean)
             .join('; ');
-          return `| ${cell(`Round ${a.round}${a.issueId ? ` / issue ${a.issueId} / pass ${a.iteration}` : ''}`)} | ${cell(`${a.rootCauseId ?? a.state}: ${a.rootCause}`)} | ${cell(a.change)} | ${cell(targets)} |`;
+          return `| ${cell(`Round ${a.round}${a.issueId ? ` / issue ${a.issueId} / pass ${a.iteration}` : ''}`)} | ${cell(`${a.rootCauseId ?? a.state}: ${clip(a.rootCause, Math.floor(entryChars / 4))}`)} | ${cell(clip(a.change, Math.floor((entryChars * 3) / 4)))} | ${cell(targets)} |`;
         })
         .join('\n'),
   };
