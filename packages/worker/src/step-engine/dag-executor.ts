@@ -3,6 +3,7 @@ import {
   attemptsPrompt,
   loadAttempts,
   recordAttempt,
+  observeAttempts,
   finalizeAttempts,
   withAttemptOwner,
 } from './steps/workflow/_fix-attempts.js';
@@ -1399,7 +1400,12 @@ async function prepareReviewAgent(
       ra.attachmentsNotice +
         taskBoundary +
         prompt +
-        (role === 'coder' ? '\n' + attemptsPrompt(await loadAttempts(ra.db, ra.taskId)) : ''),
+        (role === 'coder'
+          ? '\n' +
+            attemptsPrompt(
+              (await observeAttempts(ra.db, ra.taskId, (tx) => loadAttempts(tx, ra.taskId))) ?? [],
+            )
+          : ''),
       excludedLedgerSteps,
     ),
   );
@@ -1720,28 +1726,30 @@ export async function ingestReviewRun(
           reviewerFailure === 'truncated',
         )
       : undefined;
-  if (run.role === 'coder') {
-    await recordAttempt(attemptOwner(ra), inv.rawOutput ?? inv.parsedOutput, {
-      issueId: issue.id,
-      iteration: run.iteration,
-    });
-  } else if (verdict) {
-    await withAttemptOwner(attemptOwner(ra), (tx) =>
-      finalizeAttempts(tx, ra.taskId, ra.current.round, undefined, {
+  await observeAttempts(ra.db, ra.taskId, async (db) => {
+    if (run.role === 'coder') {
+      await recordAttempt({ ...attemptOwner(ra), db }, inv.rawOutput ?? inv.parsedOutput, {
         issueId: issue.id,
         iteration: run.iteration,
-        observations: {
-          raised: [...verdict.issues, ...(verdict.withheld ?? [])].map((f) => ({
-            kind: 'reviewer' as const,
-            id: 'dag-reviewer',
-            path: (f.file ?? '').trim().toLowerCase(),
-          })),
-          completed: verdict ? [{ kind: 'reviewer', id: 'dag-reviewer', path: '' }] : [],
-          returningChecks: [],
-        },
-      }),
-    );
-  }
+      });
+    } else if (verdict) {
+      await withAttemptOwner({ ...attemptOwner(ra), db }, (tx) =>
+        finalizeAttempts(tx, ra.taskId, ra.current.round, undefined, {
+          issueId: issue.id,
+          iteration: run.iteration,
+          observations: {
+            raised: [...verdict.issues, ...(verdict.withheld ?? [])].map((f) => ({
+              kind: 'reviewer' as const,
+              id: 'dag-reviewer',
+              path: (f.file ?? '').trim().toLowerCase(),
+            })),
+            completed: verdict ? [{ kind: 'reviewer', id: 'dag-reviewer', path: '' }] : [],
+            returningChecks: [],
+          },
+        }),
+      );
+    }
+  });
   await consume();
 
   if (run.role === 'reviewer') {
@@ -3660,23 +3668,25 @@ export async function resolveDagPhase(
           }
         }
         // An advisor's fix coder enters through the level-coder ingestion path too.
-        const [attemptRun] = await db
-          .select({ iteration: schema.dagAgentRuns.iteration })
-          .from(schema.dagAgentRuns)
-          .where(
-            and(
-              eq(schema.dagAgentRuns.dagIssueId, issue.id),
-              eq(schema.dagAgentRuns.role, 'coder'),
-              eq(schema.dagAgentRuns.cliInvocationId, inv.id),
-            ),
-          )
-          .limit(1);
-        if (attemptRun && !refused)
-          await recordAttempt(
-            attemptOwner({ db, taskId: ctx.taskId, current, params }),
-            inv.rawOutput ?? inv.parsedOutput,
-            { issueId: issue.id, iteration: attemptRun.iteration },
-          );
+        await observeAttempts(db, ctx.taskId, async (measurement) => {
+          const [attemptRun] = await measurement
+            .select({ iteration: schema.dagAgentRuns.iteration })
+            .from(schema.dagAgentRuns)
+            .where(
+              and(
+                eq(schema.dagAgentRuns.dagIssueId, issue.id),
+                eq(schema.dagAgentRuns.role, 'coder'),
+                eq(schema.dagAgentRuns.cliInvocationId, inv.id),
+              ),
+            )
+            .limit(1);
+          if (attemptRun && !refused)
+            await recordAttempt(
+              { ...attemptOwner({ db, taskId: ctx.taskId, current, params }), db: measurement },
+              inv.rawOutput ?? inv.parsedOutput,
+              { issueId: issue.id, iteration: attemptRun.iteration },
+            );
+        });
         await db
           .update(schema.taskDagIssues)
           .set({

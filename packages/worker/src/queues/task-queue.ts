@@ -1,6 +1,7 @@
 import {
   attemptsRow,
   loadAttemptPreview,
+  observeAttempts,
   loadAttempts,
   finalizeAttempts,
   withAttemptOwner,
@@ -2682,11 +2683,11 @@ export async function handleResult(
           OPEN_TASK_STATUSES,
         );
       } else {
-        const pending = (await loadAttempts(db, ctx.taskId)).some(
-          (a) => !a.issueId && !a.score && a.round <= result.row.round,
-        );
-        if (pending) {
-          try {
+        try {
+          const pending = (await loadAttempts(db, ctx.taskId)).some(
+            (a) => !a.issueId && !a.score && a.round <= result.row.round,
+          );
+          if (pending) {
             await withAttemptOwner(
               {
                 db,
@@ -2698,11 +2699,16 @@ export async function handleResult(
               (tx) => finalizeAttempts(tx, ctx.taskId, result.row.round),
               result.status === 'skipped',
             );
-          } catch (err) {
-            if (!(err instanceof StepSupersededError)) throw err;
+          }
+        } catch (err) {
+          if (err instanceof StepSupersededError) {
             await logLost('attempt_scoring');
             return;
           }
+          logger.warn(
+            { err, taskId: ctx.taskId },
+            'fix attempt measurement failed; task completes',
+          );
         }
         await markTaskCompleted(db, ctx.taskId, { epoch: ctx.orchestrationEpoch });
       }
@@ -2869,7 +2875,9 @@ export async function handleResult(
               guidance: result.guidance,
               unfencedLegacy: result.unfencedLegacy,
             });
-            const attemptSummary = attemptsRow(await loadAttemptPreview(tx, ctx.taskId));
+            const attemptSummary = await observeAttempts(tx, ctx.taskId, async (measurement) =>
+              attemptsRow(await loadAttemptPreview(measurement, ctx.taskId)),
+            );
             if (attemptSummary) {
               formSchema.statusSummary = [...(formSchema.statusSummary ?? []), attemptSummary];
               await updateOwnedStep(tx, result.row.id, { formSchema });

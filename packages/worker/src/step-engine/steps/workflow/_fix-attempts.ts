@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { canonicalUuid, schema, type Database, type DbTx } from '@haive/database';
-import type { FormSchema } from '@haive/shared';
+import { logger, type FormSchema } from '@haive/shared';
 import type { StepContext } from '../../step-definition.js';
 import { StepSupersededError, taskWriteTarget } from '../../step-ownership.js';
 import { parseJsonLoose } from '../_fenced-json.js';
@@ -318,9 +318,26 @@ export async function loadAttempts(db: Database | DbTx, taskId: string): Promise
     });
 }
 
+/** Observe-only work gets its own transaction/savepoint: a SQL error must not poison a hand-off. */
+export async function observeAttempts<T>(
+  db: Database | DbTx,
+  taskId: string,
+  fn: (tx: DbTx) => Promise<T>,
+): Promise<T | undefined> {
+  try {
+    return await db.transaction(fn);
+  } catch (err) {
+    if (err instanceof StepSupersededError) throw err;
+    logger.warn({ err, taskId }, 'fix attempt measurement failed; workflow continues');
+    return undefined;
+  }
+}
+
 /** Required journal writes share the owned row/generation and task epoch fence. Retry preserves history. */
 export async function withAttemptOwner<T>(
-  ctx: Pick<StepContext, 'db' | 'taskId' | 'taskStepId' | 'epoch' | 'rerunGeneration'>,
+  ctx: Pick<StepContext, 'taskId' | 'taskStepId' | 'epoch' | 'rerunGeneration'> & {
+    db: Database | DbTx;
+  },
   fn: (tx: DbTx) => Promise<T>,
   allowSkipped = false,
 ): Promise<T> {
@@ -364,7 +381,10 @@ export async function withAttemptOwner<T>(
 }
 
 export async function recordAttempt(
-  ctx: Pick<StepContext, 'db' | 'taskId' | 'taskStepId' | 'epoch' | 'rerunGeneration' | 'round'>,
+  ctx: Pick<StepContext, 'taskId' | 'taskStepId' | 'epoch' | 'rerunGeneration' | 'round'> & {
+    db: Database | DbTx;
+    workspacePath?: string;
+  },
   reply: unknown,
   identity?: { issueId: string; iteration: number },
 ): Promise<void> {

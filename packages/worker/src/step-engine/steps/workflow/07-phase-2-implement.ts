@@ -5,6 +5,7 @@ import {
   attemptsPrompt,
   loadAttempts,
   recordAttempt,
+  observeAttempts,
 } from './_fix-attempts.js';
 import { refreshClaimActualFiles } from '../../task-claims.js';
 import {
@@ -435,9 +436,10 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
       d.attemptsContext =
         ctx.round > 0
           ? attemptsPrompt(
-              (await loadAttempts(ctx.db, ctx.taskId)).filter(
-                (a) => a.round < ctx.round || a.issueId,
-              ),
+              (
+                (await observeAttempts(ctx.db, ctx.taskId, (tx) => loadAttempts(tx, ctx.taskId))) ??
+                []
+              ).filter((a) => a.round < ctx.round || a.issueId),
             )
           : '';
       if (!d.browserTesting || d.round <= 0) return;
@@ -598,18 +600,20 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
   async apply(ctx, args): Promise<ImplementApply> {
     await refreshClaimActualFiles(ctx);
     if (await isFixRound(ctx)) {
-      // The runner may pass only the parsed main result; the optional trailer lives in rawOutput.
-      const invocation = args.llmInvocationId
-        ? await ctx.db.query.cliInvocations.findFirst({
-            where: and(
-              eq(schema.cliInvocations.id, args.llmInvocationId),
-              eq(schema.cliInvocations.taskId, ctx.taskId),
-              eq(schema.cliInvocations.taskStepId, ctx.taskStepId),
-            ),
-            columns: { rawOutput: true },
-          })
-        : undefined;
-      await recordAttempt(ctx, invocation?.rawOutput ?? args.llmOutput ?? null);
+      await observeAttempts(ctx.db, ctx.taskId, async (db) => {
+        // The runner may pass only the parsed main result; the optional trailer lives in rawOutput.
+        const invocation = args.llmInvocationId
+          ? await db.query.cliInvocations.findFirst({
+              where: and(
+                eq(schema.cliInvocations.id, args.llmInvocationId),
+                eq(schema.cliInvocations.taskId, ctx.taskId),
+                eq(schema.cliInvocations.taskStepId, ctx.taskStepId),
+              ),
+              columns: { rawOutput: true },
+            })
+          : undefined;
+        await recordAttempt({ ...ctx, db }, invocation?.rawOutput ?? args.llmOutput ?? null);
+      });
     }
     // The ledger, not `task_steps.output`, is what later steps read: a step reset nulls
     // the output column, and a fact this agent paid to establish must outlive that.

@@ -2,6 +2,7 @@ vi.mock('./steps/workflow/_fix-attempts.js', async (original) => ({
   ...(await original<typeof import('./steps/workflow/_fix-attempts.js')>()),
   loadAttempts: async () => [],
   recordAttempt: async () => {},
+  observeAttempts: async (db: unknown, _id: string, fn: (tx: unknown) => unknown) => fn(db),
   finalizeAttempts: async () => {},
   withAttemptOwner: async (_ctx: unknown, fn: (tx: unknown) => unknown) => fn({}),
 }));

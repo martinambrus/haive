@@ -1,4 +1,4 @@
-import { attemptsRow, loadAttemptPreview } from './_fix-attempts.js';
+import { attemptsRow, loadAttemptPreview, observeAttempts } from './_fix-attempts.js';
 import {
   loadVerificationFreshness,
   recordGate2Tree,
@@ -949,7 +949,9 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
   },
 
   async prepareForm(ctx, detected): Promise<void> {
-    detected.attemptsSummary = attemptsRow(await loadAttemptPreview(ctx.db, ctx.taskId));
+    detected.attemptsSummary = await observeAttempts(ctx.db, ctx.taskId, async (tx) =>
+      attemptsRow(await loadAttemptPreview(tx, ctx.taskId)),
+    );
     const records = detected.fixTestRecords?.length
       ? await loadFixTestRecords(ctx.db, ctx.taskId)
       : [];

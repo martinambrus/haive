@@ -22,6 +22,7 @@ import type { StepContext, StepDefinition } from '../src/step-engine/step-defini
 import { finishedStepResult } from '../src/step-engine/step-runner.js';
 import { adversarialQaReviewStep } from '../src/step-engine/steps/workflow/08d2-adversarial-qa-review.js';
 import { gate2VerifyApprovalStep } from '../src/step-engine/steps/workflow/09-gate-2-verify-approval.js';
+import * as attemptsJournal from '../src/step-engine/steps/workflow/_fix-attempts.js';
 import { loadFixLoopDiagnosis } from '../src/step-engine/steps/workflow/_fix-loop.js';
 
 function tableNameOf(table: unknown): string {
@@ -1414,6 +1415,23 @@ describe('a hand-off that a Retry overtakes after its epoch check', () => {
     } as never);
     expect(h.state.taskWrites).toEqual([{ epochs: [5], landed: false }]);
     expect(cleanup).not.toHaveBeenCalled();
+  });
+
+  it('completes even when loading the measurement journal fails', async () => {
+    h.state.readsAnswer = true;
+    vi.spyOn(attemptsJournal, 'loadAttempts').mockRejectedValueOnce(
+      new Error('measurement failed'),
+    );
+    await expect(
+      handleResult(db as never, ctx() as never, 'epoch-chain-runtime', {
+        status: 'done',
+        row,
+        output: null,
+      } as never),
+    ).resolves.toBeUndefined();
+    expect(h.state.landedTaskPatches).toContainEqual(
+      expect.objectContaining({ status: 'completed' }),
+    );
   });
 
   it('drops final attempt scoring when a Stop wins after the epoch check', async () => {
