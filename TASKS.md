@@ -1229,12 +1229,14 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
-### T823 · FNF[T820] · call-budget form: leftovers after T820 (+2)
+### T823 · FNF[T820] · call-budget form: leftovers after T820 (+4)
 
 status: open · kind: fix · repo: haive-module-translator · found: T820 reviews (2026-12-14) · priority: P4
 
 1. The blocked note "No permitted call or attempt extension can lift the binding limit." (`src/protocol/call-budget.ts` ~:95) does not say how far the blocking counts are over, so a person cannot tell the cause. Cosmetic.
 2. Operator history and abandoned-intent limits (`src/db/passes.ts` ~:632, ~:613) can block an extend that `callCheckAvailable` still offers a Check again for; the re-park shows the unchanged form. PRE-EXISTING, harmless (Check again spends nothing).
+3. No DB-level test of the owner-attempt sequence `callCheckAvailable` now predicts (operator extend uses the last headroom, Check again, new wait, zero-call owner attempt grant admits); only the pure form row `test/call-budget.test.ts` ~:140 covers it (`test/call-budget-db.test.mjs` ~:368 covers `maxExtraAttempts:0` only). Coverage, from PR #35 review 4.
+4. The prediction assumes the re-parked wait stays grantable: if control-room headroom runs out between the extension and the new wait, `controlLimited` zeroes `maxExtraAttempts` (`src/db/call-budget.ts` ~:102-103) and Check parks again. Same class as item 2; PRE-EXISTING, harmless.
 
 ### T822 · Task events route returns every event, unbounded; Activity downloads hidden telemetry
 
