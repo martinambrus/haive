@@ -11,8 +11,8 @@ One `task_claims` row per workflow task (migration `0259`). The worker writes it
 (`@haive/shared/task-claims`).
 
 - **Expected files:** the DAG issues' `estimated_files`, or the single-mode top-level
-  `estimated_files`. The schema field is optional with `.catch(undefined)`, so a malformed hint
-  never fails a plan parse.
+  `estimated_files`. The top-level field keeps only its string elements and falls back to
+  `undefined` for a non-array, so a malformed hint never fails a plan parse.
 - **Components:** the `affectedComponents.named` ids of `04-phase-0b-pre-planning`, spelled
   through `canonicalUuid`.
 - **Actual files:** `refreshClaimActualFiles` runs after every DAG level checkpoint, at the end of
@@ -81,6 +81,9 @@ that crosses the api.
 - **Another user's claim:** file lists, component names, overlapping files, shared components
   and priority (`earlier`, `later`, `unclaimed`). No task id, title, owner name or timestamp
   (owner decision 2026-12-13).
+- **Every entry:** `overlapIncomplete` is true when any list its overlap compared (the viewer's
+  or the peer's) was cut to the cap; the panel then shows the omission note under "Overlapping
+  files".
 - **The same user's claim:** adds the task id and title.
 - `readTaskClaims` filters `component_ids` to uuids before the `plan_nodes` lookup, so a bad
   stored id cannot fail the panel.
