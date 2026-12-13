@@ -124,6 +124,7 @@ describe('adaptPromptForCliCapabilities under isolation', () => {
 
 describe('adaptPromptForCliCapabilities for a judging seat', () => {
   const CAPABLE = {
+    assignedAgentIds: ['peer-reviewer'],
     supportsLsp: true,
     ragWired: true,
     projectAgentsDir: '.claude/agents',
@@ -185,6 +186,12 @@ describe('adaptPromptForCliCapabilities for a judging seat', () => {
 
   it('leaves a prompt that names no judging id exactly as it was', () => {
     const prompt = marked('test-writer');
+    const CAPABLE = {
+      supportsLsp: true,
+      ragWired: true,
+      projectAgentsDir: '.claude/agents',
+      agentFileFormat: 'markdown' as const,
+    };
     expect(adaptPromptForCliCapabilities(prompt, CAPABLE)).toContain(
       '.claude/agents/test-writer.md',
     );

@@ -1289,6 +1289,7 @@ async function resolveLlmPhase(
     ...(custom ? { customTools: custom.names, requiresMcp: true } : {}),
     ...(stamp.bindings.length > 0 ? { integrations: stamp.bindings } : {}),
     agentPool: llmSpec.agentPool,
+    assignedAgentIds: llmSpec.personaIds?.({ ...buildArgs, iteration: upcomingIteration }),
     ...(promptStepPersonaIds ? { promptStepPersonaIds } : {}),
     skipAgentRules: llmSpec.skipAgentRules,
     houseRules: houseRulesFor(
@@ -3174,7 +3175,7 @@ async function dispatchMiningAgents(
             preferVision: dispatch.preferVision === true,
             // A mining agent that IS a persona (03's roster) is an assignment its prompt never
             // marks; the dispatch names it and the dispatcher unions it with the marker ids.
-            assignedAgentIds: dispatch.personaIds,
+            assignedAgentIds: dispatch.personaIds ?? spec.personaIds?.(dispatch.agentId),
             toolProfile,
             ...(dispatch.snapshotRef == null && stamp.bindings.length > 0
               ? { integrations: stamp.bindings }

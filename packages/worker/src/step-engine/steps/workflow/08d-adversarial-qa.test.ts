@@ -255,7 +255,12 @@ describe('08d mining seats', () => {
       },
     } as never);
     expect(agents.length).toBeGreaterThan(0);
-    for (const a of agents) expect(a.roleKey, a.agentId).toBe(a.agentId);
+    for (const a of agents) {
+      expect(a.roleKey, a.agentId).toBe(a.agentId);
+      expect(a.personaIds).toEqual([a.agentId]);
+      expect(adversarialQaStep.agentMining!.personaIds!(a.agentId)).toEqual([a.agentId]);
+    }
+    expect(adversarialQaStep.agentMining!.personaIds!('refute-forged')).toEqual([]);
   });
 
   it('registers the widest roster plus the verifier lenses, and nothing else', async () => {

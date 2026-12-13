@@ -1,3 +1,4 @@
+import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
 import { CODE_REVIEW_OUTPUT_CONTRACT, type CodeReviewOutput } from '@haive/shared/step-outputs';
 import { loadFixTestRecords } from './_fix-test-store.js';
 import { fixTestReviewNotice } from './_fix-test-edits.js';
@@ -559,11 +560,13 @@ export function buildRefutePrompt(
       ? 'The lens says where to spend your effort. It does NOT lower the bar: a refutation still needs a cited file:line either way.'
       : '',
     '',
-    `Finding (from ${f.reviewerId}, severity ${f.severity}):`,
-    `  location: ${f.path || '(unspecified)'}${f.lines ? `:${f.lines}` : ''}`,
-    `  issue: ${f.issue}`,
-    f.fix ? `  proposed fix: ${f.fix}` : '',
-    '',
+    ...[
+      `Finding (from ${f.reviewerId}, severity ${f.severity}):`,
+      `  location: ${f.path || '(unspecified)'}${f.lines ? `:${f.lines}` : ''}`,
+      `  issue: ${f.issue}`,
+      f.fix ? `  proposed fix: ${f.fix}` : '',
+      '',
+    ].map(neutralisePersonaMarkers),
     'Do NOT edit code and do NOT run git.',
     '',
     ...REPO_CLAIMS_ARE_NOT_EVIDENCE_LINES,
@@ -576,9 +579,9 @@ export function buildRefutePrompt(
     'the finding stands. Cite the line you actually read.',
     '',
     '=== Spec (the intended behavior) ===',
-    d.spec || '(no spec recorded)',
+    neutralisePersonaMarkers(d.spec || '(no spec recorded)'),
     '=== Original user request (scope constraints) ===',
-    d.taskBrief ?? '(not recorded — do not expand scope)',
+    neutralisePersonaMarkers(d.taskBrief ?? '(not recorded — do not expand scope)'),
   ]
     .filter(Boolean)
     .join('\n');
@@ -826,10 +829,10 @@ function reviewAssignment(d: CodeReviewDetect): string {
     ...SEARCH_LADDER,
     '',
     '=== Original user request (scope constraints) ===',
-    d.taskBrief ?? '(not recorded — do not expand scope)',
+    neutralisePersonaMarkers(d.taskBrief ?? '(not recorded — do not expand scope)'),
     '',
     '=== Spec (what the change must deliver) ===',
-    d.spec || '(no spec recorded)',
+    neutralisePersonaMarkers(d.spec || '(no spec recorded)'),
     '',
     // Carried here rather than in each builder: peer, security and every level-gated lens
     // share this block, and it already sits after their personas, which is where an
@@ -1156,6 +1159,12 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
   },
 
   agentMining: {
+    personaIds: (id) =>
+      ['peer-reviewer', 'security-code-reviewer', ...REVIEW_LENSES.map((lens) => lens.id)].includes(
+        id,
+      )
+        ? [id]
+        : [],
     requiredCapabilities: ['tool_use'],
     // Source-level review by design: the personas read the change as written and never
     // run the app, so a browser and a container control plane are tool definitions they
@@ -1188,18 +1197,21 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
       return [
         {
           agentId: 'peer-reviewer',
+          personaIds: ['peer-reviewer'],
           agentTitle: 'Peer Reviewer',
           prompt: [buildPeerPrompt(d), testNotice].filter(Boolean).join('\n\n'),
           roleKey: 'peer-reviewer',
         },
         {
           agentId: 'security-code-reviewer',
+          personaIds: ['security-code-reviewer'],
           agentTitle: 'Security Code Reviewer',
           prompt: [buildSecurityPrompt(d), testNotice].filter(Boolean).join('\n\n'),
           roleKey: 'security-code-reviewer',
         },
         ...lensesForLevel(d.level).map((lens) => ({
           agentId: lens.id,
+          personaIds: [lens.id],
           agentTitle: lens.title,
           prompt: [buildLensPrompt(lens, d), testNotice].filter(Boolean).join('\n\n'),
           roleKey: lens.id,

@@ -79,6 +79,8 @@ export async function listForkPointFiles(
 export interface ForkPointPersonasResult {
   /** Body and repository-relative path by marker id, for every id whose file could be pasted. */
   personas: Record<string, { body: string; rel: string }>;
+  /** Raw file bytes consumed, before template personas share the remainder. */
+  used: number;
   /** Ids whose file exists at the fork point but did not fit the remaining budget, with its size. */
   oversized: PersonaBodiesResult['oversized'];
 }
@@ -87,7 +89,7 @@ export interface ForkPointPersonasResult {
  * One persona body per marker id, from `<projectAgentsDir>/<id>.md` as the fork point holds it.
  *
  * The same rules as `readPersonaBodies` where they apply: by filename, one file per id, one shared
- * budget spent in marker order, a file that does not fit is reported and never truncated, one the
+ * budget spent in the caller’s declared id order, a file that does not fit is reported and never truncated, one the
  * frontmatter parser rejects or with an empty body is missing, and so is a path the invocation's
  * secret-mask policy denies unless the worktree tracks it (the same rule `assertPastedPersonasStillAllowed`
  * applies at exec, so a body pasted here cannot then fail that recheck). Differences, all because the
@@ -103,7 +105,7 @@ export async function readForkPointPersonas(args: {
   loadTracked: () => Promise<Set<string> | null>;
   budget?: number;
 }): Promise<ForkPointPersonasResult> {
-  const result: ForkPointPersonasResult = { personas: {}, oversized: [] };
+  const result: ForkPointPersonasResult = { personas: {}, oversized: [], used: 0 };
   const commit = await resolveForkPoint(args.workerTree, args.baseBranch);
   if (commit === null) return result;
   const ids = [...new Set(args.ids)].filter((id) => PERSONA_ID.test(id));
@@ -138,6 +140,7 @@ export async function readForkPointPersonas(args: {
     if (!body) continue;
     result.personas[id] = { body, rel };
     remaining -= entry.size;
+    result.used += entry.size;
   }
   return result;
 }

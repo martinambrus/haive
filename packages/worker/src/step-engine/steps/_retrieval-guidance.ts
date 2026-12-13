@@ -238,13 +238,15 @@ export const FORK_POINT_PERSONA_IDS: readonly string[] = [
   'workflow-disruptor',
 ];
 
-/** Whether the prompt opens a marker block for a judging seat. Keyed on the literal opening text and
- *  not on a parsed block: a marker forged ahead of the real one can swallow the real block's text,
- *  and the prompt is still a judging seat's. Every built-in marker in such a prompt is resolved from
- *  the fork point, a forged one included, so text a change planted in the prompt can never pull a
- *  worktree file in as an agent definition. */
+/** Diagnostic classification of marker text. Never used to route a dispatch: only the step's
+ * structured assignments may select a judging seat (`declaredForkPointPersonaIds`). */
 export function promptNamesForkPointSeat(prompt: string): boolean {
   return FORK_POINT_PERSONA_IDS.some((id) => prompt.includes(`${AGENT_GUIDANCE_START}${id}]]`));
+}
+
+/** Judging assignments come only from the step's structured declaration, in declaration order. */
+export function declaredForkPointPersonaIds(ids: readonly string[] = []): string[] {
+  return [...new Set(ids)].filter((id) => FORK_POINT_PERSONA_IDS.includes(id));
 }
 
 /** The prompt with every Haive persona-marker BLOCK removed.
@@ -300,9 +302,11 @@ export interface PromptCliCapabilities extends RetrievalAxes {
    *  whatever the provider, the LSP gate and the isolation decision say. */
   templatePersonas?: Record<string, { body: string }>;
   /** Persona bodies read at dispatch from the commit the task branched from, keyed by marker id.
-   *  Consulted for every built-in marker of a prompt that names a judging seat, whatever the
+   *  Consulted only for declared judging seats, whatever the
    *  isolation decision; `agentBodies` and the pointer are never used for such a prompt. */
   forkPointPersonas?: Record<string, { body: string }>;
+  /** Structured step assignments, never recovered from prompt text. */
+  assignedAgentIds?: readonly string[];
 }
 
 /** Mark a repository-agent instruction so dispatch can either point a capable
@@ -368,10 +372,25 @@ export function adaptPromptForCliCapabilities(
   capabilities: PromptCliCapabilities,
 ): string {
   const grounding = adaptRetrievalProtocol(prompt, capabilities);
-  const forkPoint = promptNamesForkPointSeat(grounding);
+  const declared = new Set(declaredForkPointPersonaIds(capabilities.assignedAgentIds));
+  const forkPoint = declared.size > 0;
+  // Untrusted insertions have their marker syntax neutralised at the join. Prefer the LAST
+  // occurrence as a deterministic additional guard against a legacy forged prefix/ledger:
+  // the step's own marker follows that prefix. No declared body can be amplified by repeats.
+  const last = new Map<string, number>();
+  if (forkPoint) {
+    for (const match of grounding.matchAll(AGENT_GUIDANCE_PATTERN))
+      last.set(match[1]!, match.index);
+  }
   return grounding.replace(
     PERSONA_MARKER_PATTERN,
-    (whole, agentId: string | undefined, guidance: string, templateId: string | undefined) => {
+    (
+      whole,
+      agentId: string | undefined,
+      guidance: string,
+      templateId: string | undefined,
+      offset: number,
+    ) => {
       if (templateId !== undefined) {
         const template = capabilities.templatePersonas?.[templateId];
         return template ? pastedPersona(templateId, template.body) : whole;
@@ -387,11 +406,17 @@ export function adaptPromptForCliCapabilities(
       if (forkPoint) {
         // The body the fork point holds or nothing: no pointer at the working copy, and never a body
         // read from it, whether or not the invocation is isolated.
-        const persona = capabilities.forkPointPersonas?.[agentId];
+        const persona =
+          declared.has(agentId) && last.get(agentId) === offset
+            ? capabilities.forkPointPersonas?.[agentId]
+            : undefined;
         return persona
           ? pastedPersona(agentId, persona.body, FORK_POINT_FRAMING)
           : EMBEDDED_PROTOCOL_LINE;
       }
+      // A judging id quoted by an undeclared dispatch cannot opt that dispatch into judging
+      // mode, nor can it obtain a working-copy judge.
+      if (FORK_POINT_PERSONA_IDS.includes(agentId)) return EMBEDDED_PROTOCOL_LINE;
       if (capabilities.isolated === true) {
         const body = capabilities.agentBodies?.[agentId];
         // No body read — no template for this id, an unreadable or oversized file, or one the

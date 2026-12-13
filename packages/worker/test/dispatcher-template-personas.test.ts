@@ -449,10 +449,7 @@ describe('template markers the template did not name', () => {
 
   it('unions the template persona with a built-in marker id and a caller id', async () => {
     await put('.claude/agents/reviewer.md', persona('Review with care.'));
-    const builtIn = agentDefinitionGuidance(
-      'peer-reviewer',
-      'Read .claude/agents/peer-reviewer.md.',
-    );
+    const builtIn = agentDefinitionGuidance('test-writer', 'Read .claude/agents/test-writer.md.');
     const plan = await resolveTaskDispatch(fakeDb(), 'task-1', {
       providers: [provider('claude-code')],
       promptStepPersonaIds: ['reviewer'],
@@ -461,7 +458,7 @@ describe('template markers the template did not name', () => {
       input: { kind: 'prompt', prompt: `${builtIn}\n${MARKER('reviewer')}`, capabilities: [] },
       invokeOpts: {},
     });
-    expect(specOf(plan)?.assignedAgentIds).toEqual(['peer-reviewer', 'reviewer', 'zeta']);
+    expect(specOf(plan)?.assignedAgentIds).toEqual(['reviewer', 'test-writer', 'zeta']);
   });
 });
 
