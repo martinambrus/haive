@@ -1,6 +1,8 @@
 # Claude Code verification lessons for Haive
 
-> **P0 built** 2026-12-13 (reviewer personas from the fork point, seats declared by the step); the rest **not started** (written 2026-11-19: findings and phases, nothing else approved). One source is reviewed:
+> **P0 built** 2026-12-13 (reviewer personas from the fork point, seats declared by the step); **P2 built** 2026-12-13 (every
+> verify and review result stamped with the tree it read, gates show stale, changed during the check or unknown; observe
+> mode); the rest **not started** (written 2026-11-19: findings and phases, nothing else approved). One source is reviewed:
 > Addy Osmani's "How the Claude Code team thinks about verification" (claude.dev blog). Every Haive
 > claim was read on `main` `bc0b9bc85` on 2026-11-19. Resolve references by symbol; line numbers are
 > hints and drift. Keep this file current by editing the section a change belongs to: a decision
@@ -286,6 +288,13 @@ D1.
 - Verification: a fixture where 08e edits the tree after 08c marks 08c stale; a manual edit between
   gate 2 and gate 3 is shown at gate 3; an unchanged tree shows nothing.
 - Rollback: additive events and display.
+
+**As built** (2026-12-13): each check writes a read stamp before its own work and a completed stamp at
+completion, as hidden `verification.tree` events (`_verification-stamps.ts`); the gate compares the current tree
+with the completion stamp. A check that changes the tree itself shows "changed during the check" rather than stale,
+a null fingerprint shows "unknown", and a check that finished before the deploy has no stamp and shows nothing. 08c's House rules fingerprint stays completion-time and
+independent of the stamps. Gate 3's rows are frozen at detect, so an edit made while gate 3 is parked is recorded at
+submit as data only; showing it is T817. Fingerprint limits: T816. Topic: `docs/architecture/global-kb.md`.
 
 ### P3. A verification stamp on every commit, and gate modes
 
