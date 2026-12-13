@@ -1,11 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { createDatabase, schema, type Database } from '@haive/database';
 import { logger } from '@haive/shared';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import {
   recordAttempt,
+  observeAttempts,
   loadAttempts,
   finalizeAttempts,
   withAttemptOwner,
@@ -157,6 +158,28 @@ describe.skipIf(!url)('fix attempt journal', () => {
       );
     },
   );
+
+  it('keeps an outer transaction usable after a failed observation statement', async () => {
+    const { ctx } = await seed();
+    await db.transaction(async (tx) => {
+      expect(
+        await observeAttempts(tx, ctx.taskId, (measurement) =>
+          measurement.execute(sql`select 1/0`),
+        ),
+      ).toBeUndefined();
+      await tx
+        .insert(schema.taskEvents)
+        .values({ taskId: ctx.taskId, eventType: 'test.after_observation' });
+    });
+    expect(
+      await db.query.taskEvents.findFirst({
+        where: and(
+          eq(schema.taskEvents.taskId, ctx.taskId),
+          eq(schema.taskEvents.eventType, 'test.after_observation'),
+        ),
+      }),
+    ).toBeDefined();
+  });
 
   it('bounds loaded attempts while retaining their newest complete scores', async () => {
     const { ctx } = await seed();

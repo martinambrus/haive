@@ -2,7 +2,6 @@ vi.mock('./_fix-attempts.js', async (original) => ({
   ...(await original<typeof import('./_fix-attempts.js')>()),
   loadAttempts: async () => [],
   loadAttemptPreview: (...args: unknown[]) => m.loadAttemptPreview(...args),
-  observeAttempts: async (db: unknown, _id: string, fn: (tx: unknown) => unknown) => fn(db),
   recordAttempt: async () => {},
   finalizeAttempts: async () => {},
   withAttemptOwner: async (_ctx: unknown, fn: (tx: unknown) => unknown) => fn({}),
@@ -830,7 +829,10 @@ describe('gate-2 similar sites', () => {
     ]);
     const detected = { ...base };
     await gate2VerifyApprovalStep.prepareForm!(
-      { taskId: 'task', db: {} } as never,
+      {
+        taskId: 'task',
+        db: { transaction: async (fn: (tx: unknown) => unknown) => fn({}) },
+      } as never,
       detected as never,
     );
     expect(form(detected).statusSummary).toContainEqual(
@@ -839,6 +841,22 @@ describe('gate-2 similar sites', () => {
         body: expect.stringContaining('Clear cached data'),
       }),
     );
+  });
+
+  it('omits attempts when preview fails inside the real observation guard', async () => {
+    m.loadAttemptPreview.mockRejectedValueOnce(new Error('preview unavailable'));
+    const detected = { ...base };
+    await expect(
+      gate2VerifyApprovalStep.prepareForm!(
+        {
+          taskId: 'task',
+          db: { transaction: async (fn: (tx: unknown) => unknown) => fn({}) },
+        } as never,
+        detected as never,
+      ),
+    ).resolves.toBeUndefined();
+    expect(form(detected).statusSummary?.some((r) => r.label === 'Fix attempts')).toBe(false);
+    expect(m.loadAttemptPreview).toHaveBeenCalled();
   });
 
   it('loads repair patches while preparing the form, keeping detect metadata patch-free', async () => {

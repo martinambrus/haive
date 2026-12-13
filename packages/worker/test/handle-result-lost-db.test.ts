@@ -444,6 +444,27 @@ describe.skipIf(!url)('a hand-off write that loses its row or task says so, on P
     }
   });
 
+  it('parks escalation despite a PostgreSQL scoring failure', async () => {
+    const c = await open(ROUND_CAP_ROW);
+    await seedAttempt(c);
+    await db.execute(sql`create or replace function fail_attempt_score() returns trigger language plpgsql as $$
+      begin if new.event_type = 'fix_loop.attempt_scored' then raise exception 'measurement rejected'; end if; return new; end $$`);
+    await db.execute(
+      sql`create trigger reject_attempt_score before insert on task_events for each row execute function fail_attempt_score()`,
+    );
+    try {
+      await hand(ROUND_CAP_ROW, c);
+      expect(await eventTypes(c.taskId)).toContain('fix_loop.requested');
+      expect(await eventTypes(c.taskId)).toContain('fix_loop.escalated');
+      expect((await rowOf(c.row.id))?.status).toBe('waiting_form');
+      expect(
+        formSchemaSchema.parse((await rowOf(c.row.id))?.formSchema).statusSummary,
+      ).toContainEqual(expect.objectContaining({ label: 'Fix attempts' }));
+    } finally {
+      await db.execute(sql`drop trigger reject_attempt_score on task_events`);
+    }
+  });
+
   const setRow = (c: Case, set: Partial<StepInsert>) =>
     db
       .update(schema.taskSteps)

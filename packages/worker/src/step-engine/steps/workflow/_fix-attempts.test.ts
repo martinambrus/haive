@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   parseAttempt,
+  observeAttempts,
   assignRootCause,
   scoreAttempt,
   attemptsPrompt,
@@ -8,6 +9,8 @@ import {
   completedTargets,
   type Attempt,
 } from './_fix-attempts.js';
+import type { Database } from '@haive/database';
+import { StepSupersededError } from '../../step-ownership.js';
 import { UNTRUSTED_OPEN, UNTRUSTED_CLOSE } from '../_untrusted-repo.js';
 import { phase2ImplementStep } from './07-phase-2-implement.js';
 import { fixCoderPrompt } from '../../dag-executor.js';
@@ -334,5 +337,24 @@ describe('attempt context and gates', () => {
     expect(
       buildFixLoopEscalationSchema('check', 'bad', 5).fields.find((f) => f.id === 'fixLoopAction'),
     ).toBeDefined();
+  });
+});
+
+describe('real attempt observation wrapper', () => {
+  const db = { transaction: async (fn: (tx: unknown) => unknown) => fn({}) } as unknown as Database;
+  it('swallows measurement failures and returns undefined', async () => {
+    await expect(
+      observeAttempts(db, 'task', async () => {
+        throw new Error('measurement failed');
+      }),
+    ).resolves.toBeUndefined();
+  });
+  it('rethrows supersession', async () => {
+    const error = new StepSupersededError('step');
+    await expect(
+      observeAttempts(db, 'task', async () => {
+        throw error;
+      }),
+    ).rejects.toBe(error);
   });
 });
