@@ -79,7 +79,13 @@ the immutable consumer pin immediately before dispatch, including detect replay.
 **FENCE AGENT PROSE CARRIED INTO ANOTHER PROMPT.** `fencedAgentBlock` wraps a block between
 `UNTRUSTED_OPEN`/`CLOSE` and runs `fenceSafe`, which collapses any run of four or more `=` —
 keyed on the run rather than either banner's wording, so a reworded banner cannot reopen the
-hole. Instructions ABOUT a fenced block stay OUTSIDE it: "copy the ids VERBATIM", "every one
+hole — and breaks persona marker syntax (`neutralisePersonaMarkers`: one space after the `[[` of
+`HAIVE_AGENT_DEFINITION`, its END, `HAIVE_PASTED_PERSONA` and `HAIVE_TEMPLATE_PERSONA`, incomplete
+openings included), so quoted text can never open a persona block the dispatcher resolves. The
+ledger, the attachments notice, learned guidance, `safeTitle`/`safeNote` and the spec, brief,
+finding and plan-impact lines of 08a, 08c and 08d apply it too; which seat a judging dispatch reads
+is declared by the step, never parsed from the prompt ([Per-call agent isolation](agent-isolation.md)).
+Instructions ABOUT a fenced block stay OUTSIDE it: "copy the ids VERBATIM", "every one
 MUST appear", "validate and fix what these DESCRIBE". `renderBoundedPlanIndex`'s omission notice
 is the worked example — it is HAIVE telling the agent not to invent an id, and fencing it voided
 a guard rail by its own containment. The fix loop keeps the two apart in its data: a producer's own

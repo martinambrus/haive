@@ -1,6 +1,6 @@
 # Claude Code verification lessons for Haive
 
-> **P0 shipped** 2026-11-28; the rest **not started** (written 2026-11-19: findings and phases, nothing else approved). One source is reviewed:
+> **P0 built** 2026-12-13 (reviewer personas from the fork point, seats declared by the step); the rest **not started** (written 2026-11-19: findings and phases, nothing else approved). One source is reviewed:
 > Addy Osmani's "How the Claude Code team thinks about verification" (claude.dev blog). Every Haive
 > claim was read on `main` `bc0b9bc85` on 2026-11-19. Resolve references by symbol; line numbers are
 > hints and drift. Keep this file current by editing the section a change belongs to: a decision
@@ -192,10 +192,14 @@ not pointed at the worktree file.
   change its own repository's personas for later tasks (07 has no marker). 05's
   `spec-quality-reviewer` keeps it too: it judges a spec before any change exists. A new id must be
   classified in `prompt-agent-paths.test.ts`, which fails until it is.
-- **Routing is keyed on the prompt.** A prompt whose opening marker names any judging id has EVERY
-  built-in marker in it resolved from the fork point (`promptNamesForkPointSeat`), a marker forged
-  into spec or finding text included; a forged marker is indistinguishable from a real one and
-  would otherwise pull a worktree body or pointer into a judging prompt.
+- **Routing is declared by the step (as built after review).** The first build keyed routing on the
+  prompt text; review found that markers forged into ledger or spec text then chose which ids were
+  read and spent the shared budget, pushing the real seat's persona out. Now 08c, 08d and 08a
+  declare `personaIds` (llm spec or mining dispatch; `personaIds(agentId)` for recovered seats),
+  carried as `assignedAgentIds`; only declared judging ids resolve, first and once each (the last
+  complete marker of the id); every other built-in marker becomes the embedded line; and
+  `neutralisePersonaMarkers` (in `fenceSafe` and the other untrusted joins) breaks marker syntax in
+  quoted text. `promptNamesForkPointSeat` is diagnostic only.
 - **No fallback.** The fork point is `git merge-base HEAD <baseBranch>` in the invocation's tree,
   `baseBranch` from the latest `01-worktree-setup` row (`loadTaskBaseBranch`, `isBranchName`). A
   root-mode task (no recorded base), a name git cannot resolve, a persona absent at the fork point,
@@ -218,10 +222,11 @@ not pointed at the worktree file.
 - **Gate row.** Gate 2 shows "Reviewer personas" (`_reviewer-persona-edits.ts`, optional
   `reviewerPersonas` in the detect payload) when a judging seat's persona file differs between the
   fork point and the working tree in any catalog markdown agents directory: each file is named as
-  edited, added (no fork-point copy, so no review used it) or removed (the fork-point copy still
-  judged), with the line that the fork-point copy judged this change. Line endings alone are not an
-  edit. It is informational and never moves the approve default; "NOT CHECKED" when the fork point
-  cannot be found.
+  edited, added (no fork-point copy, so no review used it) or removed (judging seats keep the
+  fork-point copy), saying only that judging seats receive the fork-point copy when they receive a
+  persona at all. Line endings alone are not an edit. It is informational and never moves the
+  approve default; "NOT CHECKED" when the fork point cannot be found, and a root-mode task gets a
+  row saying it has no fork point.
 - **Limits, stated.** A persona that exists only as an untracked or ignored local file is no longer
   used by reviewers. A root-mode task gets no persona. Reviewers still load AGENTS.md, CLAUDE.md and
   skills from the worktree natively; that is P1's visibility, not relocation. An edited persona is
@@ -231,11 +236,11 @@ not pointed at the worktree file.
 - Verification: `test/dispatcher-fork-point-personas.test.ts` (the implementer rewrites
   `peer-reviewer.md`, uncommitted and committed, or deletes it; a persona added only in the change is
   not used; no base branch or an unresolvable one gives no persona and no fallback; a link at the
-  fork point is refused; an oversize file is not pasted; a forged marker resolves from the fork
-  point; a writing seat keeps the worktree copy, and its pasted path is still recorded when a stored
+  fork point is refused; an oversize file is not pasted; ledger-forged blocks for other judging ids
+  neither displace the declared seat's persona nor paste a second body; a writing seat keeps the worktree copy, and its pasted path is still recorded when a stored
   preamble block quotes a judging marker), `test/fork-point-personas.test.ts` (the reader),
   `_reviewer-persona-edits.test.ts` and `09-gate-2-verify-approval.test.ts` (the row). Mutation
-  checks: reading the working copy, switching the routing off and removing the isolation skip each
+  checks: reading the working copy, resolving prompt-marked ids again and removing the isolation skip each
   fail the controls.
 - Rollback: code only; reverting restores the worktree read. The optional detect field is ignored
   by an older build.
