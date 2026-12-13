@@ -1,6 +1,6 @@
 # Per-provider auto-compact window
 
-> Status: not started. Planned 2026-12-06 against `main` at `31efb9fb5`. No board ticket yet.
+> Status: steps 1-4, 6 and 7 built 2026-12-13 (migration 0258; topic: `docs/architecture/cli-adapters.md`, "Auto-compact window per provider"); step 5 (other CLIs) not started. Planned 2026-12-06 against `main` at `31efb9fb5`.
 >
 > Owner decisions (2026-12-06): build it now, without first measuring how often runs compact;
 > Haive passes a window ONLY when the user set one on the provider, never a default of its own.
@@ -107,9 +107,9 @@ and `DISABLE_AUTO_COMPACT`.
 - codex: `{ kind: 'config-arg', key: 'model_auto_compact_token_limit' }`, emitted as `-c
   model_auto_compact_token_limit=<n>` in `execBaseArgs` (which also covers the app-server's exec
   fallback) AND in the app-server argv (`CODEX_APP_SERVER_ARGS` path). Confirmed on 0.165.0: the
-  binary knows the key and `app-server` takes `-c`. NOT yet checked: whether codex clamps it to
-  its own `model_context_window` or treats a value above it differently. Check that on the pinned
-  version before shipping, and write down what you find in a comment, as `codex.ts` does for its other `-c` overrides.
+  binary knows the key and `app-server` takes `-c`. From the rust-v0.165.0 source, with the
+  default `total` scope codex uses `min(value, 90% of the model's resolved window)`, the value as is
+  when no window is known; recorded in the `codex.ts` comment and the form's codex warning.
 - gemini, amp, grok, antigravity: `null` until checked (Step 5).
 
 ### 3. Web form

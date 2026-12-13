@@ -98,6 +98,26 @@ counts the other buckets only; a fallback whose only non-zero field is output is
 NULL for no usage and an unpriced row (`unpricedBuckets: ['output']`) for unknown output, and throughput excludes
 unmeasured runs.
 
+## Auto-compact window per provider
+
+`cli_providers.auto_compact_window` (migration 0258, nullable integer, 100,000 to 10,000,000 or NULL) is the window at which a provider's CLI compacts a session. NULL passes nothing, so the CLI keeps its own default; Haive sets no default. Each adapter declares its lever as `autoCompactWindow` (`{ kind: 'env', name }`, `{ kind: 'config-arg', key }` or `null`; constants in `@haive/shared` `cli-providers/auto-compact.ts`), and the provider form shows the field only for an adapter that declares one, as `effortScale` decides the effort picker.
+
+| CLI                                        | Lever                                     | Applied                                                                                                                                                                                                                         |
+| ------------------------------------------ | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| claude-code, zai, ollama, openrouter, muse | env `CLAUDE_CODE_AUTO_COMPACT_WINDOW=<n>` | `autoCompactEnv` (`base-adapter.ts`), spread BEFORE `mergedEnv` in each adapter and in `buildShellEnv`, so a hand-written `envVars` entry wins                                                                                  |
+| codex                                      | `-c model_auto_compact_token_limit=<n>`   | `autoCompactArgs`, in `execBaseArgs` (also the app-server's exec fallback) and in the app-server argv; omitted when the provider's own `cliArgs` already set the key (`configArgValue`), since `mergedArgs` puts raw args first |
+| gemini, amp, grok, antigravity             | none                                      | the field is hidden and the api refuses a value                                                                                                                                                                                 |
+
+Auth, usage and plugin probes read `provider.envVars` directly and never get the lever.
+
+**Why an env var for the claude family, not a settings file.** The binary checks `CLAUDE_CODE_AUTO_COMPACT_WINDOW` before any `autoCompactWindow` setting, so a repository's committed `.claude/settings.json`, which sandboxed agents can write, cannot override it; the user-level `~/.claude/settings.json` lives in the per-user auth volume every run shares, so writing it per run would race (the last writer before container start wins). The binary ends every path in `min(model window, configured)`: a value can raise the window above its 400,000 fallback up to the model's real window and never past it. Haive writes a plain integer token count only (the binary also reads `500k`, and clamps a bare value under 100,000 up).
+
+**codex clamps lower.** On codex 0.165.0 (source, rust-v0.165.0) with the default `model_auto_compact_token_limit_scope = total`, the limit used is `min(value, 90% of the model's resolved window)` (`protocol/src/openai_models.rs` `auto_compact_token_limit`); with no known window the value is used as is, and the model's `effective_context_window_percent` (95 by default) of the window always forces compaction. The form warns above 90% of a model-specific window for codex and above 100% for the env lever, and never against a provider-level fallback window (a claude-code row has no model).
+
+**The badge.** Each finished invocation records the lever value it actually ran with (`token_usage.autoCompactWindow`, read from the queued spec's final env or last `-c` pair, `cli-adapters/auto-compact-usage.ts`), so a later edit of the provider row never rewrites history; `sumTokenUsage` carries the minimum. `step-context-usage.ts` divides the peak by `min(contextWindow, autoCompactWindow)`, and the T402 repair below applies the same minimum. Rows without the key are unchanged. A step whose own runs compacted with no recorded setting shows a compaction label. The codex 90% clamp is not applied to the badge (display only).
+
+**The binary contract test is manual.** `worker/test/auto-compact-binary.test.ts` checks that the env name and the codex key still appear in the shipped binaries, but runs only when binaries are dropped into the git-ignored `worker/test/fixtures/auto-compact-binaries/`; no CI job supplies them, so after a CLI upgrade run it by hand. A renamed lever otherwise turns the field into a silent no-op.
+
 ## Repairing historical context badges (T402)
 
 `packages/worker/scripts/backfill-context-usage.ts` is an explicit operator tool. It never runs at boot, calls a model, or initializes provider/catalog configuration. It changes only the three derived `task_steps.context_*` columns on completed steps. Billing, token totals, allowances, timestamps, raw transcripts and invocation records stay intact. Run from `packages/worker`, with `DATABASE_URL` supplied by the operator environment; the tool does not load `.env`.
