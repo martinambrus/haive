@@ -87,6 +87,14 @@ describe('host scoring', () => {
       ),
     ).toEqual(['not_checked', 'not_checked']);
   });
+  it('labels first-time unpredicted observations as raised in prompts and gates', () => {
+    const a = {...attempt(), score: {targets: [], unpredicted: [{...target, path: 'new.ts'}]}};
+    for (const text of [attemptsPrompt([a]), attemptsRow([a])!.body!]) {
+      expect(text).toContain('new.ts): raised');
+      expect(text).not.toContain('new.ts): re_raised');
+    }
+  });
+
   it('lists unpredicted raised targets', () => {
     const other = { ...target, path: 'b.ts' };
     expect(

@@ -224,7 +224,7 @@ function attemptLine(a: Attempt): string {
       .map((t) => `${t.kind} ${t.id} (${t.path || 'whole check'}): ${t.result}`)
       .join('; ') +
     score.unpredicted
-      .map((t) => `; unpredicted ${t.kind} ${t.id} (${t.path || 'whole check'}): re_raised`)
+      .map((t) => `; unpredicted ${t.kind} ${t.id} (${t.path || 'whole check'}): raised`)
       .join('')
   );
 }
@@ -278,7 +278,7 @@ export function attemptsRow(
             .map((t) => `${t.kind} ${t.id} (${t.path || 'whole check'}): ${t.result}`)
             .concat(
               score.unpredicted.map(
-                (t) => `unpredicted ${t.kind} ${t.id} (${t.path || 'whole check'}): re_raised`,
+                (t) => `unpredicted ${t.kind} ${t.id} (${t.path || 'whole check'}): raised`,
               ),
             )
             .join('; ');
