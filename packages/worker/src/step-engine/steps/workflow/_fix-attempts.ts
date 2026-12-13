@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { canonicalUuid, schema, type Database, type DbTx } from '@haive/database';
 import { logger, type FormSchema } from '@haive/shared';
 import type { StepContext } from '../../step-definition.js';
@@ -25,6 +25,7 @@ export interface Claim {
 export interface Attempt extends Claim {
   version: 1;
   key: string;
+  startEventId?: string | null;
   round: number;
   rootCauseId: string | null;
   issueId?: string;
@@ -294,7 +295,24 @@ function eventId(type: string, taskId: string, key: string): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
-export async function loadAttempts(db: Database | DbTx, taskId: string): Promise<Attempt[]> {
+async function currentStart(db: Database | DbTx, taskId: string): Promise<string | null> {
+  const start = await db.query.taskEvents.findFirst({
+    where: and(
+      eq(schema.taskEvents.taskId, taskId),
+      eq(schema.taskEvents.eventType, 'task.running'),
+    ),
+    columns: { id: true },
+    orderBy: [desc(schema.taskEvents.createdAt), desc(schema.taskEvents.id)],
+  });
+  return start?.id ?? null;
+}
+
+export async function loadAttempts(
+  db: Database | DbTx,
+  taskId: string,
+  allStarts = false,
+): Promise<Attempt[]> {
+  const startEventId = await currentStart(db, taskId);
   const events = await db
     .select({ eventType: schema.taskEvents.eventType, payload: schema.taskEvents.payload })
     .from(schema.taskEvents)
@@ -302,6 +320,9 @@ export async function loadAttempts(db: Database | DbTx, taskId: string): Promise
       and(
         eq(schema.taskEvents.taskId, taskId),
         inArray(schema.taskEvents.eventType, [ATTEMPT_EVENT, SCORE_EVENT]),
+        allStarts
+          ? undefined
+          : sql`${schema.taskEvents.payload}->>'startEventId' IS NOT DISTINCT FROM ${startEventId}::text`,
       ),
     )
     .orderBy(asc(schema.taskEvents.createdAt), asc(schema.taskEvents.id));
@@ -389,12 +410,14 @@ export async function recordAttempt(
   identity?: { issueId: string; iteration: number },
 ): Promise<void> {
   await withAttemptOwner(ctx, async (tx) => {
-    const key = identity ? `dag:${identity.issueId}:${identity.iteration}` : `07:${ctx.round}`;
-    const earlier = await loadAttempts(tx, ctx.taskId);
+    const startEventId = await currentStart(tx, ctx.taskId);
+    const key = `${startEventId ?? 'legacy'}:${identity ? `dag:${identity.issueId}:${identity.iteration}` : `07:${ctx.round}`}`;
+    const earlier = await loadAttempts(tx, ctx.taskId, true);
     if (earlier.some((a) => a.key === key)) return;
     const claim = parseAttempt(reply);
     const payload: Attempt = {
       version: 1,
+      startEventId,
       key,
       round: ctx.round,
       ...identity,
@@ -420,6 +443,7 @@ async function observations(
   round: number,
   returningCheck?: string,
 ): Promise<Observations> {
+  const startEventId = await currentStart(db, taskId);
   const findings = await db
     .select({ id: schema.reviewFindings.reviewerId, path: schema.reviewFindings.path })
     .from(schema.reviewFindings)
@@ -509,6 +533,7 @@ async function observations(
       and(
         eq(schema.taskEvents.taskId, taskId),
         eq(schema.taskEvents.eventType, 'fix_loop.requested'),
+        sql`${schema.taskEvents.payload}->>'startEventId' IS NOT DISTINCT FROM ${startEventId}::text`,
       ),
     );
   const returningChecks = [
@@ -561,7 +586,12 @@ export async function finalizeAttempts(
         id: eventId(SCORE_EVENT, taskId, a.key),
         taskId,
         eventType: SCORE_EVENT,
-        payload: { version: 1, key: a.key, score: scoreAttempt(a, obs) },
+        payload: {
+          version: 1,
+          startEventId: a.startEventId ?? null,
+          key: a.key,
+          score: scoreAttempt(a, obs),
+        },
       })
       .onConflictDoNothing();
   }

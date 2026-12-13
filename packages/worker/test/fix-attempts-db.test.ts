@@ -100,6 +100,38 @@ describe.skipIf(!url)('fix attempt journal', () => {
       ],
     },
   };
+  it('records a fresh round-one claim after a second START and hides the earlier START', async () => {
+    const { ctx } = await seed();
+    const [first] = await db
+      .insert(schema.taskEvents)
+      .values({ taskId: ctx.taskId, eventType: 'task.running', createdAt: new Date('2026-01-01') })
+      .returning();
+    await recordAttempt(ctx, claim);
+    const [second] = await db
+      .insert(schema.taskEvents)
+      .values({ taskId: ctx.taskId, eventType: 'task.running', createdAt: new Date('2026-01-02') })
+      .returning();
+    await recordAttempt(ctx, {
+      fix_attempt: { ...claim.fix_attempt, change: 'Second START claim' },
+    });
+    const current = await loadAttempts(db, ctx.taskId);
+    expect(current).toMatchObject([{ startEventId: second!.id, change: 'Second START claim' }]);
+    expect(current).toHaveLength(1);
+    expect(await loadAttemptPreview(db, ctx.taskId)).toHaveLength(1);
+    await finalizeAttempts(db, ctx.taskId, 1);
+    const events = await db
+      .select()
+      .from(schema.taskEvents)
+      .where(
+        and(
+          eq(schema.taskEvents.taskId, ctx.taskId),
+          eq(schema.taskEvents.eventType, ATTEMPT_EVENT),
+        ),
+      );
+    expect(events).toHaveLength(2);
+    expect(events.map((e) => e.payload?.startEventId)).toContain(first!.id);
+  });
+
   it('records 07 replies, including absent/malformed blocks, without failing apply', async () => {
     for (const raw of [null, { summary: 'ok', fix_attempt: { targets: 'bad' } }]) {
       const { ctx } = await seed();
