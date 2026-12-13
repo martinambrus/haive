@@ -682,6 +682,7 @@ jobs:
           worker test/guidance-held-record-db.test.ts GUIDANCE_HELD_RECORD_TEST_URL guidance_held_record_test pg
           worker test/stop-failed-row-db.test.ts STOP_FAILED_ROW_TEST_URL stop_failed_row_test pg
           worker test/dead-task-boot.test.ts DEAD_TASK_BOOT_TEST_URL dead_task_boot_test pg
+          worker test/fix-attempts-db.test.ts FIX_ATTEMPTS_TEST_URL fix_attempts_test pg
           worker test/custom-fix-recovery-db.test.ts CUSTOM_FIX_RECOVERY_TEST_URL custom_fix_recovery_test pg
           worker test/fix-round-cli-db.test.ts FIX_ROUND_CLI_TEST_URL fix_round_cli_test pg
           worker test/worktree-alias-sweep-db.test.ts WORKTREE_ALIAS_TEST_URL worktree_alias_test pg

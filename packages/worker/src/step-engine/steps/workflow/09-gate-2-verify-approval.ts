@@ -1,3 +1,4 @@
+import { attemptsRow, loadAttemptPreview } from './_fix-attempts.js';
 import { CHECK_RESULT_INPUTS } from '@haive/shared/step-ports';
 import { CHECK_RESULT_ROLES } from '@haive/shared/step-outputs';
 import { readRole } from '../../read-role.js';
@@ -137,6 +138,7 @@ interface LiteCheck {
 }
 
 interface VerifyGateDetect {
+  attemptsSummary?: ReturnType<typeof attemptsRow>;
   /** Per-slot verify results from 08-phase-5-verify. A check with ran:false was
    *  skipped (no command detected / unticked) and must NOT be shown as a fail. */
   verify: {
@@ -936,6 +938,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
   },
 
   async prepareForm(ctx, detected): Promise<void> {
+    detected.attemptsSummary = attemptsRow(await loadAttemptPreview(ctx.db, ctx.taskId));
     const records = detected.fixTestRecords?.length
       ? await loadFixTestRecords(ctx.db, ctx.taskId)
       : [];
@@ -1438,6 +1441,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       'To have this task fix one, reject with feedback that names it; otherwise consider a follow-up task.',
     );
     if (similarRow) rows.push(similarRow);
+    if (detected.attemptsSummary) rows.push(detected.attemptsSummary);
     const testRow = fixTestEditsRow(displayTestRecords.get(detected) ?? []);
     if (testRow) rows.push(testRow);
     const personasRow = reviewerPersonasRow(detected.reviewerPersonas);

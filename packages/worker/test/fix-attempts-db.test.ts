@@ -1,0 +1,436 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { and, eq } from 'drizzle-orm';
+import { createDatabase, schema, type Database } from '@haive/database';
+import { logger } from '@haive/shared';
+import type { StepContext } from '../src/step-engine/step-definition.js';
+import {
+  recordAttempt,
+  loadAttempts,
+  finalizeAttempts,
+  withAttemptOwner,
+  loadAttemptPreview,
+  ATTEMPT_EVENT,
+  SCORE_EVENT,
+} from '../src/step-engine/steps/workflow/_fix-attempts.js';
+import { recordFixLoopRequest } from '../src/step-engine/steps/workflow/_fix-loop.js';
+import { phase2ImplementStep } from '../src/step-engine/steps/workflow/07-phase-2-implement.js';
+import { ingestReviewRun } from '../src/step-engine/dag-executor.js';
+
+vi.mock('../src/step-engine/task-claims.js', () => ({ refreshClaimActualFiles: async () => {} }));
+vi.mock('../src/step-engine/steps/workflow/_fix-test-store.js', async (original) => ({
+  ...(await original<typeof import('../src/step-engine/steps/workflow/_fix-test-store.js')>()),
+  finishFixTestCapture: async () => {},
+}));
+const url = process.env.FIX_ATTEMPTS_TEST_URL;
+if (url && !new URL(url).pathname.startsWith('/fix_attempts_test'))
+  throw new Error('Use a dedicated fix_attempts_test database');
+// SQL identity, atomic append-once writes and Retry survival require real PostgreSQL.
+describe.skipIf(!url)('fix attempt journal', () => {
+  let db: Database;
+  let userId: string;
+  beforeAll(async () => {
+    db = createDatabase(url!);
+    const [u] = await db
+      .insert(schema.users)
+      .values({
+        emailEncrypted: 'attempts@test.local',
+        emailBlindIndex: randomBytes(16).toString('hex'),
+        passwordHash: 'test',
+        status: 'active',
+      })
+      .returning();
+    userId = u!.id;
+  });
+  afterAll(async () => {
+    if (!db) return;
+    await db.delete(schema.tasks).where(eq(schema.tasks.userId, userId));
+    await db.delete(schema.users).where(eq(schema.users.id, userId));
+    await db.$client.end({ timeout: 5 });
+  });
+  const seed = async (round = 1) => {
+    const [task] = await db
+      .insert(schema.tasks)
+      .values({
+        userId,
+        type: 'workflow',
+        title: 'Attempt fixture',
+        status: 'running',
+        currentRound: round,
+        orchestrationEpoch: 1,
+      })
+      .returning();
+    const [step] = await db
+      .insert(schema.taskSteps)
+      .values({
+        taskId: task!.id,
+        stepId: '07-phase-2-implement',
+        stepIndex: 7,
+        title: 'Implement',
+        round,
+        status: 'running',
+        output: { old: true },
+      })
+      .returning();
+    return {
+      task,
+      step,
+      ctx: {
+        db,
+        taskId: task!.id,
+        taskStepId: step!.id,
+        userId,
+        round,
+        epoch: 1,
+        rerunGeneration: 0,
+        logger,
+        signal: new AbortController().signal,
+        throwIfCancelled() {},
+        emitProgress: async () => {},
+      } as StepContext,
+    };
+  };
+  const claim = {
+    fix_attempt: {
+      rootCause: 'new: cache outlives its input',
+      change: 'Invalidate the cache.',
+      targets: [
+        { kind: 'reviewer', id: 'peer-reviewer', path: 'src/a.ts' },
+        { kind: 'check', id: '08b-test-management', path: 'src/a.ts' },
+      ],
+    },
+  };
+  it('records 07 replies, including absent/malformed blocks, without failing apply', async () => {
+    for (const raw of [null, { summary: 'ok', fix_attempt: { targets: 'bad' } }]) {
+      const { ctx } = await seed();
+      await recordFixLoopRequest(db, ctx.taskId, ctx.taskStepId, {
+        round: 1,
+        sourceStepId: '08b-test-management',
+        diagnosis: 'fails',
+      });
+      await expect(
+        phase2ImplementStep.apply(ctx, { detected: { gateFeedback: '' }, llmOutput: raw } as never),
+      ).resolves.toBeDefined();
+      expect(await loadAttempts(db, ctx.taskId)).toMatchObject([{ state: 'unstated', round: 1 }]);
+    }
+  });
+  it('recovers the attempt trailer from the raw invocation when 07 receives only parsed main output', async () => {
+    const { ctx } = await seed();
+    await recordFixLoopRequest(db, ctx.taskId, ctx.taskStepId, {
+      round: 1,
+      sourceStepId: '08b-test-management',
+      diagnosis: 'fails',
+    });
+    const main = { summary: 'Repaired the cache.', filesTouched: [] };
+    const [invocation] = await db
+      .insert(schema.cliInvocations)
+      .values({
+        taskId: ctx.taskId,
+        taskStepId: ctx.taskStepId,
+        mode: 'cli',
+        prompt: 'fixture',
+        parsedOutput: main,
+        rawOutput:
+          JSON.stringify(main) +
+          '\n<fix_attempt>' +
+          JSON.stringify(claim.fix_attempt) +
+          '</fix_attempt>',
+      })
+      .returning();
+    await phase2ImplementStep.apply(ctx, {
+      detected: { gateFeedback: '' },
+      llmOutput: main,
+      llmInvocationId: invocation!.id,
+    } as never);
+    expect(await loadAttempts(db, ctx.taskId)).toMatchObject([
+      { state: 'stated', rootCauseId: 'R1', change: claim.fix_attempt.change },
+    ]);
+  });
+  it('keeps one event after Retry clears output and replay cannot replace the claim or score', async () => {
+    const { ctx, step } = await seed();
+    await recordAttempt(ctx, claim);
+    await db
+      .update(schema.taskSteps)
+      .set({ output: null, rerunGeneration: 1 })
+      .where(eq(schema.taskSteps.id, step!.id));
+    await recordAttempt(
+      { ...ctx, rerunGeneration: 1 },
+      { fix_attempt: { ...claim.fix_attempt, change: 'different' } },
+    );
+    await db.insert(schema.reviewFindings).values({
+      taskId: ctx.taskId,
+      taskStepId: ctx.taskStepId,
+      stepId: '08c-code-review',
+      round: 1,
+      reviewerId: 'peer-reviewer',
+      severity: 'high',
+      issue: 'A new wording of the original defect',
+      path: ' SRC/A.TS ',
+      fingerprint: randomBytes(32).toString('hex'),
+    });
+    await recordFixLoopRequest(db, ctx.taskId, ctx.taskStepId, {
+      round: 2,
+      sourceStepId: '08b-test-management',
+      diagnosis: 're-raised',
+    });
+    const first = await loadAttempts(db, ctx.taskId);
+    expect(first).toMatchObject([
+      {
+        change: claim.fix_attempt.change,
+        rootCauseId: 'R1',
+        score: { targets: [{ result: 're_raised' }, { result: 're_raised' }] },
+      },
+    ]);
+    await db.delete(schema.reviewFindings).where(eq(schema.reviewFindings.taskId, ctx.taskId));
+    await finalizeAttempts(db, ctx.taskId, 1);
+    expect(await loadAttempts(db, ctx.taskId)).toEqual(first);
+    const detected = {
+      round: 2,
+      fixContext: 'a downstream diagnosis',
+      spec: '',
+      taskBrief: 'Repair the cache',
+      browserTesting: false,
+    };
+    await phase2ImplementStep.llm!.prepare!({
+      ctx: { ...ctx, round: 2, rerunGeneration: 1 },
+      detected,
+    } as never);
+    const prompt = phase2ImplementStep.llm!.buildPrompt({ detected, formValues: {} } as never);
+    expect(prompt).toContain('Attempts so far');
+    expect(prompt).toContain('Invalidate the cache.');
+    expect(prompt).toContain('re_raised');
+
+    const events = await db
+      .select()
+      .from(schema.taskEvents)
+      .where(
+        and(
+          eq(schema.taskEvents.taskId, ctx.taskId),
+          eq(schema.taskEvents.eventType, ATTEMPT_EVENT),
+        ),
+      );
+    expect(events).toHaveLength(1);
+    expect(
+      await db
+        .select()
+        .from(schema.taskEvents)
+        .where(
+          and(
+            eq(schema.taskEvents.taskId, ctx.taskId),
+            eq(schema.taskEvents.eventType, SCORE_EVENT),
+          ),
+        ),
+    ).toHaveLength(1);
+  });
+  it('proves absence only for a completed seat and check, with skipped seats unknown', async () => {
+    const { ctx } = await seed();
+    await recordAttempt(ctx, {
+      fix_attempt: {
+        ...claim.fix_attempt,
+        targets: [
+          ...claim.fix_attempt.targets,
+          { kind: 'reviewer', id: 'security-code-reviewer', path: 'a.ts' },
+        ],
+      },
+    });
+    const [review] = await db
+      .insert(schema.taskSteps)
+      .values({
+        taskId: ctx.taskId,
+        stepId: '08c-code-review',
+        stepIndex: 9,
+        title: 'Review',
+        round: 1,
+        status: 'done',
+        output: {
+          reviewed: true,
+          reviewIncomplete: false,
+          peer: { verdict: 'APPROVE', findings: [] },
+          security: { verdict: 'SECURE', findings: [] },
+        },
+      })
+      .returning();
+    await db.insert(schema.taskStepAgentMinings).values({
+      taskStepId: review!.id,
+      agentId: 'peer-reviewer',
+      status: 'done',
+      output: { verdict: 'APPROVE', findings: [] },
+    });
+    await db.insert(schema.taskSteps).values({
+      taskId: ctx.taskId,
+      stepId: '08b-test-management',
+      stepIndex: 8,
+      title: 'Tests',
+      round: 1,
+      status: 'done',
+      output: { testsPassed: true },
+    });
+    const preview = await loadAttemptPreview(db, ctx.taskId);
+    expect(preview[0]!.score!.targets.map((t) => t.result)).toEqual([
+      'not_re_raised',
+      'not_re_raised',
+      'not_checked',
+    ]);
+    expect((await loadAttempts(db, ctx.taskId))[0]!.score).toBeUndefined();
+    await withAttemptOwner(ctx, (tx) => finalizeAttempts(tx, ctx.taskId, 1));
+    expect((await loadAttempts(db, ctx.taskId))[0]!.score).toEqual(preview[0]!.score);
+  });
+  it('does not count a done but unreadable reviewer report as completed, while retaining a valid sibling', async () => {
+    const { ctx } = await seed();
+    await recordAttempt(ctx, {
+      fix_attempt: {
+        ...claim.fix_attempt,
+        targets: [
+          { kind: 'reviewer', id: 'peer-reviewer', path: 'a.ts' },
+          { kind: 'reviewer', id: 'security-code-reviewer', path: 'a.ts' },
+        ],
+      },
+    });
+    const [review] = await db
+      .insert(schema.taskSteps)
+      .values({
+        taskId: ctx.taskId,
+        stepId: '08c-code-review',
+        stepIndex: 9,
+        title: 'Review',
+        round: 1,
+        status: 'done',
+        output: { reviewed: true, reviewIncomplete: true },
+      })
+      .returning();
+    await db.insert(schema.taskStepAgentMinings).values([
+      {
+        taskStepId: review!.id,
+        agentId: 'peer-reviewer',
+        status: 'done',
+        output: { verdict: 'APPROVE', findings: [], positives: 42 },
+      },
+      {
+        taskStepId: review!.id,
+        agentId: 'security-code-reviewer',
+        status: 'done',
+        output: { verdict: 'SECURE', findings: [] },
+      },
+    ]);
+    expect(
+      (await loadAttemptPreview(db, ctx.taskId))[0]!.score!.targets.map((t) => t.result),
+    ).toEqual(['not_checked', 'not_re_raised']);
+  });
+  it('refuses writes by an overtaken generation, epoch or stopped owner', async () => {
+    const { ctx } = await seed();
+    await expect(recordAttempt({ ...ctx, rerunGeneration: 99 }, claim)).rejects.toThrow('reset');
+    await expect(recordAttempt({ ...ctx, epoch: 99 }, claim)).rejects.toThrow('reset');
+    await db.update(schema.tasks).set({ status: 'failed' }).where(eq(schema.tasks.id, ctx.taskId));
+    await expect(recordAttempt(ctx, claim)).rejects.toThrow('reset');
+    expect(await loadAttempts(db, ctx.taskId)).toEqual([]);
+  });
+  it('only a fenced workflow tail can finalize through a skipped last row', async () => {
+    const { ctx } = await seed();
+    await recordAttempt(ctx, claim);
+    await db
+      .update(schema.taskSteps)
+      .set({ status: 'skipped' })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+    await expect(
+      recordAttempt(ctx, claim, { issueId: randomUUID(), iteration: 1 }),
+    ).rejects.toThrow('reset');
+    await withAttemptOwner(ctx, (tx) => finalizeAttempts(tx, ctx.taskId, 2), true);
+    expect((await loadAttempts(db, ctx.taskId))[0]!.score!.targets.map((t) => t.result)).toEqual([
+      'not_checked',
+      'not_checked',
+    ]);
+  });
+  it('allocates causes per task across DAG and 07, and does not link an unknown citation', async () => {
+    const { ctx } = await seed();
+    const issueId = 'c0d0e000-0000-4000-8000-000000000001';
+    await recordAttempt(ctx, claim, { issueId, iteration: 1 });
+    await recordAttempt(ctx, { fix_attempt: { ...claim.fix_attempt, rootCause: 'R1' } });
+    await recordAttempt(
+      ctx,
+      { fix_attempt: { ...claim.fix_attempt, rootCause: 'R99' } },
+      { issueId, iteration: 2 },
+    );
+    await recordAttempt(ctx, claim, { issueId, iteration: 3 });
+    expect((await loadAttempts(db, ctx.taskId)).map((a) => a.rootCauseId).sort()).toEqual(
+      [null, 'R1', 'R1', 'R2'].sort(),
+    );
+  });
+  it('scores the real DAG reviewer boundary with the issue/pass identity and reworded path', async () => {
+    const { ctx, step } = await seed(0);
+    await db
+      .update(schema.taskSteps)
+      .set({ stepId: '06c-dag-execute' })
+      .where(eq(schema.taskSteps.id, step!.id));
+    const [plan] = await db
+      .insert(schema.taskDagPlans)
+      .values({ taskId: ctx.taskId, taskStepId: step!.id, mode: 'dag' })
+      .returning();
+    const [level] = await db
+      .insert(schema.taskDagLevels)
+      .values({ dagPlanId: plan!.id, level: 0 })
+      .returning();
+    const [issue] = await db
+      .insert(schema.taskDagIssues)
+      .values({
+        taskId: ctx.taskId,
+        dagPlanId: plan!.id,
+        issueKey: 'I1',
+        title: 'Cache',
+        level: 0,
+        innerIteration: 1,
+      })
+      .returning();
+    await recordAttempt(
+      ctx,
+      {
+        fix_attempt: {
+          ...claim.fix_attempt,
+          targets: [{ kind: 'reviewer', id: 'dag-reviewer', path: 'a.ts' }],
+        },
+      },
+      { issueId: issue!.id, iteration: 1 },
+    );
+    const [run] = await db
+      .insert(schema.dagAgentRuns)
+      .values({
+        taskId: ctx.taskId,
+        dagIssueId: issue!.id,
+        role: 'reviewer',
+        iteration: 1,
+        status: 'running',
+      })
+      .returning();
+    const ra = {
+      db,
+      taskId: ctx.taskId,
+      current: step!,
+      params: { taskId: ctx.taskId, userId, epoch: 1 },
+      stepDef: { metadata: { id: '06c-dag-execute' } },
+      level: level!,
+      specView: { text: 'SPEC', spec: 'SPEC', condensed: false },
+    } as never;
+    await ingestReviewRun(ra, issue!, run!, {
+      id: randomUUID(),
+      parsedOutput: {
+        verdict: 'approve',
+        criteria_results: [],
+        issues: [
+          {
+            severity: 'low',
+            file: ' A.TS ',
+            description: 'the cache is still stale, in new words',
+          },
+        ],
+      },
+      rawOutput: null,
+      errorMessage: null,
+      startedAt: new Date(),
+      exitCode: 0,
+    } as never);
+    expect((await loadAttempts(db, ctx.taskId))[0]).toMatchObject({
+      issueId: issue!.id,
+      iteration: 1,
+      score: { targets: [{ result: 're_raised' }] },
+    });
+  });
+});

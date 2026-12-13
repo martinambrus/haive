@@ -31,3 +31,13 @@ describe('Activity events', () => {
     expect(activityEvents(events)).toEqual([events[2]]);
   });
 });
+
+it('keeps attempt measurement events in the API, out of Activity', () => {
+  expect(
+    activityEvents([
+      { eventType: 'fix_loop.attempt' },
+      { eventType: 'fix_loop.attempt_scored' },
+      { eventType: 'fix_loop.started' },
+    ]),
+  ).toEqual([{ eventType: 'fix_loop.started' }]);
+});

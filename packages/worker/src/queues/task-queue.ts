@@ -1,3 +1,10 @@
+import {
+  attemptsRow,
+  loadAttemptPreview,
+  loadAttempts,
+  finalizeAttempts,
+  withAttemptOwner,
+} from '../step-engine/steps/workflow/_fix-attempts.js';
 import { REDIS_UNAVAILABLE_CODE } from '@haive/shared/constants';
 import { composedLspAllowedSet } from '@haive/shared/cli-preferred-provider';
 import { ExecutionContractError } from '@haive/shared/modularity';
@@ -2277,6 +2284,7 @@ const LOST_HANDOFF_READS_ROW = {
   revalidation_target: true,
   successor_task: false,
   validation_snapshot: true,
+  attempt_scoring: true,
   insight_run_list: true,
 } as const;
 
@@ -2674,6 +2682,28 @@ export async function handleResult(
           OPEN_TASK_STATUSES,
         );
       } else {
+        const pending = (await loadAttempts(db, ctx.taskId)).some(
+          (a) => !a.issueId && !a.score && a.round <= result.row.round,
+        );
+        if (pending) {
+          try {
+            await withAttemptOwner(
+              {
+                db,
+                taskId: ctx.taskId,
+                taskStepId: result.row.id,
+                epoch: ctx.orchestrationEpoch,
+                rerunGeneration: result.row.rerunGeneration,
+              },
+              (tx) => finalizeAttempts(tx, ctx.taskId, result.row.round),
+              result.status === 'skipped',
+            );
+          } catch (err) {
+            if (!(err instanceof StepSupersededError)) throw err;
+            await logLost('attempt_scoring');
+            return;
+          }
+        }
         await markTaskCompleted(db, ctx.taskId, { epoch: ctx.orchestrationEpoch });
       }
       return;
@@ -2839,6 +2869,11 @@ export async function handleResult(
               guidance: result.guidance,
               unfencedLegacy: result.unfencedLegacy,
             });
+            const attemptSummary = attemptsRow(await loadAttemptPreview(tx, ctx.taskId));
+            if (attemptSummary) {
+              formSchema.statusSummary = [...(formSchema.statusSummary ?? []), attemptSummary];
+              await updateOwnedStep(tx, result.row.id, { formSchema });
+            }
             if (
               !(await markTaskWaiting(
                 tx,

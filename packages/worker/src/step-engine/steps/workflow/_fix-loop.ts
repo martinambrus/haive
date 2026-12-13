@@ -1,3 +1,4 @@
+import { finalizeAttempts, type attemptsRow } from './_fix-attempts.js';
 import { readStepRole, STEP_ROLES } from '@haive/shared/step-outputs';
 import { loadRoleTaskPin } from '../../role-task-pin.js';
 import { and, desc, eq, sql } from 'drizzle-orm';
@@ -89,12 +90,14 @@ export function buildFixLoopEscalationSchema(
   guidance?: string,
   person?: boolean,
   cliOptions?: FixRoundCliOptions,
+  attemptRow?: ReturnType<typeof attemptsRow>,
 ): FormSchema {
   return {
     title: `Fix loop reached the ${cap}-round limit`,
     description:
       `The automatic fix loop ran ${cap} round${cap === 1 ? '' : 's'} without resolving the issue ` +
       `${sourceStepId} found. Decide how to proceed.`,
+    ...(attemptRow ? { statusSummary: [attemptRow] } : {}),
     infoSections: [
       {
         title: 'Latest diagnosis',
@@ -137,6 +140,7 @@ export function buildOscillationEscalationSchema(
   guidanceB?: string,
   persons?: { a: boolean; b: boolean },
   cliOptions?: FixRoundCliOptions,
+  attemptRow?: ReturnType<typeof attemptsRow>,
 ): FormSchema {
   const excerpt = (step: string, diagnosis: string, person?: boolean): string =>
     excerptDiagnosis(diagnosis, 1500, person ?? HUMAN_REJECT_SOURCES.has(step));
@@ -146,6 +150,7 @@ export function buildOscillationEscalationSchema(
       `Two checks disagree and the fix loop cannot satisfy both: ${stepA} keeps re-raising ` +
       `an issue that ${stepB}'s change reverses, and vice versa, so the loop will not ` +
       `converge on its own. Decide how to proceed.`,
+    ...(attemptRow ? { statusSummary: [attemptRow] } : {}),
     infoSections: [
       {
         title: `Constraint from ${stepA}`,
@@ -450,6 +455,8 @@ export async function recordFixLoopRequest(
       fingerprintV2: fixLoopFingerprint(req.sourceStepId, req.diagnosis),
     },
   });
+  if (req.sourceStepId !== FIX_LOOP_GATE_SOURCE)
+    await finalizeAttempts(db, taskId, req.round - 1, req.sourceStepId);
 }
 
 /** Does this loop-back name a defect at all?

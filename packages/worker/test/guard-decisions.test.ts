@@ -355,14 +355,17 @@ describe('guard decisions from loaded rows', () => {
       tx = {
         ...events.db,
         // The real Postgres control covers the START subquery; this unit seam supplies its rows.
-        select: () => ({
-          from: () => ({
-            where: async () =>
-              events
-                .rows(schema.taskEvents)
-                .map((e) => ({ round: (e.payload as { round: number }).round })),
-          }),
-        }),
+        select: (fields: Record<string, unknown>) =>
+          'round' in fields
+            ? {
+                from: () => ({
+                  where: async () =>
+                    events
+                      .rows(schema.taskEvents)
+                      .map((e) => ({ round: (e.payload as { round: number }).round })),
+                }),
+              }
+            : events.db.select(fields as never),
       } as unknown as StepContext['db'];
       if (kind === 'restart') {
         // restartLoop returns loop_back, whose handler records this durable request.

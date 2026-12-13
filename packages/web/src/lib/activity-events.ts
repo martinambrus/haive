@@ -1,4 +1,4 @@
-/** Reconcile and guidance measurements and insight journals remain available through the events API.
+/** Internal measurements and journals remain available through the events API.
  * Keep them out of the human Activity feed, including future payload versions. */
 export function activityEvents<T extends { eventType: string }>(events: readonly T[]): T[] {
   return events.filter(
@@ -6,6 +6,8 @@ export function activityEvents<T extends { eventType: string }>(events: readonly
       event.eventType !== 'learning.reconciled' &&
       event.eventType !== 'guidance.injected' &&
       event.eventType !== 'guidance.recurred' &&
+      event.eventType !== 'fix_loop.attempt' &&
+      event.eventType !== 'fix_loop.attempt_scored' &&
       event.eventType !== 'insight.batch' &&
       event.eventType !== 'insight.page' &&
       event.eventType !== 'task.markdown_report' &&

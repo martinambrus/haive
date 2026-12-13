@@ -1,3 +1,11 @@
+vi.mock('./_fix-attempts.js', async (original) => ({
+  ...(await original<typeof import('./_fix-attempts.js')>()),
+  loadAttempts: async () => [],
+  loadAttemptPreview: async () => [],
+  recordAttempt: async () => {},
+  finalizeAttempts: async () => {},
+  withAttemptOwner: async (_ctx: unknown, fn: (tx: unknown) => unknown) => fn({}),
+}));
 import { buildDataEdgePlan } from '@haive/shared/data-edge-plan';
 import { dataPortNodes } from '@haive/shared/step-ports';
 import { schema } from '@haive/database';

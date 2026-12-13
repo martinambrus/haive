@@ -1,3 +1,10 @@
+vi.mock('./steps/workflow/_fix-attempts.js', async (original) => ({
+  ...(await original<typeof import('./steps/workflow/_fix-attempts.js')>()),
+  loadAttempts: async () => [],
+  recordAttempt: async () => {},
+  finalizeAttempts: async () => {},
+  withAttemptOwner: async (_ctx: unknown, fn: (tx: unknown) => unknown) => fn({}),
+}));
 import { advanceStep } from './step-runner.js';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
