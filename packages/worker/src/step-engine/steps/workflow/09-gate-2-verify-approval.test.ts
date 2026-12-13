@@ -1068,7 +1068,7 @@ describe('gate-2 reviewer personas', () => {
     ],
   };
 
-  it('names the persona the change edited, and says the fork-point copy judged', () => {
+  it('names the persona edit without claiming a persona was dispatched', () => {
     const row = (form({ ...base, reviewerPersonas: edited }).statusSummary ?? []).find(
       (r) => r.label === 'Reviewer personas',
     )!;
@@ -1076,7 +1076,8 @@ describe('gate-2 reviewer personas', () => {
     expect(row.statusLabel).toBe('EDITED');
     expect(row.defaultOpen).toBe(true);
     expect(row.body).toContain('.claude/agents/peer-reviewer.md');
-    expect(row.body).toContain('The fork-point copy judged this change');
+    expect(row.body).toContain('when they receive a persona at all');
+    expect(row.body).not.toContain('copy judged this change');
   });
 
   it('says so when the fork point could not be checked', () => {

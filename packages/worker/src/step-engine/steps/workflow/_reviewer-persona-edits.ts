@@ -3,7 +3,7 @@
  *
  * Those seats read their persona from the commit the task branched from (`readForkPointPersonas`),
  * so an edit to one never applied to this review. The gate says so: which files differ from the fork
- * point, and that the fork-point copy is the one that judged. The edit itself is part of the change
+ * point, and which copy a persona-bearing judging dispatch may receive. The edit itself is part of the change
  * and is reviewed as such; this only keeps a person from assuming the reviewers followed it.
  */
 import type { StatusSummaryItem } from '@haive/shared';
@@ -23,7 +23,7 @@ const COMPARE_MAX_BYTES = 1024 * 1024;
 export interface ReviewerPersonaEdit {
   id: string;
   rel: string;
-  /** `added` has no fork-point copy, so no review used it; `removed` still judged from its fork-point copy. */
+  /** `added` has no fork-point copy; a removed file can still supply a fork-point persona. */
   change: 'edited' | 'added' | 'removed';
 }
 
@@ -110,10 +110,10 @@ export async function loadTaskReviewerPersonaCheck(
 
 const WHAT_HAPPENED: Record<ReviewerPersonaEdit['change'], string> = {
   edited:
-    'edited. The fork-point copy judged this change; the edited copy did not judge this change.',
+    'edited. Judging seats receive the fork-point copy when they receive a persona at all; the edited copy is not used.',
   added:
     'added. No copy exists at the fork point, so no persona was used for it, and this file did not judge this change.',
-  removed: 'removed. The fork-point copy still judged this change.',
+  removed: 'removed. Judging seats receive the fork-point copy when they receive a persona at all.',
 };
 
 /** The gate row, or null when there is nothing to say: no persona differs, or nothing was checked. */
@@ -138,7 +138,7 @@ export function reviewerPersonasRow(
     statusLabel: 'EDITED',
     detail: `${count} reviewer persona ${count === 1 ? 'file differs' : 'files differ'} from the fork point`,
     body: [
-      'Reviewers read their persona from a copy from the commit this task branched from, so an edit made by the change under review cannot steer the review of that change. Read these edits as part of the change.',
+      'Judging seats, when they receive a persona at all, receive a copy from the commit this task branched from. This comparison shows which files differ; it does not establish that a persona was used. Read these edits as part of the change.',
       '',
       ...check.edits.map((e) => `- \`${e.rel}\`: ${WHAT_HAPPENED[e.change]}`),
     ].join('\n'),

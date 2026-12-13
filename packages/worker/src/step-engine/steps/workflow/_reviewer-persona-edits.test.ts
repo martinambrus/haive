@@ -206,7 +206,9 @@ describe('reviewerPersonasRow', () => {
     expect(row.body).toContain(SECURITY);
     expect(row.body).toContain('added');
     expect(row.body).toContain('copy from the commit this task branched from');
-    expect(row.body).toContain('did not judge this change');
+    expect(row.body).not.toContain('copy judged this change');
+    expect(row.body).not.toContain('copy still judged this change');
+    expect(row.body).toContain('when they receive a persona');
   });
 
   it('says plainly when it could not tell', () => {
