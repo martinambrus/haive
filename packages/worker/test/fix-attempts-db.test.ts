@@ -77,17 +77,21 @@ describe.skipIf(!url)('fix attempt journal', () => {
       step,
       ctx: {
         db,
+        repoPath: '/fixture',
+        workspacePath: '/fixture',
+        sandboxWorkdir: '/fixture',
+        cliProviderId: null,
         taskId: task!.id,
         taskStepId: step!.id,
         userId,
         round,
         epoch: 1,
         rerunGeneration: 0,
-        logger,
+        logger: logger.child<string>({ test: 'fix-attempts' }),
         signal: new AbortController().signal,
         throwIfCancelled() {},
         emitProgress: async () => {},
-      } as StepContext,
+      } satisfies StepContext,
     };
   };
   const claim = {
