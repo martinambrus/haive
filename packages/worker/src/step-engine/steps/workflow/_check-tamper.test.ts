@@ -387,3 +387,24 @@ it.each([
     expect.objectContaining({ class: 'check-definition' }),
   );
 });
+
+it('D7 removing or reordering retry settings is not a rise; a raised maximum is', () => {
+  const flags = (a: string, b: string) =>
+    scanCheckFile('tests/a.ts', a, b).filter((f) => f.class === 'retries');
+  expect(flags('jest.retryTimes(0);\njest.retryTimes(2);', 'jest.retryTimes(2);')).toEqual([]);
+  expect(
+    flags('jest.retryTimes(0);\njest.retryTimes(2);', 'jest.retryTimes(2);\njest.retryTimes(0);'),
+  ).toEqual([]);
+  expect(flags('jest.retryTimes(2);', 'jest.retryTimes(0);\njest.retryTimes(2);')).toEqual([]);
+  expect(flags('jest.retryTimes(2);', 'jest.retryTimes(0);\njest.retryTimes(3);')).toMatchObject([
+    { line: 2 },
+  ]);
+});
+it('D7 an inserted marker before an old marker reports its own line', () => {
+  const flags = scanCheckFile(
+    'tests/a.ts',
+    'test.skip("old", f);',
+    'test.skip("new", f);\ntest.skip("old", f);',
+  ).filter((f) => f.class === 'skip-focus');
+  expect(flags).toMatchObject([{ line: 1 }]);
+});

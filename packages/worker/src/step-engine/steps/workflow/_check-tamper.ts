@@ -194,8 +194,14 @@ export function scanCheckFile(
   const left = normalized(before ?? ''),
     right = normalized(after ?? '');
   const flags: TamperFlag[] = [];
-  const add = (kind: TamperClass, name: string, line = 1) =>
-    flags.push({ file, line, class: kind, api: name });
+  const add = (kind: TamperClass, name: string, line = 1, setting?: string) =>
+    flags.push({
+      file,
+      line,
+      class: kind,
+      api: name,
+      ...(setting === undefined ? {} : { setting }),
+    });
   const test = isTestSourcePath(file);
   if (test && after === null) add('deleted-test', 'test file removed (renames are delete/add)');
   if (test && after !== null && declarations(file, left) > declarations(file, right))
@@ -246,21 +252,56 @@ export function scanCheckFile(
     const old = [...left.matchAll(rule.pattern)];
     const next = [...right.matchAll(rule.pattern)];
     if (rule.class === 'retries') {
-      next.forEach((m, i) => {
-        if (old[i] === undefined || retryValue(m[1]!) > retryValue(old[i]![1]!))
-          add(rule.class, rule.name, lineOf(right, m.index));
-      });
-    } else {
-      const inventory = new Map<string, number>();
-      const key = (value: string) => value.replace(/\s+/g, '').replace(/\d+/g, '#');
-      for (const m of old) inventory.set(key(m[0]), (inventory.get(key(m[0])) ?? 0) + 1);
+      const oldMax = Math.max(-1, ...old.map((m) => retryValue(m[1]!)));
       for (const m of next) {
+        const value = retryValue(m[1]!);
+        if (value > oldMax) add(rule.class, rule.name, lineOf(right, m.index), String(value));
+      }
+    } else {
+      const key = (value: string) => value.replace(/\s+/g, '').replace(/\d+/g, '#');
+      const inventory = new Map<string, number>();
+      const context = (text: string, m: RegExpExecArray) =>
+        key(m[0]) +
+        '\0' +
+        text
+          .slice(
+            text.lastIndexOf('\n', m.index - 1) + 1,
+            text.indexOf('\n', m.index) < 0 ? text.length : text.indexOf('\n', m.index),
+          )
+          .trim();
+      const exact = new Map<string, number>();
+      for (const m of old) {
+        inventory.set(key(m[0]), (inventory.get(key(m[0])) ?? 0) + 1);
+        exact.set(context(left, m), (exact.get(context(left, m)) ?? 0) + 1);
+      }
+      const matched = new Set<number>();
+      // Preserve matching old lines before consuming a marker-only occurrence. Reverse
+      // order also keeps an identical suffix in place when a copy is inserted before it.
+      for (let i = next.length - 1; i >= 0; i--) {
+        const m = next[i]!,
+          c = context(right, m),
+          count = exact.get(c) ?? 0;
+        if (count) {
+          matched.add(i);
+          exact.set(c, count - 1);
+          inventory.set(key(m[0]), inventory.get(key(m[0]))! - 1);
+        }
+      }
+      for (const [i, m] of next.entries()) {
+        if (matched.has(i)) continue;
         const count = inventory.get(key(m[0])) ?? 0;
         if (count) inventory.set(key(m[0]), count - 1);
-        else add(rule.class, rule.name, lineOf(right, m.index));
+        else
+          add(
+            rule.class,
+            rule.name,
+            lineOf(right, m.index),
+            createHash('sha256').update(key(m[0])).digest('hex'),
+          );
       }
     }
   }
+
   if (/coverage|threshold|fail_under|fail-under|nycrc/.test(file + '\n' + left + '\n' + right)) {
     for (const rule of COVERAGE_APIS) {
       const old = [...left.matchAll(rule.pattern)];
