@@ -1729,10 +1729,19 @@ export async function ingestReviewRun(
       : undefined;
   await observeAttempts(ra.db, ra.taskId, async (db) => {
     if (run.role === 'coder') {
-      await recordAttempt({ ...attemptOwner(ra), db }, inv.rawOutput ?? inv.parsedOutput, {
-        issueId: issue.id,
-        iteration: run.iteration,
-      });
+      await recordAttempt(
+        {
+          ...attemptOwner(ra),
+          db,
+          workspacePath: issue.worktreePath ?? undefined,
+          sandboxWorkdir: issue.sandboxWorktreePath ?? undefined,
+        },
+        inv.rawOutput ?? inv.parsedOutput,
+        {
+          issueId: issue.id,
+          iteration: run.iteration,
+        },
+      );
     } else if (verdict) {
       await withAttemptOwner({ ...attemptOwner(ra), db }, (tx) =>
         finalizeAttempts(tx, ra.taskId, ra.current.round, undefined, {
@@ -3683,7 +3692,12 @@ export async function resolveDagPhase(
             .limit(1);
           if (attemptRun && !refused)
             await recordAttempt(
-              { ...attemptOwner({ db, taskId: ctx.taskId, current, params }), db: measurement },
+              {
+                ...attemptOwner({ db, taskId: ctx.taskId, current, params }),
+                db: measurement,
+                workspacePath: issue.worktreePath ?? undefined,
+                sandboxWorkdir: issue.sandboxWorktreePath ?? undefined,
+              },
               inv.rawOutput ?? inv.parsedOutput,
               { issueId: issue.id, iteration: attemptRun.iteration },
             );

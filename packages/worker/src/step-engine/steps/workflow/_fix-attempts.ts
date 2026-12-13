@@ -44,12 +44,24 @@ export interface Observations {
 const unstated = (): Claim => ({ state: 'unstated', rootCause: '', change: '', targets: [] });
 const object = (v: unknown): Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+function normalizePath(path: string, workspacePath?: string | readonly string[]): string {
+  let normalized = path.trim().replaceAll('\\', '/').toLowerCase();
+  const prefixes = typeof workspacePath === 'string' ? [workspacePath] : (workspacePath ?? []);
+  for (const workspace of prefixes) {
+    const prefix = workspace.trim().replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+    if (prefix && normalized.startsWith(prefix + '/')) {
+      normalized = normalized.slice(prefix.length + 1);
+      break;
+    }
+  }
+  return normalized.replace(/^(?:\.\/)+/, '');
+}
 const keyOf = (t: Target): string =>
-  `${t.kind}\0${recurrenceKey(t.id, t.kind === 'check' ? '' : t.path)}`;
+  `${t.kind}\0${recurrenceKey(t.id, t.kind === 'check' ? '' : normalizePath(t.path))}`;
 const unique = (ts: Target[]): Target[] => [...new Map(ts.map((t) => [keyOf(t), t])).values()];
 
 /** Optional agent claim inside the existing reply envelope. Bad claims never fail a repair. */
-export function parseAttempt(reply: unknown): Claim {
+export function parseAttempt(reply: unknown, workspacePath?: string | readonly string[]): Claim {
   try {
     let block: Record<string, unknown>;
     if (typeof reply === 'string' && reply.includes('<fix_attempt>')) {
@@ -81,11 +93,11 @@ export function parseAttempt(reply: unknown): Claim {
         t.id.length > 128 ||
         t.path.length > 1024
       )
-        return unstated();
+        continue;
       targets.push({
         kind: t.kind,
         id: t.id.trim(),
-        path: t.kind === 'check' ? '' : t.path.trim().toLowerCase(),
+        path: t.kind === 'check' ? '' : normalizePath(t.path, workspacePath),
       });
     }
     return {
@@ -452,6 +464,7 @@ export async function recordAttempt(
   ctx: Pick<StepContext, 'taskId' | 'taskStepId' | 'epoch' | 'rerunGeneration' | 'round'> & {
     db: Database | DbTx;
     workspacePath?: string;
+    sandboxWorkdir?: string;
   },
   reply: unknown,
   identity?: { issueId: string; iteration: number },
@@ -461,7 +474,10 @@ export async function recordAttempt(
     const key = `${startEventId ?? 'legacy'}:${identity ? `dag:${identity.issueId}:${identity.iteration}` : `07:${ctx.round}`}`;
     const earlier = await loadAttempts(tx, ctx.taskId, true);
     if (earlier.some((a) => a.key === key)) return;
-    const claim = parseAttempt(reply);
+    const claim = parseAttempt(
+      reply,
+      [ctx.workspacePath, ctx.sandboxWorkdir].filter((p): p is string => typeof p === 'string'),
+    );
     const payload: Attempt = {
       version: 1,
       startEventId,

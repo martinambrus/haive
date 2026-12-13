@@ -40,6 +40,43 @@ describe('fix attempt claims', () => {
     expect(text).toContain('08b-test-management (whole check)');
   });
 
+  it('drops only malformed targets and normalizes relative and workspace paths', () => {
+    const parsed = parseAttempt(
+      {
+        fix_attempt: {
+          ...claim,
+          targets: [
+            target,
+            { kind: 'bad' },
+            { ...target, path: './SRC/A.TS' },
+            { ...target, path: 'src\\a.ts' },
+            { ...target, path: '/WORKSPACE/src/a.ts' },
+          ],
+        },
+      },
+      '/workspace',
+    );
+    expect(parsed.state).toBe('stated');
+    expect(parsed.targets).toEqual([target]);
+    expect(
+      scoreAttempt(
+        { ...attempt(), ...parsed },
+        { raised: [target], completed: [], returningChecks: [] },
+      ).targets[0]?.result,
+    ).toBe('re_raised');
+  });
+
+  it('normalizes host and sandbox workspace prefixes passed by production recording', () => {
+    for (const path of ['/host/src/a.ts', '/sandbox/src/a.ts']) {
+      expect(
+        parseAttempt({ fix_attempt: { ...claim, targets: [{ ...target, path }] } }, [
+          '/host',
+          '/sandbox',
+        ]).targets,
+      ).toEqual([target]);
+    }
+  });
+
   it('accepts a nested final block in a parsed or fenced reply without changing the existing envelope', () => {
     expect(parseAttempt({ summary: 'ok', fix_attempt: claim })).toMatchObject({
       state: 'stated',
