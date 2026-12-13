@@ -6,6 +6,7 @@ import path from 'node:path';
 import { changeFingerprint } from '../../../orchestrator/house-rules-dispatch.js';
 import { createFakeDb } from '@haive/database/testing';
 import { eq } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { stepRegistry } from '../../registry.js';
 import { schema } from '@haive/database';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
@@ -17,6 +18,7 @@ import {
   stampVerificationStep,
   verificationFreshnessRows,
   VERIFICATION_TREE_EVENT,
+  VERIFICATION_STAMP_WRITE_TIMEOUT_MS,
 } from './_verification-stamps.js';
 
 const m = vi.hoisted(() => ({ fingerprint: vi.fn(), command: vi.fn() }));
@@ -552,6 +554,32 @@ describe('verification tree stamps (observe only)', () => {
       .where(eq(schema.taskSteps.id, rowId));
     expect((await loadVerificationFreshness(f.ctx, async () => 'tree-A'))[0]?.state).toBe('fresh');
     expect(m.fingerprint).toHaveBeenCalledTimes(1);
+  });
+
+  it('D5: pins the production statement bound and accepts a small injected bound', async () => {
+    expect(VERIFICATION_STAMP_WRITE_TIMEOUT_MS).toBe(5000);
+    const f = fixture('09-gate-2-verify-approval');
+    const statements: string[] = [];
+    const transact = f.ctx.db.transaction.bind(f.ctx.db);
+    f.ctx.db = {
+      ...f.ctx.db,
+      transaction: (run) =>
+        transact(async (tx) => {
+          const execute = tx.execute.bind(tx);
+          tx.execute = (query) => {
+            statements.push(new PgDialect().sqlToQuery(query as never).sql);
+            return execute(query);
+          };
+          return run(tx);
+        }),
+    } as StepContext['db'];
+    await recordGate2Tree(f.ctx, 'approve');
+    await recordGate2Tree(f.ctx, 'reject', { statementTimeoutMs: 7 });
+    expect(statements).toEqual([
+      "SET LOCAL statement_timeout = '5000ms'",
+      "SET LOCAL statement_timeout = '7ms'",
+    ]);
+    expect(f.rows(schema.taskEvents)).toHaveLength(2);
   });
 
   it.each([

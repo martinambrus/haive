@@ -7,6 +7,7 @@ import { taskChangeFingerprint } from './_gate-house-rules.js';
 import { code } from './_plan-ops.js';
 
 export const VERIFICATION_TREE_EVENT = 'verification.tree';
+export const VERIFICATION_STAMP_WRITE_TIMEOUT_MS = 5_000;
 type Kind = 'verify' | 'tests' | 'review' | 'audit' | 'qa' | 'browser';
 interface TreeRead {
   changeFingerprint: string | null;
@@ -55,10 +56,16 @@ async function readTree(ctx: StepContext): Promise<TreeRead> {
 
 /** Observation only. Short, separately bounded transactions follow the check-run precedent.
  * Lock the step before the task, and refuse a reset generation or superseded epoch. */
-async function record(ctx: StepContext, stamp: Stamp): Promise<void> {
+async function record(
+  ctx: StepContext,
+  stamp: Stamp,
+  statementTimeoutMs = VERIFICATION_STAMP_WRITE_TIMEOUT_MS,
+): Promise<void> {
   try {
     await ctx.db.transaction(async (tx) => {
-      await tx.execute(sql.raw("SET LOCAL statement_timeout = '5000ms'"));
+      await tx.execute(
+        sql.raw(`SET LOCAL statement_timeout = '${Math.trunc(statementTimeoutMs)}ms'`),
+      );
       const [step] = await tx
         .select({ id: schema.taskSteps.id })
         .from(schema.taskSteps)
@@ -301,8 +308,13 @@ export function stampVerificationStep<D, O>(
 export async function recordGate2Tree(
   ctx: StepContext,
   decision: 'approve' | 'reject',
+  { statementTimeoutMs }: { statementTimeoutMs?: number } = {},
 ): Promise<void> {
-  await record(ctx, { ...stamp(ctx, GATE2, 0, 'decision', await readTree(ctx)), decision });
+  await record(
+    ctx,
+    { ...stamp(ctx, GATE2, 0, 'decision', await readTree(ctx)), decision },
+    statementTimeoutMs,
+  );
 }
 
 /** Submission observation only; never used to reopen, block or change a gate row. */
