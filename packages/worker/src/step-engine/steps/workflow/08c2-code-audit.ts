@@ -1,3 +1,4 @@
+import { stampVerificationStep } from './_verification-stamps.js';
 import { CODE_AUDIT_OUTPUT_CONTRACT, type CodeAuditOutput } from '@haive/shared/step-outputs';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
@@ -200,3 +201,4 @@ export const codeAuditStep: StepDefinition<CodeAuditDetect, CodeAuditApply> = {
     };
   },
 };
+stampVerificationStep(codeAuditStep, 'audit');

@@ -1,0 +1,411 @@
+import { and, desc, eq, inArray, lte, sql } from 'drizzle-orm';
+import { schema } from '@haive/database';
+import { taskWriteTarget, type StatusSummaryItem } from '@haive/shared';
+import type { StepContext, StepDefinition } from '../../step-definition.js';
+import { stepRegistry } from '../../registry.js';
+import { taskChangeFingerprint } from './_gate-house-rules.js';
+import { code } from './_plan-ops.js';
+
+export const VERIFICATION_TREE_EVENT = 'verification.tree';
+type Kind = 'verify' | 'tests' | 'review' | 'audit' | 'qa' | 'browser';
+interface TreeRead {
+  changeFingerprint: string | null;
+  readAt: string;
+}
+interface Stamp extends TreeRead {
+  version: 1;
+  phase: 'read' | 'completed' | 'decision';
+  stepId: string;
+  round: number;
+  rerunGeneration: number;
+  iteration: number;
+  decision?: 'approve' | 'reject';
+}
+export interface VerificationFreshness {
+  stepId: string;
+  state: 'fresh' | 'stale' | 'unknown';
+  since: 'check' | 'decision';
+  /** Later writers are timeline context, not proof that one caused the difference. */
+  laterWriters: string[];
+}
+const CHECKS = [
+  '08-phase-5-verify',
+  '08b-test-management',
+  '08c-code-review',
+  '08c2-code-audit',
+  '08d-adversarial-qa',
+  '08a-browser-verify',
+];
+const GATE2 = '09-gate-2-verify-approval';
+const warn = (ctx: StepContext, err: unknown) =>
+  ctx?.logger?.warn?.({ err }, 'verification tree observation unavailable (non-fatal)');
+
+async function readTree(ctx: StepContext): Promise<TreeRead> {
+  const readAt = new Date().toISOString();
+  try {
+    return { changeFingerprint: await taskChangeFingerprint(ctx), readAt };
+  } catch (err) {
+    warn(ctx, err);
+    return { changeFingerprint: null, readAt };
+  }
+}
+
+/** Observation only. Short, separately bounded transactions follow the check-run precedent.
+ * Lock the step before the task, and refuse a reset generation or superseded epoch. */
+async function record(ctx: StepContext, stamp: Stamp): Promise<void> {
+  try {
+    await ctx.db.transaction(async (tx) => {
+      await tx.execute(sql.raw("SET LOCAL statement_timeout = '5000ms'"));
+      const [step] = await tx
+        .select({ id: schema.taskSteps.id })
+        .from(schema.taskSteps)
+        .where(
+          and(
+            eq(schema.taskSteps.id, ctx.taskStepId),
+            eq(schema.taskSteps.taskId, ctx.taskId),
+            eq(schema.taskSteps.round, stamp.round),
+            eq(schema.taskSteps.stepId, stamp.stepId),
+            eq(schema.taskSteps.rerunGeneration, stamp.rerunGeneration),
+            inArray(schema.taskSteps.status, ['running', 'waiting_cli', 'waiting_form']),
+          ),
+        )
+        .for('update');
+      if (!step) return;
+      const [task] = await tx
+        .select({ id: schema.tasks.id })
+        .from(schema.tasks)
+        .where(
+          taskWriteTarget(ctx.taskId, ctx.epoch == null ? undefined : { epoch: ctx.epoch }, true),
+        )
+        .for('share');
+      if (!task) return;
+      if (stamp.phase === 'read') {
+        const existing = await priorRead(ctx, stamp.stepId, stamp.iteration, tx);
+        if (existing !== null) return;
+      }
+      await tx.insert(schema.taskEvents).values({
+        taskId: ctx.taskId,
+        taskStepId: ctx.taskStepId,
+        eventType: VERIFICATION_TREE_EVENT,
+        payload: { ...stamp },
+      });
+    });
+  } catch (err) {
+    warn(ctx, err);
+  }
+}
+function stamp(
+  ctx: StepContext,
+  stepId: string,
+  iteration: number,
+  phase: Stamp['phase'],
+  read: TreeRead,
+): Stamp {
+  return {
+    version: 1,
+    stepId,
+    round: ctx?.round ?? 0,
+    rerunGeneration: ctx?.rerunGeneration ?? 0,
+    iteration,
+    phase,
+    ...read,
+  };
+}
+function parse(value: unknown): Stamp | null {
+  if (!value || typeof value !== 'object') return null;
+  const p = value as Stamp;
+  return p.version === 1 &&
+    (CHECKS.includes(p.stepId) || p.stepId === GATE2) &&
+    ['read', 'completed', 'decision'].includes(p.phase) &&
+    Number.isInteger(p.round) &&
+    Number.isInteger(p.rerunGeneration) &&
+    Number.isInteger(p.iteration) &&
+    (p.changeFingerprint === null || typeof p.changeFingerprint === 'string') &&
+    typeof p.readAt === 'string' &&
+    Number.isFinite(Date.parse(p.readAt))
+    ? p
+    : null;
+}
+async function readEvents(ctx: StepContext, db?: Pick<StepContext['db'], 'select'>) {
+  return (db ?? ctx.db)
+    .select({
+      id: schema.taskEvents.id,
+      taskStepId: schema.taskEvents.taskStepId,
+      payload: schema.taskEvents.payload,
+    })
+    .from(schema.taskEvents)
+    .where(
+      and(
+        eq(schema.taskEvents.taskId, ctx.taskId),
+        eq(schema.taskEvents.eventType, VERIFICATION_TREE_EVENT),
+      ),
+    )
+    .orderBy(desc(schema.taskEvents.createdAt), desc(schema.taskEvents.id));
+}
+async function priorRead(
+  ctx: StepContext,
+  stepId: string,
+  iteration: number,
+  db?: Pick<StepContext['db'], 'select'>,
+): Promise<TreeRead | null> {
+  try {
+    for (const e of await readEvents(ctx, db)) {
+      const p = parse(e.payload);
+      if (
+        e.taskStepId === ctx.taskStepId &&
+        p?.phase === 'read' &&
+        p.stepId === stepId &&
+        p.round === (ctx?.round ?? 0) &&
+        p.rerunGeneration === (ctx?.rerunGeneration ?? 0) &&
+        p.iteration === iteration
+      )
+        return { changeFingerprint: p.changeFingerprint, readAt: p.readAt };
+    }
+  } catch (err) {
+    warn(ctx, err);
+    return unknownRead();
+  }
+  return null;
+}
+const unknownRead = (): TreeRead => ({ changeFingerprint: null, readAt: new Date().toISOString() });
+
+async function beginRead(
+  ctx: StepContext,
+  stepId: string,
+  iteration: number,
+  mining = false,
+): Promise<void> {
+  if ((await priorRead(ctx, stepId, iteration)) !== null) return;
+  let read: TreeRead;
+  try {
+    // selectAgents also reconstructs prompts for partial retries/recovery. Never replace the
+    // first wave's read with today's tree while reusing other seats' earlier results.
+    const priorAgent = mining
+      ? await ctx.db.query.taskStepAgentMinings.findFirst({
+          where: eq(schema.taskStepAgentMinings.taskStepId, ctx.taskStepId),
+          columns: { id: true },
+        })
+      : undefined;
+    read = priorAgent ? unknownRead() : await readTree(ctx);
+  } catch (err) {
+    warn(ctx, err);
+    read = unknownRead();
+  }
+  await record(ctx, stamp(ctx, stepId, iteration, 'read', read));
+}
+function ran(kind: Kind, output: unknown): boolean {
+  const o = (output ?? {}) as Record<string, unknown>;
+  switch (kind) {
+    case 'verify':
+      return ['test', 'lint', 'phpLint', 'typecheck', 'runtimeSmoke'].some(
+        (k) => (o[k] as { ran?: boolean } | undefined)?.ran === true,
+      );
+    case 'tests':
+      return (o.testRun as { ran?: boolean } | null)?.ran === true;
+    case 'review':
+      return o.reviewed === true;
+    case 'audit':
+      return o.audited === true;
+    case 'qa':
+      return o.ran === true;
+    case 'browser':
+      return o.ran === true && o.skipped !== true && o.source === 'tester';
+  }
+}
+
+/** Bind the six built-in check steps at their existing execution seams. Readers capture just
+ * before dispatch, deterministic checks just before apply. A tester/fixer loop stamps only
+ * tester results; its next tester captures the tree after the fixer. No routing hook changes. */
+export function stampVerificationStep<D, O>(
+  target: StepDefinition<D, O>,
+  kind: Kind,
+): StepDefinition<D, O> {
+  const definition = { ...target };
+  const stepId = definition.metadata.id;
+  return Object.assign(target, {
+    ...definition,
+    ...(definition.llm && (kind === 'audit' || kind === 'browser')
+      ? {
+          llm: {
+            ...definition.llm,
+            async prepare(args) {
+              const prepared = await definition.llm!.prepare?.(args);
+              if (prepared === false) return false;
+              let iteration = args.iteration ?? 0;
+              // The runner's prepare call omits iteration; the row is its durable loop cursor.
+              if (kind === 'browser' && args.iteration === undefined) {
+                try {
+                  const row = await args.ctx.db.query.taskSteps.findFirst({
+                    where: eq(schema.taskSteps.id, args.ctx.taskStepId),
+                    columns: { iterationCount: true },
+                  });
+                  iteration = row?.iterationCount ?? 0;
+                } catch (err) {
+                  warn(args.ctx, err);
+                  return;
+                }
+              }
+              if (kind === 'browser' && iteration % 2 !== 0) return;
+              await beginRead(args.ctx, stepId, iteration);
+            },
+          },
+        }
+      : {}),
+    ...(definition.agentMining && (kind === 'review' || kind === 'qa')
+      ? {
+          agentMining: {
+            ...definition.agentMining,
+            async selectAgents(args) {
+              const agents = await definition.agentMining!.selectAgents(args);
+              if (agents.length) await beginRead(args.ctx, stepId, 0, true);
+              return agents;
+            },
+          },
+        }
+      : {}),
+    async apply(ctx, args) {
+      const iteration = args.iteration ?? 0;
+      const read = kind === 'verify' || kind === 'tests' ? await readTree(ctx) : null;
+      const output = await definition.apply(ctx, args);
+      if (
+        !ran(kind, output) ||
+        (process.env.HAIVE_TEST_BYPASS_LLM === '1' && kind !== 'verify' && kind !== 'tests')
+      )
+        return output;
+      const checked = read ?? (await priorRead(ctx, stepId, iteration)) ?? unknownRead();
+      await record(ctx, stamp(ctx, stepId, iteration, 'completed', checked));
+      // 08c's House rules row uses the same measurement; never compute twice or substitute
+      // the completion tree. Preserve its existing ownership requirement for that row.
+      if (
+        kind === 'review' &&
+        (output as { peerInvocationId?: unknown }).peerInvocationId &&
+        checked.changeFingerprint !== null
+      )
+        return { ...output, changeFingerprint: checked.changeFingerprint };
+      return output;
+    },
+  } satisfies StepDefinition<D, O>);
+}
+
+/** Capture the decision tree at apply, including a gate parked with a legacy form schema. */
+export async function recordGate2Tree(
+  ctx: StepContext,
+  decision: 'approve' | 'reject',
+): Promise<void> {
+  await record(ctx, { ...stamp(ctx, GATE2, 0, 'decision', await readTree(ctx)), decision });
+}
+
+/** Latest result per check in this round and its current Retry generation. Step output is
+ * deliberately not consulted: explicit resets clear it. Skipped/unfinished rows attest nothing. */
+export async function loadVerificationFreshness(
+  ctx: StepContext,
+  currentFingerprint: () => Promise<string | null>,
+  { withGate2 = false }: { withGate2?: boolean } = {},
+): Promise<VerificationFreshness[]> {
+  try {
+    const events = await readEvents(ctx);
+    if (!events.length) return [];
+    const rows = await ctx.db
+      .select({
+        id: schema.taskSteps.id,
+        stepId: schema.taskSteps.stepId,
+        round: schema.taskSteps.round,
+        rerunGeneration: schema.taskSteps.rerunGeneration,
+        status: schema.taskSteps.status,
+        endedAt: schema.taskSteps.endedAt,
+        runSeq: schema.taskSteps.runSeq,
+      })
+      .from(schema.taskSteps)
+      .where(
+        and(eq(schema.taskSteps.taskId, ctx.taskId), lte(schema.taskSteps.round, ctx?.round ?? 0)),
+      );
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const latest = new Map<string, { p: Stamp; row: (typeof rows)[number] }>();
+    for (const e of events) {
+      const p = parse(e.payload);
+      if (
+        !p ||
+        p.round > (ctx?.round ?? 0) ||
+        p.phase === 'read' ||
+        (p.phase === 'completed' && p.round !== (ctx?.round ?? 0)) ||
+        (p.phase === 'decision' && !withGate2)
+      )
+        continue;
+      const row = e.taskStepId ? byId.get(e.taskStepId) : undefined;
+      const previous = latest.get(p.stepId)?.p;
+      if (
+        !row ||
+        row.status !== 'done' ||
+        row.stepId !== p.stepId ||
+        row.rerunGeneration !== p.rerunGeneration ||
+        (previous &&
+          (previous.round > p.round ||
+            (previous.round === p.round && previous.iteration >= p.iteration)))
+      )
+        continue;
+      latest.set(p.stepId, { p, row });
+    }
+    if (!latest.size) return [];
+    let now: string | null;
+    try {
+      now = await currentFingerprint();
+    } catch (err) {
+      warn(ctx, err);
+      now = null;
+    }
+    return [...latest.values()].map(({ p, row }) => ({
+      stepId: p.stepId,
+      since: p.phase === 'decision' ? 'decision' : 'check',
+      state:
+        p.changeFingerprint === null || now === null
+          ? 'unknown'
+          : now === p.changeFingerprint
+            ? 'fresh'
+            : 'stale',
+      laterWriters: rows
+        .filter(
+          (r) =>
+            r.id !== row.id &&
+            r.status === 'done' &&
+            r.endedAt != null &&
+            r.endedAt.getTime() >= Date.parse(p.readAt) &&
+            stepRegistry.get(r.stepId)?.editsCodeOrTests === true,
+        )
+        .sort((a, b) => (a.runSeq ?? 0) - (b.runSeq ?? 0))
+        .map((r) => r.stepId),
+    }));
+  } catch (err) {
+    warn(ctx, err);
+    return [];
+  }
+}
+
+export function verificationFreshnessRows(data?: VerificationFreshness[]): StatusSummaryItem[] {
+  return (data ?? [])
+    .filter((r) => r.state !== 'fresh')
+    .map((r) => ({
+      label: r.since === 'decision' ? 'Tree since gate 2' : `Check tree: ${r.stepId}`,
+      status: 'warn',
+      statusLabel:
+        r.state === 'unknown'
+          ? 'UNKNOWN'
+          : r.since === 'decision'
+            ? 'STALE SINCE DECISION'
+            : 'STALE SINCE CHECK',
+      detail:
+        r.state === 'unknown'
+          ? 'The tree could not be compared; freshness is unknown.'
+          : [
+              r.since === 'decision'
+                ? 'The tree changed since the gate-2 decision.'
+                : 'The tree changed since this check read it.',
+              r.laterWriters.length
+                ? `Later writing steps: ${r.laterWriters.map(code).join(', ')} (manual edits may also contribute).`
+                : '',
+              'Informational only; the gate decision is unchanged.',
+            ]
+              .filter(Boolean)
+              .join(' '),
+      defaultOpen: true,
+    }));
+}

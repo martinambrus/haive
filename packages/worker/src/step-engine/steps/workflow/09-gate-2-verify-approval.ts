@@ -1,3 +1,9 @@
+import {
+  loadVerificationFreshness,
+  recordGate2Tree,
+  verificationFreshnessRows,
+  type VerificationFreshness,
+} from './_verification-stamps.js';
 import { CHECK_RESULT_INPUTS } from '@haive/shared/step-ports';
 import { CHECK_RESULT_ROLES } from '@haive/shared/step-outputs';
 import { readRole } from '../../read-role.js';
@@ -137,6 +143,7 @@ interface LiteCheck {
 }
 
 interface VerifyGateDetect {
+  verificationFreshness?: VerificationFreshness[];
   /** Per-slot verify results from 08-phase-5-verify. A check with ran:false was
    *  skipped (no command detected / unticked) and must NOT be shown as a fail. */
   verify: {
@@ -891,12 +898,15 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       : null;
     const similar = await loadTaskSimilarSites(ctx.db, ctx.taskId);
     const insights = await loadUnactedInsights(ctx.db, ctx.taskId, { limit: INSIGHTS_AT_GATE });
+    let fingerprint: Promise<string | null> | undefined;
+    const currentFingerprint = () => (fingerprint ??= taskChangeFingerprint(ctx));
     const houseRules = await loadGateHouseRules(ctx.db, ctx.taskId, {
       withCodeReview: true,
       consumer: ctx,
-      currentFingerprint: () => taskChangeFingerprint(ctx),
+      currentFingerprint,
     });
     const reviewerPersonas = await loadTaskReviewerPersonaCheck(ctx);
+    const verificationFreshness = await loadVerificationFreshness(ctx, currentFingerprint);
 
     return {
       verify: {
@@ -931,6 +941,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       outOfScopeInsights: gateInsights(insights.insights),
       outOfScopeInsightsOmitted: insights.omitted,
       houseRules,
+      ...(verificationFreshness.length ? { verificationFreshness } : {}),
       ...(reviewerPersonas === undefined ? {} : { reviewerPersonas }),
     };
   },
@@ -1175,6 +1186,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
 
     const houseRow = houseRulesRow(detected.houseRules);
     if (houseRow) rows.push(houseRow);
+    rows.push(...verificationFreshnessRows(detected.verificationFreshness));
 
     if (detected.testManagement) {
       const tp = detected.testManagement.testsPassed;
@@ -1497,6 +1509,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
   async apply(ctx, args): Promise<VerifyGateApply> {
     const values = args.formValues as { decision?: string; feedback?: string };
     const decision: 'approve' | 'reject' = values.decision === 'reject' ? 'reject' : 'approve';
+    await recordGate2Tree(ctx, decision);
     ctx.logger.info({ decision }, 'verify gate decision recorded');
     // On approve the browser is no longer needed (no later step uses it), so stop the
     // in-runner headed-browser desktop to free the runner's RAM/CPU. Best-effort and

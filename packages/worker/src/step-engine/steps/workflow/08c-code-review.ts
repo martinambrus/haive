@@ -1,3 +1,4 @@
+import { stampVerificationStep } from './_verification-stamps.js';
 import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
 import { CODE_REVIEW_OUTPUT_CONTRACT, type CodeReviewOutput } from '@haive/shared/step-outputs';
 import { loadFixTestRecords } from './_fix-test-store.js';
@@ -49,7 +50,6 @@ import {
   parseRuleConflicts,
   parseRuleRef,
   raiseRuleViolations,
-  taskChangeFingerprint,
   type RuleConflict,
 } from './_gate-house-rules.js';
 import {
@@ -1570,8 +1570,6 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
       recurrence,
     );
 
-    // Only a peer the gate can find by its invocation id is worth a read of the whole change.
-    const fingerprint = peer !== null && peerInvocationId ? await taskChangeFingerprint(ctx) : null;
     return {
       reviewed: true,
       peer: peerOut,
@@ -1585,7 +1583,7 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
       counts: { peer: peerOut.findings.length, securityCriticalHigh },
       recurringNote,
       ...(peer === null ? {} : { ruleConflicts: peer.ruleConflicts, peerInvocationId }),
-      ...(fingerprint === null ? {} : { changeFingerprint: fingerprint }),
     };
   },
 };
+stampVerificationStep(codeReviewStep, 'review');

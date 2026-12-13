@@ -1,3 +1,8 @@
+import {
+  loadVerificationFreshness,
+  verificationFreshnessRows,
+  type VerificationFreshness,
+} from './_verification-stamps.js';
 import { CHECK_RESULT_INPUTS } from '@haive/shared/step-ports';
 import { pendingInsightApproval } from '../../../queues/insight-gate3-return.js';
 import { changeInsightPage, insightPageOffset, insightPageField } from './_insight-page.js';
@@ -75,6 +80,7 @@ const FALLBACK_GIT_IDENTITY = {
 };
 
 interface CommitGateDetect {
+  verificationFreshness?: VerificationFreshness[];
   hasGit: boolean;
   workspacePath: string;
   diffSummary: string;
@@ -297,15 +303,21 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       insights: unacted.slice(offset, offset + INSIGHTS_AT_GATE),
       omitted: Math.max(0, unacted.length - Math.min(INSIGHTS_AT_GATE, unacted.length - offset)),
     };
+    let fingerprint: Promise<string | null> | undefined;
+    const currentFingerprint = () => (fingerprint ??= taskChangeFingerprint(ctx));
     const houseRules = gate2?.output
       ? null
       : await loadGateHouseRules(ctx.db, ctx.taskId, {
           consumer: ctx,
-          currentFingerprint: () => taskChangeFingerprint(ctx),
+          currentFingerprint,
         });
     const insightSummary = await loadInsightSummary(ctx, inventory.insights, offset);
     const insightPicksAvailable = await gate3InsightPicksAvailable(ctx);
+    const verificationFreshness = await loadVerificationFreshness(ctx, currentFingerprint, {
+      withGate2: true,
+    });
     const insightView = {
+      ...(verificationFreshness.length ? { verificationFreshness } : {}),
       insightPicksAvailable,
       // Use stable occurrence ids for choices; the legacy status row keeps positional ids.
       insightChoices: insightPicksAvailable
@@ -489,6 +501,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
         : 'Select improvements below to apply them and run fresh checks before returning to this gate.',
     );
     const statusRows = [
+      ...verificationFreshnessRows(detected.verificationFreshness),
       houseRulesRow(detected.houseRules),
       similarRow,
       fixTestEditsRow(displayTestRecords.get(detected) ?? []),
