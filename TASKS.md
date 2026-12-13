@@ -1228,6 +1228,12 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T818 · Flaky module test: batch-storage watermark recovery fails in the full ingest run
+
+status: open · kind: test · repo: haive-module-translator · found: T803 CI diagnosis 2026-12-13 · priority: P4
+
+`test/batch-storage-db.test.mjs` "recovers an unsynced invocation after the restored counter overtakes its watermark" (~:270-289) failed in the full `test:ingest` run (host 1021e8b, module d49ce0e, 46 min, 1 of 859) with "Unreserved invocation requires operator recovery" from `settleAccounting` (`src/db/resources.ts:246`) via `SqlPassStore.session` (`src/db/passes.ts:108,135`) at the test's `s.spent(f.ctx)` (~:283). It passed in isolation on both main c811e19 and the PR head, and main's CI full run passed, so it depends on what ran before it on the shared disposable server. The test pins `translator_invocation_sync.watermark` to a `txid_current()` value and expects the next core transaction to overtake it; concurrent or leftover transactions from earlier files can break that ordering. PRE-EXISTING (not touched by the T803 PR), cause unverified. Fix direction: give the file its own database, or derive the watermark from the inserted rows' xmin instead of a fresh `txid_current()`, then rerun the full suite.
+
 ### T817 · design · gate 3 shows a tree change made while it is parked
 
 status: open · kind: design · found: VL-P2 review 1 (D2) 2026-12-13 · priority: P3
