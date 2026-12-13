@@ -113,17 +113,6 @@ export function parseAttempt(reply: unknown, workspacePath?: string | readonly s
   }
 }
 
-export function assignRootCause(claim: Claim, earlier: Attempt[]): { rootCauseId: string | null } {
-  if (claim.state === 'unstated') return { rootCauseId: null };
-  const cited = /^R\d+\b/i.exec(claim.rootCause)?.[0].toUpperCase();
-  if (cited)
-    return {
-      rootCauseId: earlier.some((a) => a.rootCauseId === cited) ? cited : null,
-    };
-  const max = earlier.reduce((n, a) => Math.max(n, Number(a.rootCauseId?.slice(1)) || 0), 0);
-  return { rootCauseId: `R${max + 1}` };
-}
-
 export const ATTEMPT_INSTRUCTION = [
   'Keep the normal result JSON first, exactly as requested. After it, end your reply with this separate small attempt block:',
   '<fix_attempt>{ "rootCause": "R1 (use just the known id), or new: why this happens", "change": "One or two sentences describing your change", "targets": [{ "kind": "check|reviewer", "id": "exact source step id or reviewer id", "path": "workspace-relative path, or empty for a whole check" }] }</fix_attempt>',

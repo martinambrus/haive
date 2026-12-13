@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   parseAttempt,
   observeAttempts,
-  assignRootCause,
   scoreAttempt,
   attemptsPrompt,
   attemptsRow,
@@ -101,17 +100,6 @@ describe('fix attempt claims', () => {
       });
     },
   );
-  it('allocates task-wide causes, preserves known references and never links unknown references', () => {
-    expect(assignRootCause(parseAttempt({ fix_attempt: claim }), [attempt()])).toEqual({
-      rootCauseId: 'R2',
-    });
-    expect(
-      assignRootCause({ ...parseAttempt({ fix_attempt: claim }), rootCause: 'R1' }, [attempt()]),
-    ).toEqual({ rootCauseId: 'R1' });
-    expect(
-      assignRootCause({ ...parseAttempt({ fix_attempt: claim }), rootCause: 'R99' }, [attempt()]),
-    ).toEqual({ rootCauseId: null });
-  });
 });
 
 describe('host scoring', () => {
