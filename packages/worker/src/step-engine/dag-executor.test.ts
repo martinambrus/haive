@@ -45,6 +45,9 @@ import type { DagCoderContext, StepContext } from './step-definition.js';
 import type { ReviewerOutput } from '@haive/shared';
 import { applyWarningPatch } from '../../test/support/step-warning-patch.js';
 
+// Claim Git/SQL and cancellation have dedicated controls; these contexts model DAG merges.
+vi.mock('./task-claims.js', () => ({ refreshClaimActualFiles: vi.fn() }));
+
 // Wraps the real dispatcher so one test can stub a single call.
 vi.mock('./steps/workflow/_fix-test-store.js', () => ({
   beginFixTestCapture: vi.fn(),
