@@ -1240,15 +1240,19 @@ status: open · kind: design · found: VL-P2 review 1 (D2) 2026-12-13 · priorit
 
 Gate 3's "changed since gate 2" row (VL-P2) is computed in `detect` (`worker/src/step-engine/steps/workflow/10-gate-3-commit.ts` ~:306-322) and frozen into the parked `form_schema`; detect runs seconds after gate 2's apply, so a manual edit made while gate 3 waits for the person is not shown until a re-detect (Retry, insight page flip), although gate 3 stages everything at submit (plan `docs/plans/verification-lessons.md` F5). VL-P2 records the tree at gate-3 submit as observation data only. Decide whether submit re-compares and reopens the form with a notice (`ReopenStepFormError` pattern), which changes gate flow and belongs with the plan's open decisions D1/D5, or whether the form re-reads live.
 
-### T816 · FNF[VL-P2] · stale-check stamps: fingerprint limits and leftovers (+5)
+### T816 · FNF[VL-P2] · stale-check stamps: fingerprint limits and leftovers (+9)
 
 status: open · kind: fnf · found: VL-P2 codex-1 and review 1 2026-12-13 · priority: P4
 
 1. `worker/src/orchestrator/house-rules-dispatch.ts:83-85` `changeFingerprint` hashes at most an 8 MiB prefix plus the file size, so a same-size tail edit of a large file is invisible to every stamp and to the House rules row (pinned by `worker/test/house-rules-dispatch.test.ts:295`). PRE-EXISTING. Fix: classify a truncated read as unknown, or stream the whole file into the hash.
 2. Same function (`:73-91`): no cancellation signal (git calls up to 30 s each), no total byte or file-count cap, files read serially. PRE-EXISTING. Fix: thread `ctx.signal`, cap totals and return unknown past the cap.
-3. Gate 3 now reads the whole change on every detect once any stamp exists, including each insight page flip (`10-gate-3-commit.ts` ~:307-318). REGRESSION (low, cost). Fix: reuse a fingerprint taken in the same detect pass or cache per step generation.
+3. Gate 3 now reads the whole change on every detect once any stamp exists, including each insight page flip (`10-gate-3-commit.ts` ~:307-318). REGRESSION (low, cost). Fix: reuse a fingerprint taken in the same detect pass or cache per step generation. Review 2: each completed check now reads the tree twice (pre-work and completion) and every gate-3 apply once more (`recordGate3Tree`); same remedy.
 4. `preserveGuards` Retry paths (`api/src/routes/tasks/steps.ts` ~:411-414) keep the rerun generation for rows with a `guardState`, so such a row would reuse the old read stamp after Retry. Latent: guarded execution is storage-only today. Fix: bump a stamp key on every Retry.
 5. A Retry of one check resets its downstream steps (generation bump), so their stamps vanish until they re-run and gate 2 shows fewer rows, not stale ones. PRE-EXISTING behaviour; record it where the observe data is read (D5) or keep the prior generation's stamp as "superseded".
+6. `_verification-stamps.ts` ~:290-299,389-393: a missing pre-work read (refused or failed read stamp, a dispatch started before the deploy, or the `priorAgent` branch ~:198-204 that keeps a partial retry from replacing the first wave's read) leaves `preWork` null, so the row is judged on the completion alone and can read fresh where review 1's build showed unknown. REGRESSION (low, observation only). Fix: for the four stamped-read kinds treat a null `preWork` fingerprint as unknown.
+7. The new lock mode in `record` (`FOR NO KEY UPDATE` on the step row, ~:81, task row `FOR SHARE` ~:95) has only fake-DB controls. Test gap. Fix: a real-Postgres `*-db.test.ts` row that holds the step lock from `record` while an event insert naming the step proceeds.
+8. `10-gate-3-commit.ts` ~:610 writes the `submit` stamp at the start of every gate-3 apply, including insight page flips and refused submits, and the payload does not say which, so "tree moved while parked" data mixes flips with final submits. Low. Fix: write it where the decision is known, or add the apply kind to the payload.
+9. No control for `recordGate3Tree` when `readTree` fails or a cancel lands during the read (only the write failure is tested). Test gap.
 
 ### T815 · Flaky tests: egress guard timing reads the wall clock (+1)
 
