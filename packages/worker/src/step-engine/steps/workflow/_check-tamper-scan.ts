@@ -23,7 +23,7 @@ export async function scanCheckTamper(
   forkPoint: string | null | undefined,
   image: TestImage,
   policy?: SecretMaskPolicy,
-  limits: { files?: number; bytes?: number; flags?: number } = {},
+  limits: { files?: number; bytes?: number; flags?: number; gitTimeoutMs?: number } = {},
 ): Promise<Pick<TamperPass, 'state' | 'flags' | 'omitted' | 'unavailable' | 'forkPoint'>> {
   const result: Pick<TamperPass, 'state' | 'flags' | 'omitted' | 'unavailable' | 'forkPoint'> = {
     state: 'unknown',
@@ -41,7 +41,7 @@ export async function scanCheckTamper(
   result.forkPoint = forkPoint;
   const run = (args: string[]) =>
     gitRun(workspace, ['--no-optional-locks', ...args], undefined, {
-      timeout: TAMPER_GIT_TIMEOUT_MS,
+      timeout: limits.gitTimeoutMs ?? TAMPER_GIT_TIMEOUT_MS,
       maxBuffer: TAMPER_SCAN_BYTES,
     });
   const changed = await run(['diff', '--name-only', '-z', '--no-renames', forkPoint, '--']);

@@ -223,7 +223,7 @@ export function scanCheckFile(
     const next = [...right.matchAll(rule.pattern)];
     if (rule.class === 'retries') {
       next.forEach((m, i) => {
-        if (Number(m[1]) > Number(old[i]?.[1] ?? 0))
+        if (old[i] === undefined || Number(m[1]) > Number(old[i]![1]))
           add(rule.class, rule.name, lineOf(right, m.index));
       });
     } else {

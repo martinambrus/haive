@@ -91,6 +91,16 @@ describe('fork-point check tamper evidence', () => {
     );
   });
   it.each([
+    ['playwright.config.ts', 'retries: 0'],
+    ['tests/a.test.ts', 'jest.retryTimes(0)'],
+    ['pytest.ini', 'reruns = 0'],
+  ])('an added zero-valued retry setting is still evidence in %s', (file, added) => {
+    expect(scanCheckFile(file, '', added)).toContainEqual(
+      expect.objectContaining({ class: 'retries' }),
+    );
+  });
+
+  it.each([
     [
       'vitest.config.ts',
       'coverage: { thresholds: { lines: 90, branches: 80 } }',
