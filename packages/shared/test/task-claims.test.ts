@@ -41,6 +41,19 @@ describe('claim file policy', () => {
       sprintPlanSchema.parse({ mode: 'single', estimated_files: ['src/a.ts'] }).estimated_files,
     ).toEqual(['src/a.ts']);
   });
+  it.each([null, [1], ['src/a.ts']])(
+    'tolerates optional file hints %j in either planning mode',
+    (estimated_files) => {
+      for (const mode of ['single', 'dag']) {
+        const plan = { mode, estimated_files, issues: [{ id: 'A', title: 'A' }], levels: [['A']] };
+        const result = sprintPlanSchema.safeParse(plan);
+        expect(result.success).toBe(true);
+        if (result.success)
+          expect(result.data).toMatchObject({ mode, issues: [{ id: 'A' }], levels: [['A']] });
+      }
+    },
+  );
+
 });
 
 it('validates repository hotspot settings and rejects absolute or escaping input', () => {
