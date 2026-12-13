@@ -100,6 +100,7 @@ describe('checkReviewerPersonas', () => {
     const row = reviewerPersonasRow(check);
     expect(row?.statusLabel).toBe('NOT CHECKED');
     expect(row?.body).not.toContain('added');
+    expect(row?.detail).toBe('the fork point or its persona files could not be read');
   });
 
   it('reports nothing when no reviewer persona differs from the fork point', async () => {

@@ -140,11 +140,11 @@ export function reviewerPersonasRow(
       detail:
         check.reason === 'root-mode'
           ? 'not checked: no fork point in root mode'
-          : 'the fork point could not be found',
+          : 'the fork point or its persona files could not be read',
       body:
         check.reason === 'root-mode'
           ? 'This task runs at the repository root and has no task fork point. Judging seats use their built-in protocol; reviewer persona edits were not compared.'
-          : 'Reviewers receive a persona only from the commit this task branched from. That fork point cannot be established now, so edits to a reviewer persona file could not be compared. This row does not say which persona earlier reviews received.',
+          : 'Reviewers receive a persona only from the commit this task branched from. That fork point, or the persona files it holds, cannot be read now, so edits to a reviewer persona file could not be compared. This row does not say which persona earlier reviews received.',
       defaultOpen: false,
     };
   }
