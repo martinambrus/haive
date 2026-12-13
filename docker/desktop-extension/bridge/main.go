@@ -601,7 +601,7 @@ func (b bridge) startFailure(ctx context.Context, s state, settings map[string]s
 			}
 		}
 	}
-	return errors.New("Compose failed. Open service logs in Docker Desktop, or read " + b.dir + ".extension.log, then retry.")
+	return errors.New("The operation did not finish: it failed or was interrupted. It is safe to retry Start or Stop. The next operation may wait about 60 s per abandoned install lease. Open service logs in Docker Desktop, or read " + b.dir + ".extension.log.")
 }
 
 func (b bridge) install(ctx context.Context, version string, log io.Writer) error {
@@ -853,7 +853,7 @@ func (b bridge) handle(ctx context.Context, r request) (s state, err error) {
 			s.Notice = notice
 			return s, b.startFailure(ctx, s, settings)
 		}
-		return s, errors.New("Compose failed. Open service logs in Docker Desktop, or read " + logPath + ", then retry.")
+		return s, errors.New("The operation did not finish: it failed or was interrupted. It is safe to retry Start or Stop. The next operation may wait about 60 s per abandoned install lease. Open service logs in Docker Desktop, or read " + logPath + ".")
 	}
 	s, err = b.inspectServices(ctx, r.Action != "stop")
 	s.Notice = notice

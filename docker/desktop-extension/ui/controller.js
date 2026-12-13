@@ -172,7 +172,9 @@ export function createController(ddClient, render, options = {}) {
         result = { stdout: error.stdout };
         JSON.parse(result.stdout);
       } catch {
-        throw new Error('Operation failed. Refresh status and check Docker Desktop logs.');
+        throw new Error(
+          'The operation did not finish: it failed or was interrupted. Refresh status and check Docker Desktop logs. Retrying Start or Stop is safe unless status requests manual recovery. The next operation may wait about 60 s per abandoned install lease.',
+        );
       }
     }
     const next = JSON.parse(result.stdout);
