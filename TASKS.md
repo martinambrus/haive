@@ -1265,7 +1265,7 @@ Owner 2026-12-13: "if we cannot check again because of a ceiling, don't offer th
 
 ### T819 · design · Translator review converges: errors only after the first sweep, edge check for neighbours
 
-status: OWNER APPROVED 2026-12-13, build after T767 activation slice 1 · kind: design · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-13 · priority: P2
+status: OWNER APPROVED 2026-12-13, plan merged 2026-12-14 (`docs/plans/translator-review-convergence.md`, #1436 `6ab85d629`), build after T767 activation slice 1 · kind: design · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-13 · priority: P2
 On the owner's 2-unit sample every applied correction re-opened the other unit through its edge window, so each sweep re-reviewed both units and found about one more change: 13 sweeps, 25 review calls, 25 proposals (12 fluency, 8 accuracy, 4 terminology, 1 omission), the last five sweeps one proposal each, until the doubled budget (32 calls) ran out. Approved design: (1) after the first sweep, a re-review asks only for errors (accuracy, omission, terminology), not fluency; (2) a neighbour re-opened only because its edge text changed gets an edge check of that window, not a full re-review. Goal: most reviews end in one or two rounds. Keep the review hash and replay rules, the call ceiling and consent unchanged; plan in `docs/plans/` first (where the sweep context, the invalidation reasons `own`/`before`/`after` in `translator_review_invalidations` and the reviewer prompt live), then build with an xhigh review. Measure on a 6+ unit synthetic sample, never real text.
 
 ### T818 · Flaky module test: batch-storage watermark recovery fails in the full ingest run
