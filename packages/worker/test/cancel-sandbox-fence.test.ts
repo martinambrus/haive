@@ -71,6 +71,9 @@ import {
 import { gitExec } from '../src/repo/git-exec.js';
 import { captureTestImage } from '../src/step-engine/steps/workflow/_fix-test-edits.js';
 
+// Claim Git/SQL and cancellation have dedicated controls; these contexts model insight fences.
+vi.mock('../src/step-engine/task-claims.js', () => ({ refreshClaimActualFiles: vi.fn() }));
+
 const testQueue = vi.hoisted(() => ({ jobs: [] as unknown[] }));
 vi.mock('../src/redis.js', async (original) => ({
   ...(await original<object>()),
