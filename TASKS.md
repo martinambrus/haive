@@ -1240,7 +1240,7 @@ status: open · kind: design · found: VL-P2 review 1 (D2) 2026-12-13 · priorit
 
 Gate 3's "changed since gate 2" row (VL-P2) is computed in `detect` (`worker/src/step-engine/steps/workflow/10-gate-3-commit.ts` ~:306-322) and frozen into the parked `form_schema`; detect runs seconds after gate 2's apply, so a manual edit made while gate 3 waits for the person is not shown until a re-detect (Retry, insight page flip), although gate 3 stages everything at submit (plan `docs/plans/verification-lessons.md` F5). VL-P2 records the tree at gate-3 submit as observation data only. Decide whether submit re-compares and reopens the form with a notice (`ReopenStepFormError` pattern), which changes gate flow and belongs with the plan's open decisions D1/D5, or whether the form re-reads live.
 
-### T816 · FNF[VL-P2] · stale-check stamps: fingerprint limits and leftovers (+9)
+### T816 · FNF[VL-P2] · stale-check stamps: fingerprint limits and leftovers (+10)
 
 status: open · kind: fnf · found: VL-P2 codex-1 and review 1 2026-12-13 · priority: P4
 
@@ -1253,6 +1253,7 @@ status: open · kind: fnf · found: VL-P2 codex-1 and review 1 2026-12-13 · pri
 7. The new lock mode in `record` (`FOR NO KEY UPDATE` on the step row, ~:81, task row `FOR SHARE` ~:95) has only fake-DB controls. Test gap. Fix: a real-Postgres `*-db.test.ts` row that holds the step lock from `record` while an event insert naming the step proceeds.
 8. `10-gate-3-commit.ts` ~:610 writes the `submit` stamp at the start of every gate-3 apply, including insight page flips and refused submits, and the payload does not say which, so "tree moved while parked" data mixes flips with final submits. Low. Fix: write it where the decision is known, or add the apply kind to the payload.
 9. No control for `recordGate3Tree` when `readTree` fails or a cancel lands during the read (only the write failure is tested). Test gap.
+10. `worker/src/step-engine/steps/workflow/_verification-stamps.ts:33-40` `CHECKS` hand-duplicates the six wrapped check ids that `stampVerificationStep` already knows (`definition.metadata.id`, ~:239); a seventh wrapped check would have its stamps dropped silently by `parse` (~:133, returns null without a warning). REGRESSION (low, maintenance). Fix: derive the set from the wrapped definitions or warn on an unknown wrapped id; the step-role ratchet pins (`packages/shared/test/step-role-reader-pins.json`) change in the same commit. Found: #1434 CI-fix review.
 
 ### T815 · Flaky tests: egress guard timing reads the wall clock (+1)
 
@@ -3687,6 +3688,7 @@ All low unless marked.
 
 ## Done
 
+- Verification lessons P2 (#1434, c949aaa6d): every verify and review result is stamped with the tree it read; gates 2 and 3 show a check as stale, changed during the check, or unknown (observe only, no block); no migration. CI caught a step-role ratchet miss (six check ids pinned as physical identity). Leftovers T816 (+10), T817. 2026-12-13.
 - T803 translator review: one Apply / Ignore / Later radio per correction (module #34, e37640b): replaces the three checkbox lists; parked three-list forms still restore and submit; unticked means Ignore (owner 2026-11-26). Leftover: T810. 2026-12-13.
 - Cross-task claims, read-only slice 1 (#1432, 837375bae): one `task_claims` row per workflow task written at `06b` apply in the plan's transaction (a failed claim never loses the plan), actual files refreshed from host git at DAG checkpoints and the ends of `07`/`10`, overlap recorded as `task.claim_overlap_observed` (hidden from Activity), "Other in-flight work" panel (another user's task: paths and component names only), per-repository hotspots, kill switch `CROSS_TASK_CLAIMS_ENABLED` default on; migration 0259 additive. Topic file `docs/architecture/cross-task-claims.md`. Leftovers: T814. 2026-12-13.
 - Contracted review and audit replacements for derived task types (#1211, 2332a1ba0): a module step declaring `replaces` + a matching output contract can fill the review or audit role in a derived type; v2 plan pins `roleBindings`; host keeps fix/skip policy; bound replacement output validated, failures disclosed incomplete. Lows to T679.
