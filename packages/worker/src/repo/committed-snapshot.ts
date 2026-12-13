@@ -8,7 +8,6 @@ import {
   taskScratchSubpath,
 } from '@haive/shared';
 import { logger as log, serializeError } from '@haive/shared/logger';
-import { hardenGitArgs } from '@haive/shared/git-args';
 import {
   ensureDirNoFollow,
   lstatNoFollow,
@@ -19,7 +18,7 @@ import {
   renameNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
-import { runTool } from './tool-spawn.js';
+import { runGitTool } from './git-tool.js';
 import { withTaskScratchWorkspace } from './scratch-workspace.js';
 
 export const SNAPSHOT_BASE_TARGET = '/haive/diff-base';
@@ -167,64 +166,54 @@ async function withObjects<T>(
       if (await lstatNoFollow(anchor, rel, { strict: true })) throw new CommittedSnapshotError();
     }
     let value!: T;
-    await runTool(
-      'sh',
-      [
-        '-c',
-        'cd /proc/self/fd/3 && GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null exec git "$@"',
-        'snapshot-git',
-        ...hardenGitArgs(['--git-dir=.', '-c', 'safe.directory=*', 'cat-file', '--batch-command']),
-      ],
-      {
-        fds: [dir],
-        signal: b.signal,
-        interact: async (input, output) => {
-          const chunks = output[Symbol.asyncIterator]();
-          let pending = Buffer.alloc(0);
-          async function read(size: number): Promise<Buffer> {
-            const parts: Buffer[] = [];
-            let remaining = size;
-            while (remaining > 0) {
-              if (pending.length === 0) {
-                const next = await chunks.next();
-                if (next.done) throw new Error('Git object stream ended early');
-                pending = Buffer.from(next.value);
-              }
-              const take = Math.min(remaining, pending.length);
-              parts.push(pending.subarray(0, take));
-              pending = pending.subarray(take);
-              remaining -= take;
+    await runGitTool(dir, ['cat-file', '--batch-command'], {
+      signal: b.signal,
+      interact: async (input, output) => {
+        const chunks = output[Symbol.asyncIterator]();
+        let pending = Buffer.alloc(0);
+        async function read(size: number): Promise<Buffer> {
+          const parts: Buffer[] = [];
+          let remaining = size;
+          while (remaining > 0) {
+            if (pending.length === 0) {
+              const next = await chunks.next();
+              if (next.done) throw new Error('Git object stream ended early');
+              pending = Buffer.from(next.value);
             }
-            return Buffer.concat(parts, size);
+            const take = Math.min(remaining, pending.length);
+            parts.push(pending.subarray(0, take));
+            pending = pending.subarray(take);
+            remaining -= take;
           }
-          value = await use(async (kind, oid, cap) => {
-            b.check();
-            if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) throw new CommittedSnapshotError();
-            input.write(`${kind === '-s' ? 'info' : 'contents'} ${oid}\n`);
-            let header = '';
-            for (let i = 0; i < 256; i++) {
-              const byte = (await read(1))[0]!;
-              if (byte === 10) break;
-              header += String.fromCharCode(byte);
-            }
-            const match = /^([0-9a-f]+) (commit|tree|blob) ([0-9]+)$/.exec(header);
-            const size = Number(match?.[3]);
-            if (!match || match[1] !== oid || !Number.isSafeInteger(size) || size < 0)
-              throw new CommittedSnapshotError();
-            if (kind === '-s') {
-              if (match[2] !== 'blob') throw new CommittedSnapshotError();
-              return Buffer.from(String(size));
-            }
-            if (match[2] !== kind || size > cap) throw new CommittedSnapshotError();
-            const data = await read(size);
-            if ((await read(1))[0] !== 10 || objectHash(kind, data, oid.length) !== oid)
-              throw new CommittedSnapshotError();
-            b.check();
-            return data;
-          });
-        },
+          return Buffer.concat(parts, size);
+        }
+        value = await use(async (kind, oid, cap) => {
+          b.check();
+          if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) throw new CommittedSnapshotError();
+          input.write(`${kind === '-s' ? 'info' : 'contents'} ${oid}\n`);
+          let header = '';
+          for (let i = 0; i < 256; i++) {
+            const byte = (await read(1))[0]!;
+            if (byte === 10) break;
+            header += String.fromCharCode(byte);
+          }
+          const match = /^([0-9a-f]+) (commit|tree|blob) ([0-9]+)$/.exec(header);
+          const size = Number(match?.[3]);
+          if (!match || match[1] !== oid || !Number.isSafeInteger(size) || size < 0)
+            throw new CommittedSnapshotError();
+          if (kind === '-s') {
+            if (match[2] !== 'blob') throw new CommittedSnapshotError();
+            return Buffer.from(String(size));
+          }
+          if (match[2] !== kind || size > cap) throw new CommittedSnapshotError();
+          const data = await read(size);
+          if ((await read(1))[0] !== 10 || objectHash(kind, data, oid.length) !== oid)
+            throw new CommittedSnapshotError();
+          b.check();
+          return data;
+        });
       },
-    );
+    });
     return value;
   } finally {
     await dir.close();

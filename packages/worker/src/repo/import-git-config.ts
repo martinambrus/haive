@@ -8,7 +8,8 @@ import {
 } from '@haive/shared/fs-safe';
 import { hardenGitArgs } from '@haive/shared/git-args';
 import { isAllowedGitRemoteUrl } from '@haive/shared/schemas';
-import { childFd, FIRST_SLOT, runTool } from './tool-spawn.js';
+import { runTool } from './tool-spawn.js';
+import { runGitTool } from './git-tool.js';
 
 const REFUSAL =
   'Uploaded Git metadata is unsafe or unsupported. Upload a complete standalone checkout ' +
@@ -157,12 +158,9 @@ export async function sanitizeImportedGitConfig(
     // with those acceleration caches disabled for this invocation only.
     const gitDir = await openDirNoFollow(anchor, gitRel);
     try {
-      await runTool(
-        'git',
-        hardenGitArgs([
-          '-C',
-          childFd(FIRST_SLOT),
-          '--git-dir=.',
+      await runGitTool(
+        gitDir,
+        [
           '-c',
           'core.commitGraph=false',
           '-c',
@@ -170,8 +168,8 @@ export async function sanitizeImportedGitConfig(
           'fsck',
           '--connectivity-only',
           '--no-dangling',
-        ]),
-        { fds: [gitDir], maxStdout: 1024 * 1024, signal: AbortSignal.timeout(10 * 60_000) },
+        ],
+        { maxStdout: 1024 * 1024, signal: AbortSignal.timeout(10 * 60_000) },
       );
     } finally {
       await gitDir.close();
