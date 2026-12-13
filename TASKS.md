@@ -1228,6 +1228,16 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T820 · Translator call-budget form: offer only the decisions that can work
+
+status: in work 2026-12-13 (/codex-sonnet) · kind: fix · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-13 · priority: P2
+Owner 2026-12-13: "if we cannot check again because of a ceiling, don't offer that radio option but only show the relevant option that would work". `callWaitForm` (`src/protocol/call-budget.ts` ~:96-112) offers "Check again" whenever no owner grant is available and the wait is not control-limited. At the lifetime ceiling (calls already doubled, `lifetimeCallsHeadroom` 0) an admin cannot extend either (`extend` is bounded by the same `callBounds(...).maxExtraCalls`, `src/db/passes.ts` ~:625), so Check again can only re-park the same form. On ae8fb29c (2 units, 32/32 calls, review pass) the form offers Check again and Finish. Fix: offer Check again only when an operator or other ledger change could lift the binding limit; at the ceiling the review form offers Finish only and the note says why; the server keeps accepting a Check again submitted from a form built before the deploy (it re-runs admission and rebuilds the form). The owner verifies on ae8fb29c by choosing Check again on the old form, then Finish.
+
+### T819 · design · Translator review converges: errors only after the first sweep, edge check for neighbours
+
+status: OWNER APPROVED 2026-12-13, build after T767 activation slice 1 · kind: design · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-13 · priority: P2
+On the owner's 2-unit sample every applied correction re-opened the other unit through its edge window, so each sweep re-reviewed both units and found about one more change: 13 sweeps, 25 review calls, 25 proposals (12 fluency, 8 accuracy, 4 terminology, 1 omission), the last five sweeps one proposal each, until the doubled budget (32 calls) ran out. Approved design: (1) after the first sweep, a re-review asks only for errors (accuracy, omission, terminology), not fluency; (2) a neighbour re-opened only because its edge text changed gets an edge check of that window, not a full re-review. Goal: most reviews end in one or two rounds. Keep the review hash and replay rules, the call ceiling and consent unchanged; plan in `docs/plans/` first (where the sweep context, the invalidation reasons `own`/`before`/`after` in `translator_review_invalidations` and the reviewer prompt live), then build with an xhigh review. Measure on a 6+ unit synthetic sample, never real text.
+
 ### T818 · Flaky module test: batch-storage watermark recovery fails in the full ingest run
 
 status: open · kind: test · repo: haive-module-translator · found: T803 CI diagnosis 2026-12-13 · priority: P4
