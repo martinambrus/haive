@@ -44,6 +44,7 @@ vi.mock('./_app-runtime.js', async (original) => ({
 vi.mock('./_screenshots.js', async (original) => ({
   ...(await original<typeof import('./_screenshots.js')>()),
   resolveScreenshotRoot: async () => '/unused',
+  ensureScreenshotsDir: async () => {},
   buildScreenshotManifest: async () => ({ count: 0 }),
 }));
 import { phase5VerifyStep } from './08-phase-5-verify.js';
@@ -154,6 +155,7 @@ function fixture(stepId = '08c-code-review') {
     rerunGeneration: 0,
     logger: { warn: vi.fn(), info: vi.fn() },
     throwIfCancelled() {},
+    emitProgress: vi.fn(async () => {}),
   } as unknown as StepContext;
   return { ...fake, ctx };
 }
@@ -244,21 +246,36 @@ describe('verification tree stamps (observe only)', () => {
     'C7: %s writes a durable stamp of the tree read',
     async (id, kind, _output, i) => {
       const f = fixture(id);
-      // Stand in for dispatch's durable read at the CLI seam; apply is the REAL built-in step.
+      // Exercise the real read seams; the review seam has its own real-dispatch controls.
       if (kind === 'review' || kind === 'qa') {
-        await synthetic(id, kind, {}).agentMining!.selectAgents({
+        const step = kind === 'qa' ? realSteps[i]! : synthetic(id, kind, {});
+        await step.agentMining!.selectAgents({
           ctx: f.ctx,
-          detected: {},
+          detected: { ...realArgs[i]!.detected, spec: 'Spec', taskBrief: 'Task' },
           formValues: {},
           llmOutput: null,
         });
       } else if (kind === 'audit' || kind === 'browser') {
-        await synthetic(id, kind, {}).llm!.prepare!({
+        await realSteps[i]!.llm!.prepare!({
           ctx: f.ctx,
-          detected: {},
+          detected: { ...realArgs[i]!.detected, spec: 'Spec' },
           formValues: {},
-          iteration: 0,
-        });
+        } as never);
+      }
+      if (kind === 'audit' || kind === 'browser' || kind === 'qa') {
+        expect(
+          f
+            .rows(schema.taskEvents)
+            .filter((e) => (e.payload as { phase: string }).phase === 'read'),
+        ).toEqual([
+          expect.objectContaining({
+            payload: expect.objectContaining({
+              phase: 'read',
+              iteration: 0,
+              changeFingerprint: 'tree-A',
+            }),
+          }),
+        ]);
       }
       await realSteps[i]!.apply(f.ctx, {
         formValues: {},
@@ -282,6 +299,22 @@ describe('verification tree stamps (observe only)', () => {
       expect(m.fingerprint).toHaveBeenCalledTimes(2);
     },
   );
+
+  it('D7: the real browser fixer prepare writes no read stamp', async () => {
+    const f = fixture('08a-browser-verify');
+    // As in the runner, omit iteration and read the row's durable loop cursor.
+    await f.db
+      .update(schema.taskSteps)
+      .set({ iterationCount: 1 })
+      .where(eq(schema.taskSteps.id, rowId));
+    await browserVerifyStep.llm!.prepare!({
+      ctx: f.ctx,
+      detected: { ...realArgs[5]!.detected, spec: 'Spec' },
+      formValues: {},
+    } as never);
+    expect(f.rows(schema.taskEvents)).toEqual([]);
+    expect(m.fingerprint).not.toHaveBeenCalled();
+  });
 
   it('D3: a check artifact changes the tree during the check, then a later edit is stale', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'haive-check-artifact-'));
