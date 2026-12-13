@@ -4718,5 +4718,29 @@
     "value": "04-phase-0b-pre-planning",
     "count": 1,
     "reason": "Read-only workflow claims deliberately read the core spec producer affectedComponents.named snapshot, not a role body or a graph walk."
+  },
+  {
+    "file": "packages/worker/src/step-engine/step-runner.ts",
+    "symbol": "resolveLlmPhase.repairPass",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "07-phase-2-implement",
+    "count": 1,
+    "reason": "Observe-off rollback preserves the historical physical P6 repair boundary; summary roles cannot retarget this compatibility path."
+  },
+  {
+    "file": "packages/worker/src/step-engine/step-runner.ts",
+    "symbol": "resolveLlmPhase.repairPass",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "07b-phase-4-validate",
+    "count": 1,
+    "reason": "Observe-off rollback preserves the historical physical P6 repair boundary; summary roles cannot retarget this compatibility path."
+  },
+  {
+    "file": "packages/worker/src/step-engine/step-runner.ts",
+    "symbol": "resolveLlmPhase.repairPass",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "08b-test-management",
+    "count": 1,
+    "reason": "Observe-off rollback preserves the historical physical P6 repair boundary; summary roles cannot retarget this compatibility path."
   }
 ]

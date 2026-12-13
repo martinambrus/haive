@@ -369,3 +369,25 @@ describe('host fix-pass test evidence', () => {
     expect(hunk.changes[0]!.patch.split('\n').length).toBeLessThanOrEqual(4);
   });
 });
+
+it('D8 observed P6 rows and reviewer notices list test evidence without check definitions', () => {
+  const records = [
+    record({
+      pass: 0,
+      changes: [
+        'tests/a.test.ts',
+        'AGENTS.md',
+        'eslint.config.js',
+        'vitest.config.ts',
+        'package.json',
+      ].map((path) => ({ path, kind: 'modified' as const, patch: '' })),
+    }),
+  ];
+  expect(testEditPaths(records)).toEqual(['tests/a.test.ts']);
+  expect(fixTestReviewNotice(records)).toContain('tests/a.test.ts');
+  for (const path of ['AGENTS.md', 'eslint.config.js', 'vitest.config.ts', 'package.json']) {
+    expect(fixTestReviewNotice(records)).not.toContain(path);
+    expect(fixTestEditsRow(records)!.body).not.toContain(path);
+  }
+  expect(fixTestEditsRow(records)!.label).toBe('Test edits during writing passes');
+});

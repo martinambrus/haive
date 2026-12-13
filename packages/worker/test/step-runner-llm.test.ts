@@ -1,3 +1,10 @@
+const observeSwitch = vi.hoisted(() => ({ enabled: true }));
+vi.mock('../src/step-engine/steps/workflow/_check-tamper.js', async (original) => ({
+  ...(await original<object>()),
+  get TAMPER_OBSERVE_ENABLED() {
+    return observeSwitch.enabled;
+  },
+}));
 vi.mock('../src/step-engine/steps/workflow/_check-tamper-store.js', () => ({
   loadTamperHistory: vi.fn(async () => undefined),
 }));
@@ -1392,6 +1399,20 @@ describe('repair evidence at the dispatch boundary', () => {
       );
     },
   );
+  it('D8 observe off preserves P6 repair-only dispatch', async () => {
+    observeSwitch.enabled = false;
+    try {
+      for (const id of ['07-phase-2-implement', '08b-test-management', '07b-phase-4-validate']) {
+        vi.mocked(beginFixTestCapture).mockClear();
+        await dispatch(0, id);
+        expect(beginFixTestCapture).not.toHaveBeenCalled();
+        await dispatch(1, id, true);
+        expect(beginFixTestCapture).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      observeSwitch.enabled = true;
+    }
+  });
   it('refuses dispatch when its required evidence write fails', async () => {
     vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new Error('evidence write failed'));
     const { result, enqueue } = await dispatch(1);

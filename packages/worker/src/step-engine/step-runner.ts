@@ -1,4 +1,4 @@
-import { tamperReviewNotice } from './steps/workflow/_check-tamper.js';
+import { tamperReviewNotice, TAMPER_OBSERVE_ENABLED } from './steps/workflow/_check-tamper.js';
 import { loadTamperHistory } from './steps/workflow/_check-tamper-store.js';
 import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
 import { resolveRunTitle } from './run-title.js';
@@ -202,7 +202,7 @@ import {
   updateOwnedStep,
   stepWarningAppend,
 } from './step-ownership.js';
-import { isPinnedFixConsumer, stepRunDecision } from './fix-consumer.js';
+import { isPinnedFixConsumer, isPinnedFixRepair, stepRunDecision } from './fix-consumer.js';
 import { isFixLoopSuppressed } from './steps/workflow/_fix-loop.js';
 import { resolveCuratedSummary } from './_step-summary.js';
 import {
@@ -1457,7 +1457,14 @@ async function resolveLlmPhase(
       llmSpec.requiredCapabilities.includes('file_write') ||
       stepDef.editsCodeOrTests === true ||
       stepDef.fixConsumer !== undefined;
-    if (writingPass)
+    const repairPass =
+      !TAMPER_OBSERVE_ENABLED &&
+      ((stepDef.metadata.id === '07-phase-2-implement' &&
+        !!(detected as { fixContext?: unknown } | null)?.fixContext) ||
+        (stepDef.metadata.id === '08b-test-management' && upcomingIteration > 0) ||
+        (stepDef.metadata.id === '07b-phase-4-validate' && role === 'fixer') ||
+        (stepDef.fixConsumer !== undefined && (await isPinnedFixRepair(ctx, stepDef))));
+    if (TAMPER_OBSERVE_ENABLED ? writingPass : repairPass)
       await beginFixTestCapture(db, {
         invocationId: invRow.id,
         taskId: params.taskId,
@@ -3332,7 +3339,10 @@ async function dispatchMiningAgents(
         await recordInsightInvocation(ctx, dispatch.agentId, target.id, invRow.id);
         ctx.throwIfCancelled();
       }
-      if ((dispatch.capabilities ?? spec.requiredCapabilities).includes('file_write')) {
+      if (
+        TAMPER_OBSERVE_ENABLED &&
+        (dispatch.capabilities ?? spec.requiredCapabilities).includes('file_write')
+      ) {
         await beginFixTestCapture(db, {
           invocationId: invRow.id,
           taskId: params.taskId,

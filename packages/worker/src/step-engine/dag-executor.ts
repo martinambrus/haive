@@ -1,3 +1,4 @@
+import { TAMPER_OBSERVE_ENABLED } from './steps/workflow/_check-tamper.js';
 import { refreshClaimActualFiles } from './task-claims.js';
 import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
 import {
@@ -3403,16 +3404,17 @@ export async function resolveDagPhase(
           continue;
         }
         try {
-          await beginFixTestCapture(db, {
-            invocationId: invId,
-            taskId: ctx.taskId,
-            taskStepId: current.id,
-            stepId: stepDef.metadata.id,
-            round: current.round,
-            pass: 0,
-            epoch: ctx.epoch,
-            workspace: issue.worktreePath,
-          });
+          if (TAMPER_OBSERVE_ENABLED)
+            await beginFixTestCapture(db, {
+              invocationId: invId,
+              taskId: ctx.taskId,
+              taskStepId: current.id,
+              stepId: stepDef.metadata.id,
+              round: current.round,
+              pass: 0,
+              epoch: ctx.epoch,
+              workspace: issue.worktreePath,
+            });
         } catch (err) {
           if (err instanceof StepSupersededError) throw err;
           ctx.logger.warn(

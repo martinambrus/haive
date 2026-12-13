@@ -1,6 +1,7 @@
 import { logger } from '@haive/shared';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { resolveForkPoint } from '../../../orchestrator/fork-point-personas.js';
+import { TAMPER_OBSERVE_ENABLED } from './_check-tamper.js';
 import { scanCheckTamper } from './_check-tamper-scan.js';
 import { retainTamperPass } from './_check-tamper-store.js';
 import { CREDENTIAL_WITHHELD, redactCredentialText } from '@haive/shared/credential-scan';
@@ -508,7 +509,7 @@ export async function finishFixTestCapture(
     omitted: 0,
   };
   const interruptedPass = run.exitCode == null || [-1, 137, 124].includes(run.exitCode);
-  if (!interruptedPass) {
+  if (!interruptedPass && TAMPER_OBSERVE_ENABLED) {
     try {
       tamper = await scanCheckTamper(
         meta.workspace,

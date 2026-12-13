@@ -2,14 +2,11 @@
 export const TEST_FILE_RE =
   /(\.(spec|test)\.[cm]?[jt]sx?|Test\.php|\.test\.php|(^|\/)test_[^/]+\.py|_test\.py)$/;
 
-export const isTestEvidencePath = (path: string): boolean =>
-  isCheckDefinitionPath(path) ||
+export const isLegacyTestEvidencePath = (path: string): boolean =>
   TEST_FILE_RE.test(path) ||
   /(_test\.go|_spec\.rb|Test\.(java|kt)|Tests\.cs)$/.test(path) ||
   /(^|\/)(scripts|\.github\/workflows)(\/|$)/i.test(path) ||
-  /(^|\/)((?:jest|vitest)\.setup|setupTests|test[-_]setup|test[-_]harness|Jenkinsfile|\.gitlab-ci)(\.|$)/i.test(
-    path,
-  ) ||
+  /(^|\/)(setupTests|test[-_]setup|test[-_]harness|Jenkinsfile|\.gitlab-ci)(\.|$)/i.test(path) ||
   /(^|\/)(__tests__|__fixtures__|__snapshots__|tests?|spec|testing|fixtures?|harness|e2e|cypress|playwright)(\/|$)/i.test(
     path,
   ) ||
@@ -37,3 +34,9 @@ export const isCheckDefinitionPath = (path: string): boolean =>
   /(^|\/)(?:(?:jest|vitest|playwright|cypress|karma|mocha|ava|eslint|stylelint|nyc|coverage)\.config\.[^/]+|\.(?:eslintrc|stylelintrc|nycrc|coveragerc|mocharc)[^/]*|phpunit\.xml(?:\.dist)?|phpcs\.xml(?:\.dist)?|phpstan\.neon(?:\.dist)?|pytest\.ini|tox\.ini|conftest\.py|pyproject\.toml|setup\.cfg|testng\.xml|pom\.xml|build\.gradle[^/]*)$/i.test(
     path,
   );
+
+/** P1 capture/scan includes check definitions; P6 keeps its original evidence classifier. */
+export const isTestEvidencePath = (path: string): boolean =>
+  isLegacyTestEvidencePath(path) ||
+  isCheckDefinitionPath(path) ||
+  /(^|\/)(?:jest|vitest)\.setup\.[^/]+$/.test(path);
