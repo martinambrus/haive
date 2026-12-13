@@ -44,7 +44,7 @@ export interface Observations {
 const unstated = (): Claim => ({ state: 'unstated', rootCause: '', change: '', targets: [] });
 const object = (v: unknown): Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
-const keyOf = (t: Target): string => `${t.kind}\0${recurrenceKey(t.id, t.path)}`;
+const keyOf = (t: Target): string => `${t.kind}\0${recurrenceKey(t.id, t.kind === 'check' ? '' : t.path)}`;
 const unique = (ts: Target[]): Target[] => [...new Map(ts.map((t) => [keyOf(t), t])).values()];
 
 /** Optional agent claim inside the existing reply envelope. Bad claims never fail a repair. */
@@ -81,7 +81,7 @@ export function parseAttempt(reply: unknown): Claim {
         t.path.length > 1024
       )
         return unstated();
-      targets.push({ kind: t.kind, id: t.id.trim(), path: t.path.trim().toLowerCase() });
+      targets.push({ kind: t.kind, id: t.id.trim(), path: t.kind === 'check' ? '' : t.path.trim().toLowerCase() });
     }
     return {
       state: 'stated',
@@ -221,10 +221,10 @@ function attemptLine(a: Attempt): string {
   return (
     `Round ${a.round}${a.issueId ? ` / issue ${a.issueId} / pass ${a.iteration}` : ''} | ${a.rootCauseId ?? a.state} | ${a.rootCause} | ${a.change} | ` +
     score.targets
-      .map((t) => `${t.kind} ${t.id} (${t.path || 'whole check'}): ${t.result}`)
+      .map((t) => `${t.kind} ${t.id} (${t.kind === 'check' ? 'whole check' : t.path || 'whole reviewer'}): ${t.result}`)
       .join('; ') +
     score.unpredicted
-      .map((t) => `; unpredicted ${t.kind} ${t.id} (${t.path || 'whole check'}): raised`)
+      .map((t) => `; unpredicted ${t.kind} ${t.id} (${t.kind === 'check' ? 'whole check' : t.path || 'whole reviewer'}): raised`)
       .join('')
   );
 }
@@ -275,10 +275,10 @@ export function attemptsRow(
           const score =
             a.score ?? scoreAttempt(a, { raised: [], completed: [], returningChecks: [] });
           const targets = score.targets
-            .map((t) => `${t.kind} ${t.id} (${t.path || 'whole check'}): ${t.result}`)
+            .map((t) => `${t.kind} ${t.id} (${t.kind === 'check' ? 'whole check' : t.path || 'whole reviewer'}): ${t.result}`)
             .concat(
               score.unpredicted.map(
-                (t) => `unpredicted ${t.kind} ${t.id} (${t.path || 'whole check'}): raised`,
+                (t) => `unpredicted ${t.kind} ${t.id} (${t.kind === 'check' ? 'whole check' : t.path || 'whole reviewer'}): raised`,
               ),
             )
             .join('; ');

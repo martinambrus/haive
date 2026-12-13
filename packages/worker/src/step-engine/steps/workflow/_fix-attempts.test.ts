@@ -15,7 +15,7 @@ import { gate2VerifyApprovalStep } from './09-gate-2-verify-approval.js';
 import { buildFixLoopEscalationSchema } from './_fix-loop.js';
 
 const target = { kind: 'reviewer' as const, id: 'peer-reviewer', path: 'src/a.ts' };
-const check = { kind: 'check' as const, id: '08b-test-management', path: 'src/a.ts' };
+const check = { kind: 'check' as const, id: '08b-test-management', path: '' };
 const claim = {
   rootCause: 'new: stale cache',
   change: 'Invalidate the cache.',
@@ -31,6 +31,13 @@ const attempt = (round = 1): Attempt => ({
 });
 
 describe('fix attempt claims', () => {
+  it('normalizes check predictions to a whole check and renders that scope', () => {
+    const parsed = parseAttempt({fix_attempt: {...claim, targets: [{...check, path: 'src/a.ts'}]}});
+    expect(parsed.targets).toEqual([{...check, path: ''}]);
+    const text = attemptsRow([{...attempt(), ...parsed}])!.body!;
+    expect(text).toContain('08b-test-management (whole check)');
+  });
+
   it('accepts a nested final block in a parsed or fenced reply without changing the existing envelope', () => {
     expect(parseAttempt({ summary: 'ok', fix_attempt: claim })).toMatchObject({
       state: 'stated',
@@ -194,7 +201,7 @@ describe('attempt context and gates', () => {
       },
     ]);
     expect(p).toContain('peer-reviewer (src/a.ts): re_raised');
-    expect(p).toContain('08b-test-management (src/a.ts): not_checked');
+    expect(p).toContain('08b-test-management (whole check): not_checked');
   });
   it('both fixer prompts ask for the same final block beside the diagnoses', () => {
     const p = phase2ImplementStep.llm!.buildPrompt({
