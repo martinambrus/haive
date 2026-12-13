@@ -1953,6 +1953,35 @@ describe('advanceStep agentMining retry for a wave-dispatched step', () => {
     expect(invocation?.row.prompt).toContain('expand node abc');
   });
 
+  it('does not replay a pre-deploy judging prompt pointing at the worktree persona', async () => {
+    const state = freshState([
+      miningRow('peer-reviewer', 1, {
+        status: 'failed',
+        userRetryRequestedAt: new Date(),
+        dispatchPrompt: null,
+      }),
+    ]);
+    state.invocationRows = [
+      {
+        id: 'inv-peer-reviewer',
+        prompt: 'Follow `.claude/agents/peer-reviewer.md` and review the change.',
+      },
+    ];
+    const enqueued: CliExecJobPayload[] = [];
+    const step = waveStep();
+    step.agentMining!.personaIds = (id) => (id === 'peer-reviewer' ? [id] : []);
+    const dispatch = vi.spyOn(dispatchEngine, 'resolveTaskDispatch');
+    await run(makeMockDb(state), step, enqueued);
+    expect(dispatch.mock.calls.at(-1)?.[2].assignedAgentIds).toEqual(['peer-reviewer']);
+    expect(dispatch.mock.calls.at(-1)?.[2].input).toMatchObject({
+      prompt: expect.stringContaining('[[HAIVE_AGENT_DEFINITION:peer-reviewer]]'),
+    });
+    const invocation = state.inserts.find((i) => i.table === 'cli_invocations');
+    expect(enqueued).toHaveLength(1);
+    expect(invocation?.row.prompt).toContain('Follow the embedded protocol below.');
+    expect(invocation?.row.prompt).not.toContain('.claude/agents/peer-reviewer.md');
+  });
+
   it('does nothing for an agent with no prior run to repeat', async () => {
     // Nothing to reconstruct from, so the old behaviour stands rather than a
     // guessed prompt being sent to a CLI.
