@@ -1,3 +1,6 @@
+import { createFakeDb } from '@haive/database/testing';
+import { eq } from 'drizzle-orm';
+import { recordGate2Tree } from './_verification-stamps.js';
 import { schema } from '@haive/database';
 import gateFixture from '../../../../test/fixtures/insight-gate-base.json' with { type: 'json' };
 import { execFile } from 'node:child_process';
@@ -1014,4 +1017,91 @@ describe('gate 3 repair evidence', () => {
       'PRIVATE-PATCH',
     );
   });
+});
+
+it('C2: detects a manual tree edit after the durable gate-2 decision through the commit form', async () => {
+  const dir = await tmp('haive-gate3-decision-tree-');
+  await git(dir, ['init', '-q', '-b', 'main']);
+  await writeFile(path.join(dir, 'base.txt'), 'base');
+  await git(dir, ['add', 'base.txt']);
+  await git(dir, ['commit', '-q', '-m', 'base']);
+  const fake = createFakeDb({
+    tasks: schema.tasks,
+    taskSteps: schema.taskSteps,
+    taskEvents: schema.taskEvents,
+    cliInvocations: schema.cliInvocations,
+    taskStepAgentMinings: schema.taskStepAgentMinings,
+    taskDagPlans: schema.taskDagPlans,
+    taskDagIssues: schema.taskDagIssues,
+    reviewFindings: schema.reviewFindings,
+  });
+  const taskId = 'c2000000-0000-4000-8000-000000000001';
+  const gateRow = 'c2000000-0000-4000-8000-000000000002';
+  fake.insert(schema.tasks, {
+    id: taskId,
+    userId: taskId,
+    currentStepId: '09-gate-2-verify-approval',
+    currentRound: 0,
+    deadAt: null,
+    type: 'workflow',
+    status: 'running',
+    repositoryId: null,
+    runListSnapshot: null,
+    executionPath: 'full_workflow',
+    changedPaths: [],
+  });
+  fake.insert(schema.taskSteps, {
+    taskId,
+    stepId: '01-worktree-setup',
+    round: 0,
+    status: 'done',
+    output: { worktreePath: dir },
+  });
+  fake.insert(schema.taskSteps, {
+    id: gateRow,
+    taskId,
+    stepId: '09-gate-2-verify-approval',
+    round: 0,
+    status: 'running',
+    rerunGeneration: 0,
+    output: { decision: 'approve' },
+  });
+  const ctx = {
+    ...mkCtx(dir),
+    userId: taskId,
+    db: fake.db,
+    taskId,
+    taskStepId: gateRow,
+    round: 0,
+    rerunGeneration: 0,
+  } as unknown as StepContext;
+  await recordGate2Tree(ctx, 'approve');
+  await fake.db
+    .update(schema.taskSteps)
+    .set({ status: 'done' })
+    .where(eq(schema.taskSteps.id, gateRow));
+  const select = fake.db.select.bind(fake.db);
+  const empty = queuedDb([]);
+  ctx.db = {
+    ...fake.db,
+    select: (fields: never) => ({
+      from: (table: never) =>
+        table === schema.cliInvocations
+          ? (empty.select().from as (t: unknown) => unknown)(table)
+          : select(fields).from(table),
+    }),
+  } as unknown as StepContext['db'];
+  const before = await gate3CommitStep.detect!(ctx);
+  expect(
+    gate3CommitStep.form!(ctx, before)!.statusSummary?.some(
+      (r) => r.label === 'Tree since gate 2',
+    ) ?? false,
+  ).toBe(false);
+  await writeFile(path.join(dir, 'manual.txt'), 'edited after approval');
+  const detected = await gate3CommitStep.detect!(ctx);
+  expect(gate3CommitStep.form!(ctx, detected)!.statusSummary).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ label: 'Tree since gate 2', statusLabel: 'STALE SINCE DECISION' }),
+    ]),
+  );
 });

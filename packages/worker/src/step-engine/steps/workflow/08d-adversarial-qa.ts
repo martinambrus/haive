@@ -1,3 +1,4 @@
+import { stampVerificationStep } from './_verification-stamps.js';
 import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
 import { CHECK_RESULT_INPUTS } from '@haive/shared/step-ports';
 import { CHECK_RESULT_ROLES, STEP_ROLE_REGISTRY } from '@haive/shared/step-outputs';
@@ -1424,3 +1425,4 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
     };
   },
 };
+stampVerificationStep(adversarialQaStep, 'qa');

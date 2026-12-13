@@ -1,3 +1,4 @@
+import { stampVerificationStep } from './_verification-stamps.js';
 import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
 import { CODE_REVIEW_OUTPUT_CONTRACT, type CodeReviewOutput } from '@haive/shared/step-outputs';
 import { loadFixTestRecords } from './_fix-test-store.js';
@@ -44,12 +45,12 @@ import {
 } from '../_untrusted-repo.js';
 import { hasAnyKey, parseAgentJson, parseReviewJson } from './_agent-json.js';
 import {
+  taskChangeFingerprint,
   givenRuleIds,
   namesGivenRule,
   parseRuleConflicts,
   parseRuleRef,
   raiseRuleViolations,
-  taskChangeFingerprint,
   type RuleConflict,
 } from './_gate-house-rules.js';
 import {
@@ -1570,7 +1571,7 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
       recurrence,
     );
 
-    // Only a peer the gate can find by its invocation id is worth a read of the whole change.
+    // Independent of the observation store: this remains the House rules gate input.
     const fingerprint = peer !== null && peerInvocationId ? await taskChangeFingerprint(ctx) : null;
     return {
       reviewed: true,
@@ -1589,3 +1590,4 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
     };
   },
 };
+stampVerificationStep(codeReviewStep, 'review');

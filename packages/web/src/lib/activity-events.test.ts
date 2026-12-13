@@ -41,3 +41,12 @@ it('keeps attempt measurement events in the API, out of Activity', () => {
     ]),
   ).toEqual([{ eventType: 'fix_loop.started' }]);
 });
+
+it('hides verification tree measurements while retaining unknown events', () => {
+  expect(
+    activityEvents([
+      { eventType: 'verification.tree' },
+      { eventType: 'verification.future_action' },
+    ]),
+  ).toEqual([{ eventType: 'verification.future_action' }]);
+});

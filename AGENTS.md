@@ -289,7 +289,7 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 - [Global knowledge base](docs/architecture/global-kb.md): instance-wide house standards, the title
   list, admin-enforced house rules and who is shown them, the 07b check and the gates' House rules
   row, facets and framework families. `_global-kb-digest.ts`, `house-rules.ts`,
-  `resolveGlobalKbContext`, `_gate-house-rules.ts`, `extractProjectFacets`.
+  `resolveGlobalKbContext`, `_gate-house-rules.ts`, `_verification-stamps.ts`, `extractProjectFacets`.
 
 ### Plans and attachments
 

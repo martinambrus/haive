@@ -6,6 +6,7 @@ vi.mock('./_fix-attempts.js', async (original) => ({
   finalizeAttempts: async () => {},
   withAttemptOwner: async (_ctx: unknown, fn: (tx: unknown) => unknown) => fn({}),
 }));
+import { VERIFICATION_TREE_EVENT } from './_verification-stamps.js';
 import { buildDataEdgePlan } from '@haive/shared/data-edge-plan';
 import { dataPortNodes } from '@haive/shared/step-ports';
 import { schema } from '@haive/database';
@@ -1956,6 +1957,66 @@ describe('gate-2 verification results read from 08', () => {
     const plain = await gate2VerifyApprovalStep.detect!(ctx);
     expect('declaredSlots' in plain).toBe(false);
     expect('offSlots' in plain).toBe(false);
+  });
+
+  it('C1: detects durable check staleness and shares the House rules tree read', async () => {
+    const taskId = 'c1000000-0000-4000-8000-000000000001';
+    const stepRow = 'c1000000-0000-4000-8000-000000000002';
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      taskEvents: schema.taskEvents,
+    });
+    fake.insert(schema.tasks, { id: taskId, type: 'workflow', status: 'running' });
+    fake.insert(schema.taskSteps, {
+      id: stepRow,
+      taskId,
+      stepId: '08c-code-review',
+      status: 'done',
+      round: 0,
+      rerunGeneration: 0,
+    });
+    fake.insert(schema.taskEvents, {
+      taskId,
+      taskStepId: stepRow,
+      eventType: VERIFICATION_TREE_EVENT,
+      payload: {
+        version: 1,
+        phase: 'completed',
+        stepId: '08c-code-review',
+        round: 0,
+        rerunGeneration: 0,
+        iteration: 0,
+        changeFingerprint: 'tree-A',
+        readAt: new Date().toISOString(),
+      },
+    });
+    m.loadPreviousStepOutput.mockImplementation(
+      async (_db: unknown, _task: unknown, id: StepSelector) =>
+        selectorId(id) === '08-phase-5-verify'
+          ? { output: { test: passedRun, lint: passedRun, typecheck: passedRun, passed: true } }
+          : selectorId(id) === '01-worktree-setup'
+            ? { output: { worktreePath: '/unread-test-tree' } }
+            : null,
+    );
+    m.changeFingerprint.mockResolvedValue('tree-B');
+    m.loadGateHouseRules.mockImplementation(async (_db, _task, options) => {
+      await options.currentFingerprint();
+      return null;
+    });
+    const context = { ...(ctx as object), taskId, db: fake.db } as never;
+    const detected = await gate2VerifyApprovalStep.detect!(context);
+    const form = gate2VerifyApprovalStep.form!(context, detected)!;
+    expect(form.statusSummary).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: 'Check tree: 08c-code-review',
+          statusLabel: 'STALE SINCE CHECK',
+        }),
+      ]),
+    );
+    expect(m.changeFingerprint).toHaveBeenCalledTimes(1);
+    expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({ default: 'approve' });
   });
 
   it('reads the house rules of the task into the payload, and nothing when it has none', async () => {

@@ -28,6 +28,7 @@ vi.mock('./_task-meta.js', async (importOriginal) => ({
 import { configService, logger, STEP_MINING_SEATS } from '@haive/shared';
 import { houseRuleShortIds, type HouseRulesStamp } from '@haive/shared/global-kb';
 import { schema } from '@haive/database';
+import { eq } from 'drizzle-orm';
 import { createFakeDb } from '@haive/database/testing';
 import { changeFingerprint } from '../../../orchestrator/house-rules-dispatch.js';
 import {
@@ -1986,6 +1987,25 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
     const fake = createFakeDb({
       cliInvocations: schema.cliInvocations,
       taskSteps: schema.taskSteps,
+      taskEvents: schema.taskEvents,
+      taskStepAgentMinings: schema.taskStepAgentMinings,
+      tasks: schema.tasks,
+    });
+    fake.insert(schema.tasks, {
+      id: TASK,
+      status: 'running',
+      userId: TASK,
+      currentStepId: '08c-code-review',
+      currentRound: 0,
+      deadAt: null,
+    });
+    fake.insert(schema.taskSteps, {
+      id: 'aaaaaaaa-0000-4000-8000-000000000002',
+      taskId: TASK,
+      stepId: '08c-code-review',
+      status: 'waiting_cli',
+      round: 0,
+      rerunGeneration: 0,
     });
     const rows = {
       [PEER_INVOCATION]: stampOf([RULE_A]),
@@ -2021,6 +2041,7 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
     };
     const ctx = {
       logger: logger.child({ test: '08c-rules' }),
+      userId: TASK,
       taskId: TASK,
       taskStepId: 'aaaaaaaa-0000-4000-8000-000000000002',
       round: 0,
@@ -2464,7 +2485,7 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
     });
   });
 
-  // Gate 2 compares what the change is then with what it was when the code review finished.
+  // The House rules fingerprint is measured at completion, independently of observations.
   describe('the change the review checked', () => {
     const dirs: string[] = [];
     afterEach(async () => {
@@ -2488,28 +2509,61 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
       return dir;
     }
     const worldOf = (dir: string) => world({}, { worktreePath: dir, baseBranch: 'main' });
+    const dispatch = (ctx: StepContext) =>
+      codeReviewStep.agentMining!.selectAgents({
+        ctx,
+        detected: {
+          spec: 's',
+          taskBrief: 'Task',
+          implementationFiles: { files: ['a.php'], total: 1, truncated: false },
+          debtBlock: '',
+          level: 'none',
+          reviewDimensionIds: [],
+        },
+        formValues: {},
+        llmOutput: null,
+      });
     const DIGEST = /^[0-9a-f]{64}$/;
 
-    it('stores a fingerprint of the change as it stands when the review ends, the one a gate recomputes', async () => {
+    it('stores the completion fingerprint, the one a gate recomputes', async () => {
       const dir = await checkout();
-      const out = await applyReview(worldOf(dir).ctx, [
-        peerResult(peerText([finding()])),
-        securityResult(),
-      ]);
+      const w = worldOf(dir);
+      await dispatch(w.ctx);
+      const out = await applyReview(w.ctx, [peerResult(peerText([finding()])), securityResult()]);
       expect(out.changeFingerprint).toMatch(DIGEST);
       expect(out.changeFingerprint).toBe(await changeFingerprint(dir, 'main'));
     });
 
-    it('stores another one once the change has moved, and the same one while it has not', async () => {
+    it('recomputes the completion fingerprint through recovery and explicit Retry', async () => {
       const dir = await checkout();
       const w = worldOf(dir);
       const results = () => [peerResult(peerText([])), securityResult()];
+      await dispatch(w.ctx);
       const first = await applyReview(w.ctx, results());
       expect((await applyReview(w.ctx, results())).changeFingerprint).toBe(first.changeFingerprint);
       await writeFile(path.join(dir, 'b.php'), '<?php // added by a later step\n');
+      expect((await applyReview(w.ctx, results())).changeFingerprint).not.toBe(
+        first.changeFingerprint,
+      );
+      await w.ctx.db
+        .update(schema.taskSteps)
+        .set({ rerunGeneration: 1 })
+        .where(eq(schema.taskSteps.id, w.ctx.taskStepId));
+      w.ctx.rerunGeneration = 1;
+      await dispatch(w.ctx);
       const moved = await applyReview(w.ctx, results());
       expect(moved.changeFingerprint).toMatch(DIGEST);
       expect(moved.changeFingerprint).not.toBe(first.changeFingerprint);
+    });
+
+    it('D1: reads the completion tree even when no read stamp was written', async () => {
+      const dir = await checkout();
+      const w = worldOf(dir);
+      // A dispatch predating the stamp feature, or a failed read-event write.
+      await writeFile(path.join(dir, 'review-artifact.txt'), 'written during review');
+      const out = await applyReview(w.ctx, [peerResult(peerText([])), securityResult()]);
+      expect(out.changeFingerprint).toBe(await changeFingerprint(dir, 'main'));
+      expect(out.changeFingerprint).toMatch(DIGEST);
     });
 
     it.each([
