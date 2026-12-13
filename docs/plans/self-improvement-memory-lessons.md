@@ -201,8 +201,9 @@ events stay unread.
 
 **As built** (2026-12-13): `_fix-attempts.ts`, events `fix_loop.attempt` and `fix_loop.attempt_scored`, no
 migration; the rules are in `docs/architecture/fix-loop.md` ("Fix attempts"). Beyond the design: attempts are scoped to the
-START generation (root-cause ids stay task-wide), unpredicted raised targets read `raised`, check targets are whole-check,
-a lost findings insert falls back to the parsed seat output, and a measurement failure never changes the run. A manual
+START generation (ids are allocated per task, citations link within the START), unpredicted raised targets read
+`raised`, check targets and empty-path reviewer targets are whole, observed paths are normalised like claimed ones, a lost
+findings insert falls back to the parsed seat output, and a measurement failure never changes the run. A manual
 Retry of 07 inside one START keeps the first pass's claim (first wins). The before/after measurement is owed once
 comparable tasks have run: pilot n=0 at ship.
 
