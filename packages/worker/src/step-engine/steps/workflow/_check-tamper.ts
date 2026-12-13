@@ -66,7 +66,7 @@ export const PLAYWRIGHT_APIS = [
   ...JAVASCRIPT_TEST_MARKERS,
   api('test.fixme|fail', 'skip-focus', /\btest\.(?:describe\.)?(?:fixme|fail)\s*\(/g),
   api('waitForTimeout', 'fixed-wait', /\b(?:\w+\.)?waitForTimeout\s*\(/g),
-  api('retries', 'retries', /\bretries["']?\s*[:=]\s*([^,\n};]+)/g),
+  api('retries', 'retries', /\bretries["']?\s*[:=]\s*((?:(?!\/\/|#)[^,\n};])+)/g),
 ];
 export const CYPRESS_APIS = [
   ...JAVASCRIPT_TEST_MARKERS,
@@ -137,6 +137,16 @@ export const DOTNET_TEST_APIS = [
   api('Task.Delay/Thread.Sleep', 'fixed-wait', /\b(?:Task\.Delay|Thread\.Sleep)\s*\(/g),
   api('NUnit.Retry', 'retries', /\[Retry\s*\(\s*(\d+)/g),
 ];
+// These lexical settings describe a runner only in its configuration/setup surface.
+const RUNNER_RETRY_APIS = new Set(
+  [...JEST_APIS, ...VITEST_APIS, ...MOCHA_APIS, ...PLAYWRIGHT_APIS].filter(
+    (a) => a.class === 'retries',
+  ),
+);
+const isRunnerSetup = (file: string) =>
+  /(^|\/)(?:(?:jest|vitest|playwright|cypress|mocha)\.config\.[^/]+|(?:jest|vitest)\.setup\.[^/]+|setupTests\.[^/]+|\.mocharc(?:\.[^/]+)?)$/i.test(
+    file,
+  );
 const COVERAGE_APIS = [
   api(
     'coverage threshold',
@@ -249,6 +259,7 @@ export function scanCheckFile(
         ...PHPUNIT_APIS,
       ].filter((a) => a.class === 'retries');
   for (const rule of new Set(rules)) {
+    if (RUNNER_RETRY_APIS.has(rule) && !isRunnerSetup(file)) continue;
     const old = [...left.matchAll(rule.pattern)];
     const next = [...right.matchAll(rule.pattern)];
     if (rule.class === 'retries') {

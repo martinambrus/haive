@@ -74,9 +74,9 @@ describe('fork-point check tamper evidence', () => {
   });
   it.each([
     ['playwright.config.ts', 'retries: 1', 'retries: 2'],
-    ['tests/a.test.ts', 'jest.retryTimes(1)', 'jest.retryTimes(2)'],
-    ['tests/a.test.ts', 'vi.retryTimes(1)', 'vi.retryTimes(2)'],
-    ['tests/a.test.ts', 'this.retries(1)', 'this.retries(2)'],
+    ['jest.setup.ts', 'jest.retryTimes(1)', 'jest.retryTimes(2)'],
+    ['vitest.setup.ts', 'vi.retryTimes(1)', 'vi.retryTimes(2)'],
+    ['setupTests.ts', 'this.retries(1)', 'this.retries(2)'],
     ['pytest.ini', 'reruns = 1', 'reruns = 2'],
     ['pyproject.toml', 'addopts = "--reruns 1"', 'addopts = "--reruns 2"'],
     ['pom.xml', '<rerunFailingTestsCount>1', '<rerunFailingTestsCount>2'],
@@ -94,7 +94,7 @@ describe('fork-point check tamper evidence', () => {
   });
   it.each([
     ['playwright.config.ts', 'retries: 0'],
-    ['tests/a.test.ts', 'jest.retryTimes(0)'],
+    ['jest.setup.ts', 'jest.retryTimes(0)'],
     ['pytest.ini', 'reruns = 0'],
   ])('an added zero-valued retry setting is still evidence in %s', (file, added) => {
     expect(scanCheckFile(file, '', added)).toContainEqual(
@@ -310,7 +310,7 @@ it('D2 a second skip in pass 2 and a newly raised setting belong to pass 2', () 
     round: 0,
     pass: Number(id),
     state: 'scanned' as const,
-    flags: scanCheckFile('tests/a.ts', '', text),
+    flags: [...scanCheckFile('tests/a.ts', '', text), ...scanCheckFile('jest.setup.ts', '', text)],
     omitted: 0,
   });
   const first = boundTamperHistory(undefined, pass('1', 'test.skip("a", f);\njest.retryTimes(1);'));
@@ -391,7 +391,7 @@ it.each([
 
 it('D7 removing or reordering retry settings is not a rise; a raised maximum is', () => {
   const flags = (a: string, b: string) =>
-    scanCheckFile('tests/a.ts', a, b).filter((f) => f.class === 'retries');
+    scanCheckFile('jest.setup.ts', a, b).filter((f) => f.class === 'retries');
   expect(flags('jest.retryTimes(0);\njest.retryTimes(2);', 'jest.retryTimes(2);')).toEqual([]);
   expect(
     flags('jest.retryTimes(0);\njest.retryTimes(2);', 'jest.retryTimes(2);\njest.retryTimes(0);'),
@@ -440,4 +440,40 @@ it.each([
   for (const f of projected.records.flatMap((r) => r.flags))
     expect(row.body).toContain(String(f.line));
   expect(tamperRow(projected, limits)).toEqual(row);
+});
+
+it.each(['// 2025', '# 2025'])('R2 retry value stops at comment %s', (comment) => {
+  expect(
+    scanCheckFile('playwright.config.ts', '', 'retries: 1 ' + comment).filter(
+      (f) => f.class === 'retries',
+    ),
+  ).toMatchObject([{ setting: '1' }]);
+});
+it.each([
+  'tests/retry.test.ts',
+  'tests/fixtures/config.json',
+  '.gitlab-ci.yml',
+  'Makefile',
+  'scripts/retry.ts',
+])('R2 application retries in %s are not runner retry evidence', (file) => {
+  for (const text of ['retry: 3', 'jest.retryTimes(3)', 'vi.retryTimes(3)', 'this.retries(3)']) {
+    expect(scanCheckFile(file, '', text).filter((f) => f.class === 'retries')).toEqual([]);
+  }
+});
+it.each([
+  'jest.config.ts',
+  'vitest.config.ts',
+  'playwright.config.ts',
+  'cypress.config.ts',
+  'mocha.config.js',
+  'jest.setup.ts',
+  'vitest.setup.js',
+  'setupTests.ts',
+])('R2 runner retries remain measured in %s', (file) => {
+  expect(scanCheckFile(file, '', 'retries: 2').filter((f) => f.class === 'retries')).toMatchObject([
+    { setting: '2' },
+  ]);
+  expect(scanCheckFile(file, '', 'retry: 3').filter((f) => f.class === 'retries')).toMatchObject([
+    { setting: '3' },
+  ]);
 });
