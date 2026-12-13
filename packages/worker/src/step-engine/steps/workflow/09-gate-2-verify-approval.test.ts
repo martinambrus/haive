@@ -2011,7 +2011,7 @@ describe('gate-2 verification results read from 08', () => {
     expect(m.changeFingerprint).not.toHaveBeenCalled();
   });
 
-  it('records the reviewer persona check of the task worktree, and nothing when there is none', async () => {
+  it('records the reviewer persona check and explicitly discloses root mode', async () => {
     m.loadPreviousStepOutput.mockImplementation(
       async (_db: unknown, _task: unknown, id: StepSelector) => {
         if (selectorId(id) === '08-phase-5-verify')
@@ -2035,7 +2035,10 @@ describe('gate-2 verification results read from 08', () => {
           ? { output: { passed: true, runtimeSmoke: null } }
           : null,
     );
-    expect('reviewerPersonas' in (await gate2VerifyApprovalStep.detect!(ctx))).toBe(false);
+    expect((await gate2VerifyApprovalStep.detect!(ctx)).reviewerPersonas).toEqual({
+      state: 'unknown',
+      reason: 'root-mode',
+    });
   });
 
   it('names the rule on a peer finding that carries one, and writes the others as it always did', async () => {
@@ -2175,7 +2178,7 @@ describe('gate-2 verification results read from 08', () => {
     const detected = await gate2VerifyApprovalStep.detect!(ctx);
     const schema = gate2VerifyApprovalStep.form!(ctx, detected)!;
 
-    expect(schema.statusSummary).toEqual([
+    expect(schema.statusSummary?.filter((row) => row.label !== 'Reviewer personas')).toEqual([
       { label: 'Tests', status: 'pass' },
       { label: 'Typecheck', status: 'pass' },
     ]);

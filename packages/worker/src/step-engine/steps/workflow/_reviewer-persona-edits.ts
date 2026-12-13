@@ -29,7 +29,9 @@ export interface ReviewerPersonaEdit {
 
 /** `unknown`: the fork point could not be established, so reviewers had no persona to compare with. */
 export type ReviewerPersonaCheck =
-  { state: 'unchanged' } | { state: 'unknown' } | { state: 'edited'; edits: ReviewerPersonaEdit[] };
+  | { state: 'unchanged' }
+  | { state: 'unknown'; reason?: 'root-mode' }
+  | { state: 'edited'; edits: ReviewerPersonaEdit[] };
 
 const lf = (bytes: Buffer): string => bytes.toString('utf8').replaceAll('\r\n', '\n');
 
@@ -88,7 +90,7 @@ export async function checkReviewerPersonas(
 }
 
 /** The check for a task's own worktree, from what `01-worktree-setup` recorded (the same two fields
- *  `taskChangeFingerprint` reads). Undefined when the task has no worktree to compare, so no row.
+ *  `taskChangeFingerprint` reads). Root mode has no fork point and gets an explicit not-checked row.
  *  Informational: a comparison that fails is reported as `unknown`, never thrown into the gate. The
  *  read of the recorded output is not guarded: the gate's own reads of the database fail the same way. */
 export async function loadTaskReviewerPersonaCheck(
@@ -96,7 +98,8 @@ export async function loadTaskReviewerPersonaCheck(
 ): Promise<ReviewerPersonaCheck | undefined> {
   const setup = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
   const made = (setup?.output ?? {}) as { worktreePath?: unknown; baseBranch?: unknown };
-  if (typeof made.worktreePath !== 'string' || made.worktreePath === '') return undefined;
+  if (typeof made.worktreePath !== 'string' || made.worktreePath === '')
+    return { state: 'unknown', reason: 'root-mode' };
   try {
     return await checkReviewerPersonas(
       made.worktreePath,
@@ -126,8 +129,14 @@ export function reviewerPersonasRow(
       label: 'Reviewer personas',
       status: 'info',
       statusLabel: 'NOT CHECKED',
-      detail: 'the fork point could not be found',
-      body: 'Reviewers read their persona from the commit this task branched from. That fork point could not be established, so they ran on their built-in protocol, and edits to a reviewer persona file could not be compared.',
+      detail:
+        check.reason === 'root-mode'
+          ? 'not checked: no fork point in root mode'
+          : 'the fork point could not be found',
+      body:
+        check.reason === 'root-mode'
+          ? 'This task runs at the repository root and has no task fork point. Judging seats use their built-in protocol; reviewer persona edits were not compared.'
+          : 'Reviewers receive a persona only from the commit this task branched from. That fork point could not be established, so they ran on their built-in protocol, and edits to a reviewer persona file could not be compared.',
       defaultOpen: false,
     };
   }

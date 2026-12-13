@@ -170,7 +170,9 @@ describe('loadTaskReviewerPersonaCheck', () => {
     ['an empty worktree path', { worktreePath: '' }],
   ])('has nothing to compare with %s', async (_label, output) => {
     m.loadPreviousStepOutput.mockResolvedValue(output === null ? null : { output });
-    expect(await loadTaskReviewerPersonaCheck(ctx)).toBeUndefined();
+    const check = await loadTaskReviewerPersonaCheck(ctx);
+    expect(reviewerPersonasRow(check)?.statusLabel).toBe('NOT CHECKED');
+    expect(reviewerPersonasRow(check)?.detail).toContain('no fork point in root mode');
   });
 
   it('is unknown, never an error, when the base branch is not recorded or the tree is gone', async () => {
