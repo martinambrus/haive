@@ -474,7 +474,7 @@ Corrected attempt stopped 2026-11-01T16:55Z: T293 reproduced during normal09_3. 
 
 ### T298 · house rules PR8 · switch similarity on with per-rule floors
 
-status: open (owner approved 2026-11-16 a bounded paid collection of graded selection data on owned fixtures, ~$10-15) · was blocked-by: graded evaluation data · priority: P3
+status: open, APPROVED STANDALONE 2026-12-13 (owner: untied from the parked T300 run; run after the current in-progress queue, capped at $15, through normal dispatch on a subscription row); owner approved 2026-11-16 a bounded paid collection of graded selection data on owned fixtures, ~$10-15 · was blocked-by: graded evaluation data · priority: P3
 
 Validation scheduling decision 2026-11-01: attach to the dedicated capped T300 run before feature work; actual evidence/data prerequisites remain, and no successful live result is inferred.
 
@@ -1808,7 +1808,7 @@ status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor o
 
 ### T703 · Check claude-code and grok reported totals on tiered prompts
 
-status: open, Grok half only (Claude half DONE 2026-11-17: Claude Code 2.1.325 reported totals include the tier exactly on two `claude-haiku-5-5` runs over 234k prompt tokens, $0.25 notional, recorded in model-pricing.md (#1262); owner: Grok waits until all plans are finished, then one month of Grok subscription covers this check plus benchmarks)
+status: [parked: owner, Grok month] 2026-12-13 (owner: after all other tasks are finished, the owner buys Grok, Antigravity and Muse later this month for the benchmarks; resume this check then; Haive's largest Grok prompt so far ~176k, under Grok's 200k tier, so no past run was affected); was: open, Grok half only (Claude half DONE 2026-11-17: Claude Code 2.1.325 reported totals include the tier exactly on two `claude-haiku-5-5` runs over 234k prompt tokens, $0.25 notional, recorded in model-pricing.md (#1262); owner: Grok waits until all plans are finished, then one month of Grok subscription covers this check plus benchmarks)
 
 Plan `docs/plans/context-tiered-pricing.md` "PR 4": `reported` wins for claude-code and grok, so a CLI whose own price table ignores the prompt-size tier would understate tiered runs. Three direct-sandbox attempts on 2026-11-17 spent nothing and measured nothing: the first two stopped on the brief's own gates, the third reached both CLIs, and both answered "not logged in" from the per-task auth copies built outside a normal dispatch (the owner's claude-code auth works through normal dispatch, see the 2026-11-16 capped run). Evidence `.claude/tmp/codex-run/TCK-S/report3.md`. Next: drive one claude-code request over 100,000 prompt tokens on `claude-haiku-5-5` and one grok request at 200,000 or more on `grok-4.6` through a normal dispatch that writes a `cli_invocations` row (a prompt-step task type or a minimal workflow), then compare `total_cost_usd` with the stored `cost` snapshot. Notional only on subscription rows; budget about $5.
 
@@ -2881,7 +2881,7 @@ Candidates:
 
 ### T369 · FNF[usage-fallback-verify] · ollama/antigravity live usage fallbacks unverified; zai/muse killed runs store zero usage (+10)
 
-status: open (member 3 DONE #1150; the rest measurement-gated) (VERIFIED 2026-11-13, MSC probe, opt-in `MSC_PROBES=1` `worker/test/msc-usage-probes.test.ts` on branch `verify/misc-probes`: member 3 CONFIRMED, a zai or muse run killed before `result` after zero-valued assistant events stores `{0,0,0}` instead of unknown (`cli-exec/stream.ts` ~:519, persisted at `handlers.ts` ~:422), understating statistics; fix: an all-zero assistant fallback means null, authoritative result usage kept. Member 5 NEEDS LIVE EVIDENCE: the parser replaces both values (`stream.ts` ~:237) and a constructed cumulative two-result stream passes; a captured steered claude run with two results must show whether the second result's usage is per-turn or cumulative before summing. Others stay measurement-gated) · executable: 3 · was modular #237 · priority: P2
+status: open, LIVE CAPTURES APPROVED 2026-12-13 on the local ollama row (qwen3.5:0.8b) and the amp row only: one-prompt runs through normal tasks, no logins, sign-outs, Tests or edits (members 1, 4, 7, 8); antigravity members 2 and 6 wait for the owner's Antigravity purchase later this month; no gemini row (member 6 gemini half unmeasured) (member 3 DONE #1150; the rest measurement-gated) (VERIFIED 2026-11-13, MSC probe, opt-in `MSC_PROBES=1` `worker/test/msc-usage-probes.test.ts` on branch `verify/misc-probes`: member 3 CONFIRMED, a zai or muse run killed before `result` after zero-valued assistant events stores `{0,0,0}` instead of unknown (`cli-exec/stream.ts` ~:519, persisted at `handlers.ts` ~:422), understating statistics; fix: an all-zero assistant fallback means null, authoritative result usage kept. Member 5 NEEDS LIVE EVIDENCE: the parser replaces both values (`stream.ts` ~:237) and a constructed cumulative two-result stream passes; a captured steered claude run with two results must show whether the second result's usage is per-turn or cumulative before summing. Others stay measurement-gated) · executable: 3 · was modular #237 · priority: P2
 
 1. ollama puts message_start values on assistant events, so a killed run under-reports output.
 2. Whether antigravity's running usage is per-step or cumulative is unmeasured.
