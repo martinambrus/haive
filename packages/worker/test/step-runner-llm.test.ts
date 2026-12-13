@@ -2267,6 +2267,34 @@ describe('advanceStep LLM phase', () => {
     expect(invInsert!.row.prompt).not.toContain('prompt with detected=');
   });
 
+  it('R2 off retry-AI neither begins nor finishes capture', async () => {
+    observeSwitch.enabled = false;
+    vi.mocked(beginFixTestCapture).mockClear();
+    vi.mocked(finishFixTestCapture).mockClear();
+    try {
+      const state = freshState();
+      state.taskStepRow.aiFixContext = { priorError: 'boom', priorOutput: 'partial' };
+      const params = {
+        db: makeMockDb(state),
+        taskId: 'task-1',
+        userId: 'user-1',
+        repoPath: '/tmp',
+        workspacePath: '/tmp',
+        cliProviderId: 'prov-1',
+        stepDef: baseStep(),
+        providers: [makeProvider()],
+        deps: { enqueueCliInvocation: vi.fn(async () => {}) },
+      };
+      expect((await advanceStep(params)).status).toBe('waiting_cli');
+      expect(beginFixTestCapture).not.toHaveBeenCalled();
+      Object.assign(state.cliInvocationRow!, { endedAt: new Date(), exitCode: 0, rawOutput: '{}' });
+      await advanceStep(params);
+      expect(finishFixTestCapture).not.toHaveBeenCalled();
+    } finally {
+      observeSwitch.enabled = true;
+    }
+  });
+
   it('D6 retry-AI still enqueues after a capture error', async () => {
     vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new Error('capture DB unavailable'));
     // The fix agent runs the SAME step, so it must be told the same surface. The

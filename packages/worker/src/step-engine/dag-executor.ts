@@ -918,16 +918,17 @@ async function dispatchMergeFixAgent(
   }
   await onInserted(invId);
   try {
-    await beginFixTestCapture(db, {
-      invocationId: invId,
-      taskId: params.taskId,
-      taskStepId: current.id,
-      stepId: stepDef.metadata.id,
-      round: current.round,
-      pass: 0,
-      epoch: params.epoch,
-      workspace: integration.path,
-    });
+    if (TAMPER_OBSERVE_ENABLED)
+      await beginFixTestCapture(db, {
+        invocationId: invId,
+        taskId: params.taskId,
+        taskStepId: current.id,
+        stepId: stepDef.metadata.id,
+        round: current.round,
+        pass: 0,
+        epoch: params.epoch,
+        workspace: integration.path,
+      });
   } catch (err) {
     if (err instanceof StepSupersededError) throw err;
     logger.warn({ err, invocationId: invId }, 'test capture unavailable; dispatch continues');
@@ -972,7 +973,7 @@ async function runLevelMerge(
     if (!inv || runIsLive(inv)) {
       return { status: 'waiting', row: m.current };
     }
-    await finishFixTestCapture(db, inv.id);
+    if (TAMPER_OBSERVE_ENABLED) await finishFixTestCapture(db, inv.id);
     if (inv.supersededAt != null) await assertOwnsStep(db, m.current.id);
     await db
       .update(schema.cliInvocations)
@@ -3483,7 +3484,7 @@ export async function resolveDagPhase(
           continue;
         }
         if (inv.supersededAt != null) await assertOwnsStep(db, current.id);
-        await finishFixTestCapture(db, inv.id);
+        if (TAMPER_OBSERVE_ENABLED) await finishFixTestCapture(db, inv.id);
         const result = parseCoderResult(inv);
         const refused =
           inv.errorMessage?.startsWith(PROVIDER_FATAL_HEADLINES.content_filter) === true;

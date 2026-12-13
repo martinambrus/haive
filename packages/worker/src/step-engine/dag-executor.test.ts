@@ -1,3 +1,10 @@
+const observeSwitch = vi.hoisted(() => ({ enabled: true }));
+vi.mock('./steps/workflow/_check-tamper.js', async (original) => ({
+  ...(await original<object>()),
+  get TAMPER_OBSERVE_ENABLED() {
+    return observeSwitch.enabled;
+  },
+}));
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1694,9 +1701,13 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
     });
   });
 
-  it.each([false, true])(
-    'auto-resolve dispatch saves fixInvocationId before enqueue (capture error=%s)',
-    async (captureError) => {
+  it.each(['on', 'capture error', 'off'])(
+    'auto-resolve dispatch saves fixInvocationId before enqueue (%s)',
+    async (mode) => {
+      observeSwitch.enabled = mode !== 'off';
+      vi.mocked(beginFixTestCapture).mockClear();
+      vi.mocked(finishFixTestCapture).mockClear();
+      const captureError = mode === 'capture error';
       if (captureError)
         vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new Error('capture DB unavailable'));
       const integrationDir = await setupConflictedIntegration();
@@ -1749,6 +1760,7 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
             params as never,
           ),
         ).rejects.toThrow('queue unavailable');
+        if (mode === 'off') expect(beginFixTestCapture).not.toHaveBeenCalled();
         const state = h.getLevelMergeState() as {
           fixInvocationId: string | null;
           activeConflict: string | null;
@@ -1774,6 +1786,7 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
         );
         expect(recovered.resolved).toBe(false);
         if (!recovered.resolved) expect(recovered.result.status).toBe('waiting_cli');
+        if (mode === 'off') expect(finishFixTestCapture).not.toHaveBeenCalled();
         expect(released.consumedAt).toBeInstanceOf(Date);
         expect(h.invocationRows).toHaveLength(2);
         expect(h.invocationRows[1]!.supersededAt).toBeNull();
@@ -1783,6 +1796,7 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
           ],
         ).toBe(1);
       } finally {
+        observeSwitch.enabled = true;
         await rm(integrationDir, { recursive: true, force: true });
       }
     },

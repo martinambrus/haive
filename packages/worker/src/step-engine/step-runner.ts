@@ -877,8 +877,9 @@ async function resolveLlmPhase(
       ['07-phase-2-implement', '08b-test-management', '07b-phase-4-validate'].includes(
         stepDef.metadata.id,
       ) ||
-      llmSpec.requiredCapabilities.includes('file_write') ||
-      stepDef.editsCodeOrTests === true ||
+      (TAMPER_OBSERVE_ENABLED &&
+        (llmSpec.requiredCapabilities.includes('file_write') ||
+          stepDef.editsCodeOrTests === true)) ||
       stepDef.fixConsumer !== undefined
     )
       await finishFixTestCapture(db, invocation.id);
@@ -1608,7 +1609,7 @@ async function resolveAiFixPhase(
   const invocation = latest[0];
 
   if (invocation && invocation.endedAt !== null) {
-    await finishFixTestCapture(db, invocation.id);
+    if (TAMPER_OBSERVE_ENABLED) await finishFixTestCapture(db, invocation.id);
     // The fix agent finished (whether or not it succeeded). Consume it + clear
     // the marker, then let apply re-run against whatever the agent changed. If
     // the fix didn't help, apply fails again and re-surfaces the error.
@@ -1740,16 +1741,17 @@ async function resolveAiFixPhase(
     return { resolved: false, result: { status: 'waiting_cli', row: current } };
   }
   try {
-    await beginFixTestCapture(db, {
-      invocationId: invRow.id,
-      taskId: params.taskId,
-      taskStepId: current.id,
-      stepId: stepDef.metadata.id,
-      round: current.round,
-      pass: stepIterationsAsRecords(current).length,
-      epoch: ctx.epoch,
-      workspace: await resolveInvocationWorkerTree(db, params.taskId),
-    });
+    if (TAMPER_OBSERVE_ENABLED)
+      await beginFixTestCapture(db, {
+        invocationId: invRow.id,
+        taskId: params.taskId,
+        taskStepId: current.id,
+        stepId: stepDef.metadata.id,
+        round: current.round,
+        pass: stepIterationsAsRecords(current).length,
+        epoch: ctx.epoch,
+        workspace: await resolveInvocationWorkerTree(db, params.taskId),
+      });
   } catch (err) {
     if (err instanceof StepSupersededError) throw err;
     ctx.logger.warn(
@@ -2026,7 +2028,9 @@ async function resolveAgentMiningPhase(
     for (const row of existing) {
       if (
         row.cliInvocationId &&
-        (row.capabilities ?? spec.requiredCapabilities).includes('file_write')
+        (TAMPER_OBSERVE_ENABLED
+          ? (row.capabilities ?? spec.requiredCapabilities).includes('file_write')
+          : stepDef.metadata.id === INSIGHT_STEP)
       )
         await finishFixTestCapture(db, row.cliInvocationId);
       ctx.throwIfCancelled();
@@ -3340,8 +3344,9 @@ async function dispatchMiningAgents(
         ctx.throwIfCancelled();
       }
       if (
-        TAMPER_OBSERVE_ENABLED &&
-        (dispatch.capabilities ?? spec.requiredCapabilities).includes('file_write')
+        TAMPER_OBSERVE_ENABLED
+          ? (dispatch.capabilities ?? spec.requiredCapabilities).includes('file_write')
+          : stepDef.metadata.id === INSIGHT_STEP && !classifier
       ) {
         await beginFixTestCapture(db, {
           invocationId: invRow.id,

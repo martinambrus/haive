@@ -1,3 +1,10 @@
+const observeSwitch = vi.hoisted(() => ({ enabled: true }));
+vi.mock('../src/step-engine/steps/workflow/_check-tamper.js', async (original) => ({
+  ...(await original<object>()),
+  get TAMPER_OBSERVE_ENABLED() {
+    return observeSwitch.enabled;
+  },
+}));
 import * as dispatchEngine from '../src/orchestrator/dispatcher.js';
 import * as archiveExpansion from '../src/attachments/expand-archives.js';
 import * as insightAuto from '../src/step-engine/steps/workflow/_insight-auto.js';
@@ -4481,6 +4488,23 @@ describe('08e implementer dispatch and recovery', () => {
       agentId: `implementer-${batchId}`,
       roleKey: 'implementer',
     });
+  });
+  it('R2 off mining retains INSIGHT repair capture', async () => {
+    observeSwitch.enabled = false;
+    try {
+      const state = stateFor();
+      const enqueued: CliExecJobPayload[] = [];
+      expect((await run(makeMockDb(state), insightsTriageStep, enqueued)).status).toBe(
+        'waiting_cli',
+      );
+      expect(enqueued).toHaveLength(1);
+      expect(fixCapture.beginFixTestCapture).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ stepId: '08e-insights-triage' }),
+      );
+    } finally {
+      observeSwitch.enabled = true;
+    }
   });
   it('event-write failure prevents enqueue even after reservation', async () => {
     vi.mocked(insightJournal.recordInsightInvocation).mockRejectedValue(
