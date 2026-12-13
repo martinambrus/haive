@@ -306,23 +306,43 @@ describe.skipIf(!url)('fix attempt journal', () => {
         targets: [{ kind: 'reviewer', id: 'validator', path: 'src/a.ts' }],
       },
     });
-    await db
-      .insert(schema.taskSteps)
-      .values({
-        taskId: ctx.taskId,
-        stepId: '07b-phase-4-validate',
-        stepIndex: 8,
-        title: 'Validate',
-        round: 1,
-        status: 'done',
-        output: {
-          source: 'validator',
-          verdict: 'ISSUES_FOUND',
-          issues: [{ file: 'src/a.ts:10', description: 'Still stale', severity: 'high' }],
-        },
-      });
+    await db.insert(schema.taskSteps).values({
+      taskId: ctx.taskId,
+      stepId: '07b-phase-4-validate',
+      stepIndex: 8,
+      title: 'Validate',
+      round: 1,
+      status: 'done',
+      output: {
+        source: 'validator',
+        verdict: 'ISSUES_FOUND',
+        issues: [{ file: 'src/a.ts:10', description: 'Still stale', severity: 'high' }],
+      },
+    });
     expect((await loadAttemptPreview(db, ctx.taskId))[0]?.score?.targets[0]?.result).toBe(
       're_raised',
+    );
+  });
+
+  it('does not count a done ran:true check from an earlier round as current evidence', async () => {
+    const { ctx } = await seed();
+    await recordAttempt(ctx, {
+      fix_attempt: {
+        ...claim.fix_attempt,
+        targets: [{ kind: 'check', id: '08-phase-5-verify', path: '' }],
+      },
+    });
+    await db.insert(schema.taskSteps).values({
+      taskId: ctx.taskId,
+      stepId: '08-phase-5-verify',
+      stepIndex: 8,
+      title: 'Verify',
+      round: 0,
+      status: 'done',
+      output: { test: { ran: true, passed: true } },
+    });
+    expect((await loadAttemptPreview(db, ctx.taskId))[0]?.score?.targets[0]?.result).toBe(
+      'not_checked',
     );
   });
 
