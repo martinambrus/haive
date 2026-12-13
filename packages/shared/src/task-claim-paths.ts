@@ -39,7 +39,8 @@ export function isClaimHotspot(path: string, extra: readonly string[]): boolean 
   const name = path.slice(path.lastIndexOf('/') + 1);
   return (
     (DEFAULT_CLAIM_HOTSPOTS as readonly string[]).includes(name) ||
-    /^changelog(?:[._-].*)?$/i.test(name) ||
+    (/^changelog(?:[._-].*)?$/i.test(name) &&
+      (!name.includes('.') || /\.(?:md|mdx|rst|txt)$/i.test(name))) ||
     extra.includes(path)
   );
 }

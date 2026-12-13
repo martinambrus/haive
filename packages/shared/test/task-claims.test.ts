@@ -53,6 +53,23 @@ describe('claim file policy', () => {
       }
     },
   );
+  it('exempts prose changelogs while source files remain claimable', () => {
+    for (const path of [
+      'CHANGELOG',
+      'CHANGELOG.md',
+      'changelog.mdx',
+      'docs/changelog.rst',
+      'CHANGELOG-2026.txt',
+    ])
+      expect(isClaimHotspot(path, [])).toBe(true);
+    for (const path of [
+      'src/changelog.ts',
+      'Changelog.php',
+      'changelog.test.ts',
+      'changelog.md.ts',
+    ])
+      expect(claimOverlap([path], [path], [])).toEqual([path]);
+  });
 
 });
 
