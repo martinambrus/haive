@@ -161,10 +161,11 @@ export const CONFIG_KEYS = {
   EXTERNAL_SYNC_ENABLED: 'config:workflow:externalSyncEnabled',
 
   CLAWKER_BIN: 'config:sandbox:clawkerBin',
+  // Global kill-switch for read-only cross-task claim observations. Default true.
+  CROSS_TASK_CLAIMS_ENABLED: 'config:workflow:crossTaskClaimsEnabled',
   // Global kill-switch for secret-file masking (hides deny-listed files from AI
   // CLI agents in the cli-exec sandbox). Default true; set 'false' to disable
   // masking for every repo without per-repo edits or a redeploy.
-  CROSS_TASK_CLAIMS_ENABLED: 'config:workflow:crossTaskClaimsEnabled',
   SECRET_MASK_ENABLED: 'config:sandbox:secretMaskEnabled',
   // Global kill-switch for per-call agent isolation (an invocation that neither writes files
   // nor names an agent path is given empty agent directories, and the persona it needs is
