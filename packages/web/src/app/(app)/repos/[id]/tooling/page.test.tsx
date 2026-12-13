@@ -523,6 +523,38 @@ describe('Save tooling and the stored credentials', () => {
   });
 });
 
+const GUIDANCE_ITEM = {
+  id: 'g-1',
+  stepId: '07-phase-2-implement',
+  scope: 'repo',
+  cause: 'prompt_ambiguity',
+  guidance: 'Synthetic lesson',
+  providerFamily: null,
+  occurrences: 1,
+  updatedAt: '2026-01-01T00:00:00.000Z',
+};
+
+describe('the held record on a learned guidance item', () => {
+  it.each([
+    [3, 1, 'applied in 3 tasks, re-raised in 1 of them'],
+    [1, 1, 'applied in 1 task, re-raised in 1 of them'],
+  ])('shows %i injected and %i re-raised', async (injectedTasks, reRaisedAfterInjection, line) => {
+    const view = await mount({
+      stepGuidance: [{ ...GUIDANCE_ITEM, injectedTasks, reRaisedAfterInjection }],
+    });
+    expect(view.text()).toContain(` · ${line}`);
+  });
+
+  it('says nothing about the record while the item was never injected', async () => {
+    const view = await mount({
+      stepGuidance: [{ ...GUIDANCE_ITEM, injectedTasks: 0, reRaisedAfterInjection: 0 }],
+    });
+    expect(view.text()).toContain(GUIDANCE_ITEM.cause);
+    expect(view.text()).not.toContain('applied in');
+    expect(view.text()).not.toContain('re-raised');
+  });
+});
+
 describe('Clear stored credentials and Save tooling never run together', () => {
   type View = Awaited<ReturnType<typeof mount>>;
 

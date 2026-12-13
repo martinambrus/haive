@@ -1,10 +1,16 @@
 import { loadRoleTaskPin } from '../../role-task-pin.js';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { StepGuidanceCause } from '@haive/database';
 import type { FormSchema } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { isStepGuidanceEnabled } from '../../guidance-context.js';
+import {
+  classifyGuidanceRecurrence,
+  guidanceRecurrenceRecorded,
+  recordGuidanceRecurrence,
+  type GuidanceOutcome,
+} from '../../guidance-events.js';
 import { loadRepoStackAnchors } from '../_repo-stack.js';
 import { sanitizeGlobalArticle } from '../_global-kb-promote.js';
 import {
@@ -40,8 +46,9 @@ const MAX_GUIDANCE_CHARS = 400;
  *  UNCHECKED state deactivates existing guidance would wipe an approved set the moment
  *  anyone skipped the form -- and an auto-continued run submits exactly that empty
  *  default. The off-switch for an active item is the explicit Deactivate action on the
- *  repo tooling page, where it says what it does. Here the recurrence only bumps
- *  `occurrences`.
+ *  repo tooling page, where it says what it does. Here the recurrence is only RECORDED,
+ *  as a `guidance.recurred` event with the item's counter: a re-raise of an item that was in
+ *  this task's prompt moves `re_raised_after_injection`, anything else bumps `occurrences`.
  *
  *  `display_only` is `task_description_defect`: it blames the USER's task text, which
  *  03b-business-requirements / 05-phase-0b5-spec-quality own. Shown so the signal is
@@ -58,8 +65,17 @@ export interface GuidanceCandidate extends PromptDefect {
   disposition: GuidanceDisposition;
 }
 
+/** What the form shows for one active candidate. Display only: apply recomputes from the database. */
+interface ActiveView {
+  outcome: GuidanceOutcome;
+  injectedTasks: number;
+  reRaised: number;
+}
+
 interface GuidanceDetect {
   candidates: GuidanceCandidate[];
+  /** Per active candidate, by fingerprint. Absent on detect output saved before it existed. */
+  activeViews?: Record<string, ActiveView>;
   /** Source repo's project name, used to genericize a global item. */
   projectName: string | null;
   /** Stack facets stamped on a global item so it only reaches compatible repos. */
@@ -71,8 +87,12 @@ interface GuidanceApply {
   kept: number;
   globalKept: number;
   rejected: number;
-  /** Already-active items this run observed again (occurrences bumped, not re-decided). */
+  /** Already-active items this run observed again (recorded, not re-decided). */
   recurred: number;
+  /** Stored rows recorded as re-raised after they were in this task's prompt. */
+  reRaisedAfterInjection: number;
+  /** Stored rows recorded as seen again without having been in the prompt before the report. */
+  observedNotInjected: number;
   /** Fingerprints written as `active`, for the step summary. */
   activated: string[];
 }
@@ -85,11 +105,119 @@ async function collectDefects(ctx: StepContext, task: GuidanceTaskPin): Promise<
     .select({ stepId: schema.taskSteps.stepId, raw: schema.cliInvocations.rawOutput })
     .from(schema.cliInvocations)
     .innerJoin(schema.taskSteps, eq(schema.cliInvocations.taskStepId, schema.taskSteps.id))
-    .where(eq(schema.cliInvocations.taskId, ctx.taskId));
+    .where(
+      and(
+        eq(schema.cliInvocations.taskId, ctx.taskId),
+        // Only a coarse marker filter: the case-insensitive parser still owns validity.
+        ilike(schema.cliInvocations.rawOutput, '%PROMPT-DEFECT%'),
+      ),
+    );
   return parsePromptDefects(
     rows.map((r) => ({ stepId: r.stepId, raw: r.raw ?? '' })),
     task,
   );
+}
+
+interface ReportRef {
+  invocationId: string;
+  stepId: string;
+  createdAt: Date;
+}
+
+/** The NEWEST invocation of this task whose output reports each fingerprint. Reads marker-bearing
+ *  invocations, superseded ones included, exactly as `collectDefects` does. */
+async function collectReports(
+  ctx: StepContext,
+  task: GuidanceTaskPin,
+): Promise<Map<string, ReportRef>> {
+  const rows = await ctx.db
+    .select({
+      id: schema.cliInvocations.id,
+      createdAt: schema.cliInvocations.createdAt,
+      stepId: schema.taskSteps.stepId,
+      raw: schema.cliInvocations.rawOutput,
+    })
+    .from(schema.cliInvocations)
+    .innerJoin(schema.taskSteps, eq(schema.cliInvocations.taskStepId, schema.taskSteps.id))
+    .where(
+      and(
+        eq(schema.cliInvocations.taskId, ctx.taskId),
+        // Only a coarse marker filter: the case-insensitive parser still owns validity.
+        ilike(schema.cliInvocations.rawOutput, '%PROMPT-DEFECT%'),
+      ),
+    )
+    // Order in SQL: JS Dates truncate microseconds and can choose an older report.
+    .orderBy(desc(schema.cliInvocations.createdAt), desc(schema.cliInvocations.id));
+  const newest = new Map<string, ReportRef>();
+  for (const r of rows) {
+    for (const d of parsePromptDefects([{ stepId: r.stepId, raw: r.raw ?? '' }], task)) {
+      if (!newest.has(d.fingerprint))
+        newest.set(d.fingerprint, { invocationId: r.id, stepId: r.stepId, createdAt: r.createdAt });
+    }
+  }
+  return newest;
+}
+
+/** Active stored rows of one fingerprint this repo can see, in the order injection would show
+ *  them (the repo's own first), so `[0]` is the row a task would have been shown. */
+async function loadActiveRows(ctx: StepContext, repositoryId: string | null, fingerprint: string) {
+  return ctx.db
+    .select({
+      id: schema.stepGuidance.id,
+      stepId: schema.stepGuidance.stepId,
+      injectedTasks: schema.stepGuidance.injectedTasks,
+      reRaisedAfterInjection: schema.stepGuidance.reRaisedAfterInjection,
+    })
+    .from(schema.stepGuidance)
+    .where(
+      and(
+        eq(schema.stepGuidance.fingerprint, fingerprint),
+        eq(schema.stepGuidance.status, 'active'),
+        sql`${schema.stepGuidance.sourceTaskId} IS DISTINCT FROM ${ctx.taskId}::uuid`,
+        repositoryId
+          ? sql`(${schema.stepGuidance.repositoryId} = ${repositoryId} OR ${schema.stepGuidance.repositoryId} IS NULL)`
+          : sql`${schema.stepGuidance.repositoryId} IS NULL`,
+      ),
+    )
+    .orderBy(
+      desc(eq(schema.stepGuidance.scope, 'repo')),
+      desc(schema.stepGuidance.occurrences),
+      desc(schema.stepGuidance.updatedAt),
+      schema.stepGuidance.id,
+    );
+}
+
+async function buildActiveViews(
+  ctx: StepContext,
+  task: GuidanceTaskPin,
+  repositoryId: string | null,
+  candidates: GuidanceCandidate[],
+): Promise<Record<string, ActiveView>> {
+  const active = candidates.filter((c) => c.disposition === 'active');
+  const views: Record<string, ActiveView> = {};
+  if (active.length === 0) return views;
+  const reports = await collectReports(ctx, task);
+  for (const c of active) {
+    const shown = (await loadActiveRows(ctx, repositoryId, c.fingerprint))[0];
+    if (!shown) continue;
+    const { outcome } = await classifyGuidanceRecurrence(
+      ctx.db,
+      ctx.taskId,
+      shown.id,
+      reports.get(c.fingerprint)?.invocationId ?? null,
+    );
+    // The re-raise this run is about to record is counted already, so the line reads the same
+    // before apply and after it.
+    const pending =
+      outcome === 're_raised_after_injection' &&
+      !(await guidanceRecurrenceRecorded(ctx.db, ctx.taskId, shown.id));
+    views[c.fingerprint] = {
+      outcome,
+      injectedTasks: shown.injectedTasks,
+      reRaised: shown.reRaisedAfterInjection + (pending ? 1 : 0),
+    };
+  }
+  return views;
 }
 
 /** Existing rows for these fingerprints, restricted to the scopes this repo can see:
@@ -102,6 +230,7 @@ async function loadExisting(ctx: StepContext, repositoryId: string | null, finge
       fingerprint: schema.stepGuidance.fingerprint,
       status: schema.stepGuidance.status,
       occurrences: schema.stepGuidance.occurrences,
+      independent: sql<boolean>`${schema.stepGuidance.sourceTaskId} IS DISTINCT FROM ${ctx.taskId}::uuid`,
       repositoryId: schema.stepGuidance.repositoryId,
     })
     .from(schema.stepGuidance)
@@ -175,7 +304,15 @@ async function buildCandidates(ctx: StepContext): Promise<GuidanceCandidate[]> {
     repositoryId,
     defects.map((d) => d.fingerprint),
   );
-  return filterCandidates(defects, existing, task);
+  // An item this task just approved is not a new observation when 11e is retried.
+  // Retain own rows for tombstones/disposition, but require an independent active row.
+  return filterCandidates(defects, existing, task).filter(
+    (c) =>
+      c.disposition !== 'active' ||
+      existing.some(
+        (r) => r.fingerprint === c.fingerprint && r.status === 'active' && r.independent,
+      ),
+  );
 }
 
 const CAUSE_LABEL: Record<StepGuidanceCause, string> = {
@@ -184,7 +321,8 @@ const CAUSE_LABEL: Record<StepGuidanceCause, string> = {
   task_description_defect: 'task description (not offered)',
 };
 
-export const promptGuidanceStep: StepDefinition<GuidanceDetect, GuidanceApply> = {
+// `satisfies` keeps detect/form/shouldRun non-optional for callers that drive the step directly.
+export const promptGuidanceStep = {
   metadata: {
     id: '11e-prompt-guidance',
     workflowType: 'workflow',
@@ -202,12 +340,12 @@ export const promptGuidanceStep: StepDefinition<GuidanceDetect, GuidanceApply> =
     // The switch first: a disabled install must not pay for the scan, and a repo that
     // opted out must never be shown a form whose approvals would never be injected.
     if (!(await isStepGuidanceEnabled(ctx.db, ctx.taskId))) return false;
-    // At least one candidate the USER decides. A run whose only candidates are already
-    // active, or are task-description complaints, has nothing to ask -- parking it for
-    // an informational form the user can only dismiss is a click that buys nothing.
-    // The cost is that such a run's recurrences are not counted; `occurrences` is a
-    // rough repeat count for ranking, never a metric, so under-counting is acceptable.
-    return (await buildCandidates(ctx)).some((c) => c.disposition === 'new');
+    // A candidate the USER decides, or an active one whose recurrence apply records. A run
+    // with only active candidates gets an auto-submitted info form, so it never parks;
+    // task-description complaints alone still have nothing to record or ask.
+    return (await buildCandidates(ctx)).some(
+      (c) => c.disposition === 'new' || c.disposition === 'active',
+    );
   },
 
   async detect(ctx: StepContext): Promise<GuidanceDetect> {
@@ -224,14 +362,38 @@ export const promptGuidanceStep: StepDefinition<GuidanceDetect, GuidanceApply> =
       stackFacets.frameworkMajor = [stack.anchors.frameworkMajor];
     }
     if (stack?.language) stackFacets.language = [stack.language];
+    const candidates = await buildCandidates(ctx);
+    const activeViews = candidates.some((c) => c.disposition === 'active')
+      ? await buildActiveViews(
+          ctx,
+          await loadRoleTaskPin(ctx.db, ctx.taskId),
+          repositoryId,
+          candidates,
+        )
+      : {};
     return {
-      candidates: await buildCandidates(ctx),
+      candidates,
+      activeViews,
       projectName: stack?.projectName ?? null,
       stackFacets,
     };
   },
 
   form(_ctx, detected): FormSchema {
+    const activeLine = (c: GuidanceCandidate): string => {
+      const v = detected.activeViews?.[c.fingerprint];
+      if (!v) return `  - ${c.guidance}`;
+      const outcome =
+        v.outcome === 're_raised_after_injection'
+          ? 're-raised after it was in this task’s prompt'
+          : 'seen again, but it was not in this task’s prompt before the report';
+      const tasks = `${v.injectedTasks} ${v.injectedTasks === 1 ? 'task' : 'tasks'}`;
+      const counts =
+        v.injectedTasks === 0 && v.reRaised === 0
+          ? ''
+          : `; applied in ${tasks}, re-raised in ${v.reRaised} of them`;
+      return `  - ${c.guidance} (${outcome}${counts})`;
+    };
     const offerable = detected.candidates.filter((c) => c.disposition === 'new');
     const active = detected.candidates.filter((c) => c.disposition === 'active');
     const display = detected.candidates.filter((c) => c.disposition === 'display_only');
@@ -243,6 +405,35 @@ export const promptGuidanceStep: StepDefinition<GuidanceDetect, GuidanceApply> =
         .join(' · '),
       group: c.targetStep,
     });
+    if (offerable.length === 0) {
+      // Nothing for the user to decide: auto-submit so the recurrence is recorded without a pause.
+      return {
+        title: 'Prompt guidance triage',
+        description: 'Existing guidance recurred; there is nothing to decide.',
+        infoSections: [
+          {
+            title: 'Guidance recurrence',
+            defaultOpen: true,
+            body: [
+              `${active.length} item(s) recurred that are ALREADY applied to this step; nothing to ` +
+                'decide, and their recurrence will be recorded. A re-raise count means the problem ' +
+                'recurred, not that the guidance works. Turn one off on the repository tooling page:\n' +
+                active.map(activeLine).join('\n'),
+              display.length > 0
+                ? `\n${display.length} further item(s) blame the task description rather than Haive’s prompt; ` +
+                  'they are listed below for information only and are not stored:\n' +
+                  display.map((c) => `  - ${c.guidance}`).join('\n')
+                : '',
+            ]
+              .filter(Boolean)
+              .join('\n'),
+          },
+        ],
+        fields: [],
+        submitLabel: 'Continue',
+        autoSubmit: true,
+      };
+    }
     return {
       title: 'Prompt guidance triage',
       description: [
@@ -254,9 +445,9 @@ export const promptGuidanceStep: StepDefinition<GuidanceDetect, GuidanceApply> =
         'recurred, not that the guidance works.',
         active.length > 0
           ? `\n${active.length} item(s) recurred that are ALREADY applied to this step; nothing to ` +
-            'decide, and their repeat count has been recorded. Turn one off on the repository ' +
+            'decide, and their repeat count will be recorded. Turn one off on the repository ' +
             'tooling page:\n' +
-            active.map((c) => `  - ${c.guidance}`).join('\n')
+            active.map(activeLine).join('\n')
           : '',
         display.length > 0
           ? `\n${display.length} further item(s) blame the task description rather than Haive’s prompt; ` +
@@ -301,29 +492,42 @@ export const promptGuidanceStep: StepDefinition<GuidanceDetect, GuidanceApply> =
     let globalKept = 0;
     let rejected = 0;
     let recurred = 0;
+    let reRaisedAfterInjection = 0;
+    let observedNotInjected = 0;
+    const reports = d.candidates.some((c) => c.disposition === 'active')
+      ? await collectReports(ctx, await loadRoleTaskPin(ctx.db, ctx.taskId))
+      : new Map<string, ReportRef>();
 
     for (const c of d.candidates) {
       // Display-only class: the task text is 03b/05's business, not this table's.
       if (c.disposition === 'display_only') continue;
 
-      // Already steering this step. Record the recurrence and move on -- the user was
-      // not asked about it, so neither a keep nor a tombstone can be read from the form.
+      // Already steering this step. Record the recurrence per stored row and move on -- the user
+      // was not asked about it, so neither a keep nor a tombstone can be read from the form. The
+      // outcome is recomputed from the database, never read from the cached detect output.
       if (c.disposition === 'active') {
-        await ctx.db
-          .update(schema.stepGuidance)
-          .set({
-            occurrences: sql`${schema.stepGuidance.occurrences} + 1`,
-            updatedAt: new Date(),
-          })
-          .where(
-            and(
-              eq(schema.stepGuidance.fingerprint, c.fingerprint),
-              eq(schema.stepGuidance.status, 'active'),
-              repositoryId
-                ? sql`(${schema.stepGuidance.repositoryId} = ${repositoryId} OR ${schema.stepGuidance.repositoryId} IS NULL)`
-                : sql`${schema.stepGuidance.repositoryId} IS NULL`,
-            ),
+        const report = reports.get(c.fingerprint);
+        const rows = (await loadActiveRows(ctx, repositoryId, c.fingerprint)).sort((a, b) =>
+          a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+        );
+        for (const row of rows) {
+          const classification = await classifyGuidanceRecurrence(
+            ctx.db,
+            ctx.taskId,
+            row.id,
+            report?.invocationId ?? null,
           );
+          await recordGuidanceRecurrence(ctx.db, {
+            taskId: ctx.taskId,
+            taskStepId: ctx.taskStepId,
+            item: { id: row.id, stepId: row.stepId },
+            classification,
+            reportedBy: report?.stepId ?? c.sourceStep,
+            attempt: { round: ctx.round ?? 0, generation: ctx.rerunGeneration ?? 0 },
+          });
+          if (classification.outcome === 're_raised_after_injection') reRaisedAfterInjection += 1;
+          else observedNotInjected += 1;
+        }
         recurred += 1;
         continue;
       }
@@ -417,9 +621,26 @@ export const promptGuidanceStep: StepDefinition<GuidanceDetect, GuidanceApply> =
     }
 
     ctx.logger.info(
-      { found: d.candidates.length, kept, globalKept, rejected, recurred },
+      {
+        found: d.candidates.length,
+        kept,
+        globalKept,
+        rejected,
+        recurred,
+        reRaisedAfterInjection,
+        observedNotInjected,
+      },
       'prompt guidance triage complete',
     );
-    return { found: d.candidates.length, kept, globalKept, rejected, recurred, activated };
+    return {
+      found: d.candidates.length,
+      kept,
+      globalKept,
+      rejected,
+      recurred,
+      reRaisedAfterInjection,
+      observedNotInjected,
+      activated,
+    };
   },
-};
+} satisfies StepDefinition<GuidanceDetect, GuidanceApply>;

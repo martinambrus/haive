@@ -1,6 +1,7 @@
 # Self-Improvement Memory lessons for Haive
 
-> **Not started** 2026-11-20: findings and phases only, nothing approved. One source is reviewed:
+> **P0 built** 2026-12-13 (see its section and `docs/architecture/step-guidance.md`); P1 and P2 not
+> started. Written 2026-11-20 as findings and phases. One source is reviewed:
 > "Self-Improvement Memory Enables Continual Recursive Self-Improvement" (arXiv 2611.18856, v1
 > 2026-11-13, Google Cloud AI, Google DeepMind, Penn State). Every Haive claim was read on `main`
 > `3eb626748` on 2026-11-20. Resolve references by symbol; line numbers are hints and drift. Keep
@@ -98,6 +99,13 @@ is the line between this plan and the self-rating loops that degraded.
 
 ## P0: learned step guidance records whether it held
 
+**Status.** Built 2026-12-13, migration `0257`; contract in
+[Learned step guidance](../architecture/step-guidance.md). **As built:** the event carries no
+invocation id (the id slot is null; the dispatch identity is the step row, round and generation);
+`cli` names the CLI that received the injected prompt; a retried 11e does not count an item the
+same task created; injection is recorded on the step runner's `llm` dispatch only (DAG coder and
+fan-out prompts carry no guidance). Owed: the live check below.
+
 **Finding.** `step_guidance` is Haive's harness memory: lessons about how Haive's own prompts
 asked for the work, appended by `augmentPromptWithLearnedGuidance` (`guidance-context.ts`, called
 from `step-runner.ts`) and approved at 11e. Three defects keep it at the paper's weaker "root
@@ -130,7 +138,7 @@ causes only" level:
   family of each re-raise in the event so cross-CLI failures can be read apart, as the paper's
   model-change result suggests.
 - Count active recurrences without parking: let 11e run when there are active candidates and no
-  `new` one, record, and auto-complete without a form (see Open decisions).
+  `new` one, record, and auto-complete without a form (see Decided).
 - Show "applied in N tasks, re-raised in M of them" beside each item on the repository tooling
   page and in 11e's active-item list. No automatic demotion or archiving: the person decides, as
   the schema comment requires ("Nothing here claims a measured improvement").
@@ -201,16 +209,18 @@ fires; the 2026-11-19 pilot fired none.
 
 ## Open decisions
 
-1. **P0 counters or events only.** Recommended: both. Events are the evidence; counters keep the
-   injection query and the tooling page cheap.
-2. **P0 non-parking 11e run.** Recommended: run, record, auto-complete with an informational
-   summary. The alternative, recording inside `shouldRun`, gives a predicate a side effect.
-3. **P1 target granularity.** Recommended: (check or reviewer, normalised path), matching
+1. **P1 target granularity.** Recommended: (check or reviewer, normalised path), matching
    `review_findings` recurrence, since issue-text fingerprints match across rounds 0.05% of the
    time (`review-findings.md`).
-4. **P1 scope.** Recommended: 07 and the DAG fix coder first; 08b, 07b and 08a fixers after the
+2. **P1 scope.** Recommended: 07 and the DAG fix coder first; 08b, 07b and 08a fixers after the
    pilot.
 
 ## Decided
 
-Nothing yet.
+Taken by the session on 2026-12-13 under the owner's standing instruction to implement open plans,
+each on its recommendation:
+
+1. **P0 counters and events, both.** Events are the evidence; counters keep the injection query and
+   the tooling page cheap.
+2. **P0 non-parking 11e run.** Run, record, auto-complete with an informational form; `shouldRun`
+   stays read-only.

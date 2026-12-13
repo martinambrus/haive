@@ -97,6 +97,10 @@ interface GuidanceItem {
    *  a wrong-family item can be spotted and turned off by hand. */
   providerFamily: string | null;
   occurrences: number;
+  /** Tasks whose prompt carried this item, and how many of them reported the same defect again
+   *  afterwards. Counts of what the host saw, not evidence the item works. */
+  injectedTasks: number;
+  reRaisedAfterInjection: number;
   updatedAt: string;
 }
 
@@ -1256,6 +1260,9 @@ export default function RepoToolingPage() {
                         {g.cause}
                         {g.providerFamily ? ` · seen on ${g.providerFamily}` : ''}
                         {g.occurrences > 1 ? ` · observed ${g.occurrences}x` : ''}
+                        {g.injectedTasks > 0
+                          ? ` · applied in ${g.injectedTasks} ${g.injectedTasks === 1 ? 'task' : 'tasks'}, re-raised in ${g.reRaisedAfterInjection} of them`
+                          : ''}
                       </p>
                       {g.scope === 'global' && (
                         <p className="mt-1 text-xs text-amber-600">

@@ -16,4 +16,13 @@ describe('Activity events', () => {
     expect(events).toHaveLength(7);
     expect(activityEvents([events[1]!, events[4]!, events[5]!, events[6]!])).toEqual([]);
   });
+
+  it('hides the step-guidance measurements, which carry ids and counts for the tooling page', () => {
+    const events = [
+      { eventType: 'guidance.injected' },
+      { eventType: 'guidance.recurred' },
+      { eventType: 'guidance.future_user_action' },
+    ];
+    expect(activityEvents(events)).toEqual([events[2]]);
+  });
 });

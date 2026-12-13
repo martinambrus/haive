@@ -4,6 +4,7 @@ import { schema } from '@haive/database';
 import { CONFIG_KEYS, configService, logger } from '@haive/shared';
 import { resolveTaskFacets } from '@haive/shared/global-kb';
 import { omissionCount } from './omission-count.js';
+import { recordGuidanceInjection, type GuidanceDispatch } from './guidance-events.js';
 import { facetsMatchProject } from './steps/_global-kb-digest.js';
 
 const log = logger.child({ module: 'guidance-context' });
@@ -109,12 +110,16 @@ export async function isStepGuidanceEnabled(db: Database, taskId: string): Promi
  *  dag-executor.ts) nor the agent-mining fan-outs — both build their prompts on paths
  *  of their own. A DAG-mode run therefore gets the guidance only once the fix loop
  *  routes back to its target. Widening this means calling it at those builders too, not
- *  moving it. */
+ *  moving it.
+ *
+ *  With `dispatch`, the items shown are recorded as one `guidance.injected` event per dispatch
+ *  (ids only; see guidance-events.ts). The returned prompt is byte-identical either way. */
 export async function augmentPromptWithLearnedGuidance(
   db: Database,
   taskId: string,
   stepId: string,
   prompt: string,
+  dispatch?: GuidanceDispatch,
 ): Promise<string> {
   try {
     const gate = await resolveGate(db, taskId);
@@ -133,6 +138,7 @@ export async function augmentPromptWithLearnedGuidance(
       : eq(schema.stepGuidance.scope, 'global');
     const rows = await db
       .select({
+        id: schema.stepGuidance.id,
         scope: schema.stepGuidance.scope,
         repositoryId: schema.stepGuidance.repositoryId,
         facets: schema.stepGuidance.facets,
@@ -174,11 +180,13 @@ export async function augmentPromptWithLearnedGuidance(
     // truncates, the item that survives is the more specific one.
     const eligible = [...repoRows, ...globalRows];
     const lines: string[] = [];
+    const shownIds: string[] = [];
     let used = 0;
     for (const r of eligible.slice(0, MAX_ITEMS)) {
       const line = `- ${r.guidance}`;
       if (used + line.length + 1 > MAX_CHARS) break;
       lines.push(line);
+      shownIds.push(r.id);
       used += line.length + 1;
     }
 
@@ -199,15 +207,34 @@ export async function augmentPromptWithLearnedGuidance(
     // Nothing shown leaves no list an agent could take for the whole one, so the prompt stays as built.
     if (lines.length === 0) return prompt;
 
-    return (
+    const augmented =
       prompt +
       '\n\n' +
       GUIDANCE_MARKER +
       '\n' +
       'Lessons a human approved after earlier runs of this step went wrong. Follow them.\n' +
       lines.join('\n') +
-      (notice ? `\n${notice}` : '')
-    );
+      (notice ? `\n${notice}` : '');
+
+    // Recorded AFTER the text is final and on its own try/catch: a measurement must never change
+    // the prompt or fail a dispatch.
+    if (dispatch) {
+      try {
+        await recordGuidanceInjection(db, {
+          taskId,
+          stepId,
+          dispatch,
+          shown: shownIds,
+          omitted: eligible.slice(lines.length).map((r) => r.id),
+        });
+      } catch (err) {
+        log.warn(
+          { err, taskId, stepId },
+          'learned guidance injection record failed; prompt unchanged',
+        );
+      }
+    }
+    return augmented;
   } catch (err) {
     log.warn({ err, taskId, stepId }, 'learned guidance lookup failed; prompt left unchanged');
     return prompt;

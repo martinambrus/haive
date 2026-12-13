@@ -1,0 +1,68 @@
+# Learned step guidance: injection records and held counters
+
+`step_guidance` holds lessons about how Haive's own prompts asked for the work. 11e
+(`11e-prompt-guidance.ts`) proposes them from validator `PROMPT-DEFECT` reports and a person
+approves them; `augmentPromptWithLearnedGuidance` (`guidance-context.ts`) appends the active ones
+to a step's prompt. Since self-improvement-memory-lessons P0, the host records which items each
+prompt carried and whether the defect came back after it, so an item that did not hold is no longer
+promoted. Measurement only: nothing writes "fixed", nothing demotes or archives an item, and no
+count claims that a lesson works.
+
+## Injection record
+
+- One `guidance.injected` task event per dispatch (payload version 1: step id, `shown` and
+  `omitted` item ids, attempt round and generation). Ids only, never guidance or prompt text.
+- Written by `recordGuidanceInjection` (`guidance-events.ts`) after the prompt text is final, in
+  its own try/catch: a failure logs a warn and the prompt is byte-identical. The step runner passes
+  the dispatch identity (`step-runner.ts`, the `llm` dispatch); a test pins that wiring
+  (`guidance-dispatch-wiring.test.ts`).
+- The injection transaction starts with `SET LOCAL lock_timeout` (2 seconds) and
+  `SET LOCAL statement_timeout` (5 seconds per statement): a held advisory or guidance-row lock,
+  or a slow statement, rolls back the measurement and reaches that same warn without changing
+  the augmented prompt. The limits are injectable for real-Postgres controls. Recurrence at 11e
+  keeps its existing failure semantics and does not use these dispatch-path limits.
+- Event id: sha256 over the event name, task, step row, round, rerun generation and a null
+  invocation slot, the spelling of `learningOutcomeId` ([Learning reconcile](learning-reconcile.md)).
+  A restart, redrive or replay of the same dispatch inserts nothing; Retry moves the generation and
+  records a new event; a fix-loop round has new step rows.
+- `injected_tasks` counts DISTINCT tasks: bumped only when the insert happened and no other
+  injection event of the task names the item, under a task-scoped advisory lock
+  (`guidance.injected:<canonicalUuid(taskId)>`), in the same transaction as the insert. It never
+  touches `occurrences` or `updated_at` (the ranking key and its tiebreak).
+- Coverage: the step runner's `llm` dispatch only. DAG coder prompts and agent-mining fan-outs
+  build their prompts elsewhere and carry no guidance, so they write no event.
+
+## Recurrence at 11e
+
+- 11e runs when an active item recurred even if nothing is new; that run auto-submits an info form
+  (no park, `shouldRun` stays read-only). An item the SAME task created at an earlier 11e is not a
+  recurrence on retry: own rows keep their disposition but an active candidate needs an
+  independent row (`source_task_id IS DISTINCT FROM` the task).
+  Known gap: independence is read from `source_task_id`, which the approve upsert never changes, so a
+  row this task re-approved (an archived item, or the loser of two tasks approving at once) can count
+  once on a retry of 11e (the recurrence id caps it at one per task and item).
+- Each active recurrence is classified once per task and item (event `guidance.recurred`, id over
+  task and item, event and counter in ONE transaction; a DB error fails the step):
+  - `re_raised_after_injection`: an injection event of this task named the item before the NEWEST
+    invocation reporting its fingerprint (compared in SQL, microseconds kept). Bumps
+    `re_raised_after_injection` only.
+  - `observed_not_injected`: never shown, omitted by the caps (`MAX_ITEMS`, `MAX_CHARS`), or shown
+    after the report. The old `occurrences` + `updated_at` bump.
+- `cli` in the event is the provider name of the first invocation of the injecting step from the
+  event on: the CLI that received the lesson, not the reporter's.
+- A repo row and a global row for one fingerprint are each classified and recorded.
+
+## Reading the counts
+
+"Applied in N tasks, re-raised in M of them" shows on the repository tooling page (only when
+N > 0) and in 11e's active-item list (omitted when both are 0, which is every item that predates
+recording). M/N is not a failure rate: a task counts in N at dispatch, and in M only if it reaches
+11e's apply, so failed, cancelled or unfinished tasks bias M low. A prompt that was built and then
+never sent still counts in N. Neither event type shows in the Activity tab
+(`web/src/lib/activity-events.ts`).
+
+## Schema and rollback
+
+Migration `0257` adds `injected_tasks` and `re_raised_after_injection` (`integer NOT NULL
+DEFAULT 0`, declared last in `schema/step-guidance.ts`). Reverting the code restores the old bump
+and leaves the columns and events unread; a later migration may drop the columns.

@@ -608,6 +608,8 @@ toolingUpgradeRoutes.get('/:id/tooling-config', async (c) => {
           guidance: schema.stepGuidance.guidance,
           providerFamily: schema.stepGuidance.providerFamily,
           occurrences: schema.stepGuidance.occurrences,
+          injectedTasks: schema.stepGuidance.injectedTasks,
+          reRaisedAfterInjection: schema.stepGuidance.reRaisedAfterInjection,
           updatedAt: schema.stepGuidance.updatedAt,
         })
         .from(schema.stepGuidance)
