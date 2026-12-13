@@ -255,6 +255,8 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 - [Merge conflicts](docs/architecture/merge-conflicts.md): the shared git merge core, fixer
   baselines and leftovers. `git-merge.ts`, `12-worktree-cleanup`, `01-plan-merge`.
 - [Learning reconcile](docs/architecture/learning-reconcile.md): step 11 telemetry event.
+- [Learned step guidance](docs/architecture/step-guidance.md): injection events, held counters,
+  11e recurrence. `guidance-events.ts`, `guidance-context.ts`.
 - [Workflow commits](docs/architecture/workflow-commits.md): gate-3 message, excerpts, approval, gitlinks.
   `10-gate-3-commit`, `_commit-diff.ts`, `_gitlink-registration.ts`.
 
