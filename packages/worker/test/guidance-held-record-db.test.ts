@@ -138,7 +138,7 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
     const stepId = await stepRow(task, REPORTER, ++reportRound);
     const raw = [
       'Verdict follows.',
-      '## PROMPT-DEFECT',
+      '## prompt-defect',
       ...words.map((w) => `- DEFECT: prompt_ambiguity | ${textOf(w)} | a.ts:1`),
     ].join('\n');
     await db.insert(schema.cliInvocations).values({
@@ -288,6 +288,33 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
       expect(await events('guidance.injected')).toHaveLength(0);
     });
 
+    it('rolls back injection events and all counters when a later counter update fails', async () => {
+      const ids = await seedItems(['alpha', 'bravo']);
+      const dispatch = await dispatchRow();
+      const plain = await inject();
+      const last = [...ids].sort().at(-1)!;
+      await db.execute(sql`
+        create function guidance_injection_failure() returns trigger language plpgsql as $$
+        begin
+          if new.id = TG_ARGV[0]::uuid then raise exception 'synthetic counter failure'; end if;
+          return new;
+        end $$`);
+      await db.execute(sql`
+        create trigger guidance_injection_failure before update on step_guidance
+        for each row execute function guidance_injection_failure(${sql.raw("'" + last + "'")})`);
+      try {
+        expect(await inject(dispatch)).toBe(plain);
+        expect(await events('guidance.injected')).toHaveLength(0);
+        for (const id of ids) expect((await byId(id)).injectedTasks).toBe(0);
+      } finally {
+        await db.execute(sql`drop trigger guidance_injection_failure on step_guidance`);
+        await db.execute(sql`drop function guidance_injection_failure()`);
+      }
+      await inject(dispatch);
+      expect(await events('guidance.injected')).toHaveLength(1);
+      for (const id of ids) expect((await byId(id)).injectedTasks).toBe(1);
+    });
+
     it('e: a recording that cannot run leaves the returned prompt untouched', async () => {
       await seedItems(['alpha']);
       const dispatch = await dispatchRow();
@@ -306,6 +333,26 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
   });
 
   describe('recurrence', () => {
+    it('does not count guidance created by this task when 11e is retried', async () => {
+      await seedReport(['alpha'], new Date());
+      const ctx = await reviewStep();
+      const first = await promptGuidanceStep.detect(ctx);
+      await promptGuidanceStep.apply(ctx, applyArgs(first, { keep: [first.candidates[0]!.id] }));
+      const [created] = await items();
+      expect(created!.sourceTaskId).toBe(taskId);
+      const retry = await reviewStep(taskId, 0, 1);
+      expect.soft(await promptGuidanceStep.shouldRun(retry)).toBe(false);
+      expect.soft((await promptGuidanceStep.detect(retry)).candidates).toEqual([]);
+      // A parked active snapshot must be safe too, even if it bypasses fresh detection.
+      const stale = {
+        ...first,
+        candidates: first.candidates.map((c) => ({ ...c, disposition: 'active' as const })),
+      };
+      await promptGuidanceStep.apply(retry, applyArgs(stale));
+      expect(await events('guidance.recurred')).toHaveLength(0);
+      expect(await byId(created!.id)).toEqual(created);
+    });
+
     it('f: an item that was in the prompt and is reported again counts as re-raised only', async () => {
       const [id] = await seedItems(['alpha']);
       await inject(await dispatchRow());
@@ -458,57 +505,67 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
       expect((await byId(id!)).reRaisedAfterInjection).toBe(1);
     });
 
-    it('l: one fingerprint on a repository row and a global row is classified per row', async () => {
-      const [repository] = await db
-        .insert(schema.repositories)
-        .values({
-          userId,
-          name: `held-${randomUUID()}`,
-          source: 'local_path',
-          localPath: '/tmp',
-          storagePath: '/tmp',
-          status: 'ready',
-        })
-        .returning();
-      const [task] = await db
-        .insert(schema.tasks)
-        .values({ userId, type: 'workflow', title: 'dual rows', repositoryId: repository!.id })
-        .returning();
-      const repoRow = (word: string, occurrences: number) =>
-        db
-          .insert(schema.stepGuidance)
+    it.each([false, true])(
+      'l: classifies visible rows independently, own repository row: %s',
+      async (ownRepo) => {
+        const [repository] = await db
+          .insert(schema.repositories)
           .values({
-            stepId: TARGET,
-            scope: 'repo',
-            repositoryId: repository!.id,
-            facets: {},
-            cause: 'prompt_ambiguity',
-            guidance: textOf(word),
-            status: 'active',
-            fingerprint: promptDefectFingerprint(TARGET, 'prompt_ambiguity', textOf(word)),
-            occurrences,
-            updatedAt: OLD,
+            userId,
+            name: `held-${randomUUID()}`,
+            source: 'local_path',
+            localPath: '/tmp',
+            storagePath: '/tmp',
+            status: 'ready',
           })
           .returning();
-      // Five repository items fill the prompt, so the global twin of the first is left out.
-      const [shared] = await repoRow('alpha', 50);
-      for (const [i, word] of ['bravo', 'charlie', 'delta', 'echo'].entries())
-        await repoRow(word, 40 - i);
-      const [twin] = await seedItems(['alpha'], { occurrences: 5 });
+        const [task] = await db
+          .insert(schema.tasks)
+          .values({ userId, type: 'workflow', title: 'dual rows', repositoryId: repository!.id })
+          .returning();
+        const repoRow = (word: string, occurrences: number) =>
+          db
+            .insert(schema.stepGuidance)
+            .values({
+              stepId: TARGET,
+              scope: 'repo',
+              repositoryId: repository!.id,
+              facets: {},
+              cause: 'prompt_ambiguity',
+              guidance: textOf(word),
+              status: 'active',
+              fingerprint: promptDefectFingerprint(TARGET, 'prompt_ambiguity', textOf(word)),
+              occurrences,
+              sourceTaskId: ownRepo ? task!.id : null,
+              updatedAt: OLD,
+            })
+            .returning();
+        // Five repository items fill the prompt, so the global twin of the first is left out.
+        const [shared] = await repoRow('alpha', 50);
+        for (const [i, word] of ['bravo', 'charlie', 'delta', 'echo'].entries())
+          await repoRow(word, 40 - i);
+        const [twin] = await seedItems(['alpha'], { occurrences: 5 });
 
-      await inject(await dispatchRow(0, 0, task!.id), task!.id);
-      await seedReport(['alpha'], new Date(Date.now() + HOUR), task!.id);
+        await inject(await dispatchRow(0, 0, task!.id), task!.id);
+        await seedReport(['alpha'], new Date(Date.now() + HOUR), task!.id);
 
-      const out = await runApply(await reviewStep(task!.id));
-      expect(out).toMatchObject({ recurred: 1, reRaisedAfterInjection: 1, observedNotInjected: 1 });
-      const held = await byId(shared!.id);
-      expect(held.reRaisedAfterInjection).toBe(1);
-      expect(held.occurrences).toBe(50);
-      const left = await byId(twin!);
-      expect(left.reRaisedAfterInjection).toBe(0);
-      expect(left.occurrences).toBe(6);
-      expect(await events('guidance.recurred', task!.id)).toHaveLength(2);
-    });
+        const ctx = await reviewStep(task!.id);
+        expect(await promptGuidanceStep.shouldRun(ctx)).toBe(true);
+        const out = await runApply(ctx);
+        expect(out).toMatchObject({
+          recurred: 1,
+          reRaisedAfterInjection: ownRepo ? 0 : 1,
+          observedNotInjected: 1,
+        });
+        const held = await byId(shared!.id);
+        expect(held.reRaisedAfterInjection).toBe(ownRepo ? 0 : 1);
+        expect(held.occurrences).toBe(50);
+        const left = await byId(twin!);
+        expect(left.reRaisedAfterInjection).toBe(0);
+        expect(left.occurrences).toBe(6);
+        expect(await events('guidance.recurred', task!.id)).toHaveLength(ownRepo ? 1 : 2);
+      },
+    );
 
     it('k: names the cli of the first invocation of the injected step from the event on', async () => {
       await seedItems(['alpha']);
@@ -546,6 +603,23 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
   });
 
   describe('11e step', () => {
+    it('renders and submits a pre-deploy parked detect output without activeViews', async () => {
+      const [id] = await seedItems(['alpha']);
+      await seedReport(['alpha', 'bravo'], new Date());
+      const ctx = await reviewStep();
+      const { activeViews: _views, ...legacy } = await promptGuidanceStep.detect(ctx);
+      const form = await promptGuidanceStep.form(ctx, legacy);
+      expect(form.fields.map((f) => f.type)).toEqual(['multi-select', 'multi-select']);
+      expect(form.description).toContain(textOf('alpha'));
+      const fresh = legacy.candidates.find((c) => c.disposition === 'new')!;
+      expect(form.fields[0]).toMatchObject({ options: [{ value: fresh.id }] });
+      await expect(
+        promptGuidanceStep.apply(ctx, applyArgs(legacy, { keep: [fresh.id] })),
+      ).resolves.toMatchObject({ kept: 1, recurred: 1, observedNotInjected: 1 });
+      expect((await byId(id!)).occurrences).toBe(21);
+      expect(await items()).toHaveLength(2);
+    });
+
     it('pre-existing: a reported stored item is an active candidate and an unstored one is new', async () => {
       await seedItems(['alpha']);
       await seedReport(['alpha', 'bravo'], new Date());

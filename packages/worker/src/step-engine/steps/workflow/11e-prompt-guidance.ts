@@ -1,5 +1,5 @@
 import { loadRoleTaskPin } from '../../role-task-pin.js';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { StepGuidanceCause } from '@haive/database';
 import type { FormSchema } from '@haive/shared';
@@ -105,7 +105,13 @@ async function collectDefects(ctx: StepContext, task: GuidanceTaskPin): Promise<
     .select({ stepId: schema.taskSteps.stepId, raw: schema.cliInvocations.rawOutput })
     .from(schema.cliInvocations)
     .innerJoin(schema.taskSteps, eq(schema.cliInvocations.taskStepId, schema.taskSteps.id))
-    .where(eq(schema.cliInvocations.taskId, ctx.taskId));
+    .where(
+      and(
+        eq(schema.cliInvocations.taskId, ctx.taskId),
+        // Only a coarse marker filter: the case-insensitive parser still owns validity.
+        ilike(schema.cliInvocations.rawOutput, '%PROMPT-DEFECT%'),
+      ),
+    );
   return parsePromptDefects(
     rows.map((r) => ({ stepId: r.stepId, raw: r.raw ?? '' })),
     task,
@@ -118,8 +124,8 @@ interface ReportRef {
   createdAt: Date;
 }
 
-/** The NEWEST invocation of this task whose output reports each fingerprint. Reads every
- *  invocation, superseded ones included, exactly as `collectDefects` does. */
+/** The NEWEST invocation of this task whose output reports each fingerprint. Reads marker-bearing
+ *  invocations, superseded ones included, exactly as `collectDefects` does. */
 async function collectReports(
   ctx: StepContext,
   task: GuidanceTaskPin,
@@ -133,7 +139,13 @@ async function collectReports(
     })
     .from(schema.cliInvocations)
     .innerJoin(schema.taskSteps, eq(schema.cliInvocations.taskStepId, schema.taskSteps.id))
-    .where(eq(schema.cliInvocations.taskId, ctx.taskId))
+    .where(
+      and(
+        eq(schema.cliInvocations.taskId, ctx.taskId),
+        // Only a coarse marker filter: the case-insensitive parser still owns validity.
+        ilike(schema.cliInvocations.rawOutput, '%PROMPT-DEFECT%'),
+      ),
+    )
     // Order in SQL: JS Dates truncate microseconds and can choose an older report.
     .orderBy(desc(schema.cliInvocations.createdAt), desc(schema.cliInvocations.id));
   const newest = new Map<string, ReportRef>();
@@ -161,6 +173,7 @@ async function loadActiveRows(ctx: StepContext, repositoryId: string | null, fin
       and(
         eq(schema.stepGuidance.fingerprint, fingerprint),
         eq(schema.stepGuidance.status, 'active'),
+        sql`${schema.stepGuidance.sourceTaskId} IS DISTINCT FROM ${ctx.taskId}::uuid`,
         repositoryId
           ? sql`(${schema.stepGuidance.repositoryId} = ${repositoryId} OR ${schema.stepGuidance.repositoryId} IS NULL)`
           : sql`${schema.stepGuidance.repositoryId} IS NULL`,
@@ -217,6 +230,7 @@ async function loadExisting(ctx: StepContext, repositoryId: string | null, finge
       fingerprint: schema.stepGuidance.fingerprint,
       status: schema.stepGuidance.status,
       occurrences: schema.stepGuidance.occurrences,
+      independent: sql<boolean>`${schema.stepGuidance.sourceTaskId} IS DISTINCT FROM ${ctx.taskId}::uuid`,
       repositoryId: schema.stepGuidance.repositoryId,
     })
     .from(schema.stepGuidance)
@@ -290,7 +304,15 @@ async function buildCandidates(ctx: StepContext): Promise<GuidanceCandidate[]> {
     repositoryId,
     defects.map((d) => d.fingerprint),
   );
-  return filterCandidates(defects, existing, task);
+  // An item this task just approved is not a new observation when 11e is retried.
+  // Retain own rows for tombstones/disposition, but require an independent active row.
+  return filterCandidates(defects, existing, task).filter(
+    (c) =>
+      c.disposition !== 'active' ||
+      existing.some(
+        (r) => r.fingerprint === c.fingerprint && r.status === 'active' && r.independent,
+      ),
+  );
 }
 
 const CAUSE_LABEL: Record<StepGuidanceCause, string> = {
@@ -366,7 +388,11 @@ export const promptGuidanceStep = {
           ? 're-raised after it was in this task’s prompt'
           : 'seen again, but it was not in this task’s prompt before the report';
       const tasks = `${v.injectedTasks} ${v.injectedTasks === 1 ? 'task' : 'tasks'}`;
-      return `  - ${c.guidance} (${outcome}; applied in ${tasks}, re-raised in ${v.reRaised} of them)`;
+      const counts =
+        v.injectedTasks === 0 && v.reRaised === 0
+          ? ''
+          : `; applied in ${tasks}, re-raised in ${v.reRaised} of them`;
+      return `  - ${c.guidance} (${outcome}${counts})`;
     };
     const offerable = detected.candidates.filter((c) => c.disposition === 'new');
     const active = detected.candidates.filter((c) => c.disposition === 'active');
@@ -390,7 +416,7 @@ export const promptGuidanceStep = {
             defaultOpen: true,
             body: [
               `${active.length} item(s) recurred that are ALREADY applied to this step; nothing to ` +
-                'decide, and their recurrence has been recorded. A re-raise count means the problem ' +
+                'decide, and their recurrence will be recorded. A re-raise count means the problem ' +
                 'recurred, not that the guidance works. Turn one off on the repository tooling page:\n' +
                 active.map(activeLine).join('\n'),
               display.length > 0
@@ -419,7 +445,7 @@ export const promptGuidanceStep = {
         'recurred, not that the guidance works.',
         active.length > 0
           ? `\n${active.length} item(s) recurred that are ALREADY applied to this step; nothing to ` +
-            'decide, and their repeat count has been recorded. Turn one off on the repository ' +
+            'decide, and their repeat count will be recorded. Turn one off on the repository ' +
             'tooling page:\n' +
             active.map(activeLine).join('\n')
           : '',

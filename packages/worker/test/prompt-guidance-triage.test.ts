@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { filterCandidates } from '../src/step-engine/steps/workflow/11e-prompt-guidance.js';
+import {
+  filterCandidates,
+  promptGuidanceStep,
+} from '../src/step-engine/steps/workflow/11e-prompt-guidance.js';
 import { parsePromptDefects } from '../src/step-engine/steps/workflow/_prompt-defect.js';
 
 function defects(...lines: string[]) {
@@ -81,5 +84,33 @@ describe('filterCandidates', () => {
   it('drops a defect from a reporter with no registered target step', () => {
     const [d] = defects(AMBIGUITY);
     expect(filterCandidates([{ ...d!, sourceStep: '99-unknown' }], [], {})).toEqual([]);
+  });
+});
+
+describe('active guidance form counts', () => {
+  it.each([false, true])('omits legacy zero counts with a new candidate present: %s', (withNew) => {
+    const candidates = filterCandidates(
+      defects(AMBIGUITY),
+      [{ fingerprint: defects(AMBIGUITY)[0]!.fingerprint, status: 'active', occurrences: 4 }],
+      {},
+    );
+    if (withNew)
+      candidates.push({ ...candidates[0]!, id: 'd-new', disposition: 'new', fingerprint: 'new' });
+    const form = promptGuidanceStep.form({} as never, {
+      candidates,
+      projectName: null,
+      stackFacets: {},
+      activeViews: {
+        [candidates[0]!.fingerprint]: {
+          outcome: 'observed_not_injected',
+          injectedTasks: 0,
+          reRaised: 0,
+        },
+      },
+    });
+    const copy = JSON.stringify(form);
+    expect(copy).toContain('seen again, but it was not in this task');
+    expect(copy).not.toContain('applied in 0 tasks');
+    expect(copy).not.toContain('re-raised in 0 of them');
   });
 });
