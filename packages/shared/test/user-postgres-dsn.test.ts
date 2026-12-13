@@ -104,6 +104,7 @@ it('preserves supported TLS, multi-host and userinfo parsing without treating or
     ['[fd00::5]:5432', '?sslmode=require'],
     ['one.invalid,two.invalid', '?application_name=probe'],
     ['db.invalid', '?passfile=%2Fnot-a-local-selector&service=unused'],
+    ['db.invalid', '?require_auth=scram-sha-256'],
     ['%2Fvar%2Frun', '?host=db.invalid'],
     ['db.invalid', '?host=%2Fvar%2Frun&host=db.invalid'],
   ] as const) {
@@ -112,6 +113,7 @@ it('preserves supported TLS, multi-host and userinfo parsing without treating or
     const pg = postgres(dsn, { max: 1 });
     expect(pg.options.path).toBeFalsy();
     if (query.startsWith('?sslmode=')) expect(pg.options.ssl).toBe(query.slice(9));
+    if (query.startsWith('?require_auth=')) expect(pg.options.require_auth).toBe(query.slice(14));
     await pg.end({ timeout: 0 });
   }
 });

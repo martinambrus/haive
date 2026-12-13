@@ -3,7 +3,6 @@
 import { useMemo, useState } from 'react';
 import {
   ReactFlow,
-  applyNodeChanges,
   MarkerType,
   Handle,
   Position,
@@ -156,12 +155,12 @@ export default function StepPortCanvas({
           onNodesChange={(changes) =>
             setTransient((current) => ({
               graph,
-              nodes: applyNodeChanges(changes, current?.graph === graph ? current.nodes : layout),
+              nodes: changes.applyTo(current?.graph === graph ? current.nodes : layout),
             }))
           }
           edges={edges}
           nodeTypes={nodeTypes}
-          colorMode="dark"
+          forceColorMode="dark"
           nodesDraggable={onReorder !== undefined}
           nodesConnectable={!!onBind}
           onConnect={(connection) => {
@@ -184,9 +183,10 @@ export default function StepPortCanvas({
               onBind?.(target.id, input.id, source.id);
           }}
           edgesReconnectable={false}
+          elevateEdgesOnSelect={false}
           deleteKeyCode={null}
           fitView
-          fitViewOptions={{ maxZoom: 1, nodes: nodes.slice(0, 2) }}
+          fitViewOptions={{ maxZoom: 1, nodes: nodes.slice(0, 2), padding: '4.545454545%' }}
           minZoom={0.05}
           onNodeDragStop={(_, node) => {
             const from = nodes.findIndex((item) => item.id === node.id);
