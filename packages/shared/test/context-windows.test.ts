@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   resolveContextWindow,
+  resolveModelContextWindow,
 } from '../src/cli-providers/context-windows.js';
 
 describe('resolveContextWindow', () => {
@@ -51,6 +52,27 @@ describe('resolveContextWindow', () => {
       [null, null],
     ] as const) {
       expect(resolveContextWindow(p, m)).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('resolveModelContextWindow', () => {
+  it('returns null for missing or unrecognized models instead of a fallback', () => {
+    for (const model of [null, undefined, '', 'unlisted-model']) {
+      expect(resolveModelContextWindow(model)).toBeNull();
+    }
+  });
+
+  it('keeps a model-specific window even when it equals the global fallback', () => {
+    expect(resolveModelContextWindow('glm-5')).toBe(128_000);
+  });
+
+  it('prefers a valid catalog length, falling back only to a matching model', () => {
+    expect(resolveModelContextWindow('vendor/model', 272_000)).toBe(272_000);
+    expect(resolveModelContextWindow('openai/gpt-5.6', 272_000)).toBe(272_000);
+    for (const length of [0, -1, NaN, Infinity, null]) {
+      expect(resolveModelContextWindow('vendor/model', length)).toBeNull();
+      expect(resolveModelContextWindow('openai/gpt-5.6', length)).toBe(400_000);
     }
   });
 });

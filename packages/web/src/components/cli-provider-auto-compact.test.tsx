@@ -80,19 +80,110 @@ it.each(['create', 'edit'] as const)('saves integer and clears to null (%s)', as
     expect.objectContaining({ autoCompactWindow: null }),
   );
 });
-it('warns above a known window and on a raw env conflict', () => {
+it.each([null, 'unlisted-model'])('does not warn from a provider fallback (%s)', (model) => {
+  render(
+    <CliProviderForm
+      mode="edit"
+      provider={{ ...provider, model, autoCompactWindow: 800000 }}
+      metadata={meta()}
+    />,
+  );
+  expect(screen.queryByText(/above.*known.*window/i)).toBeNull();
+});
+it.each([200000, 200001])('warns only above the env model window (%i)', (value) => {
+  render(
+    <CliProviderForm
+      mode="edit"
+      provider={{ ...provider, model: 'claude-sonnet-4', autoCompactWindow: value }}
+      metadata={meta()}
+    />,
+  );
+  expect(screen.queryByText(/above.*known.*window/i) !== null).toBe(value > 200000);
+});
+it('warns above a 272,000-token OpenRouter catalog window', async () => {
+  h.get.mockImplementation(async (path: string) =>
+    path === '/cli-providers/openrouter/models'
+      ? {
+          models: [
+            { id: 'vendor/model', name: 'Model', contextLength: 272000, supportsTools: true },
+          ],
+          fetchedAt: null,
+          fetchError: null,
+        }
+      : { secrets: [] },
+  );
+  await act(async () => {
+    render(
+      <CliProviderForm
+        mode="edit"
+        provider={{
+          ...provider,
+          name: 'openrouter',
+          model: 'vendor/model',
+          autoCompactWindow: 300000,
+        }}
+        metadata={{ ...meta(), name: 'openrouter', supportsModelSelection: true }}
+      />,
+    );
+  });
+  expect(screen.getByText(/above.*known.*window.*272,000/i)).toBeTruthy();
+});
+it.each([359999, 360000, 360001])('warns only above 90% of a Codex model window (%i)', (value) => {
+  render(
+    <CliProviderForm
+      mode="edit"
+      provider={{ ...provider, name: 'codex', model: 'gpt-5.6-sol', autoCompactWindow: value }}
+      metadata={{
+        ...meta({ kind: 'config-arg', key: 'model_auto_compact_token_limit' }),
+        name: 'codex',
+      }}
+    />,
+  );
+  expect(screen.queryByText(/Codex caps it at 90% of the model.s window/) !== null).toBe(
+    value > 360000,
+  );
+});
+it.each(['create', 'edit'] as const)(
+  'refuses invalid compact settings before saving (%s)',
+  async (mode) => {
+    await act(async () => {
+      render(
+        <CliProviderForm
+          mode={mode}
+          provider={mode === 'edit' ? provider : undefined}
+          metadata={meta()}
+        />,
+      );
+    });
+    const input = screen.getByLabelText('Auto-compact window (tokens)');
+    for (const value of ['99999', '10000001', '1.5', '0']) {
+      fireEvent.change(input, { target: { value } });
+      // Submit directly so native number-input validation cannot mask compactSetting's throw.
+      await act(async () => {
+        fireEvent.submit(input.closest('form')!);
+      });
+      expect(
+        screen.getByText(
+          'Auto-compact window must be an integer from 100,000 to 10,000,000 tokens.',
+        ),
+      ).toBeTruthy();
+      expect(h.patch).not.toHaveBeenCalled();
+      expect(h.post).not.toHaveBeenCalled();
+    }
+  },
+);
+it('warns on a raw env conflict', () => {
   render(
     <CliProviderForm
       mode="edit"
       provider={{
         ...provider,
-        autoCompactWindow: 1000000,
+        autoCompactWindow: 800000,
         envVars: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000' },
       }}
       metadata={meta()}
     />,
   );
-  expect(screen.getByText(/above.*known.*window/i)).toBeTruthy();
   expect(screen.getByText(/raw override.*wins/i)).toBeTruthy();
 });
 it('warns on a raw codex config override', () => {

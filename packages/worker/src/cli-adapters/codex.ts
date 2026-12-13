@@ -72,7 +72,8 @@ export class CodexAdapter extends BaseCliAdapter {
   // model_auto_compact_token_limit_scope `total`, the limit used is
   // min(value, 90% of the model's resolved window) (protocol/src/openai_models.rs
   // `auto_compact_token_limit`); with no known window the value is used as is.
-  // Independently, 95% of the window always forces compaction
+  // Independently, the model's `effective_context_window_percent` (95 by default) of the
+  // window always forces compaction
   // (core/src/session/context_window.rs). Never raise model_context_window here.
   override readonly autoCompactWindow = CODEX_AUTO_COMPACT;
   override readonly defaultEgressDomains = ['api.openai.com', 'chatgpt.com'];

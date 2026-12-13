@@ -30,7 +30,7 @@ import {
 import {
   configArgValue,
   normalizeCliArgsArray,
-  resolveContextWindow,
+  resolveModelContextWindow,
 } from '@haive/shared/auto-compact';
 import { Button, FormError, Input, Label } from '@/components/ui';
 import { LatestRefresh } from '@/components/latest-refresh';
@@ -325,11 +325,16 @@ export function CliProviderForm({
   const compactLever = metadata.autoCompactWindow;
   const compactValue =
     state.autoCompactWindow.trim() === '' ? null : Number(state.autoCompactWindow);
-  const knownCompactWindow = resolveContextWindow(
-    metadata.name,
+  const knownCompactWindow = resolveModelContextWindow(
     state.model,
     openRouterModel?.id === state.model ? openRouterModel.contextLength : null,
   );
+  const compactWarningThreshold =
+    knownCompactWindow == null
+      ? null
+      : compactLever?.kind === 'config-arg'
+        ? Math.floor(0.9 * knownCompactWindow)
+        : knownCompactWindow;
   const compactConflict =
     compactLever?.kind === 'env'
       ? Object.hasOwn(parseEnvVars(state.envVarsText), compactLever.name)
@@ -1175,13 +1180,16 @@ export function CliProviderForm({
             />
             <InlineMarkdown body="A larger window can cost more per call after crossing a price tier and use up subscription limits faster." />
           </div>
-          {compactValue != null && compactValue > knownCompactWindow && (
-            <div className="mt-1 text-xs text-amber-400">
-              <InlineMarkdown
-                body={`This is above the provider’s known model window (${knownCompactWindow.toLocaleString()} tokens). ${compactLever.kind === 'env' ? 'The CLI will use the model’s window instead.' : 'Codex caps it at 90% of the model’s window.'}`}
-              />
-            </div>
-          )}
+          {compactValue != null &&
+            knownCompactWindow != null &&
+            compactWarningThreshold != null &&
+            compactValue > compactWarningThreshold && (
+              <div className="mt-1 text-xs text-amber-400">
+                <InlineMarkdown
+                  body={`This is above ${compactLever.kind === 'config-arg' ? '90% of ' : ''}the provider’s known model window (${knownCompactWindow.toLocaleString()} tokens). ${compactLever.kind === 'env' ? 'The CLI will use the model’s window instead.' : 'Codex caps it at 90% of the model’s window.'}`}
+                />
+              </div>
+            )}
           {compactValue != null && compactConflict && (
             <div className="mt-1 text-xs text-amber-400">
               <InlineMarkdown

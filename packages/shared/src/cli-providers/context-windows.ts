@@ -72,6 +72,20 @@ export function resolveContextWindow(
   model: string | null | undefined,
   knownContextLength?: number | null,
 ): number {
+  const modelWindow = resolveModelContextWindow(model, knownContextLength);
+  if (modelWindow != null) return modelWindow;
+  if (providerName && providerName in PROVIDER_FALLBACK_WINDOW) {
+    const p = PROVIDER_FALLBACK_WINDOW[providerName as CliProviderName];
+    if (p) return p;
+  }
+  return DEFAULT_CONTEXT_WINDOW_TOKENS;
+}
+
+/** Model-specific lookup for advisory limits; never uses a provider/global fallback. */
+export function resolveModelContextWindow(
+  model: string | null | undefined,
+  knownContextLength?: number | null,
+): number | null {
   if (
     typeof knownContextLength === 'number' &&
     Number.isFinite(knownContextLength) &&
@@ -86,9 +100,5 @@ export function resolveContextWindow(
     );
     if (matches[0]) return matches[0].tokens;
   }
-  if (providerName && providerName in PROVIDER_FALLBACK_WINDOW) {
-    const p = PROVIDER_FALLBACK_WINDOW[providerName as CliProviderName];
-    if (p) return p;
-  }
-  return DEFAULT_CONTEXT_WINDOW_TOKENS;
+  return null;
 }

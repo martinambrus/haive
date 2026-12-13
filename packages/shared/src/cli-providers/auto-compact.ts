@@ -44,4 +44,4 @@ export function observedCompactionTokens(
 }
 
 export { normalizeCliArgsArray } from '../utils/shell-tokenize.js';
-export { resolveContextWindow } from './context-windows.js';
+export { resolveContextWindow, resolveModelContextWindow } from './context-windows.js';
