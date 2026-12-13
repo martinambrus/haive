@@ -4897,7 +4897,11 @@ describe('DAG fix attempt boundaries', () => {
       } as never,
     );
     expect(attemptJournal.record).toHaveBeenCalledWith(
-      expect.objectContaining({ taskStepId: 'step1' }),
+      expect.objectContaining({
+        taskStepId: 'step1',
+        workspacePath: '/does/not/matter',
+        sandboxWorkdir: '/haive/workdir/.haive/worktrees/main--ISSUE-1',
+      }),
       raw,
       { issueId: 'issue1', iteration: 2 },
     );
@@ -4952,7 +4956,14 @@ describe('DAG fix attempt boundaries', () => {
       inv({ rawOutput: raw, parsedOutput: null }),
     );
     expect(attemptJournal.record).toHaveBeenLastCalledWith(
-      expect.objectContaining({ taskStepId: 'step1', round: 0, rerunGeneration: 3, epoch: 5 }),
+      expect.objectContaining({
+        taskStepId: 'step1',
+        round: 0,
+        rerunGeneration: 3,
+        epoch: 5,
+        workspacePath: '/absent',
+        sandboxWorkdir: '/absent',
+      }),
       raw,
       { issueId: 'issue1', iteration: 1 },
     );

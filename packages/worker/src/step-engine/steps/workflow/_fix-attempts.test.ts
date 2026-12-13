@@ -80,6 +80,19 @@ describe('fix attempt claims', () => {
     }
   });
 
+  it('splits a line suffix from a claimed path exactly as observed paths are split', () => {
+    const claimed = parseAttempt({
+      fix_attempt: { ...claim, targets: [{ ...target, path: `${target.path}:12-14:3` }] },
+    });
+    expect(claimed.targets).toEqual([target]);
+    expect(
+      scoreAttempt(
+        { ...attempt(), ...claimed },
+        { raised: [{ ...target, path: `${target.path}:12` }], completed: [], returningChecks: [] },
+      ).targets[0]?.result,
+    ).toBe('re_raised');
+  });
+
   it('accepts a nested final block in a parsed or fenced reply without changing the existing envelope', () => {
     expect(parseAttempt({ summary: 'ok', fix_attempt: claim })).toMatchObject({
       state: 'stated',

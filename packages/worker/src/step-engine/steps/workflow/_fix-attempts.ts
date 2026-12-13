@@ -99,7 +99,7 @@ export function parseAttempt(reply: unknown, workspacePath?: string | readonly s
       targets.push({
         kind: t.kind,
         id: t.id.trim(),
-        path: t.kind === 'check' ? '' : normalizePath(t.path, workspacePath),
+        path: t.kind === 'check' ? '' : normalizePath(splitLocation(t.path).path, workspacePath),
       });
     }
     return {
