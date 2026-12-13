@@ -307,7 +307,7 @@ export function scanCheckFile(
             rule.class,
             rule.name,
             lineOf(right, m.index),
-            createHash('sha256').update(key(m[0])).digest('hex'),
+            createHash('sha256').update(context(right, m)).digest('hex'),
           );
       }
     }

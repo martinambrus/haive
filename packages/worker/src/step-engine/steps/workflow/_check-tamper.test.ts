@@ -477,3 +477,22 @@ it.each([
     { setting: '3' },
   ]);
 });
+
+it('R2 inserted identical API above an old marker keeps the new line attribution', () => {
+  const pass = (id: string, text: string) => ({
+    invocationId: id,
+    stepId: 'writer',
+    pass: Number(id),
+    round: 0,
+    state: 'scanned' as const,
+    flags: scanCheckFile('tests/a.ts', '', text),
+    omitted: 0,
+  });
+  const first = boundTamperHistory(undefined, pass('1', 'test.skip("old", f);'));
+  const next = boundTamperHistory(first, pass('2', 'test.skip("new", f);\ntest.skip("old", f);'));
+  expect(next.records[1]!.flags).toMatchObject([{ line: 1, class: 'skip-focus' }]);
+  expect(next.records[1]!.wouldRequireAcceptance).toBe(true);
+  expect(JSON.stringify(next)).not.toContain('"new"');
+  const replay = boundTamperHistory(next, pass('3', 'test.skip("new", f);\ntest.skip("old", f);'));
+  expect(replay.records[2]!.flags).toEqual([]);
+});
