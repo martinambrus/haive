@@ -70,6 +70,7 @@ export interface TaskClaimView {
   actualFiles: string[];
   expectedFilesTruncated: boolean;
   actualFilesTruncated: boolean;
+  overlapIncomplete: boolean;
   components: string[];
   overlappingFiles: string[];
   sharedComponents: string[];

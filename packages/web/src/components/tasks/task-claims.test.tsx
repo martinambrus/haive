@@ -77,6 +77,31 @@ it('discloses omitted paths beside each truncated file list', async () => {
   expect(textOf(view.tree()).match(/Additional paths omitted/g)).toHaveLength(2);
 });
 
+it.each([true, false])(
+  'discloses incomplete overlaps when the peer lists are complete: %s',
+  async (overlapIncomplete) => {
+    api.get.mockResolvedValue({
+      claims: [
+        {
+          expectedFiles: ['z.ts'],
+          actualFiles: [],
+          expectedFilesTruncated: false,
+          actualFilesTruncated: false,
+          overlapIncomplete,
+          components: [],
+          overlappingFiles: [],
+          sharedComponents: [],
+          priority: 'later',
+        },
+      ],
+    });
+    const view = createRenderer(() => <TaskClaims taskId={taskId} />);
+    await view.flush();
+    expect(textOf(view.tree()).includes('Additional paths omitted')).toBe(overlapIncomplete);
+    expect(textOf(view.tree()).includes('Overlapping files')).toBe(overlapIncomplete);
+  },
+);
+
 it('links same-user work and removes the panel on the next disabled poll', async () => {
   api.get.mockResolvedValueOnce({
     claims: [

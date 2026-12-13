@@ -281,6 +281,11 @@ export async function readTaskClaims(
   return claims.flatMap((other, index) => {
     if (other.taskId === taskId) return [];
     const earlier = selfIndex >= 0 && index < selfIndex;
+    const overlapIncomplete = self
+      ? self.expectedFilesTruncated ||
+        other.expectedFilesTruncated ||
+        (earlier ? other.actualFilesTruncated : self.actualFilesTruncated)
+      : false;
     const files = self
       ? earlier
         ? claimOverlap(
@@ -301,6 +306,7 @@ export async function readTaskClaims(
         actualFiles: other.actualFiles,
         expectedFilesTruncated: other.expectedFilesTruncated,
         actualFilesTruncated: other.actualFilesTruncated,
+        overlapIncomplete,
         components: componentNames(other.componentIds),
         overlappingFiles: files,
         sharedComponents: componentNames(

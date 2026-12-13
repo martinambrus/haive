@@ -160,6 +160,7 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
       actualFiles: [],
       expectedFilesTruncated: false,
       actualFilesTruncated: false,
+      overlapIncomplete: false,
       components: ['Shared component'],
       overlappingFiles: [],
       sharedComponents: ['Shared component'],
@@ -191,6 +192,7 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
           actualFiles: [],
           expectedFilesTruncated: false,
           actualFilesTruncated: false,
+          overlapIncomplete: false,
           components: ['Shared component'],
           overlappingFiles: ['shared.ts'],
           sharedComponents: ['Shared component'],
@@ -256,6 +258,57 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
     expect(
       (await db.select().from(schema.taskClaims).where(eq(schema.taskClaims.taskId, a)))[0],
     ).toMatchObject({ expectedFilesTruncated: false, actualFilesTruncated: false });
+  });
+  it.each(['expected', 'actual'] as const)(
+    'discloses a viewer whose %s list exceeds the cap even when the peer is under it',
+    async (list) => {
+      const viewer = await task(),
+        peer = await task();
+      const files = ['a.ts', 'b.ts', 'z.ts'];
+      await writeTaskClaim(
+        db,
+        { taskId: viewer, expectedFiles: list === 'expected' ? files : [], componentIds: [] },
+        undefined,
+        { maxFiles: 2 },
+      );
+      if (list === 'actual')
+        await refreshTaskClaim(db, viewer, files, new Date(), undefined, { maxFiles: 2 });
+      await claim(peer, ['z.ts']);
+      expect((await panel(viewer)).claims[0]).toMatchObject({
+        expectedFilesTruncated: false,
+        actualFilesTruncated: false,
+        overlappingFiles: [],
+        overlapIncomplete: true,
+      });
+      // Both sides are now within the cap, and the complete overlap is visible.
+      await claim(viewer, ['z.ts']);
+      await refreshTaskClaim(db, viewer, ['z.ts'], new Date());
+      expect((await panel(viewer)).claims[0]).toMatchObject({
+        overlappingFiles: ['z.ts'],
+        overlapIncomplete: false,
+      });
+    },
+  );
+  it('discloses a later viewer with a truncated expected list', async () => {
+    const peer = await task(),
+      viewer = await task();
+    await claim(peer, ['z.ts']);
+    // A legacy oversized list is bounded on read, without stored truncation flags.
+    await claim(viewer, ['a.ts', 'b.ts', 'z.ts']);
+    expect((await readTaskClaims(db, viewer, owner, 2))[0]).toMatchObject({
+      priority: 'earlier',
+      expectedFilesTruncated: false,
+      actualFilesTruncated: false,
+      overlappingFiles: [],
+      overlapIncomplete: true,
+    });
+    // A later claim's actual list is not used in this overlap direction.
+    await claim(viewer, ['z.ts']);
+    await refreshTaskClaim(db, viewer, ['a.ts', 'b.ts', 'z.ts'], new Date());
+    expect((await readTaskClaims(db, viewer, owner, 2))[0]).toMatchObject({
+      overlappingFiles: ['z.ts'],
+      overlapIncomplete: false,
+    });
   });
   it('returns before the repository transaction for a task with no claim', async () => {
     const id = await task();

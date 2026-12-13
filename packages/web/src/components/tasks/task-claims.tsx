@@ -85,7 +85,11 @@ export function TaskClaims({ taskId }: { taskId: string }) {
               truncated={claim.actualFilesTruncated}
             />
             <ClaimList label="Components" values={claim.components} />
-            <ClaimList label="Overlapping files" values={claim.overlappingFiles} />
+            <ClaimList
+              label="Overlapping files"
+              values={claim.overlappingFiles}
+              truncated={claim.overlapIncomplete}
+            />
             <ClaimList label="Shared components" values={claim.sharedComponents} />
           </li>
         ))}
