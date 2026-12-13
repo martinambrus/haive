@@ -2,10 +2,11 @@ type DsnSurface = 'input' | 'stored-rag' | 'stored-global-kb';
 
 type RefusedParameter = 'sslrootcert' | 'sslcert' | 'sslkey' | 'host';
 
-/** Reviewed against postgres.js 4.1.1's parsed options and consumed DSN selectors.
+/** Reviewed against postgres.js 4.2.0's parsed options and consumed DSN selectors.
  * Includes programmatic options so any parser expansion requires a security review;
  * certificates disappear before sql.options is returned. The compatibility test
- * compares this inventory with the installed parser, including those consumed keys. */
+ * compares this inventory with the installed parser, including those consumed keys.
+ * require_auth selects authentication methods; it reads no files and changes no dial target. */
 export const USER_POSTGRES_DSN_KNOWN_OPTIONS = [
   'backoff',
   'cancel_timeout',
@@ -41,6 +42,7 @@ export const USER_POSTGRES_DSN_KNOWN_OPTIONS = [
   'publications',
   'query_timeout',
   'queue_timeout',
+  'require_auth',
   'resolve',
   'scheduler',
   'serializers',
