@@ -627,13 +627,21 @@ func TestComposeFailureExplainsInterruptionAndRetry(t *testing.T) {
 			if err == nil {
 				t.Fatal("Compose failure was not reported")
 			}
-			for _, text := range []string{"The operation did not finish", "failed or was interrupted", "safe to retry Start or Stop", "60 s per abandoned install lease", b.dir + ".extension.log"} {
+			for _, text := range []string{"The operation did not finish", "failed or was interrupted", "safe to retry Start or Stop after any checks required by a lease warning", b.dir + ".extension.log"} {
 				if !strings.Contains(err.Error(), text) {
-					t.Fatalf("missing %q in %v", text, err)
+					t.Errorf("missing %q in %v", text, err)
 				}
 			}
 			if strings.Contains(err.Error(), "private") {
 				t.Fatal("private command error exposed")
+			}
+			if strings.Contains(err.Error(), "60 s") || strings.Contains(err.Error(), "abandoned install lease") {
+				t.Fatalf("cleanly released leases advertised an abandoned-lease wait: %v", err)
+			}
+			for _, path := range []string{lockPathOf(b), windowPathOf(b)} {
+				if _, statErr := os.Lstat(path); !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("lease left after Compose failure at %s: %v", path, statErr)
+				}
 			}
 		})
 	}

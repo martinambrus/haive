@@ -108,6 +108,9 @@ func TestLeaseLossCauseSurvivesOperationMapping(t *testing.T) {
 	if !errors.Is(err, errLeaseLost) || !strings.Contains(err.Error(), "lease was lost") {
 		t.Fatalf("lease cause hidden: %v", err)
 	}
+	if !strings.Contains(err.Error(), "safe to retry Start or Stop after any checks required by a lease warning") {
+		t.Fatalf("retry advice must preserve the lease warning's required checks: %v", err)
+	}
 }
 
 func TestLeaseBlockedIOStillCancels(t *testing.T) {
