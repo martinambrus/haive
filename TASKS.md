@@ -1228,6 +1228,22 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T822 · Task events route returns every event, unbounded; Activity downloads hidden telemetry
+
+status: open · kind: perf · found: SIM-P1 fix round 1 driver (2026-12-13) · priority: P4
+
+`GET /tasks/:id/events` (`api/src/routes/tasks/index.ts` ~:2107-2142) with no `?type=` selects every event of the task with no limit, and the Activity tab asks for everything, then hides the telemetry types in the browser (`web/src/lib/activity-events.ts`). Each observe-only journal adds weight (`guidance.injected`, verification stamps, `fix_loop.attempt`/`attempt_scored`, insight journals). PRE-EXISTING. Fix direction: the route excludes the hidden types unless asked for by `?type=` (one shared list with the web filter), and pages by `createdAt`.
+
+### T821 · FNF[SIM-P1] · fix attempts: leftovers after review 2 (+3)
+
+status: open · kind: fix · found: SIM-P1 review 2 (2026-12-13) · priority: P4
+
+In `worker/src/step-engine/steps/workflow/_fix-attempts.ts` unless named:
+
+1. `loadAttempts` reads the newest 100 attempt events of the START (~:374-401); in a very large DAG START an attempt can leave the window before its re-review scores it, and is then never scored or shown. Edge. Fix direction: score from a read of unscored attempts, not the display window.
+2. `observeAttempts` opens an empty BEGIN/COMMIT for each DAG reviewer ingestion with no verdict (`dag-executor.ts` ~:1732). Nit.
+3. `attemptsPrompt` with `issueId` lists newest-first while the 07 call lists oldest-first (~:282-306). Cosmetic.
+
 ### T820 · Translator call-budget form: offer only the decisions that can work
 
 status: in work 2026-12-13 (/codex-sonnet) · kind: fix · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-13 · priority: P2
