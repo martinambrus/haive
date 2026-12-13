@@ -1,4 +1,4 @@
-import { tamperRow, type TamperHistory } from './_check-tamper.js';
+import { tamperRow, projectTamperHistory, type TamperHistory } from './_check-tamper.js';
 import { loadTamperHistory } from './_check-tamper-store.js';
 import {
   loadVerificationFreshness,
@@ -297,7 +297,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     const hadGate2Decision = priorDecision === 'approve' || priorDecision === 'reject';
     const tamperHistory = hadGate2Decision
       ? undefined
-      : await loadTamperHistory(ctx.db, ctx.taskId);
+      : projectTamperHistory(await loadTamperHistory(ctx.db, ctx.taskId));
     const similar = gate2?.output
       ? { sites: [], omitted: 0 }
       : await loadTaskSimilarSites(ctx.db, ctx.taskId);

@@ -445,32 +445,99 @@ export function tamperReviewNotice(history?: TamperHistory): string {
     .filter(Boolean)
     .join('\n');
 }
-export function tamperRow(history?: TamperHistory): StatusSummaryItem | null {
+export const TAMPER_GATE_BYTES = 32 * 1024;
+export const TAMPER_GATE_LINES = 240;
+type DisplayLimits = { bytes?: number; lines?: number };
+const displayText = (s: string) => s.replace(/\s+/g, ' ').slice(0, 200);
+const passLines = (r: TamperPass) => [
+  `**${asPlainText(r.stepId)} — round ${r.round}, pass ${r.pass}** (invocation ${asPlainText(r.invocationId)}; fork ${asPlainText(r.forkPoint ?? 'unavailable')})`,
+  `Scan: ${r.state === 'scanned' ? 'completed' : 'unknown'}; unavailable paths: ${r.unavailable ?? 0}; omitted flags: ${r.omitted}. Would require human acceptance: ${r.wouldRequireAcceptance ? 'yes' : 'no measured flags'}.${r.reason ? ' ' + asPlainText(r.reason) : ''}`,
+];
+const flagLine = (f: TamperFlag) =>
+  `- ${asPlainText(f.file)}:${f.line} — ${asPlainText(f.class)} (${asPlainText(f.api)})`;
+const introduction =
+  'Host scan against the fork point after each writing pass. No check is re-run and nothing blocks. Flags do not establish weakening or whether the approved spec explains an edit. Enforce is not enabled.';
+
+/** Gate detect stores only what its row can display, plus omission counts. Never the
+ * cumulative attribution index or off-screen flags. Reprojection is idempotent. */
+export function projectTamperHistory(
+  history?: TamperHistory,
+  limits: DisplayLimits = {},
+): TamperHistory | undefined {
+  if (!history) return undefined;
+  const projected: TamperHistory = {
+    version: 1,
+    records: [],
+    omittedPasses: history.omittedPasses,
+    omittedFlags: history.omittedFlags,
+  };
+  // Reserve the introduction and footer, including omission digits and line separators.
+  let bytes = Math.max(
+    0,
+    (limits.bytes ?? TAMPER_GATE_BYTES) - Buffer.byteLength(introduction) - 200,
+  );
+  let lines = Math.max(0, (limits.lines ?? TAMPER_GATE_LINES) - 3);
+  for (const original of [...history.records].reverse()) {
+    const r: TamperPass = {
+      invocationId: displayText(original.invocationId),
+      stepId: displayText(original.stepId),
+      round: original.round,
+      pass: original.pass,
+      state: original.state,
+      flags: [],
+      omitted: original.omitted,
+      ...(original.forkPoint ? { forkPoint: displayText(original.forkPoint) } : {}),
+      ...(original.reason ? { reason: displayText(original.reason) } : {}),
+      unavailable: original.unavailable,
+      wouldRequireAcceptance: original.wouldRequireAcceptance,
+    };
+    const headerBytes = Buffer.byteLength(passLines(r).join('\n')) + 1 + 20;
+    if (projected.records.length >= TAMPER_TASK_PASSES || lines < 2 || bytes < headerBytes) {
+      projected.omittedPasses++;
+      projected.omittedFlags += original.flags.length + original.omitted;
+      continue;
+    }
+    bytes -= headerBytes;
+    lines -= 2;
+    for (const originalFlag of original.flags) {
+      const f: TamperFlag = {
+        file: originalFlag.file,
+        line: originalFlag.line,
+        class: originalFlag.class,
+        api: displayText(originalFlag.api),
+      };
+      const n = Buffer.byteLength(flagLine(f)) + 1;
+      if (!safeFile(f.file) || r.flags.length >= TAMPER_PASS_FLAGS || lines < 1 || bytes < n) {
+        r.omitted++;
+        continue;
+      }
+      r.flags.push(f);
+      bytes -= n;
+      lines--;
+    }
+    projected.records.unshift(r);
+  }
+  return projected;
+}
+export function tamperRow(
+  history?: TamperHistory,
+  limits: DisplayLimits = {},
+): StatusSummaryItem | null {
   if (!TAMPER_OBSERVE_ENABLED || !history?.records.length) return null;
+  const projected = projectTamperHistory(history, limits)!;
+  const omitted = projected.omittedFlags + projected.records.reduce((n, r) => n + r.omitted, 0);
+  const body = [
+    introduction,
+    ...[...projected.records].reverse().flatMap((r) => [...passLines(r), ...r.flags.map(flagLine)]),
+    `Display omitted: ${projected.omittedPasses} passes, ${omitted} flags (gate: 32 KiB / 240 lines).`,
+  ].join('\n');
   return {
     label: 'Check tamper observation',
     status: 'info',
     statusLabel: 'OBSERVE',
     detail:
       'Evidence only; approval is unchanged. Flags would require acceptance with a reason in enforce mode.',
-    body: [
-      'Host scan against the fork point after each writing pass. No check is re-run and nothing blocks. Flags do not establish weakening or whether the approved spec explains an edit. Enforce is not enabled.',
-      `Latest ${TAMPER_TASK_PASSES} passes, at most ${TAMPER_PASS_FLAGS} flags each. Earlier passes omitted: ${history.omittedPasses}; their flags omitted: ${history.omittedFlags}.`,
-      ...history.records
-        .slice(-TAMPER_TASK_PASSES)
-        .reverse()
-        .flatMap((r) => [
-          `**${asPlainText(r.stepId)} — round ${r.round}, pass ${r.pass}** (invocation ${asPlainText(r.invocationId)}; fork ${asPlainText(r.forkPoint ?? 'unavailable')})`,
-          `Scan: ${r.state === 'scanned' ? 'completed' : 'unknown'}; unavailable paths: ${r.unavailable ?? 0}; omitted flags: ${r.omitted}. Would require human acceptance: ${r.wouldRequireAcceptance ? 'yes' : 'no measured flags'}.`,
-          ...r.flags
-            .slice(0, TAMPER_PASS_FLAGS)
-            .filter((f) => safeFile(f.file))
-            .map(
-              (f) =>
-                `- ${asPlainText(f.file)}:${f.line} — ${asPlainText(f.class)} (${asPlainText(f.api)})`,
-            ),
-        ]),
-    ].join('\n\n'),
+    body,
     defaultOpen: false,
   };
 }

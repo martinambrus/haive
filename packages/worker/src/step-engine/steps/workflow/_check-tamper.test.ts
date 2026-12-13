@@ -4,6 +4,7 @@ import {
   scanCheckFile,
   boundTamperHistory,
   tamperRow,
+  projectTamperHistory,
   tamperReviewNotice,
 } from './_check-tamper.js';
 
@@ -407,4 +408,36 @@ it('D7 an inserted marker before an old marker reports its own line', () => {
     'test.skip("new", f);\ntest.skip("old", f);',
   ).filter((f) => f.class === 'skip-focus');
   expect(flags).toMatchObject([{ line: 1 }]);
+});
+
+it.each([
+  { bytes: 1600, lines: 8 },
+  { bytes: 700, lines: 240 },
+])('D9 caps row bytes/lines and persists only displayed history plus counts: %j', (limits) => {
+  const history = boundTamperHistory(undefined, {
+    invocationId: 'run',
+    stepId: 'writer',
+    round: 0,
+    pass: 0,
+    state: 'scanned',
+    omitted: 0,
+    flags: Array.from({ length: 10 }, (_, i) => ({
+      file: `tests/${i}.ts`,
+      line: 1,
+      class: 'skip-focus' as const,
+      api: 'test.skip',
+      setting: 'private-key',
+    })),
+  });
+  const row = tamperRow(history, limits)!;
+  expect(Buffer.byteLength(row.body!)).toBeLessThanOrEqual(limits.bytes);
+  expect(row.body!.split('\n').length).toBeLessThanOrEqual(limits.lines);
+  expect(row.body).toContain('omitted');
+  const projected = projectTamperHistory(history, limits)!;
+  expect(projected.seen).toBeUndefined();
+  expect(JSON.stringify(projected)).not.toContain('private-key');
+  expect(projected.records.flatMap((r) => r.flags).length).toBeLessThan(10);
+  for (const f of projected.records.flatMap((r) => r.flags))
+    expect(row.body).toContain(String(f.line));
+  expect(tamperRow(projected, limits)).toEqual(row);
 });

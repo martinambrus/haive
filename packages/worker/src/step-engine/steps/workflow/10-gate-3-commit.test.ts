@@ -994,6 +994,7 @@ describe('gate 3 repair evidence', () => {
   it('P1: shows the observation in gate 3 when gate 2 has no decision, leaving a legacy form usable', async () => {
     const history = {
       version: 1,
+      seen: { privateIndex: 1 },
       omittedPasses: 0,
       omittedFlags: 0,
       records: [
@@ -1012,6 +1013,7 @@ describe('gate 3 repair evidence', () => {
     vi.mocked(loadTamperHistory).mockResolvedValueOnce(history as never);
     const workspace = await tmp('gate3-tamper-');
     const d = await gate3CommitStep.detect!(mkCtx(workspace));
+    expect(d.tamperHistory?.seen).toBeUndefined();
     const current = gate3CommitStep.form!({} as never, d)!;
     expect(
       current.statusSummary?.find((r) => r.label === 'Check tamper observation'),

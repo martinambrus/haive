@@ -1,4 +1,4 @@
-import { tamperRow, type TamperHistory } from './_check-tamper.js';
+import { tamperRow, projectTamperHistory, type TamperHistory } from './_check-tamper.js';
 import { loadTamperHistory } from './_check-tamper-store.js';
 import {
   loadVerificationFreshness,
@@ -911,7 +911,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     const reviewerPersonas = await loadTaskReviewerPersonaCheck(ctx);
     const verificationFreshness = await loadVerificationFreshness(ctx, currentFingerprint);
 
-    const tamperHistory = await loadTamperHistory(ctx.db, ctx.taskId);
+    const tamperHistory = projectTamperHistory(await loadTamperHistory(ctx.db, ctx.taskId));
     return {
       verify: {
         test: liteCheck(output.test),
