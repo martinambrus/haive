@@ -1188,7 +1188,7 @@ export function CliProviderForm({
             compactValue > compactWarningThreshold && (
               <div className="mt-1 text-xs text-amber-400">
                 <InlineMarkdown
-                  body={`This is above ${compactLever.kind === 'config-arg' ? '90% of ' : ''}the provider’s known model window (${knownCompactWindow.toLocaleString()} tokens). ${compactLever.kind === 'env' ? 'Claude Code does not know this model’s window and will not compact before it, so the provider may reject a long run.' : 'Codex caps it at 90% of the model’s window.'}`}
+                  body={`This is above ${compactLever.kind === 'config-arg' ? '90% of ' : ''}the provider’s known model window (${knownCompactWindow.toLocaleString()} tokens). ${compactLever.kind === 'env' ? 'Claude Code may not know this model’s real window, and then will not compact before it, so the provider may reject a long run.' : 'Codex caps it at 90% of the model’s window.'}`}
                 />
               </div>
             )}

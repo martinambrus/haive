@@ -41,9 +41,11 @@ Order checked (`function Ag`), highest first:
    (`claude-sonnet-5`: 1M, 500k on some remote surfaces), experiments, else the constant
    `SUs = 400000` for the `cli` / `sdk-cli` / desktop / IDE / SDK entrypoints.
 
-Each path ends in `Math.min(modelWindow, configured)`. A value can RAISE the window above 400k, up
-to the model's real window, and can never go past that window. Setting 1M on a 200k model is
-harmless; it gives 200k.
+Each path ends in `Math.min(modelWindow, configured)`, where `modelWindow` is the window the binary
+ASSUMES. For an Anthropic model that is its real window, so a value can raise the window above 400k
+up to it and never past it. For a model the binary does not recognise it is not the real window
+(measured 2026-12-13: 1,000,000 on 2.1.332, 200,000 on 2.1.220-2.1.234), so a value above the real
+window is not capped there and the provider may reject a long run before the CLI compacts.
 
 How the env var is parsed (`gTi` with `bareThousands: false`): `500000`, `500k` and `1m` are read
 as written. A bare `500` is 500 tokens, below the 100,000 minimum (`_I = 1e5`), so it is clamped
@@ -75,9 +77,9 @@ and `DISABLE_AUTO_COMPACT`.
    default `null`. The form shows the field only for a provider whose adapter declares it, the same
    way `effortScale` decides whether the effort picker shows.
 3. **Validation is the CLI's own floor and no ceiling**: integer, at least 100,000, at most
-   10,000,000 (a sanity cap only; the CLI clamps to the model window anyway). The form warns, but
-   still saves, when the value is above the provider's known window (`resolveContextWindow` /
-   the OpenRouter catalog), saying the CLI will use the model's window instead.
+   10,000,000 (a sanity cap only). The form warns, but still saves, when the value is above a
+   model-specific known window (`resolveModelContextWindow` / the OpenRouter catalog, only for an
+   adapter that can select a model), saying the CLI may not compact before the provider's limit.
 4. **Raw overrides still win.** The adapter applies the field BEFORE `mergedEnv` / `mergedArgs`,
    like `claudeFamilyOutputTokenEnv`, so an `envVars` / `cliArgs` value the user wrote by hand
    still takes effect. The form flags the conflict when both are set (ignored field, not an error).
@@ -117,7 +119,8 @@ and `DISABLE_AUTO_COMPACT`.
 `cli-provider-form.tsx`: one number input, "Auto-compact window (tokens)", empty = "CLI default".
 Only for adapters that declare a lever (the form reads that from the adapter capability list the
 API already serves for `effortScale`). Help text: what the CLI does by default (for Claude Code,
-400k unless the model has its own default), that the CLI caps it at the model's window, that a
+400k unless the model has its own default), that the CLI caps it at the window it assumes for the
+model (the real one only for an Anthropic model), that a
 bigger window costs more per call once it goes past a price tier and uses up subscription limits
 faster, and the terminal precedence note from Decision 5. Inline warnings from Decisions 3 and 4.
 
