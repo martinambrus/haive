@@ -25,8 +25,8 @@ const OUTCOME_RE = {
   observed: /seen again, but it was not in this task['’]s prompt before the report/,
 };
 
-// Keep real server deadlines small while exercising the caller's existing fail-open catch.
-const injectionLimits = vi.hoisted(() => ({ lockTimeoutMs: 100, statementTimeoutMs: 300 }));
+// Keep the production lock deadline for concurrency; controls lower it to exercise fail-open.
+const injectionLimits = vi.hoisted(() => ({ lockTimeoutMs: 2_000, statementTimeoutMs: 300 }));
 vi.mock('../src/step-engine/guidance-events.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/step-engine/guidance-events.js')>();
   return {
@@ -75,6 +75,7 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
   });
 
   beforeEach(async () => {
+    injectionLimits.lockTimeoutMs = 2_000;
     injectionLimits.statementTimeoutMs = 300;
     vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
     await db.delete(schema.stepGuidance);
@@ -219,6 +220,7 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
       'returns the unchanged augmented prompt while the %s lock is held, then records on replay',
       async (kind) => {
         // The guard fires before statement_timeout, so only lock_timeout can make this pass.
+        injectionLimits.lockTimeoutMs = 100;
         injectionLimits.statementTimeoutMs = 2_000;
         const ids = await seedItems(['alpha', 'bravo']);
         const dispatch = await dispatchRow();
@@ -248,9 +250,12 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
           expect(await items()).toEqual(before);
         } finally {
           clearTimeout(timer);
-          await holder`rollback`;
-          holder.release();
-          await pending;
+          try {
+            await holder`rollback`;
+          } finally {
+            holder.release();
+            await pending;
+          }
         }
         expect(await inject(dispatch)).toBe(plain);
         await inject(dispatch);
@@ -264,6 +269,8 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
       const dispatch = await dispatchRow();
       const plain = await inject();
       const before = await byId(id!);
+      await db.execute(sql`drop trigger if exists guidance_injection_slow on step_guidance`);
+      await db.execute(sql`drop function if exists guidance_injection_slow()`);
       await db.execute(sql`
         create function guidance_injection_slow() returns trigger language plpgsql as $$
         begin perform pg_sleep(1); return new; end $$`);
