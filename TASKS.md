@@ -1228,11 +1228,17 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
-### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+7)
+### T815 · Flaky test: egress guard timing reads the wall clock
+
+status: open · kind: test · found: CTC-1 fix-2 full shared suite 2026-12-13 · priority: P4
+
+`packages/shared/test/egress-guard.test.ts:1310` ("is cancelled once when the deadline falls, and the call fails as request-timeout") measured `elapsed = Date.now() - startedAt` as -265 ms and failed `toBeGreaterThanOrEqual(250)`: the wall clock stepped back (a WSL clock correction). It passed on origin/main and on an isolated rerun. The file has 10 `Date.now() - ` measurements. Fix: measure elapsed with `performance.now()` (monotonic) across the file.
+
+### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+10)
 
 status: open · kind: fix · found: CTC-1 reviews 2026-12-13 (`.claude/tmp/codex-run/CTC-1/review.md`, `review-2.md`) · priority: P4
 
-Slice 1 of `docs/plans/cross-task-claims.md` (read-only claims, branch `feat/cross-task-claims-read-only`, PR pending; topic `docs/architecture/cross-task-claims.md`). Items 1-5 bear on slice 2 and ride with it; 6-7 are PRE-EXISTING.
+Slice 1 of `docs/plans/cross-task-claims.md` (read-only claims, PR #1432; topic `docs/architecture/cross-task-claims.md`). Items 1-5 and 8-10 bear on slice 2 and ride with it; 6-7 are PRE-EXISTING.
 
 1. A claim lost to the plan-only fallback (a non-fence failure at `06b`) is never retried: `refreshClaimActualFiles` returns at the missing-claim check, so the task stays unobserved until `06b` is re-applied. Decide in slice 2: a metric, or `07`/`10` re-run `writeTaskClaim`.
 2. The overlap pass is O(claims^2) while it holds the repository advisory lock; the per-list cap bounds each pair, not the number of in-flight tasks per repository.
@@ -1241,6 +1247,9 @@ Slice 1 of `docs/plans/cross-task-claims.md` (read-only claims, branch `feat/cro
 5. `refineEstimateFromPlan` (`06b-sprint-planning.ts` ~:267) ignores the new single-mode `estimated_files`.
 6. PRE-EXISTING: failed-issue escalation depends on `reviewEnabled` (`worker/src/step-engine/dag-executor.ts` ~:3695).
 7. PRE-EXISTING: per-issue `estimated_files` (`shared/src/schemas/dag.ts` ~:28) is strict; one `null` fails the whole plan parse.
+8. The claim row write runs without a lock bound: `boundedLockWait` resets `lock_timeout` after the planning callback, so `write(tx, repositoryId)` (`shared/src/task-claims.ts` ~:163) can wait behind a concurrent task delete while the repository lock is held. The plan is still kept by the fallback. Fix: wrap the write in `boundedLockWait(..., lateLockMs)`. From review 3.
+9. A non-array `affectedComponents.named`, or a `null` element, throws inside the claim try (`worker/src/step-engine/task-claims.ts` ~:82-93); it falls to the plan-only fallback with a warn. Fix: `Array.isArray` guard and `n?.id`.
+10. `refreshClaimActualFiles` reads `baseBranch` through `loadPreviousStepOutput` (~:140); main now has `loadTaskBaseBranch` (`repo/task-worktree.ts`, latest round, skipped round null, `isBranchName`). Check they pick the same round before slice 2 relies on actual files.
 
 ### T813 · FNF[ACW] · auto-compact window leftovers after #1430 (+6)
 
