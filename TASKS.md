@@ -1228,6 +1228,20 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+7)
+
+status: open · kind: fix · found: CTC-1 reviews 2026-12-13 (`.claude/tmp/codex-run/CTC-1/review.md`, `review-2.md`) · priority: P4
+
+Slice 1 of `docs/plans/cross-task-claims.md` (read-only claims, branch `feat/cross-task-claims-read-only`, PR pending; topic `docs/architecture/cross-task-claims.md`). Items 1-5 bear on slice 2 and ride with it; 6-7 are PRE-EXISTING.
+
+1. A claim lost to the plan-only fallback (a non-fence failure at `06b`) is never retried: `refreshClaimActualFiles` returns at the missing-claim check, so the task stays unobserved until `06b` is re-applied. Decide in slice 2: a metric, or `07`/`10` re-run `writeTaskClaim`.
+2. The overlap pass is O(claims^2) while it holds the repository advisory lock; the per-list cap bounds each pair, not the number of in-flight tasks per repository.
+3. `quick_bugfix` tasks hold no claim (the path has no `06b`, `shared/src/step-engine/execution-paths.ts`).
+4. A workflow task with `dead_at` set and a non-terminal status still counts as in flight (`shared/src/task-claims.ts` `liveClaims`).
+5. `refineEstimateFromPlan` (`06b-sprint-planning.ts` ~:267) ignores the new single-mode `estimated_files`.
+6. PRE-EXISTING: failed-issue escalation depends on `reviewEnabled` (`worker/src/step-engine/dag-executor.ts` ~:3695).
+7. PRE-EXISTING: per-issue `estimated_files` (`shared/src/schemas/dag.ts` ~:28) is strict; one `null` fails the whole plan parse.
+
 ### T813 · FNF[ACW] · auto-compact window leftovers after #1430 (+6)
 
 status: open · kind: fix · found: ACW-1 reviews and the 2026-12-13 measurement · priority: P4
