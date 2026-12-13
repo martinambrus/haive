@@ -1,3 +1,4 @@
+import { StepSupersededError } from '../src/step-engine/step-ownership.js';
 const observeSwitch = vi.hoisted(() => ({ enabled: true }));
 vi.mock('../src/step-engine/steps/workflow/_check-tamper.js', async (original) => ({
   ...(await original<object>()),
@@ -1413,6 +1414,18 @@ describe('repair evidence at the dispatch boundary', () => {
       observeSwitch.enabled = true;
     }
   });
+  it('R2 first author continues after optional capture failure', async () => {
+    vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new Error('capture DB unavailable'));
+    const { result, enqueue } = await dispatch(0, '08b-test-management');
+    expect(result.status).toBe('waiting_cli');
+    expect(enqueue).toHaveBeenCalledOnce();
+  });
+  it('R2 first author propagates capture ownership refusal', async () => {
+    vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new StepSupersededError('ts-1'));
+    const { result, enqueue } = await dispatch(0, '08b-test-management');
+    expect(result.status).toBe('superseded');
+    expect(enqueue).not.toHaveBeenCalled();
+  });
   it('refuses dispatch when its required evidence write fails', async () => {
     vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new Error('evidence write failed'));
     const { result, enqueue } = await dispatch(1);
@@ -2295,46 +2308,54 @@ describe('advanceStep LLM phase', () => {
     }
   });
 
-  it('D6 retry-AI still enqueues after a capture error', async () => {
-    vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new Error('capture DB unavailable'));
-    // The fix agent runs the SAME step, so it must be told the same surface. The
-    // dispatcher was already given `toolProfile`; the payload was not, so cli-exec wired
-    // the full MCP surface while the prompt described the step's narrowed one.
-    const state = freshState();
-    // `aiFixContext` is what retry_ai sets, and it is what routes advanceStep into
-    // resolveAiFixPhase (the step declares neither dagExecute nor mergeResolve).
-    state.taskStepRow.aiFixContext = { priorError: 'boom', priorOutput: 'partial' };
-    const db = makeMockDb(state);
-    const enqueued: CliExecJobPayload[] = [];
-    const stepDef = baseStep();
-    stepDef.llm!.toolProfile = 'rag_only';
-    await advanceStep({
-      db,
-      taskId: 'task-1',
-      userId: 'user-1',
-      repoPath: '/tmp',
-      workspacePath: '/tmp',
-      cliProviderId: 'prov-1',
-      stepDef,
-      providers: [makeProvider()],
-      deps: {
-        async enqueueCliInvocation(payload) {
-          enqueued.push(payload);
+  it.each([Error, StepSupersededError])(
+    'D6 retry-AI capture failure policy (%s)',
+    async (ErrorType) => {
+      vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new ErrorType('capture DB unavailable'));
+      // The fix agent runs the SAME step, so it must be told the same surface. The
+      // dispatcher was already given `toolProfile`; the payload was not, so cli-exec wired
+      // the full MCP surface while the prompt described the step's narrowed one.
+      const state = freshState();
+      // `aiFixContext` is what retry_ai sets, and it is what routes advanceStep into
+      // resolveAiFixPhase (the step declares neither dagExecute nor mergeResolve).
+      state.taskStepRow.aiFixContext = { priorError: 'boom', priorOutput: 'partial' };
+      const db = makeMockDb(state);
+      const enqueued: CliExecJobPayload[] = [];
+      const stepDef = baseStep();
+      stepDef.llm!.toolProfile = 'rag_only';
+      const result = await advanceStep({
+        db,
+        taskId: 'task-1',
+        userId: 'user-1',
+        repoPath: '/tmp',
+        workspacePath: '/tmp',
+        cliProviderId: 'prov-1',
+        stepDef,
+        providers: [makeProvider()],
+        deps: {
+          async enqueueCliInvocation(payload) {
+            enqueued.push(payload);
+          },
         },
-      },
-    });
-    expect(enqueued).toHaveLength(1);
-    expect(enqueued[0]!.toolProfile).toBe('rag_only');
-    // Proof this went through the FIX path rather than the ordinary llm one, which would
-    // carry `toolProfile` too and so cannot be told apart by the payload. `kind` is 'cli' on
-    // both. The prompt CAN tell them apart: only resolveAiFixPhase builds a diagnose-and-fix
-    // prompt carrying the recorded error, and `buildPrompt` is what the llm path inserts.
-    const invInsert = state.inserts.find((i) => i.table === 'cli_invocations');
-    expect(invInsert).toBeDefined();
-    expect(invInsert!.row.prompt).toContain('Diagnose the root cause');
-    expect(invInsert!.row.prompt).toContain('boom');
-    expect(invInsert!.row.prompt).not.toContain('prompt with detected=');
-  });
+      });
+      if (ErrorType === StepSupersededError) {
+        expect(result.status).toBe('superseded');
+        expect(enqueued).toHaveLength(0);
+        return;
+      }
+      expect(enqueued).toHaveLength(1);
+      expect(enqueued[0]!.toolProfile).toBe('rag_only');
+      // Proof this went through the FIX path rather than the ordinary llm one, which would
+      // carry `toolProfile` too and so cannot be told apart by the payload. `kind` is 'cli' on
+      // both. The prompt CAN tell them apart: only resolveAiFixPhase builds a diagnose-and-fix
+      // prompt carrying the recorded error, and `buildPrompt` is what the llm path inserts.
+      const invInsert = state.inserts.find((i) => i.table === 'cli_invocations');
+      expect(invInsert).toBeDefined();
+      expect(invInsert!.row.prompt).toContain('Diagnose the root cause');
+      expect(invInsert!.row.prompt).toContain('boom');
+      expect(invInsert!.row.prompt).not.toContain('prompt with detected=');
+    },
+  );
 
   it('gives the retry_ai fix agent what earlier steps established', async () => {
     const state = freshState();

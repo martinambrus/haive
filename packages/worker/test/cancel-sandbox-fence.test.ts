@@ -48,7 +48,7 @@ import * as specArtifacts from '../src/step-engine/steps/workflow/_spec-artifact
 import * as validationSnapshots from '../src/step-engine/steps/workflow/_validation-snapshot.js';
 import { advanceStep, finishedStepResult } from '../src/step-engine/step-runner.js';
 import type { ResolvedTaskContext } from '../src/queues/run-list.js';
-import { lockOwnedStep } from '../src/step-engine/step-ownership.js';
+import { StepSupersededError, lockOwnedStep } from '../src/step-engine/step-ownership.js';
 import { resetStepAndDownstream } from '../src/queues/_step-reset.js';
 import type { StepContext, StepDefinition } from '../src/step-engine/step-definition.js';
 import {
@@ -959,7 +959,7 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
       .update(schema.taskSteps)
       .set({ status: 'pending' })
       .where(eq(schema.taskSteps.id, meta.taskStepId));
-    await beginFixTestCapture(db, meta);
+    await expect(beginFixTestCapture(db, meta)).rejects.toBeInstanceOf(StepSupersededError);
     expect((await loadFixTestRecords(db, meta.taskId))[0]).toMatchObject({ state: 'not captured' });
   });
 

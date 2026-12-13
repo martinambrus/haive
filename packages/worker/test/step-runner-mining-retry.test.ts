@@ -4506,6 +4506,38 @@ describe('08e implementer dispatch and recovery', () => {
       observeSwitch.enabled = true;
     }
   });
+  it('R2 INSIGHT required capture failure refuses enqueue', async () => {
+    vi.mocked(fixCapture.beginFixTestCapture).mockRejectedValueOnce(
+      new Error('capture DB unavailable'),
+    );
+    const enqueued: CliExecJobPayload[] = [];
+    expect((await run(makeMockDb(stateFor()), insightsTriageStep, enqueued)).status).toBe('failed');
+    expect(enqueued).toEqual([]);
+  });
+  it('R2 added mining writer continues after optional capture failure', async () => {
+    vi.mocked(fixCapture.beginFixTestCapture).mockRejectedValueOnce(
+      new Error('capture DB unavailable'),
+    );
+    const step = {
+      ...insightsTriageStep,
+      metadata: { ...insightsTriageStep.metadata, id: 'custom-mining' },
+    };
+    const enqueued: CliExecJobPayload[] = [];
+    expect((await run(makeMockDb(stateFor()), step, enqueued)).status).toBe('waiting_cli');
+    expect(enqueued).toHaveLength(1);
+  });
+  it('R2 added mining writer propagates capture ownership refusal', async () => {
+    vi.mocked(fixCapture.beginFixTestCapture).mockRejectedValueOnce(
+      new StepSupersededError('ts-1'),
+    );
+    const step = {
+      ...insightsTriageStep,
+      metadata: { ...insightsTriageStep.metadata, id: 'custom-mining' },
+    };
+    const enqueued: CliExecJobPayload[] = [];
+    expect((await run(makeMockDb(stateFor()), step, enqueued)).status).toBe('superseded');
+    expect(enqueued).toEqual([]);
+  });
   it('event-write failure prevents enqueue even after reservation', async () => {
     vi.mocked(insightJournal.recordInsightInvocation).mockRejectedValue(
       new Error('journal refused'),

@@ -1701,13 +1701,15 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
     });
   });
 
-  it.each(['on', 'capture error', 'off'])(
+  it.each(['on', 'capture error', 'off', 'ownership refusal'])(
     'auto-resolve dispatch saves fixInvocationId before enqueue (%s)',
     async (mode) => {
       observeSwitch.enabled = mode !== 'off';
       vi.mocked(beginFixTestCapture).mockClear();
       vi.mocked(finishFixTestCapture).mockClear();
       const captureError = mode === 'capture error';
+      if (mode === 'ownership refusal')
+        vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new StepSupersededError('step1'));
       if (captureError)
         vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new Error('capture DB unavailable'));
       const integrationDir = await setupConflictedIntegration();
@@ -1746,9 +1748,9 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
           ignoreSavedStepClis: false,
           providers: [{ id: 'p1', enabled: true }],
           deps: {
-            enqueueCliInvocation: async () => {
+            enqueueCliInvocation: vi.fn(async () => {
               throw new Error('queue unavailable');
-            },
+            }),
           },
         };
         await expect(
@@ -1759,7 +1761,13 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
             ctx,
             params as never,
           ),
-        ).rejects.toThrow('queue unavailable');
+        ).rejects.toThrow(
+          mode === 'ownership refusal' ? 'was reset, skipped or stopped' : 'queue unavailable',
+        );
+        if (mode === 'ownership refusal') {
+          expect(params.deps.enqueueCliInvocation).not.toHaveBeenCalled();
+          return;
+        }
         if (mode === 'off') expect(beginFixTestCapture).not.toHaveBeenCalled();
         const state = h.getLevelMergeState() as {
           fixInvocationId: string | null;
@@ -2901,6 +2909,66 @@ describe('ingestReviewRun: a fix coder that never answered', () => {
   beforeEach(() => {
     vi.mocked(beginFixTestCapture).mockClear();
     vi.mocked(finishFixTestCapture).mockReset();
+  });
+  it('R2 required DAG fix coder capture failure refuses enqueue', async () => {
+    const { db } = makeSpawnDb();
+    vi.mocked(resolveTaskDispatch).mockImplementationOnce(async () => workingDispatchPlan());
+    const ra = {
+      db,
+      issues: [],
+      level: {} as never,
+      current: { id: 'step1' } as never,
+      params: {
+        userId: 'user1',
+        taskId: 'task1',
+        cliProviderId: null,
+        ignoreSavedStepClis: false,
+      },
+      stepDef: { metadata: { id: '06c-dag-execute' } } as never,
+      providers: [{ id: 'p1', enabled: true }],
+      deps: { enqueueCliInvocation: vi.fn(async () => {}) },
+      taskId: 'task1',
+      specView: { text: 'SPEC', spec: 'SPEC', condensed: false },
+      attachmentsNotice: '',
+    } as never;
+    const issue = {
+      id: 'issue1',
+      issueKey: 'ISSUE-1',
+      title: 'Fix the flaky cache',
+      innerIteration: 1,
+      stuckCount: 0,
+      branchName: 'main--ISSUE-1',
+      worktreePath: '/does/not/matter',
+      sandboxWorktreePath: '/does/not/matter',
+      filesModified: [],
+      similarSites: [],
+      errorMessage: null,
+      reviewerVerdict: {
+        verdict: 'fix_required',
+        criteria_results: [],
+        issues: [
+          {
+            severity: 'medium',
+            file: 'a.ts',
+            description: 'stale cache bug',
+            suggestion: 'invalidate on write',
+          },
+        ],
+      },
+    } as never;
+    const run = { id: 'run-1', role: 'coder' } as never;
+
+    vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new Error('required capture failed'));
+    await expect(
+      ingestReviewRun(ra, issue, run, {
+        ...inv({ startedAt: null, endedAt: new Date(), supersededAt: new Date() } as never),
+        id: 'old-inv',
+      }),
+    ).rejects.toThrow('required capture failed');
+    expect(
+      (ra as unknown as { deps: { enqueueCliInvocation: ReturnType<typeof vi.fn> } }).deps
+        .enqueueCliInvocation,
+    ).not.toHaveBeenCalled();
   });
   it.each([
     [NEVER_STARTED, inv({ rawOutput: null, parsedOutput: null, exitCode: null, startedAt: null })],
@@ -4526,9 +4594,17 @@ describe('every DAG ownership check stops a pass whose row a Retry took', () => 
       expect(h.getStepStatus()).toBe('failed');
     });
 
-    it.each([false, true])(
-      'captures first DAG coder and enqueues even with capture error=%s',
-      async (captureError) => {
+    it.each(['ok', 'error', 'ownership'])(
+      'captures first DAG coder with capture outcome=%s',
+      async (mode) => {
+        const captureError = mode === 'error';
+        if (mode === 'ownership') {
+          vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new StepSupersededError('step1'));
+          await expect(dispatchLevel(workingDispatchPlan)).rejects.toBeInstanceOf(
+            StepSupersededError,
+          );
+          return;
+        }
         if (captureError)
           vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new Error('capture DB unavailable'));
         vi.mocked(beginFixTestCapture).mockClear();

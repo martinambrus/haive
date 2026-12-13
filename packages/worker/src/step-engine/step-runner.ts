@@ -1464,19 +1464,28 @@ async function resolveLlmPhase(
       (stepDef.metadata.id === '08b-test-management' && upcomingIteration > 0) ||
       (stepDef.metadata.id === '07b-phase-4-validate' && role === 'fixer') ||
       (stepDef.fixConsumer !== undefined && (await isPinnedFixRepair(ctx, stepDef)));
-    if (TAMPER_OBSERVE_ENABLED ? writingPass : repairPass)
-      await beginFixTestCapture(db, {
-        invocationId: invRow.id,
-        taskId: params.taskId,
-        taskStepId: current.id,
-        stepId: stepDef.metadata.id,
-        round: current.round,
-        pass: upcomingIteration,
-        repairPass,
-        epoch: ctx.epoch,
-        workspace: await resolveInvocationWorkerTree(db, params.taskId, worktreeRel),
-        worktreeRel,
-      });
+    if (TAMPER_OBSERVE_ENABLED ? writingPass : repairPass) {
+      try {
+        await beginFixTestCapture(db, {
+          invocationId: invRow.id,
+          taskId: params.taskId,
+          taskStepId: current.id,
+          stepId: stepDef.metadata.id,
+          round: current.round,
+          pass: upcomingIteration,
+          repairPass,
+          epoch: ctx.epoch,
+          workspace: await resolveInvocationWorkerTree(db, params.taskId, worktreeRel),
+          worktreeRel,
+        });
+      } catch (err) {
+        if (repairPass || err instanceof StepSupersededError) throw err;
+        ctx.logger.warn(
+          { err, invocationId: invRow.id },
+          'test capture unavailable; dispatch continues',
+        );
+      }
+    }
   } catch (err) {
     if (
       inPrepareWorkspace &&
@@ -3349,17 +3358,29 @@ async function dispatchMiningAgents(
           ? (dispatch.capabilities ?? spec.requiredCapabilities).includes('file_write')
           : stepDef.metadata.id === INSIGHT_STEP && !classifier
       ) {
-        await beginFixTestCapture(db, {
-          invocationId: invRow.id,
-          taskId: params.taskId,
-          taskStepId: current.id,
-          stepId: stepDef.metadata.id,
-          round: current.round,
-          pass: current.rerunGeneration,
-          repairPass: stepDef.metadata.id === INSIGHT_STEP && !classifier,
-          epoch: ctx.epoch,
-          workspace: await resolveInvocationWorkerTree(db, params.taskId),
-        });
+        try {
+          await beginFixTestCapture(db, {
+            invocationId: invRow.id,
+            taskId: params.taskId,
+            taskStepId: current.id,
+            stepId: stepDef.metadata.id,
+            round: current.round,
+            pass: current.rerunGeneration,
+            repairPass: stepDef.metadata.id === INSIGHT_STEP && !classifier,
+            epoch: ctx.epoch,
+            workspace: await resolveInvocationWorkerTree(db, params.taskId),
+          });
+        } catch (err) {
+          if (
+            (stepDef.metadata.id === INSIGHT_STEP && !classifier) ||
+            err instanceof StepSupersededError
+          )
+            throw err;
+          ctx.logger.warn(
+            { err, invocationId: invRow.id },
+            'test capture unavailable; dispatch continues',
+          );
+        }
       }
       if (stepDef.metadata.id === INSIGHT_STEP && !classifier) {
         // Capture may wait on the filesystem or policy. Re-read the owned task fence

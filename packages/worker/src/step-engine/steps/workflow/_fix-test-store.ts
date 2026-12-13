@@ -16,7 +16,7 @@ import {
   compileSecretMaskPolicy,
   secretMaskPolicy,
 } from '../../../queues/cli-exec/secret-mask-policy.js';
-import { lockOwnedStep } from '../../step-ownership.js';
+import { StepSupersededError, lockOwnedStep } from '../../step-ownership.js';
 import {
   captureTestImage,
   compareTestImages,
@@ -427,9 +427,11 @@ export async function beginFixTestCapture(
   await closeTerminalCaptures(db, meta.taskId, meta.invocationId);
   if (await stored(db, meta.taskId, meta.invocationId, FIX_TEST_BEFORE)) return;
   const image = await capture(db, meta, options);
+  let ownershipRefused = false;
   await db.transaction(async (tx) => {
     const owns = await owned(tx, meta, false);
     if (await stored(tx, meta.taskId, meta.invocationId, FIX_TEST_BEFORE)) return;
+    ownershipRefused = !owns;
     const measured = owns
       ? image
       : { state: 'not captured' as const, reason: 'Begin did not own the invocation.' };
@@ -447,6 +449,7 @@ export async function beginFixTestCapture(
     });
     if (owns) remember(meta.invocationId, image, options);
   });
+  if (ownershipRefused) throw new StepSupersededError(meta.taskStepId);
 }
 
 export async function finishFixTestCapture(
