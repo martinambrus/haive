@@ -1228,6 +1228,16 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T803 · Translator review: one Apply / Ignore / Later choice per correction
+
+status: in work 2026-12-13 (/codex-sonnet, module branch `feat/review-choice-radios` from cf8bad0) · kind: ux · found: owner request 2026-12-13 while running ae8fb29c · priority: P2
+
+In `martinambrus/haive-module-translator`. The `tr-review` page "Review proposed corrections" shows three `multi-select` lists (Apply, Ignore (never), Later), each naming every correction on the page. The owner asked for one section with three radios per correction. Module-only: the host `radio` field already takes options and a field-level diff.
+
+1. One `radio` field per proposal (options Apply, Ignore (never), Later; default Ignore, Later for a correction kept earlier, as T774 decided), translated into the same `approved` / `ignored` / `later` lists before the store, so receipts and counts do not change.
+2. A page parked before the deploy keeps its three-list `form_schema` and still submits as today; a mixed submission is refused.
+3. The dynamic choice keys cannot sit in `humanOnlyFormFields`; a pre-answer or prior-task reuse must still be unable to decide a page (the human-only identity fields gate it), pinned by a control.
+
 ### T802 · FNF[T798] · auth admission window: resets that write no press event
 
 status: open · kind: fix · found: T798 driver and its reviews 2026-11-28 · priority: P3
