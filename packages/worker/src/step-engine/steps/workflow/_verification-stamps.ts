@@ -4,7 +4,6 @@ import { taskWriteTarget, type StatusSummaryItem } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { stepRegistry } from '../../registry.js';
 import { taskChangeFingerprint } from './_gate-house-rules.js';
-import { code } from './_plan-ops.js';
 
 export const VERIFICATION_TREE_EVENT = 'verification.tree';
 export const VERIFICATION_STAMP_WRITE_TIMEOUT_MS = 5_000;
@@ -434,12 +433,11 @@ export function verificationFreshnessRows(data?: VerificationFreshness[]): Statu
                   ? 'The tree changed since the gate-2 decision.'
                   : 'The tree changed since this check completed.',
                 r.laterWriters.length
-                  ? `Later writing steps: ${r.laterWriters.map(code).join(', ')} (manual edits may also contribute).`
+                  ? `Later writing steps: ${r.laterWriters.join(', ')} (manual edits may also contribute).`
                   : '',
                 'Informational only; the gate decision is unchanged.',
               ]
                 .filter(Boolean)
                 .join(' '),
-      defaultOpen: true,
     }));
 }

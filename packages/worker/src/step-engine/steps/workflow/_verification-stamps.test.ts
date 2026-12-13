@@ -404,6 +404,20 @@ describe('verification tree stamps (observe only)', () => {
     expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({ default: 'approve' });
   });
 
+  it('D8: gate row detail is plain text and has no empty expansion', () => {
+    const [row] = verificationFreshnessRows([
+      {
+        stepId: '08c-code-review',
+        since: 'check',
+        state: 'stale',
+        laterWriters: ['08e-insights-triage'],
+      },
+    ]);
+    expect(row?.detail).toContain('Later writing steps: 08e-insights-triage');
+    expect(row?.detail).not.toContain('`');
+    expect(row).not.toHaveProperty('defaultOpen');
+  });
+
   it('C2: gate 3 compares the tree at the gate-2 decision, including without check stamps', async () => {
     const f = fixture('09-gate-2-verify-approval');
     await recordGate2Tree(f.ctx, 'approve');
