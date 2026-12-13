@@ -246,6 +246,13 @@ describe('attempt context and gates', () => {
     expect(text.indexOf('issue mine')).toBeLessThan(text.indexOf('issue other'));
   });
 
+  it('escapes a trailing backslash in a table cell', () => {
+    const slash = String.fromCharCode(92);
+    expect(attemptsRow([{ ...attempt(), change: 'trailing' + slash }])!.body).toContain(
+      'trailing' + slash + slash + ' |',
+    );
+  });
+
   it('fences hostile agent text, and drops whole oldest entries under one omission line', () => {
     const items = [
       attempt(1),

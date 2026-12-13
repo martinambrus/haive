@@ -317,7 +317,11 @@ export function attemptsRow(
 ): NonNullable<FormSchema['statusSummary']>[number] | undefined {
   if (!attempts.length) return undefined;
   const cell = (s: string) =>
-    collapseToLine(s).replaceAll('|', '\\|').replaceAll('<', '&lt;').replaceAll('`', '\\`');
+    collapseToLine(s)
+      .replaceAll('\\', '\\\\')
+      .replaceAll('|', '\\|')
+      .replaceAll('<', '&lt;')
+      .replaceAll('`', '\\`');
   return {
     label: 'Fix attempts',
     status: 'info',
