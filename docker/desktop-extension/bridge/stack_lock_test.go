@@ -186,7 +186,9 @@ func TestStackLockCrashedHolderClears(t *testing.T) {
 	for _, req := range []request{startReq(), stopReq()} {
 		t.Run(req.Action, func(t *testing.T) {
 			b := fixture(t)
-			b.lockCfg = lockConfig{stale: 5 * time.Millisecond, poll: time.Millisecond}
+			// Keep renewal and safety deadlines above Windows' coarse timer granularity.
+			// Sleep is faked below, so the dead holder still ages through a full stale window.
+			b.lockCfg = lockConfig{beat: 100 * time.Millisecond, stale: time.Second, poll: 100 * time.Millisecond}
 			b.sleep = func(time.Duration) {}
 			if err := os.WriteFile(lockPathOf(b), rawRecord(randomHex(t), "updater", 7), 0644); err != nil {
 				t.Fatal(err)
