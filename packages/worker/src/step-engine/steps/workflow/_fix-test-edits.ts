@@ -7,11 +7,7 @@ import type { StatusSummaryItem } from '@haive/shared';
 import { fencedAgentBlock } from '../_untrusted-repo.js';
 import { asPlainText, sanitizeSimilarSites } from './_similar-sites.js';
 import { TAMPER_OBSERVE_ENABLED } from './_check-tamper.js';
-import {
-  isTestEvidencePath,
-  isLegacyTestEvidencePath,
-  isCheckDefinitionPath,
-} from './_test-paths.js';
+import { isTestEvidencePath, isLegacyTestEvidencePath } from './_test-paths.js';
 import {
   compileSecretMaskPolicy,
   secretMaskPolicy,
@@ -415,17 +411,14 @@ export function compareTestImages(
   return { state: 'captured', changes, couldNotMeasure, contentUnknown };
 }
 
-/** Only these host-measured, re-sanitised paths may reach reviewers; never the patch or prose. */
 const p6Records = (records: readonly FixTestRecord[]) =>
   TAMPER_OBSERVE_ENABLED
     ? records.map((r) => ({
         ...r,
-        changes: r.changes.filter(
-          (c) =>
-            !isCheckDefinitionPath(c.path) && !/(^|\/)(?:package|composer)\.json$/.test(c.path),
-        ),
+        changes: r.changes.filter((c) => isLegacyTestEvidencePath(c.path)),
       }))
     : records;
+/** Only these host-measured, re-sanitised paths may reach reviewers; never the patch or prose. */
 export function testEditPaths(records: readonly FixTestRecord[]): string[] {
   records = p6Records(records);
   return [...new Set(records.flatMap((r) => r.changes.map((c) => c.path)).filter(safePath))].sort();
