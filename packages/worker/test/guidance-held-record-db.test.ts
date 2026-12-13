@@ -25,9 +25,23 @@ const OUTCOME_RE = {
   observed: /seen again, but it was not in this task['’]s prompt before the report/,
 };
 
+// Keep real server deadlines small while exercising the caller's existing fail-open catch.
+const injectionLimits = vi.hoisted(() => ({ lockTimeoutMs: 100, statementTimeoutMs: 300 }));
+vi.mock('../src/step-engine/guidance-events.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/step-engine/guidance-events.js')>();
+  return {
+    ...actual,
+    recordGuidanceInjection: (
+      db: Database,
+      args: Parameters<typeof actual.recordGuidanceInjection>[1],
+    ) => actual.recordGuidanceInjection(db, args, injectionLimits),
+  };
+});
+
 describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
   const EMAIL_INDEX = 'guidance-held-record-test-user';
   let db: Database;
+  let blockerDb: Database;
   let userId: string;
   let taskId: string;
   let codexId: string;
@@ -35,6 +49,7 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
 
   beforeAll(async () => {
     db = createDatabase(url as string);
+    blockerDb = createDatabase(url as string);
     await db.delete(schema.users).where(eq(schema.users.emailBlindIndex, EMAIL_INDEX));
     const [user] = await db
       .insert(schema.users)
@@ -60,6 +75,7 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
   });
 
   beforeEach(async () => {
+    injectionLimits.statementTimeoutMs = 300;
     vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
     await db.delete(schema.stepGuidance);
     await db.delete(schema.tasks).where(eq(schema.tasks.userId, userId));
@@ -76,6 +92,7 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
     await db.delete(schema.cliProviders).where(eq(schema.cliProviders.userId, userId));
     await db.delete(schema.users).where(eq(schema.users.emailBlindIndex, EMAIL_INDEX));
     await db.$client.end({ timeout: 5 });
+    await blockerDb.$client.end({ timeout: 5 });
   });
 
   async function newTask(): Promise<string> {
@@ -198,6 +215,75 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
   }
 
   describe('injection', () => {
+    it.each(['row', 'advisory'] as const)(
+      'returns the unchanged augmented prompt while the %s lock is held, then records on replay',
+      async (kind) => {
+        // The guard fires before statement_timeout, so only lock_timeout can make this pass.
+        injectionLimits.statementTimeoutMs = 2_000;
+        const ids = await seedItems(['alpha', 'bravo']);
+        const dispatch = await dispatchRow();
+        const plain = await inject();
+        const before = await items();
+        const holder = await blockerDb.$client.reserve();
+        let pending: Promise<string> | undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await holder`begin`;
+          if (kind === 'row') {
+            // Hold the last row so the earlier counter update must roll back too.
+            await holder`select id from step_guidance where id = ${[...ids].sort().at(-1)!}::uuid for update`;
+          } else {
+            await holder`select pg_advisory_xact_lock(hashtextextended(${`guidance.injected:${taskId}`}, 0))`;
+          }
+          pending = inject(dispatch);
+          const deadline = new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(
+              () => reject(new Error('injection still waiting on held lock')),
+              1000,
+            );
+          });
+          expect(await Promise.race([pending, deadline])).toBe(plain);
+          expect(plain).toContain(textOf('alpha'));
+          expect(await events('guidance.injected')).toHaveLength(0);
+          expect(await items()).toEqual(before);
+        } finally {
+          clearTimeout(timer);
+          await holder`rollback`;
+          holder.release();
+          await pending;
+        }
+        expect(await inject(dispatch)).toBe(plain);
+        await inject(dispatch);
+        expect(await events('guidance.injected')).toHaveLength(1);
+        for (const id of ids) expect((await byId(id)).injectedTasks).toBe(1);
+      },
+    );
+
+    it('rolls back a slow statement without changing the prompt, then records on replay', async () => {
+      const [id] = await seedItems(['alpha']);
+      const dispatch = await dispatchRow();
+      const plain = await inject();
+      const before = await byId(id!);
+      await db.execute(sql`
+        create function guidance_injection_slow() returns trigger language plpgsql as $$
+        begin perform pg_sleep(1); return new; end $$`);
+      await db.execute(sql`
+        create trigger guidance_injection_slow before update on step_guidance
+        for each row execute function guidance_injection_slow()`);
+      try {
+        expect(await inject(dispatch)).toBe(plain);
+        expect(await events('guidance.injected')).toHaveLength(0);
+        expect(await byId(id!)).toEqual(before);
+      } finally {
+        await db.execute(sql`drop trigger guidance_injection_slow on step_guidance`);
+        await db.execute(sql`drop function guidance_injection_slow()`);
+      }
+      expect(await inject(dispatch)).toBe(plain);
+      await inject(dispatch);
+      expect(await events('guidance.injected')).toHaveLength(1);
+      expect((await byId(id!)).injectedTasks).toBe(1);
+    });
+
     it('a: writes one event with the exact payload and bumps each shown item once', async () => {
       const ids = await seedItems(['alpha', 'bravo']);
       const dispatch = await dispatchRow();

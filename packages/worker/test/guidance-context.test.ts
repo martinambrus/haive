@@ -25,6 +25,10 @@ import {
   guidanceOmissionNotice,
   isStepGuidanceEnabled,
 } from '../src/step-engine/guidance-context.js';
+import {
+  GUIDANCE_INJECTION_LOCK_TIMEOUT_MS,
+  GUIDANCE_INJECTION_STATEMENT_TIMEOUT_MS,
+} from '../src/step-engine/guidance-events.js';
 
 const TASK_ID = '33333333-3333-3333-3333-333333333333';
 const REPO_ID = '22222222-2222-2222-2222-222222222222';
@@ -110,6 +114,11 @@ afterEach(() => {
 });
 
 describe('augmentPromptWithLearnedGuidance', () => {
+  it('keeps production injection waits to a few seconds', () => {
+    expect(GUIDANCE_INJECTION_LOCK_TIMEOUT_MS).toBe(2_000);
+    expect(GUIDANCE_INJECTION_STATEMENT_TIMEOUT_MS).toBe(5_000);
+  });
+
   // The rollback contract: with the switch off, every prompt is byte-identical to a
   // pre-feature run. That is the only reason flipping the admin toggle needs no deploy.
   it('returns the prompt byte-identical when the global switch is off', async () => {

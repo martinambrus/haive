@@ -9,6 +9,11 @@ import type { Database } from '@haive/database';
 export const GUIDANCE_INJECTED_EVENT = 'guidance.injected';
 export const GUIDANCE_RECURRED_EVENT = 'guidance.recurred';
 
+// Optional measurement must not hold dispatch behind another transaction's locks.
+export const GUIDANCE_INJECTION_LOCK_TIMEOUT_MS = 2_000;
+// Bound each recording statement even when it is slow for reasons other than a lock.
+export const GUIDANCE_INJECTION_STATEMENT_TIMEOUT_MS = 5_000;
+
 export type GuidanceOutcome = 're_raised_after_injection' | 'observed_not_injected';
 
 export interface GuidanceDispatch {
@@ -53,10 +58,18 @@ export async function recordGuidanceInjection(
     shown: string[];
     omitted: string[];
   },
+  {
+    lockTimeoutMs = GUIDANCE_INJECTION_LOCK_TIMEOUT_MS,
+    statementTimeoutMs = GUIDANCE_INJECTION_STATEMENT_TIMEOUT_MS,
+  }: { lockTimeoutMs?: number; statementTimeoutMs?: number } = {},
 ): Promise<void> {
   const { taskId, stepId, dispatch, shown, omitted } = args;
   if (shown.length === 0) return;
   await db.transaction(async (tx) => {
+    await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${Math.trunc(lockTimeoutMs)}ms'`));
+    await tx.execute(
+      sql.raw(`SET LOCAL statement_timeout = '${Math.trunc(statementTimeoutMs)}ms'`),
+    );
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`${GUIDANCE_INJECTED_EVENT}:${canonicalUuid(taskId)}`}, 0))`,
     );

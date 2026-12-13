@@ -16,6 +16,11 @@ count claims that a lesson works.
   its own try/catch: a failure logs a warn and the prompt is byte-identical. The step runner passes
   the dispatch identity (`step-runner.ts`, the `llm` dispatch); a test pins that wiring
   (`guidance-dispatch-wiring.test.ts`).
+- The injection transaction starts with `SET LOCAL lock_timeout` (2 seconds) and
+  `SET LOCAL statement_timeout` (5 seconds per statement): a held advisory or guidance-row lock,
+  or a slow statement, rolls back the measurement and reaches that same warn without changing
+  the augmented prompt. The limits are injectable for real-Postgres controls. Recurrence at 11e
+  keeps its existing failure semantics and does not use these dispatch-path limits.
 - Event id: sha256 over the event name, task, step row, round, rerun generation and a null
   invocation slot, the spelling of `learningOutcomeId` ([Learning reconcile](learning-reconcile.md)).
   A restart, redrive or replay of the same dispatch inserts nothing; Retry moves the generation and
