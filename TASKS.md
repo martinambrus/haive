@@ -1228,9 +1228,49 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T809 · design · `humanOnlyFormFields` cannot name dynamic form keys
+
+status: open · kind: design · found: T803 codex-1 (2026-12-13) · priority: P4
+
+`humanOnlyFormFields` (`shared/src/step/index.ts` ~:761) is a list of exact keys; `withoutHumanOnlyFields` (`worker/src/step-engine/step-runner.ts` ~:272) and `overlayLeafDefault` (~:6822) filter and overlay by exact key. A form with one field per item (T803's `choice-<proposal uuid>` radios) cannot declare those keys human-only, so a task pre-answer naming one would render as the radio's default. Not reachable today: every `tasks.pre_answers` writer (task creation, task-type definitions, `06-run-config`, the derived-path copy) runs before the module mints the uuid, and prior-task reuse is opt-in and carries other ids. PRE-EXISTING. Fix direction: a prefix form (`'choice-*'`) honoured by every reader of the list (`withoutHumanOnlyFields`, the reuse path, the overlay), or a per-field `humanOnly` flag on `FormSchema` fields.
+
+### T808 · design · a host dependency bump is never checked against external modules' own pins
+
+status: open · kind: design · found: #1427 deploy incident 2026-12-13 · priority: P2
+
+#1427 moved the host to postgres `^4.2.0`; the translator module pinned postgres `4.1.1` exactly (devDependency), so the workspace installed two copies, drizzle-orm resolved twice, the module's tsc build failed, dev-libs exited 2 and api, worker and web never started (about 10 minutes down; restored by translator #33 plus a rebuild). Host CI does not build external modules, and module CI pins its own host ref (`.github/workflows/ci.yml`, `schema.yml`), so neither side saw it. Fix direction: a host CI job that builds the known external modules at their main against the PR head, or a check that a module's pins of host-shared runtime packages (postgres, drizzle-orm, hono, react) admit the host's version; a host dependency PR body lists the modules checked.
+
+### T807 · Held dependency bumps from the 2026-12-13 sweep
+
+status: open · kind: chore · found: DEPS-1213 (#1427) · priority: P3
+
+1. Playwright 1.65.2: the visual-test image (`visual.sh`) and its baselines move with it; regenerate baselines in the pinned image, review the diffs, land together. Dependabot #1424 closed with a note.
+2. web-tree-sitter 0.27.2: its runtime and the bundled grammar wasm move together; rebuild or re-fetch the grammars for the new ABI and run the identifier-extraction tests. Dependabot #1425 closed with a note.
+3. Browser check owed for #1427 itself: the task-type step-port canvas (`web/src/components/step-port-canvas.tsx`), since xyflow 13 moved its stylesheet into `@layer xyflow`.
+
+### T806 · FNF[SIM-P0] · learned-guidance held record: identity, fan-out and recorder gaps (+5)
+
+status: open · kind: fix · found: SIM-P0 reviews and PR #1426 (2026-12-13) · priority: P3
+
+SIM P0 shipped in #1426 (fe6a41e6a, migration 0257). Open items, all in `worker/src/step-engine/guidance-events.ts` / `guidance-context.ts` unless named:
+
+1. Dispatch identity (task, step row, round, generation) is reused across loop passes and automatic redispatches; items first shown in a later pass after another task changed the approved set get no event, and 11e can bump their `occurrences` once (Greptile P2). PRE-EXISTING to P0's design. Fix: on conflict, union the shown set and bump only items no event of the task names yet.
+2. DAG and fan-out dispatches write no `guidance.injected` event, so their re-raises are never counted as held or failed.
+3. A failed (timed-out, rolled-back) recorder leaves no event, so that task's re-raise promotes the item as if it was withheld; record the miss, or skip promotion for a task whose recorder failed.
+4. `guidance-dispatch-wiring.test.ts` does not pin that the assignment reaches the dispatch it records.
+5. `source_task_id` re-approve gap (documented in `docs/architecture/step-guidance.md`, Known gap).
+   Live check owed: after the next real 11e run, a `guidance.injected` event and non-zero `injected_tasks` for a shown item.
+
+### T805 · FNF[T804] · held-descriptor git: argv order pinned only on root plus git 2.56
+
+status: open · kind: test · found: T804 review (2026-12-13) · priority: P4
+
+1. `--git-dir=.` before `--bare` in `worker/src/repo/git-tool.ts` ~:20 is pinned only by the real-git test (`worker/test/tool-spawn.test.ts` ~:64), which can fail only as root on git 2.56+; on a non-root host or git 2.54 dropping or swapping the flags passes every test. Add an argv-level assertion. PRE-EXISTING (no argv test existed).
+2. Third-party (needs owner approval before any work): git 2.56 `setup.c` ~:1143 plus `repository.c` ~:252 canonicalize the implicit worktree twice, so an unprivileged process handed a directory descriptor behind a private parent fails with EACCES where 2.54 did not. Candidate git mailing-list report; evidence in the session's T804 strace logs.
+
 ### T804 · Git 2.56.1 in a fresh worker image breaks descriptor-based repository reads
 
-status: in work 2026-12-13 (/codex-sonnet, branch `fix/git-2-56-fd-reads`) · kind: fix · found: DEPS-1213 sweep (fresh-host CI job, run 48022309551) · priority: P1
+status: done 2026-12-13 #1429 (1021e8b64, worker hot reload): shared `repo/git-tool.ts` runs held-descriptor git with `--git-dir=. --bare` (documented explicit bare mode, no implicit worktree), cause git/git@d66975fa (implicit worktree canonicalized twice); extraction suites green on 2.54.1 and 2.56.1, fresh-host CI green; live: dev worker got git 2.56.1 in the #1427 rebuild (BuildKit evicted the apk layer), CI extraction suite inside it 241 pass; lows in T805 · kind: fix · found: DEPS-1213 sweep (fresh-host CI job, run 48022309551) · priority: P1
 
 A worker image built from a fresh `node:26-alpine` base gets git 2.56.1; under it the reads that run git as uid 65534 inside a held descriptor (`cd /proc/self/fd/3`, `committed-snapshot.ts`, `import-git-config.ts`) fail with `fatal: Invalid path ... Permission denied` (34 extraction test failures; 2.54.1 passes). The dev stack is unaffected while its cached image keeps 2.54.1 (`dev.sh` builds without `--pull`); CI's fresh-host job, fresh installs and release images are broken. Fix keyed on git's documented options, keeping uid 65534, the held descriptor and the hardened env; no apk version pin, no root reads, no widened storage permissions.
 
