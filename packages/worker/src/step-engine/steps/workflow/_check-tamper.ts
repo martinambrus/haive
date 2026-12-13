@@ -1,6 +1,7 @@
 /** Lexical evidence about stable framework APIs, never a verdict about intent or correctness.
  * No test framework is run. Before/head occurrences implement a static multiset diff: moving
  * an existing API or removing one cannot become an added marker. */
+import { createHash } from 'node:crypto';
 import type { StatusSummaryItem } from '@haive/shared';
 import { fencedAgentBlock } from '../_untrusted-repo.js';
 import { asPlainText, sanitizeSimilarSites } from './_similar-sites.js';
@@ -9,6 +10,7 @@ import { isTestSourcePath, isCheckDefinitionPath } from './_test-paths.js';
 export const TAMPER_OBSERVE_ENABLED = true;
 export const TAMPER_PASS_FLAGS = 100;
 export const TAMPER_TASK_PASSES = 30;
+export const TAMPER_TASK_KEYS = TAMPER_TASK_PASSES * TAMPER_PASS_FLAGS;
 export type TamperClass =
   | 'skip-focus'
   | 'fixed-wait'
@@ -22,6 +24,7 @@ export interface TamperFlag {
   line: number;
   class: TamperClass;
   api: string;
+  setting?: string;
 }
 interface Api {
   name: string;
@@ -273,11 +276,17 @@ export interface TamperHistory {
   records: TamperPass[];
   omittedPasses: number;
   omittedFlags: number;
+  /** Cumulative occurrence high-water marks survive the display window. */
+  seen?: Record<string, number>;
 }
+const flagKey = (f: TamperFlag) =>
+  createHash('sha256')
+    .update(JSON.stringify([f.file, f.class, f.api, f.setting]))
+    .digest('hex');
 export function boundTamperHistory(
   prior: TamperHistory | undefined,
   pass: TamperPass,
-  limits: { passes?: number; flags?: number } = {},
+  limits: { passes?: number; flags?: number; keys?: number } = {},
 ): TamperHistory {
   const history: TamperHistory = prior ?? {
     version: 1,
@@ -286,14 +295,43 @@ export function boundTamperHistory(
     omittedFlags: 0,
   };
   if (history.records.some((r) => r.invocationId === pass.invocationId)) return history;
+  const seen = { ...history.seen };
+  if (!history.seen) {
+    for (const record of history.records) {
+      const counts: Record<string, number> = {};
+      for (const f of record.flags) counts[flagKey(f)] = (counts[flagKey(f)] ?? 0) + 1;
+      for (const [key, count] of Object.entries(counts))
+        seen[key] = Math.max(seen[key] ?? 0, count);
+    }
+  }
+  const counts: Record<string, number> = {};
+  let keyCount = Object.keys(seen).length;
+  let untracked = 0;
+  const introduced = pass.flags.filter((f) => {
+    const key = flagKey(f);
+    if (!(key in seen)) {
+      if (keyCount >= (limits.keys ?? TAMPER_TASK_KEYS)) {
+        untracked++;
+        return false;
+      }
+      seen[key] = 0;
+      keyCount++;
+    }
+    const count = (counts[key] = (counts[key] ?? 0) + 1);
+    return count > (seen[key] ?? 0);
+  });
+  for (const [key, count] of Object.entries(counts)) seen[key] = Math.max(seen[key] ?? 0, count);
   const kept = Math.max(0, limits.flags ?? TAMPER_PASS_FLAGS);
   const records = [
     ...history.records,
     {
       ...pass,
-      flags: pass.flags.slice(0, kept),
-      omitted: pass.omitted + Math.max(0, pass.flags.length - kept),
-      wouldRequireAcceptance: pass.flags.length + pass.omitted > 0,
+      flags: introduced.slice(0, kept),
+      omitted: pass.omitted + untracked + Math.max(0, introduced.length - kept),
+      ...(untracked
+        ? { state: 'unknown' as const, reason: 'Attribution index limit; unseen flags omitted.' }
+        : {}),
+      wouldRequireAcceptance: introduced.length > 0,
     },
   ];
   const removed = records.splice(
@@ -303,6 +341,7 @@ export function boundTamperHistory(
   return {
     version: 1,
     records,
+    seen,
     omittedPasses: history.omittedPasses + removed.length,
     omittedFlags:
       history.omittedFlags + removed.reduce((n, r) => n + r.flags.length + r.omitted, 0),
@@ -314,9 +353,14 @@ const safeFile = (file: string) =>
   sanitizeSimilarSites([{ path: file, reason: '' }])[0]?.path === file;
 export function tamperReviewNotice(history?: TamperHistory): string {
   if (!TAMPER_OBSERVE_ENABLED || !history) return '';
-  const paths = [
-    ...new Set(history.records.flatMap((r) => r.flags.map((f) => f.file)).filter(safeFile)),
-  ].sort();
+  const paths = history.records.flatMap((r) =>
+    r.flags
+      .filter((f) => safeFile(f.file))
+      .map(
+        (f) =>
+          `- ${f.file}:${Number.isSafeInteger(f.line) ? f.line : 1} — ${['skip-focus', 'fixed-wait', 'retries', 'deleted-test', 'test-count-drop', 'coverage', 'check-definition'].includes(f.class) ? f.class : 'unknown'}; round ${Number.isSafeInteger(r.round) ? r.round : 0}, pass ${Number.isSafeInteger(r.pass) ? r.pass : 0}`,
+      ),
+  );
   const unknown = history.records.reduce(
     (n, r) => n + (r.state === 'unknown' ? 1 : 0) + (r.unavailable ?? 0),
     0,
@@ -329,7 +373,7 @@ export function tamperReviewNotice(history?: TamperHistory): string {
       ? fencedAgentBlock(
           paths
             .slice(0, 100)
-            .map((p) => `- ${p}`)
+            .map((p) => p)
             .join('\n'),
         )
       : '',

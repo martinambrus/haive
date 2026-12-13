@@ -221,12 +221,12 @@ describe('fork-point check tamper evidence', () => {
     let history = boundTamperHistory(undefined, pass, { passes: 2, flags: 1 });
     history = boundTamperHistory(
       history,
-      { ...pass, invocationId: 'run2' },
+      { ...pass, invocationId: 'run2', flags: pass.flags.map((f) => ({ ...f, api: 'second' })) },
       { passes: 2, flags: 1 },
     );
     history = boundTamperHistory(
       history,
-      { ...pass, invocationId: 'run3' },
+      { ...pass, invocationId: 'run3', flags: pass.flags.map((f) => ({ ...f, api: 'third' })) },
       { passes: 2, flags: 1 },
     );
     expect(history.records).toHaveLength(2);
@@ -246,4 +246,87 @@ describe('fork-point check tamper evidence', () => {
       history,
     );
   });
+});
+
+it('attributes unchanged flags once and additional occurrences to their first pass', () => {
+  const pass = (id: string, text: string) => ({
+    invocationId: id,
+    stepId: 'writer',
+    round: 0,
+    pass: Number(id),
+    state: 'scanned' as const,
+    flags: scanCheckFile('tests/a.ts', '', text),
+    omitted: 0,
+  });
+  let history = boundTamperHistory(undefined, pass('1', 'test.skip("a", f)'));
+  history = boundTamperHistory(history, pass('2', 'test.skip("a", f)'));
+  expect(history.records[1]!.flags).toEqual([]);
+  expect(history.records[1]!.wouldRequireAcceptance).toBe(false);
+  history = boundTamperHistory(history, pass('3', 'test.skip("a", f)\ntest.skip("b", f)'));
+  expect(history.records[2]!.flags).toHaveLength(1);
+  expect(history.records[2]!.flags[0]!.line).toBe(2);
+  expect(history.records[2]!.wouldRequireAcceptance).toBe(true);
+  const notice = tamperReviewNotice(history);
+  expect(notice).toContain('pass 1');
+  expect(notice).toContain('pass 3');
+  expect(notice.match(/skip-focus/g)).toHaveLength(2);
+  expect(tamperRow(history)!.body!.match(/skip\\-focus/g)).toHaveLength(2);
+});
+
+it('D2 bounds cumulative attribution separately from its display window', () => {
+  const pass = {
+    invocationId: '1',
+    stepId: 'writer',
+    round: 0,
+    pass: 1,
+    state: 'scanned' as const,
+    flags: scanCheckFile('tests/a.ts', '', 'test.skip("a", f)'),
+    omitted: 0,
+  };
+  const first = boundTamperHistory(undefined, pass, { keys: 1 });
+  const next = {
+    ...pass,
+    invocationId: '2',
+    pass: 2,
+    flags: pass.flags.map((f) => ({ ...f, file: 'tests/b.ts' })),
+  };
+  const second = boundTamperHistory(first, next, { keys: 1 });
+  expect(Object.keys(second.seen!)).toHaveLength(1);
+  expect(second.records[1]).toMatchObject({
+    state: 'unknown',
+    omitted: 1,
+    wouldRequireAcceptance: false,
+  });
+  const retry = boundTamperHistory(second, { ...next, invocationId: '3', pass: 3 }, { keys: 1 });
+  expect(retry.records[2]!.wouldRequireAcceptance).toBe(false);
+});
+
+it('D2 a second skip in pass 2 and a newly raised setting belong to pass 2', () => {
+  const pass = (id: string, text: string) => ({
+    invocationId: id,
+    stepId: 'writer',
+    round: 0,
+    pass: Number(id),
+    state: 'scanned' as const,
+    flags: scanCheckFile('tests/a.ts', '', text),
+    omitted: 0,
+  });
+  const first = boundTamperHistory(undefined, pass('1', 'test.skip("a", f);\njest.retryTimes(1);'));
+  const second = boundTamperHistory(
+    first,
+    pass('2', 'test.skip("a", f);\ntest.skip("b", f);\njest.retryTimes(2);'),
+  );
+  expect(second.records[1]!.flags).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ line: 2, class: 'skip-focus' }),
+      expect.objectContaining({ line: 3, class: 'retries' }),
+    ]),
+  );
+  expect(second.records[1]!.flags).toHaveLength(2);
+  expect(second.records[1]!.wouldRequireAcceptance).toBe(true);
+  const third = boundTamperHistory(
+    second,
+    pass('3', 'test.skip("a", f);\ntest.skip("b", f);\njest.retryTimes(2);'),
+  );
+  expect(third.records[2]).toMatchObject({ flags: [], wouldRequireAcceptance: false });
 });
