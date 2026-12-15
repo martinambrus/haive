@@ -20,7 +20,7 @@ export const isLegacyTestEvidencePath = (path: string): boolean =>
 /** Source tests, separately from P6's broader harness/config evidence. */
 export const isTestSourcePath = (path: string): boolean =>
   TEST_FILE_RE.test(path) ||
-  /(_test\.go|_spec\.rb|Test\.(java|kt)|Tests\.cs|\.cy\.[jt]sx?)$/.test(path) ||
+  /(_test\.go|_spec\.rb|Test\.(java|kt)|Tests\.cs|\.cy\.[cm]?[jt]sx?)$/.test(path) ||
   (/(^|\/)(__tests__|tests?|spec|e2e|cypress)(\/|$)/i.test(path) &&
     /\.(?:[cm]?[jt]sx?|php|py|rb|go|java|kt|cs)$/.test(path));
 
@@ -38,6 +38,7 @@ export const isCheckDefinitionPath = (path: string): boolean =>
 /** P1 capture/scan includes check definitions; P6 keeps its original evidence classifier. */
 export const isTestEvidencePath = (path: string): boolean =>
   isLegacyTestEvidencePath(path) ||
+  isTestSourcePath(path) ||
   isCheckDefinitionPath(path) ||
   /(^|\/)(?:jest|vitest)\.setup\.[^/]+$/.test(path) ||
   /(^|\/)vite\.config\.[^/]+$/i.test(path);

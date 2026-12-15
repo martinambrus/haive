@@ -3,6 +3,7 @@ import {
   isCheckDefinitionPath,
   isLegacyTestEvidencePath,
   isTestEvidencePath,
+  isTestSourcePath,
 } from './_test-paths.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -587,5 +588,24 @@ it.each(['vite.config.ts', 'vite.config.mjs', 'app/vite.config.mts'])(
       ),
     ).toMatchObject([{ file, class: 'retries', setting: '3' }]);
     expect(scanCheckFile(file, 'test: { retry: 1 }', 'test: { retry: 3 }')).toHaveLength(1);
+  },
+);
+
+it.each(['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs'])(
+  'R6 Cypress .cy.%s sources enter observation without changing the legacy classifier',
+  (extension) => {
+    const file = `src/Button.cy.${extension}`;
+    expect(isLegacyTestEvidencePath(file)).toBe(false);
+    expect(isTestSourcePath(file)).toBe(true);
+    expect(isTestEvidencePath(file)).toBe(true);
+    expect(scanCheckFile(file, '', 'it.only("button", f); cy.wait(100);')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ class: 'skip-focus' }),
+        expect.objectContaining({ class: 'fixed-wait' }),
+      ]),
+    );
+    expect(scanCheckFile(file, 'it("button", f);', null)).toContainEqual(
+      expect.objectContaining({ class: 'deleted-test' }),
+    );
   },
 );

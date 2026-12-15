@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, writeFile, rm, rename, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, rename, symlink, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -13,6 +13,8 @@ beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), 'tamper-scan-'));
   await mkdir(join(root, 'tests'));
   await mkdir(join(root, 'build'));
+  await mkdir(join(root, 'src'));
+  await writeFile(join(root, 'src/Button.cy.tsx'), 'it("button", f);');
   await gitExec(['init', '-b', 'main'], { cwd: root });
   await gitExec(['config', 'user.email', 'test@example.com'], { cwd: root });
   await gitExec(['config', 'user.name', 'Test'], { cwd: root });
@@ -33,6 +35,7 @@ beforeAll(async () => {
   );
   await writeFile(join(root, 'build/a.test.ts'), 'test.skip("a", () => {});');
   await writeFile(join(root, 'AGENTS.md'), 'new rules');
+  await writeFile(join(root, 'src/Button.cy.tsx'), 'it.only("button", f); cy.wait(100);');
   await writeFile(join(root, 'vite.config.ts'), 'export default { test: { retry: 3 } };');
   await writeFile(join(root, 'tests/.env.test'), randomBytes(24).toString('hex'));
   await symlink('/etc/passwd', join(root, 'tests/link.test.ts'));
@@ -130,5 +133,30 @@ it('D5 the batch shares the total deadline with earlier git reads', async () => 
   } finally {
     runner.mockRestore();
     clock.mockRestore();
+  }
+});
+
+it('R6 captures and scans Cypress focus, wait and deletion outside test directories', async () => {
+  const image = await captureTestImage(root, '');
+  expect(image.files).toContainEqual(
+    expect.objectContaining({ path: 'src/Button.cy.tsx', status: 'available' }),
+  );
+  const result = await scanCheckTamper(root, fork, image);
+  expect(result.flags.filter((f) => f.file === 'src/Button.cy.tsx')).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ class: 'skip-focus' }),
+      expect.objectContaining({ class: 'fixed-wait' }),
+    ]),
+  );
+  const copy = await mkdtemp(join(tmpdir(), 'tamper-cypress-'));
+  try {
+    await cp(root, copy, { recursive: true });
+    await rm(join(copy, 'src/Button.cy.tsx'));
+    const deleted = await scanCheckTamper(copy, fork, await captureTestImage(copy, ''));
+    expect(deleted.flags).toContainEqual(
+      expect.objectContaining({ file: 'src/Button.cy.tsx', class: 'deleted-test' }),
+    );
+  } finally {
+    await rm(copy, { recursive: true, force: true });
   }
 });
