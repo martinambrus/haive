@@ -198,7 +198,7 @@ describe('Claude v1 projection', () => {
       { permissions: { deny: ['Write(.claude/settings.json)'] } },
     );
     expect(p.env).toEqual({ OK: value });
-    expect(p.model).toBeUndefined();
+    expect(p).not.toHaveProperty('model');
     expect(p.permissions).toEqual({
       allow: ['Read'],
       deny: ['Bash', 'Write(.claude/settings.json)'],
@@ -377,7 +377,7 @@ it('reports a distinct grant-capacity error before writing a decision', async ()
     ),
   ).rejects.toMatchObject({ name: 'ToolingGrantLimitError', maxGrants: 1 });
   expect(fake.rows(schema.auditEvents)).toHaveLength(0);
-  expect(fake.rows(schema.repositories)[0]!.projectToolingConsent.generation).toBe(generation);
+  expect(fake.rows(schema.repositories)[0]!.projectToolingConsent).toMatchObject({ generation });
 });
 
 it('redacts permission entries independently without hiding later allow, ask or deny entries', () => {
