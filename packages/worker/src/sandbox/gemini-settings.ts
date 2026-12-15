@@ -1,6 +1,21 @@
 import { buildGeminiSettingsJson } from '@haive/shared';
+import { safeErrorDetails } from '@haive/shared/logger';
 import { defaultDockerRunner, type DockerVolumeMount } from './docker-runner.js';
 import { SANDBOX_USER_HOME } from './sandbox-identity.js';
+
+/** Image/helper and owned-file failures need worker repair, not repository edits. */
+export class GeminiSettingsPreparationError extends Error {
+  readonly code = 'GEMINI_PROJECT_SETTINGS_FAILED';
+  readonly kind = 'system policy preparation failure';
+  constructor(cause: unknown) {
+    super(
+      'Gemini project settings protection refused dispatch: system policy preparation failure. ' +
+        'Ask an administrator to check worker Docker access, execution image settings and root ownership permissions, then Retry.',
+      { cause: safeErrorDetails(cause) },
+    );
+    this.name = 'GeminiSettingsPreparationError';
+  }
+}
 
 /** Runs without a repository or network. Read the actual execution image's system settings,
  * then drop privileges before merging Haive's hook into the existing user settings. Never

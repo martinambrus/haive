@@ -8,7 +8,10 @@ import type { DockerVolumeMount } from '../../sandbox/docker-runner.js';
 import type { SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
 import { SANDBOX_CORE_IMAGE } from '../../sandbox/image-composer.js';
 import { imageRunsRtkHook } from '../../sandbox/task-auth-volume.js';
-import { prepareGeminiSettings } from '../../sandbox/gemini-settings.js';
+import {
+  prepareGeminiSettings,
+  GeminiSettingsPreparationError,
+} from '../../sandbox/gemini-settings.js';
 import { probeProjectSettings, type ProjectSettingsRefusal } from './project-settings.js';
 import { log } from './_shared.js';
 
@@ -42,6 +45,7 @@ export async function protectGeminiProjectSettings(
   spec: CliCommandSpec,
   image: string | null,
   authMounts: DockerVolumeMount[],
+  invocationId: string | null = null,
 ): Promise<{ env: Record<string, string>; files: SandboxExtraFile[] }> {
   const unchanged = { env: spec.env, files: [] };
   if (
@@ -70,13 +74,18 @@ export async function protectGeminiProjectSettings(
       (kind, cause) => new GeminiProjectSettingsError(kind, cause),
     );
     const executionImage = image ?? process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE;
-    const rtk = probe.rtkEnabled && (await imageRunsRtkHook(executionImage, 'gemini'));
-    const content = await prepareGeminiSettings(
-      executionImage,
-      spec.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH,
-      authMounts,
-      rtk,
-    );
+    let content: string;
+    try {
+      const rtk = probe.rtkEnabled && (await imageRunsRtkHook(executionImage, 'gemini'));
+      content = await prepareGeminiSettings(
+        executionImage,
+        spec.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH,
+        authMounts,
+        rtk,
+      );
+    } catch (cause) {
+      throw new GeminiSettingsPreparationError(cause);
+    }
     return {
       env: { ...spec.env, GEMINI_CLI_SYSTEM_SETTINGS_PATH: GEMINI_OWNED_SETTINGS_PATH },
       files: [
@@ -90,14 +99,14 @@ export async function protectGeminiProjectSettings(
     };
   } catch (cause) {
     const error =
-      cause instanceof GeminiProjectSettingsError
+      cause instanceof GeminiProjectSettingsError || cause instanceof GeminiSettingsPreparationError
         ? cause
         : new GeminiProjectSettingsError(
             isPathContainmentError(cause, 'link') ? 'link' : 'lookup failure',
             cause,
           );
     log.warn(
-      { taskId, kind: error.kind, cause: error.cause },
+      { taskId, invocationId, kind: error.kind, cause: error.cause },
       'Gemini project settings protection refused dispatch',
     );
     throw error;

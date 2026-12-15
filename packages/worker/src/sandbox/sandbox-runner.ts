@@ -24,6 +24,7 @@ import { ensureSandboxCoreImage } from './sandbox-core-image.js';
 import { OLLAMA_THINKING_PROXY_HOST } from '../cli-adapters/ollama-thinking-proxy.js';
 import { OPENROUTER_COMPAT_PROXY_HOST } from '../cli-adapters/openrouter-proxy.js';
 import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
+import { GeminiSettingsPreparationError } from './gemini-settings.js';
 import { resolveRunnerCaps } from './runtime-caps.js';
 
 export { SANDBOX_GID, SANDBOX_UID, SANDBOX_USER_HOME } from './sandbox-identity.js';
@@ -306,17 +307,32 @@ export async function runInSandbox(
         const efId = randomUUID();
         const efDir = join(workerRoot, efId);
         const efHostPath = join(efDir, `extra-${i}`);
-        await mkdir(efDir, { recursive: true });
         extraFileDirs.push(efDir);
-        const handle = await open(efHostPath, 'wx');
         try {
-          await handle.writeFile(ef.content, 'utf8');
-          if (ef.rootOwned) {
-            await handle.chown(0, 0);
-            await handle.chmod(0o444);
+          await mkdir(efDir, { recursive: true });
+          const handle = await open(efHostPath, 'wx');
+          try {
+            await handle.writeFile(ef.content, 'utf8');
+            if (ef.rootOwned) {
+              await handle.chown(0, 0);
+              await handle.chmod(0o444);
+            }
+          } finally {
+            await handle.close();
           }
-        } finally {
-          await handle.close();
+        } catch (cause) {
+          if (!ef.rootOwned) throw cause;
+          const error = new GeminiSettingsPreparationError(cause);
+          log.warn(
+            {
+              taskId: options.taskId,
+              invocationId: options.invocationId,
+              kind: error.kind,
+              cause: error.cause,
+            },
+            'Gemini system policy preparation refused dispatch',
+          );
+          throw error;
         }
         mounts.push({
           source: volumeName,

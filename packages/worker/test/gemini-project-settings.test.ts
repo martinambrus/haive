@@ -24,6 +24,7 @@ vi.mock('../src/sandbox/task-auth-volume.js', () => ({ imageRunsRtkHook: stubs.r
 import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
 import { NPM_CACHE_ENV, NPM_CACHE_SEED_PRELUDE, npmCacheMount } from '../src/sandbox/npm-cache.js';
 import { createSandboxSpawner } from '../src/queues/cli-exec/exec-core.js';
+import { log } from '../src/queues/cli-exec/_shared.js';
 
 let root: string;
 let enabled: boolean;
@@ -37,7 +38,7 @@ const provider = {
   authMode: 'api_key',
 } as CliProviderRecord;
 const spec = () => new GeminiAdapter().buildCliInvocation(provider, 'hello', {});
-const spawn = (cwd = '/haive/workdir', input = spec()) =>
+const spawn = (cwd = '/haive/workdir', input = spec(), invocationId: string | null = null) =>
   createSandboxSpawner(
     null,
     process.env.HAIVE_GEMINI_EVIDENCE_IMAGE ?? null,
@@ -48,6 +49,7 @@ const spawn = (cwd = '/haive/workdir', input = spec()) =>
     [],
     [{ source: authSource, target: '/home/node/.gemini', kind: 'auth' }],
     'task',
+    invocationId,
   )(input);
 const policyPath = '/haive/gemini-policy/settings.json';
 
@@ -257,11 +259,39 @@ it('switch off reproduces the original spawn byte for byte and avoids every look
   ]);
   expect(sent.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH).toBeUndefined();
 });
-it('fails closed when system settings preparation fails', async () => {
-  stubs.prepare.mockResolvedValue({ exitCode: 1, stdout: '', stderr: 'private value' });
-  await expect(spawn()).rejects.toMatchObject({ name: 'GeminiProjectSettingsError' });
-  expect(stubs.run).not.toHaveBeenCalled();
-});
+it.each(['docker unavailable', 'helper failure', 'invalid policy'])(
+  'reports %s as a system policy preparation failure with invocation identity',
+  async (failure) => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
+    if (failure === 'docker unavailable')
+      stubs.prepare.mockRejectedValue(
+        Object.assign(new Error('private value'), { code: 'ENOENT' }),
+      );
+    else
+      stubs.prepare.mockResolvedValue({
+        exitCode: failure === 'helper failure' ? 1 : 0,
+        stdout: '{}',
+        stderr: 'private value',
+      });
+    const error = await spawn(undefined, spec(), 'invocation').catch((cause: unknown) => cause);
+    expect(error).toMatchObject({
+      name: 'GeminiSettingsPreparationError',
+      code: 'GEMINI_PROJECT_SETTINGS_FAILED',
+      kind: 'system policy preparation failure',
+    });
+    expect(String(error)).not.toMatch(/lookup failure|Repair the workspace|private value/);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: 'task',
+        invocationId: 'invocation',
+        kind: 'system policy preparation failure',
+      }),
+      'Gemini project settings protection refused dispatch',
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private value');
+    expect(stubs.run).not.toHaveBeenCalled();
+  },
+);
 it('leaves other adapters and repository-free probes unchanged', async () => {
   await spawn(undefined, { command: 'agy', args: ['--print'], env: {} });
   expect(stubs.prepare).not.toHaveBeenCalled();

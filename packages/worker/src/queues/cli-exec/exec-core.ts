@@ -1751,6 +1751,7 @@ export function createSandboxSpawner(
       spec,
       executionImage,
       authMounts,
+      invocationId,
     );
     const finalArgs = policy.args;
     await onPreparedSpec?.({ ...spec, args: finalArgs, env: geminiPolicy.env });

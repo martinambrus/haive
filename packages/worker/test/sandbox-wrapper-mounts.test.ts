@@ -1,7 +1,8 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import * as fsPromises from 'node:fs/promises';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildMountArgs,
   type DockerRunner,
@@ -9,6 +10,10 @@ import {
   type DockerVolumeMount,
 } from '../src/sandbox/docker-runner.js';
 import { runInSandbox, type SandboxRunSpec } from '../src/sandbox/sandbox-runner.js';
+
+vi.mock('node:fs/promises', async (original) => ({
+  ...(await original<typeof import('node:fs/promises')>()),
+}));
 
 const VOLUME = 'haive_wrappers_mounts_test';
 const SANDBOX_ROOT = '/haive/wrappers';
@@ -24,7 +29,10 @@ let root: string;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'haive-wrapper-mounts-'));
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  vi.restoreAllMocks();
+  rmSync(root, { recursive: true, force: true });
+});
 
 /** A runner that hands what docker would be given to `inspect`, while the run's files are still on disk. */
 const recording = (inspect: (opts: DockerRunOpts) => void): DockerRunner =>
@@ -124,9 +132,49 @@ describe('the wrappers volume in a sandbox', () => {
     );
     if (process.getuid!() === 0) await result;
     else {
-      await expect(result).rejects.toMatchObject({ code: 'EPERM' });
+      await expect(result).rejects.toMatchObject({
+        name: 'GeminiSettingsPreparationError',
+        kind: 'system policy preparation failure',
+        cause: { code: 'EPERM' },
+      });
       expect(started).toBe(false);
     }
+  });
+
+  it('classifies a system-policy chown failure and refuses launch on every worker uid', async () => {
+    const originalOpen = fsPromises.open;
+    vi.spyOn(fsPromises, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await originalOpen(...args);
+      vi.spyOn(handle, 'chown').mockRejectedValue(
+        Object.assign(new Error('private value'), { code: 'EPERM' }),
+      );
+      return handle;
+    });
+    const started = vi.fn();
+    await expect(
+      runInSandbox(
+        {
+          command: 'gemini',
+          args: [],
+          extraFiles: [
+            { containerPath: '/haive/gemini-policy/settings.json', content: '{}', rootOwned: true },
+          ],
+        },
+        {
+          image: 'test-image',
+          docker: recording(started),
+          wrapperVolumeName: VOLUME,
+          wrapperWorkerPath: root,
+          taskId: 'task',
+          invocationId: 'invocation',
+        },
+      ),
+    ).rejects.toMatchObject({
+      name: 'GeminiSettingsPreparationError',
+      kind: 'system policy preparation failure',
+      cause: { code: 'EPERM' },
+    });
+    expect(started).not.toHaveBeenCalled();
   });
 
   it('[S1] is never mounted whole', async () => {

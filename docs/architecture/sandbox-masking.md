@@ -173,7 +173,10 @@ by group/other refuses preparation. Haive already writes `experimental.enableAge
 `skills.disabled=["skill-creator","antigravity-support"]` there in install codegen: all survive
 the merge. The separate system-defaults layer is unchanged. The returned owned file is placed
 outside repository/auth mounts at `/haive/gemini-policy/settings.json`, explicitly chowned to
-root, mode 0444, and mounted read-only. Ownership failure refuses launch. The final environment
+root, mode 0444, and mounted read-only. Helper, image-policy and owned-file/chown failures
+refuse launch as `GeminiSettingsPreparationError`, kind `system policy preparation failure`,
+with worker/image/ownership repair guidance rather than workspace repair. Their warning includes
+task and invocation ids and only sanitized cause class/code. The final environment
 selects it with `GEMINI_CLI_SYSTEM_SETTINGS_PATH`.
 
 Haive's **only** project `.gemini/settings.json` template key is
