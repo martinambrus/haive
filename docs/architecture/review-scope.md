@@ -263,12 +263,13 @@ name the candidates, filtered to test-evidence paths (`isTestEvidencePath`). The
 read by one `ls-tree` with literal pathspecs and one batched `cat-file`; the working side is P6's
 held-descriptor image. Limits: 1,000 candidate paths, 16 MiB of bytes, 100 flags per pass and one
 20 s deadline for the whole scan. A deadline, a git failure or an unreadable input reads as
-`unknown` with a reason, never as clean. A denied (secret), non-regular or oversize path counts as
-unavailable and keeps only the deletion and check-definition flags, which git proves without bytes.
+`unknown` with a reason, never as clean. A denied (secret), non-regular or oversize path, and text that is not valid
+UTF-8 or holds a NUL byte (a UTF-16 file, for one), counts as unavailable and keeps only the deletion and check-definition flags, which git proves without bytes.
 
 Flags carry class, API, file and line: skip and focus markers, fixed waits, added or raised
 retries, deleted test files (git `D` status only; a rename is a delete plus an add), a static net
-drop in test declarations, lowered coverage thresholds, and edits to check-defining files (CI,
+drop in test declarations, lowered or removed coverage thresholds (embedded ones in `package.json`
+and `vite.config.*` too; a removed threshold carries no line, one moved unchanged does not flag), and edits to check-defining files (CI,
 test, lint and coverage configs, test and lint scripts, personas, AGENTS.md / CLAUDE.md, skills).
 APIs live in one named table per framework (Jest, Vitest, Mocha, Playwright, Cypress, PHPUnit,
 pytest, unittest, Go, RSpec, JUnit, .NET), keyed on API names; messages are never matched.
@@ -279,7 +280,8 @@ read only in runner config and setup files, `vite.config.*` included, so a test 
 an application's own retry option does not flag; call-style APIs (`jest.retryTimes`,
 `vi.retryTimes`, Mocha `this.retries`) are read in every JavaScript test source too. A
 `vite.config.*` is test evidence (captured and scanned) but not a check-defining file, so a plugin
-edit does not flag. P6's own row, notice, counters and patch budget see the legacy test-evidence
+edit does not flag. Every source test the classifier knows, Cypress `*.cy.*` files included, is test
+evidence as well. P6's own row, notice, counters and patch budget see the legacy test-evidence
 paths only (`isLegacyTestEvidencePath`).
 
 One `verification.check_tamper` event per task (a deterministic id, updated in place under a
