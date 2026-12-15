@@ -21,6 +21,7 @@ export const TOOLING_LIMITS = {
   dotenvBytes: 16_384,
   dotenvLineBytes: 4096,
   dotenvWhitespace: 64,
+  endpointChars: 2048,
   cwdDepth: 32,
   depth: 64,
   hooks: 256,
@@ -510,6 +511,7 @@ function geminiDotenv(inputs: ToolingInput[], limits: ToolingLimits) {
       dotenvValues.set(input, cached);
     }
     const values = cached.values;
+    if ((values.GOOGLE_GEMINI_BASE_URL?.length ?? 0) > limits.endpointChars) fail('bounds');
     entries += Object.keys(values).length;
     if (entries > limits.entries) fail('bounds');
     return { ...input, values };

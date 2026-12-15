@@ -63,3 +63,12 @@ it('pins the measured production limits', () => {
     dotenvWhitespace: 64,
   });
 });
+it('bounds endpoint values at 2048 characters', () => {
+  expect(
+    core.projectGeminiSettings(source('GOOGLE_GEMINI_BASE_URL=' + 'x'.repeat(2048))).env
+      ?.GOOGLE_GEMINI_BASE_URL,
+  ).toHaveLength(2048);
+  expect(() =>
+    core.projectGeminiSettings(source('GOOGLE_GEMINI_BASE_URL=' + 'x'.repeat(2049))),
+  ).toThrow(expect.objectContaining({ reason: 'bounds' }));
+});
