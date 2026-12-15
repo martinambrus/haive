@@ -172,7 +172,7 @@ describe('auto-compact percentage provider writes', () => {
         await send('POST', '/', {
           name,
           label: 'Wrong unit',
-          authMode: 'subscription',
+          authMode: name === 'gemini' ? 'api_key' : 'subscription',
           autoCompactPercent: 80,
         }),
       ]) {
