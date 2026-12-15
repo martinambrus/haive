@@ -1,5 +1,9 @@
 import { Hash } from 'node:crypto';
-import { isTestEvidencePath } from './_test-paths.js';
+import {
+  isCheckDefinitionPath,
+  isLegacyTestEvidencePath,
+  isTestEvidencePath,
+} from './_test-paths.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   scanCheckFile,
@@ -561,3 +565,27 @@ it.each(['scripts/retry.ts', '.gitlab-ci.yml', 'Makefile', 'tests/a.py'])(
 it('R3 Vite runner config enters the on-mode evidence classifier', () => {
   expect(isTestEvidencePath('vite.config.ts')).toBe(true);
 });
+
+it.each(['vite.config.ts', 'vite.config.mjs', 'app/vite.config.mts'])(
+  'R4 Vite plugin edits are evidence without a check-definition flag: %s',
+  (file) => {
+    expect(isTestEvidencePath(file)).toBe(true);
+    expect(isLegacyTestEvidencePath(file)).toBe(false);
+    expect(isCheckDefinitionPath(file)).toBe(false);
+    expect(
+      scanCheckFile(
+        file,
+        'export default { plugins: [] };',
+        'export default { plugins: [react()] };',
+      ),
+    ).toEqual([]);
+    expect(
+      scanCheckFile(
+        file,
+        'export default { test: { retry: 1 } };',
+        'export default { test: { retry: 3 } };',
+      ),
+    ).toMatchObject([{ file, class: 'retries', setting: '3' }]);
+    expect(scanCheckFile(file, 'test: { retry: 1 }', 'test: { retry: 3 }')).toHaveLength(1);
+  },
+);

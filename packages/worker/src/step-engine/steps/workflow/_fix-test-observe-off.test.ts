@@ -60,6 +60,7 @@ it('D8 observe off excludes added check-definition classes from capture', async 
   try {
     await writeFile(join(root, 'AGENTS.md'), 'rules');
     await writeFile(join(root, 'jest.setup.ts'), 'jest.retryTimes(3)');
+    await writeFile(join(root, 'vite.config.ts'), 'export default { test: { retry: 3 } };');
     await writeFile(join(root, 'a.test.ts'), 'test("a", f)');
     expect((await captureTestImage(root, '')).files?.map((f) => f.path)).toEqual(['a.test.ts']);
   } finally {

@@ -43,6 +43,13 @@ afterAll(async () => {
 it('host scan covers committed DAG change, untracked first-pass work and rename endpoints, refusing secret/link bytes', async () => {
   const image = await captureTestImage(root, '');
   const result = await scanCheckTamper(root, fork, image);
+  expect(image.files).toContainEqual(
+    expect.objectContaining({ path: 'vite.config.ts', status: 'available' }),
+  );
+  expect(result.flags.filter((f) => f.file === 'vite.config.ts')).toMatchObject([
+    { class: 'retries', setting: '3' },
+  ]);
+  expect(result.flags.filter((f) => f.file === 'vite.config.ts')).toHaveLength(1);
   expect(result).toMatchObject({ state: 'scanned', forkPoint: fork, unavailable: 3 });
   expect(result.flags).toEqual(
     expect.arrayContaining([

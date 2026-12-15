@@ -15,7 +15,13 @@ import {
   loadFixTestRecords,
   fixTestManifestReference,
 } from './_fix-test-store.js';
-import { compareTestImages, type TestImage, type TestFile } from './_fix-test-edits.js';
+import {
+  compareTestImages,
+  fixTestEditsRow,
+  fixTestReviewNotice,
+  type TestImage,
+  type TestFile,
+} from './_fix-test-edits.js';
 import {
   secretMaskPolicy,
   secretMaskDeniesPath,
@@ -206,6 +212,7 @@ describe('R3 P6 loads discard wider images before measurement and patch budgets'
       try {
         const hidden: TestFile[] = [
           { path: 'AGENTS.md', status: 'refused' as const, size: 0, mode: 420 },
+          { path: 'vite.config.ts', status: 'available', hash: 'hidden-old', size: 1, mode: 420 },
           {
             path: 'tsconfig.json',
             status: 'content withheld' as const,
@@ -225,7 +232,7 @@ describe('R3 P6 loads discard wider images before measurement and patch budgets'
         const b: TestImage = {
           ...after,
           files: hidden
-            .map((f) => (f.path === 'eslint.config.js' ? { ...f, hash: 'hidden-new' } : f))
+            .map((f) => (f.hash === 'hidden-old' ? { ...f, hash: 'hidden-new' } : f))
             .concat(after.files!),
         };
         const blobs = [
@@ -249,6 +256,8 @@ describe('R3 P6 loads discard wider images before measurement and patch budgets'
           'task',
         );
         expect(actual).toEqual(expected);
+        expect(fixTestEditsRow(actual)).toEqual(fixTestEditsRow(expected));
+        expect(fixTestReviewNotice(actual)).toEqual(fixTestReviewNotice(expected));
         expect(actual[0]).toMatchObject({ couldNotMeasure: 0, contentUnknown: 0 });
         expect(actual[0]!.changes[0]!.patch).toContain('+after');
       } finally {

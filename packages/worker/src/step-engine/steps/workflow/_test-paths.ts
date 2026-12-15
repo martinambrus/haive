@@ -31,7 +31,7 @@ export const isCheckDefinitionPath = (path: string): boolean =>
     path,
   ) ||
   /(^|\/)\.(?:claude|agents|codex|gemini|opencode)\/(?:agents|skills)\//.test(path) ||
-  /(^|\/)(?:(?:jest|vitest|vite|playwright|cypress|karma|mocha|ava|eslint|stylelint|nyc|coverage)\.config\.[^/]+|\.(?:eslintrc|stylelintrc|nycrc|coveragerc|mocharc)[^/]*|phpunit\.xml(?:\.dist)?|phpcs\.xml(?:\.dist)?|phpstan\.neon(?:\.dist)?|pytest\.ini|tox\.ini|conftest\.py|pyproject\.toml|setup\.cfg|testng\.xml|pom\.xml|build\.gradle[^/]*)$/i.test(
+  /(^|\/)(?:(?:jest|vitest|playwright|cypress|karma|mocha|ava|eslint|stylelint|nyc|coverage)\.config\.[^/]+|\.(?:eslintrc|stylelintrc|nycrc|coveragerc|mocharc)[^/]*|phpunit\.xml(?:\.dist)?|phpcs\.xml(?:\.dist)?|phpstan\.neon(?:\.dist)?|pytest\.ini|tox\.ini|conftest\.py|pyproject\.toml|setup\.cfg|testng\.xml|pom\.xml|build\.gradle[^/]*)$/i.test(
     path,
   );
 
@@ -39,4 +39,5 @@ export const isCheckDefinitionPath = (path: string): boolean =>
 export const isTestEvidencePath = (path: string): boolean =>
   isLegacyTestEvidencePath(path) ||
   isCheckDefinitionPath(path) ||
-  /(^|\/)(?:jest|vitest)\.setup\.[^/]+$/.test(path);
+  /(^|\/)(?:jest|vitest)\.setup\.[^/]+$/.test(path) ||
+  /(^|\/)vite\.config\.[^/]+$/i.test(path);
