@@ -37,7 +37,7 @@ function resolveBuildArgs(): Record<string, string> {
 /** The label a build of SANDBOX_CORE_IMAGE stamps with `sandboxCoreIdentity()`. */
 export const CORE_IDENTITY_LABEL = 'haive.core-identity';
 
-/** What SANDBOX_CORE_IMAGE is built from: every file of its build context, by relative path,
+/** What SANDBOX_CORE_IMAGE is built from: core files of its build context, by relative path,
  *  and the build args an operator pinned. A build stamps it on the image (CORE_IDENTITY_LABEL)
  *  and every per-CLI Dockerfile carries it (image-cache.ts), so a changed definition, a release
  *  moving a pin or an edited Dockerfile, rebuilds the base and moves the per-CLI tags built on
@@ -48,6 +48,9 @@ export function sandboxCoreIdentity(): string {
   const files = readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)))
+    // These worker-shipped assets belong only to the optional composed Serena layer.
+    // Keep them available for COPY without invalidating the core or per-provider images.
+    .filter((rel) => !rel.startsWith('serena-') && rel !== 'install-serena-mcp.sh')
     .sort();
   const hash = createHash('sha256');
   for (const rel of files) {

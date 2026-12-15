@@ -1410,8 +1410,10 @@ both Python locks and five JSON configuration files, so any of them changes the 
 The composed build copies these application-owned assets through `writeSerenaMcpContext`; the two
 new path-based filesystem calls read trusted image assets and copy them into the worker's own
 temporary build directory, never a repository. `fs-ratchet.json` records those two calls. The core
-identity still hashes the entire sandbox-image context, so adding/changing these files also
-invalidates that identity, although the core Dockerfile does not install Serena.
+identity excludes root-level `serena-*` assets and `install-serena-mcp.sh`: additions and bumps
+change only eligible composed images. The worker Dockerfile still copies the whole context,
+so these files remain available for runtime composition. Core files and pinned build args
+still change the core identity and per-provider tags.
 
 Pins and fixed image paths:
 

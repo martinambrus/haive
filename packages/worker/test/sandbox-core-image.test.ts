@@ -182,6 +182,43 @@ describe('sandboxCoreIdentity', () => {
     }
   });
 
+  it('isolates optional Serena assets from the core and every provider tag', async () => {
+    const { cliProviderNameSchema } = await import('@haive/shared');
+    const { resolveImageTag } = await import('../src/sandbox/image-cache.js');
+    const dir = await mkdtemp(join(tmpdir(), 'core-serena-'));
+    try {
+      process.env.SANDBOX_CORE_CONTEXT = dir;
+      await writeFile(join(dir, 'Dockerfile'), 'FROM scratch\n');
+      const identity = sandboxCoreIdentity();
+      const tags = () =>
+        cliProviderNameSchema.options.map((name) =>
+          resolveImageTag({
+            name,
+            cliVersion: '1.2.3',
+            providerId: 'fixture',
+            sandboxDockerfileExtra: null,
+          }),
+        );
+      const before = tags();
+      for (const name of [
+        'serena-config.json',
+        'serena-mcp-requirements.txt',
+        'install-serena-mcp.sh',
+      ])
+        await writeFile(join(dir, name), 'first');
+      expect(sandboxCoreIdentity()).toBe(identity);
+      expect(tags()).toEqual(before);
+      await writeFile(join(dir, 'serena-config.json'), 'edited');
+      expect(sandboxCoreIdentity()).toBe(identity);
+      expect(tags()).toEqual(before);
+      await writeFile(join(dir, 'Dockerfile'), 'FROM real-core-change\n');
+      expect(sandboxCoreIdentity()).not.toBe(identity);
+      expect(tags()).not.toEqual(before);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   // Compose hands the worker both rtk variables, empty when the operator pinned nothing, so an
   // empty one must build, and stamp, exactly what an unset one does.
   it('reads an empty rtk variable as unpinned, as compose passes it then', async () => {
