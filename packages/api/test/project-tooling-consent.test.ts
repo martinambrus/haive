@@ -1,0 +1,267 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+const h = vi.hoisted(() => ({
+  db: undefined as any,
+  user: null as string | null,
+  decide: vi.fn(),
+}));
+vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
+vi.mock('../src/middleware/auth.js', () => ({
+  requireAuth: async (c: any, next: any) => {
+    if (!h.user) return c.json({ error: 'Unauthenticated' }, 401);
+    c.set('userId', h.user);
+    c.set('userRole', 'admin');
+    await next();
+  },
+}));
+vi.mock('@haive/shared/project-tooling', async (original) => ({
+  ...(await original<any>()),
+  commitToolingDecision: h.decide,
+}));
+import { Hono } from 'hono';
+import { eq } from 'drizzle-orm';
+import { schema } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
+import { configService } from '@haive/shared';
+import { projectToolingRoutes } from '../src/routes/project-tooling-consent.js';
+import { errorHandler } from '../src/middleware/error-handler.js';
+import type { AppEnv } from '../src/context.js';
+let root: string;
+let repoId: string;
+let owner: string;
+let secret: string;
+let fake: ReturnType<typeof createFakeDb>;
+const app = new Hono<AppEnv>().route('/', projectToolingRoutes);
+app.onError(errorHandler);
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'tooling-route-'));
+  await mkdir(join(root, '.claude'));
+  secret = randomBytes(16).toString('hex');
+  repoId = randomUUID();
+  owner = randomUUID();
+  h.user = owner;
+  fake = createFakeDb({
+    repositories: schema.repositories,
+    tasks: schema.tasks,
+    taskEvents: schema.taskEvents,
+  });
+  fake.insert(schema.repositories, {
+    id: repoId,
+    userId: owner,
+    name: 'review',
+    status: 'ready',
+    storagePath: root,
+  });
+  h.db = fake.db;
+  vi.spyOn(configService, 'getEncryptionKey').mockResolvedValue(randomBytes(32).toString('hex'));
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+  h.decide.mockReset();
+  h.decide.mockResolvedValue({ generation: randomUUID() });
+  await writeFile(
+    join(root, '.claude/settings.json'),
+    JSON.stringify({
+      hooks: {
+        SessionStart: [{ hooks: [{ type: 'command', command: 'echo marker ` <img src=x>' }] }],
+      },
+      env: { EXAMPLE: secret, PATH: secret },
+      permissions: { allow: ['Read'] },
+      model: 'inactive',
+    }),
+  );
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await rm(root, { recursive: true, force: true });
+});
+const get = (extra = '') =>
+  app.request(`/${repoId}/tooling-consent?family=claude&context=root${extra}`);
+const post = (body: unknown, origin?: string) =>
+  app.request(`/${repoId}/tooling-consent`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(origin ? { Origin: origin } : {}) },
+    body: JSON.stringify(body),
+  });
+it('passive no-store preview returns a form, unchecked acknowledgement, env keys only and no writes', async () => {
+  const before = JSON.stringify(fake.rows(schema.repositories));
+  const res = await get();
+  expect(res.status).toBe(200);
+  expect(res.headers.get('cache-control')).toBe('no-store');
+  const text = await res.text();
+  const body = JSON.parse(text);
+  expect(text).not.toContain(secret);
+  expect(text).toContain('EXAMPLE');
+  expect(body.form.fields).toContainEqual(
+    expect.objectContaining({ id: 'acknowledge', default: false }),
+  );
+  expect(body.previewToken).toBeTypeOf('string');
+  expect(JSON.stringify(fake.rows(schema.repositories))).toBe(before);
+  expect(h.decide).not.toHaveBeenCalled();
+});
+it('requires owner, including for admin users; anonymous and foreign owners cannot read or decide', async () => {
+  for (const actor of [null, randomUUID()]) {
+    h.user = actor;
+    for (const request of [
+      get,
+      () =>
+        post({
+          action: 'revoke',
+          family: 'claude',
+          cwdRel: '.',
+          loaderContract: 'test',
+          expectedGeneration: null,
+        }),
+      () => app.request(`/${repoId}/tooling-consent/hooks?previewToken=x`),
+    ]) {
+      expect((await request()).status).toBe(actor ? 404 : 401);
+    }
+  }
+  expect(h.decide).not.toHaveBeenCalled();
+});
+it('refuses Gemini, mixed bodies, missing acknowledgement and foreign Origin', async () => {
+  expect((await app.request(`/${repoId}/tooling-consent?family=gemini&context=root`)).status).toBe(
+    409,
+  );
+  const body = (await (await get()).json()) as any;
+  for (const data of [
+    { action: 'approve', previewToken: body.previewToken, acknowledge: false },
+    { action: 'approve', previewToken: body.previewToken, acknowledge: true, family: 'claude' },
+  ])
+    expect((await post(data)).status).toBe(400);
+  expect(
+    (
+      await post(
+        { action: 'approve', previewToken: body.previewToken, acknowledge: true },
+        'http://foreign.test',
+      )
+    ).status,
+  ).toBe(403);
+  expect(h.decide).not.toHaveBeenCalled();
+});
+it('approves only the re-captured preview; changed bytes return 409 before CAS', async () => {
+  const preview = (await (await get()).json()) as any;
+  expect(
+    (await post({ action: 'approve', previewToken: preview.previewToken, acknowledge: true }))
+      .status,
+  ).toBe(200);
+  expect(h.decide).toHaveBeenCalledOnce();
+  h.decide.mockClear();
+  await writeFile(join(root, '.claude/settings.json'), '{}');
+  expect(
+    (await post({ action: 'approve', previewToken: preview.previewToken, acknowledge: true }))
+      .status,
+  ).toBe(409);
+  expect(h.decide).not.toHaveBeenCalled();
+});
+it('reveals only hook text, tied to the preview and no-store; revoke reads no checkout', async () => {
+  const preview = (await (await get()).json()) as any;
+  const reveal = await app.request(
+    `/${repoId}/tooling-consent/hooks?previewToken=${encodeURIComponent(preview.previewToken)}`,
+  );
+  expect(reveal.status).toBe(200);
+  expect(reveal.headers.get('cache-control')).toBe('no-store');
+  const text = await reveal.text();
+  expect(text).toContain('echo marker');
+  expect(text).not.toContain(secret);
+  await rm(root, { recursive: true, force: true });
+  await fake.db
+    .update(schema.repositories)
+    .set({ status: 'error' })
+    .where(eq(schema.repositories.id, repoId));
+  expect(
+    (
+      await post({
+        action: 'revoke',
+        family: 'claude',
+        cwdRel: '.',
+        loaderContract: preview.loaderContract,
+        expectedGeneration: null,
+      })
+    ).status,
+  ).toBe(200);
+});
+
+it('event contexts read only their validated owner worktree/cwd and never fall back to root', async () => {
+  const taskId = randomUUID(),
+    eventId = randomUUID();
+  const { CLAUDE_LOADER_CONTRACT } = await import('@haive/shared/project-tooling');
+  await mkdir(join(root, '.haive/worktrees/feature/nested/.claude'), { recursive: true });
+  await writeFile(join(root, '.haive/worktrees/feature/nested/.claude/settings.json'), '{}');
+  fake.insert(schema.tasks, {
+    id: taskId,
+    userId: owner,
+    repositoryId: repoId,
+    title: 'test',
+    type: 'workflow',
+  });
+  fake.insert(schema.taskEvents, {
+    id: eventId,
+    taskId,
+    eventType: 'repository.tooling_policy',
+    payload: {
+      family: 'claude',
+      cwdRel: 'nested',
+      contract: CLAUDE_LOADER_CONTRACT,
+      source: { treeRel: '.haive/worktrees/feature' },
+    },
+  });
+  const res = await app.request(`/${repoId}/tooling-consent?family=claude&context=${eventId}`);
+  expect(res.status).toBe(200);
+  expect(await res.json()).toMatchObject({ cwdRel: 'nested' });
+  const payload = fake.rows(schema.taskEvents)[0]!.payload;
+  await fake.db
+    .update(schema.taskEvents)
+    .set({ payload: { ...payload, reason: 'snapshot' } })
+    .where(eq(schema.taskEvents.id, eventId));
+  expect(
+    (await app.request(`/${repoId}/tooling-consent?family=claude&context=${eventId}`)).status,
+  ).toBe(409);
+  await fake.db.update(schema.taskEvents).set({ payload }).where(eq(schema.taskEvents.id, eventId));
+  await rm(join(root, '.haive/worktrees/feature'), { recursive: true, force: true });
+  const missing = await app.request(`/${repoId}/tooling-consent?family=claude&context=${eventId}`);
+  expect(await missing.json()).toMatchObject({
+    state: 'unavailable',
+    previewToken: null,
+    cwdRel: 'nested',
+  });
+  await fake.db
+    .update(schema.tasks)
+    .set({ userId: randomUUID() })
+    .where(eq(schema.tasks.id, taskId));
+  expect(
+    (await app.request(`/${repoId}/tooling-consent?family=claude&context=${eventId}`)).status,
+  ).toBe(409);
+});
+
+it('a preview token cannot survive a reset/replacement or generation change', async () => {
+  const p = (await (await get()).json()) as any;
+  await fake.db
+    .update(schema.repositories)
+    .set({ onboardingResetAt: new Date() })
+    .where(eq(schema.repositories.id, repoId));
+  expect(
+    (await post({ action: 'approve', previewToken: p.previewToken, acknowledge: true })).status,
+  ).toBe(409);
+  expect(h.decide).not.toHaveBeenCalled();
+});
+
+it('switch off is labelled unprotected even if configuration cannot be read', async () => {
+  vi.mocked(configService.getBoolean).mockResolvedValue(false);
+  await rm(root, { recursive: true, force: true });
+  const res = await get();
+  expect(res.status).toBe(200);
+  expect(await res.json()).toMatchObject({ state: 'unprotected', previewToken: null });
+});
+
+it('repository UUID spelling cannot change the fingerprint or token scope', async () => {
+  const preview = (await (
+    await app.request(`/${repoId.toUpperCase()}/tooling-consent?family=claude&context=root`)
+  ).json()) as any;
+  expect(preview.previewToken).toBeTypeOf('string');
+  expect(
+    (await post({ action: 'approve', previewToken: preview.previewToken, acknowledge: true }))
+      .status,
+  ).toBe(200);
+});

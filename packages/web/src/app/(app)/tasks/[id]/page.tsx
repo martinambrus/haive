@@ -2591,6 +2591,16 @@ export default function TaskDetailPage() {
                   {new Date(ev.createdAt).toLocaleString()}
                 </span>
               </div>
+              {ev.eventType === 'repository.tooling_policy' &&
+                task.repositoryId &&
+                ev.payload?.family === 'claude' && (
+                  <Link
+                    className="text-sm text-indigo-300 hover:underline"
+                    href={`/repos/${task.repositoryId}/tooling?toolingContext=${encodeURIComponent(ev.id)}`}
+                  >
+                    Review repository tooling for this context
+                  </Link>
+                )}
               {ev.payload && (
                 <pre className="overflow-auto rounded bg-neutral-950 p-2 text-[11px] text-neutral-400">
                   {JSON.stringify(ev.payload, null, 2)}
