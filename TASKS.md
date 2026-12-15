@@ -1259,12 +1259,6 @@ status: open, T819 PR1 landed (module #38) · kind: fnf · found: T819 PR1 revie
 5. Fix-round narrow review: the scale run times `derive` only with every unit reviewed, so the in-progress path (reads the selected unit's intent `parts` per derive, `src/db/review.ts` ~:112-128) is not timed against base; per-unit bounded and disclosed in the CHANGELOG. Fix: add an in-progress timing to `test/review-policy-scale.test.mjs`.
 6. Fix-round narrow review, cosmetic: the call form joins the refusal code and message with an em dash (`src/protocol/call-budget.ts` ~:127).
 
-### T829 · Task-page tab slot for modules; translator Translations tab
-
-status: open, approved by owner 2026-12-15 ("Build it next"); PR1 host slot merged #1446 6e145133b and deployed; PR2 translator tab open as module #39 · kind: feature · priority: P2
-
-The task page tabs (Steps, Integrations, CLIs, Editor, Terminal, Activity, Attachments; `web/src/app/(app)/tasks/[id]/page.tsx` ~:2265) are fixed in the host; the module web contract offers only pages and dashboard widgets (`web-kit/src/host.ts` ~:29-35). Add a host slot where a module contributes a tab to the task page of its own task types, then a translator tab listing that task's rendered files with Download (the module already serves `GET /m/translator/tasks/:taskId/artifacts` and the verified part downloader). Old tasks show it too, since it reads stored artifacts, not the frozen render form. Two PRs (host, module); plan first.
-
 ### T828 · FNF[ECC-P0b1] · Claude and Gemini project settings protection: leftovers after PR1-PR2 (+13)
 
 status: open (PR #1445 landed 2026-12-15) · kind: fnf · found: ECC P0b PR1 reviews 1-2 (2026-12-15) · priority: P4
@@ -3813,9 +3807,10 @@ All low unless marked.
 
 ## Done
 
+- Module task-page tabs and translator Translations tab (T829; #1446, 6e145133b; module #39, 330ef2c): a module can add a tab to the task page of its own task types; translator tasks list their rendered files with verified Download, finished tasks included. Deployed 2026-12-15; live: the owner's translator task shows the tab and downloads translation.md (3,987 B, verified), a workflow task shows no tab.
 - Translator errors-only follow-up reviews (T819 PR1; module #38, 7a59c4e): first coverage keeps all five categories; newly planned follow-ups ask only for accuracy, omission and terminology errors and acceptance refuses style proposals; module migration 0020 adds one nullable policy column. Deployed 2026-12-15, 0020 applied, worker healthy.
-- Translator downloads linked + menu entry (T826; module #37, 70d863b): the render step links the rendered Markdown/HTML downloads, and the nav has "Translations" -> /m/translator. Deployed 2026-12-15 (menu + page checked in the browser; the download link shows on the next render, live check owed then).
 - ECC P0b PR3 design: repository tooling consent (#1448, bc4570d9a): owner-only installation-local grants, keyed fingerprint over the captured bytes, Claude restores hooks, permission lists and env names the launch does not set; Gemini restores hooks and its endpoint only; PR3a (core, Claude, routes, form, audit) building, PR3b Gemini after.
+- Translator downloads linked + menu entry (T826; module #37, 70d863b): the render step links the rendered Markdown/HTML downloads, and the nav has "Translations" -> /m/translator. Deployed 2026-12-15 (menu + page checked in the browser; the download link shows on the next render, live check owed then).
 - ECC P0b PR2: Gemini project settings and dotenv cannot hook or redirect managed runs (#1447, 85981f9dd): read-only `{}` mask over an existing `.gemini/settings.json`, empty masks over every `.gemini/.env` from cwd to the mount root, a root-owned system settings file with `advanced.ignoreLocalEnv=true` (measured on 0.73.0 to stop a root `.env` redirect at the root and in a subdirectory), RTK hook carried into Haive's user settings, admin switch on by default; PR1's probe shared. Leftovers in T828.
 - T829 PR1: module task-page tab slot (#1446, 6e145133b): manifest `taskTabs`, `/modules` field under the `compiledWeb` rule, web-kit `ModuleTaskTabProps`, generated lazy registry, task-page tabs with an error boundary, Retry and Steps fallback. Deployed with `pnpm docker libs` + `pnpm docker restart web`. PR2 (translator tab) next.
 - ECC P0b PR1: Claude project settings cannot add hooks or env to managed runs (#1445, 23daed527): --setting-sources user,project + an owned --settings file (edit denies, RTK hook where the image runs it), a read-only empty mask over an existing project settings file, admin kill switch (default on). Live acceptance on a scratch repo owed; leftovers T828; PR2 (Gemini) building.
