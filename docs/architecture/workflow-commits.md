@@ -295,13 +295,16 @@ exports its pure text rules through `_credential-scan.ts`; onboarding behavior i
 Git textconv and external diff drivers are disabled, renames are read as deletion plus addition,
 and literal pathspecs keep repository names from becoming options or patterns. Both diff reads
 pass `--text`. Git numstat may still report `-` under `-diff` / `binary` attributes, so those
-records receive a forced-text patch read too; NUL-containing patches remain incomplete binary input.
+records receive a forced-text probe capped at 64 KiB (or the injected per-file limit if smaller).
+A NUL-containing or overflowing probe is disclosed as binary without spending text-file slots
+or the total patch-byte budget. A complete probe without NUL is scanned as text; zero added
+lines, including a deleted attribute-marked text file, are clean.
 Invalid UTF-8 in a path, hunk header or file marks that file unreadable and scanning continues
 with later files. Unreadable patches and exceeded limits produce INCOMPLETE with fixed reasons;
 timeouts say time limit and output overflow says byte limit (oversized for a per-file patch).
 A clean bounded scan adds no row and makes no exhaustive coverage claim.
 
-Limits (injectable for tests): 500 records that reach a patch read, 512 KiB per patch,
+Limits (injectable for tests): 500 non-binary patch candidates, 512 KiB per text patch,
 8 MiB of patches total, 2 MiB per change inventory, 100 retained candidates, and 20 seconds
 for each scan including fork-point resolution and scratch preparation for the preview.
 Index-copy listings retain the gitlink helper's repository-sized 64 MiB budget instead of the

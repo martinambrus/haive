@@ -133,19 +133,22 @@ export async function scanStagedCredentials(
       try {
         const file = decode(match[3]!);
         // Git's numstat can still say '-' under -diff attributes even with --text.
-        // Read the forced-text patch and identify true binary content by NUL bytes.
+        // Probe those records cheaply before charging the text scan's budgets.
+        const binaryStat = match[1] === '-';
         // A deletion or a mode-only edit adds no lines to scan.
         if (Number(match[1]) === 0) continue;
-        if (candidates >= limits.maxFiles) {
+        if (!binaryStat && candidates >= limits.maxFiles) {
           reason('file limit');
           break;
         }
-        if (bytes >= limits.totalBytes) {
+        if (!binaryStat && bytes >= limits.totalBytes) {
           reason('byte limit');
           break;
         }
-        const cap = Math.min(limits.perFileBytes, limits.totalBytes - bytes);
-        candidates++;
+        const cap = Math.min(
+          limits.perFileBytes,
+          binaryStat ? 64 * 1024 : limits.totalBytes - bytes,
+        );
         const patch = await run(
           workspace,
           [...args, '--unified=0', '--', `:(top,literal)${file}`],
@@ -158,7 +161,26 @@ export async function scanStagedCredentials(
           },
         );
         checkCancelled(options.signal);
-        bytes += Buffer.byteLength(patch.stdout, 'latin1');
+        const patchBytes = Buffer.byteLength(patch.stdout, 'latin1');
+        if (
+          binaryStat &&
+          (patch.stdout.includes('\0') ||
+            patch.noExit === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ||
+            patchBytes > cap)
+        ) {
+          reason('binary');
+          continue;
+        }
+        if (candidates >= limits.maxFiles) {
+          reason('file limit');
+          break;
+        }
+        if (bytes + patchBytes > limits.totalBytes) {
+          reason('byte limit');
+          break;
+        }
+        candidates++;
+        bytes += patchBytes;
         if (patch.code !== 0) {
           reason(
             patch.noExit === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
@@ -169,7 +191,7 @@ export async function scanStagedCredentials(
           );
           continue;
         }
-        if (Buffer.byteLength(patch.stdout, 'latin1') > cap) {
+        if (patchBytes > cap) {
           reason('oversized');
           continue;
         }
@@ -211,7 +233,7 @@ export async function scanStagedCredentials(
             remaining--;
           }
         }
-        if (match[1] === '-' ? added === 0 : added !== Number(match[1])) reason('unreadable');
+        if (!binaryStat && added !== Number(match[1])) reason('unreadable');
         scan.files++;
       } catch (error) {
         rethrowControl(error, options.signal);

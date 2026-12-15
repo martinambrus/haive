@@ -99,6 +99,40 @@ describe('staged credential scan', () => {
 });
 
 describe('staged scan resource and data boundaries', () => {
+  it('does not charge binary probes to file or patch-byte limits', async () => {
+    const value = secret();
+    const patch = `@@ -0,0 +1 @@\n+password = "${value}"\n`;
+    const run = vi.fn<typeof gitRun>(async (_cwd, args) => {
+      if (args.includes('--numstat'))
+        return ok('-\t-\ta.bin\0-\t-\tb.bin\0-\t-\tc.bin\0-\t-\td.txt\0');
+      if (args.at(-1)?.endsWith('a.bin')) return ok('\0'.repeat(patch.length));
+      if (args.at(-1)?.endsWith('b.bin'))
+        return {
+          code: -1,
+          noExit: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+          stdout: 'x'.repeat(patch.length),
+          stderr: '',
+        };
+      if (args.at(-1)?.endsWith('c.bin')) return ok('x'.repeat(patch.length + 1));
+      return ok(patch);
+    });
+    const data = await scanStagedCredentials('/task', {
+      run,
+      limits: { maxFiles: 1, totalBytes: patch.length, perFileBytes: patch.length },
+    });
+    expect(data.hits).toEqual([{ file: 'd.txt', line: 1, kind: 'credential assignment' }]);
+    expect(data.incomplete).toEqual(['binary']);
+    expect(data.files).toBe(1);
+    expect(JSON.stringify(data)).not.toContain(value);
+  });
+
+  it('treats a forced-text deletion with binary attributes as clean', async () => {
+    const run = runner('@@ -1 +0,0 @@\n-safe\n', '-\t-\tdeleted.txt\0');
+    const data = await scanStagedCredentials('/task', { run });
+    expect(data.incomplete).toEqual([]);
+    expect(data.hits).toEqual([]);
+  });
+
   it('lets both index listings exceed an injected change-listing limit', async () => {
     const budgets: number[] = [];
     const run = vi.fn<typeof gitRun>(async (_cwd, args, _env, io) => {
@@ -286,6 +320,28 @@ describe('staged preview Git semantics', () => {
   });
   afterAll(async () => {
     await rm(repo, { recursive: true, force: true });
+  });
+
+  it('still finds a text secret after twenty 600 KiB binaries', async () => {
+    const value = secret();
+    const base = await git(['rev-parse', 'HEAD']);
+    const files = Array.from({ length: 20 }, (_, i) => `a_binary_${i}.bin`);
+    const payload = randomBytes(600 * 1024);
+    payload[0] = 0;
+    for (const file of files) await writeFileNoFollow(repo, file, payload);
+    await writeFileNoFollow(repo, 'z_secret.ts', `password = "${value}"\n`);
+    try {
+      await git(['add', '-A']);
+      const scan = await scanStagedCredentials(repo, { base });
+      expect(scan.hits).toEqual([{ file: 'z_secret.ts', line: 1, kind: 'credential assignment' }]);
+      expect(scan.incomplete).toEqual(['binary']);
+      expect(scan.files).toBe(1);
+      expect(JSON.stringify(scan)).not.toContain(value);
+    } finally {
+      for (const file of [...files, 'z_secret.ts'])
+        await rm(path.join(repo, file), { force: true });
+      await git(['reset', '-q', 'HEAD']);
+    }
   });
 
   it.each(['-diff', 'binary'])(
