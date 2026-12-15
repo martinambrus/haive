@@ -412,12 +412,10 @@ export function compareTestImages(
 }
 
 const p6Records = (records: readonly FixTestRecord[]) =>
-  TAMPER_OBSERVE_ENABLED
-    ? records.map((r) => ({
-        ...r,
-        changes: r.changes.filter((c) => isLegacyTestEvidencePath(c.path)),
-      }))
-    : records;
+  records.map((r) => ({
+    ...r,
+    changes: r.changes.filter((c) => isLegacyTestEvidencePath(c.path)),
+  }));
 /** Only these host-measured, re-sanitised paths may reach reviewers; never the patch or prose. */
 export function testEditPaths(records: readonly FixTestRecord[]): string[] {
   records = p6Records(records);

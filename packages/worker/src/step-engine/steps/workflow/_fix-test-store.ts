@@ -1,3 +1,4 @@
+import { isLegacyTestEvidencePath } from './_test-paths.js';
 import { logger } from '@haive/shared';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { resolveForkPoint } from '../../../orchestrator/fork-point-personas.js';
@@ -628,7 +629,14 @@ export async function loadFixTestRecords(
     taskId,
     [...starts, ...ends].map((e) => e.payload as unknown as Reference),
   );
-  const imageFor = (ref?: Reference) => manifests.get(ref?.manifestHash ?? '');
+  // P6 counters and patch budgets must only see P6 paths, including on-mode rows
+  // loaded after rollback. Storage and tamper observation keep the complete image.
+  const imageFor = (ref?: Reference): TestImage | undefined => {
+    const image = manifests.get(ref?.manifestHash ?? '');
+    return (
+      image && { ...image, files: image.files?.filter((f) => isLegacyTestEvidencePath(f.path)) }
+    );
+  };
   const deniesPath = compileSecretMaskPolicy(
     (await taskSecretMaskPolicy(db, taskId)) ?? secretMaskPolicy({}),
   );
