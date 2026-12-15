@@ -7,6 +7,7 @@ import type { ModuleTaskTabProps } from '@haive/web-kit/host';
 import { taskRow } from '../../../../../test/task-page-fixture';
 import TaskDetailPage from './page';
 import { api } from '@/lib/api-client';
+import { MarkdownView } from '@/components/markdown/markdown-view';
 
 const h = vi.hoisted(() => ({
   route: 'a',
@@ -152,7 +153,7 @@ it.each(['completed', 'failed'])(
     expect(container.textContent).toContain('Results for a');
     expect(seen.at(-1)).toMatchObject({ taskId: 'a', moduleId: 'acme' });
     expect(seen.at(-1)?.api).toBe(api);
-    expect(seen.at(-1)?.MarkdownView).toBeTypeOf('function');
+    expect(seen.at(-1)?.MarkdownView).toBe(MarkdownView);
     await click('Steps');
     expect(unmounted).toEqual(['a']);
   },
@@ -184,12 +185,12 @@ it('falls back to Steps immediately when a selected contribution disappears', as
   h.modules = [];
   await render();
   expect(container.textContent).not.toContain('Results for a');
-  expect(button('Steps')?.className).toContain('border-blue');
+  expect(button('Steps')?.className).toContain('border-indigo-500');
   expect(unmounted).toEqual(['a']);
 });
 it('never mounts A under route B, including a late lazy import and late detail', async () => {
   let finishImport!: (value: unknown) => void;
-  h.load.mockImplementation(
+  h.load.mockImplementationOnce(
     () =>
       new Promise((resolve) => {
         finishImport = resolve;

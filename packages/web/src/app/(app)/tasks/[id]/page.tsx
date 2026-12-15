@@ -1,4 +1,8 @@
 'use client';
+import { ModuleTaskTabPanel } from '@/components/module-task-tab-panel';
+import { moduleTaskTabs, type ModuleTaskTabKey } from '@/lib/module-task-tabs';
+import { moduleTaskTabLoaders } from '@/generated/module-task-tabs';
+import { useModules } from '@/lib/use-modules';
 import { TaskActionNotice } from '@/components/task-action-notice';
 import type { TaskActionNotice as ActionNotice } from '@/lib/task-state';
 
@@ -588,7 +592,15 @@ function primaryRecovery(
   return { step: failedStep, action: 'retry', label: 'Retry', title: RETRY_TITLE };
 }
 
-type Tab = 'integrations' | 'steps' | 'clis' | 'editor' | 'terminal' | 'activity' | 'attachments';
+type Tab =
+  | 'integrations'
+  | 'steps'
+  | 'clis'
+  | 'editor'
+  | 'terminal'
+  | 'activity'
+  | 'attachments'
+  | ModuleTaskTabKey;
 
 // Mirrors @haive/api TaskProviderUsage (kept local per the barrel-avoidance rule).
 interface TaskProviderUsage {
@@ -809,7 +821,15 @@ export default function TaskDetailPage() {
   const [autoContinueBusy, setAutoContinueBusy] = useState(false);
   const [summaryCliBusy, setSummaryCliBusy] = useState(false);
   const [summaryCliError, setSummaryCliError] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>('steps');
+  const [selectedTab, setTab] = useState<Tab>('steps');
+  const { modules } = useModules();
+  const taskTabs = moduleTaskTabs(task, modules, id, moduleTaskTabLoaders);
+  const selectedModuleTab = taskTabs.find((item) => item.key === selectedTab);
+  // Gate this render, before the effect resets selection: a route switch may still hold task A.
+  const tab = selectedTab.startsWith('module:') && !selectedModuleTab ? 'steps' : selectedTab;
+  useEffect(() => {
+    if (tab !== selectedTab) setTab('steps');
+  }, [tab, selectedTab]);
   const [submitting, setSubmitting] = useState<string | null>(null);
   // The step's park stamp when its answer was sent (see shouldClearSubmitting).
   const submittedPark = useRef<string | null>(null);
@@ -2287,7 +2307,20 @@ export default function TaskDetailPage() {
         <TabButton active={tab === 'attachments'} onClick={() => setTab('attachments')}>
           Attachments
         </TabButton>
+        {taskTabs.map((item) => (
+          <TabButton key={item.key} active={tab === item.key} onClick={() => setTab(item.key)}>
+            {item.label}
+          </TabButton>
+        ))}
       </div>
+
+      {selectedModuleTab && (
+        <ModuleTaskTabPanel
+          key={`${task.id}:${selectedModuleTab.key}`}
+          taskId={task.id}
+          tab={selectedModuleTab}
+        />
+      )}
 
       {tab === 'integrations' && task.id === id && (
         <TaskIntegrations taskId={task.id} status={task.status} dead={taskDead} />
