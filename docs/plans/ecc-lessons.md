@@ -456,6 +456,54 @@ settings-file hooks and env stay inert; repository
 skills, agents, CLAUDE.md/imported AGENTS.md and project MCP still load; RTK actually rewrites.
 This post-deploy check remains pending; PR1's implementation controls are offline only.
 
+#### P0b PR3 design: repository tooling consent (2026-12-15)
+
+Design only; evidence map in the session tree (`.claude/tmp/codex-run/ECC-P0b/pr3-design/design.md`, untracked). Invariant: while
+a family's protection switch is on, a managed launch runs a projection of exactly the captured bytes named by a current local
+grant; every other state is PR1/PR2 protection. Consent never removes a mask and never re-reads a file after capture.
+
+- **Grant.** Repository owner only (no admin bypass; runtime also requires grant owner = repository owner = task owner). One
+  nullable `repositories.project_tooling_consent jsonb`, appended last, no default or backfill: `{ version: 1, generation, grants: [{
+  family: 'claude'|'gemini', cwdRel, loaderContract, fingerprint, acceptedBy, acceptedAt }] }`, one grant per (family, cwdRel,
+  loaderContract), at most 32. Revoke removes the grant and replaces `generation`. Refresh and reset keep it (execution always
+  re-checks bytes); delete, re-import, fork and another owner never reuse it. Never exported to or imported from `.haive-data` (the
+  MCP precedent: consent is installation-local). Omitted from every repository response, prompt and task context.
+- **Fingerprint.** HMAC-SHA256 with the installation key over a fixed envelope (owner, repository, family, cwdRel, loaderContract,
+  ordered inputs as base64 bytes or `absent`). Claude: every byte of the cwd's `.claude/settings.json`. Gemini: the cwd's
+  `.gemini/settings.json`, every `.gemini/.env` candidate cwd to mount root (shadowed and absent positions included) and the mount
+  root's `.env`. No normalisation: a formatting change asks again. Capture through fs-safe descriptors with identity and size checks
+  before and after each read and injectable bounds (256 KiB per file, 1 MiB total); a changing, oversized or malformed capture
+  disables opt-in for that launch and leaves protection on. Timing-safe compare; key failure means protected.
+- **Restored (v1 projection, from the captured bytes only).** Claude: `hooks`, string `env` except reserved names, and
+  `permissions.allow|ask|deny`, merged field by field into Haive's owned `--settings` file with PR1's denies kept; every other key
+  stays suppressed and the project file stays masked. Gemini: `hooks` only, as a read-only `{ hooks }` file at the existing settings
+  path; the nearest present `.gemini/.env` parsed by a pinned dotenv library (no expansion) into the launch environment only; the
+  root `.env` contributes only `GOOGLE_GEMINI_BASE_URL`, and only when no `.gemini/.env` exists; `ignoreLocalEnv` stays true and
+  the `.env` masks stay. Reserved env names (`HOME`, `PATH`, `NODE_OPTIONS`, `NODE_PATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH`,
+  `BASH_ENV`, `ENV`, prefixes `HAIVE_`, `CLAUDE_`, `CODEX_`, `GEMINI_CLI_`) are never applied. Haive's exact RTK hook entry is
+  removed from the projection; the live RTK path stays as is. Restored env never reaches stored invocation env, queued specs, the
+  stream header, events or audit.
+- **No or stale consent.** The run continues protected; no park, failure, form or retry. A typed `repository.tooling_policy` task
+  event (state, family, cwdRel, contract, opaque fingerprint, invocation id; no commands or values) and a notice on the
+  repository tooling page with Review. Admin switch off keeps today's byte-identical bypass and is labelled unprotected.
+- **Review and decision.** `GET /repositories/:id/tooling-consent` (passive, no-store) returns a FormSchema preview and a signed
+  10-minute token bound to owner, repository, family, cwd, contract, fingerprint and generation. `POST` approves with the token and
+  an unchecked-by-default acknowledgement, or revokes with the expected generation; approve re-captures, requires the same
+  fingerprint, compare-and-sets the column and inserts `repository.tooling.approve|revoke` into `audit_events` in one transaction
+  (409 on any change). The form lists every candidate (present, absent, selected, shadowed), hooks with event, matcher and command
+  in content-sized fences, env key names only, endpoint origin only, permission lists, and what stays inactive. Hook commands are
+  shown with recognised credentials redacted, with an owner-only, ephemeral reveal.
+- **Supported launches.** Every managed spawn kind with a repository mount at the last spawn seam (`exec-core.ts`), sequential
+  children re-captured, `01b-install-plugins` direct path included. Repo-less scratch and committed-snapshot calls stay protected.
+  `loaderContract` names a measured binary contract (Claude 2.1.332, Gemini 0.73.0); an unmeasured binary stays protected.
+- **Split.** PR3a: shared capture, fingerprint, token and projection core; column and migration; Claude replay; routes, form,
+  audit and events. PR3b: Gemini replay and the pinned dotenv dependency. P0c (report) reuses PR3's reader later and never
+  authorises a launch; P0d stays separate.
+- **Rollback.** Return code to PR2 behaviour with both protection switches on; keep the migration and column (old code ignores it).
+  Revoke grants before redeploying PR3 if they must not resume. Turning a protection switch off is not a rollback.
+- **Out of scope, stated in the form.** Scripts a hook calls are not fingerprinted; skill, agent, command and plugin hooks, MCP
+  tool descriptions and arbitrary repository code are unchanged; the stat-then-bind mask window remains.
+
 **P0c. Agent-config report at onboarding.** A deterministic, read-only step modelled on
 `07_7-secret-sweep`: it never edits, and it reports once per repository. It lists, for the human at
 the gate and for P0b's consent form:
