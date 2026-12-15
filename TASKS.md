@@ -1219,6 +1219,7 @@ Today consent reserves worst-case storage for all `8 x U` calls up front (about 
 1. Design: one task per book with one glossary and one approved style, translated and reviewed in batches with storage reserved per batch (recommended), versus part tasks importing an earlier part's approved glossary and style. Plan in `docs/plans/` before building; review at xhigh (consent, money).
 
 - PR1 review (2026-11-26), found-not-fixed for later PRs: F8 `ownerResources` runs about 25 aggregates per owner task, several times per admission under the owner lock (scale; PR2's bounded lookups). F9 the unused render reserve and control headroom of a completed book stay counted until purge (same order as the old whole-run reservation; PR3). R5 (review 2): batch-mode readers use a per-row correlated `EXISTS` with no batch-mode scale test (PR2).
+- Activation slice 1 review (2026-12-13, module branch `feat/term-scan-activation`), MUST land before `TERM_CATALOG_ACTIVATION` flips: (a) D3 the owner's UNIT_CANDIDATES remedy (re-upload, Retry ingest) leaves the abandoned scan's `translator_term_*` rows charged to the task until purge (`accounting.ts` ~:48, `retention.ts` ~:62) and the new consent estimate ignores them, so a second scan stacks on the first; build a retire path for scans of a superseded source (owner lock, roll-forward, tombstone-style delete). (b) D5 every page re-aggregates all term rows of the task at least 7 times (`term-activation.ts` ~:44-55); measure a 1,000-unit scan through the real session under the 5 s statement bound, and charge from settled hold totals if it does not fit. (c) D6 a hold plus a receipt per page (~0.6 MB per 1,000-unit scan) counts against the 16 MiB control headroom; disclose or bound. (d) PRE-EXISTING: `batchProjection` loops every hold of the task (`resources.ts` ~:270-280), one per scan page after activation; limit form titles show the raw code (`termLimitForm`, `term-activation.ts` ~:30). (e) From slice 1 review 3 (2026-12-14), minor: no control submits the term-limit reopen or a Resume-form `/submit` through the runner (only the document-cap submit and the grant path, `test/term-activation-db.test.mjs` ~:176, ~:198), and the A control writes the submission with a helper, not through the API `/submit` route (unverified boundary); a non-exceptional one-block unit over 4,096 candidates is likely only possible for unspaced scripts (`term-discovery.ts` ~:26-63), so the remedy's "lists, tables or an index" examples may not describe dense CJK prose; the "Break that paragraph" remedy gives no target size (a piece still over the 9,000-character envelope stays exceptional, `group.ts` ~:24). PRE-EXISTING, shared with translation: `storageWaitForm` still offers Resume at the per-task document cap (`storage-form.ts` ~:9-16). From review 4: no runner or unit test of the owner and empty-range batch re-show or its notice "No storage grant can be recorded here ..." (only the document-cap submit, `test/term-activation-db.test.mjs` ~:176-196); add one parametrised case; the document-cap notice says "use the task’s Stop button to stop" (nit). Module PR #36.
 
 ### T768 · Translator: keep terms refused when the target language declines them
 
@@ -1227,6 +1228,66 @@ status: done 2026-11-26, module #20 (d8a8db7, deployed with `pnpm docker libs`):
 In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run failed at `tr-translate`: unit 0's accuracy pass was accepted, its restructure pass was refused with `Source-present keep term missing`. `keepTermLost` (`src/protocol/passes.ts` ~:115, used ~:142, `review.ts` ~:123, `patch.ts` ~:50) needs the literal keep term in the target as often as in the source, so a declined name (Marek to Marka) fails. One attempt is left on that pass key.
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
+
+### T825 · FNF[VL-P1] · check-tamper observation: leftovers after P1 (+7)
+
+status: open, after VL-P1 lands · kind: fnf · found: VL-P1 reviews 2-3 (2026-12-14) · priority: P4
+
+1. `wouldRequireAcceptance` ignores a pass's omitted flags, and sibling DAG worktrees share high-water identities for the same path and marker (`_check-tamper.ts` ~:408). Matters only for enforce (plan D5). REGRESSION (P1-added).
+2. On mode, P6's taint and `protectedChanged` logic sees P1's wider path class (`_fix-test-store.ts` ~:536), so a masked P1-added path stops later content retention for the whole task. Accepted in fix round 2; REGRESSION, rare.
+3. Not in the framework tables: Pest `->skip()` / `->todo()`, PHP attributes, `pytest.importorskip`. Coverage (P1-added).
+4. The TestNG `@Test(... enabled = false ...)` pattern (`_check-tamper.ts` ~:126) can backtrack on many unclosed `@Test(`; `Math.max(-1, ...old.map(...))` (~:266) spreads one argument per match. Theoretical (P1-added).
+5. `step-runner.ts` ~:880 still lists three physical step ids beside the capability test. PRE-EXISTING.
+6. `merge-resolver.ts` LLM merges are not captured by P6 or P1. PRE-EXISTING.
+7. Activity hides P1 and P2 events but shows P6's (`activity-events.ts` ~:7-15); decide one rule. PRE-EXISTING.
+
+### T824 · design · Auto-compact window: grok's percentage setting and antigravity's later override
+
+status: open, needs an owner decision for grok · kind: design · found: auto-compact plan step 5 (2026-12-14) · priority: P4
+
+Step 5 (`docs/architecture/cli-adapters.md`, "Auto-compact window per provider") found two levers it did not wire. (1) grok 1.0.94 reads `GROK_AUTO_COMPACT_THRESHOLD_PERCENT` (0..100, percentage points) per run, env first over per-model and remote settings; the provider field is a token window (100,000 to 10,000,000), so wiring it needs a second unit in the api, the form and the badge's denominator, and the real default depends on the resolved model (embedded grok-4.6: 80; current source fallback 85). Decide whether a percentage field is worth it. (2) antigravity 1.4.0 has `AGY_CLI_AUTO_COMPACT_OVERRIDE` in the binary but an empty input spec; the 1.5.15 changelog adds customizable thresholds without naming units on the saved page. Re-check on a 1.5.15+ binary (agy is not version-pinnable; the next sandbox image build installs the latest); a token unit would join the existing field as an env lever like the claude family.
+
+### T823 · FNF[T820] · call-budget form: leftovers after T820 (+4)
+
+status: open · kind: fix · repo: haive-module-translator · found: T820 reviews (2026-12-14) · priority: P4
+
+1. The blocked note "No permitted call or attempt extension can lift the binding limit." (`src/protocol/call-budget.ts` ~:95) does not say how far the blocking counts are over, so a person cannot tell the cause. Cosmetic.
+2. Operator history and abandoned-intent limits (`src/db/passes.ts` ~:632, ~:613) can block an extend that `callCheckAvailable` still offers a Check again for; the re-park shows the unchanged form. PRE-EXISTING, harmless (Check again spends nothing).
+3. No DB-level test of the owner-attempt sequence `callCheckAvailable` now predicts (operator extend uses the last headroom, Check again, new wait, zero-call owner attempt grant admits); only the pure form row `test/call-budget.test.ts` ~:140 covers it (`test/call-budget-db.test.mjs` ~:368 covers `maxExtraAttempts:0` only). Coverage, from PR #35 review 4.
+4. The prediction assumes the re-parked wait stays grantable: if control-room headroom runs out between the extension and the new wait, `controlLimited` zeroes `maxExtraAttempts` (`src/db/call-budget.ts` ~:102-103) and Check parks again. Same class as item 2; PRE-EXISTING, harmless.
+
+### T822 · Task events route returns every event, unbounded; Activity downloads hidden telemetry
+
+status: open · kind: perf · found: SIM-P1 fix round 1 driver (2026-12-13) · priority: P4
+
+`GET /tasks/:id/events` (`api/src/routes/tasks/index.ts` ~:2107-2142) with no `?type=` selects every event of the task with no limit, and the Activity tab asks for everything, then hides the telemetry types in the browser (`web/src/lib/activity-events.ts`). Each observe-only journal adds weight (`guidance.injected`, verification stamps, `fix_loop.attempt`/`attempt_scored`, insight journals). PRE-EXISTING. Fix direction: the route excludes the hidden types unless asked for by `?type=` (one shared list with the web filter), and pages by `createdAt`.
+
+### T821 · FNF[SIM-P1] · fix attempts: leftovers after reviews 2-4 (+10)
+
+status: open · kind: fix · found: SIM-P1 review 2 (2026-12-13) · priority: P4
+
+In `worker/src/step-engine/steps/workflow/_fix-attempts.ts` unless named:
+
+1. `loadAttempts` reads the newest 100 attempt events of the START (~:374-401); in a very large DAG START an attempt can leave the window before its re-review scores it, and is then never scored or shown. Edge. Fix direction: score from a read of unscored attempts, not the display window.
+2. `observeAttempts` opens an empty BEGIN/COMMIT for each DAG reviewer ingestion with no verdict (`dag-executor.ts` ~:1732). Nit.
+3. `attemptsPrompt` with `issueId` lists newest-first while the 07 call lists oldest-first (~:282-306). Cosmetic.
+4. R3-3: 07 records the repo storage path and `/haive/workdir` as path prefixes, not the task worktree (`.haive/worktrees/<dir>`), so a reviewer path absolute to the worktree and a relative claim score `not_re_raised`. PRE-EXISTING (incomplete R2-2 for 07). Fix: add the 01 worktree's sandbox and host paths to 07's prefix list.
+5. R3-1: a finding re-raised with identical text in the next START on the reset-in-place step row is dropped by the `review_findings` dedupe index while the START predicate hides the old row; masked today because the parsed seat supplies the raise. Fix: a control with an identical fingerprint plus a readable seat, or key the read on START and step identity.
+6. The escalation preview read (`task-queue.ts` ~:2878-2880) has no failing control for a read failure. Test gap.
+7. Stored `fix_loop.attempt_scored` payloads keep every unpredicted raised target uncapped (`finalizeAttempts`); only the prompt and gate row are bounded. PRE-EXISTING.
+8. `ATTEMPT_INSTRUCTION` never says an empty reviewer path means whole-reviewer. Nit.
+9. A claim path that normalises to `''` (`./`) becomes a whole-reviewer target (safe direction). Nit.
+10. The 07b "capped" rule (`listed < total`, no `truncated`) is hand-copied in three readers: `check-result-output.ts` ~:39 and ~:103, gate 2 `09-gate-2-verify-approval.ts` ~:628, `_fix-attempts.ts` `completedTargets` ~:166-174 (PR #1435 f62ef59d2); share one helper. No unit row covers 07b with `scanFailed` alone or a coverage with only `total`. From PR #1435 review 7.
+
+### T820 · Translator call-budget form: offer only the decisions that can work
+
+status: in work 2026-12-13 (/codex-sonnet) · kind: fix · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-13 · priority: P2
+Owner 2026-12-13: "if we cannot check again because of a ceiling, don't offer that radio option but only show the relevant option that would work". `callWaitForm` (`src/protocol/call-budget.ts` ~:96-112) offers "Check again" whenever no owner grant is available and the wait is not control-limited. At the lifetime ceiling (calls already doubled, `lifetimeCallsHeadroom` 0) an admin cannot extend either (`extend` is bounded by the same `callBounds(...).maxExtraCalls`, `src/db/passes.ts` ~:625), so Check again can only re-park the same form. On ae8fb29c (2 units, 32/32 calls, review pass) the form offers Check again and Finish. Fix: offer Check again only when an operator or other ledger change could lift the binding limit; at the ceiling the review form offers Finish only and the note says why; the server keeps accepting a Check again submitted from a form built before the deploy (it re-runs admission and rebuilds the form). The owner verifies on ae8fb29c by choosing Check again on the old form, then Finish.
+
+### T819 · design · Translator review converges: errors only after the first sweep, edge check for neighbours
+
+status: OWNER APPROVED 2026-12-13, plan merged 2026-12-14 (`docs/plans/translator-review-convergence.md`, #1436 `6ab85d629`), build after T767 activation slice 1 · kind: design · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-13 · priority: P2
+On the owner's 2-unit sample every applied correction re-opened the other unit through its edge window, so each sweep re-reviewed both units and found about one more change: 13 sweeps, 25 review calls, 25 proposals (12 fluency, 8 accuracy, 4 terminology, 1 omission), the last five sweeps one proposal each, until the doubled budget (32 calls) ran out. Approved design: (1) after the first sweep, a re-review asks only for errors (accuracy, omission, terminology), not fluency; (2) a neighbour re-opened only because its edge text changed gets an edge check of that window, not a full re-review. Goal: most reviews end in one or two rounds. Keep the review hash and replay rules, the call ceiling and consent unchanged; plan in `docs/plans/` first (where the sweep context, the invalidation reasons `own`/`before`/`after` in `translator_review_invalidations` and the reviewer prompt live), then build with an xhigh review. Measure on a 6+ unit synthetic sample, never real text.
 
 ### T818 · Flaky module test: batch-storage watermark recovery fails in the full ingest run
 
@@ -1240,7 +1301,7 @@ status: open · kind: design · found: VL-P2 review 1 (D2) 2026-12-13 · priorit
 
 Gate 3's "changed since gate 2" row (VL-P2) is computed in `detect` (`worker/src/step-engine/steps/workflow/10-gate-3-commit.ts` ~:306-322) and frozen into the parked `form_schema`; detect runs seconds after gate 2's apply, so a manual edit made while gate 3 waits for the person is not shown until a re-detect (Retry, insight page flip), although gate 3 stages everything at submit (plan `docs/plans/verification-lessons.md` F5). VL-P2 records the tree at gate-3 submit as observation data only. Decide whether submit re-compares and reopens the form with a notice (`ReopenStepFormError` pattern), which changes gate flow and belongs with the plan's open decisions D1/D5, or whether the form re-reads live.
 
-### T816 · FNF[VL-P2] · stale-check stamps: fingerprint limits and leftovers (+9)
+### T816 · FNF[VL-P2] · stale-check stamps: fingerprint limits and leftovers (+10)
 
 status: open · kind: fnf · found: VL-P2 codex-1 and review 1 2026-12-13 · priority: P4
 
@@ -1253,6 +1314,7 @@ status: open · kind: fnf · found: VL-P2 codex-1 and review 1 2026-12-13 · pri
 7. The new lock mode in `record` (`FOR NO KEY UPDATE` on the step row, ~:81, task row `FOR SHARE` ~:95) has only fake-DB controls. Test gap. Fix: a real-Postgres `*-db.test.ts` row that holds the step lock from `record` while an event insert naming the step proceeds.
 8. `10-gate-3-commit.ts` ~:610 writes the `submit` stamp at the start of every gate-3 apply, including insight page flips and refused submits, and the payload does not say which, so "tree moved while parked" data mixes flips with final submits. Low. Fix: write it where the decision is known, or add the apply kind to the payload.
 9. No control for `recordGate3Tree` when `readTree` fails or a cancel lands during the read (only the write failure is tested). Test gap.
+10. `worker/src/step-engine/steps/workflow/_verification-stamps.ts:33-40` `CHECKS` hand-duplicates the six wrapped check ids that `stampVerificationStep` already knows (`definition.metadata.id`, ~:239); a seventh wrapped check would have its stamps dropped silently by `parse` (~:133, returns null without a warning). REGRESSION (low, maintenance). Fix: derive the set from the wrapped definitions or warn on an unknown wrapped id; the step-role ratchet pins (`packages/shared/test/step-role-reader-pins.json`) change in the same commit. Found: #1434 CI-fix review.
 
 ### T815 · Flaky tests: egress guard timing reads the wall clock (+1)
 
@@ -3687,6 +3749,7 @@ All low unless marked.
 
 ## Done
 
+- Verification lessons P2 (#1434, c949aaa6d): every verify and review result is stamped with the tree it read; gates 2 and 3 show a check as stale, changed during the check, or unknown (observe only, no block); no migration. CI caught a step-role ratchet miss (six check ids pinned as physical identity). Leftovers T816 (+10), T817. 2026-12-13.
 - T803 translator review: one Apply / Ignore / Later radio per correction (module #34, e37640b): replaces the three checkbox lists; parked three-list forms still restore and submit; unticked means Ignore (owner 2026-11-26). Leftover: T810. 2026-12-13.
 - Cross-task claims, read-only slice 1 (#1432, 837375bae): one `task_claims` row per workflow task written at `06b` apply in the plan's transaction (a failed claim never loses the plan), actual files refreshed from host git at DAG checkpoints and the ends of `07`/`10`, overlap recorded as `task.claim_overlap_observed` (hidden from Activity), "Other in-flight work" panel (another user's task: paths and component names only), per-repository hotspots, kill switch `CROSS_TASK_CLAIMS_ENABLED` default on; migration 0259 additive. Topic file `docs/architecture/cross-task-claims.md`. Leftovers: T814. 2026-12-13.
 - Contracted review and audit replacements for derived task types (#1211, 2332a1ba0): a module step declaring `replaces` + a matching output contract can fill the review or audit role in a derived type; v2 plan pins `roleBindings`; host keeps fix/skip policy; bound replacement output validated, failures disclosed incomplete. Lows to T679.

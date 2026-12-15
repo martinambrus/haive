@@ -1,3 +1,4 @@
+import { finalizeAttempts, observeAttempts } from './_fix-attempts.js';
 import { readStepRole, STEP_ROLES } from '@haive/shared/step-outputs';
 import { loadRoleTaskPin } from '../../role-task-pin.js';
 import { and, desc, eq, sql } from 'drizzle-orm';
@@ -450,6 +451,10 @@ export async function recordFixLoopRequest(
       fingerprintV2: fixLoopFingerprint(req.sourceStepId, req.diagnosis),
     },
   });
+  if (req.sourceStepId !== FIX_LOOP_GATE_SOURCE)
+    await observeAttempts(db, taskId, (tx) =>
+      finalizeAttempts(tx, taskId, req.round - 1, req.sourceStepId),
+    );
 }
 
 /** Does this loop-back name a defect at all?

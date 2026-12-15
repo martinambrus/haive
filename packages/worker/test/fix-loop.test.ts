@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+vi.mock('../src/step-engine/steps/workflow/_fix-attempts.js', async (original) => ({
+  ...(await original<typeof import('../src/step-engine/steps/workflow/_fix-attempts.js')>()),
+  finalizeAttempts: async () => {},
+}));
+import { describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { fencedLines, scanFences } from '@haive/shared/markdown-fences';
 import {

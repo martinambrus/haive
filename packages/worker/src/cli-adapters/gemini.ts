@@ -61,6 +61,12 @@ export class GeminiAdapter extends BaseCliAdapter {
       // per-invocation output small (e.g. the 09_5 skill loop emits one skill per
       // call). If a large-output gemini step truncates, add the override in the
       // runtime settings.json writer and VERIFY it against the pinned CLI version.
+      // Auto-compaction keeps BaseCliAdapter's autoCompactWindow=null: checked 0.6.0
+      // (model.chatCompression.contextPercentageThreshold, 0.7) and 0.73.0
+      // (model.compressionThreshold, 0.5 fallback; remote experiments can override).
+      // These are fractions, not tokens. No scalar env/flag exists. A user-level key is
+      // overridden by project settings; GEMINI_CLI_SYSTEM_SETTINGS_PATH can select a
+      // private system file (trusted owner required), but Haive writes no compaction key.
       args: this.mergedArgs(provider, [
         ...(delivery.stdinPrompt === undefined ? ['-p', ...delivery.argv] : []),
         '--output-format',

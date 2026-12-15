@@ -1,3 +1,11 @@
+vi.mock('./_fix-attempts.js', async (original) => ({
+  ...(await original<typeof import('./_fix-attempts.js')>()),
+  loadAttempts: async () => [],
+  loadAttemptPreview: (...args: unknown[]) => m.loadAttemptPreview(...args),
+  recordAttempt: async () => {},
+  finalizeAttempts: async () => {},
+  withAttemptOwner: async (_ctx: unknown, fn: (tx: unknown) => unknown) => fn({}),
+}));
 import { VERIFICATION_TREE_EVENT } from './_verification-stamps.js';
 import { buildDataEdgePlan } from '@haive/shared/data-edge-plan';
 import { dataPortNodes } from '@haive/shared/step-ports';
@@ -13,6 +21,7 @@ const selectorId = (step: StepSelector) => (typeof step === 'string' ? step : st
 
 const m = vi.hoisted(() => ({
   loadPreviousStepOutput: vi.fn(),
+  loadAttemptPreview: vi.fn(async (..._args: unknown[]) => [] as unknown[]),
   getTaskEnvTemplate: vi.fn(),
   hasWorkspaceEntry: vi.fn(),
   resolveTaskDirectAccess: vi.fn(),
@@ -835,6 +844,51 @@ describe('gate-2 similar sites', () => {
     ).toMatchObject({ status: 'info', statusLabel: 'OBSERVE' });
     expect(flagged.fields).toEqual(plain.fields);
     expect(flagged.submitLabel).toBe(plain.submitLabel);
+  });
+
+  it('loads a seeded journal during prepareForm and renders its observation row', async () => {
+    m.loadAttemptPreview.mockResolvedValueOnce([
+      {
+        version: 1,
+        key: '07:1',
+        round: 1,
+        state: 'stated',
+        rootCauseId: 'R1',
+        rootCause: 'cache',
+        change: 'Clear cached data',
+        targets: [],
+      },
+    ]);
+    const detected = { ...base };
+    await gate2VerifyApprovalStep.prepareForm!(
+      {
+        taskId: 'task',
+        db: { transaction: async (fn: (tx: unknown) => unknown) => fn({}) },
+      } as never,
+      detected as never,
+    );
+    expect(form(detected).statusSummary).toContainEqual(
+      expect.objectContaining({
+        label: 'Fix attempts',
+        body: expect.stringContaining('Clear cached data'),
+      }),
+    );
+  });
+
+  it('omits attempts when preview fails inside the real observation guard', async () => {
+    m.loadAttemptPreview.mockRejectedValueOnce(new Error('preview unavailable'));
+    const detected = { ...base };
+    await expect(
+      gate2VerifyApprovalStep.prepareForm!(
+        {
+          taskId: 'task',
+          db: { transaction: async (fn: (tx: unknown) => unknown) => fn({}) },
+        } as never,
+        detected as never,
+      ),
+    ).resolves.toBeUndefined();
+    expect(form(detected).statusSummary?.some((r) => r.label === 'Fix attempts')).toBe(false);
+    expect(m.loadAttemptPreview).toHaveBeenCalled();
   });
 
   it('loads repair patches while preparing the form, keeping detect metadata patch-free', async () => {

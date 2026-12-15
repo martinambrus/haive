@@ -1,5 +1,6 @@
 import { tamperRow, projectTamperHistory, type TamperHistory } from './_check-tamper.js';
 import { loadTamperHistory } from './_check-tamper-store.js';
+import { attemptsRow, loadAttemptPreview, observeAttempts } from './_fix-attempts.js';
 import {
   loadVerificationFreshness,
   recordGate2Tree,
@@ -145,6 +146,7 @@ interface LiteCheck {
 }
 
 interface VerifyGateDetect {
+  attemptsSummary?: ReturnType<typeof attemptsRow>;
   verificationFreshness?: VerificationFreshness[];
   /** Per-slot verify results from 08-phase-5-verify. A check with ran:false was
    *  skipped (no command detected / unticked) and must NOT be shown as a fail. */
@@ -952,6 +954,9 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
   },
 
   async prepareForm(ctx, detected): Promise<void> {
+    detected.attemptsSummary = await observeAttempts(ctx.db, ctx.taskId, async (tx) =>
+      attemptsRow(await loadAttemptPreview(tx, ctx.taskId)),
+    );
     const records = detected.fixTestRecords?.length
       ? await loadFixTestRecords(ctx.db, ctx.taskId)
       : [];
@@ -1457,6 +1462,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     if (similarRow) rows.push(similarRow);
     const tamper = tamperRow(detected.tamperHistory);
     if (tamper) rows.push(tamper);
+    if (detected.attemptsSummary) rows.push(detected.attemptsSummary);
     const testRow = fixTestEditsRow(displayTestRecords.get(detected) ?? []);
     if (testRow) rows.push(testRow);
     const personasRow = reviewerPersonasRow(detected.reviewerPersonas);

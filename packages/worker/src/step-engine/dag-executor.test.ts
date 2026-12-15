@@ -5,6 +5,20 @@ vi.mock('./steps/workflow/_check-tamper.js', async (original) => ({
     return observeSwitch.enabled;
   },
 }));
+const attemptJournal = vi.hoisted(() => ({
+  record: vi.fn(),
+  finalize: vi.fn(),
+  earlier: [] as unknown[],
+}));
+vi.mock('./steps/workflow/_fix-attempts.js', async (original) => ({
+  ...(await original<typeof import('./steps/workflow/_fix-attempts.js')>()),
+  loadAttempts: async () => attemptJournal.earlier,
+  loadAttemptPreview: async () => [],
+  recordAttempt: attemptJournal.record,
+  observeAttempts: async (db: unknown, _id: string, fn: (tx: unknown) => unknown) => fn(db),
+  finalizeAttempts: attemptJournal.finalize,
+  withAttemptOwner: async (_ctx: unknown, fn: (tx: unknown) => unknown) => fn({}),
+}));
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -4948,5 +4962,172 @@ describe('resolveEscalationPhase: an issue the provider refused', () => {
     expect(result.error).toContain('refused');
     expect(writes.filter((w) => w.table === schema.cliInvocations)).toEqual([]);
     expect(writes.filter((w) => w.table === schema.dagAgentRuns)).toEqual([]);
+  });
+});
+
+describe('DAG fix attempt boundaries', () => {
+  it('records the advisor fix coder through the real level-coder ingestion path', async () => {
+    attemptJournal.record.mockClear();
+    const raw = JSON.stringify({
+      issue_id: 'ISSUE-1',
+      outcome: 'completed',
+      files_modified: [],
+      debt_items: [],
+      concerns: '',
+    });
+    const h = makeDagMergeWaitDb({
+      integrationDir: '/absent',
+      autoResolveConflicts: false,
+      invocation: {
+        id: 'advisor-fix',
+        endedAt: new Date(),
+        supersededAt: null,
+        exitCode: 0,
+        rawOutput: raw,
+      },
+      issue: { outcome: 'running', cliInvocationId: 'advisor-fix', innerIteration: 2 },
+      agentRuns: [{ iteration: 2, role: 'coder', cliInvocationId: 'advisor-fix' }],
+      checkpointAfterFirstRead: true,
+    });
+    await resolveDagPhase(
+      h.db as never,
+      dagExecuteStep as never,
+      { id: 'step1', round: 0, status: 'running' } as never,
+      { taskId: 'task1', userId: 'user1', logger, emitProgress: async () => {} } as never,
+      {
+        taskId: 'task1',
+        userId: 'user1',
+        providers: [],
+        deps: { enqueueCliInvocation: async () => {} },
+      } as never,
+    );
+    expect(attemptJournal.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskStepId: 'step1',
+        workspacePath: '/does/not/matter',
+        sandboxWorkdir: '/haive/workdir/.haive/worktrees/main--ISSUE-1',
+      }),
+      raw,
+      { issueId: 'issue1', iteration: 2 },
+    );
+  });
+
+  it('records a fix coder reply, scores its re-review, and supplies attempts to the next coder', async () => {
+    const { db, inserts } = makeSpawnDb();
+    const issue = {
+      id: 'issue1',
+      issueKey: 'ISSUE-1',
+      title: 'Cache',
+      innerIteration: 1,
+      stuckCount: 0,
+      reviewInfraRetries: 0,
+      filesModified: [],
+      worktreePath: '/absent',
+      sandboxWorktreePath: '/absent',
+      similarSites: [],
+      reviewerVerdict: null,
+    } as never;
+    const ra = {
+      db,
+      taskId: 'task1',
+      current: { id: 'step1', round: 0, rerunGeneration: 3 },
+      params: { taskId: 'task1', userId: 'user1', epoch: 5 },
+      stepDef: { metadata: { id: '06c-dag-execute' } },
+      providers: [{ id: 'p1', enabled: true }],
+      deps: { enqueueCliInvocation: async () => {} },
+      specView: { text: 'SPEC', spec: 'SPEC', condensed: false },
+      attachmentsNotice: '',
+      issues: [],
+      level: {},
+    } as never;
+    const claim = {
+      rootCause: 'new: stale cache',
+      change: 'Invalidate cached data.',
+      targets: [{ kind: 'reviewer', id: 'dag-reviewer', path: 'a.ts' }],
+    };
+    const raw = JSON.stringify({
+      issue_id: 'ISSUE-1',
+      outcome: 'completed',
+      files_modified: [],
+      debt_items: [],
+      concerns: '',
+      fix_attempt: claim,
+    });
+    vi.mocked(resolveTaskDispatch).mockImplementationOnce(async () => workingDispatchPlan());
+    await ingestReviewRun(
+      ra,
+      issue,
+      { id: 'coder', role: 'coder', iteration: 1 } as never,
+      inv({ rawOutput: raw, parsedOutput: null }),
+    );
+    expect(attemptJournal.record).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        taskStepId: 'step1',
+        round: 0,
+        rerunGeneration: 3,
+        epoch: 5,
+        workspacePath: '/absent',
+        sandboxWorkdir: '/absent',
+      }),
+      raw,
+      { issueId: 'issue1', iteration: 1 },
+    );
+    attemptJournal.earlier = [
+      {
+        version: 1,
+        key: 'dag:issue1:1',
+        issueId: 'issue1',
+        iteration: 1,
+        round: 0,
+        state: 'stated',
+        rootCauseId: 'R1',
+        ...claim,
+      },
+    ];
+    try {
+      vi.mocked(resolveTaskDispatch).mockImplementationOnce(async () => workingDispatchPlan());
+      await ingestReviewRun(
+        ra,
+        issue,
+        { id: 'review', role: 'reviewer', iteration: 1 } as never,
+        inv({
+          parsedOutput: {
+            verdict: 'fix_required',
+            criteria_results: [{ criterion: 'works', passed: false }],
+            issues: [
+              { severity: 'high', file: 'a.ts', description: 'reworded cache complaint' },
+              {
+                severity: 'low',
+                file: 'b.ts',
+                description: 'another reported path',
+                in_scope: 'no',
+              },
+            ],
+          },
+        }),
+      );
+      expect(attemptJournal.finalize).toHaveBeenLastCalledWith(
+        expect.anything(),
+        'task1',
+        0,
+        undefined,
+        expect.objectContaining({
+          issueId: 'issue1',
+          iteration: 1,
+          observations: expect.objectContaining({
+            raised: [
+              { kind: 'reviewer', id: 'dag-reviewer', path: 'a.ts' },
+              { kind: 'reviewer', id: 'dag-reviewer', path: 'b.ts' },
+            ],
+          }),
+        }),
+      );
+      const prompt = inserts.filter((i) => i.table === schema.cliInvocations).at(-1)!.values
+        .prompt as string;
+      expect(prompt).toContain('Attempts so far');
+      expect(prompt).toContain('Invalidate cached data.');
+    } finally {
+      attemptJournal.earlier = [];
+    }
   });
 });
