@@ -192,16 +192,29 @@ seeding retains its previous behavior. RTK seeding, MCP reconciliation and PR2 h
 worker; external concurrent user-settings writers are not locked by that serialization.
 
 Offline acceptance uses a throwaway Node 24 image, exactly Gemini 0.73.0, uid 1000, a generated
-fake API key and local HTTP/TLS listeners with `--network none`. The real spawn test dumps its
-argv, env, mounts and owned bytes; the actual preparation helper supplies system settings and
+fake API key and local HTTP/TLS listeners with `--network none`. An external operator harness
+captures argv, env, mounts and owned bytes; the actual preparation helper supplies system settings and
 merges the RTK stand-in. Baselines execute the project hook and reach each dotenv endpoint.
 Protected runs execute only the user hook and reach only the trusted listener. Root-cwd
 `GEMINI.md`, skill listing and custom command remain visible in both request captures. Agents
 remain disabled by Haive's existing image policy. In a separate agents-enabled image, an
 explicitly acknowledged fixture agent appears in both captures too: Gemini 0.73.0 requires
-a user acknowledgment of the project agent's exact hash independently of workspace trust. Evidence is under the operator's
-`ECC-P0b/pr2/evidence/`: `produced-spec*.json`, `baseline-*.json`, `protected*.json`,
-`zero-byte-settings-refusal.json`, `container-summary.log` and the `agents/` comparison.
+a user acknowledgment of the project agent's exact hash independently of workspace trust.
+Those acceptance captures and the Docker harness are external operator artifacts, not files
+shipped in this repository. Ordinary tests never invoke that harness or a real Docker runner.
+The checked-in controls are
+[`gemini-project-settings.test.ts`](../../packages/worker/test/gemini-project-settings.test.ts),
+[`exec-core-boundary-mounts.test.ts`](../../packages/worker/test/exec-core-boundary-mounts.test.ts)
+and [`gemini-settings.test.ts`](../../packages/worker/src/sandbox/gemini-settings.test.ts).
+To repeat the root-dotenv acceptance, install exactly `@google/gemini-cli@0.73.0` in a throwaway
+Node 24 image, use a fresh API-key-selected user settings file and a fake key from
+`openssl rand -hex 16`, and run Haive's argv as uid 1000 with networking disabled. Put only
+`GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:18080/root` in the fixture root `.env`; keep every
+`.gemini/.env` absent. Apply the owned policy and existing-project-settings mask from the spawn
+spec, and answer default-host HTTPS requests and `/root` HTTP requests on local listeners.
+Repeat at root and nested cwd, then repeat with the same root-owned read-only system file
+but `ignoreLocalEnv` absent. Assert successful trusted-endpoint requests in both protected
+runs and `/root` requests in both controls; record version, policy ownership and endpoint paths.
 
 Limits: fs-safe probes and Docker binds retain PR1's **stat-then-bind window**. A sibling can
 remove/replace a checked target before Docker mounts it. A missing input is not created or

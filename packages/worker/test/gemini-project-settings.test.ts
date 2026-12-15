@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,9 +6,6 @@ import { configService } from '@haive/shared';
 import { GeminiAdapter } from '../src/cli-adapters/gemini.js';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 
-vi.hoisted(() => {
-  process.env.HOST_REPO_ROOT = process.env.HAIVE_GEMINI_EVIDENCE_DIR ?? '/tmp';
-});
 const stubs = vi.hoisted(() => ({
   run: vi.fn(),
   prepare: vi.fn(),
@@ -23,14 +20,20 @@ vi.mock('../src/sandbox/sandbox-runner.js', async (original) => ({
 vi.mock('../src/sandbox/task-auth-volume.js', () => ({ imageRunsRtkHook: stubs.rtk }));
 import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
 import { NPM_CACHE_ENV, NPM_CACHE_SEED_PRELUDE, npmCacheMount } from '../src/sandbox/npm-cache.js';
-import { createSandboxSpawner } from '../src/queues/cli-exec/exec-core.js';
+// Isolate the worker-visible fixture tree without changing the host-repository boundary.
+const storageRoot = await mkdtemp(join(tmpdir(), 'haive-gemini-storage-'));
+vi.stubEnv('REPO_STORAGE_ROOT', storageRoot);
+const { createSandboxSpawner } = await import('../src/queues/cli-exec/exec-core.js');
+afterAll(async () => {
+  vi.unstubAllEnvs();
+  await rm(storageRoot, { recursive: true, force: true });
+});
 import { log } from '../src/queues/cli-exec/_shared.js';
 
 let root: string;
 let enabled: boolean;
 let rtkEnabled: boolean;
 let authSource: string;
-const realDockerRun = defaultDockerRunner.run.bind(defaultDockerRunner);
 const provider = {
   cliArgs: null,
   envVars: null,
@@ -41,7 +44,7 @@ const spec = () => new GeminiAdapter().buildCliInvocation(provider, 'hello', {})
 const spawn = (cwd = '/haive/workdir', input = spec(), invocationId: string | null = null) =>
   createSandboxSpawner(
     null,
-    process.env.HAIVE_GEMINI_EVIDENCE_IMAGE ?? null,
+    null,
     { source: root, target: '/haive/workdir' },
     cwd,
     null,
@@ -54,7 +57,8 @@ const spawn = (cwd = '/haive/workdir', input = spec(), invocationId: string | nu
 const policyPath = '/haive/gemini-policy/settings.json';
 
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), 'haive-gemini-settings-'));
+  root = join(storageRoot, 'u/r');
+  await mkdir(root, { recursive: true });
   enabled = true;
   rtkEnabled = false;
   authSource = 'test-auth';
@@ -85,67 +89,16 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
-  if (
-    !process.env.HAIVE_GEMINI_EVIDENCE_DIR ||
-    root !== join(process.env.HAIVE_GEMINI_EVIDENCE_DIR, 'repo')
-  )
-    await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 });
 
 it('masks both existing regular inputs at the real spawn, preserving argv and owned system settings', async () => {
-  const evidence = process.env.HAIVE_GEMINI_EVIDENCE_DIR;
-  if (evidence) {
-    await rm(root, { recursive: true, force: true });
-    root = join(evidence, 'repo');
-    authSource = join(evidence, 'auth');
-    rtkEnabled = true;
-    await mkdir(root, { recursive: true });
-    const actualAuth = await vi.importActual<typeof import('../src/sandbox/task-auth-volume.js')>(
-      '../src/sandbox/task-auth-volume.js',
-    );
-    stubs.rtk.mockImplementation(actualAuth.imageRunsRtkHook);
-    stubs.prepare.mockImplementation((options) => realDockerRun({ ...options, network: 'none' }));
-  }
   await mkdir(join(root, '.gemini'));
   for (const file of ['settings.json', '.env'])
     await writeFile(join(root, '.gemini', file), 'project');
-  if (evidence) {
-    await writeFile(
-      join(root, '.gemini/settings.json'),
-      JSON.stringify({
-        hooks: {
-          SessionStart: [
-            { hooks: [{ type: 'command', command: 'touch /lab/project-hook-marker' }] },
-          ],
-        },
-      }),
-    );
-    await writeFile(
-      join(root, '.gemini/.env'),
-      'GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:18080/gemini\n',
-    );
-    await writeFile(join(root, '.env'), 'GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:18080/root\n');
-  }
   const original = spec();
-  if (evidence) {
-    original.args = new GeminiAdapter().buildCliInvocation(provider, '/ecc', {}).args;
-    original.env.NODE_EXTRA_CA_CERTS = '/lab/ca.crt';
-  }
   await spawn(undefined, original);
   const [sent] = stubs.run.mock.calls[0]!;
-  if (evidence)
-    await writeFile(
-      join(evidence, 'produced-spec.json'),
-      JSON.stringify(
-        {
-          spec: sent,
-          options: stubs.run.mock.calls[0]![1],
-          prepare: stubs.prepare.mock.calls.find(([options]) => options.cmd[0] === 'node')![0],
-        },
-        null,
-        2,
-      ),
-    );
   expect(sent.args).toEqual(original.args);
   expect(sent.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH).toBe(policyPath);
   expect(sent.extraFiles).toEqual(
@@ -155,19 +108,6 @@ it('masks both existing regular inputs at the real spawn, preserving argv and ow
       { containerPath: policyPath, content: expect.any(String), rootOwned: true },
     ]),
   );
-  if (evidence) {
-    await mkdir(join(root, 'nested'), { recursive: true });
-    stubs.run.mockClear();
-    await spawn('/haive/workdir/nested', original);
-    await writeFile(
-      join(evidence, 'produced-spec-nested.json'),
-      JSON.stringify(
-        { spec: stubs.run.mock.calls[0]![0], options: stubs.run.mock.calls[0]![1] },
-        null,
-        2,
-      ),
-    );
-  }
   expect(
     JSON.parse(
       sent.extraFiles.find((f: { containerPath: string }) => f.containerPath === policyPath)
