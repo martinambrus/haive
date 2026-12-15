@@ -48,10 +48,12 @@ interface CaptureMeta {
   round: number;
   pass: number;
   workspace: string | null;
-  /** Existing P6 repair sites remain capturable without P1's fork point. */
-  repairPass?: boolean;
   worktreeRel?: string;
   epoch?: number | null;
+}
+interface BeginCaptureMeta extends CaptureMeta {
+  /** Existing P6 repair sites remain capturable without P1's fork point. */
+  repairPass: boolean;
 }
 interface Reference {
   invocationId: string;
@@ -412,7 +414,7 @@ async function closeTerminalCaptures(db: Database, taskId: string, except?: stri
 
 export async function beginFixTestCapture(
   db: Database,
-  meta: CaptureMeta,
+  meta: BeginCaptureMeta,
   options: CaptureOptions = {},
 ): Promise<void> {
   if (await stored(db, meta.taskId, meta.invocationId, FIX_TEST_BEFORE)) return;
@@ -425,7 +427,7 @@ export async function beginFixTestCapture(
     } catch (err) {
       logger.warn({ err }, 'check tamper fork point unavailable (non-fatal)');
     }
-  if (TAMPER_OBSERVE_ENABLED && !tamperForkPoint && meta.repairPass === false) return;
+  if (TAMPER_OBSERVE_ENABLED && !tamperForkPoint && !meta.repairPass) return;
   await closeTerminalCaptures(db, meta.taskId, meta.invocationId);
   if (await stored(db, meta.taskId, meta.invocationId, FIX_TEST_BEFORE)) return;
   const image = await capture(db, meta, options);

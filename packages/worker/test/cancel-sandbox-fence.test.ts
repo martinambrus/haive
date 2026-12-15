@@ -193,6 +193,7 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
       round: 2,
       pass: 1,
       epoch: 0,
+      repairPass: true,
       workspace,
     };
   };

@@ -1528,6 +1528,7 @@ async function spawnReviewAgent(
         stepId: ra.stepDef.metadata.id,
         round: ra.current.round,
         pass: iteration,
+        repairPass: true,
         epoch: ra.params.epoch,
         workspace: issue.worktreePath,
       });

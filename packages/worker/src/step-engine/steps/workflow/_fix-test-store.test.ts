@@ -8,9 +8,13 @@ vi.mock('./_check-tamper.js', async (original) => ({
 import { randomBytes } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import picomatch from 'picomatch';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
-import { loadFixTestRecords, fixTestManifestReference } from './_fix-test-store.js';
+import {
+  beginFixTestCapture,
+  loadFixTestRecords,
+  fixTestManifestReference,
+} from './_fix-test-store.js';
 import { compareTestImages, type TestImage, type TestFile } from './_fix-test-edits.js';
 import {
   secretMaskPolicy,
@@ -252,4 +256,8 @@ describe('R3 P6 loads discard wider images before measurement and patch budgets'
       }
     },
   );
+});
+
+it('R3 every capture caller must state repairPass', () => {
+  expectTypeOf<Parameters<typeof beginFixTestCapture>[1]>().toExtend<{ repairPass: boolean }>();
 });
