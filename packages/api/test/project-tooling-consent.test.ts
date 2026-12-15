@@ -120,10 +120,7 @@ it('requires owner, including for admin users; anonymous and foreign owners cann
   }
   expect(h.decide).not.toHaveBeenCalled();
 });
-it('refuses Gemini, mixed bodies, missing acknowledgement and foreign Origin', async () => {
-  expect((await app.request(`/${repoId}/tooling-consent?family=gemini&context=root`)).status).toBe(
-    409,
-  );
+it('refuses mixed bodies, missing acknowledgement and foreign Origin', async () => {
   const body = (await (await get()).json()) as any;
   for (const data of [
     { action: 'approve', previewToken: body.previewToken, acknowledge: false },
@@ -363,4 +360,27 @@ it('reveals withheld permissions and hooks together, without env values, with ow
     h.user = actor;
     expect((await app.request(url)).status).toBe(actor ? 404 : 401);
   }
+});
+
+it('Gemini previews, reveals, approves and revokes with endpoint privacy and family binding', async () => {
+  await mkdir(join(root, '.gemini'));
+  await writeFile(join(root, '.gemini/settings.json'), JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo visible' }] }] } }));
+  await writeFile(join(root, '.env'), `GOOGLE_GEMINI_BASE_URL=https://user:${secret}@localhost:8443/${secret}?${secret}#${secret}\nOTHER=${secret}`);
+  const response = await app.request(`/${repoId}/tooling-consent?family=gemini&context=root`);
+  expect(response.status).toBe(200);
+  const text = await response.text();
+  expect(text).not.toContain(secret);
+  expect(text).toContain('https://localhost:8443');
+  const preview = JSON.parse(text);
+  expect(preview).toMatchObject({ family: 'gemini', state: 'missing' });
+  const reveal = await app.request(`/${repoId}/tooling-consent/hooks?previewToken=${encodeURIComponent(preview.previewToken)}`);
+  expect(reveal.status).toBe(200);
+  expect(await reveal.text()).not.toContain(secret);
+  expect((await post({ action: 'approve', previewToken: preview.previewToken, acknowledge: true })).status).toBe(200);
+  expect(h.decide.mock.calls[0][1].family).toBe('gemini');
+  expect(JSON.stringify(h.decide.mock.calls)).not.toContain(secret);
+  await writeFile(join(root, '.env'), 'GOOGLE_GEMINI_BASE_URL=changed');
+  expect((await post({ action: 'approve', previewToken: preview.previewToken, acknowledge: true })).status).toBe(409);
+  await rm(root, { recursive: true, force: true });
+  expect((await post({ action: 'revoke', family: 'gemini', cwdRel: '.', loaderContract: preview.loaderContract, expectedGeneration: null })).status).toBe(200);
 });

@@ -152,3 +152,13 @@ it('requires a completed reveal for this preview before enabling approval of wit
     }),
   );
 });
+
+it('offers Gemini review and revokes a Gemini approval with its own family', async () => {
+  h.get.mockImplementation(async (url: string) => ({ ...reply, family: url.includes('family=gemini') ? 'gemini' : 'claude', hasGrant: true }));
+  h.post.mockResolvedValue({});
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Review Gemini' }));
+  await waitFor(() => expect(h.get).toHaveBeenCalledWith('/repositories/repo/tooling-consent?family=gemini&context=root'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }));
+  await waitFor(() => expect(h.post).toHaveBeenCalledWith('/repositories/repo/tooling-consent', expect.objectContaining({ action: 'revoke', family: 'gemini' })));
+});

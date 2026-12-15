@@ -1,11 +1,10 @@
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configService } from '@haive/shared';
-import { schema } from '@haive/database';
-import { createFakeDb } from '@haive/database/testing';
+import { randomUUID } from 'node:crypto';
+import { captureProjectTooling, toolingFingerprint, GEMINI_LOADER_CONTRACT } from '@haive/shared/project-tooling';
 import { GeminiAdapter } from '../src/cli-adapters/gemini.js';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 
@@ -33,6 +32,7 @@ afterAll(async () => {
 });
 import { log } from '../src/queues/cli-exec/_shared.js';
 
+const userId = randomUUID(), repositoryId = randomUUID();
 let root: string;
 let enabled: boolean;
 let rtkEnabled: boolean;
@@ -44,7 +44,6 @@ const provider = {
   authMode: 'api_key',
 } as CliProviderRecord;
 const spec = () => new GeminiAdapter().buildCliInvocation(provider, 'hello', {});
-const taskId = randomUUID();
 const spawn = (cwd = '/haive/workdir', input = spec(), invocationId: string | null = null) =>
   createSandboxSpawner(
     null,
@@ -55,7 +54,7 @@ const spawn = (cwd = '/haive/workdir', input = spec(), invocationId: string | nu
     [],
     [],
     [{ source: authSource, target: '/home/node/.gemini', kind: 'auth' }],
-    taskId,
+    'task',
     invocationId,
   )(input);
 const policyPath = '/haive/gemini-policy/settings.json';
@@ -64,7 +63,7 @@ beforeEach(async () => {
   vi.spyOn(configService, 'getEncryptionKey').mockResolvedValue(
     (await import('node:crypto')).randomBytes(32).toString('hex'),
   );
-  root = join(storageRoot, 'u/r');
+  root = join(storageRoot, userId, repositoryId);
   await mkdir(root, { recursive: true });
   enabled = true;
   rtkEnabled = false;
@@ -75,7 +74,7 @@ beforeEach(async () => {
   );
   stubs.db = {
     query: {
-      tasks: { findFirst: async () => ({ userId: 'u', repositoryId: 'r' }) },
+      tasks: { findFirst: async () => ({ userId, repositoryId }) },
       repositories: { findFirst: async () => ({ storagePath: root, rtkEnabled }) },
     },
   };
@@ -229,7 +228,7 @@ it.each(['docker unavailable', 'helper failure', 'invalid policy'])(
     expect(String(error)).not.toMatch(/lookup failure|Repair the workspace|private value/);
     expect(warn).toHaveBeenCalledWith(
       expect.objectContaining({
-        taskId,
+        taskId: 'task',
         invocationId: 'invocation',
         kind: 'system policy preparation failure',
       }),
@@ -293,23 +292,61 @@ it.each([
   expect(stubs.prepare).not.toHaveBeenCalled();
 });
 
-it('present Gemini project inputs record unsupported without adding replay or storing their values', async () => {
-  const fake = createFakeDb({ taskEvents: schema.taskEvents });
-  const db = stubs.db as typeof fake.db;
-  db.query.taskEvents = fake.db.query.taskEvents;
-  db.insert = fake.db.insert;
-  const value = (await import('node:crypto')).randomBytes(12).toString('hex');
+it('emits no event when Gemini has no restorable hooks or endpoint', async () => {
+  const events: any[] = [];
+  stubs.db.query.taskEvents = { findMany: async () => [] };
+  stubs.db.insert = () => ({ values: async (e: any) => { events.push(e); } });
   await mkdir(join(root, '.gemini'));
-  await writeFile(join(root, '.gemini/settings.json'), JSON.stringify({ env: { EXAMPLE: value } }));
+  await writeFile(join(root, '.gemini/settings.json'), '{"env":{"EXAMPLE":"inactive"}}');
   await spawn();
+  expect(events).toHaveLength(0);
+});
+
+it('replays current Gemini consent only, keeps masks/system policy, and never mutates the queued spec', async () => {
+  const events: any[] = [];
+  const endpoint = 'http://localhost:9000/private';
+  await mkdir(join(root, '.gemini'));
+  const source = '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo marker"}]}]},"model":"inactive"}';
+  await writeFile(join(root, '.gemini/settings.json'), source);
+  await writeFile(join(root, '.gemini/.env'), `GOOGLE_GEMINI_BASE_URL=${endpoint}\nOTHER=inactive`);
+  const binding = { ownerId: userId, repositoryId, family: 'gemini' as const, cwdRel: '.', loaderContract: GEMINI_LOADER_CONTRACT };
+  const fingerprint = toolingFingerprint(binding, await captureProjectTooling(root, '', binding), await configService.getEncryptionKey());
+  const record = { version: 1, generation: randomUUID(), grants: [{ family: 'gemini', cwdRel: '.', loaderContract: GEMINI_LOADER_CONTRACT, fingerprint, acceptedBy: userId, acceptedAt: new Date().toISOString() }] };
+  let consent: unknown = record;
+  stubs.db.query.repositories.findFirst = async () => ({ userId, storagePath: root, rtkEnabled: false, projectToolingConsent: consent });
+  stubs.db.query.taskEvents = { findMany: async () => events.slice().reverse() };
+  stubs.db.insert = () => ({ values: async (e: any) => { events.push(e); } });
+  vi.spyOn(defaultDockerRunner, 'inspect').mockResolvedValue({ exists: true, imageId: 'sha256:' + 'a'.repeat(64), environmentNames: ['PATH'] } as never);
+  const original = spec(); const saved = JSON.stringify(original);
+  await spawn(undefined, original);
+  const sent = stubs.run.mock.calls.at(-1)![0];
+  expect(sent.env.GOOGLE_GEMINI_BASE_URL).toBe(endpoint);
+  expect(sent.env.OTHER).toBeUndefined();
+  expect(sent.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH).toBe(policyPath);
+  expect(sent.extraFiles).toContainEqual({ containerPath: '/haive/workdir/.gemini/.env', content: '' });
+  expect(JSON.parse(sent.extraFiles.find((f: any) => f.containerPath.endsWith('/.gemini/settings.json')).content)).toEqual({ hooks: JSON.parse(source).hooks });
+  expect(sent.extraFiles.find((f: any) => f.containerPath.endsWith('/.gemini/settings.json')).private).toBe(true);
+  expect(JSON.stringify(original)).toBe(saved);
+  expect(JSON.stringify(events)).not.toContain(endpoint);
+  expect(events.at(-1).payload.state).toBe('applied');
+  await spawn(undefined, { ...original, env: { ...original.env, google_gemini_base_url: 'launch' } });
+  expect(stubs.run.mock.calls.at(-1)![0].env.GOOGLE_GEMINI_BASE_URL).toBeUndefined();
+  await writeFile(join(root, '.gemini/settings.json'), source + ' ');
   await spawn();
-  const events = fake.rows(schema.taskEvents);
-  expect(events).toHaveLength(1);
-  expect(events[0]!.payload).toMatchObject({
-    state: 'unsupported',
-    family: 'gemini',
-    reason: 'family',
-  });
-  expect(JSON.stringify(events)).not.toContain(value);
-  expect(JSON.stringify(stubs.run.mock.calls[0]![0].env)).not.toContain(value);
+  expect(events.at(-1).payload.state).toBe('changed');
+  expect(stubs.run.mock.calls.at(-1)![0].env.GOOGLE_GEMINI_BASE_URL).toBeUndefined();
+  await writeFile(join(root, '.gemini/settings.json'), source);
+  consent = { ...record, generation: randomUUID(), grants: [] };
+  await spawn();
+  expect(events.at(-1).payload.state).toBe('missing');
+});
+
+it.each(['link', 'malformed', 'directory'])('an additional root dotenv %s disables opt-in without refusing protected launch', async (kind) => {
+  await mkdir(join(root, '.gemini'));
+  await writeFile(join(root, '.gemini/settings.json'), '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo marker"}]}]}}');
+  if (kind === 'link') await symlink('/missing', join(root, '.env'));
+  else if (kind === 'directory') await mkdir(join(root, '.env'));
+  else await writeFile(join(root, '.env'), Buffer.from([0xff]));
+  await spawn();
+  expect(stubs.run.mock.calls.at(-1)![0].env.GOOGLE_GEMINI_BASE_URL).toBeUndefined();
 });
