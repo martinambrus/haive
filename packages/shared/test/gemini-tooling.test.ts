@@ -217,3 +217,22 @@ it('shares the environment entry bound between hooks and dotenv', () => {
   );
   expect(() => core.projectGeminiSettings(source, {}, { entries: 1 })).toThrow();
 });
+
+it('Gemini acknowledgement names only the origin receiving the active credential', () => {
+  const form = core.toolingPreviewForm(
+    binding,
+    inputs('{}', [
+      'GOOGLE_GEMINI_BASE_URL=https://user:secret@localhost:8443/path?q=hidden#fragment',
+      null,
+      null,
+      null,
+    ]),
+    null,
+    'now',
+  );
+  const field = form.fields.find((f) => f.id === 'acknowledge')!;
+  expect(field.label).toContain('https://localhost:8443');
+  expect(field.label).toContain('active Gemini credential');
+  expect(field.label).not.toMatch(/secret|user:|path|hidden|fragment/);
+  expect(field.default).toBe(false);
+});

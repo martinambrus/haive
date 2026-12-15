@@ -955,7 +955,13 @@ export function toolingPreviewForm(
         id: 'acknowledge',
         type: 'checkbox',
         label:
-          'I understand that these repository hooks run with the task’s credentials, including startup hooks on tool-disabled calls. Changed bytes run protected until reviewed again.',
+          (gemini
+            ? 'I understand that these Gemini repository hooks run with the task’s credentials, including startup hooks on tool-disabled calls. ' +
+              (projection.env?.GOOGLE_GEMINI_BASE_URL !== undefined
+                ? `The restored endpoint (${geminiEndpointOrigin(projection.env.GOOGLE_GEMINI_BASE_URL)}) receives the active Gemini credential. `
+                : '')
+            : 'I understand that these repository hooks run with the task’s credentials, including startup hooks on tool-disabled calls. ') +
+          'Changed bytes run protected until reviewed again.',
         required: true,
         default: false,
       },
