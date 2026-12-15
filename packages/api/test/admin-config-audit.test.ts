@@ -5,6 +5,7 @@ const SENTINEL = 'sentinel-credential-7f3c9a1e';
 const h = vi.hoisted(() => {
   const waiting = new Map<string, Array<() => void>>();
   const state = {
+    role: 'admin',
     stored: new Map<string, string>(),
     cache: new Map<string, string | null>(),
     writes: [] as Array<[string, string]>,
@@ -103,7 +104,7 @@ vi.mock('../src/middleware/auth.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/middleware/auth.js')>()),
   requireAuth: async (c: { set: (key: string, value: string) => void }, next: () => unknown) => {
     c.set('userId', ADMIN_ID);
-    c.set('userRole', 'admin');
+    c.set('userRole', h.role);
     await next();
   },
 }));
@@ -360,6 +361,7 @@ const ROUTES: Route[] = [
   },
   flag('global-pause', false, 'paused'),
   flag('model-identity-strict', false),
+  flag('claude-project-settings-protection', true),
   flag('fair-scheduling', true),
   {
     name: 'max-agents-per-task',
@@ -476,7 +478,7 @@ describe('every PUT /admin/config route', () => {
       .map((route) => route.path.slice('/config/'.length))
       .sort();
     expect(registered).toEqual(ROUTES.map((route) => route.name).sort());
-    expect(ROUTES).toHaveLength(42);
+    expect(ROUTES).toHaveLength(43);
   });
 
   it('does not save the Ollama allowlist when its required audit row fails', async () => {
@@ -678,4 +680,22 @@ describe('PUT /admin/config/cli-timeout-ladder', () => {
       ),
     ]);
   });
+});
+
+it.each(['GET', 'PUT'] as const)('Claude settings %s refuses non-admins', async (method) => {
+  h.role = 'user';
+  try {
+    expect(
+      (
+        await send(
+          method,
+          'claude-project-settings-protection',
+          method === 'PUT' ? { enabled: false } : undefined,
+        )
+      ).status,
+    ).toBe(403);
+    expect(h.writes).toEqual([]);
+  } finally {
+    h.role = 'admin';
+  }
 });

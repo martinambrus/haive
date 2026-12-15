@@ -6,7 +6,12 @@ import { lstat, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { configService, type CliExecInvocationKind, type CliExecJobPayload } from '@haive/shared';
+import {
+  CONFIG_KEYS,
+  configService,
+  type CliExecInvocationKind,
+  type CliExecJobPayload,
+} from '@haive/shared';
 
 // WORKER_REPO_STORAGE_ROOT is read from the environment once, at import time, so the
 // fixture root has to exist and be exported before exec-core.js is pulled in.
@@ -85,6 +90,19 @@ vi.mock('../src/queues/cli-exec/agent-definition-mask.js', () => ({
 }));
 vi.mock('../src/queues/cli-exec/app-reach.js', () => ({ resolveAppReach: async () => null }));
 
+vi.mock('../src/db.js', () => ({ getDb: () => db }));
+vi.mock('../src/queues/cli-exec/preempt-mark.js', () => ({
+  consumePreemptionMark: async () => null,
+}));
+vi.mock('../src/queues/cli-stream-publisher.js', async (original) => ({
+  ...(await original<typeof import('../src/queues/cli-stream-publisher.js')>()),
+  publishCliChunk: vi.fn(),
+}));
+vi.mock('../src/queues/cli-exec/run-superseded.js', async (original) => ({
+  ...(await original<typeof import('../src/queues/cli-exec/run-superseded.js')>()),
+  watchSupersededRun: () => null,
+}));
+
 const { executeByKind } = await import('../src/queues/cli-exec/exec-core.js');
 const { NPM_CACHE_ENV, NPM_CACHE_SEED_PRELUDE, npmCacheMount } =
   await import('../src/sandbox/npm-cache.js');
@@ -120,6 +138,8 @@ const provider = {
 // which mounts reach the sandbox.
 const db = {
   query: {
+    tasks: { findFirst: async () => ({ repositoryId: REPO_ID }) },
+    repositories: { findFirst: async () => ({ rtkEnabled: true }) },
     cliProviders: { findFirst: async () => provider },
     taskAttachments: { findMany: async () => [] },
   },
@@ -479,3 +499,140 @@ describe('committed snapshot execution admission', () => {
     },
   );
 });
+
+describe.each(KINDS)('Claude settings at the actual %s spawn', (kind) => {
+  it.each([true, false])('applies the dispatch-time switch, enabled=%s', async (enabled) => {
+    vi.mocked(configService.getBoolean).mockImplementation(
+      async (key) => key === CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION && enabled,
+    );
+    const repoMount = { source: 'haive_repos', target: WORKDIR, subpath: WORKTREE_SUBPATH };
+    stubs.invocation = { repoMount, hasWorktree: true, hasRepo: true };
+    await mkdir(path.join(treeDir, '.claude'));
+    await writeFile(path.join(treeDir, '.claude/settings.json'), 'marker');
+    const payload = payloadFor(kind);
+    await executeByKind(db, payload, {} as never, {});
+    expect(stubs.runInSandbox).toHaveBeenCalled();
+    for (const [spec] of stubs.runInSandbox.mock.calls) {
+      if (enabled) {
+        expect(spec.args.slice(-4)).toEqual([
+          '--setting-sources',
+          'user,project',
+          '--settings',
+          '/haive/claude-policy/settings.json',
+        ]);
+        expect(spec.extraFiles).toContainEqual({
+          containerPath: `${WORKDIR}/.claude/settings.json`,
+          content: '',
+        });
+        const owned = spec.extraFiles.find(
+          (f: { containerPath: string }) =>
+            f.containerPath === '/haive/claude-policy/settings.json',
+        );
+        expect(JSON.parse(owned.content).hooks.PreToolUse[0].hooks[0].command).toBe(
+          'rtk hook claude',
+        );
+      } else {
+        expect(spec.args).not.toContain('--setting-sources');
+        expect(spec.args).not.toContain('--settings');
+        expect(spec.extraFiles ?? []).not.toContainEqual({
+          containerPath: `${WORKDIR}/.claude/settings.json`,
+          content: '',
+        });
+      }
+    }
+  });
+  it('refuses a settings link before any container is started', async () => {
+    vi.mocked(configService.getBoolean).mockImplementation(
+      async (key) => key === CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION,
+    );
+    stubs.invocation = {
+      repoMount: { source: 'haive_repos', target: WORKDIR, subpath: WORKTREE_SUBPATH },
+      hasWorktree: true,
+      hasRepo: true,
+    };
+    await mkdir(path.join(treeDir, '.claude'));
+    await symlink('/missing', path.join(treeDir, '.claude/settings.json'));
+    await expect(executeByKind(db, payloadFor(kind), {} as never, {})).rejects.toMatchObject({
+      name: 'ClaudeProjectSettingsError',
+    });
+    expect(stubs.runInSandbox).not.toHaveBeenCalled();
+  });
+});
+
+it('protects a tool-disabled summary at the same final spawn boundary', async () => {
+  vi.mocked(configService.getBoolean).mockImplementation(
+    async (key) => key === CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION,
+  );
+  stubs.invocation = {
+    repoMount: { source: 'haive_repos', target: WORKDIR, subpath: WORKTREE_SUBPATH },
+    hasWorktree: true,
+    hasRepo: true,
+  };
+  const { ClaudeCodeAdapter } = await import('../src/cli-adapters/claude-code.js');
+  const payload = {
+    ...payloadFor('cli'),
+    purpose: 'step_summary' as const,
+    toolProfile: 'none' as const,
+    spec: new ClaudeCodeAdapter().buildCliInvocation(provider as never, 'summarise', {
+      disableTools: true,
+    }),
+  };
+  await executeByKind(db, payload, {} as never, {});
+  expect(stubs.runInSandbox).toHaveBeenCalledOnce();
+  const [spec] = stubs.runInSandbox.mock.calls[0]!;
+  expect(spec.args).toEqual(
+    expect.arrayContaining([
+      '--tools',
+      '',
+      '--setting-sources',
+      'user,project',
+      '--settings',
+      '/haive/claude-policy/settings.json',
+    ]),
+  );
+  expect(spec.extraFiles).toHaveLength(2); // owned settings plus the existing gitfile mask; no settings stub
+  expect(await readdir(treeDir)).not.toContain('.claude');
+});
+
+it.each([true, false])(
+  'records the final policy argv in the live header and stored stream, enabled=%s',
+  async (enabled) => {
+    vi.mocked(configService.getBoolean).mockImplementation(
+      async (key) => key === CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION && enabled,
+    );
+    stubs.invocation = {
+      repoMount: { source: 'haive_repos', target: WORKDIR, subpath: WORKTREE_SUBPATH },
+      hasWorktree: true,
+      hasRepo: true,
+    };
+    const { executeCliSpec, formatCliHeader } = await import('../src/queues/cli-exec/exec-core.js');
+    const { publishCliChunk } = await import('../src/queues/cli-stream-publisher.js');
+    const original = { command: 'claude', args: ['-p', 'hello'], env: {} };
+    const outcome = await executeCliSpec(
+      original,
+      {} as never,
+      1000,
+      {},
+      null,
+      null,
+      stubs.invocation.repoMount as DockerVolumeMount,
+      WORKDIR,
+      null,
+      [],
+      [],
+      [],
+      undefined,
+      'task-1',
+      'header-invocation',
+    );
+    const [spawned] = stubs.runInSandbox.mock.calls[0]!;
+    const expected = formatCliHeader({ ...original, args: spawned.args }, WORKDIR);
+    expect(outcome.streamLog).toBe(expected);
+    expect(publishCliChunk).toHaveBeenCalledWith('header-invocation', 'stdout', expected);
+    expect(outcome.streamLog?.includes('--setting-sources')).toBe(enabled);
+    expect(outcome.streamLog?.includes('--settings /haive/claude-policy/settings.json')).toBe(
+      enabled,
+    );
+    expect(outcome.streamLog).not.toContain('permissions');
+  },
+);

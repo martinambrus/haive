@@ -51,6 +51,7 @@ export class ClaudeCodeAdapter extends BaseCliAdapter {
       disableTools: opts.disableTools,
     });
     const spec: CliCommandSpec = {
+      claudeFamily: true,
       command: this.resolveExecutable(provider),
       autoCompactLever: this.autoCompactWindow,
       args: this.mergedArgs(provider, invocation.args),
