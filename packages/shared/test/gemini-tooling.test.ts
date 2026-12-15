@@ -234,5 +234,5 @@ it('Gemini acknowledgement names only the origin receiving the active credential
   expect(field.label).toContain('https://localhost:8443');
   expect(field.label).toContain('active Gemini credential');
   expect(field.label).not.toMatch(/secret|user:|path|hidden|fragment/);
-  expect(field.default).toBe(false);
+  expect(field).toMatchObject({ type: 'checkbox', default: false });
 });
