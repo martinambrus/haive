@@ -3,7 +3,9 @@ import {
   scanTextForCredentials,
   type CredentialCandidate,
 } from '../onboarding/_credential-scan.js';
-import { gitRun } from '../../../repo/git-exec.js';
+import { gitRun, GIT_TIMED_OUT, type GitRunResult } from '../../../repo/git-exec.js';
+import { TaskCancelledError } from '../../step-definition.js';
+import { StepSupersededError } from '../../step-ownership.js';
 import { withStagedIndex } from './_gitlink-registration.js';
 import { attentionPath } from './_gate-attention.js';
 
@@ -17,7 +19,14 @@ export const STAGED_SCAN_LIMITS = {
 };
 type Limits = typeof STAGED_SCAN_LIMITS;
 type Reason =
-  'binary' | 'oversized' | 'unreadable' | 'file limit' | 'byte limit' | 'time limit' | 'hit limit';
+  | 'binary'
+  | 'oversized'
+  | 'unreadable'
+  | 'file limit'
+  | 'byte limit'
+  | 'time limit'
+  | 'hit limit'
+  | 'task base unavailable';
 export interface StagedCredentialScan {
   hits: CredentialCandidate[];
   omitted: number;
@@ -26,6 +35,8 @@ export interface StagedCredentialScan {
   limits: Limits;
 }
 interface Options {
+  /** Frozen fork point shared with the path inventory; null explicitly discloses staged-only fallback. */
+  base?: string | null;
   run?: typeof gitRun;
   env?: Record<string, string>;
   limits?: Partial<Limits>;
@@ -41,6 +52,7 @@ const empty = (limits: Limits): StagedCredentialScan => ({
 const diffArgs = [
   'diff',
   '--cached',
+  '--text',
   '--no-renames',
   '--no-color',
   '--no-ext-diff',
@@ -50,6 +62,25 @@ const diffArgs = [
 ];
 const decode = (text: string): string =>
   new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(text, 'latin1'));
+
+function checkCancelled(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  if (signal.reason instanceof StepSupersededError) throw signal.reason;
+  throw new TaskCancelledError();
+}
+
+function rethrowControl(error: unknown, signal?: AbortSignal): void {
+  if (error instanceof TaskCancelledError || error instanceof StepSupersededError) throw error;
+  checkCancelled(signal);
+}
+
+function readFailure(result: GitRunResult): Reason {
+  return result.code === GIT_TIMED_OUT
+    ? 'time limit'
+    : result.noExit === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+      ? 'byte limit'
+      : 'unreadable';
+}
 
 /** Read only added lines from the index. Neither patches, git errors nor matched values leave this function. */
 export async function scanStagedCredentials(
@@ -62,27 +93,32 @@ export async function scanStagedCredentials(
     if (!scan.incomplete.includes(why)) scan.incomplete.push(why);
   };
   const deadline = Date.now() + limits.timeoutMs;
+  if (options.base === null) reason('task base unavailable');
+  const args = [...diffArgs, ...(options.base ? [options.base] : [])];
   const run = options.run ?? gitRun;
   let bytes = 0;
   try {
-    const listing = await run(workspace, [...diffArgs, '--numstat', '-z'], options.env, {
+    checkCancelled(options.signal);
+    const listing = await run(workspace, [...args, '--numstat', '-z'], options.env, {
       maxBuffer: limits.inventoryBytes,
       encoding: 'latin1',
       timeout: Math.max(1, deadline - Date.now()),
       signal: options.signal,
     });
-    if (listing.code !== 0 || (!listing.stdout.endsWith('\0') && listing.stdout !== '')) {
+    checkCancelled(options.signal);
+    if (listing.code !== 0) {
+      reason(readFailure(listing));
+      return scan;
+    }
+    if (!listing.stdout.endsWith('\0') && listing.stdout !== '') {
       reason('unreadable');
       return scan;
     }
     let candidates = 0;
     for (const record of listing.stdout.split('\0')) {
       if (!record) continue;
-      if (candidates++ >= limits.maxFiles) {
-        reason('file limit');
-        break;
-      }
-      if (Date.now() >= deadline || options.signal?.aborted) {
+      checkCancelled(options.signal);
+      if (Date.now() >= deadline) {
         reason('time limit');
         break;
       }
@@ -91,86 +127,97 @@ export async function scanStagedCredentials(
         reason('unreadable');
         continue;
       }
-      const file = decode(match[3]!);
-      if (match[1] === '-' || match[2] === '-') {
-        reason('binary');
-        continue;
-      }
-      // A deletion or a mode-only edit adds no lines to scan.
-      if (Number(match[1]) === 0) continue;
-      if (bytes >= limits.totalBytes) {
-        reason('byte limit');
-        break;
-      }
-      const cap = Math.min(limits.perFileBytes, limits.totalBytes - bytes);
-      const patch = await run(
-        workspace,
-        [...diffArgs, '--unified=0', '--', `:(top,literal)${file}`],
-        options.env,
-        {
-          maxBuffer: cap,
-          encoding: 'latin1',
-          timeout: Math.max(1, deadline - Date.now()),
-          signal: options.signal,
-        },
-      );
-      bytes += Buffer.byteLength(patch.stdout, 'latin1');
-      if (patch.code !== 0) {
-        reason(
-          patch.noExit === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
-            ? cap < limits.perFileBytes
-              ? 'byte limit'
-              : 'oversized'
-            : 'unreadable',
+      // Bad bytes in one pathname, header or body must not hide later files.
+      try {
+        const file = decode(match[3]!);
+        // Git's numstat can still say '-' under -diff attributes even with --text.
+        // Read the forced-text patch and identify true binary content by NUL bytes.
+        // A deletion or a mode-only edit adds no lines to scan.
+        if (Number(match[1]) === 0) continue;
+        if (candidates >= limits.maxFiles) {
+          reason('file limit');
+          break;
+        }
+        if (bytes >= limits.totalBytes) {
+          reason('byte limit');
+          break;
+        }
+        const cap = Math.min(limits.perFileBytes, limits.totalBytes - bytes);
+        candidates++;
+        const patch = await run(
+          workspace,
+          [...args, '--unified=0', '--', `:(top,literal)${file}`],
+          options.env,
+          {
+            maxBuffer: cap,
+            encoding: 'latin1',
+            timeout: Math.max(1, deadline - Date.now()),
+            signal: options.signal,
+          },
         );
-        continue;
-      }
-      if (Buffer.byteLength(patch.stdout, 'latin1') > cap) {
-        reason('oversized');
-        continue;
-      }
-      const text = decode(patch.stdout);
-      if (text.includes('\0')) {
-        reason('binary');
-        continue;
-      }
-      let line = 0;
-      let remaining = 0;
-      let added = 0;
-      for (const source of text.split('\n')) {
-        const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(source);
-        if (hunk) {
-          line = Number(hunk[1]);
-          remaining = Number(hunk[2] ?? 1);
+        checkCancelled(options.signal);
+        bytes += Buffer.byteLength(patch.stdout, 'latin1');
+        if (patch.code !== 0) {
+          reason(
+            patch.noExit === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+              ? cap < limits.perFileBytes
+                ? 'byte limit'
+                : 'oversized'
+              : readFailure(patch),
+          );
           continue;
         }
-        if (remaining === 0) continue;
-        if (source.startsWith('+')) {
-          added++;
-          // Existing scanner precedence and placeholder rules; retain location and fixed kind only.
-          const hit = scanTextForCredentials(file, source.slice(1))[0];
-          if (hit) {
-            if (scan.hits.length < limits.maxHits)
-              scan.hits.push({
-                file: file.length > 500 ? `${file.slice(0, 500)}… [path truncated]` : file,
-                line,
-                kind: hit.kind,
-              });
-            else {
-              scan.omitted++;
-              reason('hit limit');
+        if (Buffer.byteLength(patch.stdout, 'latin1') > cap) {
+          reason('oversized');
+          continue;
+        }
+        if (patch.stdout.includes('\0')) {
+          reason('binary');
+          continue;
+        }
+        const text = decode(patch.stdout);
+        let line = 0;
+        let remaining = 0;
+        let added = 0;
+        for (const source of text.split('\n')) {
+          const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(source);
+          if (hunk) {
+            line = Number(hunk[1]);
+            remaining = Number(hunk[2] ?? 1);
+            continue;
+          }
+          if (remaining === 0) continue;
+          if (source.startsWith('+')) {
+            added++;
+            // Existing scanner precedence and placeholder rules; retain location and fixed kind only.
+            const hit = scanTextForCredentials(file, source.slice(1))[0];
+            if (hit) {
+              if (scan.hits.length < limits.maxHits)
+                scan.hits.push({
+                  file: file.length > 500 ? `${file.slice(0, 500)}… [path truncated]` : file,
+                  line,
+                  kind: hit.kind,
+                });
+              else {
+                scan.omitted++;
+                reason('hit limit');
+              }
             }
           }
+          if (source.startsWith('+') || source.startsWith(' ')) {
+            line++;
+            remaining--;
+          }
         }
-        if (source.startsWith('+') || source.startsWith(' ')) {
-          line++;
-          remaining--;
-        }
+        if (match[1] === '-' ? added === 0 : added !== Number(match[1])) reason('unreadable');
+        scan.files++;
+      } catch (error) {
+        rethrowControl(error, options.signal);
+        reason('unreadable');
       }
-      if (added !== Number(match[1])) reason('unreadable');
-      scan.files++;
     }
-  } catch {
+  } catch (error) {
+    rethrowControl(error, options.signal);
     reason('unreadable');
   }
   return scan;
@@ -184,14 +231,18 @@ export async function previewStagedCredentials(
 ): Promise<StagedCredentialScan> {
   const limits = { ...STAGED_SCAN_LIMITS, ...options.limits };
   const deadline = Date.now() + limits.timeoutMs;
-  const run: typeof gitRun = (cwd, args, env, io) => {
+  let failure: Reason = 'unreadable';
+  const run: typeof gitRun = async (cwd, args, env, io) => {
+    checkCancelled(options.signal);
     if (Date.now() >= deadline) return Promise.resolve({ code: 124, stdout: '', stderr: '' });
-    return (options.run ?? gitRun)(cwd, args, env, {
+    const result = await (options.run ?? gitRun)(cwd, args, env, {
       ...io,
-      maxBuffer: Math.min(io?.maxBuffer ?? limits.inventoryBytes, limits.inventoryBytes),
       timeout: Math.max(1, Math.min(io?.timeout ?? limits.timeoutMs, deadline - Date.now())),
       signal: options.signal,
     });
+    checkCancelled(options.signal);
+    if (result.code !== 0) failure = readFailure(result);
+    return result;
   };
   try {
     return await withStagedIndex(
@@ -200,8 +251,9 @@ export async function previewStagedCredentials(
       (env) => scanStagedCredentials(workspace, { ...options, run, env, limits }),
       run,
     );
-  } catch {
-    return { ...empty(limits), incomplete: [Date.now() >= deadline ? 'time limit' : 'unreadable'] };
+  } catch (error) {
+    rethrowControl(error, options.signal);
+    return { ...empty(limits), incomplete: [Date.now() >= deadline ? 'time limit' : failure] };
   }
 }
 
@@ -218,7 +270,12 @@ export function stagedCredentialsRow(
     detail:
       'Attention only; credential candidates do not block committing. Values are fully withheld.',
     body: [
-      'Candidates in staged added lines (the form previews the same staging operation as Commit). Review each location; pattern matches are not verdicts.',
+      'Candidates in task added lines through the staged preview (including task commits when the fork point is available). Review each location; pattern matches are not verdicts.',
+      ...(scan.incomplete.includes('task base unavailable')
+        ? [
+            'The task fork point is unavailable; only staged added lines were scanned. Committed task changes may be missing.',
+          ]
+        : []),
       ...hits.map(
         (hit) =>
           `- ${attentionPath(hit.file)} — line ${hit.line}: ${hit.kind}; value fully withheld.`,
@@ -230,7 +287,7 @@ export function stagedCredentialsRow(
           ]
         : []),
       `Limits: ${scan.limits.maxFiles} changed files; ${scan.limits.perFileBytes} bytes per patch; ${scan.limits.totalBytes} patch bytes total; ${scan.limits.inventoryBytes} inventory bytes; ${scan.limits.maxHits} candidates; ${scan.limits.timeoutMs} ms including staging preview.`,
-      'Already parked forms remain frozen. The actual staged index is scanned again immediately before commit; later hits or incomplete coverage are recorded as step warnings.',
+      'The actual staged index is scanned again immediately before commit; later hits or incomplete coverage are recorded as step warnings.',
     ].join('\n\n'),
     defaultOpen: true,
   };

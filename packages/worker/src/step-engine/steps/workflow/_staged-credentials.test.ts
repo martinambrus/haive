@@ -1,11 +1,18 @@
 import { randomBytes } from 'node:crypto';
-import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { readFileNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   scanStagedCredentials,
+  previewStagedCredentials,
   stagedCredentialsRow,
   STAGED_SCAN_LIMITS,
 } from './_staged-credentials.js';
-import type { gitRun } from '../../../repo/git-exec.js';
+import { gitRun } from '../../../repo/git-exec.js';
+import { TaskCancelledError } from '../../step-definition.js';
+import { StepSupersededError } from '../../step-ownership.js';
 
 const secret = () => randomBytes(24).toString('hex');
 const ok = (stdout: string) => ({ code: 0, stdout, stderr: '' });
@@ -91,6 +98,98 @@ describe('staged credential scan', () => {
 });
 
 describe('staged scan resource and data boundaries', () => {
+  it('lets both index listings exceed an injected change-listing limit', async () => {
+    const budgets: number[] = [];
+    const run = vi.fn<typeof gitRun>(async (_cwd, args, _env, io) => {
+      if (args.includes('ls-files')) budgets.push(io!.maxBuffer!);
+      return ok('');
+    });
+    const data = await previewStagedCredentials('/task', [], {
+      run,
+      limits: { inventoryBytes: 4 },
+    });
+    expect(data.incomplete).toEqual([]);
+    expect(budgets).toEqual([64 * 1024 * 1024, 64 * 1024 * 1024]);
+    expect(run.mock.calls.find(([, args]) => args.includes('--numstat'))?.[3]?.maxBuffer).toBe(4);
+  });
+
+  it.each([new TaskCancelledError(), new StepSupersededError('step')])(
+    'propagates control errors through both scan catches',
+    async (error) => {
+      const run = vi.fn<typeof gitRun>(async () => {
+        throw error;
+      });
+      await expect(scanStagedCredentials('/task', { run })).rejects.toBe(error);
+      await expect(previewStagedCredentials('/task', [], { run })).rejects.toBe(error);
+    },
+  );
+  it.each(['content', 'hunk header', 'pathname'])(
+    'isolates non-UTF-8 %s from later files',
+    async (part) => {
+      const value = secret();
+      const badName = part === 'pathname' ? 'a_\xff.txt' : 'a_legacy.txt';
+      const run = vi.fn<typeof gitRun>(async (_cwd, args) =>
+        ok(
+          args.includes('--numstat')
+            ? `1\t0\t${badName}\0` + '1\t0\tz_secret.ts\0'
+            : args.at(-1)?.includes('z_secret')
+              ? `@@ -0,0 +7 @@\n+password = "${value}"\n`
+              : part === 'hunk header'
+                ? '@@ -0,0 +1 @@ \xff\n+safe\n'
+                : '@@ -0,0 +1 @@\n+\xff\n',
+        ),
+      );
+      const data = await scanStagedCredentials('/task', { run });
+      expect(data.incomplete).toContain('unreadable');
+      expect(data.hits).toEqual([{ file: 'z_secret.ts', line: 7, kind: 'credential assignment' }]);
+      expect(JSON.stringify(data)).not.toContain(value);
+    },
+  );
+
+  it('counts only records that reach a patch read toward the file limit', async () => {
+    const value = secret();
+    const run = runner(
+      `@@ -0,0 +1 @@\n+password = "${value}"\n`,
+      '0\t1\ta_deleted\0' + '0\t0\tb_mode\0' + '1\t0\tz_secret\0',
+    );
+    const data = await scanStagedCredentials('/task', { run, limits: { maxFiles: 1 } });
+    expect(data.hits).toHaveLength(1);
+    expect(data.incomplete).not.toContain('file limit');
+  });
+
+  it.each(['inventory', 'patch'])('reports %s timeout as time limit', async (where) => {
+    const run = vi.fn<typeof gitRun>(async (_cwd, args) =>
+      where === 'patch' && args.includes('--numstat')
+        ? ok('1\t0\ta\0')
+        : { code: 124, stdout: '', stderr: '' },
+    );
+    expect((await scanStagedCredentials('/task', { run })).incomplete).toEqual(['time limit']);
+  });
+
+  it('preserves the repository-sized index listing budget and reports overflow', async () => {
+    const run = vi.fn<typeof gitRun>(async (_cwd, args, _env, io) => {
+      if (args.includes('ls-files')) {
+        expect(io?.maxBuffer).toBe(64 * 1024 * 1024);
+        return { code: -1, noExit: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', stdout: '', stderr: '' };
+      }
+      return ok('');
+    });
+    const data = await previewStagedCredentials('/task', [], {
+      run,
+      limits: { inventoryBytes: 4 },
+    });
+    expect(run).toHaveBeenCalled();
+    expect(data.incomplete).toEqual(['byte limit']);
+  });
+
+  it('forces text diffing and includes the supplied task base in every diff', async () => {
+    const run = runner('@@ -0,0 +1 @@\n+safe\n');
+    await scanStagedCredentials('/task', { run, base: 'a'.repeat(40) });
+    expect(
+      run.mock.calls.every(([, args]) => args.includes('--text') && args.includes('a'.repeat(40))),
+    ).toBe(true);
+  });
+
   it('pins production limits', () => {
     expect(STAGED_SCAN_LIMITS).toEqual({
       maxFiles: 500,
@@ -162,4 +261,83 @@ describe('staged scan resource and data boundaries', () => {
     expect(data.incomplete).toEqual([]);
     for (const line of lines.slice(0, 2)) expect(JSON.stringify(data)).not.toContain(line);
   });
+});
+
+describe('staged preview Git semantics', () => {
+  let repo: string;
+  const identity = {
+    GIT_AUTHOR_NAME: 'T',
+    GIT_AUTHOR_EMAIL: 't@haive.local',
+    GIT_COMMITTER_NAME: 'T',
+    GIT_COMMITTER_EMAIL: 't@haive.local',
+  };
+  const git = async (args: string[]) => {
+    const result = await gitRun(repo, args, identity);
+    expect(result.code).toBe(0);
+    return result.stdout.trim();
+  };
+  beforeAll(async () => {
+    repo = await mkdtemp(path.join(os.tmpdir(), 'credential-preview-'));
+    await git(['init', '-q', '-b', 'main']);
+    await writeFileNoFollow(repo, 'seed.txt', 'safe\n');
+    await git(['add', '-A']);
+    await git(['commit', '-qm', 'seed']);
+  });
+  afterAll(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  it.each(['-diff', 'binary'])(
+    'finds committed task credentials with a clean index and %s attributes',
+    async (attribute) => {
+      const base = await git(['rev-parse', 'HEAD']);
+      const value = secret();
+      await writeFileNoFollow(repo, '.gitattributes', `*.txt ${attribute}\n`);
+      await writeFileNoFollow(repo, 'committed.txt', `password = "${value}"\n`);
+      await writeFileNoFollow(repo, 'true-binary.txt', Buffer.from([0, 1, attribute.length]));
+      await git(['add', '-A']);
+      await git(['commit', '-qm', 'task issue']);
+      expect(await git(['status', '--porcelain'])).toBe('');
+      const scan = await previewStagedCredentials(repo, [], { base });
+      expect(scan.incomplete).toEqual(['binary']);
+      expect(scan.hits).toEqual([
+        { file: 'committed.txt', line: 1, kind: 'credential assignment' },
+      ]);
+      expect(JSON.stringify(scan)).not.toContain(value);
+    },
+  );
+
+  it.each(['success', 'failure', 'abort'] as const)(
+    'leaves the real index and scratch directory unchanged after %s',
+    async (mode) => {
+      const scratch = await mkdtemp(path.join(os.tmpdir(), 'credential-scratch-'));
+      const saved = process.env.TMPDIR;
+      const before = await git(['ls-files', '-s']);
+      const indexBytes = (await readFileNoFollow(repo, '.git/index'))!.data;
+      const controller = new AbortController();
+      const run: typeof gitRun = async (cwd, args, env, io) => {
+        const result = await gitRun(cwd, args, env, io);
+        if (args.includes('add')) {
+          // Model a writer interrupted after creating its companion lock.
+          await writeFileNoFollow(scratch, `${path.basename(env!.GIT_INDEX_FILE!)}.lock`, '');
+          if (mode === 'abort') controller.abort();
+          if (mode === 'failure') return { code: 1, stdout: '', stderr: '' };
+        }
+        return result;
+      };
+      try {
+        process.env.TMPDIR = scratch;
+        const preview = previewStagedCredentials(repo, [], { run, signal: controller.signal });
+        if (mode === 'abort') await expect(preview).rejects.toBeInstanceOf(TaskCancelledError);
+        else expect((await preview).incomplete).toEqual(mode === 'failure' ? ['unreadable'] : []);
+        expect(await readdir(scratch)).toEqual([]);
+        expect(await git(['ls-files', '-s'])).toBe(before);
+        expect((await readFileNoFollow(repo, '.git/index'))!.data).toEqual(indexBytes);
+      } finally {
+        if (saved === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = saved;
+        await rm(scratch, { recursive: true, force: true });
+      }
+    },
+  );
 });
