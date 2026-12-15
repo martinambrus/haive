@@ -944,6 +944,8 @@ export async function executeCliSpec(
     onRetry,
     onRetryResolved,
     toolUsage,
+    undefined,
+    { provider: mergedSpec.streamJsonProvider, onTurnEnd: steer?.onResult },
   );
   // codex and antigravity both speak line-delimited JSON and expose the same
   // collector shape, so they share the branch below. The only per-provider
