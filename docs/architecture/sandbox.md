@@ -1528,6 +1528,22 @@ for the Serena tree (including its Python and TypeScript) and 147,328 KiB for th
 Intelephense tree. Build logs, inspect/history output, size JSON and cleanup are under
 `.claude/tmp/codex-run/T835/fix-1/evidence/` in the main checkout, untracked and machine-local.
 
+The fix-round offline canary used byte-identical copies of the shipped global config AND
+project template: no folder-location or `ignore_all_files_in_gitignore` override. It precreated
+`/tmp/haive-serena-projects/ts/.serena/project.yml`, exactly where the shipped placeholder resolves,
+plus a private home and the managed-tree link. With the fixture untrusted, workspace
+`node_modules/typescript/lib/tsserver.js`, `tsserverlibrary.js` and `.bin/tsserver` all carry
+marker-writing canaries. MCP initialize has empty instructions, tools/list returns exactly the
+ten tools above, and TS symbol and cross-file reference queries succeed. Both running tsserver
+paths resolve to the baked tree and both markers stay absent. Explicitly executing the canaries
+afterward creates both markers, proving detection works. The trace has zero installer executions
+and zero INET connect attempts; fixture git status is empty. `canary-{setup,result}.json`,
+`canary.jsonl` and `canary.strace` preserve the evidence in the fix-round directory above.
+A separate TS+PHP MCP run finds the PHP class and its cross-file construction using Intelephense
+1.18.5 installed with scripts disabled (`php-no-scripts-*`, version read from package metadata).
+All five probe tags and all probe containers were removed; `cleanup.json` records that the
+pre-existing core image ID stayed unchanged.
+
 To bump: choose and record an upstream commit/release, read its trust/path contract again,
 update `SERENA_MCP_VERSION`, both locks, script toolchain pins/checks and configuration paths.
 Prefer a hashed PyPI wheel after comparing every runtime source file with the selected commit.
