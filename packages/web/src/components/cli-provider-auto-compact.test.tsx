@@ -227,3 +227,89 @@ it('warns on a raw codex config override', () => {
   );
   expect(screen.getByText(/raw override.*wins/i)).toBeTruthy();
 });
+
+const grokMeta = () => ({
+  ...meta({ kind: 'env-percent', name: 'GROK_AUTO_COMPACT_THRESHOLD_PERCENT' }),
+  name: 'grok' as const,
+});
+it.each(['create', 'edit'] as const)(
+  'grok saves and clears percentage with correct visibility and bounds (%s)',
+  async (mode) => {
+    await act(async () => {
+      render(
+        <CliProviderForm
+          mode={mode}
+          provider={mode === 'edit' ? { ...provider, name: 'grok' } : undefined}
+          metadata={grokMeta()}
+        />,
+      );
+    });
+    const input = screen.getByLabelText('Auto-compact threshold (%)');
+    expect(input.getAttribute('min')).toBe('1');
+    expect(input.getAttribute('max')).toBe('100');
+    expect(screen.queryByLabelText('Auto-compact window (tokens)')).toBeNull();
+    expect(screen.getByText(/verified with grok 1.0.94/i)).toBeTruthy();
+    expect(screen.queryByText(/400,000/)).toBeNull();
+    for (const [value, expected] of [
+      ['1', 1],
+      ['100', 100],
+      ['', null],
+    ] as const) {
+      fireEvent.change(input, { target: { value } });
+      await act(async () => {
+        fireEvent.submit(input.closest('form')!);
+      });
+      expect(mode === 'edit' ? h.patch : h.post).toHaveBeenLastCalledWith(
+        expect.any(String),
+        expect.objectContaining({ autoCompactPercent: expected, autoCompactWindow: null }),
+      );
+    }
+  },
+);
+it('grok initializes percentage, tracks dirty state and warns on raw override', async () => {
+  const dirty = vi.fn();
+  await act(async () => {
+    render(
+      <CliProviderForm
+        mode="edit"
+        provider={{
+          ...provider,
+          name: 'grok',
+          autoCompactPercent: 80,
+          envVars: { GROK_AUTO_COMPACT_THRESHOLD_PERCENT: '70' },
+        }}
+        metadata={grokMeta()}
+        onTestBlockChange={dirty}
+      />,
+    );
+  });
+  const input = screen.getByLabelText('Auto-compact threshold (%)');
+  expect((input as HTMLInputElement).value).toBe('80');
+  expect(screen.getByText(/raw override.*wins/i)).toBeTruthy();
+  fireEvent.change(input, { target: { value: '81' } });
+  expect(dirty).toHaveBeenLastCalledWith(expect.stringContaining('Unsaved form changes'));
+  fireEvent.change(input, { target: { value: '80' } });
+  expect(dirty).toHaveBeenLastCalledWith(null);
+});
+it('grok refuses invalid percent before saving', async () => {
+  await act(async () => {
+    render(
+      <CliProviderForm
+        mode="edit"
+        provider={{ ...provider, name: 'grok' }}
+        metadata={grokMeta()}
+      />,
+    );
+  });
+  const input = screen.getByLabelText('Auto-compact threshold (%)');
+  for (const value of ['0', '101', '1.5']) {
+    fireEvent.change(input, { target: { value } });
+    await act(async () => {
+      fireEvent.submit(input.closest('form')!);
+    });
+    expect(
+      screen.getByText('Auto-compact threshold must be an integer from 1 to 100 percent.'),
+    ).toBeTruthy();
+    expect(h.patch).not.toHaveBeenCalled();
+  }
+});

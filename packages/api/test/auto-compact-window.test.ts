@@ -117,3 +117,80 @@ describe('auto-compact provider writes', () => {
     },
   );
 });
+
+describe('auto-compact percentage provider writes', () => {
+  it('creates, lists, returns, clones and audits a percentage', async () => {
+    const fake = setup('grok');
+    const res = await send('POST', '/', {
+      name: 'grok',
+      label: 'Percent',
+      authMode: 'subscription',
+      isolateAuth: true,
+      autoCompactPercent: 80,
+    });
+    expect(res.status).toBe(201);
+    const { provider } = (await res.json()) as {
+      provider: { id: string; autoCompactPercent: number };
+    };
+    expect(provider.autoCompactPercent).toBe(80);
+    for (const response of [
+      await app.request(`/${provider.id}`),
+      await send('POST', `/${provider.id}/clone`, {}),
+    ]) {
+      expect(((await response.json()) as { provider: object }).provider).toMatchObject({
+        autoCompactPercent: 80,
+      });
+    }
+    expect(((await (await app.request('/')).json()) as { providers: object[] }).providers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: provider.id, autoCompactPercent: 80 }),
+      ]),
+    );
+    expect(JSON.stringify(fake.rows(schema.auditEvents))).toContain('autoCompactPercent');
+  });
+  it('patches, retains, clears and audits a percentage', async () => {
+    const fake = setup('grok');
+    for (const [body, autoCompactPercent] of [
+      [{ autoCompactPercent: 80 }, 80],
+      [{ label: 'Other' }, 80],
+      [{ autoCompactPercent: null }, null],
+    ] as const) {
+      const res = await send('PATCH', `/${ID}`, body);
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as { provider: object }).provider).toMatchObject({
+        autoCompactPercent,
+      });
+    }
+    expect(JSON.stringify(fake.rows(schema.auditEvents))).toContain('autoCompactPercent');
+  });
+  it.each(['claude-code', 'codex', 'gemini', 'amp', 'antigravity'])(
+    'refuses percentage units on %s',
+    async (name) => {
+      setup(name);
+      for (const res of [
+        await send('PATCH', `/${ID}`, { autoCompactPercent: 80 }),
+        await send('POST', '/', {
+          name,
+          label: 'Wrong unit',
+          authMode: 'subscription',
+          autoCompactPercent: 80,
+        }),
+      ]) {
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({ error: { code: 'auto_compact_unsupported' } });
+      }
+      expect((await send('PATCH', `/${ID}`, { autoCompactPercent: null })).status).toBe(200);
+    },
+  );
+  it('refuses both units on grok and validates percentage ranges', async () => {
+    setup('grok');
+    for (const body of [
+      { autoCompactWindow: 600000, autoCompactPercent: 80 },
+      { autoCompactPercent: 0 },
+      { autoCompactPercent: 101 },
+      { autoCompactPercent: 1.5 },
+    ]) {
+      expect((await send('PATCH', `/${ID}`, body)).status).toBe(400);
+    }
+  });
+});

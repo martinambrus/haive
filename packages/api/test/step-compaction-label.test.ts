@@ -53,6 +53,7 @@ function setup() {
     preTokens: number,
     opts: {
       window?: number;
+      percent?: number;
       task?: string;
       step?: string | null;
       summary?: string;
@@ -69,7 +70,10 @@ function setup() {
         opts.mode ?? 'cli',
         opts.superseded ? 'old' : null,
         JSON.stringify({ events: [{ preTokens }] }),
-        JSON.stringify(opts.window === undefined ? {} : { autoCompactWindow: opts.window }),
+        JSON.stringify({
+          ...(opts.window === undefined ? {} : { autoCompactWindow: opts.window }),
+          ...(opts.percent === undefined ? {} : { autoCompactPercent: opts.percent }),
+        }),
       );
   };
   return { store, insert, stats: () => enrichStepsWithCliStats(db, 'task', [{ id: 'step' }]) };
@@ -100,4 +104,16 @@ describe('compaction beside the context gauge', () => {
       store.close();
     }
   });
+});
+
+it('suppresses observed default compaction when percentage was recorded', async () => {
+  const { store, insert, stats } = setup();
+  try {
+    insert(390000, { percent: 80 });
+    expect((await stats())[0]?.compactedAtTokens).toBeNull();
+    insert(200000);
+    expect((await stats())[0]?.compactedAtTokens).toBe(200000);
+  } finally {
+    store.close();
+  }
 });

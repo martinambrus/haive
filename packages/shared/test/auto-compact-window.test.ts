@@ -19,3 +19,21 @@ describe('provider auto-compact validation', () => {
       expect(schema.parse(base)).not.toHaveProperty('autoCompactWindow'));
   }
 });
+
+describe('provider auto-compact percentage validation', () => {
+  for (const schema of [createCliProviderRequestSchema, updateCliProviderRequestSchema]) {
+    it('preserves percent boundaries, null and omission while rejecting invalid units', () => {
+      const base = { name: 'grok', label: 'Grok', authMode: 'subscription' };
+      for (const autoCompactPercent of [1, 100, null]) {
+        expect(schema.parse({ ...base, autoCompactPercent })).toHaveProperty(
+          'autoCompactPercent',
+          autoCompactPercent,
+        );
+      }
+      expect(schema.parse(base)).not.toHaveProperty('autoCompactPercent');
+      for (const autoCompactPercent of [0, -1, 101, 1.5, '80']) {
+        expect(schema.safeParse({ ...base, autoCompactPercent }).success).toBe(false);
+      }
+    });
+  }
+});

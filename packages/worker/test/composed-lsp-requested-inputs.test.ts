@@ -45,3 +45,11 @@ it('a runtime compact-window edit preserves installed-plugin identity', () => {
     lspProviderIdentity(provider),
   );
 });
+
+it('classifies percentage as runtime-only and preserves plugin identity', () => {
+  expect(LSP_PROVIDER_IDENTITY_IGNORED_FIELDS).toContain('autoCompactPercent');
+  const provider = { name: 'grok', cliVersion: '1.0.94', autoCompactPercent: 80 };
+  expect(lspProviderIdentity({ ...provider, autoCompactPercent: 70 })).toBe(
+    lspProviderIdentity(provider),
+  );
+});
