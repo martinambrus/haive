@@ -87,7 +87,10 @@ web-kit and module exports, then regenerate through the host's normal scripts. T
 exports point at compiled output, so editing source alone is insufficient. The web dev server
 regenerates its registries only when it starts (`gen-modules.mjs` runs from the web `dev`, `build`, `typecheck` and `test`
 scripts), so a dev stack that pulls a change adding a registry, or installs a module with a new `./web` export, needs
-`pnpm docker restart web`; a module's tab declaration needs no restart (it reaches the page through `/modules`). Published
+`pnpm docker restart web`. A module's
+tab declaration is part of its compiled manifest, which the api reads once when it starts, so a changed declaration
+needs `pnpm docker libs` and then an api restart (`pnpm docker restart api` unless its log shows the watcher reloaded); an open
+task page shows it after a reload. Published
 compiled web changes need a web image build. Deploy host support before modules that
 consume the new props; no database migration is needed. An older host strips the
 optional manifest field and shows no tab, so reverting the slot or its declaration
