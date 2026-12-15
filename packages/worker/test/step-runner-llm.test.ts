@@ -1435,6 +1435,17 @@ describe('repair evidence at the dispatch boundary', () => {
       }
     },
   );
+  it.each([
+    ['custom-writer', Error, 'done'],
+    ['custom-writer', StepSupersededError, 'superseded'],
+    ['08b-test-management', Error, 'failed'],
+    ['08b-test-management', StepSupersededError, 'superseded'],
+  ] as const)('R3 singleton settlement policy: %s %s', async (id, ErrorType, status) => {
+    const { state, params } = await dispatch(1, id, true);
+    Object.assign(state.cliInvocationRow!, { endedAt: new Date(), exitCode: 0, rawOutput: '{}' });
+    vi.mocked(finishFixTestCapture).mockRejectedValueOnce(new ErrorType('settlement unavailable'));
+    expect((await advanceStep(params)).status).toBe(status);
+  });
   it('R2 first author continues after optional capture failure', async () => {
     vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new Error('capture DB unavailable'));
     const { result, enqueue } = await dispatch(0, '08b-test-management');
@@ -2301,6 +2312,28 @@ describe('advanceStep LLM phase', () => {
     expect(invInsert!.row.prompt).not.toContain('prompt with detected=');
   });
 
+  it.each([Error, StepSupersededError])('R3 retry-AI settlement policy: %s', async (ErrorType) => {
+    const state = freshState();
+    state.taskStepRow.aiFixContext = { priorError: 'boom', priorOutput: 'partial' };
+    const params = {
+      db: makeMockDb(state),
+      taskId: 'task-1',
+      userId: 'user-1',
+      repoPath: '/tmp',
+      workspacePath: '/tmp',
+      cliProviderId: 'prov-1',
+      stepDef: baseStep(),
+      providers: [makeProvider()],
+      deps: { enqueueCliInvocation: vi.fn(async () => {}) },
+    };
+    expect((await advanceStep(params)).status).toBe('waiting_cli');
+    Object.assign(state.cliInvocationRow!, { endedAt: new Date(), exitCode: 0, rawOutput: '{}' });
+    vi.mocked(finishFixTestCapture).mockRejectedValueOnce(new ErrorType('settlement unavailable'));
+    expect((await advanceStep(params)).status).toBe(
+      ErrorType === Error ? 'waiting_cli' : 'superseded',
+    );
+    if (ErrorType === Error) expect(state.taskStepRow.aiFixContext).toBeNull();
+  });
   it('R2 off retry-AI neither begins nor finishes capture', async () => {
     observeSwitch.enabled = false;
     vi.mocked(beginFixTestCapture).mockClear();

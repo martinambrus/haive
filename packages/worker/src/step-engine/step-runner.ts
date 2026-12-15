@@ -1,3 +1,4 @@
+import { finishObservedTestCapture } from './steps/workflow/_fix-test-settlement.js';
 import { tamperReviewNotice, TAMPER_OBSERVE_ENABLED } from './steps/workflow/_check-tamper.js';
 import { loadTamperHistory } from './steps/workflow/_check-tamper-store.js';
 import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
@@ -877,12 +878,14 @@ async function resolveLlmPhase(
       ['07-phase-2-implement', '08b-test-management', '07b-phase-4-validate'].includes(
         stepDef.metadata.id,
       ) ||
-      (TAMPER_OBSERVE_ENABLED &&
-        (llmSpec.requiredCapabilities.includes('file_write') ||
-          stepDef.editsCodeOrTests === true)) ||
       stepDef.fixConsumer !== undefined
     )
       await finishFixTestCapture(db, invocation.id);
+    else if (
+      TAMPER_OBSERVE_ENABLED &&
+      (llmSpec.requiredCapabilities.includes('file_write') || stepDef.editsCodeOrTests === true)
+    )
+      await finishObservedTestCapture(db, invocation.id);
 
     // An invocation failed if the CLI exited non-zero, exited abnormally
     // (null exit code = killed/timeout), or emitted an explicit errorMessage
@@ -1618,7 +1621,7 @@ async function resolveAiFixPhase(
   const invocation = latest[0];
 
   if (invocation && invocation.endedAt !== null) {
-    if (TAMPER_OBSERVE_ENABLED) await finishFixTestCapture(db, invocation.id);
+    if (TAMPER_OBSERVE_ENABLED) await finishObservedTestCapture(db, invocation.id);
     // The fix agent finished (whether or not it succeeded). Consume it + clear
     // the marker, then let apply re-run against whatever the agent changed. If
     // the fix didn't help, apply fails again and re-surfaces the error.
@@ -2043,7 +2046,9 @@ async function resolveAgentMiningPhase(
             ? (row.capabilities ?? spec.requiredCapabilities).includes('file_write')
             : stepDef.metadata.id === INSIGHT_STEP)
         )
-          await finishFixTestCapture(db, row.cliInvocationId);
+          if (stepDef.metadata.id === INSIGHT_STEP)
+            await finishFixTestCapture(db, row.cliInvocationId);
+          else await finishObservedTestCapture(db, row.cliInvocationId);
         ctx.throwIfCancelled();
       }
     }

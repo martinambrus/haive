@@ -4553,6 +4553,23 @@ describe('08e implementer dispatch and recovery', () => {
       }
     },
   );
+  it.each([
+    ['custom-mining', Error, 'done'],
+    ['custom-mining', StepSupersededError, 'superseded'],
+    ['08e-insights-triage', Error, 'failed'],
+    ['08e-insights-triage', StepSupersededError, 'superseded'],
+  ] as const)('R3 mining settlement policy: %s %s', async (id, ErrorType, status) => {
+    const writer = miningRow(`implementer-${batchId}`, 1, { capabilities: ['file_write'] });
+    const step = {
+      ...insightsTriageStep,
+      metadata: { ...insightsTriageStep.metadata, id },
+      apply: async () => ({}),
+    };
+    vi.mocked(fixCapture.finishFixTestCapture).mockRejectedValueOnce(
+      new ErrorType('settlement unavailable'),
+    );
+    expect((await run(makeMockDb(stateFor([writer])), step, [])).status).toBe(status);
+  });
   it('R2 off mining retains INSIGHT repair capture', async () => {
     observeSwitch.enabled = false;
     try {

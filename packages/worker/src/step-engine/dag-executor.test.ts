@@ -1486,15 +1486,40 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
       providers: [],
       deps: { enqueueCliInvocation: async () => {} },
     };
-    await resolveDagPhase(
-      h.db as never,
-      dagExecuteStep as never,
-      { id: 'step1', status: 'running', round: 0 } as never,
-      ctx,
-      params as never,
-    );
+    try {
+      await resolveDagPhase(
+        h.db as never,
+        dagExecuteStep as never,
+        { id: 'step1', status: 'running', round: 0 } as never,
+        ctx,
+        params as never,
+      );
+    } catch (err) {
+      await rm(integrationDir, { recursive: true, force: true });
+      throw err;
+    }
     return { h, integrationDir };
   }
+
+  it.each([Error, StepSupersededError])(
+    'R3 merge fixer settlement policy: %s',
+    async (ErrorType) => {
+      vi.mocked(finishFixTestCapture).mockRejectedValueOnce(
+        new ErrorType('settlement unavailable'),
+      );
+      const result = ingestEndedFixer({ exitCode: 1, errorMessage: 'exited 1' }, 'partial\n');
+      if (ErrorType === StepSupersededError)
+        await expect(result).rejects.toBeInstanceOf(StepSupersededError);
+      else {
+        const { h, integrationDir } = await result;
+        try {
+          expect(h.getIssueMergeStatus()).toBe('conflict');
+        } finally {
+          await rm(integrationDir, { recursive: true, force: true });
+        }
+      }
+    },
+  );
 
   it('commits nothing a fixer left when it did not finish cleanly, and keeps its attempt spent', async () => {
     const { h, integrationDir } = await ingestEndedFixer(
@@ -4167,6 +4192,18 @@ describe('every DAG ownership check stops a pass whose row a Retry took', () => 
         await rm(integrationDir, { recursive: true, force: true });
       }
     }
+
+    it.each([Error, StepSupersededError])(
+      'R3 first DAG coder settlement policy: %s',
+      async (ErrorType) => {
+        vi.mocked(finishFixTestCapture).mockRejectedValueOnce(
+          new ErrorType('settlement unavailable'),
+        );
+        const { outcome } = await ingestCoder('running');
+        if (ErrorType === Error) expect('result' in outcome).toBe(true);
+        else expect('error' in outcome && outcome.error).toBeInstanceOf(StepSupersededError);
+      },
+    );
 
     it('R3 off first DAG coder does not finish capture', async () => {
       observeSwitch.enabled = false;
