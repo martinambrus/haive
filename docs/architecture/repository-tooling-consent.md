@@ -81,7 +81,9 @@ Replay is built exclusively from the captured buffers into the owned `--settings
 original project file stays masked, `user,project` stays selected and local settings stay
 excluded. Repository values never enter queued specs, invocation env rows, stream headers,
 events or audit. Secret-bearing owned files have private mode-0700 parents and sandbox-owned
-mode-0400 files, mounted read-only. Removal is awaited in `finally`, preserving other cleanup.
+mode-0400 files, mounted read-only. Only private-file removal is awaited in `finally`: the
+run must attempt to remove secret-bearing payloads before returning. Ordinary extra files retain
+their caller-umask creation modes and asynchronous cleanup.
 A killed worker can leave private scratch files: after its containers drain, an operator can
 remove their generated wrapper directories. There is no new boot reaper, secure deletion claim
 or protection against the host/Docker administrator.

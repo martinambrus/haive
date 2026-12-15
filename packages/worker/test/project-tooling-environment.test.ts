@@ -81,3 +81,34 @@ it('materializes a private immutable payload and awaits cleanup even on spawn fa
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it('keeps ordinary extra-file modes governed by the caller umask', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ordinary-extra-'));
+  const previous = process.umask(0o002);
+  try {
+    await runInSandbox(
+      {
+        command: 'true',
+        args: [],
+        extraFiles: [{ containerPath: '/haive/extra', content: 'ordinary' }],
+      },
+      {
+        image: 'unit-test-image',
+        wrapperWorkerPath: root,
+        wrapperVolumeName: 'unit-wrappers',
+        docker: {
+          run: async (options: any) => {
+            const mount = options.mounts.find((m: any) => m.target === '/haive/extra');
+            const file = join(root, mount.subpath);
+            expect((await stat(dirname(file))).mode & 0o777).toBe(0o775);
+            expect((await stat(file)).mode & 0o777).toBe(0o664);
+            return { exitCode: 0, stdout: '', stderr: '', durationMs: 1, timedOut: false };
+          },
+        } as never,
+      },
+    );
+  } finally {
+    process.umask(previous);
+    await rm(root, { recursive: true, force: true });
+  }
+});

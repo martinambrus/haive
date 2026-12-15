@@ -247,7 +247,7 @@ export async function runInSandbox(
   let wrapperWorkerPath: string | null = null;
   let resolvedCommand = spec.command;
   let gateway: EgressGateway | null = null;
-  const extraFileDirs: string[] = [];
+  const extraFileDirs: { path: string; private: boolean }[] = [];
   let captureHostDir: string | null = null;
   let planSnapshot: Awaited<ReturnType<typeof createPlanChatSnapshot>> | null = null;
 
@@ -309,10 +309,10 @@ export async function runInSandbox(
         const efId = randomUUID();
         const efDir = join(workerRoot, efId);
         const efHostPath = join(efDir, `extra-${i}`);
-        extraFileDirs.push(efDir);
+        extraFileDirs.push({ path: efDir, private: ef.private === true });
         try {
-          await mkdir(efDir, { recursive: true, mode: ef.private ? 0o700 : 0o755 });
-          const handle = await open(efHostPath, 'wx', ef.private ? 0o600 : 0o644);
+          await mkdir(efDir, { recursive: true, ...(ef.private ? { mode: 0o700 } : {}) });
+          const handle = await open(efHostPath, 'wx', ef.private ? 0o600 : undefined);
           try {
             await handle.writeFile(ef.content, 'utf8');
             if (ef.private) {
@@ -442,10 +442,13 @@ export async function runInSandbox(
         log.warn({ err, wrapperDir }, 'failed to cleanup wrapper dir');
       });
     }
-    for (const efDir of extraFileDirs) {
-      await rm(efDir, { recursive: true, force: true }).catch((err: unknown) => {
+    for (const { path: efDir, private: isPrivate } of extraFileDirs) {
+      const cleanup = rm(efDir, { recursive: true, force: true }).catch((err: unknown) => {
         log.warn({ err, efDir }, 'failed to cleanup extra file dir');
       });
+      // Do not return with secret-bearing payload cleanup still pending. Ordinary files
+      // retain their original asynchronous cleanup and caller-umask creation modes.
+      if (isPrivate) await cleanup;
     }
     if (captureHostDir) {
       rm(captureHostDir, { recursive: true, force: true }).catch((err: unknown) => {
