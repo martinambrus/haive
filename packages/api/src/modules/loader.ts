@@ -32,6 +32,7 @@ import {
   MODULES_LOADED_WORKER_KEY,
   moduleManifestSchema,
   modulePackageId,
+  moduleTaskTypeSlug,
   type ModuleManifest,
   type ModuleExecutionPredicates,
   type ModuleSource,
@@ -265,6 +266,16 @@ export function moduleRoutes(loaded: readonly LoadedApiModule[]): Hono<AppEnv> {
               ),
         hasGlobalSettings: manifest.globalSettings !== undefined,
         hasAdminSettings: isAdmin && manifest.adminSettings !== undefined,
+        ...(isAdmin || manifest.apiRequiresAdmin !== true
+          ? manifest.taskTabs === undefined
+            ? {}
+            : {
+                taskTabs: manifest.taskTabs.map((tab) => ({
+                  ...tab,
+                  taskTypes: tab.taskTypes.map((slug) => moduleTaskTypeSlug(manifest.id, slug)),
+                })),
+              }
+          : {}),
         // Compiled pages and widgets call the module's api, and an admin-only one refuses a user.
         compiledWeb: isAdmin || manifest.apiRequiresAdmin !== true,
       })),

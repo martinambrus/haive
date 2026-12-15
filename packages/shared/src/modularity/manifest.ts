@@ -350,6 +350,30 @@ function checkIntegrationDeclarations(
   });
 }
 
+/** Local browser map keys, never import paths or inherited object properties. */
+const taskTabKeySchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9_-]{0,63}(?![\s\S])/)
+  .refine((key) => key !== 'constructor' && key !== 'prototype', 'reserved task tab key');
+
+export const moduleTaskTabSchema = z.strictObject({
+  id: taskTabKeySchema,
+  label: z
+    .string()
+    .min(1)
+    .max(80)
+    .refine(
+      (label) => label.trim().length > 0 && !/[\u0000-\u001f\u007f\u2028\u2029]/.test(label),
+      'task tab label must be nonblank and on one line',
+    ),
+  component: taskTabKeySchema,
+  taskTypes: z
+    .array(z.string().min(1).max(TASK_TYPE_SLUG_MAX_LENGTH))
+    .min(1)
+    .refine(isUnique, 'task tab selectors must be unique'),
+});
+export type ModuleTaskTab = z.infer<typeof moduleTaskTabSchema>;
+
 export const moduleManifestSchema = z
   .object({
     id: z.string().regex(MODULE_ID_PATTERN).max(MODULE_ID_MAX_LENGTH),
@@ -365,6 +389,7 @@ export const moduleManifestSchema = z
     /** Local exported agentMining step ids; the host adds module.<id>. to each key. */
     miningSeats: miningSeatsSchema.optional(),
     taskTypes: z.array(taskTypeDefinitionSeedSchema).optional(),
+    taskTabs: z.array(moduleTaskTabSchema).optional(),
     integrations: z.array(integrationProviderSpecSchema).optional(),
     categories: z.array(integrationCategorySpecSchema).optional(),
     ownsDatabase: z.boolean().optional(),
@@ -401,6 +426,25 @@ export const moduleManifestSchema = z
     path: ['taskTypes'],
   })
   .superRefine((m, ctx) => {
+    const ownTypes = new Set((m.taskTypes ?? []).map((seed) => seed.slug));
+    const tabIds = new Set<string>();
+    (m.taskTabs ?? []).forEach((tab, index) => {
+      if (tabIds.has(tab.id))
+        ctx.addIssue({
+          code: 'custom',
+          message: 'task tab ids must be unique within a manifest',
+          path: ['taskTabs', index, 'id'],
+        });
+      tabIds.add(tab.id);
+      tab.taskTypes.forEach((slug, selector) => {
+        if (!ownTypes.has(slug))
+          ctx.addIssue({
+            code: 'custom',
+            message: 'task tab selectors must name this module’s own local task type seeds',
+            path: ['taskTabs', index, 'taskTypes', selector],
+          });
+      });
+    });
     for (const localId of Object.keys(m.miningSeats ?? {})) {
       const stored = `module.${m.id}.${localId}`;
       const parsed = parseStepId(stored);

@@ -385,3 +385,40 @@ describe('module mining seat declarations', () => {
     }
   });
 });
+
+describe('module task tabs', () => {
+  const tab = { id: 'results', label: 'Results', component: 'results', taskTypes: ['sync'] };
+  it('retains the declaration and leaves old manifests unchanged', () => {
+    expect(moduleManifestSchema.parse({ ...manifest, taskTabs: [tab] })).toHaveProperty(
+      'taskTabs',
+      [tab],
+    );
+    expect(moduleManifestSchema.parse(manifest)).not.toHaveProperty('taskTabs');
+  });
+  it.each([
+    { id: '' },
+    { id: 'Bad' },
+    { id: 'results\n' },
+    { id: 'x'.repeat(65) },
+    { component: '../results' },
+    { component: 'constructor' },
+    { component: 'x'.repeat(65) },
+    { label: ' ' },
+    { label: 'x'.repeat(81) },
+    { taskTypes: [] },
+    { taskTypes: ['workflow'] },
+    { taskTypes: ['other__sync'] },
+    { taskTypes: ['acme__sync'] },
+    { taskTypes: ['sync', 'sync'] },
+    { extra: true },
+  ])('refuses invalid tab %j', (over) => {
+    expect(ok({ ...manifest, taskTabs: [{ ...tab, ...over }] })).toBe(false);
+  });
+  it('refuses duplicate ids and selectors without an own seed', () => {
+    expect(ok({ ...manifest, taskTabs: [tab, tab] })).toBe(false);
+    expect(ok({ ...manifest, taskTypes: [], taskTabs: [tab] })).toBe(false);
+  });
+  it('allows multiple tabs for the same own seed', () => {
+    expect(ok({ ...manifest, taskTabs: [tab, { ...tab, id: 'history' }] })).toBe(true);
+  });
+});

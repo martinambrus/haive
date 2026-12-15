@@ -381,6 +381,10 @@ upcoming-CLI list, completion release) read the snapshot. Step flags come from `
 Beyond a step's own `allowSkip`, only `01-worktree-setup` is skippable from the run list: always on
 `run_app`, and on a snapshot task when the composition stays as valid without it.
 
+A module may contribute task-page tabs for its own seeded types through manifest
+`taskTabs`; visibility uses the exact stored type and its module owner, not the run
+list. See [Modules](modules.md#task-page-tabs) for the browser export and host contract.
+
 ## Successful output contracts
 
 `STEP_ROLE_REGISTRY` is frozen host-owned metadata: role id, exact contract id/version,

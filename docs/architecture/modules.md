@@ -10,9 +10,9 @@ loaders refuse at boot a manifest whose id does not match its name), whose
 `./routes` and `./integrations` (api, the executors of
 those providers), `./steps`, `./ensure-schema`,
 `./jobs` and `./teardown` (worker), `./web` and `./dashboard` (web). `scripts/gen-modules.mjs` turns the installed
-ones into four gitignored registries (`packages/api/src/modules.generated.ts`,
-`packages/worker/src/modules.generated.ts`, `packages/web/src/generated/module-pages.ts` and
-`module-dashboard.ts`) plus `packages/web/src/generated/modules.json`, the web parts it compiled in (id,
+ones into five gitignored registries (`packages/api/src/modules.generated.ts`,
+`packages/worker/src/modules.generated.ts`, `packages/web/src/generated/module-pages.ts`,
+`module-dashboard.ts` and `module-task-tabs.ts`) plus `packages/web/src/generated/modules.json`, the web parts it compiled in (id,
 package, source, version, parts), which the web production image ships at `/app/packages/web/modules.generated.json`
 so a build can read back what an image carries; and the `dev`, `build` and `typecheck` scripts of the api, worker and web run
 it first, as do the `test` scripts of the api, worker and web.
@@ -36,6 +36,65 @@ reply lost after the job was added also deletes the row, so that rare teardown r
 An enqueue deadline instead keeps the audit and answers 503 `queue_outcome_unknown`, saying the
 action may still complete and is safe to retry. The
 partial-purge row after an irreversible database drop remains best-effort.
+
+## Task-page tabs
+
+A module can declare optional `taskTabs` in its manifest. Each descriptor has exactly
+`{id, label, component, taskTypes}`. `id` and `component` are local keys of 1–64
+characters: a lowercase letter followed by lowercase letters, digits, underscores or
+hyphens; prototype names are refused. The label is nonblank, on one line and at most
+80 characters. Tab ids are unique within the manifest. `taskTypes` is a nonempty,
+duplicate-free list of this manifest's own local task-type seed slugs, never stored
+namespaced slugs. Multiple tabs may select the same seed. For example:
+
+```ts
+taskTabs: [{ id: 'results', label: 'Results', component: 'results', taskTypes: ['analyze'] }],
+```
+
+The module's existing `./web` entry keeps its default page map and may add a named
+`taskTabs` map. `component` is a key into that map, never an import path. A tab-only
+module exports an empty default page map. `ModuleWebExports` from
+`@haive/web-kit/host` describes both exports. Each tab component receives
+`ModuleTaskTabProps`: `{moduleId, taskId, api, MarkdownView}`. Use the host's `api`
+client so requests share its session refresh, and its `MarkdownView` for prose.
+Keep browser exports and their imports safe during server rendering; first renders
+must be deterministic, with browser operations and requests in effects or handlers.
+
+`GET /modules` expands selectors through `moduleTaskTypeSlug` and returns declarations
+only when `compiledWeb` is true for that viewer. Deactivated and missing modules are
+omitted as above. The task page also requires a compiled loader, the current route's
+loaded task, an exact stored `task.type` match and ownership from
+`moduleIdOfTaskTypeSlug`. Including a module step in a builtin or admin run list does
+not grant its tabs. Completed and failed tasks retain eligible tabs without a worktree.
+Old modules and older API responses without `taskTabs` add nothing to the tab strip.
+
+The generated `module-task-tabs.ts` registry holds lazy `() => import('<pkg>/web')`
+loaders only. Tabs use the existing `web` image part and channel rebuild policy; page
+and dashboard registries keep their existing bodies. Only the selected tab mounts,
+keyed by task, module and tab. A host error boundary and Suspense contain missing
+exports, import rejection and render errors; Retry creates a fresh lazy loader and
+boundary. Async request and event-handler failures remain the module's responsibility.
+This boundary isolates rendering failures, not trusted module code's authority.
+
+Selection stays in page state and defaults to Steps. An ineligible selection falls
+back to Steps immediately, including while a route change still holds the previous
+task. The module list uses the existing fetch-on-mount hook, with no periodic or
+focus refresh. Already-open pages may retain a stale tab after deactivation; the
+module's routes still refuse it. Reload reads current visibility.
+
+After editing web-kit or module browser sources, run `pnpm docker libs` to rebuild
+web-kit and module exports, then regenerate through the host's normal scripts. These
+exports point at compiled output, so editing source alone is insufficient. The web dev server
+regenerates its registries only when it starts (`gen-modules.mjs` runs from the web `dev`, `build`, `typecheck` and `test`
+scripts), so a dev stack that pulls a change adding a registry, or installs a module with a new `./web` export, needs
+`pnpm docker restart web`. A module's
+tab declaration is part of its compiled manifest, which the api reads once when it starts, so a changed declaration
+needs `pnpm docker libs` and then an api restart (`pnpm docker restart api` unless its log shows the watcher reloaded); an open
+task page shows it after a reload. Published
+compiled web changes need a web image build. Deploy host support before modules that
+consume the new props; no database migration is needed. An older host strips the
+optional manifest field and shows no tab, so reverting the slot or its declaration
+leaves historical tasks and module data intact.
 
 ## The four states
 

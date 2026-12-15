@@ -33,3 +33,16 @@ export type ModulePageProps = {
   MarkdownView: HostMarkdownView;
 };
 export type ModuleDashboardWidgetProps = { moduleId: string; api: HostApi };
+
+export type ModuleTaskTabProps = {
+  moduleId: string;
+  taskId: string;
+  api: HostApi;
+  MarkdownView: HostMarkdownView;
+};
+
+/** The ./web entry keeps its default page map; task-only modules export an empty map. */
+export type ModuleWebExports = {
+  default: Readonly<Record<string, ComponentType<ModulePageProps>>>;
+  taskTabs?: Readonly<Record<string, ComponentType<ModuleTaskTabProps>>>;
+};

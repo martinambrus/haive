@@ -4,6 +4,7 @@ const h = vi.hoisted(() => ({
   role: 'admin' as string,
   workerValue: null as string | null,
   intentRows: [] as unknown[],
+  off: new Set<string>(),
 }));
 
 vi.mock('../src/middleware/auth.js', async (importOriginal) => ({
@@ -29,7 +30,7 @@ vi.mock('../src/redis.js', () => ({
   getRedis: () => ({ get: async () => h.workerValue }),
 }));
 vi.mock('../src/modules/activation.js', () => ({
-  deactivatedModuleIds: async () => new Set<string>(),
+  deactivatedModuleIds: async () => h.off,
   isModuleDeactivated: async () => false,
 }));
 
@@ -291,4 +292,65 @@ describe('GET /modules pages', () => {
       expect(await compiledWebFor(await buildApp())).toEqual([true, true]);
     },
   );
+});
+
+describe('GET /modules task tabs', () => {
+  const taskTabs = [{ id: 'results', label: 'Results', component: 'results', taskTypes: ['sync'] }];
+  async function listed(role: string, apiRequiresAdmin = false, off = false) {
+    h.role = role;
+    h.off = new Set(off ? ['acme'] : []);
+    const app = new Hono<AppEnv>();
+    app.route(
+      '/modules',
+      moduleRoutes([
+        {
+          packageName: '@haive/module-acme',
+          hasRoutes: false,
+          manifest: moduleManifestSchema.parse({
+            id: 'acme',
+            name: 'Acme',
+            version: '1',
+            schemaVersion: 1,
+            apiRequiresAdmin,
+            taskTypes: [
+              {
+                slug: 'sync',
+                displayName: 'Sync',
+                runListStrategy: 'static',
+                stepIds: ['sync'],
+                selectable: true,
+                requiresRepository: false,
+              },
+            ],
+            taskTabs,
+          }),
+        },
+      ]),
+    );
+    const body = (await (await app.request('/modules')).json()) as {
+      modules: { taskTabs?: unknown; compiledWeb: boolean }[];
+    };
+    h.off = new Set();
+    return body.modules;
+  }
+  it.each(['admin', 'user'])('expands own selectors for permitted %s', async (role) => {
+    expect((await listed(role))[0]?.taskTabs).toEqual([
+      { ...taskTabs[0], taskTypes: ['acme__sync'] },
+    ]);
+  });
+  it('permits admin-only tabs for an admin', async () => {
+    expect((await listed('admin', true))[0]?.taskTabs).toEqual([
+      { ...taskTabs[0], taskTypes: ['acme__sync'] },
+    ]);
+  });
+  it('withholds tabs when compiledWeb is false', async () => {
+    const [module] = await listed('user', true);
+    expect(module?.compiledWeb).toBe(false);
+    expect(module?.taskTabs).toBeUndefined();
+  });
+  it('omits a deactivated module and never lists a missing module', async () => {
+    expect(await listed('admin', false, true)).toEqual([]);
+    const app = new Hono<AppEnv>().route('/modules', moduleRoutes([]));
+    expect(await (await app.request('/modules')).json()).toEqual({ modules: [] });
+  });
 });
