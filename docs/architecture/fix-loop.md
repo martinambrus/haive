@@ -429,7 +429,8 @@ Before enqueueing each 07 fix invocation, a pinned fix target's invocation at a 
 request of the current START entered, 08b pass after its author pass, DAG review fix coder, and 07b
 validator fixer, the host measures a complete classified-path manifest.
 With check-tamper observation on (verification-lessons P1), every writing pass of a task with a
-fork point is captured the same way, first authors included; see
+fork point is captured the same way, first authors included (repair passes are captured with or
+without one); see
 [Check-tamper evidence](review-scope.md#check-tamper-evidence).
 It captures the after manifest before consuming the ended invocation or starting another
 pass. Each `fix_tests.before` / `fix_tests.after` event carries only invocation/pass/round,

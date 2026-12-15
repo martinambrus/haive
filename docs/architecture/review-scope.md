@@ -238,14 +238,21 @@ are described in [Fix loop](fix-loop.md#test-edits-during-a-repair).
 Verification-lessons P1: `_check-tamper.ts` (framework tables, multiset diff, history, display),
 `_check-tamper-scan.ts` (git and image reads), `_check-tamper-store.ts` (the event). Observe
 mode only. `TAMPER_OBSERVE_ENABLED` is a constant, not a setting; false restores P6's repair-only
-capture, classifier, gate row and notice byte for byte, and nothing reads the event.
+capture, classifier, gate row and notice, and nothing reads the event. Two traces of P1 stay in
+both modes: the BEFORE payload keeps `worktreeRel`, and finish opens a SAVEPOINT that issues no
+query when off.
 
 When on, P6's begin and finish capture every writing pass, first authors included: a step whose
-LLM spec needs `file_write`, a step with `editsCodeOrTests`, a fix consumer, a fan-out agent
-dispatched with `file_write`, and a DAG level coder. These added passes are captured only for a
-task with a fork point (the `01-worktree-setup` base branch); P6's own repair passes are captured
-as before, fork point or not. A required capture write at a P6 site still refuses dispatch; a site
-P1 added warns and continues; an ownership refusal propagates everywhere. After P6's after-manifest, the host scans the
+LLM spec needs `file_write`, a step with `editsCodeOrTests`, a fix consumer, the retry-AI fix
+agent, a fan-out agent dispatched with `file_write`, a DAG level coder, the DAG review coder and
+the DAG merge-fix agent. Every begin states whether its pass is a repair (`repairPass` is a
+required argument). These added passes are captured only for a task with a fork point (the
+`01-worktree-setup` base branch); P6's own repair passes are captured as before, fork point or
+not, and their scan reads `unknown` with the reason `no fork point`. A required capture write at a
+P6 site still refuses dispatch; a site P1 added warns and continues, at begin and at settlement.
+When on, a BEFORE also records `repairPass`: settlement refuses on an error for a repair pass or
+an older row without the field, and warns and continues for a recorded first-author pass at a P6
+site. An ownership refusal propagates everywhere. After P6's after-manifest, the host scans the
 change against the fork point: `git diff --name-status --no-renames <fork>` plus untracked files
 name the candidates, filtered to test-evidence paths (`isTestEvidencePath`). The fork side is
 read by one `ls-tree` with literal pathspecs and one batched `cat-file`; the working side is P6's
@@ -262,14 +269,19 @@ APIs live in one named table per framework (Jest, Vitest, Mocha, Playwright, Cyp
 pytest, unittest, Go, RSpec, JUnit, .NET), keyed on API names; messages are never matched.
 Occurrences compare as multisets of the fork side against the working side, so moving or removing
 an existing marker never flags; retry settings compare by their maxima and a value stops at a
-comment. The JavaScript runners' retry settings (Jest, Vitest, Mocha, Playwright) are read only in
-their config and setup files, so a test of an application's own retry option does not flag. P6's own row and notice keep their path
-list (legacy test-evidence paths).
+comment (`//`, `#` or `/*`). Key-style retry settings (Vitest's `retry:` and a `retries` key) are
+read only in runner config and setup files, `vite.config.*` included, so a test of
+an application's own retry option does not flag; call-style APIs (`jest.retryTimes`,
+`vi.retryTimes`, Mocha `this.retries`) are read in every JavaScript test source too. A
+`vite.config.*` is test evidence (captured and scanned) but not a check-defining file, so a plugin
+edit does not flag. P6's own row, notice, counters and patch budget see the legacy test-evidence
+paths only (`isLegacyTestEvidencePath`).
 
 One `verification.check_tamper` event per task (a deterministic id, updated in place under a
 per-task advisory lock inside P6's invocation, step, task transaction) keeps the latest 30 passes.
 Each pass keeps only the flags it introduced, at most 100, with omitted counts; a per-flag
-occurrence high-water mark, keyed on the marker and its trimmed line text, outlives the window, so a
+occurrence high-water mark, keyed on file, class, API and the marker's normalised text with its
+trimmed line (read within 200 characters either side), outlives the window, so a
 later pass re-showing a marker does not take it over. A pass whose P6 after reference already committed is settled: a lost reply, replay or
 restart never rescans or re-attributes. Activity hides the event.
 
@@ -282,7 +294,10 @@ unchanged and a skip the spec asked for is legitimate. Enforce, a flag blocking 
 person accepts it with a reason, is a later owner decision (plan D5).
 
 Blind spots: lexical only, no framework is run; P6's skipped trees; Pest, PHP attributes and
-`pytest.importorskip` are not in the tables; a merge-resolver LLM merge is not captured. Rollback:
+`pytest.importorskip` are not in the tables; a merge-resolver LLM merge is not captured; key-style
+retries inside test files (Vitest per-test `{ retry: n }`, Playwright `describe.configure`) and
+runner blocks in `package.json` are not read; a settlement swallowed by a warning leaves that pass
+out of the tamper row (P6's row still shows it). Rollback:
 set the constant false; the event rows stay unread. No migration.
 
 ## Implementation change sizes
