@@ -86,13 +86,9 @@ const RECIPES: Record<
   pyright: { package: 'pyright', binary: 'pyright-langserver', extras: '' },
 };
 
-/** Validate once before rendering; all package/binary names are Haive-owned. Missing
- * native prerequisites skip visibly; a skipped server is not installation evidence. */
-export function buildLspLayer(servers: unknown, versions?: unknown): string {
-  const selection = normalizeLspSelection(servers, versions);
-  if (selection.length === 0) return '';
-  const lines = [
-    `# haive-lsp-selection: ${JSON.stringify(selection)}`,
+/** Shared Node/npm prerequisite bytes; keeping them identical preserves Claude recipe hashes. */
+export function buildLspNodeSetup(): string {
+  return [
     'ENV PATH="/usr/local/bin:${PATH}"',
     'RUN set -eu; \\',
     '    if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1 || ! node -e \'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)\'; then \\',
@@ -112,7 +108,15 @@ export function buildLspLayer(servers: unknown, versions?: unknown): string {
     '    fi; \\',
     '    node -e \'if (Number(process.versions.node.split(".")[0]) < 20) { console.error("LSP layer: Node.js >=20 is required"); process.exit(1); }\'; \\',
     '    npm --version',
-  ];
+  ].join('\n');
+}
+
+/** Validate once before rendering; all package/binary names are Haive-owned. Missing
+ * native prerequisites skip visibly; a skipped server is not installation evidence. */
+export function buildLspLayer(servers: unknown, versions?: unknown): string {
+  const selection = normalizeLspSelection(servers, versions);
+  if (selection.length === 0) return '';
+  const lines = [`# haive-lsp-selection: ${JSON.stringify(selection)}`, buildLspNodeSetup()];
   // Step 02 bases are Ubuntu images without node. Provider codegen also ensures
   // the account later; reuse its idempotent line before any native launcher check.
   if (selection.some(({ server }) => !Object.hasOwn(RECIPES, server))) {

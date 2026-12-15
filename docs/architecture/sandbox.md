@@ -1393,6 +1393,121 @@ Token acceptance still does not prove that the named release exists. Repository 
 columns default to NULL; boot does not seed them. The core Dockerfile's RTK ARG comes
 from the shipped default/operator build environment, never a repository pin.
 
+## Optional Serena MCP install layer (P1)
+
+P1 installs assets only; no default MCP server, CLI configuration, capability flag, prompt or
+readiness rule uses Serena yet. `serena-mcp-pin.ts` adds the layer to a composed image when its
+provider is catalogued, MCP-capable and lacks native/plugin LSP support, the task owner's provider
+of that name is enabled, and the repository's current `lspServers` selection is nonempty.
+`resolveSandboxImageComposition` reads ownership, enabled state and repository selection for both
+ensure and peek. Claude-family and Amp compositions carry no Serena bytes. The existing contract-2
+Claude provider restriction remains in force; Serena does not make Codex eligible for contract 2.
+Legacy environment-owned server installation stays as it was. With no linked ready environment,
+composition still falls back as before; P1 adds nothing to core/provider images.
+
+The layer carries `LABEL haive.serena-mcp="2.1.0"`. Its ordered context digest covers the installer,
+both Python locks and five JSON configuration files, so any of them changes the composed tag.
+The composed build copies these application-owned assets through `writeSerenaMcpContext`; the two
+new path-based filesystem calls read trusted image assets and copy them into the worker's own
+temporary build directory, never a repository. `fs-ratchet.json` records those two calls. The core
+identity still hashes the entire sandbox-image context, so adding/changing these files also
+invalidates that identity, although the core Dockerfile does not install Serena.
+
+Pins and fixed image paths:
+
+- Serena **v2.1.0**, source commit **5e4f5cd173c7ff3eed37ee3f1de6c266b937c5dc**,
+  lives under `/opt/haive-serena-2.1.0/`. Its isolated interpreter is `venv/bin/python`,
+  with uv-managed **CPython 3.13.15** under `python/`. The installer verifies **uv 0.12.5**
+  against the same four architecture/libc hashes as git MCP. uv verifies its Python download.
+- `serena-mcp-requirements.txt` hashes the source archive and every dependency, constrained to
+  P0 round two's measured versions. It also pins the source-build tools.
+  `serena-mcp-build-requirements.txt` bootstraps their hashed wheels before the full lock is
+  installed with `--require-hashes --no-build-isolation`. Serena and proxy-tools need source
+  builds; no isolated build is allowed to resolve an unpinned backend.
+- The managed TypeScript tree is
+  `/opt/haive-serena-2.1.0/language_servers/static/TypeScriptLanguageServer/ts-lsp-5.7.3-4.3.3/`:
+  **typescript-language-server 4.3.3** and **TypeScript 5.7.3**, installed with an explicit npm
+  prefix and temporary npm cache. `node_modules/.bin/typescript-language-server` is the baked
+  `ls_path`. The installer checks both versions and removes its temporary cache. This is
+  independent of the existing vtsls/global TypeScript used by Claude plugins.
+- PHP uses `/usr/local/bin/intelephense`, sharing the environment/plugin path's binary and its
+  selected version. Only a missing executable gets the measured **intelephense 1.18.5** fallback;
+  the layer never replaces an existing binary. P1's live PHP check uses 1.18.5. Other preexisting
+  versions retain their owner's selection and require their own bridge acceptance before P2.
+- `config/serena-config.json` and `config/serena-project.json` hold the measured exclusions,
+  `read_only: true`, an empty initial prompt, dashboard/GUI/browser off and no trusted projects.
+  `config/serena-context.json`, `config/serena-mode.json` and `config/serena-system-prompt.json`
+  have empty prompts, including both instruction-template overrides. JSON is accepted as YAML.
+  The image sets `SERENA_USAGE_REPORTING=false`. Files are root-owned and readable, without
+  group/other write permission. `notices/LICENSE` and `notices/SOURCE` carry the GPL notice,
+  repository URL, exact commit and archive pointer; the installed distribution retains its other
+  upstream license files too.
+
+**A task repository is never trusted.** `trusted_project_path_patterns` is always `[]`; no task
+path is an input to the layer. The pinned upstream `typescript_language_server.py`
+`_get_install_dir` selects `ts-lsp-5.7.3-4.3.3` from the two explicit version settings.
+`_get_pinned_tsdk_path` then appends `node_modules/typescript/lib`, and
+`_create_tsserver_initialization_options` refuses an untrusted project unless that directory
+exists. With it present the adapter supplies `tsserver.path`, so workspace TypeScript cannot win
+selection. Do not solve a missing tree by trusting a project or by dropping the pin.
+
+**P2 handoff:** precreate a private writable Serena home and project-state directory outside the
+repository for each invocation, before the server starts. Copy the baked config into that home,
+set `SERENA_HOME` to it, and replace the template's `project_serena_folder_location` with that
+invocation's external project-state path. Install the project template there with the explicit
+selected supported adapters; it currently defaults to TypeScript. Precreate
+`$SERENA_HOME/language_servers/static/`, then link its `TypeScriptLanguageServer` entry to the
+corresponding baked directory above. Link only that entry: PHP and other adapters need their own
+writable resource directories. Copy the empty system-prompt override into
+`$SERENA_HOME/prompt_templates/system_prompt.yml`. Keep the trust list empty and reporting off,
+and use the isolated interpreter (`python -I -c 'from serena.cli import top_level; top_level()'`).
+The external project directory and `project.yml` must exist: Serena otherwise falls back to a
+repository `.serena` directory when one exists. No P1 code creates invocation state or declares a
+server. P2 still needs per-CLI acceptance, language mapping, representative indexing checks and
+capacity recalibration; the tiny fixtures do not validate the current 2048 MiB agent budget.
+
+P1 acceptance (2026-12-15) built the generated Dockerfile on the existing local core image,
+with probe-only strace installed through provider extras. The successful final tag
+`haive-t835-probe:4` was run as node (uid 1000), with `--network none`, read-only root/fixture
+mounts, a private `/tmp` tmpfs, empty npm cache and no trusted project. Initialize returned empty
+instructions. The exact tools/list was:
+
+```text
+read_file list_dir find_file search_for_pattern get_symbols_overview find_symbol
+find_referencing_symbols find_implementations find_declaration get_diagnostics_for_file
+```
+
+The first TS reference query found both the import and construction in `src/main.ts` for
+`FriendlyGreeter` in `src/greeter.ts`; PHP found its class and construction in `src/main.php`.
+The trace recorded the baked TypeScript 5.7.3 tsserver, zero installer executions and zero INET
+connect attempts. Startup logged that the project was untrusted and tsserver was pinned to the
+managed tree through the private home link. Both fixture repositories kept empty git status.
+N=3 fresh-session snapshot medians: TS **385.5 MiB container / 533.4 MiB summed server RSS**;
+TS+PHP **568.1 / 761.9 MiB**. RSS counts shared pages repeatedly, and these tiny fixtures are not
+production peaks. Raw build logs, JSON-RPC, trace, per-process RSS, inspect/config records and
+cleanup are at `.claude/tmp/codex-run/T835/build/evidence/` in the main checkout, untracked and
+measuring-machine only; `final/` holds the final runtime results. All probe containers and both
+successful probe images (`:3` and `:4`) were removed, and the original core ID stayed unchanged.
+The preliminary `:3` RAM collector missed tsserver processes launched through the private link;
+its RSS values are discarded. The final collector includes them. Failed build attempts `:1` and
+`:2` never produced tagged images.
+
+To bump: choose and record an upstream commit/release, read its trust/path contract again,
+update `SERENA_MCP_VERSION`, both locks, script toolchain pins/checks and configuration paths.
+Fetch `https://github.com/oraios/serena/archive/<commit>.tar.gz`, hash it, and keep the exact version
+in the lock header equal to the archive's package metadata (the installer asserts it).
+Compile the upstream pyproject dependencies plus hatchling/setuptools/wheel with
+`uv pip compile --python <CPython-3.13-interpreter> --generate-hashes --constraint <reviewed-pins>`;
+append the hashed archive requirement. Compile hatchling/setuptools/wheel separately with that
+full dependency lock as constraints for the bootstrap lock. Record the resulting toolchain pins;
+never add a build-time resolver outside these locks. Review the TypeScript pair and exact managed
+directory together. Run the Serena controls and existing composer controls, then build the generated
+Dockerfile on a throwaway tag and probe as node with no egress, empty npm cache and read-only fixtures.
+Check the exact ten-tool list, definitions and cross-file references, baked tsserver execution,
+zero installer/INET attempts, clean git status and N=3 resident measurements; remove probe resources.
+Rollback is code-only: remove the optional layer gate before removing assets. Existing images keep
+their files; P1 has no server or database state to undo. Never alter a retained verified reference.
+
 ## Optional composed LSP recipes
 
 `ComposeInput.lspInstallContractVersion` selects the installation owner. Absent/1 ignores

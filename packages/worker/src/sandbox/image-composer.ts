@@ -6,6 +6,7 @@ import {
   type CliProviderName,
 } from '@haive/shared';
 import { buildProviderInstallLines } from '../cli-versions/codegen.js';
+import { buildSerenaMcpLayer } from './serena-mcp-pin.js';
 import { buildGitMcpLayer } from './git-mcp-pin.js';
 import { buildLspLayer } from './lsp-layer.js';
 import { resolveComposedLspInstallContract } from './lsp-install-contract.js';
@@ -78,6 +79,9 @@ export interface ComposeInput {
    * contract 2 requires it, a legacy composition passes it when the row's environment image is
    * usable. The id is part of the Dockerfile text, hence of the tag. */
   environmentImage?: EnvironmentImageRef | null;
+  /** Current repository selection, supplied only for an enabled, owned non-LSP MCP provider.
+   * Independent of the Claude installation contract; P1 installs assets but wires no server. */
+  serenaLspServers?: readonly string[] | null;
 }
 
 function renderComposition(input: ComposeInput): {
@@ -123,6 +127,8 @@ function renderComposition(input: ComposeInput): {
   // below supply the rest of this identity without changing any legacy body.
   if (contract === 2) parts.push('# haive-lsp-install-contract: 2');
   if (lspLayer) parts.push(lspLayer);
+  const serenaLayer = buildSerenaMcpLayer(input.provider.name, input.serenaLspServers);
+  if (serenaLayer) parts.push(serenaLayer);
   if (installLines.length > 0) parts.push(installLines.join('\n'));
   if (extra.length > 0) parts.push(extra);
 

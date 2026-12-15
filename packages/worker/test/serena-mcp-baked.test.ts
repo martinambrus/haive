@@ -26,7 +26,11 @@ describe('P1 Serena install controls', () => {
     expect(pin.SERENA_MCP_VERSION).toBe('2.1.0');
     expect(lock).toContain(`# serena-agent==${pin.SERENA_MCP_VERSION}`);
     expect(lock).toContain('5e4f5cd173c7ff3eed37ee3f1de6c266b937c5dc');
-    const requirements = lock.replace(/\\\n/g, ' ').split('\n').filter((l) => l && !l.startsWith('#'));
+    const requirements = lock
+      .replace(/\\\n/g, ' ')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#'));
     for (const line of requirements) expect(line).toMatch(/--hash=sha256:[a-f0-9]{64}/);
     expect(lock).toMatch(/^hatchling==/m);
     expect(imageFile('install-serena-mcp.sh')).toContain('--no-build-isolation');
@@ -51,7 +55,15 @@ describe('P1 Serena install controls', () => {
       expect(selected(name).dockerfileBody).toContain('haive.serena-mcp');
       expect(selected(name).tag).not.toBe(selected(name, []).tag);
     }
-    for (const name of ['claude-code', 'zai', 'grok', 'ollama', 'muse', 'openrouter', 'amp'] as const)
+    for (const name of [
+      'claude-code',
+      'zai',
+      'grok',
+      'ollama',
+      'muse',
+      'openrouter',
+      'amp',
+    ] as const)
       expect(selected(name).dockerfileBody).not.toContain('haive.serena-mcp');
     expect(composeSandboxImage(input).dockerfileBody).not.toContain('haive.serena-mcp');
   });
@@ -65,8 +77,9 @@ describe('P1 Serena install controls', () => {
           lspInstallContractVersion: name === 'grok' ? 1 : 2,
           lspServers: servers,
         };
-        expect(composeSandboxImage({ ...original, serenaLspServers: servers } as ComposeInput))
-          .toEqual(before(original));
+        expect(
+          composeSandboxImage({ ...original, serenaLspServers: servers } as ComposeInput),
+        ).toEqual(before(original));
       }
     }
   });
@@ -76,24 +89,37 @@ describe('P1 Serena install controls', () => {
     const project = parse(imageFile('serena-project.json'));
     expect(config.trusted_project_path_patterns).toEqual([]);
     expect(config.ls_specific_settings.typescript).toMatchObject({
-      typescript_version: '5.7.3', typescript_language_server_version: '4.3.3',
+      typescript_version: '5.7.3',
+      typescript_language_server_version: '4.3.3',
     });
     expect(config.ls_specific_settings.php.ls_path).toBe('/usr/local/bin/intelephense');
     expect(project.read_only).toBe(true);
     expect(project.initial_prompt).toBe('');
     expect(project.excluded_tools).toEqual(config.excluded_tools);
-    for (const name of ['execute_shell_command', 'serena_repl', 'initial_instructions', 'onboarding', 'write_memory', 'rename_symbol'])
+    for (const name of [
+      'execute_shell_command',
+      'serena_repl',
+      'initial_instructions',
+      'onboarding',
+      'write_memory',
+      'rename_symbol',
+    ])
       expect(config.excluded_tools).toContain(name);
     expect(config.web_dashboard).toBe(false);
     expect(config.web_dashboard_open_on_launch).toBe(false);
     expect(config.gui_log_window).toBe(false);
     expect(parse(imageFile('serena-context.json')).prompt).toBe('');
     expect(parse(imageFile('serena-mode.json')).prompt).toBe('');
-    expect(parse(imageFile('serena-system-prompt.json')).prompts).toEqual({ connection_prompt: '', system_prompt: '' });
+    expect(parse(imageFile('serena-system-prompt.json')).prompts).toEqual({
+      connection_prompt: '',
+      system_prompt: '',
+    });
     expect(selected().dockerfileBody).toContain('ENV SERENA_USAGE_REPORTING=false');
   });
 
   it('rejects unsafe or unknown selected tokens before rendering a bridge layer', () => {
-    expect(() => selected('codex', ['typescript\nRUN injected'])).toThrow(/unsupported selected LSP server/i);
+    expect(() => selected('codex', ['typescript\nRUN injected'])).toThrow(
+      /unsupported selected LSP server/i,
+    );
   });
 });

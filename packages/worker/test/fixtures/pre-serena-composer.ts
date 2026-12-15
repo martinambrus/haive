@@ -8,7 +8,7 @@ import {
 } from '@haive/shared';
 import { buildProviderInstallLines } from '../../src/cli-versions/codegen.js';
 import { buildGitMcpLayer } from '../../src/sandbox/git-mcp-pin.js';
-import { buildLspLayer } from '../../src/sandbox/lsp-layer.js';
+import { buildLspLayer } from './pre-serena-lsp-layer.js';
 import { resolveComposedLspInstallContract } from '../../src/sandbox/lsp-install-contract.js';
 
 export const SANDBOX_CORE_IMAGE = `${imageRepo('cli-sandbox')}:latest`;

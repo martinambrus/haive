@@ -1,9 +1,10 @@
 # Serena LSP bridge for CLIs without LSP
 
-> **P0 complete; P1 conditional go** 2026-12-15: round two passes check 1 with Serena
+> **P0 complete; P1 built, PR pending** 2026-12-15: round two passes check 1 with Serena
 > v2.1.0's `typescript` adapter and baked typescript-language-server; the vtsls adapter fails.
 > Codex navigation works; agy is undriven and Gemini needs login. See P0 results below.
-> No Haive implementation is approved or delivered. The original source survey was read on
+> P1 installs assets only, with an untrusted managed TypeScript tree; P2 wiring remains deferred.
+> The original source survey was read on
 > `main` `4b814ff5f` on 2026-11-27; the spike baseline is `52405ba9a`.
 
 ## Context
@@ -106,7 +107,10 @@ TypeScript repo and one PHP repo, driven by codex and gemini. Pass all of:
 
 Record results in this file under P0 results.
 
-### P1 pinned install layer
+### P1 pinned install layer — built, PR pending (2026-12-15)
+
+Owner decision: bake the managed TypeScript tree and keep every task project untrusted.
+Implementation and P2 state-directory handoff: [Sandbox](../architecture/sandbox.md#optional-serena-mcp-install-layer-p1).
 
 - Bake `typescript-language-server@4.3.3` with `typescript@5.7.3` at a fixed readable path,
   selecting Serena's `typescript` adapter and setting `ls_path` to that executable. Today
