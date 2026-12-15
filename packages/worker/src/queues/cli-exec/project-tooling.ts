@@ -64,7 +64,12 @@ export async function replayProjectTooling(
       cwdRel: probe.cwdRel,
       loaderContract: payload.contract,
     };
-    const inputs = await captureProjectTooling(probe.root.anchor, probe.root.rel, binding);
+    const inputs = await captureProjectTooling(probe.root.anchor, probe.root.rel, binding).catch(
+      (error: unknown) => {
+        // Containment and filesystem refusals belong to capture, not worker failures.
+        throw error instanceof ToolingCaptureError ? error : new ToolingCaptureError('unavailable');
+      },
+    );
     let inspectedEnv: Record<string, string> | undefined;
     if (family === 'gemini') {
       present = hasRestorableGeminiTooling(inputs, options.finalEnv ?? {});

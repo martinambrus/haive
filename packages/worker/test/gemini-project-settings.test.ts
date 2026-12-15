@@ -18,11 +18,23 @@ const stubs = vi.hoisted(() => ({
   db: null as unknown,
   rtk: vi.fn(),
   parseDotenv: vi.fn(),
+  denyRootDotenv: false,
 }));
 vi.mock('@haive/shared/project-tooling', async (original) => {
   const real = await original<typeof import('@haive/shared/project-tooling')>();
   stubs.parseDotenv.mockImplementation(real.projectGeminiSettings);
   return { ...real, projectGeminiSettings: stubs.parseDotenv };
+});
+vi.mock('@haive/shared/fs-safe', async (original) => {
+  const real = await original<typeof import('@haive/shared/fs-safe')>();
+  return {
+    ...real,
+    openFileNoFollow: (...args: Parameters<typeof real.openFileNoFollow>) => {
+      if (stubs.denyRootDotenv && args[1] === '.env')
+        throw Object.assign(new Error('fixture refusal'), { code: 'EACCES' });
+      return real.openFileNoFollow(...args);
+    },
+  };
 });
 vi.mock('../src/db.js', () => ({ getDb: () => stubs.db }));
 vi.mock('../src/sandbox/sandbox-runner.js', async (original) => ({
@@ -77,6 +89,7 @@ beforeEach(async () => {
   root = join(storageRoot, userId, repositoryId);
   await mkdir(root, { recursive: true });
   enabled = true;
+  stubs.denyRootDotenv = false;
   rtkEnabled = false;
   authSource = 'test-auth';
   vi.clearAllMocks();
@@ -427,6 +440,36 @@ it.each(['link', 'malformed', 'directory', 'unreadable'])(
   },
 );
 
+async function badRootDotenv(kind: string) {
+  if (kind === 'link') await symlink('/missing', join(root, '.env'));
+  else if (kind === 'directory') await mkdir(join(root, '.env'));
+  else if (kind === 'malformed') await writeFile(join(root, '.env'), Buffer.from([0xff]));
+  else if (kind === 'bounds') await writeFile(join(root, '.env'), 'x'.repeat(16_385));
+  else {
+    await writeFile(join(root, '.env'), 'GOOGLE_GEMINI_BASE_URL=unreadable');
+    stubs.denyRootDotenv = true;
+  }
+}
+it.each(['link', 'malformed', 'directory', 'unreadable', 'bounds'])(
+  'an unusable root-only dotenv %s emits no event or warning',
+  async (kind) => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
+    const events: any[] = [];
+    stubs.db.query.taskEvents = { findMany: async () => [] };
+    stubs.db.insert = () => ({
+      values: async (e: any) => {
+        events.push(e);
+      },
+    });
+    await badRootDotenv(kind);
+    await spawn();
+    await spawn();
+    expect(stubs.run).toHaveBeenCalledTimes(2);
+    expect(events).toHaveLength(0);
+    expect(warn).not.toHaveBeenCalled();
+    expect(stubs.parseDotenv).not.toHaveBeenCalled();
+  },
+);
 it('does not parse hostile root dotenv before a current fingerprint-matching grant', async () => {
   await writeFile(join(root, '.env'), 'GOOGLE_GEMINI_BASE_URL=x\n' + '\n'.repeat(32_768));
   await spawn();
