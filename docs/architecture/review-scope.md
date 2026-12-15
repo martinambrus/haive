@@ -256,8 +256,8 @@ When on, a BEFORE also records `repairPass`: settlement refuses on an error for 
 an older row without the field, and warns and continues for a recorded first-author pass at a P6
 site; that warning path writes the pass's `not captured` after reference best-effort, so the task
 is tainted as for an abandoned pass (if that write fails too, the pass continues untainted). A
-begin that lost ownership refuses (`StepSupersededError`); a settlement that lost ownership writes
-nothing, and the caller's own ownership check refuses. After P6's after-manifest, the host scans the
+begin that lost ownership refuses (`StepSupersededError`); a settlement that lost ownership publishes only the unavailable, task-tainting
+after reference, and the caller's own ownership check refuses. After P6's after-manifest, the host scans the
 change against the fork point: `git diff --name-status --no-renames <fork>` plus untracked files
 name the candidates, filtered to test-evidence paths (`isTestEvidencePath`). The fork side is
 read by one `ls-tree` with literal pathspecs and one batched `cat-file`; the working side is P6's
@@ -302,8 +302,8 @@ person accepts it with a reason, is a later owner decision (plan D5).
 Blind spots: lexical only, no framework is run; P6's skipped trees; Pest, PHP attributes and
 `pytest.importorskip` are not in the tables; a merge-resolver LLM merge is not captured; key-style
 retries inside test files (Vitest per-test `{ retry: n }`, Playwright `describe.configure`) and
-runner blocks in `package.json` are not read; a settlement swallowed by a warning leaves that pass
-out of the tamper row (P6's row shows it as not captured). Rollback:
+runner blocks in `package.json` are not read; a settlement whose transaction failed and was swallowed
+leaves that pass out of the tamper row (P6's row shows it as not captured). Rollback:
 set the constant false; the event rows stay unread. No migration.
 
 ## Implementation change sizes
