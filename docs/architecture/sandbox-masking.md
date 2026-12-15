@@ -26,8 +26,10 @@ Every managed repository-reading Claude-binary dispatch (`claude-code`, `zai`, `
 /haive/claude-policy/settings.json`. This includes one-shot and streaming input, ordinary
 steps, mining, reviewers/refuters, tool-disabled summaries, native sub-agent calls, each
 sequential sub-agent process, and the direct plugin marketplace/install commands in 01b.
-The last spawn seam applies it, after provider/MCP args; the five adapters declare their
-binary family even when the executable has a custom name. Older queued specs are recognized
+The last spawn seam appends it after provider/MCP args for `-p` calls; 01b prefixes
+these root options before its `plugin` subcommand. The stream header and stored `stream_log`
+show the final flags and owned sandbox path, never the settings file content. The five
+adapters declare their binary family even when the executable has a custom name. Older queued specs are recognized
 by their Claude executable or existing Claude flags/environment. Auth, version and login
 probes mount no repository and stay outside this policy.
 
@@ -37,10 +39,14 @@ these while excluding `.claude/settings.local.json`. Only the cwd's project sett
 repository-root and intermediate settings do not load for a nested cwd. The CLI re-reads
 settings during a run. At each process dispatch, `protectClaudeProjectSettings` strictly
 looks up `<cwd>/.claude/settings.json` through fs-safe from the repository root anchor.
+`resolveInvocationWorkerRoot` selects the worker-visible tree (including the `/host-fs`
+view of a read-only local-path import), and a missing repository root refuses dispatch
+instead of being read as an absent settings file.
 A regular file gets an empty read-only `SandboxExtraFile` mask; absence gets no mount and
 creates no repository stub. A leaf settings link, a linked `.claude`, a linked cwd component,
 a non-regular settings entry or an unexpected lookup/policy failure refuses dispatch as
-`ClaudeProjectSettingsError` (`CLAUDE_PROJECT_SETTINGS_FAILED`), with path-free retry text.
+`ClaudeProjectSettingsError` (`CLAUDE_PROJECT_SETTINGS_FAILED`). Path-free retry text names
+the refusal kind and admin switch; one warning retains the cause class/code without its text.
 
 The owned settings file is generated from code, placed by sandbox-runner through its private
 wrappers-volume subpath, and mounted read-only outside both repository and auth mounts.
@@ -51,15 +57,32 @@ spellings). Write, Edit and NotebookEdit are the arbitrary-file writers in the r
 file**: measured path-scoped command-line denies were not enforced under Haive's bypass
 flags, whereas the settings-file denies refused Write/Edit and created nothing. This closes
 the missing-file case without making the whole `.claude` directory read-only; skills, agents
-and commands can still be written. When the repository's live `rtk_enabled` is true the owned
-file also carries exactly `buildClaudeSettingsJson()`'s PreToolUse/Bash hook (`rtk hook claude`).
+and commands can still be written. When the repository's live `rtk_enabled` is true and
+`imageRunsRtkHook` confirms the execution image supports `rtk hook claude`, the owned file
+also carries exactly `buildClaudeSettingsJson()`'s PreToolUse/Bash hook. This is the same
+capability guard as task-auth-volume seeding; an unsupported image gets no owned RTK hook.
 The manifest-tracked repository settings file stays in place for upgrades and rollback.
 Existing user settings still load, including the existing task-auth-volume RTK seeding.
 
 A repository's own project settings **stop applying in their entirety** to these managed
 Claude-family calls: hooks, environment, permissions and every other key. Local settings are
 excluded by the source flag. Repository opt-in over a fingerprint belongs to PR3 and is not
-implemented here. `CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION` (default true) is the
+implemented here. This neutralises **settings-file hooks and env** from
+`.claude/settings.json` and `.claude/settings.local.json` at the cwd, and denies native
+Write/Edit/MultiEdit/NotebookEdit edits to those two settings files at any depth, including
+permission changes.
+It does not suppress skill/agent/command **frontmatter hooks**, **plugin hooks**, or
+**`.mcp.json` servers**: they remain loadable through project/plugin machinery. Their
+execution and MCP approval behavior (including approvals previously stored in masked settings)
+remain open verification and protection items; preserving repository features is not a claim
+that every repository-supplied executable input is neutralised.
+
+There is a **stat-then-bind** window: a same-worktree sibling (including a fan-out mining
+agent) can delete the settings file after fs-safe checks it and before Docker binds the mask.
+Docker may then create the unwanted root-owned stub at the now-missing destination, or fail
+on a read-only mount. The lookup and bind are not atomic; closing this window is an open item.
+
+`CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION` (default true) is the
 one global kill switch; admin GET/PUT `/admin/config/claude-project-settings-protection`
 and the Execution tab's **Claude project settings protection** card control it. Off preserves
 the previous argv and mounts exactly; it restores repository RTK settings too. Changes reach
@@ -93,9 +116,9 @@ those manual commands or settings that appear later in a reused shell. The repos
 IDE, app runner and DDEV remain separate user/project-code surfaces as well.
 
 Post-deploy acceptance (not part of offline controls): on a scratch repository on the dev
-install, dispatch a marker project/local settings file and confirm its hooks and env stay
-inert; verify repository skills, agents, CLAUDE.md/imported AGENTS.md and project MCP still
-load, and observe RTK actually rewriting a Bash command. Use scratch credentials and no paid
+install, dispatch marker `.claude/settings.json` and `.claude/settings.local.json` files
+and confirm their settings-file hooks and env stay inert; verify repository skills, agents,
+CLAUDE.md/imported AGENTS.md and project MCP still load, and observe RTK actually rewriting a Bash command. Use scratch credentials and no paid
 calls for marker checks. No dev-stack or live-provider check was performed for this PR.
 
 ## Git-data and host Git

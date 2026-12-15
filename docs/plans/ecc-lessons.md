@@ -401,11 +401,18 @@ root-owned repository stub. Therefore mask an existing regular file at each disp
 nothing when absent, and refuse a leaf settings link or linked `.claude` through fs-safe.
 An owned read-only file outside the repository is passed with `--settings`; it contains
 Write/Edit/MultiEdit/NotebookEdit denies for project/local settings at any depth and RTK's
-current hook when the repository enables RTK. Measured settings-file denies enforce Write/Edit
+current hook when the repository enables RTK and `imageRunsRtkHook` confirms the
+execution image supports it. Measured settings-file denies enforce Write/Edit
 under bypass permissions; command-line path denies do not. The manifest-tracked project
-settings file stays in place. All of its hooks, env, permissions and other keys stop applying
-to managed Claude-family calls until PR3's opt-in. Bash can still write an absent file in the
-same run, which gives it nothing beyond Bash's existing authority; the next dispatch masks it.
+settings file stays in place. Its settings-file hooks, env, permissions and other keys stop applying
+to managed Claude-family calls until PR3's opt-in. The local settings file is excluded; native
+Write/Edit/MultiEdit/NotebookEdit edits to both settings files, including permission changes,
+are denied. Skill/agent/command frontmatter hooks, plugin hooks and `.mcp.json` servers remain loadable and are an open
+protection/verification item, including MCP approvals formerly held in the masked settings.
+Their execution was not measured in PR1. There is also a stat-then-bind window: a
+same-worktree sibling can delete the checked file before Docker mounts it, causing a root-owned
+stub at the missing destination (or a failed read-only bind). Closing this window is open.
+Bash can still write an absent file in the same run, which gives it nothing beyond Bash's existing authority; the next dispatch masks it.
 Task terminals/reused shells are interactive and user-driven, with creation-time mounts, and
 are outside PR1. See [settings protection](../architecture/sandbox-masking.md#claude-family-project-settings-ecc-p0b-pr1)
 for managed spawn coverage and the file-writing seats without Bash.
@@ -415,7 +422,8 @@ Execution card (validated admin GET/PUT). New dispatches regain the previous arg
 byte for byte; no data change or repository template migration is needed. The repository RTK
 hook remains available under the previous loading behavior.
 
-**Live check:** a scratch repository's project/local hooks and env stay inert; repository
+**Live check:** a scratch repository's `.claude/settings.json` and `.claude/settings.local.json`
+settings-file hooks and env stay inert; repository
 skills, agents, CLAUDE.md/imported AGENTS.md and project MCP still load; RTK actually rewrites.
 This post-deploy check remains pending; PR1's implementation controls are offline only.
 

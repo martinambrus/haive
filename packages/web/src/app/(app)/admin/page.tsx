@@ -3029,11 +3029,14 @@ function AdminPageInner() {
           <CardHeader>
             <CardTitle>Claude project settings protection</CardTitle>
             <CardDescription>
-              Enabled by default. Managed Claude-family calls ignore repository project and local
-              settings, including hooks, environment variables and permissions. Repository skills,
-              agents, CLAUDE.md and MCP remain available, and Haive supplies the RTK hook when the
-              repository enables RTK. Turning this off restores repository settings on new calls
-              within ~30s. Interactive terminals are outside this protection.
+              Enabled by default. Managed Claude-family calls ignore the current directory’s
+              .claude/settings.json and .claude/settings.local.json hooks, environment variables and
+              permissions, and deny native file-tool edits to both settings files. Repository
+              skills, agents and CLAUDE.md remain available. Skill/agent/command frontmatter hooks,
+              plugin hooks and .mcp.json servers remain outside this protection. Haive supplies the
+              RTK hook when the repository enables RTK and the sandbox image supports it. Turning
+              this off restores repository settings on new calls within ~30s. Interactive terminals
+              are outside this protection.
             </CardDescription>
           </CardHeader>
           <label className="flex items-center gap-2 text-sm text-neutral-200">
