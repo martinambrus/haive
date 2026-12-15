@@ -237,17 +237,25 @@ when all those candidates are absent. Only `GOOGLE_GEMINI_BASE_URL` is eligible;
 key remains inactive. A case-insensitive final launch-name check, including inspected image
 ENV and runner merges, withholds an already-set endpoint. Approved replay pins that image ID.
 All dotenv masks and the owned system policy remain; root `.env` stays inert through
-`ignoreLocalEnv`. A link, unreadable/malformed or oversized additional root `.env` disables
-opt-in without becoming a launch failure. Exact generated RTK hooks are excluded from replay,
+`ignoreLocalEnv`. A link, unreadable entry or capture-bound failure in the additional root `.env`
+disables opt-in without becoming a launch failure. Malformed dotenv bytes and parser bounds
+disable opt-in only when that file is selected and its raw bytes contain the literal
+`GOOGLE_GEMINI_BASE_URL`. Exact generated RTK hooks are excluded from replay,
 while PR2's managed user-hook path and auth selector remain. No project permission/model/MCP
 or loader setting is restored. The endpoint receives the active Gemini credential; the owner
 preview warns explicitly and displays only its origin. Hook/env payloads stay ephemeral;
 events/audit/queued specs/header observers never carry repository endpoint or dotenv values.
-Launches without restorable hooks or endpoint-bearing inputs emit no policy event. An unusable
-additional root `.env` alone emits neither a policy event nor a warning; containment refusals
-are capture failures, and only disable opt-in. Dotenv validation uses the injectable 16 KiB
-candidate, 4 KiB line and 64-character whitespace-run limits; worker parsing waits for a matching
-current grant, and each candidate parses at most once per capture. Endpoints over 2,048
+After successful capture and validation, launches without restorable hooks or endpoint-bearing
+inputs emit no policy event. A present `.gemini/settings.json` whose consent inputs cannot be
+captured or validated writes an `unavailable`/`capture` event, even for empty or MCP-only settings,
+subject to consecutive-state dedupe. An unusable root `.env` with no `.gemini/settings.json`
+emits neither a policy event nor a warning; containment refusals are capture failures and only
+disable opt-in. The injectable 16 KiB candidate, 4 KiB line, 64-character whitespace-run and
+UTF-8/NUL checks apply only to the selected candidate whose raw Buffer contains the literal
+`GOOGLE_GEMINI_BASE_URL`. Keyless and shadowed candidates are never decoded, validated as dotenv
+or parsed; every candidate's bytes still bind the fingerprint and retain the capture file-size
+and aggregate bounds. Worker parsing waits for a matching current grant, and the selected
+key-bearing candidate parses at most once per capture. Endpoints over 2,048
 characters refuse opt-in. Deploy this new dependency with `pnpm docker rebuild` after draining. Missing/changed consent continues protected;
 Gemini is no longer refused merely for its family. See
 [repository tooling consent](repository-tooling-consent.md) for capture bounds, reserved env

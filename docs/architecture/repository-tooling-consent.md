@@ -21,8 +21,10 @@ Neither legacy mirrors nor project-state settings map, export or import this aut
 Capture walks fs-safe from the repository root anchor, with the actual invocation tree prefix
 and logical cwd. It never substitutes root when a worktree disappears. Claude captures only the
 cwd's `.claude/settings.json`, including absence and every unsupported/unknown byte. Gemini captures the cwd's `.gemini/settings.json`, every cwd-to-mount-root `.gemini/.env`
-candidate (including absent/shadowed candidates), and the mount root `.env`. Invalid UTF-8/NUL
-dotenv input, links, unreadable entries and bounds disable opt-in. The additional root `.env`
+candidate (including absent/shadowed candidates), and the mount root `.env`. Links, unreadable
+entries and capture bounds disable opt-in for every candidate. Invalid UTF-8/NUL dotenv bytes
+disable opt-in only in the selected candidate when its raw bytes contain the literal
+`GOOGLE_GEMINI_BASE_URL`. The additional root `.env`
 candidate never creates a new launch refusal; PR2's masks and `ignoreLocalEnv` remain active.
 Bind-worktree source prefixes are canonicalized without trailing slashes before capture/events.
 
@@ -74,15 +76,19 @@ Shared directly pins **dotenv 17.1.0**, the parser declared by Gemini CLI 0.73.0
 resolved by its release lockfile and embedded in its published bundle. It calls `parse`, with
 no expansion, execution or process-env mutation. Quotes, multiline values and duplicate keys
 (last wins) follow that parser; syntactically ignored lines remain ignored, not a new strict
-shell grammar. Each dotenv candidate is limited to 16 KiB, 4 KiB per UTF-8 line and 64
-consecutive whitespace characters; exceeding any limit refuses the whole opt-in with `bounds`.
+shell grammar. The nearest present candidate is selected first, including an empty file. Only
+when its raw Buffer contains the literal `GOOGLE_GEMINI_BASE_URL` is it validated and parsed:
+it is limited to 16 KiB, 4 KiB per UTF-8 line and 64 consecutive whitespace characters;
+exceeding any limit refuses the whole opt-in with `bounds`.
 These limits are injectable. Seven adversarial shapes at these limits measured below 20 ms
 per parse on Node 26.5.0 (100 samples each; see `ECC-P0b/pr3b-fix1/dotenv-measurements.json`).
 The parser's literal key capture (`[\w.-]+` in dotenv 17.1.0's `LINE`) cannot escape or expand
-a key: candidates without the literal `GOOGLE_GEMINI_BASE_URL` skip parsing entirely.
-Other candidates are parsed at most once per capture, reused by form, hook preview, reveal and
-replay, with a combined 512-entry bound. Worker launches validate bytes and compare the current
-grant fingerprint before parsing any dotenv values. Endpoint values over 2,048 characters
+a key: keyless and shadowed candidates skip decoding, dotenv validation and parsing entirely.
+Every candidate's bytes still bind the fingerprint and remain subject to capture file-size and
+aggregate bounds. The selected key-bearing candidate is parsed at most once per capture, reused
+by form, hook preview, reveal and replay, with a combined 512-entry bound. Worker launches
+validate selected key-bearing bytes and compare the current grant fingerprint before parsing
+any dotenv values. Endpoint values over 2,048 characters
 refuse opt-in with `bounds`. The nearest
 present `.gemini/.env` wins even when empty; no farther file is merged. Only if every candidate
 is absent is the mount root `.env` selected. **Only `GOOGLE_GEMINI_BASE_URL` is eligible**;
