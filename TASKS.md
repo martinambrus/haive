@@ -1229,6 +1229,12 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T831 · FNF[ECC-P0b2] · The Gemini adapter ignores the provider's configured model
+
+status: open · kind: fnf · found: ECC P0b PR2 build (2026-12-15), confirmed in code · priority: P3
+
+`GeminiAdapter.buildCliInvocation` (`worker/src/cli-adapters/gemini.ts` ~:39-80) passes no `--model`/`-m` from `provider.model` (codex ~:150, grok ~:110 and ollama ~:134 do) and nothing sets a model env, so a Gemini row's chosen model is silently replaced by the CLI default; the recorded `model_identity` would show the served model. PRE-EXISTING. No Gemini row exists on the dev install. Fix: pass `--model` when set (check 0.73.0's flag name in a throwaway container), with a control.
+
 ### T830 · FNF[T819-PR1] · Translator review convergence leftovers (+4)
 
 status: open, after T819 PR1 lands · kind: fnf · found: T819 PR1 review 1 (2026-12-15) · priority: P4 · repo: haive-module-translator
