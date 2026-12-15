@@ -66,8 +66,8 @@ Existing user settings still load, including the existing task-auth-volume RTK s
 
 A repository's own project settings **stop applying in their entirety** to these managed
 Claude-family calls: hooks, environment, permissions and every other key. Local settings are
-excluded by the source flag. Repository opt-in over a fingerprint belongs to PR3 and is not
-implemented here. This neutralises **settings-file hooks and env** from
+excluded by the source flag. The separate [repository tooling consent](repository-tooling-consent.md) decision can restore
+only the v1 Claude projection from captured, owner-approved bytes; the original mask stays. This neutralises **settings-file hooks and env** from
 `.claude/settings.json` and `.claude/settings.local.json` at the cwd, and denies native
 Write/Edit/MultiEdit/NotebookEdit edits to those two settings files at any depth, including
 permission changes.
@@ -226,6 +226,12 @@ rollout are unmeasured. Static cross-code review finds agy uses `~/.gemini/confi
 MCP/skill/agent delivery, not this project settings path. No other adapter explicitly reads
 project `.gemini/settings.json` or parses `.env` in Haive code; their binaries' independent
 loading behavior, especially agy's, was not measured here and is not changed.
+
+PR3a adds Claude-only frozen replay, owner preview/decisions and observational policy events;
+Gemini remains protected and reports `unsupported` for present inputs. See
+[repository tooling consent](repository-tooling-consent.md) for capture bounds, reserved env
+families, the named loader contract, offline evidence and rollback with both switches **on**.
+This leaves PR1/PR2's live rollout and actual RTK rewrite verification outstanding.
 
 ## Git-data and host Git
 

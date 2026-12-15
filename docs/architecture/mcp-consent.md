@@ -28,3 +28,6 @@ the team's list, and accepting or discarding it, like the boot hold, marks the r
 (`markProjectStateDirty`) in the transaction that changes the column.
 The same helper strips `ragConnectionString`, `ollamaUrl` and the consent keys from a legacy
 `tooling.json` on import, so no committed file chooses this install's RAG connection or Ollama endpoint.
+
+[Repository tooling consent](repository-tooling-consent.md) is a separate owner decision over
+captured Claude configuration bytes; it never approves an MCP server or restores MCP approvals.

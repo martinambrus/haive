@@ -189,3 +189,8 @@ Editor suspension before swap, terminal failure versus bounded retry, and strand
 recovery. The real-Git refresh fixture recounts holders before suspension. The
 `repo-refresh-smoke` injects only `suspendSessions` into the actual refresh handler: it is a
 Git/SQL recovery smoke and requires neither Redis nor Docker session services. Its suspension seam is asserted without opening production services.
+
+`api/test/project-tooling-consent-db.test.ts` is in GATED under
+`PROJECT_TOOLING_CONSENT_TEST_URL`, restricted to `project_tooling_consent_test`. It proves
+concurrent generation decisions, revoke fencing, required-audit rollback and preservation of
+unrelated settings. Offline CLI acceptance is an external Docker harness, never an ordinary unit test.

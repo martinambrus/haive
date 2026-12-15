@@ -1,5 +1,7 @@
 # Onboarding reset
 
+Onboarding reset preserves [repository tooling consent](repository-tooling-consent.md); execution always rechecks bytes, and explicit Revoke is separate.
+
 **The reset (`DELETE /repos/:id/onboarding-artifacts`) takes back what onboarding wrote, and nothing else** (`resetOnboardingArtifacts`).
 Its directories are DERIVED from the provider catalog, the same reason `getScaffoldEntries`
 gives: the hand list it replaced was `['.claude', KB_DIR, LEARNINGS_DIR]` from when `.claude`
