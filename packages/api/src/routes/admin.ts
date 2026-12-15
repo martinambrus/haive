@@ -2016,6 +2016,25 @@ adminRoutes.put('/config/global-pause', async (c) => {
   return c.json({ paused, ...(skippedTasks.length ? { skippedTasks } : {}) });
 });
 
+const claudeProjectSettingsProtectionSchema = z.object({ enabled: z.boolean() });
+
+adminRoutes.get('/config/claude-project-settings-protection', async (c) => {
+  const enabled = await configService.getBoolean(
+    CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION,
+    true,
+  );
+  return c.json({ enabled });
+});
+
+adminRoutes.put('/config/claude-project-settings-protection', async (c) => {
+  const { enabled } = claudeProjectSettingsProtectionSchema.parse(await c.req.json());
+  await saveConfig(c.get('userId'), 'claude-project-settings-protection', {
+    enabled: [CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION, enabled, true],
+  });
+  log.info({ enabled }, 'Claude project settings protection updated');
+  return c.json({ enabled });
+});
+
 const modelIdentityStrictSchema = z.object({ enabled: z.boolean() });
 
 // Strict model identity. The 00-model-health canary always RECORDS which model actually

@@ -101,6 +101,7 @@ const SWITCHES = [
   'debug-mode',
   'db-access',
   'fair-scheduling',
+  'claude-project-settings-protection',
 ];
 const MODULE_IDS = SWITCHES.map((_, i) => `acme-${String(i).padStart(2, '0')}`);
 
