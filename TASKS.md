@@ -1229,6 +1229,12 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T829 · Task-page tab slot for modules; translator Translations tab
+
+status: open, approved by owner 2026-12-15 ("Build it next") · kind: feature · priority: P2
+
+The task page tabs (Steps, Integrations, CLIs, Editor, Terminal, Activity, Attachments; `web/src/app/(app)/tasks/[id]/page.tsx` ~:2265) are fixed in the host; the module web contract offers only pages and dashboard widgets (`web-kit/src/host.ts` ~:29-35). Add a host slot where a module contributes a tab to the task page of its own task types, then a translator tab listing that task's rendered files with Download (the module already serves `GET /m/translator/tasks/:taskId/artifacts` and the verified part downloader). Old tasks show it too, since it reads stored artifacts, not the frozen render form. Two PRs (host, module); plan first.
+
 ### T828 · FNF[ECC-P0b1] · Claude project settings protection: leftovers after PR1 (+7)
 
 status: open, after PR #1445 lands · kind: fnf · found: ECC P0b PR1 reviews 1-2 (2026-12-15) · priority: P4
