@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import { lstatNoFollow } from '@haive/shared/fs-safe';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
 import {
@@ -171,36 +171,28 @@ export async function replayProjectTooling(
   } finally {
     if (present && taskId) {
       try {
-        await database().transaction(async (tx) => {
-          // Serialize the check and insert for sibling spawns of the same task.
-          await tx
-            .select({ id: schema.tasks.id })
-            .from(schema.tasks)
-            .where(eq(schema.tasks.id, taskId))
-            .for('no key update');
-          const previous = await tx.query.taskEvents.findMany({
-            where: and(
-              eq(schema.taskEvents.taskId, taskId),
-              eq(schema.taskEvents.eventType, 'repository.tooling_policy'),
-            ),
-            columns: { payload: true },
-          });
-          if (
-            previous.some((event) => {
-              const old = event.payload as Partial<ToolingPolicyPayload> | null;
-              return (
-                old?.family === payload.family &&
-                old.cwdRel === payload.cwdRel &&
-                old.state === payload.state &&
-                old.fingerprint === payload.fingerprint
-              );
-            })
-          )
-            return;
-          await tx
+        const db = database();
+        // Best effort only: never serialize observational events on a task-row lock.
+        const previous = await db.query.taskEvents.findMany({
+          where: and(
+            eq(schema.taskEvents.taskId, taskId),
+            eq(schema.taskEvents.eventType, 'repository.tooling_policy'),
+          ),
+          columns: { payload: true },
+          orderBy: [desc(schema.taskEvents.createdAt), desc(schema.taskEvents.id)],
+        });
+        const latest = previous.find((event) => {
+          const old = event.payload as Partial<ToolingPolicyPayload> | null;
+          return old?.family === payload.family && old.cwdRel === payload.cwdRel;
+        })?.payload as Partial<ToolingPolicyPayload> | null | undefined;
+        if (
+          latest?.state !== payload.state ||
+          latest.reason !== payload.reason ||
+          latest.fingerprint !== payload.fingerprint
+        )
+          await db
             .insert(schema.taskEvents)
             .values({ taskId, eventType: 'repository.tooling_policy', payload });
-        });
       } catch {
         log.warn(
           { taskId, family, state: payload.state },

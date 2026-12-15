@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -48,15 +49,21 @@ it.each([buildClaudeSettingsJson(), '{}', '{"model":"inactive"}', '{"env":{"PATH
     expect(fake.rows(schema.taskEvents)).toHaveLength(0);
   },
 );
-it('emits once per task, family, cwd, state and fingerprint even for concurrent spawns', async () => {
+it('suppresses an identical consecutive event but emits every A-B-A transition', async () => {
   const file = join(root, '.claude/settings.json');
   await writeFile(file, '{"env":{"EXAMPLE":"eligible"}}');
-  await Promise.all([run(), run()]);
+  await run();
   await run();
   expect(fake.rows(schema.taskEvents)).toHaveLength(1);
   await writeFile(file, '{ "env":{"EXAMPLE":"eligible"}}');
   await run();
   expect(fake.rows(schema.taskEvents)).toHaveLength(2);
+  await writeFile(file, '{"env":{"EXAMPLE":"eligible"}}');
+  await run();
+  expect(fake.rows(schema.taskEvents)).toHaveLength(3);
+  const payloads = fake.rows(schema.taskEvents).map((e) => e.payload);
+  expect(payloads[0].fingerprint).toBe(payloads[2].fingerprint);
+  expect(payloads[0].fingerprint).not.toBe(payloads[1].fingerprint);
 });
 it('keeps internal failures protected and logs only their class', async () => {
   const message = randomBytes(24).toString('hex');
@@ -73,3 +80,90 @@ it('keeps internal failures protected and logs only their class', async () => {
   );
   expect(JSON.stringify(vi.mocked(log.warn).mock.calls)).not.toContain(message);
 });
+
+it('emits different unavailable reasons and suppresses only the identical consecutive reason', async () => {
+  const file = join(root, '.claude/settings.json');
+  await writeFile(file, 'invalid JSON');
+  await run();
+  await writeFile(file, '{"env":{"EXAMPLE":"eligible"}}');
+  vi.mocked(configService.getEncryptionKey).mockRejectedValue(
+    new Error(randomBytes(12).toString('hex')),
+  );
+  await run();
+  await run();
+  expect(fake.rows(schema.taskEvents).map((e) => e.payload)).toMatchObject([
+    { state: 'unavailable', reason: 'capture', fingerprint: null },
+    { state: 'unavailable', reason: 'key', fingerprint: null },
+  ]);
+});
+
+it('compares only the latest policy event for the same task, family and cwd', async () => {
+  await writeFile(join(root, '.claude/settings.json'), '{"env":{"EXAMPLE":"eligible"}}');
+  await run();
+  const payload = fake.rows(schema.taskEvents)[0]!.payload;
+  for (const [otherTask, eventType, extra] of [
+    [taskId, 'repository.tooling_policy', { family: 'gemini' }],
+    [taskId, 'repository.tooling_policy', { cwdRel: 'nested' }],
+    [randomUUID(), 'repository.tooling_policy', {}],
+    [taskId, 'unrelated', {}],
+  ] as const) {
+    fake.insert(schema.taskEvents, {
+      taskId: otherTask,
+      eventType,
+      payload: { ...payload, ...extra, state: 'changed' },
+    });
+  }
+  await run();
+  expect(fake.rows(schema.taskEvents)).toHaveLength(5);
+});
+
+it('completes while another transaction holds the task row lock', async () => {
+  await writeFile(join(root, '.claude/settings.json'), '{"env":{"EXAMPLE":"eligible"}}');
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<string>();
+  const holder = fake.db.transaction(async (tx) => {
+    await tx
+      .select({ id: schema.tasks.id })
+      .from(schema.tasks)
+      .where(eq(schema.tasks.id, taskId))
+      .for('no key update');
+    held.resolve();
+    await release.promise;
+  });
+  await held.promise;
+  fake.hooks.onWait = () => waiting.resolve('waited');
+  const launch = run();
+  try {
+    expect(await Promise.race([launch.then(() => 'completed'), waiting.promise])).toBe('completed');
+    expect(fake.rows(schema.taskEvents)).toHaveLength(1);
+  } finally {
+    release.resolve();
+    await holder;
+    await launch;
+  }
+});
+
+it.each(['read', 'insert'] as const)(
+  'keeps launches protected when event %s fails',
+  async (failure) => {
+    await writeFile(join(root, '.claude/settings.json'), '{"env":{"EXAMPLE":"eligible"}}');
+    if (failure === 'read')
+      fake.hooks.beforeRead = (table) => {
+        if (table === schema.taskEvents) throw new Error(randomBytes(12).toString('hex'));
+      };
+    else
+      fake.hooks.beforeInsert = (table) => {
+        if (table === schema.taskEvents) throw new Error(randomBytes(12).toString('hex'));
+      };
+    const managed = { permissions: { deny: ['Write(.claude/settings.json)'] } };
+    expect(
+      await replayProjectTooling(() => fake.db as never, taskId, probe, 'claude', managed),
+    ).toEqual(managed);
+    expect(fake.rows(schema.taskEvents)).toHaveLength(0);
+    expect(log.warn).toHaveBeenCalledWith(
+      { taskId, family: 'claude', state: 'missing' },
+      'Repository tooling policy event unavailable',
+    );
+  },
+);

@@ -91,8 +91,9 @@ or protection against the host/Docker administrator.
 With the admin switch off, PR1's args/env/mount bypass is unchanged byte for byte; the page says
 unprotected, never approved. The switch retains its existing configuration-cache delay.
 `repository.tooling_policy` events are observational. Claude skips an empty restorable projection,
-including RTK-only settings. Events are emitted at most once per task for each
-`(family, cwdRel, state, fingerprint)`, with a task-row lock serializing the check and insert.
+including RTK-only settings. Dedupe compares only the latest event for the same task, family and cwd, skipping an
+identical consecutive `(state, reason, fingerprint)`. It takes no task-row lock or transaction;
+concurrent duplicates are acceptable.
 Events are only for present inputs, containing typed
 state/reason, family, cwd, contract, opaque fingerprint (null when unavailable), invocation and
 validated source locator. Failure to record one never grants authority or fails a protected run.
