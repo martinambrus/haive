@@ -793,6 +793,11 @@ export async function executeCliSpec(
     invocationId,
     [],
     appReach,
+    async (preparedSpec) => {
+      const headerText = formatCliHeader(preparedSpec, sandboxWorkdir);
+      if (invocationId) await publishCliChunk(invocationId, 'stdout', headerText);
+      streamBuf.push(headerText);
+    },
   );
 
   // Capture exactly what the live WS viewer sees (header + every stdout/
@@ -813,11 +818,6 @@ export async function executeCliSpec(
   // worktree run's cwd sits under `.haive/worktrees/`, and an absolute repo-root path the agent
   // opens must still classify as the repository's own file.
   const toolUsage = createToolUsageTally({ workdir: SANDBOX_WORKDIR });
-  const headerText = formatCliHeader(mergedSpec, sandboxWorkdir);
-  if (invocationId) {
-    await publishCliChunk(invocationId, 'stdout', headerText);
-  }
-  streamBuf.push(headerText);
 
   // Hook stdout for structured-output parsing. Codex's JSONL events carry
   // string `type` fields that would satisfy the claude collector's event
@@ -1671,6 +1671,8 @@ export function createSandboxSpawner(
   /** How this sandbox reaches the task's running app: contributes the DDEV CA mount, the
    *  `--add-host` entries the app's hostname needs, and the proxy bypass for it. */
   appReach: AppReach | null = null,
+  /** Emit the actual argv after all last-spawn policies, before any CLI output. */
+  onPreparedSpec?: (spec: CliCommandSpec) => Promise<void>,
 ): CliSpawner {
   return async (spec, opts: SpawnOptions = {}): Promise<CliExecutionResult> => {
     // The actual image can have changed while queued. Recheck at the last spawn seam,
@@ -1740,6 +1742,7 @@ export function createSandboxSpawner(
       mcpExtraArgs.length > 0 ? [...spec.args, ...mcpExtraArgs] : spec.args,
     );
     const finalArgs = policy.args;
+    await onPreparedSpec?.({ ...spec, args: finalArgs });
     const forward = appReach?.loopbackForward
       ? loopbackForwardSetup(appReach.loopbackForward)
       : null;

@@ -91,6 +91,17 @@ vi.mock('../src/queues/cli-exec/agent-definition-mask.js', () => ({
 vi.mock('../src/queues/cli-exec/app-reach.js', () => ({ resolveAppReach: async () => null }));
 
 vi.mock('../src/db.js', () => ({ getDb: () => db }));
+vi.mock('../src/queues/cli-exec/preempt-mark.js', () => ({
+  consumePreemptionMark: async () => null,
+}));
+vi.mock('../src/queues/cli-stream-publisher.js', async (original) => ({
+  ...(await original<typeof import('../src/queues/cli-stream-publisher.js')>()),
+  publishCliChunk: vi.fn(),
+}));
+vi.mock('../src/queues/cli-exec/run-superseded.js', async (original) => ({
+  ...(await original<typeof import('../src/queues/cli-exec/run-superseded.js')>()),
+  watchSupersededRun: () => null,
+}));
 
 const { executeByKind } = await import('../src/queues/cli-exec/exec-core.js');
 const { NPM_CACHE_ENV, NPM_CACHE_SEED_PRELUDE, npmCacheMount } =
@@ -582,3 +593,46 @@ it('protects a tool-disabled summary at the same final spawn boundary', async ()
   expect(spec.extraFiles).toHaveLength(2); // owned settings plus the existing gitfile mask; no settings stub
   expect(await readdir(treeDir)).not.toContain('.claude');
 });
+
+it.each([true, false])(
+  'records the final policy argv in the live header and stored stream, enabled=%s',
+  async (enabled) => {
+    vi.mocked(configService.getBoolean).mockImplementation(
+      async (key) => key === CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION && enabled,
+    );
+    stubs.invocation = {
+      repoMount: { source: 'haive_repos', target: WORKDIR, subpath: WORKTREE_SUBPATH },
+      hasWorktree: true,
+      hasRepo: true,
+    };
+    const { executeCliSpec, formatCliHeader } = await import('../src/queues/cli-exec/exec-core.js');
+    const { publishCliChunk } = await import('../src/queues/cli-stream-publisher.js');
+    const original = { command: 'claude', args: ['-p', 'hello'], env: {} };
+    const outcome = await executeCliSpec(
+      original,
+      {} as never,
+      1000,
+      {},
+      null,
+      null,
+      stubs.invocation.repoMount as DockerVolumeMount,
+      WORKDIR,
+      null,
+      [],
+      [],
+      [],
+      undefined,
+      'task-1',
+      'header-invocation',
+    );
+    const [spawned] = stubs.runInSandbox.mock.calls[0]!;
+    const expected = formatCliHeader({ ...original, args: spawned.args }, WORKDIR);
+    expect(outcome.streamLog).toBe(expected);
+    expect(publishCliChunk).toHaveBeenCalledWith('header-invocation', 'stdout', expected);
+    expect(outcome.streamLog?.includes('--setting-sources')).toBe(enabled);
+    expect(outcome.streamLog?.includes('--settings /haive/claude-policy/settings.json')).toBe(
+      enabled,
+    );
+    expect(outcome.streamLog).not.toContain('permissions');
+  },
+);
