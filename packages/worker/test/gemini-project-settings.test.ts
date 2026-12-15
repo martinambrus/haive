@@ -19,10 +19,10 @@ const stubs = vi.hoisted(() => ({
   rtk: vi.fn(),
   parseDotenv: vi.fn(),
 }));
-vi.mock('dotenv', async (original) => {
-  const real = await original<typeof import('dotenv')>();
-  stubs.parseDotenv.mockImplementation(real.parse);
-  return { ...real, parse: stubs.parseDotenv };
+vi.mock('@haive/shared/project-tooling', async (original) => {
+  const real = await original<typeof import('@haive/shared/project-tooling')>();
+  stubs.parseDotenv.mockImplementation(real.projectGeminiSettings);
+  return { ...real, projectGeminiSettings: stubs.parseDotenv };
 });
 vi.mock('../src/db.js', () => ({ getDb: () => stubs.db }));
 vi.mock('../src/sandbox/sandbox-runner.js', async (original) => ({
