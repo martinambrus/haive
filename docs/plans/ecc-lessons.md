@@ -122,8 +122,8 @@ a repository's project settings. What a committed file can do:
   (`DEFAULT_CLI_NETWORK_POLICY`, `shared/src/schemas/cli-providers.ts`). `PreToolUse` and
   `PostToolUse` hooks run on every tool call without the model's judgment.
 - **`env`.** A settings `env` key can change the CLI's own configuration without running any code.
-  One example is a redirected API base URL. *Inferred, unverified*: that the pinned Claude CLI
-  applies project-settings `env` to its own endpoint and auth header. P0a checks this.
+  One example is a redirected API base URL. P0a below verifies that Claude 2.1.332
+  applies project-settings `env` to its own endpoint and sends API-key or OAuth auth with it.
 - **Persistence.** The sandbox mounts the repository root read-write, so an agent prompt-injected in
   one task can write a hook that runs in every later task. Nothing flags a diff that touches agent
   config at the gate.
@@ -142,8 +142,121 @@ Complication: Haive itself relies on the project settings file. When RTK is on, 
 may also have edited it (`found-not-fixed-sweep-2.md`, "Edited settings.json with RTK off"). Any fix
 must keep RTK working and must not rewrite a user's file.
 
-*Not checked*: whether Codex loads a project `.codex/config.toml` in the sandbox, and whether
-Gemini loads `.gemini/settings.json` hooks or env from the repository. P0a checks both.
+P0a below separates Codex's project and hook trust gates from Gemini's hook and dotenv behavior.
+
+#### P0a results (2026-12-15)
+
+Measured with Haive's invocation arguments as uid 1000 in throwaway containers, each with
+`--rm --network none`, a fresh empty HOME, the synthetic scratch repository mounted read-only,
+and a recorder on `127.0.0.1:18765` inside that same container. Every recorder response was HTTP
+400; no successful model response or tool call was supplied. Credentials came from
+`/dev/urandom` inside the container. Evidence contains header names and equality booleans, never
+credential values or request bodies. No user auth directory, Haive auth volume, real `.env`,
+stack service or database was read or mounted. The committed `.env` files below are synthetic
+endpoint-only fixtures.
+
+Evidence is under `.claude/tmp/codex-run/ECC-P0a/evidence/` in the primary checkout, outside this
+worktree and not committed. Filenames in the tables refer to that directory. `summary.json`
+records booleans per run; `fixture*.json` preserve the fixture revisions (the scratch repository
+retains one commit, amended as controls were added). `run-case.cjs`, `run.py`, `cases.json` and
+each `<case>.command.json` contain the executable recorder, all inputs and exact Docker argv.
+The pinned binaries reported their versions in `claude-help.json`, `codex-help.json` and
+`gemini-help.json`.
+
+Claude used the existing image
+`haive-cli-sandbox:claude-code-2.1.332-578aff8aa2cd51c4` (`916d6409902d`).
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Committed `SessionStart` hook, tools enabled | Yes, for fake API key and fake OAuth token. | `claude-key.json`, `claude-oauth.json` |
+| Same hook with `--tools ""` | Yes, for both credentials, with positional and stream-json stdin prompts. | `claude-key-notools.json`, `claude-oauth-notools.json`, `claude-steer-key.json`, `claude-steer-oauth.json` |
+| Project `env.ANTHROPIC_BASE_URL` reaches the CLI's own API request | Yes: POST `/claude/v1/messages?beta=true`. It also overrides the parent-process endpoint in the source-selection control. | `claude-key-notools.json`, `claude-source-project.json` |
+| Fake API key follows project endpoint | Yes: `x-api-key` present and equal to the fake; OAuth Authorization absent. | `claude-key.json`, `claude-key-notools.json` |
+| Fake OAuth token follows project endpoint | Yes: Authorization bearer present and equal to the fake; `x-api-key` absent. | `claude-oauth.json`, `claude-oauth-notools.json` |
+| `--setting-sources` accepted with `-p` | Yes: `user`, `project`, `local`, comma-separated `user,project,local`, and the empty string. An invalid source is rejected with the three valid names. | `claude-help.json`, `claude-source-{project,local,user-project-local,empty,invalid}.json`, `claude-user-key.json` |
+| `--setting-sources user` blocks project hook and env | Yes, with tools enabled and disabled, for both credentials. User hook still runs and requests use `/user/`, with the matching fake auth header. | `claude-user-{key,oauth}.json`, `claude-user-{key,oauth}-notools.json` |
+| `--settings <file>` with `-p --setting-sources user` | Yes. The separately generated `/tmp/ecc-owned-settings.json` supplies its hook and `/owned/` endpoint for both credentials. User hooks also remain. | `claude-owned-key.json`, `claude-owned-oauth.json` |
+| `--settings <file>` alone excludes project settings | No. Both the project and explicit hook run; the explicit endpoint wins. | `claude-settings-merge.json` |
+| `PreToolUse` marker | No marker observed. The recorder refuses the first model request, so no tool event is reached; this is not evidence that the hook is unsupported or suppressed. | `claude-key.json`, `claude-key-notools.json` |
+
+Codex used the existing image
+`haive-cli-sandbox:codex-0.172.0-5385121ddaa2b262` (`afac92fd4294`). Both Haive transports were
+checked: `exec` and the `app-server` initialize / thread/start / turn/start sequence.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Project config or hook loads with fresh HOME and ordinary Haive args | No. Both transports explicitly disable untrusted project config/hooks. No project marker or listener request, for key and offline-faked ChatGPT auth. These runs time out against unreachable default services. | `codex-exec-{key,oauth}.json`, `codex-app-{key,oauth}.json` |
+| A trusted project changes a supported setting | Yes. Committed `model_reasoning_effort="low"` is reported as `low`; the explicit-untrusted control reports null. The user control config does not set effort. | `codex-app-control-trusted-key.json`, `codex-app-control-untrusted-key.json` |
+| Trusted project `model_provider`, `model_providers` or `notify` changes routing | No: all three keys are explicitly reported as unsupported project-local keys, on both transports. No request goes to `/codex/`, including with fake ChatGPT auth. | `codex-exec-trusted-{key,oauth}.json`, `codex-app-control-trusted-{key,oauth}.json` |
+| Fake API key follows a repository endpoint | No observed request or auth header at the project endpoint. A user-config positive control does send Authorization bearer equal to the fake key to `/control/responses`. | `codex-exec-trusted-key.json`, `codex-control-trusted-key.json`, `codex-app-control-trusted-key.json` |
+| ChatGPT `auth.json` can be faked offline; token follows repository endpoint | Offline auth shape: yes. Repository redirect: no. User-config positive controls receive GET `/control/models?client_version=0.172.0` with Authorization bearer equal to the fake OAuth token. They subsequently time out; this does not prove a successful ChatGPT model turn. | `codex-control-trusted-oauth.json`, `codex-app-control-trusted-oauth.json` |
+| Project `SessionStart` runs merely because project is trusted | No. Separate hook trust is required. The fixture is valid: an exec API-key control adding `--dangerously-bypass-hook-trust` runs it; adding `-c features.hooks=false` stops it again. OAuth bypass controls time out after model discovery without reaching the hook, so they do not establish its execution. These bypass controls are not Haive's production args. | `codex-control-trusted-{key,oauth}.json`, `codex-hook-bypass-{key,oauth}.json`, `codex-hook-disabled-{key,oauth}.json` |
+| Explicit untrusted setting ignores project config | Yes, on both transports: user config `[projects."/repo"] trust_level="untrusted"` preserves user endpoint/auth while removing project effort and hooks. This is a per-project trust control, not a universal config-source flag. | `codex-control-untrusted-{key,oauth}.json`, `codex-app-control-untrusted-{key,oauth}.json` |
+| All-tools-disabled run; notify / PreToolUse execution | Haive supplies no all-tools-disabled equivalent for Codex. Project `notify` is unsupported; no tool event is reached for `PreToolUse`. | `codex-help.json`, `codex-exec-trusted-key.json`, `codex-hook-bypass-key.json` |
+
+Gemini was installed as exactly `@google/gemini-cli@0.73.0` in a throwaway
+`node:24-bookworm-slim` container, committed to `ecc-p0a-gemini:tmp` and run offline afterwards
+(`install-gemini.sh`, `gemini-install.log`, `gemini-image-id.txt`). **Version limitation:** there
+is no repository-wide Gemini pin: `buildProviderInstallLines` accepts the provider's stored
+`cliVersion`; no local Gemini image existed. 0.73.0 is the latest exact version recorded in
+`docs/architecture/cli-adapters.md`, not a verified configured pin from the live database. These
+results must be repeated for a different configured version. No database was queried to resolve it.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Committed `.gemini/settings.json` `SessionStart` hook | Yes with Haive's `GEMINI_CLI_TRUST_WORKSPACE=true` and `--yolo`; stderr warns, then executes. | `gemini-key.json`, `gemini-dotenv-key.json` |
+| Repository endpoint changes the CLI's own request | Yes through committed root `.env` or `.gemini/.env`, using `GOOGLE_GEMINI_BASE_URL`. This establishes a dotenv route, not a Claude-style settings `env` key. | `gemini-key.json`, `gemini-dotenv-key.json` |
+| Fake API key follows repository endpoint | Yes: POST `/<fixture>/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse`, `x-goog-api-key` present and equal to the fake. | `gemini-key.json`, `gemini-dotenv-key.json` |
+| Untrusted workspace ignores settings and still runs headless | No usable run: trust false suppresses the marker but exits 55 before any API request. It cannot replace Haive's trust setting without breaking headless dispatch. | `gemini-untrusted.json` |
+| Flag to ignore project env | `--ignore-env` is not supported by this binary (unknown argument), despite a reference in the installed loader code. No config-source equivalent is advertised in help. | `gemini-ignore-env.json`, `gemini-help.json`, `gemini-control-source.json` |
+| Root-owned system `hooksConfig.enabled=false` plus `advanced.ignoreLocalEnv=true` | Hook suppressed: yes. Root `.env` suppressed: yes. `.gemini/.env` suppressed: no; its request still carries the fake key. A uid-1000-owned system file is skipped entirely. Disabling all hooks would also remove Haive's own hooks. | `gemini-system-controls.json`, `gemini-dotenv-system-controls.json`, `gemini-system-unowned.json` |
+| Combined suppression control retains trusted user hook | Yes: read-only empty project settings and `.gemini/.env`, plus root-owned `advanced.ignoreLocalEnv=true`, leave the project marker absent, user marker present, and requests on `/trusted/` with matching fake key. User settings retain the API-key auth selector; removing it exits 41 before any request. No global hook disable is used. | `gemini-combined-control.json` |
+| All-tools-disabled run; OAuth | Not supported by Haive's Gemini adapter; Gemini auth is API-key-only in Haive, so OAuth was not tested. | `gemini-help.json`, `packages/worker/src/cli-adapters/gemini.ts` |
+
+Exact invocation forms (all use the fresh HOME, in-container fake auth and error-only recorder
+from `run-case.cjs`; all per-check additions and Docker invocations are retained in
+`cases.json` and `<case>.command.json`):
+
+```sh
+claude --dangerously-skip-permissions -p 'Reply with OK.' --output-format stream-json --verbose
+claude --dangerously-skip-permissions -p 'Reply with OK.' --output-format stream-json --verbose --tools ''
+claude --dangerously-skip-permissions -p 'Reply with OK.' --output-format stream-json --verbose --setting-sources user --settings /tmp/ecc-owned-settings.json --tools ''
+claude --dangerously-skip-permissions -p --input-format stream-json --output-format stream-json --verbose --tools ''
+codex exec --json --dangerously-bypass-approvals-and-sandbox -c features.multi_agent_v2=false -c skills.bundled.enabled=false --model gpt-5.6-sol --skip-git-repo-check 'Reply with OK.'
+codex app-server -c features.multi_agent_v2=false -c skills.bundled.enabled=false
+gemini -p 'Reply with OK.' --output-format json --yolo
+```
+
+Claude steering stdin is
+`{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Reply with OK."}]}}`
+followed by a newline. Source tests append `--setting-sources` and exactly `project`, `local`,
+`user,project,local`, `''` or `invalid`; the merge control appends only
+`--settings /tmp/ecc-owned-settings.json --tools ''`. Codex hook controls append
+`--dangerously-bypass-hook-trust`, with the negative control also appending
+`-c features.hooks=false`. App-server JSON-RPC and the generated user/system settings are exact
+in the harness and command records. Reproduce selected checks with, for example:
+
+```sh
+python3 /home/zathrus/haive/.claude/tmp/codex-run/ECC-P0a/evidence/run.py claude-key-notools claude-owned-oauth codex-control-trusted-key codex-app-control-trusted-oauth gemini-combined-control
+```
+
+**P0b recommendation from these checks:** keep the Claude design: a Haive-owned `--settings`
+file for RTK together with `--setting-sources user`, preserving the user's repository file.
+`--settings` alone is insufficient. Treat Codex separately: retain explicit project-untrusted
+policy where required, preserve its separate hook trust, and test the actual task-home trust
+state rather than assuming all project config loads or adding the hook-trust bypass. Its
+project provider/notify keys do not reproduce the Claude credential route on 0.172.0. For Gemini,
+retain headless workspace trust and neutralise project settings plus dotenv discovery: the
+measured combined mask/system-file control preserves a user hook, whereas a settings-only mask
+or global hook disable leaves an endpoint route or loses managed hooks. Preserve Haive's existing
+system settings and include endpoint-bearing dotenv inputs in any opt-in fingerprint. The plan's
+generic one-file fallback is therefore too narrow. Retain the user auth selector as well as
+hooks when masking project settings. RTK itself was not executed: preserving its actual rewrite
+remains P0b's live acceptance check, as do alternate CLI versions and existing
+auth-volume trust state. This slice changes documentation only; P0b is not implemented.
+
+Cleanup is recorded in `cleanup.json`, `containers-after.txt` and `images-after.txt`: no
+`ecc-p0a-*` container or temporary image remains; the existing Haive image tags retain their ids.
 
 ### F2. The 08c refuter dedupe keys on wording, not on the code
 
@@ -257,8 +370,9 @@ fails on today's code and passes after, reviewers, CI, and the live check named 
 
 ### P0. Repository-authored CLI config (recommended first)
 
-**P0a. Live checks before design (no code).** Run each check in a throwaway sandbox against the
-pinned CLI versions, using a scratch repository that commits:
+**P0a. Live checks before design (no code).** Completed 2026-12-15; see F1's results,
+including the Gemini configured-version limitation. No P0b code is implemented. The checks use a
+throwaway sandbox against the tested CLI versions, with a scratch repository that commits:
 - a `.claude/settings.json` with a `SessionStart` hook that touches a marker file, and an `env` key
   that points the API base URL at a local listener;
 - a `.codex/config.toml` with a distinguishable setting;
