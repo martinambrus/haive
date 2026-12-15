@@ -55,7 +55,7 @@ describe('staged credential scan', () => {
     async (reason) => {
       const value = secret();
       const run = runner(
-        `+password = "${value}"`,
+        `${reason === 'binary' ? '\0' : ''}+password = "${value}"`,
         reason === 'binary' ? '-\t-\tsrc/config.ts\0' : undefined,
       );
       if (reason === 'unreadable')
@@ -68,6 +68,7 @@ describe('staged credential scan', () => {
         run,
         limits: reason === 'oversized' ? { perFileBytes: 4 } : {},
       });
+      expect(data.incomplete).toEqual([reason]);
       expect(stagedCredentialsRow(data)?.statusLabel).toBe('INCOMPLETE');
       expect(JSON.stringify(data)).not.toContain(value);
       expect(JSON.stringify(stagedCredentialsRow(data))).not.toContain(value);
