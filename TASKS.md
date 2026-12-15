@@ -1322,12 +1322,6 @@ status: open, owner approved the contestant runs 2026-12-15 · kind: run · plan
 
 Owner approved the contestant matrix on the P0 estimate (about 143M tokens, an incomplete historical figure); price trial runs, judges, failures and per-unit scaling as it goes and report them. The 2026-11-28 rule holds: runs only on an idle machine, after the owner confirms nothing else is going on.
 
-### T837 · module · translator: commit `selectable: true`
-
-status: open, owner approved 2026-12-15 · kind: change · repo: haive-module-translator · priority: P3
-
-Owner signed off: set `selectable: true` in `src/manifest.ts` (~:55) in a small module PR with a CHANGELOG line. After it deploys, the live clone has no local manifest diff and the deploy carry step ends.
-
 ### T824 · design · Auto-compact window: antigravity's later override (grok's percentage shipped)
 
 status: open for item (2) only; item (1) DONE 2026-12-15 (#1451 `65e5053c0`, migration 0261, deployed and live-checked) · kind: design · found: auto-compact plan step 5 (2026-12-14) · priority: P4
@@ -3864,6 +3858,8 @@ All low unless marked.
 
 ## Done
 
+- T837 · translator `selectable: true` committed · module #42 `a65e327`, 2026-12-16. The description drops "Not yet available for general use"; the display name keeps "(in development)". Deployed; the live clone is clean (the manifest carry is over); the task-types API lists `translator__translate` as available.
+- Translator download-click race (module CI flake since #39) · module #41 `cd90ef4`, 2026-12-16. `ArtifactFiles` set readiness in a passive effect, so a click right after commit was silently cancelled; readiness now runs in a layout effect, with a commit-time control. Deployed.
 - T824 item (1) · grok auto-compact threshold as a percentage · #1451 `65e5053c0`, 2026-12-15. Migration 0261 `cli_providers.auto_compact_percent`, lever `env-percent`, kind-aware API refusal, grok-only form field, final-env recording, badge scaling. Live: throwaway grok row saved 80, refused 0/101/a token value, kept on omit, cleared on null; form shows the field on grok only; row and image removed. Leftovers T838.
 - Translator review convergence (T819): errors-only follow-ups (module #38, 7a59c4e, migration 0020) and neighbour edge checks (module #40, eceb103, deployed 2026-12-15, no migration): a unit changed only by a neighbour's seam gets an errors-only edge check over frozen windows, corrections confined to editable intervals, coverage lineage verified. Leftovers in T830.
 - ECC P0b PR3b: repository tooling consent for Gemini settings (#1450, 1fb5cb8ce, deployed 2026-12-15 via `pnpm docker rebuild`): an owner can approve a repository's Gemini hooks and `GOOGLE_GEMINI_BASE_URL`, bound to the exact bytes of `.gemini/settings.json`, every `.gemini/.env` candidate and the root `.env`; dotenv 17.1.0 pinned as gemini-cli 0.73.0 uses it, never parsed before a matching grant, and bounded (a repository could otherwise stall the worker for minutes). Leftovers in T828 items 14-18.
