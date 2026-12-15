@@ -1241,11 +1241,6 @@ status: open, after PR #1445 lands · kind: fnf · found: ECC P0b PR1 reviews 1-
 6. Live acceptance open: whether `.mcp.json` server approvals kept in the masked project settings still apply; whether skill/agent/command frontmatter hooks and plugin hooks run on 2.1.332; whether the `//**/` and `./**/` deny spellings are enforced.
 7. The pinned `claude plugin install` rejects `--trust` (only grok sets it, `grok.ts` ~:175): latent for the Claude family. `cli-adapters.md` and the AGENTS.md topic index do not name `claude-project-settings.ts`.
 
-### T826 · Translator: link the rendered downloads from the task and add the page to the menu
-
-status: in work 2026-12-15 (/codex-sonnet) · kind: fix · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-15 · priority: P2
-Owner 2026-12-15 after finishing ae8fb29c: "I don't see a place where I'd be able to actually download that translation". The files are downloadable only from the module page `/m/translator`, which nothing links to (README: "The manifest has no `nav` entry and the task type stays hidden, so nothing links to it yet"). Owner chose: link from the finished `tr-render` result AND a manifest `nav` entry. The owner's live clone has an uncommitted `src/manifest.ts` edit (`selectable: true`); deploy waits for the owner to commit or set it aside.
-
 ### T825 · FNF[VL-P1] · check-tamper observation: leftovers after P1 (+13)
 
 status: open (VL-P1 landed #1441 2026-12-15) · kind: fnf · found: VL-P1 reviews 2-3 (2026-12-14) · priority: P4
@@ -3776,6 +3771,7 @@ All low unless marked.
 
 ## Done
 
+- Translator downloads linked + menu entry (T826; module #37, 70d863b): the render step links the rendered Markdown/HTML downloads, and the nav has "Translations" -> /m/translator. Deployed 2026-12-15 (menu + page checked in the browser; the download link shows on the next render, live check owed then).
 - ECC lessons P0a (#1442, 997868e87): offline CLI configuration checks. Claude Code: repo hook runs tool-less and repo env redirects with the real credential; `--setting-sources user` blocks both. Gemini: repo `.env` / `.gemini/.env` redirect with the key. Codex unaffected. P0b approved by owner, PR1 in progress.
 - Serena LSP bridge P0 (#1440, 076d9a580): conditional go. Serena's `typescript` adapter with a baked typescript-language-server 4.3.3 (TypeScript 5.7.3) passes the no-download check offline with the project trusted; the vtsls adapter ignores `ls_path` and fails (upstream, recorded only). RAM N=3 TS 398/527 MiB, TS+PHP 532/712 MiB; cold first symbol 1.2-1.5 s. P1 gates in the plan: untrusted-project tsdk, sandbox-user startup, agy/Gemini acceptance, 2048 MiB weight, usage reporting pinned off. 2026-12-15.
 - Step benchmark suite P0 (#1439, 03bfda360): history measured (16,083 invocations, 8,938 samples, 53 steps); per-step rollup, top groups, repeat counts and an illustrative first matrix (28.6M tokens at 2.2, 31.2M at 2.4) in the plan; allowance per token and the fixture scale factor owed with methods; `benchmarks/step-benchmark-p0.sql`. P1+ and the P4 budget need owner approval. 2026-12-15.
