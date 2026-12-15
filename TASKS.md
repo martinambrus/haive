@@ -1229,6 +1229,15 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T830 · FNF[T819-PR1] · Translator review convergence leftovers (+4)
+
+status: open, after T819 PR1 lands · kind: fnf · found: T819 PR1 review 1 (2026-12-15) · priority: P4 · repo: haive-module-translator
+
+1. The convergence DB test is script-driven: the scripted reviewer stops proposing fluency edits once a policy is present, so the 13-to-2 sweep drop would still show with enforcement removed (`test/review-convergence-db.test.mjs` ~:59). Add a reviewer that keeps proposing style edits, and one that labels a fluency edit `accuracy`.
+2. One style-labelled item refuses the whole reply (`src/protocol/review.ts` ~:129, `src/db/passes.ts` ~:566-568): the real fixes are discarded and the paid call yields no coverage. Bounded (2 attempts per key, then a call wait). Design choice: drop non-error items instead, if the hashes allow it.
+3. No activation constant: errors-only is live on merge and only a new release stops it; a later release that stops selecting the policy changes the key, so a per-key attempt grant does not carry over (`src/db/review.ts` ~:109-128).
+4. The prompt golden (`test/review-policy.test.ts` ~:14) digests host `@haive/shared` prompt text, so a host wording change breaks it (pre-existing coupling style).
+
 ### T829 · Task-page tab slot for modules; translator Translations tab
 
 status: open, approved by owner 2026-12-15 ("Build it next") · kind: feature · priority: P2
