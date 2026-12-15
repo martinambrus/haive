@@ -11,7 +11,11 @@ import { resolveDdevWorkspace } from './_task-meta.js';
 import { cliAdapterRegistry } from '../../../cli-adapters/registry.js';
 import type { LspLanguage, PluginInstallCommand } from '../../../cli-adapters/types.js';
 import { loadConfiguredLspLanguages } from '../../../lsp/configured-lsp.js';
-import { runInSandbox, SANDBOX_WORKDIR } from '../../../sandbox/sandbox-runner.js';
+import {
+  runInSandbox,
+  SANDBOX_WORKDIR,
+  finalSandboxEnvironmentNames,
+} from '../../../sandbox/sandbox-runner.js';
 import type { DockerVolumeMount } from '../../../sandbox/docker-runner.js';
 import {
   loadProviderRuntimeConfig,
@@ -309,7 +313,9 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
         ['claude-code', 'zai', 'ollama', 'muse', 'openrouter'].includes(provider.name),
         [],
         sandboxImage,
+        { finalEnv: finalSandboxEnvironmentNames(omitWorkerOnlyEnv(provider.envVars)) },
       );
+      if (policy.image) runnerOptions.image = policy.image;
       const runSpec: Parameters<typeof runInSandbox>[0] = {
         command: cmd.command,
         // Claude root options must precede plugin subcommands.

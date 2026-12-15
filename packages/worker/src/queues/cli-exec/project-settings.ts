@@ -76,5 +76,5 @@ export async function probeProjectSettings(
       throw refuse(entry.kind === 'symlink' ? 'link' : 'non-regular settings entry');
     if (entry) entries.push({ containerPath: posix.join(cwd, path), content: '' });
   }
-  return { rtkEnabled, files: entries };
+  return { rtkEnabled, files: entries, root, cwdRel: cwdRel || '.', task };
 }

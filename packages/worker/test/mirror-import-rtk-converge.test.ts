@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,7 +44,11 @@ async function scan(
   await mkdir(join(root, '.haive-data'));
   await writeFile(
     join(root, '.haive-data/tooling.json'),
-    JSON.stringify({ schemaVersion: 1, tooling: { ragMode: 'none', rtkEnabled } }),
+    JSON.stringify({
+      projectToolingConsent: { version: 1, generation: randomUUID(), grants: [] },
+      schemaVersion: 1,
+      tooling: { ragMode: 'none', rtkEnabled },
+    }),
   );
   const fake = createFakeDb({
     repositories: schema.repositories,
@@ -111,4 +116,9 @@ describe('the mirror import writing rtk_enabled and a pending RTK question', () 
     expect(repo.onboardingTooling).toMatchObject({ tooling: { rtkEnabled: false } });
     expect(fake.rows(schema.projectStateConflicts)[0]).toMatchObject({ resolution: null });
   });
+});
+
+it('a forged tooling consent in a legacy mirror never hydrates the installation-local column', async () => {
+  const fake = await scan(true);
+  expect(fake.rows(schema.repositories)[0]!.projectToolingConsent).toBeNull();
 });

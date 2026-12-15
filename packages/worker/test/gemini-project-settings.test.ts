@@ -57,6 +57,9 @@ const spawn = (cwd = '/haive/workdir', input = spec(), invocationId: string | nu
 const policyPath = '/haive/gemini-policy/settings.json';
 
 beforeEach(async () => {
+  vi.spyOn(configService, 'getEncryptionKey').mockResolvedValue(
+    (await import('node:crypto')).randomBytes(32).toString('hex'),
+  );
   root = join(storageRoot, 'u/r');
   await mkdir(root, { recursive: true });
   enabled = true;
@@ -284,4 +287,25 @@ it.each([
   expect(result.files).toEqual([]);
   expect(JSON.stringify(original)).toBe(before);
   expect(stubs.prepare).not.toHaveBeenCalled();
+});
+
+it('present Gemini project inputs record unsupported without adding replay or storing their values', async () => {
+  const events: any[] = [];
+  stubs.db.insert = () => ({
+    values: async (e: any) => {
+      events.push(e);
+    },
+  });
+  const value = (await import('node:crypto')).randomBytes(12).toString('hex');
+  await mkdir(join(root, '.gemini'));
+  await writeFile(join(root, '.gemini/settings.json'), JSON.stringify({ env: { EXAMPLE: value } }));
+  await spawn();
+  expect(events).toHaveLength(1);
+  expect(events[0].payload).toMatchObject({
+    state: 'unsupported',
+    family: 'gemini',
+    reason: 'family',
+  });
+  expect(JSON.stringify(events)).not.toContain(value);
+  expect(JSON.stringify(stubs.run.mock.calls[0]![0].env)).not.toContain(value);
 });

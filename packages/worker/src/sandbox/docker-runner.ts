@@ -154,6 +154,8 @@ export interface DockerInspectResult {
   imageId: string | null;
   /** The image's labels, when docker reported them. */
   labels?: Record<string, string>;
+  /** Names only; image environment values never leave inspection. Undefined means unverifiable. */
+  environmentNames?: string[];
 }
 
 export interface DockerRemoveResult {
@@ -446,6 +448,7 @@ export const defaultDockerRunner: DockerRunner = {
         exists: true,
         imageId: id || null,
         labels: bar === -1 ? {} : parseImageLabels(out.slice(bar + 1)),
+        environmentNames: bar === -1 ? undefined : imageEnvironmentNames(out.slice(bar + 1)),
       };
     }
     return { exists: false, imageId: null };
@@ -706,3 +709,19 @@ export const defaultDockerRunner: DockerRunner = {
     };
   },
 };
+
+export function imageEnvironmentNames(configJson: string): string[] | undefined {
+  try {
+    const config = JSON.parse(configJson);
+    if (!config || typeof config !== 'object' || Array.isArray(config)) return undefined;
+    if (config.Env == null) return [];
+    if (
+      !Array.isArray(config.Env) ||
+      config.Env.some((e: unknown) => typeof e !== 'string' || e.indexOf('=') < 1)
+    )
+      return undefined;
+    return config.Env.map((e: string) => e.slice(0, e.indexOf('=')));
+  } catch {
+    return undefined;
+  }
+}

@@ -69,6 +69,8 @@ export interface SandboxExtraFile {
   content: string;
   /** System settings are ignored by Gemini unless owned by root. */
   rootOwned?: boolean;
+  /** Secret-bearing per-process policy: private parent, sandbox-readable file only. */
+  private?: boolean;
 }
 
 /**
@@ -309,10 +311,14 @@ export async function runInSandbox(
         const efHostPath = join(efDir, `extra-${i}`);
         extraFileDirs.push(efDir);
         try {
-          await mkdir(efDir, { recursive: true });
-          const handle = await open(efHostPath, 'wx');
+          await mkdir(efDir, { recursive: true, mode: ef.private ? 0o700 : 0o755 });
+          const handle = await open(efHostPath, 'wx', ef.private ? 0o600 : 0o644);
           try {
             await handle.writeFile(ef.content, 'utf8');
+            if (ef.private) {
+              await handle.chown(SANDBOX_UID, SANDBOX_GID);
+              await handle.chmod(0o400);
+            }
             if (ef.rootOwned) {
               await handle.chown(0, 0);
               await handle.chmod(0o444);
@@ -437,7 +443,7 @@ export async function runInSandbox(
       });
     }
     for (const efDir of extraFileDirs) {
-      rm(efDir, { recursive: true, force: true }).catch((err: unknown) => {
+      await rm(efDir, { recursive: true, force: true }).catch((err: unknown) => {
         log.warn({ err, efDir }, 'failed to cleanup extra file dir');
       });
     }
@@ -506,7 +512,7 @@ function resolveApiConnectNetworks(
  *  any NO_PROXY already in `spec.env` — an upstream value would be silently dropped. */
 function mergeProxyEnv(
   base: Record<string, string> | undefined,
-  gateway: EgressGateway | null,
+  gateway: Pick<EgressGateway, 'proxyUrl'> | null,
   modelsHost: string | null,
   extraNoProxyHosts: string[],
 ): Record<string, string> | undefined {
@@ -548,4 +554,10 @@ function mergeProxyEnv(
 function normalizeWrapperContent(content: string): string {
   const withShebang = content.startsWith('#!') ? content : `#!/bin/bash\n${content}`;
   return withShebang.endsWith('\n') ? withShebang : `${withShebang}\n`;
+}
+
+/** Names added at the runner's final proxy merge. Conservatively reserve them even without
+ * a gateway; values are irrelevant to projection. npm-cache/app-reach must be composed by caller. */
+export function finalSandboxEnvironmentNames(base: Record<string, string>): Record<string, string> {
+  return mergeProxyEnv(base, { proxyUrl: '' }, null, []) ?? base;
 }

@@ -277,3 +277,138 @@ it.each(adapters)(
     expect(imageRunsRtkHook).toHaveBeenCalledWith('sha256:no-rtk', 'claude');
   },
 );
+
+it('replays a matching frozen grant, re-captures every child and keeps changes protected', async () => {
+  const { randomBytes, randomUUID } = await import('node:crypto');
+  const { captureProjectTooling, toolingFingerprint, CLAUDE_LOADER_CONTRACT } =
+    await import('@haive/shared/project-tooling');
+  const { defaultDockerRunner } = await import('../../sandbox/docker-runner.js');
+  vi.spyOn(defaultDockerRunner, 'inspect').mockResolvedValue({
+    exists: true,
+    imageId: 'sha256:' + randomBytes(32).toString('hex'),
+    environmentNames: ['IMAGE_VALUE'],
+  });
+  const ownerId = randomUUID();
+  const repositoryId = randomUUID();
+  const key = randomBytes(32).toString('hex');
+  vi.spyOn(configService, 'getEncryptionKey').mockResolvedValue(key);
+  db.query.tasks.findFirst.mockResolvedValue({ userId: ownerId, repositoryId });
+  const row: any = { userId: ownerId, rtkEnabled: false, storagePath: root };
+  db.query.repositories.findFirst.mockImplementation(async () => row);
+  const events: unknown[] = [];
+  Object.assign(db, {
+    insert: () => ({
+      values: async (e: unknown) => {
+        events.push(e);
+      },
+    }),
+  });
+  await mkdir(join(root, '.claude'));
+  const source = JSON.stringify({
+    hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo marker' }] }] },
+    env: { EXAMPLE: randomBytes(12).toString('hex'), APP_CA: 'withheld', IMAGE_VALUE: 'withheld' },
+  });
+  await writeFile(join(root, '.claude/settings.json'), source);
+  const binding = {
+    ownerId,
+    repositoryId,
+    family: 'claude' as const,
+    cwdRel: '.',
+    loaderContract: CLAUDE_LOADER_CONTRACT,
+  };
+  const inputs = await captureProjectTooling(root, '', binding);
+  row.projectToolingConsent = {
+    version: 1,
+    generation: randomUUID(),
+    grants: [
+      {
+        family: 'claude',
+        cwdRel: '.',
+        loaderContract: CLAUDE_LOADER_CONTRACT,
+        fingerprint: toolingFingerprint(binding, inputs, key),
+        acceptedBy: ownerId,
+        acceptedAt: new Date().toISOString(),
+      },
+    ],
+  };
+  const run = () =>
+    protectClaudeProjectSettings(
+      () => db as never,
+      'task',
+      mount(),
+      '/haive/workdir',
+      true,
+      ['-p', 'hello'],
+      null,
+      { finalEnv: { app_ca: 'launch' } },
+    );
+  db.query.repositories.findFirst
+    .mockImplementationOnce(async () => row)
+    .mockImplementationOnce(async () => {
+      // Replace bytes after capture, at the final grant read: only the frozen payload may run.
+      await writeFile(join(root, '.claude/settings.json'), source + ' ');
+      return row;
+    });
+  const first = await run();
+  const policy = JSON.parse(first.files[0]!.content);
+  expect(policy.hooks.SessionStart[0].hooks[0].command).toBe('echo marker');
+  expect(policy.env).toEqual({ EXAMPLE: JSON.parse(source).env.EXAMPLE });
+  expect(policy.permissions.deny).toContain('Write(**/.claude/settings.json)');
+  expect(first.files[1]).toEqual({
+    containerPath: '/haive/workdir/.claude/settings.json',
+    content: '',
+  });
+  await writeFile(join(root, '.claude/settings.json'), source + ' ');
+  expect(JSON.parse((await run()).files[0]!.content).hooks).toBeUndefined();
+  expect(JSON.stringify(events)).not.toContain(JSON.parse(source).env.EXAMPLE);
+  expect(events).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        eventType: 'repository.tooling_policy',
+        payload: expect.objectContaining({ state: 'changed' }),
+      }),
+    ]),
+  );
+  row.projectToolingConsent = null;
+  expect(JSON.parse((await run()).files[0]!.content).hooks).toBeUndefined();
+  await writeFile(join(root, '.claude/settings.json'), source);
+  const valid = {
+    version: 1,
+    generation: randomUUID(),
+    grants: [
+      {
+        family: 'claude',
+        cwdRel: '.',
+        loaderContract: CLAUDE_LOADER_CONTRACT,
+        fingerprint: toolingFingerprint(binding, inputs, key),
+        acceptedBy: ownerId,
+        acceptedAt: new Date().toISOString(),
+      },
+    ],
+  };
+  for (const record of [
+    { ...valid, version: 2 },
+    { ...valid, grants: [{ ...valid.grants[0], acceptedBy: randomUUID() }] },
+    { ...valid, grants: [{ ...valid.grants[0], loaderContract: 'future' }] },
+  ]) {
+    row.projectToolingConsent = record;
+    expect(JSON.parse((await run()).files[0]!.content).hooks).toBeUndefined();
+  }
+  row.projectToolingConsent = valid;
+  row.userId = randomUUID();
+  expect(JSON.parse((await run()).files[0]!.content).hooks).toBeUndefined();
+  row.userId = ownerId;
+  const snapshot = await protectClaudeProjectSettings(
+    () => db as never,
+    'task',
+    mount(),
+    '/haive/workdir',
+    true,
+    ['-p', 'hello'],
+    null,
+    { snapshot: true },
+  );
+  expect(JSON.parse(snapshot.files[0]!.content).hooks).toBeUndefined();
+  vi.mocked(configService.getEncryptionKey).mockResolvedValue(randomBytes(32).toString('hex'));
+  expect(JSON.parse((await run()).files[0]!.content).hooks).toBeUndefined();
+});

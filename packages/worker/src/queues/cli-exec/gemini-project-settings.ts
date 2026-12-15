@@ -1,3 +1,4 @@
+import { replayProjectTooling } from './project-tooling.js';
 import { posix } from 'node:path';
 import type { Database } from '@haive/database';
 import { configService, CONFIG_KEYS, RTK_SETTINGS_FILES } from '@haive/shared';
@@ -86,6 +87,7 @@ export async function protectGeminiProjectSettings(
     } catch (cause) {
       throw new GeminiSettingsPreparationError(cause);
     }
+    await replayProjectTooling(database, taskId, probe, 'gemini', {}, { invocationId });
     return {
       env: { ...spec.env, GEMINI_CLI_SYSTEM_SETTINGS_PATH: GEMINI_OWNED_SETTINGS_PATH },
       files: [

@@ -110,8 +110,8 @@ const { executeByKind } = await import('../src/queues/cli-exec/exec-core.js');
 const { NPM_CACHE_ENV, NPM_CACHE_SEED_PRELUDE, npmCacheMount } =
   await import('../src/sandbox/npm-cache.js');
 
-const USER_ID = '11111111-1111-1111-1111-111111111111';
-const REPO_ID = '22222222-2222-2222-2222-222222222222';
+const USER_ID = '11111111-1111-4111-8111-111111111111';
+const REPO_ID = '22222222-2222-4222-8222-222222222222';
 const SUBPATH = `${USER_ID}/${REPO_ID}`;
 const WORKTREE_SUBPATH = `${SUBPATH}/.haive/worktrees/feature`;
 const WORKDIR = '/haive/workdir';
@@ -139,13 +139,26 @@ const provider = {
 
 // No invocation id: the stream, steer and supersede machinery stays out of a test that is about
 // which mounts reach the sandbox.
+let toolingConsent: unknown = null;
+const toolingEvents: unknown[] = [];
 const db = {
   query: {
-    tasks: { findFirst: async () => ({ repositoryId: REPO_ID }) },
-    repositories: { findFirst: async () => ({ rtkEnabled: true }) },
+    tasks: { findFirst: async () => ({ repositoryId: REPO_ID, userId: USER_ID }) },
+    repositories: {
+      findFirst: async () => ({
+        rtkEnabled: true,
+        userId: USER_ID,
+        projectToolingConsent: toolingConsent,
+      }),
+    },
     cliProviders: { findFirst: async () => provider },
     taskAttachments: { findMany: async () => [] },
   },
+  insert: () => ({
+    values: async (e: unknown) => {
+      toolingEvents.push(e);
+    },
+  }),
   update: () => ({ set: () => ({ where: async () => undefined }) }),
 } as never;
 
@@ -182,6 +195,11 @@ const rw = (subpath: string, rel: string) => ({
 });
 
 beforeEach(async () => {
+  toolingConsent = null;
+  toolingEvents.length = 0;
+  vi.spyOn(configService, 'getEncryptionKey').mockResolvedValue(
+    (await import('node:crypto')).randomBytes(32).toString('hex'),
+  );
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
   stubs.ensureRepoMountWritable.mockClear();
   stubs.mcp.mockClear();
@@ -694,5 +712,94 @@ it.each([true, false])(
       enabled,
     );
     expect(outcome.streamLog).not.toContain('permissions');
+  },
+);
+
+it.each(KINDS)(
+  'matching consent reaches real %s spawn; sequential children re-capture, native children inherit',
+  async (kind) => {
+    const { captureProjectTooling, toolingFingerprint, CLAUDE_LOADER_CONTRACT } =
+      await import('@haive/shared/project-tooling');
+    const { randomBytes } = await import('node:crypto');
+    const secret = randomBytes(12).toString('hex');
+    vi.mocked(configService.getBoolean).mockImplementation(
+      async (key) => key === CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION,
+    );
+    vi.spyOn(taskAuth, 'imageRunsRtkHook').mockResolvedValue(false);
+    vi.spyOn(defaultDockerRunner, 'inspect').mockResolvedValue({
+      exists: true,
+      imageId: 'sha256:' + randomBytes(32).toString('hex'),
+      environmentNames: [],
+    });
+    stubs.invocation = {
+      repoMount: { source: 'haive_repos', target: WORKDIR, subpath: WORKTREE_SUBPATH },
+      hasWorktree: true,
+      hasRepo: true,
+    };
+    await mkdir(path.join(treeDir, '.claude'));
+    const file = path.join(treeDir, '.claude/settings.json');
+    const source = JSON.stringify({
+      hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo approved' }] }] },
+      env: { EXAMPLE: secret },
+    });
+    await writeFile(file, source);
+    const binding = {
+      ownerId: USER_ID,
+      repositoryId: REPO_ID,
+      family: 'claude' as const,
+      cwdRel: '.',
+      loaderContract: CLAUDE_LOADER_CONTRACT,
+    };
+    toolingConsent = {
+      version: 1,
+      generation: randomUUID(),
+      grants: [
+        {
+          family: 'claude',
+          cwdRel: '.',
+          loaderContract: CLAUDE_LOADER_CONTRACT,
+          acceptedBy: USER_ID,
+          acceptedAt: new Date().toISOString(),
+          fingerprint: toolingFingerprint(
+            binding,
+            await captureProjectTooling(repoDir, '.haive/worktrees/feature', binding),
+            await configService.getEncryptionKey(),
+          ),
+        },
+      ],
+    };
+    stubs.runInSandbox.mockImplementationOnce(async () => {
+      await writeFile(file, source + ' ');
+      return {
+        exitCode: 0,
+        stdout: '',
+        stderr: '',
+        durationMs: 1,
+        timedOut: false,
+        resolvedCommand: 'claude',
+        wrapperId: null,
+      };
+    });
+    const payload = payloadFor(kind);
+    const outcome = await executeByKind(db, payload, {} as never, {});
+    const calls = stubs.runInSandbox.mock.calls;
+    expect(calls).toHaveLength(kind === 'subagent_sequential' ? 2 : 1);
+    const owned = (spec: any) =>
+      JSON.parse(
+        spec.extraFiles.find((f: any) => f.containerPath === '/haive/claude-policy/settings.json')
+          .content,
+      );
+    expect(owned(calls[0]![0]).hooks.SessionStart[0].hooks[0].command).toBe('echo approved');
+    for (const [spec] of calls) {
+      expect(spec.extraFiles).toContainEqual({
+        containerPath: WORKDIR + '/.claude/settings.json',
+        content: '',
+      });
+      expect(JSON.stringify(spec.env)).not.toContain(secret);
+    }
+    if (kind === 'subagent_sequential') expect(owned(calls[1]![0]).hooks).toBeUndefined();
+    expect(JSON.stringify(payload)).not.toContain(secret);
+    expect(JSON.stringify(toolingEvents)).not.toContain(secret);
+    expect(outcome.streamLog ?? '').not.toContain(secret);
   },
 );
