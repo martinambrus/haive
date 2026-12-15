@@ -5,6 +5,7 @@ vi.mock('../src/step-engine/steps/workflow/_check-tamper.js', async (original) =
     return observeSwitch.enabled;
   },
 }));
+import { logger } from '@haive/shared';
 import { tamperRow } from '../src/step-engine/steps/workflow/_check-tamper.js';
 import * as previousOutputs from '../src/step-engine/steps/onboarding/_helpers.js';
 import * as forkPoints from '../src/orchestrator/fork-point-personas.js';
@@ -219,6 +220,85 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
       await db.query.fixTestBlobs.findMany({ where: eq(schema.fixTestBlobs.taskId, meta.taskId) }),
     ).toEqual([]);
   });
+
+  it.each([
+    [true, false, false],
+    [true, true, true],
+    [false, true, true],
+    [true, undefined, true],
+  ] as const)(
+    'R4 recorded pass settlement (observe=%s repair=%s refuses=%s)',
+    async (enabled, repairPass, refuses) => {
+      observeSwitch.enabled = enabled;
+      try {
+        const meta = {
+          ...(await seed()),
+          stepId: '07-phase-2-implement',
+          repairPass: repairPass ?? true,
+        };
+        await beginFixTestCapture(db, meta);
+        const event = (await db.query.taskEvents.findFirst({
+          where: and(
+            eq(schema.taskEvents.taskId, meta.taskId),
+            eq(schema.taskEvents.eventType, FIX_TEST_BEFORE),
+          ),
+        }))!;
+        if (enabled) expect(event.payload).toHaveProperty('repairPass', meta.repairPass);
+        else expect(event.payload).not.toHaveProperty('repairPass');
+        if (repairPass === undefined) {
+          const { repairPass: _old, ...payload } = event.payload as Record<string, unknown>;
+          await db
+            .update(schema.taskEvents)
+            .set({ payload })
+            .where(eq(schema.taskEvents.id, event.id));
+        }
+        await end(meta.invocationId);
+        const error = new Error('settlement DB unavailable');
+        const write = vi.spyOn(db, 'transaction').mockRejectedValueOnce(error);
+        const warn = vi.spyOn(logger, 'warn');
+        try {
+          if (refuses)
+            await expect(finishFixTestCapture(db, meta.invocationId)).rejects.toBe(error);
+          else {
+            await expect(finishFixTestCapture(db, meta.invocationId)).resolves.toBeUndefined();
+            expect(warn).toHaveBeenCalledWith(
+              expect.objectContaining({ err: error, invocationId: meta.invocationId }),
+              'test capture settlement unavailable; pass continues',
+            );
+          }
+          expect(write).toHaveBeenCalledOnce();
+          expect(
+            await db.query.taskEvents.findFirst({
+              where: and(
+                eq(schema.taskEvents.taskId, meta.taskId),
+                eq(schema.taskEvents.eventType, FIX_TEST_AFTER),
+              ),
+            }),
+          ).toBeUndefined();
+        } finally {
+          write.mockRestore();
+          warn.mockRestore();
+        }
+      } finally {
+        observeSwitch.enabled = true;
+      }
+    },
+  );
+  it.each([false, true])(
+    'R4 ownership refusal propagates for recorded repair=%s',
+    async (repairPass) => {
+      const meta = { ...(await seed()), repairPass };
+      await beginFixTestCapture(db, meta);
+      await end(meta.invocationId);
+      const error = new StepSupersededError(meta.taskStepId);
+      const write = vi.spyOn(db, 'transaction').mockRejectedValueOnce(error);
+      try {
+        await expect(finishFixTestCapture(db, meta.invocationId)).rejects.toBe(error);
+      } finally {
+        write.mockRestore();
+      }
+    },
+  );
 
   it('R3 off-mode BEFORE has only P6 keys plus worktreeRel and does no fork lookup', async () => {
     const meta = { ...(await seed()), worktreeRel: 'issue-tree' };

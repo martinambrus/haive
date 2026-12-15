@@ -62,6 +62,7 @@ vi.mock('../src/orchestrator/global-kb-context.js', async (importOriginal) => ({
   }),
 }));
 import {
+  logger,
   CONFIG_KEYS,
   ConfigUnavailableError,
   configService,
@@ -1446,6 +1447,48 @@ describe('repair evidence at the dispatch boundary', () => {
     vi.mocked(finishFixTestCapture).mockRejectedValueOnce(new ErrorType('settlement unavailable'));
     expect((await advanceStep(params)).status).toBe(status);
   });
+  it.each([
+    [false, Error, 'done'],
+    [true, Error, 'failed'],
+    [false, StepSupersededError, 'superseded'],
+    [true, StepSupersededError, 'superseded'],
+  ] as const)(
+    'R4 implement settlement uses the BEFORE pass kind: repair=%s %s',
+    async (repair, ErrorType, status) => {
+      const { state, params } = await dispatch(0, '07-phase-2-implement', repair);
+      Object.assign(state.cliInvocationRow!, { endedAt: new Date(), exitCode: 0, rawOutput: '{}' });
+      const { finishFixTestCapture: finish } = await vi.importActual<
+        typeof import('../src/step-engine/steps/workflow/_fix-test-store.js')
+      >('../src/step-engine/steps/workflow/_fix-test-store.js');
+      // Real settlement reads the recorded BEFORE, then the task query fails at the DB seam.
+      const before = { taskStepId: 'ts-1', payload: { repairPass: repair } };
+      const error = new ErrorType('settlement DB unavailable');
+      const task = vi.fn().mockRejectedValue(error);
+      let reads = 0;
+      const evidenceDb = {
+        query: {
+          cliInvocations: { findFirst: async () => ({ taskId: 'task-1' }) },
+          tasks: { findFirst: task },
+        },
+        select: () => ({
+          from: () => ({ where: () => ({ limit: async () => (reads++ === 0 ? [before] : []) }) }),
+        }),
+      } as unknown as Database;
+      vi.mocked(finishFixTestCapture).mockImplementationOnce((_db, id) => finish(evidenceDb, id));
+      const warn = vi.spyOn(logger, 'warn');
+      try {
+        expect((await advanceStep(params)).status).toBe(status);
+        expect(task).toHaveBeenCalledOnce();
+        if (!repair && ErrorType === Error)
+          expect(warn).toHaveBeenCalledWith(
+            expect.objectContaining({ err: error, invocationId: state.cliInvocationRow!.id }),
+            'test capture settlement unavailable; pass continues',
+          );
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
   it('R2 first author continues after optional capture failure', async () => {
     vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new Error('capture DB unavailable'));
     const { result, enqueue } = await dispatch(0, '08b-test-management');

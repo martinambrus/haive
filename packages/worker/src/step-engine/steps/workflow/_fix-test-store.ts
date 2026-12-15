@@ -63,6 +63,7 @@ interface Reference {
   epoch?: number | null;
   beforeEventId?: string;
   tamperForkPoint?: string | null;
+  repairPass?: boolean;
   worktreeRel?: string;
   manifestHash?: string;
   fileCount: number;
@@ -447,7 +448,7 @@ export async function beginFixTestCapture(
       eventType: FIX_TEST_BEFORE,
       payload: {
         ...ref,
-        ...(TAMPER_OBSERVE_ENABLED ? { tamperForkPoint } : {}),
+        ...(TAMPER_OBSERVE_ENABLED ? { tamperForkPoint, repairPass: meta.repairPass } : {}),
         ...(meta.worktreeRel !== undefined ? { worktreeRel: meta.worktreeRel } : {}),
       },
     });
@@ -468,134 +469,143 @@ export async function finishFixTestCapture(
   });
   if (!run) return;
   const before = await stored(db, run.taskId, invocationId, FIX_TEST_BEFORE);
-  if (!before || (await stored(db, run.taskId, invocationId, FIX_TEST_AFTER))) return;
+  if (!before) return;
   const ref = before.payload as unknown as Reference;
-  const task = await db.query.tasks.findFirst({ where: eq(schema.tasks.id, run.taskId) });
-  const agentRun =
-    run.mode === 'dag_parallel'
-      ? await db.query.dagAgentRuns.findFirst({
-          where: eq(schema.dagAgentRuns.cliInvocationId, invocationId),
-        })
-      : undefined;
-  const issue = agentRun
-    ? await db.query.taskDagIssues.findFirst({
-        where: eq(schema.taskDagIssues.id, agentRun.dagIssueId),
-      })
-    : TAMPER_OBSERVE_ENABLED
+  try {
+    if (await stored(db, run.taskId, invocationId, FIX_TEST_AFTER)) return;
+    const task = await db.query.tasks.findFirst({ where: eq(schema.tasks.id, run.taskId) });
+    const agentRun =
+      run.mode === 'dag_parallel'
+        ? await db.query.dagAgentRuns.findFirst({
+            where: eq(schema.dagAgentRuns.cliInvocationId, invocationId),
+          })
+        : undefined;
+    const issue = agentRun
       ? await db.query.taskDagIssues.findFirst({
-          where: eq(schema.taskDagIssues.cliInvocationId, invocationId),
+          where: eq(schema.taskDagIssues.id, agentRun.dagIssueId),
         })
-      : undefined;
-  const meta: CaptureMeta = {
-    ...ref,
-    taskId: run.taskId,
-    taskStepId: before.taskStepId!,
-    workspace:
-      ref.worktreeRel !== undefined
-        ? await resolveInvocationWorkerTree(db, run.taskId, ref.worktreeRel)
-        : (issue?.worktreePath ??
-          task?.worktreePath ??
-          (await resolveInvocationWorkerTree(db, run.taskId))),
-  };
-  const beforeManifest = (await readManifests(db, run.taskId, [ref])).get(
-    ref.manifestHash ?? '',
-  ) ?? { state: 'not captured' as const, reason: 'Missing manifest.' };
-  const after = await capture(db, meta, options);
-  // Deleted/refused after paths cannot carry a withheld status. Recheck their before
-  // contents against the effective policy as well, before any bytes enter the store.
-  const finishDeniesPath = compileSecretMaskPolicy(
-    (await taskSecretMaskPolicy(db, meta.taskId)) ?? secretMaskPolicy({}),
-  );
-  let tamper: Awaited<ReturnType<typeof scanCheckTamper>> = {
-    state: 'unknown',
-    flags: [],
-    omitted: 0,
-    ...(!ref.tamperForkPoint ? { reason: 'no fork point' } : {}),
-  };
-  const interruptedPass = run.exitCode == null || [-1, 137, 124].includes(run.exitCode);
-  if (!interruptedPass && TAMPER_OBSERVE_ENABLED && ref.tamperForkPoint) {
-    try {
-      tamper = await scanCheckTamper(
-        meta.workspace,
-        ref.tamperForkPoint,
-        after,
-        (await taskSecretMaskPolicy(db, meta.taskId)) ?? undefined,
-      );
-    } catch (err) {
-      logger.warn({ err }, 'check tamper scan unavailable (non-fatal)');
-    }
-  }
-  await db.transaction(async (tx) => {
-    if (!(await owned(tx, meta, true))) return;
-    if (await stored(tx, run.taskId, invocationId, FIX_TEST_AFTER)) return;
-    const interrupted = run.exitCode == null || [-1, 137, 124].includes(run.exitCode);
-    const left = pending.get(invocationId) ?? beforeManifest;
-    const next = new Map(after.files?.map((f) => [f.path, f]));
-    const old = new Map(left.files?.map((f) => [f.path, f]));
-    const changed = [...new Set([...old.keys(), ...next.keys()])].filter((p) =>
-      testFileChanged(old.get(p), next.get(p)),
-    );
-    const withheld = (p: string) =>
-      old.get(p)?.status === 'content withheld' || next.get(p)?.status === 'content withheld';
-    // A protected path in the change under any status may have moved its bytes to an allowed
-    // name (a rename shows as delete + add), so the whole op keeps no content, as gate 3 does.
-    // An incomplete endpoint can hide a moved source or destination, so it taints the task.
-    const protectedChanged =
-      left.state !== 'captured' ||
-      after.state !== 'captured' ||
-      changed.some((p) => withheld(p) || finishDeniesPath(p));
-    // The moved bytes are an ordinary file's before-image in every later pass, so the task
-    // stays without content once any pass has changed a protected path.
-    const [tainted] = await tx
-      .select({ id: schema.taskEvents.id })
-      .from(schema.taskEvents)
-      .where(
-        and(
-          eq(schema.taskEvents.taskId, run.taskId),
-          eq(schema.taskEvents.eventType, FIX_TEST_AFTER),
-          sql`${schema.taskEvents.payload}->>'protectedChanged' = 'true'`,
-        ),
-      )
-      .limit(1);
-    if (
-      !interrupted &&
-      !protectedChanged &&
-      !tainted &&
-      beforeManifest.state === 'captured' &&
-      after.state === 'captured'
-    )
-      await retain(
-        tx,
-        run.taskId,
-        changed.flatMap((p) => [old.get(p), next.get(p)].filter((f): f is TestFile => !!f)),
-        options,
-      );
-    await observeTamperPass(tx, run.taskId, {
-      invocationId,
-      stepId: ref.stepId,
-      round: ref.round,
-      pass: ref.pass,
-      ...tamper,
-    });
-    const measured = interrupted
-      ? { state: 'not captured' as const, reason: 'Invocation interrupted.' }
-      : after;
-    const reference = fixTestManifestReference(ref, measured);
-    await retainManifest(tx, run.taskId, measured, reference.manifestHash!);
-    await tx.insert(schema.taskEvents).values({
+      : TAMPER_OBSERVE_ENABLED
+        ? await db.query.taskDagIssues.findFirst({
+            where: eq(schema.taskDagIssues.cliInvocationId, invocationId),
+          })
+        : undefined;
+    const meta: CaptureMeta = {
+      ...ref,
       taskId: run.taskId,
-      taskStepId: meta.taskStepId,
-      eventType: FIX_TEST_AFTER,
-      payload: {
-        ...reference,
-        beforeEventId: before.id,
-        ...(protectedChanged ? { protectedChanged: true } : {}),
-      },
+      taskStepId: before.taskStepId!,
+      workspace:
+        ref.worktreeRel !== undefined
+          ? await resolveInvocationWorkerTree(db, run.taskId, ref.worktreeRel)
+          : (issue?.worktreePath ??
+            task?.worktreePath ??
+            (await resolveInvocationWorkerTree(db, run.taskId))),
+    };
+    const beforeManifest = (await readManifests(db, run.taskId, [ref])).get(
+      ref.manifestHash ?? '',
+    ) ?? { state: 'not captured' as const, reason: 'Missing manifest.' };
+    const after = await capture(db, meta, options);
+    // Deleted/refused after paths cannot carry a withheld status. Recheck their before
+    // contents against the effective policy as well, before any bytes enter the store.
+    const finishDeniesPath = compileSecretMaskPolicy(
+      (await taskSecretMaskPolicy(db, meta.taskId)) ?? secretMaskPolicy({}),
+    );
+    let tamper: Awaited<ReturnType<typeof scanCheckTamper>> = {
+      state: 'unknown',
+      flags: [],
+      omitted: 0,
+      ...(!ref.tamperForkPoint ? { reason: 'no fork point' } : {}),
+    };
+    const interruptedPass = run.exitCode == null || [-1, 137, 124].includes(run.exitCode);
+    if (!interruptedPass && TAMPER_OBSERVE_ENABLED && ref.tamperForkPoint) {
+      try {
+        tamper = await scanCheckTamper(
+          meta.workspace,
+          ref.tamperForkPoint,
+          after,
+          (await taskSecretMaskPolicy(db, meta.taskId)) ?? undefined,
+        );
+      } catch (err) {
+        logger.warn({ err }, 'check tamper scan unavailable (non-fatal)');
+      }
+    }
+    await db.transaction(async (tx) => {
+      if (!(await owned(tx, meta, true))) return;
+      if (await stored(tx, run.taskId, invocationId, FIX_TEST_AFTER)) return;
+      const interrupted = run.exitCode == null || [-1, 137, 124].includes(run.exitCode);
+      const left = pending.get(invocationId) ?? beforeManifest;
+      const next = new Map(after.files?.map((f) => [f.path, f]));
+      const old = new Map(left.files?.map((f) => [f.path, f]));
+      const changed = [...new Set([...old.keys(), ...next.keys()])].filter((p) =>
+        testFileChanged(old.get(p), next.get(p)),
+      );
+      const withheld = (p: string) =>
+        old.get(p)?.status === 'content withheld' || next.get(p)?.status === 'content withheld';
+      // A protected path in the change under any status may have moved its bytes to an allowed
+      // name (a rename shows as delete + add), so the whole op keeps no content, as gate 3 does.
+      // An incomplete endpoint can hide a moved source or destination, so it taints the task.
+      const protectedChanged =
+        left.state !== 'captured' ||
+        after.state !== 'captured' ||
+        changed.some((p) => withheld(p) || finishDeniesPath(p));
+      // The moved bytes are an ordinary file's before-image in every later pass, so the task
+      // stays without content once any pass has changed a protected path.
+      const [tainted] = await tx
+        .select({ id: schema.taskEvents.id })
+        .from(schema.taskEvents)
+        .where(
+          and(
+            eq(schema.taskEvents.taskId, run.taskId),
+            eq(schema.taskEvents.eventType, FIX_TEST_AFTER),
+            sql`${schema.taskEvents.payload}->>'protectedChanged' = 'true'`,
+          ),
+        )
+        .limit(1);
+      if (
+        !interrupted &&
+        !protectedChanged &&
+        !tainted &&
+        beforeManifest.state === 'captured' &&
+        after.state === 'captured'
+      )
+        await retain(
+          tx,
+          run.taskId,
+          changed.flatMap((p) => [old.get(p), next.get(p)].filter((f): f is TestFile => !!f)),
+          options,
+        );
+      await observeTamperPass(tx, run.taskId, {
+        invocationId,
+        stepId: ref.stepId,
+        round: ref.round,
+        pass: ref.pass,
+        ...tamper,
+      });
+      const measured = interrupted
+        ? { state: 'not captured' as const, reason: 'Invocation interrupted.' }
+        : after;
+      const reference = fixTestManifestReference(ref, measured);
+      await retainManifest(tx, run.taskId, measured, reference.manifestHash!);
+      await tx.insert(schema.taskEvents).values({
+        taskId: run.taskId,
+        taskStepId: meta.taskStepId,
+        eventType: FIX_TEST_AFTER,
+        payload: {
+          ...reference,
+          beforeEventId: before.id,
+          ...(protectedChanged ? { protectedChanged: true } : {}),
+        },
+      });
     });
-  });
-  // If Stop/Retry won the ownership lock, publish only the unavailable taint.
-  await closeTerminalCapture(db, run.taskId, invocationId);
-  forget(invocationId);
+    // If Stop/Retry won the ownership lock, publish only the unavailable taint.
+    await closeTerminalCapture(db, run.taskId, invocationId);
+    forget(invocationId);
+  } catch (err) {
+    // Only an explicitly recorded observation pass is optional. Old BEFORE rows and
+    // off-mode P6 repairs retain required settlement; stale work must still stop.
+    if (err instanceof StepSupersededError || !TAMPER_OBSERVE_ENABLED || ref.repairPass !== false)
+      throw err;
+    logger.warn({ err, invocationId }, 'test capture settlement unavailable; pass continues');
+  }
 }
 
 /** Bound records BEFORE gate detect persists them; events and history carry no content. */
