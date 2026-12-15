@@ -11,7 +11,7 @@ loaders refuse at boot a manifest whose id does not match its name), whose
 those providers), `./steps`, `./ensure-schema`,
 `./jobs` and `./teardown` (worker), `./web` and `./dashboard` (web). `scripts/gen-modules.mjs` turns the installed
 ones into five gitignored registries (`packages/api/src/modules.generated.ts`,
-`packages/worker/src/modules.generated.ts`, `packages/web/src/generated/module-pages.ts` and
+`packages/worker/src/modules.generated.ts`, `packages/web/src/generated/module-pages.ts`,
 `module-dashboard.ts` and `module-task-tabs.ts`) plus `packages/web/src/generated/modules.json`, the web parts it compiled in (id,
 package, source, version, parts), which the web production image ships at `/app/packages/web/modules.generated.json`
 so a build can read back what an image carries; and the `dev`, `build` and `typecheck` scripts of the api, worker and web run
@@ -84,7 +84,10 @@ module's routes still refuse it. Reload reads current visibility.
 
 After editing web-kit or module browser sources, run `pnpm docker libs` to rebuild
 web-kit and module exports, then regenerate through the host's normal scripts. These
-exports point at compiled output, so editing source alone is insufficient. Published
+exports point at compiled output, so editing source alone is insufficient. The web dev server
+regenerates its registries only when it starts (`gen-modules.mjs` runs from the web `dev`, `build`, `typecheck` and `test`
+scripts), so a dev stack that pulls a change adding a registry, or installs a module with a new `./web` export, needs
+`pnpm docker restart web`; a module's tab declaration needs no restart (it reaches the page through `/modules`). Published
 compiled web changes need a web image build. Deploy host support before modules that
 consume the new props; no database migration is needed. An older host strips the
 optional manifest field and shows no tab, so reverting the slot or its declaration
