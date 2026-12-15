@@ -156,7 +156,7 @@ stack service or database was read or mounted. The committed `.env` files below 
 endpoint-only fixtures.
 
 Evidence is under `.claude/tmp/codex-run/ECC-P0a/evidence/` in the primary checkout, outside this
-worktree and not committed. Filenames in the tables refer to that directory. `summary.json`
+worktree and not committed; `.claude/tmp/` can be cleared, after which only this summary remains. Filenames in the tables refer to that directory. `summary.json`
 records booleans per run; `fixture*.json` preserve the fixture revisions (the scratch repository
 retains one commit, amended as controls were added). `run-case.cjs`, `run.py`, `cases.json` and
 each `<case>.command.json` contain the executable recorder, all inputs and exact Docker argv.
@@ -209,7 +209,7 @@ results must be repeated for a different configured version. No database was que
 | Fake API key follows repository endpoint | Yes: POST `/<fixture>/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse`, `x-goog-api-key` present and equal to the fake. | `gemini-key.json`, `gemini-dotenv-key.json` |
 | Untrusted workspace ignores settings and still runs headless | No usable run: trust false suppresses the marker but exits 55 before any API request. It cannot replace Haive's trust setting without breaking headless dispatch. | `gemini-untrusted.json` |
 | Flag to ignore project env | `--ignore-env` is not supported by this binary (unknown argument), despite a reference in the installed loader code. No config-source equivalent is advertised in help. | `gemini-ignore-env.json`, `gemini-help.json`, `gemini-control-source.json` |
-| Root-owned system `hooksConfig.enabled=false` plus `advanced.ignoreLocalEnv=true` | Hook suppressed: yes. Root `.env` suppressed: yes. `.gemini/.env` suppressed: no; its request still carries the fake key. A uid-1000-owned system file is skipped entirely. Disabling all hooks would also remove Haive's own hooks. | `gemini-system-controls.json`, `gemini-dotenv-system-controls.json`, `gemini-system-unowned.json` |
+| Root-owned system `hooksConfig.enabled=false` plus `advanced.ignoreLocalEnv=true` | Hook suppressed: yes. Root `.env` suppressed: yes, inferred (no marker, no listener request; the run timed out fetching the default endpoint). `.gemini/.env` suppressed: no; its request still carries the fake key. A uid-1000-owned system file is skipped entirely. Disabling all hooks would also remove Haive's own hooks. | `gemini-system-controls.json`, `gemini-dotenv-system-controls.json`, `gemini-system-unowned.json` |
 | Combined suppression control retains trusted user hook | Yes: read-only empty project settings and `.gemini/.env`, plus root-owned `advanced.ignoreLocalEnv=true`, leave the project marker absent, user marker present, and requests on `/trusted/` with matching fake key. User settings retain the API-key auth selector; removing it exits 41 before any request. No global hook disable is used. | `gemini-combined-control.json` |
 | All-tools-disabled run; OAuth | Not supported by Haive's Gemini adapter; Gemini auth is API-key-only in Haive, so OAuth was not tested. | `gemini-help.json`, `packages/worker/src/cli-adapters/gemini.ts` |
 
@@ -237,7 +237,7 @@ followed by a newline. Source tests append `--setting-sources` and exactly `proj
 in the harness and command records. Reproduce selected checks with, for example:
 
 ```sh
-python3 /home/zathrus/haive/.claude/tmp/codex-run/ECC-P0a/evidence/run.py claude-key-notools claude-owned-oauth codex-control-trusted-key codex-app-control-trusted-oauth gemini-combined-control
+python3 .claude/tmp/codex-run/ECC-P0a/evidence/run.py claude-key-notools claude-owned-oauth codex-control-trusted-key codex-app-control-trusted-oauth gemini-combined-control
 ```
 
 **P0b recommendation from these checks:** keep the Claude design: a Haive-owned `--settings`
@@ -253,7 +253,9 @@ system settings and include endpoint-bearing dotenv inputs in any opt-in fingerp
 generic one-file fallback is therefore too narrow. Retain the user auth selector as well as
 hooks when masking project settings. RTK itself was not executed: preserving its actual rewrite
 remains P0b's live acceptance check, as do alternate CLI versions and existing
-auth-volume trust state. This slice changes documentation only; P0b is not implemented.
+auth-volume trust state. Not measured either: whether `--setting-sources user` also stops
+the CLI loading repository skills, `.claude/agents`, `CLAUDE.md` memory, project MCP servers and slash
+commands, which Haive relies on; the scratch repository had none. P0b measures that before any code. This slice changes documentation only; P0b is not implemented.
 
 Cleanup is recorded in `cleanup.json`, `containers-after.txt` and `images-after.txt`: no
 `ecc-p0a-*` container or temporary image remains; the existing Haive image tags retain their ids.
