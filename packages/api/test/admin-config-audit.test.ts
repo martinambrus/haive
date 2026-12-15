@@ -700,3 +700,22 @@ it.each(['GET', 'PUT'] as const)('Claude settings %s refuses non-admins', async 
     h.role = 'admin';
   }
 });
+
+it.each(['GET', 'PUT'] as const)('Gemini settings %s refuses non-admins', async (method) => {
+  h.role = 'user';
+  try {
+    expect(
+      (
+        await send(
+          method,
+          'gemini-project-settings-protection',
+          method === 'PUT' ? { enabled: false } : undefined,
+        )
+      ).status,
+    ).toBe(403);
+    expect(h.writes).toEqual([]);
+    expect(h.audits).toEqual([]);
+  } finally {
+    h.role = 'admin';
+  }
+});
