@@ -40,6 +40,10 @@ export function sumTokenUsage(
     (w): w is number => (w ?? 0) > 0,
   );
   if (compactWindows.length > 0) out.autoCompactWindow = Math.min(...compactWindows);
+  const compactPercents = [a.autoCompactPercent, b.autoCompactPercent].filter(
+    (p): p is number => p !== undefined && Number.isInteger(p) && p >= 1 && p <= 100,
+  );
+  if (compactPercents.length > 0) out.autoCompactPercent = Math.min(...compactPercents);
   return out;
 }
 

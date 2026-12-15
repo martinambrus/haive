@@ -49,6 +49,7 @@ export async function writeStepContextUsage(
   let peakProviderId: string | null = null;
   let peakWindow: number | null = null;
   let peakAutoCompactWindow: number | null = null;
+  let peakAutoCompactPercent: number | null = null;
   for (const r of invs) {
     const tu = r.tokenUsage;
     if (!tu) continue;
@@ -62,6 +63,13 @@ export async function writeStepContextUsage(
       weight = prompt;
       peak = reported;
       peakProviderId = r.cliProviderId;
+      peakAutoCompactPercent =
+        typeof tu.autoCompactPercent === 'number' &&
+        Number.isInteger(tu.autoCompactPercent) &&
+        tu.autoCompactPercent >= 1 &&
+        tu.autoCompactPercent <= 100
+          ? tu.autoCompactPercent
+          : null;
       peakAutoCompactWindow =
         typeof tu.autoCompactWindow === 'number' &&
         Number.isFinite(tu.autoCompactWindow) &&
@@ -124,7 +132,11 @@ export async function writeStepContextUsage(
       model,
       knownContextLength !== null && knownContextLength > 0 ? knownContextLength : peakWindow,
     );
-    if (peakAutoCompactWindow !== null) windowSize = Math.min(windowSize, peakAutoCompactWindow);
+    if (peakAutoCompactPercent !== null) {
+      windowSize = Math.max(1, Math.floor((windowSize * peakAutoCompactPercent) / 100));
+    } else if (peakAutoCompactWindow !== null) {
+      windowSize = Math.min(windowSize, peakAutoCompactWindow);
+    }
     contextTokens = peak;
     leftPct = Math.max(0, Math.min(100, 100 - Math.round((peak / windowSize) * 100)));
   }

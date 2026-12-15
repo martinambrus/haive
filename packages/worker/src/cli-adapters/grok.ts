@@ -1,4 +1,5 @@
 import { posix } from 'node:path';
+import { GROK_AUTO_COMPACT } from '@haive/shared';
 import { SANDBOX_USER_HOME } from '../sandbox/sandbox-identity.js';
 import { buildLspMarketplaceCommands } from './_lsp-marketplace.js';
 import { BaseCliAdapter } from './base-adapter.js';
@@ -35,10 +36,8 @@ const GROK_MANAGED_CONFIG = {
 export class GrokAdapter extends BaseCliAdapter {
   readonly providerName = 'grok' as const;
   readonly defaultExecutable = 'grok';
-  // autoCompactWindow stays inherited null: 1.0.94 has the per-run env lever
-  // GROK_AUTO_COMPACT_THRESHOLD_PERCENT (0..100 percentage points, not tokens).
-  // The documented fallback is 85%; model/remote settings can change it (the
-  // embedded grok-4.6 catalog says 80%). A different unit needs API/form/badge work.
+  // Verified with grok 1.0.94; percentage points, independent of the token field.
+  override readonly autoCompactWindow = GROK_AUTO_COMPACT;
   // Native subagents (the `spawn_subagent` tool, with git-worktree isolation), so
   // the splitter dispatches ONE native invocation rather than a sequential script.
   readonly supportsSubagents = true;
@@ -80,7 +79,11 @@ export class GrokAdapter extends BaseCliAdapter {
     prompt: string,
     opts: InvokeOpts,
   ): CliCommandSpec {
-    const env = { ...GROK_PROJECT_CONTEXT_ENV, ...this.mergedEnv(provider, opts) };
+    const env = {
+      ...GROK_PROJECT_CONTEXT_ENV,
+      ...this.autoCompactEnv(provider),
+      ...this.mergedEnv(provider, opts),
+    };
     const args: string[] = [
       // NDJSON in the Anthropic Messages wire format — `system`/`init`,
       // `assistant` with message.content[] blocks, `user` tool_result, and a
@@ -142,6 +145,7 @@ export class GrokAdapter extends BaseCliAdapter {
       args: this.mergedArgs(provider, args),
       ...(delivery.promptFile ? { promptFile: delivery.promptFile } : {}),
       configFiles: [GROK_MANAGED_CONFIG],
+      autoCompactLever: this.autoCompactWindow,
       env,
       cwd: opts.cwd,
       outputFormat: 'claude-stream-json',
