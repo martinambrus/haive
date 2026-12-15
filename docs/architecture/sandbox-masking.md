@@ -153,8 +153,14 @@ repository mount and trusted home dotenv inputs remain outside the repository ma
 **Measured correction to the P0a brief:** on the exact pinned `@google/gemini-cli@0.73.0`,
 a zero-byte project settings mask exits **52** with `Unexpected end of JSON input` before any
 request. The inert JSON object is necessary for startup. Dotenv remains zero-byte. The owned
-system file sets `advanced.ignoreLocalEnv=true`, which skips generic project `.env` files at
-all levels; that switch alone does not skip `.gemini/.env`. No global hooks-disable setting
+system file sets `advanced.ignoreLocalEnv=true`. A root-only `.env` acceptance pair on 0.73.0
+(2026-12-15) measured this separately at both root and nested cwd: with no `.gemini/.env`
+anywhere in either fixture, the protected run reached only the trusted listener; the control
+with the same root-owned, mode-0444 system file but no `ignoreLocalEnv` reached the root
+`.env` listener, including the fake API-key header. All four runs exited 0 offline. This
+confirms suppression of the root `.env` from both working directories; other versions and
+directories above the repository mount were not measured. No additional generic `.env` mask
+is needed for this measured configuration. The switch alone does not skip `.gemini/.env`. No global hooks-disable setting
 is used, and `--yolo` and workspace trust retain their previous values.
 
 Before launch a network-free, repository-free root helper reads the actual execution image's

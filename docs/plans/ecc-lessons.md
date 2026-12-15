@@ -213,6 +213,14 @@ results must be repeated for a different configured version. No database was que
 | Combined suppression control retains trusted user hook | Yes: read-only empty project settings and `.gemini/.env`, plus root-owned `advanced.ignoreLocalEnv=true`, leave the project marker absent, user marker present, and requests on `/trusted/` with matching fake key. User settings retain the API-key auth selector; removing it exits 41 before any request. No global hook disable is used. | `gemini-combined-control.json` |
 | All-tools-disabled run; OAuth | Not supported by Haive's Gemini adapter; Gemini auth is API-key-only in Haive, so OAuth was not tested. | `gemini-help.json`, `packages/worker/src/cli-adapters/gemini.ts` |
 
+PR2 follow-up measurement (2026-12-15) closes the root-dotenv inference above: on 0.73.0,
+a fixture with only a root `.env` setting `GOOGLE_GEMINI_BASE_URL` and no `.gemini/.env`
+reached only the trusted listener with `advanced.ignoreLocalEnv=true`. With the same root-owned,
+read-only system policy but that key absent, requests reached the root `.env` listener with
+the generated fake API key. Both pairs (root cwd and nested cwd) exited 0 with networking
+disabled. The policy therefore keeps its existing system switch; no generic `.env` masks
+were added. This is measured for 0.73.0, not a version-independent guarantee.
+
 Exact invocation forms (all use the fresh HOME, in-container fake auth and error-only recorder
 from `run-case.cjs`; all per-check additions and Docker invocations are retained in
 `cases.json` and `<case>.command.json`):
@@ -430,7 +438,9 @@ Offline container evidence with exactly Gemini 0.73.0 confirms project hooks and
 endpoints are inert, user hooks still execute, and root-cwd context/skills/commands survive.
 Two refinements correct/extend the earlier brief: zero-byte JSON **exits 52**, so the settings
 mask is `{}\n`; and `.gemini/.env` walks parent directories, so nested calls mask ancestors
-through the mount root. Generic `.env` is skipped by the system switch. Agents follow the
+through the mount root. A separate root-only `.env` protected/control pair confirms the system
+switch skips it from both root and nested cwd; without the key, the same system file permits
+the redirect. No `.gemini/.env` exists in either fixture. Agents follow the
 existing image policy (disabled); a separate enabled/acknowledged-agent comparison confirms
 the agent listing survives the mask too. Stat-then-bind races, missing-file same-run writes, terminals,
 other executable repository inputs and other vendor versions remain outside these acceptance
