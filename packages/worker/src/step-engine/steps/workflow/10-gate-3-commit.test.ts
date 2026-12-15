@@ -17,6 +17,10 @@ import { loadFixTestRecords } from './_fix-test-store.js';
 import { readFileNoFollow } from '@haive/shared/fs-safe';
 import { changeFingerprint } from '../../../orchestrator/house-rules-dispatch.js';
 import { gate3CommitStep } from './10-gate-3-commit.js';
+import * as credentialScans from './_staged-credentials.js';
+import * as stepWarnings from '../../../project-state/branch-revert.js';
+import { TaskCancelledError } from '../../step-definition.js';
+import { StepSupersededError } from '../../step-ownership.js';
 import type { StepContext } from '../../step-definition.js';
 import { UNTRUSTED_OPEN, UNTRUSTED_CLOSE } from '../_untrusted-repo.js';
 
@@ -85,6 +89,8 @@ function mkCtx(workspacePath: string, results: unknown[][] = []): StepContext {
     logger,
   } as unknown as StepContext;
 }
+
+const knownCleanBase = (worktreePath: string) => [{ output: { worktreePath, baseBranch: 'main' } }];
 
 const dirs: string[] = [];
 async function tmp(prefix: string): Promise<string> {
@@ -607,7 +613,9 @@ describe('10-gate-3-commit out-of-scope insights', () => {
 
   it('lists them when no gate 2 decided on them (quick_bugfix has none)', async () => {
     const repo = await seedRepo();
-    const detected = await gate3CommitStep.detect!(mkCtx(repo, [[], [], [], [], [noted], []]));
+    const detected = await gate3CommitStep.detect!(
+      mkCtx(repo, [knownCleanBase(repo), [], [], [], [noted], []]),
+    );
     expect(detected.outOfScopeInsights?.map((i) => i.title)).toEqual(['Cache lookup']);
     const rows = gate3CommitStep.form!({} as never, detected)!.statusSummary ?? [];
     expect(rows).toHaveLength(1);
@@ -641,7 +649,12 @@ describe('10-gate-3-commit similar sites', () => {
   it('lists them when no gate 2 decided on them (quick_bugfix has none)', async () => {
     const repo = await seedRepo();
     const detected = await gate3CommitStep.detect!(
-      mkCtx(repo, [[], [], [], [{ round: 0, output: { summary: 's', similarSites: [site] } }]]),
+      mkCtx(repo, [
+        knownCleanBase(repo),
+        [],
+        [],
+        [{ round: 0, output: { summary: 's', similarSites: [site] } }],
+      ]),
     );
     expect(detected.similarSites).toEqual([{ ...site, source: 'implementation round 0' }]);
     const rows = gate3CommitStep.form!({} as never, detected)!.statusSummary ?? [];
@@ -655,7 +668,7 @@ describe('10-gate-3-commit similar sites', () => {
     const repo = await seedRepo();
     const detected = await gate3CommitStep.detect!(
       mkCtx(repo, [
-        [],
+        knownCleanBase(repo),
         [{ detectOutput: null, output: { decision: 'approve' }, iterations: [] }],
         [],
         [{ round: 0, output: { summary: 's', similarSites: [site] } }],
@@ -719,8 +732,8 @@ describe('10-gate-3-commit house rules', () => {
   const site = { path: 'src/other.ts', lines: '3-5', reason: 'same null check' };
   // In the order detect asks: 01-worktree-setup, 09-gate-2, the DAG issues, 07's rounds, the
   // insight outputs, the DAG issues' reviewer verdicts, 08e's rows, and then 07b's output and the validator invocation it names.
-  const withoutGate2 = (rows07b: unknown[], invocation: unknown[]) => [
-    [],
+  const withoutGate2 = (rows07b: unknown[], invocation: unknown[], repo?: string) => [
+    repo ? knownCleanBase(repo) : [],
     [],
     [],
     [{ round: 0, output: { summary: 's', similarSites: [site] } }],
@@ -736,7 +749,7 @@ describe('10-gate-3-commit house rules', () => {
   it('lists them first when no gate 2 decided on them (quick_bugfix has none)', async () => {
     const repo = await seedRepo();
     const detected = await gate3CommitStep.detect!(
-      mkCtx(repo, withoutGate2([output07b()], [{ houseRules: stamp }])),
+      mkCtx(repo, withoutGate2([output07b()], [{ houseRules: stamp }], repo)),
     );
     expect(detected.houseRules?.entries.map((e) => e.title)).toEqual(['No inline SVGs']);
     expect(labels(detected)).toEqual([
@@ -845,7 +858,7 @@ describe('10-gate-3-commit house rules', () => {
     const repo = await seedRepo();
     const detected = await gate3CommitStep.detect!(
       mkCtx(repo, [
-        [],
+        knownCleanBase(repo),
         [{ detectOutput: null, output: { decision: 'approve' }, iterations: [] }],
         [output07b()],
         [{ houseRules: stamp }],
@@ -1145,6 +1158,100 @@ it('C2: detects a manual tree edit after the durable gate-2 decision through the
 });
 
 describe('gate-3 staged credential attention', () => {
+  it('scans a committed DAG secret with a clean index using the inventory fork point', async () => {
+    const repo = await seedRepo();
+    await git(repo, ['branch', 'task-base']);
+    const value = randomBytes(24).toString('hex');
+    await writeFile(path.join(repo, 'committed.ts'), `password = "${value}"\n`);
+    await git(repo, ['add', '-A']);
+    await git(repo, ['commit', '-qm', 'task issue']);
+    const ctx = mkCtx(repo, [[{ output: { worktreePath: repo, baseBranch: 'task-base' } }]]);
+    const detected = await gate3CommitStep.detect!(ctx);
+    expect(detected.dirtyFiles).toBe(0);
+    expect(detected.credentialScan?.hits).toEqual([
+      { file: 'committed.ts', line: 1, kind: 'credential assignment' },
+    ]);
+    expect(JSON.stringify(detected)).not.toContain(value);
+    expect(
+      gate3CommitStep.form!(ctx, detected)!.statusSummary?.find(
+        (r) => r.label === 'Staged credentials',
+      )?.body,
+    ).toContain('committed.ts');
+    const pending = randomBytes(24).toString('hex');
+    await writeFile(path.join(repo, 'pending.ts'), `token = "${pending}"\n`);
+    const next = mkCtx(repo, [[{ output: { worktreePath: repo, baseBranch: 'task-base' } }]]);
+    const combined = await gate3CommitStep.detect!(next);
+    expect(combined.credentialScan?.hits.map((h) => h.file)).toEqual([
+      'committed.ts',
+      'pending.ts',
+    ]);
+    for (const secret of [value, pending]) {
+      expect(JSON.stringify(combined)).not.toContain(secret);
+      expect(JSON.stringify(gate3CommitStep.form!(next, combined))).not.toContain(secret);
+    }
+  });
+
+  it.each([false, true])(
+    'skips staging preview when clean with no task commits (known base: %s)',
+    async (knownBase) => {
+      const repo = await seedRepo();
+      await git(repo, ['branch', 'task-base']);
+      const spy = vi.spyOn(credentialScans, 'previewStagedCredentials');
+      try {
+        const ctx = mkCtx(
+          repo,
+          knownBase ? [[{ output: { worktreePath: repo, baseBranch: 'task-base' } }]] : [],
+        );
+        await gate3CommitStep.detect!(ctx);
+        expect(spy).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it('discloses a missing task base while still scanning staged additions', async () => {
+    const repo = await seedRepo();
+    const value = randomBytes(24).toString('hex');
+    await writeFile(path.join(repo, 'candidate.ts'), `password = "${value}"\n`);
+    const ctx = mkCtx(repo, [[{ output: { worktreePath: repo, baseBranch: 'gone-base' } }]]);
+    const detected = await gate3CommitStep.detect!(ctx);
+    expect(detected.credentialScan?.hits).toHaveLength(1);
+    const row = gate3CommitStep.form!(ctx, detected)!.statusSummary?.find(
+      (r) => r.label === 'Staged credentials',
+    );
+    expect(row?.body).toContain('only staged added lines');
+    expect(row?.statusLabel).toBe('INCOMPLETE');
+  });
+
+  it.each([new TaskCancelledError(), new StepSupersededError('step1')])(
+    'propagates control errors from the apply warning write',
+    async (error) => {
+      const repo = await seedRepo();
+      await writeFile(
+        path.join(repo, 'candidate.ts'),
+        `password = "${randomBytes(24).toString('hex')}"\n`,
+      );
+      const ctx = mkCtx(repo);
+      const detected = await gate3CommitStep.detect!(ctx);
+      const spy = vi.spyOn(stepWarnings, 'warnStep').mockImplementation(async (_ctx, notes) => {
+        if (notes.some((note) => note.startsWith('Staged credentials'))) throw error;
+      });
+      try {
+        await expect(
+          gate3CommitStep.apply(ctx, {
+            detected,
+            formValues: { commit: true, commitMessage: 'test: cancellation fence' },
+            iteration: 0,
+            previousIterations: [],
+          }),
+        ).rejects.toBe(error);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
   it('shows generated staged and prospective added secrets in the whole form without leaking them or blocking', async () => {
     const repo = await seedRepo();
     const old = randomBytes(24).toString('hex');
@@ -1166,18 +1273,32 @@ describe('gate-3 staged credential attention', () => {
     expect(row?.body).toContain('credential assignment');
     expect(row?.body).toContain('1');
     for (const secret of [old, value, unstaged]) expect(JSON.stringify(form)).not.toContain(secret);
+    for (const secret of [old, value, unstaged])
+      expect(JSON.stringify(detected)).not.toContain(secret);
     expect(await git(repo, ['write-tree'])).toBe(beforeIndex);
     expect(form.fields.find((f) => f.id === 'commit')).toMatchObject({ default: true });
     const late = randomBytes(24).toString('hex');
     await writeFile(path.join(repo, 'after-form.ts'), `password = "${late}"\n`);
     // Existing frozen detection payloads can lack the new scan field; apply still scans.
     delete detected.credentialScan;
-    const out = await gate3CommitStep.apply(ctx, {
-      detected,
-      formValues: { commit: true, commitMessage: 'test: commit candidates' },
-      iteration: 0,
-      previousIterations: [],
-    });
+    const warning = vi.spyOn(stepWarnings, 'warnStep').mockResolvedValue();
+    let out;
+    try {
+      out = await gate3CommitStep.apply(ctx, {
+        detected,
+        formValues: { commit: true, commitMessage: 'test: commit candidates' },
+        iteration: 0,
+        previousIterations: [],
+      });
+      const savedWarnings = JSON.stringify(warning.mock.calls);
+      for (const secret of [old, value, unstaged, late])
+        expect(savedWarnings).not.toContain(secret);
+      expect(savedWarnings).toContain('after-form.ts');
+      expect(savedWarnings).not.toContain('`');
+      expect(savedWarnings).not.toContain('**');
+    } finally {
+      warning.mockRestore();
+    }
     expect(out.committed).toBe(true);
     expect(out.credentialScan?.candidates).toBe(3);
     expect(JSON.stringify(out)).not.toContain('after-form.ts');

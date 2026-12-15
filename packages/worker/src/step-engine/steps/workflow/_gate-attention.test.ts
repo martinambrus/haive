@@ -5,6 +5,7 @@ import { readChangedFiles } from '../../../orchestrator/house-rules-dispatch.js'
 import type { StepContext } from '../../step-definition.js';
 import { secretMaskPolicy } from '../../../queues/cli-exec/secret-mask-policy.js';
 import { attentionPath } from './_gate-attention.js';
+import { taskSecretMaskPolicy } from '../../../queues/cli-exec/secret-mask.js';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
@@ -148,6 +149,29 @@ describe('gate sensitive-path attention', () => {
     const data = await loadGateAttention(ctx);
     expect(readChangedFiles).toHaveBeenCalledWith('/task', 'main');
     expect(data.groups.flatMap((g) => g.files)).toEqual(['.github/workflows/old.yml', '.env']);
+  });
+
+  it('shares the frozen fork point and policy already loaded by commit context', async () => {
+    vi.mocked(readChangedFiles).mockResolvedValue(['.env', 'private-config/live.json']);
+    const policy = secretMaskPolicy({ allow: ['.env'], denyExtend: ['private-config/**'] });
+    const ctx = {
+      db: {},
+      taskId: 't',
+      workspacePath: '/fallback',
+      logger: { warn: vi.fn() },
+    } as unknown as StepContext;
+    const data = await loadGateAttention(
+      ctx,
+      { worktreePath: '/task', baseBranch: 'main' },
+      { policy, resolvedBase: 'a'.repeat(40) },
+    );
+    expect(readChangedFiles).toHaveBeenCalledWith('/task', 'main', undefined, {
+      resolvedBase: 'a'.repeat(40),
+    });
+    expect(taskSecretMaskPolicy).not.toHaveBeenCalled();
+    expect(data.groups).toEqual([
+      { category: 'Secret-pattern paths', files: ['private-config/live.json'] },
+    ]);
   });
 
   it('discloses a failed path read instead of claiming there were no sensitive edits', async () => {

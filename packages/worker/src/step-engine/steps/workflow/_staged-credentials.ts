@@ -7,7 +7,7 @@ import { gitRun, GIT_TIMED_OUT, type GitRunResult } from '../../../repo/git-exec
 import { TaskCancelledError } from '../../step-definition.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import { withStagedIndex } from './_gitlink-registration.js';
-import { attentionPath, truncateAttentionPath } from './_gate-attention.js';
+import { attentionPath, attentionPathText, truncateAttentionPath } from './_gate-attention.js';
 
 export const STAGED_SCAN_LIMITS = {
   maxFiles: 500,
@@ -35,6 +35,8 @@ export interface StagedCredentialScan {
   limits: Limits;
 }
 interface Options {
+  /** Allow fork-point resolution to spend the same deadline as staging and patch reads. */
+  deadline?: number;
   /** Frozen fork point shared with the path inventory; null explicitly discloses staged-only fallback. */
   base?: string | null;
   run?: typeof gitRun;
@@ -92,7 +94,7 @@ export async function scanStagedCredentials(
   const reason = (why: Reason) => {
     if (!scan.incomplete.includes(why)) scan.incomplete.push(why);
   };
-  const deadline = Date.now() + limits.timeoutMs;
+  const deadline = options.deadline ?? Date.now() + limits.timeoutMs;
   if (options.base === null) reason('task base unavailable');
   const args = [...diffArgs, ...(options.base ? [options.base] : [])];
   const run = options.run ?? gitRun;
@@ -230,13 +232,14 @@ export async function previewStagedCredentials(
   options: Options = {},
 ): Promise<StagedCredentialScan> {
   const limits = { ...STAGED_SCAN_LIMITS, ...options.limits };
-  const deadline = Date.now() + limits.timeoutMs;
+  const deadline = options.deadline ?? Date.now() + limits.timeoutMs;
   let failure: Reason = 'unreadable';
   const run: typeof gitRun = async (cwd, args, env, io) => {
     checkCancelled(options.signal);
     if (Date.now() >= deadline) return Promise.resolve({ code: 124, stdout: '', stderr: '' });
     const result = await (options.run ?? gitRun)(cwd, args, env, {
       ...io,
+      maxBuffer: io?.maxBuffer ?? limits.inventoryBytes,
       timeout: Math.max(1, Math.min(io?.timeout ?? limits.timeoutMs, deadline - Date.now())),
       signal: options.signal,
     });
@@ -291,4 +294,27 @@ export function stagedCredentialsRow(
     ].join('\n\n'),
     defaultOpen: true,
   };
+}
+
+/** warning_message is currently a plain-text banner; do not put Markdown formatting into it. */
+export function stagedCredentialsWarning(scan: StagedCredentialScan): string | null {
+  if (!stagedCredentialsRow(scan)) return null;
+  const hits = scan.hits.slice(0, STAGED_SCAN_LIMITS.maxHits);
+  const omitted = scan.omitted + scan.hits.length - hits.length;
+  return [
+    `Staged credentials: ${scan.incomplete.length ? 'INCOMPLETE' : 'ATTENTION'}. Values fully withheld.`,
+    ...hits.map(
+      (hit) =>
+        `${attentionPathText(hit.file)}: line ${hit.line}, ${hit.kind}; value fully withheld.`,
+    ),
+    ...(omitted ? [`${omitted} more candidates omitted.`] : []),
+    ...(scan.incomplete.length
+      ? [
+          `Scan incomplete: ${scan.incomplete.join(', ')}. Unscanned content may contain credentials.`,
+        ]
+      : []),
+    ...(scan.incomplete.includes('task base unavailable')
+      ? ['Only staged added lines were scanned; committed task changes may be missing.']
+      : []),
+  ].join('\n');
 }

@@ -2,6 +2,8 @@ import {
   previewStagedCredentials,
   scanStagedCredentials,
   stagedCredentialsRow,
+  stagedCredentialsWarning,
+  STAGED_SCAN_LIMITS,
   type StagedCredentialScan,
 } from './_staged-credentials.js';
 import { gateAttentionRow, loadGateAttention, type GateAttention } from './_gate-attention.js';
@@ -36,6 +38,9 @@ import { assertDependencyCommitSafe } from './_dependency-policy.js';
 import type { FormSchema } from '@haive/shared';
 import type { CommitDiffArtifact } from '@haive/shared/commit-diff-artifact';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
+import { TaskCancelledError } from '../../step-definition.js';
+import { StepSupersededError } from '../../step-ownership.js';
+import { resolveDiffBase } from './_impl-changes.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
@@ -127,6 +132,8 @@ interface CommitGateDetect {
   sensitivePaths?: GateAttention;
   /** Optional for existing persisted detection and frozen gate forms. */
   credentialScan?: StagedCredentialScan;
+  /** Shared frozen fork point; null discloses staged-only coverage, absent on older detects. */
+  credentialBase?: string | null;
   /** Nested repositories the commit would record as a gitlink with no registered url. Optional because this payload is persisted. */
   unregisteredGitlinks?: string[];
 }
@@ -415,6 +422,13 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     let changedFileCount = 0;
     let diffArtifactTruncated = false;
     let messageContext: string | undefined;
+    let policy: SecretMaskPolicy | null = null;
+    try {
+      policy = (await taskSecretMaskPolicy(ctx.db, ctx.taskId)) ?? secretMaskPolicy({});
+    } catch (error) {
+      if (error instanceof TaskCancelledError || error instanceof StepSupersededError) throw error;
+      ctx.logger.warn('Could not read the repository secret-path policy.');
+    }
     if (dirtyFiles > 0) {
       try {
         const res = await buildCommitDiffArtifact(workspacePath, gitRun);
@@ -422,13 +436,46 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
         changedFileCount = res.changedFileCount;
         diffArtifactTruncated = res.truncated;
         try {
-          const policy = (await taskSecretMaskPolicy(ctx.db, ctx.taskId)) ?? secretMaskPolicy({});
-          messageContext = commitMessageContext(res.artifact, policy, excludedRepositories);
+          if (policy)
+            messageContext = commitMessageContext(res.artifact, policy, excludedRepositories);
         } catch (err) {
           ctx.logger.warn({ err }, 'failed to build safe commit message context');
         }
       } catch (err) {
         ctx.logger.warn({ err }, 'failed to build commit diff artifact');
+      }
+    }
+
+    const credentialDeadline = Date.now() + STAGED_SCAN_LIMITS.timeoutMs;
+    const credentialBase = await resolveDiffBase(
+      workspacePath,
+      worktreeOutput?.baseBranch ?? null,
+      STAGED_SCAN_LIMITS.timeoutMs,
+      true,
+      ctx.signal,
+    );
+    if (ctx.signal?.aborted) ctx.throwIfCancelled();
+    let credentialScan: StagedCredentialScan | undefined;
+    if (dirtyFiles > 0) {
+      credentialScan = await previewStagedCredentials(workspacePath, excludedRepositories, {
+        signal: ctx.signal,
+        base: credentialBase,
+        deadline: credentialDeadline,
+      });
+    } else {
+      // No add is needed for a clean tree. Read committed task changes directly from the index.
+      const head = credentialBase
+        ? await gitRun(workspacePath, ['rev-parse', '--verify', 'HEAD'], undefined, {
+            timeout: Math.max(1, credentialDeadline - Date.now()),
+            signal: ctx.signal,
+          })
+        : null;
+      if (!credentialBase || head?.code !== 0 || head.stdout.trim() !== credentialBase) {
+        credentialScan = await scanStagedCredentials(workspacePath, {
+          signal: ctx.signal,
+          base: credentialBase,
+          deadline: credentialDeadline,
+        });
       }
     }
 
@@ -443,10 +490,12 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       changedFileCount,
       diffArtifactTruncated,
       commitMessageContext: messageContext,
-      credentialScan: await previewStagedCredentials(workspacePath, excludedRepositories, {
-        signal: ctx.signal,
+      credentialScan,
+      credentialBase,
+      sensitivePaths: await loadGateAttention(ctx, worktreeOutput ?? null, {
+        policy,
+        resolvedBase: credentialBase ?? (worktreeOutput?.baseBranch ? null : 'HEAD'),
       }),
-      sensitivePaths: await loadGateAttention(ctx, worktreeOutput ?? null),
       ...(tamperHistory ? { tamperHistory } : {}),
       fixTestRecords: hadGate2Decision
         ? []
@@ -722,7 +771,10 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     if (add.code !== 0) {
       throw new Error(`git add failed: ${add.stderr || add.stdout}`);
     }
-    const credentialScan = await scanStagedCredentials(workspace, { signal: ctx.signal });
+    const credentialScan = await scanStagedCredentials(workspace, {
+      signal: ctx.signal,
+      base: args.detected.credentialBase,
+    });
     ctx.throwIfCancelled();
     const userEnv = await resolveGitEnv(ctx.db, { userId: ctx.userId, taskId: ctx.taskId });
     const commitEnv = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
@@ -739,13 +791,13 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     const commitSha = sha.code === 0 ? sha.stdout.trim() : null;
     ctx.logger.info({ commitSha, message }, 'workflow commit finalised');
     const notes = await persistCommitOutcome(ctx, workspace, commitSha, gitGaveNoAnswer(sha));
-    const credentialRow = stagedCredentialsRow(credentialScan);
-    if (credentialRow) {
+    const credentialWarning = stagedCredentialsWarning(credentialScan);
+    if (credentialWarning) {
       try {
-        await warnStep(ctx, [
-          `Staged credentials — ${credentialRow.statusLabel}\n\n${credentialRow.body ?? credentialRow.detail}`,
-        ]);
-      } catch {
+        await warnStep(ctx, [credentialWarning]);
+      } catch (error) {
+        if (error instanceof TaskCancelledError || error instanceof StepSupersededError)
+          throw error;
         ctx.logger.warn(
           'Could not save staged-credential locations; scan counts and coverage remain in step output.',
         );
