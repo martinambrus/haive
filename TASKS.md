@@ -1234,7 +1234,7 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 status: in work 2026-12-15 (/codex-sonnet) · kind: fix · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-15 · priority: P2
 Owner 2026-12-15 after finishing ae8fb29c: "I don't see a place where I'd be able to actually download that translation". The files are downloadable only from the module page `/m/translator`, which nothing links to (README: "The manifest has no `nav` entry and the task type stays hidden, so nothing links to it yet"). Owner chose: link from the finished `tr-render` result AND a manifest `nav` entry. The owner's live clone has an uncommitted `src/manifest.ts` edit (`selectable: true`); deploy waits for the owner to commit or set it aside.
 
-### T825 · FNF[VL-P1] · check-tamper observation: leftovers after P1 (+11)
+### T825 · FNF[VL-P1] · check-tamper observation: leftovers after P1 (+13)
 
 status: open, after VL-P1 lands · kind: fnf · found: VL-P1 reviews 2-3 (2026-12-14) · priority: P4
 
@@ -1248,7 +1248,9 @@ status: open, after VL-P1 lands · kind: fnf · found: VL-P1 reviews 2-3 (2026-1
 8. Off-mode finish still opens a SAVEPOINT/RELEASE pair inside the owned transaction (`observeTamperPass` ~:741-750) that c949 did not; no behavioural effect. P1-added. (VL-P1 review 4)
 9. A swallowed P1 settlement error leaves a BEFORE with no AFTER; the tamper row never shows that pass (P6's row does). Accepted in fix round 3; P1-added. (VL-P1 review 4)
 10. Key-style retries inside test files are unread after the runner-file scoping: Vitest per-test `{ retry: n }`, Playwright `test.describe.configure({ retries })`, and `jest`/`mocha` blocks in `package.json`. Fix direction: read them only in a test-declaration call context. P1-added coverage. (VL-P1 review 4)
-11. The coverage-threshold branch is quadratic in matches (`_check-tamper.ts` ~:349-350) and `lineLookup` indexes every scanned file eagerly (~:223); a generated 16 MiB file could stall the event loop. Theoretical; P1-added. (VL-P1 review 4)
+11. `lineLookup` indexes every scanned file eagerly (`_check-tamper.ts` ~:223); a generated 16 MiB file could stall the event loop. (The quadratic coverage-threshold branch this item also named was made linear in fix round 6.)
+12. Test gap: nothing pins that a modified (not deleted) unreadable UTF-16 test file stays free of `deleted-test` (`_check-tamper-scan.test.ts` R6 UTF cases); code correct today. P1-added. (fix-6 review)
+13. Test gap: no control that a line-less removed-threshold flag dedups across passes through `boundTamperHistory` (correct today by `flagKey`). P1-added. (fix-6 review)
 
 ### T824 · design · Auto-compact window: grok's percentage setting and antigravity's later override
 
