@@ -44,6 +44,8 @@ describe('P1 Serena install controls', () => {
   });
 
   it('emits a version label, digest, isolated interpreter and managed TypeScript tree', () => {
+    expect(selected().requiresSerenaMcpContext).toBe(true);
+    expect(composeSandboxImage(input).requiresSerenaMcpContext).toBeUndefined();
     const body = selected().dockerfileBody;
     expect(body).toContain('LABEL haive.serena-mcp="2.1.0"');
     expect(body).toMatch(/# haive-serena-mcp-context: sha256:[a-f0-9]{64}/);

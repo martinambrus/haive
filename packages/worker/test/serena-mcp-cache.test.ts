@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { Database } from '@haive/database';
@@ -91,3 +91,34 @@ it.each([{ servers: null }, { servers: [] }])(
     expect(enabledRead).not.toHaveBeenCalled();
   },
 );
+
+it('does not copy Serena assets for marker text pasted in an environment body', async () => {
+  const { db } = database(false, []);
+  db.query.envTemplates.findFirst = (async () => ({
+    status: 'ready',
+    generatedDockerfile: 'FROM ubuntu:24.04\n# haive-serena-mcp-context: pasted',
+    declaredDeps: {},
+  })) as typeof db.query.envTemplates.findFirst;
+  let files: string[] = [];
+  await ensureComposedImage(
+    db,
+    'task',
+    provider,
+    fakeDockerRunner({
+      inspect: async () => ({ exists: false, imageId: null }),
+      build: async (opts) => {
+        files = await readdir(opts.contextDir);
+        return {
+          exitCode: 0,
+          imageTag: opts.tag,
+          imageId: 'built',
+          stderr: '',
+          durationMs: 1,
+          timedOut: false,
+        };
+      },
+    }),
+  );
+  expect(files).toContain('Dockerfile');
+  expect(files.some((name) => name.startsWith('serena-'))).toBe(false);
+});

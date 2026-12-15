@@ -20,6 +20,8 @@ export const SANDBOX_CORE_IMAGE = `${imageRepo('cli-sandbox')}:latest`;
 export const COMPOSED_IMAGE_REPO = imageRepo('sandbox');
 
 export interface SandboxImageComposition {
+  /** Application-owned COPY inputs needed by the optional Serena layer. */
+  requiresSerenaMcpContext?: true;
   tag: string;
   hash: string;
   dockerfileBody: string;
@@ -89,6 +91,7 @@ function renderComposition(input: ComposeInput): {
   referencesSandboxBase: boolean;
   hasCliInstall: boolean;
   hasExtras: boolean;
+  requiresSerenaMcpContext?: true;
 } {
   const contract = resolveComposedLspInstallContract(
     input.lspInstallContractVersion,
@@ -141,6 +144,7 @@ function renderComposition(input: ComposeInput): {
     referencesSandboxBase,
     hasCliInstall: installLines.length > 0,
     hasExtras: extra.length > 0,
+    ...(serenaLayer ? { requiresSerenaMcpContext: true as const } : {}),
   };
 }
 
@@ -151,8 +155,13 @@ export function composedImageReferencesSandboxBase(input: ComposeInput): boolean
 }
 
 export function composeSandboxImage(input: ComposeInput): SandboxImageComposition {
-  const { dockerfileBody, referencesSandboxBase, hasCliInstall, hasExtras } =
-    renderComposition(input);
+  const {
+    dockerfileBody,
+    referencesSandboxBase,
+    hasCliInstall,
+    hasExtras,
+    requiresSerenaMcpContext,
+  } = renderComposition(input);
   const baseIdForHash = referencesSandboxBase && input.baseImageId ? input.baseImageId : '';
   const hashInput =
     baseIdForHash.length > 0 ? `${baseIdForHash}\n${dockerfileBody}` : dockerfileBody;
@@ -165,6 +174,7 @@ export function composeSandboxImage(input: ComposeInput): SandboxImageCompositio
     hasEnvTemplate: input.envTemplateDockerfile !== null,
     hasCliInstall,
     hasExtras,
+    ...(requiresSerenaMcpContext ? { requiresSerenaMcpContext } : {}),
   };
 }
 

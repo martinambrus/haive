@@ -329,8 +329,7 @@ async function buildComposedImage(
     await mkdir(buildDir, { recursive: true });
     await writeFile(dockerfilePath, composition.dockerfileBody, 'utf8');
     writeGitMcpContext(buildDir);
-    if (composition.dockerfileBody.includes('# haive-serena-mcp-context:'))
-      writeSerenaMcpContext(buildDir);
+    if (composition.requiresSerenaMcpContext) writeSerenaMcpContext(buildDir);
     const result = await runner.build({
       contextDir: buildDir,
       dockerfilePath,
