@@ -1248,7 +1248,7 @@ status: open · kind: fnf · found: ECC P0b PR2 build (2026-12-15), confirmed in
 
 `GeminiAdapter.buildCliInvocation` (`worker/src/cli-adapters/gemini.ts` ~:39-80) passes no `--model`/`-m` from `provider.model` (codex ~:150, grok ~:110 and ollama ~:134 do) and nothing sets a model env, so a Gemini row's chosen model is silently replaced by the CLI default; the recorded `model_identity` would show the served model. PRE-EXISTING. No Gemini row exists on the dev install. Fix: pass `--model` when set (check 0.73.0's flag name in a throwaway container), with a control.
 
-### T830 · FNF[T819-PR1] · Translator review convergence leftovers (+4)
+### T830 · FNF[T819-PR1] · Translator review convergence leftovers (+6)
 
 status: open, after T819 PR1 lands · kind: fnf · found: T819 PR1 review 1 (2026-12-15) · priority: P4 · repo: haive-module-translator
 
@@ -1256,14 +1256,16 @@ status: open, after T819 PR1 lands · kind: fnf · found: T819 PR1 review 1 (202
 2. One style-labelled item refuses the whole reply (`src/protocol/review.ts` ~:129, `src/db/passes.ts` ~:566-568): the real fixes are discarded and the paid call yields no coverage. Bounded (2 attempts per key, then a call wait). Design choice: drop non-error items instead, if the hashes allow it.
 3. No activation constant: errors-only is live on merge and only a new release stops it; a later release that stops selecting the policy changes the key, so a per-key attempt grant does not carry over (`src/db/review.ts` ~:109-128).
 4. The prompt golden (`test/review-policy.test.ts` ~:14) digests host `@haive/shared` prompt text, so a host wording change breaks it (pre-existing coupling style).
+5. Fix-round narrow review: the scale run times `derive` only with every unit reviewed, so the in-progress path (reads the selected unit's intent `parts` per derive, `src/db/review.ts` ~:112-128) is not timed against base; per-unit bounded and disclosed in the CHANGELOG. Fix: add an in-progress timing to `test/review-policy-scale.test.mjs`.
+6. Fix-round narrow review, cosmetic: the call form joins the refusal code and message with an em dash (`src/protocol/call-budget.ts` ~:127).
 
 ### T829 · Task-page tab slot for modules; translator Translations tab
 
-status: open, approved by owner 2026-12-15 ("Build it next") · kind: feature · priority: P2
+status: open, approved by owner 2026-12-15 ("Build it next"); PR1 host slot merged #1446 6e145133b and deployed, PR2 translator tab next · kind: feature · priority: P2
 
 The task page tabs (Steps, Integrations, CLIs, Editor, Terminal, Activity, Attachments; `web/src/app/(app)/tasks/[id]/page.tsx` ~:2265) are fixed in the host; the module web contract offers only pages and dashboard widgets (`web-kit/src/host.ts` ~:29-35). Add a host slot where a module contributes a tab to the task page of its own task types, then a translator tab listing that task's rendered files with Download (the module already serves `GET /m/translator/tasks/:taskId/artifacts` and the verified part downloader). Old tasks show it too, since it reads stored artifacts, not the frozen render form. Two PRs (host, module); plan first.
 
-### T828 · FNF[ECC-P0b1] · Claude project settings protection: leftovers after PR1 (+8)
+### T828 · FNF[ECC-P0b1] · Claude and Gemini project settings protection: leftovers after PR1-PR2 (+13)
 
 status: open (PR #1445 landed 2026-12-15) · kind: fnf · found: ECC P0b PR1 reviews 1-2 (2026-12-15) · priority: P4
 
@@ -1275,6 +1277,11 @@ status: open (PR #1445 landed 2026-12-15) · kind: fnf · found: ECC P0b PR1 rev
 6. Live acceptance open: whether `.mcp.json` server approvals kept in the masked project settings still apply; whether skill/agent/command frontmatter hooks and plugin hooks run on 2.1.332; whether the `//**/` and `./**/` deny spellings are enforced. LIVE 2026-12-15 (ollama Local, model-health dispatch c0626793, repo 6de8a7c9 and cancelled task 5d093ba2 left as traces): protected argv and read-only mask present; repo env redirect inert (run reached the model); SessionStart hook marker absent (CLI emitted no hook events, so this rests on marker absence); repo skill and command loaded. Not shown: the repo agent (model health runs with agent isolation) and the .mcp.json server (managed runs pass --strict-mcp-config, pre-existing); RTK rewrite (no Bash call). Owed: one non-isolated Claude-family dispatch that runs Bash, on a model able to.
 7. The pinned `claude plugin install` rejects `--trust` (only grok sets it, `grok.ts` ~:175): latent for the Claude family. `cli-adapters.md` and the AGENTS.md topic index do not name `claude-project-settings.ts`.
 8. PR2 (Gemini) review D4, low: the RTK carry into the user `~/.gemini/settings.json` only adds (`worker/src/sandbox/gemini-settings.ts` ~:29-45), while the seed already runs `rtk init -g --gemini` when RTK is on (`resolvers.ts` ~:1096-1105), so the two mostly repeat each other and nothing removes the entry when RTK is turned off later. Unverified whether `rtk init --uninstall` strips it. Fix: one writer for the hook and a removal path, with a control.
+9. PR2 narrow review D11, note: the generic runner labels every `rootOwned` extra-file failure as Gemini (`worker/src/sandbox/sandbox-runner.ts` ~:324-326); only Gemini sets `rootOwned` today. Fix when a second user appears: a neutral class with the caller's label.
+10. PR2, Codex/reviewer: the system-settings helper starts a root container on every Gemini spawn with no abort signal (`worker/src/sandbox/gemini-settings.ts`). Fix: cache per image digest + policy, pass the invocation's signal.
+11. PR2, Codex/reviewer: the per-task `~/.gemini` auth volume stays writable by the agent, so a run can write hooks into user settings that later runs on that task load. PR1 denies writes to Claude settings files; check whether Gemini needs the same (deny list or a read-only user settings file re-seeded per spawn).
+12. PR2: the system policy was measured on gemini-cli 0.73.0 only; no version gate. Fix: record the measured version and refuse or warn on an unmeasured major/minor, or re-measure on image bumps.
+13. PR2: stat-then-bind race and same-run creation (a file created after the probe, or during the run, is not masked); interactive terminals and the terminal-container settings writer (outside the shared lock) are not covered; agy's dotenv behaviour is unmeasured.
 
 ### T825 · FNF[VL-P1] · check-tamper observation: leftovers after P1 (+13)
 
@@ -3807,6 +3814,8 @@ All low unless marked.
 ## Done
 
 - Translator downloads linked + menu entry (T826; module #37, 70d863b): the render step links the rendered Markdown/HTML downloads, and the nav has "Translations" -> /m/translator. Deployed 2026-12-15 (menu + page checked in the browser; the download link shows on the next render, live check owed then).
+- ECC P0b PR2: Gemini project settings and dotenv cannot hook or redirect managed runs (#1447, 85981f9dd): read-only `{}` mask over an existing `.gemini/settings.json`, empty masks over every `.gemini/.env` from cwd to the mount root, a root-owned system settings file with `advanced.ignoreLocalEnv=true` (measured on 0.73.0 to stop a root `.env` redirect at the root and in a subdirectory), RTK hook carried into Haive's user settings, admin switch on by default; PR1's probe shared. Leftovers in T828.
+- T829 PR1: module task-page tab slot (#1446, 6e145133b): manifest `taskTabs`, `/modules` field under the `compiledWeb` rule, web-kit `ModuleTaskTabProps`, generated lazy registry, task-page tabs with an error boundary, Retry and Steps fallback. Deployed with `pnpm docker libs` + `pnpm docker restart web`. PR2 (translator tab) next.
 - ECC P0b PR1: Claude project settings cannot add hooks or env to managed runs (#1445, 23daed527): --setting-sources user,project + an owned --settings file (edit denies, RTK hook where the image runs it), a read-only empty mask over an existing project settings file, admin kill switch (default on). Live acceptance on a scratch repo owed; leftovers T828; PR2 (Gemini) building.
 - ECC lessons P0a (#1442, 997868e87): offline CLI configuration checks. Claude Code: repo hook runs tool-less and repo env redirects with the real credential; `--setting-sources user` blocks both. Gemini: repo `.env` / `.gemini/.env` redirect with the key. Codex unaffected. P0b approved by owner, PR1 in progress.
 - Serena LSP bridge P0 (#1440, 076d9a580): conditional go. Serena's `typescript` adapter with a baked typescript-language-server 4.3.3 (TypeScript 5.7.3) passes the no-download check offline with the project trusted; the vtsls adapter ignores `ls_path` and fails (upstream, recorded only). RAM N=3 TS 398/527 MiB, TS+PHP 532/712 MiB; cold first symbol 1.2-1.5 s. P1 gates in the plan: untrusted-project tsdk, sandbox-user startup, agy/Gemini acceptance, 2048 MiB weight, usage reporting pinned off. 2026-12-15.
