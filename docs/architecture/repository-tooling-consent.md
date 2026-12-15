@@ -63,11 +63,19 @@ Permission lists merge field by field and retain every PR1 settings-write deny.
 An env name is withheld case-insensitively if the final launch already sets it. This includes
 image ENV (names only from inspection, pinning that immutable image ID for approved replay),
 npm-cache, app-reach, provider and runner proxy additions. If image env cannot be verified,
-replay stays protected. Reserved names/families also stay inactive: HOME, PATH, TMPDIR, XDG__,
-NODE__, LD__, BASH_ENV, ENV; ANTHROPIC__, GEMINI__, GOOGLE__, OPENAI__, **API_KEY, **TOKEN,
-**SECRET; npm_config**, PIP**, GIT**; proxy variables, SSL_CERT__, CURL_CA_BUNDLE,
-REQUESTS_CA_BUNDLE; OTEL__, **TELEMETRY**; HAIVE__, CLAUDE_* and CODEX_*. No Claude endpoint is
+replay stays protected. Names are compared in uppercase. Inactive exact names are `__PROTO__`,
+`CONSTRUCTOR`, `PROTOTYPE`, `HOME`, `PATH`, `TMPDIR`, `BASH_ENV`, `ENV`, `HTTP_PROXY`,
+`HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`, `CURL_CA_BUNDLE` and `REQUESTS_CA_BUNDLE`.
+Reserved prefixes are `XDG_`, `NODE_`, `LD_`, `ANTHROPIC_`, `GEMINI_`, `GOOGLE_`, `OPENAI_`,
+`NPM_CONFIG_`, `PIP_`, `GIT_`, `SSL_CERT_`, `OTEL_`, `HAIVE_`, `CLAUDE_` and `CODEX_`;
+reserved suffixes are `_API_KEY`, `_TOKEN` and `_SECRET`, and the reserved substring is
+`_TELEMETRY_`. Names outside `[A-Z_][A-Z0-9_]*` are also inactive. No Claude endpoint is
 restored. Local/parent settings, dotenv, loader/model/plugin controls and MCP approvals stay inert.
+
+The final-env name set does not include exports inside an administrator-defined provider
+`wrapperContent`, user-level settings in the auth volume, or Docker-added names such as
+`HOSTNAME` and `TERM`. Those sources remain outside this composition check; the check does
+not establish precedence against values they add.
 
 Replay is built exclusively from the captured buffers into the owned `--settings` file. The
 original project file stays masked, `user,project` stays selected and local settings stay
@@ -80,7 +88,10 @@ or protection against the host/Docker administrator.
 
 With the admin switch off, PR1's args/env/mount bypass is unchanged byte for byte; the page says
 unprotected, never approved. The switch retains its existing configuration-cache delay.
-`repository.tooling_policy` events are observational, only for present inputs, containing typed
+`repository.tooling_policy` events are observational. Claude skips an empty restorable projection,
+including RTK-only settings. Events are emitted at most once per task for each
+`(family, cwdRel, state, fingerprint)`, with a task-row lock serializing the check and insert.
+Events are only for present inputs, containing typed
 state/reason, family, cwd, contract, opaque fingerprint (null when unavailable), invocation and
 validated source locator. Failure to record one never grants authority or fails a protected run.
 The timeline links Claude events to the corresponding owner-only review context.
@@ -93,7 +104,7 @@ The authenticated repository tooling router exposes:
 - Owner-only, no-store `GET /repositories/:id/tooling-consent/hooks?previewToken=…` for explicit
   hook-only reveal. Environment values are never revealed.
 - Strict `POST /repositories/:id/tooling-consent`: approve takes `action`, signed `previewToken`
-  and `acknowledge: true`; revoke takes `action`, `family`, `cwdRel`, `loaderContract` and
+  and `acknowledge: true`, plus `revealToken` when preview text was withheld; revoke takes `action`, `family`, `cwdRel`, `loaderContract` and
   `expectedGeneration`. Mixed/unknown fields fail. Gemini returns typed `unavailable`.
 
 There is no admin ownership bypass. Event context must belong to this repository/owner/task and
@@ -111,8 +122,11 @@ cannot overwrite newer choices or unrelated repository settings.
 The tooling page uses a fresh root GET for its notice, a separate task-context review, existing
 Dialog and FormRenderer, with unchecked acknowledgement and MarkdownView throughout. The form
 lists sources, hooks, env **names only**, permission lists/managed denies and inactive scope.
-Commands are fenced with content-sized CommonMark fences and recognized credential literals
-redacted. Redaction is not exhaustive; explicit reveal is ephemeral and cleared on close/context
+Commands are fenced with content-sized CommonMark fences. Each hook string is redacted
+independently, with a structural line per hook recording event, matcher, type, command length
+and a short hash. Withheld preview text disables Approve until the owner opens reveal for that
+preview; the route also requires its signed, preview-bound reveal receipt. Redaction is not
+exhaustive; explicit reveal is ephemeral and cleared on close/context
 change. Request identities discard late responses after close/reopen. The request logger records
 paths only, never query tokens or request/response bodies. Generic tooling Save grants nothing.
 
