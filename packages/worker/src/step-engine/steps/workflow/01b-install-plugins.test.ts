@@ -282,6 +282,7 @@ describe('01b-install-plugins apply: what the step records', () => {
       await mkdir(join(root, '.claude'));
       const file = join(root, '.claude/settings.json');
       const source = JSON.stringify({
+        env: { PLUGIN_PROVIDER_LAUNCH: randomBytes(12).toString('hex') },
         hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo approved' }] }] },
       });
       await writeFile(file, source);
@@ -321,6 +322,12 @@ describe('01b-install-plugins apply: what the step records', () => {
         select: () => ({ from: () => ({ where: () => ({ for: async () => [] }) }) }),
         query: {
           ...c.db.query,
+          cliProviders: {
+            findFirst: async () => ({
+              name: 'claude-code',
+              envVars: { PLUGIN_PROVIDER_LAUNCH: 'provider-value' },
+            }),
+          },
           taskEvents: { findMany: async () => [] },
           tasks: {
             findFirst: async () => ({ userId: owner, repositoryId: repoId, envTemplateId: null }),
@@ -357,6 +364,8 @@ describe('01b-install-plugins apply: what the step records', () => {
       expect(owned(runInSandbox.mock.calls[0]![0]).hooks.SessionStart[0].hooks[0].command).toBe(
         'echo approved',
       );
+      expect(owned(runInSandbox.mock.calls[0]![0]).env).toBeUndefined();
+      expect(runInSandbox.mock.calls[0]![0].env.PLUGIN_PROVIDER_LAUNCH).toBe('provider-value');
       expect(owned(runInSandbox.mock.calls[1]![0]).hooks).toBeUndefined();
     } finally {
       await rm(root, { recursive: true, force: true });

@@ -23,6 +23,7 @@ process.env.REPO_STORAGE_ROOT = storageRoot;
 
 const stubs = vi.hoisted(() => ({
   runInSandbox: vi.fn(),
+  appReach: null as any,
   error: null as Error | null,
   invocation: { repoMount: null as unknown, hasWorktree: false, hasRepo: true } as {
     repoMount: unknown;
@@ -91,7 +92,14 @@ vi.mock('../src/queues/cli-exec/agent-definition-mask.js', () => ({
   dropMasksUnderAgentDirs: (files: unknown[]) => files,
   removeAgentMaskStubs: async () => undefined,
 }));
-vi.mock('../src/queues/cli-exec/app-reach.js', () => ({ resolveAppReach: async () => null }));
+vi.mock('../src/queues/cli-exec/app-reach.js', () => ({
+  resolveAppReach: async () => stubs.appReach,
+}));
+// An unreserved sentinel proves the cache spread itself, independently of reserved-name filtering.
+vi.mock('../src/sandbox/npm-cache.js', async (original) => ({
+  ...(await original<any>()),
+  NPM_CACHE_ENV: { npm_config_cache: '/tmp/haive-npm-cache', CACHE_LAUNCH: 'launch-cache' },
+}));
 
 vi.mock('../src/db.js', () => ({ getDb: () => db }));
 vi.mock('../src/queues/cli-exec/preempt-mark.js', () => ({
@@ -199,6 +207,8 @@ const rw = (subpath: string, rel: string) => ({
 
 beforeEach(async () => {
   toolingConsent = null;
+  stubs.appReach = null;
+  provider.envVars = {};
   toolingEvents.length = 0;
   vi.spyOn(configService, 'getEncryptionKey').mockResolvedValue(
     (await import('node:crypto')).randomBytes(32).toString('hex'),
@@ -724,6 +734,13 @@ it.each(KINDS)(
     const { captureProjectTooling, toolingFingerprint, CLAUDE_LOADER_CONTRACT } =
       await import('@haive/shared/project-tooling');
     const { randomBytes } = await import('node:crypto');
+    provider.envVars = { PROVIDER_LAUNCH: 'launch-provider' };
+    stubs.appReach = {
+      env: { APP_CA_LAUNCH: '/owned/ca.pem' },
+      mounts: [],
+      addHosts: [],
+      noProxyHosts: [],
+    };
     const secret = randomBytes(12).toString('hex');
     vi.mocked(configService.getBoolean).mockImplementation(
       async (key) => key === CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION,
@@ -743,7 +760,13 @@ it.each(KINDS)(
     const file = path.join(treeDir, '.claude/settings.json');
     const source = JSON.stringify({
       hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo approved' }] }] },
-      env: { EXAMPLE: secret },
+      env: {
+        EXAMPLE: secret,
+        PROVIDER_LAUNCH: secret,
+        APP_CA_LAUNCH: secret,
+        CACHE_LAUNCH: secret,
+        npm_config_cache: secret,
+      },
     });
     await writeFile(file, source);
     const binding = {
@@ -784,6 +807,8 @@ it.each(KINDS)(
       };
     });
     const payload = payloadFor(kind);
+    if (kind === 'cli' || kind === 'agent_mining')
+      payload.spec = { ...payload.spec, env: provider.envVars } as never;
     const outcome = await executeByKind(db, payload, {} as never, {});
     const calls = stubs.runInSandbox.mock.calls;
     expect(calls).toHaveLength(kind === 'subagent_sequential' ? 2 : 1);
@@ -793,6 +818,7 @@ it.each(KINDS)(
           .content,
       );
     expect(owned(calls[0]![0]).hooks.SessionStart[0].hooks[0].command).toBe('echo approved');
+    expect(owned(calls[0]![0]).env).toEqual({ EXAMPLE: secret });
     for (const [spec] of calls) {
       expect(spec.extraFiles).toContainEqual({
         containerPath: WORKDIR + '/.claude/settings.json',
