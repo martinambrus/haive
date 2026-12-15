@@ -137,6 +137,7 @@ export const cliProviders = pgTable(
     sandboxImageEnqueueId: uuid('sandbox_image_enqueue_id'),
     modelProvisionEnqueueId: uuid('model_provision_enqueue_id'),
     autoCompactWindow: integer('auto_compact_window'),
+    autoCompactPercent: integer('auto_compact_percent'),
   },
   (table) => [index('cli_providers_user_id_idx').on(table.userId)],
 );

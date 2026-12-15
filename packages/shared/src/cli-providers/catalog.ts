@@ -2,6 +2,7 @@ import type { AuthMode, CliProviderName } from '../types/index.js';
 import {
   CLAUDE_FAMILY_AUTO_COMPACT,
   CODEX_AUTO_COMPACT,
+  GROK_AUTO_COMPACT,
   type AutoCompactLever,
 } from './auto-compact.js';
 import { isOllamaCloudModel } from './ollama.js';
@@ -439,7 +440,7 @@ export const CLI_PROVIDER_CATALOG: Record<CliProviderName, CliProviderMetadata> 
     // grok-4.20-0309-reasoning vs -non-reasoning). Re-measure before adding a
     // scale; do not restore one from xAI's docs.
     effortScale: null,
-    autoCompactWindow: null,
+    autoCompactWindow: GROK_AUTO_COMPACT,
     projectSkillsDir: '.grok/skills',
     projectAgentsDir: '.grok/agents',
     agentFileFormat: 'markdown',

@@ -109,6 +109,8 @@ export interface CliTokenUsage {
   contextWindow?: number;
   /** Explicit window sent in this invocation, after raw overrides. Absent for CLI defaults. */
   autoCompactWindow?: number;
+  /** Explicit per-run compaction percentage (1..100), after raw env overrides. */
+  autoCompactPercent?: number;
 }
 
 /** Which model actually answered a CLI invocation, as reported by the CLI itself.

@@ -122,6 +122,7 @@ export const createCliProviderRequestSchema = z.object({
     .optional(),
   effortLevel: z.string().nullable().optional(),
   autoCompactWindow: z.number().int().min(100_000).max(10_000_000).nullable().optional(),
+  autoCompactPercent: z.number().int().min(1).max(100).nullable().optional(),
   // Optional model override (e.g. an Ollama model name like
   // `qwen3-coder:480b-cloud` or `mannix/gemma4-98e:CD-Q6_K`).
   model: z.string().nullable().optional(),
