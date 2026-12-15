@@ -9,6 +9,7 @@ import {
   sameFingerprint,
   projectToolingConsentSchema,
   projectClaudeSettings,
+  projectGeminiSettings,
   CLAUDE_LOADER_CONTRACT,
   GEMINI_LOADER_CONTRACT,
   ToolingCaptureError,
@@ -21,15 +22,7 @@ type Probe = Awaited<ReturnType<typeof probeProjectSettings>>;
 export type ToolingPolicyPayload = {
   state: 'applied' | 'missing' | 'changed' | 'unavailable' | 'unsupported';
   reason:
-    | 'matched'
-    | 'no_grant'
-    | 'fingerprint'
-    | 'owner'
-    | 'capture'
-    | 'key'
-    | 'snapshot'
-    | 'family'
-    | 'internal';
+    'matched' | 'no_grant' | 'fingerprint' | 'owner' | 'capture' | 'key' | 'snapshot' | 'internal';
   family: 'claude' | 'gemini';
   cwdRel: string;
   contract: string;
@@ -80,23 +73,18 @@ export async function replayProjectTooling(
     };
     const inputs = await captureProjectTooling(probe.root.anchor, probe.root.rel, binding);
     present ||= inputs.some((i) => i.bytes !== null);
-    if (family === 'gemini') {
-      payload.state = 'unsupported';
-      payload.reason = 'family';
-      try {
-        payload.fingerprint = toolingFingerprint(
-          binding,
-          inputs,
-          await configService.getEncryptionKey(),
-        );
-      } catch {
-        /* Unsupported remains protected even without a key. */
-      }
-      return settings;
-    }
     if (!present) return settings;
     // Reject malformed settings before consulting configuration or granting authority.
-    const restorable = projectClaudeSettings(inputs, options.finalEnv ?? {}, {});
+    let restorable: ClaudeProjection =
+      family === 'gemini'
+        ? projectGeminiSettings(inputs, options.finalEnv ?? {})
+        : projectClaudeSettings(inputs, options.finalEnv ?? {}, {});
+    // An endpoint shadowed by image ENV is not restorable even without a grant.
+    let inspectedEnv: Record<string, string> | undefined;
+    if (family === 'gemini' && restorable.env) {
+      inspectedEnv = (await options.imageEnv?.()) ?? {};
+      restorable = projectGeminiSettings(inputs, { ...inspectedEnv, ...(options.finalEnv ?? {}) });
+    }
     if (
       !restorable.hooks &&
       !restorable.env &&
@@ -142,12 +130,16 @@ export async function replayProjectTooling(
       : undefined;
     if (grant) {
       if (sameFingerprint(grant.fingerprint, payload.fingerprint)) {
-        const imageEnv = (await options.imageEnv?.()) ?? {};
-        settings = projectClaudeSettings(
-          inputs,
-          { ...imageEnv, ...(options.finalEnv ?? {}) },
-          managed,
-        );
+        const imageEnv = inspectedEnv ?? (await options.imageEnv?.()) ?? {};
+        const finalEnv = { ...imageEnv, ...(options.finalEnv ?? {}) };
+        settings =
+          family === 'gemini'
+            ? projectGeminiSettings(inputs, finalEnv)
+            : projectClaudeSettings(inputs, finalEnv, managed);
+        if (family === 'gemini' && !settings.hooks && !settings.env) {
+          present = false;
+          return settings;
+        }
         payload.state = 'applied';
         payload.reason = 'matched';
       } else {
@@ -156,13 +148,8 @@ export async function replayProjectTooling(
       }
     }
   } catch (error) {
-    payload.state = family === 'gemini' ? 'unsupported' : 'unavailable';
-    payload.reason =
-      family === 'gemini'
-        ? 'family'
-        : error instanceof ToolingCaptureError
-          ? 'capture'
-          : 'internal';
+    payload.state = 'unavailable';
+    payload.reason = error instanceof ToolingCaptureError ? 'capture' : 'internal';
     if (!(error instanceof ToolingCaptureError))
       log.warn(
         { errorClass: error instanceof Error ? error.constructor.name : typeof error },

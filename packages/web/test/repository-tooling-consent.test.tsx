@@ -154,11 +154,55 @@ it('requires a completed reveal for this preview before enabling approval of wit
 });
 
 it('offers Gemini review and revokes a Gemini approval with its own family', async () => {
-  h.get.mockImplementation(async (url: string) => ({ ...reply, family: url.includes('family=gemini') ? 'gemini' : 'claude', hasGrant: true }));
+  h.get.mockImplementation(async (url: string) => ({
+    ...reply,
+    family: url.includes('family=gemini') ? 'gemini' : 'claude',
+    hasGrant: true,
+  }));
   h.post.mockResolvedValue({});
   render(<RepositoryToolingConsent repositoryId="repo" />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Review Gemini' }));
-  await waitFor(() => expect(h.get).toHaveBeenCalledWith('/repositories/repo/tooling-consent?family=gemini&context=root'));
+  fireEvent.change(screen.getByRole('combobox', { name: 'CLI family' }), {
+    target: { value: 'gemini' },
+  });
+  await openReview();
+  await waitFor(() =>
+    expect(h.get).toHaveBeenCalledWith(
+      '/repositories/repo/tooling-consent?family=gemini&context=root',
+    ),
+  );
   fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }));
-  await waitFor(() => expect(h.post).toHaveBeenCalledWith('/repositories/repo/tooling-consent', expect.objectContaining({ action: 'revoke', family: 'gemini' })));
+  await waitFor(() =>
+    expect(h.post).toHaveBeenCalledWith(
+      '/repositories/repo/tooling-consent',
+      expect.objectContaining({ action: 'revoke', family: 'gemini' }),
+    ),
+  );
+});
+
+it('a late Claude preview cannot fill a Gemini review after changing families', async () => {
+  let release!: (v: any) => void;
+  h.get
+    .mockResolvedValueOnce(reply)
+    .mockReturnValueOnce(
+      new Promise((r) => {
+        release = r;
+      }),
+    )
+    .mockImplementation(async (url: string) => ({
+      ...reply,
+      family: url.includes('family=gemini') ? 'gemini' : 'claude',
+      form: { ...reply.form, title: 'Gemini review' },
+    }));
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await openReview();
+  fireEvent.click(screen.getByRole('button', { name: 'Close review' }));
+  fireEvent.change(screen.getByRole('combobox', { name: 'CLI family' }), {
+    target: { value: 'gemini' },
+  });
+  await openReview();
+  await screen.findByText('Gemini review');
+  await act(async () => {
+    release({ ...reply, form: { ...reply.form, title: 'Stale Claude review' } });
+  });
+  expect(screen.queryByText('Stale Claude review')).toBeNull();
 });

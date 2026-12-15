@@ -5,12 +5,14 @@ import { createDatabase, schema } from '@haive/database';
 import {
   commitToolingDecision,
   CLAUDE_LOADER_CONTRACT,
+  GEMINI_LOADER_CONTRACT,
   ToolingDecisionConflict,
 } from '@haive/shared/project-tooling';
 const url = process.env.PROJECT_TOOLING_CONSENT_TEST_URL;
 if (url && !new URL(url).pathname.endsWith('/project_tooling_consent_test'))
   throw new Error('Isolated consent test database required');
-describe.skipIf(!url)('tooling decisions and mandatory audit on isolated PostgreSQL', () => {
+const families = ['claude', 'gemini'] as const;
+describe.skipIf(!url).each(families)('PostgreSQL tooling consent (%s)', (family) => {
   let db: ReturnType<typeof createDatabase>;
   let ownerId: string;
   let repositoryId: string;
@@ -42,9 +44,9 @@ describe.skipIf(!url)('tooling decisions and mandatory audit on isolated Postgre
     action: 'approve' as const,
     ownerId,
     repositoryId,
-    family: 'claude' as const,
+    family,
     cwdRel: '.',
-    loaderContract: CLAUDE_LOADER_CONTRACT,
+    loaderContract: family === 'claude' ? CLAUDE_LOADER_CONTRACT : GEMINI_LOADER_CONTRACT,
     expectedGeneration,
     fingerprint: randomBytes(32).toString('hex'),
   });
@@ -70,6 +72,7 @@ describe.skipIf(!url)('tooling decisions and mandatory audit on isolated Postgre
       .from(schema.auditEvents)
       .where(eq(schema.auditEvents.targetId, repositoryId));
     expect(events).toHaveLength(2);
+    expect(events.every((e) => e.metadata?.family === family)).toBe(true);
     expect(events.map((e) => e.action).sort()).toEqual([
       'repository.tooling.approve',
       'repository.tooling.revoke',

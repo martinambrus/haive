@@ -189,3 +189,19 @@ it.each(['read', 'insert'] as const)(
     );
   },
 );
+
+it('emits no Gemini event when image ENV shadows the sole restorable endpoint without a grant', async () => {
+  await writeFile(join(root, '.env'), 'GOOGLE_GEMINI_BASE_URL=http://localhost:9000/private');
+  probe.files = [];
+  expect(
+    await replayProjectTooling(
+      () => fake.db as never,
+      taskId,
+      probe,
+      'gemini',
+      {},
+      { imageEnv: async () => ({ google_gemini_base_url: '' }) },
+    ),
+  ).toEqual({});
+  expect(fake.rows(schema.taskEvents)).toHaveLength(0);
+});

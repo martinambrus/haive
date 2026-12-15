@@ -364,8 +364,16 @@ it('reveals withheld permissions and hooks together, without env values, with ow
 
 it('Gemini previews, reveals, approves and revokes with endpoint privacy and family binding', async () => {
   await mkdir(join(root, '.gemini'));
-  await writeFile(join(root, '.gemini/settings.json'), JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo visible' }] }] } }));
-  await writeFile(join(root, '.env'), `GOOGLE_GEMINI_BASE_URL=https://user:${secret}@localhost:8443/${secret}?${secret}#${secret}\nOTHER=${secret}`);
+  await writeFile(
+    join(root, '.gemini/settings.json'),
+    JSON.stringify({
+      hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo visible' }] }] },
+    }),
+  );
+  await writeFile(
+    join(root, '.env'),
+    `GOOGLE_GEMINI_BASE_URL=https://user:${secret}@localhost:8443/${secret}?${secret}#${secret}\nOTHER=${secret}`,
+  );
   const response = await app.request(`/${repoId}/tooling-consent?family=gemini&context=root`);
   expect(response.status).toBe(200);
   const text = await response.text();
@@ -373,14 +381,78 @@ it('Gemini previews, reveals, approves and revokes with endpoint privacy and fam
   expect(text).toContain('https://localhost:8443');
   const preview = JSON.parse(text);
   expect(preview).toMatchObject({ family: 'gemini', state: 'missing' });
-  const reveal = await app.request(`/${repoId}/tooling-consent/hooks?previewToken=${encodeURIComponent(preview.previewToken)}`);
+  const reveal = await app.request(
+    `/${repoId}/tooling-consent/hooks?previewToken=${encodeURIComponent(preview.previewToken)}`,
+  );
   expect(reveal.status).toBe(200);
   expect(await reveal.text()).not.toContain(secret);
-  expect((await post({ action: 'approve', previewToken: preview.previewToken, acknowledge: true })).status).toBe(200);
+  expect(
+    (await post({ action: 'approve', previewToken: preview.previewToken, acknowledge: true }))
+      .status,
+  ).toBe(200);
   expect(h.decide.mock.calls[0][1].family).toBe('gemini');
   expect(JSON.stringify(h.decide.mock.calls)).not.toContain(secret);
   await writeFile(join(root, '.env'), 'GOOGLE_GEMINI_BASE_URL=changed');
-  expect((await post({ action: 'approve', previewToken: preview.previewToken, acknowledge: true })).status).toBe(409);
+  expect(
+    (await post({ action: 'approve', previewToken: preview.previewToken, acknowledge: true }))
+      .status,
+  ).toBe(409);
   await rm(root, { recursive: true, force: true });
-  expect((await post({ action: 'revoke', family: 'gemini', cwdRel: '.', loaderContract: preview.loaderContract, expectedGeneration: null })).status).toBe(200);
+  expect(
+    (
+      await post({
+        action: 'revoke',
+        family: 'gemini',
+        cwdRel: '.',
+        loaderContract: preview.loaderContract,
+        expectedGeneration: null,
+      })
+    ).status,
+  ).toBe(200);
+});
+
+it('Gemini event contexts are family-bound and use the Gemini protection switch', async () => {
+  const taskId = randomUUID(),
+    eventId = randomUUID();
+  const { GEMINI_LOADER_CONTRACT } = await import('@haive/shared/project-tooling');
+  await mkdir(join(root, '.haive/worktrees/feature/nested/.gemini'), { recursive: true });
+  await writeFile(join(root, '.haive/worktrees/feature/nested/.gemini/settings.json'), '{}');
+  fake.insert(schema.tasks, {
+    id: taskId,
+    userId: owner,
+    repositoryId: repoId,
+    title: 'test',
+    type: 'workflow',
+  });
+  fake.insert(schema.taskEvents, {
+    id: eventId,
+    taskId,
+    eventType: 'repository.tooling_policy',
+    payload: {
+      family: 'gemini',
+      cwdRel: 'nested',
+      contract: GEMINI_LOADER_CONTRACT,
+      source: { treeRel: '.haive/worktrees/feature' },
+    },
+  });
+  vi.mocked(configService.getBoolean).mockImplementation(
+    async (key) => key !== 'config:sandbox:geminiProjectSettingsProtection',
+  );
+  const response = await app.request(`/${repoId}/tooling-consent?family=gemini&context=${eventId}`);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    state: 'unprotected',
+    family: 'gemini',
+    cwdRel: 'nested',
+    previewToken: null,
+  });
+  expect(
+    (await app.request(`/${repoId}/tooling-consent?family=claude&context=${eventId}`)).status,
+  ).toBe(409);
+  for (const actor of [null, randomUUID()]) {
+    h.user = actor;
+    expect(
+      (await app.request(`/${repoId}/tooling-consent?family=gemini&context=root`)).status,
+    ).toBe(actor ? 404 : 401);
+  }
 });

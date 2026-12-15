@@ -2593,10 +2593,10 @@ export default function TaskDetailPage() {
               </div>
               {ev.eventType === 'repository.tooling_policy' &&
                 task.repositoryId &&
-                ev.payload?.family === 'claude' && (
+                (ev.payload?.family === 'claude' || ev.payload?.family === 'gemini') && (
                   <Link
                     className="text-sm text-indigo-300 hover:underline"
-                    href={`/repos/${task.repositoryId}/tooling?toolingContext=${encodeURIComponent(ev.id)}`}
+                    href={`/repos/${task.repositoryId}/tooling?toolingContext=${encodeURIComponent(ev.id)}&toolingFamily=${ev.payload.family}`}
                   >
                     Review repository tooling for this context
                   </Link>
