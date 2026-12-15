@@ -1,6 +1,7 @@
 import { runInNewContext } from 'node:vm';
 import { posix } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
 import {
   GEMINI_SETTINGS_PREPARE_SCRIPT,
   withGeminiSettingsLock,
@@ -29,6 +30,7 @@ function prepare({
   ]);
   const output = vi.fn();
   const setuid = vi.fn();
+  const setgid = vi.fn();
   const fs = {
     lstatSync: (file: string) => {
       if (!files.has(file)) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
@@ -36,7 +38,8 @@ function prepare({
     },
     readFileSync: (file: string) => files.get(file),
     writeFileSync: (file: string, value: string) => {
-      expect(setuid).toHaveBeenCalledWith(1000);
+      expect(setuid).toHaveBeenCalledWith(SANDBOX_UID);
+      expect(setgid).toHaveBeenCalledWith(SANDBOX_GID);
       files.set(file, value);
     },
     renameSync: (from: string, to: string) => {
@@ -54,7 +57,7 @@ function prepare({
         HAIVE_GEMINI_RTK: String(rtk),
         GEMINI_CLI_SYSTEM_SETTINGS_PATH: selected,
       },
-      setgid: vi.fn(),
+      setgid,
       setuid,
       stdout: { write: output },
     },

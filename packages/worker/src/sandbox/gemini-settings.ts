@@ -1,7 +1,7 @@
 import { buildGeminiSettingsJson } from '@haive/shared';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { defaultDockerRunner, type DockerVolumeMount } from './docker-runner.js';
-import { SANDBOX_USER_HOME } from './sandbox-identity.js';
+import { SANDBOX_GID, SANDBOX_UID, SANDBOX_USER_HOME } from './sandbox-identity.js';
 
 /** Image/helper and owned-file failures need worker repair, not repository edits. */
 export class GeminiSettingsPreparationError extends Error {
@@ -42,7 +42,7 @@ const system = read(selected || '/etc/gemini-cli/settings.json', Boolean(selecte
 if (system.advanced !== undefined && !object(system.advanced)) throw Error('Invalid advanced settings');
 system.advanced = { ...system.advanced, ignoreLocalEnv: true };
 if (process.env.HAIVE_GEMINI_RTK === 'true') {
-  process.setgid(1000); process.setuid(1000);
+  process.setgid(${SANDBOX_GID}); process.setuid(${SANDBOX_UID});
   const file = path.join(process.env.HOME, '.gemini/settings.json');
   const user = read(file, false, false);
   if (user.hooks !== undefined && !object(user.hooks)) throw Error('Invalid user hooks');
