@@ -236,101 +236,62 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 
 ### Step engine
 
-- [Effort estimation](docs/architecture/effort-estimation.md): same-path history, sparse
-  fallback, calibration and post-planning refinement. `00b-estimate`, `_estimate.ts`,
-  `_task-embedding.ts`, `06b-sprint-planning`.
-- [Fix loop](docs/architecture/fix-loop.md): `loop_back` rounds, DAG-mode fix rounds, failures no
-  agent can repair, a long diagnosis kept by both ends, a repeat from the same check, guidance
-  outside the fence. `_fix-loop.ts`,
-  `_test-env-guard.ts`, `_fix-attempts.ts`, `loadPriorFixContext`, `excerptDiagnosis`, `loadSameCheckRepeat`.
-- [Step summaries](docs/architecture/step-summaries.md): the "What the agent did" panel,
-  remembered and per-task CLI choices. `_step-summary.ts`, `task_step_cli_choices`.
-- [Staged agent bodies](docs/architecture/staged-agent-bodies.md): document bodies written to
-  `.haive/kb-draft/` rather than the reply. `_kb-body-file.ts`.
-- [Fan-out dispatch](docs/architecture/fan-out-dispatch.md): mining agents reserved before
-  sending, compare-and-swap on agent rows. `dispatchMiningAgents`, `handleCliExecJob`.
-- [Worker restarts](docs/architecture/worker-restarts.md): boot recovery, stalled tasks, START
-  claims, step ownership, Retry/Stop/Resume fencing, dead tasks. `task-queue.ts`, `step-runner.ts`,
-  `step-ownership.ts`, `task-fence.ts`, `queues/boot-requeue.ts`, `queues/stalled-redrive.ts`, `dead-task-boot.ts`.
-- [Merge conflicts](docs/architecture/merge-conflicts.md): the shared git merge core, fixer
-  baselines and leftovers. `git-merge.ts`, `12-worktree-cleanup`, `01-plan-merge`.
+- [Effort estimation](docs/architecture/effort-estimation.md): same-path history, sparse fallback, calibration and post-planning refinement. `00b-estimate`, `_estimate.ts`, `_task-embedding.ts`, `06b-sprint-planning`.
+- [Fix loop](docs/architecture/fix-loop.md): `loop_back` rounds, DAG-mode fix rounds, failures no agent can repair, a long diagnosis kept by both ends, a repeat from the same check, guidance outside the fence. `_fix-loop.ts`, `_test-env-guard.ts`, `_fix-attempts.ts`, `loadPriorFixContext`, `excerptDiagnosis`, `loadSameCheckRepeat`.
+- [Step summaries](docs/architecture/step-summaries.md): the "What the agent did" panel, remembered and per-task CLI choices. `_step-summary.ts`, `task_step_cli_choices`.
+- [Staged agent bodies](docs/architecture/staged-agent-bodies.md): document bodies written to `.haive/kb-draft/` rather than the reply. `_kb-body-file.ts`.
+- [Fan-out dispatch](docs/architecture/fan-out-dispatch.md): mining agents reserved before sending, compare-and-swap on agent rows. `dispatchMiningAgents`, `handleCliExecJob`.
+- [Worker restarts](docs/architecture/worker-restarts.md): boot recovery, stalled tasks, START claims, step ownership, Retry/Stop/Resume fencing, dead tasks. `task-queue.ts`, `step-runner.ts`, `step-ownership.ts`, `task-fence.ts`, `queues/boot-requeue.ts`, `queues/stalled-redrive.ts`, `dead-task-boot.ts`.
+- [Merge conflicts](docs/architecture/merge-conflicts.md): the shared git merge core, fixer baselines and leftovers. `git-merge.ts`, `12-worktree-cleanup`, `01-plan-merge`.
 - [Learning reconcile](docs/architecture/learning-reconcile.md): step 11 telemetry event.
-- [Learned step guidance](docs/architecture/step-guidance.md): injection events, held counters,
-  11e recurrence. `guidance-events.ts`, `guidance-context.ts`.
-- [Workflow commits](docs/architecture/workflow-commits.md): gate-3 message, excerpts, approval, gitlinks.
-  `10-gate-3-commit`, `_commit-diff.ts`, `_gitlink-registration.ts`.
+- [Learned step guidance](docs/architecture/step-guidance.md): injection events, held counters, 11e recurrence. `guidance-events.ts`, `guidance-context.ts`.
+- [Workflow commits](docs/architecture/workflow-commits.md): gate-3 message, excerpts, approval, gitlinks. `10-gate-3-commit`, `_commit-diff.ts`, `_gitlink-registration.ts`.
 
 ### CLI adapters
 
-- [CLI adapter system](docs/architecture/cli-adapters.md): capabilities, claude-binary wrappers,
-  `model_identity`, `tool_usage`, `haive_build`, `resolveDispatch`, auto-compact windows.
-  `base-adapter.ts`, `tool-usage.ts`, `build-stamp.ts`, `auto-compact.ts`.
-- [Steering](docs/architecture/steering.md): mid-run steers per CLI, the codex app-server and its
-  fallback, the steer echo. `codex-app-server.ts`, `steer-echo.ts`.
-- [Skills per CLI](docs/architecture/skills-per-cli.md): what each CLI needs to list repo skills,
-  frontmatter YAML. `CLAUDE_FAMILY_SKILLS_ENV`, `_yaml-scalar.ts`.
-- [Agent rules](docs/architecture/agent-rules.md): provider rules prepended to every prompt
-  dispatch. `orchestrator/agent-rules.ts`.
+- [CLI adapter system](docs/architecture/cli-adapters.md): capabilities, claude-binary wrappers, `model_identity`, `tool_usage`, `haive_build`, `resolveDispatch`, auto-compact windows. `base-adapter.ts`, `tool-usage.ts`, `build-stamp.ts`, `auto-compact.ts`.
+- [Steering](docs/architecture/steering.md): mid-run steers per CLI, the codex app-server and its fallback, the steer echo. `codex-app-server.ts`, `steer-echo.ts`.
+- [Skills per CLI](docs/architecture/skills-per-cli.md): what each CLI needs to list repo skills, frontmatter YAML. `CLAUDE_FAMILY_SKILLS_ENV`, `_yaml-scalar.ts`.
+- [Agent rules](docs/architecture/agent-rules.md): provider rules prepended to every prompt dispatch. `orchestrator/agent-rules.ts`.
 
 ### Prompts and retrieval
 
-- [RAG playground and usage review](docs/architecture/rag-playground.md): personal query replay,
-  saved results, finalization assessments and evidence bounds. `rag-playground.ts`, `_rag-usage.ts`.
-- [Retrieval protocol](docs/architecture/retrieval-protocol.md): the discover-then-ground block
-  and its variants. `_retrieval-guidance.ts`.
-- [Prompt containment](docs/architecture/prompt-containment.md): repo-is-data guards, fences,
-  values on prompt lines. `_untrusted-repo.ts`, `fencedAgentBlock`, `balanceFences`.
-- [RAG embedding failures](docs/architecture/rag-embedding-failures.md): no hash vectors, embed
-  timeouts, lexical-only repos. `_rag-embed-health.ts`, `ensureRagSchema`.
-- [Identifier search](docs/architecture/identifier-search.md): identifiers indexed whole, IDF
-  ranking. `identifiers.ts`.
-- [Knowledge reserve in retrieval](docs/architecture/knowledge-reserve.md): KB slots on every
-  page. `applyKnowledgeReserve`, `mergeHits`.
-- [Global knowledge base](docs/architecture/global-kb.md): instance-wide house standards, the title
-  list, admin-enforced house rules and who is shown them, the 07b check and the gates' House rules
-  row, facets and framework families. `_global-kb-digest.ts`, `house-rules.ts`,
-  `resolveGlobalKbContext`, `_gate-house-rules.ts`, `_verification-stamps.ts`, `extractProjectFacets`.
+- [RAG playground and usage review](docs/architecture/rag-playground.md): personal query replay, saved results, finalization assessments and evidence bounds. `rag-playground.ts`, `_rag-usage.ts`.
+- [Retrieval protocol](docs/architecture/retrieval-protocol.md): the discover-then-ground block and its variants. `_retrieval-guidance.ts`.
+- [Prompt containment](docs/architecture/prompt-containment.md): repo-is-data guards, fences, values on prompt lines. `_untrusted-repo.ts`, `fencedAgentBlock`, `balanceFences`.
+- [RAG embedding failures](docs/architecture/rag-embedding-failures.md): no hash vectors, embed timeouts, lexical-only repos. `_rag-embed-health.ts`, `ensureRagSchema`.
+- [Identifier search](docs/architecture/identifier-search.md): identifiers indexed whole, IDF ranking. `identifiers.ts`.
+- [Knowledge reserve in retrieval](docs/architecture/knowledge-reserve.md): KB slots on every page. `applyKnowledgeReserve`, `mergeHits`.
+- [Global knowledge base](docs/architecture/global-kb.md): instance-wide house standards, the title list, admin-enforced house rules and who is shown them, the 07b check and the gates' House rules row, facets and framework families. `_global-kb-digest.ts`, `house-rules.ts`, `resolveGlobalKbContext`, `_gate-house-rules.ts`, `_verification-stamps.ts`, `extractProjectFacets`.
 
 ### Plans and attachments
 
-- [Plan canvas](docs/architecture/plan-canvas.md): plan nodes and their one writer, plan build,
-  clarifying questions, plan chat, sequencing, "Start next", impact, the mirror. `applyPlanPatch`,
-  `computePlanReady`, `buildPlanExpansionContext`, `00b-plan-clarify`.
-- [Cross-task claims](docs/architecture/cross-task-claims.md): read-only claims, overlap events,
-  hotspots. `task-claims.ts`.
-- [Task attachments](docs/architecture/task-attachments.md): relative-path names, archive
-  expansion, the attachments lock, prompt caps. `expand-archives.ts`, `withTaskAttachmentsLock`.
-- [Database persistence](docs/architecture/database-persistence.md): pinned project dumps,
-  concurrent save decisions and automatic cleanup. `11g-save-database`, `database-snapshots.ts`.
-- [Plan inputs](docs/architecture/plan-inputs.md): 00-plan-inputs extraction, the `vision`
-  requirement, live inputs. `00-plan-inputs.ts`, `_plan-inputs.ts`.
+- [Plan canvas](docs/architecture/plan-canvas.md): plan nodes and their one writer, plan build, clarifying questions, plan chat, sequencing, "Start next", impact, the mirror. `applyPlanPatch`, `computePlanReady`, `buildPlanExpansionContext`, `00b-plan-clarify`.
+- [Cross-task claims](docs/architecture/cross-task-claims.md): read-only claims, overlap events, hotspots. `task-claims.ts`.
+- [Task attachments](docs/architecture/task-attachments.md): relative-path names, archive expansion, the attachments lock, prompt caps. `expand-archives.ts`, `withTaskAttachmentsLock`.
+- [Database persistence](docs/architecture/database-persistence.md): pinned project dumps, concurrent save decisions and automatic cleanup. `11g-save-database`, `database-snapshots.ts`.
+- [Plan inputs](docs/architecture/plan-inputs.md): 00-plan-inputs extraction, the `vision` requirement, live inputs. `00-plan-inputs.ts`, `_plan-inputs.ts`.
 
 ### Review
 
-- [Review scope](docs/architecture/review-scope.md): the changed-files collector, line-level
-  scope, DAG review cost, similar sites. `_impl-changes.ts`, `_scope-fence.ts`,
-  `sprintReviewEnabled`.
-- [Review findings and waivers](docs/architecture/review-findings.md): dispositions, recurrence,
-  fingerprints. `_review-findings.ts`.
-- [Review dimensions](docs/architecture/review-dimensions.md): the 14 dimensions, repository
-  policy and task override. `REVIEW_DIMENSIONS`.
+- [Review scope](docs/architecture/review-scope.md): the changed-files collector, line-level scope, DAG review cost, similar sites. `_impl-changes.ts`, `_scope-fence.ts`, `sprintReviewEnabled`.
+- [Review findings and waivers](docs/architecture/review-findings.md): dispositions, recurrence, fingerprints. `_review-findings.ts`.
+- [Review dimensions](docs/architecture/review-dimensions.md): the 14 dimensions, repository policy and task override. `REVIEW_DIMENSIONS`.
 
 - [Error diagnostics](docs/architecture/error-diagnostics.md): bound query errors, logs, queue transport, stored failure text, repository-path reads. `safeErrorMessage`, `safeErrorForTransport`.
 
 ### Spend and statistics
 
-- [Model pricing and spend](docs/architecture/model-pricing.md): cost precedence, billable and
-  notional spend, price feeds, FX. `resolveCostDecision`, `model-prices.ts`.
-- [Statistics](docs/architecture/statistics.md): the statistics module's `/m/statistics` api, day bucketing, charts,
-  per-step spend, tool usage, files read, throughput.
-  `@haive/shared/stats`, `modules/statistics/`, `summarizeThroughput`, `buildFilesRead`.
+- [Model pricing and spend](docs/architecture/model-pricing.md): cost precedence, billable and notional spend, price feeds, FX. `resolveCostDecision`, `model-prices.ts`.
+- [Statistics](docs/architecture/statistics.md): the statistics module's `/m/statistics` api, day bucketing, charts, per-step spend, tool usage, files read, throughput. `@haive/shared/stats`, `modules/statistics/`, `summarizeThroughput`, `buildFilesRead`.
 
 ### Sandbox and runtime
 
 - [Sandbox](docs/architecture/sandbox.md): per-task containers, auth volumes, the base image,
   image builds per tag. `sandbox-core-image.ts`, `handleBuildSandboxImageJob`.
-- [Sandbox masking](docs/architecture/sandbox-masking.md) and
-  [tooling consent](docs/architecture/repository-tooling-consent.md).
+- [Secret and git-data masking](docs/architecture/sandbox-masking.md): secrets, `.git` and
+  `.haive-data` masked in the sandbox, hardened host git. `secret-mask.ts`, `gitfile-mask.ts`.
+- [Tooling consent](docs/architecture/repository-tooling-consent.md): `project-tooling.ts`.
 - [Per-call agent isolation](docs/architecture/agent-isolation.md): empty agent directories and a
   pasted persona. `agentIsolationApplies`.
 - [DDEV runtime](docs/architecture/ddev-runtime.md): import checks, framework detection,
@@ -342,8 +303,7 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 
 ### Web UI
 
-- [Human active time](docs/architecture/human-time.md): presence epochs, reading estimates, the
-  fail-open tab lease and task-page delivery. `ActivityClock`, `useActiveTime`, `visibleWords`.
+- [Human active time](docs/architecture/human-time.md): presence epochs, reading estimates, the fail-open tab lease and task-page delivery. `ActivityClock`, `useActiveTime`, `visibleWords`.
 - [Sessions](docs/architecture/session-recovery.md): browser recovery.
 - [Diff viewer](docs/architecture/diff-viewer.md): text highlights, change maps and pane scrolling.
   `CommitDiffViewer`, `buildDiffRows`, `buildChangeMarkers`.
