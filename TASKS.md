@@ -1246,7 +1246,7 @@ The task page tabs (Steps, Integrations, CLIs, Editor, Terminal, Activity, Attac
 
 ### T828 · FNF[ECC-P0b1] · Claude project settings protection: leftovers after PR1 (+7)
 
-status: open, after PR #1445 lands · kind: fnf · found: ECC P0b PR1 reviews 1-2 (2026-12-15) · priority: P4
+status: open (PR #1445 landed 2026-12-15) · kind: fnf · found: ECC P0b PR1 reviews 1-2 (2026-12-15) · priority: P4
 
 1. Refusal diagnostics: an invisible repository root fails closed with the generic `lookup failure` text, and `safeErrorDetails` keeps only name and code (`queues/cli-exec/claude-project-settings.ts` ~:105-113, :172-175); it warns once per refused dispatch with no dedupe (a mining fan-out logs once per agent). Fix: a distinct `root-invisible` kind and a per-task dedupe.
 2. No test asserts which image reaches the RTK guard: exec-core and 01b tests run with a null image, so dropping the argument at `exec-core.ts` ~:1739 or `01b-install-plugins.ts` ~:309 passes; the 01b test never gives the task a repository.
@@ -3787,6 +3787,7 @@ All low unless marked.
 ## Done
 
 - Translator downloads linked + menu entry (T826; module #37, 70d863b): the render step links the rendered Markdown/HTML downloads, and the nav has "Translations" -> /m/translator. Deployed 2026-12-15 (menu + page checked in the browser; the download link shows on the next render, live check owed then).
+- ECC P0b PR1: Claude project settings cannot add hooks or env to managed runs (#1445, 23daed527): --setting-sources user,project + an owned --settings file (edit denies, RTK hook where the image runs it), a read-only empty mask over an existing project settings file, admin kill switch (default on). Live acceptance on a scratch repo owed; leftovers T828; PR2 (Gemini) building.
 - ECC lessons P0a (#1442, 997868e87): offline CLI configuration checks. Claude Code: repo hook runs tool-less and repo env redirects with the real credential; `--setting-sources user` blocks both. Gemini: repo `.env` / `.gemini/.env` redirect with the key. Codex unaffected. P0b approved by owner, PR1 in progress.
 - Serena LSP bridge P0 (#1440, 076d9a580): conditional go. Serena's `typescript` adapter with a baked typescript-language-server 4.3.3 (TypeScript 5.7.3) passes the no-download check offline with the project trusted; the vtsls adapter ignores `ls_path` and fails (upstream, recorded only). RAM N=3 TS 398/527 MiB, TS+PHP 532/712 MiB; cold first symbol 1.2-1.5 s. P1 gates in the plan: untrusted-project tsdk, sandbox-user startup, agy/Gemini acceptance, 2048 MiB weight, usage reporting pinned off. 2026-12-15.
 - Step benchmark suite P0 (#1439, 03bfda360): history measured (16,083 invocations, 8,938 samples, 53 steps); per-step rollup, top groups, repeat counts and an illustrative first matrix (28.6M tokens at 2.2, 31.2M at 2.4) in the plan; allowance per token and the fixture scale factor owed with methods; `benchmarks/step-benchmark-p0.sql`. P1+ and the P4 budget need owner approval. 2026-12-15.
