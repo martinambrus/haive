@@ -472,6 +472,14 @@ export class ToolingDecisionConflict extends Error {
     super('Configuration changed; review again.');
   }
 }
+export class ToolingGrantLimitError extends Error {
+  constructor(readonly maxGrants: number) {
+    super(
+      `At most ${maxGrants} tooling grants are allowed; revoke an existing grant before approving another.`,
+    );
+    this.name = 'ToolingGrantLimitError';
+  }
+}
 /** No filesystem work in this transaction. Generation is replaced even on an already-empty revoke. */
 export async function commitToolingDecision(
   db: Database,
@@ -530,7 +538,8 @@ export async function commitToolingDecision(
         acceptedBy: decision.ownerId,
         acceptedAt: new Date().toISOString(),
       });
-    if (grants.length > (options.maxGrants ?? 32)) throw new ToolingDecisionConflict();
+    if (grants.length > (options.maxGrants ?? 32))
+      throw new ToolingGrantLimitError(options.maxGrants ?? 32);
     const next = projectToolingConsentSchema.parse({
       version: 1,
       generation: randomUUID(),

@@ -307,3 +307,19 @@ it('does not apply consent middleware to an unrelated later repositories route',
   expect(res.status).toBe(200);
   expect(res.headers.get('cache-control')).toBeNull();
 });
+
+it('returns actionable 422 guidance when all 32 grant slots are occupied', async () => {
+  const { ToolingGrantLimitError } = await import('@haive/shared/project-tooling');
+  h.decide.mockRejectedValue(new ToolingGrantLimitError(32));
+  const preview = (await (await get()).json()) as any;
+  const res = await post({
+    action: 'approve',
+    previewToken: preview.previewToken,
+    acknowledge: true,
+  });
+  expect(res.status).toBe(422);
+  expect(await res.json()).toMatchObject({
+    error: expect.stringContaining('32'),
+    code: 'tooling_grant_limit',
+  });
+});

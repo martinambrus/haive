@@ -16,6 +16,7 @@ import {
   toolingDecisionSchema,
   commitToolingDecision,
   ToolingDecisionConflict,
+  ToolingGrantLimitError,
   toolingCheckoutFacts,
   toolingPreviewForm,
   toolingHookText,
@@ -344,6 +345,8 @@ projectToolingRoutes.post('/:id/tooling-consent', noStore, requireAuth, async (c
       }),
     );
   } catch (error) {
+    if (error instanceof ToolingGrantLimitError)
+      throw new HttpError(422, error.message, 'tooling_grant_limit');
     if (error instanceof ToolingDecisionConflict || isLockNotAvailable(error)) throw changed();
     throw error;
   }

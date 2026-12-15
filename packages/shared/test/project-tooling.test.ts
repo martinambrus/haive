@@ -349,3 +349,33 @@ it('redacts each hook independently and preserves structural lines for hidden co
     JSON.stringify(toolingPreviewForm(binding, inputs, null, new Date().toISOString())),
   ).toContain('Approve is disabled until you reveal');
 });
+
+it('reports a distinct grant-capacity error before writing a decision', async () => {
+  const { schema } = await import('@haive/database');
+  const { createFakeDb } = await import('@haive/database/testing');
+  const { commitToolingDecision } = await import('../src/tooling/project-tooling.js');
+  const fake = createFakeDb({ repositories: schema.repositories, auditEvents: schema.auditEvents });
+  const generation = randomUUID();
+  const { ownerId: _owner, repositoryId: _repo, ...g } = grant();
+  fake.insert(schema.repositories, {
+    id: binding.repositoryId,
+    userId: binding.ownerId,
+    name: 'test',
+    projectToolingConsent: { version: 1, generation, grants: [g] },
+  });
+  await expect(
+    commitToolingDecision(
+      fake.db as never,
+      {
+        action: 'approve',
+        ...binding,
+        cwdRel: 'other',
+        expectedGeneration: generation,
+        fingerprint: mark('{}'),
+      },
+      { maxGrants: 1 },
+    ),
+  ).rejects.toMatchObject({ name: 'ToolingGrantLimitError', maxGrants: 1 });
+  expect(fake.rows(schema.auditEvents)).toHaveLength(0);
+  expect(fake.rows(schema.repositories)[0]!.projectToolingConsent.generation).toBe(generation);
+});
