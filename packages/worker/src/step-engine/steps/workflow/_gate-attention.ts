@@ -1,9 +1,12 @@
+import { CLI_PROVIDER_LIST, type StatusSummaryItem } from '@haive/shared';
 import {
-  CLI_PROVIDER_LIST,
-  DEFAULT_SECRET_DENY_GLOBS,
-  type StatusSummaryItem,
-} from '@haive/shared';
-import picomatch from 'picomatch';
+  compileSecretMaskPolicy,
+  secretMaskPolicy,
+  type SecretMaskPolicy,
+} from '../../../queues/cli-exec/secret-mask-policy.js';
+import { taskSecretMaskPolicy } from '../../../queues/cli-exec/secret-mask.js';
+import { TaskCancelledError } from '../../step-definition.js';
+import { StepSupersededError } from '../../step-ownership.js';
 import { readChangedFiles } from '../../../orchestrator/house-rules-dispatch.js';
 import type { StepContext } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
@@ -21,12 +24,10 @@ type Category = (typeof CATEGORIES)[number];
 export interface GateAttention {
   groups: { category: Category; files: string[] }[];
   omitted: number;
+  omittedCategories?: Category[];
   incomplete: boolean;
 }
 
-// The scanner has content rules, not path patterns. Use the existing secret-mask
-// deny list, including tracked paths and examples: this is attention, not masking.
-const secretPath = picomatch(DEFAULT_SECRET_DENY_GLOBS, { dot: true });
 const agentDirectories = [
   ...new Set(
     CLI_PROVIDER_LIST.flatMap((p) => [
@@ -37,7 +38,7 @@ const agentDirectories = [
 ];
 const beneath = (file: string, dir: string): boolean =>
   file.startsWith(`${dir}/`) || file.includes(`/${dir}/`);
-function categories(file: string): Category[] {
+function categories(file: string, secretPath: (file: string) => boolean): Category[] {
   const parts = file.split('/');
   const name = parts.at(-1)!;
   const dirs = parts.slice(0, -1);
@@ -62,34 +63,54 @@ function categories(file: string): Category[] {
 /** Classify literal paths, never git's prose. Only bounded display data is persisted. */
 export function collectGateAttention(
   files: readonly string[] | null,
-  { maxFiles = ATTENTION_MAX_FILES }: { maxFiles?: number } = {},
+  {
+    maxFiles = ATTENTION_MAX_FILES,
+    policy = secretMaskPolicy({}),
+  }: { maxFiles?: number; policy?: SecretMaskPolicy } = {},
 ): GateAttention {
+  // Attention includes tracked paths; the sandbox's untracked-only exemption is irrelevant here.
+  const secretPath = compileSecretMaskPolicy({ ...policy, tracked: null });
   const grouped = new Map<Category, string[]>();
-  let kept = 0;
-  let omitted = 0;
   for (const raw of new Set(files ?? [])) {
     const file = raw.startsWith('./') ? raw.slice(2) : raw;
-    for (const category of categories(file)) {
-      if (kept >= maxFiles) {
-        omitted++;
-        continue;
-      }
+    for (const category of categories(file, secretPath)) {
       const list = grouped.get(category) ?? [];
-      list.push(
-        file.length > ATTENTION_PATH_CHARS
-          ? `${file.slice(0, ATTENTION_PATH_CHARS)}… [path truncated]`
-          : file,
-      );
+      list.push(file);
       grouped.set(category, list);
-      kept++;
     }
   }
   return {
-    groups: CATEGORIES.flatMap((category) =>
-      grouped.has(category) ? [{ category, files: grouped.get(category)! }] : [],
+    ...boundGroups(
+      CATEGORIES.flatMap((category) =>
+        grouped.has(category) ? [{ category, files: grouped.get(category)! }] : [],
+      ),
+      maxFiles,
     ),
-    omitted,
     incomplete: files === null,
+  };
+}
+
+/** Reserve the first slot in each category, then fill the remaining slots in category order. */
+function boundGroups(groups: GateAttention['groups'], maxFiles: number) {
+  let remaining = Math.max(0, maxFiles);
+  const kept = groups.map((group) => {
+    const files = remaining > 0 && group.files.length ? [group.files[0]!] : [];
+    remaining -= files.length;
+    return { category: group.category, files };
+  });
+  for (let i = 0; i < groups.length; i++) {
+    const more = groups[i]!.files.slice(kept[i]!.files.length, kept[i]!.files.length + remaining);
+    kept[i]!.files.push(...more);
+    remaining -= more.length;
+  }
+  return {
+    groups: kept
+      .filter((g) => g.files.length)
+      .map((g) => ({ ...g, files: g.files.map(truncateAttentionPath) })),
+    omitted: groups.reduce((n, g, i) => n + g.files.length - kept[i]!.files.length, 0),
+    omittedCategories: groups
+      .filter((g, i) => g.files.length > kept[i]!.files.length)
+      .map((g) => g.category),
   };
 }
 
@@ -98,6 +119,7 @@ export function collectGateAttention(
 export async function loadGateAttention(
   ctx: Pick<StepContext, 'db' | 'taskId' | 'workspacePath' | 'logger'>,
   knownSetup?: { worktreePath?: string; baseBranch?: string } | null,
+  options: { policy?: SecretMaskPolicy | null; resolvedBase?: string | null } = {},
 ): Promise<GateAttention> {
   const setup =
     knownSetup === undefined
@@ -107,39 +129,61 @@ export async function loadGateAttention(
         } | null)
       : knownSetup;
   try {
-    return collectGateAttention(
-      await readChangedFiles(setup?.worktreePath ?? ctx.workspacePath, setup?.baseBranch ?? null),
-    );
-  } catch {
+    let policy = options.policy;
+    let policyUnreadable = policy === null;
+    if (policy === undefined) {
+      try {
+        policy = (await taskSecretMaskPolicy(ctx.db, ctx.taskId)) ?? secretMaskPolicy({});
+      } catch (error) {
+        if (error instanceof TaskCancelledError || error instanceof StepSupersededError)
+          throw error;
+        policyUnreadable = true;
+      }
+    }
+    const args = [setup?.worktreePath ?? ctx.workspacePath, setup?.baseBranch ?? null] as const;
+    const files =
+      options.resolvedBase === undefined
+        ? await readChangedFiles(...args)
+        : await readChangedFiles(...args, undefined, { resolvedBase: options.resolvedBase });
+    const data = collectGateAttention(files, { policy: policy ?? secretMaskPolicy({}) });
+    if (policyUnreadable) data.incomplete = true;
+    return data;
+  } catch (error) {
+    if (error instanceof TaskCancelledError || error instanceof StepSupersededError) throw error;
     // Do not store git stderr, which can quote repository data.
     return collectGateAttention(null);
   }
 }
 
 /** JSON-quote line breaks, escape markdown, and repeat the bound for persisted data. */
-export function attentionPath(file: string): string {
-  const value =
-    file.length > ATTENTION_PATH_CHARS
-      ? `${file.slice(0, ATTENTION_PATH_CHARS)}… [path truncated]`
-      : file;
-  return code(
-    JSON.stringify(value).replace(
-      /[\u0085\u2028\u2029]/g,
-      (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
-    ),
+export function truncateAttentionPath(file: string): string {
+  const points = Array.from(file);
+  return points.length > ATTENTION_PATH_CHARS
+    ? `${points.slice(0, ATTENTION_PATH_CHARS).join('')}… [path truncated]`
+    : file;
+}
+
+export function attentionPathText(file: string): string {
+  return JSON.stringify(truncateAttentionPath(file)).replace(
+    /[\u0085\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
   );
+}
+
+export function attentionPath(file: string): string {
+  return code(attentionPathText(file));
 }
 
 export function gateAttentionRow(data: GateAttention | undefined): StatusSummaryItem | null {
   if (!data) return null;
-  let remaining = ATTENTION_MAX_FILES;
-  let omitted = data.omitted;
-  const lines = data.groups.flatMap((group) => {
-    const files = group.files.slice(0, remaining);
-    remaining -= files.length;
-    omitted += group.files.length - files.length;
-    return files.length ? [`- **${group.category}:** ${files.map(attentionPath).join(', ')}`] : [];
-  });
+  const bounded = boundGroups(data.groups, ATTENTION_MAX_FILES);
+  const omitted = data.omitted + bounded.omitted;
+  const omittedCategories = [
+    ...new Set([...(data.omittedCategories ?? []), ...bounded.omittedCategories]),
+  ];
+  const lines = bounded.groups.map(
+    (group) => `- **${group.category}:** ${group.files.map(attentionPath).join(', ')}`,
+  );
   if (!lines.length && !omitted && !data.incomplete) return null;
   return {
     label: 'Sensitive paths',
@@ -149,7 +193,9 @@ export function gateAttentionRow(data: GateAttention | undefined): StatusSummary
     body: [
       ...lines,
       ...(omitted
-        ? [`${omitted} more category/file entries omitted (list limit: ${ATTENTION_MAX_FILES}).`]
+        ? [
+            `${omitted} more category/file entries omitted (list limit: ${ATTENTION_MAX_FILES}).${omittedCategories.length ? ` Omitted categories: ${omittedCategories.join(', ')}.` : ''}`,
+          ]
         : []),
       ...(data.incomplete
         ? ['The changed-path scan was incomplete; additional sensitive paths may be missing.']

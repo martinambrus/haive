@@ -7,7 +7,7 @@ import { gitRun, GIT_TIMED_OUT, type GitRunResult } from '../../../repo/git-exec
 import { TaskCancelledError } from '../../step-definition.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import { withStagedIndex } from './_gitlink-registration.js';
-import { attentionPath } from './_gate-attention.js';
+import { attentionPath, truncateAttentionPath } from './_gate-attention.js';
 
 export const STAGED_SCAN_LIMITS = {
   maxFiles: 500,
@@ -194,7 +194,7 @@ export async function scanStagedCredentials(
             if (hit) {
               if (scan.hits.length < limits.maxHits)
                 scan.hits.push({
-                  file: file.length > 500 ? `${file.slice(0, 500)}… [path truncated]` : file,
+                  file: truncateAttentionPath(file),
                   line,
                   kind: hit.kind,
                 });

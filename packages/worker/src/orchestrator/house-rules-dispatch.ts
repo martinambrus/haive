@@ -35,7 +35,7 @@ export async function readChangedFiles(
   tree: string,
   baseBranch: string | null,
   gitTimeoutMs = CHANGE_READ_GIT_TIMEOUT_MS,
-  options: { ignoreSubmodules?: 'none' } = {},
+  options: { ignoreSubmodules?: 'none'; resolvedBase?: string | null } = {},
 ): Promise<string[] | null> {
   const status = await gitRun(
     tree,
@@ -57,6 +57,7 @@ export async function readChangedFiles(
     timeoutMs: gitTimeoutMs,
     forkPointOnly: baseBranch !== null,
     ignoreSubmodules: options.ignoreSubmodules,
+    resolvedBase: options.resolvedBase,
   });
   if (committed === null) return null;
   const dirty = parsePorcelainZ(status.stdout).flatMap((entry) =>

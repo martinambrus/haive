@@ -3,8 +3,15 @@ import { CLI_PROVIDER_LIST } from '@haive/shared';
 import { collectGateAttention, gateAttentionRow, loadGateAttention } from './_gate-attention.js';
 import { readChangedFiles } from '../../../orchestrator/house-rules-dispatch.js';
 import type { StepContext } from '../../step-definition.js';
+import { secretMaskPolicy } from '../../../queues/cli-exec/secret-mask-policy.js';
+import { attentionPath } from './_gate-attention.js';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 
 vi.mock('../../../orchestrator/house-rules-dispatch.js', () => ({ readChangedFiles: vi.fn() }));
+vi.mock('../../../queues/cli-exec/secret-mask.js', () => ({
+  taskSecretMaskPolicy: vi.fn(async () => null),
+}));
 vi.mock('../onboarding/_helpers.js', () => ({
   loadPreviousStepOutput: vi.fn(async () => ({
     output: { worktreePath: '/task', baseBranch: 'main' },
@@ -55,13 +62,75 @@ describe('gate sensitive-path attention', () => {
     expect(gateAttentionRow(data)?.detail).toContain('Attention only');
   });
 
-  it('escapes repository markup and line separators as display data', () => {
+  it('reserves one entry per category before filling the bound and names elided categories', () => {
+    const data = collectGateAttention(
+      [
+        ...Array.from({ length: 5 }, (_, i) => `migrations/${i}.sql`),
+        '.github/workflows/ci.yml',
+        '.claude/hooks/run.sh',
+        '.env',
+      ],
+      { maxFiles: 4 },
+    );
+    expect(data.groups).toHaveLength(4);
+    expect(data.groups.every((g) => g.files.length === 1)).toBe(true);
+    expect(data.omitted).toBe(4);
+    expect(data.omittedCategories).toEqual(['Database migrations']);
+    expect(gateAttentionRow(data)?.body).toContain('Omitted categories: Database migrations');
+  });
+
+  it('uses effective carve-outs, repository allow rules and deny extensions', () => {
+    const policy = secretMaskPolicy({
+      allow: ['**/allowed.pem'],
+      denyExtend: ['private-config/**'],
+    });
+    const data = collectGateAttention(
+      [
+        '.env.example',
+        'settings.php',
+        'foo.sample',
+        'allowed.pem',
+        'private-config/live.json',
+        'AGENTS.md',
+        'app/CLAUDE.md',
+        'app/GEMINI.md',
+      ],
+      { policy },
+    );
+    expect(data.groups).toEqual([
+      {
+        category: 'Agent configuration and skills',
+        files: ['AGENTS.md', 'app/CLAUDE.md', 'app/GEMINI.md'],
+      },
+      { category: 'Secret-pattern paths', files: ['settings.php', 'private-config/live.json'] },
+    ]);
+  });
+
+  it('escapes bidi controls and truncates by code point without lone surrogates', () => {
+    const value = attentionPath('.github/workflows/\u202e\u2066.yml');
+    expect(value).toContain('\\u202e\\u2066');
+    expect(value).not.toContain('\u202e');
+    const file = '.env.' + 'x'.repeat(494) + '😀' + 'y';
+    const data = collectGateAttention([file]);
+    const clipped = data.groups[0]!.files[0]!;
+    expect(clipped).toContain('😀… [path truncated]');
+    expect(JSON.stringify(clipped)).not.toMatch(/\\u[dD][89aAbB][0-9a-fA-F]{2}/);
+  });
+
+  it('escapes repository markup and line separators as display data, never a live link', async () => {
     const row = gateAttentionRow(
       collectGateAttention(['.github/workflows/`[click](https://bad)\n.yml']),
     );
     expect(row?.body).toContain('\\n');
     expect(row?.body).not.toContain('\n.yml');
     expect(row?.body).toContain('``');
+    const req = createRequire(new URL('../../../../../web/package.json', import.meta.url));
+    const React = req('react');
+    const { renderToStaticMarkup } = req('react-dom/server');
+    const { default: Markdown } = await import(pathToFileURL(req.resolve('react-markdown')).href);
+    expect(renderToStaticMarkup(React.createElement(Markdown, null, row!.body))).not.toContain(
+      '<a ',
+    );
   });
 
   it('reuses the task change reader, including removed paths and rename sources', async () => {
