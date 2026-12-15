@@ -1,7 +1,12 @@
 import { posix } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
-import { configService, CONFIG_KEYS, buildClaudeSettingsJson } from '@haive/shared';
+import {
+  configService,
+  CONFIG_KEYS,
+  buildClaudeSettingsJson,
+  RTK_SETTINGS_FILES,
+} from '@haive/shared';
 import { isPathContainmentError, lstatNoFollow } from '@haive/shared/fs-safe';
 import type { DockerVolumeMount } from '../../sandbox/docker-runner.js';
 import type { SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
@@ -15,6 +20,11 @@ import { safeErrorDetails } from '@haive/shared/logger';
 import { log } from './_shared.js';
 import { imageRunsRtkHook } from '../../sandbox/task-auth-volume.js';
 import { SANDBOX_CORE_IMAGE } from '../../sandbox/image-composer.js';
+
+/** The repository's project settings file, named once by the RTK template table. */
+const PROJECT_SETTINGS_REL = RTK_SETTINGS_FILES.find(
+  (file) => file.templateId === 'rtk.claude-settings',
+)!.diskPath;
 
 /** Outside both the repository and auth mounts. SandboxExtraFile mounts it read-only. */
 export const CLAUDE_OWNED_SETTINGS_PATH = '/haive/claude-policy/settings.json';
@@ -111,7 +121,7 @@ export async function protectClaudeProjectSettings(
           code: rootEntry ? 'ENOTDIR' : 'ENOENT',
         }),
       );
-    const rel = posix.join(root.rel, cwdRel, '.claude/settings.json');
+    const rel = posix.join(root.rel, cwdRel, PROJECT_SETTINGS_REL);
     // Strict: only ENOENT/ENOTDIR are absence. A linked parent throws; a linked
     // leaf is returned as such. Neither may be treated as an absent settings file.
     const entry = await lstatNoFollow(root.anchor, rel, { strict: true });
@@ -156,9 +166,7 @@ export async function protectClaudeProjectSettings(
           containerPath: CLAUDE_OWNED_SETTINGS_PATH,
           content: `${JSON.stringify(settings, null, 2)}\n`,
         },
-        ...(entry
-          ? [{ containerPath: posix.join(cwd, '.claude/settings.json'), content: '' }]
-          : []),
+        ...(entry ? [{ containerPath: posix.join(cwd, PROJECT_SETTINGS_REL), content: '' }] : []),
       ],
     };
   } catch (cause) {
