@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type MiddlewareHandler } from 'hono';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { schema, isLockNotAvailable, canonicalUuid } from '@haive/database';
@@ -29,11 +29,10 @@ import { HttpError, type AppEnv } from '../context.js';
 import { isForeignOrigin, trustedOrigins, webOrigin } from '../lib/request-origin.js';
 
 export const projectToolingRoutes = new Hono<AppEnv>();
-projectToolingRoutes.use('*', async (c, next) => {
+const noStore: MiddlewareHandler<AppEnv> = async (c, next) => {
   c.header('Cache-Control', 'no-store');
   await next();
-});
-projectToolingRoutes.use('*', requireAuth);
+};
 const changed = () =>
   new HttpError(409, 'Configuration changed; review again.', 'configuration_changed');
 const availableFamily = (family: unknown) => {
@@ -164,7 +163,7 @@ async function checkedPreview(repositoryId: string, ownerId: string, token: stri
     throw changed();
   return { preview, captured };
 }
-projectToolingRoutes.get('/:id/tooling-consent', async (c) => {
+projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c) => {
   const repositoryId = canonicalUuid(c.req.param('id'));
   const ownerId = c.get('userId');
   const currentRepo = await owned(repositoryId, ownerId);
@@ -267,7 +266,7 @@ projectToolingRoutes.get('/:id/tooling-consent', async (c) => {
       : null,
   });
 });
-projectToolingRoutes.get('/:id/tooling-consent/hooks', async (c) => {
+projectToolingRoutes.get('/:id/tooling-consent/hooks', noStore, requireAuth, async (c) => {
   const { captured } = await checkedPreview(
     canonicalUuid(c.req.param('id')),
     c.get('userId'),
@@ -278,7 +277,7 @@ projectToolingRoutes.get('/:id/tooling-consent/hooks', async (c) => {
     revealToken: toolingRevealReceipt(c.req.query('previewToken') ?? '', captured.key),
   });
 });
-projectToolingRoutes.post('/:id/tooling-consent', async (c) => {
+projectToolingRoutes.post('/:id/tooling-consent', noStore, requireAuth, async (c) => {
   const repositoryId = canonicalUuid(c.req.param('id'));
   const ownerId = c.get('userId');
   await owned(repositoryId, ownerId);

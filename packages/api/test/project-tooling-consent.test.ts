@@ -297,3 +297,13 @@ it('requires a reveal receipt bound to this exact preview when any preview text 
     422,
   );
 });
+
+it('does not apply consent middleware to an unrelated later repositories route', async () => {
+  const parent = new Hono<AppEnv>().route('/repositories', projectToolingRoutes);
+  parent.get('/repositories/unrelated', (c) => c.json({ ok: true }));
+  parent.onError(errorHandler);
+  h.user = null;
+  const res = await parent.request('/repositories/unrelated');
+  expect(res.status).toBe(200);
+  expect(res.headers.get('cache-control')).toBeNull();
+});
