@@ -2,10 +2,13 @@ import { configService, CONFIG_KEYS } from '@haive/shared';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { StepContext } from '../../step-definition.js';
 
+vi.hoisted(() => {
+  process.env.HOST_REPO_ROOT = '/tmp';
+});
 const hasWorkspaceEntry = vi.fn();
 const resolveDdevWorkspace = vi.fn();
 const loadConfiguredLspLanguages = vi.fn();
@@ -257,6 +260,118 @@ describe('01b-install-plugins apply: what the step records', () => {
       }
     },
   );
+
+  it('restores consent at the direct 01b seam and re-captures every plugin command', async () => {
+    const { captureProjectTooling, toolingFingerprint, CLAUDE_LOADER_CONTRACT } =
+      await import('@haive/shared/project-tooling');
+    const { defaultDockerRunner } = await import('../../../sandbox/docker-runner.js');
+    const root = await mkdtemp(join(tmpdir(), 'plugin-consent-'));
+    try {
+      const owner = randomUUID(),
+        repoId = randomUUID(),
+        key = randomBytes(32).toString('hex');
+      vi.spyOn(configService, 'getEncryptionKey').mockResolvedValue(key);
+      vi.mocked(configService.getBoolean).mockImplementation(
+        async (k) => k === CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION,
+      );
+      vi.spyOn(defaultDockerRunner, 'inspect').mockResolvedValue({
+        exists: true,
+        imageId: 'sha256:' + randomBytes(32).toString('hex'),
+        environmentNames: [],
+      });
+      await mkdir(join(root, '.claude'));
+      const file = join(root, '.claude/settings.json');
+      const source = JSON.stringify({
+        env: { PLUGIN_PROVIDER_LAUNCH: randomBytes(12).toString('hex') },
+        hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo approved' }] }] },
+      });
+      await writeFile(file, source);
+      const binding = {
+        ownerId: owner,
+        repositoryId: repoId,
+        family: 'claude' as const,
+        cwdRel: '.',
+        loaderContract: CLAUDE_LOADER_CONTRACT,
+      };
+      const row = {
+        userId: owner,
+        rtkEnabled: false,
+        storagePath: root,
+        projectToolingConsent: {
+          version: 1,
+          generation: randomUUID(),
+          grants: [
+            {
+              family: 'claude',
+              cwdRel: '.',
+              loaderContract: CLAUDE_LOADER_CONTRACT,
+              acceptedBy: owner,
+              acceptedAt: new Date().toISOString(),
+              fingerprint: toolingFingerprint(
+                binding,
+                await captureProjectTooling(root, '', binding),
+                key,
+              ),
+            },
+          ],
+        },
+      };
+      const c = ctx();
+      c.db = {
+        transaction: async (fn: any) => fn(c.db),
+        select: () => ({ from: () => ({ where: () => ({ for: async () => [] }) }) }),
+        query: {
+          ...c.db.query,
+          cliProviders: {
+            findFirst: async () => ({
+              name: 'claude-code',
+              envVars: { PLUGIN_PROVIDER_LAUNCH: 'provider-value' },
+            }),
+          },
+          taskEvents: { findMany: async () => [] },
+          tasks: {
+            findFirst: async () => ({ userId: owner, repositoryId: repoId, envTemplateId: null }),
+          },
+          repositories: { findFirst: async () => row },
+        },
+        insert: () => ({ values: async () => {} }),
+      } as never;
+      resolveInvocationRepoMount.mockResolvedValue({
+        repoMount: { source: root, target: '/haive/workdir' },
+        hasWorktree: false,
+        hasRepo: true,
+      });
+      runInSandbox.mockReset();
+      runInSandbox
+        .mockImplementationOnce(async () => {
+          await writeFile(file, source + ' ');
+          return { exitCode: 0, stdout: '', stderr: '' };
+        })
+        .mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
+      const args = detectedWith(null);
+      args.detected.commands.push({
+        description: 'Install plugin',
+        command: 'claude',
+        args: ['plugin', 'install', 'x'],
+      });
+      await installPluginsStep.apply(c, args);
+      expect(runInSandbox).toHaveBeenCalledTimes(2);
+      const owned = (spec: any) =>
+        JSON.parse(
+          spec.extraFiles.find((f: any) => f.containerPath === '/haive/claude-policy/settings.json')
+            .content,
+        );
+      expect(owned(runInSandbox.mock.calls[0]![0]).hooks.SessionStart[0].hooks[0].command).toBe(
+        'echo approved',
+      );
+      expect(owned(runInSandbox.mock.calls[0]![0]).env).toBeUndefined();
+      expect(runInSandbox.mock.calls[0]![0].env.PLUGIN_PROVIDER_LAUNCH).toBe('provider-value');
+      expect(owned(runInSandbox.mock.calls[1]![0]).hooks).toBeUndefined();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
 
   it('records the PHP plugin it left out, so a partial install is not read as a ready bridge', async () => {
     runInSandbox.mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });

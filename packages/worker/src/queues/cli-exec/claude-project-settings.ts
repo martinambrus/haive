@@ -1,3 +1,5 @@
+import { managedClaudeSettingsDenies } from '@haive/shared/project-tooling';
+import { replayProjectTooling } from './project-tooling.js';
 import { posix } from 'node:path';
 import type { Database } from '@haive/database';
 import {
@@ -7,6 +9,7 @@ import {
   RTK_SETTINGS_FILES,
 } from '@haive/shared';
 import { isPathContainmentError } from '@haive/shared/fs-safe';
+import { defaultDockerRunner } from '../../sandbox/docker-runner.js';
 import type { DockerVolumeMount } from '../../sandbox/docker-runner.js';
 import type { SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
 import { probeProjectSettings } from './project-settings.js';
@@ -65,13 +68,18 @@ export async function protectClaudeProjectSettings(
   claudeFamily: boolean,
   args: string[],
   sandboxImage: string | null = null,
-): Promise<{ args: string[]; files: SandboxExtraFile[] }> {
+  consent: {
+    finalEnv?: Record<string, string>;
+    invocationId?: string | null;
+    snapshot?: boolean;
+  } = {},
+): Promise<{ args: string[]; files: SandboxExtraFile[]; image?: string }> {
   const unchanged = { args, files: [] };
   if (!claudeFamily || !repoMount) return unchanged;
   try {
     if (!(await configService.getBoolean(CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION, true)))
       return unchanged;
-    const { rtkEnabled, files } = await probeProjectSettings(
+    const probe = await probeProjectSettings(
       database,
       taskId,
       repoMount,
@@ -79,21 +87,11 @@ export async function protectClaudeProjectSettings(
       [PROJECT_SETTINGS_REL],
       (kind, cause) => new ClaudeProjectSettingsError(kind, cause),
     );
+    const { rtkEnabled, files } = probe;
     // These are the file-writing native tools listed by 2.1.332, plus legacy MultiEdit.
     // Path-scoped denies in --disallowedTools are not enforced in bypass mode; file denies are.
-    const deny = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].flatMap((tool) =>
-      ['settings.json', 'settings.local.json'].flatMap((file) =>
-        [
-          `.claude/${file}`,
-          `./.claude/${file}`,
-          `**/.claude/${file}`,
-          `./**/.claude/${file}`,
-          `/${posix.join(cwd, '.claude', file)}`,
-          `//**/.claude/${file}`,
-        ].map((path) => `${tool}(${path})`),
-      ),
-    );
-    const settings = {
+    const deny = managedClaudeSettingsDenies(cwd);
+    const managed = {
       ...(rtkEnabled &&
       (await imageRunsRtkHook(
         sandboxImage ?? process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
@@ -103,7 +101,26 @@ export async function protectClaudeProjectSettings(
         : {}),
       permissions: { deny },
     };
+    let pinnedImage: string | undefined;
+    const settings = await replayProjectTooling(database, taskId, probe, 'claude', managed, {
+      ...consent,
+      imageEnv: async () => {
+        const inspected = await defaultDockerRunner.inspect(
+          sandboxImage ?? process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
+        );
+        if (
+          !inspected.exists ||
+          !inspected.imageId ||
+          !/^sha256:[a-f0-9]{64}$/.test(inspected.imageId) ||
+          !inspected.environmentNames
+        )
+          throw new Error('Image environment unavailable');
+        pinnedImage = inspected.imageId;
+        return Object.fromEntries(inspected.environmentNames.map((n) => [n, '']));
+      },
+    });
     return {
+      ...(settings !== managed && pinnedImage ? { image: pinnedImage } : {}),
       args: [
         ...args,
         '--setting-sources',
@@ -115,6 +132,7 @@ export async function protectClaudeProjectSettings(
         {
           containerPath: CLAUDE_OWNED_SETTINGS_PATH,
           content: `${JSON.stringify(settings, null, 2)}\n`,
+          ...(settings !== managed ? { private: true } : {}),
         },
         ...files,
       ],

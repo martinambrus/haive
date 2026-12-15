@@ -1,5 +1,7 @@
 # Repository refresh
 
+Refresh preserves [repository tooling consent](repository-tooling-consent.md); execution always rechecks bytes, and explicit Revoke is separate.
+
 **Refresh brings a checkout up to its source and never deletes one.** `POST
 /repos/:id/refresh-tree`, which the repos page offers as Retry on a repository in `error`, used to
 enqueue the clone or copy job, and both remove the root before anything else: MEASURED, a clone

@@ -1,0 +1,158 @@
+# Repository tooling consent
+
+While Claude protection is on, a managed process can replay only the supported projection of
+exactly the captured bytes named by a current installation-local grant. Everything else runs
+protected without a consent park, failure, form or retry. MCP acceptance is a
+[separate decision](mcp-consent.md). Gemini review/replay is unavailable in this PR; its existing
+project settings and dotenv protection remain, and present inputs produce `unsupported` events.
+
+## Authority and capture
+
+Migration 0260 appends nullable `repositories.project_tooling_consent`, with no default/backfill.
+The strict version-1 object has a UUID `generation` and at most 32 grants, unique by
+`(family, cwdRel, loaderContract)`. Each grant holds an opaque fingerprint, accepting owner and
+ISO acceptance time. Both Claude and future Gemini grant shapes are understood; unknown versions,
+extra fields, malformed records and former owners confer nothing. Every approve **and** revoke
+replaces the repository generation, even when revoking an empty list. Runtime requires accepting
+owner = current repository owner = task owner. Generic repository responses omit the column.
+Neither legacy mirrors nor project-state settings map, export or import this authority.
+
+`@haive/shared/project-tooling` is Node-only, absent from the root barrel and browser exports.
+Capture walks fs-safe from the repository root anchor, with the actual invocation tree prefix
+and logical cwd. It never substitutes root when a worktree disappears. Claude captures only the
+cwd's `.claude/settings.json`, including absence and every unsupported/unknown byte. Gemini's
+future fingerprint envelope includes settings, every cwd-to-mount-root `.gemini/.env` candidate
+(including absent/shadowed candidates), and the mount root `.env`; there is no Gemini replay/parser.
+
+Held readable descriptors are checked by bigint fstat before/after, including device, inode,
+size, mtime and ctime, followed by a strict no-follow name check. Bounds are injectable: 256 KiB
+per file, 1 MiB aggregate, cwd depth 32, JSON depth 64, 256 hook groups/items and 512 env/permission
+entries. No partial/truncated projection can be approved. A changing, unreadable, malformed or
+oversized capture disables replay. PR1/PR2 integrity refusals for their existing mask targets
+remain refusals; failures reading additional consent-only inputs never remove protection.
+
+HMAC-SHA256 uses the existing installation encryption key and separate
+`repo-tooling-fingerprint:v1` / `repo-tooling-preview:v1` domains. The fixed envelope binds owner,
+repository, family, logical cwd, loader contract and ordered base64 bytes or explicit absence.
+There is no normalization, raw digest, host path, worktree/task identity or plaintext in a grant.
+Identical worktree bytes can match a root grant; whitespace, hidden env-value edits, a different
+owner/repository/install/key/cwd/contract cannot. Comparisons are timing-safe. Key failure protects.
+
+## Projection and spawn map
+
+The named contract is `claude-2.1.332-projection-v1`. No existing image label, worker build
+stamp or provider/model identity attests the actual executable selected by arbitrary wrappers
+and custom executable paths. This explicit constant records the measured loader behavior;
+**a binary upgrade alone does not re-ask**. Revalidate this contract when upgrading Claude and
+change its identifier when replay semantics change. This is not runtime version attestation.
+
+`protectClaudeProjectSettings` runs at `createSandboxSpawner` for ordinary, mining, reviewer,
+summary, native-parent, rebuilt sequential-child and fallback processes, and directly for each
+`01b-install-plugins` command. Repo-free probes/scratch and committed/plan snapshots borrow no
+grant. Native children inherit their parent's frozen policy; independently managed children
+re-capture and read current Postgres consent without a cache or lock across Docker/CLI lifetime.
+The final grant read admits that process; later revoke affects the next admission.
+
+Only `hooks`, `permissions.allow|ask|deny` and eligible string `env` are restored. Supported hook
+items are command/prompt/agent shapes, preserving event, matcher, ordering and supported
+timeout/async/model/statusMessage/once fields. Unsupported shapes refuse the whole projection.
+Haive's exact generated RTK item is removed, preserving mixed neighbors and augmented custom
+items; the existing live RTK switch/image capability guard still supplies the managed hook.
+Permission lists merge field by field and retain every PR1 settings-write deny.
+
+An env name is withheld case-insensitively if the final launch already sets it. This includes
+image ENV (names only from inspection, pinning that immutable image ID for approved replay),
+npm-cache, app-reach, provider and runner proxy additions. If image env cannot be verified,
+replay stays protected. Names are compared in uppercase. Inactive exact names are `__PROTO__`,
+`CONSTRUCTOR`, `PROTOTYPE`, `HOME`, `PATH`, `TMPDIR`, `BASH_ENV`, `ENV`, `HTTP_PROXY`,
+`HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`, `CURL_CA_BUNDLE` and `REQUESTS_CA_BUNDLE`.
+Reserved prefixes are `XDG_`, `NODE_`, `LD_`, `ANTHROPIC_`, `GEMINI_`, `GOOGLE_`, `OPENAI_`,
+`NPM_CONFIG_`, `PIP_`, `GIT_`, `SSL_CERT_`, `OTEL_`, `HAIVE_`, `CLAUDE_` and `CODEX_`;
+reserved suffixes are `_API_KEY`, `_TOKEN` and `_SECRET`, and the reserved substring is
+`_TELEMETRY_`. Names outside `[A-Z_][A-Z0-9_]*` are also inactive. No Claude endpoint is
+restored. Local/parent settings, dotenv, loader/model/plugin controls and MCP approvals stay inert.
+
+The final-env name set does not include exports inside an administrator-defined provider
+`wrapperContent`, user-level settings in the auth volume, or Docker-added names such as
+`HOSTNAME` and `TERM`. Those sources remain outside this composition check; the check does
+not establish precedence against values they add.
+
+Replay is built exclusively from the captured buffers into the owned `--settings` file. The
+original project file stays masked, `user,project` stays selected and local settings stay
+excluded. Repository values never enter queued specs, invocation env rows, stream headers,
+events or audit. Secret-bearing owned files have private mode-0700 parents and sandbox-owned
+mode-0400 files, mounted read-only. Only private-file removal is awaited in `finally`: the
+run must attempt to remove secret-bearing payloads before returning. Ordinary extra files retain
+their caller-umask creation modes and asynchronous cleanup.
+A killed worker can leave private scratch files: after its containers drain, an operator can
+remove their generated wrapper directories. There is no new boot reaper, secure deletion claim
+or protection against the host/Docker administrator.
+
+With the admin switch off, PR1's args/env/mount bypass is unchanged byte for byte; the page says
+unprotected, never approved. The switch retains its existing configuration-cache delay.
+`repository.tooling_policy` events are observational. Claude skips an empty restorable projection,
+including RTK-only settings. Dedupe compares only the latest event for the same task, family and cwd, skipping an
+identical consecutive `(state, reason, fingerprint)`. It takes no task-row lock or transaction;
+concurrent duplicates are acceptable.
+Events are only for present inputs, containing typed
+state/reason, family, cwd, contract, opaque fingerprint (null when unavailable), invocation and
+validated source locator. Failure to record one never grants authority or fails a protected run.
+The timeline links Claude events to the corresponding owner-only review context.
+
+## Owner protocol and privacy
+
+The authenticated repository tooling router exposes:
+
+- Passive, no-store `GET /repositories/:id/tooling-consent?family=claude&context=root|<eventId>`.
+- Owner-only, no-store `GET /repositories/:id/tooling-consent/hooks?previewToken=…` for explicit
+  hooks and permission-entry reveal. Environment values are never revealed.
+- Strict `POST /repositories/:id/tooling-consent`: approve takes `action`, signed `previewToken`
+  and `acknowledge: true`, plus `revealToken` when preview text was withheld; revoke takes `action`, `family`, `cwdRel`, `loaderContract` and
+  `expectedGeneration`. Mixed/unknown fields fail. Gemini returns typed `unavailable`.
+
+There is no admin ownership bypass. Event context must belong to this repository/owner/task and
+name a validated ordinary root/worktree, never an arbitrary host path. Preview and approve use
+checkout **read** admission, with status/reset/replacement facts checked around acquisition.
+No mutation lease blocks task execution for a review. Revoke needs no checkout read.
+
+The signed ten-minute token binds context, fingerprint, owner/repository, contract, generation
+and observed checkout facts. Approve re-captures and requires exact equality. One short
+transaction takes a bounded row lock, checks owner/generation/checkout facts, changes only the
+consent column and inserts the required `repository.tooling.approve|revoke` audit. Audit failure
+rolls back the decision; logging happens after commit. Stale/racing decisions return 409 and
+cannot overwrite newer choices or unrelated repository settings.
+
+The tooling page uses a fresh root GET for its notice, a separate task-context review, existing
+Dialog and FormRenderer, with unchecked acknowledgement and MarkdownView throughout. The form
+lists sources, hooks, env **names only**, permission lists/managed denies and inactive scope.
+Commands are fenced with content-sized CommonMark fences. Each hook string and permission entry is redacted
+independently, with a structural line per hook recording event, matcher, type, command length
+and a short hash, and per permission recording list, index, length and a short hash. Reveal
+returns both hooks and permission entries, never environment values. Withheld preview text disables Approve until the owner opens reveal for that
+preview; the route also requires its signed, preview-bound reveal receipt. Redaction is not
+exhaustive; explicit reveal is ephemeral and cleared on close/context
+change. Request identities discard late responses after close/reopen. The request logger records
+paths only, never query tokens or request/response bodies. Generic tooling Save grants nothing.
+
+## Lifecycle, evidence and rollback
+
+Refresh and onboarding reset preserve the preference; every execution still rechecks bytes.
+Deletion/re-import/fork or owner/key changes cannot reuse it. Reset is not revocation.
+Apply migration 0260 before loading the new database barrel and deploy shared/database,
+API/worker/web together through the supported scripts after the normal drain.
+Rollback to PR2 behavior **with both protection switches on**, keeping migration 0260 and its
+column. Revoke first if grants must not resume on later redeploy; never delete an applied
+migration or turn protection off as this feature's rollback.
+
+Controls include isolated PostgreSQL generation races and mandatory-audit rollback in CI GATED,
+shared capture/crypto/projection/privacy tests, actual spawn/child/01b controls, owner-route tests
+and dialog late-response controls. Ordinary unit tests never start Docker or call providers.
+Offline acceptance used a throwaway Node 24 image with exactly Claude 2.1.332, uid 1000,
+network disabled, generated fake credentials and a local synthetic recorder. Protected, approved,
+one-byte-change and revoked cases passed; approved env restored, launch env won, user hooks
+survived, local hooks stayed inactive and settings-file write denies held. Evidence is external
+under `ECC-P0b/pr3a/evidence/` (`cli-summary.json`, `*-spawn.json`, `*-container.json`,
+`postgres-summary.json`, `schema-parity.txt`). This does not claim live rollout, other binaries,
+actual RTK rewriting or transitive hook-script integrity. Existing stat-then-bind destinations,
+missing-file same-run writes, terminals and other executable repository inputs remain as
+[sandbox masking](sandbox-masking.md) documents.

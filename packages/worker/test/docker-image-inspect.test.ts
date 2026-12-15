@@ -41,6 +41,7 @@ it('reads an existing label-less image as no labels', async () => {
     exists: true,
     imageId: ID,
     labels: {},
+    environmentNames: [],
   });
 });
 
@@ -50,6 +51,7 @@ it('keeps string labels and ignores non-string label values', async () => {
     exists: true,
     imageId: ID,
     labels: { 'haive.install': 'tib_second', 'haive.core-identity': 'a|b' },
+    environmentNames: [],
   });
 });
 
@@ -59,6 +61,7 @@ it('reads a null label map as no labels', async () => {
     exists: true,
     imageId: ID,
     labels: {},
+    environmentNames: [],
   });
 });
 

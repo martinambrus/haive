@@ -1,5 +1,6 @@
 'use client';
 
+import { RepositoryToolingConsent } from '@/components/repository-tooling-consent';
 import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
@@ -477,6 +478,7 @@ export default function RepoToolingPage() {
       </div>
 
       <ProjectStateConflictsBanner repositoryId={repositoryId} />
+      <RepositoryToolingConsent repositoryId={repositoryId} />
 
       <FormError message={error} />
 

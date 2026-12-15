@@ -1,8 +1,21 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID, randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 const USER = vi.hoisted(() => '00000000-0000-4000-8000-0000000000a1');
 const h = vi.hoisted(() => ({ db: undefined as unknown }));
 
+vi.mock('../src/middleware/maintenance.js', () => ({
+  requireNewWorkAllowed: async (_c: any, next: any) => next(),
+  admitNewWork: async () => {},
+  assertNewWorkAllowed: async () => {},
+}));
+vi.mock('../src/queues.js', async (original) => ({
+  ...(await original<any>()),
+  getRepoQueue: () => ({ add: async () => ({ id: 'queued' }) }),
+}));
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
 vi.mock('../src/middleware/auth.js', () => ({
   requireAuth: async (c: { set: (key: string, value: string) => void }, next: () => unknown) => {
@@ -42,7 +55,12 @@ function noRows(): unknown {
  *  response what it does not ship. The list's other queries are the ones the fake has no builder
  *  for. */
 function setup() {
-  const fake = createFakeDb({ repositories: schema.repositories });
+  const fake = createFakeDb({
+    repositories: schema.repositories,
+    repoUploads: schema.repoUploads,
+    auditEvents: schema.auditEvents,
+    projectStateOutbox: schema.projectStateOutbox,
+  });
   fake.insert(schema.repositories, {
     id: REPO,
     userId: USER,
@@ -60,11 +78,30 @@ function setup() {
       rtkChoiceRecorded: true,
     },
     agentRulesOverride: `${RULES_MARKER}\n`,
+    projectToolingConsent: { marker: randomBytes(16).toString('hex') },
   });
   const fetched: Record<string, unknown>[] = [];
   h.db = {
     ...fake.db,
+    // Populate the returned database column even on newly created rows, so omission is exercised.
+    transaction: async (fn: any) =>
+      fake.db.transaction((tx) =>
+        fn({
+          ...tx,
+          insert: (table: any) => ({
+            values: (values: any) =>
+              tx
+                .insert(table)
+                .values(
+                  table === schema.repositories
+                    ? { ...values, projectToolingConsent: { marker: 'private-consent' } }
+                    : values,
+                ),
+          }),
+        }),
+      ),
     query: {
+      ...fake.db.query,
       repositories: {
         findMany: async (opts?: Record<string, unknown>) => {
           const rows = await fake.db.query.repositories.findMany(opts);
@@ -197,4 +234,68 @@ describe('reading one repository', () => {
       writable: false,
     });
   });
+});
+
+for (const path of ['/', `/${REPO}`])
+  it(`omits installation-local tooling consent from ${path}`, async () => {
+    const { fake, fetched } = setup();
+    expect(fake.rows(schema.repositories)[0]!.projectToolingConsent).not.toBeNull();
+    const res = await app.request(path);
+    expect(res.status).toBe(200);
+    expect(await res.text()).not.toContain('projectToolingConsent');
+    expect(fetched[0]).not.toHaveProperty('projectToolingConsent');
+  });
+
+it('omits installation-local tooling consent from POST /', async () => {
+  const { fake } = setup();
+  const res = await app.request('/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ source: 'blank', name: 'new-repo' }),
+  });
+  expect(res.status).toBe(201);
+  expect(fake.rows(schema.repositories).at(-1)?.projectToolingConsent).toBeTruthy();
+  expect(await res.text()).not.toContain('projectToolingConsent');
+});
+it('omits installation-local tooling consent from PATCH /:id/exclusions', async () => {
+  const { fake } = setup();
+  const res = await app.request(`/${REPO}/exclusions`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scopeExcludeGlobs: [] }),
+  });
+  expect(res.status).toBe(200);
+  expect(fake.rows(schema.repositories)[0]?.projectToolingConsent).toBeTruthy();
+  expect(await res.text()).not.toContain('projectToolingConsent');
+});
+it('omits installation-local tooling consent from upload /complete', async () => {
+  const { fake } = setup();
+  const root = await mkdtemp(join(tmpdir(), 'omitted-upload-'));
+  const id = randomUUID();
+  const dir = join(root, '_uploads', USER);
+  const archivePath = join(dir, `${id}.zip.partial`);
+  vi.stubEnv('REPO_STORAGE_ROOT', root);
+  try {
+    await mkdir(dir, { recursive: true });
+    await writeFile(archivePath, 'archive');
+    fake.insert(schema.repoUploads, {
+      id,
+      userId: USER,
+      name: 'upload',
+      filename: 'upload.zip',
+      archiveFormat: 'zip',
+      totalSize: 7,
+      bytesReceived: 7,
+      chunkSize: 7,
+      archivePath,
+      status: 'uploading',
+    });
+    const res = await app.request(`/upload/${id}/complete`, { method: 'POST' });
+    expect(res.status).toBe(201);
+    expect(fake.rows(schema.repositories).at(-1)?.projectToolingConsent).toBeTruthy();
+    expect(await res.text()).not.toContain('projectToolingConsent');
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
 });

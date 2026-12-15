@@ -69,6 +69,8 @@ export interface SandboxExtraFile {
   content: string;
   /** System settings are ignored by Gemini unless owned by root. */
   rootOwned?: boolean;
+  /** Secret-bearing per-process policy: private parent, sandbox-readable file only. */
+  private?: boolean;
 }
 
 /**
@@ -245,7 +247,7 @@ export async function runInSandbox(
   let wrapperWorkerPath: string | null = null;
   let resolvedCommand = spec.command;
   let gateway: EgressGateway | null = null;
-  const extraFileDirs: string[] = [];
+  const extraFileDirs: { path: string; private: boolean }[] = [];
   let captureHostDir: string | null = null;
   let planSnapshot: Awaited<ReturnType<typeof createPlanChatSnapshot>> | null = null;
 
@@ -307,12 +309,16 @@ export async function runInSandbox(
         const efId = randomUUID();
         const efDir = join(workerRoot, efId);
         const efHostPath = join(efDir, `extra-${i}`);
-        extraFileDirs.push(efDir);
+        extraFileDirs.push({ path: efDir, private: ef.private === true });
         try {
-          await mkdir(efDir, { recursive: true });
-          const handle = await open(efHostPath, 'wx');
+          await mkdir(efDir, { recursive: true, ...(ef.private ? { mode: 0o700 } : {}) });
+          const handle = await open(efHostPath, 'wx', ef.private ? 0o600 : undefined);
           try {
             await handle.writeFile(ef.content, 'utf8');
+            if (ef.private) {
+              await handle.chown(SANDBOX_UID, SANDBOX_GID);
+              await handle.chmod(0o400);
+            }
             if (ef.rootOwned) {
               await handle.chown(0, 0);
               await handle.chmod(0o444);
@@ -436,10 +442,13 @@ export async function runInSandbox(
         log.warn({ err, wrapperDir }, 'failed to cleanup wrapper dir');
       });
     }
-    for (const efDir of extraFileDirs) {
-      rm(efDir, { recursive: true, force: true }).catch((err: unknown) => {
+    for (const { path: efDir, private: isPrivate } of extraFileDirs) {
+      const cleanup = rm(efDir, { recursive: true, force: true }).catch((err: unknown) => {
         log.warn({ err, efDir }, 'failed to cleanup extra file dir');
       });
+      // Do not return with secret-bearing payload cleanup still pending. Ordinary files
+      // retain their original asynchronous cleanup and caller-umask creation modes.
+      if (isPrivate) await cleanup;
     }
     if (captureHostDir) {
       rm(captureHostDir, { recursive: true, force: true }).catch((err: unknown) => {
@@ -506,7 +515,7 @@ function resolveApiConnectNetworks(
  *  any NO_PROXY already in `spec.env` — an upstream value would be silently dropped. */
 function mergeProxyEnv(
   base: Record<string, string> | undefined,
-  gateway: EgressGateway | null,
+  gateway: Pick<EgressGateway, 'proxyUrl'> | null,
   modelsHost: string | null,
   extraNoProxyHosts: string[],
 ): Record<string, string> | undefined {
@@ -548,4 +557,10 @@ function mergeProxyEnv(
 function normalizeWrapperContent(content: string): string {
   const withShebang = content.startsWith('#!') ? content : `#!/bin/bash\n${content}`;
   return withShebang.endsWith('\n') ? withShebang : `${withShebang}\n`;
+}
+
+/** Names added at the runner's final proxy merge. Conservatively reserve them even without
+ * a gateway; values are irrelevant to projection. npm-cache/app-reach must be composed by caller. */
+export function finalSandboxEnvironmentNames(base: Record<string, string>): Record<string, string> {
+  return mergeProxyEnv(base, { proxyUrl: '' }, null, []) ?? base;
 }

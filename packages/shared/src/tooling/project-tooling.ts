@@ -1,0 +1,761 @@
+/** Node-only: never re-export from the root or browser subpaths. Captured bytes are ephemeral. */
+import { createHash, createHmac, timingSafeEqual, randomUUID } from 'node:crypto';
+import { posix } from 'node:path';
+import { z } from 'zod';
+import { and, eq } from 'drizzle-orm';
+import { schema, boundedLockWait, type Database } from '@haive/database';
+import { insertAuditEvent, logAuditEvent, type AuditEvent } from '../audit.js';
+import { RTK_HOOK_CLAUDE_COMMAND } from '../templates/rtk-settings.js';
+import { redactCredentialText } from '../credential-scan.js';
+import type { FormSchema } from '../schemas/form.js';
+import { decodeUtf8Strict, lstatNoFollow, openFileNoFollow } from '../fs-safe.js';
+
+// No image label attests the actual Claude executable (custom binaries/wrappers are supported).
+// This is an explicit behavioral contract, not a version probe. Binary upgrades alone do not re-ask.
+export const CLAUDE_LOADER_CONTRACT = 'claude-2.1.332-projection-v1';
+export const GEMINI_LOADER_CONTRACT = 'gemini-0.73.0-projection-v1';
+export const TOOLING_LIMITS = {
+  fileBytes: 256 * 1024,
+  totalBytes: 1024 * 1024,
+  cwdDepth: 32,
+  depth: 64,
+  hooks: 256,
+  entries: 512,
+};
+export type ToolingLimits = typeof TOOLING_LIMITS;
+export const logicalCwdSchema = z
+  .string()
+  .max(4096)
+  .refine(
+    (p) =>
+      p === '.' ||
+      (p.length > 0 &&
+        !p.includes('\\') &&
+        !p.includes('\0') &&
+        !posix.isAbsolute(p) &&
+        p.split('/').every((s) => s !== '' && s !== '.' && s !== '..') &&
+        p.split('/').length <= TOOLING_LIMITS.cwdDepth),
+  );
+const familySchema = z.enum(['claude', 'gemini']);
+const fingerprintSchema = z.string().regex(/^[a-f0-9]{64}$/);
+const grantSchema = z
+  .object({
+    family: familySchema,
+    cwdRel: logicalCwdSchema,
+    loaderContract: z.string().min(1).max(128),
+    fingerprint: fingerprintSchema,
+    acceptedBy: z.uuid(),
+    acceptedAt: z.iso.datetime(),
+  })
+  .strict();
+export const projectToolingConsentSchema = z
+  .object({ version: z.literal(1), generation: z.uuid(), grants: z.array(grantSchema).max(32) })
+  .strict()
+  .refine(
+    (r) =>
+      new Set(r.grants.map((g) => JSON.stringify([g.family, g.cwdRel, g.loaderContract]))).size ===
+      r.grants.length,
+  );
+export type ProjectToolingConsent = z.infer<typeof projectToolingConsentSchema>;
+export type ToolingBinding = {
+  ownerId: string;
+  repositoryId: string;
+  family: 'claude' | 'gemini';
+  cwdRel: string;
+  loaderContract: string;
+};
+export type ToolingInput = { path: string; bytes: Buffer | null };
+export class ToolingCaptureError extends Error {
+  constructor(readonly reason: 'bounds' | 'changed' | 'malformed' | 'unavailable') {
+    super(`Repository tooling unavailable: ${reason}`);
+  }
+}
+function fail(reason: ToolingCaptureError['reason']): never {
+  throw new ToolingCaptureError(reason);
+}
+export function toolingInputPaths(family: ToolingBinding['family'], cwdRel: string): string[] {
+  logicalCwdSchema.parse(cwdRel);
+  const settings = posix.join(cwdRel, `.${family}/settings.json`);
+  if (family === 'claude') return [settings];
+  const dirs = cwdRel === '.' ? [] : cwdRel.split('/');
+  return [
+    settings,
+    ...Array.from({ length: dirs.length + 1 }, (_, i) =>
+      posix.join(...dirs.slice(0, dirs.length - i), '.gemini/.env'),
+    ),
+    '.env',
+  ];
+}
+export async function captureProjectTooling(
+  anchor: string,
+  treeRel: string,
+  binding: ToolingBinding,
+  options: { limits?: Partial<ToolingLimits>; afterRead?: (path: string) => Promise<void> } = {},
+): Promise<ToolingInput[]> {
+  const limits = { ...TOOLING_LIMITS, ...options.limits };
+  if (treeRel !== '') logicalCwdSchema.parse(treeRel);
+  logicalCwdSchema.parse(binding.cwdRel);
+  if (binding.cwdRel.split('/').length > limits.cwdDepth) fail('bounds');
+  const root = await lstatNoFollow(anchor, treeRel, { strict: true });
+  if (root?.kind !== 'directory') fail('unavailable');
+  const out: ToolingInput[] = [];
+  let total = 0;
+  for (const path of toolingInputPaths(binding.family, binding.cwdRel)) {
+    const rel = posix.join(treeRel, path);
+    const fh = await openFileNoFollow(anchor, rel, 'read', { strict: true });
+    if (!fh) {
+      if (await lstatNoFollow(anchor, rel, { strict: true })) fail('changed');
+      out.push({ path, bytes: null });
+      continue;
+    }
+    try {
+      const before = await fh.stat({ bigint: true });
+      if (!before.isFile()) fail('unavailable');
+      if (before.size > BigInt(limits.fileBytes) || before.size > BigInt(limits.totalBytes - total))
+        fail('bounds');
+      const bytes = Buffer.alloc(Number(before.size));
+      let offset = 0;
+      while (offset < bytes.length) {
+        const read = await fh.read(bytes, offset, bytes.length - offset, offset);
+        if (read.bytesRead === 0) fail('changed');
+        offset += read.bytesRead;
+      }
+      await options.afterRead?.(path);
+      const after = await fh.stat({ bigint: true });
+      const named = await lstatNoFollow(anchor, rel, { strict: true, bigint: true });
+      for (const field of ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'] as const)
+        if (before[field] !== after[field] || before[field] !== named?.stats[field])
+          fail('changed');
+      total += bytes.length;
+      out.push({ path, bytes });
+    } finally {
+      await fh.close();
+    }
+  }
+  return out;
+}
+function sign(domain: string, value: string, key: string): string {
+  if (!key) fail('unavailable');
+  return createHmac('sha256', key)
+    .update(domain + '\0' + value)
+    .digest('hex');
+}
+export function toolingFingerprint(b: ToolingBinding, inputs: ToolingInput[], key: string): string {
+  return sign(
+    'repo-tooling-fingerprint:v1',
+    JSON.stringify({
+      version: 1,
+      policy: 'repository-tooling/v1',
+      ownerId: b.ownerId,
+      repositoryId: b.repositoryId,
+      family: b.family,
+      cwdRel: b.cwdRel,
+      loaderContract: b.loaderContract,
+      inputs: inputs.map((i) =>
+        i.bytes === null
+          ? { path: i.path, state: 'absent' }
+          : { path: i.path, state: 'file', bytesBase64: i.bytes.toString('base64') },
+      ),
+    }),
+    key,
+  );
+}
+export function sameFingerprint(a: string, b: string): boolean {
+  return (
+    fingerprintSchema.safeParse(a).success &&
+    fingerprintSchema.safeParse(b).success &&
+    timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'))
+  );
+}
+const previewSchema = z
+  .object({
+    ownerId: z.uuid(),
+    repositoryId: z.uuid(),
+    family: familySchema,
+    cwdRel: logicalCwdSchema,
+    treeRel: z.string().refine((p) => p === '' || logicalCwdSchema.safeParse(p).success),
+    loaderContract: z.string().min(1).max(128),
+    fingerprint: fingerprintSchema,
+    generation: z.uuid().nullable(),
+    checkout: z.string().max(4096).optional(),
+    issued: z.number().int(),
+    expires: z.number().int(),
+  })
+  .strict();
+export type ToolingPreview = z.infer<typeof previewSchema>;
+export function issueToolingPreview(
+  claims: Omit<ToolingPreview, 'issued' | 'expires'>,
+  key: string,
+  now = Date.now,
+): string {
+  const issued = now();
+  const body = Buffer.from(
+    JSON.stringify(previewSchema.parse({ ...claims, issued, expires: issued + 600_000 })),
+  ).toString('base64url');
+  return body + '.' + sign('repo-tooling-preview:v1', body, key);
+}
+export function verifyToolingPreview(
+  token: string,
+  key: string,
+  now = Date.now,
+): ToolingPreview | null {
+  try {
+    if (token.length > 16_384) return null;
+    const [body, mac, extra] = token.split('.');
+    if (
+      !body ||
+      !mac ||
+      extra !== undefined ||
+      !sameFingerprint(mac, sign('repo-tooling-preview:v1', body, key))
+    )
+      return null;
+    const parsed = previewSchema.safeParse(
+      JSON.parse(Buffer.from(body, 'base64url').toString('utf8')),
+    );
+    if (
+      !parsed.success ||
+      parsed.data.issued > now() ||
+      parsed.data.expires <= now() ||
+      parsed.data.expires - parsed.data.issued !== 600_000
+    )
+      return null;
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+export function isReservedToolingEnv(name: string): boolean {
+  const n = name.toUpperCase();
+  return (
+    !/^[A-Z_][A-Z0-9_]*$/.test(n) ||
+    [
+      '__PROTO__',
+      'CONSTRUCTOR',
+      'PROTOTYPE',
+      'HOME',
+      'PATH',
+      'TMPDIR',
+      'BASH_ENV',
+      'ENV',
+      'HTTP_PROXY',
+      'HTTPS_PROXY',
+      'NO_PROXY',
+      'ALL_PROXY',
+      'CURL_CA_BUNDLE',
+      'REQUESTS_CA_BUNDLE',
+    ].includes(n) ||
+    /^(XDG_|NODE_|LD_|ANTHROPIC_|GEMINI_|GOOGLE_|OPENAI_|NPM_CONFIG_|PIP_|GIT_|SSL_CERT_|OTEL_|HAIVE_|CLAUDE_|CODEX_)/.test(
+      n,
+    ) ||
+    /(_API_KEY|_TOKEN|_SECRET)$/.test(n) ||
+    n.includes('_TELEMETRY_')
+  );
+}
+type Hook = {
+  type: 'command' | 'prompt' | 'agent';
+  command?: string;
+  prompt?: string;
+  timeout?: number;
+  async?: boolean;
+  model?: string;
+  statusMessage?: string;
+  once?: boolean;
+};
+type HookGroup = { matcher?: string; hooks: Hook[] };
+export type ClaudeProjection = {
+  hooks?: Record<string, HookGroup[]>;
+  env?: Record<string, string>;
+  permissions?: { allow?: string[]; ask?: string[]; deny?: string[] };
+};
+const commandHook = z
+  .object({
+    type: z.literal('command'),
+    command: z.string(),
+    timeout: z.number().positive().optional(),
+    async: z.boolean().optional(),
+    statusMessage: z.string().optional(),
+    once: z.boolean().optional(),
+  })
+  .strict();
+const promptHook = z
+  .object({
+    type: z.enum(['prompt', 'agent']),
+    prompt: z.string(),
+    timeout: z.number().positive().optional(),
+    model: z.string().optional(),
+    statusMessage: z.string().optional(),
+    once: z.boolean().optional(),
+  })
+  .strict();
+const hookGroup = z
+  .object({ matcher: z.string().optional(), hooks: z.array(z.union([commandHook, promptHook])) })
+  .strict();
+const events = new Set([
+  'SessionStart',
+  'SessionEnd',
+  'PreToolUse',
+  'PostToolUse',
+  'PostToolUseFailure',
+  'PermissionRequest',
+  'Notification',
+  'UserPromptSubmit',
+  'Stop',
+  'SubagentStart',
+  'SubagentStop',
+  'PreCompact',
+  'TeammateIdle',
+  'TaskCompleted',
+  'InstructionsLoaded',
+  'ConfigChange',
+  'WorktreeCreate',
+  'WorktreeRemove',
+  'Elicitation',
+  'ElicitationResult',
+]);
+function object(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+export function parseClaudeSettings(
+  inputs: ToolingInput[],
+  overrides: Partial<ToolingLimits> = {},
+): ClaudeProjection {
+  const limits = { ...TOOLING_LIMITS, ...overrides };
+  const bytes = inputs[0]?.bytes;
+  if (!bytes) return {};
+  const text = decodeUtf8Strict(bytes);
+  if (text === null) fail('malformed');
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    fail('malformed');
+  }
+  if (!object(raw)) fail('malformed');
+  const stack: Array<[unknown, number]> = [[raw, 0]];
+  while (stack.length) {
+    const [v, d] = stack.pop()!;
+    if (d > limits.depth) fail('bounds');
+    if (v && typeof v === 'object')
+      for (const child of Object.values(v)) stack.push([child, d + 1]);
+  }
+  const out: ClaudeProjection = {};
+  let entries = 0;
+  let hooks = 0;
+  if (Object.hasOwn(raw, 'hooks')) {
+    if (!object(raw.hooks)) fail('malformed');
+    const projected: Record<string, HookGroup[]> = Object.create(null);
+    for (const [event, value] of Object.entries(raw.hooks)) {
+      if (!events.has(event)) fail('malformed');
+      const parsed = z.array(hookGroup).safeParse(value);
+      if (!parsed.success) fail('malformed');
+      hooks += parsed.data.length + parsed.data.reduce((n, g) => n + g.hooks.length, 0);
+      if (hooks > limits.hooks) fail('bounds');
+      const groups = parsed.data
+        .map((g) => ({
+          ...g,
+          hooks: g.hooks.filter(
+            (h) =>
+              !(
+                event === 'PreToolUse' &&
+                g.matcher === 'Bash' &&
+                Object.keys(g).every((k) => k === 'matcher' || k === 'hooks') &&
+                h.type === 'command' &&
+                h.command === RTK_HOOK_CLAUDE_COMMAND &&
+                Object.keys(h).length === 2
+              ),
+          ),
+        }))
+        .filter((g) => g.hooks.length > 0);
+      if (groups.length) projected[event] = groups;
+    }
+    if (Object.keys(projected).length) out.hooks = projected;
+  }
+  if (Object.hasOwn(raw, 'env')) {
+    if (!object(raw.env)) fail('malformed');
+    const env: Record<string, string> = Object.create(null);
+    for (const [name, value] of Object.entries(raw.env)) {
+      if (++entries > limits.entries) fail('bounds');
+      if (typeof value !== 'string') fail('malformed');
+      env[name] = value;
+    }
+    out.env = env;
+  }
+  if (Object.hasOwn(raw, 'permissions')) {
+    if (!object(raw.permissions)) fail('malformed');
+    out.permissions = {};
+    for (const name of ['allow', 'ask', 'deny'] as const)
+      if (Object.hasOwn(raw.permissions, name)) {
+        const parsed = z.array(z.string()).safeParse(raw.permissions[name]);
+        if (!parsed.success) fail('malformed');
+        entries += parsed.data.length;
+        if (entries > limits.entries) fail('bounds');
+        out.permissions[name] = parsed.data;
+      }
+  }
+  return out;
+}
+export function projectClaudeSettings(
+  inputs: ToolingInput[],
+  finalEnv: Record<string, string>,
+  managed: ClaudeProjection,
+  limits: Partial<ToolingLimits> = {},
+): ClaudeProjection {
+  const captured = parseClaudeSettings(inputs, limits);
+  const out: ClaudeProjection = {};
+  const hooks: Record<string, HookGroup[]> = Object.create(null);
+  for (const source of [captured.hooks, managed.hooks])
+    for (const [event, groups] of Object.entries(source ?? {}))
+      hooks[event] = [...(hooks[event] ?? []), ...groups];
+  if (Object.keys(hooks).length) out.hooks = hooks;
+  const names = new Set(Object.keys(finalEnv).map((n) => n.toUpperCase()));
+  const env = Object.fromEntries(
+    Object.entries(captured.env ?? {}).filter(
+      ([n]) => !isReservedToolingEnv(n) && !names.has(n.toUpperCase()),
+    ),
+  );
+  if (Object.keys(env).length) out.env = env;
+  if (captured.permissions || managed.permissions) {
+    out.permissions = {};
+    for (const name of ['allow', 'ask', 'deny'] as const) {
+      const values = [
+        ...(captured.permissions?.[name] ?? []),
+        ...(managed.permissions?.[name] ?? []),
+      ];
+      if (values.length) out.permissions[name] = [...new Set(values)];
+    }
+  }
+  return out;
+}
+
+export const toolingDecisionSchema = z.discriminatedUnion('action', [
+  z
+    .object({
+      action: z.literal('approve'),
+      previewToken: z.string().max(16_384),
+      acknowledge: z.literal(true),
+      revealToken: z.string().max(64).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('revoke'),
+      family: familySchema,
+      cwdRel: logicalCwdSchema,
+      loaderContract: z.string().min(1).max(128),
+      expectedGeneration: z.uuid().nullable(),
+    })
+    .strict(),
+]);
+
+export type ToolingRepository = Pick<
+  typeof schema.repositories.$inferSelect,
+  | 'status'
+  | 'storagePath'
+  | 'localPath'
+  | 'onboardingResetAt'
+  | 'checkoutAsideJobId'
+  | 'rootClaimedAt'
+  | 'rootClaimOwner'
+>;
+export function toolingCheckoutFacts(repo: ToolingRepository): string {
+  return JSON.stringify([
+    repo.status,
+    repo.storagePath,
+    repo.localPath,
+    repo.onboardingResetAt,
+    repo.checkoutAsideJobId,
+    repo.rootClaimedAt,
+    repo.rootClaimOwner,
+  ]);
+}
+export class ToolingDecisionConflict extends Error {
+  constructor() {
+    super('Configuration changed; review again.');
+  }
+}
+export class ToolingGrantLimitError extends Error {
+  constructor(readonly maxGrants: number) {
+    super(
+      `At most ${maxGrants} tooling grants are allowed; revoke an existing grant before approving another.`,
+    );
+    this.name = 'ToolingGrantLimitError';
+  }
+}
+/** No filesystem work in this transaction. Generation is replaced even on an already-empty revoke. */
+export async function commitToolingDecision(
+  db: Database,
+  decision: {
+    action: 'approve' | 'revoke';
+    ownerId: string;
+    repositoryId: string;
+    family: 'claude' | 'gemini';
+    cwdRel: string;
+    loaderContract: string;
+    expectedGeneration: string | null;
+    fingerprint?: string;
+    checkout?: string;
+    sourceKind?: 'root' | 'worktree';
+    inputCount?: number;
+  },
+  options: { maxGrants?: number } = {},
+) {
+  let event: AuditEvent | undefined;
+  const result = await db.transaction(async (tx) => {
+    const [repo] = await boundedLockWait(
+      tx,
+      () =>
+        tx
+          .select()
+          .from(schema.repositories)
+          .where(
+            and(
+              eq(schema.repositories.id, decision.repositoryId),
+              eq(schema.repositories.userId, decision.ownerId),
+            ),
+          )
+          .for('no key update'),
+      250,
+    );
+    if (!repo) throw new ToolingDecisionConflict();
+    const parsed = projectToolingConsentSchema.safeParse(repo.projectToolingConsent);
+    const current = parsed.success ? parsed.data : null;
+    if (
+      (current?.generation ?? null) !== decision.expectedGeneration ||
+      (decision.checkout !== undefined && toolingCheckoutFacts(repo) !== decision.checkout)
+    )
+      throw new ToolingDecisionConflict();
+    const same = (g: ProjectToolingConsent['grants'][number]) =>
+      g.family === decision.family &&
+      g.cwdRel === decision.cwdRel &&
+      g.loaderContract === decision.loaderContract;
+    const old = current?.grants.find(same);
+    const grants = (current?.grants ?? []).filter((g) => !same(g));
+    if (decision.action === 'approve')
+      grants.push({
+        family: decision.family,
+        cwdRel: decision.cwdRel,
+        loaderContract: decision.loaderContract,
+        fingerprint: fingerprintSchema.parse(decision.fingerprint),
+        acceptedBy: decision.ownerId,
+        acceptedAt: new Date().toISOString(),
+      });
+    if (grants.length > (options.maxGrants ?? 32))
+      throw new ToolingGrantLimitError(options.maxGrants ?? 32);
+    const next = projectToolingConsentSchema.parse({
+      version: 1,
+      generation: randomUUID(),
+      grants,
+    });
+    await tx
+      .update(schema.repositories)
+      .set({ projectToolingConsent: next })
+      .where(eq(schema.repositories.id, decision.repositoryId));
+    event = {
+      actorUserId: decision.ownerId,
+      action: `repository.tooling.${decision.action}`,
+      targetType: 'repository',
+      targetId: decision.repositoryId,
+      metadata: {
+        family: decision.family,
+        contract: decision.loaderContract,
+        oldFingerprint: old?.fingerprint ?? null,
+        newFingerprint: decision.action === 'approve' ? decision.fingerprint : null,
+        generation: next.generation,
+        decision: decision.action,
+        sourceKind: decision.sourceKind ?? 'root',
+        inputCount: decision.inputCount ?? 0,
+        grantCount: grants.length,
+      },
+    };
+    await insertAuditEvent(tx, event);
+    return { generation: next.generation };
+  });
+  if (event) logAuditEvent(event);
+  return result;
+}
+/** Content-sized CommonMark fence; repository text cannot become prose, links or images. */
+export function toolingCode(text: string): string {
+  const fence = '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+  return `${fence}\n${text}\n${fence}`;
+}
+/** Each string is scanned alone: an unfinished key in one hook cannot hide its neighbors. */
+function hookPreview(inputs: ToolingInput[], reveal: boolean) {
+  const hooks = parseClaudeSettings(inputs).hooks ?? {};
+  let withheld = false;
+  const visible = (text: string) => {
+    const redacted = redactCredentialText(text);
+    withheld ||= redacted !== text;
+    return reveal ? text : redacted;
+  };
+  const structure: string[] = [];
+  const displayed = Object.fromEntries(
+    Object.entries(hooks).map(([event, groups]) => [
+      event,
+      groups.map((group) => ({
+        ...group,
+        ...(group.matcher === undefined ? {} : { matcher: visible(group.matcher) }),
+        hooks: group.hooks.map((hook) => {
+          const command = hook.command ?? hook.prompt ?? '';
+          structure.push(
+            JSON.stringify({
+              event,
+              matcher: group.matcher === undefined ? null : visible(group.matcher),
+              type: hook.type,
+              commandLength: command.length,
+              commandHash: createHash('sha256').update(command).digest('hex').slice(0, 12),
+            }),
+          );
+          return Object.fromEntries(
+            Object.entries(hook).map(([name, value]) => [
+              name,
+              typeof value === 'string' ? visible(value) : value,
+            ]),
+          );
+        }),
+      })),
+    ]),
+  );
+  return { withheld, text: [...structure, JSON.stringify(displayed, null, 2)].join('\n') };
+}
+export function toolingHookText(inputs: ToolingInput[], reveal = false): string {
+  return toolingCode(hookPreview(inputs, reveal).text);
+}
+/** Scan each entry alone so unfinished credential text cannot swallow another permission. */
+function permissionPreview(inputs: ToolingInput[], reveal: boolean) {
+  const permissions = parseClaudeSettings(inputs).permissions ?? {};
+  let withheld = false;
+  const structure: string[] = [];
+  const displayed = Object.fromEntries(
+    Object.entries(permissions).map(([list, entries]) => [
+      list,
+      entries.map((entry, index) => {
+        const redacted = redactCredentialText(entry);
+        withheld ||= redacted !== entry;
+        structure.push(
+          JSON.stringify({
+            list,
+            index,
+            entryLength: entry.length,
+            entryHash: createHash('sha256').update(entry).digest('hex').slice(0, 12),
+          }),
+        );
+        return reveal ? entry : redacted;
+      }),
+    ]),
+  );
+  return { withheld, text: [...structure, JSON.stringify(displayed, null, 2)].join('\n') };
+}
+/** Full revealable projection text; environment values are never disclosed. */
+export function toolingRestorableText(inputs: ToolingInput[], reveal = false): string {
+  return (
+    '### Hooks\n\n' +
+    toolingHookText(inputs, reveal) +
+    '\n\n### Permissions\n\n' +
+    toolingCode(permissionPreview(inputs, reveal).text)
+  );
+}
+export function toolingPreviewWithheld(inputs: ToolingInput[]): boolean {
+  return hookPreview(inputs, false).withheld || permissionPreview(inputs, false).withheld;
+}
+/** Stateless receipt issued only by the owner-only reveal route, bound to the exact signed preview. */
+export function toolingRevealReceipt(previewToken: string, key: string): string {
+  return sign('repo-tooling-reveal:v1', previewToken, key);
+}
+export function toolingPreviewForm(
+  binding: ToolingBinding,
+  inputs: ToolingInput[],
+  fingerprint: string | null,
+  capturedAt: string,
+): FormSchema {
+  const projection = parseClaudeSettings(inputs);
+  const envText =
+    Object.keys(projection.env ?? {})
+      .map(
+        (name) =>
+          `${name}: ${isReservedToolingEnv(name) ? 'inactive (reserved)' : 'eligible only when final launch env does not set this name'}`,
+      )
+      .join('\n') || 'No environment entries.';
+  return {
+    title: 'Review repository tooling',
+    submitLabel: 'Approve',
+    description:
+      'Claude family: claude-code, zai, ollama, muse and openrouter. Approval covers this logical cwd only, including identical task worktrees.',
+    infoSections: [
+      {
+        title: 'Captured context',
+        body: toolingCode(
+          JSON.stringify(
+            {
+              cwdRel: binding.cwdRel,
+              capturedAt,
+              fingerprint: fingerprint?.slice(0, 12),
+              loaderContract: binding.loaderContract,
+            },
+            null,
+            2,
+          ),
+        ),
+        defaultOpen: true,
+      },
+      {
+        title: 'Sources',
+        body: toolingCode(
+          inputs
+            .map((i) => `${i.path}: ${i.bytes === null ? 'absent' : 'present, selected'}`)
+            .join('\n'),
+        ),
+        defaultOpen: true,
+      },
+      {
+        title: 'Hooks (recognized credential literals redacted)',
+        body:
+          toolingHookText(inputs) +
+          (toolingPreviewWithheld(inputs)
+            ? '\nApprove is disabled until you reveal the withheld text for this preview. '
+            : '\n') +
+          'Redaction is incomplete by nature. Reveal hooks and permissions only if needed. The exact managed RTK entry is excluded; live RTK policy still applies.',
+        defaultOpen: true,
+      },
+      { title: 'Environment key names only', body: toolingCode(envText) },
+      {
+        title: 'Permissions',
+        body:
+          toolingCode(permissionPreview(inputs, false).text) +
+          '\nManaged denies:\n' +
+          toolingCode(
+            managedClaudeSettingsDenies(posix.join('/haive/workdir', binding.cwdRel)).join('\n'),
+          ) +
+          '\nHaive retains Write/Edit/MultiEdit/NotebookEdit denies for project and local settings at every depth. Allows add no sandbox and remove no Haive policy.',
+      },
+      {
+        title: 'What stays inactive',
+        body: 'Local and parent settings, ordinary dotenv files, all unsupported settings (including MCP approvals, plugins, model and loader controls), reserved environment families and any env name already set by the final launch remain inactive. No Claude endpoint is restored. A hidden value change changes the whole configuration fingerprint.\n\nHook scripts and dependencies are not fingerprinted. Skill, agent, command and plugin hooks, MCP tool descriptions and arbitrary repository code are unchanged. The existing stat-then-bind mask window remains. Committed and plan snapshots stay protected.\n\nRevoke affects future managed processes; current processes keep their payload. Protection switches remain administrator controlled. A binary upgrade alone does not invalidate this named loader contract.',
+      },
+    ],
+    fields: [
+      {
+        id: 'acknowledge',
+        type: 'checkbox',
+        label:
+          'I understand that these repository hooks run with the task’s credentials, including startup hooks on tool-disabled calls. Changed bytes run protected until reviewed again.',
+        required: true,
+        default: false,
+      },
+    ],
+  };
+}
+
+export function managedClaudeSettingsDenies(cwd: string): string[] {
+  return ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].flatMap((tool) =>
+    ['settings.json', 'settings.local.json'].flatMap((file) =>
+      [
+        `.claude/${file}`,
+        `./.claude/${file}`,
+        `**/.claude/${file}`,
+        `./**/.claude/${file}`,
+        `/${posix.join(cwd, '.claude', file)}`,
+        `//**/.claude/${file}`,
+      ].map((path) => `${tool}(${path})`),
+    ),
+  );
+}

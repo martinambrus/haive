@@ -56,7 +56,8 @@ export async function probeProjectSettings(
     ? splitRepoSubpath(WORKER_REPO_STORAGE_ROOT, repoMount.subpath)
     : (() => {
         const { anchor, prefix } = workspaceAnchor(workerRoot);
-        return { anchor, rel: prefix };
+        // Consent capture and event locators require canonical relative paths.
+        return { anchor, rel: prefix.replace(/\/$/, '') };
       })();
   // A missing root is not evidence that the mounted repository has no settings.
   const rootEntry = await lstatNoFollow(root.anchor, root.rel, { strict: true });
@@ -76,5 +77,5 @@ export async function probeProjectSettings(
       throw refuse(entry.kind === 'symlink' ? 'link' : 'non-regular settings entry');
     if (entry) entries.push({ containerPath: posix.join(cwd, path), content: '' });
   }
-  return { rtkEnabled, files: entries };
+  return { rtkEnabled, files: entries, root, cwdRel: cwdRel || '.', task };
 }

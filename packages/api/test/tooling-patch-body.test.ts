@@ -318,3 +318,17 @@ it('persists normalized exact claim hotspot paths in the repository settings', a
   expect(response.status).toBe(200);
   expect(fake.rows(schema.repositories)[0]!.claimHotspots).toEqual(['src/generated.ts']);
 });
+
+it('generic tooling Save cannot grant repository tooling consent', async () => {
+  const fake = setup();
+  await patch(
+    JSON.stringify({
+      projectToolingConsent: {
+        version: 1,
+        generation: (await import('node:crypto')).randomUUID(),
+        grants: [],
+      },
+    }),
+  );
+  expect(fake.rows(schema.repositories)[0]!.projectToolingConsent).toBeNull();
+});

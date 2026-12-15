@@ -1,0 +1,236 @@
+'use client';
+import { useEffect, useRef, useState } from 'react';
+import type { FormSchema } from '@haive/shared';
+import { api } from '@/lib/api-client';
+import { Button, Card, FormError } from '@/components/ui';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/dialog';
+import { FormRenderer } from '@/components/form-renderer';
+import { MarkdownView } from '@/components/markdown/markdown-view';
+
+type Preview = {
+  state: string;
+  reason?: string;
+  family: 'claude';
+  cwdRel: string;
+  loaderContract: string;
+  generation: string | null;
+  hasGrant: boolean;
+  previewToken: string | null;
+  form?: FormSchema;
+  withheld?: boolean;
+};
+type Review = {
+  request: object;
+  locator?: string;
+  preview?: Preview;
+  error?: string;
+  busy?: boolean;
+  stale?: boolean;
+  reveal?: string;
+  revealToken?: string;
+};
+const notice = (p: Preview) =>
+  p.state === 'applied'
+    ? 'The current root Claude tooling configuration is approved. Every managed process checks its bytes again.'
+    : p.state === 'unprotected'
+      ? 'Claude project settings protection is disabled by the administrator. This is unprotected native configuration loading.'
+      : p.state === 'unavailable'
+        ? 'The current root configuration cannot be reviewed completely. Managed calls remain protected.'
+        : 'Repository Claude tooling is inactive for the current root configuration. Review it to enable the supported subset.';
+export function RepositoryToolingConsent({ repositoryId }: { repositoryId: string }) {
+  const [root, setRoot] = useState<Preview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [review, setReview] = useState<Review | null>(null);
+  const [context, setContext] = useState('root');
+  const request = useRef<object | null>(null);
+  const rootRequest = useRef<object | null>(null);
+  const activeRepository = useRef<string | null>(null);
+  const base = `/repositories/${repositoryId}/tooling-consent`;
+  async function refresh() {
+    const id = {};
+    rootRequest.current = id;
+    try {
+      const p = await api.get<Preview>(`${base}?family=claude&context=root`);
+      if (rootRequest.current === id) {
+        setRoot(p);
+        setError(null);
+      }
+    } catch (e) {
+      if (rootRequest.current === id) {
+        setRoot(null);
+        setError(e instanceof Error ? e.message : 'Configuration unavailable');
+      }
+    }
+  }
+  useEffect(() => {
+    activeRepository.current = base;
+    setRoot(null);
+    setReview(null);
+    setError(null);
+    request.current = null;
+    setContext(new URLSearchParams(window.location.search).get('toolingContext') ?? 'root');
+    void refresh();
+    return () => {
+      request.current = null;
+      rootRequest.current = null;
+      activeRepository.current = null;
+    };
+    // The endpoint changes only with the repository; request identities fence late replies.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repositoryId]);
+  function close() {
+    request.current = null;
+    setReview(null);
+  }
+  async function open(locator = context) {
+    const id = {};
+    request.current = id;
+    setReview({ request: id, locator });
+    try {
+      const preview = await api.get<Preview>(
+        `${base}?family=claude&context=${encodeURIComponent(locator)}`,
+      );
+      if (request.current === id) setReview({ request: id, preview, locator });
+    } catch (e) {
+      if (request.current === id)
+        setReview({
+          request: id,
+          locator,
+          error: e instanceof Error ? e.message : 'Review unavailable',
+        });
+    }
+  }
+  async function decide(action: 'approve' | 'revoke', p: Preview, r: Review | null) {
+    if (r) setReview({ ...r, busy: true, error: undefined });
+    try {
+      await api.post(
+        base,
+        action === 'approve'
+          ? {
+              action,
+              previewToken: p.previewToken,
+              acknowledge: true,
+              ...(r?.revealToken ? { revealToken: r.revealToken } : {}),
+            }
+          : {
+              action,
+              family: 'claude',
+              cwdRel: p.cwdRel,
+              loaderContract: p.loaderContract,
+              expectedGeneration: p.generation,
+            },
+      );
+      if (activeRepository.current !== base) return;
+      if (r && request.current === r.request) close();
+      await refresh();
+    } catch (e) {
+      if (activeRepository.current !== base) return;
+      const message = e instanceof Error ? e.message : 'Configuration changed; review again.';
+      if (r && request.current === r.request)
+        setReview({ ...r, busy: false, stale: true, reveal: undefined, error: message });
+      else if (!r) {
+        await refresh();
+        setError(message);
+      }
+    }
+  }
+  async function reveal(r: Review) {
+    if (!r.preview?.previewToken) return;
+    setReview({ ...r, busy: true });
+    try {
+      const result = await api.get<{ markdown: string; revealToken?: string }>(
+        `${base}/hooks?previewToken=${encodeURIComponent(r.preview.previewToken)}`,
+      );
+      if (request.current === r.request)
+        setReview({ ...r, busy: false, reveal: result.markdown, revealToken: result.revealToken });
+    } catch (e) {
+      if (request.current === r.request)
+        setReview({
+          ...r,
+          busy: false,
+          stale: true,
+          error: e instanceof Error ? e.message : 'Review changed',
+        });
+    }
+  }
+  return (
+    <Card className="border-amber-500/40 bg-amber-950/20">
+      <h2 className="text-lg font-semibold text-amber-200">Repository tooling consent</h2>
+      <MarkdownView body={root ? notice(root) : 'Checking the current root configuration…'} />
+      <FormError message={error} />
+      <div className="mt-3 flex gap-2">
+        <Button disabled={!root} onClick={() => void open('root')}>
+          Review
+        </Button>
+        {context !== 'root' && <Button onClick={() => void open()}>Review task context</Button>}
+        {root?.hasGrant && (
+          <Button onClick={() => void decide('revoke', root, null)}>Revoke root approval</Button>
+        )}
+        {!root && <Button onClick={() => void refresh()}>Refresh status</Button>}
+      </div>
+      <Dialog
+        open={review !== null}
+        onOpenChange={(value) => {
+          if (!value) close();
+        }}
+      >
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Review repository tooling</DialogTitle>
+          </DialogHeader>
+          <Button onClick={close}>Close review</Button>
+          <FormError message={review?.error ?? null} />
+          {review?.preview?.form && (
+            <FormRenderer
+              schema={review.preview.form}
+              submitting={review.busy}
+              submitDisabled={
+                review.stale ||
+                !review.preview.previewToken ||
+                (review.preview.withheld && !review.revealToken)
+              }
+              onSubmit={(values) => {
+                if (
+                  values.acknowledge === true &&
+                  review.preview?.previewToken &&
+                  !review.stale &&
+                  (!review.preview.withheld || review.revealToken)
+                )
+                  return decide('approve', review.preview, review);
+              }}
+            />
+          )}
+          {review?.preview && (
+            <>
+              {review.preview.reason && <MarkdownView body={review.preview.reason} />}
+              <MarkdownView body="Revoke affects future managed processes; current processes are unaffected. Environment values are never revealed." />
+              <div className="flex gap-2">
+                <Button
+                  disabled={review.busy || review.stale || !review.preview.previewToken}
+                  onClick={() => void reveal(review)}
+                >
+                  Reveal hooks and permissions
+                </Button>
+                {review.preview.hasGrant && (
+                  <Button
+                    disabled={review.busy}
+                    onClick={() => void decide('revoke', review.preview!, review)}
+                  >
+                    Revoke
+                  </Button>
+                )}
+                {review.stale && (
+                  <Button onClick={() => void open(review.locator ?? 'root')}>Review again</Button>
+                )}
+              </div>
+              {review.reveal && <MarkdownView body={review.reveal} />}
+            </>
+          )}
+          {review && !review.preview && !review.error && (
+            <MarkdownView body="Reading configuration…" />
+          )}
+        </DialogContent>
+      </Dialog>
+    </Card>
+  );
+}

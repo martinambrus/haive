@@ -54,7 +54,7 @@ import {
   type CodexAppServerSession,
 } from '../../cli-executor/codex-app-server.js';
 import { codexExecFallbackSpec } from '../../cli-adapters/codex.js';
-import { runInSandbox } from '../../sandbox/sandbox-runner.js';
+import { runInSandbox, finalSandboxEnvironmentNames } from '../../sandbox/sandbox-runner.js';
 import { createUnlessSuperseded } from '../../sandbox/cli-sandbox-fence.js';
 import { getDb } from '../../db.js';
 import {
@@ -1742,6 +1742,15 @@ export function createSandboxSpawner(
       isClaudeFamilySpec(spec),
       mcpExtraArgs.length > 0 ? [...spec.args, ...mcpExtraArgs] : spec.args,
       executionImage,
+      {
+        finalEnv: finalSandboxEnvironmentNames({
+          ...NPM_CACHE_ENV,
+          ...(appReach?.env ?? {}),
+          ...spec.env,
+        }),
+        invocationId,
+        snapshot: Boolean(spec.planSnapshot),
+      },
     );
     const geminiPolicy = await protectGeminiProjectSettings(
       getDb,
@@ -1753,6 +1762,7 @@ export function createSandboxSpawner(
       authMounts,
       invocationId,
     );
+    if (policy.image) runnerOptions.image = policy.image;
     const finalArgs = policy.args;
     await onPreparedSpec?.({ ...spec, args: finalArgs, env: geminiPolicy.env });
     const forward = appReach?.loopbackForward

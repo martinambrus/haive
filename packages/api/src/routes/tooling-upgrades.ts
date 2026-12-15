@@ -1,3 +1,4 @@
+import { projectToolingRoutes } from './project-tooling-consent.js';
 import { claimHotspotsSchema } from '@haive/shared/task-claim-paths';
 import { isDeepStrictEqual } from 'node:util';
 import { UserPostgresDsnError } from '@haive/shared/egress';
@@ -63,6 +64,7 @@ import { HttpError, type AppEnv } from '../context.js';
 
 export const toolingUpgradeRoutes = new Hono<AppEnv>();
 toolingUpgradeRoutes.use('*', requireAuth);
+toolingUpgradeRoutes.route('/', projectToolingRoutes);
 
 /** Display and observed-set mutation share canonical recorded membership. The raw column still
  * controls admission: historical names alone never materialize a portable render context. */
