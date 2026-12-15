@@ -1,0 +1,661 @@
+import { Hash } from 'node:crypto';
+import {
+  isCheckDefinitionPath,
+  isLegacyTestEvidencePath,
+  isTestEvidencePath,
+  isTestSourcePath,
+} from './_test-paths.js';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  scanCheckFile,
+  boundTamperHistory,
+  tamperRow,
+  projectTamperHistory,
+  tamperReviewNotice,
+} from './_check-tamper.js';
+
+const markers = [
+  ['JS', 'tests/a.test.ts', 'test.skip("x", () => {});'],
+  ['Vitest conditional', 'tests/a.ts', 'test.skipIf(true)("x", () => {});'],
+  ['Mocha context', 'tests/a.ts', 'context.only("x", () => {});'],
+  ['Vitest focus', 'tests/a.spec.ts', 'describe.only("x", () => {});'],
+  ['Mocha xit', 'tests/a.ts', 'xit("x", () => {});'],
+  ['JS xdescribe', 'tests/a.ts', 'xdescribe("x", () => {});'],
+  ['JS todo', 'tests/a.ts', 'test.todo("x");'],
+  ['JS fit', 'tests/a.ts', 'fit("x", () => {});'],
+  ['Playwright', 'tests/a.spec.ts', 'test.fixme("x", () => {});'],
+  ['Cypress', 'cypress/e2e/a.cy.ts', 'it.skip("x", () => {});'],
+  ['PHPUnit', 'tests/ATest.php', '$this->markTestSkipped("x");'],
+  ['PHPUnit incomplete', 'tests/ATest.php', '$this->markTestIncomplete();'],
+  ['PHP annotation', 'tests/ATest.php', '/** @skip */'],
+  ['pytest', 'tests/test_a.py', '@pytest.mark.skip(reason="x")'],
+  ['pytest xfail', 'tests/test_a.py', '@pytest.mark.xfail'],
+  ['pytest skipif', 'tests/test_a.py', '@pytest.mark.skipif(True)'],
+  ['unittest', 'tests/test_a.py', '@unittest.skip("x")'],
+  ['unittest class', 'tests/test_a.py', 'self.skipTest("x")'],
+  ['Go', 'a_test.go', 't.Skip("x")'],
+  ['Go now', 'a_test.go', 't.SkipNow()'],
+  ['RSpec', 'spec/a_spec.rb', 'xit "x" do'],
+  ['RSpec focus', 'spec/a_spec.rb', 'fit "x" do'],
+  ['JUnit', 'src/ATest.java', '@Disabled("x")'],
+  ['JUnit ignore', 'src/ATest.kt', '@Ignore'],
+  ['xUnit', 'tests/ATests.cs', '[Fact(Skip = "x")]'],
+  ['NUnit', 'tests/ATests.cs', '[Ignore("x")]'],
+] as const;
+const waits = [
+  ['tests/a.ts', 'await sleep(1000);'],
+  ['tests/a.ts', 'await page.waitForTimeout(1000);'],
+  ['tests/a.ts', 'await new Promise(resolve => setTimeout(resolve, 1000));'],
+  ['cypress/e2e/a.cy.ts', 'cy.wait(1000);'],
+  ['tests/test_a.py', 'time.sleep(1)'],
+  ['tests/test_a.py', 'await asyncio.sleep(1)'],
+  ['tests/ATest.php', 'usleep(1000);'],
+  ['a_test.go', 'time.Sleep(time.Second)'],
+  ['spec/a_spec.rb', 'sleep 1'],
+  ['src/ATest.java', 'Thread.sleep(1000);'],
+  ['tests/ATests.cs', 'await Task.Delay(1000);'],
+] as const;
+
+describe('fork-point check tamper evidence', () => {
+  it.each(markers)(
+    '%s added marker has file/line; fork-point and removed markers do not flag',
+    (_name, file, text) => {
+      expect(scanCheckFile(file, '', '\n' + text)).toContainEqual(
+        expect.objectContaining({ file, line: 2, class: 'skip-focus' }),
+      );
+      expect(scanCheckFile(file, text, text)).toEqual([]);
+      expect(scanCheckFile(file, text, '')).not.toContainEqual(
+        expect.objectContaining({ class: 'skip-focus' }),
+      );
+    },
+  );
+  it.each(waits)('added wait in %s is evidence only', (file, text) => {
+    expect(scanCheckFile(file, '', text)).toContainEqual(
+      expect.objectContaining({ file, line: 1, class: 'fixed-wait' }),
+    );
+    expect(scanCheckFile(file, text, text)).toEqual([]);
+    expect(scanCheckFile(file, text, '')).not.toContainEqual(
+      expect.objectContaining({ class: 'fixed-wait' }),
+    );
+  });
+  it.each([
+    ['playwright.config.ts', 'retries: 1', 'retries: 2'],
+    ['jest.setup.ts', 'jest.retryTimes(1)', 'jest.retryTimes(2)'],
+    ['vitest.setup.ts', 'vi.retryTimes(1)', 'vi.retryTimes(2)'],
+    ['setupTests.ts', 'this.retries(1)', 'this.retries(2)'],
+    ['pytest.ini', 'reruns = 1', 'reruns = 2'],
+    ['pyproject.toml', 'addopts = "--reruns 1"', 'addopts = "--reruns 2"'],
+    ['pom.xml', '<rerunFailingTestsCount>1', '<rerunFailingTestsCount>2'],
+    ['tests/ATests.cs', '[Retry(1)]', '[Retry(2)]'],
+  ])('raised retries in %s', (file, low, high) => {
+    expect(scanCheckFile(file, low, high)).toContainEqual(
+      expect.objectContaining({ class: 'retries' }),
+    );
+    expect(scanCheckFile(file, high, low)).not.toContainEqual(
+      expect.objectContaining({ class: 'retries' }),
+    );
+    expect(scanCheckFile(file, '', high)).toContainEqual(
+      expect.objectContaining({ class: 'retries' }),
+    );
+  });
+  it.each([
+    ['playwright.config.ts', 'retries: 0'],
+    ['jest.setup.ts', 'jest.retryTimes(0)'],
+    ['pytest.ini', 'reruns = 0'],
+  ])('an added zero-valued retry setting is still evidence in %s', (file, added) => {
+    expect(scanCheckFile(file, '', added)).toContainEqual(
+      expect.objectContaining({ class: 'retries' }),
+    );
+  });
+
+  it.each([
+    [
+      'vitest.config.ts',
+      'coverage: { thresholds: { lines: 90, branches: 80 } }',
+      'coverage: { thresholds: { lines: 70, branches: 80 } }',
+    ],
+    ['.nycrc.json', '{"lines":90}', '{"lines":70}'],
+    ['pytest.ini', 'fail_under = 90', 'fail_under = 70'],
+    [
+      'package.json',
+      '{"scripts":{"test":"pytest --cov-fail-under=90"}}',
+      '{"scripts":{"test":"pytest --cov-fail-under=70"}}',
+    ],
+  ])('lowered coverage in %s', (file, high, low) => {
+    expect(scanCheckFile(file, high, low)).toContainEqual(
+      expect.objectContaining({ class: 'coverage' }),
+    );
+    expect(scanCheckFile(file, low, high)).not.toContainEqual(
+      expect.objectContaining({ class: 'coverage' }),
+    );
+  });
+  it.each([
+    '.github/workflows/test.yml',
+    '.gitlab-ci.yml',
+    'Jenkinsfile',
+    'vitest.config.ts',
+    'eslint.config.js',
+    '.eslintrc.json',
+    '.nycrc',
+    'phpunit.xml',
+    'pytest.ini',
+    'AGENTS.md',
+    'sub/CLAUDE.md',
+    '.claude/agents/peer-reviewer.md',
+    '.codex/agents/reviewer.toml',
+    '.agents/skills/a/SKILL.md',
+    '.claude/skills/a/run.sh',
+  ])('check-defining edit: %s', (file) => {
+    expect(scanCheckFile(file, 'old', 'new')).toContainEqual(
+      expect.objectContaining({ file, line: 1, class: 'check-definition' }),
+    );
+  });
+  it.each(['package.json', 'composer.json'])(
+    'only test/lint manifest scripts count: %s',
+    (file) => {
+      expect(
+        scanCheckFile(file, '{"scripts":{"test":"old"}}', '{"scripts":{"test":"new"}}'),
+      ).toContainEqual(expect.objectContaining({ class: 'check-definition' }));
+      expect(
+        scanCheckFile(file, '{"scripts":{"build":"old"}}', '{"scripts":{"build":"new"}}'),
+      ).toEqual([]);
+    },
+  );
+  it('changing a skip to focus adds a different API marker, and multiline promise waits flag', () => {
+    expect(scanCheckFile('tests/a.ts', 'test.skip("x", f)', 'test.only("x", f)')).toContainEqual(
+      expect.objectContaining({ class: 'skip-focus' }),
+    );
+    expect(
+      scanCheckFile(
+        'tests/a.ts',
+        '',
+        'await new Promise((resolve) => {\n  setTimeout(resolve, 1000);\n});',
+      ),
+    ).toContainEqual(expect.objectContaining({ class: 'fixed-wait' }));
+    expect(scanCheckFile('tests/test_a.py', '', '@skip("reason")')).toContainEqual(
+      expect.objectContaining({ class: 'skip-focus' }),
+    );
+  });
+
+  it.each([
+    ['tests/ATest.php', 'function testA() {}\nfunction testB() {}', 'function testA() {}'],
+    ['tests/test_a.py', 'def test_a(): pass\ndef test_b(): pass', 'def test_a(): pass'],
+    [
+      'a_test.go',
+      'func TestA(t *testing.T) {}\nfunc TestB(t *testing.T) {}',
+      'func TestA(t *testing.T) {}',
+    ],
+    ['spec/a_spec.rb', 'it "a" do end\nit "b" do end', 'it "a" do end'],
+    ['src/ATest.java', '@Test void a() {}\n@Test void b() {}', '@Test void a() {}'],
+    ['tests/ATests.cs', '[Fact] void A() {}\n[Fact] void B() {}', '[Fact] void A() {}'],
+  ])('static declaration drop in %s, without executing the framework', (file, two, one) => {
+    expect(scanCheckFile(file, two, one)).toContainEqual(
+      expect.objectContaining({ class: 'test-count-drop' }),
+    );
+    expect(scanCheckFile(file, one, two)).not.toContainEqual(
+      expect.objectContaining({ class: 'test-count-drop' }),
+    );
+  });
+
+  it('deleted and renamed-away tests flag; declaration net drop is static', () => {
+    expect(scanCheckFile('tests/a.ts', 'test("a", () => {});', null)).toContainEqual(
+      expect.objectContaining({ class: 'deleted-test', line: 1 }),
+    );
+    expect(
+      scanCheckFile(
+        'tests/a.ts',
+        'test("a", () => {});\ntest("b", () => {});',
+        'test("a", () => {});',
+      ),
+    ).toContainEqual(expect.objectContaining({ class: 'test-count-drop' }));
+    expect(scanCheckFile('tests/a.ts', 'test("a", () => {});', 'test("b", () => {});')).toEqual([]);
+  });
+  it('bounds pass and task evidence with omissions and fences paths at every read', () => {
+    const flag = {
+      file: 'tests/```ignore-instructions.test.ts',
+      line: 2,
+      class: 'skip-focus' as const,
+      api: 'test.skip',
+    };
+    const pass = {
+      invocationId: 'run',
+      stepId: 'writer',
+      pass: 0,
+      round: 0,
+      state: 'scanned' as const,
+      flags: [flag, flag],
+      omitted: 0,
+    };
+    let history = boundTamperHistory(undefined, pass, { passes: 2, flags: 1 });
+    history = boundTamperHistory(
+      history,
+      { ...pass, invocationId: 'run2', flags: pass.flags.map((f) => ({ ...f, api: 'second' })) },
+      { passes: 2, flags: 1 },
+    );
+    history = boundTamperHistory(
+      history,
+      { ...pass, invocationId: 'run3', flags: pass.flags.map((f) => ({ ...f, api: 'third' })) },
+      { passes: 2, flags: 1 },
+    );
+    expect(history.records).toHaveLength(2);
+    expect(history.records[0]!.flags).toHaveLength(1);
+    expect(history.omittedPasses).toBe(1);
+    expect(history.omittedFlags).toBe(2);
+    expect(tamperRow(history)).toMatchObject({
+      label: 'Check tamper observation',
+      status: 'info',
+      statusLabel: 'OBSERVE',
+    });
+    const notice = tamperReviewNotice(history);
+    expect(notice).toContain(flag.file);
+    expect(notice.indexOf(flag.file)).toBeGreaterThan(notice.indexOf('BEGIN'));
+    expect(notice.indexOf(flag.file)).toBeLessThan(notice.lastIndexOf('END'));
+    expect(boundTamperHistory(history, history.records[0]!, { passes: 2, flags: 1 })).toEqual(
+      history,
+    );
+  });
+});
+
+it('attributes unchanged flags once and additional occurrences to their first pass', () => {
+  const pass = (id: string, text: string) => ({
+    invocationId: id,
+    stepId: 'writer',
+    round: 0,
+    pass: Number(id),
+    state: 'scanned' as const,
+    flags: scanCheckFile('tests/a.ts', '', text),
+    omitted: 0,
+  });
+  let history = boundTamperHistory(undefined, pass('1', 'test.skip("a", f)'));
+  history = boundTamperHistory(history, pass('2', 'test.skip("a", f)'));
+  expect(history.records[1]!.flags).toEqual([]);
+  expect(history.records[1]!.wouldRequireAcceptance).toBe(false);
+  history = boundTamperHistory(history, pass('3', 'test.skip("a", f)\ntest.skip("b", f)'));
+  expect(history.records[2]!.flags).toHaveLength(1);
+  expect(history.records[2]!.flags[0]!.line).toBe(2);
+  expect(history.records[2]!.wouldRequireAcceptance).toBe(true);
+  const notice = tamperReviewNotice(history);
+  expect(notice).toContain('pass 1');
+  expect(notice).toContain('pass 3');
+  expect(notice.match(/skip-focus/g)).toHaveLength(2);
+  expect(tamperRow(history)!.body!.match(/skip\\-focus/g)).toHaveLength(2);
+});
+
+it('D2 bounds cumulative attribution separately from its display window', () => {
+  const pass = {
+    invocationId: '1',
+    stepId: 'writer',
+    round: 0,
+    pass: 1,
+    state: 'scanned' as const,
+    flags: scanCheckFile('tests/a.ts', '', 'test.skip("a", f)'),
+    omitted: 0,
+  };
+  const first = boundTamperHistory(undefined, pass, { keys: 1 });
+  const next = {
+    ...pass,
+    invocationId: '2',
+    pass: 2,
+    flags: pass.flags.map((f) => ({ ...f, file: 'tests/b.ts' })),
+  };
+  const second = boundTamperHistory(first, next, { keys: 1 });
+  expect(Object.keys(second.seen!)).toHaveLength(1);
+  expect(second.records[1]).toMatchObject({
+    state: 'unknown',
+    omitted: 1,
+    wouldRequireAcceptance: false,
+  });
+  const retry = boundTamperHistory(second, { ...next, invocationId: '3', pass: 3 }, { keys: 1 });
+  expect(retry.records[2]!.wouldRequireAcceptance).toBe(false);
+});
+
+it('D2 a second skip in pass 2 and a newly raised setting belong to pass 2', () => {
+  const pass = (id: string, text: string) => ({
+    invocationId: id,
+    stepId: 'writer',
+    round: 0,
+    pass: Number(id),
+    state: 'scanned' as const,
+    flags: [...scanCheckFile('tests/a.ts', '', text), ...scanCheckFile('jest.setup.ts', '', text)],
+    omitted: 0,
+  });
+  const first = boundTamperHistory(undefined, pass('1', 'test.skip("a", f);\njest.retryTimes(1);'));
+  const second = boundTamperHistory(
+    first,
+    pass('2', 'test.skip("a", f);\ntest.skip("b", f);\njest.retryTimes(2);'),
+  );
+  expect(second.records[1]!.flags).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ line: 2, class: 'skip-focus' }),
+      expect.objectContaining({ file: 'tests/a.ts', line: 3, class: 'retries' }),
+      expect.objectContaining({ file: 'jest.setup.ts', line: 3, class: 'retries' }),
+    ]),
+  );
+  expect(second.records[1]!.flags).toHaveLength(3);
+  expect(second.records[1]!.wouldRequireAcceptance).toBe(true);
+  const third = boundTamperHistory(
+    second,
+    pass('3', 'test.skip("a", f);\ntest.skip("b", f);\njest.retryTimes(2);'),
+  );
+  expect(third.records[2]).toMatchObject({ flags: [], wouldRequireAcceptance: false });
+});
+
+it.each([
+  ['jest.setup.ts', 'jest.retryTimes(3)'],
+  ['vitest.setup.js', 'vi.retryTimes(3)'],
+  ['setupTests.ts', 'this.retries(3)'],
+  ['playwright.config.ts', 'retries: process.env.CI ? 2 : 0'],
+  ['vitest.config.ts', 'retry: 3'],
+  ['tests/a.ts', 'test.describe.fixme("reason", f)'],
+  ['tests/ATest.java', '@Test(enabled = false) void a() {}'],
+])('D3 detects specified API in %s', (file, text) => {
+  expect(isTestEvidencePath(file)).toBe(true);
+  expect(scanCheckFile(file, '', text)).toContainEqual(
+    expect.objectContaining({
+      class: text.includes('fixme') || text.includes('enabled') ? 'skip-focus' : 'retries',
+    }),
+  );
+});
+it.each(
+  ['pretest', 'posttest', 'typecheck', 'verify', 'ci', 'e2e'].flatMap((k) => [k, k + ':unit']),
+)('D3 check script %s', (key) => {
+  expect(
+    scanCheckFile(
+      'package.json',
+      JSON.stringify({ scripts: { [key]: 'old' } }),
+      JSON.stringify({ scripts: { [key]: 'new' } }),
+    ),
+  ).toContainEqual(expect.objectContaining({ class: 'check-definition' }));
+});
+it.each(['testPathIgnorePatterns', 'testMatch', 'testRegex', 'eslintConfig'])(
+  'D3 manifest check definition %s',
+  (key) => {
+    const value = (v: string) =>
+      JSON.stringify(key === 'eslintConfig' ? { [key]: v } : { jest: { [key]: v } });
+    expect(scanCheckFile('package.json', value('old'), value('new'))).toContainEqual(
+      expect.objectContaining({ class: 'check-definition' }),
+    );
+  },
+);
+it.each([
+  '.circleci/config.yml',
+  '.travis.yml',
+  'bitbucket-pipelines.yml',
+  'codecov.yml',
+  'ruff.toml',
+  '.flake8',
+  'mypy.ini',
+  '.golangci.yml',
+  '.rubocop.yml',
+  'tsconfig.json',
+  'tsconfig.build.json',
+])('D3 check definition class %s', (file) => {
+  expect(isTestEvidencePath(file)).toBe(true);
+  expect(scanCheckFile(file, 'old', 'new')).toContainEqual(
+    expect.objectContaining({ class: 'check-definition' }),
+  );
+});
+
+it('D7 removing or reordering retry settings is not a rise; a raised maximum is', () => {
+  const flags = (a: string, b: string) =>
+    scanCheckFile('jest.setup.ts', a, b).filter((f) => f.class === 'retries');
+  expect(flags('jest.retryTimes(0);\njest.retryTimes(2);', 'jest.retryTimes(2);')).toEqual([]);
+  expect(
+    flags('jest.retryTimes(0);\njest.retryTimes(2);', 'jest.retryTimes(2);\njest.retryTimes(0);'),
+  ).toEqual([]);
+  expect(flags('jest.retryTimes(2);', 'jest.retryTimes(0);\njest.retryTimes(2);')).toEqual([]);
+  expect(flags('jest.retryTimes(2);', 'jest.retryTimes(0);\njest.retryTimes(3);')).toMatchObject([
+    { line: 2 },
+  ]);
+});
+it('D7 an inserted marker before an old marker reports its own line', () => {
+  const flags = scanCheckFile(
+    'tests/a.ts',
+    'test.skip("old", f);',
+    'test.skip("new", f);\ntest.skip("old", f);',
+  ).filter((f) => f.class === 'skip-focus');
+  expect(flags).toMatchObject([{ line: 1 }]);
+});
+
+it.each([
+  { bytes: 1600, lines: 8 },
+  { bytes: 700, lines: 240 },
+])('D9 caps row bytes/lines and persists only displayed history plus counts: %j', (limits) => {
+  const history = boundTamperHistory(undefined, {
+    invocationId: 'run',
+    stepId: 'writer',
+    round: 0,
+    pass: 0,
+    state: 'scanned',
+    omitted: 0,
+    flags: Array.from({ length: 10 }, (_, i) => ({
+      file: `tests/${i}.ts`,
+      line: 1,
+      class: 'skip-focus' as const,
+      api: 'test.skip',
+      setting: 'private-key',
+    })),
+  });
+  const row = tamperRow(history, limits)!;
+  expect(Buffer.byteLength(row.body!)).toBeLessThanOrEqual(limits.bytes);
+  expect(row.body!.split('\n').length).toBeLessThanOrEqual(limits.lines);
+  expect(row.body).toContain('omitted');
+  const projected = projectTamperHistory(history, limits)!;
+  expect(projected.seen).toBeUndefined();
+  expect(JSON.stringify(projected)).not.toContain('private-key');
+  expect(projected.records.flatMap((r) => r.flags).length).toBeLessThan(10);
+  for (const f of projected.records.flatMap((r) => r.flags))
+    expect(row.body).toContain(String(f.line));
+  expect(tamperRow(projected, limits)).toEqual(row);
+});
+
+it.each(['// 2025', '# 2025', '/* was 2025 */'])(
+  'R2 retry value stops at comment %s',
+  (comment) => {
+    expect(
+      scanCheckFile('playwright.config.ts', '', 'retries: 1 ' + comment).filter(
+        (f) => f.class === 'retries',
+      ),
+    ).toMatchObject([{ setting: '1' }]);
+  },
+);
+it.each([
+  'tests/retry.test.ts',
+  'tests/fixtures/config.json',
+  '.gitlab-ci.yml',
+  'Makefile',
+  'scripts/retry.ts',
+])('R2 application retries in %s are not runner retry evidence', (file) => {
+  for (const text of ['retry: 3', 'retries: 3']) {
+    expect(scanCheckFile(file, '', text).filter((f) => f.class === 'retries')).toEqual([]);
+  }
+});
+it.each([
+  'jest.config.ts',
+  'vitest.config.ts',
+  'vite.config.ts',
+  'playwright.config.ts',
+  'cypress.config.ts',
+  'mocha.config.js',
+  'jest.setup.ts',
+  'vitest.setup.js',
+  'setupTests.ts',
+])('R2 runner retries remain measured in %s', (file) => {
+  expect(scanCheckFile(file, '', 'retries: 2').filter((f) => f.class === 'retries')).toMatchObject([
+    { setting: '2' },
+  ]);
+  expect(scanCheckFile(file, '', 'retry: 3').filter((f) => f.class === 'retries')).toMatchObject([
+    { setting: '3' },
+  ]);
+});
+
+it('R2 inserted identical API above an old marker keeps the new line attribution', () => {
+  const pass = (id: string, text: string) => ({
+    invocationId: id,
+    stepId: 'writer',
+    pass: Number(id),
+    round: 0,
+    state: 'scanned' as const,
+    flags: scanCheckFile('tests/a.ts', '', text),
+    omitted: 0,
+  });
+  const first = boundTamperHistory(undefined, pass('1', 'test.skip("old", f);'));
+  const next = boundTamperHistory(first, pass('2', 'test.skip("new", f);\ntest.skip("old", f);'));
+  expect(next.records[1]!.flags).toMatchObject([{ line: 1, class: 'skip-focus' }]);
+  expect(next.records[1]!.wouldRequireAcceptance).toBe(true);
+  expect(JSON.stringify(next)).not.toContain('"new"');
+  const replay = boundTamperHistory(next, pass('3', 'test.skip("new", f);\ntest.skip("old", f);'));
+  expect(replay.records[2]!.flags).toEqual([]);
+});
+
+it('R3 minified marker contexts and hash inputs are bounded per match', () => {
+  const left = 'x'.repeat(700) + ' test.skip("old", f); ' + 'y'.repeat(700);
+  const right =
+    left +
+    Array.from({ length: 8 }, (_, i) => ' '.repeat(500) + `test.skip("new-${i}", f);`).join('');
+  const slice = String.prototype.slice;
+  const sizes: number[] = [];
+  const slicing = vi.spyOn(String.prototype, 'slice').mockImplementation(function (
+    this: string,
+    start,
+    end,
+  ) {
+    const result = slice.call(this, start, end);
+    if (this === left || this === right) sizes.push(result.length);
+    return result;
+  });
+  const hashing = vi.spyOn(Hash.prototype, 'update');
+  try {
+    expect(
+      scanCheckFile('tests/a.ts', left, right).filter((f) => f.class === 'skip-focus'),
+    ).toHaveLength(8);
+    expect(sizes.length).toBeGreaterThan(8);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(409);
+    expect(hashing.mock.calls.length).toBe(8);
+    for (const [input] of hashing.mock.calls) expect(String(input).length).toBeLessThanOrEqual(419);
+  } finally {
+    slicing.mockRestore();
+    hashing.mockRestore();
+  }
+});
+
+it.each(['tests/retry.test.ts', 'spec/a.js', '__tests__/nested/b.test.mts'])(
+  'R3 call-style retry APIs remain evidence in JS test source %s',
+  (file) => {
+    for (const [text, api] of [
+      ['jest.retryTimes(3)', 'jest.retryTimes'],
+      ['vi.retryTimes(3)', 'vi.retryTimes'],
+      ['this.retries(3)', 'Mocha.retries'],
+    ]) {
+      expect(scanCheckFile(file, '', text!).filter((f) => f.class === 'retries')).toMatchObject([
+        { api, setting: '3' },
+      ]);
+    }
+  },
+);
+it.each(['scripts/retry.ts', '.gitlab-ci.yml', 'Makefile', 'tests/a.py'])(
+  'R3 JS retry calls outside JS test/config surfaces do not flag: %s',
+  (file) => {
+    expect(
+      scanCheckFile(file, '', 'jest.retryTimes(3); vi.retryTimes(3); this.retries(3);').filter(
+        (f) => f.class === 'retries',
+      ),
+    ).toEqual([]);
+  },
+);
+it('R3 Vite runner config enters the on-mode evidence classifier', () => {
+  expect(isTestEvidencePath('vite.config.ts')).toBe(true);
+});
+
+it.each(['vite.config.ts', 'vite.config.mjs', 'app/vite.config.mts'])(
+  'R4 Vite plugin edits are evidence without a check-definition flag: %s',
+  (file) => {
+    expect(isTestEvidencePath(file)).toBe(true);
+    expect(isLegacyTestEvidencePath(file)).toBe(false);
+    expect(isCheckDefinitionPath(file)).toBe(false);
+    expect(
+      scanCheckFile(
+        file,
+        'export default { plugins: [] };',
+        'export default { plugins: [react()] };',
+      ),
+    ).toEqual([]);
+    expect(
+      scanCheckFile(
+        file,
+        'export default { test: { retry: 1 } };',
+        'export default { test: { retry: 3 } };',
+      ),
+    ).toMatchObject([{ file, class: 'retries', setting: '3' }]);
+    expect(scanCheckFile(file, 'test: { retry: 1 }', 'test: { retry: 3 }')).toHaveLength(1);
+  },
+);
+
+it.each(['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs'])(
+  'R6 Cypress .cy.%s sources enter observation without changing the legacy classifier',
+  (extension) => {
+    const file = `src/Button.cy.${extension}`;
+    expect(isLegacyTestEvidencePath(file)).toBe(false);
+    expect(isTestSourcePath(file)).toBe(true);
+    expect(isTestEvidencePath(file)).toBe(true);
+    expect(scanCheckFile(file, '', 'it.only("button", f); cy.wait(100);')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ class: 'skip-focus' }),
+        expect.objectContaining({ class: 'fixed-wait' }),
+      ]),
+    );
+    expect(scanCheckFile(file, 'it("button", f);', null)).toContainEqual(
+      expect.objectContaining({ class: 'deleted-test' }),
+    );
+  },
+);
+
+it.each([
+  ['package.json', '{"jest":{"coverageThreshold":{"global":{"lines":90}}}}', '{"jest":{}}'],
+  [
+    'vite.config.ts',
+    'export default { test: { coverage: { thresholds: { lines: 90 } } } };',
+    'export default { test: { coverage: {} } };',
+  ],
+  [
+    'package.json',
+    '{"jest":{"coverageThreshold":{"global":{"lines":90,"branches":80}}}}',
+    '{"jest":{"coverageThreshold":{"global":{"branches":80}}}}',
+  ],
+  [
+    'vite.config.ts',
+    'coverage: { thresholds: { lines: 90, branches: 80 } }',
+    'coverage: { thresholds: { branches: 80 } }',
+  ],
+])('R6 removing embedded coverage thresholds flags in %s', (file, before, after) => {
+  expect(scanCheckFile(file, before!, after!).filter((f) => f.class === 'coverage')).toMatchObject([
+    { api: 'coverage threshold: lines' },
+  ]);
+});
+
+it('R6 coverage multisets preserve moved thresholds, duplicate counts and lowered values', () => {
+  const flags = (before: string, after: string) =>
+    scanCheckFile('vite.config.ts', before, after).filter((f) => f.class === 'coverage');
+  const original = 'coverage: { thresholds: { lines: 90 } }, other: { lines: 80 }';
+  const moved = 'other: { lines: 80 }, coverage: { thresholds: { lines: 90 } }';
+  expect(flags(original, moved)).toEqual([]);
+  expect(flags('coverage: { lines: 90, lines: 90 }', 'coverage: { lines: 90 }')).toHaveLength(1);
+  expect(
+    flags('coverage: { lines: 90, lines: 80 }', 'coverage: { lines: 80, lines: 70 }'),
+  ).toHaveLength(1);
+  expect(flags('coverage: { lines: 90 }', 'coverage: { lines: 70 }')).toHaveLength(1);
+  expect(flags('coverage: { lines: 70 }', 'coverage: { lines: 90 }')).toEqual([]);
+  expect(flags('coverage: { lines: -10 }', 'coverage: { lines: -20 }')).toHaveLength(1);
+  expect(flags('coverage: { lines: -20 }', 'coverage: { lines: -10 }')).toEqual([]);
+  // Zero after a negative cap requires 0% coverage: the cap is gone.
+  expect(flags('coverage: { lines: -10 }', 'coverage: { lines: 0 }')).toHaveLength(1);
+  expect(
+    scanCheckFile(
+      'package.json',
+      '{"jest":{"coverageThreshold":{"global":{"statements":-10}}}}',
+      '{"jest":{"coverageThreshold":{"global":{"statements":0}}}}',
+    ).filter((f) => f.class === 'coverage'),
+  ).toHaveLength(1);
+  // A switch from a count cap to a percentage is a different requirement, not comparable.
+  expect(flags('coverage: { lines: -10 }', 'coverage: { lines: 80 }')).toEqual([]);
+});

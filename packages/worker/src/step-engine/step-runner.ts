@@ -1,3 +1,6 @@
+import { finishObservedTestCapture } from './steps/workflow/_fix-test-settlement.js';
+import { tamperReviewNotice, TAMPER_OBSERVE_ENABLED } from './steps/workflow/_check-tamper.js';
+import { loadTamperHistory } from './steps/workflow/_check-tamper-store.js';
 import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
 import { resolveRunTitle } from './run-title.js';
 import { finalizeCanonicalCheckResult } from './check-result-output.js';
@@ -878,6 +881,11 @@ async function resolveLlmPhase(
       stepDef.fixConsumer !== undefined
     )
       await finishFixTestCapture(db, invocation.id);
+    else if (
+      TAMPER_OBSERVE_ENABLED &&
+      (llmSpec.requiredCapabilities.includes('file_write') || stepDef.editsCodeOrTests === true)
+    )
+      await finishObservedTestCapture(db, invocation.id);
 
     // An invocation failed if the CLI exited non-zero, exited abnormally
     // (null exit code = killed/timeout), or emitted an explicit errorMessage
@@ -1195,6 +1203,8 @@ async function resolveLlmPhase(
       await loadFixTestRecords(db, params.taskId, 30, { patches: false }),
     );
     if (notice) prompt += '\n\n' + notice;
+    const tamperNotice = tamperReviewNotice(await loadTamperHistory(db, params.taskId));
+    if (tamperNotice) prompt += '\n\n' + tamperNotice;
   }
   // Read before anything is appended: a marker in an attachment name, a ledger entry or learned
   // guidance is quoted text, not a persona the prompt step's author chose.
@@ -1445,23 +1455,40 @@ async function resolveLlmPhase(
     if (llmSpec.prepareWorkspace)
       await llmSpec.prepareWorkspace({ ctx, detected, formValues: formValues ?? {} });
     inPrepareWorkspace = false;
+    // First authors and repairs share the same durable pass boundary. The capability
+    // marker also covers pinned module fix consumers; read-only steps stay out.
+    const writingPass =
+      llmSpec.requiredCapabilities.includes('file_write') ||
+      stepDef.editsCodeOrTests === true ||
+      stepDef.fixConsumer !== undefined;
     const repairPass =
       (stepDef.metadata.id === '07-phase-2-implement' &&
         !!(detected as { fixContext?: unknown } | null)?.fixContext) ||
       (stepDef.metadata.id === '08b-test-management' && upcomingIteration > 0) ||
       (stepDef.metadata.id === '07b-phase-4-validate' && role === 'fixer') ||
       (stepDef.fixConsumer !== undefined && (await isPinnedFixRepair(ctx, stepDef)));
-    if (repairPass)
-      await beginFixTestCapture(db, {
-        invocationId: invRow.id,
-        taskId: params.taskId,
-        taskStepId: current.id,
-        stepId: stepDef.metadata.id,
-        round: current.round,
-        pass: upcomingIteration,
-        epoch: ctx.epoch,
-        workspace: await resolveInvocationWorkerTree(db, params.taskId, worktreeRel),
-      });
+    if (TAMPER_OBSERVE_ENABLED ? writingPass : repairPass) {
+      try {
+        await beginFixTestCapture(db, {
+          invocationId: invRow.id,
+          taskId: params.taskId,
+          taskStepId: current.id,
+          stepId: stepDef.metadata.id,
+          round: current.round,
+          pass: upcomingIteration,
+          repairPass,
+          epoch: ctx.epoch,
+          workspace: await resolveInvocationWorkerTree(db, params.taskId, worktreeRel),
+          worktreeRel,
+        });
+      } catch (err) {
+        if (repairPass || err instanceof StepSupersededError) throw err;
+        ctx.logger.warn(
+          { err, invocationId: invRow.id },
+          'test capture unavailable; dispatch continues',
+        );
+      }
+    }
   } catch (err) {
     if (
       inPrepareWorkspace &&
@@ -1594,6 +1621,7 @@ async function resolveAiFixPhase(
   const invocation = latest[0];
 
   if (invocation && invocation.endedAt !== null) {
+    if (TAMPER_OBSERVE_ENABLED) await finishObservedTestCapture(db, invocation.id);
     // The fix agent finished (whether or not it succeeded). Consume it + clear
     // the marker, then let apply re-run against whatever the agent changed. If
     // the fix didn't help, apply fails again and re-surfaces the error.
@@ -1723,6 +1751,26 @@ async function resolveAiFixPhase(
       'concurrent live invocation won the dispatch race; re-parking (ai-fix)',
     );
     return { resolved: false, result: { status: 'waiting_cli', row: current } };
+  }
+  try {
+    if (TAMPER_OBSERVE_ENABLED)
+      await beginFixTestCapture(db, {
+        invocationId: invRow.id,
+        taskId: params.taskId,
+        taskStepId: current.id,
+        stepId: stepDef.metadata.id,
+        round: current.round,
+        pass: stepIterationsAsRecords(current).length,
+        repairPass: false,
+        epoch: ctx.epoch,
+        workspace: await resolveInvocationWorkerTree(db, params.taskId),
+      });
+  } catch (err) {
+    if (err instanceof StepSupersededError) throw err;
+    ctx.logger.warn(
+      { err, invocationId: invRow.id },
+      'test capture unavailable; dispatch continues',
+    );
   }
   await enqueueReservedInvocation(db, params.deps, {
     invocationId: invRow.id,
@@ -1990,9 +2038,17 @@ async function resolveAgentMiningPhase(
     // the one that hit the wall. Only unconsumed rows can newly fail a barrier: apply has
     // already folded consumed failures into its durable outcome before continuing or reopening.
     // A content-filter refusal is that one agent's failure and degrades like any other.
-    if (stepDef.metadata.id === INSIGHT_STEP) {
+    if (TAMPER_OBSERVE_ENABLED || stepDef.metadata.id === INSIGHT_STEP) {
       for (const row of existing) {
-        if (row.cliInvocationId) await finishFixTestCapture(db, row.cliInvocationId);
+        if (
+          row.cliInvocationId &&
+          (TAMPER_OBSERVE_ENABLED
+            ? (row.capabilities ?? spec.requiredCapabilities).includes('file_write')
+            : stepDef.metadata.id === INSIGHT_STEP)
+        )
+          if (stepDef.metadata.id === INSIGHT_STEP)
+            await finishFixTestCapture(db, row.cliInvocationId);
+          else await finishObservedTestCapture(db, row.cliInvocationId);
         ctx.throwIfCancelled();
       }
     }
@@ -3303,16 +3359,37 @@ async function dispatchMiningAgents(
       if (stepDef.metadata.id === INSIGHT_STEP && !classifier) {
         await recordInsightInvocation(ctx, dispatch.agentId, target.id, invRow.id);
         ctx.throwIfCancelled();
-        await beginFixTestCapture(db, {
-          invocationId: invRow.id,
-          taskId: params.taskId,
-          taskStepId: current.id,
-          stepId: stepDef.metadata.id,
-          round: current.round,
-          pass: current.rerunGeneration,
-          epoch: ctx.epoch,
-          workspace: await resolveInvocationWorkerTree(db, params.taskId),
-        });
+      }
+      if (
+        TAMPER_OBSERVE_ENABLED
+          ? (dispatch.capabilities ?? spec.requiredCapabilities).includes('file_write')
+          : stepDef.metadata.id === INSIGHT_STEP && !classifier
+      ) {
+        try {
+          await beginFixTestCapture(db, {
+            invocationId: invRow.id,
+            taskId: params.taskId,
+            taskStepId: current.id,
+            stepId: stepDef.metadata.id,
+            round: current.round,
+            pass: current.rerunGeneration,
+            repairPass: stepDef.metadata.id === INSIGHT_STEP && !classifier,
+            epoch: ctx.epoch,
+            workspace: await resolveInvocationWorkerTree(db, params.taskId),
+          });
+        } catch (err) {
+          if (
+            (stepDef.metadata.id === INSIGHT_STEP && !classifier) ||
+            err instanceof StepSupersededError
+          )
+            throw err;
+          ctx.logger.warn(
+            { err, invocationId: invRow.id },
+            'test capture unavailable; dispatch continues',
+          );
+        }
+      }
+      if (stepDef.metadata.id === INSIGHT_STEP && !classifier) {
         // Capture may wait on the filesystem or policy. Re-read the owned task fence
         // afterwards so a pause or Stop that arrived during it prevents enqueue too.
         await recordInsightInvocation(ctx, dispatch.agentId, target.id, invRow.id);

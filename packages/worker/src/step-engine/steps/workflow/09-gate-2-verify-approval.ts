@@ -1,3 +1,5 @@
+import { tamperRow, projectTamperHistory, type TamperHistory } from './_check-tamper.js';
+import { loadTamperHistory } from './_check-tamper-store.js';
 import { attemptsRow, loadAttemptPreview, observeAttempts } from './_fix-attempts.js';
 import {
   loadVerificationFreshness,
@@ -281,6 +283,7 @@ interface VerifyGateDetect {
   } | null;
   /** Same code or defect elsewhere that the implementation left alone. Optional because this
    *  payload is persisted: a gate parked before the field existed replays without it. */
+  tamperHistory?: TamperHistory;
   fixTestRecords?: FixTestSummary[];
   similarSites?: GateSimilarSite[];
   similarSitesOmitted?: number;
@@ -910,6 +913,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     const reviewerPersonas = await loadTaskReviewerPersonaCheck(ctx);
     const verificationFreshness = await loadVerificationFreshness(ctx, currentFingerprint);
 
+    const tamperHistory = projectTamperHistory(await loadTamperHistory(ctx.db, ctx.taskId));
     return {
       verify: {
         test: liteCheck(output.test),
@@ -935,6 +939,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       dbAccess,
       screenshotsArtifactPath,
       runtimeSmoke,
+      ...(tamperHistory ? { tamperHistory } : {}),
       fixTestRecords: fixTestSummaries(
         await loadFixTestRecords(ctx.db, ctx.taskId, 30, { patches: false }),
       ),
@@ -1455,6 +1460,8 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       'To have this task fix one, reject with feedback that names it; otherwise consider a follow-up task.',
     );
     if (similarRow) rows.push(similarRow);
+    const tamper = tamperRow(detected.tamperHistory);
+    if (tamper) rows.push(tamper);
     if (detected.attemptsSummary) rows.push(detected.attemptsSummary);
     const testRow = fixTestEditsRow(displayTestRecords.get(detected) ?? []);
     if (testRow) rows.push(testRow);

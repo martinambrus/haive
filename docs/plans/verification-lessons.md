@@ -2,7 +2,7 @@
 
 > **P0 built** 2026-12-13 (reviewer personas from the fork point, seats declared by the step); **P2 built** 2026-12-13 (every
 > verify and review result stamped with the tree it read, gates show stale, changed during the check or unknown; observe
-> mode); the rest **not started** (written 2026-11-19: findings and phases, nothing else approved). One source is reviewed:
+> mode); **P1 built** 2026-12-14 (check-tamper detector on every writing pass, observe mode); the rest **not started** (written 2026-11-19: findings and phases, nothing else approved). One source is reviewed:
 > Addy Osmani's "How the Claude Code team thinks about verification" (claude.dev blog). Every Haive
 > claim was read on `main` `bc0b9bc85` on 2026-11-19. Resolve references by symbol; line numbers are
 > hints and drift. Keep this file current by editing the section a change belongs to: a decision
@@ -274,6 +274,15 @@ approval until the person accepts it with a reason.
   records delete/add as P6 does; a spec-requested skip is flagged but not blocking; the first 07 pass
   is captured.
 - Rollback: additive record and display; turning the mode off hides it.
+
+**As built** (2026-12-14): P6's begin and finish capture every writing pass of a task with a fork point, first
+authors included; the finish scans the change against the fork point (git name-status plus untracked files, one
+batched blob read, P6's image for the working side, one 20 s deadline) and keeps one hidden
+`verification.check_tamper` event per task with the latest 30 passes, each holding only the flags it introduced.
+Gate 2 shows a "Check tamper observation" row (gate 3 when no gate-2 decision exists); 07b and 08c get the flagged
+paths. A failed or late scan reads as unknown, never clean. `TAMPER_OBSERVE_ENABLED = false` restores P6 exactly.
+Not in the tables yet: Pest, PHP attributes, `pytest.importorskip`; merge-resolver merges are not captured.
+Topic: `docs/architecture/review-scope.md` (Check-tamper evidence).
 
 ### P2. Bind every verify and review result to the tree it checked (recommended first)
 

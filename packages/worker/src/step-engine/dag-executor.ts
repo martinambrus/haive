@@ -1,3 +1,5 @@
+import { finishObservedTestCapture } from './steps/workflow/_fix-test-settlement.js';
+import { TAMPER_OBSERVE_ENABLED } from './steps/workflow/_check-tamper.js';
 import {
   ATTEMPT_INSTRUCTION,
   attemptsPrompt,
@@ -95,6 +97,7 @@ import {
 import {
   appendStepWarning,
   assertOwnsStep,
+  StepSupersededError,
   insertOwnedRun,
   updateOwnedStep,
 } from './step-ownership.js';
@@ -924,6 +927,23 @@ async function dispatchMergeFixAgent(
     throw err;
   }
   await onInserted(invId);
+  try {
+    if (TAMPER_OBSERVE_ENABLED)
+      await beginFixTestCapture(db, {
+        invocationId: invId,
+        taskId: params.taskId,
+        taskStepId: current.id,
+        stepId: stepDef.metadata.id,
+        round: current.round,
+        pass: 0,
+        repairPass: false,
+        epoch: params.epoch,
+        workspace: integration.path,
+      });
+  } catch (err) {
+    if (err instanceof StepSupersededError) throw err;
+    logger.warn({ err, invocationId: invId }, 'test capture unavailable; dispatch continues');
+  }
   await enqueueReservedInvocation(db, deps, {
     invocationId: invId,
     taskId: params.taskId,
@@ -964,6 +984,7 @@ async function runLevelMerge(
     if (!inv || runIsLive(inv)) {
       return { status: 'waiting', row: m.current };
     }
+    if (TAMPER_OBSERVE_ENABLED) await finishObservedTestCapture(db, inv.id);
     if (inv.supersededAt != null) await assertOwnsStep(db, m.current.id);
     await db
       .update(schema.cliInvocations)
@@ -1507,6 +1528,7 @@ async function spawnReviewAgent(
         stepId: ra.stepDef.metadata.id,
         round: ra.current.round,
         pass: iteration,
+        repairPass: true,
         epoch: ra.params.epoch,
         workspace: issue.worktreePath,
       });
@@ -3449,6 +3471,26 @@ export async function resolveDagPhase(
             .where(eq(schema.cliInvocations.id, invId));
           continue;
         }
+        try {
+          if (TAMPER_OBSERVE_ENABLED)
+            await beginFixTestCapture(db, {
+              invocationId: invId,
+              taskId: ctx.taskId,
+              taskStepId: current.id,
+              stepId: stepDef.metadata.id,
+              round: current.round,
+              pass: 0,
+              repairPass: false,
+              epoch: ctx.epoch,
+              workspace: issue.worktreePath,
+            });
+        } catch (err) {
+          if (err instanceof StepSupersededError) throw err;
+          ctx.logger.warn(
+            { err, invocationId: invId },
+            'test capture unavailable; dispatch continues',
+          );
+        }
         await deps.enqueueCliInvocation({
           invocationId: invId,
           taskId: ctx.taskId,
@@ -3510,6 +3552,7 @@ export async function resolveDagPhase(
           continue;
         }
         if (inv.supersededAt != null) await assertOwnsStep(db, current.id);
+        if (TAMPER_OBSERVE_ENABLED) await finishObservedTestCapture(db, inv.id);
         const result = parseCoderResult(inv);
         const refused =
           inv.errorMessage?.startsWith(PROVIDER_FATAL_HEADLINES.content_filter) === true;

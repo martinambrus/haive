@@ -1,3 +1,10 @@
+const observeSwitch = vi.hoisted(() => ({ enabled: true }));
+vi.mock('../src/step-engine/steps/workflow/_check-tamper.js', async (original) => ({
+  ...(await original<object>()),
+  get TAMPER_OBSERVE_ENABLED() {
+    return observeSwitch.enabled;
+  },
+}));
 import * as dispatchEngine from '../src/orchestrator/dispatcher.js';
 import * as archiveExpansion from '../src/attachments/expand-archives.js';
 import * as insightAuto from '../src/step-engine/steps/workflow/_insight-auto.js';
@@ -4481,6 +4488,136 @@ describe('08e implementer dispatch and recovery', () => {
       agentId: `implementer-${batchId}`,
       roleKey: 'implementer',
     });
+  });
+  it.each(['08e-insights-triage', 'custom-mining'])(
+    'R3 off mining finish preserves the P6 site set: %s',
+    async (id) => {
+      observeSwitch.enabled = false;
+      try {
+        const writer = miningRow(`implementer-${batchId}`, 1, {
+          status: 'done',
+          capabilities: ['file_write'],
+        });
+        const step = {
+          ...insightsTriageStep,
+          metadata: { ...insightsTriageStep.metadata, id },
+          apply: async () => ({}),
+        };
+        expect((await run(makeMockDb(stateFor([writer])), step, [])).status).toBe('done');
+        if (id === 'custom-mining') expect(fixCapture.finishFixTestCapture).not.toHaveBeenCalled();
+        else
+          expect(fixCapture.finishFixTestCapture).toHaveBeenCalledWith(
+            expect.anything(),
+            writer.cliInvocationId,
+          );
+      } finally {
+        observeSwitch.enabled = true;
+      }
+    },
+  );
+  it.each([
+    [false, 'custom-mining', 0],
+    [false, '08e-insights-triage', 1],
+    [true, 'custom-mining', 1],
+  ] as const)(
+    'R3 cancellation per mining row (observe=%s, step=%s)',
+    async (enabled, id, expected) => {
+      observeSwitch.enabled = enabled;
+      try {
+        const counts: number[] = [];
+        for (const n of [1, 2]) {
+          let check = vi.fn();
+          const step: StepDefinition = {
+            ...insightsTriageStep,
+            metadata: { ...insightsTriageStep.metadata, id },
+            form(ctx) {
+              check = vi.fn(ctx.throwIfCancelled);
+              ctx.throwIfCancelled = check;
+              return null;
+            },
+            async apply() {
+              counts.push(check.mock.calls.length);
+              return {};
+            },
+          };
+          const state = stateFor(
+            Array.from({ length: n }, (_, j) =>
+              miningRow('writer-' + j, 1, { capabilities: ['file_write'] }),
+            ),
+          );
+          expect((await run(makeMockDb(state), step, [])).status).toBe('done');
+        }
+        expect(counts[1]! - counts[0]!).toBe(expected);
+      } finally {
+        observeSwitch.enabled = true;
+      }
+    },
+  );
+  it.each([
+    ['custom-mining', Error, 'done'],
+    ['custom-mining', StepSupersededError, 'superseded'],
+    ['08e-insights-triage', Error, 'failed'],
+    ['08e-insights-triage', StepSupersededError, 'superseded'],
+  ] as const)('R3 mining settlement policy: %s %s', async (id, ErrorType, status) => {
+    const writer = miningRow(`implementer-${batchId}`, 1, { capabilities: ['file_write'] });
+    const step = {
+      ...insightsTriageStep,
+      metadata: { ...insightsTriageStep.metadata, id },
+      apply: async () => ({}),
+    };
+    vi.mocked(fixCapture.finishFixTestCapture).mockRejectedValueOnce(
+      new ErrorType('settlement unavailable'),
+    );
+    expect((await run(makeMockDb(stateFor([writer])), step, [])).status).toBe(status);
+  });
+  it('R2 off mining retains INSIGHT repair capture', async () => {
+    observeSwitch.enabled = false;
+    try {
+      const state = stateFor();
+      const enqueued: CliExecJobPayload[] = [];
+      expect((await run(makeMockDb(state), insightsTriageStep, enqueued)).status).toBe(
+        'waiting_cli',
+      );
+      expect(enqueued).toHaveLength(1);
+      expect(fixCapture.beginFixTestCapture).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ stepId: '08e-insights-triage' }),
+      );
+    } finally {
+      observeSwitch.enabled = true;
+    }
+  });
+  it('R2 INSIGHT required capture failure refuses enqueue', async () => {
+    vi.mocked(fixCapture.beginFixTestCapture).mockRejectedValueOnce(
+      new Error('capture DB unavailable'),
+    );
+    const enqueued: CliExecJobPayload[] = [];
+    expect((await run(makeMockDb(stateFor()), insightsTriageStep, enqueued)).status).toBe('failed');
+    expect(enqueued).toEqual([]);
+  });
+  it('R2 added mining writer continues after optional capture failure', async () => {
+    vi.mocked(fixCapture.beginFixTestCapture).mockRejectedValueOnce(
+      new Error('capture DB unavailable'),
+    );
+    const step = {
+      ...insightsTriageStep,
+      metadata: { ...insightsTriageStep.metadata, id: 'custom-mining' },
+    };
+    const enqueued: CliExecJobPayload[] = [];
+    expect((await run(makeMockDb(stateFor()), step, enqueued)).status).toBe('waiting_cli');
+    expect(enqueued).toHaveLength(1);
+  });
+  it('R2 added mining writer propagates capture ownership refusal', async () => {
+    vi.mocked(fixCapture.beginFixTestCapture).mockRejectedValueOnce(
+      new StepSupersededError('ts-1'),
+    );
+    const step = {
+      ...insightsTriageStep,
+      metadata: { ...insightsTriageStep.metadata, id: 'custom-mining' },
+    };
+    const enqueued: CliExecJobPayload[] = [];
+    expect((await run(makeMockDb(stateFor()), step, enqueued)).status).toBe('superseded');
+    expect(enqueued).toEqual([]);
   });
   it('event-write failure prevents enqueue even after reservation', async () => {
     vi.mocked(insightJournal.recordInsightInvocation).mockRejectedValue(

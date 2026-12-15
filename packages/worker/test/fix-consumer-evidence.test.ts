@@ -441,13 +441,16 @@ describe('repair evidence for a pinned fix target', () => {
     ['a task with no pin', { ...capable, executionContract: null }],
     ['a pin without a target', { ...capable, executionContract: { version: 1, guardedSpans: [] } }],
   ];
-  it.each(none)('takes no capture for %s', async (_name, setup) => {
-    const { result, enqueue } = await dispatch(setup);
-    expect(result.error).toBeNull();
-    expect(result.value?.status).toBe('waiting_cli');
-    expect(enqueue).toHaveBeenCalledTimes(1);
-    expect(beginFixTestCapture).not.toHaveBeenCalled();
-  });
+  it.each(none)(
+    'observes declared writers independently of repair-request selection: %s',
+    async (_name, setup) => {
+      const { result, enqueue } = await dispatch(setup);
+      expect(result.error).toBeNull();
+      expect(result.value?.status).toBe('waiting_cli');
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(beginFixTestCapture).toHaveBeenCalledTimes(setup.fixConsumer === undefined ? 0 : 1);
+    },
+  );
 
   it('does not swallow a malformed pin: nothing is captured or queued', async () => {
     const { result, enqueue } = await dispatch({ ...capable, executionContract: { version: 99 } });
@@ -480,6 +483,7 @@ describe('repair evidence for a pinned fix target', () => {
     const step = {
       ...original,
       metadata: { ...original.metadata, id: '07-phase-2-implement' },
+      editsCodeOrTests: true,
       detect: async () => ({ foo: 'bar', fixContext: 'repair' }),
     } as StepDefinition;
     const result = await advanceStep({

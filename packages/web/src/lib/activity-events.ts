@@ -12,6 +12,7 @@ export function activityEvents<T extends { eventType: string }>(events: readonly
       event.eventType !== 'insight.page' &&
       event.eventType !== 'task.markdown_report' &&
       event.eventType !== 'verification.tree' &&
+      event.eventType !== 'verification.check_tamper' &&
       event.eventType !== 'task.claim_overlap_observed',
   );
 }

@@ -1,10 +1,27 @@
+const observeSwitch = vi.hoisted(() => ({ enabled: true }));
+vi.mock('./_check-tamper.js', async (original) => ({
+  ...(await original<object>()),
+  get TAMPER_OBSERVE_ENABLED() {
+    return observeSwitch.enabled;
+  },
+}));
 import { randomBytes } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import picomatch from 'picomatch';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
-import { loadFixTestRecords, fixTestManifestReference } from './_fix-test-store.js';
-import { compareTestImages, type TestImage } from './_fix-test-edits.js';
+import {
+  beginFixTestCapture,
+  loadFixTestRecords,
+  fixTestManifestReference,
+} from './_fix-test-store.js';
+import {
+  compareTestImages,
+  fixTestEditsRow,
+  fixTestReviewNotice,
+  type TestImage,
+  type TestFile,
+} from './_fix-test-edits.js';
 import {
   secretMaskPolicy,
   secretMaskDeniesPath,
@@ -185,4 +202,71 @@ describe('repair evidence policy cost', () => {
       expect(record).toMatchObject(expected);
     }
   });
+});
+
+describe('R3 P6 loads discard wider images before measurement and patch budgets', () => {
+  it.each([true, false])(
+    'keeps hidden unavailable and oversized edits out (observe=%s)',
+    async (enabled) => {
+      observeSwitch.enabled = enabled;
+      try {
+        const hidden: TestFile[] = [
+          { path: 'AGENTS.md', status: 'refused' as const, size: 0, mode: 420 },
+          { path: 'vite.config.ts', status: 'available', hash: 'hidden-old', size: 1, mode: 420 },
+          {
+            path: 'tsconfig.json',
+            status: 'content withheld' as const,
+            hash: 'withheld:present',
+            size: 1,
+            mode: 420,
+          },
+          {
+            path: 'eslint.config.js',
+            status: 'available' as const,
+            hash: 'hidden-old',
+            size: 1,
+            mode: 420,
+          },
+        ];
+        const a: TestImage = { ...before, files: [...hidden, ...before.files!] };
+        const b: TestImage = {
+          ...after,
+          files: hidden
+            .map((f) => (f.hash === 'hidden-old' ? { ...f, hash: 'hidden-new' } : f))
+            .concat(after.files!),
+        };
+        const blobs = [
+          { contentHash: 'before', content: Buffer.from('before'), expiredAt: null },
+          { contentHash: 'after', content: Buffer.from('after'), expiredAt: null },
+          { contentHash: 'hidden-old', content: Buffer.from('old'), expiredAt: null },
+          {
+            contentHash: 'hidden-new',
+            content: Buffer.from(
+              Array.from({ length: 100 }, (_, i) => 'x'.repeat(200) + i).join('\n'),
+            ),
+            expiredAt: null,
+          },
+        ];
+        const expected = await loadFixTestRecords(
+          fixture(before, after, gzipSync(JSON.stringify(before)), blobs).db,
+          'task',
+        );
+        const actual = await loadFixTestRecords(
+          fixture(a, b, gzipSync(JSON.stringify(a)), blobs).db,
+          'task',
+        );
+        expect(actual).toEqual(expected);
+        expect(fixTestEditsRow(actual)).toEqual(fixTestEditsRow(expected));
+        expect(fixTestReviewNotice(actual)).toEqual(fixTestReviewNotice(expected));
+        expect(actual[0]).toMatchObject({ couldNotMeasure: 0, contentUnknown: 0 });
+        expect(actual[0]!.changes[0]!.patch).toContain('+after');
+      } finally {
+        observeSwitch.enabled = true;
+      }
+    },
+  );
+});
+
+it('R3 every capture caller must state repairPass', () => {
+  expectTypeOf<Parameters<typeof beginFixTestCapture>[1]>().toExtend<{ repairPass: boolean }>();
 });

@@ -1,3 +1,19 @@
+const observeSwitch = vi.hoisted(() => ({ enabled: true }));
+vi.mock('../src/step-engine/steps/workflow/_check-tamper.js', async (original) => ({
+  ...(await original<object>()),
+  get TAMPER_OBSERVE_ENABLED() {
+    return observeSwitch.enabled;
+  },
+}));
+import { logger } from '@haive/shared';
+import { tamperRow } from '../src/step-engine/steps/workflow/_check-tamper.js';
+import * as previousOutputs from '../src/step-engine/steps/onboarding/_helpers.js';
+import * as forkPoints from '../src/orchestrator/fork-point-personas.js';
+import {
+  CHECK_TAMPER_EVENT,
+  loadTamperHistory,
+  retainTamperPass,
+} from '../src/step-engine/steps/workflow/_check-tamper-store.js';
 const controlPath = new URL('../../api/src/lib/task-control.ts', import.meta.url).href;
 const { reofferParkedSteps } = await import(controlPath);
 import { loadUnactedInsights } from '../src/step-engine/steps/workflow/_insight-loader.js';
@@ -35,7 +51,7 @@ import * as specArtifacts from '../src/step-engine/steps/workflow/_spec-artifact
 import * as validationSnapshots from '../src/step-engine/steps/workflow/_validation-snapshot.js';
 import { advanceStep, finishedStepResult } from '../src/step-engine/step-runner.js';
 import type { ResolvedTaskContext } from '../src/queues/run-list.js';
-import { lockOwnedStep } from '../src/step-engine/step-ownership.js';
+import { StepSupersededError, lockOwnedStep } from '../src/step-engine/step-ownership.js';
 import { resetStepAndDownstream } from '../src/queues/_step-reset.js';
 import type { StepContext, StepDefinition } from '../src/step-engine/step-definition.js';
 import {
@@ -48,7 +64,7 @@ import {
 } from '../src/step-engine/steps/workflow/_insight-batch.js';
 import { insightsTriageStep } from '../src/step-engine/steps/workflow/08e-insights-triage.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { copyFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { cp, copyFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -68,6 +84,7 @@ import {
   FIX_TEST_RECORD_LIMIT,
   FIX_TEST_PENDING_COUNT,
 } from '../src/step-engine/steps/workflow/_fix-test-store.js';
+import * as treeBoundary from '../src/repo/worktree-git-boundary.js';
 import { gitExec } from '../src/repo/git-exec.js';
 import { captureTestImage } from '../src/step-engine/steps/workflow/_fix-test-edits.js';
 
@@ -106,6 +123,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on Postgres', () => {
   let db: Database;
   let userId: string;
+  let template: string;
   const dirs: string[] = [];
   beforeAll(async () => {
     db = createDatabase(url!);
@@ -116,17 +134,26 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
       emailBlindIndex: userId,
       passwordHash: randomBytes(16).toString('hex'),
     });
+    template = await mkdtemp(join(tmpdir(), 'fix-evidence-template-'));
+    dirs.push(template);
+    await mkdir(join(template, 'tests'));
+    await writeFile(join(template, 'tests/a.test.ts'), 'before');
+    await gitExec(['init', '-b', 'main'], { cwd: template });
+    await gitExec(['add', '.'], { cwd: template });
+    await gitExec(
+      ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'base'],
+      { cwd: template },
+    );
   });
   afterAll(async () => {
     await db.delete(schema.users).where(eq(schema.users.id, userId));
     await db.$client.end({ timeout: 5 });
     await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true })));
   });
-  const seed = async () => {
+  const seed = async (withFork = true) => {
     const workspace = await mkdtemp(join(tmpdir(), 'fix-evidence-'));
     dirs.push(workspace);
-    await mkdir(join(workspace, 'tests'));
-    await writeFile(join(workspace, 'tests/a.test.ts'), 'before');
+    await cp(template, workspace, { recursive: true });
     const [task] = await db
       .insert(schema.tasks)
       .values({ userId, type: 'workflow', title: 'fix evidence', status: 'running' })
@@ -150,6 +177,16 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
       .update(schema.tasks)
       .set({ worktreePath: workspace })
       .where(eq(schema.tasks.id, task!.id));
+    if (withFork) {
+      await db.insert(schema.taskSteps).values({
+        taskId: task!.id,
+        stepId: '01-worktree-setup',
+        stepIndex: 0,
+        title: 'setup',
+        status: 'done',
+        output: { baseBranch: 'main', worktreePath: workspace },
+      });
+    }
     return {
       taskId: task!.id,
       taskStepId: step!.id,
@@ -158,6 +195,7 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
       round: 2,
       pass: 1,
       epoch: 0,
+      repairPass: true,
       workspace,
     };
   };
@@ -167,6 +205,522 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
       .set({ endedAt: new Date(), exitCode: 0 })
       .where(eq(schema.cliInvocations.id, id));
   };
+
+  it('D4: a task without a fork point writes no images, events or blobs', async () => {
+    const meta = { ...(await seed(false)), repairPass: false };
+    const capture = vi.fn(captureTestImage);
+    await beginFixTestCapture(db, meta, { capture });
+    await end(meta.invocationId);
+    await finishFixTestCapture(db, meta.invocationId, { capture });
+    expect(capture).not.toHaveBeenCalled();
+    expect(
+      await db.query.taskEvents.findMany({ where: eq(schema.taskEvents.taskId, meta.taskId) }),
+    ).toEqual([]);
+    expect(
+      await db.query.fixTestBlobs.findMany({ where: eq(schema.fixTestBlobs.taskId, meta.taskId) }),
+    ).toEqual([]);
+  });
+
+  it.each([
+    [true, false, false],
+    [true, true, true],
+    [false, true, true],
+    [true, undefined, true],
+  ] as const)(
+    'R4 recorded pass settlement (observe=%s repair=%s refuses=%s)',
+    async (enabled, repairPass, refuses) => {
+      observeSwitch.enabled = enabled;
+      try {
+        const meta = {
+          ...(await seed()),
+          stepId: '07-phase-2-implement',
+          repairPass: repairPass ?? true,
+        };
+        await beginFixTestCapture(db, meta);
+        const event = (await db.query.taskEvents.findFirst({
+          where: and(
+            eq(schema.taskEvents.taskId, meta.taskId),
+            eq(schema.taskEvents.eventType, FIX_TEST_BEFORE),
+          ),
+        }))!;
+        if (enabled) expect(event.payload).toHaveProperty('repairPass', meta.repairPass);
+        else expect(event.payload).not.toHaveProperty('repairPass');
+        if (repairPass === undefined) {
+          const { repairPass: _old, ...payload } = event.payload as Record<string, unknown>;
+          await db
+            .update(schema.taskEvents)
+            .set({ payload })
+            .where(eq(schema.taskEvents.id, event.id));
+        }
+        await end(meta.invocationId);
+        const error = new Error('settlement DB unavailable');
+        const write = vi.spyOn(db, 'transaction').mockRejectedValueOnce(error);
+        const warn = vi.spyOn(logger, 'warn');
+        try {
+          if (refuses)
+            await expect(finishFixTestCapture(db, meta.invocationId)).rejects.toBe(error);
+          else {
+            await expect(finishFixTestCapture(db, meta.invocationId)).resolves.toBeUndefined();
+            expect(warn).toHaveBeenCalledWith(
+              expect.objectContaining({ err: error, invocationId: meta.invocationId }),
+              'test capture settlement unavailable; pass continues',
+            );
+          }
+          expect(write).toHaveBeenCalledTimes(refuses ? 1 : 2);
+          const after = await db.query.taskEvents.findFirst({
+            where: and(
+              eq(schema.taskEvents.taskId, meta.taskId),
+              eq(schema.taskEvents.eventType, FIX_TEST_AFTER),
+            ),
+          });
+          if (refuses) expect(after).toBeUndefined();
+          else
+            expect(after?.payload).toMatchObject({
+              state: 'not captured',
+              protectedChanged: true,
+              beforeEventId: event.id,
+            });
+        } finally {
+          write.mockRestore();
+          warn.mockRestore();
+        }
+      } finally {
+        observeSwitch.enabled = true;
+      }
+    },
+  );
+  it('R5 swallowed settlement taints a later repair before it can retain moved content', async () => {
+    const meta = { ...(await seed()), repairPass: false };
+    const secret = randomBytes(24).toString('hex');
+    await writeFile(join(meta.workspace, 'tests/.env.test'), secret);
+    await beginFixTestCapture(db, meta);
+    await rm(join(meta.workspace, 'tests/.env.test'));
+    await writeFile(join(meta.workspace, 'tests/config.json'), secret);
+    await end(meta.invocationId);
+    const error = new Error('settlement DB unavailable');
+    const write = vi.spyOn(db, 'transaction').mockRejectedValueOnce(error);
+    const warn = vi.spyOn(logger, 'warn');
+    try {
+      await expect(finishFixTestCapture(db, meta.invocationId)).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ err: error, invocationId: meta.invocationId }),
+        'test capture settlement unavailable; pass continues',
+      );
+    } finally {
+      write.mockRestore();
+      warn.mockRestore();
+    }
+    const closed = await db.query.taskEvents.findFirst({
+      where: and(
+        eq(schema.taskEvents.taskId, meta.taskId),
+        eq(schema.taskEvents.eventType, FIX_TEST_AFTER),
+      ),
+    });
+    expect(closed?.payload).toMatchObject({ state: 'not captured', protectedChanged: true });
+    const [next] = await db
+      .insert(schema.cliInvocations)
+      .values({
+        taskId: meta.taskId,
+        taskStepId: meta.taskStepId,
+        mode: 'cli',
+        prompt: 'later repair',
+      })
+      .returning();
+    await beginFixTestCapture(db, { ...meta, invocationId: next!.id, pass: 2, repairPass: true });
+    await writeFile(join(meta.workspace, 'tests/config.json'), `${secret} edited`);
+    await end(next!.id);
+    await finishFixTestCapture(db, next!.id);
+    const settled = await db.query.taskEvents.findMany({
+      where: and(
+        eq(schema.taskEvents.taskId, meta.taskId),
+        eq(schema.taskEvents.eventType, FIX_TEST_AFTER),
+      ),
+    });
+    expect(settled).toHaveLength(2);
+    expect(settled.find((e) => e.payload?.invocationId === next!.id)?.payload).toMatchObject({
+      state: 'captured',
+    });
+    const blobs = await db
+      .select()
+      .from(schema.fixTestBlobs)
+      .where(
+        and(eq(schema.fixTestBlobs.taskId, meta.taskId), isNull(schema.fixTestBlobs.manifestGzip)),
+      );
+    expect(blobs).toHaveLength(0);
+    expect(JSON.stringify(await loadFixTestRecords(db, meta.taskId))).not.toContain(secret);
+  });
+
+  it('R5 a failed fallback only warns and forgets the provisional before content', async () => {
+    const meta = { ...(await seed()), repairPass: false };
+    await beginFixTestCapture(db, meta);
+    await writeFile(join(meta.workspace, 'tests/a.test.ts'), 'after');
+    await end(meta.invocationId);
+    const error = new Error('settlement DB unavailable');
+    const fallbackError = new Error('fallback DB unavailable');
+    const write = vi
+      .spyOn(db, 'transaction')
+      .mockRejectedValueOnce(error)
+      .mockRejectedValueOnce(fallbackError);
+    const warn = vi.spyOn(logger, 'warn');
+    try {
+      await expect(finishFixTestCapture(db, meta.invocationId)).resolves.toBeUndefined();
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ err: error, invocationId: meta.invocationId }),
+        'test capture settlement unavailable; pass continues',
+      );
+      expect(warn).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ err: fallbackError, invocationId: meta.invocationId }),
+        'test capture fallback unavailable; pass continues',
+      );
+    } finally {
+      write.mockRestore();
+      warn.mockRestore();
+    }
+    // A replay can still settle from the durable manifest, but must not recover
+    // the provisional before bytes that the consumed pass was holding in memory.
+    await finishFixTestCapture(db, meta.invocationId);
+    const blobs = await db.query.fixTestBlobs.findMany({
+      where: eq(schema.fixTestBlobs.taskId, meta.taskId),
+    });
+    expect(blobs.some((b) => b.content?.toString() === 'after')).toBe(true);
+    expect(blobs.some((b) => b.content?.toString() === 'before')).toBe(false);
+  });
+
+  it('R5 fallback keeps an existing AFTER when terminal reconciliation throws', async () => {
+    const meta = { ...(await seed()), repairPass: false };
+    await beginFixTestCapture(db, meta);
+    await end(meta.invocationId);
+    const transaction = db.transaction.bind(db);
+    const write = vi
+      .spyOn(db, 'transaction')
+      .mockImplementationOnce(transaction)
+      .mockRejectedValueOnce(new Error('terminal reconciliation unavailable'));
+    const warn = vi.spyOn(logger, 'warn');
+    try {
+      await expect(finishFixTestCapture(db, meta.invocationId)).resolves.toBeUndefined();
+      expect(write).toHaveBeenCalledTimes(3);
+      expect(warn).toHaveBeenCalledOnce();
+    } finally {
+      write.mockRestore();
+      warn.mockRestore();
+    }
+    const after = await db.query.taskEvents.findMany({
+      where: and(
+        eq(schema.taskEvents.taskId, meta.taskId),
+        eq(schema.taskEvents.eventType, FIX_TEST_AFTER),
+      ),
+    });
+    expect(after).toHaveLength(1);
+    expect(after[0]!.payload).toMatchObject({ state: 'captured' });
+    expect(after[0]!.payload).not.toHaveProperty('protectedChanged');
+  });
+
+  it.each([false, true])(
+    'R4 ownership refusal propagates for recorded repair=%s',
+    async (repairPass) => {
+      const meta = { ...(await seed()), repairPass };
+      await beginFixTestCapture(db, meta);
+      await end(meta.invocationId);
+      const error = new StepSupersededError(meta.taskStepId);
+      const write = vi.spyOn(db, 'transaction').mockRejectedValueOnce(error);
+      try {
+        await expect(finishFixTestCapture(db, meta.invocationId)).rejects.toBe(error);
+      } finally {
+        write.mockRestore();
+      }
+    },
+  );
+
+  it('R3 off-mode BEFORE has only P6 keys plus worktreeRel and does no fork lookup', async () => {
+    const meta = { ...(await seed()), worktreeRel: 'issue-tree' };
+    observeSwitch.enabled = false;
+    const previous = vi.spyOn(previousOutputs, 'loadPreviousStepOutput');
+    const resolver = vi.spyOn(forkPoints, 'resolveForkPoint');
+    try {
+      await beginFixTestCapture(db, meta);
+      expect(previous).not.toHaveBeenCalled();
+      expect(resolver).not.toHaveBeenCalled();
+      const event = await db.query.taskEvents.findFirst({
+        where: and(
+          eq(schema.taskEvents.taskId, meta.taskId),
+          eq(schema.taskEvents.eventType, FIX_TEST_BEFORE),
+        ),
+      });
+      expect(Object.keys(event!.payload!).sort()).toEqual(
+        [
+          'epoch',
+          'fileCount',
+          'invocationId',
+          'manifestHash',
+          'pass',
+          'round',
+          'state',
+          'stepId',
+          'worktreeRel',
+        ].sort(),
+      );
+      expect(event!.payload!.worktreeRel).toBe('issue-tree');
+      const workspace = vi
+        .spyOn(treeBoundary, 'resolveInvocationWorkerTree')
+        .mockResolvedValue(meta.workspace);
+      try {
+        await end(meta.invocationId);
+        await finishFixTestCapture(db, meta.invocationId);
+        expect(workspace).toHaveBeenCalledWith(db, meta.taskId, 'issue-tree');
+      } finally {
+        workspace.mockRestore();
+      }
+    } finally {
+      previous.mockRestore();
+      resolver.mockRestore();
+      observeSwitch.enabled = true;
+    }
+  });
+  it('R3 off-mode old BEFORE falls back to the P6 workspace', async () => {
+    const meta = await seed();
+    observeSwitch.enabled = false;
+    try {
+      await beginFixTestCapture(db, meta);
+      await end(meta.invocationId);
+      const capture = vi.fn(captureTestImage);
+      const issue = vi.spyOn(db.query.taskDagIssues, 'findFirst');
+      try {
+        await finishFixTestCapture(db, meta.invocationId, { capture });
+        expect(issue).not.toHaveBeenCalled();
+        expect(capture.mock.calls[0]!.slice(0, 2)).toEqual([meta.workspace, '']);
+      } finally {
+        issue.mockRestore();
+      }
+    } finally {
+      observeSwitch.enabled = true;
+    }
+  });
+
+  it.each([true, false])('R2 repair survives failed merge-base (observe=%s)', async (enabled) => {
+    observeSwitch.enabled = enabled;
+    const resolver = vi.spyOn(forkPoints, 'resolveForkPoint').mockResolvedValue(null);
+    try {
+      const meta = await seed();
+      await beginFixTestCapture(db, meta);
+      await end(meta.invocationId);
+      await finishFixTestCapture(db, meta.invocationId);
+      const events = await db.query.taskEvents.findMany({
+        where: eq(schema.taskEvents.taskId, meta.taskId),
+      });
+      expect(events.filter((e) => e.eventType === FIX_TEST_BEFORE)).toHaveLength(1);
+      const payload = events.find((e) => e.eventType === FIX_TEST_BEFORE)!.payload!;
+      if (enabled) expect(payload).toMatchObject({ tamperForkPoint: null });
+      else expect(payload).not.toHaveProperty('tamperForkPoint');
+      expect(events.filter((e) => e.eventType === FIX_TEST_AFTER)).toHaveLength(1);
+      expect(await loadFixTestRecords(db, meta.taskId)).toMatchObject([{ state: 'captured' }]);
+    } finally {
+      resolver.mockRestore();
+      observeSwitch.enabled = true;
+    }
+  });
+  it.each([true, false])(
+    'R2 null workspace retains unavailable repair evidence (observe=%s)',
+    async (enabled) => {
+      observeSwitch.enabled = enabled;
+      try {
+        const meta = await seed(false);
+        await db
+          .update(schema.tasks)
+          .set({ worktreePath: null })
+          .where(eq(schema.tasks.id, meta.taskId));
+        await beginFixTestCapture(db, { ...meta, workspace: null });
+        await end(meta.invocationId);
+        await finishFixTestCapture(db, meta.invocationId);
+        const events = await db.query.taskEvents.findMany({
+          where: eq(schema.taskEvents.taskId, meta.taskId),
+        });
+        expect(
+          events.filter((e) => e.eventType === FIX_TEST_BEFORE || e.eventType === FIX_TEST_AFTER),
+        ).toHaveLength(2);
+        expect(await loadFixTestRecords(db, meta.taskId)).toMatchObject([
+          { state: 'not captured' },
+        ]);
+      } finally {
+        observeSwitch.enabled = true;
+      }
+    },
+  );
+  it('R2 legacy BEFORE without tamperForkPoint still settles after deploy', async () => {
+    const meta = await seed();
+    await beginFixTestCapture(db, meta);
+    await db.execute(
+      sql`update task_events set payload = payload - 'tamperForkPoint' where task_id = ${meta.taskId} and event_type = ${FIX_TEST_BEFORE}`,
+    );
+    await end(meta.invocationId);
+    await finishFixTestCapture(db, meta.invocationId);
+    expect(
+      await db.query.taskEvents.findMany({
+        where: and(
+          eq(schema.taskEvents.taskId, meta.taskId),
+          eq(schema.taskEvents.eventType, FIX_TEST_AFTER),
+        ),
+      }),
+    ).toHaveLength(1);
+  });
+  it('R2 idempotent begin never resolves the fork point again', async () => {
+    const meta = await seed();
+    await beginFixTestCapture(db, meta);
+    const resolver = vi.spyOn(forkPoints, 'resolveForkPoint');
+    try {
+      await beginFixTestCapture(db, meta);
+      expect(resolver).not.toHaveBeenCalled();
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+
+  it('R3 repair without fork point publishes an unknown reason in journal and gate', async () => {
+    const meta = await seed(false);
+    await beginFixTestCapture(db, meta);
+    await end(meta.invocationId);
+    await finishFixTestCapture(db, meta.invocationId);
+    const history = await loadTamperHistory(db, meta.taskId);
+    expect(history!.records[0]).toMatchObject({ state: 'unknown', reason: 'no fork point' });
+    expect(tamperRow(history)?.body).toContain('no fork point');
+  });
+
+  it('D10: refused finish leaves the tamper journal untouched', async () => {
+    const meta = await seed();
+    await beginFixTestCapture(db, meta);
+    await end(meta.invocationId);
+    await db
+      .update(schema.cliInvocations)
+      .set({ supersededAt: new Date() })
+      .where(eq(schema.cliInvocations.id, meta.invocationId));
+    const before = await loadTamperHistory(db, meta.taskId);
+    await finishFixTestCapture(db, meta.invocationId);
+    expect(await loadTamperHistory(db, meta.taskId)).toEqual(before);
+  });
+
+  it('D10: retried observation after window eviction does not count twice', async () => {
+    const meta = await seed();
+    await beginFixTestCapture(db, meta);
+    await writeFile(join(meta.workspace, 'tests/a.test.ts'), 'test.skip("x", f)');
+    await end(meta.invocationId);
+    await finishFixTestCapture(db, meta.invocationId);
+    const pass = (await loadTamperHistory(db, meta.taskId))!.records[0]!;
+    await db.transaction(async (tx) => {
+      for (let i = 0; i < 3; i++)
+        await retainTamperPass(
+          tx,
+          meta.taskId,
+          { ...pass, invocationId: randomUUID() },
+          { passes: 2 },
+        );
+    });
+    const before = await loadTamperHistory(db, meta.taskId);
+    expect(before!.records.some((r) => r.invocationId === meta.invocationId)).toBe(false);
+    await db.transaction(async (tx) => {
+      await retainTamperPass(tx, meta.taskId, pass, { passes: 2 });
+      await retainTamperPass(tx, meta.taskId, pass, { passes: 2 });
+    });
+    expect(await loadTamperHistory(db, meta.taskId)).toEqual(before);
+  });
+
+  it('D4: finish resolves the worktreeRel recorded at begin', async () => {
+    const meta = await seed();
+    const resolver = vi
+      .spyOn(treeBoundary, 'resolveInvocationWorkerTree')
+      .mockResolvedValue(meta.workspace);
+    const capture = vi.fn(async () => ({ state: 'captured' as const, files: [] }));
+    try {
+      await beginFixTestCapture(db, { ...meta, worktreeRel: 'nested/tree' }, { capture });
+      await end(meta.invocationId);
+      await finishFixTestCapture(db, meta.invocationId, { capture });
+      expect(resolver).toHaveBeenCalledWith(db, meta.taskId, 'nested/tree');
+      expect(capture).toHaveBeenCalledTimes(2);
+      expect(capture.mock.calls[0]).toEqual(capture.mock.calls[1]);
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+
+  it('P1: first-pass flags survive Retry and process-local image eviction, replay once, and stay bounded', async () => {
+    const meta = await seed();
+    await gitExec(['switch', '-c', 'task'], { cwd: meta.workspace });
+    // No provisional bytes survive; finishing must use the recorded fork, not old in-memory content.
+    await beginFixTestCapture(db, { ...meta, pass: 0 }, { pendingCount: 0 });
+    await writeFile(
+      join(meta.workspace, 'tests/a.test.ts'),
+      'test.skip("spec requested", () => {});',
+    );
+    await end(meta.invocationId);
+    await Promise.all([
+      finishFixTestCapture(db, meta.invocationId),
+      finishFixTestCapture(db, meta.invocationId),
+    ]);
+    const first = await loadTamperHistory(db, meta.taskId);
+    expect(first?.records).toHaveLength(1);
+    expect(first?.records[0]).toMatchObject({
+      pass: 0,
+      state: 'scanned',
+      wouldRequireAcceptance: true,
+      flags: [expect.objectContaining({ file: 'tests/a.test.ts', line: 1, class: 'skip-focus' })],
+    });
+    // Retry clears step output, never the independent task-event journal.
+    await db
+      .update(schema.taskSteps)
+      .set({ output: null, status: 'pending', rerunGeneration: 1 })
+      .where(eq(schema.taskSteps.id, meta.taskStepId));
+    await finishFixTestCapture(db, meta.invocationId);
+    expect(await loadTamperHistory(db, meta.taskId)).toEqual(first);
+    const pass = first!.records[0]!;
+    await db.transaction(async (tx) => {
+      await retainTamperPass(
+        tx,
+        meta.taskId,
+        { ...pass, invocationId: randomUUID(), flags: [...pass.flags, ...pass.flags] },
+        { passes: 2, flags: 1 },
+      );
+      await retainTamperPass(
+        tx,
+        meta.taskId,
+        { ...pass, invocationId: randomUUID() },
+        { passes: 2, flags: 1 },
+      );
+    });
+    const bounded = await loadTamperHistory(db, meta.taskId);
+    expect(bounded?.records).toHaveLength(2);
+    expect(bounded?.records[0]?.omitted).toBe(0);
+    expect(bounded?.omittedPasses).toBe(1);
+    expect(bounded?.omittedFlags).toBe(1);
+    expect(JSON.stringify(bounded)).not.toContain('spec requested');
+  });
+
+  it('P1: a refused optional observation rolls back its savepoint and cannot block the pass', async () => {
+    const meta = await seed();
+    const trigger = 'tamper_observe_' + randomBytes(6).toString('hex');
+    await db.execute(
+      sql.raw(
+        `CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event_type = '${CHECK_TAMPER_EVENT}' THEN RAISE EXCEPTION 'observation refused'; END IF; RETURN NEW; END $$`,
+      ),
+    );
+    await db.execute(
+      sql.raw(
+        `CREATE TRIGGER ${trigger} BEFORE INSERT OR UPDATE ON task_events FOR EACH ROW EXECUTE FUNCTION ${trigger}()`,
+      ),
+    );
+    try {
+      await beginFixTestCapture(db, meta);
+      await writeFile(join(meta.workspace, 'tests/a.test.ts'), 'test.skip("x", () => {});');
+      await end(meta.invocationId);
+      await expect(finishFixTestCapture(db, meta.invocationId)).resolves.toBeUndefined();
+      expect((await loadFixTestRecords(db, meta.taskId))[0]?.state).toBe('captured');
+      expect(await loadTamperHistory(db, meta.taskId)).toBeUndefined();
+    } finally {
+      await db.execute(sql.raw(`DROP TRIGGER ${trigger} ON task_events`));
+      await db.execute(sql.raw(`DROP FUNCTION ${trigger}()`));
+    }
+  });
 
   it('indexes only live contents and serves expiry and admission scans', async () => {
     const [index] = await db.$client<{ predicate: string }[]>`
@@ -594,6 +1148,7 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
       where: eq(schema.taskEvents.taskId, meta.taskId),
     });
     expect(events.map((e) => e.eventType)).toEqual([FIX_TEST_BEFORE, FIX_TEST_AFTER]);
+    expect(await loadTamperHistory(db, meta.taskId)).toBeUndefined();
     expect(events[1]!.payload).toMatchObject({ state: 'not captured', protectedChanged: true });
   });
 
@@ -656,7 +1211,7 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
       (await db.query.taskEvents.findMany({ where: eq(schema.taskEvents.taskId, meta.taskId) }))
         .map((e) => e.eventType)
         .sort(),
-    ).toEqual([FIX_TEST_AFTER, FIX_TEST_BEFORE].sort());
+    ).toEqual([FIX_TEST_AFTER, FIX_TEST_BEFORE, CHECK_TAMPER_EVENT].sort());
   });
 
   it('re-stores expired changed content when a later pass has those bytes again', async () => {
@@ -697,7 +1252,7 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
       .update(schema.taskSteps)
       .set({ status: 'pending' })
       .where(eq(schema.taskSteps.id, meta.taskStepId));
-    await beginFixTestCapture(db, meta);
+    await expect(beginFixTestCapture(db, meta)).rejects.toBeInstanceOf(StepSupersededError);
     expect((await loadFixTestRecords(db, meta.taskId))[0]).toMatchObject({ state: 'not captured' });
   });
 

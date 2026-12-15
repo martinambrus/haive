@@ -1,3 +1,5 @@
+vi.mock('./_check-tamper-store.js', () => ({ loadTamperHistory: vi.fn(async () => undefined) }));
+import { loadTamperHistory } from './_check-tamper-store.js';
 import { createFakeDb } from '@haive/database/testing';
 import { eq } from 'drizzle-orm';
 import { recordGate2Tree } from './_verification-stamps.js';
@@ -981,11 +983,46 @@ describe('gate 3 repair evidence', () => {
     'loads evidence only without a gate-2 decision: %j',
     async (output) => {
       vi.mocked(loadFixTestRecords).mockClear();
+      vi.mocked(loadTamperHistory).mockClear();
       const workspace = await tmp('gate3-evidence-');
       await gate3CommitStep.detect!(mkCtx(workspace, [[], output ? [{ output }] : []]));
       expect(loadFixTestRecords).toHaveBeenCalledTimes(output && 'decision' in output ? 0 : 1);
+      expect(loadTamperHistory).toHaveBeenCalledTimes(output && 'decision' in output ? 0 : 1);
     },
   );
+
+  it('P1: shows the observation in gate 3 when gate 2 has no decision, leaving a legacy form usable', async () => {
+    const history = {
+      version: 1,
+      seen: { privateIndex: 1 },
+      omittedPasses: 0,
+      omittedFlags: 0,
+      records: [
+        {
+          invocationId: 'run',
+          stepId: 'writer',
+          pass: 0,
+          round: 0,
+          state: 'scanned',
+          flags: [{ file: 'tests/a.ts', line: 1, class: 'skip-focus', api: 'test.skip' }],
+          omitted: 0,
+          wouldRequireAcceptance: true,
+        },
+      ],
+    };
+    vi.mocked(loadTamperHistory).mockResolvedValueOnce(history as never);
+    const workspace = await tmp('gate3-tamper-');
+    const d = await gate3CommitStep.detect!(mkCtx(workspace));
+    expect(d.tamperHistory?.seen).toBeUndefined();
+    const current = gate3CommitStep.form!({} as never, d)!;
+    expect(
+      current.statusSummary?.find((r) => r.label === 'Check tamper observation'),
+    ).toMatchObject({ status: 'info' });
+    // Legacy persisted detect/form values carry no observation; no new required field.
+    const { tamperHistory: _history, ...legacy } = d;
+    const old = gate3CommitStep.form!({} as never, legacy)!;
+    expect(old.fields).toEqual(current.fields);
+  });
 
   it('loads patches at display time without persisting them in detect or sending them to the message writer', async () => {
     const detected = {
@@ -1011,7 +1048,7 @@ describe('gate 3 repair evidence', () => {
     expect(JSON.stringify(detected)).not.toContain('PRIVATE-PATCH');
     const form = gate3CommitStep.form!({} as never, detected as never)!;
     expect(
-      form.statusSummary?.find((r) => r.label === 'Test edits during fix passes')?.body,
+      form.statusSummary?.find((r) => r.label === 'Test edits during writing passes')?.body,
     ).toContain('-PRIVATE-PATCH\n+new');
     expect(gate3CommitStep.llm!.buildPrompt({ detected, formValues: {} } as never)).not.toContain(
       'PRIVATE-PATCH',

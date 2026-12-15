@@ -1,3 +1,5 @@
+import { tamperRow, projectTamperHistory, type TamperHistory } from './_check-tamper.js';
+import { loadTamperHistory } from './_check-tamper-store.js';
 import {
   loadVerificationFreshness,
   recordGate3Tree,
@@ -99,6 +101,7 @@ interface CommitGateDetect {
   commitMessageContext?: string;
   /** Only when no gate 2 decided on this run's similar sites (quick_bugfix has none). Optional
    *  because this payload is persisted. */
+  tamperHistory?: TamperHistory;
   fixTestRecords?: FixTestSummary[];
   similarSites?: GateSimilarSite[];
   similarSitesOmitted?: number;
@@ -292,6 +295,9 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     const gate2 = await loadPreviousStepOutput(ctx.db, ctx.taskId, '09-gate-2-verify-approval');
     const priorDecision = (gate2?.output as { decision?: unknown } | null)?.decision;
     const hadGate2Decision = priorDecision === 'approve' || priorDecision === 'reject';
+    const tamperHistory = hadGate2Decision
+      ? undefined
+      : projectTamperHistory(await loadTamperHistory(ctx.db, ctx.taskId));
     const similar = gate2?.output
       ? { sites: [], omitted: 0 }
       : await loadTaskSimilarSites(ctx.db, ctx.taskId);
@@ -342,6 +348,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
         diffArtifactPath: null,
         changedFileCount: 0,
         diffArtifactTruncated: false,
+        ...(tamperHistory ? { tamperHistory } : {}),
         fixTestRecords: hadGate2Decision
           ? []
           : fixTestSummaries(await loadFixTestRecords(ctx.db, ctx.taskId, 30, { patches: false })),
@@ -418,6 +425,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       changedFileCount,
       diffArtifactTruncated,
       commitMessageContext: messageContext,
+      ...(tamperHistory ? { tamperHistory } : {}),
       fixTestRecords: hadGate2Decision
         ? []
         : fixTestSummaries(await loadFixTestRecords(ctx.db, ctx.taskId, 30, { patches: false })),
@@ -507,6 +515,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       houseRulesRow(detected.houseRules),
       similarRow,
       fixTestEditsRow(displayTestRecords.get(detected) ?? []),
+      tamperRow(detected.tamperHistory),
       insightRow,
     ].filter((r) => r !== null);
     return {

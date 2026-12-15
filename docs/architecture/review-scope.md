@@ -233,6 +233,84 @@ disclosed. Empty notices add no prompt whitespace. Stored patches, content and a
 record prose never enter a prompt or the task ledger. Capture and content availability
 are described in [Fix loop](fix-loop.md#test-edits-during-a-repair).
 
+## Check-tamper evidence
+
+Verification-lessons P1: `_check-tamper.ts` (framework tables, multiset diff, history, display),
+`_check-tamper-scan.ts` (git and image reads), `_check-tamper-store.ts` (the event). Observe
+mode only. `TAMPER_OBSERVE_ENABLED` is a constant, not a setting; false restores P6's repair-only
+capture, classifier, gate row and notice, and nothing reads the event. Some P1 changes stay in
+both modes: the BEFORE payload keeps `worktreeRel` (finish resolves that tree when set; no P6 site
+sets it), begin reads for an existing BEFORE once more, a begin that did not own the invocation
+still records `not captured` and then throws `StepSupersededError` so the stale dispatch stops
+(P6 went on to enqueue), and finish runs an empty SAVEPOINT scope.
+
+When on, P6's begin and finish capture every writing pass, first authors included: a step whose
+LLM spec needs `file_write`, a step with `editsCodeOrTests`, a fix consumer, the retry-AI fix
+agent, a fan-out agent dispatched with `file_write`, a DAG level coder, the DAG review coder and
+the DAG merge-fix agent. Every begin states whether its pass is a repair (`repairPass` is a
+required argument). These added passes are captured only for a task with a fork point (the
+`01-worktree-setup` base branch); P6's own repair passes are captured as before, fork point or
+not, and their scan reads `unknown` with the reason `no fork point`. A required capture write at a
+P6 site still refuses dispatch; a site P1 added warns and continues, at begin and at settlement.
+When on, a BEFORE also records `repairPass`: settlement refuses on an error for a repair pass or
+an older row without the field, and warns and continues for a recorded first-author pass at a P6
+site; that warning path writes the pass's `not captured` after reference best-effort, so the task
+is tainted as for an abandoned pass (if that write fails too, the pass continues untainted). A
+begin that lost ownership refuses (`StepSupersededError`); a settlement that lost ownership publishes only the unavailable, task-tainting
+after reference, and the caller's own ownership check refuses. After P6's after-manifest, the host scans the
+change against the fork point: `git diff --name-status --no-renames <fork>` plus untracked files
+name the candidates, filtered to test-evidence paths (`isTestEvidencePath`). The fork side is
+read by one `ls-tree` with literal pathspecs and one batched `cat-file`; the working side is P6's
+held-descriptor image. Limits: 1,000 candidate paths, 16 MiB of bytes, 100 flags per pass and one
+20 s deadline for the whole scan. A deadline, a git failure or an unreadable input reads as
+`unknown` with a reason, never as clean. A denied (secret), non-regular or oversize path, and text that is not valid
+UTF-8 or holds a NUL byte (a UTF-16 file, for one), counts as unavailable and keeps only the deletion and check-definition flags, which git proves without bytes.
+
+Flags carry class, API, file and line: skip and focus markers, fixed waits, added or raised retries,
+deleted test files (git `D` status only; a rename is a delete plus an add), a static net drop in
+test declarations, lowered or removed coverage thresholds (for a negative Jest cap: a larger
+magnitude, or zero; embedded ones in `package.json` and `vite.config.*` too; a removed threshold
+reports line 1, one moved unchanged does not flag; a removed match counts in any file the coverage
+scan reads, so a deleted `lines: 5` object in a test that mentions coverage flags too), and edits to
+check-defining files (CI, test, lint and coverage configs, test and lint scripts, personas,
+AGENTS.md / CLAUDE.md, skills).
+APIs live in one named table per framework (Jest, Vitest, Mocha, Playwright, Cypress, PHPUnit,
+pytest, unittest, Go, RSpec, JUnit, .NET), keyed on API names; messages are never matched.
+Occurrences compare as multisets of the fork side against the working side, so moving or removing
+an existing marker never flags; retry settings compare by their maxima and a value stops at a
+comment (`//`, `#` or `/*`). Key-style retry settings (Vitest's `retry:` and a `retries` key) are
+read only in runner config and setup files, `vite.config.*` included, so a test of
+an application's own retry option does not flag; call-style APIs (`jest.retryTimes`,
+`vi.retryTimes`, Mocha `this.retries`) are read in every JavaScript test source too. A
+`vite.config.*` is test evidence (captured and scanned) but not a check-defining file, so a plugin
+edit does not flag. Every source test the classifier knows, Cypress `*.cy.*` files included, is test
+evidence as well. P6's own row, notice, counters and patch budget see the legacy test-evidence
+paths only (`isLegacyTestEvidencePath`).
+
+One `verification.check_tamper` event per task (a deterministic id, updated in place under a
+per-task advisory lock inside P6's invocation, step, task transaction) keeps the latest 30 passes.
+Each pass keeps only the flags it introduced, at most 100, with omitted counts; a per-flag
+occurrence high-water mark, keyed on file, class, API and a setting (for a marker its normalised
+text with its trimmed line, read within 200 characters either side; for a retry its value; none for
+the other classes), outlives the window, so a
+later pass re-showing a marker does not take it over. A pass whose P6 after reference already committed is settled: a lost reply, replay or
+restart never rescans or re-attributes. Activity hides the event.
+
+Gate 2 shows one informational row, "Check tamper observation" (OBSERVE); gate 3 shows it when no
+gate-2 approve or reject exists. Newest pass first, capped at 32 KiB / 240 lines with the cut
+stated; detect persists only the displayed records plus counts. 07b validators and 08c reviewer
+and refuter seats get the flagged paths only (re-sanitised, in a data fence, at most 100, with
+unavailable and omitted counts), never content. A flag is evidence, not a verdict: approval is
+unchanged and a skip the spec asked for is legitimate. Enforce, a flag blocking approval until a
+person accepts it with a reason, is a later owner decision (plan D5).
+
+Blind spots: lexical only, no framework is run; P6's skipped trees; Pest, PHP attributes and
+`pytest.importorskip` are not in the tables; a merge-resolver LLM merge is not captured; key-style
+retries inside test files (Vitest per-test `{ retry: n }`, Playwright `describe.configure`) and
+runner blocks in `package.json` are not read; a settlement whose transaction failed and was swallowed
+leaves that pass out of the tamper row (P6's row shows it as not captured). Rollback:
+set the constant false; the event rows stay unread. No migration.
+
 ## Implementation change sizes
 
 `@haive/shared/change-size` is a server-only subpath, absent from root and web-safe barrels.

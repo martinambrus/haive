@@ -814,6 +814,38 @@ describe('gate-2 similar sites', () => {
   const form = (detected: unknown) =>
     gate2VerifyApprovalStep.form!({} as never, detected as never)!;
 
+  it('P1: flagged spec-requested edits add one informational row without changing approval', () => {
+    const plain = form(base);
+    const flagged = form({
+      ...base,
+      tamperHistory: {
+        version: 1,
+        omittedPasses: 0,
+        omittedFlags: 0,
+        records: [
+          {
+            invocationId: 'run',
+            stepId: '07-phase-2-implement',
+            pass: 0,
+            round: 0,
+            state: 'scanned',
+            flags: [{ file: 'tests/a.test.ts', line: 2, class: 'skip-focus', api: 'test.skip' }],
+            omitted: 0,
+            wouldRequireAcceptance: true,
+          },
+        ],
+      },
+    });
+    expect(
+      flagged.statusSummary?.filter((r) => r.label === 'Check tamper observation'),
+    ).toHaveLength(1);
+    expect(
+      flagged.statusSummary?.find((r) => r.label === 'Check tamper observation'),
+    ).toMatchObject({ status: 'info', statusLabel: 'OBSERVE' });
+    expect(flagged.fields).toEqual(plain.fields);
+    expect(flagged.submitLabel).toBe(plain.submitLabel);
+  });
+
   it('loads a seeded journal during prepareForm and renders its observation row', async () => {
     m.loadAttemptPreview.mockResolvedValueOnce([
       {
@@ -881,7 +913,7 @@ describe('gate-2 similar sites', () => {
     );
     expect(JSON.stringify(detected)).not.toContain('-old');
     const rows = form(detected).statusSummary ?? [];
-    expect(rows.find((r) => r.label === 'Test edits during fix passes')?.body).toContain(
+    expect(rows.find((r) => r.label === 'Test edits during writing passes')?.body).toContain(
       '-old\n+new',
     );
   });

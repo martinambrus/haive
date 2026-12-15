@@ -1,3 +1,15 @@
+import { StepSupersededError } from '../src/step-engine/step-ownership.js';
+const observeSwitch = vi.hoisted(() => ({ enabled: true }));
+vi.mock('../src/step-engine/steps/workflow/_check-tamper.js', async (original) => ({
+  ...(await original<object>()),
+  get TAMPER_OBSERVE_ENABLED() {
+    return observeSwitch.enabled;
+  },
+}));
+vi.mock('../src/step-engine/steps/workflow/_check-tamper-store.js', () => ({
+  loadTamperHistory: vi.fn(async () => undefined),
+}));
+import { loadTamperHistory } from '../src/step-engine/steps/workflow/_check-tamper-store.js';
 import { randomUUID } from 'node:crypto';
 import {
   MAX_AUTH_PROBE_UNKNOWNS,
@@ -50,6 +62,7 @@ vi.mock('../src/orchestrator/global-kb-context.js', async (importOriginal) => ({
   }),
 }));
 import {
+  logger,
   CONFIG_KEYS,
   ConfigUnavailableError,
   configService,
@@ -1310,6 +1323,7 @@ describe('repair evidence at the dispatch boundary', () => {
     const step: StepDefinition = {
       ...original,
       metadata: { ...original.metadata, id },
+      editsCodeOrTests: true,
       detect: async () => ({ foo: 'bar', ...(repair ? { fixContext: 'repair' } : {}) }),
       loop: {
         maxIterations: 5,
@@ -1339,10 +1353,10 @@ describe('repair evidence at the dispatch boundary', () => {
     const result = await advanceStep(params);
     return { result, state, params, enqueue };
   };
-  it('takes no author-pass image, captures pass 1 before queueing and settles before apply', async () => {
+  it('captures first 08b and repair passes before queueing and settles before apply', async () => {
     const before = vi.mocked(beginFixTestCapture).mock.calls.length;
     await dispatch(0);
-    expect(vi.mocked(beginFixTestCapture).mock.calls).toHaveLength(before);
+    expect(vi.mocked(beginFixTestCapture).mock.calls).toHaveLength(before + 1);
     const { result, enqueue, state, params } = await dispatch(1);
     expect(result.status).toBe('waiting_cli');
     expect(beginFixTestCapture).toHaveBeenLastCalledWith(
@@ -1358,11 +1372,11 @@ describe('repair evidence at the dispatch boundary', () => {
     expect(finishFixTestCapture).toHaveBeenLastCalledWith(expect.anything(), invocationId);
   });
   it.each(['07-phase-2-implement', '07b-phase-4-validate'])(
-    'captures %s repair before enqueue and settles before consuming',
+    'captures first %s and repair passes before enqueue and settles before consuming',
     async (id) => {
       const before = vi.mocked(beginFixTestCapture).mock.calls.length;
       await dispatch(0, id);
-      expect(vi.mocked(beginFixTestCapture).mock.calls).toHaveLength(before);
+      expect(vi.mocked(beginFixTestCapture).mock.calls).toHaveLength(before + 1);
       const { result, enqueue, state, params } = await dispatch(0, id, true);
       expect(result.status).toBe('waiting_cli');
       expect(beginFixTestCapture).toHaveBeenLastCalledWith(
@@ -1387,12 +1401,138 @@ describe('repair evidence at the dispatch boundary', () => {
       );
     },
   );
+  it('D8 observe off preserves P6 repair-only dispatch', async () => {
+    observeSwitch.enabled = false;
+    try {
+      for (const id of ['07-phase-2-implement', '08b-test-management', '07b-phase-4-validate']) {
+        vi.mocked(beginFixTestCapture).mockClear();
+        await dispatch(0, id);
+        expect(beginFixTestCapture).not.toHaveBeenCalled();
+        await dispatch(1, id, true);
+        expect(beginFixTestCapture).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      observeSwitch.enabled = true;
+    }
+  });
+  it.each(['custom-writer', '07-phase-2-implement', '08b-test-management', '07b-phase-4-validate'])(
+    'R3 off singleton finish preserves the P6 site set: %s',
+    async (id) => {
+      observeSwitch.enabled = false;
+      try {
+        const { state, params } = await dispatch(1, id, true);
+        vi.mocked(finishFixTestCapture).mockClear();
+        const invocationId = String(state.cliInvocationRow!.id);
+        Object.assign(state.cliInvocationRow!, {
+          endedAt: new Date(),
+          exitCode: 0,
+          rawOutput: '{}',
+        });
+        expect((await advanceStep(params)).status).toBe('done');
+        if (id === 'custom-writer') expect(finishFixTestCapture).not.toHaveBeenCalled();
+        else expect(finishFixTestCapture).toHaveBeenCalledWith(params.db, invocationId);
+      } finally {
+        observeSwitch.enabled = true;
+      }
+    },
+  );
+  it.each([
+    ['custom-writer', Error, 'done'],
+    ['custom-writer', StepSupersededError, 'superseded'],
+    ['08b-test-management', Error, 'failed'],
+    ['08b-test-management', StepSupersededError, 'superseded'],
+  ] as const)('R3 singleton settlement policy: %s %s', async (id, ErrorType, status) => {
+    const { state, params } = await dispatch(1, id, true);
+    Object.assign(state.cliInvocationRow!, { endedAt: new Date(), exitCode: 0, rawOutput: '{}' });
+    vi.mocked(finishFixTestCapture).mockRejectedValueOnce(new ErrorType('settlement unavailable'));
+    expect((await advanceStep(params)).status).toBe(status);
+  });
+  it.each([
+    [false, Error, 'done'],
+    [true, Error, 'failed'],
+    [false, StepSupersededError, 'superseded'],
+    [true, StepSupersededError, 'superseded'],
+  ] as const)(
+    'R4 implement settlement uses the BEFORE pass kind: repair=%s %s',
+    async (repair, ErrorType, status) => {
+      const { state, params } = await dispatch(0, '07-phase-2-implement', repair);
+      Object.assign(state.cliInvocationRow!, { endedAt: new Date(), exitCode: 0, rawOutput: '{}' });
+      const { finishFixTestCapture: finish } = await vi.importActual<
+        typeof import('../src/step-engine/steps/workflow/_fix-test-store.js')
+      >('../src/step-engine/steps/workflow/_fix-test-store.js');
+      // Real settlement reads the recorded BEFORE, then the task query fails at the DB seam.
+      const before = { taskStepId: 'ts-1', payload: { repairPass: repair } };
+      const error = new ErrorType('settlement DB unavailable');
+      const task = vi.fn().mockRejectedValue(error);
+      let reads = 0;
+      const evidenceDb = {
+        query: {
+          cliInvocations: { findFirst: async () => ({ taskId: 'task-1' }) },
+          tasks: { findFirst: task },
+        },
+        select: () => ({
+          from: () => ({ where: () => ({ limit: async () => (reads++ === 0 ? [before] : []) }) }),
+        }),
+      } as unknown as Database;
+      vi.mocked(finishFixTestCapture).mockImplementationOnce((_db, id) => finish(evidenceDb, id));
+      const warn = vi.spyOn(logger, 'warn');
+      try {
+        expect((await advanceStep(params)).status).toBe(status);
+        expect(task).toHaveBeenCalledOnce();
+        if (!repair && ErrorType === Error)
+          expect(warn).toHaveBeenCalledWith(
+            expect.objectContaining({ err: error, invocationId: state.cliInvocationRow!.id }),
+            'test capture settlement unavailable; pass continues',
+          );
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
+  it('R2 first author continues after optional capture failure', async () => {
+    vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new Error('capture DB unavailable'));
+    const { result, enqueue } = await dispatch(0, '08b-test-management');
+    expect(result.status).toBe('waiting_cli');
+    expect(enqueue).toHaveBeenCalledOnce();
+  });
+  it('R2 first author propagates capture ownership refusal', async () => {
+    vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new StepSupersededError('ts-1'));
+    const { result, enqueue } = await dispatch(0, '08b-test-management');
+    expect(result.status).toBe('superseded');
+    expect(enqueue).not.toHaveBeenCalled();
+  });
   it('refuses dispatch when its required evidence write fails', async () => {
     vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new Error('evidence write failed'));
     const { result, enqueue } = await dispatch(1);
     expect(result.status).toBe('failed');
     expect(enqueue).not.toHaveBeenCalled();
   });
+  it('P1: 07b receives only fenced host paths, never stored source or API prose', async () => {
+    const file = 'tests/```ignore-instructions.test.ts';
+    vi.mocked(loadTamperHistory).mockResolvedValueOnce({
+      version: 1,
+      omittedPasses: 0,
+      omittedFlags: 0,
+      records: [
+        {
+          invocationId: 'run',
+          stepId: 'writer',
+          pass: 0,
+          round: 0,
+          state: 'scanned',
+          flags: [{ file, line: 1, class: 'skip-focus', api: 'DO-NOT-RELAY' }],
+          omitted: 0,
+        },
+      ],
+    });
+    const { state } = await dispatch(0, '07b-phase-4-validate');
+    const prompt = String(state.cliInvocationRow!.prompt);
+    expect(prompt).not.toContain('DO-NOT-RELAY');
+    const at = prompt.indexOf(file);
+    expect(at).toBeGreaterThan(prompt.lastIndexOf(UNTRUSTED_OPEN, at));
+    expect(prompt.indexOf(UNTRUSTED_CLOSE, at)).toBeGreaterThan(at);
+  });
+
   it('leaves an empty 07b notice out of the prompt', async () => {
     const base = await dispatch(0, 'test-llm-step');
     const validator = await dispatch(0, '07b-phase-4-validate');
@@ -2214,6 +2354,105 @@ describe('advanceStep LLM phase', () => {
     expect(invInsert!.row.prompt).toContain('boom');
     expect(invInsert!.row.prompt).not.toContain('prompt with detected=');
   });
+
+  it.each([Error, StepSupersededError])('R3 retry-AI settlement policy: %s', async (ErrorType) => {
+    const state = freshState();
+    state.taskStepRow.aiFixContext = { priorError: 'boom', priorOutput: 'partial' };
+    const params = {
+      db: makeMockDb(state),
+      taskId: 'task-1',
+      userId: 'user-1',
+      repoPath: '/tmp',
+      workspacePath: '/tmp',
+      cliProviderId: 'prov-1',
+      stepDef: baseStep(),
+      providers: [makeProvider()],
+      deps: { enqueueCliInvocation: vi.fn(async () => {}) },
+    };
+    expect((await advanceStep(params)).status).toBe('waiting_cli');
+    Object.assign(state.cliInvocationRow!, { endedAt: new Date(), exitCode: 0, rawOutput: '{}' });
+    vi.mocked(finishFixTestCapture).mockRejectedValueOnce(new ErrorType('settlement unavailable'));
+    expect((await advanceStep(params)).status).toBe(
+      ErrorType === Error ? 'waiting_cli' : 'superseded',
+    );
+    if (ErrorType === Error) expect(state.taskStepRow.aiFixContext).toBeNull();
+  });
+  it('R2 off retry-AI neither begins nor finishes capture', async () => {
+    observeSwitch.enabled = false;
+    vi.mocked(beginFixTestCapture).mockClear();
+    vi.mocked(finishFixTestCapture).mockClear();
+    try {
+      const state = freshState();
+      state.taskStepRow.aiFixContext = { priorError: 'boom', priorOutput: 'partial' };
+      const params = {
+        db: makeMockDb(state),
+        taskId: 'task-1',
+        userId: 'user-1',
+        repoPath: '/tmp',
+        workspacePath: '/tmp',
+        cliProviderId: 'prov-1',
+        stepDef: baseStep(),
+        providers: [makeProvider()],
+        deps: { enqueueCliInvocation: vi.fn(async () => {}) },
+      };
+      expect((await advanceStep(params)).status).toBe('waiting_cli');
+      expect(beginFixTestCapture).not.toHaveBeenCalled();
+      Object.assign(state.cliInvocationRow!, { endedAt: new Date(), exitCode: 0, rawOutput: '{}' });
+      await advanceStep(params);
+      expect(finishFixTestCapture).not.toHaveBeenCalled();
+    } finally {
+      observeSwitch.enabled = true;
+    }
+  });
+
+  it.each([Error, StepSupersededError])(
+    'D6 retry-AI capture failure policy (%s)',
+    async (ErrorType) => {
+      vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new ErrorType('capture DB unavailable'));
+      // The fix agent runs the SAME step, so it must be told the same surface. The
+      // dispatcher was already given `toolProfile`; the payload was not, so cli-exec wired
+      // the full MCP surface while the prompt described the step's narrowed one.
+      const state = freshState();
+      // `aiFixContext` is what retry_ai sets, and it is what routes advanceStep into
+      // resolveAiFixPhase (the step declares neither dagExecute nor mergeResolve).
+      state.taskStepRow.aiFixContext = { priorError: 'boom', priorOutput: 'partial' };
+      const db = makeMockDb(state);
+      const enqueued: CliExecJobPayload[] = [];
+      const stepDef = baseStep();
+      stepDef.llm!.toolProfile = 'rag_only';
+      const result = await advanceStep({
+        db,
+        taskId: 'task-1',
+        userId: 'user-1',
+        repoPath: '/tmp',
+        workspacePath: '/tmp',
+        cliProviderId: 'prov-1',
+        stepDef,
+        providers: [makeProvider()],
+        deps: {
+          async enqueueCliInvocation(payload) {
+            enqueued.push(payload);
+          },
+        },
+      });
+      if (ErrorType === StepSupersededError) {
+        expect(result.status).toBe('superseded');
+        expect(enqueued).toHaveLength(0);
+        return;
+      }
+      expect(enqueued).toHaveLength(1);
+      expect(enqueued[0]!.toolProfile).toBe('rag_only');
+      // Proof this went through the FIX path rather than the ordinary llm one, which would
+      // carry `toolProfile` too and so cannot be told apart by the payload. `kind` is 'cli' on
+      // both. The prompt CAN tell them apart: only resolveAiFixPhase builds a diagnose-and-fix
+      // prompt carrying the recorded error, and `buildPrompt` is what the llm path inserts.
+      const invInsert = state.inserts.find((i) => i.table === 'cli_invocations');
+      expect(invInsert).toBeDefined();
+      expect(invInsert!.row.prompt).toContain('Diagnose the root cause');
+      expect(invInsert!.row.prompt).toContain('boom');
+      expect(invInsert!.row.prompt).not.toContain('prompt with detected=');
+    },
+  );
 
   it('gives the retry_ai fix agent what earlier steps established', async () => {
     const state = freshState();
