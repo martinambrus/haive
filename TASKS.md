@@ -1334,6 +1334,12 @@ status: open for item (2) only; item (1) DONE 2026-12-15 (#1451 `65e5053c0`, mig
 
 Step 5 (`docs/architecture/cli-adapters.md`, "Auto-compact window per provider") found two levers it did not wire. (1) grok 1.0.94 reads `GROK_AUTO_COMPACT_THRESHOLD_PERCENT` (0..100, percentage points) per run, env first over per-model and remote settings; the provider field is a token window (100,000 to 10,000,000), so wiring it needs a second unit in the api, the form and the badge's denominator, and the real default depends on the resolved model (embedded grok-4.6: 80; current source fallback 85). Decide whether a percentage field is worth it. (2) antigravity 1.4.0 has `AGY_CLI_AUTO_COMPACT_OVERRIDE` in the binary but an empty input spec; the 1.5.15 changelog adds customizable thresholds without naming units on the saved page. Re-check on a 1.5.15+ binary (agy is not version-pinnable; the next sandbox image build installs the latest); a token unit would join the existing field as an env lever like the claude family.
 
+### T839 · ci · translator module: `schema` job runs at its 60-minute cap
+
+status: open · kind: ci · repo: haive-module-translator · found: PR #41 timeout (2026-12-15) · priority: P4
+
+The `schema` job (`.github/workflows/schema.yml`, `timeout-minutes: 60`) took 38 to 58 minutes over its last 13 runs and was cancelled at 60.3 minutes on PR #41 (run 49649351843, in the anchored-ingest step), costing a one-hour re-run. Raise the cap (90) or split the job (DB suite vs anchored ingest + check:host). Ride on the next module PR rather than a PR of its own, since each module PR pays a full schema run.
+
 ### T838 · FNF[T824] · grok percentage compaction: leftovers after the build (+3)
 
 status: open · kind: fix · found: T824 xhigh review (2026-12-15) · priority: P4
