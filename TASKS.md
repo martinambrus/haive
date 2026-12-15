@@ -1259,7 +1259,7 @@ status: open, T819 PR1 landed (module #38) · kind: fnf · found: T819 PR1 revie
 5. Fix-round narrow review: the scale run times `derive` only with every unit reviewed, so the in-progress path (reads the selected unit's intent `parts` per derive, `src/db/review.ts` ~:112-128) is not timed against base; per-unit bounded and disclosed in the CHANGELOG. Fix: add an in-progress timing to `test/review-policy-scale.test.mjs`.
 6. Fix-round narrow review, cosmetic: the call form joins the refusal code and message with an em dash (`src/protocol/call-budget.ts` ~:127).
 
-### T828 · FNF[ECC-P0b1] · Claude and Gemini project settings protection: leftovers after PR1-PR2 (+13)
+### T828 · FNF[ECC-P0b1] · Claude and Gemini project settings protection: leftovers after PR1-PR3 (+18)
 
 status: open (PR #1445 landed 2026-12-15) · kind: fnf · found: ECC P0b PR1 reviews 1-2 (2026-12-15) · priority: P4
 
@@ -1276,6 +1276,11 @@ status: open (PR #1445 landed 2026-12-15) · kind: fnf · found: ECC P0b PR1 rev
 11. PR2, Codex/reviewer: the per-task `~/.gemini` auth volume stays writable by the agent, so a run can write hooks into user settings that later runs on that task load. PR1 denies writes to Claude settings files; check whether Gemini needs the same (deny list or a read-only user settings file re-seeded per spawn).
 12. PR2: the system policy was measured on gemini-cli 0.73.0 only; no version gate. Fix: record the measured version and refuse or warn on an unmeasured major/minor, or re-measure on image bumps.
 13. PR2: stat-then-bind race and same-run creation (a file created after the probe, or during the run, is not masked); interactive terminals and the terminal-container settings writer (outside the shared lock) are not covered; agy's dotenv behaviour is unmeasured.
+14. PR3b (Gemini consent), low, REGRESSION cosmetic: the owner preview no longer lists a shadowed endpoint-bearing `.gemini/.env` (`GOOGLE_GEMINI_BASE_URL (path): shadowed`); shadowed candidates now carry no values, so the `i !== selected ? 'shadowed'` branch is dead (`shared/src/tooling/project-tooling.ts` ~:873-880). The bytes still bind the fingerprint. Fix: delete the branch, or list shadowed key-bearing files from a raw-byte check.
+15. PR3b, test: the key-bearing 'file size' control in `shared/test/gemini-dotenv-bounds.test.ts` ~:92 uses `dotenvBytes: 16`, which the 25-byte key prefix alone exceeds; the case cannot tell a payload check from a prefix check. Also untested: a Claude-origin task context link switching to Gemini (the code is symmetric).
+16. PR3b, web, wasteful only: a Gemini deep link first fetches `family=claude` before the family state flips (`web/src/components/repository-tooling-consent.tsx`; fenced by `rootRequest`). Fix: read the family from the URL in the initial state.
+17. PR3a, scale: the policy-event dedupe (`worker/src/queues/cli-exec/project-tooling.ts`) reads the newest matching `task_events` row through single-column indexes only, and its `->>` filters are tested on the fake db only. Add a `(task_id, event_type, created_at desc)` index by migration only if a task's event count makes it slow; add a real-Postgres control with the next change there.
+18. Third-party, needs approval: dotenv 17.1.0's `LINE` regex is quadratic on long whitespace runs (measured about 37 s at 131,072 newlines). Haive bounds what it parses (PR3b); an upstream report is optional.
 
 ### T825 · FNF[VL-P1] · check-tamper observation: leftovers after P1 (+13)
 
@@ -3808,6 +3813,7 @@ All low unless marked.
 
 ## Done
 
+- ECC P0b PR3b: repository tooling consent for Gemini settings (#1450, 1fb5cb8ce, deployed 2026-12-15 via `pnpm docker rebuild`): an owner can approve a repository's Gemini hooks and `GOOGLE_GEMINI_BASE_URL`, bound to the exact bytes of `.gemini/settings.json`, every `.gemini/.env` candidate and the root `.env`; dotenv 17.1.0 pinned as gemini-cli 0.73.0 uses it, never parsed before a matching grant, and bounded (a repository could otherwise stall the worker for minutes). Leftovers in T828 items 14-18.
 - ECC P0b PR3a: repository tooling consent for Claude settings (#1449, ab83e150e, deployed 2026-12-15, migration 0260 applied): owner-approved, byte-bound grants restore a repository's Claude hooks, permissions, env and model for managed runs; a changed byte or a revoke returns to PR1's protection. Fix round 3 found that a bind worktree's tree locator kept a trailing slash, so no worktree task would have replayed; fixed with a control. Gemini (PR3b) follows.
 - Module task-page tabs and translator Translations tab (T829; #1446, 6e145133b; module #39, 330ef2c): a module can add a tab to the task page of its own task types; translator tasks list their rendered files with verified Download, finished tasks included. Deployed 2026-12-15; live: the owner's translator task shows the tab and downloads translation.md (3,987 B, verified), a workflow task shows no tab.
 - Translator errors-only follow-up reviews (T819 PR1; module #38, 7a59c4e): first coverage keeps all five categories; newly planned follow-ups ask only for accuracy, omission and terminology errors and acceptance refuses style proposals; module migration 0020 adds one nullable policy column. Deployed 2026-12-15, 0020 applied, worker healthy.
