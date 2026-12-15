@@ -239,7 +239,7 @@ The container and private image were removed after measurement.
 
 | Criterion | Verdict and measured evidence |
 |---|---|
-| 1. Preinstalled binaries, no first-use download | **PASS via `typescript`; FAIL via `typescript_vts`.** Round two uses `typescript.ls_path: /opt/serena-ts-ls/bin/typescript-language-server` (4.3.3, TypeScript 5.7.3) and PHP's `/usr/local/bin/intelephense` (1.18.5). All 10 read-only tools answer on TS; TS and PHP definitions and known cross-file references answer offline, with zero installer executions. `R/offline-typescript-trace.{jsonl,stderr,strace}`, `R/all-tool-answers.json`. Round one's vtsls adapter ignores `ls_path`, executes `npm install --prefix ./ @vtsls/language-server@0.2.9` and fails offline; passing vtsls to `typescript` instead fails its capability assertion. `E/vts-path-trace.{jsonl,stderr,strace}`, `E/paths-trace.{jsonl,stderr,strace}`. |
+| 1. Preinstalled binaries, no first-use download | **PASS via `typescript`; FAIL via `typescript_vts`.** Round two uses `typescript.ls_path: /opt/serena-ts-ls/bin/typescript-language-server` (4.3.3, TypeScript 5.7.3) and PHP's `/usr/local/bin/intelephense` (1.18.5). With the synthetic projects listed in `trusted_project_path_patterns`, all 10 read-only tools answer on the combined `/fixtures` project (TS paths; `get_diagnostics_for_file` returned `{}` on a clean file); TS and PHP definitions and known cross-file references answer offline, with zero installer executions. `R/offline-typescript-trace.{jsonl,stderr,strace}`, `R/all-tool-answers.json`. Round one's vtsls adapter ignores `ls_path`, executes `npm install --prefix ./ @vtsls/language-server@0.2.9` and fails offline; passing vtsls to `typescript` instead fails its capability assertion. `E/vts-path-trace.{jsonl,stderr,strace}`, `E/paths-trace.{jsonl,stderr,strace}`. |
 | 2. Repo writes | **PASS.** `git status --porcelain` is exactly `""` for both one-commit repos after all sessions; no `.serena` directory exists under either checkout. State is under `/tmp/serena-projects/`, home/logs under `/opt/serena-home/`. `R/fixture-status.json`, `R/state-locations.txt`; round-one equivalents under `E/`. |
 | 3. Read-only tool surface | **PASS.** Exactly the same 10 read-only tools in round-two MCP `tools/list`, round-one MCP and Codex's reported inventory; no edit, shell, REPL or memory tool. `read_only: true` and the exclusion list below. `R/offline-typescript-trace-tools.json`, `E/codex.jsonl`. |
 | 4. Side behaviour | **PASS.** Dashboard, GUI and browser disabled; onboarding and every memory tool excluded; memory names ignored; empty custom context/mode prompts and user prompt-template override produce initialize `instructions: ""`. Empty memory directories are still created outside the repos. `R/cold-ts-1.jsonl`, `R/state-locations.txt`, `config/`, `fix-1/config/`. |
@@ -403,7 +403,7 @@ snapshot's sum, not by adding component medians.
 RSS counts shared pages more than once; Docker's working-set accounting is a different
 metric. The container also includes its idle shell/sleep. These are tiny synthetic-project
 snapshots, not peaks or whole-agent measurements. Relative to the **2048 MiB agent planning
-weight** in [Runtime and agent capacity](../architecture/runtime-capacity.md), the container
+weight** in [Runtime and agent capacity](../architecture/runtime-capacity.md) (`:11`), the container
 cost alone is **19.4% / 26.0%**. The documented CLI peak is already 1736 MiB: simply adding
 these measurements would exceed that weight by roughly **86 / 220 MiB**. That is a sizing
 inference, not a measured integrated peak. Do not silently enable this under the old weight;
@@ -487,8 +487,11 @@ Serena v2.1.0's `typescript` adapter passes check 1 with the correct server and 
 `ls_path`; the vtsls adapter still fails. `packages/worker/src/sandbox/lsp-layer.ts:83`
 currently bakes `@vtsls/language-server` plus `typescript`, not typescript-language-server.
 P1 would add the measured pinned server/TypeScript tree at a readable fixed image path and
-select `typescript` for Serena, preserving the existing Claude plugin installation. No
-cache-layout link or upstream vtsls fix is needed for the measured path. The cclsp fallback
+select `typescript` for Serena, preserving the existing Claude plugin installation. The
+measured path needs no cache-layout link or upstream vtsls fix, but it ran with the synthetic
+projects trusted: the adapter accepts a user `ls_path` for an untrusted project only when a
+managed TypeScript tree exists, so P1 must either trust the task's project or bake a managed
+tsdk tree; that choice is unresolved. The cclsp fallback
 was not installed or tested here. This clears the spike gate only; no Haive implementation
 is approved or delivered.
 
