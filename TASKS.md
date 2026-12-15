@@ -3164,6 +3164,16 @@ status: parked · area: modular-haive-plan owns merge-resolver.ts landing sectio
 1. merge-resolver.ts ~:1320-1322, ~:1362: persist baseShaBefore before the merge.
 2. reopen (~:1642) never calls ensureBaseWorktree.
 
+### T834 · FNF[attachment-prompt-bound] · the attachments notice in every step prompt has no character bound
+
+status: open · kind: fnf · found: T819 PR2 fix round 2 (2026-12-15), confirmed in code on main 1fb5cb8ce · priority: P3
+
+PRE-EXISTING. `describeAttachments` (`worker/src/step-engine/attachments-context.ts` ~:120-150) rides every step's prompt unless the step opts out. Under the 40-file limit it prints each filename with its description verbatim; past it, one line per top-level folder with no cap on the number of folders. The upload schema allows 512-character filenames and 2,000-character descriptions (`shared/src/schemas/task-attachments.ts:27-28`), and nothing caps attachments or folders per task, so 40 described files alone add about 80,000 characters, more than any step's input ceiling. A module step that cannot shed its own parts (translator `tr-review` edge checks) can then refuse at dispatch; the translator recovers through operator abandon (T819 PR2), other steps fail the dispatch.
+
+1. Bound the notice: cap the characters per description in the prompt and the number of folder lines, state the elision, keep the common case byte-identical. A control with a small injected limit (docs/architecture/testing.md).
+
+2. Decide whether module steps that declare no attachment use (translator) should opt out of the notice.
+
 ### T436 · FNF[attachment-count-lifecycle] [design] · persisted attachment counts have no live reader or restart reconciliation
 
 status: parked · kind: design · scope: queued broader finding, not approved implementation · reason: diminishing returns (2026-11-01 scan): Attachment counts have no operational consumer; affected worker helpers are dormant; resume when resume when a live consumer needs reliable attachment counts · priority: P4
