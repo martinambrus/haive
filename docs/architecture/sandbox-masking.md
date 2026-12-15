@@ -243,7 +243,12 @@ while PR2's managed user-hook path and auth selector remain. No project permissi
 or loader setting is restored. The endpoint receives the active Gemini credential; the owner
 preview warns explicitly and displays only its origin. Hook/env payloads stay ephemeral;
 events/audit/queued specs/header observers never carry repository endpoint or dotenv values.
-No-restorable-input launches emit no policy event. Missing/changed consent continues protected;
+Launches without restorable hooks or endpoint-bearing inputs emit no policy event. An unusable
+additional root `.env` alone emits neither a policy event nor a warning; containment refusals
+are capture failures, and only disable opt-in. Dotenv validation uses the injectable 16 KiB
+candidate, 4 KiB line and 64-character whitespace-run limits; worker parsing waits for a matching
+current grant, and each candidate parses at most once per capture. Endpoints over 2,048
+characters refuse opt-in. Deploy this new dependency with `pnpm docker rebuild` after draining. Missing/changed consent continues protected;
 Gemini is no longer refused merely for its family. See
 [repository tooling consent](repository-tooling-consent.md) for capture bounds, reserved env
 families, the named loader contract, offline evidence and rollback with both switches **on**.

@@ -56,7 +56,7 @@ grant. Native children inherit their parent's frozen policy; independently manag
 re-capture and read current Postgres consent without a cache or lock across Docker/CLI lifetime.
 The final grant read admits that process; later revoke affects the next admission.
 
-Claude restores only `hooks`, `permissions.allow|ask|deny` and eligible string `env` are restored. Supported hook
+Claude restores only `hooks`, `permissions.allow|ask|deny` and eligible string `env`. Supported hook
 items are command/prompt/agent shapes, preserving event, matcher, ordering and supported
 timeout/async/model/statusMessage/once fields. Unsupported shapes refuse the whole projection.
 Haive's exact generated RTK item is removed, preserving mixed neighbors and augmented custom
@@ -74,7 +74,16 @@ Shared directly pins **dotenv 17.1.0**, the parser declared by Gemini CLI 0.73.0
 resolved by its release lockfile and embedded in its published bundle. It calls `parse`, with
 no expansion, execution or process-env mutation. Quotes, multiline values and duplicate keys
 (last wins) follow that parser; syntactically ignored lines remain ignored, not a new strict
-shell grammar. All captured dotenv buffers are parsed within the entry bound. The nearest
+shell grammar. Each dotenv candidate is limited to 16 KiB, 4 KiB per UTF-8 line and 64
+consecutive whitespace characters; exceeding any limit refuses the whole opt-in with `bounds`.
+These limits are injectable. Seven adversarial shapes at these limits measured below 20 ms
+per parse on Node 26.5.0 (100 samples each; see `ECC-P0b/pr3b-fix1/dotenv-measurements.json`).
+The parser's literal key capture (`[\w.-]+` in dotenv 17.1.0's `LINE`) cannot escape or expand
+a key: candidates without the literal `GOOGLE_GEMINI_BASE_URL` skip parsing entirely.
+Other candidates are parsed at most once per capture, reused by form, hook preview, reveal and
+replay, with a combined 512-entry bound. Worker launches validate bytes and compare the current
+grant fingerprint before parsing any dotenv values. Endpoint values over 2,048 characters
+refuse opt-in with `bounds`. The nearest
 present `.gemini/.env` wins even when empty; no farther file is merged. Only if every candidate
 is absent is the mount root `.env` selected. **Only `GOOGLE_GEMINI_BASE_URL` is eligible**;
 every other dotenv key stays inactive. The final launch-name check below applies to this
@@ -172,6 +181,7 @@ paths only, never query tokens or request/response bodies. Generic tooling Save 
 
 Refresh and onboarding reset preserve the preference; every execution still rechecks bytes.
 Deletion/re-import/fork or owner/key changes cannot reuse it. Reset is not revocation.
+Deploying the pinned dotenv dependency requires `pnpm docker rebuild` after the normal drain.
 Apply migration 0260 before loading the new database barrel and deploy shared/database,
 API/worker/web together through the supported scripts after the normal drain.
 Rollback to PR2 behavior **with both protection switches on**, keeping migration 0260 and its
@@ -205,3 +215,11 @@ not a live rollout, runtime binary attestation, a real RTK tool-event rewrite, o
 hook-script verification. The existing generation/audit race suite also passed for both families on disposable
 PostgreSQL: eight controls for generation races, revoke fencing, mandatory-audit rollback
 and concurrent unrelated settings. No live database participated.
+
+Fix-round offline tool-event acceptance (`ECC-P0b/pr3b-fix1/beforetool-summary.json`) uses
+Gemini 0.73.0 and RTK 1.0.1 with the production preparation helper and approved projection.
+Both the repository `BeforeTool` and the managed user `rtk hook gemini` run on the same
+`run_shell_command` event. A repository hook returning `decision: deny` blocks the tool but
+does not suppress the managed hook. An instrumented wrapper records invocation and delegates
+to the real RTK binary; the allow case records RTK's rewritten `git status` input. Both runs
+use uid 1000, networking disabled and a generated fake key; scratch containers/images are removed.
