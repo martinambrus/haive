@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormSchema } from '@haive/shared';
 import { api } from '@/lib/api-client';
-import { Button, Card, FormError } from '@/components/ui';
+import { Button, Card, FormError, Label } from '@/components/ui';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/dialog';
 import { FormRenderer } from '@/components/form-renderer';
 import { MarkdownView } from '@/components/markdown/markdown-view';
@@ -164,17 +164,18 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
   return (
     <Card className="border-amber-500/40 bg-amber-950/20">
       <h2 className="text-lg font-semibold text-amber-200">Repository tooling consent</h2>
-      <label className="mt-3 block">
-        CLI family
+      <div className="mt-3 flex flex-col gap-1.5">
+        <Label htmlFor="tooling-cli-family">CLI family</Label>
         <select
-          aria-label="CLI family"
+          id="tooling-cli-family"
+          className="h-10 w-full rounded-md border border-neutral-800 bg-neutral-950 px-3 text-sm text-neutral-100"
           value={family}
           onChange={(e) => setFamily(e.target.value as 'claude' | 'gemini')}
         >
           <option value="claude">Claude</option>
           <option value="gemini">Gemini</option>
         </select>
-      </label>
+      </div>
       <MarkdownView body={root ? notice(root) : 'Checking the current root configuration…'} />
       <FormError message={error} />
       <div className="mt-3 flex gap-2">
