@@ -1280,7 +1280,7 @@ status: open (PR #1445 landed 2026-12-15) · kind: fnf · found: ECC P0b PR1 rev
 15. PR3b, test: the key-bearing 'file size' control in `shared/test/gemini-dotenv-bounds.test.ts` ~:92 uses `dotenvBytes: 16`, which the 25-byte key prefix alone exceeds; the case cannot tell a payload check from a prefix check. Also untested: a Claude-origin task context link switching to Gemini (the code is symmetric).
 16. PR3b, web, wasteful only: a Gemini deep link first fetches `family=claude` before the family state flips (`web/src/components/repository-tooling-consent.tsx`; fenced by `rootRequest`). Fix: read the family from the URL in the initial state.
 17. PR3a, scale: the policy-event dedupe (`worker/src/queues/cli-exec/project-tooling.ts`) reads the newest matching `task_events` row through single-column indexes only, and its `->>` filters are tested on the fake db only. Add a `(task_id, event_type, created_at desc)` index by migration only if a task's event count makes it slow; add a real-Postgres control with the next change there.
-18. Third-party, needs approval: dotenv 17.1.0's `LINE` regex is quadratic on long whitespace runs (measured about 37 s at 131,072 newlines). Haive bounds what it parses (PR3b); an upstream report is optional.
+18. Third-party: dotenv's default `LINE` regex is quadratic on long runs of blank lines (17.1.0 and 18.0.10; 40,000 newlines 2.5 s vs 0.8 ms in its fast parser). Haive bounds what it parses (PR3b). Owner approved an upstream report (2026-12-15): filed motdotla/dotenv#1095 with a generic repro and a one-line regex fix. Watch for a release that fixes it, then drop the pin's guard comment if useful.
 
 ### T825 · FNF[VL-P1] · check-tamper observation: leftovers after P1 (+13)
 
@@ -1300,9 +1300,27 @@ status: open (VL-P1 landed #1441 2026-12-15) · kind: fnf · found: VL-P1 review
 12. Test gap: nothing pins that a modified (not deleted) unreadable UTF-16 test file stays free of `deleted-test` (`_check-tamper-scan.test.ts` R6 UTF cases); code correct today. P1-added. (fix-6 review)
 13. Test gap: no control that a line-less removed-threshold flag dedups across passes through `boundTamperHistory` (correct today by `flagKey`). P1-added. (fix-6 review)
 
+### T835 · feature · Serena LSP bridge P1: pinned install layer with a baked TypeScript tree
+
+status: open, owner approved 2026-12-15 · kind: feature · plan: `docs/plans/serena-lsp-bridge.md` (P1) · priority: P3
+
+Owner chose the managed TypeScript tree baked into the image, not trusting the task's project. Build P1 as the plan's "P1 pinned install layer" section says: Serena with a hashed Python lock, `typescript-language-server@4.3.3` with `typescript@5.7.3`, fixed image paths, the `typescript` adapter for Serena; the Claude plugin path keeps vtsls. Measure the per-agent RAM (P0: about 400-530 MiB) in the built image.
+
+### T836 · run · Step benchmark P4: contestant matrix
+
+status: open, owner approved the contestant runs 2026-12-15 · kind: run · plan: `docs/plans/step-benchmark-suite.md` (P4) · priority: P3
+
+Owner approved the contestant matrix on the P0 estimate (about 143M tokens, an incomplete historical figure); price trial runs, judges, failures and per-unit scaling as it goes and report them. The 2026-11-28 rule holds: runs only on an idle machine, after the owner confirms nothing else is going on.
+
+### T837 · module · translator: commit `selectable: true`
+
+status: open, owner approved 2026-12-15 · kind: change · repo: haive-module-translator · priority: P3
+
+Owner signed off: set `selectable: true` in `src/manifest.ts` (~:55) in a small module PR with a CHANGELOG line. After it deploys, the live clone has no local manifest diff and the deploy carry step ends.
+
 ### T824 · design · Auto-compact window: grok's percentage setting and antigravity's later override
 
-status: open, needs an owner decision for grok · kind: design · found: auto-compact plan step 5 (2026-12-14) · priority: P4
+status: open, owner approved building the grok percentage (2026-12-15) · kind: design · found: auto-compact plan step 5 (2026-12-14) · priority: P4
 
 Step 5 (`docs/architecture/cli-adapters.md`, "Auto-compact window per provider") found two levers it did not wire. (1) grok 1.0.94 reads `GROK_AUTO_COMPACT_THRESHOLD_PERCENT` (0..100, percentage points) per run, env first over per-model and remote settings; the provider field is a token window (100,000 to 10,000,000), so wiring it needs a second unit in the api, the form and the badge's denominator, and the real default depends on the resolved model (embedded grok-4.6: 80; current source fallback 85). Decide whether a percentage field is worth it. (2) antigravity 1.4.0 has `AGY_CLI_AUTO_COMPACT_OVERRIDE` in the binary but an empty input spec; the 1.5.15 changelog adds customizable thresholds without naming units on the saved page. Re-check on a 1.5.15+ binary (agy is not version-pinnable; the next sandbox image build installs the latest); a token unit would join the existing field as an env lever like the claude family.
 
