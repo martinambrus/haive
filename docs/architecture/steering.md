@@ -15,22 +15,19 @@ current docs and, where installed, the binary's own `--help`:
 
 - **claude family** (`claude-code`, `zai`, `ollama`, `muse`, `openrouter`) — `--input-format
 stream-json`, stdin held open, one NDJSON user-message per steer.
-- **amp** — `--stream-json-input` ("Read JSON Lines user messages from stdin. Requires both
-  --execute and --stream-json", quoted from the shipped image's own `--help`) plus a
-  top-level `"steer": true`, which means "apply at the next interruption point while the
-  agent is busy". `-x, --execute [message]` takes an OPTIONAL value, so bare `-x` with the
-  message on stdin is the shape the adapter already used for an oversized prompt.
-  MEASURED against 0.0.1789200043-gdb3b35, because two things had to hold before the flag
-  could be set. Its stream DOES emit the `user` + `tool_result` event `onBoundary` keys on
-  (`system, user, assistant, user, assistant, result` for a one-tool run) — without it
-  `steer_consumed` would never publish and every amp steer would sit at "queued" until exit
-  relabelled it "the run ended before this was applied", telling the user their steer was
-  ignored when it was not. And a `steer: true` line written 6s INTO a run was received and
-  applied: the agent abandoned its original task and answered the steer verbatim, then
-  exited 0 once stdin closed — which is what makes the forwarder's `onResult` latch plus its
-  750 ms grace the right shutdown for it. amp also echoes each stdin message back as a
-  text-only `user` event, which is harmless in both directions: `onBoundary` ignores a user
-  event carrying no `tool_result`, and `onText` reads assistant blocks only.
+- **amp** — `--stream-json-input` plus top-level `"steer": true` delivers mid-run
+  messages; the initial stdin message is unflagged. Static inspection of npm's Linux
+  executables for **0.0.1788264042-g14606a through 0.0.1789200043-gdb3b35 (endpoints
+  checked only)** shows BOTH require stdin EOF before their success `result`: `uoL` /
+  `jAe` require `inputDone`, set only after the JSONL input loop ends. Thus the earlier
+  newer-build measurement did not prove result-before-EOF and supplies no safe version
+  threshold. Both assistant mappers emit `message.stop_reason: "end_turn"` only for
+  `state.type === "complete"` with no tool use. The Amp-stamped collector closes the
+  forwarder on that top-level, error-free signal (using its existing close grace), then
+  reads the real result; prose, tool-use messages and child turns never close it. Completed
+  Amp usage is retained before result; incomplete usage stays unknown. The earlier live
+  newer-build probe verified steer delivery and tool-result boundaries; text-only user
+  echoes neither count as boundaries nor enter assistant prose.
 - **codex** — YES, through `codex app-server`, and only where it was verified; `codex exec`
   stays the default and the fallback. `exec` is fire-and-forget (it prints `Reading additional
 input from stdin...` and waits for EOF before the first turn), and `codex queue --thread <id>

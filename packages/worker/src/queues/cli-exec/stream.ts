@@ -110,6 +110,11 @@ export function createStreamJsonCollector(
    *  classify) for callers that never persist it. */
   toolUsage: ToolUsageTally = createToolUsageTally({ workdir: null }),
   failureTextLimit = FAILURE_TEXT_LIMIT,
+  options: {
+    provider?: 'amp';
+    /** Amp needs EOF before result; a completed top-level assistant ends its turn. */
+    onTurnEnd?: () => void;
+  } = {},
 ): StreamJsonCollector {
   let buffer = '';
   /** True between an api_retry event and the next event of any other kind. */
@@ -152,6 +157,7 @@ export function createStreamJsonCollector(
   // Live fallback before the `result` event: one usage per assistant message.id, summed like the
   // CLI's own result (a message arrives as one event per content block, each repeating its usage).
   const assistantUsageByMessage = new Map<string | CliTokenUsage, CliTokenUsage>();
+  const completedAmpUsage = new Set<string | CliTokenUsage>();
   // Model identity. `requestedModel` comes from the init event (what the binary
   // asked for) and `servedModel` from the assistant events (what the endpoint
   // returned) — they are NOT the same value and can disagree, which is the entire
@@ -488,8 +494,26 @@ export function createStreamJsonCollector(
       // a top-level usage, preferring message.usage, counted ONCE per message.
       const usage = normalizeClaudeUsage(msg?.usage ?? event.usage);
       // An event without a usable id (amp) is its own message.
-      if (usage)
-        assistantUsageByMessage.set(typeof msg?.id === 'string' && msg.id ? msg.id : usage, usage);
+      // In both inspected Amp builds end_turn is emitted only for state.type=complete
+      // with no tool_use. Unlike Claude wrappers, that assistant's output is measured.
+      const ampTurnEnded =
+        options.provider === 'amp' &&
+        event.parent_tool_use_id == null &&
+        event.error == null &&
+        msg?.stop_reason === 'end_turn';
+      if (usage) {
+        const key = typeof msg?.id === 'string' && msg.id ? msg.id : usage;
+        assistantUsageByMessage.set(key, usage);
+        const rawUsage = record(msg?.usage ?? event.usage);
+        if (
+          ampTurnEnded &&
+          typeof rawUsage?.output_tokens === 'number' &&
+          Number.isFinite(rawUsage.output_tokens) &&
+          rawUsage.output_tokens >= 0
+        )
+          completedAmpUsage.add(key);
+        else completedAmpUsage.delete(key);
+      }
       const content = msg?.content as unknown[] | undefined;
       if (Array.isArray(content)) {
         for (const block of content) {
@@ -510,6 +534,9 @@ export function createStreamJsonCollector(
           }
         }
       }
+      // Do not synthesize a result: Amp still supplies the success/error result after EOF.
+      // Fire after prose so the final answer is collected before the pipe is closed.
+      if (ampTurnEnded) options.onTurnEnd?.();
     }
 
     // A `user` event carrying a tool_result marks a completed tool call — the
@@ -862,10 +889,11 @@ export function createStreamJsonCollector(
       }
       const base = resultUsage ?? assistantUsage;
       if (!base) return null;
-      // Assistant-event output_tokens is a streaming placeholder: only a result event reports
-      // it. A run that never produced one (killed, or a live snapshot) has unknown output.
-      // amp's result event carries no usage but its assistant usage is real, hence resultCount.
-      const outputUnknown = resultUsage === null && resultCount === 0;
+      // Keep placeholders unknown. Amp's completed end_turn usage is independently verified;
+      // every retained assistant must qualify before its summed output can be trusted.
+      const ampOutputKnown =
+        assistantUsageByMessage.size > 0 && completedAmpUsage.size === assistantUsageByMessage.size;
+      const outputUnknown = resultUsage === null && resultCount === 0 && !ampOutputKnown;
       const totalTokens = outputUnknown
         ? base.inputTokens + (base.cacheReadTokens ?? 0) + (base.cacheCreationTokens ?? 0)
         : base.totalTokens;
