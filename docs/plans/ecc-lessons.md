@@ -529,7 +529,7 @@ the gate (it reuses P0b PR3's reader and never authorises a launch):
 
 No A-to-F grade and no autofix.
 
-**P0d. Flag sensitive paths in the diff at the gates.** Gate 2 and gate 3 show a fixed row when the
+**P0d. Flag sensitive paths in the diff at the gates.** Completed 2026-12-15. Gate 2 and gate 3 show a fixed row when the
 task diff touches:
 - `.github/workflows/`;
 - `.claude/settings*.json` or other agent hook and config files (`.codex/`, `.gemini/`, `.mcp.json`, `.claude/agents/`, skills);

@@ -1190,3 +1190,33 @@ describe('gate-3 staged credential attention', () => {
     );
   });
 });
+
+describe('gate-3 sensitive-path inventory', () => {
+  it('keeps deleted paths and a rename source in attention after the task commits its changes', async () => {
+    const repo = await seedRepo();
+    await mkdir(path.join(repo, '.github/workflows'), { recursive: true });
+    await writeFile(path.join(repo, '.github/workflows/old.yml'), 'name: ci\n');
+    await writeFile(path.join(repo, '.mcp.json'), '{}\n');
+    await git(repo, ['add', '-A']);
+    await git(repo, ['commit', '-qm', 'base']);
+    await git(repo, ['branch', 'task-base']);
+    await rename(path.join(repo, '.github/workflows/old.yml'), path.join(repo, 'moved.yml'));
+    await unlink(path.join(repo, '.mcp.json'));
+    await git(repo, ['add', '-A']);
+    const ctx = mkCtx(repo, [[{ output: { worktreePath: repo, baseBranch: 'task-base' } }]]);
+    const dirty = await gate3CommitStep.detect!(ctx);
+    let row = gate3CommitStep.form!(ctx, dirty)!.statusSummary?.find(
+      (r) => r.label === 'Sensitive paths',
+    );
+    expect(row?.body).toContain('.github/workflows/old.yml');
+    expect(row?.body).toContain('.mcp.json');
+    await git(repo, ['commit', '-qm', 'task edits']);
+    const cleanCtx = mkCtx(repo, [[{ output: { worktreePath: repo, baseBranch: 'task-base' } }]]);
+    const clean = await gate3CommitStep.detect!(cleanCtx);
+    row = gate3CommitStep.form!(cleanCtx, clean)!.statusSummary?.find(
+      (r) => r.label === 'Sensitive paths',
+    );
+    expect(row?.body).toContain('.github/workflows/old.yml');
+    expect(row?.body).toContain('.mcp.json');
+  });
+});

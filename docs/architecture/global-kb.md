@@ -533,6 +533,10 @@ only warns. 08c's House rules fingerprint above never depends on these stamps. L
 computed at detect and frozen in the parked form, so an edit made while a gate waits shows only
 after a re-detect (T817); the fingerprint reads at most 8 MiB of a file (T816).
 
+Both gates also show sensitive-path attention independently of the House rules verdict and
+of any gate-2 decision. Its path inventory, categories and display bounds are documented in
+[Workflow commits](workflow-commits.md#sensitive-path-attention-at-the-gates).
+
 ## Onboarding re-route recovery
 
 Step 08 uses restore-before-purge on Retry. Before issuing a promotion of an existing local

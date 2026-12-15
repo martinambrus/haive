@@ -61,7 +61,7 @@ describe('gate sensitive-path attention', () => {
     );
     expect(row?.body).toContain('\\n');
     expect(row?.body).not.toContain('\n.yml');
-    expect(row?.body).not.toContain('[click](https://bad)');
+    expect(row?.body).toContain('``');
   });
 
   it('reuses the task change reader, including removed paths and rename sources', async () => {

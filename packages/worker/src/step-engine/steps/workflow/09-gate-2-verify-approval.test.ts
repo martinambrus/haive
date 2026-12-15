@@ -1,3 +1,7 @@
+vi.mock('./_gate-attention.js', async (original) => ({
+  ...(await original<typeof import('./_gate-attention.js')>()),
+  loadGateAttention: vi.fn(async () => undefined),
+}));
 vi.mock('./_fix-attempts.js', async (original) => ({
   ...(await original<typeof import('./_fix-attempts.js')>()),
   loadAttempts: async () => [],

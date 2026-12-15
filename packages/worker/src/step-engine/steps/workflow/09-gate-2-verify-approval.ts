@@ -1,3 +1,4 @@
+import { gateAttentionRow, loadGateAttention, type GateAttention } from './_gate-attention.js';
 import { tamperRow, projectTamperHistory, type TamperHistory } from './_check-tamper.js';
 import { loadTamperHistory } from './_check-tamper-store.js';
 import { attemptsRow, loadAttemptPreview, observeAttempts } from './_fix-attempts.js';
@@ -294,6 +295,8 @@ interface VerifyGateDetect {
   /** What the validator was given of the house rules and what it found. Optional for the same
    *  reason as `similarSites`. */
   houseRules?: GateHouseRules | null;
+  /** Optional for gates detected or parked before sensitive-path attention shipped. */
+  sensitivePaths?: GateAttention;
   /** Whether the change edited the persona of a seat that judges it, which reviewers read from the
    *  fork point rather than the working tree. Optional for the same reason as `similarSites`;
    *  absent when the task has no worktree to compare. */
@@ -910,6 +913,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       consumer: ctx,
       currentFingerprint,
     });
+    const sensitivePaths = await loadGateAttention(ctx);
     const reviewerPersonas = await loadTaskReviewerPersonaCheck(ctx);
     const verificationFreshness = await loadVerificationFreshness(ctx, currentFingerprint);
 
@@ -948,6 +952,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       outOfScopeInsights: gateInsights(insights.insights),
       outOfScopeInsightsOmitted: insights.omitted,
       houseRules,
+      sensitivePaths,
       ...(verificationFreshness.length ? { verificationFreshness } : {}),
       ...(reviewerPersonas === undefined ? {} : { reviewerPersonas }),
     };
@@ -1196,6 +1201,8 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
 
     const houseRow = houseRulesRow(detected.houseRules);
     if (houseRow) rows.push(houseRow);
+    const attention = gateAttentionRow(detected.sensitivePaths);
+    if (attention) rows.push(attention);
     rows.push(...verificationFreshnessRows(detected.verificationFreshness));
 
     if (detected.testManagement) {

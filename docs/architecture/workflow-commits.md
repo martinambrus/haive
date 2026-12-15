@@ -247,3 +247,18 @@ Raw artifact reads are bounded to 128 MiB (including JSON escaping) and refuse l
 files. Existing repository files and Git contents are unchanged. The ordinary
 worktree/editor/archive endpoints still serve actual files; these are separate from
 the named diff artifacts. Existing artifact files are rechecked on serve, not backfilled.
+
+## Sensitive-path attention at the gates
+
+Gates 2 and 3 each show one fixed **Sensitive paths** status row for CI workflows,
+agent configuration/hooks/personas/skills, database migration directories and secret-pattern
+paths (`_gate-attention.ts`). This is informational: neither approval nor commit defaults change.
+Both reuse the House rules change reader (dirty/untracked plus the task fork point), so deleted
+files, rename sources and clean DAG commits count. Agent directories come from the CLI catalog;
+secret paths use `DEFAULT_SECRET_DENY_GLOBS`, including tracked paths and sample files.
+
+The row groups by category, lists at most 30 category/file entries and counts omissions.
+Paths are capped at 500 characters with an explicit truncation marker, JSON-quoted and markdown
+escaped, then bounded again when rendering persisted data. A failed inventory shows INCOMPLETE,
+never a clean claim. These locations are display data only; no new evidence enters prompts.
+Optional detect fields preserve older payloads; already parked form schemas stay frozen.

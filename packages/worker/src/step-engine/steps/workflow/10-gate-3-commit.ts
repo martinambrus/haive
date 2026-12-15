@@ -1,3 +1,4 @@
+import { gateAttentionRow, loadGateAttention, type GateAttention } from './_gate-attention.js';
 import { tamperRow, projectTamperHistory, type TamperHistory } from './_check-tamper.js';
 import { loadTamperHistory } from './_check-tamper-store.js';
 import {
@@ -116,6 +117,8 @@ interface CommitGateDetect {
   outOfScopeInsightsOmitted?: number;
   /** Only when no gate 2 decided on the house rules. Optional because this payload is persisted. */
   houseRules?: GateHouseRules | null;
+  /** Optional for gates detected or parked before sensitive-path attention shipped. */
+  sensitivePaths?: GateAttention;
   /** Nested repositories the commit would record as a gitlink with no registered url. Optional because this payload is persisted. */
   unregisteredGitlinks?: string[];
 }
@@ -290,7 +293,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
 
   async detect(ctx: StepContext): Promise<CommitGateDetect> {
     const prev = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
-    const worktreeOutput = prev?.output as { worktreePath?: string } | null;
+    const worktreeOutput = prev?.output as { worktreePath?: string; baseBranch?: string } | null;
     const workspacePath = worktreeOutput?.worktreePath ?? ctx.workspacePath;
     const gate2 = await loadPreviousStepOutput(ctx.db, ctx.taskId, '09-gate-2-verify-approval');
     const priorDecision = (gate2?.output as { decision?: unknown } | null)?.decision;
@@ -425,6 +428,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       changedFileCount,
       diffArtifactTruncated,
       commitMessageContext: messageContext,
+      sensitivePaths: await loadGateAttention(ctx, worktreeOutput ?? null),
       ...(tamperHistory ? { tamperHistory } : {}),
       fixTestRecords: hadGate2Decision
         ? []
@@ -513,6 +517,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     const statusRows = [
       ...verificationFreshnessRows(detected.verificationFreshness),
       houseRulesRow(detected.houseRules),
+      gateAttentionRow(detected.sensitivePaths),
       similarRow,
       fixTestEditsRow(displayTestRecords.get(detected) ?? []),
       tamperRow(detected.tamperHistory),
