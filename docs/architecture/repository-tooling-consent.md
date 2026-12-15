@@ -104,7 +104,7 @@ The authenticated repository tooling router exposes:
 
 - Passive, no-store `GET /repositories/:id/tooling-consent?family=claude&context=root|<eventId>`.
 - Owner-only, no-store `GET /repositories/:id/tooling-consent/hooks?previewToken=…` for explicit
-  hook-only reveal. Environment values are never revealed.
+  hooks and permission-entry reveal. Environment values are never revealed.
 - Strict `POST /repositories/:id/tooling-consent`: approve takes `action`, signed `previewToken`
   and `acknowledge: true`, plus `revealToken` when preview text was withheld; revoke takes `action`, `family`, `cwdRel`, `loaderContract` and
   `expectedGeneration`. Mixed/unknown fields fail. Gemini returns typed `unavailable`.
@@ -124,9 +124,10 @@ cannot overwrite newer choices or unrelated repository settings.
 The tooling page uses a fresh root GET for its notice, a separate task-context review, existing
 Dialog and FormRenderer, with unchecked acknowledgement and MarkdownView throughout. The form
 lists sources, hooks, env **names only**, permission lists/managed denies and inactive scope.
-Commands are fenced with content-sized CommonMark fences. Each hook string is redacted
+Commands are fenced with content-sized CommonMark fences. Each hook string and permission entry is redacted
 independently, with a structural line per hook recording event, matcher, type, command length
-and a short hash. Withheld preview text disables Approve until the owner opens reveal for that
+and a short hash, and per permission recording list, index, length and a short hash. Reveal
+returns both hooks and permission entries, never environment values. Withheld preview text disables Approve until the owner opens reveal for that
 preview; the route also requires its signed, preview-bound reveal receipt. Redaction is not
 exhaustive; explicit reveal is ephemeral and cleared on close/context
 change. Request identities discard late responses after close/reopen. The request logger records

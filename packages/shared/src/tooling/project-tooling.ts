@@ -620,9 +620,42 @@ function hookPreview(inputs: ToolingInput[], reveal: boolean) {
 export function toolingHookText(inputs: ToolingInput[], reveal = false): string {
   return toolingCode(hookPreview(inputs, reveal).text);
 }
+/** Scan each entry alone so unfinished credential text cannot swallow another permission. */
+function permissionPreview(inputs: ToolingInput[], reveal: boolean) {
+  const permissions = parseClaudeSettings(inputs).permissions ?? {};
+  let withheld = false;
+  const structure: string[] = [];
+  const displayed = Object.fromEntries(
+    Object.entries(permissions).map(([list, entries]) => [
+      list,
+      entries.map((entry, index) => {
+        const redacted = redactCredentialText(entry);
+        withheld ||= redacted !== entry;
+        structure.push(
+          JSON.stringify({
+            list,
+            index,
+            entryLength: entry.length,
+            entryHash: createHash('sha256').update(entry).digest('hex').slice(0, 12),
+          }),
+        );
+        return reveal ? entry : redacted;
+      }),
+    ]),
+  );
+  return { withheld, text: [...structure, JSON.stringify(displayed, null, 2)].join('\n') };
+}
+/** Full revealable projection text; environment values are never disclosed. */
+export function toolingRestorableText(inputs: ToolingInput[], reveal = false): string {
+  return (
+    '### Hooks\n\n' +
+    toolingHookText(inputs, reveal) +
+    '\n\n### Permissions\n\n' +
+    toolingCode(permissionPreview(inputs, reveal).text)
+  );
+}
 export function toolingPreviewWithheld(inputs: ToolingInput[]): boolean {
-  const permissions = JSON.stringify(parseClaudeSettings(inputs).permissions ?? {}, null, 2);
-  return hookPreview(inputs, false).withheld || redactCredentialText(permissions) !== permissions;
+  return hookPreview(inputs, false).withheld || permissionPreview(inputs, false).withheld;
 }
 /** Stateless receipt issued only by the owner-only reveal route, bound to the exact signed preview. */
 export function toolingRevealReceipt(previewToken: string, key: string): string {
@@ -635,7 +668,6 @@ export function toolingPreviewForm(
   capturedAt: string,
 ): FormSchema {
   const projection = parseClaudeSettings(inputs);
-  const permissionText = JSON.stringify(projection.permissions ?? {}, null, 2);
   const envText =
     Object.keys(projection.env ?? {})
       .map(
@@ -681,14 +713,14 @@ export function toolingPreviewForm(
           (toolingPreviewWithheld(inputs)
             ? '\nApprove is disabled until you reveal the withheld text for this preview. '
             : '\n') +
-          'Redaction is incomplete by nature. Reveal hook text only if needed. The exact managed RTK entry is excluded; live RTK policy still applies.',
+          'Redaction is incomplete by nature. Reveal hooks and permissions only if needed. The exact managed RTK entry is excluded; live RTK policy still applies.',
         defaultOpen: true,
       },
       { title: 'Environment key names only', body: toolingCode(envText) },
       {
         title: 'Permissions',
         body:
-          toolingCode(redactCredentialText(permissionText)) +
+          toolingCode(permissionPreview(inputs, false).text) +
           '\nManaged denies:\n' +
           toolingCode(
             managedClaudeSettingsDenies(posix.join('/haive/workdir', binding.cwdRel)).join('\n'),

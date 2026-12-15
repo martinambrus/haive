@@ -155,7 +155,7 @@ it('approves only the re-captured preview; changed bytes return 409 before CAS',
   ).toBe(409);
   expect(h.decide).not.toHaveBeenCalled();
 });
-it('reveals only hook text, tied to the preview and no-store; revoke reads no checkout', async () => {
+it('reveals hooks and permissions, tied to the preview and no-store; revoke reads no checkout', async () => {
   const preview = (await (await get()).json()) as any;
   const reveal = await app.request(
     `/${repoId}/tooling-consent/hooks?previewToken=${encodeURIComponent(preview.previewToken)}`,
@@ -322,4 +322,45 @@ it('returns actionable 422 guidance when all 32 grant slots are occupied', async
     error: expect.stringContaining('32'),
     code: 'tooling_grant_limit',
   });
+});
+
+it('reveals withheld permissions and hooks together, without env values, with owner-only no-store access', async () => {
+  const hidden = 'Bash(echo -----BEGIN PRIVATE KEY-----)';
+  await writeFile(
+    join(root, '.claude/settings.json'),
+    JSON.stringify({
+      hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo hook-visible' }] }] },
+      permissions: { allow: [hidden, 'Bash(*)'], deny: ['Read(.env)'] },
+      env: { EXAMPLE: secret },
+    }),
+  );
+  const preview = (await (await get()).json()) as any;
+  expect(preview.withheld).toBe(true);
+  const url = `/${repoId}/tooling-consent/hooks?previewToken=${encodeURIComponent(preview.previewToken)}`;
+  const response = await app.request(url);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  const reveal = (await response.json()) as any;
+  expect(reveal.markdown).toContain(hidden);
+  expect(reveal.markdown).toContain('Bash(*)');
+  expect(reveal.markdown).toContain('Read(.env)');
+  expect(reveal.markdown).toContain('echo hook-visible');
+  expect(reveal.markdown).not.toContain(secret);
+  expect(
+    (await post({ action: 'approve', previewToken: preview.previewToken, acknowledge: true }))
+      .status,
+  ).toBe(422);
+  expect(
+    (
+      await post({
+        action: 'approve',
+        previewToken: preview.previewToken,
+        acknowledge: true,
+        revealToken: reveal.revealToken,
+      })
+    ).status,
+  ).toBe(200);
+  for (const actor of [randomUUID(), null]) {
+    h.user = actor;
+    expect((await app.request(url)).status).toBe(actor ? 404 : 401);
+  }
 });

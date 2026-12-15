@@ -38,11 +38,16 @@ const reply = {
     fields: [{ id: 'acknowledge', type: 'checkbox', default: false }],
   },
 };
+async function openReview() {
+  const review = await screen.findByRole('button', { name: 'Review' });
+  await waitFor(() => expect((review as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(review);
+}
 it('loads current root status, reviews with FormRenderer and keeps the decision out of generic Save', async () => {
   h.get.mockResolvedValue(reply);
   h.post.mockResolvedValue({});
   render(<RepositoryToolingConsent repositoryId="repo" />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Review' }));
+  await openReview();
   fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
   await waitFor(() =>
     expect(h.post).toHaveBeenCalledWith('/repositories/repo/tooling-consent', {
@@ -63,7 +68,7 @@ it('a slow closed review cannot populate a reopened context and reveal is cleare
     )
     .mockResolvedValue(reply);
   render(<RepositoryToolingConsent repositoryId="repo" />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Review' }));
+  await openReview();
   fireEvent.click(screen.getByRole('button', { name: 'Close review' }));
   fireEvent.click(screen.getByRole('button', { name: 'Review' }));
   await screen.findByText('Review configuration');
@@ -74,7 +79,7 @@ it('a stale-token rejection disables approval until a new review', async () => {
   h.get.mockResolvedValue(reply);
   h.post.mockRejectedValue(new Error('Configuration changed; review again.'));
   render(<RepositoryToolingConsent repositoryId="repo" />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Review' }));
+  await openReview();
   fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
   await screen.findByText('Configuration changed; review again.');
   expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(
@@ -91,7 +96,7 @@ it('a decision finishing after navigation cannot replace the new repository noti
     }),
   );
   const ui = render(<RepositoryToolingConsent repositoryId="old" />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Review' }));
+  await openReview();
   fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
   ui.rerender(<RepositoryToolingConsent repositoryId="new" />);
   await waitFor(() =>
@@ -106,31 +111,34 @@ it('a decision finishing after navigation cannot replace the new repository noti
   expect(h.get.mock.calls.length).toBe(before);
 });
 
-it('explicit hook reveal is ephemeral and disappears when the review closes', async () => {
+it('explicit hooks and permissions reveal is ephemeral and disappears when the review closes', async () => {
   h.get.mockResolvedValue(reply);
   render(<RepositoryToolingConsent repositoryId="repo" />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Review' }));
+  await openReview();
   await screen.findByText('Review configuration');
-  h.get.mockResolvedValueOnce({ markdown: 'Ephemeral hook text' });
-  fireEvent.click(screen.getByRole('button', { name: 'Reveal hook text' }));
-  await screen.findByText('Ephemeral hook text');
+  h.get.mockResolvedValueOnce({ markdown: 'Ephemeral hooks and permissions: Bash(*)' });
+  fireEvent.click(screen.getByRole('button', { name: 'Reveal hooks and permissions' }));
+  await screen.findByText('Ephemeral hooks and permissions: Bash(*)');
   fireEvent.click(screen.getByRole('button', { name: 'Close review' }));
   fireEvent.click(screen.getByRole('button', { name: 'Review' }));
   await screen.findByText('Review configuration');
-  expect(screen.queryByText('Ephemeral hook text')).toBeNull();
+  expect(screen.queryByText('Ephemeral hooks and permissions: Bash(*)')).toBeNull();
 });
 
 it('requires a completed reveal for this preview before enabling approval of withheld text', async () => {
   h.get.mockResolvedValue({ ...reply, withheld: true });
   h.post.mockResolvedValue({});
   render(<RepositoryToolingConsent repositoryId="repo" />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Review' }));
+  await openReview();
   expect(
     ((await screen.findByRole('button', { name: 'Approve' })) as HTMLButtonElement).disabled,
   ).toBe(true);
-  h.get.mockResolvedValueOnce({ markdown: 'Revealed hook', revealToken: 'receipt' });
-  fireEvent.click(screen.getByRole('button', { name: 'Reveal hook text' }));
-  await screen.findByText('Revealed hook');
+  h.get.mockResolvedValueOnce({
+    markdown: 'Revealed permissions: Bash(echo -----BEGIN PRIVATE KEY-----)',
+    revealToken: 'receipt',
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Reveal hooks and permissions' }));
+  await screen.findByText('Revealed permissions: Bash(echo -----BEGIN PRIVATE KEY-----)');
   expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(
     false,
   );

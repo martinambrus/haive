@@ -209,7 +209,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
                   disabled={review.busy || review.stale || !review.preview.previewToken}
                   onClick={() => void reveal(review)}
                 >
-                  Reveal hook text
+                  Reveal hooks and permissions
                 </Button>
                 {review.preview.hasGrant && (
                   <Button

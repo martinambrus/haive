@@ -379,3 +379,25 @@ it('reports a distinct grant-capacity error before writing a decision', async ()
   expect(fake.rows(schema.auditEvents)).toHaveLength(0);
   expect(fake.rows(schema.repositories)[0]!.projectToolingConsent.generation).toBe(generation);
 });
+
+it('redacts permission entries independently without hiding later allow, ask or deny entries', () => {
+  const hidden = 'Bash(echo -----BEGIN PRIVATE KEY-----)';
+  const inputs = input(
+    JSON.stringify({
+      permissions: {
+        allow: [hidden, 'Bash(*)'],
+        ask: ['Write(*)'],
+        deny: ['Read(.env)', 'Edit(.env)'],
+      },
+    }),
+  );
+  const form = toolingPreviewForm(binding, inputs, null, new Date().toISOString());
+  const text = form.infoSections!.find((s) => s.title === 'Permissions')!.body!;
+  expect(text).toContain('Bash(*)');
+  expect(text).toContain('Write(*)');
+  expect(text).toContain('Read(.env)');
+  expect(text).toContain('Edit(.env)');
+  expect(text).not.toContain(hidden);
+  expect(text.match(/entryHash/g)).toHaveLength(5);
+  expect(text).toContain('entryLength');
+});

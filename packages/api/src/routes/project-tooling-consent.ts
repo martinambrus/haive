@@ -19,7 +19,7 @@ import {
   ToolingGrantLimitError,
   toolingCheckoutFacts,
   toolingPreviewForm,
-  toolingHookText,
+  toolingRestorableText,
   toolingPreviewWithheld,
   toolingRevealReceipt,
   type ToolingPreview,
@@ -274,7 +274,7 @@ projectToolingRoutes.get('/:id/tooling-consent/hooks', noStore, requireAuth, asy
     c.req.query('previewToken') ?? '',
   );
   return c.json({
-    markdown: toolingHookText(captured.inputs, true),
+    markdown: toolingRestorableText(captured.inputs, true),
     revealToken: toolingRevealReceipt(c.req.query('previewToken') ?? '', captured.key),
   });
 });
