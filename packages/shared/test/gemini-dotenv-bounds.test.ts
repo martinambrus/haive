@@ -61,15 +61,17 @@ it('pins the measured production limits', () => {
     dotenvBytes: 16_384,
     dotenvLineBytes: 4096,
     dotenvWhitespace: 64,
+    endpointChars: 2048,
   });
 });
-it('bounds endpoint values at 2048 characters', () => {
+it('bounds endpoint values at the injected limit', () => {
+  const limit = { endpointChars: 8 };
   expect(
-    core.projectGeminiSettings(source('GOOGLE_GEMINI_BASE_URL=' + 'x'.repeat(2048))).env
+    core.projectGeminiSettings(source('GOOGLE_GEMINI_BASE_URL=' + 'x'.repeat(8)), {}, limit).env
       ?.GOOGLE_GEMINI_BASE_URL,
-  ).toHaveLength(2048);
+  ).toHaveLength(8);
   expect(() =>
-    core.projectGeminiSettings(source('GOOGLE_GEMINI_BASE_URL=' + 'x'.repeat(2049))),
+    core.projectGeminiSettings(source('GOOGLE_GEMINI_BASE_URL=' + 'x'.repeat(9)), {}, limit),
   ).toThrow(expect.objectContaining({ reason: 'bounds' }));
 });
 
