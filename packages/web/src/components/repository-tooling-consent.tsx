@@ -76,7 +76,10 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     setReview(null);
     setError(null);
     request.current = null;
-    setContext(new URLSearchParams(window.location.search).get('toolingContext') ?? 'root');
+    // A task context link names one family's event; the server refuses it for the other.
+    const link = new URLSearchParams(window.location.search);
+    const linkFamily = link.get('toolingFamily') === 'gemini' ? 'gemini' : 'claude';
+    setContext(linkFamily === family ? (link.get('toolingContext') ?? 'root') : 'root');
     void refresh();
     return () => {
       request.current = null;

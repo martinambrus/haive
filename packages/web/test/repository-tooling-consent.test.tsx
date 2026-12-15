@@ -206,3 +206,23 @@ it('a late Claude preview cannot fill a Gemini review after changing families', 
   });
   expect(screen.queryByText('Stale Claude review')).toBeNull();
 });
+
+it('keeps a task context link only for the family it came from', async () => {
+  h.get.mockImplementation(async (url: string) => ({
+    ...reply,
+    family: url.includes('family=gemini') ? 'gemini' : 'claude',
+  }));
+  window.history.replaceState(null, '', `/?toolingFamily=gemini&toolingContext=${randomUUID()}`);
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  expect(await screen.findByRole('button', { name: 'Review task context' })).toBeTruthy();
+  fireEvent.change(screen.getByRole('combobox', { name: 'CLI family' }), {
+    target: { value: 'claude' },
+  });
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: 'Review task context' })).toBeNull(),
+  );
+  fireEvent.change(screen.getByRole('combobox', { name: 'CLI family' }), {
+    target: { value: 'gemini' },
+  });
+  expect(await screen.findByRole('button', { name: 'Review task context' })).toBeTruthy();
+});
