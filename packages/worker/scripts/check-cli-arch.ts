@@ -125,7 +125,6 @@ function checkProvider(name: CliProviderName): Result {
         'node',
         '--entrypoint',
         SERENA_MCP_PYTHON,
-        SERENA_MCP_VERSION,
         tag,
         '-I',
         '-c',
