@@ -1,17 +1,17 @@
 # Repository tooling consent
 
-While Claude protection is on, a managed process can replay only the supported projection of
+While a family's protection is on, a managed process can replay only the supported projection of
 exactly the captured bytes named by a current installation-local grant. Everything else runs
 protected without a consent park, failure, form or retry. MCP acceptance is a
-[separate decision](mcp-consent.md). Gemini review/replay is unavailable in this PR; its existing
-project settings and dotenv protection remain, and present inputs produce `unsupported` events.
+[separate decision](mcp-consent.md). Claude and Gemini each support owner review, approval and
+revocation for their narrow projections; absent or stale consent leaves protection active.
 
 ## Authority and capture
 
 Migration 0260 appends nullable `repositories.project_tooling_consent`, with no default/backfill.
 The strict version-1 object has a UUID `generation` and at most 32 grants, unique by
 `(family, cwdRel, loaderContract)`. Each grant holds an opaque fingerprint, accepting owner and
-ISO acceptance time. Both Claude and future Gemini grant shapes are understood; unknown versions,
+ISO acceptance time. Both Claude and Gemini grant shapes are understood; unknown versions,
 extra fields, malformed records and former owners confer nothing. Every approve **and** revoke
 replaces the repository generation, even when revoking an empty list. Runtime requires accepting
 owner = current repository owner = task owner. Generic repository responses omit the column.
@@ -20,9 +20,11 @@ Neither legacy mirrors nor project-state settings map, export or import this aut
 `@haive/shared/project-tooling` is Node-only, absent from the root barrel and browser exports.
 Capture walks fs-safe from the repository root anchor, with the actual invocation tree prefix
 and logical cwd. It never substitutes root when a worktree disappears. Claude captures only the
-cwd's `.claude/settings.json`, including absence and every unsupported/unknown byte. Gemini's
-future fingerprint envelope includes settings, every cwd-to-mount-root `.gemini/.env` candidate
-(including absent/shadowed candidates), and the mount root `.env`; there is no Gemini replay/parser.
+cwd's `.claude/settings.json`, including absence and every unsupported/unknown byte. Gemini captures the cwd's `.gemini/settings.json`, every cwd-to-mount-root `.gemini/.env`
+candidate (including absent/shadowed candidates), and the mount root `.env`. Invalid UTF-8/NUL
+dotenv input, links, unreadable entries and bounds disable opt-in. The additional root `.env`
+candidate never creates a new launch refusal; PR2's masks and `ignoreLocalEnv` remain active.
+Bind-worktree source prefixes are canonicalized without trailing slashes before capture/events.
 
 Held readable descriptors are checked by bigint fstat before/after, including device, inode,
 size, mtime and ctime, followed by a strict no-follow name check. Bounds are injectable: 256 KiB
@@ -40,25 +42,51 @@ owner/repository/install/key/cwd/contract cannot. Comparisons are timing-safe. K
 
 ## Projection and spawn map
 
-The named contract is `claude-2.1.332-projection-v1`. No existing image label, worker build
+The named contracts are `claude-2.1.332-projection-v1` and
+`gemini-0.73.0-projection-v1`. No existing image label, worker build
 stamp or provider/model identity attests the actual executable selected by arbitrary wrappers
 and custom executable paths. This explicit constant records the measured loader behavior;
-**a binary upgrade alone does not re-ask**. Revalidate this contract when upgrading Claude and
+**a binary upgrade alone does not re-ask**. Revalidate the relevant contract when upgrading either CLI and
 change its identifier when replay semantics change. This is not runtime version attestation.
 
-`protectClaudeProjectSettings` runs at `createSandboxSpawner` for ordinary, mining, reviewer,
-summary, native-parent, rebuilt sequential-child and fallback processes, and directly for each
+`protectClaudeProjectSettings` and `protectGeminiProjectSettings` run at `createSandboxSpawner` for ordinary, mining, reviewer,
+summary, native-parent, rebuilt sequential-child and fallback processes, and Claude protection also runs directly for each
 `01b-install-plugins` command. Repo-free probes/scratch and committed/plan snapshots borrow no
 grant. Native children inherit their parent's frozen policy; independently managed children
 re-capture and read current Postgres consent without a cache or lock across Docker/CLI lifetime.
 The final grant read admits that process; later revoke affects the next admission.
 
-Only `hooks`, `permissions.allow|ask|deny` and eligible string `env` are restored. Supported hook
+Claude restores only `hooks`, `permissions.allow|ask|deny` and eligible string `env` are restored. Supported hook
 items are command/prompt/agent shapes, preserving event, matcher, ordering and supported
 timeout/async/model/statusMessage/once fields. Unsupported shapes refuse the whole projection.
 Haive's exact generated RTK item is removed, preserving mixed neighbors and augmented custom
 items; the existing live RTK switch/image capability guard still supplies the managed hook.
 Permission lists merge field by field and retain every PR1 settings-write deny.
+
+Gemini restores `hooks` only at the existing cwd project-settings path: a private read-only
+`{ hooks }` replacement, never the original bytes or other project settings. Its command hooks
+preserve event, matcher, group ordering/sequential, command, name, description, timeout and
+hook-local env. Unknown hook events/shapes refuse the entire projection. The exact generated
+RTK `BeforeTool` / `run_shell_command` command item is removed, retaining augmented/custom
+neighbors; PR2's live user-hook path remains responsible for managed RTK.
+
+Shared directly pins **dotenv 17.1.0**, the parser declared by Gemini CLI 0.73.0's CLI package,
+resolved by its release lockfile and embedded in its published bundle. It calls `parse`, with
+no expansion, execution or process-env mutation. Quotes, multiline values and duplicate keys
+(last wins) follow that parser; syntactically ignored lines remain ignored, not a new strict
+shell grammar. All captured dotenv buffers are parsed within the entry bound. The nearest
+present `.gemini/.env` wins even when empty; no farther file is merged. Only if every candidate
+is absent is the mount root `.env` selected. **Only `GOOGLE_GEMINI_BASE_URL` is eligible**;
+every other dotenv key stays inactive. The final launch-name check below applies to this
+endpoint too, including image ENV, and approved replay pins the inspected image ID before
+system preparation. The environment value is added only at the final in-memory spawn;
+header observers receive the original queued environment. The Docker runner receives the
+restored endpoint as a private environment name: `-e GOOGLE_GEMINI_BASE_URL` inherits its
+value from the Docker client's environment for both run and create, without copying it into
+Docker argv. This does not hide it from the host/Docker administrator. PR2's zero-byte `.gemini/.env`
+masks, root-owned system policy with `advanced.ignoreLocalEnv=true`, trusted user settings
+and auth selector all remain. Other project settings, including permissions, remain inactive.
+The restored endpoint receives the active Gemini credential.
 
 An env name is withheld case-insensitively if the final launch already sets it. This includes
 image ENV (names only from inspection, pinning that immutable image ID for approved replay),
@@ -77,7 +105,8 @@ The final-env name set does not include exports inside an administrator-defined 
 `HOSTNAME` and `TERM`. Those sources remain outside this composition check; the check does
 not establish precedence against values they add.
 
-Replay is built exclusively from the captured buffers into the owned `--settings` file. The
+Claude replay is built exclusively from the captured buffers into the owned `--settings` file.
+Gemini's hooks replacement uses the same private-payload materialization and cleanup. The
 original project file stays masked, `user,project` stays selected and local settings stay
 excluded. Repository values never enter queued specs, invocation env rows, stream headers,
 events or audit. Secret-bearing owned files have private mode-0700 parents and sandbox-owned
@@ -90,25 +119,25 @@ or protection against the host/Docker administrator.
 
 With the admin switch off, PR1's args/env/mount bypass is unchanged byte for byte; the page says
 unprotected, never approved. The switch retains its existing configuration-cache delay.
-`repository.tooling_policy` events are observational. Claude skips an empty restorable projection,
+`repository.tooling_policy` events are observational. Both families skip an empty restorable projection,
 including RTK-only settings. Dedupe compares only the latest event for the same task, family and cwd, skipping an
 identical consecutive `(state, reason, fingerprint)`. It takes no task-row lock or transaction;
 concurrent duplicates are acceptable.
 Events are only for present inputs, containing typed
 state/reason, family, cwd, contract, opaque fingerprint (null when unavailable), invocation and
 validated source locator. Failure to record one never grants authority or fails a protected run.
-The timeline links Claude events to the corresponding owner-only review context.
+The timeline links both families’ events to the corresponding owner-only review context.
 
 ## Owner protocol and privacy
 
 The authenticated repository tooling router exposes:
 
-- Passive, no-store `GET /repositories/:id/tooling-consent?family=claude&context=root|<eventId>`.
+- Passive, no-store `GET /repositories/:id/tooling-consent?family=claude|gemini&context=root|<eventId>`.
 - Owner-only, no-store `GET /repositories/:id/tooling-consent/hooks?previewToken=…` for explicit
   hooks and permission-entry reveal. Environment values are never revealed.
 - Strict `POST /repositories/:id/tooling-consent`: approve takes `action`, signed `previewToken`
   and `acknowledge: true`, plus `revealToken` when preview text was withheld; revoke takes `action`, `family`, `cwdRel`, `loaderContract` and
-  `expectedGeneration`. Mixed/unknown fields fail. Gemini returns typed `unavailable`.
+  `expectedGeneration`. Mixed/unknown fields fail. The family binds both event contexts and preview tokens.
 
 There is no admin ownership bypass. Event context must belong to this repository/owner/task and
 name a validated ordinary root/worktree, never an arbitrary host path. Preview and approve use
@@ -124,7 +153,12 @@ cannot overwrite newer choices or unrelated repository settings.
 
 The tooling page uses a fresh root GET for its notice, a separate task-context review, existing
 Dialog and FormRenderer, with unchecked acknowledgement and MarkdownView throughout. The form
-lists sources, hooks, env **names only**, permission lists/managed denies and inactive scope.
+lists every source candidate (present/absent/selected/shadowed), hooks, env **names only**,
+Claude permission lists/managed denies and inactive scope. Gemini shows the endpoint’s parsed
+HTTP(S) origin only (scheme, host, port), never credentials, path, query or fragment; unsafe
+values say “value hidden.” It explicitly warns that this endpoint receives the active Gemini
+credential. Hook-local env values are hidden even on reveal. A family selector loads a fresh
+root status and clears stale requests/reveals when changed.
 Commands are fenced with content-sized CommonMark fences. Each hook string and permission entry is redacted
 independently, with a structural line per hook recording event, matcher, type, command length
 and a short hash, and per permission recording list, index, length and a short hash. Reveal
@@ -156,3 +190,18 @@ under `ECC-P0b/pr3a/evidence/` (`cli-summary.json`, `*-spawn.json`, `*-container
 actual RTK rewriting or transitive hook-script integrity. Existing stat-then-bind destinations,
 missing-file same-run writes, terminals and other executable repository inputs remain as
 [sandbox masking](sandbox-masking.md) documents.
+
+PR3b Gemini offline acceptance uses the real adapter and protection/preparation helpers with
+fake repository/grant rows, a throwaway `node:24-bookworm-slim` image with exactly
+`@google/gemini-cli@0.73.0`, uid 1000, networking disabled and generated fake credentials.
+Local HTTPS and HTTP listeners answer synthetic responses. Protected, approved, changed
+settings, changed dotenv, revoked, root fallback, empty nearest, nested cwd, bind worktree and
+launch-env precedence cases exercise the generated argv/env/read-only policy mounts. The
+trusted user startup hook survives; an unrelated dotenv key stays absent from the approved
+hook's environment. Evidence is external under `ECC-P0b/pr3b/evidence/` (`cli-summary.json`,
+`*-spawn.json`, `*-container.json`, `cleanup.json`, parser manifests/lockfile and red/green
+controls). Containers, custom images and generated credential fixtures are removed. This is
+not a live rollout, runtime binary attestation, a real RTK tool-event rewrite, or transitive
+hook-script verification. The existing generation/audit race suite also passed for both families on disposable
+PostgreSQL: eight controls for generation races, revoke fencing, mandatory-audit rollback
+and concurrent unrelated settings. No live database participated.
