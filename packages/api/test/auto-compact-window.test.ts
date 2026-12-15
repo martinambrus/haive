@@ -177,7 +177,7 @@ describe('auto-compact percentage provider writes', () => {
         }),
       ]) {
         expect(res.status).toBe(400);
-        expect(await res.json()).toMatchObject({ error: { code: 'auto_compact_unsupported' } });
+        expect(await res.json()).toMatchObject({ code: 'auto_compact_unsupported' });
       }
       expect((await send('PATCH', `/${ID}`, { autoCompactPercent: null })).status).toBe(200);
     },
