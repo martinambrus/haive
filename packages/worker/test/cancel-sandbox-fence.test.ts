@@ -266,15 +266,20 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
               'test capture settlement unavailable; pass continues',
             );
           }
-          expect(write).toHaveBeenCalledOnce();
-          expect(
-            await db.query.taskEvents.findFirst({
-              where: and(
-                eq(schema.taskEvents.taskId, meta.taskId),
-                eq(schema.taskEvents.eventType, FIX_TEST_AFTER),
-              ),
-            }),
-          ).toBeUndefined();
+          expect(write).toHaveBeenCalledTimes(refuses ? 1 : 2);
+          const after = await db.query.taskEvents.findFirst({
+            where: and(
+              eq(schema.taskEvents.taskId, meta.taskId),
+              eq(schema.taskEvents.eventType, FIX_TEST_AFTER),
+            ),
+          });
+          if (refuses) expect(after).toBeUndefined();
+          else
+            expect(after?.payload).toMatchObject({
+              state: 'not captured',
+              protectedChanged: true,
+              beforeEventId: event.id,
+            });
         } finally {
           write.mockRestore();
           warn.mockRestore();
@@ -284,6 +289,136 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
       }
     },
   );
+  it('R5 swallowed settlement taints a later repair before it can retain moved content', async () => {
+    const meta = { ...(await seed()), repairPass: false };
+    const secret = randomBytes(24).toString('hex');
+    await writeFile(join(meta.workspace, 'tests/.env.test'), secret);
+    await beginFixTestCapture(db, meta);
+    await rm(join(meta.workspace, 'tests/.env.test'));
+    await writeFile(join(meta.workspace, 'tests/config.json'), secret);
+    await end(meta.invocationId);
+    const error = new Error('settlement DB unavailable');
+    const write = vi.spyOn(db, 'transaction').mockRejectedValueOnce(error);
+    const warn = vi.spyOn(logger, 'warn');
+    try {
+      await expect(finishFixTestCapture(db, meta.invocationId)).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ err: error, invocationId: meta.invocationId }),
+        'test capture settlement unavailable; pass continues',
+      );
+    } finally {
+      write.mockRestore();
+      warn.mockRestore();
+    }
+    const closed = await db.query.taskEvents.findFirst({
+      where: and(
+        eq(schema.taskEvents.taskId, meta.taskId),
+        eq(schema.taskEvents.eventType, FIX_TEST_AFTER),
+      ),
+    });
+    expect(closed?.payload).toMatchObject({ state: 'not captured', protectedChanged: true });
+    const [next] = await db
+      .insert(schema.cliInvocations)
+      .values({
+        taskId: meta.taskId,
+        taskStepId: meta.taskStepId,
+        mode: 'cli',
+        prompt: 'later repair',
+      })
+      .returning();
+    await beginFixTestCapture(db, { ...meta, invocationId: next!.id, pass: 2, repairPass: true });
+    await writeFile(join(meta.workspace, 'tests/config.json'), `${secret} edited`);
+    await end(next!.id);
+    await finishFixTestCapture(db, next!.id);
+    const settled = await db.query.taskEvents.findMany({
+      where: and(
+        eq(schema.taskEvents.taskId, meta.taskId),
+        eq(schema.taskEvents.eventType, FIX_TEST_AFTER),
+      ),
+    });
+    expect(settled).toHaveLength(2);
+    expect(settled.find((e) => e.payload?.invocationId === next!.id)?.payload).toMatchObject({
+      state: 'captured',
+    });
+    const blobs = await db
+      .select()
+      .from(schema.fixTestBlobs)
+      .where(
+        and(eq(schema.fixTestBlobs.taskId, meta.taskId), isNull(schema.fixTestBlobs.manifestGzip)),
+      );
+    expect(blobs).toHaveLength(0);
+    expect(JSON.stringify(await loadFixTestRecords(db, meta.taskId))).not.toContain(secret);
+  });
+
+  it('R5 a failed fallback only warns and forgets the provisional before content', async () => {
+    const meta = { ...(await seed()), repairPass: false };
+    await beginFixTestCapture(db, meta);
+    await writeFile(join(meta.workspace, 'tests/a.test.ts'), 'after');
+    await end(meta.invocationId);
+    const error = new Error('settlement DB unavailable');
+    const fallbackError = new Error('fallback DB unavailable');
+    const write = vi
+      .spyOn(db, 'transaction')
+      .mockRejectedValueOnce(error)
+      .mockRejectedValueOnce(fallbackError);
+    const warn = vi.spyOn(logger, 'warn');
+    try {
+      await expect(finishFixTestCapture(db, meta.invocationId)).resolves.toBeUndefined();
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ err: error, invocationId: meta.invocationId }),
+        'test capture settlement unavailable; pass continues',
+      );
+      expect(warn).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ err: fallbackError, invocationId: meta.invocationId }),
+        'test capture fallback unavailable; pass continues',
+      );
+    } finally {
+      write.mockRestore();
+      warn.mockRestore();
+    }
+    // A replay can still settle from the durable manifest, but must not recover
+    // the provisional before bytes that the consumed pass was holding in memory.
+    await finishFixTestCapture(db, meta.invocationId);
+    const blobs = await db.query.fixTestBlobs.findMany({
+      where: eq(schema.fixTestBlobs.taskId, meta.taskId),
+    });
+    expect(blobs.some((b) => b.content?.toString() === 'after')).toBe(true);
+    expect(blobs.some((b) => b.content?.toString() === 'before')).toBe(false);
+  });
+
+  it('R5 fallback keeps an existing AFTER when terminal reconciliation throws', async () => {
+    const meta = { ...(await seed()), repairPass: false };
+    await beginFixTestCapture(db, meta);
+    await end(meta.invocationId);
+    const transaction = db.transaction.bind(db);
+    const write = vi
+      .spyOn(db, 'transaction')
+      .mockImplementationOnce(transaction)
+      .mockRejectedValueOnce(new Error('terminal reconciliation unavailable'));
+    const warn = vi.spyOn(logger, 'warn');
+    try {
+      await expect(finishFixTestCapture(db, meta.invocationId)).resolves.toBeUndefined();
+      expect(write).toHaveBeenCalledTimes(3);
+      expect(warn).toHaveBeenCalledOnce();
+    } finally {
+      write.mockRestore();
+      warn.mockRestore();
+    }
+    const after = await db.query.taskEvents.findMany({
+      where: and(
+        eq(schema.taskEvents.taskId, meta.taskId),
+        eq(schema.taskEvents.eventType, FIX_TEST_AFTER),
+      ),
+    });
+    expect(after).toHaveLength(1);
+    expect(after[0]!.payload).toMatchObject({ state: 'captured' });
+    expect(after[0]!.payload).not.toHaveProperty('protectedChanged');
+  });
+
   it.each([false, true])(
     'R4 ownership refusal propagates for recorded repair=%s',
     async (repairPass) => {

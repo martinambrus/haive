@@ -348,6 +348,16 @@ async function retain(tx: Tx, taskId: string, files: TestFile[], options: Captur
  * reading a workspace that now belongs to another pass. Only an unavailable,
  * task-tainting record may be appended this way; no task/step state is changed. */
 async function closeTerminalCapture(db: Database, taskId: string, invocationId: string) {
+  await closeUnavailableCapture(db, taskId, invocationId, true);
+}
+
+/** A swallowed settlement is also unavailable, even while it still owns the step. */
+async function closeUnavailableCapture(
+  db: Database,
+  taskId: string,
+  invocationId: string,
+  requireOwnershipLoss: boolean,
+) {
   let closed = false;
   await db.transaction(async (tx) => {
     const [run] = await tx
@@ -363,10 +373,11 @@ async function closeTerminalCapture(db: Database, taskId: string, invocationId: 
     if (!run || (!run.endedAt && !run.supersededAt)) return;
     const before = await stored(tx, taskId, invocationId, FIX_TEST_BEFORE);
     if (!before || (await stored(tx, taskId, invocationId, FIX_TEST_AFTER))) return;
-    // Ended is not abandoned: a DAG sibling may still be due for ingestion in
-    // this same tick. Only ownership loss proves its normal finish cannot land.
+    // An ended DAG sibling may still be due for ingestion in this tick. Ordinarily
+    // closure requires ownership loss; a swallowed settlement cannot finish normally.
     const refBefore = before.payload as unknown as Reference;
     if (
+      requireOwnershipLoss &&
       !run.supersededAt &&
       before.taskStepId &&
       (await ownsCaptureStep(tx, {
@@ -378,7 +389,9 @@ async function closeTerminalCapture(db: Database, taskId: string, invocationId: 
       return;
     const image: TestImage = {
       state: 'not captured',
-      reason: 'Invocation lost ownership without a settled repair capture.',
+      reason: requireOwnershipLoss
+        ? 'Invocation lost ownership without a settled repair capture.'
+        : 'Invocation capture settlement unavailable.',
     };
     const ref = fixTestManifestReference(before.payload as unknown as Reference, image);
     await retainManifest(tx, taskId, image, ref.manifestHash!);
@@ -388,7 +401,7 @@ async function closeTerminalCapture(db: Database, taskId: string, invocationId: 
       eventType: FIX_TEST_AFTER,
       payload: { ...ref, beforeEventId: before.id, protectedChanged: true },
     });
-    // Ownership loss may close P6's unavailable endpoint, but cannot publish a P1 pass.
+    // Unavailable evidence closes P6's endpoint without publishing a P1 pass.
     closed = true;
   });
   if (closed) forget(invocationId);
@@ -605,6 +618,13 @@ export async function finishFixTestCapture(
     if (err instanceof StepSupersededError || !TAMPER_OBSERVE_ENABLED || ref.repairPass !== false)
       throw err;
     logger.warn({ err, invocationId }, 'test capture settlement unavailable; pass continues');
+    try {
+      await closeUnavailableCapture(db, run.taskId, invocationId, false);
+    } catch (err) {
+      logger.warn({ err, invocationId }, 'test capture fallback unavailable; pass continues');
+    } finally {
+      forget(invocationId);
+    }
   }
 }
 
