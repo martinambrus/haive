@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { logger, DEFAULT_RTK_VERSION, type CliProviderName } from '@haive/shared';
 import {
@@ -21,6 +21,7 @@ import {
   type SandboxImageComposition,
 } from './image-composer.js';
 import { defaultDockerRunner, type DockerRunner } from './docker-runner.js';
+import { serenaMcpProviderEligible, writeSerenaMcpContext } from './serena-mcp-pin.js';
 import { writeGitMcpContext } from './git-mcp-pin.js';
 import { ensureSandboxCoreImage } from './sandbox-core-image.js';
 import { withImageTagLock } from './image-tag-lock.js';
@@ -156,7 +157,7 @@ export async function resolveSandboxImageComposition(
 ): Promise<ResolvedSandboxImageComposition | null> {
   const task = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
-    columns: { envTemplateId: true, repositoryId: true, metadata: true },
+    columns: { envTemplateId: true, repositoryId: true, metadata: true, userId: true },
   });
   if (!task?.envTemplateId) return null;
 
@@ -214,12 +215,24 @@ export async function resolveSandboxImageComposition(
   // a fresh composed build. Cache-empty (or no repo) falls back to the
   // composer's DEFAULT_RTK_VERSION.
   let rtkVersion: string | null = null;
+  let serenaLspServers: readonly string[] | null = null;
   if (task.repositoryId) {
     const repo = await db.query.repositories.findFirst({
       where: eq(schema.repositories.id, task.repositoryId),
-      columns: { rtkVersion: true },
+      columns: { rtkVersion: true, lspServers: true },
     });
     rtkVersion = repo?.rtkVersion ?? null;
+    if (repo?.lspServers?.length && serenaMcpProviderEligible(provider.name)) {
+      const enabled = await db.query.cliProviders.findFirst({
+        where: and(
+          eq(schema.cliProviders.userId, task.userId),
+          eq(schema.cliProviders.name, provider.name),
+          eq(schema.cliProviders.enabled, true),
+        ),
+        columns: { id: true },
+      });
+      if (enabled) serenaLspServers = repo.lspServers;
+    }
   }
   const rtkPin = rtkVersion || null;
   if (pinned && pinned.rtkPin !== rtkPin)
@@ -256,6 +269,7 @@ export async function resolveSandboxImageComposition(
     lspServers: deps.lspServers,
     lspServerVersions: deps.lspServerVersions,
     environmentImage,
+    serenaLspServers,
   };
   const baseImageId = pinned
     ? pinned.baseImageId
@@ -315,6 +329,7 @@ async function buildComposedImage(
     await mkdir(buildDir, { recursive: true });
     await writeFile(dockerfilePath, composition.dockerfileBody, 'utf8');
     writeGitMcpContext(buildDir);
+    if (composition.requiresSerenaMcpContext) writeSerenaMcpContext(buildDir);
     const result = await runner.build({
       contextDir: buildDir,
       dockerfilePath,

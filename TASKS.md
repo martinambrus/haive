@@ -1310,29 +1310,23 @@ status: open (VL-P1 landed #1441 2026-12-15) · kind: fnf · found: VL-P1 review
 12. Test gap: nothing pins that a modified (not deleted) unreadable UTF-16 test file stays free of `deleted-test` (`_check-tamper-scan.test.ts` R6 UTF cases); code correct today. P1-added. (fix-6 review)
 13. Test gap: no control that a line-less removed-threshold flag dedups across passes through `boundTamperHistory` (correct today by `flagKey`). P1-added. (fix-6 review)
 
-### T835 · feature · Serena LSP bridge P1: pinned install layer with a baked TypeScript tree
-
-status: open, owner approved 2026-12-15 · kind: feature · plan: `docs/plans/serena-lsp-bridge.md` (P1) · priority: P3
-
-Owner chose the managed TypeScript tree baked into the image, not trusting the task's project. Build P1 as the plan's "P1 pinned install layer" section says: Serena with a hashed Python lock, `typescript-language-server@4.3.3` with `typescript@5.7.3`, fixed image paths, the `typescript` adapter for Serena; the Claude plugin path keeps vtsls. Measure the per-agent RAM (P0: about 400-530 MiB) in the built image.
-
 ### T836 · run · Step benchmark P4: contestant matrix
 
 status: open, owner approved the contestant runs 2026-12-15 · kind: run · plan: `docs/plans/step-benchmark-suite.md` (P4) · priority: P3
 
 Owner approved the contestant matrix on the P0 estimate (about 143M tokens, an incomplete historical figure); price trial runs, judges, failures and per-unit scaling as it goes and report them. The 2026-11-28 rule holds: runs only on an idle machine, after the owner confirms nothing else is going on.
 
-### T837 · module · translator: commit `selectable: true`
-
-status: open, owner approved 2026-12-15 · kind: change · repo: haive-module-translator · priority: P3
-
-Owner signed off: set `selectable: true` in `src/manifest.ts` (~:55) in a small module PR with a CHANGELOG line. After it deploys, the live clone has no local manifest diff and the deploy carry step ends.
-
 ### T824 · design · Auto-compact window: antigravity's later override (grok's percentage shipped)
 
 status: open for item (2) only; item (1) DONE 2026-12-15 (#1451 `65e5053c0`, migration 0261, deployed and live-checked) · kind: design · found: auto-compact plan step 5 (2026-12-14) · priority: P4
 
 Step 5 (`docs/architecture/cli-adapters.md`, "Auto-compact window per provider") found two levers it did not wire. (1) grok 1.0.94 reads `GROK_AUTO_COMPACT_THRESHOLD_PERCENT` (0..100, percentage points) per run, env first over per-model and remote settings; the provider field is a token window (100,000 to 10,000,000), so wiring it needs a second unit in the api, the form and the badge's denominator, and the real default depends on the resolved model (embedded grok-4.6: 80; current source fallback 85). Decide whether a percentage field is worth it. (2) antigravity 1.4.0 has `AGY_CLI_AUTO_COMPACT_OVERRIDE` in the binary but an empty input spec; the 1.5.15 changelog adds customizable thresholds without naming units on the saved page. Re-check on a 1.5.15+ binary (agy is not version-pinnable; the next sandbox image build installs the latest); a token unit would join the existing field as an env lever like the claude family.
+
+### T840 · FNF[T835] · Serena install layer: leftovers after P1 (+7)
+
+status: open · kind: fix · found: T835 reviews (2026-12-15) · priority: P4
+
+Connected, none blocking P1 (#1452). (1) A musl-skipped image still carries the constant labels `haive.serena-mcp` and `haive.serena-mcp.libc`; docs require P2 to check glibc and the tree's `install.sha256`, but nothing in the image says "skipped": write a marker on the skip path or rename the libc label `...requires-libc` (`worker/src/sandbox/serena-mcp-pin.ts` ~:61-62, `sandbox-image/install-serena-mcp.sh` ~:11-13). (2) The glibc guard has no version floor: a glibc older than the lock's manylinux floor would fail a task image build; record the floor in `docs/architecture/sandbox.md` or add it to the guard. (3) `sandboxCoreIdentity` excludes Serena assets by name prefix (`sandbox-core-image.ts` ~:53): a future core file named `serena-*` would drop out of the identity; add a control that every COPY source of the core `Dockerfile` is hashed, or move the assets to a sibling directory. (4) `normalizeLspSelection` throws on an unknown key, so a raw-SQL bad `repositories.lsp_servers` value fails composition for codex/gemini/antigravity (all writers filter keys; latent). Related first-party, PRE-EXISTING: (5) `install-git-mcp.sh` and `install-serena-mcp.sh` duplicate ~45 lines of uv bootstrap (same hashes in two places). (6) `buildLspNodeSetup()` / `lsp-layer.ts` npm recipes have no integrity pins and `buildHaiveRuntimeToolsLayer` pipes `curl | sh` for uv. (7) Provider user creation on a bare Alpine base assumes shadow tools. Third-party: Serena's repository `.serena` fallback (P2 must precreate private state); psutil 7.0.0 has no CPython 3.13 musllinux wheel (handled by the skip).
 
 ### T839 · ci · translator module: `schema` job runs at its 60-minute cap
 
@@ -3858,6 +3852,9 @@ All low unless marked.
 
 ## Done
 
+- T835 · Serena LSP bridge P1: pinned install layer · #1452 `d3c27c1e6`, 2026-12-16. Hashed uv venv for serena-agent plus a baked TypeScript tree, added only for LSP repos with a non-Claude MCP-capable CLI; core identity and provider tags unchanged; Alpine/musl skips. Deployed (no image rebuilds). Leftovers: T840. P2 (wiring) not started.
+- T837 · translator `selectable: true` committed · module #42 `a65e327`, 2026-12-16. The description drops "Not yet available for general use"; the display name keeps "(in development)". Deployed; the live clone is clean (the manifest carry is over); the task-types API lists `translator__translate` as available.
+- Translator download-click race (module CI flake since #39) · module #41 `cd90ef4`, 2026-12-16. `ArtifactFiles` set readiness in a passive effect, so a click right after commit was silently cancelled; readiness now runs in a layout effect, with a commit-time control. Deployed.
 - T824 item (1) · grok auto-compact threshold as a percentage · #1451 `65e5053c0`, 2026-12-15. Migration 0261 `cli_providers.auto_compact_percent`, lever `env-percent`, kind-aware API refusal, grok-only form field, final-env recording, badge scaling. Live: throwaway grok row saved 80, refused 0/101/a token value, kept on omit, cleared on null; form shows the field on grok only; row and image removed. Leftovers T838.
 - Translator review convergence (T819): errors-only follow-ups (module #38, 7a59c4e, migration 0020) and neighbour edge checks (module #40, eceb103, deployed 2026-12-15, no migration): a unit changed only by a neighbour's seam gets an errors-only edge check over frozen windows, corrections confined to editable intervals, coverage lineage verified. Leftovers in T830.
 - ECC P0b PR3b: repository tooling consent for Gemini settings (#1450, 1fb5cb8ce, deployed 2026-12-15 via `pnpm docker rebuild`): an owner can approve a repository's Gemini hooks and `GOOGLE_GEMINI_BASE_URL`, bound to the exact bytes of `.gemini/settings.json`, every `.gemini/.env` candidate and the root `.env`; dotenv 17.1.0 pinned as gemini-cli 0.73.0 uses it, never parsed before a matching grant, and bounded (a repository could otherwise stall the worker for minutes). Leftovers in T828 items 14-18.
