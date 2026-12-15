@@ -19,6 +19,8 @@ import {
   toolingCheckoutFacts,
   toolingPreviewForm,
   toolingHookText,
+  toolingPreviewWithheld,
+  toolingRevealReceipt,
   type ToolingPreview,
 } from '@haive/shared/project-tooling';
 import { getDb } from '../db.js';
@@ -250,6 +252,7 @@ projectToolingRoutes.get('/:id/tooling-consent', async (c) => {
     generation,
     hasGrant: Boolean(grant),
     form,
+    withheld: toolingPreviewWithheld(captured.inputs),
     previewToken: enabled
       ? issueToolingPreview(
           {
@@ -270,7 +273,10 @@ projectToolingRoutes.get('/:id/tooling-consent/hooks', async (c) => {
     c.get('userId'),
     c.req.query('previewToken') ?? '',
   );
-  return c.json({ markdown: toolingHookText(captured.inputs, true) });
+  return c.json({
+    markdown: toolingHookText(captured.inputs, true),
+    revealToken: toolingRevealReceipt(c.req.query('previewToken') ?? '', captured.key),
+  });
 });
 projectToolingRoutes.post('/:id/tooling-consent', async (c) => {
   const repositoryId = canonicalUuid(c.req.param('id'));
@@ -304,6 +310,18 @@ projectToolingRoutes.post('/:id/tooling-consent', async (c) => {
       ownerId,
       body.data.previewToken,
     );
+    if (
+      toolingPreviewWithheld(captured.inputs) &&
+      !sameFingerprint(
+        body.data.revealToken ?? '',
+        toolingRevealReceipt(body.data.previewToken, captured.key),
+      )
+    )
+      throw new HttpError(
+        422,
+        'Reveal the withheld text for this preview before approving.',
+        'reveal_required',
+      );
     // Parsing the full projection is mandatory even if the HTTP caller fabricated acknowledgement.
     toolingPreviewForm(
       captured.binding,

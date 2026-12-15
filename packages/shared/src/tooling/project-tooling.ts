@@ -1,5 +1,5 @@
 /** Node-only: never re-export from the root or browser subpaths. Captured bytes are ephemeral. */
-import { createHmac, timingSafeEqual, randomUUID } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { z } from 'zod';
 import { and, eq } from 'drizzle-orm';
@@ -432,6 +432,7 @@ export const toolingDecisionSchema = z.discriminatedUnion('action', [
       action: z.literal('approve'),
       previewToken: z.string().max(16_384),
       acknowledge: z.literal(true),
+      revealToken: z.string().max(64).optional(),
     })
     .strict(),
   z
@@ -567,9 +568,55 @@ export function toolingCode(text: string): string {
   const fence = '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
   return `${fence}\n${text}\n${fence}`;
 }
+/** Each string is scanned alone: an unfinished key in one hook cannot hide its neighbors. */
+function hookPreview(inputs: ToolingInput[], reveal: boolean) {
+  const hooks = parseClaudeSettings(inputs).hooks ?? {};
+  let withheld = false;
+  const visible = (text: string) => {
+    const redacted = redactCredentialText(text);
+    withheld ||= redacted !== text;
+    return reveal ? text : redacted;
+  };
+  const structure: string[] = [];
+  const displayed = Object.fromEntries(
+    Object.entries(hooks).map(([event, groups]) => [
+      event,
+      groups.map((group) => ({
+        ...group,
+        ...(group.matcher === undefined ? {} : { matcher: visible(group.matcher) }),
+        hooks: group.hooks.map((hook) => {
+          const command = hook.command ?? hook.prompt ?? '';
+          structure.push(
+            JSON.stringify({
+              event,
+              matcher: group.matcher === undefined ? null : visible(group.matcher),
+              type: hook.type,
+              commandLength: command.length,
+              commandHash: createHash('sha256').update(command).digest('hex').slice(0, 12),
+            }),
+          );
+          return Object.fromEntries(
+            Object.entries(hook).map(([name, value]) => [
+              name,
+              typeof value === 'string' ? visible(value) : value,
+            ]),
+          );
+        }),
+      })),
+    ]),
+  );
+  return { withheld, text: [...structure, JSON.stringify(displayed, null, 2)].join('\n') };
+}
 export function toolingHookText(inputs: ToolingInput[], reveal = false): string {
-  const hooks = JSON.stringify(parseClaudeSettings(inputs).hooks ?? {}, null, 2);
-  return toolingCode(reveal ? hooks : redactCredentialText(hooks));
+  return toolingCode(hookPreview(inputs, reveal).text);
+}
+export function toolingPreviewWithheld(inputs: ToolingInput[]): boolean {
+  const permissions = JSON.stringify(parseClaudeSettings(inputs).permissions ?? {}, null, 2);
+  return hookPreview(inputs, false).withheld || redactCredentialText(permissions) !== permissions;
+}
+/** Stateless receipt issued only by the owner-only reveal route, bound to the exact signed preview. */
+export function toolingRevealReceipt(previewToken: string, key: string): string {
+  return sign('repo-tooling-reveal:v1', previewToken, key);
 }
 export function toolingPreviewForm(
   binding: ToolingBinding,
@@ -621,7 +668,10 @@ export function toolingPreviewForm(
         title: 'Hooks (recognized credential literals redacted)',
         body:
           toolingHookText(inputs) +
-          '\nRedaction is incomplete by nature. Reveal hook text only if needed. The exact managed RTK entry is excluded; live RTK policy still applies.',
+          (toolingPreviewWithheld(inputs)
+            ? '\nApprove is disabled until you reveal the withheld text for this preview. '
+            : '\n') +
+          'Redaction is incomplete by nature. Reveal hook text only if needed. The exact managed RTK entry is excluded; live RTK policy still applies.',
         defaultOpen: true,
       },
       { title: 'Environment key names only', body: toolingCode(envText) },

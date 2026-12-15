@@ -265,3 +265,35 @@ it('repository UUID spelling cannot change the fingerprint or token scope', asyn
       .status,
   ).toBe(200);
 });
+
+it('requires a reveal receipt bound to this exact preview when any preview text was withheld', async () => {
+  await writeFile(
+    join(root, '.claude/settings.json'),
+    JSON.stringify({
+      hooks: {
+        SessionStart: [
+          {
+            hooks: [
+              { type: 'command', command: 'echo -----BEGIN PRIVATE KEY-----' },
+              { type: 'command', command: 'echo second-visible' },
+            ],
+          },
+        ],
+      },
+    }),
+  );
+  const preview = (await (await get()).json()) as any;
+  expect(preview.withheld).toBe(true);
+  const decision = { action: 'approve', previewToken: preview.previewToken, acknowledge: true };
+  expect((await post(decision)).status).toBe(422);
+  expect(h.decide).not.toHaveBeenCalled();
+  const reveal = (await (
+    await app.request(
+      `/${repoId}/tooling-consent/hooks?previewToken=${encodeURIComponent(preview.previewToken)}`,
+    )
+  ).json()) as any;
+  expect((await post({ ...decision, revealToken: reveal.revealToken })).status).toBe(200);
+  expect((await post({ ...decision, revealToken: randomBytes(32).toString('hex') })).status).toBe(
+    422,
+  );
+});

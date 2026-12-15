@@ -17,6 +17,7 @@ type Preview = {
   hasGrant: boolean;
   previewToken: string | null;
   form?: FormSchema;
+  withheld?: boolean;
 };
 type Review = {
   request: object;
@@ -26,6 +27,7 @@ type Review = {
   busy?: boolean;
   stale?: boolean;
   reveal?: string;
+  revealToken?: string;
 };
 const notice = (p: Preview) =>
   p.state === 'applied'
@@ -104,7 +106,12 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
       await api.post(
         base,
         action === 'approve'
-          ? { action, previewToken: p.previewToken, acknowledge: true }
+          ? {
+              action,
+              previewToken: p.previewToken,
+              acknowledge: true,
+              ...(r?.revealToken ? { revealToken: r.revealToken } : {}),
+            }
           : {
               action,
               family: 'claude',
@@ -131,10 +138,11 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     if (!r.preview?.previewToken) return;
     setReview({ ...r, busy: true });
     try {
-      const result = await api.get<{ markdown: string }>(
+      const result = await api.get<{ markdown: string; revealToken?: string }>(
         `${base}/hooks?previewToken=${encodeURIComponent(r.preview.previewToken)}`,
       );
-      if (request.current === r.request) setReview({ ...r, busy: false, reveal: result.markdown });
+      if (request.current === r.request)
+        setReview({ ...r, busy: false, reveal: result.markdown, revealToken: result.revealToken });
     } catch (e) {
       if (request.current === r.request)
         setReview({
@@ -176,9 +184,18 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
             <FormRenderer
               schema={review.preview.form}
               submitting={review.busy}
-              submitDisabled={review.stale || !review.preview.previewToken}
+              submitDisabled={
+                review.stale ||
+                !review.preview.previewToken ||
+                (review.preview.withheld && !review.revealToken)
+              }
               onSubmit={(values) => {
-                if (values.acknowledge === true && review.preview?.previewToken && !review.stale)
+                if (
+                  values.acknowledge === true &&
+                  review.preview?.previewToken &&
+                  !review.stale &&
+                  (!review.preview.withheld || review.revealToken)
+                )
                   return decide('approve', review.preview, review);
               }}
             />

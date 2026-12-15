@@ -119,3 +119,28 @@ it('explicit hook reveal is ephemeral and disappears when the review closes', as
   await screen.findByText('Review configuration');
   expect(screen.queryByText('Ephemeral hook text')).toBeNull();
 });
+
+it('requires a completed reveal for this preview before enabling approval of withheld text', async () => {
+  h.get.mockResolvedValue({ ...reply, withheld: true });
+  h.post.mockResolvedValue({});
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Review' }));
+  expect(
+    ((await screen.findByRole('button', { name: 'Approve' })) as HTMLButtonElement).disabled,
+  ).toBe(true);
+  h.get.mockResolvedValueOnce({ markdown: 'Revealed hook', revealToken: 'receipt' });
+  fireEvent.click(screen.getByRole('button', { name: 'Reveal hook text' }));
+  await screen.findByText('Revealed hook');
+  expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(
+    false,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  await waitFor(() =>
+    expect(h.post).toHaveBeenCalledWith('/repositories/repo/tooling-consent', {
+      action: 'approve',
+      previewToken: reply.previewToken,
+      acknowledge: true,
+      revealToken: 'receipt',
+    }),
+  );
+});

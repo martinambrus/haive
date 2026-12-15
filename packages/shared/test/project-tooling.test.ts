@@ -323,3 +323,29 @@ it('the project-state setting mapper neither exports nor imports consent authori
     } as never),
   ).toEqual({});
 });
+
+it('redacts each hook independently and preserves structural lines for hidden commands', () => {
+  const inputs = input(
+    JSON.stringify({
+      hooks: {
+        SessionStart: [
+          {
+            matcher: 'start',
+            hooks: [
+              { type: 'command', command: 'echo -----BEGIN PRIVATE KEY-----' },
+              { type: 'command', command: 'echo second-visible' },
+            ],
+          },
+        ],
+      },
+    }),
+  );
+  const text = toolingHookText(inputs);
+  expect(text).toContain('echo second-visible');
+  expect(text).toContain('commandLength');
+  expect(text.match(/commandHash/g)).toHaveLength(2);
+  expect(text).toContain('SessionStart');
+  expect(
+    JSON.stringify(toolingPreviewForm(binding, inputs, null, new Date().toISOString())),
+  ).toContain('Approve is disabled until you reveal');
+});
