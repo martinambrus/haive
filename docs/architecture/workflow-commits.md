@@ -308,7 +308,9 @@ Limits (injectable for tests): 500 non-binary patch candidates, 512 KiB per text
 8 MiB of patches total, 2 MiB per change inventory, 100 retained candidates, and 20 seconds
 for each scan including fork-point resolution and scratch preparation for the preview.
 Index-copy listings retain the gitlink helper's repository-sized 64 MiB budget instead of the
-change-inventory cap; their overflow is disclosed as byte limit. Deletions and mode-only records
+change-inventory cap; staging commands retain Git's normal 64 MiB budget too. Only the scan's
+diff/numstat reads use its smaller output caps. Output overflow is disclosed as byte limit.
+Deletions and mode-only records
 with zero added lines spend no file slot. Limits and omitted hits are stated in the row.
 These are patch-byte limits, so a large single added line can be unavailable. Paths are capped
 at 500 Unicode code points and JSON-quoted inside CommonMark code spans whose delimiters are sized to

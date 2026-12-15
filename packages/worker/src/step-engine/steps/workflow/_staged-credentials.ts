@@ -261,7 +261,6 @@ export async function previewStagedCredentials(
     if (Date.now() >= deadline) return Promise.resolve({ code: 124, stdout: '', stderr: '' });
     const result = await (options.run ?? gitRun)(cwd, args, env, {
       ...io,
-      maxBuffer: io?.maxBuffer ?? limits.inventoryBytes,
       timeout: Math.max(1, Math.min(io?.timeout ?? limits.timeoutMs, deadline - Date.now())),
       signal: options.signal,
     });

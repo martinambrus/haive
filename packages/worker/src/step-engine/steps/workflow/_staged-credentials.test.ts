@@ -10,7 +10,7 @@ import {
   stagedCredentialsRow,
   STAGED_SCAN_LIMITS,
 } from './_staged-credentials.js';
-import { gitRun } from '../../../repo/git-exec.js';
+import { gitRun, GIT_MAX_BUFFER } from '../../../repo/git-exec.js';
 import { TaskCancelledError } from '../../step-definition.js';
 import { StepSupersededError } from '../../step-ownership.js';
 
@@ -99,6 +99,32 @@ describe('staged credential scan', () => {
 });
 
 describe('staged scan resource and data boundaries', () => {
+  it('keeps staging warnings outside a small inventory output limit', async () => {
+    const budgets: number[] = [];
+    const run = vi.fn<typeof gitRun>(async (_cwd, args, _env, io) => {
+      if (args.includes('add') || args.includes('update-index')) {
+        const budget = io?.maxBuffer ?? GIT_MAX_BUFFER;
+        budgets.push(budget);
+        if (budget < 8)
+          return {
+            code: -1,
+            noExit: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+            stdout: '',
+            stderr: 'warning\n',
+          };
+        return { ...ok(''), stderr: 'warning\n' };
+      }
+      return ok('');
+    });
+    const data = await previewStagedCredentials('/task', [], {
+      run,
+      limits: { inventoryBytes: 4 },
+    });
+    expect(data.incomplete).toEqual([]);
+    expect(budgets).toEqual([GIT_MAX_BUFFER, GIT_MAX_BUFFER]);
+    expect(run.mock.calls.find(([, args]) => args.includes('--numstat'))?.[3]?.maxBuffer).toBe(4);
+  });
+
   it('does not charge binary probes to file or patch-byte limits', async () => {
     const value = secret();
     const patch = `@@ -0,0 +1 @@\n+password = "${value}"\n`;
