@@ -106,6 +106,14 @@ export function replayContext(stream: string | null): Replay {
 export function deriveContext(before: ContextStamp, invocations: ContextInvocation[]): Decision {
   if (invocations.length === 0)
     return { kind: 'unchanged', reason: 'no eligible invocations', after: before };
+  // Percentage stamps are already effective denominators. Refuse these rows rather
+  // than risk scaling a modern stamp twice or guessing a historical base window.
+  if (invocations.some((inv) => inv.usage?.autoCompactPercent !== undefined)) {
+    return {
+      kind: 'ambiguous',
+      reason: 'percentage-bearing rows require their original effective stamp',
+    };
+  }
   const weighted: Array<{
     id: string;
     weight: number;

@@ -1,5 +1,13 @@
 /** The per-run lever an adapter actually implements. Null means no verified lever. */
-export type AutoCompactLever = { kind: 'env'; name: string } | { kind: 'config-arg'; key: string };
+export type AutoCompactLever =
+  | { kind: 'env'; name: string }
+  | { kind: 'env-percent'; name: string }
+  | { kind: 'config-arg'; key: string };
+
+export const GROK_AUTO_COMPACT: AutoCompactLever = {
+  kind: 'env-percent',
+  name: 'GROK_AUTO_COMPACT_THRESHOLD_PERCENT',
+};
 
 export const CLAUDE_FAMILY_AUTO_COMPACT: AutoCompactLever = {
   kind: 'env',

@@ -991,6 +991,8 @@ export const cliInvocations = pgTable(
       contextWindow?: number;
       /** Explicit per-run compaction window, after raw env/argument overrides. */
       autoCompactWindow?: number;
+      /** Explicit per-run compaction percentage (1..100), after raw env overrides. */
+      autoCompactPercent?: number;
     }>(),
     /** What this invocation COST, decided at completion and then immutable.
      *

@@ -11,7 +11,9 @@ const log = logger.child({ module: 'step-context-usage' });
  * Records the PEAK prompt-side tokens of any ONE model request over the step's live CLI
  * invocations (token_usage.peakPromptTokens) against the model's context window: the
  * OpenRouter catalog's figure, else the window the peak invocation's CLI reported
- * (token_usage.contextWindow), else the static table. The provider/model come from the
+ * (token_usage.contextWindow), else the static table. When that invocation recorded a
+ * percentage threshold (token_usage.autoCompactPercent, grok) the window is scaled once to
+ * max(1, floor(window * percent / 100)). The provider/model come from the
  * peak invocation's own cliProviderId. When that invocation reported no per-request
  * figure the context columns stay null; the allowance stamps are still written.
  *
@@ -49,6 +51,7 @@ export async function writeStepContextUsage(
   let peakProviderId: string | null = null;
   let peakWindow: number | null = null;
   let peakAutoCompactWindow: number | null = null;
+  let peakAutoCompactPercent: number | null = null;
   for (const r of invs) {
     const tu = r.tokenUsage;
     if (!tu) continue;
@@ -62,6 +65,13 @@ export async function writeStepContextUsage(
       weight = prompt;
       peak = reported;
       peakProviderId = r.cliProviderId;
+      peakAutoCompactPercent =
+        typeof tu.autoCompactPercent === 'number' &&
+        Number.isInteger(tu.autoCompactPercent) &&
+        tu.autoCompactPercent >= 1 &&
+        tu.autoCompactPercent <= 100
+          ? tu.autoCompactPercent
+          : null;
       peakAutoCompactWindow =
         typeof tu.autoCompactWindow === 'number' &&
         Number.isFinite(tu.autoCompactWindow) &&
@@ -124,7 +134,11 @@ export async function writeStepContextUsage(
       model,
       knownContextLength !== null && knownContextLength > 0 ? knownContextLength : peakWindow,
     );
-    if (peakAutoCompactWindow !== null) windowSize = Math.min(windowSize, peakAutoCompactWindow);
+    if (peakAutoCompactPercent !== null) {
+      windowSize = Math.max(1, Math.floor((windowSize * peakAutoCompactPercent) / 100));
+    } else if (peakAutoCompactWindow !== null) {
+      windowSize = Math.min(windowSize, peakAutoCompactWindow);
+    }
     contextTokens = peak;
     leftPct = Math.max(0, Math.min(100, 100 - Math.round((peak / windowSize) * 100)));
   }

@@ -82,3 +82,14 @@ describe('sumTokenUsage explicit auto-compact windows', () => {
     expect(sumTokenUsage(usage(), usage())).not.toHaveProperty('autoCompactWindow');
   });
 });
+
+it('preserves minimum percentage across sequential substeps without summing units', () => {
+  const a = { ...usage(), autoCompactPercent: 80 };
+  const b = { ...usage(), autoCompactPercent: 70 };
+  expect(sumTokenUsage(a, b)).toMatchObject({ totalTokens: 30, autoCompactPercent: 70 });
+  expect(sumTokenUsage(b, a)).toHaveProperty('autoCompactPercent', 70);
+  expect(sumTokenUsage(a, usage())).toHaveProperty('autoCompactPercent', 80);
+  expect(sumTokenUsage(usage(), b)).toHaveProperty('autoCompactPercent', 70);
+  expect(sumTokenUsage(a, b)).not.toHaveProperty('autoCompactWindow');
+  expect(sumTokenUsage(usage(), usage())).not.toHaveProperty('autoCompactPercent');
+});

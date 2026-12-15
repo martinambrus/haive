@@ -37,19 +37,14 @@ const family = [
   new MuseAdapter(),
   new OpenRouterAdapter(),
 ];
-const unsupported = [
-  new GeminiAdapter(),
-  new AmpAdapter(),
-  new GrokAdapter(),
-  new AntigravityAdapter(),
-];
+const unsupported = [new GeminiAdapter(), new AmpAdapter(), new AntigravityAdapter()];
 beforeEach(() => {
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
 });
 afterEach(() => vi.restoreAllMocks());
 
 describe('auto-compact adapter contract', () => {
-  for (const adapter of [...family, new CodexAdapter(), ...unsupported]) {
+  for (const adapter of [...family, new CodexAdapter(), new GrokAdapter(), ...unsupported]) {
     it(`${adapter.providerName} matches the API catalog capability`, () => {
       expect(adapter.autoCompactWindow).toEqual(
         CLI_PROVIDER_CATALOG[adapter.providerName].autoCompactWindow,
@@ -237,4 +232,86 @@ it('records a positive Codex raw threshold below the structured-field floor', ()
     withAutoCompactWindow({ inputTokens: 10, outputTokens: 1, totalTokens: 11 }, spec)
       ?.autoCompactWindow,
   ).toBe(50000);
+});
+
+const GROK_ENV = 'GROK_AUTO_COMPACT_THRESHOLD_PERCENT';
+describe('grok percentage contract', () => {
+  const adapter = new GrokAdapter();
+  const usage = { inputTokens: 10, outputTokens: 1, totalTokens: 11 };
+  it('emits percentage only, including shell, with raw env precedence', () => {
+    expect(adapter.autoCompactWindow).toEqual({ kind: 'env-percent', name: GROK_ENV });
+    for (const value of [1, 100]) {
+      const p = provider({ autoCompactPercent: value, autoCompactWindow: 800000 });
+      const spec = adapter.buildCliInvocation(p, 'hello', {});
+      expect(spec.env[GROK_ENV]).toBe(String(value));
+      expect(spec.env).not.toHaveProperty(ENV);
+      expect(adapter.buildShellEnv(p, {})[GROK_ENV]).toBe(String(value));
+      expect(withAutoCompactWindow(usage, spec)).toHaveProperty('autoCompactPercent', value);
+    }
+    expect(adapter.buildCliInvocation(provider(), 'hello', {}).env).not.toHaveProperty(GROK_ENV);
+    expect(adapter.buildShellEnv(provider(), {})).not.toHaveProperty(GROK_ENV);
+    const p = provider({ autoCompactPercent: 80, envVars: { [GROK_ENV]: '70' } });
+    const spec = adapter.buildCliInvocation(p, 'hello', {});
+    expect(spec.env[GROK_ENV]).toBe('70');
+    expect(adapter.buildShellEnv(p, {})[GROK_ENV]).toBe('70');
+    expect(withAutoCompactWindow(usage, spec)).toMatchObject({ autoCompactPercent: 70 });
+    expect(withAutoCompactWindow(usage, spec)).not.toHaveProperty('autoCompactWindow');
+    expect(withAutoCompactWindow(null, spec)).toBeNull();
+    const { autoCompactLever: _lever, ...oldSpec } = spec;
+    expect(withAutoCompactWindow(usage, oldSpec)).not.toHaveProperty('autoCompactPercent');
+    for (const raw of [
+      '0',
+      '-1',
+      '101',
+      '80.5',
+      '80%',
+      '80k',
+      '',
+      ' 80 ',
+      '1e2',
+      'NaN',
+      '80\n',
+      '80\r\n',
+    ]) {
+      const overridden = adapter.buildCliInvocation(
+        provider({ autoCompactPercent: 80, envVars: { [GROK_ENV]: raw } }),
+        'hello',
+        {},
+      );
+      expect(overridden.env[GROK_ENV]).toBe(raw);
+      expect(withAutoCompactWindow(usage, overridden)).not.toHaveProperty('autoCompactPercent');
+    }
+  });
+  it.each([0, 1])('records effective percent on execution exit %s', async (exitCode) => {
+    const stream =
+      JSON.stringify({
+        type: 'result',
+        subtype: 'success',
+        result: 'ok',
+        usage: { input_tokens: 10, output_tokens: 1 },
+      }) + '\n';
+    sandbox.mockImplementationOnce(async (opts) => {
+      opts.onStdoutChunk?.(stream);
+      return {
+        stdout: stream,
+        stderr: '',
+        exitCode,
+        durationMs: 1,
+        timedOut: false,
+        resolvedCommand: 'cli',
+        wrapperId: null,
+      };
+    });
+    const result = await executeCliSpec(
+      adapter.buildCliInvocation(
+        provider({ autoCompactPercent: 80, envVars: { [GROK_ENV]: '70' } }),
+        'hello',
+        {},
+      ),
+      defaultDeps,
+      60000,
+    );
+    expect(result.tokenUsage).toHaveProperty('autoCompactPercent', 70);
+    expect(result.tokenUsage).not.toHaveProperty('autoCompactWindow');
+  });
 });

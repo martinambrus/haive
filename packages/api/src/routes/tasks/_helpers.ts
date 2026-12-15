@@ -973,6 +973,7 @@ export async function enrichStepsWithCliStats<T extends { id: string }>(
         where ${ownInvocation} and ${schema.cliInvocations.mode} <> 'agent_mining'
         and ${schema.cliInvocations.compaction} is not null
         and (${tu} ->> 'autoCompactWindow') is null
+        and (${tu} ->> 'autoCompactPercent') is null
       )`,
       inputTokens: sql<number>`coalesce(sum((${tu} ->> 'inputTokens')::numeric), 0)::int`,
       outputTokens: outputTokensSumSql(tu),

@@ -141,3 +141,21 @@ it('an operator repair preserves a modern compact-window stamp', () => {
   };
   expect(deriveContext(modern, [invocation])).toMatchObject({ kind: 'unchanged', after: modern });
 });
+
+it('percentage repair refuses effective stamps and unknown base windows without re-scaling', () => {
+  const modern = { tokens: 80020, window: 800000, left: 90 };
+  const invocation = inv();
+  invocation.usage = {
+    ...invocation.usage,
+    peakPromptTokens: 80020,
+    contextWindow: 1000000,
+    autoCompactPercent: 80,
+  };
+  expect(deriveContext(modern, [invocation])).toMatchObject({ kind: 'ambiguous' });
+  invocation.replay = replayContext(null);
+  delete invocation.usage!.contextWindow;
+  expect(deriveContext(modern, [invocation])).toMatchObject({ kind: 'ambiguous' });
+  expect(deriveContext({ tokens: null, window: null, left: null }, [invocation]).kind).toBe(
+    'ambiguous',
+  );
+});

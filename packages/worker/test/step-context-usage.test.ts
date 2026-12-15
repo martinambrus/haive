@@ -402,3 +402,80 @@ describe('auto-compact gauge denominator', () => {
     expect(updates[0]).toMatchObject({ contextWindowSize: 1000000, contextLeftPercent: 70 });
   });
 });
+
+describe('grok percentage gauge denominator', () => {
+  it.each([
+    [80, undefined, 204800, 50],
+    [80, 320000, 256000, 60],
+    [1, 101, 1, 0],
+    [100, 256000, 256000, 60],
+  ] as const)(
+    'scales resolved window once for percent %s and window %s',
+    async (autoCompactPercent, contextWindow, expected, left) => {
+      const { db, updates } = fakeDb(
+        [
+          {
+            cliProviderId: 'p',
+            tokenUsage: {
+              inputTokens: 102400,
+              outputTokens: 1,
+              totalTokens: 102401,
+              peakPromptTokens: 102400,
+              autoCompactPercent,
+              ...(contextWindow ? { contextWindow } : {}),
+            },
+          },
+        ],
+        { providerName: 'grok' },
+      );
+      await writeStepContextUsage(db, 's', FINISHED_AT);
+      expect(updates[0]).toMatchObject({ contextWindowSize: expected, contextLeftPercent: left });
+    },
+  );
+  it('uses the selected invocation percentage only and retains missing-peak behavior', async () => {
+    const { db, updates } = fakeDb(
+      [
+        {
+          cliProviderId: 'a',
+          tokenUsage: {
+            inputTokens: 1,
+            outputTokens: 1,
+            totalTokens: 2,
+            peakPromptTokens: 100,
+            contextWindow: 256000,
+            autoCompactPercent: 1,
+          },
+        },
+        {
+          cliProviderId: 'b',
+          tokenUsage: {
+            inputTokens: 1,
+            outputTokens: 1,
+            totalTokens: 2,
+            peakPromptTokens: 102400,
+            contextWindow: 256000,
+            autoCompactPercent: 80,
+          },
+        },
+      ],
+      { providerName: 'grok' },
+    );
+    expect(await writeStepContextUsage(db, 's', FINISHED_AT)).toBe('b');
+    expect(updates[0]).toMatchObject({ contextWindowSize: 204800, contextLeftPercent: 50 });
+    const noPeak = fakeDb(
+      [
+        {
+          cliProviderId: 'p',
+          tokenUsage: { inputTokens: 1, outputTokens: 1, totalTokens: 2, autoCompactPercent: 80 },
+        },
+      ],
+      { providerName: 'grok' },
+    );
+    await writeStepContextUsage(noPeak.db, 's', FINISHED_AT);
+    expect(noPeak.updates[0]).toMatchObject({
+      contextTokens: null,
+      contextWindowSize: null,
+      contextLeftPercent: null,
+    });
+  });
+});

@@ -596,6 +596,7 @@ export interface CliProvider {
   cliVersion: string | null;
   effortLevel: string | null;
   autoCompactWindow: number | null;
+  autoCompactPercent: number | null;
   /** The adapter's effort scale (reasoning levels), or null for CLIs with no effort
    *  knob. Attached by GET /cli-providers so the task UI can build the per-step
    *  effort dropdown and hide it for knob-less CLIs. */
