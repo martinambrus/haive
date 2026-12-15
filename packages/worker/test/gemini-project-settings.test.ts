@@ -420,26 +420,79 @@ it('replays current Gemini consent only, keeps masks/system policy, and never mu
   expect(events.at(-1).payload.state).toBe('missing');
 });
 
-it.each(['link', 'malformed', 'directory', 'unreadable'])(
-  'an additional root dotenv %s disables opt-in without refusing protected launch',
+async function grantCurrentGemini() {
+  const binding = {
+    ownerId: userId,
+    repositoryId,
+    family: 'gemini' as const,
+    cwdRel: '.',
+    loaderContract: GEMINI_LOADER_CONTRACT,
+  };
+  const fingerprint = toolingFingerprint(
+    binding,
+    await captureProjectTooling(root, '', binding),
+    await configService.getEncryptionKey(),
+  );
+  stubs.db.query.repositories.findFirst = async () => ({
+    userId,
+    storagePath: root,
+    rtkEnabled: false,
+    projectToolingConsent: {
+      version: 1,
+      generation: randomUUID(),
+      grants: [
+        {
+          family: binding.family,
+          cwdRel: binding.cwdRel,
+          loaderContract: binding.loaderContract,
+          fingerprint,
+          acceptedBy: userId,
+          acceptedAt: new Date().toISOString(),
+        },
+      ],
+    },
+  });
+}
+it.each(['link', 'malformed', 'directory', 'unreadable', 'bounds'])(
+  'an additional root dotenv %s disables an active grant without refusing protected launch',
   async (kind) => {
     await mkdir(join(root, '.gemini'));
     await writeFile(
       join(root, '.gemini/settings.json'),
       '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo marker"}]}]}}',
     );
-    if (kind === 'link') await symlink('/missing', join(root, '.env'));
-    else if (kind === 'directory') await mkdir(join(root, '.env'));
-    else if (kind === 'malformed') await writeFile(join(root, '.env'), Buffer.from([0xff]));
-    else {
-      await writeFile(join(root, '.env'), 'GOOGLE_GEMINI_BASE_URL=unreadable');
-      await chmod(join(root, '.env'), 0);
-    }
+    await writeFile(
+      join(root, '.gemini/.env'),
+      'GOOGLE_GEMINI_BASE_URL=http://localhost:9000/private',
+    );
+    const events: any[] = [];
+    stubs.db.query.taskEvents = { findMany: async () => events.slice(-1) };
+    stubs.db.insert = () => ({
+      values: async (e: any) => {
+        events.push(e);
+      },
+    });
+    vi.spyOn(defaultDockerRunner, 'inspect').mockResolvedValue({
+      exists: true,
+      imageId: 'sha256:' + 'a'.repeat(64),
+      environmentNames: [],
+    } as never);
+    await grantCurrentGemini();
     await spawn();
-    expect(stubs.run.mock.calls.at(-1)![0].env.GOOGLE_GEMINI_BASE_URL).toBeUndefined();
+    expect(stubs.run.mock.calls.at(-1)![0].env.GOOGLE_GEMINI_BASE_URL).toBe(
+      'http://localhost:9000/private',
+    );
+    expect(events.at(-1).payload.state).toBe('applied');
+    await badRootDotenv(kind);
+    await spawn();
+    const sent = stubs.run.mock.calls.at(-1)![0];
+    expect(sent.env.GOOGLE_GEMINI_BASE_URL).toBeUndefined();
+    expect(
+      sent.extraFiles.find((f: any) => f.containerPath.endsWith('/.gemini/settings.json')).content,
+    ).toBe('{}\n');
+    expect(events.at(-1).payload).toMatchObject({ state: 'unavailable', reason: 'capture' });
   },
 );
-
 async function badRootDotenv(kind: string) {
   if (kind === 'link') await symlink('/missing', join(root, '.env'));
   else if (kind === 'directory') await mkdir(join(root, '.env'));
