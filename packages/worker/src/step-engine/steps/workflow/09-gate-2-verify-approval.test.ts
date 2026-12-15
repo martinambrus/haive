@@ -142,6 +142,19 @@ describe('gate-2 status summary', () => {
   const rows = (detected: never) => form(detected).statusSummary ?? [];
   const row = (detected: never, label: string) => rows(detected).find((r) => r.label === label);
 
+  it('shows sensitive-path attention without changing approval and accepts legacy absence', () => {
+    const attention = {
+      groups: [{ category: 'CI workflows', files: ['.github/workflows/ci.yml'] }],
+      omitted: 0,
+      incomplete: false,
+    };
+    const detected = baseDetect({ sensitivePaths: attention });
+    expect(row(detected, 'Sensitive paths')?.body).toContain('.github/workflows/ci.yml');
+    expect(rows(detected).filter((r) => r.label === 'Sensitive paths')).toHaveLength(1);
+    expect(decisionDefault(detected)).toBe('approve');
+    expect(row(baseDetect({}), 'Sensitive paths')).toBeUndefined();
+  });
+
   const failSmoke = (httpStatus: number | null) => ({
     ran: true,
     passed: false,

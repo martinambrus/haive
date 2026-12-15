@@ -6,6 +6,7 @@ import { recordGate2Tree } from './_verification-stamps.js';
 import { schema } from '@haive/database';
 import gateFixture from '../../../../test/fixtures/insight-gate-base.json' with { type: 'json' };
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdtemp, mkdir, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -1141,4 +1142,51 @@ it('C2: detects a manual tree edit after the durable gate-2 decision through the
       expect.objectContaining({ label: 'Tree since gate 2', statusLabel: 'STALE SINCE DECISION' }),
     ]),
   );
+});
+
+describe('gate-3 staged credential attention', () => {
+  it('shows generated staged and prospective added secrets in the whole form without leaking them or blocking', async () => {
+    const repo = await seedRepo();
+    const old = randomBytes(24).toString('hex');
+    const value = randomBytes(24).toString('hex');
+    await writeFile(path.join(repo, 'a.txt'), `password = "${old}"\n`);
+    await git(repo, ['add', '-A']);
+    await git(repo, ['commit', '-qm', 'seed']);
+    await writeFile(path.join(repo, 'a.txt'), `password = "${value}"\n`);
+    await git(repo, ['add', '-A']);
+    const unstaged = randomBytes(24).toString('hex');
+    await writeFile(path.join(repo, 'new.ts'), `token = "${unstaged}"\n`);
+    const beforeIndex = await git(repo, ['write-tree']);
+    const ctx = mkCtx(repo);
+    const detected = await gate3CommitStep.detect!(ctx);
+    const form = gate3CommitStep.form!(ctx, detected)!;
+    const row = form.statusSummary?.find((r) => r.label === 'Staged credentials');
+    expect(row?.body).toContain('a.txt');
+    expect(row?.body).toContain('new.ts');
+    expect(row?.body).toContain('credential assignment');
+    expect(row?.body).toContain('1');
+    for (const secret of [old, value, unstaged]) expect(JSON.stringify(form)).not.toContain(secret);
+    expect(await git(repo, ['write-tree'])).toBe(beforeIndex);
+    expect(form.fields.find((f) => f.id === 'commit')).toMatchObject({ default: true });
+    const out = await gate3CommitStep.apply(ctx, {
+      detected,
+      formValues: { commit: true, commitMessage: 'test: commit candidates' },
+    });
+    expect(out.committed).toBe(true);
+  });
+
+  it('shows binary scan incompleteness and sensitive paths even after gate 2 approved', async () => {
+    const repo = await seedRepo();
+    await mkdir(path.join(repo, '.github/workflows'), { recursive: true });
+    await writeFile(path.join(repo, '.github/workflows/ci.yml'), 'name: ci\n');
+    await writeFile(path.join(repo, 'binary.bin'), Buffer.from([0, 1, 2]));
+    const ctx = mkCtx(repo, [[], [{ output: { decision: 'approve' } }]]);
+    const detected = await gate3CommitStep.detect!(ctx);
+    const rows = gate3CommitStep.form!(ctx, detected)!.statusSummary ?? [];
+    expect(rows.find((r) => r.label === 'Staged credentials')?.statusLabel).toBe('INCOMPLETE');
+    expect(rows.filter((r) => r.label === 'Sensitive paths')).toHaveLength(1);
+    expect(rows.find((r) => r.label === 'Sensitive paths')?.body).toContain(
+      '.github/workflows/ci.yml',
+    );
+  });
 });

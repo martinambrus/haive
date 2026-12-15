@@ -1,0 +1,94 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CLI_PROVIDER_LIST } from '@haive/shared';
+import { collectGateAttention, gateAttentionRow, loadGateAttention } from './_gate-attention.js';
+import { readChangedFiles } from '../../../orchestrator/house-rules-dispatch.js';
+import type { StepContext } from '../../step-definition.js';
+
+vi.mock('../../../orchestrator/house-rules-dispatch.js', () => ({ readChangedFiles: vi.fn() }));
+vi.mock('../onboarding/_helpers.js', () => ({
+  loadPreviousStepOutput: vi.fn(async () => ({
+    output: { worktreePath: '/task', baseBranch: 'main' },
+  })),
+}));
+afterEach(() => vi.clearAllMocks());
+
+describe('gate sensitive-path attention', () => {
+  it.each([
+    ['.github/workflows/ci.yml', 'CI workflows'],
+    ['app/.claude/settings.local.json', 'Agent configuration and skills'],
+    ['.claude/mcp_settings.json', 'Agent configuration and skills'],
+    ['.claude/hooks/run.sh', 'Agent configuration and skills'],
+    ['.claude/agents/reviewer.md', 'Agent configuration and skills'],
+    ['.codex/config.toml', 'Agent configuration and skills'],
+    ['.gemini/settings.json', 'Agent configuration and skills'],
+    ['app/.mcp.json', 'Agent configuration and skills'],
+    ['AGENTS.md', 'Agent configuration and skills'],
+    ['packages/database/migrations/0142.sql', 'Database migrations'],
+    ['db/migrate/20261215_create.rb', 'Database migrations'],
+    ['app/.env.production', 'Secret-pattern paths'],
+    ['keys/signing.pem', 'Secret-pattern paths'],
+    ...CLI_PROVIDER_LIST.map((p) => [
+      `${p.projectSkillsDir}/feature/SKILL.md`,
+      'Agent configuration and skills',
+    ]),
+  ])('classifies %s structurally', (file, category) => {
+    const data = collectGateAttention([file!]);
+    expect(data.groups).toEqual([{ category, files: [file] }]);
+    expect(gateAttentionRow(data)?.body).toContain(file);
+  });
+
+  it('has no row for an ordinary change or an old frozen payload', () => {
+    expect(
+      gateAttentionRow(
+        collectGateAttention(['src/main.ts', 'docs/migrations.md', 'workflows/x.yml']),
+      ),
+    ).toBeNull();
+    expect(gateAttentionRow(undefined)).toBeNull();
+  });
+
+  it('bounds the file list and states omissions, including on persisted payloads', () => {
+    const files = Array.from({ length: 5 }, (_, i) => `.github/workflows/${i}.yml`);
+    const data = collectGateAttention(files, { maxFiles: 2 });
+    expect(data.groups[0]?.files).toHaveLength(2);
+    expect(data.omitted).toBe(3);
+    expect(gateAttentionRow(data)?.body).toContain('3 more');
+    expect(gateAttentionRow(data)?.detail).toContain('Attention only');
+  });
+
+  it('escapes repository markup and line separators as display data', () => {
+    const row = gateAttentionRow(
+      collectGateAttention(['.github/workflows/`[click](https://bad)\n.yml']),
+    );
+    expect(row?.body).toContain('\\n');
+    expect(row?.body).not.toContain('\n.yml');
+    expect(row?.body).not.toContain('[click](https://bad)');
+  });
+
+  it('reuses the task change reader, including removed paths and rename sources', async () => {
+    vi.mocked(readChangedFiles).mockResolvedValue([
+      'src/moved.yml',
+      '.github/workflows/old.yml',
+      '.env',
+    ]);
+    const ctx = {
+      db: {},
+      taskId: 't',
+      workspacePath: '/fallback',
+      logger: { warn: vi.fn() },
+    } as unknown as StepContext;
+    const data = await loadGateAttention(ctx);
+    expect(readChangedFiles).toHaveBeenCalledWith('/task', 'main');
+    expect(data.groups.flatMap((g) => g.files)).toEqual(['.github/workflows/old.yml', '.env']);
+  });
+
+  it('discloses a failed path read instead of claiming there were no sensitive edits', async () => {
+    vi.mocked(readChangedFiles).mockResolvedValue(null);
+    const ctx = {
+      db: {},
+      taskId: 't',
+      workspacePath: '/fallback',
+      logger: { warn: vi.fn() },
+    } as unknown as StepContext;
+    expect(gateAttentionRow(await loadGateAttention(ctx))?.statusLabel).toBe('INCOMPLETE');
+  });
+});
