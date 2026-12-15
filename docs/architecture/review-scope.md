@@ -238,9 +238,11 @@ are described in [Fix loop](fix-loop.md#test-edits-during-a-repair).
 Verification-lessons P1: `_check-tamper.ts` (framework tables, multiset diff, history, display),
 `_check-tamper-scan.ts` (git and image reads), `_check-tamper-store.ts` (the event). Observe
 mode only. `TAMPER_OBSERVE_ENABLED` is a constant, not a setting; false restores P6's repair-only
-capture, classifier, gate row and notice, and nothing reads the event. Two traces of P1 stay in
-both modes: the BEFORE payload keeps `worktreeRel`, and finish opens a SAVEPOINT that issues no
-query when off.
+capture, classifier, gate row and notice, and nothing reads the event. Some P1 changes stay in
+both modes: the BEFORE payload keeps `worktreeRel` (finish resolves that tree when set; no P6 site
+sets it), begin reads for an existing BEFORE once more, a begin that did not own the invocation
+still records `not captured` and then throws `StepSupersededError` so the stale dispatch stops
+(P6 went on to enqueue), and finish runs an empty SAVEPOINT scope.
 
 When on, P6's begin and finish capture every writing pass, first authors included: a step whose
 LLM spec needs `file_write`, a step with `editsCodeOrTests`, a fix consumer, the retry-AI fix
@@ -252,7 +254,10 @@ not, and their scan reads `unknown` with the reason `no fork point`. A required 
 P6 site still refuses dispatch; a site P1 added warns and continues, at begin and at settlement.
 When on, a BEFORE also records `repairPass`: settlement refuses on an error for a repair pass or
 an older row without the field, and warns and continues for a recorded first-author pass at a P6
-site. An ownership refusal propagates everywhere. After P6's after-manifest, the host scans the
+site; that warning path writes the pass's `not captured` after reference best-effort, so the task
+is tainted as for an abandoned pass (if that write fails too, the pass continues untainted). A
+begin that lost ownership refuses (`StepSupersededError`); a settlement that lost ownership writes
+nothing, and the caller's own ownership check refuses. After P6's after-manifest, the host scans the
 change against the fork point: `git diff --name-status --no-renames <fork>` plus untracked files
 name the candidates, filtered to test-evidence paths (`isTestEvidencePath`). The fork side is
 read by one `ls-tree` with literal pathspecs and one batched `cat-file`; the working side is P6's
@@ -280,8 +285,9 @@ paths only (`isLegacyTestEvidencePath`).
 One `verification.check_tamper` event per task (a deterministic id, updated in place under a
 per-task advisory lock inside P6's invocation, step, task transaction) keeps the latest 30 passes.
 Each pass keeps only the flags it introduced, at most 100, with omitted counts; a per-flag
-occurrence high-water mark, keyed on file, class, API and the marker's normalised text with its
-trimmed line (read within 200 characters either side), outlives the window, so a
+occurrence high-water mark, keyed on file, class, API and a setting (for a marker its normalised
+text with its trimmed line, read within 200 characters either side; for a retry its value; none for
+the other classes), outlives the window, so a
 later pass re-showing a marker does not take it over. A pass whose P6 after reference already committed is settled: a lost reply, replay or
 restart never rescans or re-attributes. Activity hides the event.
 
@@ -297,7 +303,7 @@ Blind spots: lexical only, no framework is run; P6's skipped trees; Pest, PHP at
 `pytest.importorskip` are not in the tables; a merge-resolver LLM merge is not captured; key-style
 retries inside test files (Vitest per-test `{ retry: n }`, Playwright `describe.configure`) and
 runner blocks in `package.json` are not read; a settlement swallowed by a warning leaves that pass
-out of the tamper row (P6's row still shows it). Rollback:
+out of the tamper row (P6's row shows it as not captured). Rollback:
 set the constant false; the event rows stay unread. No migration.
 
 ## Implementation change sizes

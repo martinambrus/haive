@@ -434,7 +434,8 @@ without one); see
 [Check-tamper evidence](review-scope.md#check-tamper-evidence).
 It captures the after manifest before consuming the ended invocation or starting another
 pass. Each `fix_tests.before` / `fix_tests.after` event carries only invocation/pass/round,
-manifest hash, file count, state/reason and before-event reference, never full manifests, file content, patches
+epoch, manifest hash, file count, state/reason and before-event reference (a BEFORE also its
+`worktreeRel` when set and, with observation on, the fork point and `repairPass`), never full manifests, file content, patches
 or the workspace's host path. The before-event id pins that pass through later passes and
 step resets. `/events` and the history digest carry only these small references, independent of repository file count.
 
@@ -462,9 +463,12 @@ also read as not captured, without preventing other passes from loading.
 Live capture event writes lock invocation, owned step and task in that order, then storage admission
 where needed; repository reads and policy resolution happen outside those transactions.
 Lookups start at the invocation primary key and always constrain events by task. A replay
-rechecks its event under the invocation lock. A begin that lost ownership records not captured;
+rechecks its event under the invocation lock. A begin that lost ownership records not captured
+and refuses the dispatch (`StepSupersededError`);
 a finish that lost ownership publishes only an unavailable, task-tainting after reference. Required event/blob write
-failures prevent dispatch/settlement rather than becoming best-effort.
+failures prevent dispatch/settlement rather than becoming best-effort; with observation on, a
+recorded first-author pass is the exception (it warns, see
+[Check-tamper evidence](review-scope.md#check-tamper-evidence)).
 
 `_test-paths.ts` covers JS/TS, PHP, Python, Go `_test.go`, Ruby `_spec.rb` and `spec/`,
 Java/Kotlin `*Test` and `src/test/`, C# `*Tests.cs`, test/fixture/snapshot/harness/e2e
@@ -525,7 +529,8 @@ credential lines redact alike. Original hashes remain a possible offline guess
 target; changing that identity scheme is separate work.
 
 An unsettled pass that can no longer finish is unavailable evidence and taints later
-content retention. Before another capture or an evidence read, reconciliation finds
+content retention. A first-author settlement swallowed with a warning writes its `not captured`
+after reference at once, best-effort. Before another capture or an evidence read, reconciliation finds
 before references without after references. An ended timestamp alone proves only
 that the CLI stopped, not that its capture is abandoned: in the normal DAG review
 loop, beginning issue X's next coder can precede issue Z's ended coder being ingested.
