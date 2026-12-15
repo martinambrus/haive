@@ -528,7 +528,7 @@ expanded into SQL (not a success-filtered imitation). Its attribution/window/gro
 is expanded alongside it from `cost.ts:34–48`. Unlike the pilot, these expressions include
 legacy usable reported costs and failed current invocations; the chosen window/step has
 neither a legacy-price difference nor a failed-spend remainder, so this check does not exercise
-those branches. A step with failed current rows in the window (for example `00b-estimate`) would.
+those branches.
 
 Coverage also checks arithmetically: 8,938 success samples + 4,171 excluded direct attempts +
 12 current recaps + 3 superseded recaps = 13,124 attributed rows across all 53 rollup rows;
