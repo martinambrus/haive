@@ -85,6 +85,8 @@ export interface DockerRunOpts {
   image: string;
   cmd: string[];
   env?: Record<string, string>;
+  /** Docker inherits these values by name from its client environment, never argv. */
+  privateEnvNames?: readonly string[];
   mounts?: DockerVolumeMount[];
   workdir?: string;
   entrypoint?: string | null;
@@ -487,9 +489,14 @@ export const defaultDockerRunner: DockerRunner = {
     if (opts.entrypoint !== undefined) {
       flagArgs.push('--entrypoint', opts.entrypoint ?? '');
     }
+    const privateNames = new Set(opts.privateEnvNames ?? []);
+    const privateEnv: Record<string, string> = Object.create(null);
     if (opts.env) {
       for (const [key, value] of Object.entries(opts.env)) {
-        flagArgs.push('-e', `${key}=${value}`);
+        if (privateNames.has(key)) {
+          flagArgs.push('-e', key);
+          privateEnv[key] = value;
+        } else flagArgs.push('-e', `${key}=${value}`);
       }
     }
     if (opts.mounts) flagArgs.push(...buildMountArgs(opts.mounts));
@@ -533,6 +540,7 @@ export const defaultDockerRunner: DockerRunner = {
       if (attachStdin) runArgs.push('-i');
       runArgs.push('--name', name, ...flagArgs, opts.image, ...opts.cmd);
       const result = await spawnAndCollect('docker', runArgs, {
+        env: privateEnv,
         timeoutMs: opts.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS,
         maxOutputBytes: opts.maxOutputBytes,
         onStdoutChunk: opts.onStdoutChunk,
@@ -555,7 +563,8 @@ export const defaultDockerRunner: DockerRunner = {
     const createArgs = ['create', '--rm'];
     if (attachStdin) createArgs.push('-i');
     createArgs.push('--name', name, ...flagArgs, opts.image, ...opts.cmd);
-    const createContainer = () => spawnAndCollect('docker', createArgs, { timeoutMs: 30_000 });
+    const createContainer = () =>
+      spawnAndCollect('docker', createArgs, { timeoutMs: 30_000, env: privateEnv });
     const created = opts.guardCreate
       ? await opts.guardCreate(createContainer)
       : await createContainer();

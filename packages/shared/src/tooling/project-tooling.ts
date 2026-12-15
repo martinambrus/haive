@@ -2,10 +2,11 @@
 import { createHash, createHmac, timingSafeEqual, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { z } from 'zod';
+import { parse as parseDotenv } from 'dotenv';
 import { and, eq } from 'drizzle-orm';
 import { schema, boundedLockWait, type Database } from '@haive/database';
 import { insertAuditEvent, logAuditEvent, type AuditEvent } from '../audit.js';
-import { RTK_HOOK_CLAUDE_COMMAND } from '../templates/rtk-settings.js';
+import { RTK_HOOK_CLAUDE_COMMAND, RTK_HOOK_GEMINI_COMMAND } from '../templates/rtk-settings.js';
 import { redactCredentialText } from '../credential-scan.js';
 import type { FormSchema } from '../schemas/form.js';
 import { decodeUtf8Strict, lstatNoFollow, openFileNoFollow } from '../fs-safe.js';
@@ -17,6 +18,10 @@ export const GEMINI_LOADER_CONTRACT = 'gemini-0.73.0-projection-v1';
 export const TOOLING_LIMITS = {
   fileBytes: 256 * 1024,
   totalBytes: 1024 * 1024,
+  dotenvBytes: 16_384,
+  dotenvLineBytes: 4096,
+  dotenvWhitespace: 64,
+  endpointChars: 2048,
   cwdDepth: 32,
   depth: 64,
   hooks: 256,
@@ -260,8 +265,11 @@ type Hook = {
   model?: string;
   statusMessage?: string;
   once?: boolean;
+  name?: string;
+  description?: string;
+  env?: Record<string, string>;
 };
-type HookGroup = { matcher?: string; hooks: Hook[] };
+type HookGroup = { matcher?: string; sequential?: boolean; hooks: Hook[] };
 export type ClaudeProjection = {
   hooks?: Record<string, HookGroup[]>;
   env?: Record<string, string>;
@@ -315,11 +323,10 @@ const events = new Set([
 function object(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
-export function parseClaudeSettings(
+function parseCapturedSettings(
   inputs: ToolingInput[],
-  overrides: Partial<ToolingLimits> = {},
-): ClaudeProjection {
-  const limits = { ...TOOLING_LIMITS, ...overrides };
+  limits: ToolingLimits,
+): Record<string, unknown> {
   const bytes = inputs[0]?.bytes;
   if (!bytes) return {};
   const text = decodeUtf8Strict(bytes);
@@ -338,6 +345,14 @@ export function parseClaudeSettings(
     if (v && typeof v === 'object')
       for (const child of Object.values(v)) stack.push([child, d + 1]);
   }
+  return raw;
+}
+export function parseClaudeSettings(
+  inputs: ToolingInput[],
+  overrides: Partial<ToolingLimits> = {},
+): ClaudeProjection {
+  const limits = { ...TOOLING_LIMITS, ...overrides };
+  const raw = parseCapturedSettings(inputs, limits);
   const out: ClaudeProjection = {};
   let entries = 0;
   let hooks = 0;
@@ -407,10 +422,9 @@ export function projectClaudeSettings(
     for (const [event, groups] of Object.entries(source ?? {}))
       hooks[event] = [...(hooks[event] ?? []), ...groups];
   if (Object.keys(hooks).length) out.hooks = hooks;
-  const names = new Set(Object.keys(finalEnv).map((n) => n.toUpperCase()));
   const env = Object.fromEntries(
     Object.entries(captured.env ?? {}).filter(
-      ([n]) => !isReservedToolingEnv(n) && !names.has(n.toUpperCase()),
+      ([n]) => !isReservedToolingEnv(n) && !toolingLaunchSetsEnv(finalEnv, n),
     ),
   );
   if (Object.keys(env).length) out.env = env;
@@ -425,6 +439,169 @@ export function projectClaudeSettings(
     }
   }
   return out;
+}
+
+/** Shared by both projections; names include image and runner additions at admission. */
+export function toolingLaunchSetsEnv(finalEnv: Record<string, string>, name: string): boolean {
+  return Object.keys(finalEnv).some((n) => n.toUpperCase() === name.toUpperCase());
+}
+const geminiHook = z
+  .object({
+    type: z.literal('command'),
+    command: z.string(),
+    name: z.string().optional(),
+    description: z.string().optional(),
+    timeout: z.number().positive().optional(),
+    env: z.record(z.string(), z.string()).optional(),
+  })
+  .strict();
+const geminiGroup = z
+  .object({
+    matcher: z.string().optional(),
+    sequential: z.boolean().optional(),
+    hooks: z.array(geminiHook),
+  })
+  .strict();
+const geminiEvents = new Set([
+  'BeforeTool',
+  'AfterTool',
+  'BeforeAgent',
+  'Notification',
+  'AfterAgent',
+  'SessionStart',
+  'SessionEnd',
+  'PreCompress',
+  'BeforeModel',
+  'AfterModel',
+  'BeforeToolSelection',
+]);
+export type GeminiProjection = {
+  hooks?: Record<string, HookGroup[]>;
+  env?: Record<string, string>;
+};
+// A capture owns these input objects. Cache values only in memory, never across captures.
+const dotenvValues = new WeakMap<ToolingInput, { bytes: Buffer; values: Record<string, string> }>();
+function geminiDotenvText(input: ToolingInput, limits: ToolingLimits): string | null {
+  if (input.bytes === null) return null;
+  // Test raw bytes before decoding: keyless application dotenv files are never parsed.
+  if (!input.bytes.includes('GOOGLE_GEMINI_BASE_URL')) return '';
+  if (input.bytes.length > limits.dotenvBytes) fail('bounds');
+  const text = decodeUtf8Strict(input.bytes);
+  if (text === null || text.includes('\0')) fail('malformed');
+  let whitespace = 0;
+  for (const char of text) {
+    whitespace = /\s/u.test(char) ? whitespace + 1 : 0;
+    if (whitespace > limits.dotenvWhitespace) fail('bounds');
+  }
+  if (text.split(/[\r\n]/).some((line) => Buffer.byteLength(line) > limits.dotenvLineBytes))
+    fail('bounds');
+  return text;
+}
+/** Validate only the nearest present candidate. No parser runs without this literal
+ * key: dotenv 17.1.0 LINE captures keys with ([\w.-]+), with no escaping or expansion. */
+function geminiDotenv(inputs: ToolingInput[], limits: ToolingLimits) {
+  let entries = 0;
+  const selected = inputs.slice(1).find((input) => input.bytes !== null);
+  return inputs.slice(1).map((input): ToolingInput & { values: Record<string, string> | null } => {
+    const text =
+      input === selected ? geminiDotenvText(input, limits) : input.bytes === null ? null : '';
+    if (text === null) return { ...input, values: null };
+    if (text === '') return { ...input, values: {} };
+    let cached = dotenvValues.get(input);
+    if (!cached || cached.bytes !== input.bytes) {
+      cached = {
+        bytes: input.bytes!,
+        values: parseDotenv(text),
+      };
+      dotenvValues.set(input, cached);
+    }
+    const values = cached.values;
+    if ((values.GOOGLE_GEMINI_BASE_URL?.length ?? 0) > limits.endpointChars) fail('bounds');
+    entries += Object.keys(values).length;
+    if (entries > limits.entries) fail('bounds');
+    return { ...input, values };
+  });
+}
+/** Conservative launch eligibility without dotenv parsing. A matching grant is required before
+ * projectGeminiSettings may parse values. A literal in a comment may yield a harmless notice. */
+export function hasRestorableGeminiTooling(
+  inputs: ToolingInput[],
+  finalEnv: Record<string, string> = {},
+  overrides: Partial<ToolingLimits> = {},
+): boolean {
+  const limits = { ...TOOLING_LIMITS, ...overrides };
+  const hooks = projectGeminiHooks(inputs, limits).out.hooks;
+  const selected = inputs.slice(1).find((input) => input.bytes !== null);
+  const text = selected ? geminiDotenvText(selected, limits) : null;
+  return Boolean(
+    hooks ||
+    (text?.includes('GOOGLE_GEMINI_BASE_URL') &&
+      !toolingLaunchSetsEnv(finalEnv, 'GOOGLE_GEMINI_BASE_URL')),
+  );
+}
+export function projectGeminiSettings(
+  inputs: ToolingInput[],
+  finalEnv: Record<string, string> = {},
+  overrides: Partial<ToolingLimits> = {},
+): GeminiProjection {
+  const limits = { ...TOOLING_LIMITS, ...overrides };
+  const { out, entries } = projectGeminiHooks(inputs, limits);
+  const candidates = geminiDotenv(inputs, { ...limits, entries: limits.entries - entries });
+  const selected = candidates.find((i) => i.values !== null);
+  const endpoint = selected?.values?.GOOGLE_GEMINI_BASE_URL;
+  if (endpoint !== undefined && !toolingLaunchSetsEnv(finalEnv, 'GOOGLE_GEMINI_BASE_URL'))
+    out.env = { GOOGLE_GEMINI_BASE_URL: endpoint };
+  return out;
+}
+function projectGeminiHooks(inputs: ToolingInput[], limits: ToolingLimits) {
+  const raw = parseCapturedSettings(inputs, limits);
+  const out: GeminiProjection = {};
+  let entries = 0;
+  if (Object.hasOwn(raw, 'hooks')) {
+    if (!object(raw.hooks)) fail('malformed');
+    const hooks: Record<string, HookGroup[]> = Object.create(null);
+    let count = 0;
+    for (const [event, value] of Object.entries(raw.hooks)) {
+      if (!geminiEvents.has(event)) fail('malformed');
+      const parsed = z.array(geminiGroup).safeParse(value);
+      if (!parsed.success) fail('malformed');
+      count += parsed.data.length + parsed.data.reduce((n, g) => n + g.hooks.length, 0);
+      entries += parsed.data.reduce(
+        (n, g) => n + g.hooks.reduce((m, h) => m + Object.keys(h.env ?? {}).length, 0),
+        0,
+      );
+      if (count > limits.hooks || entries > limits.entries) fail('bounds');
+      const groups = parsed.data
+        .map((g) => ({
+          ...g,
+          hooks: g.hooks.filter(
+            (h) =>
+              !(
+                event === 'BeforeTool' &&
+                g.matcher === 'run_shell_command' &&
+                Object.keys(g).every((k) => k === 'matcher' || k === 'hooks') &&
+                h.command === RTK_HOOK_GEMINI_COMMAND &&
+                Object.keys(h).length === 2
+              ),
+          ),
+        }))
+        .filter((g) => g.hooks.length > 0);
+      if (groups.length) hooks[event] = groups;
+    }
+    if (Object.keys(hooks).length) out.hooks = hooks;
+  }
+  return { out, entries };
+}
+/** An origin is the only endpoint disclosure; never include URL credentials or suffixes. */
+function geminiEndpointOrigin(value: string): string {
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && url.origin !== 'null'
+      ? url.origin
+      : 'value hidden';
+  } catch {
+    return 'value hidden';
+  }
 }
 
 export const toolingDecisionSchema = z.discriminatedUnion('action', [
@@ -579,8 +756,13 @@ export function toolingCode(text: string): string {
   return `${fence}\n${text}\n${fence}`;
 }
 /** Each string is scanned alone: an unfinished key in one hook cannot hide its neighbors. */
-function hookPreview(inputs: ToolingInput[], reveal: boolean) {
-  const hooks = parseClaudeSettings(inputs).hooks ?? {};
+function hookPreview(
+  inputs: ToolingInput[],
+  reveal: boolean,
+  family: ToolingBinding['family'] = 'claude',
+) {
+  const hooks =
+    (family === 'gemini' ? projectGeminiSettings(inputs) : parseClaudeSettings(inputs)).hooks ?? {};
   let withheld = false;
   const visible = (text: string) => {
     const redacted = redactCredentialText(text);
@@ -608,7 +790,11 @@ function hookPreview(inputs: ToolingInput[], reveal: boolean) {
           return Object.fromEntries(
             Object.entries(hook).map(([name, value]) => [
               name,
-              typeof value === 'string' ? visible(value) : value,
+              typeof value === 'string'
+                ? visible(value)
+                : name === 'env' && object(value)
+                  ? Object.fromEntries(Object.keys(value).map((k) => [visible(k), 'value hidden']))
+                  : value,
             ]),
           );
         }),
@@ -617,8 +803,12 @@ function hookPreview(inputs: ToolingInput[], reveal: boolean) {
   );
   return { withheld, text: [...structure, JSON.stringify(displayed, null, 2)].join('\n') };
 }
-export function toolingHookText(inputs: ToolingInput[], reveal = false): string {
-  return toolingCode(hookPreview(inputs, reveal).text);
+export function toolingHookText(
+  inputs: ToolingInput[],
+  reveal = false,
+  family: ToolingBinding['family'] = 'claude',
+): string {
+  return toolingCode(hookPreview(inputs, reveal, family).text);
 }
 /** Scan each entry alone so unfinished credential text cannot swallow another permission. */
 function permissionPreview(inputs: ToolingInput[], reveal: boolean) {
@@ -646,7 +836,12 @@ function permissionPreview(inputs: ToolingInput[], reveal: boolean) {
   return { withheld, text: [...structure, JSON.stringify(displayed, null, 2)].join('\n') };
 }
 /** Full revealable projection text; environment values are never disclosed. */
-export function toolingRestorableText(inputs: ToolingInput[], reveal = false): string {
+export function toolingRestorableText(
+  inputs: ToolingInput[],
+  reveal = false,
+  family: ToolingBinding['family'] = 'claude',
+): string {
+  if (family === 'gemini') return '### Hooks\n\n' + toolingHookText(inputs, reveal, family);
   return (
     '### Hooks\n\n' +
     toolingHookText(inputs, reveal) +
@@ -654,8 +849,14 @@ export function toolingRestorableText(inputs: ToolingInput[], reveal = false): s
     toolingCode(permissionPreview(inputs, reveal).text)
   );
 }
-export function toolingPreviewWithheld(inputs: ToolingInput[]): boolean {
-  return hookPreview(inputs, false).withheld || permissionPreview(inputs, false).withheld;
+export function toolingPreviewWithheld(
+  inputs: ToolingInput[],
+  family: ToolingBinding['family'] = 'claude',
+): boolean {
+  return (
+    hookPreview(inputs, false, family).withheld ||
+    (family === 'claude' && permissionPreview(inputs, false).withheld)
+  );
 }
 /** Stateless receipt issued only by the owner-only reveal route, bound to the exact signed preview. */
 export function toolingRevealReceipt(previewToken: string, key: string): string {
@@ -667,19 +868,33 @@ export function toolingPreviewForm(
   fingerprint: string | null,
   capturedAt: string,
 ): FormSchema {
-  const projection = parseClaudeSettings(inputs);
-  const envText =
-    Object.keys(projection.env ?? {})
-      .map(
-        (name) =>
-          `${name}: ${isReservedToolingEnv(name) ? 'inactive (reserved)' : 'eligible only when final launch env does not set this name'}`,
-      )
-      .join('\n') || 'No environment entries.';
+  const gemini = binding.family === 'gemini';
+  const projection = gemini ? projectGeminiSettings(inputs) : parseClaudeSettings(inputs);
+  const candidates = gemini ? geminiDotenv(inputs, TOOLING_LIMITS) : [];
+  const selected = candidates.find((i) => i.values !== null);
+  const envText = gemini
+    ? candidates
+        .flatMap((i) =>
+          Object.keys(i.values ?? {}).map(
+            (name) =>
+              `${name} (${i.path}): ${i !== selected ? 'shadowed' : name === 'GOOGLE_GEMINI_BASE_URL' ? 'eligible only when final launch env does not set this name; origin: ' + geminiEndpointOrigin(i.values![name]!) : 'inactive'}`,
+          ),
+        )
+        .join('\n') || 'No environment entries.'
+    : Object.keys(projection.env ?? {})
+        .map(
+          (name) =>
+            `${name}: ${isReservedToolingEnv(name) ? 'inactive (reserved)' : 'eligible only when final launch env does not set this name'}`,
+        )
+        .join('\n') || 'No environment entries.';
   return {
     title: 'Review repository tooling',
     submitLabel: 'Approve',
     description:
-      'Claude family: claude-code, zai, ollama, muse and openrouter. Approval covers this logical cwd only, including identical task worktrees.',
+      (gemini
+        ? 'Gemini. The restored endpoint receives the active Gemini credential. '
+        : 'Claude family: claude-code, zai, ollama, muse and openrouter. ') +
+      'Approval covers this logical cwd only, including identical task worktrees.',
     infoSections: [
       {
         title: 'Captured context',
@@ -701,7 +916,10 @@ export function toolingPreviewForm(
         title: 'Sources',
         body: toolingCode(
           inputs
-            .map((i) => `${i.path}: ${i.bytes === null ? 'absent' : 'present, selected'}`)
+            .map(
+              (i) =>
+                `${i.path}: ${i.bytes === null ? 'absent' : !gemini || i === inputs[0] || i.path === selected?.path ? 'present, selected' : 'present, shadowed'}`,
+            )
             .join('\n'),
         ),
         defaultOpen: true,
@@ -709,8 +927,8 @@ export function toolingPreviewForm(
       {
         title: 'Hooks (recognized credential literals redacted)',
         body:
-          toolingHookText(inputs) +
-          (toolingPreviewWithheld(inputs)
+          toolingHookText(inputs, false, binding.family) +
+          (toolingPreviewWithheld(inputs, binding.family)
             ? '\nApprove is disabled until you reveal the withheld text for this preview. '
             : '\n') +
           'Redaction is incomplete by nature. Reveal hooks and permissions only if needed. The exact managed RTK entry is excluded; live RTK policy still applies.',
@@ -719,17 +937,22 @@ export function toolingPreviewForm(
       { title: 'Environment key names only', body: toolingCode(envText) },
       {
         title: 'Permissions',
-        body:
-          toolingCode(permissionPreview(inputs, false).text) +
-          '\nManaged denies:\n' +
-          toolingCode(
-            managedClaudeSettingsDenies(posix.join('/haive/workdir', binding.cwdRel)).join('\n'),
-          ) +
-          '\nHaive retains Write/Edit/MultiEdit/NotebookEdit denies for project and local settings at every depth. Allows add no sandbox and remove no Haive policy.',
+        body: gemini
+          ? 'Gemini project permissions and tool allow settings stay inactive.'
+          : toolingCode(permissionPreview(inputs, false).text) +
+            '\nManaged denies:\n' +
+            toolingCode(
+              managedClaudeSettingsDenies(posix.join('/haive/workdir', binding.cwdRel)).join('\n'),
+            ) +
+            '\nHaive retains Write/Edit/MultiEdit/NotebookEdit denies for project and local settings at every depth. Allows add no sandbox and remove no Haive policy.',
       },
       {
         title: 'What stays inactive',
-        body: 'Local and parent settings, ordinary dotenv files, all unsupported settings (including MCP approvals, plugins, model and loader controls), reserved environment families and any env name already set by the final launch remain inactive. No Claude endpoint is restored. A hidden value change changes the whole configuration fingerprint.\n\nHook scripts and dependencies are not fingerprinted. Skill, agent, command and plugin hooks, MCP tool descriptions and arbitrary repository code are unchanged. The existing stat-then-bind mask window remains. Committed and plan snapshots stay protected.\n\nRevoke affects future managed processes; current processes keep their payload. Protection switches remain administrator controlled. A binary upgrade alone does not invalidate this named loader contract.',
+        body:
+          (gemini
+            ? 'Only hooks and GOOGLE_GEMINI_BASE_URL are eligible. The nearest present .gemini/.env wins, even when empty; root .env is used only when every .gemini/.env candidate is absent. Dotenv is parsed without expansion or execution. Every other dotenv key stays inactive. All .gemini/.env masks and advanced.ignoreLocalEnv=true remain. Haive user settings and auth selector remain. Gemini settings permissions, model, loader and MCP controls stay inactive. A hidden value change changes the whole configuration fingerprint.\n\n'
+            : 'Local and parent settings, ordinary dotenv files, all unsupported settings (including MCP approvals, plugins, model and loader controls), reserved environment families and any env name already set by the final launch remain inactive. No Claude endpoint is restored. A hidden value change changes the whole configuration fingerprint.\n\n') +
+          'Hook scripts and dependencies are not fingerprinted. Skill, agent, command and plugin hooks, MCP tool descriptions and arbitrary repository code are unchanged. The existing stat-then-bind mask window remains. Committed and plan snapshots stay protected.\n\nRevoke affects future managed processes; current processes keep their payload. Protection switches remain administrator controlled. A binary upgrade alone does not invalidate this named loader contract.',
       },
     ],
     fields: [
@@ -737,7 +960,13 @@ export function toolingPreviewForm(
         id: 'acknowledge',
         type: 'checkbox',
         label:
-          'I understand that these repository hooks run with the task’s credentials, including startup hooks on tool-disabled calls. Changed bytes run protected until reviewed again.',
+          (gemini
+            ? 'I understand that these Gemini repository hooks run with the task’s credentials, including startup hooks on tool-disabled calls. ' +
+              (projection.env?.GOOGLE_GEMINI_BASE_URL !== undefined
+                ? `The restored endpoint (${geminiEndpointOrigin(projection.env.GOOGLE_GEMINI_BASE_URL)}) receives the active Gemini credential. `
+                : '')
+            : 'I understand that these repository hooks run with the task’s credentials, including startup hooks on tool-disabled calls. ') +
+          'Changed bytes run protected until reviewed again.',
         required: true,
         default: false,
       },

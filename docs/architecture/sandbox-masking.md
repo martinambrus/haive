@@ -143,8 +143,9 @@ and strictly probe through fs-safe from the repository anchor. A leaf link, a li
 or cwd component, a non-regular input or an unexpected lookup refuses dispatch with
 `GEMINI_PROJECT_SETTINGS_FAILED`; the warning keeps only cause class/code and path-free retry
 text names the admin switch. Absence contributes **no bind** and creates no repository stub.
-An existing `<cwd>/.gemini/settings.json` gets a read-only **`{}\n`** mask; its entire authored
-settings tree, including hooks, stops applying. An existing `<cwd>/.gemini/.env` gets a zero-byte
+An existing `<cwd>/.gemini/settings.json` gets a read-only **`{}\n`** mask by default; its
+authored settings tree stops applying. With a matching owner grant, PR3b replaces only that
+mask's content with a frozen `{ hooks }` projection, using a private read-only payload. An existing `<cwd>/.gemini/.env` gets a zero-byte
 read-only mask. Unlike project settings, Gemini's dotenv search walks upward: existing
 `.gemini/.env` files between cwd and the mount root get the same mask, checked through the same
 anchor. Root/intermediate project settings do not load for a nested cwd. Paths outside the
@@ -227,11 +228,45 @@ MCP/skill/agent delivery, not this project settings path. No other adapter expli
 project `.gemini/settings.json` or parses `.env` in Haive code; their binaries' independent
 loading behavior, especially agy's, was not measured here and is not changed.
 
-PR3a adds Claude-only frozen replay, owner preview/decisions and observational policy events;
-Gemini remains protected and reports `unsupported` for present inputs. See
+PR3a adds Claude frozen replay and the shared owner protocol. PR3b also supports Gemini:
+exact cwd settings bytes, every cwd-to-mount-root `.gemini/.env` candidate (absent and shadowed
+included), and the mount root `.env` bind the grant. It parses captured buffers with directly
+pinned dotenv 17.1.0 (the CLI 0.73.0 settings loader's parser), without expansion or execution.
+The nearest present `.gemini/.env` wins, including an empty file; root `.env` is selected only
+when all those candidates are absent. Only `GOOGLE_GEMINI_BASE_URL` is eligible; every other
+key remains inactive. A case-insensitive final launch-name check, including inspected image
+ENV and runner merges, withholds an already-set endpoint. Approved replay pins that image ID.
+All dotenv masks and the owned system policy remain; root `.env` stays inert through
+`ignoreLocalEnv`. A link, unreadable entry or capture-bound failure in the additional root `.env`
+disables opt-in without becoming a launch failure. Malformed dotenv bytes and parser bounds
+disable opt-in only when that file is selected and its raw bytes contain the literal
+`GOOGLE_GEMINI_BASE_URL`. Exact generated RTK hooks are excluded from replay,
+while PR2's managed user-hook path and auth selector remain. No project permission/model/MCP
+or loader setting is restored. The endpoint receives the active Gemini credential; the owner
+preview warns explicitly and displays only its origin. Hook/env payloads stay ephemeral;
+events/audit/queued specs/header observers never carry repository endpoint or dotenv values.
+After successful capture and validation, launches without restorable hooks or endpoint-bearing
+inputs emit no policy event. A present `.gemini/settings.json` whose consent inputs cannot be
+captured or validated writes an `unavailable`/`capture` event, even for empty or MCP-only settings,
+subject to consecutive-state dedupe. An unusable root `.env` with no `.gemini/settings.json`
+emits neither a policy event nor a warning; containment refusals are capture failures and only
+disable opt-in. The injectable 16 KiB candidate, 4 KiB line, 64-character whitespace-run and
+UTF-8/NUL checks apply only to the selected candidate whose raw Buffer contains the literal
+`GOOGLE_GEMINI_BASE_URL`. Keyless and shadowed candidates are never decoded, validated as dotenv
+or parsed; every candidate's bytes still bind the fingerprint and retain the capture file-size
+and aggregate bounds. Worker parsing waits for a matching current grant, and the selected
+key-bearing candidate parses at most once per capture. Endpoints over 2,048
+characters refuse opt-in. Deploy this new dependency with `pnpm docker rebuild` after draining. Missing/changed consent continues protected;
+Gemini is no longer refused merely for its family. See
 [repository tooling consent](repository-tooling-consent.md) for capture bounds, reserved env
 families, the named loader contract, offline evidence and rollback with both switches **on**.
-This leaves PR1/PR2's live rollout and actual RTK rewrite verification outstanding.
+PR3b's offline uid-1000, network-disabled Gemini 0.73.0 controls measure protected/approved,
+settings and dotenv changes/revoke, root fallback/empty-nearest selection, nested/worktree
+launches and final launch precedence; trusted user hooks survive and unrelated dotenv keys
+stay inactive. See `ECC-P0b/pr3b/evidence/{cli-summary.json,*-spawn.json,*-container.json,cleanup.json}`
+in the external operator evidence. A bind-worktree trailing-slash capture refusal discovered
+there is covered by a regression and fixed at the shared probe. This leaves PR1/PR2's live
+rollout, runtime executable attestation and actual RTK tool-event rewrite verification outstanding.
 
 ## Git-data and host Git
 

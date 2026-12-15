@@ -5,6 +5,7 @@ import { configService, CONFIG_KEYS, RTK_SETTINGS_FILES } from '@haive/shared';
 import { isPathContainmentError } from '@haive/shared/fs-safe';
 import { safeErrorDetails } from '@haive/shared/logger';
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
+import { defaultDockerRunner } from '../../sandbox/docker-runner.js';
 import type { DockerVolumeMount } from '../../sandbox/docker-runner.js';
 import type { SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
 import { SANDBOX_CORE_IMAGE } from '../../sandbox/image-composer.js';
@@ -47,7 +48,13 @@ export async function protectGeminiProjectSettings(
   image: string | null,
   authMounts: DockerVolumeMount[],
   invocationId: string | null = null,
-): Promise<{ env: Record<string, string>; files: SandboxExtraFile[] }> {
+  consent: { finalEnv?: Record<string, string>; snapshot?: boolean } = {},
+): Promise<{
+  env: Record<string, string>;
+  files: SandboxExtraFile[];
+  image?: string;
+  privateEnvNames?: string[];
+}> {
   const unchanged = { env: spec.env, files: [] };
   if (
     !repoMount ||
@@ -75,11 +82,31 @@ export async function protectGeminiProjectSettings(
       (kind, cause) => new GeminiProjectSettingsError(kind, cause),
     );
     const executionImage = image ?? process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE;
+    let pinnedImage: string | undefined;
+    const managed = {};
+    const projected = await replayProjectTooling(database, taskId, probe, 'gemini', managed, {
+      ...consent,
+      finalEnv: consent.finalEnv ?? spec.env,
+      invocationId,
+      imageEnv: async () => {
+        const inspected = await defaultDockerRunner.inspect(executionImage);
+        if (
+          !inspected.exists ||
+          !inspected.imageId ||
+          !/^sha256:[a-f0-9]{64}$/.test(inspected.imageId) ||
+          !inspected.environmentNames
+        )
+          throw new Error('Image environment unavailable');
+        pinnedImage = inspected.imageId;
+        return Object.fromEntries(inspected.environmentNames.map((n) => [n, '']));
+      },
+    });
     let content: string;
     try {
-      const rtk = probe.rtkEnabled && (await imageRunsRtkHook(executionImage, 'gemini'));
+      const rtk =
+        probe.rtkEnabled && (await imageRunsRtkHook(pinnedImage ?? executionImage, 'gemini'));
       content = await prepareGeminiSettings(
-        executionImage,
+        pinnedImage ?? executionImage,
         spec.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH,
         authMounts,
         rtk,
@@ -87,14 +114,25 @@ export async function protectGeminiProjectSettings(
     } catch (cause) {
       throw new GeminiSettingsPreparationError(cause);
     }
-    await replayProjectTooling(database, taskId, probe, 'gemini', {}, { invocationId });
     return {
-      env: { ...spec.env, GEMINI_CLI_SYSTEM_SETTINGS_PATH: GEMINI_OWNED_SETTINGS_PATH },
+      ...(projected !== managed && pinnedImage ? { image: pinnedImage } : {}),
+      ...(projected.env ? { privateEnvNames: Object.keys(projected.env) } : {}),
+      env: {
+        ...spec.env,
+        ...projected.env,
+        GEMINI_CLI_SYSTEM_SETTINGS_PATH: GEMINI_OWNED_SETTINGS_PATH,
+      },
       files: [
         { containerPath: GEMINI_OWNED_SETTINGS_PATH, content, rootOwned: true },
         ...probe.files.map((file) =>
           file.containerPath === posix.join(cwd, PROJECT_SETTINGS_REL)
-            ? { ...file, content: '{}\n' }
+            ? {
+                ...file,
+                content: projected.hooks
+                  ? JSON.stringify({ hooks: projected.hooks }) + '\n'
+                  : '{}\n',
+                ...(projected.hooks ? { private: true } : {}),
+              }
             : file,
         ),
       ],

@@ -328,7 +328,7 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 - [Secret and git-data masking](docs/architecture/sandbox-masking.md): secrets, `.git` and
   `.haive-data` masked in the sandbox, hardened host git. `secret-mask.ts`, `gitfile-mask.ts`.
 - [Tooling consent](docs/architecture/repository-tooling-consent.md): owner-approved repository
-  Claude settings. `project-tooling.ts`.
+  Claude and Gemini settings. `project-tooling.ts`.
 - [Per-call agent isolation](docs/architecture/agent-isolation.md): empty agent directories and a
   pasted persona. `agentIsolationApplies`.
 - [DDEV runtime](docs/architecture/ddev-runtime.md): import checks, framework detection,

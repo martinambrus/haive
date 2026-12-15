@@ -1761,10 +1761,20 @@ export function createSandboxSpawner(
       executionImage,
       authMounts,
       invocationId,
+      {
+        finalEnv: finalSandboxEnvironmentNames({
+          ...NPM_CACHE_ENV,
+          ...(appReach?.env ?? {}),
+          ...spec.env,
+        }),
+        snapshot: Boolean(spec.planSnapshot),
+      },
     );
+    if (geminiPolicy.image) runnerOptions.image = geminiPolicy.image;
     if (policy.image) runnerOptions.image = policy.image;
     const finalArgs = policy.args;
-    await onPreparedSpec?.({ ...spec, args: finalArgs, env: geminiPolicy.env });
+    // Header observers receive the queued environment, never ephemeral repository endpoint values.
+    await onPreparedSpec?.({ ...spec, args: finalArgs });
     const forward = appReach?.loopbackForward
       ? loopbackForwardSetup(appReach.loopbackForward)
       : null;
@@ -1792,6 +1802,7 @@ export function createSandboxSpawner(
         args: finalArgs,
         // appReach's CA vars go BEFORE spec.env so a provider that sets its own bundle wins.
         env: { ...NPM_CACHE_ENV, ...(appReach?.env ?? {}), ...geminiPolicy.env },
+        ...(geminiPolicy.privateEnvNames ? { privateEnvNames: geminiPolicy.privateEnvNames } : {}),
         wrapperContent: wrapperContent ?? undefined,
         prelude: NPM_CACHE_SEED_PRELUDE + (forward ? forward.prefix : ''),
         // The adapter's config files and a prompt too large for argv (both grok), and

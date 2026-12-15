@@ -1,5 +1,3 @@
-import { posix } from 'node:path';
-import { lstatNoFollow } from '@haive/shared/fs-safe';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
@@ -9,6 +7,8 @@ import {
   sameFingerprint,
   projectToolingConsentSchema,
   projectClaudeSettings,
+  projectGeminiSettings,
+  hasRestorableGeminiTooling,
   CLAUDE_LOADER_CONTRACT,
   GEMINI_LOADER_CONTRACT,
   ToolingCaptureError,
@@ -21,15 +21,7 @@ type Probe = Awaited<ReturnType<typeof probeProjectSettings>>;
 export type ToolingPolicyPayload = {
   state: 'applied' | 'missing' | 'changed' | 'unavailable' | 'unsupported';
   reason:
-    | 'matched'
-    | 'no_grant'
-    | 'fingerprint'
-    | 'owner'
-    | 'capture'
-    | 'key'
-    | 'snapshot'
-    | 'family'
-    | 'internal';
+    'matched' | 'no_grant' | 'fingerprint' | 'owner' | 'capture' | 'key' | 'snapshot' | 'internal';
   family: 'claude' | 'gemini';
   cwdRel: string;
   contract: string;
@@ -65,12 +57,6 @@ export async function replayProjectTooling(
   let present = probe.files.length > 0;
   let settings = managed;
   try {
-    if (family === 'gemini')
-      present ||= Boolean(
-        await lstatNoFollow(probe.root.anchor, posix.join(probe.root.rel, '.env'), {
-          strict: true,
-        }),
-      );
     const binding = {
       ownerId: probe.task.userId,
       repositoryId: probe.task.repositoryId,
@@ -78,32 +64,41 @@ export async function replayProjectTooling(
       cwdRel: probe.cwdRel,
       loaderContract: payload.contract,
     };
-    const inputs = await captureProjectTooling(probe.root.anchor, probe.root.rel, binding);
-    present ||= inputs.some((i) => i.bytes !== null);
+    const inputs = await captureProjectTooling(probe.root.anchor, probe.root.rel, binding).catch(
+      (error: unknown) => {
+        // Containment and filesystem refusals belong to capture, not worker failures.
+        throw error instanceof ToolingCaptureError ? error : new ToolingCaptureError('unavailable');
+      },
+    );
+    let inspectedEnv: Record<string, string> | undefined;
     if (family === 'gemini') {
-      payload.state = 'unsupported';
-      payload.reason = 'family';
-      try {
-        payload.fingerprint = toolingFingerprint(
-          binding,
-          inputs,
-          await configService.getEncryptionKey(),
-        );
-      } catch {
-        /* Unsupported remains protected even without a key. */
+      present = hasRestorableGeminiTooling(inputs, options.finalEnv ?? {});
+      if (
+        present &&
+        !hasRestorableGeminiTooling(inputs, {
+          ...(options.finalEnv ?? {}),
+          GOOGLE_GEMINI_BASE_URL: '',
+        })
+      ) {
+        inspectedEnv = (await options.imageEnv?.()) ?? {};
+        present = hasRestorableGeminiTooling(inputs, {
+          ...inspectedEnv,
+          ...(options.finalEnv ?? {}),
+        });
       }
-      return settings;
-    }
-    if (!present) return settings;
-    // Reject malformed settings before consulting configuration or granting authority.
-    const restorable = projectClaudeSettings(inputs, options.finalEnv ?? {}, {});
-    if (
-      !restorable.hooks &&
-      !restorable.env &&
-      !Object.values(restorable.permissions ?? {}).some((entries) => entries.length > 0)
-    ) {
-      present = false;
-      return settings;
+      if (!present) return settings;
+    } else {
+      present ||= inputs.some((i) => i.bytes !== null);
+      if (!present) return settings;
+      const restorable = projectClaudeSettings(inputs, options.finalEnv ?? {}, {});
+      if (
+        !restorable.hooks &&
+        !restorable.env &&
+        !Object.values(restorable.permissions ?? {}).some((entries) => entries.length > 0)
+      ) {
+        present = false;
+        return settings;
+      }
     }
     let key: string;
     try {
@@ -142,12 +137,16 @@ export async function replayProjectTooling(
       : undefined;
     if (grant) {
       if (sameFingerprint(grant.fingerprint, payload.fingerprint)) {
-        const imageEnv = (await options.imageEnv?.()) ?? {};
-        settings = projectClaudeSettings(
-          inputs,
-          { ...imageEnv, ...(options.finalEnv ?? {}) },
-          managed,
-        );
+        const imageEnv = inspectedEnv ?? (await options.imageEnv?.()) ?? {};
+        const finalEnv = { ...imageEnv, ...(options.finalEnv ?? {}) };
+        settings =
+          family === 'gemini'
+            ? projectGeminiSettings(inputs, finalEnv)
+            : projectClaudeSettings(inputs, finalEnv, managed);
+        if (family === 'gemini' && !settings.hooks && !settings.env) {
+          present = false;
+          return settings;
+        }
         payload.state = 'applied';
         payload.reason = 'matched';
       } else {
@@ -156,13 +155,8 @@ export async function replayProjectTooling(
       }
     }
   } catch (error) {
-    payload.state = family === 'gemini' ? 'unsupported' : 'unavailable';
-    payload.reason =
-      family === 'gemini'
-        ? 'family'
-        : error instanceof ToolingCaptureError
-          ? 'capture'
-          : 'internal';
+    payload.state = 'unavailable';
+    payload.reason = error instanceof ToolingCaptureError ? 'capture' : 'internal';
     if (!(error instanceof ToolingCaptureError))
       log.warn(
         { errorClass: error instanceof Error ? error.constructor.name : typeof error },

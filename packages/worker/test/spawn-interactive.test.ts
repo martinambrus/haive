@@ -9,7 +9,7 @@ const shared = vi.hoisted(() => ({
   calls: [] as Array<{
     cmd: string;
     args: string[];
-    options: { stdio?: unknown[] };
+    options: { stdio?: unknown[]; env?: NodeJS.ProcessEnv };
     writes: string[];
     ended: boolean;
   }>,
@@ -18,7 +18,11 @@ const shared = vi.hoisted(() => ({
 vi.mock('node:child_process', async () => {
   const { EventEmitter } = await import('node:events');
   return {
-    spawn: (cmd: string, args: string[], options: { stdio?: unknown[] }) => {
+    spawn: (
+      cmd: string,
+      args: string[],
+      options: { stdio?: unknown[]; env?: NodeJS.ProcessEnv },
+    ) => {
       const child = new EventEmitter() as InstanceType<typeof EventEmitter> &
         Record<string, unknown>;
       child.stdout = new EventEmitter();
@@ -134,3 +138,22 @@ describe('defaultDockerRunner.run interactive mode', () => {
     expect(byVerb('start')!.args).not.toContain('--interactive');
   });
 });
+
+it.each([false, true])(
+  'passes private environment by name on Docker %s without putting values in argv',
+  async (create) => {
+    const secret = (await import('node:crypto')).randomBytes(16).toString('hex');
+    await defaultDockerRunner.run({
+      image: 'img',
+      cmd: ['true'],
+      env: { GOOGLE_GEMINI_BASE_URL: secret, ORDINARY: 'unchanged' },
+      privateEnvNames: ['GOOGLE_GEMINI_BASE_URL'],
+      ...(create ? { connectNetworks: ['network'] } : {}),
+    });
+    const call = byVerb(create ? 'create' : 'run')!;
+    expect(call.args).toContain('GOOGLE_GEMINI_BASE_URL');
+    expect(call.args).toContain('ORDINARY=unchanged');
+    expect(JSON.stringify(shared.calls.map((c) => c.args))).not.toContain(secret);
+    expect(call.options.env?.GOOGLE_GEMINI_BASE_URL).toBe(secret);
+  },
+);

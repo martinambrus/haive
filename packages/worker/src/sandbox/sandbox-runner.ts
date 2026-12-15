@@ -140,6 +140,8 @@ export interface SandboxRunSpec {
   command: string;
   args: string[];
   env?: Record<string, string>;
+  /** Ephemeral repository env values must not enter Docker's argv. */
+  privateEnvNames?: readonly string[];
   wrapperContent?: string | null;
   /** Shell run first in an outer `sh`, which then execs the command (or the wrapper) unchanged. */
   prelude?: string;
@@ -395,6 +397,7 @@ export async function runInSandbox(
         ? ['sh', '-c', `${spec.prelude}exec "$@"`, 'sh', resolvedCommand, ...spec.args]
         : [resolvedCommand, ...spec.args],
       env,
+      ...(spec.privateEnvNames?.length ? { privateEnvNames: spec.privateEnvNames } : {}),
       mounts,
       workdir,
       network,
