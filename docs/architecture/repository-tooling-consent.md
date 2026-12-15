@@ -221,5 +221,5 @@ Gemini 0.73.0 and RTK 1.0.1 with the production preparation helper and approved 
 Both the repository `BeforeTool` and the managed user `rtk hook gemini` run on the same
 `run_shell_command` event. A repository hook returning `decision: deny` blocks the tool but
 does not suppress the managed hook. An instrumented wrapper records invocation and delegates
-to the real RTK binary; the allow case records RTK's rewritten `git status` input. Both runs
+to the real RTK binary; the deny case records RTK's emitted `rtk git status` rewrite. Both runs
 use uid 1000, networking disabled and a generated fake key; scratch containers/images are removed.
