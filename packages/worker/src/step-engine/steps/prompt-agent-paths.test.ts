@@ -226,6 +226,7 @@ function mcpFixture(
 ): Parameters<typeof mcpSurfacePrompt>[0] {
   return {
     ragOnly: false,
+    hasGitDirectory: true,
     rag: { enabled: rag, apiUrl: 'http://api:3001', token: 't' },
     chromeDevtools: { enabled: chrome, version: '1.7.0' },
     ddevControl: { enabled: ddev, apiUrl: 'http://api:3001', token: 't' },

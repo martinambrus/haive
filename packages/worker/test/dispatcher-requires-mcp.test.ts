@@ -48,6 +48,7 @@ const LINE_START = "- `haive-custom`: tools this step's author defined: `repo_st
 function surface(custom?: McpSurface['custom']): McpSurface {
   return {
     ragOnly: false,
+    hasGitDirectory: true,
     rag: { enabled: false, apiUrl: '', token: '' },
     chromeDevtools: { enabled: false, version: null },
     ddevControl: { enabled: false, apiUrl: '', token: '' },

@@ -23,7 +23,7 @@ import { buildProviderInstallLines } from '../src/cli-versions/codegen.js';
 import { ensureComposedImage } from '../src/sandbox/composed-image-cache.js';
 import type { DockerBuildOpts, DockerRunner } from '../src/sandbox/docker-runner.js';
 import { resolveMcpExtraFiles } from '../src/queues/cli-exec/resolvers.js';
-import { emptyMcpSurface } from '../src/sandbox/mcp-surface.js';
+import { emptyMcpSurface, resolveMcpSurface } from '../src/sandbox/mcp-surface.js';
 import { fakeDockerRunner } from './fake-docker-runner.js';
 
 vi.mock('../src/lsp/configured-lsp.js', () => ({ hasReadyLspBridge: vi.fn(async () => true) }));
@@ -31,6 +31,7 @@ vi.mock('../src/sandbox/mcp-surface.js', async (original) => ({
   ...(await original<object>()),
   resolveMcpSurface: vi.fn(async (_db, _task, ragOnly) => ({
     ...emptyMcpSurface(),
+    hasGitDirectory: true,
     ragOnly,
     rag: { enabled: true, apiUrl: 'http://api.invalid', token: randomBytes(32).toString('hex') },
   })),
@@ -410,6 +411,15 @@ const asSpec = (e: { command: string; args: string[] } | undefined): McpServerSp
   e && { name: 'git', command: e.command, args: e.args };
 
 describe('K6 repo-root run keeps the baked git server', () => {
+  it('omits git for an upload root without a real .git directory', async () => {
+    vi.mocked(resolveMcpSurface).mockResolvedValueOnce({
+      ...emptyMcpSurface(),
+      hasGitDirectory: false,
+    });
+    const servers = await mcpServers();
+    expect(servers.git).toBeUndefined();
+    expect(servers.filesystem).toBeDefined();
+  });
   it('declares servers.git', async () => {
     const servers = await mcpServers();
     const v = declaredGitViolations(asSpec(servers.git));

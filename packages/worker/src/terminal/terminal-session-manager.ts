@@ -42,6 +42,7 @@ import { repoGitDataBoundary } from '../queues/cli-exec/gitfile-mask.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import type { McpServerSpec } from '../sandbox/mcp-config.js';
 import { buildDefaultMcpServers } from '../sandbox/mcp-config.js';
+import { resolveRepoGitDirectory } from '../sandbox/git-mcp-root.js';
 import { cliAdapterRegistry } from '../cli-adapters/registry.js';
 import { omitWorkerOnlyEnv, resolveProviderSecrets } from '../secrets/provider-secrets.js';
 import { resolveGitEnv, type GitEnvScope } from '../secrets/user-git-identity.js';
@@ -82,7 +83,7 @@ export interface TerminalSessionManagerOptions {
   buildMcpServers?: (
     userId: string,
     taskId: string,
-    gates: { hasRepo: boolean },
+    gates: { hasRepo: boolean; hasGitDirectory: boolean },
   ) => Promise<McpServerSpec[]>;
 }
 
@@ -98,7 +99,7 @@ export class TerminalSessionManager {
   private readonly buildMcpServers: (
     userId: string,
     taskId: string,
-    gates: { hasRepo: boolean },
+    gates: { hasRepo: boolean; hasGitDirectory: boolean },
   ) => Promise<McpServerSpec[]>;
   private readonly sessions = new Map<string, SessionState>();
   /** The turn sequence at which a restart last killed each container's tmux session. Set before the
@@ -387,7 +388,10 @@ export class TerminalSessionManager {
           error: 'repository not available for terminal (not ready, not owned, or local-path)',
         };
       }
-      mcpServers = buildDefaultMcpServers({ repoPath: SANDBOX_WORKDIR });
+      mcpServers = buildDefaultMcpServers({
+        repoPath: SANDBOX_WORKDIR,
+        includeGit: await resolveRepoGitDirectory(this.db, repositoryId, req.userId),
+      });
       scopeId = repositoryId;
     } else {
       const taskId = req.taskId;
@@ -438,16 +442,14 @@ export class TerminalSessionManager {
           error: 'task has no workspace - its repository is no longer available',
         };
       }
-      // `git` runs `mcp-server-git --repository /haive/workdir`, and a repo-less task's workspace
-      // has no `.git` — so every CLI launched from this recovery terminal would be handed a
-      // configuration that cannot start. Same gate `emittedDefaultServerNames` applies on the
-      // CLI path, from the task's own column rather than from the mount, since a repo-less task
-      // legitimately HAS a mount.
+      // The server targets the mounted root: both a repository and an fs-safe proof of a real
+      // `.git` directory are required, as on cli-exec (a repo-less task also has a mount).
       mcpServers = await this.buildMcpServers(req.userId, taskId, {
         hasRepo: task.repositoryId != null,
+        hasGitDirectory: await resolveRepoGitDirectory(this.db, task.repositoryId, req.userId),
       });
-      // A task shell is mounted at the repository ROOT, where `.git` is a real directory and a
-      // write to `.git/hooks` or `.git/config` reaches host-side git. The shell's own git still
+      // A task shell is mounted at the repository ROOT, where a real `.git` directory exposes
+      // `.git/hooks` and `.git/config` to host-side git. The shell's own git still
       // reads it, and the PTY starts in the worktree, where git could not work anyway (its
       // gitfile names a host path that exists in no container). The REPO shell keeps its
       // writable `.git`: committing and pushing from there is what it is for.
@@ -814,14 +816,16 @@ function parseControlFrame(raw: string): TerminalControlFrame | null {
 async function defaultBuildMcpServers(
   _userId: string,
   _taskId: string,
-  gates: { hasRepo: boolean },
+  gates: { hasRepo: boolean; hasGitDirectory: boolean },
 ): Promise<McpServerSpec[]> {
   // Default server set keyed off the sandbox workdir. Production wiring can
   // swap in a richer builder via TerminalSessionManager options to honour
   // user MCP settings + repo bundle servers.
   //
-  // `git` only where there IS a repository: it points at the workdir, and a repo-less task's
-  // workspace is an empty scratch directory with no `.git`. `filesystem` is kept either way —
-  // that directory is real and writable, so the server starts and serves it.
-  return buildDefaultMcpServers({ repoPath: SANDBOX_WORKDIR, includeGit: gates.hasRepo });
+  // `git` needs a repository with a real `.git` directory at the mounted root, while
+  // `filesystem` also serves a repo-less task's real, writable scratch directory.
+  return buildDefaultMcpServers({
+    repoPath: SANDBOX_WORKDIR,
+    includeGit: gates.hasRepo && gates.hasGitDirectory,
+  });
 }

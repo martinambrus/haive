@@ -12,6 +12,7 @@ import {
 import { hasLeadingHaiveBlock } from '../repo/ddev-generated-boundary.js';
 import { isSingleLine, survivesFence } from '../step-engine/steps/_untrusted-repo.js';
 import { emittedDefaultServerNames } from './mcp-config.js';
+import { resolveRepoGitDirectory } from './git-mcp-root.js';
 import { SANDBOX_WORKDIR } from './sandbox-runner.js';
 import {
   getIntegrationProvider,
@@ -34,6 +35,8 @@ const log = logger.child({ module: 'mcp-surface' });
  *  Task 4ce9b4e1's reviewer reported "DDEV execution is prohibited here" while
  *  holding no ddev tools and no prompt line saying so. */
 export interface McpSurface {
+  /** Fs-safe evidence that the repository root has a directory at `.git`. */
+  hasGitDirectory: boolean;
   /** Narrowed to rag_search alone: report-only steps that cannot act on a browser
    *  or a container. Retained on the surface so the prompt can say so positively
    *  rather than leaving the model to infer it from an absence. */
@@ -78,6 +81,7 @@ export type McpProfile = 'full' | 'rag_only' | 'none';
  *  promising a tool that is not wired. */
 export function emptyMcpSurface(): McpSurface {
   return {
+    hasGitDirectory: false,
     ragOnly: false,
     rag: { enabled: false, apiUrl: '', token: '' },
     chromeDevtools: { enabled: false, version: null },
@@ -110,7 +114,7 @@ export async function resolveMcpSurface(
 
   const task = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
-    columns: { envTemplateId: true },
+    columns: { envTemplateId: true, repositoryId: true, userId: true },
   });
   if (!ragOnly && task?.envTemplateId) {
     const envTemplate = await db.query.envTemplates.findFirst({
@@ -142,6 +146,8 @@ export async function resolveMcpSurface(
   }
 
   return {
+    hasGitDirectory:
+      !ragOnly && !!task && (await resolveRepoGitDirectory(db, task.repositoryId, task.userId)),
     ragOnly,
     rag: await resolveRagMcpConfig(db, taskId),
     chromeDevtools: { enabled: chromeDevtools, version: chromeVersion },
@@ -493,6 +499,7 @@ export function mcpSurfacePrompt(
         surface,
         emittedDefaultServerNames({
           hasRepo: opts.noRepo !== true,
+          hasGitDirectory: surface.hasGitDirectory,
           hasWorktree: opts.hasWorktree === true,
           ragOnly: surface.ragOnly,
         }),

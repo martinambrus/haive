@@ -231,7 +231,7 @@ describe('buildDefaultMcpServers', () => {
     expect(codriven?.args).not.toContain('--chrome-arg=--disable-dev-shm-usage');
   });
 
-  // cli-exec now passes includeGit: !hasWorktree. On a worktree git cannot work for two
+  // cli-exec gates includeGit on the root's real .git directory too. On a worktree it fails for two
   // independent reasons -- worktreeGitfileMask bind-mounts an empty read-only file over the
   // `.git` gitfile as an integrity control, and the gitfile names a HOST path
   // (/var/lib/haive/repos/...) that does not exist inside any container. Shipping the server
@@ -698,10 +698,16 @@ describe('injectMcpConfig', () => {
 // say which of the user's OWN servers survive the name collision. They used to guess
 // separately, and the prompt's guess was a fixed ['filesystem','git'].
 describe('emittedDefaultServerNames', () => {
-  const base = { hasRepo: true, hasWorktree: false, ragOnly: false };
+  const base = { hasRepo: true, hasWorktree: false, ragOnly: false, hasGitDirectory: true };
 
   it('wires both for an ordinary repo-root invocation', () => {
     expect([...emittedDefaultServerNames(base)].sort()).toEqual(['filesystem', 'git']);
+  });
+
+  it('omits git for an upload root without a real .git directory', () => {
+    expect([...emittedDefaultServerNames({ ...base, hasGitDirectory: false })]).toEqual([
+      'filesystem',
+    ]);
   });
 
   it('drops git on a worktree, where its gitfile is masked', () => {

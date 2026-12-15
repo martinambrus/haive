@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { configService } from '@haive/shared';
+import * as fsSafe from '@haive/shared/fs-safe';
+import { WORKER_REPO_STORAGE_ROOT } from '../repo/worktree-git-boundary.js';
 import {
   MCP_SURFACE_MARKER,
   mcpSurfacePrompt,
@@ -44,6 +46,30 @@ describe('resolveMcpSurface', () => {
     vi.unstubAllEnvs();
     delete process.env.CONFIG_ENCRYPTION_KEY;
   });
+
+  it.each(['missing', 'directory', 'file', 'symlink'] as const)(
+    'carries the fs-safe repository-root decision when .git is %s',
+    async (kind) => {
+      const db = dbFor(null);
+      vi.spyOn(db.query.tasks, 'findFirst').mockResolvedValue({
+        envTemplateId: null,
+        repositoryId: 'repo',
+        userId: 'owner',
+      } as never);
+      vi.spyOn(db.query.repositories, 'findFirst').mockResolvedValue({
+        storagePath: null,
+        localPath: null,
+      } as never);
+      const probe = vi
+        .spyOn(fsSafe, 'lstatNoFollow')
+        .mockResolvedValue(kind === 'missing' ? null : ({ kind } as never));
+      const surface = await resolveMcpSurface(db, 'task-1', false);
+      expect(surface.hasGitDirectory).toBe(kind === 'directory');
+      expect(probe).toHaveBeenCalledWith(`${WORKER_REPO_STORAGE_ROOT}/owner/repo`, '.git', {
+        strict: true,
+      });
+    },
+  );
 
   it('wires browser + ddev + rag + user servers for a ready DDEV browser-testing task', async () => {
     const surface = await resolveMcpSurface(dbFor(DDEV_BROWSER), 'task-1', false);
@@ -150,6 +176,7 @@ describe('resolveMcpSurface', () => {
 function surfaceOf(over: Partial<McpSurface> = {}): McpSurface {
   return {
     ragOnly: false,
+    hasGitDirectory: true,
     rag: { enabled: true, apiUrl: 'http://api:3001', token: 't' },
     chromeDevtools: { enabled: false, version: null },
     ddevControl: { enabled: false, apiUrl: 'http://api:3001', token: '' },
@@ -307,6 +334,14 @@ describe('mcpSurfacePrompt', () => {
     });
     expect(prompt).toContain('Project-configured servers: `git`.');
     // filesystem is still emitted at a worktree, so it really is shadowed.
+    expect(prompt).not.toContain('`filesystem`');
+  });
+
+  it('keeps the user git entry visible when the upload has no .git directory', () => {
+    const prompt = mcpSurfacePrompt(
+      surfaceOf({ hasGitDirectory: false, userServers: { git: {}, filesystem: {} } }),
+    );
+    expect(prompt).toContain('Project-configured servers: `git`.');
     expect(prompt).not.toContain('`filesystem`');
   });
 

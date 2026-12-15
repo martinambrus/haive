@@ -36,6 +36,7 @@ const provider = {
 
 const surface: McpSurface = {
   ragOnly: false,
+  hasGitDirectory: true,
   rag: { enabled: true, apiUrl: 'http://api:3001', token: 't' },
   chromeDevtools: { enabled: false, version: null },
   ddevControl: { enabled: false, apiUrl: '', token: '' },
