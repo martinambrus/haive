@@ -3749,6 +3749,7 @@ All low unless marked.
 
 ## Done
 
+- Step benchmark suite P0 (#1439, 03bfda360): history measured (16,083 invocations, 8,938 samples, 53 steps); per-step rollup, top groups, repeat counts and an illustrative first matrix (28.6M tokens at 2.2, 31.2M at 2.4) in the plan; allowance per token and the fixture scale factor owed with methods; `benchmarks/step-benchmark-p0.sql`. P1+ and the P4 budget need owner approval. 2026-12-15.
 - T820 translator call-budget form: only workable options (module #35, c56bbde): `callCheckAvailable` offers Check again only when bounded extensions can clear both the call count and the attempt cap within the lifetime headroom; at the lifetime limit the review form offers Finish only and a translation pass no decision; grant forms byte-identical. 2026-12-15.
 - Learned guidance P1, fix attempts (#1435, 35eb0f813): fix rounds record a `<fix_attempt>` block (root cause, change, predicted targets) as `fix_loop.attempt`, scored append-once from host-written rows (`fix_loop.attempt_scored`); a bounded "Attempts so far" block in the next fix prompt and a gate row; observe only, no migration. Leftovers T821. 2026-12-15.
 - Auto-compact window step 5 (#1437, 336aa11cf): gemini, amp, grok and antigravity checked; adapter comments and `cli-adapters.md` record what each exposes; nothing wired. Open: T824 (grok percentage, owner decision), T813. 2026-12-15.
