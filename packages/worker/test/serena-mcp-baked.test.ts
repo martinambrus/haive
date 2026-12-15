@@ -132,6 +132,52 @@ describe('P1 Serena install controls', () => {
     expect(selected().dockerfileBody).toContain('ENV SERENA_USAGE_REPORTING=false');
   });
 
+  it('ties executable paths and source notices to the pinned inputs, after runtime tools', async () => {
+    const { SERENA_MCP_ROOT } = await import('../src/sandbox/serena-mcp-pin.js');
+    const ts = parse(imageFile('serena-config.json')).ls_specific_settings.typescript;
+    const tree = `language_servers/static/TypeScriptLanguageServer/ts-lsp-${ts.typescript_version}-${ts.typescript_language_server_version}`;
+    expect(ts.ls_path).toBe(
+      `${SERENA_MCP_ROOT}/${tree}/node_modules/.bin/typescript-language-server`,
+    );
+    const script = imageFile('install-serena-mcp.sh');
+    expect(script).toContain(`ts_tree="$root/${tree}"`);
+    const commit = /github.com\/oraios\/serena\/archive\/([a-f0-9]{40})/.exec(
+      imageFile('serena-mcp-requirements.txt'),
+    )?.[1];
+    expect(commit).toHaveLength(40);
+    expect(script).toContain(`Commit: ${commit}`);
+    const body = selected().dockerfileBody;
+    expect(body.indexOf('# haive-serena-mcp-context:')).toBeGreaterThan(
+      body.indexOf('command -v uvx'),
+    );
+    expect(body.indexOf('# haive-serena-mcp-context:')).toBeLessThan(
+      body.indexOf('RUN sh /tmp/haive-serena-mcp'),
+    );
+  });
+
+  it('changes the composed digest when a Serena context file changes, without a restart', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'serena-context-'));
+    const previous = process.env.SANDBOX_CORE_CONTEXT;
+    try {
+      await cp(fileURLToPath(new URL('../sandbox-image/', import.meta.url)), dir, {
+        recursive: true,
+      });
+      process.env.SANDBOX_CORE_CONTEXT = dir;
+      const first = selected();
+      await writeFile(join(dir, 'serena-context.json'), '{"prompt":"updated"}');
+      const edited = selected();
+      expect(edited.tag).not.toBe(first.tag);
+      expect(edited.dockerfileBody).not.toBe(first.dockerfileBody);
+      expect(selected('claude-code')).toEqual(
+        composeSandboxImage({ ...input, provider: { ...input.provider, name: 'claude-code' } }),
+      );
+    } finally {
+      if (previous === undefined) delete process.env.SANDBOX_CORE_CONTEXT;
+      else process.env.SANDBOX_CORE_CONTEXT = previous;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects unsafe or unknown selected tokens before rendering a bridge layer', () => {
     expect(() => selected('codex', ['typescript\nRUN injected'])).toThrow(
       /unsupported selected LSP server/i,
