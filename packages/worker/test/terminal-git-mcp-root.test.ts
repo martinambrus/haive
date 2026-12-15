@@ -70,7 +70,6 @@ describe('terminal git MCP at the mounted repository root', () => {
         expect(lstatNoFollow).toHaveBeenCalledWith(
           `${WORKER_REPO_STORAGE_ROOT}/owner/repo`,
           '.git',
-          { strict: true },
         );
       },
     );

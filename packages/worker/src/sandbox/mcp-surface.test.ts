@@ -65,9 +65,7 @@ describe('resolveMcpSurface', () => {
         .mockResolvedValue(kind === 'missing' ? null : ({ kind } as never));
       const surface = await resolveMcpSurface(db, 'task-1', false);
       expect(surface.hasGitDirectory).toBe(kind === 'directory');
-      expect(probe).toHaveBeenCalledWith(`${WORKER_REPO_STORAGE_ROOT}/owner/repo`, '.git', {
-        strict: true,
-      });
+      expect(probe).toHaveBeenCalledWith(`${WORKER_REPO_STORAGE_ROOT}/owner/repo`, '.git');
     },
   );
 

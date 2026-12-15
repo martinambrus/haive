@@ -6,9 +6,11 @@ import { resolveInvocationWorkerRoot } from '../repo/worktree-git-boundary.js';
 
 const log = logger.child({ module: 'git-mcp-root' });
 
-/** Probe only the repository-root entry, never a worktree or a followed gitfile/link. */
+/** Probe only the repository-root entry, never a worktree or a followed gitfile/link. Lenient on
+ *  purpose: an unreadable root (EACCES, EIO, a refused anchor) reads as "no git", because a probe
+ *  error must not fail the dispatch or terminal open it gates, and omitting git is the safe side. */
 export async function hasRootGitDirectory(anchor: string): Promise<boolean> {
-  const entry = await lstatNoFollow(anchor, '.git', { strict: true });
+  const entry = await lstatNoFollow(anchor, '.git');
   if (entry?.kind === 'directory') return true;
   log.info(
     { reason: entry === null ? 'missing' : entry.kind },
