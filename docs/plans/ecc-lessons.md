@@ -467,10 +467,10 @@ grant; every other state is PR1/PR2 protection. Consent never removes a mask and
   nullable `repositories.project_tooling_consent jsonb`, appended last, no default or backfill: `{ version: 1, generation, grants: [{
   family: 'claude'|'gemini', cwdRel, loaderContract, fingerprint, acceptedBy, acceptedAt }] }`, one grant per (family, cwdRel,
   loaderContract), at most 32. Every approve and revoke replaces `generation` (one per repository, so any decision invalidates
-every open preview of that repository; acceptable). Revoke removes the grant. Refresh and reset keep it (execution always
+  every open preview of that repository; acceptable). Revoke removes the grant. Refresh and reset keep it (execution always
   re-checks bytes); delete, re-import, fork and another owner never reuse it. Never exported to or imported from `.haive-data` (the
   MCP precedent: consent is installation-local). Omitted from every repository response, prompt and task context: add it to the
-`columns` exclusion of `GET /repositories` and omit it from every `...rest` spread route in `api/src/routes/repos.ts`, with a test.
+  `columns` exclusion of `GET /repositories` and omit it from every `...rest` spread route in `api/src/routes/repos.ts`, with a test.
 - **Fingerprint.** HMAC-SHA256 with the installation key over a fixed envelope (owner, repository, family, cwdRel, loaderContract,
   ordered inputs as base64 bytes or `absent`). Claude: every byte of the cwd's `.claude/settings.json`. Gemini: the cwd's
   `.gemini/settings.json`, every `.gemini/.env` candidate cwd to mount root (shadowed and absent positions included) and the mount
@@ -478,14 +478,16 @@ every open preview of that repository; acceptable). Revoke removes the grant. Re
   before and after each read and injectable bounds (256 KiB per file, 1 MiB total); a changing, oversized or malformed capture
   disables opt-in for that launch and leaves protection on. Timing-safe compare; key failure means protected.
 - **Restored (v1 projection, from the captured bytes only).** Claude: `hooks`, `permissions.allow|ask|deny`, and string `env`
-  entries that never override a launch value: a name is dropped if the final launch environment already sets it (case-insensitive)
+  entries that never override a launch value: a name is dropped if the container's environment as finally composed (after the
+  npm cache, app-reach and proxy merges at the runner) already sets it (case-insensitive)
   or if it belongs to a reserved family. Gemini: `hooks` only, as a read-only `{ hooks }` file at the existing settings path, and
   one environment value, `GOOGLE_GEMINI_BASE_URL` (the only measured key), taken from the nearest present `.gemini/.env`, else the
-  mount root's `.env`, parsed by a pinned dotenv library (no expansion); every other dotenv key stays inactive. The project files
+  mount root's `.env`, parsed by a pinned dotenv library (no expansion), and dropped like a Claude entry if the launch already sets
+  it; every other dotenv key stays inactive. The project files
   stay masked, PR2's `.gemini/.env` masks stay, and `ignoreLocalEnv` stays true (the root `.env` has no mask; it stays inert through
   `ignoreLocalEnv`). Reserved families, never restored: process and loader (`HOME`, `PATH`, `TMPDIR`, `XDG_*`, `NODE_*`, `LD_*`,
   `BASH_ENV`, `ENV`); credentials and provider selection (`ANTHROPIC_*`, `GEMINI_*`, `GOOGLE_*` except the one Gemini endpoint,
-  `OPENAI_*`, any `*_API_KEY`, `*_TOKEN`, `*_SECRET`); traffic and trust (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` in any
+  `OPENAI_*`, any `*_API_KEY`, `*_TOKEN`, `*_SECRET`); package managers and git (`npm_config_*` in any case, `PIP_*`, `GIT_*`); traffic and trust (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` in any
   case, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_*`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_TLS_REJECT_UNAUTHORIZED`); telemetry
   (`OTEL_*`, `*_TELEMETRY_*`); Haive and CLI control (`HAIVE_*`, `CLAUDE_*`, `CODEX_*`, `GEMINI_CLI_*`). So no Claude endpoint is
   restorable in v1, and the restored Gemini endpoint receives the active Gemini credential; the form says so. Haive's exact RTK hook
@@ -518,7 +520,7 @@ every open preview of that repository; acceptable). Revoke removes the grant. Re
 
 **P0c. Agent-config report at onboarding.** A deterministic, read-only step modelled on
 `07_7-secret-sweep`: it never edits, and it reports once per repository. It lists, for the human at
-the gate and for P0b's consent form:
+the gate (it reuses P0b PR3's reader and never authorises a launch):
 - each committed hook command and its event;
 - each settings `env` key;
 - permission allows;
