@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
 // Optional binary artifacts, gated by file presence like the installed-tool controls.
-// Supply the pinned Claude/Codex executables at these ignored paths before running this
+// Supply the pinned Claude/Codex/Grok executables at these ignored paths before running this
 // file. They are read as bytes only: no login, auth volume, process or model call.
 const claude = new URL('./fixtures/auto-compact-binaries/claude', import.meta.url);
 const codex = new URL('./fixtures/auto-compact-binaries/codex', import.meta.url);
@@ -19,5 +19,14 @@ describe.skipIf(!existsSync(codex))('Codex binary auto-compact contract', () => 
     expect((await readFile(codex)).includes(Buffer.from('model_auto_compact_token_limit'))).toBe(
       true,
     );
+  });
+});
+
+const grok = new URL('./fixtures/auto-compact-binaries/grok', import.meta.url);
+describe.skipIf(!existsSync(grok))('Grok binary auto-compact contract', () => {
+  it('still reads the per-invocation percentage environment lever', async () => {
+    expect(
+      (await readFile(grok)).includes(Buffer.from('GROK_AUTO_COMPACT_THRESHOLD_PERCENT')),
+    ).toBe(true);
   });
 });

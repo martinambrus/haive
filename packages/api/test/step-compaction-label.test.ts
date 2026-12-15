@@ -61,20 +61,18 @@ function setup() {
       superseded?: boolean;
     } = {},
   ) => {
-    store
-      .prepare('insert into cli_invocations values (?, ?, ?, null, ?, ?, ?, ?)')
-      .run(
-        opts.task ?? 'task',
-        opts.step === undefined ? 'step' : opts.step,
-        opts.summary ?? null,
-        opts.mode ?? 'cli',
-        opts.superseded ? 'old' : null,
-        JSON.stringify({ events: [{ preTokens }] }),
-        JSON.stringify({
-          ...(opts.window === undefined ? {} : { autoCompactWindow: opts.window }),
-          ...(opts.percent === undefined ? {} : { autoCompactPercent: opts.percent }),
-        }),
-      );
+    store.prepare('insert into cli_invocations values (?, ?, ?, null, ?, ?, ?, ?)').run(
+      opts.task ?? 'task',
+      opts.step === undefined ? 'step' : opts.step,
+      opts.summary ?? null,
+      opts.mode ?? 'cli',
+      opts.superseded ? 'old' : null,
+      JSON.stringify({ events: [{ preTokens }] }),
+      JSON.stringify({
+        ...(opts.window === undefined ? {} : { autoCompactWindow: opts.window }),
+        ...(opts.percent === undefined ? {} : { autoCompactPercent: opts.percent }),
+      }),
+    );
   };
   return { store, insert, stats: () => enrichStepsWithCliStats(db, 'task', [{ id: 'step' }]) };
 }

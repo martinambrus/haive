@@ -259,7 +259,20 @@ describe('grok percentage contract', () => {
     expect(withAutoCompactWindow(null, spec)).toBeNull();
     const { autoCompactLever: _lever, ...oldSpec } = spec;
     expect(withAutoCompactWindow(usage, oldSpec)).not.toHaveProperty('autoCompactPercent');
-    for (const raw of ['0', '-1', '101', '80.5', '80%', '80k', '', ' 80 ', '1e2', 'NaN']) {
+    for (const raw of [
+      '0',
+      '-1',
+      '101',
+      '80.5',
+      '80%',
+      '80k',
+      '',
+      ' 80 ',
+      '1e2',
+      'NaN',
+      '80\n',
+      '80\r\n',
+    ]) {
       const overridden = adapter.buildCliInvocation(
         provider({ autoCompactPercent: 80, envVars: { [GROK_ENV]: raw } }),
         'hello',
