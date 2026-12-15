@@ -1250,7 +1250,7 @@ status: open · kind: fnf · found: ECC P0b PR2 build (2026-12-15), confirmed in
 
 ### T830 · FNF[T819-PR1] · Translator review convergence leftovers (+6)
 
-status: open, after T819 PR1 lands · kind: fnf · found: T819 PR1 review 1 (2026-12-15) · priority: P4 · repo: haive-module-translator
+status: open, T819 PR1 landed (module #38) · kind: fnf · found: T819 PR1 review 1 (2026-12-15) · priority: P4 · repo: haive-module-translator
 
 1. The convergence DB test is script-driven: the scripted reviewer stops proposing fluency edits once a policy is present, so the 13-to-2 sweep drop would still show with enforcement removed (`test/review-convergence-db.test.mjs` ~:59). Add a reviewer that keeps proposing style edits, and one that labels a fluency edit `accuracy`.
 2. One style-labelled item refuses the whole reply (`src/protocol/review.ts` ~:129, `src/db/passes.ts` ~:566-568): the real fixes are discarded and the paid call yields no coverage. Bounded (2 attempts per key, then a call wait). Design choice: drop non-error items instead, if the hashes allow it.
@@ -1261,7 +1261,7 @@ status: open, after T819 PR1 lands · kind: fnf · found: T819 PR1 review 1 (202
 
 ### T829 · Task-page tab slot for modules; translator Translations tab
 
-status: open, approved by owner 2026-12-15 ("Build it next"); PR1 host slot merged #1446 6e145133b and deployed, PR2 translator tab next · kind: feature · priority: P2
+status: open, approved by owner 2026-12-15 ("Build it next"); PR1 host slot merged #1446 6e145133b and deployed; PR2 translator tab open as module #39 · kind: feature · priority: P2
 
 The task page tabs (Steps, Integrations, CLIs, Editor, Terminal, Activity, Attachments; `web/src/app/(app)/tasks/[id]/page.tsx` ~:2265) are fixed in the host; the module web contract offers only pages and dashboard widgets (`web-kit/src/host.ts` ~:29-35). Add a host slot where a module contributes a tab to the task page of its own task types, then a translator tab listing that task's rendered files with Download (the module already serves `GET /m/translator/tasks/:taskId/artifacts` and the verified part downloader). Old tasks show it too, since it reads stored artifacts, not the frozen render form. Two PRs (host, module); plan first.
 
@@ -1346,7 +1346,7 @@ Owner 2026-12-13: "if we cannot check again because of a ceiling, don't offer th
 
 ### T819 · design · Translator review converges: errors only after the first sweep, edge check for neighbours
 
-status: OWNER APPROVED 2026-12-13, plan merged 2026-12-14 (`docs/plans/translator-review-convergence.md`, #1436 `6ab85d629`), build after T767 activation slice 1 · kind: design · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-13 · priority: P2
+status: OWNER APPROVED 2026-12-13, plan merged 2026-12-14 (`docs/plans/translator-review-convergence.md`, #1436 `6ab85d629`); PR1 errors-only merged (module #38, 7a59c4e) and deployed 2026-12-15 (module migration 0020 applied); PR2 neighbour edge checks next · kind: design · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-13 · priority: P2
 On the owner's 2-unit sample every applied correction re-opened the other unit through its edge window, so each sweep re-reviewed both units and found about one more change: 13 sweeps, 25 review calls, 25 proposals (12 fluency, 8 accuracy, 4 terminology, 1 omission), the last five sweeps one proposal each, until the doubled budget (32 calls) ran out. Approved design: (1) after the first sweep, a re-review asks only for errors (accuracy, omission, terminology), not fluency; (2) a neighbour re-opened only because its edge text changed gets an edge check of that window, not a full re-review. Goal: most reviews end in one or two rounds. Keep the review hash and replay rules, the call ceiling and consent unchanged; plan in `docs/plans/` first (where the sweep context, the invalidation reasons `own`/`before`/`after` in `translator_review_invalidations` and the reviewer prompt live), then build with an xhigh review. Measure on a 6+ unit synthetic sample, never real text.
 
 ### T818 · Flaky module test: batch-storage watermark recovery fails in the full ingest run
@@ -3813,7 +3813,9 @@ All low unless marked.
 
 ## Done
 
+- Translator errors-only follow-up reviews (T819 PR1; module #38, 7a59c4e): first coverage keeps all five categories; newly planned follow-ups ask only for accuracy, omission and terminology errors and acceptance refuses style proposals; module migration 0020 adds one nullable policy column. Deployed 2026-12-15, 0020 applied, worker healthy.
 - Translator downloads linked + menu entry (T826; module #37, 70d863b): the render step links the rendered Markdown/HTML downloads, and the nav has "Translations" -> /m/translator. Deployed 2026-12-15 (menu + page checked in the browser; the download link shows on the next render, live check owed then).
+- ECC P0b PR3 design: repository tooling consent (#1448, bc4570d9a): owner-only installation-local grants, keyed fingerprint over the captured bytes, Claude restores hooks, permission lists and env names the launch does not set; Gemini restores hooks and its endpoint only; PR3a (core, Claude, routes, form, audit) building, PR3b Gemini after.
 - ECC P0b PR2: Gemini project settings and dotenv cannot hook or redirect managed runs (#1447, 85981f9dd): read-only `{}` mask over an existing `.gemini/settings.json`, empty masks over every `.gemini/.env` from cwd to the mount root, a root-owned system settings file with `advanced.ignoreLocalEnv=true` (measured on 0.73.0 to stop a root `.env` redirect at the root and in a subdirectory), RTK hook carried into Haive's user settings, admin switch on by default; PR1's probe shared. Leftovers in T828.
 - T829 PR1: module task-page tab slot (#1446, 6e145133b): manifest `taskTabs`, `/modules` field under the `compiledWeb` rule, web-kit `ModuleTaskTabProps`, generated lazy registry, task-page tabs with an error boundary, Retry and Steps fallback. Deployed with `pnpm docker libs` + `pnpm docker restart web`. PR2 (translator tab) next.
 - ECC P0b PR1: Claude project settings cannot add hooks or env to managed runs (#1445, 23daed527): --setting-sources user,project + an owned --settings file (edit denies, RTK hook where the image runs it), a read-only empty mask over an existing project settings file, admin kill switch (default on). Live acceptance on a scratch repo owed; leftovers T828; PR2 (Gemini) building.
