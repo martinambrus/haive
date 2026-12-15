@@ -1229,6 +1229,12 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T827 · git MCP server declared at a repository root that is not a git repository; the run is discarded
+
+status: open, fixing now (found by the T369 live captures 2026-12-15) · kind: fix · priority: P2
+
+`emittedDefaultServerNames` (`worker/src/sandbox/mcp-config.ts` ~:225-236) adds `git` for every run with a repository and no worktree, and `resolvers.ts` ~:461 declares it whenever the image carries the baked server. An uploaded repository whose root has no `.git` (8 of 75 uploads on the dev install, the `rs_gpt_astra_*` set among them) then starts `mcp-server-git --repository /haive/workdir` on a non-repository: init reports `git: failed`, and exec-core discards the run ("MCP server failed to start: git. The run had no access to that server, so its result cannot be trusted."). MEASURED 2026-12-15: both T369 Ollama tasks failed at `00-model-health-workflow` on `rs_gpt_astra_low`; the baked server itself starts and answers `initialize` offline in `haive-cli-sandbox:claude-code-2.1.332-578aff8aa2cd51c4`. Every root-level Claude-family step (model health, onboarding) on such a repository fails the same way. Fix direction: declare `git` only when the root's `.git` is a real directory, read through `fs-safe` at dispatch, with a control for an upload without `.git`.
+
 ### T826 · Translator: link the rendered downloads from the task and add the page to the menu
 
 status: in work 2026-12-15 (/codex-sonnet) · kind: fix · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-15 · priority: P2
@@ -3003,22 +3009,24 @@ Candidates:
 1. The killed-run fallback dedupes by message.id; check whether grok reuses ids across messages.
 2. grok reports no context window; the 256k table entry is one old measurement.
 
-### T369 · FNF[usage-fallback-verify] · ollama/antigravity live usage fallbacks unverified; zai/muse killed runs store zero usage (+10)
+### T369 · FNF[usage-fallback-verify] · ollama/antigravity live usage fallbacks unverified; zai/muse killed runs store zero usage (+12)
 
 status: open, LIVE CAPTURES APPROVED 2026-12-13 on the local ollama row (qwen3.5:0.8b) and the amp row only: one-prompt runs through normal tasks, no logins, sign-outs, Tests or edits (members 1, 4, 7, 8); antigravity members 2 and 6 wait for the owner's Antigravity purchase later this month; no gemini row (member 6 gemini half unmeasured) (member 3 DONE #1150; the rest measurement-gated) (VERIFIED 2026-11-13, MSC probe, opt-in `MSC_PROBES=1` `worker/test/msc-usage-probes.test.ts` on branch `verify/misc-probes`: member 3 CONFIRMED, a zai or muse run killed before `result` after zero-valued assistant events stores `{0,0,0}` instead of unknown (`cli-exec/stream.ts` ~:519, persisted at `handlers.ts` ~:422), understating statistics; fix: an all-zero assistant fallback means null, authoritative result usage kept. Member 5 NEEDS LIVE EVIDENCE: the parser replaces both values (`stream.ts` ~:237) and a constructed cumulative two-result stream passes; a captured steered claude run with two results must show whether the second result's usage is per-turn or cumulative before summing. Others stay measurement-gated) · executable: 3 · was modular #237 · priority: P2
 
-1. ollama puts message_start values on assistant events, so a killed run under-reports output.
+1. ollama puts message_start values on assistant events, so a killed run under-reports output. PARTLY MEASURED 2026-12-15: assistant output is a placeholder (0); a replay of a real prefix before its result yields `outputTokens=null` (no fabricated zero); a live mid-stream stop was not reached (T827 blocked the run).
 2. Whether antigravity's running usage is per-step or cumulative is unmeasured.
 3. DONE #1150 (7c13cd38a): an all-zero assistant fallback records null usage, authoritative result usage kept.
 4. amp's multi-turn semantics are unmeasured.
 5. DONE 2026-11-14 #1160 (a32e86efe): measured on claude-code 2.1.323 (steer mid-turn and after the first result), each result's usage is per turn while cost, duration_api_ms and modelUsage are cumulative; the collector sums result usage. Stored history not backfilled (5 of 6,444 stream logs had more than one result).
 6. gemini and antigravity could prove a single request, but nothing reads it (usage-extract.ts ~:120). sumTokenUsage treats a missing peak as 0.
-7. amp's `usage.max_tokens` (272k) may be its context window. Measure.
-8. ollama's per-message prompt and result prompt disagree (display only).
+7. MEASURED 2026-12-15: amp 0.0.1788264042 maps `max_tokens` from `maxInputTokens` (872,000 reported, not 272,000): an input allowance, not proven to be the full context window; amp's published Usage schema does not define it.
+8. MEASURED 2026-12-15 (T369 live): ollama's assistant events report 15,386 prompt tokens against the result's 2,050 in all six runs (about 7.5x); stored totals follow the result and `peakPromptTokens` keeps 15,386. Display only, provider semantics.
 
 9. (#1160 review, PRE-EXISTING, minor) Result usage always wins over the assistant fallback, so a live snapshot between two results, or a steered run killed during its second turn, shows the first turn's tokens beside the cumulative cost (worker queues/cli-exec/stream.ts `getTokenUsage`). Fix direction: add the assistant usage of messages after the last result.
 10. (#1160 review, low) Collector tests lack a cache-bucket case, a result without usage, a live snapshot between results and a replay of the measured capture.
 11. (#1160 review, nit) `maintenance/context-backfill.ts` ~:97 comment calls the result "cumulative" (it means within one turn).
+12. (T369 live 2026-12-15, Connected) amp's completed assistant event carried `output_tokens=34`, but the stored usage has `outputTokens=null` (`worker/queues/cli-exec/stream.ts` ~:868, the all-zero/placeholder rule): a provider-specific rule should keep trustworthy completed amp assistant usage. Invocation 5e3b9eff.
+13. (T369 live 2026-12-15, Related) amp stalls after its answer: amp waits for stdin EOF before emitting its success result, and Haive closes stdin only after a result (`cli-adapters/amp.ts` ~:75, `queues/cli-exec/steer-forwarder.ts` ~:107); the run hangs until killed (exit 137). amp last ran in July (exit 0 then), so this arrived with steerable stdin or an amp update. Fix direction: a verified end-of-turn signal, or the non-steering path for amp. Blocks member 4.
     Execution fence 2026-11-01: Check the current steered-run usage/cost contract first; only a supported incorrect total justifies the fix. Unmeasured provider semantics, table guesses and display-only discrepancies remain measurement-gated.
 
 ### T371 · FNF[docker-spawn-dedup] · twelve hand-rolled docker spawn helpers re-implement collect, deadline and kill (+1)
