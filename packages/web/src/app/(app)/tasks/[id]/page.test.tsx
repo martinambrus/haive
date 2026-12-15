@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import TaskDetailPage from './page';
+import { taskRow } from '../../../../../test/task-page-fixture';
 import { useActiveTime } from '@/lib/active-time/use-active-time';
 import {
   buttons,
@@ -98,33 +99,6 @@ const PAUSED_AT = '2026-10-15T09:00:00.000Z';
 const STORED_LINE = 'Paused — resume this task to continue';
 const PAUSED_WAIT = 'Paused — execution is paused, so this will not start until it resumes.';
 
-const taskRow = (over: Record<string, unknown> = {}) => ({
-  id: 't1',
-  userId: 'u1',
-  type: 'workflow',
-  title: 'Task t1',
-  description: null,
-  status: 'running',
-  autoContinue: false,
-  currentStepId: null,
-  currentStepIndex: 0,
-  errorMessage: null,
-  startedAt: PAUSED_AT,
-  completedAt: null,
-  createdAt: PAUSED_AT,
-  updatedAt: PAUSED_AT,
-  repositoryId: 'r1',
-  cliProviderId: null,
-  containerId: null,
-  worktreePath: null,
-  repository: null,
-  voteScore: 0,
-  pausedAt: PAUSED_AT,
-  pausedByAdmin: false,
-  pauseLocked: false,
-  ...over,
-});
-
 async function fakeFetch(input: unknown, init?: { body?: string; method?: string }) {
   const path = new URL(String(input), 'http://localhost').pathname;
   if (path === '/tasks/t1/action') {
@@ -198,6 +172,7 @@ async function fakeFetch(input: unknown, init?: { body?: string; method?: string
       status: 200,
       json: async () => net.integrationSnapshot,
     };
+  if (path === '/modules') return { ok: true, status: 200, json: async () => ({ modules: [] }) };
   if (path === '/integrations/connections')
     return { ok: true, status: 200, json: async () => ({ connections: [] }) };
   if (path === '/integrations/categories')

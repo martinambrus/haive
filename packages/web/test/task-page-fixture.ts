@@ -1,0 +1,28 @@
+const PAUSED_AT = '2026-10-15T09:00:00.000Z';
+
+export const taskRow = (over: Record<string, unknown> = {}) => ({
+  id: 't1',
+  userId: 'u1',
+  type: 'workflow',
+  title: 'Task t1',
+  description: null,
+  status: 'running',
+  autoContinue: false,
+  currentStepId: null,
+  currentStepIndex: 0,
+  errorMessage: null,
+  startedAt: PAUSED_AT,
+  completedAt: null,
+  createdAt: PAUSED_AT,
+  updatedAt: PAUSED_AT,
+  repositoryId: 'r1',
+  cliProviderId: null,
+  containerId: null,
+  worktreePath: null,
+  repository: null,
+  voteScore: 0,
+  pausedAt: PAUSED_AT,
+  pausedByAdmin: false,
+  pauseLocked: false,
+  ...over,
+});
