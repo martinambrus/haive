@@ -1229,6 +1229,11 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T826 · Translator: link the rendered downloads from the task and add the page to the menu
+
+status: in work 2026-12-15 (/codex-sonnet) · kind: fix · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-15 · priority: P2
+Owner 2026-12-15 after finishing ae8fb29c: "I don't see a place where I'd be able to actually download that translation". The files are downloadable only from the module page `/m/translator`, which nothing links to (README: "The manifest has no `nav` entry and the task type stays hidden, so nothing links to it yet"). Owner chose: link from the finished `tr-render` result AND a manifest `nav` entry. The owner's live clone has an uncommitted `src/manifest.ts` edit (`selectable: true`); deploy waits for the owner to commit or set it aside.
+
 ### T825 · FNF[VL-P1] · check-tamper observation: leftovers after P1 (+7)
 
 status: open, after VL-P1 lands · kind: fnf · found: VL-P1 reviews 2-3 (2026-12-14) · priority: P4
