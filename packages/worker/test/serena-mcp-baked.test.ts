@@ -1,9 +1,12 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { composeSandboxImage, type ComposeInput } from '../src/sandbox/image-composer.js';
-import { composeSandboxImage as before } from './fixtures/pre-serena-composer.js';
+import baseline from './fixtures/pre-serena-outputs.json' with { type: 'json' };
+import { buildLspLayer } from '../src/sandbox/lsp-layer.js';
+const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 
 const imageFile = (name: string) =>
   readFileSync(fileURLToPath(new URL(`../sandbox-image/${name}`, import.meta.url)), 'utf8');
@@ -69,18 +72,19 @@ describe('P1 Serena install controls', () => {
   });
 
   it('keeps existing Claude plugin Dockerfiles byte-identical to origin/main', () => {
-    for (const name of ['claude-code', 'zai', 'grok', 'ollama', 'muse', 'openrouter'] as const) {
-      for (const servers of [[], ['typescript'], ['php', 'typescript', 'python']]) {
-        const original = {
-          ...input,
-          provider: { ...input.provider, name },
-          lspInstallContractVersion: name === 'grok' ? 1 : 2,
-          lspServers: servers,
-        };
-        expect(
-          composeSandboxImage({ ...original, serenaLspServers: servers } as ComposeInput),
-        ).toEqual(before(original));
-      }
+    for (const { servers, sha256: expected } of baseline.lsp)
+      expect(sha256(buildLspLayer(servers))).toBe(expected);
+    for (const { name, servers, sha256: expected, tag } of baseline.composer) {
+      const original: ComposeInput = {
+        ...input,
+        provider: { ...input.provider, name: name as ComposeInput['provider']['name'] },
+        lspInstallContractVersion: name === 'grok' ? 1 : 2,
+        lspServers: servers,
+      };
+      const result = composeSandboxImage({ ...original, serenaLspServers: servers });
+      expect(sha256(result.dockerfileBody)).toBe(expected);
+      expect(result.tag).toBe(tag);
+      expect(result).toEqual(composeSandboxImage(original));
     }
   });
 

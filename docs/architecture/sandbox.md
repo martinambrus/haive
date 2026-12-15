@@ -1507,6 +1507,10 @@ directory together. Run the Serena controls and existing composer controls, then
 Dockerfile on a throwaway tag and probe as node with no egress, empty npm cache and read-only fixtures.
 Check the exact ten-tool list, definitions and cross-file references, baked tsserver execution,
 zero installer/INET attempts, clean git status and N=3 resident measurements; remove probe resources.
+`test/fixtures/pre-serena-outputs.json` stores SHA-256 outputs for the fixed Claude
+selections, captured from the reviewed origin/main fixtures. Intentional changes to runtime tools,
+provider codegen or Claude recipes must regenerate and review these expected outputs; never
+refresh them merely to silence a Serena regression. The structural no-Serena equality check stays.
 Rollback is code-only: remove the optional layer gate before removing assets. Existing images keep
 their files; P1 has no server or database state to undo. Never alter a retained verified reference.
 

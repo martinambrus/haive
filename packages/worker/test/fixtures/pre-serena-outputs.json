@@ -1,0 +1,127 @@
+{
+  "source": "origin/main c5e4812d3, captured through the reviewed pre-Serena fixtures",
+  "lsp": [
+    {
+      "servers": [],
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "servers": ["typescript"],
+      "sha256": "bb2d471d7ef8e30a417fd8c38cc10000d744f5752d6d8b1687c230ac9088335f"
+    },
+    {
+      "servers": ["php", "typescript", "python"],
+      "sha256": "c9b42e973a4ede8d015ea7ed5645f5eafbfc60ed4d30b5d79af324e11798ffb2"
+    }
+  ],
+  "composer": [
+    {
+      "name": "claude-code",
+      "servers": [],
+      "sha256": "6d2110008c7d0806ee1f1afd5e7d5d1190f50b98bb8ed8278777dbc58455ddf8",
+      "tag": "haive-sandbox:6d2110008c7d0806"
+    },
+    {
+      "name": "claude-code",
+      "servers": ["typescript"],
+      "sha256": "8d66ef660c540a46b11c08f28f36cda4c1dd0945a2d18798d9482762bb4fd1f4",
+      "tag": "haive-sandbox:8d66ef660c540a46"
+    },
+    {
+      "name": "claude-code",
+      "servers": ["php", "typescript", "python"],
+      "sha256": "58c5a7007e105bc404f2bfd94b38b37eedb8116d85c8bbcbc563b93938fd54ec",
+      "tag": "haive-sandbox:58c5a7007e105bc4"
+    },
+    {
+      "name": "zai",
+      "servers": [],
+      "sha256": "6d2110008c7d0806ee1f1afd5e7d5d1190f50b98bb8ed8278777dbc58455ddf8",
+      "tag": "haive-sandbox:6d2110008c7d0806"
+    },
+    {
+      "name": "zai",
+      "servers": ["typescript"],
+      "sha256": "8d66ef660c540a46b11c08f28f36cda4c1dd0945a2d18798d9482762bb4fd1f4",
+      "tag": "haive-sandbox:8d66ef660c540a46"
+    },
+    {
+      "name": "zai",
+      "servers": ["php", "typescript", "python"],
+      "sha256": "58c5a7007e105bc404f2bfd94b38b37eedb8116d85c8bbcbc563b93938fd54ec",
+      "tag": "haive-sandbox:58c5a7007e105bc4"
+    },
+    {
+      "name": "grok",
+      "servers": [],
+      "sha256": "1c79ad9aadb28a5f14a6ebdd68f73d9d07d1fac2b85c8076d547b4ee93cf980e",
+      "tag": "haive-sandbox:1c79ad9aadb28a5f"
+    },
+    {
+      "name": "grok",
+      "servers": ["typescript"],
+      "sha256": "1c79ad9aadb28a5f14a6ebdd68f73d9d07d1fac2b85c8076d547b4ee93cf980e",
+      "tag": "haive-sandbox:1c79ad9aadb28a5f"
+    },
+    {
+      "name": "grok",
+      "servers": ["php", "typescript", "python"],
+      "sha256": "1c79ad9aadb28a5f14a6ebdd68f73d9d07d1fac2b85c8076d547b4ee93cf980e",
+      "tag": "haive-sandbox:1c79ad9aadb28a5f"
+    },
+    {
+      "name": "ollama",
+      "servers": [],
+      "sha256": "6d2110008c7d0806ee1f1afd5e7d5d1190f50b98bb8ed8278777dbc58455ddf8",
+      "tag": "haive-sandbox:6d2110008c7d0806"
+    },
+    {
+      "name": "ollama",
+      "servers": ["typescript"],
+      "sha256": "8d66ef660c540a46b11c08f28f36cda4c1dd0945a2d18798d9482762bb4fd1f4",
+      "tag": "haive-sandbox:8d66ef660c540a46"
+    },
+    {
+      "name": "ollama",
+      "servers": ["php", "typescript", "python"],
+      "sha256": "58c5a7007e105bc404f2bfd94b38b37eedb8116d85c8bbcbc563b93938fd54ec",
+      "tag": "haive-sandbox:58c5a7007e105bc4"
+    },
+    {
+      "name": "muse",
+      "servers": [],
+      "sha256": "6d2110008c7d0806ee1f1afd5e7d5d1190f50b98bb8ed8278777dbc58455ddf8",
+      "tag": "haive-sandbox:6d2110008c7d0806"
+    },
+    {
+      "name": "muse",
+      "servers": ["typescript"],
+      "sha256": "8d66ef660c540a46b11c08f28f36cda4c1dd0945a2d18798d9482762bb4fd1f4",
+      "tag": "haive-sandbox:8d66ef660c540a46"
+    },
+    {
+      "name": "muse",
+      "servers": ["php", "typescript", "python"],
+      "sha256": "58c5a7007e105bc404f2bfd94b38b37eedb8116d85c8bbcbc563b93938fd54ec",
+      "tag": "haive-sandbox:58c5a7007e105bc4"
+    },
+    {
+      "name": "openrouter",
+      "servers": [],
+      "sha256": "6d2110008c7d0806ee1f1afd5e7d5d1190f50b98bb8ed8278777dbc58455ddf8",
+      "tag": "haive-sandbox:6d2110008c7d0806"
+    },
+    {
+      "name": "openrouter",
+      "servers": ["typescript"],
+      "sha256": "8d66ef660c540a46b11c08f28f36cda4c1dd0945a2d18798d9482762bb4fd1f4",
+      "tag": "haive-sandbox:8d66ef660c540a46"
+    },
+    {
+      "name": "openrouter",
+      "servers": ["php", "typescript", "python"],
+      "sha256": "58c5a7007e105bc404f2bfd94b38b37eedb8116d85c8bbcbc563b93938fd54ec",
+      "tag": "haive-sandbox:58c5a7007e105bc4"
+    }
+  ]
+}
