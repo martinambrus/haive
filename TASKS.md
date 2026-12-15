@@ -1310,12 +1310,6 @@ status: open (VL-P1 landed #1441 2026-12-15) · kind: fnf · found: VL-P1 review
 12. Test gap: nothing pins that a modified (not deleted) unreadable UTF-16 test file stays free of `deleted-test` (`_check-tamper-scan.test.ts` R6 UTF cases); code correct today. P1-added. (fix-6 review)
 13. Test gap: no control that a line-less removed-threshold flag dedups across passes through `boundTamperHistory` (correct today by `flagKey`). P1-added. (fix-6 review)
 
-### T835 · feature · Serena LSP bridge P1: pinned install layer with a baked TypeScript tree
-
-status: open, owner approved 2026-12-15 · kind: feature · plan: `docs/plans/serena-lsp-bridge.md` (P1) · priority: P3
-
-Owner chose the managed TypeScript tree baked into the image, not trusting the task's project. Build P1 as the plan's "P1 pinned install layer" section says: Serena with a hashed Python lock, `typescript-language-server@4.3.3` with `typescript@5.7.3`, fixed image paths, the `typescript` adapter for Serena; the Claude plugin path keeps vtsls. Measure the per-agent RAM (P0: about 400-530 MiB) in the built image.
-
 ### T836 · run · Step benchmark P4: contestant matrix
 
 status: open, owner approved the contestant runs 2026-12-15 · kind: run · plan: `docs/plans/step-benchmark-suite.md` (P4) · priority: P3
@@ -3858,6 +3852,7 @@ All low unless marked.
 
 ## Done
 
+- T835 · Serena LSP bridge P1: pinned install layer · #1452 `d3c27c1e6`, 2026-12-16. Hashed uv venv for serena-agent plus a baked TypeScript tree, added only for LSP repos with a non-Claude MCP-capable CLI; core identity and provider tags unchanged; Alpine/musl skips. Deployed (no image rebuilds). Leftovers: T840. P2 (wiring) not started.
 - T837 · translator `selectable: true` committed · module #42 `a65e327`, 2026-12-16. The description drops "Not yet available for general use"; the display name keeps "(in development)". Deployed; the live clone is clean (the manifest carry is over); the task-types API lists `translator__translate` as available.
 - Translator download-click race (module CI flake since #39) · module #41 `cd90ef4`, 2026-12-16. `ArtifactFiles` set readiness in a passive effect, so a click right after commit was silently cancelled; readiness now runs in a layout effect, with a commit-time control. Deployed.
 - T824 item (1) · grok auto-compact threshold as a percentage · #1451 `65e5053c0`, 2026-12-15. Migration 0261 `cli_providers.auto_compact_percent`, lever `env-percent`, kind-aware API refusal, grok-only form field, final-env recording, badge scaling. Live: throwaway grok row saved 80, refused 0/101/a token value, kept on omit, cleared on null; form shows the field on grok only; row and image removed. Leftovers T838.
