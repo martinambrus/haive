@@ -1158,6 +1158,41 @@ it('C2: detects a manual tree edit after the durable gate-2 decision through the
 });
 
 describe('gate-3 staged credential attention', () => {
+  it('keeps the incomplete row and apply warning when setup supplied no task base', async () => {
+    const repo = await seedRepo();
+    await writeFile(path.join(repo, 'pending.ts'), 'safe\n');
+    const ctx = mkCtx(repo);
+    const detected = await gate3CommitStep.detect!(ctx);
+    expect(detected.credentialBase).toBeNull();
+    expect(detected.credentialScan?.incomplete).toEqual(['task base unavailable']);
+    expect(
+      gate3CommitStep.form!(ctx, detected)!.statusSummary?.find(
+        (row) => row.label === 'Staged credentials',
+      ),
+    ).toMatchObject({ statusLabel: 'INCOMPLETE' });
+    const warning = vi.spyOn(stepWarnings, 'warnStep').mockResolvedValue();
+    try {
+      const out = await gate3CommitStep.apply(ctx, {
+        detected,
+        formValues: { commit: true, commitMessage: 'test: commit with no task base' },
+        iteration: 0,
+        previousIterations: [],
+      });
+      expect(out.committed).toBe(true);
+      expect(out.credentialScan?.incomplete).toEqual(['task base unavailable']);
+      expect(warning.mock.calls.flatMap(([, notes]) => notes)).toContainEqual(
+        expect.stringContaining('Staged credentials: INCOMPLETE.'),
+      );
+      expect(warning.mock.calls.flatMap(([, notes]) => notes)).toContainEqual(
+        expect.stringContaining(
+          'Only staged added lines were scanned; committed task changes may be missing.',
+        ),
+      );
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
   it('scans a committed DAG secret with a clean index using the inventory fork point', async () => {
     const repo = await seedRepo();
     await git(repo, ['branch', 'task-base']);
