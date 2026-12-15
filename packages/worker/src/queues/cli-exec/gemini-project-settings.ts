@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import type { Database } from '@haive/database';
-import { configService, CONFIG_KEYS } from '@haive/shared';
+import { configService, CONFIG_KEYS, RTK_SETTINGS_FILES } from '@haive/shared';
 import { isPathContainmentError } from '@haive/shared/fs-safe';
 import { safeErrorDetails } from '@haive/shared/logger';
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
@@ -11,6 +11,11 @@ import { imageRunsRtkHook } from '../../sandbox/task-auth-volume.js';
 import { prepareGeminiSettings } from '../../sandbox/gemini-settings.js';
 import { probeProjectSettings, type ProjectSettingsRefusal } from './project-settings.js';
 import { log } from './_shared.js';
+
+/** The repository's Gemini project settings file, named once by the RTK template table. */
+const PROJECT_SETTINGS_REL = RTK_SETTINGS_FILES.find(
+  (file) => file.templateId === 'rtk.gemini-settings',
+)!.diskPath;
 
 export const GEMINI_OWNED_SETTINGS_PATH = '/haive/gemini-policy/settings.json';
 export class GeminiProjectSettingsError extends Error {
@@ -61,7 +66,7 @@ export async function protectGeminiProjectSettings(
       taskId,
       repoMount,
       cwd,
-      ['.gemini/settings.json', '.gemini/.env', ...parentEnvPaths],
+      [PROJECT_SETTINGS_REL, '.gemini/.env', ...parentEnvPaths],
       (kind, cause) => new GeminiProjectSettingsError(kind, cause),
     );
     const executionImage = image ?? process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE;
@@ -77,7 +82,7 @@ export async function protectGeminiProjectSettings(
       files: [
         { containerPath: GEMINI_OWNED_SETTINGS_PATH, content, rootOwned: true },
         ...probe.files.map((file) =>
-          file.containerPath === posix.join(cwd, '.gemini/settings.json')
+          file.containerPath === posix.join(cwd, PROJECT_SETTINGS_REL)
             ? { ...file, content: '{}\n' }
             : file,
         ),
