@@ -1250,7 +1250,7 @@ status: open, approved by owner 2026-12-15 ("Build it next") · kind: feature ·
 
 The task page tabs (Steps, Integrations, CLIs, Editor, Terminal, Activity, Attachments; `web/src/app/(app)/tasks/[id]/page.tsx` ~:2265) are fixed in the host; the module web contract offers only pages and dashboard widgets (`web-kit/src/host.ts` ~:29-35). Add a host slot where a module contributes a tab to the task page of its own task types, then a translator tab listing that task's rendered files with Download (the module already serves `GET /m/translator/tasks/:taskId/artifacts` and the verified part downloader). Old tasks show it too, since it reads stored artifacts, not the frozen render form. Two PRs (host, module); plan first.
 
-### T828 · FNF[ECC-P0b1] · Claude project settings protection: leftovers after PR1 (+7)
+### T828 · FNF[ECC-P0b1] · Claude project settings protection: leftovers after PR1 (+8)
 
 status: open (PR #1445 landed 2026-12-15) · kind: fnf · found: ECC P0b PR1 reviews 1-2 (2026-12-15) · priority: P4
 
@@ -1261,6 +1261,7 @@ status: open (PR #1445 landed 2026-12-15) · kind: fnf · found: ECC P0b PR1 rev
 5. The stream header is now written after the toolchain recheck and policy step (later in the live viewer; none for a refused dispatch); the sequential sub-agent spawner passes no header callback, so it records no argv (pre-existing).
 6. Live acceptance open: whether `.mcp.json` server approvals kept in the masked project settings still apply; whether skill/agent/command frontmatter hooks and plugin hooks run on 2.1.332; whether the `//**/` and `./**/` deny spellings are enforced. LIVE 2026-12-15 (ollama Local, model-health dispatch c0626793, repo 6de8a7c9 and cancelled task 5d093ba2 left as traces): protected argv and read-only mask present; repo env redirect inert (run reached the model); SessionStart hook marker absent (CLI emitted no hook events, so this rests on marker absence); repo skill and command loaded. Not shown: the repo agent (model health runs with agent isolation) and the .mcp.json server (managed runs pass --strict-mcp-config, pre-existing); RTK rewrite (no Bash call). Owed: one non-isolated Claude-family dispatch that runs Bash, on a model able to.
 7. The pinned `claude plugin install` rejects `--trust` (only grok sets it, `grok.ts` ~:175): latent for the Claude family. `cli-adapters.md` and the AGENTS.md topic index do not name `claude-project-settings.ts`.
+8. PR2 (Gemini) review D4, low: the RTK carry into the user `~/.gemini/settings.json` only adds (`worker/src/sandbox/gemini-settings.ts` ~:29-45), while the seed already runs `rtk init -g --gemini` when RTK is on (`resolvers.ts` ~:1096-1105), so the two mostly repeat each other and nothing removes the entry when RTK is turned off later. Unverified whether `rtk init --uninstall` strips it. Fix: one writer for the hook and a removal path, with a control.
 
 ### T825 · FNF[VL-P1] · check-tamper observation: leftovers after P1 (+13)
 
