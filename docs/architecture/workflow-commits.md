@@ -255,12 +255,18 @@ agent configuration/hooks/personas/skills, database migration directories and se
 paths (`_gate-attention.ts`). This is informational: neither approval nor commit defaults change.
 Both reuse the House rules change reader (dirty/untracked plus the task fork point), so deleted
 files, rename sources and clean DAG commits count. Agent directories come from the CLI catalog;
-secret paths use `DEFAULT_SECRET_DENY_GLOBS`, including tracked paths and sample files.
+rules files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) at any depth count too. Secret paths use
+the effective commit-context masking policy: default deny globs and carve-outs, repository
+allow rules and deny extensions, even with masking off. Tracked paths count. A failed policy
+lookup keeps the defaults and marks the row INCOMPLETE.
 
-The row groups by category, lists at most 30 category/file entries and counts omissions.
-Paths are capped at 500 characters with an explicit truncation marker, JSON-quoted in safely delimited inline
+The row groups by category, reserves one named entry per matched category before filling its
+30 category/file slots, and counts omissions while naming the affected categories.
+Paths are capped at 500 Unicode code points with an explicit truncation marker, JSON-quoted in safely delimited inline
 code spans, then bounded again when rendering persisted data. A failed inventory shows INCOMPLETE,
 never a clean claim. These locations are display data only; no new evidence enters prompts.
+Bidirectional formatting controls (U+202A–U+202E, U+2066–U+2069) and Unicode line separators
+are visible escapes; truncation never splits a surrogate pair.
 Optional detect fields preserve older payloads; already parked form schemas stay frozen.
 
 ## Staged credential attention
@@ -269,24 +275,40 @@ Before gate 3 parks, `_staged-credentials.ts` scans added lines in a scratch ind
 the real index plus `stageAllArgs` (the same operation apply will run). The scratch helper is
 shared with the gitlink check and preserves assume-unchanged and skip-worktree flags; it never
 writes the real index. Thus unstaged and untracked files that Commit will stage are included.
-Apply scans the actual index again after staging and before committing. Only counts and fixed
+The diff starts at the same frozen fork point passed to the Sensitive paths inventory
+(`resolveDiffBase` / `readChangedFiles`), so already-committed DAG issue changes count too.
+With a clean tree there is no scratch staging: committed task changes are read directly from
+the index, and a known base equal to HEAD skips the scan. An unavailable task base falls back
+to staged-only coverage and states that committed task changes may be missing, even on a clean tree.
+Apply scans the actual index against that frozen base again after staging and before committing;
+older detection without a base retains staged-only behavior. Only counts and fixed
 coverage reasons remain in apply output, since generic recap prompts can receive it. Detailed
-locations and incompleteness are saved as best-effort step warnings. A warning-write failure cannot turn this informational scan into a block.
+locations and incompleteness are saved as best-effort plain-text step warnings, matching the
+existing warning banner. Ordinary warning-write failures cannot block this informational scan;
+TaskCancelledError and StepSupersededError propagate, including through scan/preview catches.
+Scratch indexes and their companion locks are removed after success, Git failure and cancellation.
 
 The fixed **Staged credentials** status row names only file, new-side line and the existing
 scanner's pattern kind. It never keeps patch bytes, error text or any part/hash of a matched
 value. Only added lines count; removed lines and context are not nominated. The scanner already
 exports its pure text rules through `_credential-scan.ts`; onboarding behavior is unchanged.
 Git textconv and external diff drivers are disabled, renames are read as deletion plus addition,
-and literal pathspecs keep repository names from becoming options or patterns. Invalid UTF-8,
-binary content, unreadable patches and exceeded limits produce INCOMPLETE with fixed reasons.
+and literal pathspecs keep repository names from becoming options or patterns. Both diff reads
+pass `--text`. Git numstat may still report `-` under `-diff` / `binary` attributes, so those
+records receive a forced-text patch read too; NUL-containing patches remain incomplete binary input.
+Invalid UTF-8 in a path, hunk header or file marks that file unreadable and scanning continues
+with later files. Unreadable patches and exceeded limits produce INCOMPLETE with fixed reasons;
+timeouts say time limit and output overflow says byte limit (oversized for a per-file patch).
 A clean bounded scan adds no row and makes no exhaustive coverage claim.
 
-Limits (injectable for tests): 500 changed files, 512 KiB per patch, 8 MiB of patches total,
-2 MiB per inventory/index-list read, 100 retained candidates, and 20 seconds for each scan
-including scratch preparation for the preview. Limits and omitted hits are stated in the row.
+Limits (injectable for tests): 500 records that reach a patch read, 512 KiB per patch,
+8 MiB of patches total, 2 MiB per change inventory, 100 retained candidates, and 20 seconds
+for each scan including fork-point resolution and scratch preparation for the preview.
+Index-copy listings retain the gitlink helper's repository-sized 64 MiB budget instead of the
+change-inventory cap; their overflow is disclosed as byte limit. Deletions and mode-only records
+with zero added lines spend no file slot. Limits and omitted hits are stated in the row.
 These are patch-byte limits, so a large single added line can be unavailable. Paths are capped
-at 500 characters and JSON-quoted inside CommonMark code spans whose delimiters are sized to
+at 500 Unicode code points and JSON-quoted inside CommonMark code spans whose delimiters are sized to
 the path. No new location or match data is included in agent prompts. New detect/output keys
 are optional: pre-deploy detection still applies, and already parked forms stay frozen. Edits
 made after the preview can therefore be reported only by the actual-index scan's counts and

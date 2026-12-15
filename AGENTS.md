@@ -226,8 +226,8 @@ in-progress task steps.
 
 The rest of the project's documentation lives under `docs/architecture/`, one file per topic.
 Before changing code in an area below, or answering a question about it, read its file in full:
-most of it records MEASURED decisions that look wrong in isolation. The names after each entry are
-the files and symbols it governs. Put new material in the topic it belongs to, or in a new file
+most records MEASURED decisions that look wrong in isolation. Entries name governed code.
+Put new material in its topic, or in a new file
 listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than that.
 
 ### Step engine
@@ -253,8 +253,8 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 - [Learning reconcile](docs/architecture/learning-reconcile.md): step 11 telemetry event.
 - [Learned step guidance](docs/architecture/step-guidance.md): injection events, held counters,
   11e recurrence. `guidance-events.ts`, `guidance-context.ts`.
-- [Workflow commits](docs/architecture/workflow-commits.md): gate-3 message, excerpts, approval, gitlinks.
-  `10-gate-3-commit`, `_commit-diff.ts`, `_gitlink-registration.ts`.
+- [Workflow commits](docs/architecture/workflow-commits.md): messages, previews, attention, gitlinks.
+  `10-gate-3-commit`, `_commit-diff.ts`, `_gitlink-registration.ts`, `_gate-attention.ts`, `_staged-credentials.ts`.
 
 ### CLI adapters
 

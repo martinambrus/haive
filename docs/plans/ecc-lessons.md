@@ -1,6 +1,6 @@
 # ECC lessons for Haive
 
-> **P0a measured; P0b PR1 and PR2 implemented, live rollout pending** 2026-12-15. Other phases remain findings
+> **P0a measured; P0b PR1/PR2 and P0d/P0e implemented, live rollout pending** 2026-12-16. Other phases remain findings
 > and proposals; this implementation does not approve or file them on the board. The source is github.com/affaan-m/ECC (MIT, v2.2.3, 2026-10-01), a Claude Code plugin pack
 > with 72 agents, 328 skills, hooks and a Rust control-plane alpha (`ecc2/`). Every Haive claim was
 > read on `main` `5ecf3ec0b` on 2026-11-27. Line numbers are hints and drift, so resolve each reference by its symbol.
@@ -539,8 +539,11 @@ task diff touches:
 The flag is an attention marker, not a block. It makes a hook persisted for the next run visible at the gates; it does not prevent committing it.
 
 **P0e. Credential scan of Haive's own commit.** Completed 2026-12-15. Before `10-gate-3-commit` commits, run the
-`_credential-scan.ts` patterns over the staged diff and show hits in the gate's form. Do not block
-silently, and never print the matched value.
+`_credential-scan.ts` patterns over the task fork point through the staged preview, including
+committed DAG issue changes, and show hits in the gate's form. If the task base is unavailable,
+scan staged-only and disclose the missing committed coverage. Do not block silently, and never
+print the matched value. Fix-round controls (2026-12-16) cover per-file isolation, bounds,
+binary attributes, effective secret-path policy and scratch-index cleanup.
 
 ### P1. Review precision (one PR per item)
 
