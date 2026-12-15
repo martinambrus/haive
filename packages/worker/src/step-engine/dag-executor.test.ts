@@ -2920,6 +2920,9 @@ describe('a review-loop agent whose step a Retry reset before its claim', () => 
 });
 
 describe('ingestReviewRun: a fix coder that never answered', () => {
+  afterEach(() => {
+    observeSwitch.enabled = true;
+  });
   beforeEach(() => {
     vi.mocked(beginFixTestCapture).mockClear();
     vi.mocked(finishFixTestCapture).mockReset();
@@ -2985,6 +2988,7 @@ describe('ingestReviewRun: a fix coder that never answered', () => {
     ).not.toHaveBeenCalled();
   });
   it.each([
+    ['P6 off', inv({ rawOutput: null, parsedOutput: null, exitCode: null, startedAt: null })],
     [NEVER_STARTED, inv({ rawOutput: null, parsedOutput: null, exitCode: null, startedAt: null })],
     [
       STARTED_THEN_SUPERSEDED,
@@ -2999,6 +3003,7 @@ describe('ingestReviewRun: a fix coder that never answered', () => {
   ])(
     're-dispatches the coder at the same iteration instead of reviewing unchanged code (%s)',
     async (_label, neverAnswered) => {
+      observeSwitch.enabled = _label !== 'P6 off';
       const { db, inserts, updates } = makeSpawnDb();
       vi.mocked(resolveTaskDispatch).mockImplementationOnce(async () => workingDispatchPlan());
       const ra = {
@@ -4163,6 +4168,18 @@ describe('every DAG ownership check stops a pass whose row a Retry took', () => 
       }
     }
 
+    it('R3 off first DAG coder does not finish capture', async () => {
+      observeSwitch.enabled = false;
+      vi.mocked(finishFixTestCapture).mockClear();
+      try {
+        const { outcome } = await ingestCoder('running');
+        expect('result' in outcome).toBe(true);
+        expect(finishFixTestCapture).not.toHaveBeenCalled();
+      } finally {
+        observeSwitch.enabled = true;
+      }
+    });
+
     it('stops without re-dispatching once the row is gone', async () => {
       const { outcome, issueUpdates } = await ingestCoder('pending');
       expect('error' in outcome && outcome.error).toBeInstanceOf(StepSupersededError);
@@ -4583,6 +4600,17 @@ describe('every DAG ownership check stops a pass whose row a Retry took', () => 
         await rm(integrationDir, { recursive: true, force: true });
       }
     }
+
+    it('R3 off first DAG coder does not begin capture', async () => {
+      observeSwitch.enabled = false;
+      vi.mocked(beginFixTestCapture).mockClear();
+      try {
+        expect((await dispatchLevel(workingDispatchPlan)).enqueued).toHaveLength(1);
+        expect(beginFixTestCapture).not.toHaveBeenCalled();
+      } finally {
+        observeSwitch.enabled = true;
+      }
+    });
 
     it('does not park the step on a barrier no run can release: it fails, naming the refusal', async () => {
       const { h, outcome, enqueued } = await dispatchLevel(() => ({

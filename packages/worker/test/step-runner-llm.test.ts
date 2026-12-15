@@ -1414,6 +1414,27 @@ describe('repair evidence at the dispatch boundary', () => {
       observeSwitch.enabled = true;
     }
   });
+  it.each(['custom-writer', '07-phase-2-implement', '08b-test-management', '07b-phase-4-validate'])(
+    'R3 off singleton finish preserves the P6 site set: %s',
+    async (id) => {
+      observeSwitch.enabled = false;
+      try {
+        const { state, params } = await dispatch(1, id, true);
+        vi.mocked(finishFixTestCapture).mockClear();
+        const invocationId = String(state.cliInvocationRow!.id);
+        Object.assign(state.cliInvocationRow!, {
+          endedAt: new Date(),
+          exitCode: 0,
+          rawOutput: '{}',
+        });
+        expect((await advanceStep(params)).status).toBe('done');
+        if (id === 'custom-writer') expect(finishFixTestCapture).not.toHaveBeenCalled();
+        else expect(finishFixTestCapture).toHaveBeenCalledWith(params.db, invocationId);
+      } finally {
+        observeSwitch.enabled = true;
+      }
+    },
+  );
   it('R2 first author continues after optional capture failure', async () => {
     vi.mocked(beginFixTestCapture).mockRejectedValueOnce(new Error('capture DB unavailable'));
     const { result, enqueue } = await dispatch(0, '08b-test-management');

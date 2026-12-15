@@ -4489,6 +4489,32 @@ describe('08e implementer dispatch and recovery', () => {
       roleKey: 'implementer',
     });
   });
+  it.each(['08e-insights-triage', 'custom-mining'])(
+    'R3 off mining finish preserves the P6 site set: %s',
+    async (id) => {
+      observeSwitch.enabled = false;
+      try {
+        const writer = miningRow(`implementer-${batchId}`, 1, {
+          status: 'done',
+          capabilities: ['file_write'],
+        });
+        const step = {
+          ...insightsTriageStep,
+          metadata: { ...insightsTriageStep.metadata, id },
+          apply: async () => ({}),
+        };
+        expect((await run(makeMockDb(stateFor([writer])), step, [])).status).toBe('done');
+        if (id === 'custom-mining') expect(fixCapture.finishFixTestCapture).not.toHaveBeenCalled();
+        else
+          expect(fixCapture.finishFixTestCapture).toHaveBeenCalledWith(
+            expect.anything(),
+            writer.cliInvocationId,
+          );
+      } finally {
+        observeSwitch.enabled = true;
+      }
+    },
+  );
   it('R2 off mining retains INSIGHT repair capture', async () => {
     observeSwitch.enabled = false;
     try {
