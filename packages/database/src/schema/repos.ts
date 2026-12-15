@@ -318,6 +318,8 @@ export const repositories = pgTable(
     checkoutAsideJobId: text('checkout_aside_job_id'),
     /** Exact repository-relative paths exempt from cross-task file overlap. LAST for parity. */
     claimHotspots: jsonb('claim_hotspots').$type<string[]>().notNull().default([]),
+    /** Installation-local tooling grants; never exported to a repository mirror. LAST for parity. */
+    projectToolingConsent: jsonb('project_tooling_consent'),
   },
   (table) => [
     index('repositories_user_id_idx').on(table.userId),

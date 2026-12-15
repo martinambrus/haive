@@ -350,6 +350,7 @@ repoRoutes.get('/', async (c) => {
       onboardingEnvironment: false,
       // An internal repair token; nothing a client sends or reads.
       remoteRelinkIntent: false,
+      projectToolingConsent: false,
     },
   });
 
@@ -632,6 +633,7 @@ repoRoutes.post('/', requireNewWorkAllowed, async (c) => {
     agentRulesOverride: _rules,
     onboardingTooling: _tooling,
     onboardingEnvironment: _environment,
+    projectToolingConsent: _consent,
     ...rest
   } = repo;
   return c.json(
@@ -912,6 +914,7 @@ repoRoutes.post('/upload/:id/complete', requireNewWorkAllowed, async (c) => {
     agentRulesOverride: _rules,
     onboardingTooling: _tooling,
     onboardingEnvironment: _environment,
+    projectToolingConsent: _consent,
     ...rest
   } = repo;
   return c.json({ repository: rest, session: { id: row.id, status: 'complete' } }, 201);
@@ -955,6 +958,7 @@ repoRoutes.get('/:id', async (c) => {
       onboardingEnvironment: false,
       // An internal repair token; nothing a client sends or reads.
       remoteRelinkIntent: false,
+      projectToolingConsent: false,
     },
   });
   if (!repo) throw new HttpError(404, 'Repository not found');
@@ -1110,6 +1114,7 @@ repoRoutes.patch('/:id/exclusions', async (c) => {
     agentRulesOverride: _rules,
     onboardingTooling: _tooling,
     onboardingEnvironment: _environment,
+    projectToolingConsent: _consent,
     remoteRelinkIntent: _intent,
     ...rest
   } = updated[0]!;

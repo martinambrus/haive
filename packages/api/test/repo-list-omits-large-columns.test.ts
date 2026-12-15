@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 const USER = vi.hoisted(() => '00000000-0000-4000-8000-0000000000a1');
@@ -60,6 +61,7 @@ function setup() {
       rtkChoiceRecorded: true,
     },
     agentRulesOverride: `${RULES_MARKER}\n`,
+    projectToolingConsent: { marker: randomBytes(16).toString('hex') },
   });
   const fetched: Record<string, unknown>[] = [];
   h.db = {
@@ -198,3 +200,13 @@ describe('reading one repository', () => {
     });
   });
 });
+
+for (const path of ['/', `/${REPO}`])
+  it(`omits installation-local tooling consent from ${path}`, async () => {
+    const { fake, fetched } = setup();
+    expect(fake.rows(schema.repositories)[0]!.projectToolingConsent).not.toBeNull();
+    const res = await app.request(path);
+    expect(res.status).toBe(200);
+    expect(await res.text()).not.toContain('projectToolingConsent');
+    expect(fetched[0]).not.toHaveProperty('projectToolingConsent');
+  });

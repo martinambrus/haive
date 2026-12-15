@@ -7,6 +7,10 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./project-tooling": {
+      "types": "./dist/tooling/project-tooling.d.ts",
+      "import": "./dist/tooling/project-tooling.js"
+    },
     "./auto-compact": {
       "types": "./dist/cli-providers/auto-compact.d.ts",
       "import": "./dist/cli-providers/auto-compact.js"
