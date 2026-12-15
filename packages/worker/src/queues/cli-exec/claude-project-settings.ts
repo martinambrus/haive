@@ -2,7 +2,7 @@ import { posix } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { configService, CONFIG_KEYS, buildClaudeSettingsJson } from '@haive/shared';
-import { lstatNoFollow } from '@haive/shared/fs-safe';
+import { isPathContainmentError, lstatNoFollow } from '@haive/shared/fs-safe';
 import type { DockerVolumeMount } from '../../sandbox/docker-runner.js';
 import type { SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
 import { splitRepoSubpath, workspaceAnchor } from '../../repo/worktree-paths.js';
@@ -11,15 +11,25 @@ import {
   WORKER_REPO_STORAGE_ROOT,
 } from '../../repo/worktree-git-boundary.js';
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
+import { safeErrorDetails } from '@haive/shared/logger';
+import { log } from './_shared.js';
 
 /** Outside both the repository and auth mounts. SandboxExtraFile mounts it read-only. */
 export const CLAUDE_OWNED_SETTINGS_PATH = '/haive/claude-policy/settings.json';
 
 export class ClaudeProjectSettingsError extends Error {
   readonly code = 'CLAUDE_PROJECT_SETTINGS_FAILED';
-  constructor() {
+  constructor(
+    readonly kind:
+      'link' | 'outside mount' | 'lookup failure' | 'non-regular settings entry' = 'lookup failure',
+    cause?: unknown,
+  ) {
     super(
-      'Claude project settings protection could not be applied. Check the workspace and settings paths, then Retry.',
+      `Claude project settings protection refused dispatch: ${kind}. Repair the workspace and Retry, ` +
+        'or ask an administrator to disable "Claude project settings protection" ' +
+        '(CLAUDE_PROJECT_SETTINGS_PROTECTION) to run without this protection.',
+      // Preserve class/code, never a path, query parameter or credential from the cause's text.
+      cause === undefined ? undefined : { cause: safeErrorDetails(cause) },
     );
     this.name = 'ClaudeProjectSettingsError';
   }
@@ -74,7 +84,7 @@ export async function protectClaudeProjectSettings(
     const target = posix.normalize(repoMount.target);
     const cwdRel = posix.relative(target, cwd);
     if (!posix.isAbsolute(cwd) || cwdRel === '..' || cwdRel.startsWith('../'))
-      throw new ClaudeProjectSettingsError();
+      throw new ClaudeProjectSettingsError('outside mount');
     const workerRoot = task.repositoryId
       ? resolveInvocationWorkerRoot({
           repoMountSubpath: repoMount.subpath,
@@ -91,12 +101,21 @@ export async function protectClaudeProjectSettings(
         })();
     // A missing root is not evidence that the mounted repository has no settings.
     const rootEntry = await lstatNoFollow(root.anchor, root.rel, { strict: true });
-    if (rootEntry?.kind !== 'directory') throw new ClaudeProjectSettingsError();
+    if (rootEntry?.kind !== 'directory')
+      throw new ClaudeProjectSettingsError(
+        'lookup failure',
+        Object.assign(new Error('Repository root unavailable'), {
+          code: rootEntry ? 'ENOTDIR' : 'ENOENT',
+        }),
+      );
     const rel = posix.join(root.rel, cwdRel, '.claude/settings.json');
     // Strict: only ENOENT/ENOTDIR are absence. A linked parent throws; a linked
     // leaf is returned as such. Neither may be treated as an absent settings file.
     const entry = await lstatNoFollow(root.anchor, rel, { strict: true });
-    if (entry && entry.kind !== 'file') throw new ClaudeProjectSettingsError();
+    if (entry && entry.kind !== 'file')
+      throw new ClaudeProjectSettingsError(
+        entry.kind === 'symlink' ? 'link' : 'non-regular settings entry',
+      );
     // These are the file-writing native tools listed by 2.1.332, plus legacy MultiEdit.
     // Path-scoped denies in --disallowedTools are not enforced in bypass mode; file denies are.
     const deny = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].flatMap((tool) =>
@@ -133,8 +152,18 @@ export async function protectClaudeProjectSettings(
           : []),
       ],
     };
-  } catch {
-    // Path-free, stable diagnosis: arbitrary filesystem/DB errors may contain secrets.
-    throw new ClaudeProjectSettingsError();
+  } catch (cause) {
+    const error =
+      cause instanceof ClaudeProjectSettingsError
+        ? cause
+        : new ClaudeProjectSettingsError(
+            isPathContainmentError(cause, 'link') ? 'link' : 'lookup failure',
+            cause,
+          );
+    log.warn(
+      { taskId, kind: error.kind, cause: error.cause },
+      'Claude project settings protection refused dispatch',
+    );
+    throw error;
   }
 }

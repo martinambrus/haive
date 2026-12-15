@@ -20,6 +20,20 @@ vi.hoisted(() => {
   process.env.HOST_REPO_ROOT = '/tmp';
 });
 
+const faults = vi.hoisted(() => ({ error: null as Error | null }));
+vi.mock('@haive/shared/fs-safe', async (original) => {
+  const real = await original<typeof import('@haive/shared/fs-safe')>();
+  return {
+    ...real,
+    lstatNoFollow: (...args: Parameters<typeof real.lstatNoFollow>) => {
+      if (faults.error) throw faults.error;
+      return real.lstatNoFollow(...args);
+    },
+  };
+});
+vi.mock('./_shared.js', () => ({ log: { warn: vi.fn() } }));
+import { log } from './_shared.js';
+
 let root: string;
 const db = {
   query: {
@@ -48,6 +62,7 @@ const protect = (args = ['-p', 'hello'], family = true, cwd = '/haive/workdir') 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'haive-claude-settings-'));
   enabled = true;
+  faults.error = null;
   vi.clearAllMocks();
   vi.spyOn(configService, 'getBoolean').mockImplementation(async (key, fallback) =>
     key === CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION ? enabled : (fallback ?? false),
@@ -194,4 +209,46 @@ it('masks read-only local-path repositories through the worker host-fs view', as
 it('refuses an invisible repository root instead of treating its settings as absent', async () => {
   await rm(root, { recursive: true });
   await expect(protect()).rejects.toMatchObject({ name: 'ClaudeProjectSettingsError' });
+});
+
+it.each(['file-link', 'directory-link', 'outside mount', 'lookup failure'])(
+  'reports %s once with a path-free cause and the admin switch',
+  async (kind) => {
+    if (kind === 'file-link') {
+      await mkdir(join(root, '.claude'));
+      await symlink('/private/marker', join(root, '.claude/settings.json'));
+    } else if (kind === 'directory-link') await symlink('/private/marker', join(root, '.claude'));
+    else if (kind === 'lookup failure')
+      faults.error = Object.assign(new TypeError('/private/marker'), { code: 'EACCES' });
+    const error = await protect(
+      undefined,
+      true,
+      kind === 'outside mount' ? '/outside' : undefined,
+    ).catch((e) => e);
+    expect(error).toMatchObject({
+      name: 'ClaudeProjectSettingsError',
+      kind: kind.endsWith('-link') ? 'link' : kind,
+    });
+    expect(error.message).toContain(kind.endsWith('-link') ? 'link' : kind);
+    expect(error.message).toContain('Claude project settings protection');
+    expect(error.message).toContain('CLAUDE_PROJECT_SETTINGS_PROTECTION');
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(vi.mocked(log.warn).mock.calls)).not.toContain('/private/marker');
+    if (kind === 'lookup failure')
+      expect(error.cause).toEqual({ name: 'TypeError', code: 'EACCES' });
+    if (kind === 'directory-link')
+      expect(error.cause).toEqual({ name: 'PathContainmentError', code: 'EPATHCONTAINMENT' });
+  },
+);
+it('retains the driver cause code without bound query values', async () => {
+  db.query.tasks.findFirst.mockRejectedValue(
+    Object.assign(new Error('bound /private/marker'), {
+      params: ['secret'],
+      cause: Object.assign(new Error('driver secret'), { code: '08006' }),
+    }),
+  );
+  const error = await protect().catch((e) => e);
+  expect(error.cause).toEqual({ name: 'Error', code: '08006' });
+  expect(log.warn).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(vi.mocked(log.warn).mock.calls)).not.toMatch(/secret|private/);
 });
