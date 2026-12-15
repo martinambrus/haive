@@ -263,6 +263,8 @@ function AdminPageInner() {
   const [savingFair, setSavingFair] = useState(false);
   const [claudeSettingsProtected, setClaudeSettingsProtected] = useState<boolean | null>(null);
   const [savingClaudeSettings, setSavingClaudeSettings] = useState(false);
+  const [geminiSettingsProtected, setGeminiSettingsProtected] = useState<boolean | null>(null);
+  const [savingGeminiSettings, setSavingGeminiSettings] = useState(false);
   const [modelIdentityStrict, setModelIdentityStrict] = useState<boolean | null>(null);
   const [savingModelIdentityStrict, setSavingModelIdentityStrict] = useState(false);
   const [promptCaching1hEnabled, setPromptCaching1hEnabled] = useState<boolean | null>(null);
@@ -345,6 +347,7 @@ function AdminPageInner() {
         ddevControlData,
         fairData,
         claudeSettingsProtectionData,
+        geminiSettingsProtectionData,
         modelIdentityStrictData,
         perTaskData,
         attachmentData,
@@ -394,6 +397,7 @@ function AdminPageInner() {
         api.get<{ enabled: boolean }>('/admin/config/ddev-control'),
         api.get<{ enabled: boolean }>('/admin/config/fair-scheduling'),
         api.get<{ enabled: boolean }>('/admin/config/claude-project-settings-protection'),
+        api.get<{ enabled: boolean }>('/admin/config/gemini-project-settings-protection'),
         api.get<{ enabled: boolean }>('/admin/config/model-identity-strict'),
         api.get<{ maxAgentsPerTask: number }>('/admin/config/max-agents-per-task'),
         api.get<{ maxBytes: number }>('/admin/config/attachment-max-bytes'),
@@ -458,6 +462,7 @@ function AdminPageInner() {
       setDdevControlEnabled(ddevControlData.enabled);
       setFairEnabled(fairData.enabled);
       setClaudeSettingsProtected(claudeSettingsProtectionData.enabled);
+      setGeminiSettingsProtected(geminiSettingsProtectionData.enabled);
       setModelIdentityStrict(modelIdentityStrictData.enabled);
       setPromptCaching1hEnabled(promptCaching1hData.enabled);
       setPricing(pricingData);
@@ -1276,6 +1281,22 @@ function AdminPageInner() {
       setError((err as Error).message ?? 'Failed to update Claude project settings protection');
     } finally {
       setSavingClaudeSettings(false);
+    }
+  }
+
+  async function setGeminiSettingsProtectionSwitch(next: boolean) {
+    setSavingGeminiSettings(true);
+    try {
+      const result = await api.put<{ enabled: boolean }>(
+        '/admin/config/gemini-project-settings-protection',
+        { enabled: next },
+      );
+      setGeminiSettingsProtected(result.enabled);
+      setError(null);
+    } catch (err) {
+      setError((err as Error).message ?? 'Failed to update Gemini project settings protection');
+    } finally {
+      setSavingGeminiSettings(false);
     }
   }
 
@@ -3027,7 +3048,7 @@ function AdminPageInner() {
       {tab === 'execution' && claudeSettingsProtected !== null && (
         <Card>
           <CardHeader>
-            <CardTitle>Claude project settings protection</CardTitle>
+            <CardTitle>CLI project settings protection</CardTitle>
             <CardDescription>
               Enabled by default. Managed Claude-family calls ignore the current directory’s
               .claude/settings.json and .claude/settings.local.json hooks, environment variables and
@@ -3047,9 +3068,32 @@ function AdminPageInner() {
               onChange={(e) => void setClaudeSettingsProtectionSwitch(e.target.checked)}
               className="h-4 w-4"
             />
-            {claudeSettingsProtected ? 'Enabled' : 'Disabled'}
+            Claude project settings protection: {claudeSettingsProtected ? 'Enabled' : 'Disabled'}
             {savingClaudeSettings && <span className="text-xs text-neutral-500">saving…</span>}
           </label>
+          {geminiSettingsProtected !== null && (
+            <div className="mt-4 space-y-2">
+              <label className="flex items-center gap-2 text-sm text-neutral-200">
+                <input
+                  type="checkbox"
+                  checked={geminiSettingsProtected}
+                  disabled={savingGeminiSettings}
+                  onChange={(e) => void setGeminiSettingsProtectionSwitch(e.target.checked)}
+                  className="h-4 w-4"
+                />
+                Gemini project settings protection:{' '}
+                {geminiSettingsProtected ? 'Enabled' : 'Disabled'}
+                {savingGeminiSettings && <span className="text-xs text-neutral-500">saving…</span>}
+              </label>
+              <CardDescription>
+                Enabled by default. Managed Gemini calls ignore the current directory’s
+                .gemini/settings.json and .gemini/.env and skip local .env loading. Haive keeps its
+                RTK hook in user settings. Repository context, skills and commands remain available;
+                agents follow the image’s settings. Turning this off restores previous settings and
+                dotenv loading. Interactive terminals are outside this protection.
+              </CardDescription>
+            </div>
+          )}
         </Card>
       )}
 

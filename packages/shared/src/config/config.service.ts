@@ -168,6 +168,7 @@ export const CONFIG_KEYS = {
   // masking for every repo without per-repo edits or a redeploy.
   SECRET_MASK_ENABLED: 'config:sandbox:secretMaskEnabled',
   CLAUDE_PROJECT_SETTINGS_PROTECTION: 'config:sandbox:claudeProjectSettingsProtection',
+  GEMINI_PROJECT_SETTINGS_PROTECTION: 'config:sandbox:geminiProjectSettingsProtection',
   // Global kill-switch for per-call agent isolation (an invocation that neither writes files
   // nor names an agent path is given empty agent directories, and the persona it needs is
   // pasted into its prompt instead). Default true; 'false' restores the previous behaviour
@@ -705,6 +706,7 @@ const DEFAULT_CONFIG: Record<string, string> = {
   [CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED]: 'true',
   [CONFIG_KEYS.SECRET_MASK_ENABLED]: 'true',
   [CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION]: 'true',
+  [CONFIG_KEYS.GEMINI_PROJECT_SETTINGS_PROTECTION]: 'true',
   [CONFIG_KEYS.AGENT_ISOLATION_ENABLED]: 'true',
   [CONFIG_KEYS.AGENT_RULES_INJECTION_ENABLED]: 'true',
   [CONFIG_KEYS.TEST_BROWSER_PROVISION_ENABLED]: 'true',

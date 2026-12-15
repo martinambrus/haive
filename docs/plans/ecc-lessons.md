@@ -1,6 +1,6 @@
 # ECC lessons for Haive
 
-> **P0a measured; P0b PR1 implemented, live acceptance pending** 2026-12-15. Other phases remain findings
+> **P0a measured; P0b PR1 and PR2 implemented, live rollout pending** 2026-12-15. Other phases remain findings
 > and proposals; this implementation does not approve or file them on the board. The source is github.com/affaan-m/ECC (MIT, v2.2.3, 2026-10-01), a Claude Code plugin pack
 > with 72 agents, 328 skills, hooks and a Rust control-plane alpha (`ecc2/`). Every Haive claim was
 > read on `main` `5ecf3ec0b` on 2026-11-27. Line numbers are hints and drift, so resolve each reference by its symbol.
@@ -385,7 +385,7 @@ Record for each CLI whether the hook ran, whether the `env` reached the CLI's ow
 Also confirm that the pinned Claude CLI supports `--setting-sources` and `--settings <file>`, and how they interact with `-p`. The results decide P0b's shape and are written into F1.
 
 **P0b. Neutralise project CLI settings by default.** PR1 implements the Claude-family
-measured design below. PR2 owns Gemini's project settings and dotenv inputs. PR3 owns the
+measured design below. PR2 implements Gemini's project settings and dotenv protection (offline 0.73.0 acceptance passed; live rollout pending). PR3 owns the
 repository tooling opt-in: explicit consent over a fingerprint of hooks, env and permissions,
 with changed configuration asking again. No opt-in ships in PR1.
 
@@ -416,6 +416,25 @@ Bash can still write an absent file in the same run, which gives it nothing beyo
 Task terminals/reused shells are interactive and user-driven, with creation-time mounts, and
 are outside PR1. See [settings protection](../architecture/sandbox-masking.md#claude-family-project-settings-ecc-p0b-pr1)
 for managed spawn coverage and the file-writing seats without Bash.
+
+**PR2 Gemini (implemented 2026-12-15).** Managed repository-mounted spawns mask existing
+cwd `.gemini/settings.json` with inert JSON and existing `.gemini/.env` from cwd through the
+mount root with zero bytes. A root-owned read-only system-settings merge sets
+`advanced.ignoreLocalEnv=true`, preserving image/user policy and Haive's agent/update/skill
+settings. The existing user auth selector, MCP map and hooks survive; RTK's generated BeforeTool
+hook is carried there only with repository RTK enabled and an image confirmed to run it.
+`CONFIG_KEYS.GEMINI_PROJECT_SETTINGS_PROTECTION` defaults on and has validated, audited admin
+GET/PUT plus a toggle beside Claude's. Off restores previous argv/env/mounts byte for byte.
+
+Offline container evidence with exactly Gemini 0.73.0 confirms project hooks and both dotenv
+endpoints are inert, user hooks still execute, and root-cwd context/skills/commands survive.
+Two refinements correct/extend the earlier brief: zero-byte JSON **exits 52**, so the settings
+mask is `{}\n`; and `.gemini/.env` walks parent directories, so nested calls mask ancestors
+through the mount root. Generic `.env` is skipped by the system switch. Agents follow the
+existing image policy (disabled); a separate enabled/acknowledged-agent comparison confirms
+the agent listing survives the mask too. Stat-then-bind races, missing-file same-run writes, terminals,
+other executable repository inputs and other vendor versions remain outside these acceptance
+claims. See [PR2 policy and evidence](../architecture/sandbox-masking.md#gemini-project-settings-and-dotenv-ecc-p0b-pr2).
 
 **Rollback:** turn off `CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION` in the admin
 Execution card (validated admin GET/PUT). New dispatches regain the previous args and mounts

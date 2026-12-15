@@ -199,6 +199,20 @@ from later actions within the same displayed segment. Timing metadata is capped
 at 8,192 fragments per invocation; dropping old offsets leaves the display text
 intact. Older transcripts lack this metadata and remain valid.
 
+## Gemini project settings protection
+
+Managed repository-mounted Gemini spawns apply `GEMINI_PROJECT_SETTINGS_PROTECTION` at the
+last sandbox spawn, including custom executables and every sequential sub-agent process.
+The cwd's existing project settings become inert JSON; existing `.gemini/.env` files from cwd
+through the mount root become empty. A root-owned, read-only system-settings merge sets
+`advanced.ignoreLocalEnv=true` while preserving Haive's existing agent, update and skill policy.
+RTK's generated hook is carried into user settings only when the repository and execution image
+permit it; auth and MCP keys stay intact. The global default-on switch has an audited admin
+GET/PUT and shares Claude's Execution card. Off preserves prior argv, env and mounts exactly.
+Repository-free auth/version probes are unchanged. See
+[Gemini masks and measured limits](sandbox-masking.md#gemini-project-settings-and-dotenv-ecc-p0b-pr2),
+including why Gemini 0.73.0 requires `{}` rather than zero bytes for the project JSON mask.
+
 ## Incremental request transports
 
 Claude Code message threads and Codex Responses WebSockets reduce request latency and upload

@@ -2035,6 +2035,25 @@ adminRoutes.put('/config/claude-project-settings-protection', async (c) => {
   return c.json({ enabled });
 });
 
+const geminiProjectSettingsProtectionSchema = z.object({ enabled: z.boolean() });
+
+adminRoutes.get('/config/gemini-project-settings-protection', async (c) => {
+  const enabled = await configService.getBoolean(
+    CONFIG_KEYS.GEMINI_PROJECT_SETTINGS_PROTECTION,
+    true,
+  );
+  return c.json({ enabled });
+});
+
+adminRoutes.put('/config/gemini-project-settings-protection', async (c) => {
+  const { enabled } = geminiProjectSettingsProtectionSchema.parse(await c.req.json());
+  await saveConfig(c.get('userId'), 'gemini-project-settings-protection', {
+    enabled: [CONFIG_KEYS.GEMINI_PROJECT_SETTINGS_PROTECTION, enabled, true],
+  });
+  log.info({ enabled }, 'Gemini project settings protection updated');
+  return c.json({ enabled });
+});
+
 const modelIdentityStrictSchema = z.object({ enabled: z.boolean() });
 
 // Strict model identity. The 00-model-health canary always RECORDS which model actually

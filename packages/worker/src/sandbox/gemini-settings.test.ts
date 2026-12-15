@@ -1,0 +1,145 @@
+import { runInNewContext } from 'node:vm';
+import { posix } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import {
+  GEMINI_SETTINGS_PREPARE_SCRIPT,
+  withGeminiSettingsLock,
+  buildGeminiSettingsPrepareScript,
+  GEMINI_SETTINGS_READ_LIMIT,
+} from './gemini-settings.js';
+
+function prepare({
+  rtk = false,
+  selected,
+  uid = 0,
+  mode = 0o644,
+  system = {},
+  user = {},
+}: {
+  rtk?: boolean;
+  selected?: string;
+  uid?: number;
+  mode?: number;
+  system?: unknown;
+  user?: unknown;
+} = {}) {
+  const files = new Map([
+    [selected ?? '/etc/gemini-cli/settings.json', JSON.stringify(system)],
+    ['/home/node/.gemini/settings.json', JSON.stringify(user)],
+  ]);
+  const output = vi.fn();
+  const setuid = vi.fn();
+  const fs = {
+    lstatSync: (file: string) => {
+      if (!files.has(file)) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return { isFile: () => true, uid, mode, size: files.get(file)!.length };
+    },
+    readFileSync: (file: string) => files.get(file),
+    writeFileSync: (file: string, value: string) => {
+      expect(setuid).toHaveBeenCalledWith(1000);
+      files.set(file, value);
+    },
+    renameSync: (from: string, to: string) => {
+      files.set(to, files.get(from)!);
+      files.delete(from);
+    },
+    rmSync: (file: string) => files.delete(file),
+  };
+  runInNewContext(GEMINI_SETTINGS_PREPARE_SCRIPT, {
+    require: (name: string) =>
+      name === 'node:fs' ? fs : name === 'node:path' ? posix : { randomUUID: () => 'test' },
+    process: {
+      env: {
+        HOME: '/home/node',
+        HAIVE_GEMINI_RTK: String(rtk),
+        GEMINI_CLI_SYSTEM_SETTINGS_PATH: selected,
+      },
+      setgid: vi.fn(),
+      setuid,
+      stdout: { write: output },
+    },
+  });
+  return {
+    system: JSON.parse(output.mock.calls[0]![0]),
+    user: JSON.parse(files.get('/home/node/.gemini/settings.json')!),
+  };
+}
+it('merges Haive image policy and every unrelated system key, overriding only ignoreLocalEnv', () => {
+  const system = {
+    experimental: { enableAgents: false },
+    skills: { disabled: ['skill-creator'] },
+    general: { enableAutoUpdate: false },
+    advanced: { ignoreLocalEnv: false, other: 2 },
+  };
+  expect(prepare({ system }).system).toEqual({
+    ...system,
+    advanced: { other: 2, ignoreLocalEnv: true },
+  });
+});
+it('reads the selected system settings path', () => {
+  expect(
+    prepare({ selected: '/custom/system.json', system: { selected: true } }).system.selected,
+  ).toBe(true);
+});
+it.each([{ uid: 1000 }, { mode: 0o666 }, { system: [] }, { system: { advanced: false } }])(
+  'refuses invalid system input %j',
+  (input) => {
+    expect(() => prepare(input)).toThrow();
+  },
+);
+it('carries only the generated RTK hook, preserves auth, MCP and existing hooks, and is idempotent', () => {
+  const user = {
+    security: { auth: { selectedType: 'gemini-api-key' } },
+    mcpServers: { trusted: { command: 'server' } },
+    theme: 'Dark',
+    hooks: { BeforeTool: [{ matcher: 'read_file', hooks: [{ command: 'user-hook' }] }] },
+  };
+  const result = prepare({ rtk: true, user });
+  expect(result.user.security).toEqual(user.security);
+  expect(result.user.mcpServers).toEqual(user.mcpServers);
+  expect(result.user.theme).toBe(user.theme);
+  expect(result.user.hooks.BeforeTool[0]).toEqual(user.hooks.BeforeTool[0]);
+  expect(result.user.hooks.BeforeTool).toHaveLength(2);
+  expect(result.user.hooks.BeforeTool[1]).toEqual({
+    matcher: 'run_shell_command',
+    hooks: [{ type: 'command', command: 'rtk hook gemini' }],
+  });
+  expect(prepare({ rtk: true, user: result.user }).user).toEqual(result.user);
+  expect(prepare({ user }).user).toEqual(user);
+});
+
+it('serializes user-setting writers for the same volume and releases after a failure', async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const order: string[] = [];
+  const first = withGeminiSettingsLock('same-volume', async () => {
+    order.push('first');
+    await held;
+    throw new Error('failed');
+  }).catch(() => undefined);
+  const second = withGeminiSettingsLock('same-volume', async () => {
+    order.push('second');
+  });
+  await withGeminiSettingsLock('other-volume', async () => {
+    order.push('other');
+  });
+  expect(order).toEqual(['first', 'other']);
+  release();
+  await Promise.all([first, second]);
+  expect(order).toEqual(['first', 'other', 'second']);
+});
+
+it('bounds settings reads before parsing with an injectable limit', () => {
+  expect(GEMINI_SETTINGS_READ_LIMIT).toBe(1_048_576);
+  expect(() =>
+    runInNewContext(buildGeminiSettingsPrepareScript(4), {
+      require: (name: string) =>
+        name === 'node:fs'
+          ? { lstatSync: () => ({ isFile: () => true, uid: 0, mode: 0o644, size: 5 }) }
+          : posix,
+      process: { env: {} },
+    }),
+  ).toThrow('Invalid settings file');
+});

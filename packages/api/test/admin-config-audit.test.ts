@@ -362,6 +362,7 @@ const ROUTES: Route[] = [
   flag('global-pause', false, 'paused'),
   flag('model-identity-strict', false),
   flag('claude-project-settings-protection', true),
+  flag('gemini-project-settings-protection', true),
   flag('fair-scheduling', true),
   {
     name: 'max-agents-per-task',
@@ -478,7 +479,7 @@ describe('every PUT /admin/config route', () => {
       .map((route) => route.path.slice('/config/'.length))
       .sort();
     expect(registered).toEqual(ROUTES.map((route) => route.name).sort());
-    expect(ROUTES).toHaveLength(43);
+    expect(ROUTES).toHaveLength(44);
   });
 
   it('does not save the Ollama allowlist when its required audit row fails', async () => {

@@ -1,3 +1,4 @@
+import { protectGeminiProjectSettings } from './gemini-project-settings.js';
 import { isClaudeFamilySpec, protectClaudeProjectSettings } from './claude-project-settings.js';
 import { withAutoCompactWindow } from '../../cli-adapters/auto-compact-usage.js';
 import { recheckInvocationToolchain } from './toolchain-audit.js';
@@ -1742,8 +1743,17 @@ export function createSandboxSpawner(
       mcpExtraArgs.length > 0 ? [...spec.args, ...mcpExtraArgs] : spec.args,
       executionImage,
     );
+    const geminiPolicy = await protectGeminiProjectSettings(
+      getDb,
+      taskId,
+      repoMount,
+      sandboxWorkdir,
+      spec,
+      executionImage,
+      authMounts,
+    );
     const finalArgs = policy.args;
-    await onPreparedSpec?.({ ...spec, args: finalArgs });
+    await onPreparedSpec?.({ ...spec, args: finalArgs, env: geminiPolicy.env });
     const forward = appReach?.loopbackForward
       ? loopbackForwardSetup(appReach.loopbackForward)
       : null;
@@ -1770,7 +1780,7 @@ export function createSandboxSpawner(
         planSnapshot: spec.planSnapshot,
         args: finalArgs,
         // appReach's CA vars go BEFORE spec.env so a provider that sets its own bundle wins.
-        env: { ...NPM_CACHE_ENV, ...(appReach?.env ?? {}), ...spec.env },
+        env: { ...NPM_CACHE_ENV, ...(appReach?.env ?? {}), ...geminiPolicy.env },
         wrapperContent: wrapperContent ?? undefined,
         prelude: NPM_CACHE_SEED_PRELUDE + (forward ? forward.prefix : ''),
         // The adapter's config files and a prompt too large for argv (both grok), and
@@ -1781,6 +1791,7 @@ export function createSandboxSpawner(
         extraFiles: (() => {
           const all = [
             ...policy.files,
+            ...geminiPolicy.files,
             ...extraFiles,
             ...(forward ? [forward.file] : []),
             ...(spec.configFiles ?? []),

@@ -1,0 +1,100 @@
+import { posix } from 'node:path';
+import type { Database } from '@haive/database';
+import { configService, CONFIG_KEYS } from '@haive/shared';
+import { isPathContainmentError } from '@haive/shared/fs-safe';
+import { safeErrorDetails } from '@haive/shared/logger';
+import type { CliCommandSpec } from '../../cli-adapters/types.js';
+import type { DockerVolumeMount } from '../../sandbox/docker-runner.js';
+import type { SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
+import { SANDBOX_CORE_IMAGE } from '../../sandbox/image-composer.js';
+import { imageRunsRtkHook } from '../../sandbox/task-auth-volume.js';
+import { prepareGeminiSettings } from '../../sandbox/gemini-settings.js';
+import { probeProjectSettings, type ProjectSettingsRefusal } from './project-settings.js';
+import { log } from './_shared.js';
+
+export const GEMINI_OWNED_SETTINGS_PATH = '/haive/gemini-policy/settings.json';
+export class GeminiProjectSettingsError extends Error {
+  readonly code = 'GEMINI_PROJECT_SETTINGS_FAILED';
+  constructor(
+    readonly kind: ProjectSettingsRefusal = 'lookup failure',
+    cause?: unknown,
+  ) {
+    super(
+      `Gemini project settings protection refused dispatch: ${kind}. Repair the workspace and Retry, ` +
+        'or ask an administrator to disable "Gemini project settings protection" ' +
+        '(GEMINI_PROJECT_SETTINGS_PROTECTION) to run without this protection.',
+      cause === undefined ? undefined : { cause: safeErrorDetails(cause) },
+    );
+    this.name = 'GeminiProjectSettingsError';
+  }
+}
+
+export async function protectGeminiProjectSettings(
+  database: () => Database,
+  taskId: string | null,
+  repoMount: DockerVolumeMount | null,
+  cwd: string,
+  spec: CliCommandSpec,
+  image: string | null,
+  authMounts: DockerVolumeMount[],
+): Promise<{ env: Record<string, string>; files: SandboxExtraFile[] }> {
+  const unchanged = { env: spec.env, files: [] };
+  if (
+    !repoMount ||
+    !(
+      spec.geminiFamily === true ||
+      spec.outputFormat === 'gemini-json' ||
+      posix.basename(spec.command) === 'gemini'
+    )
+  )
+    return unchanged;
+  try {
+    if (!(await configService.getBoolean(CONFIG_KEYS.GEMINI_PROJECT_SETTINGS_PROTECTION, true)))
+      return unchanged;
+    const parentEnvPaths = posix
+      .relative(posix.normalize(repoMount.target), cwd)
+      .split('/')
+      .filter(Boolean)
+      .map((_, index) => posix.join('../'.repeat(index + 1), '.gemini/.env'));
+    const probe = await probeProjectSettings(
+      database,
+      taskId,
+      repoMount,
+      cwd,
+      ['.gemini/settings.json', '.gemini/.env', ...parentEnvPaths],
+      (kind, cause) => new GeminiProjectSettingsError(kind, cause),
+    );
+    const executionImage = image ?? process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE;
+    const rtk = probe.rtkEnabled && (await imageRunsRtkHook(executionImage, 'gemini'));
+    const content = await prepareGeminiSettings(
+      executionImage,
+      spec.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH,
+      authMounts,
+      rtk,
+    );
+    return {
+      env: { ...spec.env, GEMINI_CLI_SYSTEM_SETTINGS_PATH: GEMINI_OWNED_SETTINGS_PATH },
+      files: [
+        { containerPath: GEMINI_OWNED_SETTINGS_PATH, content, rootOwned: true },
+        ...probe.files.map((file) =>
+          file.containerPath === posix.join(cwd, '.gemini/settings.json')
+            ? { ...file, content: '{}\n' }
+            : file,
+        ),
+      ],
+    };
+  } catch (cause) {
+    const error =
+      cause instanceof GeminiProjectSettingsError
+        ? cause
+        : new GeminiProjectSettingsError(
+            isPathContainmentError(cause, 'link') ? 'link' : 'lookup failure',
+            cause,
+          );
+    log.warn(
+      { taskId, kind: error.kind, cause: error.cause },
+      'Gemini project settings protection refused dispatch',
+    );
+    throw error;
+  }
+}

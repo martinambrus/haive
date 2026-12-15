@@ -81,6 +81,7 @@ const GETS: Record<string, unknown> = {
   '/admin/config/fair-scheduling': on,
   '/admin/config/model-identity-strict': on,
   '/admin/config/claude-project-settings-protection': on,
+  '/admin/config/gemini-project-settings-protection': on,
   '/admin/config/max-agents-per-task': { maxAgentsPerTask: 4 },
   '/admin/config/attachment-max-bytes': { maxBytes: 10_485_760 },
   '/admin/config/prompt-caching-1h': on,
@@ -494,6 +495,33 @@ describe('admin page: Claude project settings protection', () => {
     view.draw();
     await view.flush();
     expect(findSwitch(view, /Claude project settings protection/).props.checked).toBe(true);
+    expect(textOf(view.tree())).toContain('save refused');
+  });
+});
+
+describe('admin page: Gemini project settings protection', () => {
+  it('renders the enabled switch and saves both directions', async () => {
+    const view = await mount(on);
+    expect(findSwitch(view, /Gemini project settings protection/).props.checked).toBe(true);
+    for (const enabled of [false, true]) {
+      fire.check(findSwitch(view, /Gemini project settings protection/), enabled);
+      view.draw();
+      await view.flush();
+      expect(net.calls).toContainEqual({
+        method: 'PUT',
+        path: '/admin/config/gemini-project-settings-protection',
+        body: { enabled },
+      });
+      expect(findSwitch(view, /Gemini project settings protection/).props.checked).toBe(enabled);
+    }
+  });
+  it('keeps the previous value and reports a failed save', async () => {
+    net.refused['/admin/config/gemini-project-settings-protection'] = 'save refused';
+    const view = await mount(on);
+    fire.check(findSwitch(view, /Gemini project settings protection/), false);
+    view.draw();
+    await view.flush();
+    expect(findSwitch(view, /Gemini project settings protection/).props.checked).toBe(true);
     expect(textOf(view.tree())).toContain('save refused');
   });
 });

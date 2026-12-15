@@ -102,6 +102,7 @@ const SWITCHES = [
   'db-access',
   'fair-scheduling',
   'claude-project-settings-protection',
+  'gemini-project-settings-protection',
 ];
 const MODULE_IDS = SWITCHES.map((_, i) => `acme-${String(i).padStart(2, '0')}`);
 

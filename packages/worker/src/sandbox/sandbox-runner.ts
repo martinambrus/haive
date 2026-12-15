@@ -3,7 +3,7 @@ import { PLAN_CHAT_SNAPSHOT_PATH } from '../plan/chat-snapshot-contract.js';
 import { wrapperWorkerRoot } from './wrapper-paths.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { randomUUID } from 'node:crypto';
-import { chmod, chown, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, chown, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
   IN_STACK_OLLAMA_HOSTS,
@@ -66,6 +66,8 @@ export interface SandboxExtraFile {
   /** Absolute path inside the sandbox container. */
   containerPath: string;
   content: string;
+  /** System settings are ignored by Gemini unless owned by root. */
+  rootOwned?: boolean;
 }
 
 /**
@@ -305,8 +307,17 @@ export async function runInSandbox(
         const efDir = join(workerRoot, efId);
         const efHostPath = join(efDir, `extra-${i}`);
         await mkdir(efDir, { recursive: true });
-        await writeFile(efHostPath, ef.content, 'utf8');
         extraFileDirs.push(efDir);
+        const handle = await open(efHostPath, 'wx');
+        try {
+          await handle.writeFile(ef.content, 'utf8');
+          if (ef.rootOwned) {
+            await handle.chown(0, 0);
+            await handle.chmod(0o444);
+          }
+        } finally {
+          await handle.close();
+        }
         mounts.push({
           source: volumeName,
           subpath: `${efId}/extra-${i}`,

@@ -103,6 +103,32 @@ describe('the wrappers volume in a sandbox', () => {
     );
   });
 
+  it('requires root ownership for Gemini system policy and mounts it read-only', async () => {
+    let started = false;
+    const result = run(
+      {
+        command: 'gemini',
+        args: [],
+        extraFiles: [
+          { containerPath: '/haive/gemini-policy/settings.json', content: '{}', rootOwned: true },
+        ],
+      },
+      recording((opts) => {
+        started = true;
+        const mount = opts.mounts!.find((m) => m.target === '/haive/gemini-policy/settings.json')!;
+        const stat = statSync(join(root, mount.subpath!));
+        expect(stat.uid).toBe(0);
+        expect(stat.mode & 0o777).toBe(0o444);
+        expect(mount.readOnly).toBe(true);
+      }),
+    );
+    if (process.getuid!() === 0) await result;
+    else {
+      await expect(result).rejects.toMatchObject({ code: 'EPERM' });
+      expect(started).toBe(false);
+    }
+  });
+
   it('[S1] is never mounted whole', async () => {
     const { mounts } = await dockerGiven(full);
     expect(mounts!.filter((m) => m.source === VOLUME && !m.subpath)).toEqual([]);
