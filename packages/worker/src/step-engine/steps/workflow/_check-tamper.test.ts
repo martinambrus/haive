@@ -609,3 +609,42 @@ it.each(['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs'])(
     );
   },
 );
+
+it.each([
+  ['package.json', '{"jest":{"coverageThreshold":{"global":{"lines":90}}}}', '{"jest":{}}'],
+  [
+    'vite.config.ts',
+    'export default { test: { coverage: { thresholds: { lines: 90 } } } };',
+    'export default { test: { coverage: {} } };',
+  ],
+  [
+    'package.json',
+    '{"jest":{"coverageThreshold":{"global":{"lines":90,"branches":80}}}}',
+    '{"jest":{"coverageThreshold":{"global":{"branches":80}}}}',
+  ],
+  [
+    'vite.config.ts',
+    'coverage: { thresholds: { lines: 90, branches: 80 } }',
+    'coverage: { thresholds: { branches: 80 } }',
+  ],
+])('R6 removing embedded coverage thresholds flags in %s', (file, before, after) => {
+  expect(scanCheckFile(file, before!, after!).filter((f) => f.class === 'coverage')).toMatchObject([
+    { api: 'coverage threshold: lines' },
+  ]);
+});
+
+it('R6 coverage multisets preserve moved thresholds, duplicate counts and lowered values', () => {
+  const flags = (before: string, after: string) =>
+    scanCheckFile('vite.config.ts', before, after).filter((f) => f.class === 'coverage');
+  const original = 'coverage: { thresholds: { lines: 90 } }, other: { lines: 80 }';
+  const moved = 'other: { lines: 80 }, coverage: { thresholds: { lines: 90 } }';
+  expect(flags(original, moved)).toEqual([]);
+  expect(flags('coverage: { lines: 90, lines: 90 }', 'coverage: { lines: 90 }')).toHaveLength(1);
+  expect(
+    flags('coverage: { lines: 90, lines: 80 }', 'coverage: { lines: 80, lines: 70 }'),
+  ).toHaveLength(1);
+  expect(flags('coverage: { lines: 90 }', 'coverage: { lines: 70 }')).toHaveLength(1);
+  expect(flags('coverage: { lines: 70 }', 'coverage: { lines: 90 }')).toEqual([]);
+  expect(flags('coverage: { lines: -10 }', 'coverage: { lines: -20 }')).toHaveLength(1);
+  expect(flags('coverage: { lines: -20 }', 'coverage: { lines: -10 }')).toEqual([]);
+});

@@ -345,15 +345,41 @@ export function scanCheckFile(
     for (const rule of COVERAGE_APIS) {
       const old = [...left.matchAll(rule.pattern)];
       const next = [...right.matchAll(rule.pattern)];
+      // Cancel exact key/value occurrences before pairing changes: moving an unchanged
+      // threshold must not look like a reduction. Keyed counts keep all passes linear.
+      const key = (m: RegExpExecArray) => `${m[1]}\0${Number(m[2])}`;
+      const inventory = new Map<string, number>();
+      for (const m of old) inventory.set(key(m), (inventory.get(key(m)) ?? 0) + 1);
+      const matched = new Set<number>();
       for (const [i, m] of next.entries()) {
-        const prior = old.filter((x) => x[1] === m[1]);
-        const sameKeyIndex = next.slice(0, i).filter((x) => x[1] === m[1]).length;
-        const value = Number(m[2]),
-          was = Number(prior[sameKeyIndex]?.[2]);
+        const count = inventory.get(key(m)) ?? 0;
+        if (count) {
+          inventory.set(key(m), count - 1);
+          matched.add(i);
+        }
+      }
+      const removed = new Map<string, { values: number[]; used: number }>();
+      for (const m of old) {
+        const count = inventory.get(key(m)) ?? 0;
+        if (!count) continue;
+        inventory.set(key(m), count - 1);
+        let group = removed.get(m[1]!);
+        if (!group) removed.set(m[1]!, (group = { values: [], used: 0 }));
+        group.values.push(Number(m[2]));
+      }
+      for (const [i, m] of next.entries()) {
+        if (matched.has(i)) continue;
+        const group = removed.get(m[1]!);
+        if (!group || group.used === group.values.length) continue;
+        const was = group.values[group.used++]!,
+          value = Number(m[2]);
         // Negative Jest thresholds mean allowed uncovered items; increasing their magnitude weakens them.
-        if (Number.isFinite(was) && (was >= 0 ? value < was : value < 0 && value < was))
+        if (was >= 0 ? value < was : value < 0 && value < was)
           add('coverage', `${rule.name}: ${m[1]}`, lineOf(m.index));
       }
+      for (const [name, group] of removed)
+        for (let i = group.used; i < group.values.length; i++)
+          add('coverage', `${rule.name}: ${name}`);
     }
   }
   return flags;
