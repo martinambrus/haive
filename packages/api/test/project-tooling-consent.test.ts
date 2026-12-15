@@ -390,7 +390,7 @@ it('Gemini previews, reveals, approves and revokes with endpoint privacy and fam
     (await post({ action: 'approve', previewToken: preview.previewToken, acknowledge: true }))
       .status,
   ).toBe(200);
-  expect(h.decide.mock.calls[0][1].family).toBe('gemini');
+  expect(h.decide.mock.calls[0]![1]!.family).toBe('gemini');
   expect(JSON.stringify(h.decide.mock.calls)).not.toContain(secret);
   await writeFile(join(root, '.env'), 'GOOGLE_GEMINI_BASE_URL=changed');
   expect(

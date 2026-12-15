@@ -15,7 +15,7 @@ import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 const stubs = vi.hoisted(() => ({
   run: vi.fn(),
   prepare: vi.fn(),
-  db: null as unknown,
+  db: null as any,
   rtk: vi.fn(),
   parseDotenv: vi.fn(),
   denyRootDotenv: false,

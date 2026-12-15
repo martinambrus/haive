@@ -72,7 +72,9 @@ describe.skipIf(!url).each(families)('PostgreSQL tooling consent (%s)', (family)
       .from(schema.auditEvents)
       .where(eq(schema.auditEvents.targetId, repositoryId));
     expect(events).toHaveLength(2);
-    expect(events.every((e) => e.metadata?.family === family)).toBe(true);
+    expect(events.every((e) => (e.metadata as { family?: string } | null)?.family === family)).toBe(
+      true,
+    );
     expect(events.map((e) => e.action).sort()).toEqual([
       'repository.tooling.approve',
       'repository.tooling.revoke',
