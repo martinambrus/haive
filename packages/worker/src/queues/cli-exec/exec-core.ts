@@ -1,3 +1,4 @@
+import { isClaudeFamilySpec, protectClaudeProjectSettings } from './claude-project-settings.js';
 import { withAutoCompactWindow } from '../../cli-adapters/auto-compact-usage.js';
 import { recheckInvocationToolchain } from './toolchain-audit.js';
 import { CommittedSnapshotError, snapshotToolProfile } from '../../repo/committed-snapshot.js';
@@ -1730,7 +1731,15 @@ export function createSandboxSpawner(
     if (appReach && appReach.noProxyHosts.length > 0) {
       runnerOptions.noProxyHosts = appReach.noProxyHosts;
     }
-    const finalArgs = mcpExtraArgs.length > 0 ? [...spec.args, ...mcpExtraArgs] : spec.args;
+    const policy = await protectClaudeProjectSettings(
+      getDb,
+      taskId,
+      repoMount,
+      sandboxWorkdir,
+      isClaudeFamilySpec(spec),
+      mcpExtraArgs.length > 0 ? [...spec.args, ...mcpExtraArgs] : spec.args,
+    );
+    const finalArgs = policy.args;
     const forward = appReach?.loopbackForward
       ? loopbackForwardSetup(appReach.loopbackForward)
       : null;
@@ -1767,6 +1776,7 @@ export function createSandboxSpawner(
         // FIRST claim on a container path.
         extraFiles: (() => {
           const all = [
+            ...policy.files,
             ...extraFiles,
             ...(forward ? [forward.file] : []),
             ...(spec.configFiles ?? []),

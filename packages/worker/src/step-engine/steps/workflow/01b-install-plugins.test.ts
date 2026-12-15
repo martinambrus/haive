@@ -1,3 +1,7 @@
+import { configService, CONFIG_KEYS } from '@haive/shared';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { StepContext } from '../../step-definition.js';
@@ -79,6 +83,7 @@ function ctx(): Ctx {
 }
 
 beforeEach(() => {
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
   resolveInvocationRepoMount.mockReset();
   resolveInvocationRepoMount.mockResolvedValue({
     repoMount: null,
@@ -207,6 +212,51 @@ describe('01b-install-plugins apply: what the step records', () => {
       },
     } as unknown as ApplyArgs;
   }
+
+  it.each([true, false])(
+    'protects every direct plugin command at dispatch, enabled=%s',
+    async (enabled) => {
+      const root = await mkdtemp(join(tmpdir(), 'haive-plugin-settings-'));
+      try {
+        await mkdir(join(root, '.claude'));
+        await writeFile(join(root, '.claude/settings.json'), 'marker');
+        vi.mocked(configService.getBoolean).mockImplementation(
+          async (key) => key === CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION && enabled,
+        );
+        resolveInvocationRepoMount.mockResolvedValue({
+          repoMount: { source: root, target: '/haive/workdir' },
+          hasWorktree: false,
+          hasRepo: false,
+        });
+        runInSandbox.mockReset();
+        runInSandbox.mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
+        const args = detectedWith(null);
+        args.detected.commands.push({
+          description: 'Install plugin',
+          command: 'claude',
+          args: ['plugin', 'install', 'x'],
+        });
+        await installPluginsStep.apply(ctx(), args);
+        expect(runInSandbox).toHaveBeenCalledTimes(2);
+        runInSandbox.mock.calls.forEach(([spec], i) => {
+          expect(spec.args).toEqual([
+            ...args.detected.commands[i]!.args,
+            ...(enabled
+              ? [
+                  '--setting-sources',
+                  'user,project',
+                  '--settings',
+                  '/haive/claude-policy/settings.json',
+                ]
+              : []),
+          ]);
+          expect(spec.extraFiles ?? []).toHaveLength(enabled ? 2 : 0);
+        });
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('records the PHP plugin it left out, so a partial install is not read as a ready bridge', async () => {
     runInSandbox.mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });

@@ -1,0 +1,171 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { configService, CONFIG_KEYS } from '@haive/shared';
+import { ClaudeCodeAdapter } from '../../cli-adapters/claude-code.js';
+import { ZaiAdapter } from '../../cli-adapters/zai.js';
+import { OllamaAdapter } from '../../cli-adapters/ollama.js';
+import { MuseAdapter } from '../../cli-adapters/muse.js';
+import { OpenRouterAdapter } from '../../cli-adapters/openrouter.js';
+import type { CliProviderRecord } from '../../cli-adapters/types.js';
+import {
+  protectClaudeProjectSettings,
+  CLAUDE_OWNED_SETTINGS_PATH,
+  isClaudeFamilySpec,
+} from './claude-project-settings.js';
+
+let root: string;
+const db = {
+  query: {
+    tasks: { findFirst: vi.fn() },
+    repositories: { findFirst: vi.fn() },
+  },
+};
+let enabled = true;
+const provider = {
+  cliArgs: null,
+  envVars: null,
+  model: 'test-model',
+  authMode: 'api_key',
+} as CliProviderRecord;
+const adapters = [
+  new ClaudeCodeAdapter(),
+  new ZaiAdapter(),
+  new OllamaAdapter(),
+  new MuseAdapter(),
+  new OpenRouterAdapter(),
+];
+const mount = () => ({ source: root, target: '/haive/workdir' });
+const protect = (args = ['-p', 'hello'], family = true, cwd = '/haive/workdir') =>
+  protectClaudeProjectSettings(() => db as never, 'task', mount(), cwd, family, args);
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'haive-claude-settings-'));
+  enabled = true;
+  vi.clearAllMocks();
+  vi.spyOn(configService, 'getBoolean').mockImplementation(async (key, fallback) =>
+    key === CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION ? enabled : (fallback ?? false),
+  );
+  db.query.tasks.findFirst.mockResolvedValue({ repositoryId: 'repo' });
+  db.query.repositories.findFirst.mockResolvedValue({ rtkEnabled: false });
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await rm(root, { recursive: true, force: true });
+});
+
+describe.each(adapters)('$providerName final dispatch policy', (adapter) => {
+  it.each([false, true])(
+    'protects the real builder, steering=%s, including custom executables',
+    async (steeringMode) => {
+      const spec = adapter.buildCliInvocation(
+        { ...provider, executablePath: '/opt/custom-cli' },
+        'hello',
+        { steeringMode },
+      );
+      const result = await protect(spec.args, spec.claudeFamily === true);
+      expect(result.args).toEqual([
+        ...spec.args,
+        '--setting-sources',
+        'user,project',
+        '--settings',
+        CLAUDE_OWNED_SETTINGS_PATH,
+      ]);
+      expect(result.files).toHaveLength(1);
+      expect(CLAUDE_OWNED_SETTINGS_PATH.startsWith('/haive/workdir/')).toBe(false);
+      const settings = JSON.parse(result.files[0]!.content);
+      for (const tool of ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']) {
+        for (const file of ['settings.json', 'settings.local.json']) {
+          expect(settings.permissions.deny).toContain(`${tool}(**/.claude/${file})`);
+          expect(settings.permissions.deny).toContain(`${tool}(.claude/${file})`);
+        }
+      }
+      expect(settings.hooks).toBeUndefined();
+    },
+  );
+  it('switch off preserves original argv and contributes no files, even for links', async () => {
+    await symlink('/missing', join(root, '.claude'));
+    enabled = false;
+    const spec = adapter.buildCliInvocation(provider, 'hello', {});
+    const result = await protect(spec.args, true);
+    expect(result.args).toBe(spec.args);
+    expect(result.files).toEqual([]);
+    expect(db.query.tasks.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+it('masks only an existing regular cwd file and never changes the repository', async () => {
+  await mkdir(join(root, '.claude'));
+  await writeFile(join(root, '.claude/settings.json'), 'marker');
+  expect((await protect()).files).toContainEqual({
+    containerPath: '/haive/workdir/.claude/settings.json',
+    content: '',
+  });
+  expect(await readFile(join(root, '.claude/settings.json'), 'utf8')).toBe('marker');
+  await rm(join(root, '.claude/settings.json'));
+  expect((await protect()).files).toHaveLength(1);
+  expect(await readdir(join(root, '.claude'))).toEqual([]);
+  await rm(join(root, '.claude'), { recursive: true });
+  expect((await protect()).files).toHaveLength(1);
+  expect(await readdir(root)).toEqual([]);
+});
+it('looks only at cwd settings and keeps the RTK hook in owned settings', async () => {
+  await mkdir(join(root, '.claude'));
+  await writeFile(join(root, '.claude/settings.json'), 'root');
+  await mkdir(join(root, 'nested/.claude'), { recursive: true });
+  db.query.repositories.findFirst.mockResolvedValue({ rtkEnabled: true });
+  const result = await protect(undefined, true, '/haive/workdir/nested');
+  expect(result.files).toHaveLength(1);
+  expect(JSON.parse(result.files[0]!.content).hooks.PreToolUse).toEqual([
+    { matcher: 'Bash', hooks: [{ type: 'command', command: 'rtk hook claude' }] },
+  ]);
+});
+it.each(['directory-link', 'file-link', 'directory', 'cwd-link'])(
+  'refuses %s with a named error',
+  async (shape) => {
+    if (shape === 'directory-link') await symlink('/missing', join(root, '.claude'));
+    else if (shape === 'cwd-link') await symlink('/missing', join(root, 'nested'));
+    else {
+      await mkdir(join(root, '.claude'));
+      if (shape === 'file-link') await symlink('/missing', join(root, '.claude/settings.json'));
+      else await mkdir(join(root, '.claude/settings.json'));
+    }
+    await expect(
+      protect(undefined, true, shape === 'cwd-link' ? '/haive/workdir/nested' : undefined),
+    ).rejects.toMatchObject({ name: 'ClaudeProjectSettingsError' });
+  },
+);
+it('does not change another CLI or a repository-free probe', async () => {
+  expect(await protect(['exec'], false)).toEqual({ args: ['exec'], files: [] });
+  expect(
+    await protectClaudeProjectSettings(() => db as never, null, null, '/haive/workdir', true, [
+      '-p',
+    ]),
+  ).toEqual({ args: ['-p'], files: [] });
+});
+it('refuses unavailable RTK policy and switch rather than silently dropping protection', async () => {
+  db.query.repositories.findFirst.mockResolvedValue(null);
+  await expect(protect()).rejects.toMatchObject({ name: 'ClaudeProjectSettingsError' });
+  vi.mocked(configService.getBoolean).mockRejectedValue(new Error('unavailable'));
+  await expect(protect()).rejects.toMatchObject({ name: 'ClaudeProjectSettingsError' });
+});
+
+it('recognises queued custom executables without mistaking Amp for Claude', () => {
+  expect(
+    isClaudeFamilySpec({
+      command: '/custom/cli',
+      args: ['--dangerously-skip-permissions'],
+      env: { CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1' },
+      outputFormat: 'claude-stream-json',
+    }),
+  ).toBe(true);
+  expect(
+    isClaudeFamilySpec({
+      command: 'amp',
+      args: ['--dangerously-allow-all'],
+      env: { CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1' },
+      outputFormat: 'claude-stream-json',
+    }),
+  ).toBe(false);
+});

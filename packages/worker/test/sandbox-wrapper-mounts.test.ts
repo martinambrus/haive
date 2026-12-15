@@ -83,6 +83,26 @@ function readable(mounts: readonly DockerVolumeMount[]): string[] {
 }
 
 describe('the wrappers volume in a sandbox', () => {
+  it('mounts the owned Claude policy outside the repository, read-only and with its bytes', async () => {
+    const policyPath = '/haive/claude-policy/settings.json';
+    const content = JSON.stringify({ permissions: { deny: ['Write(**/.claude/settings.json)'] } });
+    await run(
+      {
+        command: 'claude',
+        args: ['--settings', policyPath],
+        extraFiles: [{ containerPath: policyPath, content }],
+      },
+      recording((opts) => {
+        const mount = opts.mounts!.find((m) => m.target === policyPath)!;
+        expect(mount.readOnly).toBe(true);
+        expect(mount.source).toBe(VOLUME);
+        expect(mount.target.startsWith('/haive/workdir/')).toBe(false);
+        expect(readFileSync(join(root, mount.subpath!), 'utf8')).toBe(content);
+        expect(buildMountArgs([mount]).some((arg) => arg.includes('readonly'))).toBe(true);
+      }),
+    );
+  });
+
   it('[S1] is never mounted whole', async () => {
     const { mounts } = await dockerGiven(full);
     expect(mounts!.filter((m) => m.source === VOLUME && !m.subpath)).toEqual([]);

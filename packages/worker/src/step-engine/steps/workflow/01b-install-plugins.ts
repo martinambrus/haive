@@ -1,3 +1,4 @@
+import { protectClaudeProjectSettings } from '../../../queues/cli-exec/claude-project-settings.js';
 import { currentPhpPluginFilesHash, lspProviderIdentity } from '../../../lsp/composed-evidence.js';
 import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
 import { eq } from 'drizzle-orm';
@@ -300,14 +301,23 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
         ...new Set([...runtime.egressDomains, ...(cmd.egressDomains ?? [])]),
       ];
       const wrapperContent = provider.wrapperContent ?? undefined;
+      const policy = await protectClaudeProjectSettings(
+        () => ctx.db,
+        ctx.taskId,
+        repoMount,
+        sandboxWorkdir,
+        ['claude-code', 'zai', 'ollama', 'muse', 'openrouter'].includes(provider.name),
+        cmd.args,
+      );
       const runSpec: Parameters<typeof runInSandbox>[0] = {
         command: cmd.command,
-        args: cmd.args,
+        args: policy.args,
         env: omitWorkerOnlyEnv(provider.envVars),
         timeoutMs: 180_000,
       };
       if (wrapperContent) runSpec.wrapperContent = wrapperContent;
-      if (maskFiles.length > 0) runSpec.extraFiles = maskFiles;
+      const files = [...policy.files, ...maskFiles];
+      if (files.length > 0) runSpec.extraFiles = files;
       const result = await runInSandbox(runSpec, runnerOptions);
 
       const stdoutTail = result.stdout.slice(-1000);
