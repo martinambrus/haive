@@ -3,7 +3,7 @@ import { PLAN_CHAT_SNAPSHOT_PATH } from '../plan/chat-snapshot-contract.js';
 import { wrapperWorkerRoot } from './wrapper-paths.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { randomUUID } from 'node:crypto';
-import { chmod, chown, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, chown, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
   IN_STACK_OLLAMA_HOSTS,
@@ -24,6 +24,7 @@ import { ensureSandboxCoreImage } from './sandbox-core-image.js';
 import { OLLAMA_THINKING_PROXY_HOST } from '../cli-adapters/ollama-thinking-proxy.js';
 import { OPENROUTER_COMPAT_PROXY_HOST } from '../cli-adapters/openrouter-proxy.js';
 import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
+import { GeminiSettingsPreparationError } from './gemini-settings.js';
 import { resolveRunnerCaps } from './runtime-caps.js';
 
 export { SANDBOX_GID, SANDBOX_UID, SANDBOX_USER_HOME } from './sandbox-identity.js';
@@ -66,6 +67,8 @@ export interface SandboxExtraFile {
   /** Absolute path inside the sandbox container. */
   containerPath: string;
   content: string;
+  /** System settings are ignored by Gemini unless owned by root. */
+  rootOwned?: boolean;
 }
 
 /**
@@ -304,9 +307,33 @@ export async function runInSandbox(
         const efId = randomUUID();
         const efDir = join(workerRoot, efId);
         const efHostPath = join(efDir, `extra-${i}`);
-        await mkdir(efDir, { recursive: true });
-        await writeFile(efHostPath, ef.content, 'utf8');
         extraFileDirs.push(efDir);
+        try {
+          await mkdir(efDir, { recursive: true });
+          const handle = await open(efHostPath, 'wx');
+          try {
+            await handle.writeFile(ef.content, 'utf8');
+            if (ef.rootOwned) {
+              await handle.chown(0, 0);
+              await handle.chmod(0o444);
+            }
+          } finally {
+            await handle.close();
+          }
+        } catch (cause) {
+          if (!ef.rootOwned) throw cause;
+          const error = new GeminiSettingsPreparationError(cause);
+          log.warn(
+            {
+              taskId: options.taskId,
+              invocationId: options.invocationId,
+              kind: error.kind,
+              cause: error.cause,
+            },
+            'Gemini system policy preparation refused dispatch',
+          );
+          throw error;
+        }
         mounts.push({
           source: volumeName,
           subpath: `${efId}/extra-${i}`,

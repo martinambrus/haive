@@ -121,6 +121,112 @@ and confirm their settings-file hooks and env stay inert; verify repository skil
 CLAUDE.md/imported AGENTS.md and project MCP still load, and observe RTK actually rewriting a Bash command. Use scratch credentials and no paid
 calls for marker checks. No dev-stack or live-provider check was performed for this PR.
 
+## Gemini project settings and dotenv (ECC P0b PR2)
+
+`CONFIG_KEYS.GEMINI_PROJECT_SETTINGS_PROTECTION` defaults on. Admin GET/PUT
+`/admin/config/gemini-project-settings-protection` validates the boolean and audits the save;
+its toggle shares the Execution tab's CLI project settings protection card with Claude's.
+Off contributes no arguments, environment changes, preparation or mounts: new dispatches use
+previous argv/env/mounts byte for byte, including the previous project RTK hook loading.
+The existing config cache means a change takes roughly 30 seconds to reach new processes.
+
+The Gemini adapter declares its executable family, including a custom executable. The last
+`createSandboxSpawner` seam also recognizes old queued Gemini output specs and `gemini` commands.
+Ordinary dispatch, mining, reviewers, summaries, model-health canaries and **each** rebuilt
+sequential sub-agent call pass through it. Version/auth probes mount no repository and are
+unchanged. Interactive task terminals and reused login shells keep creation-time mounts and
+are outside this policy. No other adapter's arguments, environment or mounts change.
+
+`protectGeminiProjectSettings` uses PR1's extracted `probeProjectSettings`: resolve the
+worker-visible invocation tree through `resolveInvocationWorkerRoot`, prove its root exists,
+and strictly probe through fs-safe from the repository anchor. A leaf link, a linked `.gemini`
+or cwd component, a non-regular input or an unexpected lookup refuses dispatch with
+`GEMINI_PROJECT_SETTINGS_FAILED`; the warning keeps only cause class/code and path-free retry
+text names the admin switch. Absence contributes **no bind** and creates no repository stub.
+An existing `<cwd>/.gemini/settings.json` gets a read-only **`{}\n`** mask; its entire authored
+settings tree, including hooks, stops applying. An existing `<cwd>/.gemini/.env` gets a zero-byte
+read-only mask. Unlike project settings, Gemini's dotenv search walks upward: existing
+`.gemini/.env` files between cwd and the mount root get the same mask, checked through the same
+anchor. Root/intermediate project settings do not load for a nested cwd. Paths outside the
+repository mount and trusted home dotenv inputs remain outside the repository mask.
+
+**Measured correction to the P0a brief:** on the exact pinned `@google/gemini-cli@0.73.0`,
+a zero-byte project settings mask exits **52** with `Unexpected end of JSON input` before any
+request. The inert JSON object is necessary for startup. Dotenv remains zero-byte. The owned
+system file sets `advanced.ignoreLocalEnv=true`. A root-only `.env` acceptance pair on 0.73.0
+(2026-12-15) measured this separately at both root and nested cwd: with no `.gemini/.env`
+anywhere in either fixture, the protected run reached only the trusted listener; the control
+with the same root-owned, mode-0444 system file but no `ignoreLocalEnv` reached the root
+`.env` listener, including the fake API-key header. All four runs exited 0 offline. This
+confirms suppression of the root `.env` from both working directories; other versions and
+directories above the repository mount were not measured. No additional generic `.env` mask
+is needed for this measured configuration. The switch alone does not skip `.gemini/.env`. No global hooks-disable setting
+is used, and `--yolo` and workspace trust retain their previous values.
+
+Before launch a network-free, repository-free root helper reads the actual execution image's
+selected system settings (`GEMINI_CLI_SYSTEM_SETTINGS_PATH`, including image ENV, otherwise
+`/etc/gemini-cli/settings.json`). It preserves every existing key and changes only
+`advanced.ignoreLocalEnv`. Missing default settings start from `{}`; a missing explicitly
+selected file, malformed/oversized/non-regular settings, or a file not owned by root or writable
+by group/other refuses preparation. Haive already writes `experimental.enableAgents=false`,
+`general.enableAutoUpdate=false`, `general.enableAutoUpdateNotification=false` and
+`skills.disabled=["skill-creator","antigravity-support"]` there in install codegen: all survive
+the merge. The separate system-defaults layer is unchanged. The returned owned file is placed
+outside repository/auth mounts at `/haive/gemini-policy/settings.json`, explicitly chowned to
+root, mode 0444, and mounted read-only. Helper, image-policy and owned-file/chown failures
+refuse launch as `GeminiSettingsPreparationError`, kind `system policy preparation failure`,
+with worker/image/ownership repair guidance rather than workspace repair. Their warning includes
+task and invocation ids and only sanitized cause class/code. The final environment
+selects it with `GEMINI_CLI_SYSTEM_SETTINGS_PATH`.
+
+Haive's **only** project `.gemini/settings.json` template key is
+`hooks.BeforeTool[matcher=run_shell_command].hooks`, containing `rtk hook gemini`; masking
+would otherwise lose that hook. With the live repository RTK switch on and `imageRunsRtkHook`
+confirming the execution image runs Gemini's hook, the preparation helper carries the shared
+`buildGeminiSettingsJson()` entry into the existing **user** `~/.gemini/settings.json`.
+It drops to uid/gid 1000 before writing, preserves the API-key auth selector, MCP map and every
+other existing key/hook, and inserts idempotently by command. No repository-authored settings
+are copied. No additional project-template key is lost. A missing auth mount or failed merge
+refuses dispatch; unsupported images/RTK-off make no PR2 user-settings write. Existing task-auth
+seeding retains its previous behavior. RTK seeding, MCP reconciliation and PR2 hook merges share a per-volume lock in the single
+worker; external concurrent user-settings writers are not locked by that serialization.
+
+Offline acceptance uses a throwaway Node 24 image, exactly Gemini 0.73.0, uid 1000, a generated
+fake API key and local HTTP/TLS listeners with `--network none`. An external operator harness
+captures argv, env, mounts and owned bytes; the actual preparation helper supplies system settings and
+merges the RTK stand-in. Baselines execute the project hook and reach each dotenv endpoint.
+Protected runs execute only the user hook and reach only the trusted listener. Root-cwd
+`GEMINI.md`, skill listing and custom command remain visible in both request captures. Agents
+remain disabled by Haive's existing image policy. In a separate agents-enabled image, an
+explicitly acknowledged fixture agent appears in both captures too: Gemini 0.73.0 requires
+a user acknowledgment of the project agent's exact hash independently of workspace trust.
+Those acceptance captures and the Docker harness are external operator artifacts, not files
+shipped in this repository. Ordinary tests never invoke that harness or a real Docker runner.
+The checked-in controls are
+[`gemini-project-settings.test.ts`](../../packages/worker/test/gemini-project-settings.test.ts),
+[`exec-core-boundary-mounts.test.ts`](../../packages/worker/test/exec-core-boundary-mounts.test.ts)
+and [`gemini-settings.test.ts`](../../packages/worker/src/sandbox/gemini-settings.test.ts).
+To repeat the root-dotenv acceptance, install exactly `@google/gemini-cli@0.73.0` in a throwaway
+Node 24 image, use a fresh API-key-selected user settings file and a fake key from
+`openssl rand -hex 16`, and run Haive's argv as uid 1000 with networking disabled. Put only
+`GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:18080/root` in the fixture root `.env`; keep every
+`.gemini/.env` absent. Apply the owned policy and existing-project-settings mask from the spawn
+spec, and answer default-host HTTPS requests and `/root` HTTP requests on local listeners.
+Repeat at root and nested cwd, then repeat with the same root-owned read-only system file
+but `ignoreLocalEnv` absent. Assert successful trusted-endpoint requests in both protected
+runs and `/root` requests in both controls; record version, policy ownership and endpoint paths.
+
+Limits: fs-safe probes and Docker binds retain PR1's **stat-then-bind window**. A sibling can
+remove/replace a checked target before Docker mounts it. A missing input is not created or
+made unwritable for the run, so an agent with file/shell authority can create it; this policy
+is a dispatch boundary, not a same-run write prohibition. Skills, commands, context, MCP and
+other executable repository features remain available under existing CLI/image policies;
+this is no claim of general repository trust. Vendor behavior beyond 0.73.0 and live production
+rollout are unmeasured. Static cross-code review finds agy uses `~/.gemini/config` for Haive's
+MCP/skill/agent delivery, not this project settings path. No other adapter explicitly reads
+project `.gemini/settings.json` or parses `.env` in Haive code; their binaries' independent
+loading behavior, especially agy's, was not measured here and is not changed.
+
 ## Git-data and host Git
 
 Git-data masking (always on): every agent prompt states that git is unavailable inside the sandbox and that the host stages and commits (`10-gate-3-commit`, `completeMergeHostSide`). That invariant is enforced, not incidental, and `repoGitDataBoundary` (`packages/worker/src/queues/cli-exec/gitfile-mask.ts`) is the one place that decides the shape it takes. It rides the same `SandboxExtraFile` mechanism as secret masking but is an integrity control, so `SECRET_MASK_ENABLED` never disables it and it has no switch of its own.

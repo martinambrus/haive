@@ -2,6 +2,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import type { DockerVolumeMount } from '../src/sandbox/docker-runner.js';
+import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
+import * as taskAuth from '../src/sandbox/task-auth-volume.js';
+import { GeminiAdapter } from '../src/cli-adapters/gemini.js';
 import { lstat, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -498,6 +501,63 @@ describe('committed snapshot execution admission', () => {
       expect(stubs.runInSandbox).not.toHaveBeenCalled();
     },
   );
+});
+
+describe.each(KINDS)('Gemini settings at the actual %s spawn', (kind) => {
+  it('carries the masks and owned policy from the mounted worktree into every process', async () => {
+    vi.mocked(configService.getBoolean).mockImplementation(
+      async (key) => key === CONFIG_KEYS.GEMINI_PROJECT_SETTINGS_PROTECTION,
+    );
+    const prepare = vi.spyOn(defaultDockerRunner, 'run').mockResolvedValue({
+      exitCode: 0,
+      stdout: '{"advanced":{"ignoreLocalEnv":true}}',
+      stderr: '',
+      durationMs: 1,
+      timedOut: false,
+    });
+    const rtk = vi.spyOn(taskAuth, 'imageRunsRtkHook').mockResolvedValue(false);
+    provider.name = 'gemini';
+    try {
+      const repoMount = { source: 'haive_repos', target: WORKDIR, subpath: WORKTREE_SUBPATH };
+      stubs.invocation = { repoMount, hasWorktree: true, hasRepo: true };
+      await mkdir(path.join(treeDir, '.gemini'));
+      await writeFile(path.join(treeDir, '.gemini/settings.json'), 'worktree marker');
+      await writeFile(path.join(treeDir, '.gemini/.env'), 'worktree marker');
+      const payload = payloadFor(kind);
+      if (kind === 'cli' || kind === 'agent_mining') {
+        payload.spec = new GeminiAdapter().buildCliInvocation(provider as never, 'hello', {});
+      }
+      await executeByKind(db, payload, {} as never, {});
+      // Sequential runs rebuild both the work step and synthesis; pin every launch.
+      expect(stubs.runInSandbox).toHaveBeenCalledTimes(kind === 'subagent_sequential' ? 2 : 1);
+      expect(prepare).toHaveBeenCalledTimes(stubs.runInSandbox.mock.calls.length);
+      for (const [spec, options] of stubs.runInSandbox.mock.calls) {
+        expect(spec.command).toBe('gemini');
+        expect(options.extraMounts).toContainEqual(repoMount);
+        expect(spec.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH).toBe('/haive/gemini-policy/settings.json');
+        expect(spec.extraFiles).toEqual(
+          expect.arrayContaining([
+            { containerPath: `${WORKDIR}/.gemini/settings.json`, content: '{}\n' },
+            { containerPath: `${WORKDIR}/.gemini/.env`, content: '' },
+            {
+              containerPath: '/haive/gemini-policy/settings.json',
+              content: expect.any(String),
+              rootOwned: true,
+            },
+          ]),
+        );
+        const owned = spec.extraFiles.find(
+          (file: { containerPath: string }) =>
+            file.containerPath === '/haive/gemini-policy/settings.json',
+        );
+        expect(JSON.parse(owned.content)).toEqual({ advanced: { ignoreLocalEnv: true } });
+      }
+    } finally {
+      provider.name = 'claude-code';
+      prepare.mockRestore();
+      rtk.mockRestore();
+    }
+  });
 });
 
 describe.each(KINDS)('Claude settings at the actual %s spawn', (kind) => {

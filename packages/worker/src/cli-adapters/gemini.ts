@@ -45,6 +45,7 @@ export class GeminiAdapter extends BaseCliAdapter {
     const delivery = deliverPrompt(prompt, { adapter: 'gemini', stdin: true });
     return {
       command: this.resolveExecutable(provider),
+      geminiFamily: true,
       // JSON output mode wraps the answer in {response, stats}; exec-core
       // unwraps `response` for the step parsers and reads token usage from
       // `stats.models`. Older binaries that ignore the flag fall back to the

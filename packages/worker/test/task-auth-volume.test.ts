@@ -1,3 +1,5 @@
+import { withGeminiSettingsLock } from '../src/sandbox/gemini-settings.js';
+import { cliAuthTaskVolumeName } from '@haive/shared';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1497,4 +1499,42 @@ it('auth cleanup stops between helper removal and volume removal when the sectio
   ).rejects.toThrow('section ended');
   expect(helpers).toHaveBeenCalledTimes(1);
   expect(runner.removeCalls).toEqual([]);
+});
+
+describe('Gemini settings writers share the PR2 merge lock', () => {
+  it.each(['mcp', 'rtk'] as const)(
+    'holds %s until the prior user-settings writer finishes',
+    async (writer) => {
+      const task = `pr2-settings-lock-${writer}`;
+      const volume = cliAuthTaskVolumeName(task, 'gemini', 1);
+      const runner = makeRunner({ preExistingVolumes: [volume] });
+      let release!: () => void;
+      let entered!: () => void;
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const prior = withGeminiSettingsLock(volume, async () => {
+        entered();
+        await held;
+      });
+      await started;
+      const work =
+        writer === 'mcp'
+          ? mergeGeminiMcpIntoSettings(task, { fixture: { command: 'server' } }, runner)
+          : seedRtkInTaskVolume(task, 'gemini', 'pr2-lock-image', runner);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      try {
+        expect(runner.runCalls).toHaveLength(0);
+      } finally {
+        release();
+        await Promise.all([prior, work]);
+      }
+      expect(runner.runCalls.length).toBeGreaterThan(0);
+    },
+  );
 });

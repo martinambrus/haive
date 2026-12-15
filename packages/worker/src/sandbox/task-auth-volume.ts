@@ -1,3 +1,4 @@
+import { withGeminiSettingsLock } from './gemini-settings.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, gte, inArray, isNotNull, isNull, notInArray, or, sql } from 'drizzle-orm';
@@ -1187,7 +1188,11 @@ export async function seedRtkInTaskVolume(
   // next invocation then composes another image, whose rtk the hooks must follow.
   const image = runtimeImage ?? HELPER_IMAGE;
   await applyAuthPreparationOnce(rtkSeedRuns, `${taskId}|${providerName}|rtk`, image, () =>
-    seedRtkInTaskVolumeUnlocked(taskId, providerName, image, runner),
+    providerName === 'gemini'
+      ? withGeminiSettingsLock(cliAuthTaskVolumeName(taskId, 'gemini', 1), () =>
+          seedRtkInTaskVolumeUnlocked(taskId, providerName, image, runner),
+        )
+      : seedRtkInTaskVolumeUnlocked(taskId, providerName, image, runner),
   );
 }
 
@@ -1328,7 +1333,10 @@ export function mergeGeminiMcpIntoSettings(
     // The MODE is part of the identity: a clear and an empty no-op both carry `{}`, so a key
     // on the content alone would let the recorded no-op skip a later clear.
     contentKey(`${clear ? 'clear' : 'merge'}|${content}`),
-    () => mergeGeminiMcpIntoSettingsUnlocked(taskId, mcpServers, content, clear, runner),
+    () =>
+      withGeminiSettingsLock(cliAuthTaskVolumeName(taskId, 'gemini', 1), () =>
+        mergeGeminiMcpIntoSettingsUnlocked(taskId, mcpServers, content, clear, runner),
+      ),
   );
 }
 
