@@ -397,8 +397,8 @@ multi-minute build.
 
 **It also rebuilds itself when its definition changes.** The ensure used to build only a
 MISSING image, so an install that had the base kept it through every release that changed it,
-and an rtk bump reached fresh installs only. `sandboxCoreIdentity` hashes every file of the build
-context and the rtk build args an operator pinned (`RTK_RELEASE_VERSION`,
+and an rtk bump reached fresh installs only. `sandboxCoreIdentity` hashes core build-context files (excluding the optional
+Serena assets described below) and the rtk build args an operator pinned (`RTK_RELEASE_VERSION`,
 `RTK_X86_64_MUSL_SHA256`, which compose hands the worker as well as the `cli-sandbox` build, or
 the worker would rebuild a pinned image under the defaults); the build stamps it on the image
 (`haive.core-identity`), and the ensure rebuilds an image carrying any other value, none
@@ -463,7 +463,8 @@ no minimum release age, so this is the floor used), then run from the repository
 already holds that exact pair skips the install (a composed layer on the core image costs nothing), and a change to
 either file reinstalls over an older tree.
 
-Every file of `sandbox-image/` is hashed into `sandboxCoreIdentity`, so a change rebuilds `haive-cli-sandbox:latest`
+Every core file of `sandbox-image/` (excluding `serena-*` and `install-serena-mcp.sh`) is hashed
+into `sandboxCoreIdentity`, so a core change rebuilds `haive-cli-sandbox:latest`
 at its next use and moves every per-CLI tag, which carries that identity. A composed body carries the two files'
 digest as `# haive-git-mcp-context: sha256:...`, so a composed tag moves with them too, and both composed build
 sites copy the files beside the Dockerfile through `writeGitMcpContext` (`composed-image-cache.ts`, and
@@ -1405,7 +1406,15 @@ Claude provider restriction remains in force; Serena does not make Codex eligibl
 Legacy environment-owned server installation stays as it was. With no linked ready environment,
 composition still falls back as before; P1 adds nothing to core/provider images.
 
-The layer carries `LABEL haive.serena-mcp="2.1.0"`. Its ordered context digest covers the installer,
+The layer carries `LABEL haive.serena-mcp="2.1.0"` and `haive.serena-mcp.libc="glibc"`.
+The labels name the requested recipe and its libc requirement, not proof of installation.
+On a base where `getconf GNU_LIBC_VERSION` fails (Alpine/musl included), the installer logs
+`Serena MCP SKIPPED: glibc base required by the locked CPython 3.13 wheels` and exits successfully
+before downloads or tree creation; the PHP fallback is also skipped. The shared Node prerequisite
+may still run because the provider needs it. A real Alpine 3.23 amd64 attempt found that locked
+psutil 7.0.0 falls back to compilation without a musllinux wheel and fails for missing `cc`.
+P2 must check glibc compatibility AND the versioned tree's `install.sha256` before declaring a
+server; a label alone cannot certify this optional installation. Its ordered context digest covers the installer,
 both Python locks, the npm manifest/lock and five JSON configuration files, so any of them changes the composed tag.
 The composed build copies these application-owned assets through `writeSerenaMcpContext`; the two
 new path-based filesystem calls read trusted image assets and copy them into the worker's own
@@ -1466,8 +1475,15 @@ writable resource directories. Copy the empty system-prompt override into
 and use the isolated interpreter (`python -I -c 'from serena.cli import top_level; top_level()'`).
 The external project directory and `project.yml` must exist: Serena otherwise falls back to a
 repository `.serena` directory when one exists. No P1 code creates invocation state or declares a
-server. P2 still needs per-CLI acceptance, language mapping, representative indexing checks and
-capacity recalibration; the tiny fixtures do not validate the current 2048 MiB agent budget.
+server. The architecture script now selects TS+PHP for eligible providers, copies the explicit
+Serena context and imports the isolated package offline as node on the native arm64 CI runner.
+No local arm64 runtime measurement was made. P2 still needs per-CLI acceptance, language mapping, representative indexing checks and
+capacity recalibration. The measured 1736 MiB agent peak plus the tiny-fixture container medians
+already gives **1736 + 385.5 = 2121.5 MiB (TS)** and **1736 + 568.1 = 2304.1 MiB (TS+PHP)**,
+above the current **2048 MiB** agent planning weight. This additive estimate is not a measured
+combined peak, and summed process RSS double-counts shared pages; it still makes capacity a
+P2 acceptance gate: measure combined representative workloads and recalibrate admission weights
+and cgroup limits before wiring the server. See [Runtime and agent capacity](runtime-capacity.md).
 
 P1 acceptance (2026-12-15) built the generated Dockerfile on the existing local core image,
 with probe-only strace installed through provider extras. The successful final tag
@@ -1494,6 +1510,23 @@ successful probe images (`:3` and `:4`) were removed, and the original core ID s
 The preliminary `:3` RAM collector missed tsserver processes launched through the private link;
 its RSS values are discarded. The final collector includes them. Failed build attempts `:1` and
 `:2` never produced tagged images.
+
+Fix-round env-base acceptance (amd64, 2026-12-15) built on an unmodified Step 02-generated
+Ubuntu 24.04 environment with no declared runtimes, exercising NodeSource and Ubuntu's dash.
+It also built on Alpine 3.23 with a precreated node user: the final composed image logs the
+glibc skip, has no Serena install stamp or fallback Intelephense, and still runs Codex 0.167.2
+offline as node. Without that user the existing provider recipe needs shadow's `groupadd` /
+`useradd`, a separate pre-existing Alpine limitation. The first Ubuntu attempt hit an apt mirror
+hash mismatch; the unchanged retry passed. Native arm64 CI now composes and imports Serena;
+this local round measured amd64 only.
+
+The TS+PHP selection adds **532,436,699 bytes / 507.8 MiB uncompressed** to the composed image
+on that Ubuntu base (`docker image inspect` Size: 3,041,788,755 with Serena versus 2,509,352,056
+without it). Both builds use Codex 0.167.2 and identical probe-only strace extras. This is the
+whole selection delta, including prerequisites and layer overhead. `du -sk` reports 273,296 KiB
+for the Serena tree (including its Python and TypeScript) and 147,328 KiB for the fallback
+Intelephense tree. Build logs, inspect/history output, size JSON and cleanup are under
+`.claude/tmp/codex-run/T835/fix-1/evidence/` in the main checkout, untracked and machine-local.
 
 To bump: choose and record an upstream commit/release, read its trust/path contract again,
 update `SERENA_MCP_VERSION`, both locks, script toolchain pins/checks and configuration paths.
@@ -1540,7 +1573,8 @@ their files; P1 has no server or database state to undo. Never alter a retained 
 ## Optional composed LSP recipes
 
 `ComposeInput.lspInstallContractVersion` selects the installation owner. Absent/1 ignores
-`lspServers` and `lspServerVersions` and adds no LSP bytes. Its base is the environment image when
+`lspServers` and `lspServerVersions` for Claude recipes. Eligible non-LSP MCP providers
+may independently add the selected Serena layer described above. Its base is the environment image when
 one is usable, else the pasted body (see Composed LSP verification and retained images). Contract 2
 selects the composed recipes only for a catalogued Claude-binary provider with the existing LSP
 bridge; other CLIs (including grok), unknown names and unknown contracts refuse by name even with
@@ -1557,7 +1591,8 @@ once. Token validity is not proof that a registry publishes it: legacy 02 adds `
 Go pin, and passes a gem pin directly. Those install-time resolution failures remain failures.
 Selection metadata and recipe bytes enter the hash with provider, RTK, extras and core-image
 identity. Contract 2 includes a constant installation-owner marker even for an empty selection;
-legacy absence/1 adds no bytes; its tag differs from the earlier one only through its base (see
+legacy absence/1 adds no Claude recipe bytes; an eligible provider with a repository selection
+also hashes its optional Serena layer. Without that layer its tag differs only through its base (see
 Composed LSP verification and retained images). The structural fixture freezes
 both pre-feature assembly and `buildHaiveRuntimeToolsLayer`; shared RTK constants and provider
 codegen stay live. Intentional runtime-tools edits must update that fixture too.

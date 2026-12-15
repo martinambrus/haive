@@ -24,6 +24,12 @@ import { join } from 'node:path';
 import { arch } from 'node:process';
 import { CLI_INSTALL_METADATA, cliProviderNameSchema, type CliProviderName } from '@haive/shared';
 import { composeSandboxImage, SANDBOX_CORE_IMAGE } from '../src/sandbox/image-composer.js';
+import {
+  SERENA_MCP_PYTHON,
+  SERENA_MCP_VERSION,
+  serenaMcpProviderEligible,
+  writeSerenaMcpContext,
+} from '../src/sandbox/serena-mcp-pin.js';
 import { writeGitMcpContext } from '../src/sandbox/git-mcp-pin.js';
 import { buildProviderInstallLines } from '../src/cli-versions/codegen.js';
 
@@ -93,18 +99,42 @@ function checkProvider(name: CliProviderName): Result {
   const composition = composeSandboxImage({
     envTemplateDockerfile: null,
     provider: { name, cliVersion: null, sandboxDockerfileExtra: null },
+    serenaLspServers: serenaMcpProviderEligible(name) ? ['typescript', 'php'] : [],
   });
 
   const dir = mkdtempSync(join(tmpdir(), `haive-arch-${name}-`));
   try {
     writeFileSync(join(dir, 'Dockerfile'), composition.dockerfileBody);
     writeGitMcpContext(dir);
+    if (composition.requiresSerenaMcpContext) writeSerenaMcpContext(dir);
     const tag = `haive-archcheck-${name}:latest`;
     const build = run('docker', ['build', '-t', tag, dir]);
     if (build.code !== 0) {
       const declared = DECLARED_UNAVAILABLE[name]?.[dockerArch];
       if (declared) return { name, verdict: 'declared', detail: declared };
       return { name, verdict: 'failed', detail: `build: ${lastMeaningfulLine(build.out)}` };
+    }
+
+    if (composition.requiresSerenaMcpContext) {
+      const serena = run('docker', [
+        'run',
+        '--rm',
+        '--network',
+        'none',
+        '--user',
+        'node',
+        '--entrypoint',
+        SERENA_MCP_PYTHON,
+        SERENA_MCP_VERSION,
+        tag,
+        '-I',
+        '-c',
+        `from importlib.metadata import version; import serena.cli; assert version("serena-agent") == ${JSON.stringify(SERENA_MCP_VERSION)}`,
+      ]);
+      if (serena.code !== 0) {
+        if (!keep) run('docker', ['rmi', '-f', tag]);
+        return { name, verdict: 'failed', detail: `Serena: ${lastMeaningfulLine(serena.out)}` };
+      }
     }
 
     // Building proves it installed; running proves the binary is for THIS architecture. An

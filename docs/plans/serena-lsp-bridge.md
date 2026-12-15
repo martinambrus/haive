@@ -127,8 +127,17 @@ Implementation and P2 state-directory handoff: [Sandbox](../architecture/sandbox
 
 ### P2 MCP wiring
 
+- Acceptance gate: measure the agent plus Serena and selected servers on representative repos,
+  then recalibrate the admission weight and cgroup limit before enabling the bridge. The current
+  2048 MiB weight is below the additive estimates 1736 + 385.5 = 2121.5 MiB (TS) and
+  1736 + 568.1 = 2304.1 MiB (TS+PHP). These use the measured agent peak and tiny-fixture server
+  container medians; they are not a combined peak measurement. See
+  [Runtime and agent capacity](../architecture/runtime-capacity.md) and P1's measurements in
+  [Sandbox](../architecture/sandbox.md#optional-serena-mcp-install-layer-p1).
+
 - Declare the server in `buildDefaultMcpServers` only when all of these hold: the image carries
-  the label, the CLI has `supportsMcp` and no Claude plugin bridge, and the task has configured
+  the recipe label, glibc compatibility and a matching versioned install stamp (Alpine skips
+  installation), the CLI has `supportsMcp` and no Claude plugin bridge, and the task has configured
   LSP languages (`worker/src/lsp/configured-lsp.ts`).
 - Render it through the existing codex TOML, gemini JSON and agy paths in `buildMcpConfigForCli`.
 - Verify: per-CLI config snapshot tests. A live run on each of codex, gemini and agy lists the

@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -176,6 +177,24 @@ describe('P1 Serena install controls', () => {
     } finally {
       if (previous === undefined) delete process.env.SANDBOX_CORE_CONTEXT;
       else process.env.SANDBOX_CORE_CONTEXT = previous;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips before any install work on non-glibc bases, with a named diagnostic', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'serena-musl-'));
+    try {
+      await writeFile(join(dir, 'getconf'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      const script = fileURLToPath(
+        new URL('../sandbox-image/install-serena-mcp.sh', import.meta.url),
+      );
+      const result = spawnSync('/bin/sh', [script], { env: { PATH: dir }, encoding: 'utf8' });
+      expect(result.status).toBe(0);
+      expect(result.stderr).toContain('Serena MCP SKIPPED: glibc base required');
+      expect(result.stdout).toBe('');
+      expect(selected().dockerfileBody).toContain('LABEL haive.serena-mcp.libc="glibc"');
+      expect(selected().dockerfileBody).toContain('if getconf GNU_LIBC_VERSION >/dev/null 2>&1 &&');
+    } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });

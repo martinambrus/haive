@@ -6,6 +6,13 @@
 set -eu
 umask 022
 
+# Locked psutil 7.0.0 has no CPython 3.13 musllinux wheel. Do not turn an optional
+# navigation server into a failed task image or silently resolve/build another dependency.
+if ! getconf GNU_LIBC_VERSION >/dev/null 2>&1; then
+  echo "haive: Serena MCP SKIPPED: glibc base required by the locked CPython 3.13 wheels" >&2
+  exit 0
+fi
+
 here="$(cd "$(dirname "$0")" && pwd)"
 lock="$here/serena-mcp-requirements.txt"
 # The toolchain is pinned with the lock: this uv, not the image's own (old on some Alpine
