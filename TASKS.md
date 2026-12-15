@@ -1229,6 +1229,19 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T833 · FNF[T829] · Module list hook: leftovers from the task-tab review (+2)
+
+status: open · kind: fnf · found: T829 PR1 review (2026-12-15) · priority: P4
+
+1. PRE-EXISTING: `useModules` (`web/src/lib/use-modules.ts` ~:10-12) has no shared cache; the task page (now), dashboard, `/m/*` and settings pages each fetch `/modules` on mount. Fix: one cached request per page load (module-level promise or context), with a control.
+2. PRE-EXISTING: `use-modules.ts` ~:12 stores `undefined` when a response lacks `modules`; the task-tab helper absorbs it, other callers may not. Fix: default to `[]` at the hook, with a control.
+
+### T832 · A local worker test run rewrites a committed snapshot file
+
+status: open · kind: fnf · found: T829 PR1 build, reproduced 2026-12-15 · priority: P4
+
+`packages/worker/src/step-engine/steps/workflow/__snapshots__/09-gate-2-verify-approval.test.ts.snap` is committed in a prettier-wrapped shape (each export's template string on its own indented line); a plain passing run of the gate-2 test file (238 tests, no update flag) rewrites it to vitest's own shape (+70/-140, same values), leaving a dirty tree after every local run. PRE-EXISTING. Fix: commit vitest's own output once and check every other committed snapshot for the wrapped shape; snapshot files are outside the prettier globs already.
+
 ### T831 · FNF[ECC-P0b2] · The Gemini adapter ignores the provider's configured model
 
 status: open · kind: fnf · found: ECC P0b PR2 build (2026-12-15), confirmed in code · priority: P3
