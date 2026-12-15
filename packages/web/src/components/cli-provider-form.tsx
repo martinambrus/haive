@@ -90,6 +90,7 @@ interface FormState {
   cliVersion: string;
   effortLevel: string;
   autoCompactWindow: string;
+  autoCompactPercent: string;
   model: string;
   modelfile: string;
   sandboxDockerfileExtra: string;
@@ -167,6 +168,7 @@ function statesEqual(a: FormState, b: FormState): boolean {
     a.cliVersion === b.cliVersion &&
     a.effortLevel === b.effortLevel &&
     a.autoCompactWindow === b.autoCompactWindow &&
+    a.autoCompactPercent === b.autoCompactPercent &&
     a.model === b.model &&
     a.modelfile === b.modelfile &&
     a.sandboxDockerfileExtra === b.sandboxDockerfileExtra &&
@@ -303,6 +305,8 @@ export function CliProviderForm({
     effortLevel: metadata.effortScale ? (provider?.effortLevel ?? metadata.effortScale.max) : '',
     autoCompactWindow:
       provider?.autoCompactWindow == null ? '' : String(provider.autoCompactWindow),
+    autoCompactPercent:
+      provider?.autoCompactPercent == null ? '' : String(provider.autoCompactPercent),
     model: provider?.model ?? metadata.defaultModel ?? '',
     modelfile: provider?.modelfile ?? '',
     sandboxDockerfileExtra: provider?.sandboxDockerfileExtra ?? '',
@@ -323,8 +327,9 @@ export function CliProviderForm({
   const [openRouterModel, setOpenRouterModel] = useState<OpenRouterModelEntry | null>(null);
 
   const compactLever = metadata.autoCompactWindow;
-  const compactValue =
-    state.autoCompactWindow.trim() === '' ? null : Number(state.autoCompactWindow);
+  const compactText =
+    compactLever?.kind === 'env-percent' ? state.autoCompactPercent : state.autoCompactWindow;
+  const compactValue = compactText.trim() === '' ? null : Number(compactText);
   const knownCompactWindow = metadata.supportsModelSelection
     ? resolveModelContextWindow(
         state.model,
@@ -338,7 +343,7 @@ export function CliProviderForm({
         ? Math.floor(0.9 * knownCompactWindow)
         : knownCompactWindow;
   const compactConflict =
-    compactLever?.kind === 'env'
+    compactLever?.kind === 'env' || compactLever?.kind === 'env-percent'
       ? Object.hasOwn(parseEnvVars(state.envVarsText), compactLever.name)
       : compactLever?.kind === 'config-arg'
         ? configArgValue(
@@ -347,8 +352,20 @@ export function CliProviderForm({
           ) !== undefined
         : false;
 
-  function compactSetting(snapshot: FormState): { autoCompactWindow?: number | null } {
+  function compactSetting(snapshot: FormState): {
+    autoCompactWindow?: number | null;
+    autoCompactPercent?: number | null;
+  } {
     if (!compactLever) return {};
+    if (compactLever.kind === 'env-percent') {
+      if (snapshot.autoCompactPercent.trim() === '')
+        return { autoCompactPercent: null, autoCompactWindow: null };
+      const value = Number(snapshot.autoCompactPercent);
+      if (!Number.isInteger(value) || value < 1 || value > 100) {
+        throw new Error('Auto-compact threshold must be an integer from 1 to 100 percent.');
+      }
+      return { autoCompactPercent: value, autoCompactWindow: null };
+    }
     if (snapshot.autoCompactWindow.trim() === '') return { autoCompactWindow: null };
     const value = Number(snapshot.autoCompactWindow);
     if (!Number.isInteger(value) || value < 100000 || value > 10000000) {
@@ -1161,28 +1178,46 @@ export function CliProviderForm({
 
       {compactLever && (
         <div>
-          <Label htmlFor="autoCompactWindow">Auto-compact window (tokens)</Label>
+          <Label
+            htmlFor={
+              compactLever.kind === 'env-percent' ? 'autoCompactPercent' : 'autoCompactWindow'
+            }
+          >
+            {compactLever.kind === 'env-percent'
+              ? 'Auto-compact threshold (%)'
+              : 'Auto-compact window (tokens)'}
+          </Label>
           <Input
-            id="autoCompactWindow"
+            id={compactLever.kind === 'env-percent' ? 'autoCompactPercent' : 'autoCompactWindow'}
             type="number"
-            min={100000}
-            max={10000000}
+            min={compactLever.kind === 'env-percent' ? 1 : 100000}
+            max={compactLever.kind === 'env-percent' ? 100 : 10000000}
             step={1}
             placeholder="CLI default"
-            value={state.autoCompactWindow}
-            onChange={(e) => update('autoCompactWindow', e.target.value)}
+            value={compactText}
+            onChange={(e) =>
+              update(
+                compactLever.kind === 'env-percent' ? 'autoCompactPercent' : 'autoCompactWindow',
+                e.target.value,
+              )
+            }
           />
           <div className="mt-1 text-xs text-neutral-400">
             <InlineMarkdown
               body={
-                compactLever.kind === 'env'
-                  ? 'Empty keeps the CLI default. Claude Code uses 400,000 tokens unless the model has its own default, and caps a configured window at the window it assumes for the model. It does not know the real window of a non-Anthropic model, so for one set this below that model’s window, or the provider may reject a long run before it compacts. This also applies to manual terminal runs: `/autocompact` reports that the environment variable takes precedence.'
-                  : 'Empty keeps the CLI default. This sets Codex’s auto-compaction threshold for orchestrated runs; it does not increase the model’s context window.'
+                compactLever.kind === 'env-percent'
+                  ? 'Verified with grok 1.0.94; empty = CLI default. Sets the percentage of the model context window at which Grok compacts, including manual terminal runs.'
+                  : compactLever.kind === 'env'
+                    ? 'Empty keeps the CLI default. Claude Code uses 400,000 tokens unless the model has its own default, and caps a configured window at the window it assumes for the model. It does not know the real window of a non-Anthropic model, so for one set this below that model’s window, or the provider may reject a long run before it compacts. This also applies to manual terminal runs: `/autocompact` reports that the environment variable takes precedence.'
+                    : 'Empty keeps the CLI default. This sets Codex’s auto-compaction threshold for orchestrated runs; it does not increase the model’s context window.'
               }
             />
-            <InlineMarkdown body="A larger window can cost more per call after crossing a price tier and use up subscription limits faster." />
+            {compactLever.kind !== 'env-percent' && (
+              <InlineMarkdown body="A larger window can cost more per call after crossing a price tier and use up subscription limits faster." />
+            )}
           </div>
-          {compactValue != null &&
+          {compactLever.kind !== 'env-percent' &&
+            compactValue != null &&
             knownCompactWindow != null &&
             compactWarningThreshold != null &&
             compactValue > compactWarningThreshold && (
@@ -1195,7 +1230,7 @@ export function CliProviderForm({
           {compactValue != null && compactConflict && (
             <div className="mt-1 text-xs text-amber-400">
               <InlineMarkdown
-                body={`The raw override in ${compactLever.kind === 'env' ? 'environment variables' : 'CLI arguments'} wins; this field is ignored.`}
+                body={`The raw override in ${compactLever.kind === 'config-arg' ? 'CLI arguments' : 'environment variables'} wins; this field is ignored.`}
               />
             </div>
           )}
