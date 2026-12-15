@@ -1,3 +1,9 @@
+import {
+  previewStagedCredentials,
+  scanStagedCredentials,
+  stagedCredentialsRow,
+  type StagedCredentialScan,
+} from './_staged-credentials.js';
 import { gateAttentionRow, loadGateAttention, type GateAttention } from './_gate-attention.js';
 import { tamperRow, projectTamperHistory, type TamperHistory } from './_check-tamper.js';
 import { loadTamperHistory } from './_check-tamper-store.js';
@@ -119,6 +125,8 @@ interface CommitGateDetect {
   houseRules?: GateHouseRules | null;
   /** Optional for gates detected or parked before sensitive-path attention shipped. */
   sensitivePaths?: GateAttention;
+  /** Optional for existing persisted detection and frozen gate forms. */
+  credentialScan?: StagedCredentialScan;
   /** Nested repositories the commit would record as a gitlink with no registered url. Optional because this payload is persisted. */
   unregisteredGitlinks?: string[];
 }
@@ -132,6 +140,13 @@ interface CommitGateApply {
   commitSha: string | null;
   message: string;
   excludedRepositories?: string[];
+  /** Counts and fixed coverage reasons only: generic recap prompts may read this output. */
+  credentialScan?: {
+    candidates: number;
+    omitted: number;
+    files: number;
+    incomplete: StagedCredentialScan['incomplete'];
+  };
 }
 
 const COMMIT_CONTEXT_LIMIT = 24000;
@@ -428,6 +443,9 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       changedFileCount,
       diffArtifactTruncated,
       commitMessageContext: messageContext,
+      credentialScan: await previewStagedCredentials(workspacePath, excludedRepositories, {
+        signal: ctx.signal,
+      }),
       sensitivePaths: await loadGateAttention(ctx, worktreeOutput ?? null),
       ...(tamperHistory ? { tamperHistory } : {}),
       fixTestRecords: hadGate2Decision
@@ -518,6 +536,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       ...verificationFreshnessRows(detected.verificationFreshness),
       houseRulesRow(detected.houseRules),
       gateAttentionRow(detected.sensitivePaths),
+      stagedCredentialsRow(detected.credentialScan),
       similarRow,
       fixTestEditsRow(displayTestRecords.get(detected) ?? []),
       tamperRow(detected.tamperHistory),
@@ -703,6 +722,8 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     if (add.code !== 0) {
       throw new Error(`git add failed: ${add.stderr || add.stdout}`);
     }
+    const credentialScan = await scanStagedCredentials(workspace, { signal: ctx.signal });
+    ctx.throwIfCancelled();
     const userEnv = await resolveGitEnv(ctx.db, { userId: ctx.userId, taskId: ctx.taskId });
     const commitEnv = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
     if (!(await gitCommitStaged(workspace, message, commitEnv))) {
@@ -718,6 +739,18 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     const commitSha = sha.code === 0 ? sha.stdout.trim() : null;
     ctx.logger.info({ commitSha, message }, 'workflow commit finalised');
     const notes = await persistCommitOutcome(ctx, workspace, commitSha, gitGaveNoAnswer(sha));
+    const credentialRow = stagedCredentialsRow(credentialScan);
+    if (credentialRow) {
+      try {
+        await warnStep(ctx, [
+          `Staged credentials — ${credentialRow.statusLabel}\n\n${credentialRow.body ?? credentialRow.detail}`,
+        ]);
+      } catch {
+        ctx.logger.warn(
+          'Could not save staged-credential locations; scan counts and coverage remain in step output.',
+        );
+      }
+    }
     if (gitGaveNoAnswer(sha)) {
       notes.unshift(
         "The commit landed, but git gave no answer when its id was read, so this task's recorded commit id is not updated.",
@@ -727,6 +760,12 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     return {
       ...summary,
       committed: true,
+      credentialScan: {
+        candidates: credentialScan.hits.length + credentialScan.omitted,
+        omitted: credentialScan.omitted,
+        files: credentialScan.files,
+        incomplete: credentialScan.incomplete,
+      },
       commitSha,
       message,
       ...(excludedRepositories.length ? { excludedRepositories } : {}),

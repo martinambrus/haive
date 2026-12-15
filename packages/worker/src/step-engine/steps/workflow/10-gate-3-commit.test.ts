@@ -1168,11 +1168,20 @@ describe('gate-3 staged credential attention', () => {
     for (const secret of [old, value, unstaged]) expect(JSON.stringify(form)).not.toContain(secret);
     expect(await git(repo, ['write-tree'])).toBe(beforeIndex);
     expect(form.fields.find((f) => f.id === 'commit')).toMatchObject({ default: true });
+    const late = randomBytes(24).toString('hex');
+    await writeFile(path.join(repo, 'after-form.ts'), `password = "${late}"\n`);
+    // Existing frozen detection payloads can lack the new scan field; apply still scans.
+    delete detected.credentialScan;
     const out = await gate3CommitStep.apply(ctx, {
       detected,
       formValues: { commit: true, commitMessage: 'test: commit candidates' },
+      iteration: 0,
+      previousIterations: [],
     });
     expect(out.committed).toBe(true);
+    expect(out.credentialScan?.candidates).toBe(3);
+    expect(JSON.stringify(out)).not.toContain('after-form.ts');
+    expect(JSON.stringify(out)).not.toContain(late);
   });
 
   it('shows binary scan incompleteness and sensitive paths even after gate 2 approved', async () => {
@@ -1188,6 +1197,38 @@ describe('gate-3 staged credential attention', () => {
     expect(rows.find((r) => r.label === 'Sensitive paths')?.body).toContain(
       '.github/workflows/ci.yml',
     );
+    const result = await gate3CommitStep.apply(ctx, {
+      detected,
+      formValues: { commit: true, commitMessage: 'test: binary remains committable' },
+      iteration: 0,
+      previousIterations: [],
+    });
+    expect(result.committed).toBe(true);
+    expect(result.credentialScan?.incomplete).toContain('binary');
+  });
+
+  it('scans the actual staged bytes and preserves flags in the preview', async () => {
+    const repo = await seedRepo();
+    const staged = randomBytes(24).toString('hex');
+    await writeFile(path.join(repo, 'a.txt'), `password = "${staged}"\n`);
+    await git(repo, ['add', '-A']);
+    await git(repo, ['update-index', '--assume-unchanged', 'a.txt']);
+    await writeFile(path.join(repo, 'a.txt'), 'safe working bytes\n');
+    const ctx = mkCtx(repo);
+    const detected = await gate3CommitStep.detect!(ctx);
+    expect(detected.credentialScan?.hits).toEqual([
+      { file: 'a.txt', line: 1, kind: 'credential assignment' },
+    ]);
+    expect(JSON.stringify(gate3CommitStep.form!(ctx, detected))).not.toContain(staged);
+    const result = await gate3CommitStep.apply(ctx, {
+      detected,
+      formValues: { commit: true, commitMessage: 'test: honor index flags' },
+      iteration: 0,
+      previousIterations: [],
+    });
+    expect(result.committed).toBe(true);
+    expect(result.credentialScan?.candidates).toBe(1);
+    expect(await git(repo, ['show', 'HEAD:a.txt'])).toContain(staged);
   });
 });
 

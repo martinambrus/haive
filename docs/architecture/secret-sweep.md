@@ -131,3 +131,7 @@ and their line endings remain unchanged. These are the existing candidate rules,
 including their placeholder exclusions, not exhaustive secret recognition. Discovery
 still skips NUL-containing content; evidence redaction instead withholds that whole
 content with the marker, including repair blobs and legacy artifact content.
+
+Gate 3 also uses these pure rules on staged added lines. Its bounded, informational row and
+explicit incomplete-coverage reporting are separate from onboarding's internal coverage metadata;
+see [Workflow commits](workflow-commits.md#staged-credential-attention). Neither scan retains matched values.

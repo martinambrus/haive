@@ -536,9 +536,9 @@ task diff touches:
 - migrations;
 - secret-pattern paths.
 
-The flag is an attention marker, not a block. It also stops an agent persisting a hook for the next run without the human seeing it.
+The flag is an attention marker, not a block. It makes a hook persisted for the next run visible at the gates; it does not prevent committing it.
 
-**P0e. Credential scan of Haive's own commit.** Before `10-gate-3-commit` commits, run the
+**P0e. Credential scan of Haive's own commit.** Completed 2026-12-15. Before `10-gate-3-commit` commits, run the
 `_credential-scan.ts` patterns over the staged diff and show hits in the gate's form. Do not block
 silently, and never print the matched value.
 
