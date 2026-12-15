@@ -2,9 +2,9 @@
 
 > Implementation review: 2026-11-12 against `3426c8c34`; corrections are folded into the relevant sections.
 >
-> **Not started** 2026-10-20. Written on a machine with almost nothing onboarded, so every token
-> number this plan needs is a step to run, not a figure stated here. P0 (token estimates) runs first
-> on the machine that holds the earlier benchmark tasks, and its numbers gate the scope of P1-P5.
+> **P0 items 1–3 and 6 measured on 2026-12-15; items 4 and 5 owed.** Historical token/time
+> estimates and the proposed first matrix are recorded below; allowance calibration and the P2
+> fixture scale factor remain owed. P0 gates the scope of P1-P5; approval is owed before P4.
 > Decided with the owner 2026-10-20: no end-to-end benchmark, k=2 by default, an easy modern
 > fixture repository instead of the 2008 one, no DDEV task (a micro DDEV fixture at most, see P3).
 > Decided with the owner 2026-11-12: the fixture becomes a topic **pack** a user can author for any
@@ -140,6 +140,425 @@ pack and P3 deterministic graders → P4 pilot/matrix → P1b prompt A/Bs (they 
 P5/P6 views → P7 sharing. P1 writes P6's
 store, so P6's storage is a prerequisite, despite its section number. P4's cost approval remains
 separate from this documentation review.
+
+## P0 results (2026-12-15)
+
+**Items 1–3 and 6 measured; items 4 and 5 owed.** SELECT-only metadata queries ran through
+`docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on' haive-postgres psql -X -U haive -d haive -v ON_ERROR_STOP=1 -At`.
+The exact statements are committed in [`benchmarks/step-benchmark-p0.sql`](../../benchmarks/step-benchmark-p0.sql).
+Raw aggregate outputs and the derived tables are retained on the measuring machine only, in the
+untracked `.claude/tmp/codex-run/SB-P0/` (`query-output.jsonl`, `aggregates.json`); the SQL regenerates them.
+No prompt, reply, form, task title, task path, user identity or secret was read; no model ran.
+The main report, including both sides of reconciliation, uses one statement snapshot.
+
+**Window and population.** All available history with invocation `created_at < 2026-12-16 00:00:00 UTC`;
+first creation 2026-06-11 10:51:01.048674 UTC, invocation starts 2026-06-11 10:51:01.090
+through 2026-12-13 19:55:03.281 UTC. There are 16,083 invocations: 13,109 directly linked,
+15 recap-only and 2,959 unattributed (outside step totals). The unattributed rows were all created
+2026-06-19 to 2026-08-31 and carry neither a step id nor a recap step id (cause not confirmed);
+2,825 of them meet the success predicate, with about 88M normalized tokens, under 1% of the known
+tokens below, and 187 record both an effort and a model. Having no step id, they are outside every
+step total and matrix cell; a matrix cell with a history n of 1 to 4 could move if they could be
+attributed. Of the linked dispatches, 8,938 meet
+the success predicate and 4,171 do not: 3,787 superseded and 384 other failed/partial/unfinished
+attempts. Of 15 attributed recaps, 12 are current and 3 superseded. All 13,124 attributed rows
+resolve to 53 step ids; 51 have successful samples and two have exclusions only. This includes
+legacy, module and custom step ids outside today's `CLI_DISPATCH_STEPS`, rather than dropping
+history to match the current registry. All 636 invocations without a start remain in the
+inventory; none is a successful sample. Successful starts span the same bounds above.
+
+Of 8,938 samples, 8,905 have token usage, all have both timestamps, and 33 have no recorded
+usage/output. Known normalized tokens sum to **9,629,410,648**, a partial total because of those
+33 missing measurements. There are also 576 successful rows whose provider was deleted and
+whose CLI kind is now unknown: the shared normalizer treats unknown input as exclusive, so
+these legacy totals may overcount cached reads if those rows were actually inclusive reporters.
+No provider kind was guessed. Priced snapshots cover 1,943 samples: notional **$1,825.81807875**;
+there are no billable priced sample observations. The other 6,995 are unknown-price samples,
+not free calls. Excluded attempts have 302 priced snapshots totalling notional **$390.82292341**
+and 3,869 unknown prices. Current recaps have 10 priced snapshots totalling notional
+**$0.00961862** and two unknown prices. Historical killed-run token/cost snapshots are retained
+as stored and may predate usage fixes; their waste totals are observations, not a calibrated
+failure surcharge.
+
+### Expressions checked against schema and statistics
+
+Each expression below was verified before the first database query. References name the source
+lines in this branch; quoted excerpts are the expressions followed, not inferred column names.
+
+| Measurement | Verified expression and source |
+| --- | --- |
+| Step and provider | `task_steps.step_id`: `packages/database/src/schema/tasks.ts:523`; joins through `task_id`, `task_step_id`, `summary_for_step_id`, `cli_provider_id`: `tasks.ts:938–951`. CLI kind is `cli_providers.name`, not its label (`packages/database/src/schema/cli-providers.ts:59`). Unresolved provider kind stays `unknown`. |
+| Success | `ended_at IS NOT NULL AND exit_code = 0 AND nullif(trim(error_message), '') IS NULL AND superseded_at IS NULL`; columns in `tasks.ts:954,1123–1127`, failure logic `packages/worker/src/step-engine/step-runner.ts:882–887` and superseded filter `:864`. Error copy is used only in this predicate. |
+| Sample versus recap | Samples require `task_step_id IS NOT NULL`; spend attribution is `coalesce(task_step_id, summary_for_step_id)` (`modules/statistics/src/routes.ts:1178–1180`; schema `tasks.ts:941–947`). Recaps are the recap-only rows, kept separate, including failed current recaps; superseded recaps stay out of current recap spend. |
+| Model | `coalesce(model_identity ->> 'served', model_identity ->> 'requested', 'unknown')`, keys from `tasks.ts:1076–1087`. Statistics' model grouping uses only `->> 'served'` (`routes.ts:1162`); P0 deliberately uses its specified requested fallback, as the Codex channel description requires (`docs/architecture/cli-adapters.md:17`). No provider's current configured model or billing key substitutes for history. |
+| Effort | `CASE WHEN effort IS NULL THEN 'unrecorded' ELSE coalesce(effort ->> 'level', 'null') \|\| '/' \|\| coalesce(effort ->> 'source', 'unknown') END`, keys from `tasks.ts:1104–1107`. A recorded `null/none` is known; a dropped/defaulted setting remains distinct. No current-choice table is joined. |
+| Tokens | Raw `inputTokens`, nullable `outputTokens`, optional `cacheReadTokens`, optional **`cacheCreationTokens`** (the cache-write bucket), from `tasks.ts:983–994`; bucket SQL `routes.ts:1203–1210`. Optional cache buckets are zero only when a usage record exists; an absent usage record stays unknown. |
+| Total tokens for ranking and sizing | `freshInput + coalesce(output, 0) + cacheRead + cacheCreation`; fresh input is `greatest(0, input - cacheRead)` for Codex/Gemini and input otherwise (`packages/shared/src/stats/tokens.ts:73–95`, `packages/shared/src/cli-providers/model-pricing.ts:501`). Raw input percentiles below retain the provider convention; totals remove inclusive cache reads once. Missing output makes a known-bucket total a lower bound; absent usage is not a zero-token sample. |
+| Wall time | `greatest(0, extract(epoch from (ended_at - started_at)))` seconds, with a guard requiring both timestamps. Statistics uses the same difference in milliseconds (`routes.ts:1158–1160`), not nullable `duration_ms` (`tasks.ts:1121,1124–1125`). |
+| Snapshot cost | `(cost ->> 'costUsd')::numeric` only where `source <> 'none'` and `billable` identifies real versus notional (`tasks.ts:1019,1034–1037`). Missing/unpriced costs remain null. Statistics' cost helpers additionally accept legacy reported costs (`packages/shared/src/stats-server/cost.ts:34–48,88–102`); those are intentionally outside pilot pricing. |
+| Window and statistics population | Invocation `started_at >= from AND started_at < to` for the 30-day check (`routes.ts:1148–1154`), with `superseded_at IS NULL` and either attribution (`routes.ts:78–85`). `tasks` is joined; install-wide `allUsers=true`, no repository/class/provider facets, no identity is emitted. |
+| Percentiles and repeats | `percentile_cont(0.5)` and `percentile_cont(0.8)`, interpolated and ignoring null observations, over individual successful dispatches; repeat counts group internally by `(task_id, step_id)` and emit only counts/percentiles. No task id is printed. Modes are schema enum `tasks.ts:64–68` through column `:951`. |
+| Allowance inventory | Only `count(*)` and `count(distinct provider_id)` over `usage_window_snapshots`; one current row per provider is enforced by `packages/database/src/schema/usage-window.ts:20–46`. |
+
+### Item 1: top 25 step / CLI / model / effort groups
+
+Ordered by summed normalized tokens, not dollars with missing prices. Token and seconds columns
+are **median / p80**; `n / usage / priced` states sample, token-record and priced-snapshot counts.
+USD is **real / notional**. `—` means no priced observation for that side, never a zero price.
+Medians/p80s ignore missing values; fractional tokens arise from interpolation, not fractional
+recorded tokens. The SQL/evidence retains all 422 groups, including the 397 below this display cut.
+
+| Step | CLI | Model | Effort/source | n / usage / priced | Total tokens | Input p50/p80 | Output p50/p80 | Cache read p50/p80 | Cache write p50/p80 | Seconds p50/p80 | USD real/notional | Notional USD p50/p80 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `07b-phase-4-validate` | codex | unknown | unrecorded | 589 / 589 / 0 | 2,330,149,485 | 1,870,000 / 6,916,974.8 | 16,975 / 32,652.0 | 1,711,232 / 6,544,742.4 | 0 / 0 | 411.2 / 1,041.6 | — / — | — / — |
+| `07b-phase-4-validate` | claude-code | unknown | unrecorded | 574 / 574 / 0 | 715,273,956 | 40.5 / 186.4 | 12,429 / 26,703.2 | 611,942 / 1,765,564.8 | 49,158 / 82,775.4 | 176.8 / 378.9 | — / — | — / — |
+| `07-phase-2-implement` | claude-code | unknown | unrecorded | 240 / 240 / 0 | 607,145,721 | 69 / 454.4 | 13,799.5 / 35,604.6 | 1,066,174 / 4,040,995.2 | 58,999 / 111,050.4 | 238.9 / 648.2 | — / — | — / — |
+| `08c-code-review` | claude-code | unknown | unrecorded | 930 / 930 / 0 | 476,986,853 | 26 / 110.2 | 7,627 / 16,472.2 | 280,148 / 657,025 | 35,555 / 64,640.2 | 109.9 / 264.5 | — / — | — / — |
+| `08c-code-review` | codex | unknown | unrecorded | 490 / 490 / 0 | 456,875,462 | 290,113.5 / 969,988.0 | 3,567 / 10,207.4 | 225,408 / 857,420.8 | 0 / 0 | 102.3 / 264.8 | — / — | — / — |
+| `07b-phase-4-validate` | ollama | unknown | unrecorded | 245 / 245 / 0 | 355,859,713 | 685,165 / 2,118,952.2 | 11,476 / 18,942.2 | 0 / 0 | 0 / 0 | 193.1 / 323.4 | — / — | — / — |
+| `07-phase-2-implement` | codex | unknown | unrecorded | 116 / 116 / 0 | 306,161,951 | 1,107,107 / 3,254,349 | 9,120 / 16,998 | 998,528 / 3,088,384 | 0 / 0 | 255.4 / 471.0 | — / — | — / — |
+| `07-phase-2-implement` | ollama | unknown | unrecorded | 93 / 93 / 0 | 275,411,241 | 1,269,193 / 3,777,987.4 | 10,927 / 21,498.8 | 0 / 0 | 0 / 0 | 215.2 / 423.4 | — / — | — / — |
+| `09_5-skill-generation` | claude-code | unknown | unrecorded | 181 / 181 / 0 | 200,479,040 | 50 / 5,501 | 27,469 / 45,537 | 818,479 / 1,368,037 | 58,714 / 93,172 | 421.3 / 602.1 | — / — | — / — |
+| `06c-dag-execute` | codex | unknown | unrecorded | 72 / 72 / 0 | 173,182,562 | 1,480,669.5 / 3,267,616.0 | 12,920.5 / 28,961.6 | 1,369,856 / 3,074,252.8 | 0 / 0 | 393.8 / 711.5 | — / — | — / — |
+| `01-plan-build` | claude-code | claude-opus-5 | high/provider | 223 / 223 / 223 | 172,106,324 | 12 / 18 | 15,056 / 17,949.2 | 515,858 / 854,810.2 | 103,451 / 153,164.8 | 238.1 / 282.3 | — / 423.391764 | 1.8041485 / 2.5633167 |
+| `07b-phase-4-validate` | codex | gpt-5.6-sol | unrecorded | 8 / 8 / 8 | 166,871,209 | 19,905,379.5 / 29,593,020.2 | 65,690.5 / 89,807.4 | 19,072,128 / 28,733,747.2 | 0 / 0 | 2,355.1 / 4,413.1 | — / 123.416408 | 15.7549515 / 22.1098366 |
+| `09-qa` | claude-code | unknown | unrecorded | 45 / 45 / 0 | 149,515,702 | 214 / 3,467.0 | 21,288 / 30,940.6 | 2,080,157 / 5,035,792.8 | 96,124 / 194,869.2 | 414.0 / 611.5 | — / — | — / — |
+| `08c2-code-audit` | codex | unknown | unrecorded | 30 / 30 / 0 | 129,395,577 | 1,282,970 / 5,374,264.4 | 11,721.5 / 24,872.2 | 1,059,200 / 4,984,371.2 | 0 / 0 | 320.9 / 779.9 | — / — | — / — |
+| `08c-code-review` | ollama | unknown | unrecorded | 192 / 192 / 0 | 116,015,643 | 400,219.5 / 754,130.2 | 9,921 / 16,770.6 | 0 / 0 | 0 / 0 | 141.8 / 286.4 | — / — | — / — |
+| `08c-code-review` | codex | gpt-5.6-sol | unrecorded | 26 / 26 / 26 | 113,439,228 | 975,297.5 / 6,646,189 | 7,620.5 / 36,394 | 866,304 / 6,277,120 | 0 / 0 | 282.0 / 1,278.0 | — / 96.858291 | 1.222997 / 6.075725 |
+| `07b-phase-4-validate` | codex | gpt-5.6-sol | xhigh/provider | 21 / 21 / 21 | 84,692,741 | 3,411,927 / 5,352,736 | 24,283 / 33,919 | 3,199,232 / 5,154,816 | 0 / 0 | 693.0 / 929.4 | — / 59.1302152 | 2.6594816 / 3.8350864 |
+| `08c2-code-audit` | claude-code | unknown | unrecorded | 93 / 93 / 0 | 82,039,893 | 34 / 323.2 | 14,468 / 34,795.4 | 555,120 / 1,034,516.6 | 56,113 / 85,844.0 | 195.4 / 499.7 | — / — | — / — |
+| `08-knowledge-acquisition` | claude-code | unknown | unrecorded | 45 / 45 / 0 | 81,364,827 | 76 / 2,941.6 | 32,898 / 49,870.2 | 1,219,576 / 2,152,822.0 | 95,375 / 142,386.4 | 536.6 / 753.2 | — / — | — / — |
+| `03-phase-0a-discovery` | claude-code | unknown | unrecorded | 188 / 188 / 0 | 73,563,542 | 16 / 149.6 | 5,365.5 / 15,359.2 | 287,692.5 / 515,214.8 | 32,135.5 / 57,273.2 | 109.1 / 222.0 | — / — | — / — |
+| `06c-dag-execute` | codex | gpt-5.6-sol | high/provider | 26 / 26 / 26 | 71,019,567 | 2,415,811.5 / 3,748,366 | 13,013 / 16,820 | 2,325,120 / 3,618,048 | 0 / 0 | 827.6 / 1,434.7 | — / 45.1081272 | 1.553074 / 2.4349712 |
+| `06c-dag-execute` | codex | gpt-5.6-sol | xhigh/provider | 19 / 19 / 19 | 69,918,335 | 2,787,195 / 5,627,959.4 | 16,025 / 26,754.8 | 2,601,984 / 5,409,843.2 | 0 / 0 | 464.6 / 741.1 | — / 46.714524 | 2.1860976 / 3.51045504 |
+| `01-plan-build` | grok | grok-4.6 | null/none | 71 / 71 / 71 | 61,141,601 | 145,610 / 223,076 | 27,327 / 32,330 | 641,152 / 947,456 | 0 / 0 | 455.7 / 530.4 | — / 10.10581558 | 0.14305432 / 0.179945 |
+| `03-phase-0a-discovery` | codex | unknown | unrecorded | 90 / 90 / 0 | 57,479,921 | 334,153.5 / 790,227.0 | 4,177.5 / 8,042.0 | 262,272 / 694,092.8 | 0 / 0 | 110.2 / 196.1 | — / — | — / — |
+| `05-phase-0b5-spec-quality` | claude-code | unknown | unrecorded | 88 / 88 / 0 | 51,943,173 | 18 / 40.8 | 11,701.5 / 34,091 | 358,011.5 / 743,165.8 | 37,144 / 81,048.8 | 183.6 / 423.8 | — / — | — / — |
+
+Cost distributions use priced observations only, split by billability; no real-priced samples
+exist in these 25 groups, so only notional cost medians/p80s have values. The SQL/evidence retains
+both sides' distributions for every group.
+
+
+### Item 1: complete per-step rollup, including excluded attempts and recaps
+
+All 53 step ids with attributed rows, ordered by successful known tokens. USD pairs are
+**real / notional**, with `—` for no priced observations. `Excluded S/F` splits superseded
+attempts from current failed/partial/unfinished attempts; the adjoining spend includes both,
+kept outside success samples. `P` is priced snapshots, so an excluded/recap spend beside
+`P < n` is only its priced portion. Current recaps are not samples. Superseded recap counts
+are disclosed separately below the table. These historical totals are not price forecasts.
+
+| Step | Success n | Known tokens | Priced/n | USD real/notional | Excluded S/F | Excluded USD real/notional | Recaps n | Recap USD real/notional |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `07b-phase-4-validate` | 1,667 | 3,829,438,030 | 162 / 1,667 | — / 305.4013192 | 699 / 9 | — / 7.22087025 (P=6) | 0 | — / — (P=0) |
+| `08c-code-review` | 2,144 | 1,405,992,754 | 374 / 2,144 | — / 284.0648322 | 1,168 / 193 | — / 16.8007768 (P=26) | 0 | — / — (P=0) |
+| `07-phase-2-implement` | 575 | 1,327,424,434 | 67 / 575 | — / 53.7184842 | 151 / 4 | — / 1.2626005 (P=3) | 0 | — / — (P=0) |
+| `06c-dag-execute` | 174 | 380,947,854 | 78 / 174 | — / 127.0203646 | 125 / 18 | — / 77.5369488 (P=32) | 0 | — / — (P=0) |
+| `09_5-skill-generation` | 391 | 374,699,815 | 39 / 391 | — / 57.8219893 | 470 / 0 | — / 7.99173125 (P=6) | 0 | — / — (P=0) |
+| `08c2-code-audit` | 198 | 328,209,564 | 29 / 198 | — / 55.0461127 | 131 / 2 | — / — (P=0) | 0 | — / — (P=0) |
+| `09-qa` | 101 | 308,944,328 | 11 / 101 | — / 21.9944151 | 48 / 1 | — / 33.45484765 (P=12) | 0 | — / — (P=0) |
+| `01-plan-build` | 423 | 281,007,802 | 385 / 423 | — / 478.91937078 | 144 / 70 | — / 157.538483 (P=106) | 0 | — / — (P=0) |
+| `03-phase-0a-discovery` | 536 | 231,587,420 | 106 / 536 | — / 67.6981506 | 223 / 12 | — / 14.7353285 (P=17) | 0 | — / — (P=0) |
+| `08-knowledge-acquisition` | 109 | 191,172,110 | 11 / 109 | — / 27.744432 | 47 / 2 | — / 4.450012 (P=1) | 0 | — / — (P=0) |
+| `05-phase-0b5-spec-quality` | 289 | 189,321,710 | 74 / 289 | — / 62.2796654 | 100 / 2 | — / 3.987703 (P=7) | 0 | — / — (P=0) |
+| `08d-adversarial-qa` | 183 | 165,086,941 | 90 / 183 | — / 50.7636047 | 40 / 40 | — / 2.5226214 (P=2) | 0 | — / — (P=0) |
+| `04a-spec-audit` | 104 | 159,952,830 | 18 / 104 | — / 25.7417544 | 19 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+| `08a-browser-verify` | 43 | 77,459,588 | 43 / 43 | — / 57.2275234 | 7 / 0 | — / 2.0859565 (P=3) | 0 | — / — (P=0) |
+| `05a-resolve-spec-warnings` | 77 | 76,798,862 | 10 / 77 | — / 9.26455095 | 27 / 0 | — / 0.009671 (P=1) | 0 | — / — (P=0) |
+| `04-phase-0b-pre-planning` | 116 | 48,826,838 | 25 / 116 | — / 17.7675487 | 25 / 3 | — / — (P=0) | 0 | — / — (P=0) |
+| `11-phase-8-learning` | 84 | 44,391,238 | 20 / 84 | — / 18.4399831 | 16 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+| `09_1-qa-suggestions` | 99 | 30,362,514 | 10 / 99 | — / 4.937611 | 16 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+| `06_5-agent-discovery` | 108 | 22,987,383 | 12 / 108 | — / 7.2216549 | 21 / 1 | — / 0.354134 (P=1) | 0 | — / — (P=0) |
+| `07a-code-simplify` | 74 | 22,433,352 | 59 / 74 | — / 28.9641468 | 9 / 0 | — / 0.016498 (P=2) | 0 | — / — (P=0) |
+| `09_5b-skill-repair` | 13 | 21,165,134 | 0 / 13 | — / — | 0 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+| `01a-app-boot` | 68 | 19,808,789 | 7 / 68 | — / 0.9692915 | 66 / 0 | — / 0.002945 (P=2) | 0 | — / — (P=0) |
+| `02-plan-coverage` | 16 | 15,618,619 | 16 / 16 | — / 23.17698568 | 23 / 0 | — / 15.8248635 (P=19) | 0 | — / — (P=0) |
+| `06b-sprint-planning` | 106 | 11,926,048 | 23 / 106 | — / 6.4268372 | 11 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+| `00b-estimate` | 152 | 9,835,706 | 29 / 152 | — / 3.38017304 | 9 / 7 | — / 0.47570492 (P=7) | 1 | — / 0.00035153 (P=1) |
+| `00-triage` | 195 | 9,311,738 | 36 / 195 | — / 3.49380018 | 17 / 6 | — / 0.1142825 (P=1) | 2 | — / 0.00088276 (P=2) |
+| `00-model-health-workflow` | 208 | 5,823,067 | 42 / 208 | — / 4.122067 | 17 / 3 | — / 0.236386 (P=2) | 5 | — / 0.00398945 (P=5) |
+| `08b-test-management` | 10 | 5,552,869 | 5 / 10 | — / 1.4413422 | 2 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+| `01-env-detect` | 113 | 4,116,426 | 12 / 113 | — / 1.3653208 | 36 / 0 | — / 0.0242352 (P=1) | 0 | — / — (P=0) |
+| `06-run-config` | 104 | 3,882,696 | 23 / 104 | — / 3.4359 | 12 / 1 | — / 0.3282341 (P=3) | 0 | — / — (P=0) |
+| `07c-ddev-reconcile` | 6 | 3,501,064 | 0 / 6 | — / — | 6 / 2 | — / — (P=0) | 0 | — / — (P=0) |
+| `09_2-qa-resolve` | 100 | 3,385,212 | 11 / 100 | — / 1.2806524 | 17 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+| `11-final-review` | 94 | 2,897,175 | 10 / 94 | — / 1.3623724 | 2 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+| `01-advisory-research` | 2 | 2,608,260 | 2 / 2 | — / 2.5116512 | 2 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+| `07_7-secret-sweep` | 6 | 2,351,121 | 6 / 6 | — / 2.6541106 | 0 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+| `09_6_4-global-kb-merge` | 53 | 2,191,124 | 0 / 53 | — / — | 0 / 1 | — / — (P=0) | 0 | — / — (P=0) |
+| `00-model-health-onboarding` | 101 | 2,053,553 | 13 / 101 | — / 0.9103028 | 22 / 5 | — / 0.1889892 (P=4) | 0 | — / — (P=0) |
+| `01-kb-enrich` | 5 | 2,020,369 | 0 / 5 | — / — | 1 / 2 | — / — (P=0) | 0 | — / — (P=0) |
+| `03b-business-requirements` | 9 | 988,539 | 5 / 9 | — / 1.4005883 | 10 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+| `00-plan-sequence` | 24 | 986,667 | 24 / 24 | — / 0.1345027 | 0 / 0 | — / — (P=0) | 2 | — / 0.00439488 (P=2) |
+| `08e-insights-triage` | 2 | 611,939 | 2 / 2 | — / 1.5499035 | 3 / 0 | — / 0.021263 (P=1) | 0 | — / — (P=0) |
+| `module.translator.tr-review` | 17 | 332,794 | 17 / 17 | — / 0.9623656 | 16 / 0 | — / 0.8703374 (P=16) | 0 | — / — (P=0) |
+| `custom.lspl-accept.probe` | 2 | 302,762 | 2 / 2 | — / 0.00799882 | 0 / 0 | — / — (P=0) | 2 | — / — (P=0) |
+| `module.translator.tr-translate` | 17 | 285,879 | 17 / 17 | — / 0.8176472 | 2 / 0 | — / 0.0932344 (P=2) | 0 | — / — (P=0) |
+| `09_3-qa-review` | 2 | 247,779 | 2 / 2 | — / 0.2371416 | 0 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+| `03b2-humanize-requirements` | 6 | 235,087 | 5 / 6 | — / 0.7431476 | 1 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+| `11d-skill-sync` | 1 | 126,476 | 1 / 1 | — / 0.5762266 | 0 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+| `10-gate-3-commit` | 6 | 105,408 | 6 / 6 | — / 0.684475 | 0 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+| `module.translator.tr-calibrate` | 2 | 31,923 | 2 / 2 | — / 0.0871704 | 0 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+| `06-gate-1-spec-approval` | 1 | 31,744 | 0 / 1 | — / — | 3 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+| `module.translator.tr-glossary` | 2 | 29,314 | 2 / 2 | — / 0.0485904 | 2 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+| `01-plan-chat` | 0 | — | 0 / 0 | — / — | 20 / 0 | — / 42.67426554 (P=19) | 0 | — / — (P=0) |
+| `custom.t703-haiku-pricing-check-throwaway.haiku` | 0 | — | 0 / 0 | — / — | 1 / 0 | — / — (P=0) | 0 | — / — (P=0) |
+
+Three superseded recap-only rows belong to `00b-estimate`; they are not current recap spend.
+The two exclusions-only steps retain `—` token/spend values instead of invented zero samples.
+
+### Items 2 and 3: unknown history, repeat counts and benchmark units
+
+`Ueff / Umodel` counts NULL effort and unknown coalesced model among the successful `n` above.
+“Mostly” means more than half of those samples lack either; those steps' effort comparison
+waits for new P4 runs. Overall 7,587/8,938 (84.9%) have unrecorded effort and 6,637/8,938
+(74.3%) unknown model; all unknown-model samples also have unrecorded effort. A known model
+with an unrecorded effort is still not an identifiable effort cell.
+
+Tasks and calls/task below count successful invocations over each task's complete history,
+including multiple step rows/rounds of the same step id. Excluded attempts are not repeats here;
+`repeats` in the evidence also provides all-attempt p50/p80/max and task counts for retry sizing.
+High repeats alone do not prove fan-out. `M/D` counts structurally recorded `agent_mining` /
+`dag_parallel` successes; other calls may be sequential passes or legacy dispatch shapes.
+Fan-outs are benchmarked as one agent/skill/plan-node/issue, never by multiplying by the whole
+historical fan-out. DAG execute is outside P1's first matrix. Knowledge acquisition is a special
+scope gap described after the matrix.
+
+| Step | Ueff / Umodel | Mostly unknown | Tasks | Calls/task p50/p80/max | M/D | Benchmark unit |
+| --- | --- | --- | --- | --- | --- | --- |
+| `00-model-health-onboarding` | 95 / 87 | yes | 101 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `00-model-health-workflow` | 183 / 157 | yes | 208 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `00-plan-sequence` | 0 / 0 | no | 2 | 12 / 12 / 12 | 24 / 0 | one sequencing agent |
+| `00-triage` | 176 / 151 | yes | 195 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `00b-estimate` | 137 / 115 | yes | 152 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `01-advisory-research` | 0 / 0 | no | 2 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `01-env-detect` | 108 / 101 | yes | 113 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `01-kb-enrich` | 5 / 5 | yes | 5 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `01-plan-build` | 0 / 0 | no | 10 | 48.5 / 70 / 71 | 423 / 0 | one plan-node agent |
+| `01-plan-chat` | 0 / 0 | — | 0 | — | 0 / 0 | one dispatch/pass |
+| `01a-app-boot` | 68 / 57 | yes | 66 | 1 / 1 / 3 | 0 / 0 | one dispatch/pass |
+| `02-plan-coverage` | 0 / 0 | no | 3 | 4 / 8.2 / 11 | 16 / 0 | one coverage agent |
+| `03-phase-0a-discovery` | 478 / 409 | yes | 115 | 5 / 5 / 8 | 421 / 0 | one discovery agent (mixed) |
+| `03b-business-requirements` | 6 / 4 | yes | 9 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `03b2-humanize-requirements` | 3 / 1 | no | 6 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `04-phase-0b-pre-planning` | 102 / 86 | yes | 111 | 1 / 1 / 2 | 0 / 0 | one dispatch/pass |
+| `04a-spec-audit` | 97 / 81 | yes | 99 | 1 / 1 / 2 | 0 / 0 | one dispatch/pass |
+| `05-phase-0b5-spec-quality` | 255 / 208 | yes | 108 | 2.5 / 5 / 12 | 0 / 0 | one dispatch/pass |
+| `05a-resolve-spec-warnings` | 70 / 66 | yes | 77 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `06-gate-1-spec-approval` | 1 / 1 | yes | 1 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `06-run-config` | 89 / 77 | yes | 104 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `06_5-agent-discovery` | 103 / 96 | yes | 108 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `06b-sprint-planning` | 91 / 79 | yes | 106 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `06c-dag-execute` | 113 / 96 | yes | 13 | 14 / 18.2 / 30 | 0 / 125 | one issue; outside first matrix |
+| `07-phase-2-implement` | 544 / 490 | yes | 167 | 1 / 6 / 23 | 0 / 0 | one dispatch/pass |
+| `07_7-secret-sweep` | 2 / 0 | no | 6 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `07a-code-simplify` | 26 / 15 | no | 14 | 3.5 / 6.2 / 20 | 0 / 0 | one dispatch/pass |
+| `07b-phase-4-validate` | 1570 / 1477 | yes | 177 | 3 / 13.8 / 95 | 0 / 0 | one dispatch/pass |
+| `07c-ddev-reconcile` | 6 / 6 | yes | 4 | 1.5 / 2 / 2 | 0 / 0 | one dispatch/pass |
+| `08-knowledge-acquisition` | 105 / 96 | yes | 103 | 1 / 1 / 2 | 0 / 0 | one topic owed; history bulk |
+| `08a-browser-verify` | 11 / 0 | no | 8 | 2.5 / 8.8 / 18 | 0 / 0 | one dispatch/pass |
+| `08b-test-management` | 5 / 5 | no | 5 | 1 / 2.6 / 5 | 0 / 0 | one dispatch/pass |
+| `08c-code-review` | 1943 / 1710 | yes | 96 | 12 / 31 / 174 | 2144 / 0 | one reviewer |
+| `08c2-code-audit` | 189 / 161 | yes | 82 | 2 / 3 / 10 | 0 / 0 | one dispatch/pass |
+| `08d-adversarial-qa` | 95 / 6 | yes | 7 | 6 / 39.0 / 110 | 183 / 0 | one QA agent |
+| `08e-insights-triage` | 0 / 0 | no | 2 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `09-qa` | 97 / 86 | yes | 100 | 1 / 1 / 2 | 0 / 0 | one dispatch/pass |
+| `09_1-qa-suggestions` | 96 / 85 | yes | 99 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `09_2-qa-resolve` | 96 / 85 | yes | 100 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `09_3-qa-review` | 0 / 0 | no | 2 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `09_5-skill-generation` | 388 / 332 | yes | 99 | 4 / 5 / 17 | 317 / 0 | one skill (mixed dispatch) |
+| `09_5b-skill-repair` | 13 / 13 | yes | 2 | 6.5 / 6.8 / 7 | 13 / 0 | one skill repair |
+| `09_6_4-global-kb-merge` | 53 / 53 | yes | 15 | 4 / 4 / 7 | 53 / 0 | one merge agent |
+| `10-gate-3-commit` | 0 / 0 | no | 6 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `11-final-review` | 91 / 80 | yes | 94 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `11-phase-8-learning` | 77 / 60 | yes | 76 | 1 / 1 / 3 | 0 / 0 | one dispatch/pass |
+| `11d-skill-sync` | 0 / 0 | no | 1 | 1 / 1 / 1 | 1 / 0 | one skill-sync agent |
+| `custom.lspl-accept.probe` | 0 / 0 | no | 2 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `custom.t703-haiku-pricing-check-throwaway.haiku` | 0 / 0 | — | 0 | — | 0 / 0 | one dispatch/pass |
+| `module.translator.tr-calibrate` | 0 / 0 | no | 2 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `module.translator.tr-glossary` | 0 / 0 | no | 2 | 1 / 1 / 1 | 0 / 0 | one dispatch/pass |
+| `module.translator.tr-review` | 0 / 0 | no | 2 | 8.5 / 8.8 / 9 | 0 / 0 | one dispatch/pass |
+| `module.translator.tr-translate` | 0 / 0 | no | 2 | 8.5 / 10.6 / 12 | 0 / 0 | one dispatch/pass |
+
+### Items 4 and 5: owed measurements
+
+**4 — Allowance per token: owed; no run authorized or performed here.** The current table has
+**57 rows / 57 distinct providers**, consistent with its unique `provider_id` latest-snapshot
+constraint. It is not a time series and cannot provide historical usage deltas. For each provider
+subscription in scope, preserve a fresh before reading of exposed 5-hour/weekly usage and reset
+times, run one known isolated dispatch with its four token buckets and timestamps recorded, then
+preserve a fresh after reading after the provider's reporting lag. Verify the usage read path,
+including `display.externalUsageWritePath` where required. Record measurement bounds, token mix,
+rounding, lag, resets and concurrent activity on the whole subscription, including other clients;
+isolate it where possible. If a window resets or the delta is below resolution, that observation
+cannot determine a ratio. Report the delta-per-token **range** for each exposed allowance window
+and subscription, not a universal constant. A window the provider does not expose stays unknown.
+
+**5 — Fixture scale factor: owed until P2 exists.** On the pinned small fixture, run each supported
+candidate unit once at a middle effort, using a matched CLI/model/effort/source historical cell
+where one exists; divide fixture known tokens by that cell's historical median and record missing
+usage and scope differences. No factor is measured now. Historical mixed repositories, builds,
+step versions, sizes and dispatch shapes are sizing heuristics, not an upper bound or a claim that
+the new fixture scales uniformly. P1 must establish isolation and supported units before this run.
+
+### Item 6: illustrative observed-cell matrix, tokens only
+
+One fixture/unit per step; **only CLI/model/effort/source cells actually identifiable in successful
+history**, no invented cross product of models and effort settings. Source remains part of the key.
+The tables use a conservative reading of k=2 plus 20%: each cell budget is **median normalized
+tokens × 2 × 1.20** (2.4 dispatch equivalents). A recorded `null/none` is a valid no-knob setting. A NULL effort column,
+unknown model/provider or dropped effort cannot name a selectable matrix cell and is held outside
+this matrix. Historical cells do not establish today's CLI capabilities or P1 reproducibility.
+
+The plan's literal policy (item 6: k = 2 plus an expected 20% third runs) is **2 + 0.20 = 2.2**
+dispatches per cell, which gives a 43-cell total of **28,558,170.3 tokens**; the 2.4 tables are an
+upper bound on it. Approval confirms the policy before P4. Neither figure includes an unmeasured fixture scale factor.
+
+All 43 identifiable cells, ranked by their budget; medians and budgets can be fractional because
+percentiles interpolate and the uplift is an expectation. A cell with a history n below 3 is a
+fragile median: `07-phase-2-implement` codex gpt-5.6-sol high/provider (n = 2) alone carries
+7,282,348.8 tokens, 23% of the total. P4's pilot replaces these medians with its own runs:
+
+| Step | CLI | Model | Effort/source | History n | Median tokens | ×2×1.20 tokens |
+| --- | --- | --- | --- | --- | --- | --- |
+| `07-phase-2-implement` | codex | gpt-5.6-sol | high/provider | 2 | 3,034,312 | 7,282,348.8 |
+| `01-plan-build` | grok | grok-4.6 | null/none | 71 | 868,203 | 2,083,687.2 |
+| `04-phase-0b-pre-planning` | codex | gpt-5.6-sol | high/provider | 1 | 661,708 | 1,588,099.2 |
+| `01-plan-build` | claude-code | claude-opus-5 | high/provider | 223 | 646,462 | 1,551,508.8 |
+| `04-phase-0b-pre-planning` | codex | gpt-5.6-sol | xhigh/provider | 1 | 582,423 | 1,397,815.2 |
+| `04-phase-0b-pre-planning` | codex | gpt-5.6-sol | medium/provider | 2 | 485,948.5 | 1,166,276.4 |
+| `01-plan-build` | ollama | glm-5.2:cloud | high/scale_max | 38 | 480,923.5 | 1,154,216.4 |
+| `08c-code-review` | claude-code | claude-haiku-4-5-20251001 | xhigh/provider | 36 | 470,746.5 | 1,129,791.6 |
+| `07-phase-2-implement` | claude-code | claude-opus-4-6 | medium/provider | 21 | 463,928 | 1,113,427.2 |
+| `07-phase-2-implement` | claude-code | claude-opus-5-5 | high/step | 5 | 451,917 | 1,084,600.8 |
+| `08c-code-review` | claude-code | claude-sonnet-5 | low/provider | 16 | 427,571.5 | 1,026,171.6 |
+| `08c-code-review` | codex | gpt-5.6-sol | high/provider | 23 | 418,029 | 1,003,269.6 |
+| `08c-code-review` | grok | grok-4.6 | null/none | 17 | 392,250 | 941,400 |
+| `08-knowledge-acquisition` | claude-code | claude-opus-5-5 | medium/step | 2 | 337,043.5 | 808,904.4 |
+| `04-phase-0b-pre-planning` | claude-code | claude-opus-4-6 | medium/provider | 4 | 298,825 | 717,180 |
+| `08c-code-review` | codex | gpt-5.6-sol | xhigh/provider | 17 | 277,620 | 666,288 |
+| `01-plan-build` | codex | gpt-5.6-sol | high/provider | 91 | 251,439 | 603,453.6 |
+| `08c-code-review` | codex | gpt-5.6-sol | medium/provider | 12 | 238,878.5 | 573,308.4 |
+| `08c-code-review` | claude-code | claude-opus-4-6 | medium/provider | 68 | 238,324.5 | 571,978.8 |
+| `07-phase-2-implement` | claude-code | claude-opus-5-5 | high/provider | 2 | 223,903.5 | 537,368.4 |
+| `07-phase-2-implement` | codex | gpt-5.6-sol | medium/provider | 1 | 222,364 | 533,673.6 |
+| `08-knowledge-acquisition` | codex | gpt-5.6-sol | medium/provider | 2 | 217,428.5 | 521,828.4 |
+| `08c-code-review` | claude-code | claude-opus-5-5 | high/step | 8 | 198,969.5 | 477,526.8 |
+| `04-phase-0b-pre-planning` | claude-code | claude-opus-5-5 | high/step | 4 | 180,758.5 | 433,820.4 |
+| `08c-code-review` | claude-code | claude-opus-5-5 | high/provider | 4 | 143,305.5 | 343,933.2 |
+| `09_5-skill-generation` | codex | gpt-5.6-sol | medium/provider | 1 | 105,541 | 253,298.4 |
+| `06_5-agent-discovery` | codex | gpt-5.6-sol | medium/provider | 3 | 94,802 | 227,524.8 |
+| `09_5-skill-generation` | claude-code | claude-opus-5-5 | medium/step | 2 | 91,311.5 | 219,147.6 |
+| `04-phase-0b-pre-planning` | claude-code | claude-opus-5-5 | high/provider | 2 | 83,541 | 200,498.4 |
+| `06_5-agent-discovery` | claude-code | claude-opus-5-5 | medium/step | 2 | 70,098 | 168,235.2 |
+| `00-triage` | claude-code | claude-opus-5-5 | high/step | 4 | 65,811 | 157,946.4 |
+| `00-triage` | claude-code | claude-opus-5-5 | high/provider | 3 | 33,155 | 79,572 |
+| `00-triage` | claude-code | claude-opus-4-6 | medium/provider | 5 | 33,090 | 79,416 |
+| `00-triage` | claude-code | claude-haiku-5-5 | low/provider | 2 | 27,846 | 66,830.4 |
+| `00-triage` | codex | gpt-5.6-sol | high/provider | 1 | 21,823 | 52,375.2 |
+| `00-triage` | codex | gpt-5.6-sol | xhigh/provider | 1 | 21,806 | 52,334.4 |
+| `00-triage` | codex | gpt-5.5 | medium/provider | 1 | 21,775 | 52,260 |
+| `00-triage` | codex | gpt-5.6-sol | medium/provider | 2 | 20,656 | 49,574.4 |
+| `10-gate-3-commit` | codex | gpt-5.6-sol | medium/provider | 1 | 20,646 | 49,550.4 |
+| `10-gate-3-commit` | claude-code | claude-opus-5-5 | high/step | 4 | 17,239 | 41,373.6 |
+| `01-env-detect` | codex | gpt-5.6-sol | medium/provider | 3 | 16,922 | 40,612.8 |
+| `10-gate-3-commit` | claude-code | claude-opus-5-5 | high/provider | 1 | 15,352 | 36,844.8 |
+| `01-env-detect` | claude-code | claude-opus-5-5 | medium/step | 2 | 6,290 | 15,096 |
+
+Per-step budgets ranked cheapest first. The last column is a separate historical sizing envelope
+for unidentifiable groups; it is **not** extra models or efforts to run. Missing-usage groups
+remain unbudgeted, so even this envelope is incomplete.
+
+| Cost rank | Candidate step | Identifiable cells | Matrix tokens | Unidentifiable groups | Their known-token envelope | No-usage groups |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `01-env-detect` | 2 | 55,708.8 | 11 | 1,546,590 | 1 |
+| 2 | `10-gate-3-commit` | 3 | 127,768.8 | 0 | 0 | 0 |
+| 3 | `06_5-agent-discovery` | 2 | 395,760 | 11 | 7,478,545.2 | 1 |
+| 4 | `09_5-skill-generation` | 2 | 472,446 | 11 | 17,090,043.6 | 1 |
+| 5 | `00-triage` | 8 | 590,308.8 | 9 | 944,750.4 | 0 |
+| 6 | `08-knowledge-acquisition` | 2 | 1,330,732.8 | 11 | 47,066,348.4 | 1 |
+| 7 | `01-plan-build` | 4 | 5,392,866 | 0 | 0 | 0 |
+| 8 | `04-phase-0b-pre-planning` | 6 | 5,503,689.6 | 9 | 7,868,674.8 | 0 |
+| 9 | `08c-code-review` | 9 | 6,733,668 | 12 | 12,898,852.8 | 0 |
+| 10 | `07-phase-2-implement` | 5 | 10,551,418.8 | 8 | 17,170,869.6 | 0 |
+| Total | 10 steps | 43 | 31,154,367.6 | 82 | 112,064,674.8 | 4 |
+
+**Identifiable matrix total: 31,154,367.6 tokens**, 43 cells over 10 candidate steps (86 base
+dispatches plus the stated uplift). `10_8-plan-build` has no attributed invocation rows and is
+not sized; `01-plan-build` supplies the measured plan-build candidate. Across all 125 historical
+candidate groups, 82 are unidentifiable; 78 of those have usage and four have none. Adding their
+known-token envelopes would give 143,219,042.4 tokens, an incomplete historical sensitivity
+figure, not a runnable matrix or a guaranteed bound. No weeks-of-allowance figure is calculated.
+
+This is the contestant-dispatch component only. A/A pilots, fixture capture, judge calls,
+failures and per-unit scaling still need separate budgets before approval; this measurement
+does not substitute a blanket 20% surcharge for those obligations. The tables above disclose
+failed/partial/superseded spend without assuming that historical failure rates transfer.
+
+**Unit mismatch found, not fixed:** the candidate list calls `08-knowledge-acquisition` “one
+topic”, but its current `llm` calls `buildKnowledgePrompt` (`packages/worker/src/step-engine/steps/onboarding/08-knowledge-acquisition.ts:1831–1834`),
+whose instruction is “discover ALL significant knowledge topics” (`:343`, also `:503`). Its
+history therefore sizes a bulk dispatch, not one topic. P1 must demonstrate a frozen one-topic
+unit through supported current step code, or defer it; dividing historical usage by a guessed
+topic count would be false precision. Mining shapes for `08c-code-review`, `01-plan-build` and
+skill generation already have one-agent units (P1's two-dispatch-shapes rule); mixed skill
+history still needs P1/P2 unit capture and P0 item 5 calibration.
+
+### Check: same 30-day window, same step, same spend
+
+For `00-triage`, **[2026-11-15 00:00:00, 2026-12-15 00:00:00) UTC**, using invocation starts,
+install-wide scope with no facets: 9 successful samples plus 2 current recaps, no other current
+excluded attempts. Sample notional snapshots **$0.66215978** plus recap notional snapshots
+**$0.00088276** = **$0.66304254**. Independently expanded statistics aggregation returns
+**$0.66304254** notional over the same 11 invocations / 9 tasks: **agrees at eight decimal places**.
+The raw numeric sample-plus-recap sum is $0.6630425400000000001; statistics casts its
+aggregate to double precision, giving $0.66304254 (a $0.0000000000000000001 representation
+difference, with no spend-attribution remainder).
+No row contributes billable spend; statistics' aggregate real sum is $0. This does not turn
+unpriced observations elsewhere into zero-price samples.
+
+The committed `check_statistics` CTE runs the module's actual step aggregation and cost helpers,
+expanded into SQL (not a success-filtered imitation). Its attribution/window/grouping follows
+`modules/statistics/src/routes.ts:1148–1187`; the quoted aggregation is
+`coalesce(sum(case when cost is not null then (case when cost ->> 'billable' = 'false' and cost ->> 'source' <> 'none' then coalesce((cost ->> 'costUsd')::numeric, 0) else 0 end) when cli_providers.name::text in ('claude-code','codex','gemini','grok') and cli_providers.auth_mode = 'subscription' then coalesce((token_usage ->> 'costUsd')::numeric, 0) else 0 end), 0)::double precision`
+(`packages/shared/src/stats-server/cost.ts:71–72,88–102`, metered kinds from
+`packages/shared/src/cli-providers/catalog.ts:154–156,180–182,209–211,390–395`). The real helper
+is expanded alongside it from `cost.ts:34–48`. Unlike the pilot, these expressions include
+legacy usable reported costs and failed current invocations; the chosen window/step has
+neither a legacy-price difference nor a failed-spend remainder, so this check does not exercise
+those branches.
+
+Coverage also checks arithmetically: 8,938 success samples + 4,171 excluded direct attempts +
+12 current recaps + 3 superseded recaps = 13,124 attributed rows across all 53 rollup rows;
+adding 2,959 unattributed invocations recovers the 16,083-row inventory. The 422 grouped sample
+counts sum to 8,938. The 43 per-cell budgets sum to the 10 per-step matrix budgets above.
+
+### Steps chosen for the first matrix
+
+**Approval owed before P4.** Proposed first wave: triage, plan-build, implementation and code
+review, one frozen dispatch/agent per cell. Cost rank below is by the measured identifiable
+matrix token budget, not unpriced dollars; harm rank is a judgement about a weak output's effect
+on subsequent work, not an empirical quality score. P1 isolation/standalone capability and P2
+fixture calibration remain gates for every proposed step.
+
+| Cost rank | Step | Tokens | Downstream harm rank | Reason |
+| --- | --- | --- | --- | --- |
+| 1 | `00-triage` | 590,308.8 | 2 | Wrong execution path changes which work happens. |
+| 2 | `01-plan-build` | 5,392,866 | 1 | Bad decomposition/dependencies misdirect later implementation. |
+| 3 | `08c-code-review` | 6,733,668 | 4 | Missed defects escape to approval; false findings cause repairs. |
+| 4 | `07-phase-2-implement` | 10,551,418.8 | 3 | Faulty files feed every verification and repair round. |
+
+Proposed first-wave contestant budget: **23,268,261.6 tokens** at the disclosed 2.4 factor,
+before the owed scale factor and overheads. No dispatch or expenditure is authorized by this
+shortlist. Keep `08-knowledge-acquisition` out until its one-topic seam is established;
+pre-planning overlaps the selected plan/implementation work, skill generation and agent discovery
+can follow after their units are frozen. `10-gate-3-commit` is cheap but largely domain invariant
+and needs side-effect interception. Environment detection is also cheap in the identifiable
+sample (five invocations), but a micro-DDEV fixture would add runtime setup and is deferred from
+this first wave. These cuts prioritize downstream harm without presenting missing history as
+an effort comparison.
 
 ## P1 — Fixture capture and a single-step runner
 
@@ -523,8 +942,8 @@ verdict or called live as a separately costed observation.
 
 ## Not verified
 
-- How many historical rows on the benchmark machine have a NULL `cli_invocations.effort`
-  (P0 step 2).
+- Effort comparisons for steps whose history is mostly unrecorded remain owed to P4; P0
+  item 2 records the measured counts (7,587/8,938 successful samples with NULL effort).
 - Whether every candidate step's `llm` phase can run alone from a fixture, or some read state
   outside the workspace and the step rows (RAG tables, global KB, runtime containers). P1 lists
   each such read per step before capturing it; a step that reads live services needs those in the
@@ -543,6 +962,12 @@ verdict or called live as a separately costed observation.
   either.
 
 ## Decided
+
+- 2026-12-15: P0 items 1–3 and 6 measured; see [P0 results](#p0-results-2026-12-15) for the
+  persisted per-step/cell tables. Illustrative identifiable matrix: 31,154,367.6 tokens; proposed
+  first wave: 23,268,261.6 tokens, both at the conservative 2.4 factor (the plan's literal 2.2
+  gives 28,558,170.3 for the matrix) before calibration and overheads. Items 4 and 5 remain owed.
+  **Approval owed before P4**, including the third-run policy and the complete allowance/time budget.
 
 - 2026-10-20: models and efforts measured through Haive, single steps on frozen inputs; no
   end-to-end benchmark; k = 2 default; an easy modern PHP fixture with planted traps; no DDEV task.

@@ -1229,7 +1229,12 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
-### T825 · FNF[VL-P1] · check-tamper observation: leftovers after P1 (+7)
+### T826 · Translator: link the rendered downloads from the task and add the page to the menu
+
+status: in work 2026-12-15 (/codex-sonnet) · kind: fix · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-15 · priority: P2
+Owner 2026-12-15 after finishing ae8fb29c: "I don't see a place where I'd be able to actually download that translation". The files are downloadable only from the module page `/m/translator`, which nothing links to (README: "The manifest has no `nav` entry and the task type stays hidden, so nothing links to it yet"). Owner chose: link from the finished `tr-render` result AND a manifest `nav` entry. The owner's live clone has an uncommitted `src/manifest.ts` edit (`selectable: true`); deploy waits for the owner to commit or set it aside.
+
+### T825 · FNF[VL-P1] · check-tamper observation: leftovers after P1 (+11)
 
 status: open, after VL-P1 lands · kind: fnf · found: VL-P1 reviews 2-3 (2026-12-14) · priority: P4
 
@@ -1240,6 +1245,10 @@ status: open, after VL-P1 lands · kind: fnf · found: VL-P1 reviews 2-3 (2026-1
 5. `step-runner.ts` ~:880 still lists three physical step ids beside the capability test. PRE-EXISTING.
 6. `merge-resolver.ts` LLM merges are not captured by P6 or P1. PRE-EXISTING.
 7. Activity hides P1 and P2 events but shows P6's (`activity-events.ts` ~:7-15); decide one rule. PRE-EXISTING.
+8. Off-mode finish still opens a SAVEPOINT/RELEASE pair inside the owned transaction (`observeTamperPass` ~:741-750) that c949 did not; no behavioural effect. P1-added. (VL-P1 review 4)
+9. A swallowed P1 settlement error leaves a BEFORE with no AFTER; the tamper row never shows that pass (P6's row does). Accepted in fix round 3; P1-added. (VL-P1 review 4)
+10. Key-style retries inside test files are unread after the runner-file scoping: Vitest per-test `{ retry: n }`, Playwright `test.describe.configure({ retries })`, and `jest`/`mocha` blocks in `package.json`. Fix direction: read them only in a test-declaration call context. P1-added coverage. (VL-P1 review 4)
+11. The coverage-threshold branch is quadratic in matches (`_check-tamper.ts` ~:349-350) and `lineLookup` indexes every scanned file eagerly (~:223); a generated 16 MiB file could stall the event loop. Theoretical; P1-added. (VL-P1 review 4)
 
 ### T824 · design · Auto-compact window: grok's percentage setting and antigravity's later override
 
@@ -1281,7 +1290,7 @@ In `worker/src/step-engine/steps/workflow/_fix-attempts.ts` unless named:
 
 ### T820 · Translator call-budget form: offer only the decisions that can work
 
-status: in work 2026-12-13 (/codex-sonnet) · kind: fix · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-13 · priority: P2
+status: done 2026-12-15, module PR #35 (c56bbde), deployed; owner next: on ae8fb29c choose Check again once, then Finish · kind: fix · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-13 · priority: P2
 Owner 2026-12-13: "if we cannot check again because of a ceiling, don't offer that radio option but only show the relevant option that would work". `callWaitForm` (`src/protocol/call-budget.ts` ~:96-112) offers "Check again" whenever no owner grant is available and the wait is not control-limited. At the lifetime ceiling (calls already doubled, `lifetimeCallsHeadroom` 0) an admin cannot extend either (`extend` is bounded by the same `callBounds(...).maxExtraCalls`, `src/db/passes.ts` ~:625), so Check again can only re-park the same form. On ae8fb29c (2 units, 32/32 calls, review pass) the form offers Check again and Finish. Fix: offer Check again only when an operator or other ledger change could lift the binding limit; at the ceiling the review form offers Finish only and the note says why; the server keeps accepting a Check again submitted from a form built before the deploy (it re-runs admission and rebuilds the form). The owner verifies on ae8fb29c by choosing Check again on the old form, then Finish.
 
 ### T819 · design · Translator review converges: errors only after the first sweep, edge check for neighbours
@@ -3749,6 +3758,11 @@ All low unless marked.
 
 ## Done
 
+- Serena LSP bridge P0 (#1440, 076d9a580): conditional go. Serena's `typescript` adapter with a baked typescript-language-server 4.3.3 (TypeScript 5.7.3) passes the no-download check offline with the project trusted; the vtsls adapter ignores `ls_path` and fails (upstream, recorded only). RAM N=3 TS 398/527 MiB, TS+PHP 532/712 MiB; cold first symbol 1.2-1.5 s. P1 gates in the plan: untrusted-project tsdk, sandbox-user startup, agy/Gemini acceptance, 2048 MiB weight, usage reporting pinned off. 2026-12-15.
+- Step benchmark suite P0 (#1439, 03bfda360): history measured (16,083 invocations, 8,938 samples, 53 steps); per-step rollup, top groups, repeat counts and an illustrative first matrix (28.6M tokens at 2.2, 31.2M at 2.4) in the plan; allowance per token and the fixture scale factor owed with methods; `benchmarks/step-benchmark-p0.sql`. P1+ and the P4 budget need owner approval. 2026-12-15.
+- T820 translator call-budget form: only workable options (module #35, c56bbde): `callCheckAvailable` offers Check again only when bounded extensions can clear both the call count and the attempt cap within the lifetime headroom; at the lifetime limit the review form offers Finish only and a translation pass no decision; grant forms byte-identical. 2026-12-15.
+- Learned guidance P1, fix attempts (#1435, 35eb0f813): fix rounds record a `<fix_attempt>` block (root cause, change, predicted targets) as `fix_loop.attempt`, scored append-once from host-written rows (`fix_loop.attempt_scored`); a bounded "Attempts so far" block in the next fix prompt and a gate row; observe only, no migration. Leftovers T821. 2026-12-15.
+- Auto-compact window step 5 (#1437, 336aa11cf): gemini, amp, grok and antigravity checked; adapter comments and `cli-adapters.md` record what each exposes; nothing wired. Open: T824 (grok percentage, owner decision), T813. 2026-12-15.
 - Verification lessons P2 (#1434, c949aaa6d): every verify and review result is stamped with the tree it read; gates 2 and 3 show a check as stale, changed during the check, or unknown (observe only, no block); no migration. CI caught a step-role ratchet miss (six check ids pinned as physical identity). Leftovers T816 (+10), T817. 2026-12-13.
 - T803 translator review: one Apply / Ignore / Later radio per correction (module #34, e37640b): replaces the three checkbox lists; parked three-list forms still restore and submit; unticked means Ignore (owner 2026-11-26). Leftover: T810. 2026-12-13.
 - Cross-task claims, read-only slice 1 (#1432, 837375bae): one `task_claims` row per workflow task written at `06b` apply in the plan's transaction (a failed claim never loses the plan), actual files refreshed from host git at DAG checkpoints and the ends of `07`/`10`, overlap recorded as `task.claim_overlap_observed` (hidden from Activity), "Other in-flight work" panel (another user's task: paths and component names only), per-repository hotspots, kill switch `CROSS_TASK_CLAIMS_ENABLED` default on; migration 0259 additive. Topic file `docs/architecture/cross-task-claims.md`. Leftovers: T814. 2026-12-13.
