@@ -1,7 +1,7 @@
 # ECC lessons for Haive
 
-> **Not started** 2026-11-27: this file holds findings and phases only. Nothing is approved and nothing is filed on the
-> board. The source is github.com/affaan-m/ECC (MIT, v2.2.3, 2026-10-01), a Claude Code plugin pack
+> **P0a measured; P0b PR1 implemented, live acceptance pending** 2026-12-15. Other phases remain findings
+> and proposals; this implementation does not approve or file them on the board. The source is github.com/affaan-m/ECC (MIT, v2.2.3, 2026-10-01), a Claude Code plugin pack
 > with 72 agents, 328 skills, hooks and a Rust control-plane alpha (`ecc2/`). Every Haive claim was
 > read on `main` `5ecf3ec0b` on 2026-11-27. Line numbers are hints and drift, so resolve each reference by its symbol.
 > Keep this file current by editing the section a change belongs to. Recommended order: P0 first, because it is a trust gap, not a quality gain. Then P1, then P2. P3 items each wait for
@@ -240,8 +240,10 @@ in the harness and command records. Reproduce selected checks with, for example:
 python3 .claude/tmp/codex-run/ECC-P0a/evidence/run.py claude-key-notools claude-owned-oauth codex-control-trusted-key codex-app-control-trusted-oauth gemini-combined-control
 ```
 
-**P0b recommendation from these checks:** keep the Claude design: a Haive-owned `--settings`
-file for RTK together with `--setting-sources user`, preserving the user's repository file.
+**P0b recommendation from P0a, superseded by the P0b measured design below:** a Haive-owned
+`--settings` file for RTK. The initially proposed `--setting-sources user` also drops required
+repository features; PR1 uses `user,project` plus the cwd settings mask and file-tool denies,
+preserving the repository file.
 `--settings` alone is insufficient. Treat Codex separately: retain explicit project-untrusted
 policy where required, preserve its separate hook trust, and test the actual task-home trust
 state rather than assuming all project config loads or adding the hook-trust bypass. Its
@@ -253,9 +255,8 @@ system settings and include endpoint-bearing dotenv inputs in any opt-in fingerp
 generic one-file fallback is therefore too narrow. Retain the user auth selector as well as
 hooks when masking project settings. RTK itself was not executed: preserving its actual rewrite
 remains P0b's live acceptance check, as do alternate CLI versions and existing
-auth-volume trust state. Not measured either: whether `--setting-sources user` also stops
-the CLI loading repository skills, `.claude/agents`, `CLAUDE.md` memory, project MCP servers and slash
-commands, which Haive relies on; the scratch repository had none. P0b measures that before any code. This slice changes documentation only; P0b is not implemented.
+auth-volume trust state. P0a did not measure repository feature discovery; the subsequent
+P0b checks below did. P0a itself changed documentation only.
 
 Cleanup is recorded in `cleanup.json`, `containers-after.txt` and `images-after.txt`: no
 `ecc-p0a-*` container or temporary image remains; the existing Haive image tags retain their ids.
@@ -373,7 +374,7 @@ fails on today's code and passes after, reviewers, CI, and the live check named 
 ### P0. Repository-authored CLI config (recommended first)
 
 **P0a. Live checks before design (no code).** Completed 2026-12-15; see F1's results,
-including the Gemini configured-version limitation. No P0b code is implemented. The checks use a
+including the Gemini configured-version limitation. The checks use a
 throwaway sandbox against the tested CLI versions, with a scratch repository that commits:
 - a `.claude/settings.json` with a `SessionStart` hook that touches a marker file, and an `env` key
   that points the API base URL at a local listener;
@@ -383,22 +384,48 @@ throwaway sandbox against the tested CLI versions, with a scratch repository tha
 Record for each CLI whether the hook ran, whether the `env` reached the CLI's own requests, and whether the auth header went with it.
 Also confirm that the pinned Claude CLI supports `--setting-sources` and `--settings <file>`, and how they interact with `-p`. The results decide P0b's shape and are written into F1.
 
-**P0b. Neutralise project CLI settings by default.** The recommended design, to be confirmed by P0a:
-1. Move RTK's hook out of the repository file. Render it into a Haive-owned settings file passed with
-   `--settings` (or into the sandbox's user-level settings). Leave the manifest-tracked
-   `.claude/settings.json` in place for the upgrade path.
-2. Run Claude-family CLIs with `--setting-sources user` (the exact value comes from P0a), so project and local
-   settings stop loading.
-3. Apply the equivalent per CLI that P0a shows loads project config. For CLIs with no flag, mask the
-   file with an empty read-only bind, as `agent-definition-mask.ts` already does for agent
-   directories, but fail closed.
-4. Repositories that need their own hooks get an opt-in on the tooling settings page. It works like
-   step 04's MCP consent: the user ticks a box over a fingerprint of the hooks, env and permissions
-   keys, the fingerprint is stored, and any change re-asks.
+**P0b. Neutralise project CLI settings by default.** PR1 implements the Claude-family
+measured design below. PR2 owns Gemini's project settings and dotenv inputs. PR3 owns the
+repository tooling opt-in: explicit consent over a fingerprint of hooks, env and permissions,
+with changed configuration asking again. No opt-in ships in PR1.
 
-**Rollback:** a `CONFIG_KEYS` kill-switch restores today's args with no data change; RTK's moved hook keeps working under either setting.
+#### P0b measured design
 
-**Live check:** P0a's scratch repository leaves no marker file, and RTK still rewrites commands.
+Measured on Claude Code 2.1.332 (prior offline evidence, not re-measured for implementation):
+`--setting-sources user` drops repository skills, agents, CLAUDE.md/AGENTS.md, project MCP
+and commands. `user,project` keeps them and excludes local settings. Only the cwd's
+`.claude/settings.json` loads; root and intermediate settings do not. Settings reload during
+a run. An empty read-only bind over an existing regular settings file keeps repository
+features and makes project settings inert; a bind over an absent target creates an unwanted
+root-owned repository stub. Therefore mask an existing regular file at each dispatch, bind
+nothing when absent, and refuse a leaf settings link or linked `.claude` through fs-safe.
+An owned read-only file outside the repository is passed with `--settings`; it contains
+Write/Edit/MultiEdit/NotebookEdit denies for project/local settings at any depth and RTK's
+current hook when the repository enables RTK and `imageRunsRtkHook` confirms the
+execution image supports it. Measured settings-file denies enforce Write/Edit
+under bypass permissions; command-line path denies do not. The manifest-tracked project
+settings file stays in place. Its settings-file hooks, env, permissions and other keys stop applying
+to managed Claude-family calls until PR3's opt-in. The local settings file is excluded; native
+Write/Edit/MultiEdit/NotebookEdit edits to both settings files, including permission changes,
+are denied. Skill/agent/command frontmatter hooks, plugin hooks and `.mcp.json` servers remain loadable and are an open
+protection/verification item, including MCP approvals formerly held in the masked settings.
+Their execution was not measured in PR1. There is also a stat-then-bind window: a
+same-worktree sibling can delete the checked file before Docker mounts it, causing a root-owned
+stub at the missing destination (or a failed read-only bind). Closing this window is open.
+Bash can still write an absent file in the same run, which gives it nothing beyond Bash's existing authority; the next dispatch masks it.
+Task terminals/reused shells are interactive and user-driven, with creation-time mounts, and
+are outside PR1. See [settings protection](../architecture/sandbox-masking.md#claude-family-project-settings-ecc-p0b-pr1)
+for managed spawn coverage and the file-writing seats without Bash.
+
+**Rollback:** turn off `CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION` in the admin
+Execution card (validated admin GET/PUT). New dispatches regain the previous args and mounts
+byte for byte; no data change or repository template migration is needed. The repository RTK
+hook remains available under the previous loading behavior.
+
+**Live check:** a scratch repository's `.claude/settings.json` and `.claude/settings.local.json`
+settings-file hooks and env stay inert; repository
+skills, agents, CLAUDE.md/imported AGENTS.md and project MCP still load; RTK actually rewrites.
+This post-deploy check remains pending; PR1's implementation controls are offline only.
 
 **P0c. Agent-config report at onboarding.** A deterministic, read-only step modelled on
 `07_7-secret-sweep`: it never edits, and it reports once per repository. It lists, for the human at
@@ -527,13 +554,10 @@ silently, and never print the matched value.
 
 ## Open decisions
 
-1. P0b: neutralise by default with an opt-in over a fingerprint (recommended), or consent at
-   onboarding with project settings left on? The recommendation follows step 04's MCP precedent, under which code
-   the repository authored stays off until a human accepts it.
-2. P0b: where RTK's hook lives once it leaves `.claude/settings.json`: a Haive-owned `--settings`
-   file per dispatch (recommended, versioned with the image) or the sandbox user's settings.
-3. P2.1: does reaching 100% of the budget park the task (recommended) or warn only?
-4. P3.3: where spec-miner records live, if built.
+P0b design is settled above: default protection, a Haive-owned settings file, and PR3 consent.
+
+1. P2.1: does reaching 100% of the budget park the task (recommended) or warn only?
+2. P3.3: where spec-miner records live, if built.
 
 ## Critical files
 
@@ -558,8 +582,9 @@ silently, and never print the matched value.
 ## Verification
 
 - P0a results are written into F1 before P0b starts.
-- P0b: the scratch repository's hook and env have no effect under the default; RTK still rewrites
-  commands; the opt-in restores the hook, and changing the hook re-asks. Kill-switch tested.
+- P0b PR1: repository skills, agents, CLAUDE.md/imported AGENTS.md and MCP still load; project/local
+  hooks and env stay inert; RTK still rewrites commands. Kill-switch restores old args and mounts.
+  Post-deploy live acceptance remains pending. PR3: opt-in restores hooks and a change re-asks.
 - P0c and P0d: a fixture repository with each config kind appears in the report and the gate row.
   A diff touching `.github/workflows/` shows the flag.
 - P0e: a generated test secret in a staged file is reported by kind, and its value never appears.

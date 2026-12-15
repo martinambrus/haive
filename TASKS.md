@@ -1229,6 +1229,12 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T831 · FNF[ECC-P0b2] · The Gemini adapter ignores the provider's configured model
+
+status: open · kind: fnf · found: ECC P0b PR2 build (2026-12-15), confirmed in code · priority: P3
+
+`GeminiAdapter.buildCliInvocation` (`worker/src/cli-adapters/gemini.ts` ~:39-80) passes no `--model`/`-m` from `provider.model` (codex ~:150, grok ~:110 and ollama ~:134 do) and nothing sets a model env, so a Gemini row's chosen model is silently replaced by the CLI default; the recorded `model_identity` would show the served model. PRE-EXISTING. No Gemini row exists on the dev install. Fix: pass `--model` when set (check 0.73.0's flag name in a throwaway container), with a control.
+
 ### T830 · FNF[T819-PR1] · Translator review convergence leftovers (+4)
 
 status: open, after T819 PR1 lands · kind: fnf · found: T819 PR1 review 1 (2026-12-15) · priority: P4 · repo: haive-module-translator
@@ -1244,17 +1250,18 @@ status: open, approved by owner 2026-12-15 ("Build it next") · kind: feature ·
 
 The task page tabs (Steps, Integrations, CLIs, Editor, Terminal, Activity, Attachments; `web/src/app/(app)/tasks/[id]/page.tsx` ~:2265) are fixed in the host; the module web contract offers only pages and dashboard widgets (`web-kit/src/host.ts` ~:29-35). Add a host slot where a module contributes a tab to the task page of its own task types, then a translator tab listing that task's rendered files with Download (the module already serves `GET /m/translator/tasks/:taskId/artifacts` and the verified part downloader). Old tasks show it too, since it reads stored artifacts, not the frozen render form. Two PRs (host, module); plan first.
 
-### T828 · FNF[ECC-P0b1] · Claude project settings protection: leftovers after PR1 (+7)
+### T828 · FNF[ECC-P0b1] · Claude project settings protection: leftovers after PR1 (+8)
 
-status: open, after PR #1445 lands · kind: fnf · found: ECC P0b PR1 reviews 1-2 (2026-12-15) · priority: P4
+status: open (PR #1445 landed 2026-12-15) · kind: fnf · found: ECC P0b PR1 reviews 1-2 (2026-12-15) · priority: P4
 
 1. Refusal diagnostics: an invisible repository root fails closed with the generic `lookup failure` text, and `safeErrorDetails` keeps only name and code (`queues/cli-exec/claude-project-settings.ts` ~:105-113, :172-175); it warns once per refused dispatch with no dedupe (a mining fan-out logs once per agent). Fix: a distinct `root-invisible` kind and a per-task dedupe.
 2. No test asserts which image reaches the RTK guard: exec-core and 01b tests run with a null image, so dropping the argument at `exec-core.ts` ~:1739 or `01b-install-plugins.ts` ~:309 passes; the 01b test never gives the task a repository.
 3. `claude-project-settings.test.ts` ~:19-21 hard-codes `HOST_REPO_ROOT=/tmp` while the tree comes from `tmpdir()`; a `TMPDIR` outside `/tmp` fails the file.
 4. The RTK capability is probed twice per image (tag in the seed, sha256 id in the policy; `task-auth-volume.ts` ~:271, :1129-1150); a 60 s probe timeout is not cached and silently drops the owned RTK hook for that dispatch with no log.
 5. The stream header is now written after the toolchain recheck and policy step (later in the live viewer; none for a refused dispatch); the sequential sub-agent spawner passes no header callback, so it records no argv (pre-existing).
-6. Live acceptance open: whether `.mcp.json` server approvals kept in the masked project settings still apply; whether skill/agent/command frontmatter hooks and plugin hooks run on 2.1.332; whether the `//**/` and `./**/` deny spellings are enforced.
+6. Live acceptance open: whether `.mcp.json` server approvals kept in the masked project settings still apply; whether skill/agent/command frontmatter hooks and plugin hooks run on 2.1.332; whether the `//**/` and `./**/` deny spellings are enforced. LIVE 2026-12-15 (ollama Local, model-health dispatch c0626793, repo 6de8a7c9 and cancelled task 5d093ba2 left as traces): protected argv and read-only mask present; repo env redirect inert (run reached the model); SessionStart hook marker absent (CLI emitted no hook events, so this rests on marker absence); repo skill and command loaded. Not shown: the repo agent (model health runs with agent isolation) and the .mcp.json server (managed runs pass --strict-mcp-config, pre-existing); RTK rewrite (no Bash call). Owed: one non-isolated Claude-family dispatch that runs Bash, on a model able to.
 7. The pinned `claude plugin install` rejects `--trust` (only grok sets it, `grok.ts` ~:175): latent for the Claude family. `cli-adapters.md` and the AGENTS.md topic index do not name `claude-project-settings.ts`.
+8. PR2 (Gemini) review D4, low: the RTK carry into the user `~/.gemini/settings.json` only adds (`worker/src/sandbox/gemini-settings.ts` ~:29-45), while the seed already runs `rtk init -g --gemini` when RTK is on (`resolvers.ts` ~:1096-1105), so the two mostly repeat each other and nothing removes the entry when RTK is turned off later. Unverified whether `rtk init --uninstall` strips it. Fix: one writer for the hook and a removal path, with a control.
 
 ### T825 · FNF[VL-P1] · check-tamper observation: leftovers after P1 (+13)
 
@@ -3787,6 +3794,7 @@ All low unless marked.
 ## Done
 
 - Translator downloads linked + menu entry (T826; module #37, 70d863b): the render step links the rendered Markdown/HTML downloads, and the nav has "Translations" -> /m/translator. Deployed 2026-12-15 (menu + page checked in the browser; the download link shows on the next render, live check owed then).
+- ECC P0b PR1: Claude project settings cannot add hooks or env to managed runs (#1445, 23daed527): --setting-sources user,project + an owned --settings file (edit denies, RTK hook where the image runs it), a read-only empty mask over an existing project settings file, admin kill switch (default on). Live acceptance on a scratch repo owed; leftovers T828; PR2 (Gemini) building.
 - ECC lessons P0a (#1442, 997868e87): offline CLI configuration checks. Claude Code: repo hook runs tool-less and repo env redirects with the real credential; `--setting-sources user` blocks both. Gemini: repo `.env` / `.gemini/.env` redirect with the key. Codex unaffected. P0b approved by owner, PR1 in progress.
 - Serena LSP bridge P0 (#1440, 076d9a580): conditional go. Serena's `typescript` adapter with a baked typescript-language-server 4.3.3 (TypeScript 5.7.3) passes the no-download check offline with the project trusted; the vtsls adapter ignores `ls_path` and fails (upstream, recorded only). RAM N=3 TS 398/527 MiB, TS+PHP 532/712 MiB; cold first symbol 1.2-1.5 s. P1 gates in the plan: untrusted-project tsdk, sandbox-user startup, agy/Gemini acceptance, 2048 MiB weight, usage reporting pinned off. 2026-12-15.
 - Step benchmark suite P0 (#1439, 03bfda360): history measured (16,083 invocations, 8,938 samples, 53 steps); per-step rollup, top groups, repeat counts and an illustrative first matrix (28.6M tokens at 2.2, 31.2M at 2.4) in the plan; allowance per token and the fixture scale factor owed with methods; `benchmarks/step-benchmark-p0.sql`. P1+ and the P4 budget need owner approval. 2026-12-15.

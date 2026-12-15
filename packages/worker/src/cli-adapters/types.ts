@@ -91,6 +91,8 @@ export type CliOutputFormat =
 export interface CliCommandSpec {
   /** Select provider-specific stream evidence without inferring identity from argv or text. */
   streamJsonProvider?: 'amp';
+  /** Uses the Claude binary, including a provider-selected executable path. */
+  claudeFamily?: true;
   /** Adapter capability at build time, for recording final env/args after raw overrides.
    * Queued specs from before the setting existed have no declaration. */
   autoCompactLever?: import('@haive/shared').AutoCompactLever | null;

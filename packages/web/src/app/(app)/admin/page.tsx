@@ -261,6 +261,8 @@ function AdminPageInner() {
   const [savingDdevControl, setSavingDdevControl] = useState(false);
   const [fairEnabled, setFairEnabled] = useState<boolean | null>(null);
   const [savingFair, setSavingFair] = useState(false);
+  const [claudeSettingsProtected, setClaudeSettingsProtected] = useState<boolean | null>(null);
+  const [savingClaudeSettings, setSavingClaudeSettings] = useState(false);
   const [modelIdentityStrict, setModelIdentityStrict] = useState<boolean | null>(null);
   const [savingModelIdentityStrict, setSavingModelIdentityStrict] = useState(false);
   const [promptCaching1hEnabled, setPromptCaching1hEnabled] = useState<boolean | null>(null);
@@ -342,6 +344,7 @@ function AdminPageInner() {
         allowanceWatchData,
         ddevControlData,
         fairData,
+        claudeSettingsProtectionData,
         modelIdentityStrictData,
         perTaskData,
         attachmentData,
@@ -390,6 +393,7 @@ function AdminPageInner() {
         api.get<{ mode: string }>('/admin/config/allowance-watch'),
         api.get<{ enabled: boolean }>('/admin/config/ddev-control'),
         api.get<{ enabled: boolean }>('/admin/config/fair-scheduling'),
+        api.get<{ enabled: boolean }>('/admin/config/claude-project-settings-protection'),
         api.get<{ enabled: boolean }>('/admin/config/model-identity-strict'),
         api.get<{ maxAgentsPerTask: number }>('/admin/config/max-agents-per-task'),
         api.get<{ maxBytes: number }>('/admin/config/attachment-max-bytes'),
@@ -453,6 +457,7 @@ function AdminPageInner() {
       setAllowanceWatchModeState(allowanceWatchData.mode);
       setDdevControlEnabled(ddevControlData.enabled);
       setFairEnabled(fairData.enabled);
+      setClaudeSettingsProtected(claudeSettingsProtectionData.enabled);
       setModelIdentityStrict(modelIdentityStrictData.enabled);
       setPromptCaching1hEnabled(promptCaching1hData.enabled);
       setPricing(pricingData);
@@ -1255,6 +1260,22 @@ function AdminPageInner() {
       setError((err as Error).message ?? 'Failed to update fair scheduling');
     } finally {
       setSavingFair(false);
+    }
+  }
+
+  async function setClaudeSettingsProtectionSwitch(next: boolean) {
+    setSavingClaudeSettings(true);
+    try {
+      const result = await api.put<{ enabled: boolean }>(
+        '/admin/config/claude-project-settings-protection',
+        { enabled: next },
+      );
+      setClaudeSettingsProtected(result.enabled);
+      setError(null);
+    } catch (err) {
+      setError((err as Error).message ?? 'Failed to update Claude project settings protection');
+    } finally {
+      setSavingClaudeSettings(false);
     }
   }
 
@@ -2999,6 +3020,35 @@ function AdminPageInner() {
             />
             {fairEnabled ? 'Enabled' : 'Disabled'}
             {savingFair && <span className="text-xs text-neutral-500">saving…</span>}
+          </label>
+        </Card>
+      )}
+
+      {tab === 'execution' && claudeSettingsProtected !== null && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Claude project settings protection</CardTitle>
+            <CardDescription>
+              Enabled by default. Managed Claude-family calls ignore the current directory’s
+              .claude/settings.json and .claude/settings.local.json hooks, environment variables and
+              permissions, and deny native file-tool edits to both settings files. Repository
+              skills, agents and CLAUDE.md remain available. Skill/agent/command frontmatter hooks,
+              plugin hooks and .mcp.json servers remain outside this protection. Haive supplies the
+              RTK hook when the repository enables RTK and the sandbox image supports it. Turning
+              this off restores repository settings on new calls within ~30s. Interactive terminals
+              are outside this protection.
+            </CardDescription>
+          </CardHeader>
+          <label className="flex items-center gap-2 text-sm text-neutral-200">
+            <input
+              type="checkbox"
+              checked={claudeSettingsProtected}
+              disabled={savingClaudeSettings}
+              onChange={(e) => void setClaudeSettingsProtectionSwitch(e.target.checked)}
+              className="h-4 w-4"
+            />
+            {claudeSettingsProtected ? 'Enabled' : 'Disabled'}
+            {savingClaudeSettings && <span className="text-xs text-neutral-500">saving…</span>}
           </label>
         </Card>
       )}
