@@ -1503,10 +1503,27 @@ from the wheel); PyPI's wheel SHA-256 is
 The installer requires a wheel for Serena. Keep the lock header equal to its package metadata.
 If a future version needs a GitHub archive, record that GitHub may regenerate its bytes:
 a hash mismatch fails the build closed and requires a reviewed artifact/hash update.
-Compile the upstream pyproject dependencies plus hatchling/setuptools/wheel with
-`uv pip compile --python <CPython-3.13-interpreter> --generate-hashes --constraint <reviewed-pins>`;
-append the hashed, source-compared wheel requirement. Compile hatchling/setuptools/wheel separately with that
-full dependency lock as constraints for the bootstrap lock. Record the resulting toolchain pins;
+The regeneration inputs are committed beside the locks: `serena-mcp-requirements.in`
+(the upstream dependencies and build tools), `serena-mcp-constraints.txt` (reviewed complete
+pins), and `serena-mcp-build-requirements.in` (bootstrap tools). From `packages/worker/sandbox-image/`,
+using uv 0.12.5 and a managed CPython 3.13.15, regenerate the dependency section with:
+
+```sh
+uv pip compile --python 3.13.15 --generate-hashes \
+  --constraint serena-mcp-constraints.txt serena-mcp-requirements.in \
+  --output-file /tmp/serena-dependencies.txt
+uv pip compile --python 3.13.15 --generate-hashes \
+  --constraint /tmp/serena-dependencies.txt serena-mcp-build-requirements.in \
+  --output-file serena-mcp-build-requirements.txt
+```
+
+Replace the full lock's dependency section with `/tmp/serena-dependencies.txt`, preserving the
+four-line version header and the trailing source-commit comment and source-verified wheel pin/hash.
+Normalize generated annotation paths to the committed input filenames. Update the reviewed
+constraints when intentionally changing a transitive pin; leaving them unchanged reproduces
+package versions and registry hashes. These `.in`/constraints files are regeneration inputs,
+not installed assets, and their `serena-` prefix also keeps them outside the core identity.
+Record the resulting toolchain pins;
 never add a build-time resolver outside these locks. Review the TypeScript pair and exact managed
 directory together. Run the Serena controls and existing composer controls, then build the generated
 Dockerfile on a throwaway tag and probe as node with no egress, empty npm cache and read-only fixtures.
