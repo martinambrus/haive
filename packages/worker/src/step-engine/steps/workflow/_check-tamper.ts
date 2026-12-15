@@ -191,7 +191,21 @@ const declarations = (file: string, text: string): number => {
 };
 const retryValue = (value: string) =>
   Math.max(0, ...[...value.matchAll(/\b\d+(?:\.\d+)?\b/g)].map((m) => Number(m[0])));
-const lineOf = (text: string, index: number) => text.slice(0, index).split('\n').length;
+// Index once: even line lookup must not re-scan a minified file for every marker.
+const lineLookup = (text: string) => {
+  const starts = [0];
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) starts.push(i + 1);
+  return (index: number) => {
+    let lo = 0,
+      hi = starts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (starts[mid]! <= index) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+};
 const normalized = (text: string) => text.replace(/\r\n?/g, '\n');
 
 /** A path-only classifier also used by P6's capture; declarations do not count helpers/configs. */
@@ -203,6 +217,7 @@ export function scanCheckFile(
   if (before === after) return [];
   const left = normalized(before ?? ''),
     right = normalized(after ?? '');
+  const lineOf = lineLookup(right);
   const flags: TamperFlag[] = [];
   const add = (kind: TamperClass, name: string, line = 1, setting?: string) =>
     flags.push({
@@ -266,20 +281,24 @@ export function scanCheckFile(
       const oldMax = Math.max(-1, ...old.map((m) => retryValue(m[1]!)));
       for (const m of next) {
         const value = retryValue(m[1]!);
-        if (value > oldMax) add(rule.class, rule.name, lineOf(right, m.index), String(value));
+        if (value > oldMax) add(rule.class, rule.name, lineOf(m.index), String(value));
       }
     } else {
       const key = (value: string) => value.replace(/\s+/g, '').replace(/\d+/g, '#');
       const inventory = new Map<string, number>();
-      const context = (text: string, m: RegExpExecArray) =>
-        key(m[0]) +
-        '\0' +
-        text
-          .slice(
-            text.lastIndexOf('\n', m.index - 1) + 1,
-            text.indexOf('\n', m.index) < 0 ? text.length : text.indexOf('\n', m.index),
-          )
-          .trim();
+      const context = (text: string, m: RegExpExecArray) => {
+        const start = Math.max(0, m.index - 200);
+        const offset = m.index - start;
+        const window = text.slice(start, m.index + m[0].length + 200);
+        const end = window.indexOf('\n', offset);
+        return (
+          key(m[0]) +
+          '\0' +
+          window
+            .slice(window.lastIndexOf('\n', offset - 1) + 1, end < 0 ? window.length : end)
+            .trim()
+        );
+      };
       const exact = new Map<string, number>();
       for (const m of old) {
         inventory.set(key(m[0]), (inventory.get(key(m[0])) ?? 0) + 1);
@@ -306,7 +325,7 @@ export function scanCheckFile(
           add(
             rule.class,
             rule.name,
-            lineOf(right, m.index),
+            lineOf(m.index),
             createHash('sha256').update(context(right, m)).digest('hex'),
           );
       }
@@ -324,7 +343,7 @@ export function scanCheckFile(
           was = Number(prior[sameKeyIndex]?.[2]);
         // Negative Jest thresholds mean allowed uncovered items; increasing their magnitude weakens them.
         if (Number.isFinite(was) && (was >= 0 ? value < was : value < 0 && value < was))
-          add('coverage', `${rule.name}: ${m[1]}`, lineOf(right, m.index));
+          add('coverage', `${rule.name}: ${m[1]}`, lineOf(m.index));
       }
     }
   }

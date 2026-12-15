@@ -1,5 +1,6 @@
+import { Hash } from 'node:crypto';
 import { isTestEvidencePath } from './_test-paths.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   scanCheckFile,
   boundTamperHistory,
@@ -495,4 +496,35 @@ it('R2 inserted identical API above an old marker keeps the new line attribution
   expect(JSON.stringify(next)).not.toContain('"new"');
   const replay = boundTamperHistory(next, pass('3', 'test.skip("new", f);\ntest.skip("old", f);'));
   expect(replay.records[2]!.flags).toEqual([]);
+});
+
+it('R3 minified marker contexts and hash inputs are bounded per match', () => {
+  const left = 'x'.repeat(700) + ' test.skip("old", f); ' + 'y'.repeat(700);
+  const right =
+    left +
+    Array.from({ length: 8 }, (_, i) => ' '.repeat(500) + `test.skip("new-${i}", f);`).join('');
+  const slice = String.prototype.slice;
+  const sizes: number[] = [];
+  const slicing = vi.spyOn(String.prototype, 'slice').mockImplementation(function (
+    this: string,
+    start,
+    end,
+  ) {
+    const result = slice.call(this, start, end);
+    if (this === left || this === right) sizes.push(result.length);
+    return result;
+  });
+  const hashing = vi.spyOn(Hash.prototype, 'update');
+  try {
+    expect(
+      scanCheckFile('tests/a.ts', left, right).filter((f) => f.class === 'skip-focus'),
+    ).toHaveLength(8);
+    expect(sizes.length).toBeGreaterThan(8);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(409);
+    expect(hashing.mock.calls.length).toBe(8);
+    for (const [input] of hashing.mock.calls) expect(String(input).length).toBeLessThanOrEqual(419);
+  } finally {
+    slicing.mockRestore();
+    hashing.mockRestore();
+  }
 });
