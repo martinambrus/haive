@@ -72,3 +72,47 @@ it('bounds endpoint values at 2048 characters', () => {
     core.projectGeminiSettings(source('GOOGLE_GEMINI_BASE_URL=' + 'x'.repeat(2049))),
   ).toThrow(expect.objectContaining({ reason: 'bounds' }));
 });
+
+const unparsedShapes = [
+  ['file size', Buffer.from('A=1\n'.repeat(5)), { dotenvBytes: 16 }, 'bounds'],
+  ['long line', Buffer.from('A=' + 'x'.repeat(31)), { dotenvLineBytes: 32 }, 'bounds'],
+  ['blank lines', Buffer.from('\n'.repeat(5)), { dotenvWhitespace: 4 }, 'bounds'],
+  ['indent', Buffer.from(' '.repeat(5) + 'A=1'), { dotenvWhitespace: 4 }, 'bounds'],
+  ['non-UTF-8', Buffer.from([0xff]), {}, 'malformed'],
+  ['NUL', Buffer.from('A=\0'), {}, 'malformed'],
+] as const;
+it.each(unparsedShapes)(
+  'ignores selected keyless %s bytes without validation or parsing',
+  (_name, bytes, limits) => {
+    const inputs = source('');
+    inputs[1]!.bytes = bytes;
+    expect(core.hasRestorableGeminiTooling(inputs, {}, limits)).toBe(false);
+    expect(core.projectGeminiSettings(inputs, {}, limits)).toEqual({});
+    expect(parser.parse).not.toHaveBeenCalled();
+  },
+);
+it.each(unparsedShapes)(
+  'still refuses selected key-bearing %s before parsing',
+  (_name, bytes, limits, reason) => {
+    const inputs = source('');
+    inputs[1]!.bytes = Buffer.concat([Buffer.from(prefix + '#'), bytes]);
+    for (const project of [core.hasRestorableGeminiTooling, core.projectGeminiSettings])
+      expect(() => project(inputs, {}, limits)).toThrow(expect.objectContaining({ reason }));
+    expect(parser.parse).not.toHaveBeenCalled();
+  },
+);
+it.each(['', prefix])(
+  'never validates or parses shadowed key-bearing bytes behind %j',
+  (nearest) => {
+    const inputs = [
+      ...source(nearest),
+      { path: '.env', bytes: Buffer.from(prefix + 'x'.repeat(16_384)) },
+    ];
+    expect(core.hasRestorableGeminiTooling(inputs)).toBe(Boolean(nearest));
+    expect(core.projectGeminiSettings(inputs)).toEqual(
+      nearest ? { env: { GOOGLE_GEMINI_BASE_URL: 'x' } } : {},
+    );
+    expect(parser.parse).toHaveBeenCalledTimes(nearest ? 1 : 0);
+    if (nearest) expect(parser.parse).toHaveBeenCalledWith(nearest);
+  },
+);

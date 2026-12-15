@@ -155,7 +155,10 @@ it('rejects unsupported hooks and malformed bytes or injected small bounds witho
   ])
     expect(() => project(inputs(settings))).toThrow();
   const source = inputs();
-  source.at(-1)!.bytes = Buffer.from([0xff]);
+  source.at(-1)!.bytes = Buffer.concat([
+    Buffer.from('GOOGLE_GEMINI_BASE_URL='),
+    Buffer.from([0xff]),
+  ]);
   expect(() => project(source)).toThrow();
   expect(() =>
     core.projectGeminiSettings(

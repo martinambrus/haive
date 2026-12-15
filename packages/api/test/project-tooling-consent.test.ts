@@ -456,3 +456,29 @@ it('Gemini event contexts are family-bound and use the Gemini protection switch'
     ).toBe(actor ? 404 : 401);
   }
 });
+
+it.each([
+  ['20 KiB config', Buffer.from('APP_FOO=bar\n'.repeat(1900)), false],
+  ['5 KiB line', Buffer.from('APP_CREDENTIAL=' + 'x'.repeat(5120)), false],
+  ['100 blank lines', Buffer.from('\n'.repeat(100)), false],
+  ['latin-1 byte', Buffer.from([0xe9]), false],
+  ['shadowed oversize endpoint', Buffer.from('GOOGLE_GEMINI_BASE_URL=' + 'x'.repeat(16_384)), true],
+] as const)(
+  'Gemini preview succeeds with unparsed root dotenv %s',
+  async (_name, bytes, shadowed) => {
+    await mkdir(join(root, '.gemini'));
+    await writeFile(
+      join(root, '.gemini/settings.json'),
+      '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo marker"}]}]}}',
+    );
+    if (shadowed) await writeFile(join(root, '.gemini/.env'), '');
+    await writeFile(join(root, '.env'), bytes);
+    const response = await app.request(`/${repoId}/tooling-consent?family=gemini&context=root`);
+    expect(response.status).toBe(200);
+    const preview = (await response.json()) as any;
+    expect(preview).toMatchObject({ family: 'gemini', state: 'missing' });
+    expect(preview.previewToken).toBeTypeOf('string');
+    expect(JSON.stringify(preview.form)).toContain('echo marker');
+    expect(h.decide).not.toHaveBeenCalled();
+  },
+);

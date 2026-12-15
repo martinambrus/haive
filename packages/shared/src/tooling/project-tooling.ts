@@ -483,6 +483,8 @@ export type GeminiProjection = {
 const dotenvValues = new WeakMap<ToolingInput, { bytes: Buffer; values: Record<string, string> }>();
 function geminiDotenvText(input: ToolingInput, limits: ToolingLimits): string | null {
   if (input.bytes === null) return null;
+  // Test raw bytes before decoding: keyless application dotenv files are never parsed.
+  if (!input.bytes.includes('GOOGLE_GEMINI_BASE_URL')) return '';
   if (input.bytes.length > limits.dotenvBytes) fail('bounds');
   const text = decodeUtf8Strict(input.bytes);
   if (text === null || text.includes('\0')) fail('malformed');
@@ -495,18 +497,21 @@ function geminiDotenvText(input: ToolingInput, limits: ToolingLimits): string | 
     fail('bounds');
   return text;
 }
-/** Validate every candidate, including shadowed/root inputs. No parser runs without this literal
+/** Validate only the nearest present candidate. No parser runs without this literal
  * key: dotenv 17.1.0 LINE captures keys with ([\w.-]+), with no escaping or expansion. */
 function geminiDotenv(inputs: ToolingInput[], limits: ToolingLimits) {
   let entries = 0;
-  return inputs.slice(1).map((input) => {
-    const text = geminiDotenvText(input, limits);
+  const selected = inputs.slice(1).find((input) => input.bytes !== null);
+  return inputs.slice(1).map((input): ToolingInput & { values: Record<string, string> | null } => {
+    const text =
+      input === selected ? geminiDotenvText(input, limits) : input.bytes === null ? null : '';
     if (text === null) return { ...input, values: null };
+    if (text === '') return { ...input, values: {} };
     let cached = dotenvValues.get(input);
     if (!cached || cached.bytes !== input.bytes) {
       cached = {
         bytes: input.bytes!,
-        values: text.includes('GOOGLE_GEMINI_BASE_URL') ? parseDotenv(text) : {},
+        values: parseDotenv(text),
       };
       dotenvValues.set(input, cached);
     }
@@ -526,11 +531,11 @@ export function hasRestorableGeminiTooling(
 ): boolean {
   const limits = { ...TOOLING_LIMITS, ...overrides };
   const hooks = projectGeminiHooks(inputs, limits).out.hooks;
-  const candidates = inputs.slice(1).map((input) => geminiDotenvText(input, limits));
-  const selected = candidates.find((text) => text !== null);
+  const selected = inputs.slice(1).find((input) => input.bytes !== null);
+  const text = selected ? geminiDotenvText(selected, limits) : null;
   return Boolean(
     hooks ||
-    (selected?.includes('GOOGLE_GEMINI_BASE_URL') &&
+    (text?.includes('GOOGLE_GEMINI_BASE_URL') &&
       !toolingLaunchSetsEnv(finalEnv, 'GOOGLE_GEMINI_BASE_URL')),
   );
 }

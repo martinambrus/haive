@@ -461,10 +461,7 @@ it.each(['link', 'malformed', 'directory', 'unreadable', 'bounds'])(
       join(root, '.gemini/settings.json'),
       '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo marker"}]}]}}',
     );
-    await writeFile(
-      join(root, '.gemini/.env'),
-      'GOOGLE_GEMINI_BASE_URL=http://localhost:9000/private',
-    );
+    await writeFile(join(root, '.env'), 'GOOGLE_GEMINI_BASE_URL=http://localhost:9000/private');
     const events: any[] = [];
     stubs.db.query.taskEvents = { findMany: async () => events.slice(-1) };
     stubs.db.insert = () => ({
@@ -483,6 +480,7 @@ it.each(['link', 'malformed', 'directory', 'unreadable', 'bounds'])(
       'http://localhost:9000/private',
     );
     expect(events.at(-1).payload.state).toBe('applied');
+    await rm(join(root, '.env'));
     await badRootDotenv(kind);
     await spawn();
     const sent = stubs.run.mock.calls.at(-1)![0];
@@ -496,13 +494,91 @@ it.each(['link', 'malformed', 'directory', 'unreadable', 'bounds'])(
 async function badRootDotenv(kind: string) {
   if (kind === 'link') await symlink('/missing', join(root, '.env'));
   else if (kind === 'directory') await mkdir(join(root, '.env'));
-  else if (kind === 'malformed') await writeFile(join(root, '.env'), Buffer.from([0xff]));
-  else if (kind === 'bounds') await writeFile(join(root, '.env'), 'x'.repeat(16_385));
+  else if (kind === 'malformed')
+    await writeFile(
+      join(root, '.env'),
+      Buffer.concat([Buffer.from('GOOGLE_GEMINI_BASE_URL='), Buffer.from([0xff])]),
+    );
+  else if (kind === 'bounds')
+    await writeFile(join(root, '.env'), 'GOOGLE_GEMINI_BASE_URL=' + 'x'.repeat(16_385));
   else {
     await writeFile(join(root, '.env'), 'GOOGLE_GEMINI_BASE_URL=unreadable');
     stubs.denyRootDotenv = true;
   }
 }
+const rootDotenvShapes = [
+  ['20 KiB config', Buffer.from('APP_FOO=bar\n'.repeat(1900))],
+  ['5 KiB line', Buffer.from('APP_CREDENTIAL=' + 'x'.repeat(5120))],
+  ['100 blank lines', Buffer.from('\n'.repeat(100))],
+  ['latin-1 byte', Buffer.from([0xe9])],
+] as const;
+it.each(rootDotenvShapes)(
+  'a matching hooks grant ignores keyless root dotenv %s and emits no new event',
+  async (_name, bytes) => {
+    await mkdir(join(root, '.gemini'));
+    const hooks = { SessionStart: [{ hooks: [{ type: 'command', command: 'echo marker' }] }] };
+    await writeFile(join(root, '.gemini/settings.json'), JSON.stringify({ hooks }));
+    await writeFile(join(root, '.env'), bytes);
+    const events: any[] = [];
+    stubs.db.query.taskEvents = { findMany: async () => events.slice(-1) };
+    stubs.db.insert = () => ({
+      values: async (e: any) => {
+        events.push(e);
+      },
+    });
+    vi.spyOn(defaultDockerRunner, 'inspect').mockResolvedValue({
+      exists: true,
+      imageId: 'sha256:' + 'a'.repeat(64),
+      environmentNames: [],
+    } as never);
+    await grantCurrentGemini();
+    await spawn();
+    expect(events).toHaveLength(1);
+    expect(events[0].payload).toMatchObject({ state: 'applied', reason: 'matched' });
+    await spawn();
+    const sent = stubs.run.mock.calls.at(-1)![0];
+    expect(
+      JSON.parse(
+        sent.extraFiles.find((f: any) => f.containerPath.endsWith('/.gemini/settings.json'))
+          .content,
+      ),
+    ).toEqual({ hooks });
+    expect(sent.env.GOOGLE_GEMINI_BASE_URL).toBeUndefined();
+    expect(stubs.run).toHaveBeenCalledTimes(2);
+    expect(events).toHaveLength(1);
+  },
+);
+it.each(rootDotenvShapes)(
+  'selected key-bearing root dotenv %s disables only opt-in under a matching hooks grant',
+  async (_name, bytes) => {
+    await mkdir(join(root, '.gemini'));
+    await writeFile(
+      join(root, '.gemini/settings.json'),
+      '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo marker"}]}]}}',
+    );
+    await writeFile(
+      join(root, '.env'),
+      Buffer.concat([Buffer.from('GOOGLE_GEMINI_BASE_URL=x\n#'), bytes]),
+    );
+    const events: any[] = [];
+    stubs.db.query.taskEvents = { findMany: async () => events.slice(-1) };
+    stubs.db.insert = () => ({
+      values: async (e: any) => {
+        events.push(e);
+      },
+    });
+    await grantCurrentGemini();
+    await spawn();
+    const sent = stubs.run.mock.calls.at(-1)![0];
+    expect(sent.env.GOOGLE_GEMINI_BASE_URL).toBeUndefined();
+    expect(sent.extraFiles).toContainEqual({
+      containerPath: '/haive/workdir/.gemini/settings.json',
+      content: '{}\n',
+    });
+    expect(sent.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH).toBe(policyPath);
+    expect(events.at(-1).payload).toMatchObject({ state: 'unavailable', reason: 'capture' });
+  },
+);
 it.each(['link', 'malformed', 'directory', 'unreadable', 'bounds'])(
   'an unusable root-only dotenv %s emits no event or warning',
   async (kind) => {
