@@ -69,7 +69,7 @@ export UV_PYTHON_INSTALL_DIR="$root/python" UV_PYTHON_PREFERENCE=only-managed UV
 # hatchling and all build requirements are hashed in the same lock. Seed those wheels first;
 # source installation then uses only those tools, never an isolated unpinned build environment.
 "$uv" pip install --python "$root/venv/bin/python" --only-binary :all: --require-hashes -r "$here/serena-mcp-build-requirements.txt"
-"$uv" pip install --python "$root/venv/bin/python" --no-build-isolation --require-hashes --compile-bytecode -r "$lock"
+"$uv" pip install --python "$root/venv/bin/python" --no-build-isolation --require-hashes --only-binary serena-agent --compile-bytecode -r "$lock"
 "$root/venv/bin/python" -I -c 'from importlib.metadata import version; assert version("serena-agent") == "2.1.0"; import serena.cli'
 
 # SolidLSP computes this exact versioned directory for an untrusted TypeScript project.

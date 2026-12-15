@@ -1696,5 +1696,6 @@ wheel==0.48.0 \
     --hash=sha256:94800765601e9171bf5d58d066e640662842bcedcbab982b2c90787a2c987322
     # via -r /lock/requirements.in
 
-serena-agent @ https://github.com/oraios/serena/archive/5e4f5cd173c7ff3eed37ee3f1de6c266b937c5dc.tar.gz \
-    --hash=sha256:3173dfcc3cba19e4002685768acc563bd2b9b689a4d82fda94f7ee0877cfd0f7
+# Source: https://github.com/oraios/serena/archive/5e4f5cd173c7ff3eed37ee3f1de6c266b937c5dc.tar.gz
+serena-agent==2.1.0 \
+    --hash=sha256:cc6ae542c39b4de5d98cdf35a4ceb0b551f316c5f22e9d0f0b0c5f35d6b95d87

@@ -1421,11 +1421,11 @@ Pins and fixed image paths:
   lives under `/opt/haive-serena-2.1.0/`. Its isolated interpreter is `venv/bin/python`,
   with uv-managed **CPython 3.13.15** under `python/`. The installer verifies **uv 0.12.5**
   against the same four architecture/libc hashes as git MCP. uv verifies its Python download.
-- `serena-mcp-requirements.txt` hashes the source archive and every dependency, constrained to
+- `serena-mcp-requirements.txt` hashes the PyPI wheel and every dependency, constrained to
   P0 round two's measured versions. It also pins the source-build tools.
   `serena-mcp-build-requirements.txt` bootstraps their hashed wheels before the full lock is
-  installed with `--require-hashes --no-build-isolation`. Serena and proxy-tools need source
-  builds; no isolated build is allowed to resolve an unpinned backend.
+  installed with `--require-hashes --no-build-isolation`. proxy-tools needs a source
+  build; no isolated build is allowed to resolve an unpinned backend.
 - The managed TypeScript tree is
   `/opt/haive-serena-2.1.0/language_servers/static/TypeScriptLanguageServer/ts-lsp-5.7.3-4.3.3/`:
   **typescript-language-server 4.3.3** and **TypeScript 5.7.3**, installed with an explicit npm
@@ -1496,11 +1496,16 @@ its RSS values are discarded. The final collector includes them. Failed build at
 
 To bump: choose and record an upstream commit/release, read its trust/path contract again,
 update `SERENA_MCP_VERSION`, both locks, script toolchain pins/checks and configuration paths.
-Fetch `https://github.com/oraios/serena/archive/<commit>.tar.gz`, hash it, and keep the exact version
-in the lock header equal to the archive's package metadata (the installer asserts it).
+Prefer a hashed PyPI wheel after comparing every runtime source file with the selected commit.
+For 2.1.0 all 242 runtime/resource files match commit 5e4f5cd (only `src/README.md` is absent
+from the wheel); PyPI's wheel SHA-256 is
+`cc6ae542c39b4de5d98cdf35a4ceb0b551f316c5f22e9d0f0b0c5f35d6b95d87`.
+The installer requires a wheel for Serena. Keep the lock header equal to its package metadata.
+If a future version needs a GitHub archive, record that GitHub may regenerate its bytes:
+a hash mismatch fails the build closed and requires a reviewed artifact/hash update.
 Compile the upstream pyproject dependencies plus hatchling/setuptools/wheel with
 `uv pip compile --python <CPython-3.13-interpreter> --generate-hashes --constraint <reviewed-pins>`;
-append the hashed archive requirement. Compile hatchling/setuptools/wheel separately with that
+append the hashed, source-compared wheel requirement. Compile hatchling/setuptools/wheel separately with that
 full dependency lock as constraints for the bootstrap lock. Record the resulting toolchain pins;
 never add a build-time resolver outside these locks. Review the TypeScript pair and exact managed
 directory together. Run the Serena controls and existing composer controls, then build the generated
