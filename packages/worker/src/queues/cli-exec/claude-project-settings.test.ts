@@ -33,6 +33,8 @@ vi.mock('@haive/shared/fs-safe', async (original) => {
 });
 vi.mock('./_shared.js', () => ({ log: { warn: vi.fn() } }));
 import { log } from './_shared.js';
+vi.mock('../../sandbox/task-auth-volume.js', () => ({ imageRunsRtkHook: vi.fn() }));
+import { imageRunsRtkHook } from '../../sandbox/task-auth-volume.js';
 
 let root: string;
 const db = {
@@ -63,6 +65,7 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'haive-claude-settings-'));
   enabled = true;
   faults.error = null;
+  vi.mocked(imageRunsRtkHook).mockResolvedValue(true);
   vi.clearAllMocks();
   vi.spyOn(configService, 'getBoolean').mockImplementation(async (key, fallback) =>
     key === CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION ? enabled : (fallback ?? false),
@@ -252,3 +255,25 @@ it('retains the driver cause code without bound query values', async () => {
   expect(log.warn).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(vi.mocked(log.warn).mock.calls)).not.toMatch(/secret|private/);
 });
+
+it.each(adapters)(
+  'omits the owned RTK hook for an unsupported image with $providerName',
+  async (adapter) => {
+    db.query.repositories.findFirst.mockResolvedValue({ rtkEnabled: true, storagePath: root });
+    vi.mocked(imageRunsRtkHook).mockResolvedValue(false);
+    const spec = adapter.buildCliInvocation(provider, 'hello', {});
+    const result = await protectClaudeProjectSettings(
+      () => db as never,
+      'task',
+      mount(),
+      '/haive/workdir',
+      true,
+      spec.args,
+      'sha256:no-rtk',
+    );
+    const settings = JSON.parse(result.files[0]!.content);
+    expect(settings.hooks).toBeUndefined();
+    expect(settings.permissions.deny).toContain('Write(**/.claude/settings.json)');
+    expect(imageRunsRtkHook).toHaveBeenCalledWith('sha256:no-rtk', 'claude');
+  },
+);

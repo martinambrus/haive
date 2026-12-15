@@ -308,6 +308,7 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
         sandboxWorkdir,
         ['claude-code', 'zai', 'ollama', 'muse', 'openrouter'].includes(provider.name),
         [],
+        sandboxImage,
       );
       const runSpec: Parameters<typeof runInSandbox>[0] = {
         command: cmd.command,

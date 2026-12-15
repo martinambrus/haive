@@ -1126,7 +1126,11 @@ export function resolveTaskAuthMounts(
  *  spawn failure, a timeout) answers no and is asked again next time. */
 const rtkHookSupport = new Map<string, Promise<boolean>>();
 
-function imageRunsRtkHook(image: string, agent: string, runner: DockerRunner): Promise<boolean> {
+export function imageRunsRtkHook(
+  image: string,
+  agent: string,
+  runner: DockerRunner = defaultDockerRunner,
+): Promise<boolean> {
   if (image === HELPER_IMAGE) return Promise.resolve(true);
   const key = `${image}|${agent}`;
   const known = rtkHookSupport.get(key);

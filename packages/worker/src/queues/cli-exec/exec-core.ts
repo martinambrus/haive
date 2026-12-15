@@ -1740,6 +1740,7 @@ export function createSandboxSpawner(
       sandboxWorkdir,
       isClaudeFamilySpec(spec),
       mcpExtraArgs.length > 0 ? [...spec.args, ...mcpExtraArgs] : spec.args,
+      executionImage,
     );
     const finalArgs = policy.args;
     await onPreparedSpec?.({ ...spec, args: finalArgs });

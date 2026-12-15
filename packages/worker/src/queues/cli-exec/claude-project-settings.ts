@@ -13,6 +13,8 @@ import {
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { log } from './_shared.js';
+import { imageRunsRtkHook } from '../../sandbox/task-auth-volume.js';
+import { SANDBOX_CORE_IMAGE } from '../../sandbox/image-composer.js';
 
 /** Outside both the repository and auth mounts. SandboxExtraFile mounts it read-only. */
 export const CLAUDE_OWNED_SETTINGS_PATH = '/haive/claude-policy/settings.json';
@@ -57,6 +59,7 @@ export async function protectClaudeProjectSettings(
   cwd: string,
   claudeFamily: boolean,
   args: string[],
+  sandboxImage: string | null = null,
 ): Promise<{ args: string[]; files: SandboxExtraFile[] }> {
   const unchanged = { args, files: [] };
   if (!claudeFamily || !repoMount) return unchanged;
@@ -131,7 +134,13 @@ export async function protectClaudeProjectSettings(
       ),
     );
     const settings = {
-      ...(rtkEnabled ? JSON.parse(buildClaudeSettingsJson()) : {}),
+      ...(rtkEnabled &&
+      (await imageRunsRtkHook(
+        sandboxImage ?? process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
+        'claude',
+      ))
+        ? JSON.parse(buildClaudeSettingsJson())
+        : {}),
       permissions: { deny },
     };
     return {
