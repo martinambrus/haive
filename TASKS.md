@@ -1248,7 +1248,7 @@ status: open · kind: fnf · found: ECC P0b PR2 build (2026-12-15), confirmed in
 
 `GeminiAdapter.buildCliInvocation` (`worker/src/cli-adapters/gemini.ts` ~:39-80) passes no `--model`/`-m` from `provider.model` (codex ~:150, grok ~:110 and ollama ~:134 do) and nothing sets a model env, so a Gemini row's chosen model is silently replaced by the CLI default; the recorded `model_identity` would show the served model. PRE-EXISTING. No Gemini row exists on the dev install. Fix: pass `--model` when set (check 0.73.0's flag name in a throwaway container), with a control.
 
-### T830 · FNF[T819-PR1] · Translator review convergence leftovers (+6)
+### T830 · FNF[T819-PR1] · Translator review convergence leftovers (+11)
 
 status: open, T819 PR1 landed (module #38) · kind: fnf · found: T819 PR1 review 1 (2026-12-15) · priority: P4 · repo: haive-module-translator
 
@@ -1258,6 +1258,16 @@ status: open, T819 PR1 landed (module #38) · kind: fnf · found: T819 PR1 revie
 4. The prompt golden (`test/review-policy.test.ts` ~:14) digests host `@haive/shared` prompt text, so a host wording change breaks it (pre-existing coupling style).
 5. Fix-round narrow review: the scale run times `derive` only with every unit reviewed, so the in-progress path (reads the selected unit's intent `parts` per derive, `src/db/review.ts` ~:112-128) is not timed against base; per-unit bounded and disclosed in the CHANGELOG. Fix: add an in-progress timing to `test/review-policy-scale.test.mjs`.
 6. Fix-round narrow review, cosmetic: the call form joins the refusal code and message with an em dash (`src/protocol/call-budget.ts` ~:127).
+
+7. PRE-EXISTING: the review intent is committed before the prompt-size check (`src/steps/tr-review.ts` ~:214-224), so an over-budget prompt reserves then refuses. Edge prompts now fall back before reserving (PR2); the full path still reserves first.
+
+8. PRE-EXISTING: `policyHistoryDigest` throws a bare `Error` on tampered history, not a classified refusal (`src/db/review.ts`).
+
+9. Known exposure, documented (plan item 4): one out-of-mask or ambiguous correction refuses the whole edge reply and spends a bound attempt; Retry resends the pinned prompt.
+
+10. The 4,096-character edge dispatch margin is a heuristic: the host adds finite blocks (task ledger ~4,000, guidance, terseness, notices) that can exceed it; abandon is the recovery. A measured bound would let more units stay on edge checks.
+
+11. A unit with a bound edge attempt on a key keeps the edge policy after a later attempt is abandoned (documented in README); no control pins that case (`src/db/review.ts` ~:189-229).
 
 ### T828 · FNF[ECC-P0b1] · Claude and Gemini project settings protection: leftovers after PR1-PR3 (+18)
 
@@ -1360,11 +1370,6 @@ In `worker/src/step-engine/steps/workflow/_fix-attempts.ts` unless named:
 
 status: done 2026-12-15, module PR #35 (c56bbde), deployed; owner next: on ae8fb29c choose Check again once, then Finish · kind: fix · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-13 · priority: P2
 Owner 2026-12-13: "if we cannot check again because of a ceiling, don't offer that radio option but only show the relevant option that would work". `callWaitForm` (`src/protocol/call-budget.ts` ~:96-112) offers "Check again" whenever no owner grant is available and the wait is not control-limited. At the lifetime ceiling (calls already doubled, `lifetimeCallsHeadroom` 0) an admin cannot extend either (`extend` is bounded by the same `callBounds(...).maxExtraCalls`, `src/db/passes.ts` ~:625), so Check again can only re-park the same form. On ae8fb29c (2 units, 32/32 calls, review pass) the form offers Check again and Finish. Fix: offer Check again only when an operator or other ledger change could lift the binding limit; at the ceiling the review form offers Finish only and the note says why; the server keeps accepting a Check again submitted from a form built before the deploy (it re-runs admission and rebuilds the form). The owner verifies on ae8fb29c by choosing Check again on the old form, then Finish.
-
-### T819 · design · Translator review converges: errors only after the first sweep, edge check for neighbours
-
-status: OWNER APPROVED 2026-12-13, plan merged 2026-12-14 (`docs/plans/translator-review-convergence.md`, #1436 `6ab85d629`); PR1 errors-only merged (module #38, 7a59c4e) and deployed 2026-12-15 (module migration 0020 applied); PR2 neighbour edge checks next · kind: design · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-13 · priority: P2
-On the owner's 2-unit sample every applied correction re-opened the other unit through its edge window, so each sweep re-reviewed both units and found about one more change: 13 sweeps, 25 review calls, 25 proposals (12 fluency, 8 accuracy, 4 terminology, 1 omission), the last five sweeps one proposal each, until the doubled budget (32 calls) ran out. Approved design: (1) after the first sweep, a re-review asks only for errors (accuracy, omission, terminology), not fluency; (2) a neighbour re-opened only because its edge text changed gets an edge check of that window, not a full re-review. Goal: most reviews end in one or two rounds. Keep the review hash and replay rules, the call ceiling and consent unchanged; plan in `docs/plans/` first (where the sweep context, the invalidation reasons `own`/`before`/`after` in `translator_review_invalidations` and the reviewer prompt live), then build with an xhigh review. Measure on a 6+ unit synthetic sample, never real text.
 
 ### T818 · Flaky module test: batch-storage watermark recovery fails in the full ingest run
 
@@ -3841,6 +3846,7 @@ All low unless marked.
 
 ## Done
 
+- Translator review convergence (T819): errors-only follow-ups (module #38, 7a59c4e, migration 0020) and neighbour edge checks (module #40, eceb103, deployed 2026-12-15, no migration): a unit changed only by a neighbour's seam gets an errors-only edge check over frozen windows, corrections confined to editable intervals, coverage lineage verified. Leftovers in T830.
 - ECC P0b PR3b: repository tooling consent for Gemini settings (#1450, 1fb5cb8ce, deployed 2026-12-15 via `pnpm docker rebuild`): an owner can approve a repository's Gemini hooks and `GOOGLE_GEMINI_BASE_URL`, bound to the exact bytes of `.gemini/settings.json`, every `.gemini/.env` candidate and the root `.env`; dotenv 17.1.0 pinned as gemini-cli 0.73.0 uses it, never parsed before a matching grant, and bounded (a repository could otherwise stall the worker for minutes). Leftovers in T828 items 14-18.
 - ECC P0b PR3a: repository tooling consent for Claude settings (#1449, ab83e150e, deployed 2026-12-15, migration 0260 applied): owner-approved, byte-bound grants restore a repository's Claude hooks, permissions, env and model for managed runs; a changed byte or a revoke returns to PR1's protection. Fix round 3 found that a bind worktree's tree locator kept a trailing slash, so no worktree task would have replayed; fixed with a control. Gemini (PR3b) follows.
 - Module task-page tabs and translator Translations tab (T829; #1446, 6e145133b; module #39, 330ef2c): a module can add a tab to the task page of its own task types; translator tasks list their rendered files with verified Download, finished tasks included. Deployed 2026-12-15; live: the owner's translator task shows the tab and downloads translation.md (3,987 B, verified), a workflow task shows no tab.
