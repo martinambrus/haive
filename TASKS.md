@@ -3168,11 +3168,11 @@ status: parked · area: modular-haive-plan owns merge-resolver.ts landing sectio
 
 status: open · kind: fnf · found: T819 PR2 fix round 2 (2026-12-15), confirmed in code on main 1fb5cb8ce · priority: P3
 
-PRE-EXISTING. `describeAttachments` (`worker/src/step-engine/attachments-context.ts` ~:120-150) rides every step's prompt unless the step opts out. Under the 40-file limit it prints each filename with its description verbatim; past it, one line per top-level folder with no cap on the number of folders. The upload schema allows 512-character filenames and 2,000-character descriptions (`shared/src/schemas/task-attachments.ts:27-28`), and nothing caps attachments or folders per task, so 40 described files alone add about 80,000 characters, more than any step's input ceiling. A module step that cannot shed its own parts (translator `tr-review` edge checks) can then refuse at dispatch; the translator recovers through operator abandon (T819 PR2), other steps fail the dispatch.
+PRE-EXISTING. `describeAttachments` (`worker/src/step-engine/attachments-context.ts` ~:120-150) rides every step's prompt unless the step opts out. Under the 40-file limit it prints each filename with its description verbatim; past it, one line per top-level folder with no cap on the number of folders. The upload schema allows 512-character filenames and 2,000-character descriptions (`shared/src/schemas/task-attachments.ts:27-28`), and nothing caps attachments or folders per task, so 40 described files alone add about 80,000 characters, more than any step's input ceiling. A step whose prompt is already near its limit then fails the dispatch. Steps that set `attachmentContext: 'none'` (translator `tr-review`, guarded at `step-runner.ts` ~:1224) never receive the notice.
 
 1. Bound the notice: cap the characters per description in the prompt and the number of folder lines, state the elision, keep the common case byte-identical. A control with a small injected limit (docs/architecture/testing.md).
 
-2. Decide whether module steps that declare no attachment use (translator) should opt out of the notice.
+2. Check which other steps that never read attachments should set `attachmentContext: 'none'`.
 
 ### T436 · FNF[attachment-count-lifecycle] [design] · persisted attachment counts have no live reader or restart reconciliation
 
