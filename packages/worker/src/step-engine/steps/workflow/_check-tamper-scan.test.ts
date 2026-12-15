@@ -33,6 +33,7 @@ beforeAll(async () => {
   );
   await writeFile(join(root, 'build/a.test.ts'), 'test.skip("a", () => {});');
   await writeFile(join(root, 'AGENTS.md'), 'new rules');
+  await writeFile(join(root, 'vite.config.ts'), 'export default { test: { retry: 3 } };');
   await writeFile(join(root, 'tests/.env.test'), randomBytes(24).toString('hex'));
   await symlink('/etc/passwd', join(root, 'tests/link.test.ts'));
 });
@@ -49,6 +50,7 @@ it('host scan covers committed DAG change, untracked first-pass work and rename 
       expect.objectContaining({ file: 'tests/untracked.test.ts', line: 2, class: 'skip-focus' }),
       expect.objectContaining({ file: 'tests/untracked.test.ts', line: 3, class: 'fixed-wait' }),
       expect.objectContaining({ file: 'AGENTS.md', class: 'check-definition' }),
+      expect.objectContaining({ file: 'vite.config.ts', class: 'retries', setting: '3' }),
     ]),
   );
   expect(result.flags.some((f) => f.file === 'tests/existing.test.ts')).toBe(false);

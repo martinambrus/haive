@@ -139,12 +139,15 @@ export const DOTNET_TEST_APIS = [
 ];
 // These lexical settings describe a runner only in its configuration/setup surface.
 const RUNNER_RETRY_APIS = new Set(
-  [...JEST_APIS, ...VITEST_APIS, ...MOCHA_APIS, ...PLAYWRIGHT_APIS].filter(
-    (a) => a.class === 'retries',
+  [...VITEST_APIS, ...PLAYWRIGHT_APIS].filter((a) => ['Vitest.retry', 'retries'].includes(a.name)),
+);
+const JS_RETRY_CALL_APIS = new Set(
+  [...JEST_APIS, ...VITEST_APIS, ...MOCHA_APIS].filter((a) =>
+    ['jest.retryTimes', 'vi.retryTimes', 'Mocha.retries'].includes(a.name),
   ),
 );
 const isRunnerSetup = (file: string) =>
-  /(^|\/)(?:(?:jest|vitest|playwright|cypress|mocha)\.config\.[^/]+|(?:jest|vitest)\.setup\.[^/]+|setupTests\.[^/]+|\.mocharc(?:\.[^/]+)?)$/i.test(
+  /(^|\/)(?:(?:jest|vitest|vite|playwright|cypress|mocha)\.config\.[^/]+|(?:jest|vitest)\.setup\.[^/]+|setupTests\.[^/]+|\.mocharc(?:\.[^/]+)?)$/i.test(
     file,
   );
 const COVERAGE_APIS = [
@@ -275,6 +278,12 @@ export function scanCheckFile(
       ].filter((a) => a.class === 'retries');
   for (const rule of new Set(rules)) {
     if (RUNNER_RETRY_APIS.has(rule) && !isRunnerSetup(file)) continue;
+    if (
+      JS_RETRY_CALL_APIS.has(rule) &&
+      !isRunnerSetup(file) &&
+      !(test && /\.[cm]?[jt]sx?$/.test(file))
+    )
+      continue;
     const old = [...left.matchAll(rule.pattern)];
     const next = [...right.matchAll(rule.pattern)];
     if (rule.class === 'retries') {

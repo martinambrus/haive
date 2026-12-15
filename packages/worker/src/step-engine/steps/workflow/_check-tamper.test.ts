@@ -322,10 +322,11 @@ it('D2 a second skip in pass 2 and a newly raised setting belong to pass 2', () 
   expect(second.records[1]!.flags).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ line: 2, class: 'skip-focus' }),
-      expect.objectContaining({ line: 3, class: 'retries' }),
+      expect.objectContaining({ file: 'tests/a.ts', line: 3, class: 'retries' }),
+      expect.objectContaining({ file: 'jest.setup.ts', line: 3, class: 'retries' }),
     ]),
   );
-  expect(second.records[1]!.flags).toHaveLength(2);
+  expect(second.records[1]!.flags).toHaveLength(3);
   expect(second.records[1]!.wouldRequireAcceptance).toBe(true);
   const third = boundTamperHistory(
     second,
@@ -460,13 +461,14 @@ it.each([
   'Makefile',
   'scripts/retry.ts',
 ])('R2 application retries in %s are not runner retry evidence', (file) => {
-  for (const text of ['retry: 3', 'jest.retryTimes(3)', 'vi.retryTimes(3)', 'this.retries(3)']) {
+  for (const text of ['retry: 3', 'retries: 3']) {
     expect(scanCheckFile(file, '', text).filter((f) => f.class === 'retries')).toEqual([]);
   }
 });
 it.each([
   'jest.config.ts',
   'vitest.config.ts',
+  'vite.config.ts',
   'playwright.config.ts',
   'cypress.config.ts',
   'mocha.config.js',
@@ -530,4 +532,32 @@ it('R3 minified marker contexts and hash inputs are bounded per match', () => {
     slicing.mockRestore();
     hashing.mockRestore();
   }
+});
+
+it.each(['tests/retry.test.ts', 'spec/a.js', '__tests__/nested/b.test.mts'])(
+  'R3 call-style retry APIs remain evidence in JS test source %s',
+  (file) => {
+    for (const [text, api] of [
+      ['jest.retryTimes(3)', 'jest.retryTimes'],
+      ['vi.retryTimes(3)', 'vi.retryTimes'],
+      ['this.retries(3)', 'Mocha.retries'],
+    ]) {
+      expect(scanCheckFile(file, '', text!).filter((f) => f.class === 'retries')).toMatchObject([
+        { api, setting: '3' },
+      ]);
+    }
+  },
+);
+it.each(['scripts/retry.ts', '.gitlab-ci.yml', 'Makefile', 'tests/a.py'])(
+  'R3 JS retry calls outside JS test/config surfaces do not flag: %s',
+  (file) => {
+    expect(
+      scanCheckFile(file, '', 'jest.retryTimes(3); vi.retryTimes(3); this.retries(3);').filter(
+        (f) => f.class === 'retries',
+      ),
+    ).toEqual([]);
+  },
+);
+it('R3 Vite runner config enters the on-mode evidence classifier', () => {
+  expect(isTestEvidencePath('vite.config.ts')).toBe(true);
 });
