@@ -2488,6 +2488,14 @@ export interface ModuleNavEntry {
   order?: number;
 }
 
+export interface ModuleTaskTab {
+  id: string;
+  label: string;
+  component: string;
+  /** Stored, namespaced task type slugs, expanded by the API. */
+  taskTypes: string[];
+}
+
 export interface ModuleSummary {
   id: string;
   name: string;
@@ -2497,6 +2505,7 @@ export interface ModuleSummary {
   hasGlobalSettings: boolean;
   hasAdminSettings: boolean;
   compiledWeb: boolean;
+  taskTabs?: ModuleTaskTab[];
 }
 
 export type ModuleSettingsKind = 'global' | 'admin';
