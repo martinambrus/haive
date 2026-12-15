@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import * as git from '../../../repo/git-exec.js';
+import * as blobs from '../../../repo/git-blobs.js';
 import { gitExec } from '../../../repo/git-exec.js';
 import { captureTestImage } from './_fix-test-edits.js';
 import { scanCheckTamper } from './_check-tamper-scan.js';
@@ -160,3 +161,53 @@ it('R6 captures and scans Cypress focus, wait and deletion outside test director
     await rm(copy, { recursive: true, force: true });
   }
 });
+
+it.each([
+  ['UTF-16', Buffer.from('test body', 'utf16le')],
+  ['invalid UTF-8', Buffer.from([0xff, 0xfe, 0xff])],
+])(
+  'R6 %s bytes retain deletion/config identity flags and count unavailable paths',
+  async (_, bytes) => {
+    const deletedPath = 'tests/ExampleTests.cs';
+    const configPath = 'eslint.config.js';
+    const deletedOid = 'a'.repeat(40);
+    const configOid = 'b'.repeat(40);
+    const runner = vi.spyOn(git, 'gitRun').mockImplementation(async (_cwd, args) => ({
+      code: 0,
+      stderr: '',
+      stdout: args.includes('diff')
+        ? `D\0${deletedPath}\0M\0${configPath}\0`
+        : args.includes('ls-tree')
+          ? `100644 blob ${deletedOid} ${bytes.length}\t${deletedPath}\0` +
+            `100644 blob ${configOid} 3\t${configPath}\0`
+          : '',
+    }));
+    const reader = vi.spyOn(blobs, 'readGitBlobs').mockResolvedValue(
+      new Map([
+        [deletedOid, bytes],
+        [configOid, Buffer.from('old')],
+      ]),
+    );
+    try {
+      const result = await scanCheckTamper('/unused', fork, {
+        state: 'captured',
+        files: [
+          {
+            path: configPath,
+            status: 'available',
+            size: bytes.length,
+            base64: bytes.toString('base64'),
+          },
+        ],
+      });
+      expect(result).toMatchObject({ state: 'scanned', unavailable: 2 });
+      expect(result.flags).toEqual([
+        expect.objectContaining({ file: configPath, class: 'check-definition' }),
+        expect.objectContaining({ file: deletedPath, class: 'deleted-test' }),
+      ]);
+    } finally {
+      reader.mockRestore();
+      runner.mockRestore();
+    }
+  },
+);

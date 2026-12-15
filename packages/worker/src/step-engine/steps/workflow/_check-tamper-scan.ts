@@ -168,6 +168,12 @@ export async function scanCheckTamper(
       (next && (!isUtf8(next) || next.includes(0)))
     ) {
       result.unavailable!++;
+      // Identity evidence survives unreadable bytes just as it does withheld inputs.
+      emit(
+        scanCheckFile(path, a ? '' : null, deleted.has(path) ? null : 'unavailable').filter(
+          (f) => f.class === 'deleted-test' || f.class === 'check-definition',
+        ),
+      );
       continue;
     }
     emit(scanCheckFile(path, old?.toString() ?? null, next?.toString() ?? null));
