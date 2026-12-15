@@ -15,6 +15,8 @@ const CONTEXT_FILES = [
   'serena-mcp-requirements.txt',
   'serena-mcp-build-requirements.txt',
   'install-serena-mcp.sh',
+  'serena-typescript-package.json',
+  'serena-typescript-package-lock.json',
   'serena-config.json',
   'serena-project.json',
   'serena-context.json',
@@ -49,7 +51,7 @@ export function buildSerenaMcpLayer(
   // binary gets the measured fallback pin; never replace the Claude path's installed server.
   if (selection.some(({ server }) => server === 'intelephense')) {
     lines.push(
-      'RUN if [ ! -x /usr/local/bin/intelephense ]; then npm_config_engine_strict=true npm install -g --prefix /usr/local intelephense@1.18.5; fi',
+      'RUN if [ ! -x /usr/local/bin/intelephense ]; then set -eu; cache="$(mktemp -d)"; trap \'rm -rf "$cache"\' EXIT; npm_config_cache="$cache" npm_config_engine_strict=true npm install -g --prefix /usr/local --ignore-scripts --no-audit --no-fund intelephense@1.18.5; fi',
     );
   }
   lines.push(

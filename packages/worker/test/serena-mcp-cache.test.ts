@@ -47,6 +47,8 @@ it.each([true, false])('build context and enabled-provider gate (enabled=%s)', a
           'serena-mcp-requirements.txt',
           'serena-mcp-build-requirements.txt',
           'install-serena-mcp.sh',
+          'serena-typescript-package.json',
+          'serena-typescript-package-lock.json',
           'serena-config.json',
           'serena-project.json',
           'serena-context.json',

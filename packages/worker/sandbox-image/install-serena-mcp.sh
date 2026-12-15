@@ -77,7 +77,9 @@ export UV_PYTHON_INSTALL_DIR="$root/python" UV_PYTHON_PREFERENCE=only-managed UV
 # corresponding baked directory before starting; other servers keep private writable state.
 ts_tree="$root/language_servers/static/TypeScriptLanguageServer/ts-lsp-5.7.3-4.3.3"
 mkdir -p "$ts_tree"
-npm_config_engine_strict=true npm_config_cache="$tools/npm-cache" npm install --prefix "$ts_tree" --ignore-scripts --no-audit --no-fund typescript-language-server@4.3.3 typescript@5.7.3
+cp "$here/serena-typescript-package.json" "$ts_tree/package.json"
+cp "$here/serena-typescript-package-lock.json" "$ts_tree/package-lock.json"
+npm_config_engine_strict=true npm_config_cache="$tools/npm-cache" npm ci --prefix "$ts_tree" --ignore-scripts --no-audit --no-fund
 "$ts_tree/node_modules/.bin/typescript-language-server" --version
 "$root/venv/bin/python" -I -c 'import json,sys; from pathlib import Path; p=Path(sys.argv[1]); assert json.loads((p/"node_modules/typescript/package.json").read_text())["version"] == "5.7.3"' "$ts_tree"
 

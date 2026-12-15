@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -46,8 +49,16 @@ describe('P1 Serena install controls', () => {
     expect(body).toMatch(/# haive-serena-mcp-context: sha256:[a-f0-9]{64}/);
     const script = imageFile('install-serena-mcp.sh');
     expect(script).toContain('3.13.15');
-    expect(script).toContain('typescript-language-server@4.3.3');
-    expect(script).toContain('typescript@5.7.3');
+    expect(script).toContain('npm ci --prefix "$ts_tree" --ignore-scripts');
+    const lock = JSON.parse(imageFile('serena-typescript-package-lock.json'));
+    expect(lock.packages['node_modules/typescript'].version).toBe('5.7.3');
+    expect(lock.packages['node_modules/typescript-language-server'].version).toBe('4.3.3');
+    for (const [name, entry] of Object.entries(lock.packages))
+      if (name) expect((entry as { integrity: string }).integrity).toMatch(/^sha512-/);
+    expect(selected().dockerfileBody).toContain(
+      '--ignore-scripts --no-audit --no-fund intelephense@1.18.5',
+    );
+    expect(selected().dockerfileBody).toContain('trap');
     expect(script).toContain('TypeScriptLanguageServer/ts-lsp-5.7.3-4.3.3');
     expect(script).toContain('LICENSE');
     expect(script).toContain('https://github.com/oraios/serena');

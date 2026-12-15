@@ -1406,7 +1406,7 @@ Legacy environment-owned server installation stays as it was. With no linked rea
 composition still falls back as before; P1 adds nothing to core/provider images.
 
 The layer carries `LABEL haive.serena-mcp="2.1.0"`. Its ordered context digest covers the installer,
-both Python locks and five JSON configuration files, so any of them changes the composed tag.
+both Python locks, the npm manifest/lock and five JSON configuration files, so any of them changes the composed tag.
 The composed build copies these application-owned assets through `writeSerenaMcpContext`; the two
 new path-based filesystem calls read trusted image assets and copy them into the worker's own
 temporary build directory, never a repository. `fs-ratchet.json` records those two calls. The core
@@ -1429,12 +1429,13 @@ Pins and fixed image paths:
 - The managed TypeScript tree is
   `/opt/haive-serena-2.1.0/language_servers/static/TypeScriptLanguageServer/ts-lsp-5.7.3-4.3.3/`:
   **typescript-language-server 4.3.3** and **TypeScript 5.7.3**, installed with an explicit npm
-  prefix and temporary npm cache. `node_modules/.bin/typescript-language-server` is the baked
+  prefix, committed npm integrity lock, `npm ci --ignore-scripts` and temporary npm cache. `node_modules/.bin/typescript-language-server` is the baked
   `ls_path`. The installer checks both versions and removes its temporary cache. This is
   independent of the existing vtsls/global TypeScript used by Claude plugins.
 - PHP uses `/usr/local/bin/intelephense`, sharing the environment/plugin path's binary and its
   selected version. Only a missing executable gets the measured **intelephense 1.18.5** fallback;
-  the layer never replaces an existing binary. P1's live PHP check uses 1.18.5. Other preexisting
+  the layer never replaces an existing binary. Its fallback uses `--ignore-scripts` and a temporary
+  cache removed in that same RUN. P1's live PHP check uses 1.18.5. Other preexisting
   versions retain their owner's selection and require their own bridge acceptance before P2.
 - `config/serena-config.json` and `config/serena-project.json` hold the measured exclusions,
   `read_only: true`, an empty initial prompt, dashboard/GUI/browser off and no trusted projects.
