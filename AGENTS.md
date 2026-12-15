@@ -1,7 +1,8 @@
 # Haive
 
-Deterministic multi-CLI workflow orchestration in TypeScript steps and web forms; CLI agents handle only reasoning.
-Legacy steps live in `packages/worker/src/step-engine/steps/`; their source archive is no longer vendored.
+Deterministic multi-CLI workflow orchestration. Ports the legacy markdown-driven Claude Code workflow, autonomous `/workflow` loop and sandboxed environment replication to TypeScript steps and web forms. CLI agents handle only reasoning.
+
+Ported legacy steps live in `packages/worker/src/step-engine/steps/`; their source archive is no longer vendored.
 
 ## Stack
 
@@ -13,7 +14,7 @@ Legacy steps live in `packages/worker/src/step-engine/steps/`; their source arch
 - BullMQ on Redis 8 (noeviction policy is required)
 - Uploaded repo archives live in the `haive_repos` named volume (shared by api and worker); Mailpit for dev SMTP
 - Docker Compose orchestrates everything; the dev stack is driven by `scripts/dev.sh` (aliased `pnpm docker:dev`), which wraps `docker compose up` with the dev override and GPU layering
-- clawker (Apache 2.0 Go) uses child_process in `sandbox/clawker-client.ts`. Installation needs both `CLAWKER_RELEASE_URL` and matching `CLAWKER_SHA256`; neither is set here, so shipped images lack it and the wrapper is inert.
+- clawker (Apache 2.0 Go binary) wrapped via child_process in `sandbox/clawker-client.ts`. The binary is installed only when the worker image is built with `CLAWKER_RELEASE_URL` plus a matching `CLAWKER_SHA256`; nothing in this repo sets either, so the binary is absent from the shipped image and the wrapper is inert until someone wires it
 
 ## Monorepo layout
 
@@ -328,9 +329,8 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 
 - [Sandbox](docs/architecture/sandbox.md): per-task containers, auth volumes, the base image,
   image builds per tag. `sandbox-core-image.ts`, `handleBuildSandboxImageJob`.
-- [Secret and git-data masking](docs/architecture/sandbox-masking.md): secrets, `.git` and
-  `.haive-data` masked in the sandbox, hardened host git. `secret-mask.ts`, `gitfile-mask.ts`.
-- [Repository tooling consent](docs/architecture/repository-tooling-consent.md): owner grants, frozen replay, preview/audit and loader contract. `project-tooling.ts`.
+- [Sandbox masking](docs/architecture/sandbox-masking.md) and
+  [tooling consent](docs/architecture/repository-tooling-consent.md).
 - [Per-call agent isolation](docs/architecture/agent-isolation.md): empty agent directories and a
   pasted persona. `agentIsolationApplies`.
 - [DDEV runtime](docs/architecture/ddev-runtime.md): import checks, framework detection,
