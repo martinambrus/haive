@@ -66,7 +66,7 @@ export const PLAYWRIGHT_APIS = [
   ...JAVASCRIPT_TEST_MARKERS,
   api('test.fixme|fail', 'skip-focus', /\btest\.(?:describe\.)?(?:fixme|fail)\s*\(/g),
   api('waitForTimeout', 'fixed-wait', /\b(?:\w+\.)?waitForTimeout\s*\(/g),
-  api('retries', 'retries', /\bretries["']?\s*[:=]\s*((?:(?!\/\/|#)[^,\n};])+)/g),
+  api('retries', 'retries', /\bretries["']?\s*[:=]\s*((?:(?!\/\/|#|\/\*)[^,\n};])+)/g),
 ];
 export const CYPRESS_APIS = [
   ...JAVASCRIPT_TEST_MARKERS,

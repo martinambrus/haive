@@ -443,13 +443,16 @@ it.each([
   expect(tamperRow(projected, limits)).toEqual(row);
 });
 
-it.each(['// 2025', '# 2025'])('R2 retry value stops at comment %s', (comment) => {
-  expect(
-    scanCheckFile('playwright.config.ts', '', 'retries: 1 ' + comment).filter(
-      (f) => f.class === 'retries',
-    ),
-  ).toMatchObject([{ setting: '1' }]);
-});
+it.each(['// 2025', '# 2025', '/* was 2025 */'])(
+  'R2 retry value stops at comment %s',
+  (comment) => {
+    expect(
+      scanCheckFile('playwright.config.ts', '', 'retries: 1 ' + comment).filter(
+        (f) => f.class === 'retries',
+      ),
+    ).toMatchObject([{ setting: '1' }]);
+  },
+);
 it.each([
   'tests/retry.test.ts',
   'tests/fixtures/config.json',
