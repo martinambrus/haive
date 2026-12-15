@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { and, eq } from 'drizzle-orm';
 import { schema, boundedLockWait, type Database } from '@haive/database';
 import { insertAuditEvent, logAuditEvent, type AuditEvent } from '../audit.js';
+import { RTK_HOOK_CLAUDE_COMMAND } from '../templates/rtk-settings.js';
 import { redactCredentialText } from '../credential-scan.js';
 import type { FormSchema } from '../schemas/form.js';
 import { decodeUtf8Strict, lstatNoFollow, openFileNoFollow } from '../fs-safe.js';
@@ -359,7 +360,7 @@ export function parseClaudeSettings(
                 g.matcher === 'Bash' &&
                 Object.keys(g).every((k) => k === 'matcher' || k === 'hooks') &&
                 h.type === 'command' &&
-                h.command === 'rtk hook claude' &&
+                h.command === RTK_HOOK_CLAUDE_COMMAND &&
                 Object.keys(h).length === 2
               ),
           ),
