@@ -2035,15 +2035,17 @@ async function resolveAgentMiningPhase(
     // the one that hit the wall. Only unconsumed rows can newly fail a barrier: apply has
     // already folded consumed failures into its durable outcome before continuing or reopening.
     // A content-filter refusal is that one agent's failure and degrades like any other.
-    for (const row of existing) {
-      if (
-        row.cliInvocationId &&
-        (TAMPER_OBSERVE_ENABLED
-          ? (row.capabilities ?? spec.requiredCapabilities).includes('file_write')
-          : stepDef.metadata.id === INSIGHT_STEP)
-      )
-        await finishFixTestCapture(db, row.cliInvocationId);
-      ctx.throwIfCancelled();
+    if (TAMPER_OBSERVE_ENABLED || stepDef.metadata.id === INSIGHT_STEP) {
+      for (const row of existing) {
+        if (
+          row.cliInvocationId &&
+          (TAMPER_OBSERVE_ENABLED
+            ? (row.capabilities ?? spec.requiredCapabilities).includes('file_write')
+            : stepDef.metadata.id === INSIGHT_STEP)
+        )
+          await finishFixTestCapture(db, row.cliInvocationId);
+        ctx.throwIfCancelled();
+      }
     }
     const fatalAgent = existing.find(
       (r) =>

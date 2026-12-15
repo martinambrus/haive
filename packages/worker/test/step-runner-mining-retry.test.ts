@@ -4515,6 +4515,44 @@ describe('08e implementer dispatch and recovery', () => {
       }
     },
   );
+  it.each([
+    [false, 'custom-mining', 0],
+    [false, '08e-insights-triage', 1],
+    [true, 'custom-mining', 1],
+  ] as const)(
+    'R3 cancellation per mining row (observe=%s, step=%s)',
+    async (enabled, id, expected) => {
+      observeSwitch.enabled = enabled;
+      try {
+        const counts: number[] = [];
+        for (const n of [1, 2]) {
+          let check = vi.fn();
+          const step: StepDefinition = {
+            ...insightsTriageStep,
+            metadata: { ...insightsTriageStep.metadata, id },
+            form(ctx) {
+              check = vi.fn(ctx.throwIfCancelled);
+              ctx.throwIfCancelled = check;
+              return null;
+            },
+            async apply() {
+              counts.push(check.mock.calls.length);
+              return {};
+            },
+          };
+          const state = stateFor(
+            Array.from({ length: n }, (_, j) =>
+              miningRow('writer-' + j, 1, { capabilities: ['file_write'] }),
+            ),
+          );
+          expect((await run(makeMockDb(state), step, [])).status).toBe('done');
+        }
+        expect(counts[1]! - counts[0]!).toBe(expected);
+      } finally {
+        observeSwitch.enabled = true;
+      }
+    },
+  );
   it('R2 off mining retains INSIGHT repair capture', async () => {
     observeSwitch.enabled = false;
     try {
