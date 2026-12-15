@@ -146,15 +146,20 @@ separate from this documentation review.
 **Items 1–3 and 6 measured; items 4 and 5 owed.** SELECT-only metadata queries ran through
 `docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on' haive-postgres psql -X -U haive -d haive -v ON_ERROR_STOP=1 -At`.
 The exact statements are committed in [`benchmarks/step-benchmark-p0.sql`](../../benchmarks/step-benchmark-p0.sql).
-Raw aggregate outputs and the derived tables are retained locally under
-`/home/zathrus/haive/.claude/tmp/codex-run/SB-P0/` (`query-output.jsonl`, `aggregates.json`).
+Raw aggregate outputs and the derived tables are retained on the measuring machine only, in the
+untracked `.claude/tmp/codex-run/SB-P0/` (`query-output.jsonl`, `aggregates.json`); the SQL regenerates them.
 No prompt, reply, form, task title, task path, user identity or secret was read; no model ran.
 The main report, including both sides of reconciliation, uses one statement snapshot.
 
 **Window and population.** All available history with invocation `created_at < 2026-12-16 00:00:00 UTC`;
 first creation 2026-06-11 10:51:01.048674 UTC, invocation starts 2026-06-11 10:51:01.090
 through 2026-12-13 19:55:03.281 UTC. There are 16,083 invocations: 13,109 directly linked,
-15 recap-only and 2,959 unattributed (outside step totals). Of the linked dispatches, 8,938 meet
+15 recap-only and 2,959 unattributed (outside step totals). The unattributed rows were all created
+2026-06-19 to 2026-08-31 and carry neither a step id nor a recap step id (cause not confirmed);
+2,825 of them meet the success predicate, with about 88M normalized tokens, under 1% of the known
+tokens below, and 187 record both an effort and a model. Having no step id, they are outside every
+step total and matrix cell; a matrix cell with a history n of 1 to 4 could move if they could be
+attributed. Of the linked dispatches, 8,938 meet
 the success predicate and 4,171 do not: 3,787 superseded and 384 other failed/partial/unfinished
 attempts. Of 15 attributed recaps, 12 are current and 3 superseded. All 13,124 attributed rows
 resolve to 53 step ids; 51 have successful samples and two have exclusions only. This includes
@@ -402,18 +407,19 @@ the new fixture scales uniformly. P1 must establish isolation and supported unit
 
 One fixture/unit per step; **only CLI/model/effort/source cells actually identifiable in successful
 history**, no invented cross product of models and effort settings. Source remains part of the key.
-For the requested k=2 plus 20% uplift, each cell budget is **median normalized tokens × 2 × 1.20**
-(2.4 dispatch equivalents). A recorded `null/none` is a valid no-knob setting. A NULL effort column,
+The tables use a conservative reading of k=2 plus 20%: each cell budget is **median normalized
+tokens × 2 × 1.20** (2.4 dispatch equivalents). A recorded `null/none` is a valid no-knob setting. A NULL effort column,
 unknown model/provider or dropped effort cannot name a selectable matrix cell and is held outside
 this matrix. Historical cells do not establish today's CLI capabilities or P1 reproducibility.
 
-There is a wording ambiguity in P0/P4: a third run on exactly 20% of cells gives **2 + 0.20 = 2.2**,
-not 2.4. The primary table keeps the conservative 20% uplift on base runs explicit; at the literal
-20%-of-cells third-run rate its 43-cell total would instead be **28,558,170.3 tokens**. Approval
-must choose that policy before P4. Neither figure includes an unmeasured fixture scale factor.
+The plan's literal policy (item 6: k = 2 plus an expected 20% third runs) is **2 + 0.20 = 2.2**
+dispatches per cell, which gives a 43-cell total of **28,558,170.3 tokens**; the 2.4 tables are an
+upper bound on it. Approval confirms the policy before P4. Neither figure includes an unmeasured fixture scale factor.
 
 All 43 identifiable cells, ranked by their budget; medians and budgets can be fractional because
-percentiles interpolate and the uplift is an expectation:
+percentiles interpolate and the uplift is an expectation. A cell with a history n below 3 is a
+fragile median: `07-phase-2-implement` codex gpt-5.6-sol high/provider (n = 2) alone carries
+7,282,348.8 tokens, 23% of the total. P4's pilot replaces these medians with its own runs:
 
 | Step | CLI | Model | Effort/source | History n | Median tokens | ×2×1.20 tokens |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -521,7 +527,8 @@ expanded into SQL (not a success-filtered imitation). Its attribution/window/gro
 `packages/shared/src/cli-providers/catalog.ts:154–156,180–182,209–211,390–395`). The real helper
 is expanded alongside it from `cost.ts:34–48`. Unlike the pilot, these expressions include
 legacy usable reported costs and failed current invocations; the chosen window/step has
-neither a legacy-price difference nor a failed-spend remainder.
+neither a legacy-price difference nor a failed-spend remainder, so this check does not exercise
+those branches. A step with failed current rows in the window (for example `00b-estimate`) would.
 
 Coverage also checks arithmetically: 8,938 success samples + 4,171 excluded direct attempts +
 12 current recaps + 3 superseded recaps = 13,124 attributed rows across all 53 rollup rows;
@@ -958,9 +965,9 @@ verdict or called live as a separately costed observation.
 
 - 2026-12-15: P0 items 1–3 and 6 measured; see [P0 results](#p0-results-2026-12-15) for the
   persisted per-step/cell tables. Illustrative identifiable matrix: 31,154,367.6 tokens; proposed
-  first wave: 23,268,261.6 tokens, both at the stated 2.4 factor before calibration and
-  overheads. Items 4 and 5 remain owed. **Approval owed before P4**, including the 2.4 versus 2.2
-  third-run policy and the complete allowance/time budget.
+  first wave: 23,268,261.6 tokens, both at the conservative 2.4 factor (the plan's literal 2.2
+  gives 28,558,170.3 for the matrix) before calibration and overheads. Items 4 and 5 remain owed.
+  **Approval owed before P4**, including the third-run policy and the complete allowance/time budget.
 
 - 2026-10-20: models and efforts measured through Haive, single steps on frozen inputs; no
   end-to-end benchmark; k = 2 default; an easy modern PHP fixture with planted traps; no DDEV task.
