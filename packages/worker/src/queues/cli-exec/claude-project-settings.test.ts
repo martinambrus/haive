@@ -15,6 +15,11 @@ import {
   isClaudeFamilySpec,
 } from './claude-project-settings.js';
 
+// Model the worker's /host-fs mount with an isolated temporary tree.
+vi.hoisted(() => {
+  process.env.HOST_REPO_ROOT = '/tmp';
+});
+
 let root: string;
 const db = {
   query: {
@@ -47,8 +52,8 @@ beforeEach(async () => {
   vi.spyOn(configService, 'getBoolean').mockImplementation(async (key, fallback) =>
     key === CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION ? enabled : (fallback ?? false),
   );
-  db.query.tasks.findFirst.mockResolvedValue({ repositoryId: 'repo' });
-  db.query.repositories.findFirst.mockResolvedValue({ rtkEnabled: false });
+  db.query.tasks.findFirst.mockResolvedValue({ userId: 'user', repositoryId: 'repo' });
+  db.query.repositories.findFirst.mockResolvedValue({ rtkEnabled: false, storagePath: root });
 });
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -114,7 +119,7 @@ it('looks only at cwd settings and keeps the RTK hook in owned settings', async 
   await mkdir(join(root, '.claude'));
   await writeFile(join(root, '.claude/settings.json'), 'root');
   await mkdir(join(root, 'nested/.claude'), { recursive: true });
-  db.query.repositories.findFirst.mockResolvedValue({ rtkEnabled: true });
+  db.query.repositories.findFirst.mockResolvedValue({ rtkEnabled: true, storagePath: root });
   const result = await protect(undefined, true, '/haive/workdir/nested');
   expect(result.files).toHaveLength(1);
   expect(JSON.parse(result.files[0]!.content).hooks.PreToolUse).toEqual([
@@ -168,4 +173,25 @@ it('recognises queued custom executables without mistaking Amp for Claude', () =
       outputFormat: 'claude-stream-json',
     }),
   ).toBe(false);
+});
+
+it('masks read-only local-path repositories through the worker host-fs view', async () => {
+  await mkdir(join(root, '.claude'));
+  await writeFile(join(root, '.claude/settings.json'), 'marker');
+  const result = await protectClaudeProjectSettings(
+    () => db as never,
+    'task',
+    { source: '/host-only/repository', target: '/haive/workdir', readOnly: true },
+    '/haive/workdir',
+    true,
+    ['-p', 'hello'],
+  );
+  expect(result.files).toContainEqual({
+    containerPath: '/haive/workdir/.claude/settings.json',
+    content: '',
+  });
+});
+it('refuses an invisible repository root instead of treating its settings as absent', async () => {
+  await rm(root, { recursive: true });
+  await expect(protect()).rejects.toMatchObject({ name: 'ClaudeProjectSettingsError' });
 });

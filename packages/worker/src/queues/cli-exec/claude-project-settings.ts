@@ -6,7 +6,10 @@ import { lstatNoFollow } from '@haive/shared/fs-safe';
 import type { DockerVolumeMount } from '../../sandbox/docker-runner.js';
 import type { SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
 import { splitRepoSubpath, workspaceAnchor } from '../../repo/worktree-paths.js';
-import { WORKER_REPO_STORAGE_ROOT } from '../../repo/worktree-git-boundary.js';
+import {
+  resolveInvocationWorkerRoot,
+  WORKER_REPO_STORAGE_ROOT,
+} from '../../repo/worktree-git-boundary.js';
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
 
 /** Outside both the repository and auth mounts. SandboxExtraFile mounts it read-only. */
@@ -54,28 +57,41 @@ export async function protectClaudeProjectSettings(
     const db = database();
     const task = await db.query.tasks.findFirst({
       where: eq(schema.tasks.id, taskId),
-      columns: { repositoryId: true },
+      columns: { userId: true, repositoryId: true },
     });
     if (!task) throw new ClaudeProjectSettingsError();
     let rtkEnabled = false;
+    let storagePath: string | null = null;
     if (task.repositoryId) {
       const repo = await db.query.repositories.findFirst({
         where: eq(schema.repositories.id, task.repositoryId),
-        columns: { rtkEnabled: true },
+        columns: { rtkEnabled: true, storagePath: true, localPath: true },
       });
       if (!repo || typeof repo.rtkEnabled !== 'boolean') throw new ClaudeProjectSettingsError();
       rtkEnabled = repo.rtkEnabled;
+      storagePath = repo.storagePath ?? repo.localPath;
     }
     const target = posix.normalize(repoMount.target);
     const cwdRel = posix.relative(target, cwd);
     if (!posix.isAbsolute(cwd) || cwdRel === '..' || cwdRel.startsWith('../'))
       throw new ClaudeProjectSettingsError();
+    const workerRoot = task.repositoryId
+      ? resolveInvocationWorkerRoot({
+          repoMountSubpath: repoMount.subpath,
+          storagePath,
+          userId: task.userId,
+          repositoryId: task.repositoryId,
+        })
+      : repoMount.source;
     const root = repoMount.subpath
       ? splitRepoSubpath(WORKER_REPO_STORAGE_ROOT, repoMount.subpath)
       : (() => {
-          const { anchor, prefix } = workspaceAnchor(repoMount.source);
+          const { anchor, prefix } = workspaceAnchor(workerRoot);
           return { anchor, rel: prefix };
         })();
+    // A missing root is not evidence that the mounted repository has no settings.
+    const rootEntry = await lstatNoFollow(root.anchor, root.rel, { strict: true });
+    if (rootEntry?.kind !== 'directory') throw new ClaudeProjectSettingsError();
     const rel = posix.join(root.rel, cwdRel, '.claude/settings.json');
     // Strict: only ENOENT/ENOTDIR are absence. A linked parent throws; a linked
     // leaf is returned as such. Neither may be treated as an absent settings file.
