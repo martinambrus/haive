@@ -295,8 +295,11 @@ it('replays a matching frozen grant, re-captures every child and keeps changes p
   db.query.tasks.findFirst.mockResolvedValue({ userId: ownerId, repositoryId });
   const row: any = { userId: ownerId, rtkEnabled: false, storagePath: root };
   db.query.repositories.findFirst.mockImplementation(async () => row);
-  const events: unknown[] = [];
+  const events: any[] = [];
+  Object.assign(db.query, { taskEvents: { findMany: async () => events } });
   Object.assign(db, {
+    transaction: async (fn: any) => fn(db),
+    select: () => ({ from: () => ({ where: () => ({ for: async () => [] }) }) }),
     insert: () => ({
       values: async (e: unknown) => {
         events.push(e);

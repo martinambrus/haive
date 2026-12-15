@@ -317,8 +317,11 @@ describe('01b-install-plugins apply: what the step records', () => {
       };
       const c = ctx();
       c.db = {
+        transaction: async (fn: any) => fn(c.db),
+        select: () => ({ from: () => ({ where: () => ({ for: async () => [] }) }) }),
         query: {
           ...c.db.query,
+          taskEvents: { findMany: async () => [] },
           tasks: {
             findFirst: async () => ({ userId: owner, repositoryId: repoId, envTemplateId: null }),
           },

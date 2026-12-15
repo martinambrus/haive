@@ -142,7 +142,10 @@ const provider = {
 let toolingConsent: unknown = null;
 const toolingEvents: unknown[] = [];
 const db = {
+  transaction: async (fn: any) => fn(db),
+  select: () => ({ from: () => ({ where: () => ({ for: async () => [] }) }) }),
   query: {
+    taskEvents: { findMany: async () => toolingEvents },
     tasks: { findFirst: async () => ({ repositoryId: REPO_ID, userId: USER_ID }) },
     repositories: {
       findFirst: async () => ({

@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import { lstatNoFollow } from '@haive/shared/fs-safe';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
 import {
@@ -21,7 +21,15 @@ type Probe = Awaited<ReturnType<typeof probeProjectSettings>>;
 export type ToolingPolicyPayload = {
   state: 'applied' | 'missing' | 'changed' | 'unavailable' | 'unsupported';
   reason:
-    'matched' | 'no_grant' | 'fingerprint' | 'owner' | 'capture' | 'key' | 'snapshot' | 'family';
+    | 'matched'
+    | 'no_grant'
+    | 'fingerprint'
+    | 'owner'
+    | 'capture'
+    | 'key'
+    | 'snapshot'
+    | 'family'
+    | 'internal';
   family: 'claude' | 'gemini';
   cwdRel: string;
   contract: string;
@@ -88,7 +96,15 @@ export async function replayProjectTooling(
     }
     if (!present) return settings;
     // Reject malformed settings before consulting configuration or granting authority.
-    projectClaudeSettings(inputs, options.finalEnv ?? {}, managed);
+    const restorable = projectClaudeSettings(inputs, options.finalEnv ?? {}, {});
+    if (
+      !restorable.hooks &&
+      !restorable.env &&
+      !Object.values(restorable.permissions ?? {}).some((entries) => entries.length > 0)
+    ) {
+      present = false;
+      return settings;
+    }
     let key: string;
     try {
       key = await configService.getEncryptionKey();
@@ -142,13 +158,49 @@ export async function replayProjectTooling(
   } catch (error) {
     payload.state = family === 'gemini' ? 'unsupported' : 'unavailable';
     payload.reason =
-      family === 'gemini' ? 'family' : error instanceof ToolingCaptureError ? 'capture' : 'key';
+      family === 'gemini'
+        ? 'family'
+        : error instanceof ToolingCaptureError
+          ? 'capture'
+          : 'internal';
+    if (!(error instanceof ToolingCaptureError))
+      log.warn(
+        { errorClass: error instanceof Error ? error.constructor.name : typeof error },
+        'Repository tooling replay unavailable',
+      );
   } finally {
     if (present && taskId) {
       try {
-        await database()
-          .insert(schema.taskEvents)
-          .values({ taskId, eventType: 'repository.tooling_policy', payload });
+        await database().transaction(async (tx) => {
+          // Serialize the check and insert for sibling spawns of the same task.
+          await tx
+            .select({ id: schema.tasks.id })
+            .from(schema.tasks)
+            .where(eq(schema.tasks.id, taskId))
+            .for('no key update');
+          const previous = await tx.query.taskEvents.findMany({
+            where: and(
+              eq(schema.taskEvents.taskId, taskId),
+              eq(schema.taskEvents.eventType, 'repository.tooling_policy'),
+            ),
+            columns: { payload: true },
+          });
+          if (
+            previous.some((event) => {
+              const old = event.payload as Partial<ToolingPolicyPayload> | null;
+              return (
+                old?.family === payload.family &&
+                old.cwdRel === payload.cwdRel &&
+                old.state === payload.state &&
+                old.fingerprint === payload.fingerprint
+              );
+            })
+          )
+            return;
+          await tx
+            .insert(schema.taskEvents)
+            .values({ taskId, eventType: 'repository.tooling_policy', payload });
+        });
       } catch {
         log.warn(
           { taskId, family, state: payload.state },
