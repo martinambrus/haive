@@ -5,6 +5,7 @@ vi.mock('../src/step-engine/steps/workflow/_check-tamper.js', async (original) =
     return observeSwitch.enabled;
   },
 }));
+import * as previousOutputs from '../src/step-engine/steps/onboarding/_helpers.js';
 import * as forkPoints from '../src/orchestrator/fork-point-personas.js';
 import {
   CHECK_TAMPER_EVENT,
@@ -217,6 +218,71 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
     ).toEqual([]);
   });
 
+  it('R3 off-mode BEFORE has only P6 keys plus worktreeRel and does no fork lookup', async () => {
+    const meta = { ...(await seed()), worktreeRel: 'issue-tree' };
+    observeSwitch.enabled = false;
+    const previous = vi.spyOn(previousOutputs, 'loadPreviousStepOutput');
+    const resolver = vi.spyOn(forkPoints, 'resolveForkPoint');
+    try {
+      await beginFixTestCapture(db, meta);
+      expect(previous).not.toHaveBeenCalled();
+      expect(resolver).not.toHaveBeenCalled();
+      const event = await db.query.taskEvents.findFirst({
+        where: and(
+          eq(schema.taskEvents.taskId, meta.taskId),
+          eq(schema.taskEvents.eventType, FIX_TEST_BEFORE),
+        ),
+      });
+      expect(Object.keys(event!.payload!).sort()).toEqual(
+        [
+          'epoch',
+          'fileCount',
+          'invocationId',
+          'manifestHash',
+          'pass',
+          'round',
+          'state',
+          'stepId',
+          'worktreeRel',
+        ].sort(),
+      );
+      expect(event!.payload!.worktreeRel).toBe('issue-tree');
+      const workspace = vi
+        .spyOn(treeBoundary, 'resolveInvocationWorkerTree')
+        .mockResolvedValue(meta.workspace);
+      try {
+        await end(meta.invocationId);
+        await finishFixTestCapture(db, meta.invocationId);
+        expect(workspace).toHaveBeenCalledWith(db, meta.taskId, 'issue-tree');
+      } finally {
+        workspace.mockRestore();
+      }
+    } finally {
+      previous.mockRestore();
+      resolver.mockRestore();
+      observeSwitch.enabled = true;
+    }
+  });
+  it('R3 off-mode old BEFORE falls back to the P6 workspace', async () => {
+    const meta = await seed();
+    observeSwitch.enabled = false;
+    try {
+      await beginFixTestCapture(db, meta);
+      await end(meta.invocationId);
+      const capture = vi.fn(captureTestImage);
+      const issue = vi.spyOn(db.query.taskDagIssues, 'findFirst');
+      try {
+        await finishFixTestCapture(db, meta.invocationId, { capture });
+        expect(issue).not.toHaveBeenCalled();
+        expect(capture.mock.calls[0]!.slice(0, 2)).toEqual([meta.workspace, '']);
+      } finally {
+        issue.mockRestore();
+      }
+    } finally {
+      observeSwitch.enabled = true;
+    }
+  });
+
   it.each([true, false])('R2 repair survives failed merge-base (observe=%s)', async (enabled) => {
     observeSwitch.enabled = enabled;
     const resolver = vi.spyOn(forkPoints, 'resolveForkPoint').mockResolvedValue(null);
@@ -229,9 +295,9 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
         where: eq(schema.taskEvents.taskId, meta.taskId),
       });
       expect(events.filter((e) => e.eventType === FIX_TEST_BEFORE)).toHaveLength(1);
-      expect(events.find((e) => e.eventType === FIX_TEST_BEFORE)!.payload).toMatchObject({
-        tamperForkPoint: null,
-      });
+      const payload = events.find((e) => e.eventType === FIX_TEST_BEFORE)!.payload!;
+      if (enabled) expect(payload).toMatchObject({ tamperForkPoint: null });
+      else expect(payload).not.toHaveProperty('tamperForkPoint');
       expect(events.filter((e) => e.eventType === FIX_TEST_AFTER)).toHaveLength(1);
       expect(await loadFixTestRecords(db, meta.taskId)).toMatchObject([{ state: 'captured' }]);
     } finally {

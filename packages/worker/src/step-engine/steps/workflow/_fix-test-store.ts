@@ -416,14 +416,15 @@ export async function beginFixTestCapture(
 ): Promise<void> {
   if (await stored(db, meta.taskId, meta.invocationId, FIX_TEST_BEFORE)) return;
   let tamperForkPoint: string | null = null;
-  try {
-    const setup = await loadPreviousStepOutput(db, meta.taskId, '01-worktree-setup');
-    const base = (setup?.output as { baseBranch?: string } | null)?.baseBranch;
-    if (base && meta.workspace) tamperForkPoint = await resolveForkPoint(meta.workspace, base);
-  } catch (err) {
-    logger.warn({ err }, 'check tamper fork point unavailable (non-fatal)');
-  }
-  if (!tamperForkPoint && meta.repairPass === false) return;
+  if (TAMPER_OBSERVE_ENABLED)
+    try {
+      const setup = await loadPreviousStepOutput(db, meta.taskId, '01-worktree-setup');
+      const base = (setup?.output as { baseBranch?: string } | null)?.baseBranch;
+      if (base && meta.workspace) tamperForkPoint = await resolveForkPoint(meta.workspace, base);
+    } catch (err) {
+      logger.warn({ err }, 'check tamper fork point unavailable (non-fatal)');
+    }
+  if (TAMPER_OBSERVE_ENABLED && !tamperForkPoint && meta.repairPass === false) return;
   await closeTerminalCaptures(db, meta.taskId, meta.invocationId);
   if (await stored(db, meta.taskId, meta.invocationId, FIX_TEST_BEFORE)) return;
   const image = await capture(db, meta, options);
@@ -443,7 +444,7 @@ export async function beginFixTestCapture(
       eventType: FIX_TEST_BEFORE,
       payload: {
         ...ref,
-        tamperForkPoint,
+        ...(TAMPER_OBSERVE_ENABLED ? { tamperForkPoint } : {}),
         ...(meta.worktreeRel !== undefined ? { worktreeRel: meta.worktreeRel } : {}),
       },
     });
@@ -477,9 +478,11 @@ export async function finishFixTestCapture(
     ? await db.query.taskDagIssues.findFirst({
         where: eq(schema.taskDagIssues.id, agentRun.dagIssueId),
       })
-    : await db.query.taskDagIssues.findFirst({
-        where: eq(schema.taskDagIssues.cliInvocationId, invocationId),
-      });
+    : TAMPER_OBSERVE_ENABLED
+      ? await db.query.taskDagIssues.findFirst({
+          where: eq(schema.taskDagIssues.cliInvocationId, invocationId),
+        })
+      : undefined;
   const meta: CaptureMeta = {
     ...ref,
     taskId: run.taskId,
