@@ -1,3 +1,12 @@
+import { and, eq } from 'drizzle-orm';
+import { schema } from '@haive/database';
+import {
+  ATTEMPT_INSTRUCTION,
+  attemptsPrompt,
+  loadAttempts,
+  recordAttempt,
+  observeAttempts,
+} from './_fix-attempts.js';
 import { refreshClaimActualFiles } from '../../task-claims.js';
 import {
   IMPLEMENTATION_SUMMARY_ROLE,
@@ -68,6 +77,7 @@ interface ImplementDetect {
    *  original pass). Injected into the fix prompt so a fresh round-N agent does not redo
    *  prior discovery work. See loadPriorFixContext. */
   priorFixContext: string;
+  attemptsContext?: string;
   /** Fix-loop round (0 = original implementation pass). */
   round: number;
   /** What the project plan says stands on the components this change touches,
@@ -423,6 +433,15 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
     prepare: async ({ ctx, detected }) => {
       const d = detected as ImplementDetect;
       await hydrateTaskBrief(ctx, d);
+      d.attemptsContext =
+        ctx.round > 0
+          ? attemptsPrompt(
+              (
+                (await observeAttempts(ctx.db, ctx.taskId, (tx) => loadAttempts(tx, ctx.taskId))) ??
+                []
+              ).filter((a) => a.round < ctx.round || a.issueId),
+            )
+          : '';
       if (!d.browserTesting || d.round <= 0) return;
       try {
         await ctx.emitProgress('Bringing up the app browser so the fix can be verified…');
@@ -547,6 +566,7 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
           ...(detected.priorFixContext && typeof detected.fixMarked === 'boolean'
             ? ['=== Prior fix rounds (background) ===', detected.priorFixContext, '']
             : []),
+          ...(detected.attemptsContext ? [detected.attemptsContext, ''] : []),
           ...common,
           ...browserVerify,
           '',
@@ -557,6 +577,7 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
           detected.specView || '(empty spec)',
           '',
           INSIGHTS_INSTRUCTION,
+          ATTEMPT_INSTRUCTION,
         ].join('\n');
       }
 
@@ -578,6 +599,23 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
 
   async apply(ctx, args): Promise<ImplementApply> {
     await refreshClaimActualFiles(ctx);
+    if (await isFixRound(ctx)) {
+      const observed = await observeAttempts(ctx.db, ctx.taskId, async (db) => {
+        // The runner may pass only the parsed main result; the optional trailer lives in rawOutput.
+        const invocation = args.llmInvocationId
+          ? await db.query.cliInvocations.findFirst({
+              where: and(
+                eq(schema.cliInvocations.id, args.llmInvocationId),
+                eq(schema.cliInvocations.taskId, ctx.taskId),
+                eq(schema.cliInvocations.taskStepId, ctx.taskStepId),
+              ),
+              columns: { rawOutput: true },
+            })
+          : undefined;
+        return { reply: invocation?.rawOutput ?? args.llmOutput ?? null };
+      });
+      if (observed) await recordAttempt(ctx, observed.reply);
+    }
     // The ledger, not `task_steps.output`, is what later steps read: a step reset nulls
     // the output column, and a fact this agent paid to establish must outlive that.
     // Each call is a no-op for an empty string.

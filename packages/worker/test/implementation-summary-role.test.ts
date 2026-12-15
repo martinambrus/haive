@@ -360,14 +360,18 @@ it('refuses a pinned unknown contract without falling back to 07', async () => {
 it.each([output, 'Agent prose only', { files: ['src/a.ts'] }, null])(
   'validates every real 07 apply path: %j',
   async (llmOutput) => {
-    const { ctx } = setup();
-    const result = await phase2ImplementStep.apply(ctx, {
-      detected: { gateFeedback: 'operator' } as never,
-      formValues: {},
-      llmOutput,
-      iteration: 0,
-      previousIterations: [],
-    });
+    const { ctx, fake } = setup();
+    fake.patch(schema.taskSteps, ctx.taskStepId, { stepId: single, round: 0 });
+    const result = await phase2ImplementStep.apply(
+      { ...ctx, round: 0 },
+      {
+        detected: { gateFeedback: 'operator' } as never,
+        formValues: {},
+        llmOutput,
+        iteration: 0,
+        previousIterations: [],
+      },
+    );
     expect(safeParseStepOutput(IMPLEMENTATION_SUMMARY_OUTPUT_CONTRACT, result).success).toBe(true);
     if (llmOutput === output) expect(result).toMatchObject(output);
     if (llmOutput === null)

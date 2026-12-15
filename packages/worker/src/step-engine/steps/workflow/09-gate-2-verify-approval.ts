@@ -1,3 +1,4 @@
+import { attemptsRow, loadAttemptPreview, observeAttempts } from './_fix-attempts.js';
 import {
   loadVerificationFreshness,
   recordGate2Tree,
@@ -143,6 +144,7 @@ interface LiteCheck {
 }
 
 interface VerifyGateDetect {
+  attemptsSummary?: ReturnType<typeof attemptsRow>;
   verificationFreshness?: VerificationFreshness[];
   /** Per-slot verify results from 08-phase-5-verify. A check with ran:false was
    *  skipped (no command detected / unticked) and must NOT be shown as a fail. */
@@ -947,6 +949,9 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
   },
 
   async prepareForm(ctx, detected): Promise<void> {
+    detected.attemptsSummary = await observeAttempts(ctx.db, ctx.taskId, async (tx) =>
+      attemptsRow(await loadAttemptPreview(tx, ctx.taskId)),
+    );
     const records = detected.fixTestRecords?.length
       ? await loadFixTestRecords(ctx.db, ctx.taskId)
       : [];
@@ -1450,6 +1455,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       'To have this task fix one, reject with feedback that names it; otherwise consider a follow-up task.',
     );
     if (similarRow) rows.push(similarRow);
+    if (detected.attemptsSummary) rows.push(detected.attemptsSummary);
     const testRow = fixTestEditsRow(displayTestRecords.get(detected) ?? []);
     if (testRow) rows.push(testRow);
     const personasRow = reviewerPersonasRow(detected.reviewerPersonas);

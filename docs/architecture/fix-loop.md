@@ -377,6 +377,45 @@ task-epoch fences still apply: an overtaken answer rolls every write back, the r
 next-round rows included. Unrelated database
 or dispatch errors still propagate.
 
+## Fix attempts: predicted targets, host-observed outcomes
+
+07's fix round and the DAG fix coder ask the agent to end its reply, after the normal result JSON, with a
+`<fix_attempt>` block (`ATTEMPT_INSTRUCTION`, `_fix-attempts.ts`): the root cause (an earlier attempt's id or a new
+cause), the change in one or two sentences, and the targets it expects to clear as (check or reviewer, path). The last
+block is read leniently: a missing or malformed block records the attempt as `unstated` and never fails or changes the
+round; a malformed target is dropped alone; a check target is whole-check (its path is emptied, since a fix request
+names no path); claimed and observed paths are normalised alike (a `:line` suffix, `./`, backslashes, and the workspace and sandbox
+prefixes the host recorded for the pass) before they are compared; a reviewer target with an empty path is whole-reviewer. Root-cause ids
+(R1, R2, ...) are allocated per task, so an id is never reused, but a citation links only to a cause of the current START
+(the attempts the prompt shows); an id from an earlier START, or one no attempt owns, is kept as stated text, never
+trusted as a link.
+
+Each round records one `fix_loop.attempt` event: 07 per round, the DAG coder per (issue, iteration). Its key carries the
+current START's `task.running` event id, so a task Retried from START keeps the earlier run's attempts out of the new
+run's prompt and gates. The write is insert-if-absent: a manual Retry of 07 inside one START keeps the first pass's claim
+and, once scored, its score (first wins). Scores are append-once `fix_loop.attempt_scored` events, written when the next
+fix request closes the round, after a usable DAG re-review, and when the workflow ends. Each predicted target is
+`re_raised` when the same reviewer flags the same normalised path, or any path for a whole-reviewer target (its parsed
+seat output, the validator's output, or `review_findings` rows written in the current START), or the same check sends
+the round back (`fix_loop.requested`), `not_re_raised` only when that check or reviewer seat finished the round with readable
+output, and `not_checked` otherwise: skipped, failed, cancelled or unreadable seats, a result left from an earlier round,
+and a review or audit step replaced by a task type (no physical row). Targets raised but not predicted are listed as
+`raised`. When a seat's findings insert was lost, its parsed output supplies the raised paths, so a lost write never reads
+as cleared. Nothing here is an agent's claim taken as fact: outcomes come from rows the host wrote.
+
+The next fix round's prompt gets an "Attempts so far" block beside the prior-round diagnoses, not inside them, with the
+agent-written text fenced as data: at most 4,000 characters, 400 per entry, three targets per entry with a "+k more" count,
+oldest entries dropped first under one omission line and the newest always kept; a DAG coder sees its own issue's attempts
+first. Reads are bounded to the 100 newest attempts of the current START; an attempt event recorded before START stamping (no
+`startEventId`, dev installs only) is hidden once the task has a `task.running` event. Gate 2 and the fix-loop escalation
+gates show the same table as a `statusSummary` row, bounded per entry like the prompt (the newest 10 entries kept, per-entry text and
+target caps, one omission line); a gate parked before the feature deployed has no row and submits as before. A measurement
+failure never changes the run: it is logged, the hand-offs isolate it in a savepoint so the fix request, its
+`fix_loop.started` and the pointer move still commit, and gate 2 omits the row. In 07 and the DAG the ownership probe runs
+outside that guard, so a refusal or a failed lock query behaves as any stale write does; at the workflow tail only a
+refusal stops scoring, and any other error is logged and the task completes unscored (the completion is epoch-fenced). Both event types are hidden from Activity and returned by the events API. The 08b, 07b and 08a fixers ask
+for a root cause but record no attempt yet (`self-improvement-memory-lessons.md` P1 scope).
+
 ## Test edits during a repair
 
 The implementation fix prompt, 08b's fix passes and the DAG fix coder share

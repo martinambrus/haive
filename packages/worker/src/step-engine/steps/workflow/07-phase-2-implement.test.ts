@@ -1,3 +1,12 @@
+import { ATTEMPT_INSTRUCTION } from './_fix-attempts.js';
+vi.mock('./_fix-attempts.js', async (original) => ({
+  ...(await original<typeof import('./_fix-attempts.js')>()),
+  loadAttempts: async () => [],
+  loadAttemptPreview: async () => [],
+  recordAttempt: async () => {},
+  finalizeAttempts: async () => {},
+  withAttemptOwner: async (_ctx: unknown, fn: (tx: unknown) => unknown) => fn({}),
+}));
 import { createHash } from 'node:crypto';
 import { BEHAVIOUR_FIX_LINES } from './_fix-loop.js';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
@@ -826,7 +835,11 @@ describe('phase2ImplementStep person round needs the mark in the detect output',
     // The added repair contract is asserted above; pin the rest of the person framing.
     expect(
       createHash('sha256')
-        .update(p.replace(`${BEHAVIOUR_FIX_LINES.join('\n')}\n`, ''))
+        .update(
+          p
+            .replace(`${BEHAVIOUR_FIX_LINES.join('\n')}\n`, '')
+            .replace(`\n${ATTEMPT_INSTRUCTION}`, ''),
+        )
         .digest('hex'),
     ).toEqual('2f3e04f41d16ba8cecb2685cd82f03e04691995ef745d95bb30b61e00780d2cb');
   });

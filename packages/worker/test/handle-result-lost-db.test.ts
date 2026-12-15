@@ -1,3 +1,8 @@
+import {
+  recordAttempt,
+  loadAttempts,
+  SCORE_EVENT,
+} from '../src/step-engine/steps/workflow/_fix-attempts.js';
 import * as validationSnapshots from '../src/step-engine/steps/workflow/_validation-snapshot.js';
 import { ValidationSnapshotError } from '../src/queues/validation-recheck.js';
 import {
@@ -14,7 +19,7 @@ import path from 'node:path';
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDatabase, hasPgCode, schema, type Database } from '@haive/database';
-import { logger, TASK_JOB_NAMES, type WorkflowType } from '@haive/shared';
+import { logger, formSchemaSchema, TASK_JOB_NAMES, type WorkflowType } from '@haive/shared';
 import { promptStepEntrySchema } from '@haive/shared/modularity';
 import {
   handleResult,
@@ -348,6 +353,117 @@ describe.skipIf(!url)('a hand-off write that loses its row or task says so, on P
     };
   };
   const hand = (site: Site, c: Case) => handleResult(db, c.ctx, S, site.result(c.row));
+
+  const seedAttempt = async (c: Case) =>
+    recordAttempt(
+      {
+        db,
+        taskId: c.taskId,
+        taskStepId: c.row.id,
+        round: c.row.round,
+        epoch: E,
+        rerunGeneration: c.row.rerunGeneration,
+      },
+      { fix_attempt: { rootCause: 'new: cache', change: 'Clear cached data', targets: [] } },
+    );
+
+  it.each([ROUND_CAP_ROW, OSCILLATION_ROW])(
+    'stores the attempt row in the actual escalation form: $name',
+    async (site) => {
+      const c = await open(site);
+      await seedAttempt(c);
+      await hand(site, c);
+      expect(
+        formSchemaSchema.parse((await rowOf(c.row.id))?.formSchema).statusSummary,
+      ).toContainEqual(
+        expect.objectContaining({
+          label: 'Fix attempts',
+          body: expect.stringContaining('Clear cached data'),
+        }),
+      );
+    },
+  );
+
+  it('scores attempts before the workflow tail commits completion', async () => {
+    const c = await open({ ...ROUND_CAP_ROW, task: {}, ctx: { runListSnapshot: [S] } });
+    await seedAttempt(c);
+    const update = db.update.bind(db);
+    let checked = false;
+    vi.spyOn(db, 'update').mockImplementation(((table: unknown) => {
+      const builder = update(table as never);
+      if (table !== schema.tasks) return builder;
+      const set = builder.set.bind(builder);
+      return {
+        ...builder,
+        set: (patch: Record<string, unknown>) => {
+          const statement = set(patch as never);
+          if (patch.status !== 'completed') return statement;
+          return {
+            where: (condition: never) => ({
+              returning: async (...args: unknown[]) => {
+                const scores = await db
+                  .select()
+                  .from(schema.taskEvents)
+                  .where(
+                    and(
+                      eq(schema.taskEvents.taskId, c.taskId),
+                      eq(schema.taskEvents.eventType, SCORE_EVENT),
+                    ),
+                  );
+                expect(scores).toHaveLength(1);
+                checked = true;
+                return statement.where(condition).returning(...(args as []));
+              },
+            }),
+          };
+        },
+      };
+    }) as never);
+    await handleResult(db, c.ctx, S, { status: 'done', row: c.row, output: {} });
+    expect(checked).toBe(true);
+    expect((await loadAttempts(db, c.taskId))[0]?.score).toBeDefined();
+  });
+
+  it('commits a fix request and pointer despite a PostgreSQL scoring failure', async () => {
+    const c = await open({ ...ROUND_CAP_ROW, task: { maxFixRounds: 5 } });
+    await seedAttempt(c);
+    await db.execute(sql`create or replace function fail_attempt_score() returns trigger language plpgsql as $$
+      begin if new.event_type = 'fix_loop.attempt_scored' then raise exception 'measurement rejected'; end if; return new; end $$`);
+    await db.execute(
+      sql`create trigger reject_attempt_score before insert on task_events for each row execute function fail_attempt_score()`,
+    );
+    try {
+      await hand(ROUND_CAP_ROW, c);
+      expect(await eventTypes(c.taskId)).toContain('fix_loop.requested');
+      expect(await eventTypes(c.taskId)).toContain('fix_loop.started');
+      expect(
+        (await db.query.tasks.findFirst({ where: eq(schema.tasks.id, c.taskId) }))?.currentStepId,
+      ).toBe(FIX_TARGET);
+    } finally {
+      await db.execute(sql`drop trigger reject_attempt_score on task_events`);
+    }
+  });
+
+  it('parks escalation despite a PostgreSQL scoring failure', async () => {
+    const c = await open(ROUND_CAP_ROW);
+    await seedAttempt(c);
+    await db.execute(sql`create or replace function fail_attempt_score() returns trigger language plpgsql as $$
+      begin if new.event_type = 'fix_loop.attempt_scored' then raise exception 'measurement rejected'; end if; return new; end $$`);
+    await db.execute(
+      sql`create trigger reject_attempt_score before insert on task_events for each row execute function fail_attempt_score()`,
+    );
+    try {
+      await hand(ROUND_CAP_ROW, c);
+      expect(await eventTypes(c.taskId)).toContain('fix_loop.requested');
+      expect(await eventTypes(c.taskId)).toContain('fix_loop.escalated');
+      expect((await rowOf(c.row.id))?.status).toBe('waiting_form');
+      expect(
+        formSchemaSchema.parse((await rowOf(c.row.id))?.formSchema).statusSummary,
+      ).toContainEqual(expect.objectContaining({ label: 'Fix attempts' }));
+    } finally {
+      await db.execute(sql`drop trigger reject_attempt_score on task_events`);
+    }
+  });
 
   const setRow = (c: Case, set: Partial<StepInsert>) =>
     db

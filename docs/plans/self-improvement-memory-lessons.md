@@ -1,7 +1,7 @@
 # Self-Improvement Memory lessons for Haive
 
-> **P0 built** 2026-12-13 (see its section and `docs/architecture/step-guidance.md`); P1 and P2 not
-> started. Written 2026-11-20 as findings and phases. One source is reviewed:
+> **P0 built** 2026-12-13 (see its section and `docs/architecture/step-guidance.md`); **P1 built** 2026-12-13 (see
+> its section and `docs/architecture/fix-loop.md`); P2 not started. Written 2026-11-20 as findings and phases. One source is reviewed:
 > "Self-Improvement Memory Enables Continual Recursive Self-Improvement" (arXiv 2611.18856, v1
 > 2026-11-13, Google Cloud AI, Google DeepMind, Penn State). Every Haive claim was read on `main`
 > `3eb626748` on 2026-11-20. Resolve references by symbol; line numbers are hints and drift. Keep
@@ -199,6 +199,14 @@ events stay unread.
   and how often a later round cites an earlier root cause. Report it as a pilot with its sample
   size, as `agent-memory-lessons.md` P2 did.
 
+**As built** (2026-12-13): `_fix-attempts.ts`, events `fix_loop.attempt` and `fix_loop.attempt_scored`, no
+migration; the rules are in `docs/architecture/fix-loop.md` ("Fix attempts"). Beyond the design: attempts are scoped to the
+START generation (ids are allocated per task, citations link within the START), unpredicted raised targets read
+`raised`, check targets and empty-path reviewer targets are whole, observed paths are normalised like claimed ones, a lost
+findings insert falls back to the parsed seat output, and a measurement failure never changes the run. A manual
+Retry of 07 inside one START keeps the first pass's claim (first wins). The before/after measurement is owed once
+comparable tasks have run: pilot n=0 at ship.
+
 ## P2: CLI and model in learning provenance (gated)
 
 The P1.2 provenance stamp on step 11 learnings (`learning-reconcile.md`, "Learning provenance")
@@ -209,11 +217,7 @@ fires; the 2026-11-19 pilot fired none.
 
 ## Open decisions
 
-1. **P1 target granularity.** Recommended: (check or reviewer, normalised path), matching
-   `review_findings` recurrence, since issue-text fingerprints match across rounds 0.05% of the
-   time (`review-findings.md`).
-2. **P1 scope.** Recommended: 07 and the DAG fix coder first; 08b, 07b and 08a fixers after the
-   pilot.
+None open; P1's two decisions are recorded under Decided.
 
 ## Decided
 
@@ -224,3 +228,6 @@ each on its recommendation:
    the tooling page cheap.
 2. **P0 non-parking 11e run.** Run, record, auto-complete with an informational form; `shouldRun`
    stays read-only.
+3. **P1 target granularity.** (check or reviewer, normalised path), as recommended; check targets are
+   whole-check because a fix request names no path.
+4. **P1 scope.** 07's fix round and the DAG fix coder; 08b, 07b and 08a fixers after the pilot.
