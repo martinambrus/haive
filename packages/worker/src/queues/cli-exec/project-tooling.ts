@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import { lstatNoFollow } from '@haive/shared/fs-safe';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
 import {
@@ -177,14 +177,14 @@ export async function replayProjectTooling(
           where: and(
             eq(schema.taskEvents.taskId, taskId),
             eq(schema.taskEvents.eventType, 'repository.tooling_policy'),
+            sql`${schema.taskEvents.payload} ->> 'family' = ${payload.family}`,
+            sql`${schema.taskEvents.payload} ->> 'cwdRel' = ${payload.cwdRel}`,
           ),
           columns: { payload: true },
           orderBy: [desc(schema.taskEvents.createdAt), desc(schema.taskEvents.id)],
+          limit: 1,
         });
-        const latest = previous.find((event) => {
-          const old = event.payload as Partial<ToolingPolicyPayload> | null;
-          return old?.family === payload.family && old.cwdRel === payload.cwdRel;
-        })?.payload as Partial<ToolingPolicyPayload> | null | undefined;
+        const latest = previous[0]?.payload as Partial<ToolingPolicyPayload> | null | undefined;
         if (
           latest?.state !== payload.state ||
           latest.reason !== payload.reason ||

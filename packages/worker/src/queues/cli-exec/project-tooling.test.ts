@@ -8,7 +8,7 @@ import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { configService } from '@haive/shared';
 import { buildClaudeSettingsJson } from '@haive/shared';
-import { replayProjectTooling } from './project-tooling.js';
+import { replayProjectTooling, type ToolingPolicyPayload } from './project-tooling.js';
 vi.mock('./_shared.js', () => ({ log: { warn: vi.fn() } }));
 import { log } from './_shared.js';
 let root: string;
@@ -98,6 +98,7 @@ it('emits different unavailable reasons and suppresses only the identical consec
 });
 
 it('compares only the latest policy event for the same task, family and cwd', async () => {
+  const reads = vi.spyOn(fake.db.query.taskEvents!, 'findMany');
   await writeFile(join(root, '.claude/settings.json'), '{"env":{"EXAMPLE":"eligible"}}');
   await run();
   const payload = fake.rows(schema.taskEvents)[0]!.payload;
@@ -115,6 +116,27 @@ it('compares only the latest policy event for the same task, family and cwd', as
   }
   await run();
   expect(fake.rows(schema.taskEvents)).toHaveLength(5);
+  expect(reads).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 1 }));
+});
+
+it('orders matching events by newest timestamp then highest id before limiting', async () => {
+  await writeFile(join(root, '.claude/settings.json'), '{"env":{"EXAMPLE":"eligible"}}');
+  await run();
+  const payload = fake.rows(schema.taskEvents)[0]!.payload as ToolingPolicyPayload;
+  for (const [id, createdAt, state] of [
+    ['00000000-0000-4000-8000-000000000002', '2100-01-01', payload.state],
+    ['00000000-0000-4000-8000-000000000001', '2100-01-01', 'changed'],
+    ['ffffffff-ffff-4fff-8fff-ffffffffffff', '2099-01-01', 'changed'],
+  ] as const)
+    fake.insert(schema.taskEvents, {
+      id,
+      taskId,
+      eventType: 'repository.tooling_policy',
+      createdAt: new Date(createdAt),
+      payload: { ...payload, state },
+    });
+  await run();
+  expect(fake.rows(schema.taskEvents)).toHaveLength(4);
 });
 
 it('completes while another transaction holds the task row lock', async () => {
