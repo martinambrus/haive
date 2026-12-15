@@ -373,8 +373,9 @@ export function scanCheckFile(
         if (!group || group.used === group.values.length) continue;
         const was = group.values[group.used++]!,
           value = Number(m[2]);
-        // Negative Jest thresholds mean allowed uncovered items; increasing their magnitude weakens them.
-        if (was >= 0 ? value < was : value < 0 && value < was)
+        // Negative Jest thresholds mean allowed uncovered items; increasing their magnitude weakens them,
+        // and zero (0% coverage) drops the cap. A switch to a positive percentage is not comparable.
+        if (was >= 0 ? value < was : value === 0 || (value < 0 && value < was))
           add('coverage', `${rule.name}: ${m[1]}`, lineOf(m.index));
       }
       for (const [name, group] of removed)

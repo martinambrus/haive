@@ -647,4 +647,15 @@ it('R6 coverage multisets preserve moved thresholds, duplicate counts and lowere
   expect(flags('coverage: { lines: 70 }', 'coverage: { lines: 90 }')).toEqual([]);
   expect(flags('coverage: { lines: -10 }', 'coverage: { lines: -20 }')).toHaveLength(1);
   expect(flags('coverage: { lines: -20 }', 'coverage: { lines: -10 }')).toEqual([]);
+  // Zero after a negative cap requires 0% coverage: the cap is gone.
+  expect(flags('coverage: { lines: -10 }', 'coverage: { lines: 0 }')).toHaveLength(1);
+  expect(
+    scanCheckFile(
+      'package.json',
+      '{"jest":{"coverageThreshold":{"global":{"statements":-10}}}}',
+      '{"jest":{"coverageThreshold":{"global":{"statements":0}}}}',
+    ).filter((f) => f.class === 'coverage'),
+  ).toHaveLength(1);
+  // A switch from a count cap to a percentage is a different requirement, not comparable.
+  expect(flags('coverage: { lines: -10 }', 'coverage: { lines: 80 }')).toEqual([]);
 });
