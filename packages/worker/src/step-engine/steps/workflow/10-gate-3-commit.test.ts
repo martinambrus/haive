@@ -1158,6 +1158,42 @@ it('C2: detects a manual tree edit after the durable gate-2 decision through the
 });
 
 describe('gate-3 staged credential attention', () => {
+  it.each([false, true])(
+    'reports only task credentials after the base advances (merged from base: %s)',
+    async (mergeBase) => {
+      const repo = await seedRepo();
+      const fork = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+      await git(repo, ['branch', 'task']);
+      const baseValue = randomBytes(24).toString('hex');
+      await writeFile(path.join(repo, 'base-secret.ts'), `password = "${baseValue}"\n`);
+      await git(repo, ['add', '-A']);
+      await git(repo, ['commit', '-qm', 'advance base']);
+      const advancedBase = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+      await git(repo, ['checkout', '-q', 'task']);
+      const taskValue = randomBytes(24).toString('hex');
+      await writeFile(path.join(repo, 'task-secret.ts'), `password = "${taskValue}"\n`);
+      await git(repo, ['add', '-A']);
+      await git(repo, ['commit', '-qm', 'task issue']);
+      if (mergeBase) await git(repo, ['merge', '-q', '--no-edit', 'main']);
+      const ctx = mkCtx(repo, [[{ output: { worktreePath: repo, baseBranch: 'main' } }]]);
+      const detected = await gate3CommitStep.detect!(ctx);
+      expect(detected.dirtyFiles).toBe(0);
+      expect(detected.credentialBase).toBe(mergeBase ? advancedBase : fork);
+      expect(detected.credentialScan?.incomplete).toEqual([]);
+      expect(detected.credentialScan?.hits).toEqual([
+        { file: 'task-secret.ts', line: 1, kind: 'credential assignment' },
+      ]);
+      const form = gate3CommitStep.form!(ctx, detected)!;
+      expect(form.statusSummary?.find((row) => row.label === 'Staged credentials')?.body).toContain(
+        'task-secret.ts',
+      );
+      for (const value of [baseValue, taskValue]) {
+        expect(JSON.stringify(detected)).not.toContain(value);
+        expect(JSON.stringify(form)).not.toContain(value);
+      }
+    },
+  );
+
   it('keeps the incomplete row and apply warning when setup supplied no task base', async () => {
     const repo = await seedRepo();
     await writeFile(path.join(repo, 'pending.ts'), 'safe\n');
