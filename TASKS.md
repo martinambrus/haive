@@ -1229,6 +1229,18 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 1. Accept a declined form (same stem, up to 2 trailing letters changed on words of 5+ letters) at every keep-term check; a translated name still fails; codes and short words stay exact. Then the owner Retries the step.
 
+### T828 · FNF[ECC-P0b1] · Claude project settings protection: leftovers after PR1 (+7)
+
+status: open, after PR #1445 lands · kind: fnf · found: ECC P0b PR1 reviews 1-2 (2026-12-15) · priority: P4
+
+1. Refusal diagnostics: an invisible repository root fails closed with the generic `lookup failure` text, and `safeErrorDetails` keeps only name and code (`queues/cli-exec/claude-project-settings.ts` ~:105-113, :172-175); it warns once per refused dispatch with no dedupe (a mining fan-out logs once per agent). Fix: a distinct `root-invisible` kind and a per-task dedupe.
+2. No test asserts which image reaches the RTK guard: exec-core and 01b tests run with a null image, so dropping the argument at `exec-core.ts` ~:1739 or `01b-install-plugins.ts` ~:309 passes; the 01b test never gives the task a repository.
+3. `claude-project-settings.test.ts` ~:19-21 hard-codes `HOST_REPO_ROOT=/tmp` while the tree comes from `tmpdir()`; a `TMPDIR` outside `/tmp` fails the file.
+4. The RTK capability is probed twice per image (tag in the seed, sha256 id in the policy; `task-auth-volume.ts` ~:271, :1129-1150); a 60 s probe timeout is not cached and silently drops the owned RTK hook for that dispatch with no log.
+5. The stream header is now written after the toolchain recheck and policy step (later in the live viewer; none for a refused dispatch); the sequential sub-agent spawner passes no header callback, so it records no argv (pre-existing).
+6. Live acceptance open: whether `.mcp.json` server approvals kept in the masked project settings still apply; whether skill/agent/command frontmatter hooks and plugin hooks run on 2.1.332; whether the `//**/` and `./**/` deny spellings are enforced.
+7. The pinned `claude plugin install` rejects `--trust` (only grok sets it, `grok.ts` ~:175): latent for the Claude family. `cli-adapters.md` and the AGENTS.md topic index do not name `claude-project-settings.ts`.
+
 ### T826 · Translator: link the rendered downloads from the task and add the page to the menu
 
 status: in work 2026-12-15 (/codex-sonnet) · kind: fix · repo: haive-module-translator · found: owner on ae8fb29c 2026-12-15 · priority: P2
