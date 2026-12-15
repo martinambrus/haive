@@ -40,7 +40,7 @@ owner/repository/install/key/cwd/contract cannot. Comparisons are timing-safe. K
 
 ## Projection and spawn map
 
-The named contract is `haive-claude-2.1.332-projection-v1`. No existing image label, worker build
+The named contract is `claude-2.1.332-projection-v1`. No existing image label, worker build
 stamp or provider/model identity attests the actual executable selected by arbitrary wrappers
 and custom executable paths. This explicit constant records the measured loader behavior;
 **a binary upgrade alone does not re-ask**. Revalidate this contract when upgrading Claude and

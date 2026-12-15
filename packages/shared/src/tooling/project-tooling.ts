@@ -12,8 +12,8 @@ import { decodeUtf8Strict, lstatNoFollow, openFileNoFollow } from '../fs-safe.js
 
 // No image label attests the actual Claude executable (custom binaries/wrappers are supported).
 // This is an explicit behavioral contract, not a version probe. Binary upgrades alone do not re-ask.
-export const CLAUDE_LOADER_CONTRACT = 'haive-claude-2.1.332-projection-v1';
-export const GEMINI_LOADER_CONTRACT = 'haive-gemini-0.73.0-projection-v1';
+export const CLAUDE_LOADER_CONTRACT = 'claude-2.1.332-projection-v1';
+export const GEMINI_LOADER_CONTRACT = 'gemini-0.73.0-projection-v1';
 export const TOOLING_LIMITS = {
   fileBytes: 256 * 1024,
   totalBytes: 1024 * 1024,
