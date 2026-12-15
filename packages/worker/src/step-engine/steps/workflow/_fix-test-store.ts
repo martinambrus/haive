@@ -510,6 +510,7 @@ export async function finishFixTestCapture(
     state: 'unknown',
     flags: [],
     omitted: 0,
+    ...(!ref.tamperForkPoint ? { reason: 'no fork point' } : {}),
   };
   const interruptedPass = run.exitCode == null || [-1, 137, 124].includes(run.exitCode);
   if (!interruptedPass && TAMPER_OBSERVE_ENABLED && ref.tamperForkPoint) {

@@ -5,6 +5,7 @@ vi.mock('../src/step-engine/steps/workflow/_check-tamper.js', async (original) =
     return observeSwitch.enabled;
   },
 }));
+import { tamperRow } from '../src/step-engine/steps/workflow/_check-tamper.js';
 import * as previousOutputs from '../src/step-engine/steps/onboarding/_helpers.js';
 import * as forkPoints from '../src/orchestrator/fork-point-personas.js';
 import {
@@ -360,6 +361,16 @@ describe.skipIf(!url)('repair evidence shares the invocation ownership fence, on
     } finally {
       resolver.mockRestore();
     }
+  });
+
+  it('R3 repair without fork point publishes an unknown reason in journal and gate', async () => {
+    const meta = await seed(false);
+    await beginFixTestCapture(db, meta);
+    await end(meta.invocationId);
+    await finishFixTestCapture(db, meta.invocationId);
+    const history = await loadTamperHistory(db, meta.taskId);
+    expect(history!.records[0]).toMatchObject({ state: 'unknown', reason: 'no fork point' });
+    expect(tamperRow(history)?.body).toContain('no fork point');
   });
 
   it('D10: refused finish leaves the tamper journal untouched', async () => {
