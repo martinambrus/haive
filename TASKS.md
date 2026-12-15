@@ -1334,6 +1334,12 @@ status: open, owner approved building the grok percentage (2026-12-15) · kind: 
 
 Step 5 (`docs/architecture/cli-adapters.md`, "Auto-compact window per provider") found two levers it did not wire. (1) grok 1.0.94 reads `GROK_AUTO_COMPACT_THRESHOLD_PERCENT` (0..100, percentage points) per run, env first over per-model and remote settings; the provider field is a token window (100,000 to 10,000,000), so wiring it needs a second unit in the api, the form and the badge's denominator, and the real default depends on the resolved model (embedded grok-4.6: 80; current source fallback 85). Decide whether a percentage field is worth it. (2) antigravity 1.4.0 has `AGY_CLI_AUTO_COMPACT_OVERRIDE` in the binary but an empty input spec; the 1.5.15 changelog adds customizable thresholds without naming units on the saved page. Re-check on a 1.5.15+ binary (agy is not version-pinnable; the next sandbox image build installs the latest); a token unit would join the existing field as an env lever like the claude family.
 
+### T838 · FNF[T824] · grok percentage compaction: leftovers after the build (+3)
+
+status: open · kind: fix · found: T824 xhigh review (2026-12-15) · priority: P4
+
+Connected, all low, none blocking T824's PR. (1) Older grok pins (runnable floor 0.2.116, `shared/src/cli-providers/install-metadata.ts` ~:191-193) may ignore `GROK_AUTO_COMPACT_THRESHOLD_PERCENT`, yet the run still records `autoCompactPercent` and the badge divides by `W*P/100`: add a version gate or a form warning below the verified 1.0.94. (2) The grok badge scales the 256,000 static fallback window (`worker/src/.../context-windows.ts` ~:32-33), so with a percent it is an estimate of an estimate; the task-page tooltip should say "estimated". (3) `autoCompactEnv` (`worker/src/cli-adapters/base-adapter.ts` ~:206-208) does not range-check the column at runtime: a hand-edited `0` is emitted as `"0"` but records nothing, so that run shows the observed-compaction label; skip emission outside 1..100. Third-party, unmeasured: grok's env-first precedence, integer-only grammar, what `0` does, and whether the percent is of the model's context window (`docs/architecture/cli-adapters.md` ~:123); re-measure on a newer grok binary.
+
 ### T823 · FNF[T820] · call-budget form: leftovers after T820 (+4)
 
 status: open · kind: fix · repo: haive-module-translator · found: T820 reviews (2026-12-14) · priority: P4
