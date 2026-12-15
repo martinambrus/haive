@@ -226,10 +226,11 @@ export function emittedDefaultServerNames(gates: {
   hasRepo: boolean;
   hasWorktree: boolean;
   ragOnly: boolean;
+  hasGitDirectory: boolean;
 }): Set<string> {
   const names = new Set<string>();
   if (gates.hasRepo) names.add('filesystem');
-  if (gates.hasRepo && !gates.hasWorktree && !gates.ragOnly) {
+  if (gates.hasRepo && gates.hasGitDirectory && !gates.hasWorktree && !gates.ragOnly) {
     names.add('git');
   }
   return names;

@@ -610,6 +610,8 @@ export async function executeByKind(
         if (
           emittedDefaultServerNames({
             hasRepo,
+            // Only filesystem is queried here; git is never warmed from npm.
+            hasGitDirectory: false,
             hasWorktree,
             ragOnly: toolProfile === 'rag_only',
           }).has('filesystem')

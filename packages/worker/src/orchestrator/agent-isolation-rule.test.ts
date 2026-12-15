@@ -106,6 +106,7 @@ describe('agentIsolationApplies', () => {
     const req = isolatedRequest({
       mcpSurface: {
         ragOnly: false,
+        hasGitDirectory: true,
         rag: { enabled: false, apiUrl: '', token: '' },
         chromeDevtools: { enabled: false, version: '' },
         ddevControl: { enabled: false, apiUrl: '', token: '' },
@@ -173,6 +174,7 @@ describe('agentIsolationApplies', () => {
     const benign = isolatedRequest({
       mcpSurface: {
         ragOnly: false,
+        hasGitDirectory: true,
         rag: { enabled: true, apiUrl: 'http://api:3001', token: 't' },
         chromeDevtools: { enabled: false, version: '' },
         ddevControl: { enabled: false, apiUrl: '', token: '' },
@@ -209,6 +211,7 @@ describe('agentIsolationApplies', () => {
     const req = isolatedRequest({
       mcpSurface: {
         ragOnly: false,
+        hasGitDirectory: true,
         // `haive-rag` enabled, so a user server of that name IS shadowed and never rendered.
         rag: { enabled: true, apiUrl: 'http://api:3001', token: 't' },
         chromeDevtools: { enabled: false, version: '' },

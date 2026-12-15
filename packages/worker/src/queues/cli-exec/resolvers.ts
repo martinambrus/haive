@@ -454,6 +454,7 @@ export async function resolveMcpExtraFiles(
   // surface prompt can answer the same question; the reasoning for each gate stays below.
   const emittedDefaults = emittedDefaultServerNames({
     hasRepo,
+    hasGitDirectory: surface.hasGitDirectory,
     hasWorktree,
     ragOnly,
   });
@@ -502,6 +503,8 @@ export async function resolveMcpExtraFiles(
     // this alone would point `mcp-server-git` at the empty scratch workspace and reproduce
     // exactly the `"git":"failed"` / `is not a valid Git repository` entry the gate above
     // exists to prevent.
+    // At a repository root, an fs-safe lookup anchored at its storage root must also prove
+    // `.git` is a real directory: an absent entry, gitfile or link cannot start the server.
     includeGit: gitDeclared,
     // `filesystem` survives a rag-only run because grounding on disk is still the job. A
     // REPO-LESS run is the one case where that argument runs out: its workspace is an empty

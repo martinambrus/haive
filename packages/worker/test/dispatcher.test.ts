@@ -67,6 +67,7 @@ vi.hoisted(() => {
 function surface(ragEnabled: boolean): McpSurface {
   return {
     ragOnly: false,
+    hasGitDirectory: true,
     rag: { enabled: ragEnabled, apiUrl: 'http://api:3001', token: 't' },
     chromeDevtools: { enabled: false, version: null },
     ddevControl: { enabled: false, apiUrl: '', token: '' },
