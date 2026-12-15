@@ -158,7 +158,11 @@ it('rejects unsupported hooks and malformed bytes or injected small bounds witho
   source.at(-1)!.bytes = Buffer.from([0xff]);
   expect(() => project(source)).toThrow();
   expect(() =>
-    core.projectGeminiSettings(inputs('{}', ['A=1\nB=2', null, null, null]), {}, { entries: 1 }),
+    core.projectGeminiSettings(
+      inputs('{}', ['GOOGLE_GEMINI_BASE_URL=x\nB=2', null, null, null]),
+      {},
+      { entries: 1 },
+    ),
   ).toThrow();
 });
 
@@ -209,7 +213,7 @@ it('shares the environment entry bound between hooks and dotenv', () => {
         ],
       },
     }),
-    ['OTHER=value', null, null, null],
+    ['GOOGLE_GEMINI_BASE_URL=value', null, null, null],
   );
   expect(() => core.projectGeminiSettings(source, {}, { entries: 1 })).toThrow();
 });

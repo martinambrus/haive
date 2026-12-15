@@ -1,5 +1,3 @@
-import { posix } from 'node:path';
-import { lstatNoFollow } from '@haive/shared/fs-safe';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
@@ -10,6 +8,7 @@ import {
   projectToolingConsentSchema,
   projectClaudeSettings,
   projectGeminiSettings,
+  hasRestorableGeminiTooling,
   CLAUDE_LOADER_CONTRACT,
   GEMINI_LOADER_CONTRACT,
   ToolingCaptureError,
@@ -58,12 +57,6 @@ export async function replayProjectTooling(
   let present = probe.files.length > 0;
   let settings = managed;
   try {
-    if (family === 'gemini')
-      present ||= Boolean(
-        await lstatNoFollow(probe.root.anchor, posix.join(probe.root.rel, '.env'), {
-          strict: true,
-        }),
-      );
     const binding = {
       ownerId: probe.task.userId,
       repositoryId: probe.task.repositoryId,
@@ -72,26 +65,35 @@ export async function replayProjectTooling(
       loaderContract: payload.contract,
     };
     const inputs = await captureProjectTooling(probe.root.anchor, probe.root.rel, binding);
-    present ||= inputs.some((i) => i.bytes !== null);
-    if (!present) return settings;
-    // Reject malformed settings before consulting configuration or granting authority.
-    let restorable: ClaudeProjection =
-      family === 'gemini'
-        ? projectGeminiSettings(inputs, options.finalEnv ?? {})
-        : projectClaudeSettings(inputs, options.finalEnv ?? {}, {});
-    // An endpoint shadowed by image ENV is not restorable even without a grant.
     let inspectedEnv: Record<string, string> | undefined;
-    if (family === 'gemini' && restorable.env) {
-      inspectedEnv = (await options.imageEnv?.()) ?? {};
-      restorable = projectGeminiSettings(inputs, { ...inspectedEnv, ...(options.finalEnv ?? {}) });
-    }
-    if (
-      !restorable.hooks &&
-      !restorable.env &&
-      !Object.values(restorable.permissions ?? {}).some((entries) => entries.length > 0)
-    ) {
-      present = false;
-      return settings;
+    if (family === 'gemini') {
+      present = hasRestorableGeminiTooling(inputs, options.finalEnv ?? {});
+      if (
+        present &&
+        !hasRestorableGeminiTooling(inputs, {
+          ...(options.finalEnv ?? {}),
+          GOOGLE_GEMINI_BASE_URL: '',
+        })
+      ) {
+        inspectedEnv = (await options.imageEnv?.()) ?? {};
+        present = hasRestorableGeminiTooling(inputs, {
+          ...inspectedEnv,
+          ...(options.finalEnv ?? {}),
+        });
+      }
+      if (!present) return settings;
+    } else {
+      present ||= inputs.some((i) => i.bytes !== null);
+      if (!present) return settings;
+      const restorable = projectClaudeSettings(inputs, options.finalEnv ?? {}, {});
+      if (
+        !restorable.hooks &&
+        !restorable.env &&
+        !Object.values(restorable.permissions ?? {}).some((entries) => entries.length > 0)
+      ) {
+        present = false;
+        return settings;
+      }
     }
     let key: string;
     try {

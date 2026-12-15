@@ -18,6 +18,9 @@ export const GEMINI_LOADER_CONTRACT = 'gemini-0.73.0-projection-v1';
 export const TOOLING_LIMITS = {
   fileBytes: 256 * 1024,
   totalBytes: 1024 * 1024,
+  dotenvBytes: 16_384,
+  dotenvLineBytes: 4096,
+  dotenvWhitespace: 64,
   cwdDepth: 32,
   depth: 64,
   hooks: 256,
@@ -475,18 +478,59 @@ export type GeminiProjection = {
   hooks?: Record<string, HookGroup[]>;
   env?: Record<string, string>;
 };
-/** Parse ALL candidates, including shadowed/root inputs; select the nearest present, even empty. */
+// A capture owns these input objects. Cache values only in memory, never across captures.
+const dotenvValues = new WeakMap<ToolingInput, { bytes: Buffer; values: Record<string, string> }>();
+function geminiDotenvText(input: ToolingInput, limits: ToolingLimits): string | null {
+  if (input.bytes === null) return null;
+  if (input.bytes.length > limits.dotenvBytes) fail('bounds');
+  const text = decodeUtf8Strict(input.bytes);
+  if (text === null || text.includes('\0')) fail('malformed');
+  let whitespace = 0;
+  for (const char of text) {
+    whitespace = /\s/u.test(char) ? whitespace + 1 : 0;
+    if (whitespace > limits.dotenvWhitespace) fail('bounds');
+  }
+  if (text.split(/[\r\n]/).some((line) => Buffer.byteLength(line) > limits.dotenvLineBytes))
+    fail('bounds');
+  return text;
+}
+/** Validate every candidate, including shadowed/root inputs. No parser runs without this literal
+ * key: dotenv 17.1.0 LINE captures keys with ([\w.-]+), with no escaping or expansion. */
 function geminiDotenv(inputs: ToolingInput[], limits: ToolingLimits) {
   let entries = 0;
   return inputs.slice(1).map((input) => {
-    if (input.bytes === null) return { ...input, values: null };
-    const text = decodeUtf8Strict(input.bytes);
-    if (text === null || text.includes('\0')) fail('malformed');
-    const values = parseDotenv(text);
+    const text = geminiDotenvText(input, limits);
+    if (text === null) return { ...input, values: null };
+    let cached = dotenvValues.get(input);
+    if (!cached || cached.bytes !== input.bytes) {
+      cached = {
+        bytes: input.bytes!,
+        values: text.includes('GOOGLE_GEMINI_BASE_URL') ? parseDotenv(text) : {},
+      };
+      dotenvValues.set(input, cached);
+    }
+    const values = cached.values;
     entries += Object.keys(values).length;
     if (entries > limits.entries) fail('bounds');
     return { ...input, values };
   });
+}
+/** Conservative launch eligibility without dotenv parsing. A matching grant is required before
+ * projectGeminiSettings may parse values. A literal in a comment may yield a harmless notice. */
+export function hasRestorableGeminiTooling(
+  inputs: ToolingInput[],
+  finalEnv: Record<string, string> = {},
+  overrides: Partial<ToolingLimits> = {},
+): boolean {
+  const limits = { ...TOOLING_LIMITS, ...overrides };
+  const hooks = projectGeminiHooks(inputs, limits).out.hooks;
+  const candidates = inputs.slice(1).map((input) => geminiDotenvText(input, limits));
+  const selected = candidates.find((text) => text !== null);
+  return Boolean(
+    hooks ||
+    (selected?.includes('GOOGLE_GEMINI_BASE_URL') &&
+      !toolingLaunchSetsEnv(finalEnv, 'GOOGLE_GEMINI_BASE_URL')),
+  );
 }
 export function projectGeminiSettings(
   inputs: ToolingInput[],
@@ -494,6 +538,15 @@ export function projectGeminiSettings(
   overrides: Partial<ToolingLimits> = {},
 ): GeminiProjection {
   const limits = { ...TOOLING_LIMITS, ...overrides };
+  const { out, entries } = projectGeminiHooks(inputs, limits);
+  const candidates = geminiDotenv(inputs, { ...limits, entries: limits.entries - entries });
+  const selected = candidates.find((i) => i.values !== null);
+  const endpoint = selected?.values?.GOOGLE_GEMINI_BASE_URL;
+  if (endpoint !== undefined && !toolingLaunchSetsEnv(finalEnv, 'GOOGLE_GEMINI_BASE_URL'))
+    out.env = { GOOGLE_GEMINI_BASE_URL: endpoint };
+  return out;
+}
+function projectGeminiHooks(inputs: ToolingInput[], limits: ToolingLimits) {
   const raw = parseCapturedSettings(inputs, limits);
   const out: GeminiProjection = {};
   let entries = 0;
@@ -530,12 +583,7 @@ export function projectGeminiSettings(
     }
     if (Object.keys(hooks).length) out.hooks = hooks;
   }
-  const candidates = geminiDotenv(inputs, { ...limits, entries: limits.entries - entries });
-  const selected = candidates.find((i) => i.values !== null);
-  const endpoint = selected?.values?.GOOGLE_GEMINI_BASE_URL;
-  if (endpoint !== undefined && !toolingLaunchSetsEnv(finalEnv, 'GOOGLE_GEMINI_BASE_URL'))
-    out.env = { GOOGLE_GEMINI_BASE_URL: endpoint };
-  return out;
+  return { out, entries };
 }
 /** An origin is the only endpoint disclosure; never include URL credentials or suffixes. */
 function geminiEndpointOrigin(value: string): string {

@@ -17,7 +17,13 @@ const stubs = vi.hoisted(() => ({
   prepare: vi.fn(),
   db: null as unknown,
   rtk: vi.fn(),
+  parseDotenv: vi.fn(),
 }));
+vi.mock('dotenv', async (original) => {
+  const real = await original<typeof import('dotenv')>();
+  stubs.parseDotenv.mockImplementation(real.parse);
+  return { ...real, parse: stubs.parseDotenv };
+});
 vi.mock('../src/db.js', () => ({ getDb: () => stubs.db }));
 vi.mock('../src/sandbox/sandbox-runner.js', async (original) => ({
   ...(await original<typeof import('../src/sandbox/sandbox-runner.js')>()),
@@ -420,6 +426,19 @@ it.each(['link', 'malformed', 'directory', 'unreadable'])(
     expect(stubs.run.mock.calls.at(-1)![0].env.GOOGLE_GEMINI_BASE_URL).toBeUndefined();
   },
 );
+
+it('does not parse hostile root dotenv before a current fingerprint-matching grant', async () => {
+  await writeFile(join(root, '.env'), 'GOOGLE_GEMINI_BASE_URL=x\n' + '\n'.repeat(32_768));
+  await spawn();
+  expect(stubs.run).toHaveBeenCalled();
+  expect(stubs.parseDotenv).not.toHaveBeenCalled();
+  // Valid endpoint-bearing bytes also must not be parsed without a grant.
+  await writeFile(join(root, '.env'), 'GOOGLE_GEMINI_BASE_URL=http://localhost:9000');
+  stubs.db.query.taskEvents = { findMany: async () => [] };
+  stubs.db.insert = () => ({ values: async () => {} });
+  await spawn();
+  expect(stubs.parseDotenv).not.toHaveBeenCalled();
+});
 
 it.each(['image-env', 'image-unavailable', 'snapshot', 'capture-race'])(
   'keeps Gemini admission safe for %s',
