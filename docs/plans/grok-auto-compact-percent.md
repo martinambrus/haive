@@ -1,6 +1,6 @@
 # Grok auto-compact percentage (T824)
 
-> Status: Shipped in this PR
+> Status: built 2026-12-15 (T824); live check after deploy
 > Evidence: Codex read-only design map `.claude/tmp/codex-run/T824/design/design.md` (main 1fb5cb8ce, file:line throughout;
 > key claims spot-checked: `assertAutoCompactSupported` checks only lever truthiness, grok inherits a null lever, 0261 is free).
 

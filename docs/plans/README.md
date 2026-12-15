@@ -19,7 +19,7 @@ after 30 days.
 
 ## Status — inventory reviewed 2026-11-12, statuses re-verified 2026-11-28
 
-All **89 tracked plan files** (excluding this README) have a row below. On 2026-11-28 every row was re-checked against the tree at `c59435b9f` (named files and symbols, then the shipping commit); 15 stale statuses were corrected and 9 missing rows added, each with its evidence in the cell. Untracked experiment files
+All **94 tracked plan files** (excluding this README) have a row below. On 2026-11-28 every row was re-checked against the tree at `c59435b9f` (named files and symbols, then the shipping commit); 15 stale statuses were corrected and 9 missing rows added, each with its evidence in the cell. Untracked experiment files
 are not plans accepted into this archive and were excluded. The review baseline is `3426c8c34`.
 Earlier dates and measurements inside a plan remain historical evidence, not today's live state.
 The pass checked pending designs and residual work against the current tree and corrected stale
@@ -158,7 +158,7 @@ and conditional phase gates.
 | `tranquil-hugging-willow` | Editor origin isolation (T613) | **Shipped** 2026-11-12, five PRs (#1100 `3c87c6f02`, #1102 `24f309b1`, ...); T627 residuals accepted by the owner. |
 | `typed-step-ports` | Typed step ports: roles in addition to step ids | **Core shipped; PR7 optional.** T685: #1214, #1216, #1220, #1224, #1225, #1226, #1227, #1228, #1229. PR7 (review-lens fan-in, onboarding context DTOs) only when a concrete consumer needs it. |
 | `auto-compact-window` | Per-provider auto-compact window: one nullable `cli_providers.auto_compact_window`, applied by each adapter (claude family env var, codex config arg), passed only when the user set one | **Steps 1-4, 6, 7 built** 2026-12-13 (migration 0258, lever per adapter, recorded badge denominator, form); **step 5 done** 2026-12-14 (four CLIs checked; fractional/file controls and version limits recorded, no new lever implemented). Owner decisions 2026-12-06: build without measuring first; no Haive default. |
-| `grok-auto-compact-percent` | Grok percentage compaction setting, final-env recording and percentage-adjusted context badge | **Shipped in this PR** (T824, migration 0261, `env-percent`, kind-aware API/form, per-run history and repair refusal). |
+| `grok-auto-compact-percent` | Grok percentage compaction setting, final-env recording and percentage-adjusted context badge | **Built** 2026-12-15 (T824, migration 0261, `env-percent`, kind-aware API/form, per-run history and repair refusal); live check after deploy. |
 | `cross-task-claims` | Cross-task claims: active tasks on one repository see each other's files and components; a later task parks only the DAG issues that collide with an earlier claim, then syncs, revisits and continues; structured inter-task facts and `announce` | **Slice 1 shipped** 2026-12-13 (#1432): read-only claims, overlap events and the task-page panel; slices 2 to 5 not started. Planned 2026-12-07: design decided with the owner (partial park, first claim wins, Proceed anyway, hotspot exemptions, release on landing, 60-minute human-wait threshold); five slices, slice 1 read-only. |
 
 ## Cross-plan dependencies

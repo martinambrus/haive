@@ -11,7 +11,9 @@ const log = logger.child({ module: 'step-context-usage' });
  * Records the PEAK prompt-side tokens of any ONE model request over the step's live CLI
  * invocations (token_usage.peakPromptTokens) against the model's context window: the
  * OpenRouter catalog's figure, else the window the peak invocation's CLI reported
- * (token_usage.contextWindow), else the static table. The provider/model come from the
+ * (token_usage.contextWindow), else the static table. When that invocation recorded a
+ * percentage threshold (token_usage.autoCompactPercent, grok) the window is scaled once to
+ * max(1, floor(window * percent / 100)). The provider/model come from the
  * peak invocation's own cliProviderId. When that invocation reported no per-request
  * figure the context columns stay null; the allowance stamps are still written.
  *
