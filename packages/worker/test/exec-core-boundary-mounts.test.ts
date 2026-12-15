@@ -808,7 +808,7 @@ it.each(KINDS)(
     });
     const payload = payloadFor(kind);
     if (kind === 'cli' || kind === 'agent_mining')
-      payload.spec = { ...payload.spec, env: provider.envVars } as never;
+      payload.spec = { ...(payload.spec as object), env: provider.envVars } as never;
     const outcome = await executeByKind(db, payload, {} as never, {});
     const calls = stubs.runInSandbox.mock.calls;
     expect(calls).toHaveLength(kind === 'subagent_sequential' ? 2 : 1);

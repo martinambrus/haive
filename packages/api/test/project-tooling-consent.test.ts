@@ -210,7 +210,7 @@ it('event contexts read only their validated owner worktree/cwd and never fall b
   const res = await app.request(`/${repoId}/tooling-consent?family=claude&context=${eventId}`);
   expect(res.status).toBe(200);
   expect(await res.json()).toMatchObject({ cwdRel: 'nested' });
-  const payload = fake.rows(schema.taskEvents)[0]!.payload;
+  const payload = fake.rows(schema.taskEvents)[0]!.payload as Record<string, unknown>;
   await fake.db
     .update(schema.taskEvents)
     .set({ payload: { ...payload, reason: 'snapshot' } })

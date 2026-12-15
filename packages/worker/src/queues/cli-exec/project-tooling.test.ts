@@ -61,14 +61,14 @@ it('suppresses an identical consecutive event but emits every A-B-A transition',
   await writeFile(file, '{"env":{"EXAMPLE":"eligible"}}');
   await run();
   expect(fake.rows(schema.taskEvents)).toHaveLength(3);
-  const payloads = fake.rows(schema.taskEvents).map((e) => e.payload);
-  expect(payloads[0].fingerprint).toBe(payloads[2].fingerprint);
-  expect(payloads[0].fingerprint).not.toBe(payloads[1].fingerprint);
+  const payloads = fake.rows(schema.taskEvents).map((e) => e.payload as Record<string, unknown>);
+  expect(payloads[0]!.fingerprint).toBe(payloads[2]!.fingerprint);
+  expect(payloads[0]!.fingerprint).not.toBe(payloads[1]!.fingerprint);
 });
 it('keeps internal failures protected and logs only their class', async () => {
   const message = randomBytes(24).toString('hex');
   await writeFile(join(root, '.claude/settings.json'), '{"env":{"EXAMPLE":"eligible"}}');
-  vi.spyOn(fake.db.query.repositories, 'findFirst').mockRejectedValue(new TypeError(message));
+  vi.spyOn(fake.db.query.repositories!, 'findFirst').mockRejectedValue(new TypeError(message));
   expect(await run()).toEqual({});
   expect(fake.rows(schema.taskEvents)[0]?.payload).toMatchObject({
     state: 'unavailable',
@@ -101,7 +101,7 @@ it('compares only the latest policy event for the same task, family and cwd', as
   const reads = vi.spyOn(fake.db.query.taskEvents!, 'findMany');
   await writeFile(join(root, '.claude/settings.json'), '{"env":{"EXAMPLE":"eligible"}}');
   await run();
-  const payload = fake.rows(schema.taskEvents)[0]!.payload;
+  const payload = fake.rows(schema.taskEvents)[0]!.payload as Record<string, unknown>;
   for (const [otherTask, eventType, extra] of [
     [taskId, 'repository.tooling_policy', { family: 'gemini' }],
     [taskId, 'repository.tooling_policy', { cwdRel: 'nested' }],
