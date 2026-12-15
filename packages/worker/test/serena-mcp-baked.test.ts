@@ -1,0 +1,99 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
+import { composeSandboxImage, type ComposeInput } from '../src/sandbox/image-composer.js';
+import { composeSandboxImage as before } from './fixtures/pre-serena-composer.js';
+
+const imageFile = (name: string) =>
+  readFileSync(fileURLToPath(new URL(`../sandbox-image/${name}`, import.meta.url)), 'utf8');
+const input: ComposeInput = {
+  envTemplateDockerfile: null,
+  provider: { name: 'codex', cliVersion: '0.167.2', sandboxDockerfileExtra: null },
+};
+// Kept runnable against the pre-feature composer to demonstrate the missing layer first.
+const selected = (provider = input.provider.name, servers: string[] = ['typescript', 'php']) =>
+  composeSandboxImage({
+    ...input,
+    provider: { ...input.provider, name: provider },
+    serenaLspServers: servers,
+  } as ComposeInput);
+
+describe('P1 Serena install controls', () => {
+  it('pins the release, commit, hashed dependencies and build dependencies together', async () => {
+    const pin = await import('../src/sandbox/serena-mcp-pin.js');
+    const lock = imageFile('serena-mcp-requirements.txt');
+    expect(pin.SERENA_MCP_VERSION).toBe('2.1.0');
+    expect(lock).toContain(`# serena-agent==${pin.SERENA_MCP_VERSION}`);
+    expect(lock).toContain('5e4f5cd173c7ff3eed37ee3f1de6c266b937c5dc');
+    const requirements = lock.replace(/\\\n/g, ' ').split('\n').filter((l) => l && !l.startsWith('#'));
+    for (const line of requirements) expect(line).toMatch(/--hash=sha256:[a-f0-9]{64}/);
+    expect(lock).toMatch(/^hatchling==/m);
+    expect(imageFile('install-serena-mcp.sh')).toContain('--no-build-isolation');
+    expect(imageFile('install-serena-mcp.sh')).toContain('--require-hashes');
+  });
+
+  it('emits a version label, digest, isolated interpreter and managed TypeScript tree', () => {
+    const body = selected().dockerfileBody;
+    expect(body).toContain('LABEL haive.serena-mcp="2.1.0"');
+    expect(body).toMatch(/# haive-serena-mcp-context: sha256:[a-f0-9]{64}/);
+    const script = imageFile('install-serena-mcp.sh');
+    expect(script).toContain('3.13.15');
+    expect(script).toContain('typescript-language-server@4.3.3');
+    expect(script).toContain('typescript@5.7.3');
+    expect(script).toContain('TypeScriptLanguageServer/ts-lsp-5.7.3-4.3.3');
+    expect(script).toContain('LICENSE');
+    expect(script).toContain('https://github.com/oraios/serena');
+  });
+
+  it('joins the tag only for MCP-capable non-LSP providers with a selection', () => {
+    for (const name of ['codex', 'gemini', 'antigravity'] as const) {
+      expect(selected(name).dockerfileBody).toContain('haive.serena-mcp');
+      expect(selected(name).tag).not.toBe(selected(name, []).tag);
+    }
+    for (const name of ['claude-code', 'zai', 'grok', 'ollama', 'muse', 'openrouter', 'amp'] as const)
+      expect(selected(name).dockerfileBody).not.toContain('haive.serena-mcp');
+    expect(composeSandboxImage(input).dockerfileBody).not.toContain('haive.serena-mcp');
+  });
+
+  it('keeps existing Claude plugin Dockerfiles byte-identical to origin/main', () => {
+    for (const name of ['claude-code', 'zai', 'grok', 'ollama', 'muse', 'openrouter'] as const) {
+      for (const servers of [[], ['typescript'], ['php', 'typescript', 'python']]) {
+        const original = {
+          ...input,
+          provider: { ...input.provider, name },
+          lspInstallContractVersion: name === 'grok' ? 1 : 2,
+          lspServers: servers,
+        };
+        expect(composeSandboxImage({ ...original, serenaLspServers: servers } as ComposeInput))
+          .toEqual(before(original));
+      }
+    }
+  });
+
+  it('never trusts a task path and bakes the measured read-only configuration', () => {
+    const config = parse(imageFile('serena-config.json'));
+    const project = parse(imageFile('serena-project.json'));
+    expect(config.trusted_project_path_patterns).toEqual([]);
+    expect(config.ls_specific_settings.typescript).toMatchObject({
+      typescript_version: '5.7.3', typescript_language_server_version: '4.3.3',
+    });
+    expect(config.ls_specific_settings.php.ls_path).toBe('/usr/local/bin/intelephense');
+    expect(project.read_only).toBe(true);
+    expect(project.initial_prompt).toBe('');
+    expect(project.excluded_tools).toEqual(config.excluded_tools);
+    for (const name of ['execute_shell_command', 'serena_repl', 'initial_instructions', 'onboarding', 'write_memory', 'rename_symbol'])
+      expect(config.excluded_tools).toContain(name);
+    expect(config.web_dashboard).toBe(false);
+    expect(config.web_dashboard_open_on_launch).toBe(false);
+    expect(config.gui_log_window).toBe(false);
+    expect(parse(imageFile('serena-context.json')).prompt).toBe('');
+    expect(parse(imageFile('serena-mode.json')).prompt).toBe('');
+    expect(parse(imageFile('serena-system-prompt.json')).prompts).toEqual({ connection_prompt: '', system_prompt: '' });
+    expect(selected().dockerfileBody).toContain('ENV SERENA_USAGE_REPORTING=false');
+  });
+
+  it('rejects unsafe or unknown selected tokens before rendering a bridge layer', () => {
+    expect(() => selected('codex', ['typescript\nRUN injected'])).toThrow(/unsupported selected LSP server/i);
+  });
+});

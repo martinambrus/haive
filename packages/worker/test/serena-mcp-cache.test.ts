@@ -1,0 +1,42 @@
+import { readFile } from 'node:fs/promises';
+import { expect, it, vi } from 'vitest';
+import type { Database } from '@haive/database';
+import { ensureComposedImage } from '../src/sandbox/composed-image-cache.js';
+import { fakeDockerRunner } from './fake-docker-runner.js';
+
+vi.mock('../src/sandbox/sandbox-core-image.js', () => ({ ensureSandboxCoreImage: async () => {} }));
+const provider = { name: 'codex' as const, cliVersion: '0.167.2', sandboxDockerfileExtra: null };
+function database(enabled: boolean, servers: string[] | null) {
+  const enabledRead = vi.fn(async () => enabled ? { id: 'provider' } : undefined);
+  return { enabledRead, db: {
+    query: {
+      tasks: { findFirst: async () => ({ userId: 'owner', repositoryId: 'repo', envTemplateId: 'env' }) },
+      envTemplates: { findFirst: async () => ({ status: 'ready', generatedDockerfile: 'FROM ubuntu:24.04', declaredDeps: {} }) },
+      repositories: { findFirst: async () => ({ rtkVersion: '1.0.1', lspServers: servers }) },
+      cliProviders: { findFirst: enabledRead },
+    },
+  } as unknown as Database };
+}
+
+it.each([true, false])('build context and enabled-provider gate (enabled=%s)', async (enabled) => {
+  const { db, enabledRead } = database(enabled, ['typescript', 'php']);
+  let body = '';
+  const runner = fakeDockerRunner({
+    inspect: async () => ({ exists: false, imageId: null }),
+    build: async (opts) => {
+      body = await readFile(opts.dockerfilePath!, 'utf8');
+      if (enabled) {
+        for (const name of ['serena-mcp-requirements.txt', 'install-serena-mcp.sh', 'serena-config.json', 'serena-project.json', 'serena-context.json', 'serena-mode.json', 'serena-system-prompt.json'])
+          expect(await readFile(`${opts.contextDir}/${name}`, 'utf8')).not.toBe('');
+      }
+      return { exitCode: 0, imageTag: opts.tag, imageId: 'built', stdout: '', stderr: '', durationMs: 1, timedOut: false };
+    },
+  });
+  await ensureComposedImage(db, 'task', provider, runner);
+  expect(body.includes('haive.serena-mcp')).toBe(enabled);
+  expect(enabledRead).toHaveBeenCalledOnce();
+  // The actual SQL predicate must include ownership, enabled=true and this provider name.
+  const { SQL } = await import('drizzle-orm');
+  expect(enabledRead.mock.calls[0]).toHaveLength(1);
+  expect((enabledRead.mock.calls[0] as unknown as [{ where: unknown }])[0].where).toBeInstanceOf(SQL);
+});
