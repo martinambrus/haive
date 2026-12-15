@@ -240,7 +240,6 @@ describe('01b-install-plugins apply: what the step records', () => {
         expect(runInSandbox).toHaveBeenCalledTimes(2);
         runInSandbox.mock.calls.forEach(([spec], i) => {
           expect(spec.args).toEqual([
-            ...args.detected.commands[i]!.args,
             ...(enabled
               ? [
                   '--setting-sources',
@@ -249,6 +248,7 @@ describe('01b-install-plugins apply: what the step records', () => {
                   '/haive/claude-policy/settings.json',
                 ]
               : []),
+            ...args.detected.commands[i]!.args,
           ]);
           expect(spec.extraFiles ?? []).toHaveLength(enabled ? 2 : 0);
         });

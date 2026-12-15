@@ -307,11 +307,12 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
         repoMount,
         sandboxWorkdir,
         ['claude-code', 'zai', 'ollama', 'muse', 'openrouter'].includes(provider.name),
-        cmd.args,
+        [],
       );
       const runSpec: Parameters<typeof runInSandbox>[0] = {
         command: cmd.command,
-        args: policy.args,
+        // Claude root options must precede plugin subcommands.
+        args: [...policy.args, ...cmd.args],
         env: omitWorkerOnlyEnv(provider.envVars),
         timeoutMs: 180_000,
       };
