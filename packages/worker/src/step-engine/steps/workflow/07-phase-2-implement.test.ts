@@ -718,7 +718,11 @@ describe('07 shouldRun', () => {
 // runner tells it apart only by `instanceof TaskCancelledError`.
 describe('phase2ImplementStep fix-round browser bring-up', () => {
   const warn = vi.fn();
-  const ctx = { emitProgress: vi.fn(async () => {}), logger: { warn } } as never;
+  const ctx = {
+    emitProgress: vi.fn(async () => {}),
+    logger: { warn },
+    db: { query: { tasks: { findFirst: async () => null } } },
+  } as never;
   const prepare = () =>
     phase2ImplementStep.llm!.prepare!({
       ctx,
