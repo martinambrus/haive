@@ -303,7 +303,10 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
         },
       }),
     ).rejects.toThrow();
-    await expect(store.appendGrade(input)).rejects.toThrow();
+    await expect(store.appendGrade(input)).rejects.toMatchObject({
+      name: 'BenchmarkStoreError',
+      code: 'grade_exists',
+    });
     await expect(store.appendGrade({ ...input, runId: randomUUID() })).rejects.toMatchObject({
       code: 'run_missing',
     });

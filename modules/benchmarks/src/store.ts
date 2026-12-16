@@ -26,7 +26,8 @@ export type BenchmarkStoreErrorCode =
   | 'run_missing'
   | 'run_already_finalized'
   | 'run_already_dispatched'
-  | 'grade_on_unfinalized_run';
+  | 'grade_on_unfinalized_run'
+  | 'grade_exists';
 /** Codes are the caller contract; messages are display copy only. */
 export class BenchmarkStoreError extends Error {
   override readonly name = 'BenchmarkStoreError';
@@ -201,7 +202,11 @@ export class BenchmarkStore {
         return mapped<RunRow>(rows)[0]!;
       })
       .catch((error: unknown) => {
-        if (error instanceof postgres.PostgresError && error.code === '23505')
+        if (
+          error instanceof postgres.PostgresError &&
+          error.code === '23505' &&
+          error.constraint_name === 'benchmark_runs_experiment_id_slot_id_key'
+        )
           throw new BenchmarkStoreError('slot_taken');
         throw error;
       }) as Promise<RunRow>;
@@ -258,15 +263,25 @@ export class BenchmarkStore {
   async appendGrade(value: unknown): Promise<void> {
     assertSafeData(value);
     const g = gradeInputSchema.parse(value);
-    await this.sql.begin(async (tx) => {
-      const run = mapped<RunRow>(
-        await tx`SELECT * FROM benchmark_runs WHERE id = ${g.runId} FOR SHARE`,
-      )[0];
-      if (!run) throw new BenchmarkStoreError('run_missing');
-      if (run.outcome === null) throw new BenchmarkStoreError('grade_on_unfinalized_run');
-      await tx`INSERT INTO benchmark_grades (run_id, grader_version, key_hash, replay_identity, pack_id, input_hash, status, score, breakdown, apply_build, grader_build, superseded_grader_version, superseded_key_hash, superseded_replay_identity, artifact_ref)
+    await this.sql
+      .begin(async (tx) => {
+        const run = mapped<RunRow>(
+          await tx`SELECT * FROM benchmark_runs WHERE id = ${g.runId} FOR SHARE`,
+        )[0];
+        if (!run) throw new BenchmarkStoreError('run_missing');
+        if (run.outcome === null) throw new BenchmarkStoreError('grade_on_unfinalized_run');
+        await tx`INSERT INTO benchmark_grades (run_id, grader_version, key_hash, replay_identity, pack_id, input_hash, status, score, breakdown, apply_build, grader_build, superseded_grader_version, superseded_key_hash, superseded_replay_identity, artifact_ref)
         VALUES (${g.runId}, ${g.graderVersion}, ${g.keyHash}, ${g.replayIdentity}, ${run.packId}, ${run.inputHash}, ${g.grade.status}, ${g.grade.score}, ${this.sql.json(JSON.parse(json(g.grade)))}::jsonb, ${g.applyBuild}, ${g.graderBuild}, ${g.supersedes?.graderVersion ?? null}, ${g.supersedes?.keyHash ?? null}, ${g.supersedes?.replayIdentity ?? null}, ${g.artifactRef})`;
-    });
+      })
+      .catch((error: unknown) => {
+        if (
+          error instanceof postgres.PostgresError &&
+          error.code === '23505' &&
+          error.constraint_name === 'benchmark_grades_pkey'
+        )
+          throw new BenchmarkStoreError('grade_exists');
+        throw error;
+      });
   }
   async finishExperiment(id: string, status: 'completed' | 'cancelled'): Promise<void> {
     uuid(id);
