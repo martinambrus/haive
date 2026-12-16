@@ -508,7 +508,9 @@ are exempt). No new task-row lock, usage-publication serialization or lock-order
 change is added. Successful and failed finalization reconcile after usage commits;
 a sanitized warning on reconciliation failure cannot rewrite the outcome or rerun
 the call. The next admission recomputes independently, covering a crash in that gap.
-Completed, cancelled and failed tasks are exempt; late summaries still record usage.
+Completed, cancelled and failed tasks are exempt from the budget gate. Late summaries
+on completed/cancelled tasks still record usage; queued invocations on failed tasks
+remain refused, including summaries.
 Their historical latch remains stored, hidden in `budget.parkedAt`.
 
 Owner task Resume recomputes a held budget using the current limits. Equality or

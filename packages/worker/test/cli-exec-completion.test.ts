@@ -812,16 +812,31 @@ describe('budget admission on direct handler entry', () => {
     expect(stubs.executeByKind).not.toHaveBeenCalled();
     expect(runWrites(writes)).toEqual([]);
   });
-  it.each(['completed', 'cancelled', 'failed'])(
-    'allows a late summary on a %s task',
-    async (status) => {
-      stubs.executeByKind.mockResolvedValue(ok);
-      const { db, writes } = fakeDb({ task: { status, deadAt: null, budgetParkedAt: new Date() } });
+  it.each([null, new Date()])(
+    'supersedes a failed task summary without spending (latch: %s)',
+    async (budgetParkedAt) => {
+      const { db, writes } = fakeDb({
+        task: { status: 'failed', deadAt: null, budgetParkedAt },
+        lockedRun: { id: RUN, supersededAt: null },
+      });
       await handleCliExecJob(db, recap);
-      expect(stubs.executeByKind).toHaveBeenCalledOnce();
-      expect(runWrites(writes).some((w) => w.set.exitCode === 0)).toBe(true);
+      expect(stubs.executeByKind).not.toHaveBeenCalled();
+      expect(runWrites(writes)).toHaveLength(1);
+      expect(runWrites(writes)[0]!.set).toMatchObject({
+        exitCode: 137,
+        endedAt: expect.any(Date),
+        supersededAt: expect.any(Date),
+      });
+      expect(runWrites(writes).some((w) => 'startedAt' in w.set)).toBe(false);
     },
   );
+  it.each(['completed', 'cancelled'])('allows a late summary on a %s task', async (status) => {
+    stubs.executeByKind.mockResolvedValue(ok);
+    const { db, writes } = fakeDb({ task: { status, deadAt: null, budgetParkedAt: new Date() } });
+    await handleCliExecJob(db, recap);
+    expect(stubs.executeByKind).toHaveBeenCalledOnce();
+    expect(runWrites(writes).some((w) => w.set.exitCode === 0)).toBe(true);
+  });
 });
 
 it('a refused budget defer never starts or records an invocation failure', async () => {

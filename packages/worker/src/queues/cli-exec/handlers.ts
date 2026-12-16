@@ -332,11 +332,8 @@ async function runCliExecJob(
   // A permanent pin failure clears deadAt before its retryable run cleanup. Neither
   // a dead nor a failed task may start a queued invocation in that gap.
   if (
-    (row.task.status === 'failed' && payload.purpose !== 'step_summary') ||
-    (row.task.deadAt &&
-      row.task.status !== 'cancelled' &&
-      row.task.status !== 'completed' &&
-      row.task.status !== 'failed')
+    row.task.status === 'failed' ||
+    (row.task.deadAt && row.task.status !== 'cancelled' && row.task.status !== 'completed')
   ) {
     await db.transaction((tx) => supersedeDeadTaskRuns(tx, eq(schema.cliInvocations.id, row.id)));
     log.info(

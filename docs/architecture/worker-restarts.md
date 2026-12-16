@@ -495,7 +495,8 @@ generation, attempt, reply, reservation or task status. Limits PATCH keeps the l
 Resume refuses equality/excess with 409 `task_budget_exceeded`, or clears the latch
 and records `task.budget_resumed` after a raise/clear, preserving administrator-pause
 authorization. Existing delayed jobs continue without a new advance chain. Terminal
-completed/cancelled/failed tasks are exempt, including their late summaries. See
+tasks are exempt from the budget gate. Late summaries on completed/cancelled tasks
+run; queued invocations on failed tasks remain refused, including summaries. See
 [Task budget](model-pricing.md#task-budget) for coverage and rollback.
 
 **START claims the task, or does nothing.** `claimTaskStart` moves only a `queued` task to
