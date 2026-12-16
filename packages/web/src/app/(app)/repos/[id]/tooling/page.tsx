@@ -1074,26 +1074,6 @@ export default function RepoToolingPage() {
 
           <Card>
             <h2 className="text-lg font-semibold text-neutral-100">Verify commands</h2>
-            <div className="mt-3 flex items-start gap-3">
-              <input
-                id="checksInImplementation"
-                type="checkbox"
-                className="mt-1 accent-emerald-500"
-                checked={checksInImplementation}
-                onChange={(e) => {
-                  setChecksInImplementation(e.target.checked);
-                  markDirty();
-                }}
-              />
-              <div>
-                <Label htmlFor="checksInImplementation">Run checks during implementation</Label>
-                <p className="mt-1 text-xs text-neutral-400">
-                  Implementation runs the same lint, typecheck and test commands the verify step
-                  will run before it finishes. Not used for DDEV repositories or DAG coders. Off by
-                  default. Save with Save tooling below.
-                </p>
-              </div>
-            </div>
             <InlineMarkdown
               className="mt-1 text-xs text-neutral-500"
               body={
@@ -1159,6 +1139,30 @@ export default function RepoToolingPage() {
                 {verifySaving ? 'Saving...' : 'Save verify commands'}
               </Button>
               {verifySaved && <span className="text-sm text-emerald-400">Saved.</span>}
+            </div>
+          </Card>
+
+          <Card>
+            <h2 className="text-lg font-semibold text-neutral-100">Implementation checks</h2>
+            <div className="mt-3 flex items-start gap-3">
+              <input
+                id="checksInImplementation"
+                type="checkbox"
+                className="mt-1 accent-emerald-500"
+                checked={checksInImplementation}
+                onChange={(e) => {
+                  setChecksInImplementation(e.target.checked);
+                  markDirty();
+                }}
+              />
+              <div>
+                <Label htmlFor="checksInImplementation">Run checks during implementation</Label>
+                <p className="mt-1 text-xs text-neutral-400">
+                  Implementation runs the same lint, typecheck and test commands the verify step
+                  will run before it finishes. Not used for DDEV repositories or DAG coders. Off by
+                  default. Save with Save tooling below.
+                </p>
+              </div>
             </div>
           </Card>
 

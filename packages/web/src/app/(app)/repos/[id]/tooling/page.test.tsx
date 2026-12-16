@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { DEFAULT_AGENT_RULES } from '@haive/shared/constants';
 import { Dialog } from '@/components/dialog';
-import { Button, FormError } from '@/components/ui';
+import { Button, Card, FormError } from '@/components/ui';
 import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { MarkdownEditor } from '@/components/markdown/markdown-editor';
 import { MarkdownView } from '@/components/markdown/markdown-view';
@@ -1288,6 +1288,24 @@ describe('implementation checks switch', () => {
     expect(view.text()).toContain('DDEV');
     expect(view.text()).toContain('DAG coders');
     expect(view.text()).toContain('Off by default');
+  });
+
+  it('keeps implementation checks outside the verify-only save and persists with Save tooling', async () => {
+    const view = await mount();
+    const card = view
+      .all()
+      .find(
+        (el) =>
+          el.type === Card &&
+          flatten(el).some((child) => child.props.id === 'checksInImplementation'),
+      )!;
+    expect(textOf(card)).not.toContain('Save verify commands');
+    expect(textOf(card)).toContain('Save tooling');
+    view.tick('checksInImplementation', true);
+    await view.press('Save verify commands');
+    expect(lastBody()).not.toHaveProperty('checksInImplementation');
+    await view.press('Save tooling');
+    expect(lastBody()).toMatchObject({ checksInImplementation: true });
   });
 
   it.each([true, false])('reflects stored %s and saves the opposite value', async (value) => {
