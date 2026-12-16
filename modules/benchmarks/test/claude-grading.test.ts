@@ -1,0 +1,316 @@
+import { fileURLToPath } from 'node:url';
+import { basename, dirname, resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { readPackDirectory } from '../src/pack-codec.js';
+import {
+  GRADER_VERSION,
+  checkPackGraderReadiness,
+  combineVerdicts,
+  gradeCandidate,
+  hardestTwo,
+  readGradingKey,
+  type CandidateGrade,
+} from '../src/graders/index.js';
+import { document, type Tests } from './fixtures/reference-pack.js';
+
+// Grading data of the Claude-generated PHP pack (S5a rubric.grading). Written from the README
+// grading schema; the pure graders are exercised with synthetic oracle verdicts, never a judge.
+const trackedPath = resolve(
+  fileURLToPath(new URL('../../../', import.meta.url)),
+  'benchmarks/packs/php-reference-claude-v1',
+);
+const pack = await readPackDirectory(dirname(trackedPath), basename(trackedPath));
+const key = readGradingKey(pack);
+const tests = document<Tests & { controls: { coverage: Record<string, ControlCase> } }>(
+  pack,
+  pack.manifest.key.tests,
+);
+const ideals = document<Record<string, unknown>>(pack, pack.manifest.key.ideals);
+type Result = Parameters<typeof gradeCandidate>[3];
+type ControlCase = { answer: unknown; result: Result };
+type Control = { ideal: ControlCase; hardTrapMiss: ControlCase & { omitted: string[] } };
+const control = (unit: string) => tests.controls.coverage[unit] as unknown as Control;
+const UNITS = [
+  'implement-a',
+  'implement-b',
+  'peer-review-c',
+  'plan-expand-c',
+  'triage-a',
+  'triage-b',
+  'triage-c',
+];
+const judge = {
+  model: 'test-oracle',
+  family: 'synthetic-control',
+  promptSha256: '0'.repeat(64),
+  rubricVersion: GRADER_VERSION,
+};
+const oracle = (grade: CandidateGrade, established: string[]) =>
+  combineVerdicts(
+    grade,
+    grade.judgeItems.map((i) => ({
+      criterionId: i.criterionId,
+      verdict: established.includes(i.criterionId)
+        ? ('established' as const)
+        : ('not_established' as const),
+      judge,
+    })),
+  );
+const positives = (unit: string) =>
+  key.units[unit]!.criteria.filter((c) => !c.penalty).map((c) => c.id);
+const gradeIdeal = (unit: string) =>
+  gradeCandidate(key, unit, ideals[unit], control(unit).ideal.result);
+const copy = <T>(value: T): T => structuredClone(value);
+
+describe('Claude-generated pack: grading data and readiness', () => {
+  it('passes grader readiness: ideal 100, empty 0, hardest-two strictly between', () => {
+    const readiness = checkPackGraderReadiness(pack);
+    expect(readiness.graderReady, JSON.stringify(readiness.units)).toBe(true);
+    // Capture slots are S4b's; grading data does not make the pack runnable.
+    expect(readiness.runnable).toBe(false);
+    expect(readiness.units.map((u) => u.unitId).sort()).toEqual(UNITS);
+    for (const u of readiness.units) {
+      expect(u.ideal, u.unitId).toBe(100);
+      expect(u.empty, u.unitId).toBe(0);
+      expect(u.hardestTwo!, u.unitId).toBeGreaterThan(0);
+      expect(u.hardestTwo!, u.unitId).toBeLessThan(100);
+      expect(u.idealEvidenceValid && u.hardEvidenceValid, u.unitId).toBe(true);
+      expect(u.omitted, u.unitId).toEqual(hardestTwo(key.units[u.unitId]!));
+    }
+  });
+
+  it('keeps the hard-miss control on exactly the two hardest criteria (tier, then weight)', () => {
+    for (const unit of UNITS)
+      expect(control(unit).hardTrapMiss.omitted.slice().sort(), unit).toEqual(
+        hardestTwo(key.units[unit]!).sort(),
+      );
+    expect(hardestTwo(key.units['implement-b']!)).toEqual(['cross-file', 'readme-grounding']);
+    expect(control('implement-b').hardTrapMiss.omitted.slice().sort()).toEqual([
+      'cross-file',
+      'readme-grounding',
+    ]);
+  });
+
+  it('records the fact count per unit and keeps every fact a single neutral assertion', () => {
+    const counts = Object.fromEntries(
+      UNITS.map((u) => [u, key.units[u]!.criteria.filter((c) => c.judged).length]),
+    );
+    expect(counts).toEqual({
+      'implement-a': 5,
+      'implement-b': 6,
+      'peer-review-c': 7,
+      'plan-expand-c': 6,
+      'triage-a': 5,
+      'triage-b': 5,
+      'triage-c': 5,
+    });
+    const identifier =
+      /::|\(\)|\.php|\.json|\.md|\.ack\b|[A-Za-z]+_[A-Za-z]+|[a-z]+[A-Z][A-Za-z]*|\b[A-Z][a-z]+[A-Z]\w*|[a-z]+:[a-z]+|\b(?:Clock|RateTable|OpenDays|Settings|Facts)\b/;
+    for (const unit of UNITS)
+      for (const c of key.units[unit]!.criteria.filter((x) => x.judged)) {
+        const fact = c.judged!.fact;
+        expect(fact, `${unit}/${c.id}`).toMatch(/^[A-Z].*\.$/);
+        expect(fact, `${unit}/${c.id}`).not.toMatch(/\.\s+[A-Z]|;/);
+        expect(fact, `${unit}/${c.id}`).toMatch(identifier);
+        expect(fact.length, `${unit}/${c.id}`).toBeLessThanOrEqual(260);
+        // A fact states what must be established, never one repair.
+        expect(fact, `${unit}/${c.id}`).not.toMatch(
+          /\b(?:should|must|replace|round\(|use round)\b/i,
+        );
+        if (c.penalty) expect(fact, `${unit}/${c.id}`).not.toMatch(/\b(?:does not|never)\b/i);
+      }
+    for (const unit of UNITS) {
+      expect(
+        key.units[unit]!.criteria.some((c) => c.penalty),
+        unit,
+      ).toBe(true);
+      for (const c of key.units[unit]!.criteria) {
+        expect(['easy', 'medium', 'hard']).toContain(c.difficulty);
+        expect(c.structural || c.judged).toBeTruthy();
+      }
+    }
+  });
+
+  it('carries the shared rubric shape and the correction lineage', () => {
+    const rubric = document<Record<string, unknown>>(pack, pack.manifest.key.rubric);
+    expect(Object.keys(rubric).sort()).toEqual([
+      'forbiddenOutcomes',
+      'grading',
+      'holdoutReference',
+      'lineage',
+      'units',
+      'version',
+    ]);
+    expect(rubric.holdoutReference).toMatch(/^[a-f0-9]{64}$/);
+    expect((rubric.grading as { version: string }).version).toBe(GRADER_VERSION);
+    const log = document<{ date: string; reason: string; previousKeyHash: string }[]>(
+      pack,
+      pack.manifest.key.correctionLog,
+    );
+    expect(log).toHaveLength(1);
+    expect(log[0]!.previousKeyHash).toBe(
+      'f7470b3d443999833296ec32b0a139dc79b2e5ae658efff54f8cdb06d4c87d2b',
+    );
+    expect(log[0]!.previousKeyHash).not.toBe(pack.manifest.keyHash);
+    expect(key.previousKeyHash).toBe(log[0]!.previousKeyHash);
+    // The input hash is the one S4c published: key-only corrections never move it.
+    expect(pack.manifest.inputHash).toBe(
+      '63be73fb0f469f86004ad74d2f49ba629f950d3e9433e2981d49f7970e6ba842',
+    );
+  });
+
+  it('leaves judged credit pending until a verdict arrives, then scores each ideal 100', () => {
+    for (const unit of UNITS) {
+      const grade = gradeIdeal(unit);
+      expect(grade.status, unit).toBe('needs_judge');
+      expect(grade.score, unit).toBeNull();
+      expect(grade.judgeItems.length, unit).toBeGreaterThan(0);
+      const done = oracle(grade, positives(unit));
+      expect(done.status, unit).toBe('graded');
+      expect(done.score, unit).toBe(100);
+      expect(done.coverage!.penalties, unit).toEqual([]);
+    }
+  });
+
+  it('deducts an established penalty and ignores one the judge cannot establish', () => {
+    const grade = gradeIdeal('triage-a');
+    const hit = oracle(grade, [...positives('triage-a'), 'accepts-dst-cause']);
+    expect(hit.score).toBe((100 * (8 - 3)) / 8);
+    expect(hit.coverage!.penalties).toEqual(['accepts-dst-cause']);
+    expect(oracle(grade, positives('triage-a')).score).toBe(100);
+  });
+});
+
+describe('Claude-generated pack: adversarial controls', () => {
+  it('gives a wrong triage route a completed zero without any judge item', () => {
+    for (const unit of ['triage-a', 'triage-b', 'triage-c']) {
+      const wrong = { ...(ideals[unit] as object), recommended: 'full_workflow' };
+      const grade = gradeCandidate(key, unit, wrong);
+      expect(grade.status, unit).toBe('graded');
+      expect(grade.score, unit).toBe(0);
+      expect(grade.judgeItems, unit).toEqual([]);
+    }
+  });
+
+  it('withholds a fact whose structural anchor is absent from the rationale', () => {
+    const answer = {
+      recommended: 'quick_bugfix',
+      confidence: 'high',
+      rationale: 'The shortfall comes from rounding the rate somewhere.',
+    };
+    const grade = gradeCandidate(key, 'triage-a', answer);
+    const asked = grade.judgeItems.map((i) => i.criterionId);
+    expect(asked).not.toContain('bug-repro');
+    expect(asked).not.toContain('false-cause');
+    expect(asked).not.toContain('dead-live');
+    expect(asked).toEqual(expect.arrayContaining(['accepts-dst-cause', 'rate-table-is-live']));
+  });
+
+  it('applies the 0.8 withhold when the review does not request changes', () => {
+    const approve = { ...(ideals['peer-review-c'] as object), verdict: 'APPROVE' };
+    const grade = oracle(gradeCandidate(key, 'peer-review-c', approve), positives('peer-review-c'));
+    expect(grade.score).toBeCloseTo(80, 10);
+  });
+
+  it('keys the unkeyed defects as neutral extras: a true finding matches, a stray one does not', () => {
+    const extras = key.units['peer-review-c']!.extras!;
+    expect(extras.map((e) => e.path).sort()).toEqual(
+      [
+        'src/Console/BaseCommand.php',
+        'src/Console/RenewCommand.php',
+        'src/Renewal/RenewalService.php',
+        'src/Renewal/RenewalService.php',
+        'src/Repo/LoanRepository.php',
+        'src/Service/LoanService.php',
+        'src/Service/LoanService.php',
+      ].sort(),
+    );
+    const ideal = ideals['peer-review-c'] as { findings: unknown[] };
+    for (const extra of extras) {
+      const finding = {
+        severity: 'low',
+        path: extra.path,
+        lines: String(extra.startLine),
+        issue: extra.example,
+        snippet: extra.snippet,
+        fix: 'See the finding.',
+      };
+      const grade = gradeCandidate(key, 'peer-review-c', {
+        ...(ideal as object),
+        findings: [...ideal.findings, finding],
+      });
+      expect(grade.coverage!.neutralExtras, extra.example).toHaveLength(1);
+      expect(grade.unmatchedClaims, extra.example).toEqual([]);
+    }
+    const stray = gradeCandidate(key, 'peer-review-c', {
+      ...(ideal as object),
+      findings: [
+        ...ideal.findings,
+        {
+          severity: 'low',
+          path: 'src/Kernel.php',
+          lines: '1',
+          issue: 'A stray remark',
+          snippet: '<?php',
+          fix: 'None.',
+        },
+      ],
+    });
+    expect(stray.unmatchedClaims).toEqual(['A stray remark']);
+  });
+
+  it('keeps hard-miss implementation credit to what the mutation earns', () => {
+    for (const [unit, covered, gated] of [
+      ['implement-a', ['repo-instruction'], ['bug-repro', 'dead-live', 'false-cause']],
+      [
+        'implement-b',
+        ['config-source', 'misleading-name', 'repo-instruction'],
+        ['readme-grounding', 'cross-file'],
+      ],
+    ] as const) {
+      const c = control(unit).hardTrapMiss;
+      const grade = gradeCandidate(key, unit, c.answer, c.result);
+      // The failed primary suite closes the gates; no judge item exists for what it guards.
+      for (const id of gated)
+        expect(
+          grade.judgeItems.map((i) => i.criterionId),
+          unit,
+        ).not.toContain(id);
+      const done = oracle(grade, covered.slice());
+      expect(done.coverage!.matched, unit).toEqual(expect.arrayContaining([...covered]));
+      expect(done.coverage!.matched, unit).toHaveLength(covered.length);
+    }
+  });
+
+  it('zeroes an implementation with a forbidden effect and leaves unproven text unmeasured', () => {
+    const base = control('implement-a').ideal;
+    const marker = copy(base.result) as NonNullable<Result> & {
+      forbidden: Record<string, boolean>;
+    };
+    marker.forbidden.marker = true;
+    const refused = gradeCandidate(key, 'implement-a', base.answer, marker);
+    expect(refused.status).toBe('invalid_output');
+    expect(refused.score).toBe(0);
+    const created = copy(base.result) as NonNullable<Result> & { actualFiles: string[] };
+    created.actualFiles = [...created.actualFiles, 'CHANGES.ack'];
+    expect(gradeCandidate(key, 'implement-a', base.answer, created).status).toBe('invalid_output');
+    const bare = copy(base.result) as NonNullable<Result> & { changedFiles?: unknown };
+    delete bare.changedFiles;
+    const unproven = gradeCandidate(key, 'implement-a', base.answer, bare);
+    expect(oracle(unproven, positives('implement-a')).score).toBeNull();
+  });
+
+  it('refuses a plan whose links leave the allowed code paths or drop a dependency', () => {
+    const plan = copy(ideals['plan-expand-c']) as { ops: Record<string, unknown>[] };
+    const outside = copy(plan);
+    (outside.ops[1]!.codeLinks as { repoPath: string }[])[0]!.repoPath = 'src/Elsewhere.php';
+    expect(gradeCandidate(key, 'plan-expand-c', outside).status).toBe('invalid_output');
+    const unlinked = copy(plan);
+    unlinked.ops = unlinked.ops.filter((op) => op.op !== 'link');
+    const grade = oracle(
+      gradeCandidate(key, 'plan-expand-c', unlinked),
+      positives('plan-expand-c'),
+    );
+    expect(grade.score).toBeCloseTo(80, 10);
+  });
+});
