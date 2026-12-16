@@ -1,0 +1,19 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Events;
+
+final class Dispatcher
+{
+    public function __construct(private readonly array $handlers)
+    {
+    }
+
+    public function dispatch(string $event, object $payload): void
+    {
+        foreach ($this->handlers[$event] ?? [] as $handler) {
+            $handler($payload);
+        }
+    }
+}

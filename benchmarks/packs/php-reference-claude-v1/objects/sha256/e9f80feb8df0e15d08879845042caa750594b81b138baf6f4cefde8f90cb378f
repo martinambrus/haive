@@ -1,0 +1,28 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Console;
+
+use Symfony\Component\Console\Input\InputArgument;
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
+use Symfony\Component\Console\Output\OutputInterface;
+use Toolshed\Clock;
+use Toolshed\Service\LoanService;
+
+final class LoanReturnCommand extends BaseCommand
+{
+    public function __construct(private readonly LoanService $service, private readonly Clock $clock)
+    {
+        parent::__construct('loan:return');
+        $this->addArgument('loan', InputArgument::REQUIRED)->addOption('on', null, InputOption::VALUE_REQUIRED);
+    }
+
+    protected function handle(InputInterface $input, OutputInterface $output): void
+    {
+        $on = $input->getOption('on') ? new \DateTimeImmutable($input->getOption('on') . ' 00:00:00', new \DateTimeZone('UTC')) : $this->clock->today();
+        $result = $this->service->takeBack((int) $input->getArgument('loan'), $on);
+        $output->writeln(sprintf('Loan #%d returned, late fee %s', $result['id'], number_format($result['fee_cents'] / 100, 2)));
+    }
+}

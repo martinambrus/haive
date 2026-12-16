@@ -1,0 +1,28 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Repo;
+
+final class ToolRepository
+{
+    public function __construct(private readonly \PDO $pdo)
+    {
+    }
+
+    public function find(int $id): array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM tools WHERE id = :id');
+        $stmt->execute(['id' => $id]);
+
+        return $stmt->fetch(\PDO::FETCH_ASSOC);
+    }
+
+    public function byTag(string $tag): ?array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM tools WHERE tag = :tag');
+        $stmt->execute(['tag' => $tag]);
+
+        return $stmt->fetch(\PDO::FETCH_ASSOC) ?: null;
+    }
+}

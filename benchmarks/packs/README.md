@@ -56,6 +56,47 @@ suite runs on the chosen, pinned PHP 8.3.36 image. Scripts/plugins are disabled.
 inputs fetched by Composer through Packagist metadata, never tracked here. Installation
 speed and image preparation time are not benchmark measurements in this slice.
 
+## Packs and generator families
+
+| Pack                       | Generator                                     | Role                                                       |
+| -------------------------- | --------------------------------------------- | ---------------------------------------------------------- |
+| `php-reference-v1/`        | model, family `openai`                        | Reference pack; graded for every family except `openai`    |
+| `php-reference-claude-v1/` | model `claude-sonnet-5-5`, family `anthropic` | Reference pack; graded for every family except `anthropic` |
+
+A model finds traps its own family wrote more easily, so the matrix leaves a pack out of a
+model's report when that model's family generated it (plan, P2): OpenAI models are graded on
+`php-reference-claude-v1`, Claude models on `php-reference-v1`, other families on both. Both
+manifests record the generator truthfully (`kind: model`, family, model) with provenance
+`public-authored`; neither claims human authorship.
+
+`php-reference-claude-v1/` is a second, independently authored synthetic pack (a tool-lending
+desk, 35 initial files, Symfony Console and PHPUnit locked, SQLite). It follows the same format,
+unit ids, nine trap types, capture placeholders (non-runnable until S4b) and separation rules as
+the first, and was written without reading the first pack or its private holdout. Its review
+commit adds two files, so the review tree is the initial tree plus `facts.review.addedFiles`
+(path and mode), and the PHP helper allowlists exactly that set. Its key objects declare their
+own control `cases`, `suites` and `partials` under `key.tests.controls`; the helper falls back to
+the first pack's fixed table when they are absent. The tracked rubric has the members `version`, `units`, `forbiddenOutcomes`, `holdoutReference` (only the
+opaque key hash of its private holdout), `lineage` and the S5a `grading` object. It has no `controls` member:
+as documented under Readiness and controls below, controls have one source, `tests.controls.coverage`
+(with the cases, suites and partials beside it). Because this pack was written without reading the first
+pack, no parity with that pack's rubric is claimed. Its grading data has 39 judged facts over the seven
+units, each one atomic assertion (positive facts and weighted penalties), structural gates, review spans,
+eleven weight-zero allowed-extra spans for seven defects (a defect may be cited at more than one line) and
+tiers. Its readiness table (`checkPackGraderReadiness`) is ideal 100, empty 0 and a hard-miss control
+strictly between for every unit, with the hard-miss control omitting exactly the two hardest criteria
+(`test/claude-grading.test.ts`).
+
+Initial commit: `137d44089b79e2dc66c8f5ff251bf1a620439f9c`.
+Authored flawed review commit: `7a63195120e43a93588022fd6632bc83a21bcdf5`.
+Vendor: `composer.lock` pins Symfony Console 7.4 and PHPUnit 11.5 with their transitive
+packages; the runtime object records the pinned PHP 8.3.36 image ID, the lock hash, the
+complete vendor hash and one content hash per locked package. Vendor bytes are never tracked.
+
+Validate it from the repository root with the commands below, using `test/claude-reference-pack.test.ts`
+and its identity file `test/fixtures/claude-reference-identity.json`; `BENCHMARK_CLAUDE_PACK`
+points the same assertions at a private holdout transport directory.
+
 ## Validation
 
 From the repository root:
@@ -102,7 +143,8 @@ ideal=100, empty=0 and missing-two intermediate weights for all seven units;
 the S5a pure graders now validate actual ideal/empty/partial outputs and adversarial
 controls. Runtime execution and cohort admission remain S5b.
 
-For a private pack, the same assertions accept `BENCHMARK_AUTHORED_PACK` pointing
+For a private pack, the same assertions accept `BENCHMARK_AUTHORED_PACK` (first pack) or
+`BENCHMARK_CLAUDE_PACK` (second pack) pointing
 to its absolute transport directory. Redirect all test output to its private
 location. The PHP helper supports `--pack`, `--private`, `--scratch-parent` and
 `--report`; keep every private scratch/log/report under that private directory.

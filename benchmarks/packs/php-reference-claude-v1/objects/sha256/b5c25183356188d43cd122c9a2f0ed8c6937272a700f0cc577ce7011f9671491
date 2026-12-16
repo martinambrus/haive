@@ -1,0 +1,36 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Pricing;
+
+use Toolshed\Events\LoanReturned;
+use Toolshed\Repo\LoanRepository;
+use Toolshed\Repo\MemberRepository;
+use Toolshed\Repo\ToolRepository;
+use Toolshed\Settings;
+
+final class Pricing
+{
+    public function __construct(
+        private readonly Settings $settings,
+        private readonly LoanRepository $loans,
+        private readonly ToolRepository $tools,
+        private readonly MemberRepository $members,
+    ) {
+    }
+
+    public function lateFee(LoanReturned $event): void
+    {
+        $due = \DateTimeImmutable::createFromFormat('!Y-m-d', $event->loan->dueOn, new \DateTimeZone('UTC'));
+        $back = \DateTimeImmutable::createFromFormat('!Y-m-d', $event->returnedOn, new \DateTimeZone('UTC'));
+        $late = $back > $due ? $due->diff($back)->days : 0;
+        $billable = max(0, $late - $this->settings->int('grace_days'));
+        $tool = $this->tools->find($event->loan->toolId);
+        $cents = min((int) ($tool['daily_rate'] * 100) * $billable, (int) $tool['cap_cents']);
+        if ($this->members->find($event->loan->memberId)['tier'] === 'supporter') {
+            $cents = intdiv($cents * 80, 100);
+        }
+        $this->loans->setFee($event->loan->id, $cents);
+    }
+}

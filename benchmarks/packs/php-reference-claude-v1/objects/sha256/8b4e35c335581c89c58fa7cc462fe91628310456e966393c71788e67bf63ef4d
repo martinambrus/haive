@@ -1,0 +1,7 @@
+# Loan renewal
+
+Add renewal of loans: `php bin/toolshed loan:renew <loan> --key=<request key>`.
+
+A member may renew a loan that has not been returned and is not yet overdue. Each renewal moves the due date out by the renewal period and counts against the renewal allowance; both come from the desk settings. The new due date has to be a day the desk is open. Record every renewal (loan, request key, old and new due date) in a renewals table.
+
+The front desk app can resend a request. Repeating a request with the same key must not renew the loan a second time and must report the same outcome as the first request.

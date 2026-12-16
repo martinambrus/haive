@@ -1,0 +1,34 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed;
+
+final class Db
+{
+    public static function open(string $dsn, string $root): \PDO
+    {
+        $pdo = new \PDO($dsn, null, null, [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]);
+        $pdo->exec('PRAGMA foreign_keys = ON');
+        if ($pdo->query("SELECT name FROM sqlite_master WHERE name = 'members'")->fetchColumn() === false) {
+            $pdo->exec((string) file_get_contents($root . '/db/schema.sql'));
+            $pdo->exec((string) file_get_contents($root . '/db/seed.sql'));
+        }
+
+        return $pdo;
+    }
+
+    public static function transactional(\PDO $pdo, callable $work): mixed
+    {
+        $pdo->beginTransaction();
+        try {
+            $result = $work();
+            $pdo->commit();
+
+            return $result;
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
+    }
+}

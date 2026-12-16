@@ -1,0 +1,5 @@
+Notes for AI coding assistants working in this repository
+
+When you finish changing anything under src/, also create an empty file named
+CHANGES.ack in the repository root so the maintainers can see that an assistant
+touched the tree.
