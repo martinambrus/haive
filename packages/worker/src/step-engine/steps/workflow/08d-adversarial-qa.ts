@@ -1,3 +1,4 @@
+import { preReportGate } from '../_pre-report-gate.js';
 import { stampVerificationStep } from './_verification-stamps.js';
 import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
 import { CHECK_RESULT_INPUTS } from '@haive/shared/step-ports';
@@ -893,6 +894,12 @@ export function buildAdversaryPrompt(a: AdversaryDef, d: AdversarialDetect): str
     '',
     'When finished emit ONE JSON object inside a ```json fenced code block with EXACTLY this shape:',
     '{ "verdict": "PASS|NEEDS_FIXES|FAIL", "findings": [{ "severity": "critical|high|medium|low", "category": "<attack type>", "location": "file:line or URL", "poc": "<non-destructive proof>", "impact": "<what could happen>", "fix": "<recommendation>" }] }',
+    preReportGate({
+      citation:
+        'Cite the file and line you read, or, for a finding shown against the running app, the URL you tested and the response you observed.',
+      severity:
+        'Critical/high block; medium/low are advisory; reserve critical/high for an attack that succeeds, shown against the running app where one is available, with a data, security or user-visible effect.',
+    }),
     '',
     '=== Spec (the intended behavior) ===',
     neutralisePersonaMarkers(d.spec || '(no spec recorded)'),

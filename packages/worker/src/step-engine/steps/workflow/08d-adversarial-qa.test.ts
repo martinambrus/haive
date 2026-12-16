@@ -1,3 +1,5 @@
+import { adaptPromptForCliCapabilities } from '../_retrieval-guidance.js';
+import { preReportGate } from '../_pre-report-gate.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { configService, logger, STEP_MINING_SEATS } from '@haive/shared';
 import {
@@ -13,6 +15,8 @@ import {
   verificationForFinding,
   verifierPanelDetail,
   verificationTiers,
+  buildVerifyPrompt,
+  VERIFY_LENSES,
 } from './08d-adversarial-qa.js';
 import { MiningRetryError, MiningWaveError } from '../../step-definition.js';
 import type { AgentMiningResult, StepContext } from '../../step-definition.js';
@@ -1460,5 +1464,75 @@ describe('08d disproved-finding ledger entry', () => {
     const { ctx, ledger } = captureCtx();
     await runTwoPasses(ctx, true);
     expect(ledger).toHaveLength(0);
+  });
+});
+
+describe('pre-report gate: 08d', () => {
+  const URL_CITATION =
+    'Cite the file and line you read, or, for a finding shown against the running app, the URL you tested and the response you observed.';
+  const PRE_REPORT_GATE = preReportGate({
+    citation: URL_CITATION,
+    severity:
+      'Critical/high block; medium/low are advisory; reserve critical/high for an attack that succeeds, shown against the running app where one is available, with a data, security or user-visible effect.',
+  });
+
+  it.each(adversaryIdsForLevel('enterprise'))(
+    'keeps %s gated outside its overridable persona',
+    async (id) => {
+      const agents = await adversarialQaStep.agentMining!.selectAgents({
+        detected: {
+          level: 'enterprise',
+          spec: 's',
+          implementationFiles: { files: ['src/a.ts'], total: 1, truncated: false },
+          appUrl: null,
+        },
+      } as never);
+      const prompt = agents.find((agent) => agent.agentId === id)!.prompt;
+      expect(prompt).not.toMatch(/scope fence/i);
+      // The existing optional INSIGHTS footer describes improvements, not finding routing.
+      const gate = prompt.slice(prompt.indexOf('PRE-REPORT GATE'), prompt.indexOf('=== Spec'));
+      expect(gate).not.toMatch(/out.of.scope|outside the change/i);
+      expect(prompt).not.toMatch(/^Route an observation outside the change/m);
+      // The reply shape allows "file:line or URL": a runtime proof must not be dropped
+      // for lack of a source line.
+      expect(gate).toContain(`1. ${URL_CITATION}`);
+      expect(gate).not.toContain('1. Cite the file and line you read.\n');
+      expect(prompt).toContain(
+        'Critical/high block; medium/low are advisory; reserve critical/high for an attack that succeeds, shown against the running app where one is available, with a data, security or user-visible effect.',
+      );
+      expect(prompt).toContain(PRE_REPORT_GATE);
+      const at = prompt.indexOf(PRE_REPORT_GATE);
+      expect(prompt.split(PRE_REPORT_GATE)).toHaveLength(2);
+      expect(prompt.indexOf('[[HAIVE_AGENT_DEFINITION_END]]')).toBeGreaterThan(0);
+      expect(at).toBeGreaterThan(prompt.indexOf('[[HAIVE_AGENT_DEFINITION_END]]'));
+      expect(at).toBeGreaterThan(prompt.indexOf('When finished emit ONE JSON object'));
+      expect(prompt).toContain(
+        'Report EVERY finding that passes this gate in full — never just counts.',
+      );
+      const adapted = adaptPromptForCliCapabilities(prompt, {
+        supportsLsp: true,
+        ragWired: false,
+        projectAgentsDir: '.claude/agents',
+        agentFileFormat: 'markdown',
+        assignedAgentIds: [id],
+        forkPointPersonas: { [id]: { body: 'REPOSITORY REVIEWER METHOD' } },
+      });
+      expect(adapted).toContain('REPOSITORY REVIEWER METHOD');
+      expect(adapted).toContain(PRE_REPORT_GATE);
+      expect(adapted.indexOf(PRE_REPORT_GATE)).toBeGreaterThan(
+        adapted.indexOf('REPOSITORY REVIEWER METHOD'),
+      );
+    },
+  );
+
+  it.each([null, ...VERIFY_LENSES])('keeps verifier %s ungated', (lens) => {
+    const prompt = buildVerifyPrompt(
+      { spec: 's' } as never,
+      {
+        findings: [{ severity: 'high', location: 'src/a.ts:1', poc: 'Observe wrong result' }],
+      } as never,
+      lens,
+    );
+    expect(prompt).not.toContain(PRE_REPORT_GATE.split('\n')[0]);
   });
 });

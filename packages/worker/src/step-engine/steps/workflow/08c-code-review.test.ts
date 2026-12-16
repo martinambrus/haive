@@ -1,3 +1,5 @@
+import { adaptPromptForCliCapabilities } from '../_retrieval-guidance.js';
+import { preReportGate } from '../_pre-report-gate.js';
 vi.mock('./_check-tamper-store.js', () => ({ loadTamperHistory: vi.fn(async () => undefined) }));
 import { loadTamperHistory } from './_check-tamper-store.js';
 import { TAMPER_CLASSES } from './_check-tamper.js';
@@ -480,7 +482,7 @@ describe('test-quality-reviewer', () => {
   it('calibrates missing or weak tests to medium, reserves high for untested effects, and never uses critical', () => {
     const persona = lensesForLevel('enterprise').find((l) => l.id === id)!.persona;
     expect(persona).toContain(
-      'Severity: a missing or weak test is medium; never critical. One exception overrides the closing severity note: a changed behaviour with a data or user-visible effect that has no asserting test at all is high.',
+      'Severity: a missing or weak test is medium; never critical. One exception overrides the general severity note in this prompt: a changed behaviour with a data or user-visible effect that has no asserting test at all is high.',
     );
   });
 
@@ -3300,5 +3302,87 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
       expect(out.peerInvocationId).toBe(PEER_INVOCATION);
       expect('changeFingerprint' in out).toBe(false);
     });
+  });
+});
+
+describe('pre-report gate: 08c', () => {
+  const PRE_REPORT_GATE = preReportGate({
+    severity:
+      'Defend the severity against the severity guidance above, including any lens-specific rule.',
+    outOfScope:
+      'Route an observation outside the change where the scope fence above says; for security, report every out-of-scope vulnerability as a finding with `in_scope: "no"`, never dropped.',
+  });
+
+  it.each([
+    'peer-reviewer',
+    'security-code-reviewer',
+    ...lensesForLevel('enterprise').map((lens) => lens.id),
+  ])('keeps %s gated outside its overridable persona', async (id) => {
+    const agents = await codeReviewStep.agentMining!.selectAgents({
+      ctx: fakeCtx,
+      detected: {
+        spec: 's',
+        implementationFiles: { files: ['src/a.ts'], total: 1, truncated: false },
+        debtBlock: '',
+        level: 'enterprise',
+      },
+    } as never);
+    const prompt = agents.find((agent) => agent.agentId === id)!.prompt;
+    // Inspect the persona before the reply contract, so the shared gate cannot satisfy this.
+    const persona = prompt.slice(0, prompt.indexOf('When finished emit ONE JSON object'));
+    expect(persona.replace(/\s+/g, ' ')).toContain(
+      'Report EVERY finding that passes the pre-report gate in full — never just counts.',
+    );
+    expect(prompt).toContain(
+      'Defend the severity against the severity guidance above, including any lens-specific rule.',
+    );
+    expect(prompt).toContain(
+      'Route an observation outside the change where the scope fence above says; for security, report every out-of-scope vulnerability as a finding with `in_scope: "no"`, never dropped.',
+    );
+    expect(
+      prompt
+        .split('\n')
+        .filter((line) => line.trimStart().startsWith('- '))
+        .join('\n'),
+    ).not.toContain('A concern outside the change');
+    expect(prompt).toContain(PRE_REPORT_GATE);
+    expect(prompt).toContain('1. Cite the file and line you read.\n');
+    expect(prompt).not.toContain('the URL you tested');
+    const at = prompt.indexOf(PRE_REPORT_GATE);
+    expect(prompt.split(PRE_REPORT_GATE)).toHaveLength(2);
+    expect(prompt.indexOf('[[HAIVE_AGENT_DEFINITION_END]]')).toBeGreaterThan(0);
+    expect(at).toBeGreaterThan(prompt.indexOf('[[HAIVE_AGENT_DEFINITION_END]]'));
+    expect(at).toBeGreaterThan(prompt.indexOf('When finished emit ONE JSON object'));
+    expect(at).toBeGreaterThan(prompt.indexOf('Severity decides what happens next:'));
+    expect(prompt).toContain(
+      'Report EVERY finding that passes this gate in full — never just counts.',
+    );
+    const adapted = adaptPromptForCliCapabilities(prompt, {
+      supportsLsp: true,
+      ragWired: false,
+      projectAgentsDir: '.claude/agents',
+      agentFileFormat: 'markdown',
+      assignedAgentIds: [id],
+      forkPointPersonas: { [id]: { body: 'REPOSITORY REVIEWER METHOD' } },
+    });
+    expect(adapted).toContain('REPOSITORY REVIEWER METHOD');
+    expect(adapted).toContain(PRE_REPORT_GATE);
+    expect(adapted.indexOf(PRE_REPORT_GATE)).toBeGreaterThan(
+      adapted.indexOf('REPOSITORY REVIEWER METHOD'),
+    );
+  });
+
+  it.each([null, ...REFUTE_LENSES])('keeps refuter %s ungated', (lens) => {
+    const prompt = buildRefutePrompt(
+      { spec: 's' } as never,
+      {
+        reviewerId: 'peer-reviewer',
+        path: 'src/a.ts',
+        severity: 'high',
+        issue: 'Wrong result',
+      } as never,
+      lens,
+    );
+    expect(prompt).not.toContain(PRE_REPORT_GATE.split('\n')[0]);
   });
 });

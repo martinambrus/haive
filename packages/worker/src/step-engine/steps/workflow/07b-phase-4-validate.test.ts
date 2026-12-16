@@ -1,3 +1,4 @@
+import { preReportGate } from '../_pre-report-gate.js';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -2418,5 +2419,80 @@ describe('phase4ValidateStep: the change each validator pass is given', () => {
     } as never);
     expect(prompt).toContain('You are the Implementation Validator');
     expect(prompt).not.toContain('Documentation Validator');
+  });
+});
+
+describe('pre-report gate: 07b', () => {
+  const CODE_SEVERITY =
+    'Critical/high block and go to the fix agent; medium/low are advisory; reserve critical/high for behaviour-breaking, data-loss or security impact, or a spec requirement the code does not meet.';
+  const DOCS_SEVERITY =
+    'Critical/high block and go to the fix agent; medium/low are advisory; reserve critical/high for a claim a reader would act on that this tree does not support, as the verification step says.';
+  const gateFor = (docsOnly: boolean) =>
+    preReportGate({
+      severity: docsOnly ? DOCS_SEVERITY : CODE_SEVERITY,
+      outOfScope:
+        'Route an observation outside the change to the markdown report, as the report-only fence says, never as an in-scope issue.',
+    });
+
+  const detected = (docsOnly: boolean) => ({
+    worktreePath: '/wt',
+    sandboxWorktreePath: '/ws',
+    spec: 'spec',
+    implementationFiles: {
+      files: [docsOnly ? 'README.md' : 'src/a.ts'],
+      total: 1,
+      truncated: false,
+    },
+    debtBlock: '',
+    honoredBlock: '',
+    browserTesting: false,
+    docsOnly,
+  });
+  it.each([
+    { docsOnly: false, pass: 'initial' },
+    { docsOnly: false, pass: 'revalidation' },
+    { docsOnly: true, pass: 'initial' },
+    { docsOnly: true, pass: 'revalidation' },
+  ])('gates $pass (docsOnly=$docsOnly) outside the validator protocol', ({ docsOnly, pass }) => {
+    const d = detected(docsOnly);
+    const prompt =
+      pass === 'initial'
+        ? phase4ValidateStep.llm!.buildPrompt!({ detected: d } as never)
+        : phase4ValidateStep.loop!.buildIterationPrompt!({
+            detected: d,
+            iteration: 2,
+            previousIterations: [],
+            formValues: {},
+          } as never);
+    expect(prompt).toContain(docsOnly ? DOCS_SEVERITY : CODE_SEVERITY);
+    expect(prompt).not.toContain(docsOnly ? CODE_SEVERITY : DOCS_SEVERITY);
+    expect(prompt).toContain(
+      'Route an observation outside the change to the markdown report, as the report-only fence says, never as an in-scope issue.',
+    );
+    expect(prompt.replace(/\s+/g, ' ')).toContain(
+      'list every issue; critical/high issues go to the fix agent.',
+    );
+    const PRE_REPORT_GATE = gateFor(docsOnly);
+    expect(prompt).toContain(PRE_REPORT_GATE);
+    expect(prompt).toContain('1. Cite the file and line you read.\n');
+    expect(prompt).not.toContain('the URL you tested');
+    const at = prompt.indexOf(PRE_REPORT_GATE);
+    expect(prompt.split(PRE_REPORT_GATE)).toHaveLength(2);
+    expect(at).toBeGreaterThan(prompt.indexOf('=== Your assignment'));
+    expect(at).toBeGreaterThan(prompt.indexOf('Then emit ONE JSON object'));
+    expect(prompt).not.toContain('[[HAIVE_AGENT_DEFINITION:');
+    expect(prompt).toContain(
+      'Report EVERY finding that passes this gate in full — never just counts.',
+    );
+  });
+
+  it('does not turn the fixer into a finding producer', () => {
+    const prompt = phase4ValidateStep.loop!.buildIterationPrompt!({
+      detected: detected(false),
+      iteration: 1,
+      previousIterations: [],
+      formValues: {},
+    } as never);
+    expect(prompt).not.toContain(gateFor(false));
   });
 });
