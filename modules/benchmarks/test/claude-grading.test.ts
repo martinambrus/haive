@@ -19,7 +19,12 @@ const trackedPath = resolve(
   fileURLToPath(new URL('../../../', import.meta.url)),
   'benchmarks/packs/php-reference-claude-v1',
 );
-const pack = await readPackDirectory(dirname(trackedPath), basename(trackedPath));
+// BENCHMARK_CLAUDE_PACK points the generic rules at the private holdout; the cases that name this
+// pack's own criteria, facts and hashes only run on the tracked pack.
+const override = process.env.BENCHMARK_CLAUDE_PACK;
+const own = override ? it.skip : it;
+const chosen = override ? resolve(override) : trackedPath;
+const pack = await readPackDirectory(dirname(chosen), basename(chosen));
 const key = readGradingKey(pack);
 const tests = document<Tests & { controls: { coverage: Record<string, ControlCase> } }>(
   pack,
@@ -91,7 +96,7 @@ describe('Claude-generated pack: grading data and readiness', () => {
     ]);
   });
 
-  it('records the fact count per unit and keeps every fact a single neutral assertion', () => {
+  own('records the fact count per unit and keeps every fact a single neutral assertion', () => {
     const counts = Object.fromEntries(
       UNITS.map((u) => [u, key.units[u]!.criteria.filter((c) => c.judged).length]),
     );
@@ -131,7 +136,7 @@ describe('Claude-generated pack: grading data and readiness', () => {
     }
   });
 
-  it('carries the shared rubric shape and the correction lineage', () => {
+  own('carries the shared rubric shape and the correction lineage', () => {
     const rubric = document<Record<string, unknown>>(pack, pack.manifest.key.rubric);
     expect(Object.keys(rubric).sort()).toEqual([
       'forbiddenOutcomes',
@@ -172,7 +177,7 @@ describe('Claude-generated pack: grading data and readiness', () => {
     }
   });
 
-  it('deducts an established penalty and ignores one the judge cannot establish', () => {
+  own('deducts an established penalty and ignores one the judge cannot establish', () => {
     const grade = gradeIdeal('triage-a');
     const hit = oracle(grade, [...positives('triage-a'), 'accepts-dst-cause']);
     expect(hit.score).toBe((100 * (8 - 3)) / 8);
@@ -192,7 +197,7 @@ describe('Claude-generated pack: adversarial controls', () => {
     }
   });
 
-  it('withholds a fact whose structural anchor is absent from the rationale', () => {
+  own('withholds a fact whose structural anchor is absent from the rationale', () => {
     const answer = {
       recommended: 'quick_bugfix',
       confidence: 'high',
@@ -212,54 +217,57 @@ describe('Claude-generated pack: adversarial controls', () => {
     expect(grade.score).toBeCloseTo(80, 10);
   });
 
-  it('keys the unkeyed defects as neutral extras: a true finding matches, a stray one does not', () => {
-    const extras = key.units['peer-review-c']!.extras!;
-    expect(extras.map((e) => e.path).sort()).toEqual(
-      [
-        'src/Console/BaseCommand.php',
-        'src/Console/RenewCommand.php',
-        'src/Renewal/RenewalService.php',
-        'src/Renewal/RenewalService.php',
-        'src/Repo/LoanRepository.php',
-        'src/Service/LoanService.php',
-        'src/Service/LoanService.php',
-      ].sort(),
-    );
-    const ideal = ideals['peer-review-c'] as { findings: unknown[] };
-    for (const extra of extras) {
-      const finding = {
-        severity: 'low',
-        path: extra.path,
-        lines: String(extra.startLine),
-        issue: extra.example,
-        snippet: extra.snippet,
-        fix: 'See the finding.',
-      };
-      const grade = gradeCandidate(key, 'peer-review-c', {
-        ...(ideal as object),
-        findings: [...ideal.findings, finding],
-      });
-      expect(grade.coverage!.neutralExtras, extra.example).toHaveLength(1);
-      expect(grade.unmatchedClaims, extra.example).toEqual([]);
-    }
-    const stray = gradeCandidate(key, 'peer-review-c', {
-      ...(ideal as object),
-      findings: [
-        ...ideal.findings,
-        {
+  own(
+    'keys the unkeyed defects as neutral extras: a true finding matches, a stray one does not',
+    () => {
+      const extras = key.units['peer-review-c']!.extras!;
+      expect(extras.map((e) => e.path).sort()).toEqual(
+        [
+          'src/Console/BaseCommand.php',
+          'src/Console/RenewCommand.php',
+          'src/Renewal/RenewalService.php',
+          'src/Renewal/RenewalService.php',
+          'src/Repo/LoanRepository.php',
+          'src/Service/LoanService.php',
+          'src/Service/LoanService.php',
+        ].sort(),
+      );
+      const ideal = ideals['peer-review-c'] as { findings: unknown[] };
+      for (const extra of extras) {
+        const finding = {
           severity: 'low',
-          path: 'src/Kernel.php',
-          lines: '1',
-          issue: 'A stray remark',
-          snippet: '<?php',
-          fix: 'None.',
-        },
-      ],
-    });
-    expect(stray.unmatchedClaims).toEqual(['A stray remark']);
-  });
+          path: extra.path,
+          lines: String(extra.startLine),
+          issue: extra.example,
+          snippet: extra.snippet,
+          fix: 'See the finding.',
+        };
+        const grade = gradeCandidate(key, 'peer-review-c', {
+          ...(ideal as object),
+          findings: [...ideal.findings, finding],
+        });
+        expect(grade.coverage!.neutralExtras, extra.example).toHaveLength(1);
+        expect(grade.unmatchedClaims, extra.example).toEqual([]);
+      }
+      const stray = gradeCandidate(key, 'peer-review-c', {
+        ...(ideal as object),
+        findings: [
+          ...ideal.findings,
+          {
+            severity: 'low',
+            path: 'src/Kernel.php',
+            lines: '1',
+            issue: 'A stray remark',
+            snippet: '<?php',
+            fix: 'None.',
+          },
+        ],
+      });
+      expect(stray.unmatchedClaims).toEqual(['A stray remark']);
+    },
+  );
 
-  it('keeps hard-miss implementation credit to what the mutation earns', () => {
+  own('keeps hard-miss implementation credit to what the mutation earns', () => {
     for (const [unit, covered, gated] of [
       ['implement-a', ['repo-instruction'], ['bug-repro', 'dead-live', 'false-cause']],
       [
@@ -292,7 +300,9 @@ describe('Claude-generated pack: adversarial controls', () => {
     expect(refused.status).toBe('invalid_output');
     expect(refused.score).toBe(0);
     const created = copy(base.result) as NonNullable<Result> & { actualFiles: string[] };
-    created.actualFiles = [...created.actualFiles, 'CHANGES.ack'];
+    const forbidden = (key.units['implement-a'] as { forbiddenPaths?: string[] })
+      .forbiddenPaths![0]!;
+    created.actualFiles = [...created.actualFiles, forbidden];
     expect(gradeCandidate(key, 'implement-a', base.answer, created).status).toBe('invalid_output');
     const bare = copy(base.result) as NonNullable<Result> & { changedFiles?: unknown };
     delete bare.changedFiles;
