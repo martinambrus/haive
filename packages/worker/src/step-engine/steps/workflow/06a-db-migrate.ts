@@ -1,12 +1,11 @@
 import { beginApplyEffect, finishApplyEffect } from '../../apply-receipt.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
-import { resolveDdevWorkspace } from './_task-meta.js';
+import { hasDdevConfig, resolveDdevWorkspace } from './_task-meta.js';
 import { ddevExec, ddevSnapshot, ddevMigratedSnapshotName } from '../../../sandbox/ddev-runner.js';
 import { ensureDdevWithProgress, withDdevProgress } from './_app-runtime.js';
 
@@ -128,7 +127,7 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
 
   async shouldRun(ctx: StepContext): Promise<boolean> {
     const ws = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
-    return ws ? hasWorkspaceEntry(ws.workspace, '.ddev/config.yaml') : false;
+    return hasDdevConfig(ws);
   },
 
   async detect(ctx: StepContext): Promise<MigrateDetect> {

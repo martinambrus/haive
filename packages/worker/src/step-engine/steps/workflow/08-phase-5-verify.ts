@@ -23,7 +23,7 @@ import {
 import { recordLedgerEntry } from '../../task-ledger.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hasWorkspaceEntry } from '../../workspace-probe.js';
-import { loadDeclaredVerifyCommands, resolveDdevWorkspace } from './_task-meta.js';
+import { hasDdevConfig, loadDeclaredVerifyCommands, resolveDdevWorkspace } from './_task-meta.js';
 import {
   DDEV_PROJECT_MOUNT,
   ddevExec,
@@ -991,7 +991,7 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
     let workspace = worktreeOutput?.worktreePath ?? ctx.workspacePath;
     let ddevMode = false;
     const ws = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
-    if (ws && (await hasWorkspaceEntry(ws.workspace, '.ddev/config.yaml'))) {
+    if (ws && (await hasDdevConfig(ws))) {
       ddevMode = true;
       workspace = ws.workspace;
     }
