@@ -81,13 +81,12 @@ const unitSchema = z.strictObject({
   kind: z.enum(['triage', 'plan', 'review', 'implementation']),
   criteria: z.array(criterionSchema).min(3).max(128),
   forbiddenPaths: z.array(pathSchema).optional(),
-  forbiddenTargets: z.array(text).optional(),
+  forbiddenEffects: z.array(z.strictObject({ alternatives })).optional(),
   route: text.optional(),
   codePaths: z.array(pathSchema).optional(),
   plan: z
     .strictObject({
       parentRef: text,
-      parentVersion: z.number().int().positive(),
       existing: z.record(text, z.number().int().positive()),
       dependencies: z.array(
         z.strictObject({ fromPaths: z.array(pathSchema), toPaths: z.array(pathSchema) }),

@@ -274,7 +274,7 @@ compares that object branch to the real parser. Raw/fenced text extraction stays
 runner. Plan grading uses the real shared schema and pure expansion checks for parents,
 existing-node versions, breadth/depth, cycles, taskability, code paths and keyed dependency
 relations. `parsePlanPatch` is worker-only; `applyPlanPatch` is shared but requires SQL.
-S5b must exercise both against disposable versioned state. These checks do not claim
+S5b must exercise both against disposable versioned state. The key has no separate `parentVersion`: the applier versions a node being updated or deleted, not the parent of a new child. Capture its version in `plan.existing` when an update can target it. Pure checks use shared reference normalization, the default component kind and ordered link/unlink/delete operations; existing ancestry, existing edges and concurrent writes still require the disposable SQL check. These checks do not claim
 transactional applier acceptance or superiority of one decomposition.
 
 Peer review requires substantive findings, grounded path/line/snippet, severity, verdict,

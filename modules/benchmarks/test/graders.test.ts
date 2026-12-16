@@ -47,7 +47,7 @@ describe('readiness and deterministic lineage', () => {
       expect(ideal(unit).graderVersion).toBe(GRADER_VERSION);
       expect(ideal(unit).coverage?.keyHash).toBe(pack.manifest.keyHash);
       expect(ideal(unit).coverage?.previousKeyHash).toBe(
-        '00f46a0f68ec2ccbdfd4d6b267427715a106e4294dc04ec124d81e85e2b78eb2',
+        'a50a1958c69eba0fc59de8fc81166a36a6f80fca503e75e5cc33bd65c20f2fd6',
       );
     }
 
