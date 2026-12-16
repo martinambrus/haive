@@ -136,6 +136,30 @@ describe('edit limits', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(net.patch).not.toHaveBeenCalled();
   });
+  it('resets the dialog when budget figures become unavailable', () => {
+    const props = { taskId: 't1', status: 'running', onSaved: vi.fn() };
+    const view = render(<TaskBudgetPanel {...props} budget={budget()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit limits' }));
+    view.rerender(<TaskBudgetPanel {...props} budget={null} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    view.rerender(<TaskBudgetPanel {...props} budget={budget()} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(net.patch).not.toHaveBeenCalled();
+  });
+  it.each(['completed', 'cancelled', 'failed'])(
+    'resets the dialog when task becomes %s',
+    (status) => {
+      const props = { taskId: 't1', budget: budget(), onSaved: vi.fn() };
+      const view = render(<TaskBudgetPanel {...props} status="running" />);
+      fireEvent.click(screen.getByRole('button', { name: 'Edit limits' }));
+      view.rerender(<TaskBudgetPanel {...props} status={status} />);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Edit limits' })).toBeNull();
+      view.rerender(<TaskBudgetPanel {...props} status="running" />);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(net.patch).not.toHaveBeenCalled();
+    },
+  );
   it('keeps API failures inline and preserves the edit', async () => {
     net.patch.mockRejectedValue(new Error('Save refused'));
     panel(budget());

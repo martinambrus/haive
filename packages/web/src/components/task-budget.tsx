@@ -150,6 +150,10 @@ export function TaskBudgetPanel({
   const [draft, setDraft] = useState<BudgetDraft>({ tokenLimit: '', costLimitUsd: '' });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const editable = !!budget && !deadAt && !['completed', 'cancelled', 'failed'].includes(status);
+  useEffect(() => {
+    if (!editable) setOpen(false);
+  }, [editable]);
   const held = isBudgetHeld({ status, budgetParkedAt, deadAt });
   if (!budget) return held ? <BudgetHoldBanner /> : null;
   const enabled = budget.tokenLimit !== null || budget.costLimitUsd !== null;
@@ -172,17 +176,19 @@ export function TaskBudgetPanel({
     <section aria-label="Task budget" className="rounded-md border border-neutral-800 px-4 py-3">
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-sm font-medium text-neutral-200">Task budget</h2>
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={() => {
-            setDraft(budgetDraft(budget));
-            setError(null);
-            setOpen(true);
-          }}
-        >
-          Edit limits
-        </Button>
+        {editable && (
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              setDraft(budgetDraft(budget));
+              setError(null);
+              setOpen(true);
+            }}
+          >
+            Edit limits
+          </Button>
+        )}
       </div>
       {enabled && (
         <div className="mt-2 flex flex-col gap-2">
@@ -219,7 +225,7 @@ export function TaskBudgetPanel({
         </div>
       )}
       {held && <BudgetHoldBanner />}
-      <Dialog open={open} onOpenChange={setOpen} aria-label="Edit task budget">
+      <Dialog open={open && editable} onOpenChange={setOpen} aria-label="Edit task budget">
         <DialogContent>
           <DialogTitle>Edit task budget</DialogTitle>
           <form onSubmit={save} className="mt-4 flex flex-col gap-4">
