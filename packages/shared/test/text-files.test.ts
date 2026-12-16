@@ -9,9 +9,16 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const BINARY_EXTENSIONS = new Set(['.ico', '.png']);
 
 function nulOffenders(root: string): string[] {
-  const listing = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' });
+  // The default 1 MiB output buffer would fail with ENOBUFS once the tracked tree grows.
+  const maxBuffer = 64 * 1024 * 1024;
+  const listing = execFileSync('git', ['ls-files', '-z'], {
+    cwd: root,
+    encoding: 'utf8',
+    maxBuffer,
+  });
   const attributes = execFileSync('git', ['check-attr', '-z', '--stdin', 'text'], {
     cwd: root,
+    maxBuffer,
     input: listing,
     encoding: 'utf8',
   }).split('\0');
