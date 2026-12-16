@@ -1,6 +1,6 @@
 # ECC lessons for Haive
 
-> **P0a measured; P0b PR1/PR2 and P0d/P0e implemented, live rollout pending** 2026-12-16. Other phases remain findings
+> **P0a measured; P0b PR1/PR2 and P0d/P0e implemented, live rollout pending; P1 item 1 implemented, measurement pending** 2026-12-16. Other phase items remain findings
 > and proposals; this implementation does not approve or file them on the board. The source is github.com/affaan-m/ECC (MIT, v2.2.3, 2026-10-01), a Claude Code plugin pack
 > with 72 agents, 328 skills, hooks and a Rust control-plane alpha (`ecc2/`). Every Haive claim was
 > read on `main` `5ecf3ec0b` on 2026-11-27. Line numbers are hints and drift, so resolve each reference by its symbol.
@@ -272,15 +272,19 @@ Cleanup is recorded in `cleanup.json`, `containers-after.txt` and `images-after.
 ### F2. The 08c refuter dedupe keys on wording, not on the code
 
 `collectRefutable` (`08c-code-review.ts`) merges the peer, security and lens findings into one
-refuter dispatch per bug, keyed by `dispatchKey(path, issue)` = `findingFingerprint('', path, issue)`.
-That fingerprint hashes the normalised issue TEXT. `review-findings.md` measured the same
-fingerprint matching across rounds 5 times in 9,750 findings (0.05%), because two descriptions of
+refuter dispatch per bug. At this measurement it was keyed by
+`dispatchKey(path, issue)` = `findingFingerprint('', path, issue)`, hashing the normalised issue TEXT.
+P1.1 now keys on the whitespace-normalised snippet and path, falling back to that issue key for
+absent/short snippets and credential findings; see [Review findings](../architecture/review-findings.md).
+`review-findings.md` measured the same fingerprint matching across rounds 5 times in 9,750 findings (0.05%), because two descriptions of
 one defect are different sentences.
 
-*Inferred*: two reviewers in the same round who describe one bug in different words also miss each
-other. That spends two refuter panels of three lenses each (`REFUTE_LENSES`) on one bug and fills
-`MAX_REFUTERS = 10` sooner. Every reviewer schema already requires `snippet` (the
-peer, security and lens schemas in 08c), but the key ignores it.
+*Inferred at measurement*: two reviewers in the same round who describe one bug in different words
+also missed each other. That spent two refuter panels of three lenses each (`REFUTE_LENSES`) on one
+bug and filled `MAX_REFUTERS = 10` sooner. The reviewer prompts ask for `snippet`, while the peer,
+security and lens zod schemas in 08c make it optional. P1 item 1 now uses distinctive snippets for
+dispatch identity, with the issue fallback above. A merged panel sees every distinct issue and may
+refute only if every listed claim is wrong; its live before/after panel-count measure is pending.
 
 ### F3. Nobody independently reviews the diff's tests
 
@@ -557,12 +561,14 @@ binary attributes, effective secret-path policy and scratch-index cleanup.
 
 ### P1. Review precision (one PR per item)
 
-1. **Dedupe on the snippet (F2).** `dispatchKey` keys on path plus the whitespace-normalised
-   `snippet` and falls back to `issue` when the snippet is absent or too short to be distinctive.
+1. **Dedupe on the snippet (F2).** Implemented 2026-12-16; live measurement pending. `dispatchKey` keys on path plus the whitespace-normalised
+   `snippet` and falls back to `issue` when the snippet is absent, shorter than 16 non-whitespace
+   characters, or belongs to a credential finding.
    The key is a hash and never enters a prompt (a snippet may be a credential, see 08c's security
    schema note). The per-reviewer `findingFingerprint` in `review_findings` is unchanged.
-   **Control:** two findings with different wording and the same snippet dispatch one panel.
-   **Measure:** refuter dispatches per review pass, from stored rows, before and after.
+   **Control:** two findings with different wording and the same snippet dispatch one panel, which
+   lists every distinct claim and refutes only if all are wrong.
+   **Measure (pending):** refuter panels per refuting pass, from stored rows, before and after.
 2. **Test-quality lens (F3).** Add a level-gated entry to `REVIEW_LENSES`. It maps each changed
    behaviour to an asserting test, and flags:
    - no-throw-only assertions;

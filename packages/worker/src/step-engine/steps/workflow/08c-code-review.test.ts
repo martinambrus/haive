@@ -2,6 +2,7 @@ vi.mock('./_check-tamper-store.js', () => ({ loadTamperHistory: vi.fn(async () =
 import { loadTamperHistory } from './_check-tamper-store.js';
 import { CODE_REVIEW_OUTPUT_CONTRACT, safeParseStepOutput } from '@haive/shared/step-outputs';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -45,10 +46,11 @@ import {
   refuterTitle,
   codeReviewStep,
   buildRefutePrompt,
+  REFUTE_LENSES,
 } from './08c-code-review.js';
 import { ALL_REVIEW_DIMENSION_IDS } from '@haive/shared/review';
 import { buildRecurringNote } from './08c-code-review.js';
-import { recurrenceKey } from './_review-findings.js';
+import { findingFingerprint, recurrenceKey } from './_review-findings.js';
 import { isOutOfScope } from '../_scope-fence.js';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../_untrusted-repo.js';
 import { MiningRetryError, MiningWaveError } from '../../step-definition.js';
@@ -954,6 +956,309 @@ describe('collectRefutable', () => {
   });
 });
 
+describe('snippet dispatch identity', () => {
+  const bug = { severity: 'high' as const, path: 'src/query.ts', issue: 'Unchecked query' };
+  const snippet = 'return database.query(input);';
+  const peerId = (issue: string, snippet?: string, path = bug.path) =>
+    collectRefutable({ findings: [{ ...bug, issue, snippet, path }] }, { findings: [] }, [])[0]!
+      .agentId;
+
+  it('merges different wording and whitespace into one panel with both durable fingerprints', () => {
+    const otherIssue = 'User input reaches the database';
+    const rows = collectRefutable(
+      { findings: [{ ...bug, snippet }] },
+      {
+        findings: [
+          {
+            ...bug,
+            path: ' SRC/QUERY.TS ',
+            issue: otherIssue,
+            snippet: '  return\n  database.query(input);  ',
+          },
+        ],
+      },
+      [],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.fingerprints).toEqual([
+      findingFingerprint('peer-reviewer', bug.path, bug.issue),
+      findingFingerprint('security-code-reviewer', bug.path, otherIssue),
+    ]);
+    expect(rows[0]!.agentId).toBe(peerId(otherIssue, snippet));
+    // The dispatch evidence and its hash are never prompt or title material.
+    const prompt = buildRefutePrompt({ spec: 'Generated spec' } as never, rows[0]!, null);
+    const title = refuterTitle(rows[0]!, 0, 1);
+    expect(prompt).not.toContain(snippet);
+    expect(title).not.toContain(snippet);
+    expect(prompt).not.toContain(rows[0]!.agentId.slice('refute-'.length));
+    expect(title).not.toContain(rows[0]!.agentId.slice('refute-'.length));
+  });
+
+  it('shows every distinct merged claim with its severity, location and proposed fix', () => {
+    const rows = collectRefutable(
+      { findings: [{ ...bug, snippet, lines: '10', fix: 'Handle query failure' }] },
+      {
+        findings: [
+          {
+            ...bug,
+            snippet,
+            severity: 'critical',
+            line: 80,
+            issue: 'Input reaches the database',
+            fix: 'Bind query parameters',
+          },
+        ],
+      },
+      [],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.claims).toEqual([
+      {
+        reviewerId: 'peer-reviewer',
+        severity: 'high',
+        path: bug.path,
+        lines: '10',
+        locations: [{ path: bug.path, lines: '10' }],
+        issue: bug.issue,
+        fix: 'Handle query failure',
+      },
+      {
+        reviewerId: 'security-code-reviewer',
+        severity: 'critical',
+        path: bug.path,
+        lines: '80',
+        locations: [{ path: bug.path, lines: '80' }],
+        issue: 'Input reaches the database',
+        fix: 'Bind query parameters',
+      },
+    ]);
+    const prompt = buildRefutePrompt({ spec: 'Generated spec' } as never, rows[0]!, null);
+    expect(prompt).toContain('Findings (severity critical):');
+    expect(prompt).toContain('1. Finding (from peer-reviewer, severity high):');
+    expect(prompt).toContain('2. Finding (from security-code-reviewer, severity critical):');
+    for (const text of [
+      bug.issue,
+      'Input reaches the database',
+      'src/query.ts:10',
+      'src/query.ts:80',
+      'Handle query failure',
+      'Bind query parameters',
+    ]) {
+      expect(prompt).toContain(text);
+    }
+    expect(prompt).toContain(
+      'refuted: true only if EVERY listed claim is not a real defect; if any one stands, answer refuted: false',
+    );
+    expect(prompt).not.toContain(snippet);
+    expect(refuterTitle(rows[0]!, 0, 1)).toContain('critical');
+    expect(refuterTitle(rows[0]!, 0, 1)).toContain('(+1 more)');
+  });
+
+  it('lists identical wording from two reviewers once and keeps its worst severity', () => {
+    const rows = collectRefutable(
+      { findings: [{ ...bug, snippet, lines: '10', fix: 'Handle query failure' }] },
+      {
+        findings: [{ ...bug, snippet, severity: 'critical', line: 10, issue: 'UNCHECKED   QUERY' }],
+      },
+      [],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.fingerprints).toHaveLength(2);
+    expect(rows[0]!.claims).toEqual([
+      {
+        reviewerId: 'peer-reviewer',
+        severity: 'critical',
+        path: bug.path,
+        lines: '10',
+        locations: [{ path: bug.path, lines: '10' }],
+        issue: bug.issue,
+        fix: 'Handle query failure',
+      },
+    ]);
+    const prompt = buildRefutePrompt({ spec: 'Generated spec' } as never, rows[0]!, null);
+    expect(prompt.match(/issue: Unchecked query/g)).toHaveLength(1);
+    expect(prompt).not.toContain('listed claim');
+  });
+
+  it('shows both locations when the same snippet is copied within one file', () => {
+    const rows = collectRefutable(
+      {
+        findings: [
+          { ...bug, snippet, lines: '10', issue: 'Unchecked query in getUser' },
+          { ...bug, snippet, lines: '80', issue: 'Unchecked query in deleteUser' },
+        ],
+      },
+      { findings: [] },
+      [],
+    );
+    expect(rows).toHaveLength(1);
+    const prompt = buildRefutePrompt({ spec: 'Generated spec' } as never, rows[0]!, null);
+    expect(prompt).toContain('src/query.ts:10');
+    expect(prompt).toContain('src/query.ts:80');
+    expect(prompt).toContain('Unchecked query in getUser');
+    expect(prompt).toContain('Unchecked query in deleteUser');
+  });
+
+  it.each([
+    ['identical wording', 'Unchecked query', 'Unchecked query'],
+    ['digits-only wording', 'Unchecked query at line 10', 'Unchecked query at line 80'],
+  ])('lists every location of one claim with %s', (_label, firstIssue, secondIssue) => {
+    const peer = {
+      findings: [
+        { ...bug, snippet, lines: '10', issue: firstIssue },
+        { ...bug, snippet, lines: '80', issue: secondIssue },
+        { ...bug, snippet, lines: '10', issue: firstIssue },
+      ],
+    };
+    const security = { findings: [{ ...bug, snippet, line: 80, issue: secondIssue }] };
+    const rows = collectRefutable(peer, security, []);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.claims).toHaveLength(1);
+    for (const lens of [null, ...REFUTE_LENSES]) {
+      const prompt = buildRefutePrompt({ spec: 'Generated spec' } as never, rows[0]!, lens);
+      expect(prompt).toContain('  location: src/query.ts:10, src/query.ts:80');
+      expect(prompt.match(/src\/query\.ts:10/g)).toHaveLength(1);
+      expect(prompt.match(/src\/query\.ts:80/g)).toHaveLength(1);
+    }
+    expect(rows[0]!.claims[0]!.locations).toEqual([
+      { path: bug.path, lines: '10' },
+      { path: bug.path, lines: '80' },
+    ]);
+    expect(collectRefutable(peer, security, [])).toEqual(rows);
+  });
+
+  it('keeps single-location prompt bytes equal to origin/main for every lens', () => {
+    const row = collectRefutable(
+      { findings: [{ ...bug, snippet, lines: '10', fix: 'Handle query failure' }] },
+      { findings: [] },
+      [],
+    )[0]!;
+    // Golden SHA-256 values measured from origin/main's buildRefutePrompt with this input.
+    const hashes = [null, ...REFUTE_LENSES].map((lens) =>
+      createHash('sha256')
+        .update(buildRefutePrompt({ spec: 'Generated spec' } as never, row, lens))
+        .digest('hex'),
+    );
+    expect(hashes).toEqual([
+      '26e80871ed2ac9e54d1abf0511f62053f8f8ba797bd32103c7a31cfff4d96d5d',
+      'e0f7d0d79cc25aa368cd8e5570623937951b28a1efd6ace66a3930d7b52aae88',
+      'bf9dab4aa6b994b5e732924247e9a8e7bb0760155d2923ce5c2955a6c946a3d6',
+      '8833dfec1d000c46ae4e699deb69a52caaf9dc02d5f4ed4dfa9ee8d6ae23287c',
+    ]);
+  });
+
+  it('preserves first-seen location order within each of several claims', () => {
+    const rows = collectRefutable(
+      {
+        findings: [
+          { ...bug, snippet, lines: '10' },
+          { ...bug, snippet, lines: '50', issue: 'Input reaches the database' },
+          { ...bug, snippet, lines: '80' },
+          { ...bug, snippet, lines: '5', issue: 'Input reaches the database' },
+          { ...bug, snippet, lines: '10' },
+        ],
+      },
+      { findings: [] },
+      [],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.claims).toHaveLength(2);
+    for (const lens of [null, ...REFUTE_LENSES]) {
+      const prompt = buildRefutePrompt({ spec: 'Generated spec' } as never, rows[0]!, lens);
+      expect(prompt).toContain('  location: src/query.ts:10, src/query.ts:80');
+      expect(prompt).toContain('  location: src/query.ts:50, src/query.ts:5');
+    }
+  });
+
+  it.each([
+    ['different code', 'return database.execute(input);'],
+    ['case', 'return Database.query(input);'],
+    ['digits', 'return database.query(input2);'],
+    ['embedded ids', 'return database.query("00000000-0000-4000-8000-000000000001");'],
+  ])('keeps the same wording with distinct snippets apart: %s', (_label, other) => {
+    const rows = collectRefutable(
+      {
+        findings: [
+          { ...bug, snippet },
+          { ...bug, snippet: other },
+        ],
+      },
+      { findings: [] },
+      [],
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.agentId).not.toBe(rows[1]!.agentId);
+  });
+
+  it('preserves embedded ids in snippet identity', () => {
+    const first = 'return lookup("00000000-0000-4000-8000-000000000001");';
+    const second = 'return lookup("00000000-0000-4000-8000-000000000002");';
+    expect(peerId(bug.issue, first)).not.toBe(peerId(bug.issue, second));
+  });
+
+  it('keeps the path in the snippet identity', () => {
+    expect(peerId(bug.issue, snippet)).not.toBe(peerId(bug.issue, snippet, 'src/other.ts'));
+  });
+
+  it.each([undefined, '', 'abcdefghijkl mno', ' \n\t '])(
+    'falls back to issue identity for an absent or short snippet: %j',
+    (short) => {
+      expect(peerId(bug.issue, short)).toBe(peerId(bug.issue));
+      expect(peerId('Different diagnosis', short)).not.toBe(peerId(bug.issue));
+    },
+  );
+
+  it('uses snippets at sixteen non-whitespace characters', () => {
+    const boundary = 'abcdefgh ijklmnop';
+    expect(peerId(bug.issue, boundary)).not.toBe(peerId(bug.issue));
+    expect(peerId('Different diagnosis', boundary)).toBe(peerId(bug.issue, boundary));
+  });
+
+  it.each([
+    { kind: 'absent', snippet: undefined },
+    { kind: 'short', snippet: 'return null;' },
+    { kind: 'snippet', snippet },
+    { kind: 'credential', snippet, cwe: 'CWE-798' },
+  ])('keeps new $kind panel ids outside the legacy domain', ({ snippet, cwe }) => {
+    const issue = 'generated query evidence';
+    const finding = { ...bug, issue, snippet, cwe };
+    const rows = cwe
+      ? collectRefutable({ findings: [] }, { findings: [finding] }, [])
+      : collectRefutable({ findings: [finding] }, { findings: [] }, []);
+    const legacy = `refute-${findingFingerprint('', bug.path, issue).slice(0, 16)}`;
+    expect(rows[0]!.agentId).not.toBe(legacy);
+    if (!snippet || cwe || snippet.replace(/\s/g, '').length < 16) {
+      // Even equal normalized prose/code must not merge fallback and snippet panels.
+      expect(rows[0]!.agentId).not.toBe(peerId(issue, issue));
+    }
+  });
+
+  it.each(['CWE-798', 'CWE-259', 'cwe_321', 'CWE-312'])(
+    'never derives a credential panel id from the snippet: %s',
+    (cwe) => {
+      const id = (snippet?: string) =>
+        collectRefutable({ findings: [] }, { findings: [{ ...bug, cwe, snippet }] }, [])[0]!
+          .agentId;
+      expect(id(snippet)).toBe(id());
+      expect(id('generated credential evidence changed')).toBe(id());
+    },
+  );
+
+  it('uses the same credential rule for a credential-only reviewer', () => {
+    const id = (snippet?: string) =>
+      collectRefutable({ findings: [] }, { findings: [] }, [
+        {
+          id: 'secret-sweeper',
+          title: 'Generated lens',
+          verdict: 'DISCUSS',
+          findings: [{ ...bug, snippet }],
+        },
+      ])[0]!.agentId;
+    expect(id(snippet)).toBe(id());
+    expect(id('different generated credential evidence')).toBe(id());
+  });
+});
+
 describe('scope fence', () => {
   /** A security finding as the reviewer emits it, minus the scope flag. */
   const legacy = {
@@ -1186,6 +1491,189 @@ describe('codeReviewStep refutation pass', () => {
 
   /** apply() with no wave dispatched yet — the first pass, which may throw. */
   const firstPass = (results: AgentMiningResult[]) => runReview(results, true, false);
+
+  const snippetBug = {
+    severity: 'high' as const,
+    path: 'src/query.ts',
+    issue: 'Unchecked query',
+    snippet: 'return database.query(input);',
+  };
+  const legacyId = (issue: string) =>
+    `refute-${findingFingerprint('', snippetBug.path, issue).slice(0, 16)}`;
+  const snippetReviews = (second = false) => [
+    mining('peer-reviewer', JSON.stringify({ verdict: 'REQUEST_CHANGES', findings: [snippetBug] })),
+    mining(
+      'security-code-reviewer',
+      JSON.stringify({
+        verdict: second ? 'VULNERABLE' : 'SECURE',
+        findings: second ? [{ ...snippetBug, issue: 'Input reaches the database' }] : [],
+      }),
+    ),
+  ];
+
+  it('dispatches one snippet panel and reads its results on the next apply', async () => {
+    const err = await firstPass(snippetReviews(true)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(MiningWaveError);
+    const dispatches = (err as MiningWaveError).dispatches;
+    expect(dispatches).toHaveLength(3);
+    for (const dispatch of dispatches) {
+      expect(dispatch.prompt).toContain(snippetBug.issue);
+      expect(dispatch.prompt).toContain('Input reaches the database');
+      expect(dispatch.prompt).toContain('refuted: true only if EVERY listed claim');
+    }
+    const out = await firstPass([
+      ...snippetReviews(true),
+      ...dispatches.map((d) =>
+        mining(d.agentId, JSON.stringify({ refuted: true, evidence: 'src/query.ts:4' })),
+      ),
+    ]);
+    expect(out.refutedCount).toBe(2);
+    expect(out.blocking).toBe(false);
+  });
+
+  it('keeps all merged claims when one panel voter says any claim stands', async () => {
+    const err = await firstPass(snippetReviews(true)).catch((e: unknown) => e);
+    const dispatches = (err as MiningWaveError).dispatches;
+    expect(dispatches).toHaveLength(3);
+    const out = await firstPass([
+      ...snippetReviews(true),
+      ...dispatches.map((d, i) =>
+        mining(
+          d.agentId,
+          JSON.stringify({
+            refuted: i !== 0,
+            reason: i === 0 ? 'Input reaches the database still stands' : 'All claims disproved',
+            evidence: 'src/query.ts:4',
+          }),
+        ),
+      ),
+    ]);
+    expect(out.refutedCount).toBe(0);
+    expect(out.peer.findings[0]!.refuted).not.toBe(true);
+    expect(out.security.findings[0]!.refuted).not.toBe(true);
+    expect(out.security.verdict).toBe('VULNERABLE');
+    expect(out.blocking).toBe(true);
+  });
+
+  it('dismisses only the refuted snippet when issue fingerprints are identical', async () => {
+    const findings = [snippetBug, { ...snippetBug, snippet: 'return database.execute(input);' }];
+    const rows = collectRefutable({ findings }, { findings: [] }, []);
+    expect(rows).toHaveLength(2);
+    const out = await firstPass([
+      mining('peer-reviewer', JSON.stringify({ verdict: 'REQUEST_CHANGES', findings })),
+      ...unanimous(rows[0]!.agentId),
+    ]);
+    expect(out.refutedCount).toBe(1);
+    expect(out.peer.findings.map((f) => !!f.refuted)).toEqual([true, false]);
+    expect(out.blocking).toBe(true);
+  });
+
+  it('reads legacy issue panels after a deploy without dispatching a second wave', async () => {
+    const out = await firstPass([
+      ...snippetReviews(true),
+      ...unanimous(legacyId(snippetBug.issue)),
+      ...unanimous(legacyId('Input reaches the database')),
+    ]);
+    expect(out.refutedCount).toBe(2);
+    expect(out.blocking).toBe(false);
+  });
+
+  it.each([undefined, 'return null;'])(
+    'keeps overflow standing when a new fallback panel refutes the same issue: %j',
+    async (snippet) => {
+      const findings = [
+        { ...snippetBug, snippet, lines: '4' },
+        ...Array.from({ length: 9 }, (_, i) => ({
+          severity: 'high' as const,
+          path: `filler-${i}.ts`,
+          issue: 'Other generated finding',
+        })),
+        { ...snippetBug, lines: '80' },
+      ];
+      const reviews = [
+        mining('peer-reviewer', JSON.stringify({ verdict: 'REQUEST_CHANGES', findings })),
+      ];
+      const err = await firstPass(reviews).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(MiningWaveError);
+      const dispatches = (err as MiningWaveError).dispatches;
+      const rows = collectRefutable({ findings }, { findings: [] }, []);
+      expect(dispatches).toHaveLength(30);
+      expect(dispatches.map((d) => d.agentId)).toEqual(
+        rows.slice(0, -1).flatMap((row) => panelIds(row.agentId)),
+      );
+      const out = await firstPass([...reviews, ...unanimous(rows[0]!.agentId)]);
+      expect(out.refutedCount).toBe(1);
+      expect(out.peer.findings.map((f) => !!f.refuted)).toEqual([
+        true,
+        ...Array.from({ length: 10 }, () => false),
+      ]);
+      expect(out.blocking).toBe(true);
+    },
+  );
+
+  it('reads an old issue panel shared by fallback and snippet findings', async () => {
+    const findings = [
+      { ...snippetBug, snippet: undefined, lines: '4' },
+      { ...snippetBug, lines: '80' },
+    ];
+    const out = await firstPass([
+      mining('peer-reviewer', JSON.stringify({ verdict: 'REQUEST_CHANGES', findings })),
+      ...unanimous(legacyId(snippetBug.issue)),
+    ]);
+    expect(out.refutedCount).toBe(2);
+    expect(out.peer.findings.every((f) => f.refuted)).toBe(true);
+    expect(out.blocking).toBe(false);
+  });
+
+  it('leaves findings standing on rollback when results contain only new panel ids', async () => {
+    const findings = [{ ...snippetBug, snippet: undefined }, snippetBug];
+    const err = await firstPass([
+      mining('peer-reviewer', JSON.stringify({ verdict: 'REQUEST_CHANGES', findings })),
+    ]).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(MiningWaveError);
+    const results = (err as MiningWaveError).dispatches.map((d) =>
+      mining(d.agentId, JSON.stringify({ refuted: true, evidence: 'src/query.ts:4' })),
+    );
+    expect(results).toHaveLength(6);
+    // The old reader rebuilds only issue ids; none of this new wave can satisfy it.
+    const legacyDismissed = findings.filter((f) =>
+      panelIds(legacyId(f.issue)).every((id) =>
+        isRefuted(results.find((r) => r.agentId === id)?.rawOutput),
+      ),
+    );
+    expect(legacyDismissed).toEqual([]);
+  });
+
+  it.each(['missing', 'disagrees'])(
+    'keeps a merged finding when a legacy panel %s',
+    async (state) => {
+      const out = await firstPass([
+        ...snippetReviews(true),
+        ...unanimous(legacyId(snippetBug.issue)),
+        ...(state === 'disagrees'
+          ? [
+              mining(
+                `${legacyId('Input reaches the database')}-reach`,
+                JSON.stringify({ refuted: false }),
+              ),
+            ]
+          : []),
+      ]);
+      expect(out.refutedCount).toBe(0);
+      expect(out.blocking).toBe(true);
+    },
+  );
+
+  it('does not replace a failed new panel with a successful legacy panel', async () => {
+    const id = collectRefutable({ findings: [snippetBug] }, { findings: [] }, [])[0]!.agentId;
+    const out = await firstPass([
+      ...snippetReviews(),
+      ...unanimous(legacyId(snippetBug.issue)),
+      mining(`${id}-reach`, JSON.stringify({ refuted: false })),
+    ]);
+    expect(out.refutedCount).toBe(0);
+    expect(out.blocking).toBe(true);
+  });
 
   it('seats each refuter by its LENS, not by the per-finding agent id', async () => {
     // The agent id here is derived from the finding, so it is unbounded and cannot be a

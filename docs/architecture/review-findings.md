@@ -29,6 +29,37 @@ The key is `(reviewerId, normalised path)` — deliberately NOT `fingerprint`. M
 
 `fingerprint` is `sha256(reviewerId, path, normalised issue)` — line numbers and ids stripped, path KEPT, since the same defect in two files is two findings. Rows are written PRE-merge, one per adversary that reported a finding, while every later step sees only the survivor of 08d's location merge and has no reviewer id to rebuild a key from. That is why 08d attaches the collapsed set to each surviving finding as `fingerprints[]` (same shape and reason as 08c's `RefutableFinding.fingerprints`), on the OUTPUT copy only so the merge's own objects and `raw` stay untouched.
 
+08c's reviewer-agnostic refuter `dispatchKey` is separate from durable identity. It
+hashes the normalised path and a whitespace-collapsed, trimmed snippet, preserving
+code case, numbers and ids. A snippet shorter than 16 non-whitespace characters, an
+absent snippet, or a credential finding uses issue identity in the internal
+`refuter-fallback` reviewer namespace instead. That dispatch domain is separate from
+both snippet keys and legacy empty-reviewer issue keys; durable reviewer identities
+stay unchanged.
+Credential classification shares `isCredentialFinding` with durable raw redaction:
+credential CWEs (`isCredentialCwe`) and credential reviewers (`CREDENTIAL_REVIEWERS`)
+use the issue fallback. A peer or lens finding with no CWE is keyed on its snippet
+when that snippet meets the length threshold; classification does not inspect its text.
+The dispatch key never enters prompts, logs, events or titles; only its hash prefix
+addresses the agent. A snippet panel lists every merged distinct claim, deduped by
+`findingFingerprint('', path, issue)`, with its reviewer, worst severity, every distinct
+location of the claim (in first-seen order), issue and proposed fix. Its header and
+title use the entry's worst severity. Refutation is all-or-nothing: `refuted: true`
+is allowed only if EVERY listed claim is not a real defect; if any one stands, the
+panel must answer `refuted: false`. A single claim at one location retains the
+existing prompt. Snippets never enter the prompt.
+One panel's unanimous cited verdict applies to every eligible row with that dispatch key,
+not every row with its durable fingerprint: identical issue prose can name different snippets.
+On deploy-straddling reads, any current-panel result takes precedence. With none,
+08c accepts results only under legacy issue-panel ids, requiring unanimous cited
+refutations from every old panel merged into the new entry. Only old code produces
+those ids: every new dispatch, including an issue fallback, uses a separate domain.
+The existing refuter-prefix wave check permits one wave and prevents a second dispatch,
+so a new wave cannot supply legacy evidence for an undispatched overflow finding.
+Old-wave overflow findings also stand without their own legacy results. On rollback,
+an old reader cannot match new panel ids, so those findings stand. No durable
+fingerprint, recurrence key or persisted shape changes.
+
 The canonical `findingFingerprint` implementation lives in
 `packages/shared/src/step/review.ts`, re-exported by the worker's `_review-findings.ts`.
 

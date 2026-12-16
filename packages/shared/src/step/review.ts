@@ -187,16 +187,24 @@ const FP_DIGITS_RE = /\d+/g;
  *  detail in a prose diagnosis; here it is half the finding's identity — "npe in
  *  a.ts" and "npe in b.ts" are two findings, not one. Line numbers and ids are
  *  stripped so the same defect still hashes equal after the file around it moves.
+ *  Snippet dispatch opts into whitespace-only normalization: code's case, numbers
+ *  and ids are significant. All durable per-reviewer callers retain the issue default.
  */
-export function findingFingerprint(reviewerId: string, path: string, issue: string): string {
-  const normalized = issue
-    .toLowerCase()
-    .replace(FP_UUID_RE, '')
-    .replace(FP_DIGITS_RE, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+export function findingFingerprint(
+  reviewerId: string,
+  path: string,
+  issue: string,
+  contentKind: 'issue' | 'snippet' = 'issue',
+): string {
+  const content =
+    contentKind === 'snippet'
+      ? issue
+      : issue.toLowerCase().replace(FP_UUID_RE, '').replace(FP_DIGITS_RE, '');
+  const normalized = content.replace(/\s+/g, ' ').trim();
+  // Separate snippet content from issue prose without changing any durable issue key.
+  const domain = contentKind === 'snippet' ? 'snippet\0' : '';
   return createHash('sha256')
-    .update(`${reviewerId}\0${path.trim().toLowerCase()}\0${normalized}`)
+    .update(`${domain}${reviewerId}\0${path.trim().toLowerCase()}\0${normalized}`)
     .digest('hex')
     .slice(0, 64);
 }

@@ -103,6 +103,12 @@ export interface RecordableFinding {
  *  construction — which is what keeps the redaction below off the model's word. */
 const CREDENTIAL_REVIEWERS = new Set(['secret-sweeper']);
 
+/** Shared by durable snippet redaction and refuter dispatch: credential evidence must
+ *  not become either stored raw text or a content-derived agent identity. */
+export function isCredentialFinding(reviewerId: string, cwe: unknown): boolean {
+  return CREDENTIAL_REVIEWERS.has(reviewerId) || isCredentialCwe(cwe);
+}
+
 /** `raw` as the table stores it: a credential finding's quoted line is dropped.
  *
  *  For a hard-coded-credential finding the line a reviewer quotes as evidence IS the
@@ -119,7 +125,7 @@ function withheldRaw(f: RecordableFinding): unknown {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return raw ?? null;
   const record = raw as Record<string, unknown>;
   if (!('snippet' in record)) return raw;
-  const credential = CREDENTIAL_REVIEWERS.has(f.reviewerId) || isCredentialCwe(record.cwe);
+  const credential = isCredentialFinding(f.reviewerId, record.cwe);
   return credential ? { ...record, snippet: '' } : raw;
 }
 
