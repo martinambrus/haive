@@ -5,7 +5,6 @@ import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { fencedAgentBlock } from '../_untrusted-repo.js';
 import { loadDeclaredVerifyCommands, resolveDdevWorkspace } from './_task-meta.js';
-import { applyDeclaredCommands, resolveSlots } from './08-phase-5-verify.js';
 
 export interface ImplChecks {
   included: boolean;
@@ -38,6 +37,8 @@ export async function implementationChecks(
   if (ws && (await hasWorkspaceEntry(ws.workspace, '.ddev/config.yaml'))) {
     return excluded;
   }
+  // Keep the optional resolver graph out of legacy/off dispatches.
+  const { applyDeclaredCommands, resolveSlots } = await import('./08-phase-5-verify.js');
   const declared = await loadDeclaredVerifyCommands(ctx.db, ctx.taskId, ctx.logger);
   const { slots } = applyDeclaredCommands(await resolveSlots(workspace, false), declared, false);
   const configRow = await loadPreviousStepOutput(ctx.db, ctx.taskId, '06-run-config');

@@ -4881,7 +4881,7 @@
   },
   {
     "file": "packages/worker/src/step-engine/steps/workflow/_impl-checks.ts",
-    "symbol": "import",
+    "symbol": "implementationChecks.{ applyDeclaredCommands, resolveSlots }",
     "context": "import",
     "value": "./08-phase-5-verify.js",
     "count": 1,
