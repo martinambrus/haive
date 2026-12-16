@@ -1,5 +1,6 @@
 import { getCliProviderMetadata, logger, type FormValues } from '@haive/shared';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import { VERIFICATION_TREE_EVENT } from '../step-engine/steps/workflow/_verification-stamps.js';
 import { triageStep } from '../step-engine/steps/workflow/00-triage.js';
 import { phase2ImplementStep } from '../step-engine/steps/workflow/07-phase-2-implement.js';
 import { codeReviewStep } from '../step-engine/steps/workflow/08c-code-review.js';
@@ -113,7 +114,7 @@ export async function prepareBenchmarkUnit(
   if (identity.stepId === '08c-code-review') {
     // The exported selector is decorated with a verification observer. A frozen first-wave
     // read stamp prevents it from measuring git or attempting an observation transaction.
-    const stamps = reads.database.filter((r) => r.params.includes('verification.tree'));
+    const stamps = reads.database.filter((r) => r.params.includes(VERIFICATION_TREE_EVENT));
     if (stamps.length !== 1 || stamps[0]!.rows.length !== 1)
       throw new Error('Missing frozen peer verification read stamp');
     const row = stamps[0]!.rows[0]!;

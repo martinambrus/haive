@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { FIX_TEST_BEFORE } from '../step-engine/steps/workflow/_fix-test-events.js';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { schema, type Database } from '@haive/database';
 import {
@@ -90,7 +91,7 @@ export function frozenDatabase(reads: FrozenReadSet['database'], anchor?: string
         throw new Error('Missing frozen database read');
       }
       const rows = reads[index]!.rows;
-      if (params.includes('fix_tests.before') && rows.length) {
+      if (params.includes(FIX_TEST_BEFORE) && rows.length) {
         missing.push('history');
         throw new Error('Unsettled/nonempty test capture history is outside benchmark v1');
       }
