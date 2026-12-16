@@ -120,13 +120,17 @@ const withoutChecks = (detected: ReturnType<typeof setup>['detected']) =>
 
 it.each([false, true])('setting off preserves every prompt byte (fix=%s)', async (fix) => {
   const f = setup(false, 'js', fix);
-  expect(await f.prepare()).toBe(withoutChecks(f.detected));
+  const prompt = await f.prepare();
+  expect(prompt).toBe(withoutChecks(f.detected));
+  expect(prompt).not.toContain('exact verification commands');
 });
 it.each([false, true])(
   'DDEV preserves every prompt byte even when enabled (fix=%s)',
   async (fix) => {
     const f = setup(true, 'ddev', fix);
-    expect(await f.prepare()).toBe(withoutChecks(f.detected));
+    const prompt = await f.prepare();
+    expect(prompt).toBe(withoutChecks(f.detected));
+    expect(prompt).not.toContain('exact verification commands');
   },
 );
 describe('optional implementation-check failures', () => {
