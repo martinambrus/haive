@@ -139,8 +139,8 @@ ideals and mutations remain grading objects. `benchmarks/packs/README.md` docume
 references, pinned dependency runtime inputs and the acceptance commands.
 
 The manifest truthfully records model generation (OpenAI, exact Codex model unknown),
-so default future comparisons must exclude that family until an appropriate protocol
-handles generator exposure. It is not a hand-written human reference. The private
+so graded runs and topic reports exclude OpenAI-family contestants on that pack under the
+2026-12-16 owner policy in the benchmark plan. It is not a hand-written human reference. The private
 sibling stays outside the repository; only its opaque key hash is in the reference
 rubric. Tests may validate an explicitly selected local authored pack with
 `BENCHMARK_AUTHORED_PACK`; private output must stay in its private directory.
