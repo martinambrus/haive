@@ -154,6 +154,7 @@ export const coverageControlSchema = z.strictObject({
   empty: controlCaseSchema.extend({ answer: z.null() }),
   hardTrapMiss: controlCaseSchema.extend({ omitted: z.array(text).length(2) }),
   weights: z.record(text, z.number().positive()),
+  judgeEvidence: z.record(text, z.array(z.strictObject({ field: text, text })).min(1)),
 });
 type Control = z.infer<typeof coverageControlSchema>;
 export type UnitKey = z.infer<typeof unitSchema>;

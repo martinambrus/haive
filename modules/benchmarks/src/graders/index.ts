@@ -8,6 +8,7 @@ import {
   type CandidateGrade,
   readGradingKey,
   unitOf,
+  sourceFields,
   type GraderOptions,
   type GradingKey,
 } from './common.js';
@@ -84,9 +85,35 @@ export function checkPackGraderReadiness(pack: Pack, options: GraderOptions = {}
   const units = Object.entries(key.units).map(([unitId, unit]) => {
     const control = key.controls[unitId]!;
     const omitted = hardestTwo(unit);
-    const ideal = oracle(
-      gradeCandidate(key, unitId, ideals[unitId], control.idealResult, options),
-    ).score;
+    const idealGrade = gradeCandidate(key, unitId, ideals[unitId], control.idealResult, options);
+    const ideal = oracle(idealGrade).score;
+    const source = new Map(sourceFields(ideals[unitId]).map((f) => [f.field, f.text]));
+    const evidence = control.coverage.judgeEvidence;
+    // Witnesses are authored corpus evidence, never automatic semantic verdicts.
+    // Verify full original fields as well as each fact's targeted fragment.
+    const idealEvidenceValid = unit.criteria
+      .filter((c) => c.judged)
+      .every((c) => {
+        const item = idealGrade.judgeItems.find((i) => i.criterionId === c.id);
+        return (
+          item &&
+          !item.truncated &&
+          item.excerpt.trim().length > 0 &&
+          evidence[c.id]?.length &&
+          evidence[c.id]!.every((w) => {
+            const original = source.get(w.field);
+            const span = item.fields.find((f) => f.field === w.field);
+            return (
+              original?.includes(w.text) &&
+              span &&
+              span.sourceEndByte === Buffer.byteLength(original) &&
+              Buffer.from(item.excerpt)
+                .subarray(span.excerptStartByte, span.excerptEndByte)
+                .toString() === original
+            );
+          })
+        );
+      });
     const empty = gradeCandidate(
       key,
       unitId,
@@ -94,10 +121,36 @@ export function checkPackGraderReadiness(pack: Pack, options: GraderOptions = {}
       control.coverage.empty.result,
       options,
     ).score;
-    const hard = oracle(
-      gradeCandidate(key, unitId, control.hardestOutput, control.hardestResult, options),
-      omitted,
+    const hardGrade = gradeCandidate(
+      key,
+      unitId,
+      control.hardestOutput,
+      control.hardestResult,
+      options,
     );
+    const hard = oracle(
+      hardGrade,
+      unit.criteria
+        .filter((c) => !c.penalty && !control.coverage.hardTrapMiss.expectedCovered.includes(c.id))
+        .map((c) => c.id),
+    );
+    const hardEvidenceValid = unit.criteria
+      .filter((c) => c.judged && !c.penalty)
+      .every((c) => {
+        const item = hardGrade.judgeItems.find((i) => i.criterionId === c.id);
+        if (omitted.includes(c.id)) {
+          // A failed structural gate already proves an omission. Otherwise all
+          // authored fact witnesses must actually be absent from the real excerpt.
+          return (
+            !item ||
+            (!item.truncated && evidence[c.id]?.every((w) => !item.excerpt.includes(w.text)))
+          );
+        }
+        if (!control.coverage.hardTrapMiss.expectedCovered.includes(c.id)) return true;
+        return (
+          item && !item.truncated && evidence[c.id]?.every((w) => item.excerpt.includes(w.text))
+        );
+      });
     const matched = hard.coverage?.matched as string[] | undefined;
     // A non-fix control can also lose dependent secondary criteria. Check the
     // entire authored vector, while proving both derived hardest criteria absent.
@@ -119,7 +172,11 @@ export function checkPackGraderReadiness(pack: Pack, options: GraderOptions = {}
       empty,
       hardestTwo: hard.score,
       omitted,
+      idealEvidenceValid: !!idealEvidenceValid,
+      hardEvidenceValid: !!hardEvidenceValid,
       ready:
+        !!idealEvidenceValid &&
+        !!hardEvidenceValid &&
         idealAnswerMatches &&
         weightsMatch &&
         ideal === control.coverage.ideal.expectedScore &&

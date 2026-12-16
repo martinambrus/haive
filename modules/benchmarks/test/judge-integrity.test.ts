@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as api from '../src/graders/index.js';
-import { readPackDirectory, sha256 } from '../src/pack-codec.js';
+import { readPackDirectory, sha256, sealManifest } from '../src/pack-codec.js';
 import { document } from './fixtures/reference-pack.js';
 import { withOracle, oracleVerdicts } from './fixtures/judge.js';
 let pack: Awaited<ReturnType<typeof readPackDirectory>>;
@@ -260,5 +260,32 @@ describe('item7 atomic key facts', () => {
         );
         expect(c.judged.grounding?.spans?.length).toBeGreaterThan(0);
       }
+  });
+});
+describe('item8 readiness checks real excerpts', () => {
+  it('reports valid ideal evidence and genuine hardest-item omissions for every unit', () => {
+    const ready = api.checkPackGraderReadiness(pack);
+    expect(ready.graderReady, JSON.stringify(ready.units)).toBe(true);
+    for (const row of ready.units as any[]) {
+      expect(row.idealEvidenceValid).toBe(true);
+      expect(row.hardEvidenceValid).toBe(true);
+    }
+  });
+  it('refuses truncated ideal evidence at an injected cap', () => {
+    const ready = api.checkPackGraderReadiness(pack, { maxExcerptChars: 20 });
+    expect(ready.graderReady).toBe(false);
+    expect((ready.units as any[]).every((row) => row.idealEvidenceValid === false)).toBe(true);
+  });
+  it('refuses an arithmetic-only omission with the unchanged ideal answer', () => {
+    const tests: any = document(pack, pack.manifest.key.tests);
+    tests.controls.coverage['triage-a'].hardTrapMiss.answer = ideals['triage-a'];
+    const bytes = Buffer.from(JSON.stringify(tests));
+    const ref = { sha256: sha256(bytes), bytes: bytes.length };
+    const changed = {
+      manifest: sealManifest({ ...pack.manifest, key: { ...pack.manifest.key, tests: ref } }),
+      objects: new Map(pack.objects).set(ref.sha256, bytes),
+    };
+    changed.objects.delete(pack.manifest.key.tests.sha256);
+    expect(api.checkPackGraderReadiness(changed).graderReady).toBe(false);
   });
 });

@@ -490,27 +490,27 @@
   },
   "key": {
     "correctionLog": {
-      "sha256": "368f87f42350e53b63f5ca5bb73b08a5ceb29cdb3ca599e299fd535d70082cea",
-      "bytes": 2583
+      "sha256": "c439d39e449f619bfb485bd7c797fe37dc795dfae04e1ba6d21734b310ecb432",
+      "bytes": 2976
     },
     "facts": {
       "bytes": 42450,
       "sha256": "7da87ea3518d34f05983aba1a262ade4a82065dd6011fb6a47f4ecb128e7b39a"
     },
     "ideals": {
-      "bytes": 16931,
-      "sha256": "3948a62090549757e7e2d4767607d1d0d4d71badbc5c4e960f077d39cf1b8488"
+      "sha256": "70b8f60d636ef0406732d62d825f1e980795b94a182952d315d10dd9fbd80c89",
+      "bytes": 16998
     },
     "rubric": {
       "sha256": "08675b66b6ffecfad23f8832be9ccd2c4564c2e0895cbd66f407412f47deb541",
       "bytes": 106523
     },
     "tests": {
-      "sha256": "337ffe74b33e927fbf9c64e6d3feeef22238db8f8a82f507720b56d240d242f2",
-      "bytes": 68194
+      "sha256": "20d33ccc042cf09d0adb11ee313bde3d233281e0377569e8169f9f4bede867f5",
+      "bytes": 75163
     }
   },
-  "keyHash": "fb594eca12c54c70db11c58c6d199925febaac4e447ac41a39b38b6c1bc539af",
+  "keyHash": "1979ed5f995374ab205c9d5ff7c8a389f132ef9c9412f3db1eea1f4d4bbf47b8",
   "packId": "php-reference-v1",
   "provenance": "public-authored",
   "repository": {
