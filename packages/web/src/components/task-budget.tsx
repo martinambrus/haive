@@ -228,7 +228,7 @@ export function TaskBudgetPanel({
       <Dialog open={open && editable} onOpenChange={setOpen} aria-label="Edit task budget">
         <DialogContent>
           <DialogTitle>Edit task budget</DialogTitle>
-          <form onSubmit={save} className="mt-4 flex flex-col gap-4">
+          <form noValidate onSubmit={save} className="mt-4 flex flex-col gap-4">
             <TaskBudgetFields value={draft} onChange={setDraft} disabled={saving} />
             <InlineMarkdown
               body="Saving limits keeps any budget hold in place. Choose Resume after raising or clearing the reached limit."
@@ -299,7 +299,7 @@ export function TaskBudgetSettings() {
         className="mb-4 text-sm text-neutral-400"
       />
       {draft ? (
-        <form onSubmit={save} className="flex flex-col gap-4">
+        <form noValidate onSubmit={save} className="flex flex-col gap-4">
           <TaskBudgetFields
             value={draft}
             onChange={(value) => {

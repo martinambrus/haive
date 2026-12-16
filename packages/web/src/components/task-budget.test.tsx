@@ -206,3 +206,37 @@ describe('settings defaults', () => {
     expect(screen.queryByRole('button', { name: 'Save defaults' })).toBeNull();
   });
 });
+
+describe('invalid budget inputs', () => {
+  it.each([
+    ['Token limit', '-1'],
+    ['Token limit', '1.5'],
+    ['Cost limit (USD)', '-1'],
+    ['Cost limit (USD)', '1.00001'],
+  ])('shows the schema error in the dialog for %s=%s', (label, value) => {
+    panel(budget());
+    fireEvent.click(screen.getByRole('button', { name: 'Edit limits' }));
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save limits' }));
+    expect(screen.getByRole('alert').textContent).toContain('Use a positive whole token limit');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect((screen.getByLabelText(label) as HTMLInputElement).value).toBe(value);
+    expect(net.patch).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['Token limit', '-1'],
+    ['Token limit', '1.5'],
+    ['Cost limit (USD)', '-1'],
+    ['Cost limit (USD)', '1.00001'],
+  ])('shows the schema error in settings for %s=%s', async (label, value) => {
+    net.get.mockResolvedValue({ tokenLimit: 500, costLimitUsd: '2.5000' });
+    render(<TaskBudgetSettings />);
+    await screen.findByLabelText(label);
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save defaults' }));
+    expect(screen.getByRole('alert').textContent).toContain('Use a positive whole token limit');
+    expect((screen.getByLabelText(label) as HTMLInputElement).value).toBe(value);
+    expect(net.put).not.toHaveBeenCalled();
+    expect(screen.queryByText('Budget defaults saved.')).toBeNull();
+  });
+});

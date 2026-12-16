@@ -488,14 +488,20 @@ use the authenticated user id; task routes require task ownership.
 ### Web UI
 
 Settings → Task budget edits both per-user defaults; empty fields disable their
-dimension. The new-task form loads those defaults and sends both limits together
-as its `budget` override. Task detail shows exact observed tokens/USD and the
-server-evaluated percentage bands (below 50%, then 50/75/90/100%) without a second
-budget calculation. A null budget renders no meter. Live-cost coverage copy uses
+dimension. The new-task form loads defaults independently of repositories; a
+failure leaves empty editable fields and a non-blocking note. It sends both limits
+together as a `budget` override only when a field differs from its prefill; otherwise
+the server snapshots current defaults at creation. Late defaults never overwrite an
+explicit edit. Task detail shows exact observed tokens/USD and display-only usage
+percentages (bars clamped to 0–100%, text uncapped); warning tones still use the
+server-evaluated bands. A null budget renders no meter. Live-cost coverage copy uses
 `inFlightCount > 0`; `partial` separately describes unknown usage or prices. The
-shared Escape-dismissible Dialog PATCHes both dimensions in one request. A live
-`parkedAt` shows the hold and enables Resume, respecting locked administrator
-pauses; a 409 `task_budget_exceeded` displays its current figures inline. List
+shared Escape-dismissible Dialog PATCHes both dimensions in one request and resets
+when figures become unavailable or the task becomes terminal. Dialog and settings
+forms show shared-schema errors inline, including native-invalid token inputs. A live
+task row's `budgetParkedAt` shows the hold and enables Resume even with a null budget,
+respecting locked administrator pauses; Pause is absent while held. A 409
+`task_budget_exceeded` displays its current figures inline. List
 badges and sidebar tones treat the raw `budgetParkedAt` marker as paused on live
 tasks. List filtering still uses the API's existing pause predicates.
 
