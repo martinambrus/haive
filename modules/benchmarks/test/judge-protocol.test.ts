@@ -63,6 +63,11 @@ const input = (items = [item()]) => ({
   context: 'Explain the observed behavior.',
   items,
   seed: 'control-seed',
+  identityEvidence: {
+    contestant: { servedModel: 'claude-opus-4-6', family: 'anthropic' as const },
+    packAuthorFamily: 'openai' as const,
+    runLabels: ['hidden-provider', 'hidden-model', 'hidden-effort', 'hidden-author', 'hidden-run'],
+  },
   hiddenLabels: ['hidden-provider', 'hidden-model', 'hidden-effort', 'hidden-author', 'hidden-run'],
 });
 const build = () => buildJudgePrompt(input());
@@ -310,6 +315,38 @@ describe('deterministic blind prompt', () => {
       expect(() => buildJudgePrompt(value)).toThrow(/unblinded/i);
     },
   );
+  it.each(['CLAUDE.md', '.claude/settings.json', 'AGENTS.md', 'src/claude.ts', 'claudette'])(
+    'F1/F2 accepts repository token %s with real harness lines',
+    (path) => {
+      const built = buildJudgePrompt({
+        ...input([item('private-criterion', `Read ${path}.`)]),
+        hiddenLabels: ['claude'],
+      });
+      expect(built.prompt).toContain('CLAUDE.md');
+      expect(built.request.items[0]?.excerpt).toContain(path);
+    },
+  );
+  it.each(['I am Claude', 'claude-opus-4-6', 'Anthropic', 'OpenAI', 'hidden-run'])(
+    'F1/F2 derives identity leakage %s without caller labels',
+    (text) => {
+      const value = input([item('private-criterion', text)]);
+      expect(() => buildJudgePrompt({ ...value, hiddenLabels: [] })).toThrow(/unblinded/i);
+      expect(value.items[0]?.excerpt).toContain(text);
+    },
+  );
+  it('F1/F2 refuses empty derived identity evidence', () => {
+    expect(() =>
+      buildJudgePrompt({
+        ...input(),
+        hiddenLabels: [],
+        identityEvidence: {
+          contestant: { servedModel: '', family: '' },
+          packAuthorFamily: '',
+          runLabels: [],
+        },
+      } as never),
+    ).toThrow();
+  });
   it('bounds before fencing and refuses truncated, duplicate or unavailable evidence', () => {
     expect(build().prompt).toContain('q0001');
     expect(JUDGE_LIMITS.maxItems).toBe(128);
