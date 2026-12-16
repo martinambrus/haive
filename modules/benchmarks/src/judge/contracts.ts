@@ -13,7 +13,6 @@ export const JUDGE_LIMITS = Object.freeze({
   maxRequestBytes: 512 * 1024,
   maxPromptBytes: 768 * 1024,
   maxResponseBytes: 128 * 1024,
-  maxRationaleChars: 1024,
 });
 export type JudgeLimits = { [K in keyof typeof JUDGE_LIMITS]: number };
 export type JudgeOptions = Partial<JudgeLimits>;
@@ -96,7 +95,6 @@ export function makeJudgeReplySchema(expectedIds: readonly string[], options: Ju
           z.strictObject({
             criterionId: requestIdSchema,
             verdict: factVerdictSchema,
-            rationale: chars(limits.maxRationaleChars, true).optional(),
           }),
         )
         .length(expectedIds.length),

@@ -140,16 +140,20 @@ const reduce = (a = observation(0), b = observation(1)) => {
 };
 
 describe('strict blind protocol', () => {
-  it('accepts the exact ID set and a bounded optional rationale', () => {
+  it('F5 accepts only criterionId and verdict', () => {
     expect(parseJudgeReply(JSON.stringify(reply()), ['q0001'])).toEqual(reply());
-    expect(
+    expect(() =>
       parseJudgeReply(
         JSON.stringify({
           verdicts: [{ ...reply().verdicts[0], rationale: 'Explicit assertion.' }],
         }),
         ['q0001'],
-      ).verdicts[0]?.rationale,
-    ).toBe('Explicit assertion.');
+      ),
+    ).toThrow(/unrecognized/i);
+  });
+  it('F5 prompt forbids additional properties and offers no rationale', () => {
+    expect(build().prompt).not.toContain('optional short rationale');
+    expect(build().prompt).toContain('No extra properties');
   });
   it.each([
     ['non-JSON', 'verdicts: established'],
@@ -177,7 +181,7 @@ describe('strict blind protocol', () => {
     expect(parseJudgeReply(JSON.stringify(reply()), ['q0001'])).toEqual(reply());
     expect(() => parseJudgeReply(text, ['q0001'])).toThrow();
   });
-  it('uses injectable response/rationale limits and refuses invalid expected sets', () => {
+  it('uses injectable response limits and refuses invalid expected sets', () => {
     expect(parseJudgeReply(JSON.stringify(reply()), ['q0001'])).toEqual(reply());
     expect(() =>
       parseJudgeReply(JSON.stringify({ verdicts: [...reply().verdicts, ...reply().verdicts] }), [
@@ -187,13 +191,6 @@ describe('strict blind protocol', () => {
     ).toThrow();
     expect(() =>
       parseJudgeReply(JSON.stringify(reply()), ['q0001'], { maxResponseBytes: 4 }),
-    ).toThrow();
-    expect(() =>
-      parseJudgeReply(
-        JSON.stringify({ verdicts: [{ ...reply().verdicts[0], rationale: 'long' }] }),
-        ['q0001'],
-        { maxRationaleChars: 3 },
-      ),
     ).toThrow();
     expect(() => parseJudgeReply(JSON.stringify(reply()), ['q0001', 'q0001'])).toThrow();
     expect(() => parseJudgeReply(JSON.stringify(reply()), ['q0001'], { maxItems: -1 })).toThrow();

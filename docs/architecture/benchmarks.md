@@ -342,8 +342,8 @@ version/map, currently `421edabc7df5df8fda4a0d315a6be3ce89f74eeb3fcc8e03d35323ca
 their labelled excerpt offsets/hashes remain controller evidence; only opaque local
 IDs, context, facts, grounding and excerpts reach delivery. Known hidden identity
 labels refuse as unblinded without rewriting originals; truncated/unavailable items
-refuse. Replies require the exact ID set and strict JSON, with optional rationale
-bounded to 1024 code points. Exactly two observations must match served model, family,
+refuse. Replies require the exact ID set and strict JSON with only criterionId and verdict;
+extra properties, including rationale, are refused. Exactly two observations must match served model, family,
 map version/hash, CLI/adapter, prompt hash and S5a rubric; mixed transcript models
 refuse. Unanimity establishes/rejects a fact; disagreement or unclear stays neutral.
 Reduction returns only S5a `JudgeVerdict[]` for `combineVerdicts`; invalid/missing

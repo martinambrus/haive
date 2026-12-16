@@ -105,7 +105,7 @@ export function renderJudgeRequest(request: JudgeRequest): string {
     ]),
     'Return only JSON: {"verdicts":[{"criterionId":"q0001","verdict":"established"}]}',
     'Use established, not_established or unclear. Include every requested criterionId exactly once and no other IDs.',
-    'Only an optional short rationale string may accompany each verdict. No other properties, Markdown or trailing prose.',
+    'No extra properties, Markdown or trailing prose.',
   ].join('\n');
 }
 export function buildJudgePrompt(
