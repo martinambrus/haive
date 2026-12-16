@@ -429,7 +429,7 @@ const MIN_REFUTER_SNIPPET_CHARS = 16;
  *  fingerprint's path normalizer and hash, but normalize code only by whitespace: case,
  *  numbers and ids can distinguish defects. Durable per-reviewer fingerprints stay as-is. */
 function dispatchKey(reviewerId: string, path: string, f: PeerFinding | SecurityFinding): string {
-  // Decide before even normalizing the evidence: a credential is never hashed into an id.
+  // Classified credential findings use issue identity without normalizing their snippet.
   if (!isCredentialFinding(reviewerId, 'cwe' in f ? f.cwe : undefined) && f.snippet) {
     if (f.snippet.replace(/\s/g, '').length >= MIN_REFUTER_SNIPPET_CHARS) {
       return findingFingerprint('', path, f.snippet, 'snippet');
@@ -684,6 +684,7 @@ export function applyRefutations(
   // An old wave can finish after a deploy. Rebuild its issue-keyed panels without
   // changing stored findings or wave records. All old panels merged by a new snippet
   // key must agree; a missing/failed voter still leaves the finding standing.
+  // Only for waves in flight across deploy; remove this legacy read path after the next release.
   const legacyByFingerprint = new Map(
     collectRefutableByKey(peer, security, lenses, given, (_reviewerId, path, f) =>
       findingFingerprint('', path, f.issue),

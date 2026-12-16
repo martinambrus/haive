@@ -201,8 +201,10 @@ export function findingFingerprint(
       ? issue
       : issue.toLowerCase().replace(FP_UUID_RE, '').replace(FP_DIGITS_RE, '');
   const normalized = content.replace(/\s+/g, ' ').trim();
+  // Separate snippet content from issue prose without changing any durable issue key.
+  const domain = contentKind === 'snippet' ? 'snippet\0' : '';
   return createHash('sha256')
-    .update(`${reviewerId}\0${path.trim().toLowerCase()}\0${normalized}`)
+    .update(`${domain}${reviewerId}\0${path.trim().toLowerCase()}\0${normalized}`)
     .digest('hex')
     .slice(0, 64);
 }
