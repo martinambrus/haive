@@ -223,8 +223,12 @@ reads beyond this cohort. No production observer or history logic is changed.
 
 The inspection context names repository/source anchors. `inspectTree` hashes all authored
 files, executable modes and directories, including untracked state; only a root `.git`
-directory is excluded. It refuses links, special files, credential paths and bounded-size
-violations, using held descriptors. `inspectSources` hashes the caller's explicit source
+directory is excluded. It refuses links, special files and bounded-size violations,
+using held descriptors. The shared `pathSchema` refuses any other path with a component
+matching `.git`, `.env`, `.env.*` or `.npmrc` (case-insensitive), as well as unsafe relative
+POSIX names. It does not recognize every credential filename or scan file contents for
+secrets: inspection hashes bytes. Content candidate scanning runs during S1 pack assembly
+through the codec; it is not proof that arbitrary content is secret-free. `inspectSources` hashes the caller's explicit source
 inventory. Capture compares the supplied before-image with a fresh inspection; preparation
 compares before and after building. Changed inputs refuse before the observer is invoked.
 S3 must supply the complete loaded-code/build inventory and actual CLI/image verification;
