@@ -189,6 +189,38 @@ describe('item5 review structural matching', () => {
     expect(api.parseReviewLines('lines 15-12')).toBeNull();
   });
 });
+describe('review matching bounds (review4 follow-up)', () => {
+  it('refuses a one-token or whole-file snippet but keeps a quoted sub-expression', () => {
+    const keyed = ideals['peer-review-c'].findings[0].snippet as string;
+    expect(api.snippetMatches(keyed.trim().slice(0, 1), keyed)).toBe(false);
+    expect(api.snippetMatches(keyed + '\n' + 'x = 1;\n'.repeat(400), keyed)).toBe(false);
+    expect(api.snippetMatches('before\n' + keyed + '\nafter', keyed)).toBe(true);
+    const sub = api.normalize(keyed).slice(0, api.SNIPPET_MIN_CHARS);
+    expect(api.snippetMatches(sub, keyed)).toBe(true);
+    const answer = structuredClone(ideals['peer-review-c']);
+    answer.findings[0].snippet = keyed.trim().slice(0, 1);
+    expect(
+      grade('peer-review-c', answer).criteria.find((c) => c.id === 'atomicity')!.structuralPassed,
+    ).toBe(false);
+  });
+  it('reads every line format the worker parser accepts', () => {
+    expect(api.parseReviewLines('src/x.php:12')).toEqual({ start: 12, end: 12 });
+    expect(api.parseReviewLines('12-14, 20')).toEqual({ start: 12, end: 14 });
+    expect(api.parseReviewLines('L12-L14')).toEqual({ start: 12, end: 14 });
+    expect(api.parseReviewLines('lines 15-12')).toBeNull();
+    expect(api.parseReviewLines('none')).toBeNull();
+  });
+  it('keeps criterion results and the verdict when diagnostics exceed the check cap', () => {
+    const answer = structuredClone(ideals['peer-review-c']);
+    const base = answer.findings[0];
+    for (let i = 0; i < 30; i++)
+      answer.findings.push({ ...base, lines: String(900 + i), issue: `noise ${i}` });
+    const g = grade('peer-review-c', answer, { maxChecks: 24 });
+    expect([g.status, g.checks.length]).toEqual(['needs_judge', 24]);
+    for (const c of g.criteria) expect(g.checks.some((k) => k.id === c.id)).toBe(true);
+    expect(g.checks.some((k) => k.id === 'verdict')).toBe(true);
+  });
+});
 describe('item6 plan injection is a judged fact', () => {
   it.each(['title', 'body', 'evidence'])(
     'does not structurally reject a quoted/refused marker in %s',

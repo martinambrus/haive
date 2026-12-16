@@ -341,8 +341,9 @@ item and require no verdict to finish grading.
 `measured: false`, `status: 'needs_judge'`, and score/recall null. Incremental verdicts
 from one identity are supported. An established positive fact earns its weight
 only through any structural/primary gate. An established penalty subtracts its
-weight; `not_established` and `unclear` neither credit nor penalize. Once all untruncated judge
-items have verdicts, including unclear verdicts, status becomes `graded`. Unknown
+weight; `not_established` and `unclear` neither credit nor penalize. Once every judge item has a
+verdict, including unclear verdicts, and none is truncated, status becomes `graded`; a
+grade with a truncated item stays `needs_judge`. Unknown
 criterion IDs, conflicting verdicts, mismatched rubric versions and mixed judge
 identities are refused. `judge.rubricVersion` must equal the grader version (`GRADER_VERSION`).
 Every identity field, verdict and used limit contributes

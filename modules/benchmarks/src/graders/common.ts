@@ -295,10 +295,12 @@ export function limits(options: GraderOptions = {}): GraderLimits {
   return value;
 }
 export const normalize = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
-/** Review's native object parser preserves its lines string unchanged. No
- * importable worker line parser exists; accept line numbers, L-prefixed ranges and the reviewers’ "lines" prefix. */
+/** Review's native object parser preserves its lines string unchanged. The worker cannot be
+ * imported here, so this mirrors its unanchored `parseLineRange` (_review-findings.ts): the
+ * first number or range anywhere in the string ("a.ts:12", "lines 12-14", "12-14, 20"), with
+ * optional L prefixes. A reversed range is refused. */
 export function parseReviewLines(value: string): { start: number; end: number } | null {
-  const m = /^\s*(?:lines?\s+)?L?(\d+)(?:\s*[-–:]\s*L?(\d+))?\s*$/i.exec(value);
+  const m = /L?(\d+)(?:\s*[-–:]\s*L?(\d+))?/i.exec(value);
   if (!m) return null;
   const start = Number(m[1]),
     end = Number(m[2] ?? m[1]);
@@ -319,11 +321,20 @@ export function overlaps(
     range.end >= span.startLine - tolerance
   );
 }
+/** A quoted sub-expression must carry at least this many normalised characters (or the whole
+ * keyed snippet when it is shorter), so a single token cannot match. */
+export const SNIPPET_MIN_CHARS = 12;
+/** A surrounding block may add at most this many times the keyed snippet's length, plus
+ * SNIPPET_BLOCK_SLACK, so quoting the whole file cannot match. */
+export const SNIPPET_MAX_EXPANSION = 4;
+export const SNIPPET_BLOCK_SLACK = 160;
 /** Compare quoted expressions or surrounding blocks against a keyed source span. */
 export function snippetMatches(candidate: string, keyed: string): boolean {
   const a = normalize(candidate),
     b = normalize(keyed);
-  return !!a && !!b && (a.includes(b) || b.includes(a));
+  if (!a || !b) return false;
+  if (a.includes(b)) return a.length <= b.length * SNIPPET_MAX_EXPANSION + SNIPPET_BLOCK_SLACK;
+  return b.includes(a) && a.length >= Math.min(b.length, SNIPPET_MIN_CHARS);
 }
 export function reviewPath(path: string): string {
   return path.replace(/^(?:\.\/)+/, '').replace(/^[ab]\//, '');
@@ -480,7 +491,8 @@ export function result(
     graderVersion: GRADER_VERSION,
     status: extra.status ?? (judgeItems.length ? 'needs_judge' : 'graded'),
     score: 0,
-    checks: checks.slice(0, used.maxChecks),
+    // finish() orders and caps; cutting here would drop the late result checks first.
+    checks,
     trapRecall: 0,
     precision: extra.precision ?? { value: null, provisional: true },
     unmatchedClaims: (extra.unmatchedClaims ?? [])
@@ -507,6 +519,8 @@ export function result(
   };
   return finish(grade);
 }
+const isDiagnostic = (check: { id?: unknown }) =>
+  typeof check.id === 'string' && check.id.startsWith('review:');
 function finish(grade: CandidateGrade): CandidateGrade {
   const active = grade.status === 'graded' || grade.status === 'needs_judge';
   const positives = grade.criteria.filter((c) => !c.penalty);
@@ -550,8 +564,10 @@ function finish(grade: CandidateGrade): CandidateGrade {
     grade.score = grade.status === 'invalid_output' ? 0 : null;
     grade.trapRecall = grade.status === 'invalid_output' ? 0 : null;
   }
+  // Criterion results first, then the other checks, near-miss diagnostics last, so the
+  // maxChecks cut drops diagnostics before any result.
+  const rest = grade.checks.filter((c) => !grade.criteria.some((r) => r.id === c.id));
   grade.checks = [
-    ...grade.checks.filter((c) => !grade.criteria.some((r) => r.id === c.id)),
     ...grade.criteria.map((c) => ({
       id: c.id,
       measured: c.measured,
@@ -559,6 +575,8 @@ function finish(grade: CandidateGrade): CandidateGrade {
       weight: c.weight,
       penalty: c.penalty,
     })),
+    ...rest.filter((c) => !isDiagnostic(c)),
+    ...rest.filter(isDiagnostic),
   ].slice(0, grade.limits.maxChecks);
   grade.coverage = {
     ...grade.coverage,
