@@ -477,6 +477,13 @@ describe('test-quality-reviewer', () => {
     expect(STEP_MINING_SEATS['08c-code-review']).toContainEqual({ id, label: title });
   });
 
+  it('calibrates missing or weak tests to medium, reserves high for untested effects, and never uses critical', () => {
+    const persona = lensesForLevel('enterprise').find((l) => l.id === id)!.persona;
+    expect(persona).toContain(
+      'Severity: a missing or weak test is medium unless a changed behaviour with a data or user-visible effect has no asserting test at all (then high); never critical.',
+    );
+  });
+
   it('declares its persona from the fork point on dispatch and resume', () => {
     expect(declaredForkPointPersonaIds([id])).toEqual([id]);
     expect(codeReviewStep.agentMining!.personaIds!(id)).toEqual([id]);

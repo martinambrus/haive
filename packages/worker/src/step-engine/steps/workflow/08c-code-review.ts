@@ -903,6 +903,7 @@ const TEST_QUALITY_PERSONA = [
   '- Timing-dependent tests: wall-clock reads, real timers, ordering of concurrent work, or',
   '  network or filesystem timing that makes the assertion depend on scheduling or elapsed time.',
   '- Missing error-path tests: error handling the change adds without a test asserting that path.',
+  'Severity: a missing or weak test is medium unless a changed behaviour with a data or user-visible effect has no asserting test at all (then high); never critical.',
   "Do NOT report the classes the host's check-tamper evidence already lists mechanically:",
   `${Object.values(TAMPER_CLASSES).join('; ')}. A finding about a test the tamper`,
   'evidence flagged is allowed only for a different defect than the flagged marker.',
