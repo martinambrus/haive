@@ -203,6 +203,23 @@ describe('optional implementation-check failures', () => {
 });
 
 describe('enabled integration-worktree checks', () => {
+  it('includes checks on a DAG-mode FIX pass in the integration worktree', async () => {
+    const f = setup(true, 'empty', true);
+    f.put('06b-sprint-planning', { mode: 'dag' });
+    f.put('01-worktree-setup', { worktreePath: path.join(root, 'js') });
+    // The fake evaluator does not implement the historical query's JSON predicates.
+    const original = f.ctx.db.query.taskSteps.findFirst;
+    f.ctx.db.query.taskSteps.findFirst = vi.fn(async (opts) => {
+      if (opts.where && new PgDialect().sqlToQuery(opts.where as SQL).sql.includes('jsonb_typeof'))
+        return undefined;
+      return original(opts);
+    }) as unknown as typeof original;
+    const prompt = await f.prepare();
+    expect(prompt).toContain('Fix the behaviour');
+    expect(prompt).toContain('=== Implementation: exact verification commands ===');
+    expect(prompt).toContain('test: pnpm run test');
+    expect(f.detected).toMatchObject({ implChecks: { included: true, slots: 3 } });
+  });
   it('uses the exact auto-resolved 08 commands in the measured text', async () => {
     const f = setup();
     const prompt = await f.prepare();

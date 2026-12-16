@@ -196,8 +196,9 @@ heading and a supplemental `phpLint` row when 08 resolves both JS and PHP lint.
 
 This ships only for non-DDEV 07 invocations in the integration worktree. DDEV is excluded because
 08 runs its slots host-side through `ddevExec`, unavailable in the CLI sandbox. DAG per-issue
-coders keep their existing prompts and final gate (D4); a downstream 07 fix in the integration
-worktree is still eligible. Setting off and DDEV leave 07's prompt byte-identical to the baseline.
+coders keep their existing prompts and final gate (D4). DAG-mode 07 FIX passes remain eligible:
+they run in the integration worktree that 08 checks. Only per-issue DAG coders are excluded.
+Setting off and DDEV leave 07's prompt byte-identical to the baseline.
 07's step output records `implChecks: { included, slots }`, counting runnable verify slots,
 including supplemental PHP lint, and excluding the last selective test command.
 

@@ -180,7 +180,8 @@ root-only notice ends by pointing at the Tooling page. `06-run-config` shows the
 
 `repositories.checks_in_implementation` is a per-repository opt-in, default off (HC-P1 measured
 form). At fresh dispatch, 07's initial and fix prompts include 08's resolved commands only for
-non-DDEV integration-worktree invocations; 06c's per-issue DAG coder prompts stay unchanged.
+non-DDEV integration-worktree invocations, including DAG-mode 07 FIX passes in the worktree
+that 08 checks. Only 06c's per-issue DAG coders are excluded; their prompts stay unchanged.
 Off or DDEV preserves 07's prior prompt bytes. `_impl-checks.ts` uses 08's `resolveSlots` and
 `applyDeclaredCommands`, honours the task's verify switches, lists unavailable slots as NOT RUN,
 and fences repository command data. A fix pass also names the last completed earlier 08b test
