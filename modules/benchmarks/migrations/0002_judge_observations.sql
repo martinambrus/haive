@@ -249,8 +249,8 @@ END $$;
 CREATE OR REPLACE FUNCTION benchmark_call_reserve() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE e benchmark_experiments; envelope jsonb;
 BEGIN
-  SELECT * INTO e FROM benchmark_experiments WHERE id = NEW.experiment_id FOR UPDATE;
-  IF NOT (e.policy ? 'admission') THEN RETURN NEW; END IF;
+  SELECT * INTO e FROM benchmark_experiments WHERE id = NEW.experiment_id AND policy ? 'admission' FOR UPDATE;
+  IF NOT FOUND THEN RETURN NEW; END IF;
   IF TG_TABLE_NAME = 'benchmark_runs' THEN
     envelope := e.policy->'admission'->'contestantEnvelope';
     INSERT INTO benchmark_call_reservations(id,experiment_id,family,run_id,reserved_tokens,reserved_usd)
@@ -278,6 +278,13 @@ BEGIN
 END $$;
 CREATE OR REPLACE FUNCTION benchmark_run_admission_lock() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  -- BEFORE INSERT precedes the FK's KEY SHARE. Otherwise concurrent raw inserts
+  -- can each hold KEY SHARE and deadlock while upgrading to the admission lock.
+  -- Legacy experiments retain S1's insertion behavior, without this extra lock.
+  IF TG_OP = 'INSERT' THEN
+    PERFORM 1 FROM benchmark_experiments WHERE id = NEW.experiment_id AND policy ? 'admission' FOR UPDATE;
+    RETURN NEW;
+  END IF;
   -- Dispatch already holds S1's experiment SHARE claim; do not upgrade that lock.
   -- Only finalization changes the exposure read by admission.
   IF OLD.outcome IS NULL AND NEW.outcome IS NOT NULL THEN
@@ -314,5 +321,8 @@ DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'benchmark_run_reserve' AND tgrelid = 'benchmark_runs'::regclass) THEN
     CREATE TRIGGER benchmark_run_reserve AFTER INSERT ON benchmark_runs FOR EACH ROW EXECUTE FUNCTION benchmark_call_reserve();
     CREATE TRIGGER benchmark_run_admission_lock BEFORE UPDATE ON benchmark_runs FOR EACH ROW EXECUTE FUNCTION benchmark_run_admission_lock();
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'benchmark_run_admission_insert_lock' AND tgrelid = 'benchmark_runs'::regclass) THEN
+    CREATE TRIGGER benchmark_run_admission_insert_lock BEFORE INSERT ON benchmark_runs FOR EACH ROW EXECUTE FUNCTION benchmark_run_admission_lock();
   END IF;
 END $$;

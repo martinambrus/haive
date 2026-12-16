@@ -421,6 +421,11 @@ checks `benchmark_admission_ledger`: the view derives exposure from reservations
 and immutable final results, avoiding a second mutable balance. Settlement takes
 the same experiment lock. Concurrent last-slot admissions therefore have one
 winner, including direct SQL inserts without the store's transaction wrapper.
+Run inserts take the experiment lock in a BEFORE INSERT trigger, before the FK's
+KEY SHARE lock; legacy experiments skip admission locks and ledger writes.
+Store finalizers lock the experiment before the source row. Direct SQL finalizers
+must follow that order in one transaction too: an UPDATE row trigger acquires the
+source tuple before its body runs, so it cannot establish that order by itself.
 
 Optional contestant `result.admissionUsage` and required judge `admissionUsage`
 carry normalized measured total tokens and billable USD. Native usage and distinct

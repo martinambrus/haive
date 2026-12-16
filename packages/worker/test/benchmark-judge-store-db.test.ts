@@ -58,6 +58,25 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
     }
     throw new Error('contender never reached the lock barrier');
   }
+  async function competingAdmissions(
+    experimentId: string,
+    operations: ((sql: postgres.Sql) => PromiseLike<unknown>)[],
+  ) {
+    const clients = operations.map(() => postgres(url!, { max: 1, onnotice: () => {} }));
+    let claims: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    try {
+      const backends = await Promise.all(clients.map((sql) => sql`SELECT pg_backend_pid() AS pid`));
+      await pg.begin(async (tx) => {
+        await tx`SELECT id FROM benchmark_experiments WHERE id = ${experimentId} FOR SHARE`;
+        claims = Promise.allSettled(operations.map((operation, i) => operation(clients[i]!)));
+        await Promise.all(backends.map(([row]) => waiting(row!.pid)));
+      });
+      return await claims!;
+    } finally {
+      await claims;
+      await Promise.all(clients.map((sql) => sql.end({ timeout: 5 })));
+    }
+  }
   beforeAll(async () => {
     pg = postgres(url!, { max: 4, onnotice: () => {} });
     ctx = {
@@ -429,6 +448,34 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
     expect(
       (claims.find((c) => c.status === 'rejected') as PromiseRejectedResult).reason,
     ).toMatchObject({ code: 'PB001' });
+    expect(await judge().getAdmissionLedger(e.id)).toHaveLength(1);
+  });
+  it('raw run inserts lock before FK checks and admit exactly one last call without deadlock', async () => {
+    const source = await create();
+    const template = await store.reserveRun(source.id, 'contestant-1');
+    const p = policy();
+    p.slots.push({ ...p.slots[0]!, id: 'contestant-2', runIndex: 1 });
+    p.limits.maxCalls = 2;
+    p.admission.aggregate.calls = 1;
+    const e = await create(p);
+    const claims = await competingAdmissions(
+      e.id,
+      p.slots.map(
+        (slot) => (sql) =>
+          sql`INSERT INTO benchmark_runs
+        SELECT (jsonb_populate_record(NULL::benchmark_runs, to_jsonb(r) || ${sql.json({
+          id: randomUUID(),
+          experiment_id: e.id,
+          cohort_hash: e.cohortHash,
+          slot_id: slot.id,
+          run_index: slot.runIndex,
+        })})).* FROM benchmark_runs r WHERE id = ${template.id}`,
+      ),
+    );
+    expect(claims.filter((c) => c.status === 'fulfilled')).toHaveLength(1);
+    const loser = claims.find((c) => c.status === 'rejected') as PromiseRejectedResult;
+    expect(loser.reason).not.toMatchObject({ code: '40P01' });
+    expect(loser.reason).toMatchObject({ code: 'PB001' });
     expect(await judge().getAdmissionLedger(e.id)).toHaveLength(1);
   });
   it.each(['calls', 'tokens', 'usd'] as const)(
