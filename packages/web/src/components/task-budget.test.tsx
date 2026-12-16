@@ -41,6 +41,8 @@ describe('task budget meter', () => {
     [57, 100, '57%'],
     [113, 100, '113%'],
     [9, 1000, '0.9%'],
+    [999999999, 1000000000, '99.99%'],
+    [199999999, 200000000, '99.99%'],
   ] as const)('floors token percentage text for %s / %s', (used, limit, expected) => {
     panel(budget({ totalTokens: used, tokenLimit: limit, costLimitUsd: null }));
     expect(screen.getByRole('meter').getAttribute('aria-valuetext')).toBe(expected);

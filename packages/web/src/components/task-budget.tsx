@@ -97,12 +97,13 @@ function BudgetMeter({
   const ratio = usedValue === null ? NaN : (usedValue / limit) * 100;
   const percentage = Number.isFinite(ratio) ? ratio : null;
   const barPercent = percentage === null ? undefined : Math.max(0, Math.min(100, percentage));
+  // Round away float error (29 / 100 * 100 = 28.999…) before flooring to two decimals, so an
+  // exact value is never shown 0.01 low; below the limit the text never reaches 100%.
+  const floored = percentage === null ? null : Math.floor(Math.round(percentage * 1e6) / 1e4) / 100;
   const percent =
-    percentage === null
+    floored === null
       ? 'Percentage unknown'
-      : // Round away float error (29 / 100 * 100 = 28.999…) before flooring to two decimals,
-        // so an exact value is never shown 0.01 low and 99.996% never shows as 100%.
-        `${Math.floor(Math.round(percentage * 1e6) / 1e4) / 100}%`;
+      : `${usedValue !== null && usedValue < limit && floored >= 100 ? 99.99 : floored}%`;
   return (
     <div
       role="meter"
