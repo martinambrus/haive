@@ -1434,18 +1434,6 @@ status: blocked on T836 results · kind: feature · found: ECC plan P2 item 2 ·
 
 The `00-triage` result picks a default model and effort per step from a table; the user's per-step choice still overrides. Owner decision 2026-12-16: build it once the step benchmark matrix (T836) gives per-step results, not as empty wiring with today's defaults; HC-P0 measured check cadence, not per-step cheap-model tolerance. Files: `00-triage.ts`, `shared/src/schemas/tasks.ts` (`docs/plans/ecc-lessons.md` P2.2).
 
-### T855 · FNF[hc-p1-followups] · implementation checks follow-ups: DDEV predicate, Tooling contrast, control gaps (+5)
-
-status: open (T853 merged) · kind: fix · from: T853 reviews (PR #1467) · one small PR, one commit per item
-
-1. Related first-party, PRE-EXISTING: the DDEV check (`resolveDdevWorkspace` plus `hasWorkspaceEntry(ws.workspace, '.ddev/config.yaml')`) is copied inline in eight places (`_impl-checks.ts`, `08-phase-5-verify.ts` ~:994, `08a` ~:569, `09` ~:808, `01d` ~:48, `06a` ~:131, `06-run-config` ~:222, `98-choose-view` ~:62). Fix: one `isDdevTask(ctx)` helper beside `resolveDdevWorkspace`, every copy converted, behaviour unchanged.
-2. Related first-party, PRE-EXISTING: `text-neutral-600` copy on the repository Tooling page (`packages/web/src/app/(app)/repos/[id]/tooling/page.tsx` ~:650, 726, 743, 947, 1062, 1294) fails the dark-UI contrast rule. Fix: neutral-400.
-3. Low, REGRESSION (latent): `implementationChecks` fails open by catching every error (`_impl-checks.ts` ~:99-103), with no passthrough for `TaskCancelledError`; nothing inside throws it today. Fix: rethrow cancellation.
-4. Low, REGRESSION: the off/DDEV prompt controls compare against the same input without check lines, so text added directly in `buildPrompt` would pass. Fix: also assert the prompt does not contain "exact verification commands".
-5. Nits: the DAG fix-pass control's `mode: 'dag'` 06b row is inert (implementationChecks never reads 06b); `_task-scope-replay.test.ts` ~:51 pins implementation at two reads without naming them. Fix: comment both.
-
-Not filed: 07's detect output carrying the check lines (records what the agent was shown; empty when off). The selective test command saved without its cwd (`08b-test-management.ts` ~:594) and the pinned physical read of 08b's output belong to the planned request path (harness-cadence plan D3/D5).
-
 ### T839 · ci · translator module: `schema` job runs at its 60-minute cap
 
 status: open · kind: ci · repo: haive-module-translator · found: PR #41 timeout (2026-12-15) · priority: P4
@@ -3975,6 +3963,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T855 — implementation checks follow-ups (from the #1467 reviews): one `hasDdevConfig` helper replaces eight inline DDEV predicates (behaviour unchanged at each site), six low-contrast classes on the Tooling page raised to neutral-400, `implementationChecks` rethrows `TaskCancelledError` and fails open otherwise, off/DDEV controls assert the block heading is absent, test comments — PR #1469 (a218c184e), 2026-12-16. Deployed by pull (worker reloaded, web 200). Not filed: 07 detect output carrying the check lines (audit record); the selective command's cwd and the 08b physical read belong to the planned request path.
 
 T853 — Harness cadence P1, measured form: `repositories.checks_in_implementation` (migration 0263, default off, audited, own section on the Tooling page); when on, non-DDEV, not a per-issue DAG coder, 07's prompt lists the exact verification commands 08 would run (08's `resolveSlots`), NOT RUN rows and the last selective test command on a fix pass, fenced as data; off/DDEV/coder prompt unchanged; errors fail open — PR #1467 (b433c88a4), 2026-12-16. Deployed (pull + `pnpm docker libs`): 0263 applied by the runner, 88 repositories off, the tooling-config route serves the field, Tooling page renders the switch unchecked with no console errors (nothing saved). Follow-ups in T855; request path (D3/D5) stays planned.
 
