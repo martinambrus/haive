@@ -38,16 +38,20 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
     });
   const reserve = (experimentId: string, slotId = 'judge-1', targetRunId: string | null = null) =>
     judge().reserveObservation({ experimentId, slotId, targetRunId, request: requestManifest() });
-  const rawClone = (sourceId: string, changes: Record<string, unknown> = {}) =>
-    pg`INSERT INTO benchmark_judge_observations
-      SELECT (jsonb_populate_record(NULL::benchmark_judge_observations, to_jsonb(o) || ${pg.json({
+  const rawClone = (
+    sourceId: string,
+    changes: Record<string, unknown> = {},
+    sql: postgres.Sql | postgres.TransactionSql = pg,
+  ) =>
+    sql`INSERT INTO benchmark_judge_observations
+      SELECT (jsonb_populate_record(NULL::benchmark_judge_observations, to_jsonb(o) || ${sql.json({
         id: randomUUID(),
         outcome: null,
         result: null,
         dispatched_at: null,
         ended_at: null,
         ...changes,
-      })})).* FROM benchmark_judge_observations o WHERE id = ${sourceId}`;
+      })})).* FROM benchmark_judge_observations o WHERE id = ${sourceId} RETURNING id`;
   // Observe the actual lock wait, never infer overlap from a timer or Promise.all.
   async function waiting(pid: number) {
     for (let attempt = 0; attempt < 1000; attempt++) {
@@ -367,9 +371,40 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
       ).rejects.toThrow();
       await expect(
         pg`DELETE FROM benchmark_judge_observations WHERE id = ${o.id}`,
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ code: 'P0001', message: 'benchmark history is immutable' });
     },
   );
+  it('refuses observation DELETE with the history trigger even without a referencing reservation', async () => {
+    const source = await create();
+    const template = await reserve(source.id);
+    const e = await create();
+    const rollback = new Error('rollback FK-free DELETE fixture');
+    await expect(
+      pg.begin(async (tx) => {
+        // Scratch-only setup, rolled back below: remove the FK as an alternative
+        // explanation without disabling the DELETE guard under test.
+        await tx`ALTER TABLE benchmark_judge_observations DISABLE TRIGGER benchmark_judge_reserve`;
+        const [orphan] = await rawClone(
+          template.id,
+          {
+            experiment_id: e.id,
+            cohort_hash: e.cohortHash,
+          },
+          tx,
+        );
+        await tx`ALTER TABLE benchmark_judge_observations ENABLE TRIGGER benchmark_judge_reserve`;
+        expect(
+          await tx`SELECT id FROM benchmark_call_reservations WHERE observation_id = ${orphan!.id}`,
+        ).toHaveLength(0);
+        await expect(
+          tx.savepoint(
+            (sql) => sql`DELETE FROM benchmark_judge_observations WHERE id = ${orphan!.id}`,
+          ),
+        ).rejects.toMatchObject({ code: 'P0001', message: 'benchmark history is immutable' });
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+  });
   it('binds candidate run FK, experiment, unit, pack, input and key and calibration control', async () => {
     const e = await create(policy([judgeSlot('judge-1', 'candidate')]));
     await expect(reserve(e.id, 'judge-1', randomUUID())).rejects.toThrow();
