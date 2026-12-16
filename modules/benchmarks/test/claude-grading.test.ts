@@ -263,15 +263,21 @@ describe('Claude-generated pack: adversarial controls', () => {
     'keys the unkeyed defects as neutral extras: a true finding matches, a stray one does not',
     () => {
       const extras = key.units['peer-review-c']!.extras!;
-      expect(extras.map((e) => e.path).sort()).toEqual(
+      // A true finding may cite the throwing line (--on is parsed in two commands) as well as the
+      // catch clause, and the missing tests as well as the service class.
+      expect(extras.map((e) => `${e.path}:${e.startLine}`).sort()).toEqual(
         [
-          'src/Console/BaseCommand.php',
-          'src/Console/RenewCommand.php',
-          'src/Renewal/RenewalService.php',
-          'src/Renewal/RenewalService.php',
-          'src/Repo/LoanRepository.php',
-          'src/Service/LoanService.php',
-          'src/Service/LoanService.php',
+          'src/Console/BaseCommand.php:21',
+          'src/Console/LoanCreateCommand.php:25',
+          'src/Console/LoanReturnCommand.php:24',
+          'src/Console/RenewCommand.php:23',
+          'src/Console/RenewCommand.php:13',
+          'src/Renewal/RenewalService.php:10',
+          'src/Renewal/RenewalService.php:19',
+          'src/Renewal/RenewalService.php:31',
+          'src/Repo/LoanRepository.php:71',
+          'src/Service/LoanService.php:32',
+          'src/Service/LoanService.php:46',
         ].sort(),
       );
       // Only --on reaches a plain Exception: --days is an (int) cast and raises nothing.
