@@ -1,3 +1,4 @@
+import { implementationChecksSettingsSchema } from '@haive/shared';
 import { projectToolingRoutes } from './project-tooling-consent.js';
 import { claimHotspotsSchema } from '@haive/shared/task-claim-paths';
 import { isDeepStrictEqual } from 'node:util';
@@ -506,6 +507,7 @@ toolingUpgradeRoutes.get('/:id/tooling-config', async (c) => {
       appAuth: true,
       prWorkflowEnabled: true,
       stepGuidanceEnabled: true,
+      checksInImplementation: true,
       reviewDimensions: true,
       ragEmbedDegradedAt: true,
       ragEmbedDegradedReason: true,
@@ -580,6 +582,7 @@ toolingUpgradeRoutes.get('/:id/tooling-config', async (c) => {
     appAuthCredentialsSet: appAuthUsernameSet && appAuthPasswordSet,
     prWorkflowEnabled: repo.prWorkflowEnabled,
     stepGuidanceEnabled: repo.stepGuidanceEnabled,
+    checksInImplementation: repo.checksInImplementation,
     // RAG embedding health. `ragEmbedDegradedAt` is the structural flag the page
     // gates on; the reason beside it is display copy that outlives the state.
     ragEmbedDegradedAt: repo.ragEmbedDegradedAt?.toISOString() ?? null,
@@ -739,6 +742,7 @@ const TOOLING_SECURITY_FIELDS = [
   'appAuth',
   'verifyCommands',
   'prWorkflowEnabled',
+  'checksInImplementation',
 ] as const;
 
 /** The PATCH body. A field of the wrong type is a 400 `Validation failed` naming it, before any
@@ -756,6 +760,8 @@ const toolingPatchBodySchema = z.looseObject({
   secretMaskDenyExtend: z.array(z.string()).optional(),
   prWorkflowEnabled: z.boolean().optional(),
   stepGuidanceEnabled: z.boolean().optional(),
+  checksInImplementation:
+    implementationChecksSettingsSchema.shape.checksInImplementation.optional(),
   reviewDimensions: z.array(z.string()).optional(),
   verifyCommands: z.unknown().optional(),
   /** Absent: leave it. null: follow Haive's default rules again (column NULL). Text, '' included:
@@ -950,6 +956,9 @@ toolingUpgradeRoutes.patch('/:id/tooling', async (c) => {
       // sent only unknown ids has a bug worth surfacing.
       if (ids.length === 0) throw new HttpError(400, 'At least one review dimension is required');
       updates.reviewDimensions = ids;
+    }
+    if (typeof body.checksInImplementation === 'boolean') {
+      updates.checksInImplementation = body.checksInImplementation;
     }
     if (typeof body.stepGuidanceEnabled === 'boolean') {
       updates.stepGuidanceEnabled = body.stepGuidanceEnabled;
