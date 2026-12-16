@@ -1390,7 +1390,7 @@ Found by the ECC P1.4 reviews (one check row per enabled dimension in the 08c pe
 - The synthetic "omitted dimension checks" finding is counted like a real peer finding by three readers: the step 11 learning digest (`_task-history-digest.ts` ~:96 `findingCount`, tier at ~:288-291), `review_findings` rows (`recordReviewFindings`, later accepted by `acceptRemainingReviewFindings` in `task-queue.ts` ~:3457, so it reaches `modules/statistics/src/routes.ts` ~:1793-1812), and the gate-2 `recurrenceTag` on a pathless finding. PRE-EXISTING mechanism (the unreadable-reviewer finding already does this), made more frequent by #1460. Fix if the rate is high: mark synthetic findings (a `synthetic: true` raw flag) and skip them in the digest, statistics and recurrence.
 - A status with a run of spaces (`not  applicable`) normalises to `not--applicable` and counts as missing (`08c-code-review.ts` ~:149, `/[_ ]/g` replaces each character, not a run). Harmless false "incomplete", unlikely. Fix: `/[_\s]+/g`.
 
-### T850 · FNF[ECC-P2A]: task budget leftovers after P2.1a (+3)
+### T850 · FNF[ECC-P2A]: task budget leftovers after P2.1a/b/c (+12)
 
 status: open · kind: fix · found: ECC P2.1a review (2026-12-16) · priority: P4
 
@@ -1399,12 +1399,27 @@ From the ECC P2.1a reviews (task budget storage, accounting and API; merged as #
 1. `packages/api/test/task-budget-snapshots.test.ts` checks a fixed list of five creation files, so a sixth production insert into `tasks` would skip the user's budget defaults and still pass. REGRESSION-adjacent (new test's coverage gap). Fix: derive the list from a scan of production sources, or assert through each creation route.
 2. The task detail GET (polled every 2 s) gains a third sequential aggregate over the task's invocations (`packages/api/src/routes/tasks/index.ts` ~:1275). Unmeasured. After deploy, measure it with EXPLAIN ANALYZE on the largest task (A1, 177 invocations) and fold it into an existing aggregate if it costs more than a few ms.
 3. No route control pins `budget.totalTokens` to null when the spend loader returns a non-finite total (`packages/api/src/routes/tasks/index.ts` ~:1284, the `Number.isFinite` guard). The evaluator side is tested; the route side is not. REGRESSION-adjacent (coverage gap). Fix: one detail-route test with a stubbed loader returning NaN.
+4. (P2.1b review F4) Budget-on adds two aggregates per INVOKE pickup (the pause gate and the handler gate, `packages/worker/src/queues/cli-exec/handlers.ts` ~:348) and budget-off adds one task read per completed invocation (`cli-exec/task-budget.ts` ~:57). Fix: reuse the observation the pause gate just made; pass the already-read task to the completion reconciliation.
+5. (P2.1b build) Automatic insight claims check only the manual pause (`_insight-batch.ts` ~:266, `_insight-auto.ts` ~:312), not the budget hold. Admission still defers any call they queue, so no spend leaks; the claim itself is premature. Fix: include `budget_parked_at` in the claim predicate.
+6. (P2.1b build) Migration `0262_task_budgets.sql` ~:18 carries a stale comment. Applied files are never edited; correct it in the next budget migration's comment or the docs.
+7. (P2.1b build) `docs/architecture/worker-restarts.md` ~:485 says reservations are retained where `step-runner.ts` ~:2773 supersedes unsent ones. Docs only. PRE-EXISTING.
+8. (P2.1b build, session-judged low) A redelivered job for an already-started, unfinalized invocation (worker crash mid-run) on a budget-held task is deferred until Resume (`handlers.ts` ~:313/:348); base would re-run it. The cost is a runtime runner kept for the hold. Fix direction: recover the original outcome without re-running, or exempt started rows from the hold with the runner released.
+9. (P2.1b re-review, nit) A manually paused task whose budget evaluation throws shows "the task budget could not be evaluated" instead of the pause copy (`orchestrator/pause.ts` ~:67-73). Still held. Fix: prefer the pause copy when `paused_at` is set.
+10. (P2.1b re-review) A persistent budget-evaluation failure defers the job forever with a warn per poll and no alert (`handlers.ts` ~:1838). Intended fail-closed; surface it (event or banner) so it is not silent.
+11. (P2.1b re-review) The F2 control (latch cleared between the refused start CAS and the re-read) runs on the fake DB only (`worker/test/cli-exec-completion.test.ts` ~:874); add the case to the gated Postgres file.
+12. (P2.1c build and review) The API list filters (Paused, Hide paused, Running, Waiting for slot) key on `paused_at` only (`packages/api/src/routes/tasks/index.ts` ~:287), so a budget-held row badged paused is missing from the Paused filter. PRE-EXISTING to P2.1c. Fix: include live `budget_parked_at` in those predicates.
 
 ### T851 · docs · AGENTS.md is 27 bytes under its 32 KiB limit
 
 status: open · kind: docs · found: ECC P2.1a review (2026-12-16) · priority: P4
 
 `AGENTS.md` on main is 32,741 bytes; the file says to stay under 32 KiB because Codex CLI reads no more. A new topic file cannot get an index entry without trimming something else (P2.1a put its docs into `model-pricing.md` instead). Fix: a trim pass that moves detail already covered by a topic file out of the top-level sections, leaving at least 1 KiB of headroom.
+
+### T852 · Unstarted step-summary invocations are never re-dispatched when their job is gone
+
+status: open · kind: fix · found: Greptile on PR #1462 + ECC P2.1b build (2026-12-16) · priority: P3
+
+A step-summary invocation (`task_step_id` null) whose BullMQ job exhausts its attempts before it starts is never re-dispatched: the stalled sweep recovers only step-linked orphans (`packages/worker/src/queues/stalled-redrive.ts` ~:183), and boot repair ends the row as a failed summary, so the "What the agent did" text is lost. Triggers: ordinary summary-job failures (PRE-EXISTING), and since #1462 a budget defer whose `moveToDelayed` fails on both attempts (Redis or job-lock failure). Unended rows also keep scratch (`scratch-workspace.ts` ~:163) until boot repair. Fix direction: a database-driven sweep that re-enqueues unstarted, unended, unsuperseded summary invocations with no live job (idempotent job id), or restores held summaries when a budget hold ends.
 
 ### T839 · ci · translator module: `schema` job runs at its 60-minute cap
 
@@ -3935,6 +3950,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+ECC P2.1b — task spend budget enforcement, park at 100% — PR #1462 (e3bd70344), 2026-12-16 (deploy held until HC-P0 ends, together with P2.1c; leftovers T850, summary recovery T852)
 
 ECC P2.1a — task spend budget storage, accounting and API (no enforcement yet) — PR #1461 (a17c1d5c9), 2026-12-16 (deploy held until HC-P0 ends; applies migration 0262; leftovers T850; P2.1b enforcement building)
 
