@@ -23,9 +23,9 @@ export async function loadTaskBudgetUsage(db: Database | DbTx, taskId: string) {
       realCostUsd: sql<string>`coalesce(sum(case when ${tu} is not null then ${realCostRowSql()} else 0 end), 0)::text`,
       notionalCostUsd: sql<string>`coalesce(sum(case when ${tu} is not null then ${notionalCostRowSql()} else 0 end), 0)::text`,
       usageMissing: sql<number>`count(*) filter (where ${inv.startedAt} is not null and ${inv.endedAt} is not null and ${tu} is null)::int`,
-      unpriced: sql<number>`count(*) filter (where ${tu} is not null and not ${pricedCostRowSql()})::int`,
+      unpriced: sql<number>`count(*) filter (where ${inv.endedAt} is not null and ${tu} is not null and not ${pricedCostRowSql()})::int`,
       inFlightCount: sql<number>`count(*) filter (where ${inv.startedAt} is not null and ${inv.endedAt} is null)::int`,
-      outputUnknownCount: sql<number>`count(*) filter (where ${outputUnknownRowSql(tu)})::int`,
+      outputUnknownCount: sql<number>`count(*) filter (where ${inv.endedAt} is not null and ${outputUnknownRowSql(tu)})::int`,
       usageCount: sql<number>`count(*) filter (where ${tu} is not null)::int`,
     })
     .from(inv)
@@ -58,7 +58,6 @@ export async function loadTaskBudgetUsage(db: Database | DbTx, taskId: string) {
     inFlightCount,
     outputUnknownCount,
     unknownProviderCount,
-    partial:
-      usageMissing + unpriced + inFlightCount + outputUnknownCount + unknownProviderCount > 0,
+    partial: usageMissing + unpriced + outputUnknownCount + unknownProviderCount > 0,
   };
 }

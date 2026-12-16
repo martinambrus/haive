@@ -628,7 +628,7 @@ binary attributes, effective secret-path policy and scratch-index cleanup.
    (`worker-restarts.md`); **P2.1c pending**, settings, overrides and 50/75/90% task-page alerts.
    P2.1a blocks, parks and warns nowhere. Its accounting includes sub-agents, fan-out mining,
    refuters, summaries, superseded attempts and retries. Unknown usage or prices stay partial.
-   See [Task budget](../architecture/task-budget.md).
+   See [Task budget](../architecture/model-pricing.md#task-budget).
 2. **Triage-derived model defaults (F8).** The `00-triage` result picks a default model and effort
    per step from a table, and the user's per-step choice still overrides it. Gated on
    `harness-cadence-by-model.md` P0's measurement for which seats tolerate a cheaper model; without

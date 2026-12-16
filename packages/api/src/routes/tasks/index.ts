@@ -1,3 +1,4 @@
+import { safeErrorMessage } from '@haive/shared/logger';
 import { parseExecutionContract } from '@haive/shared/modularity';
 import { markdownReportPage } from './_markdown-report.js';
 import { z } from 'zod';
@@ -1273,13 +1274,22 @@ taskRoutes.get('/:id', async (c) => {
     tokenLimit: task.budgetTokenLimit ?? null,
     costLimitUsd: task.budgetCostLimitUsd ?? null,
   };
-  const budgetUsage = await loadTaskBudgetUsage(db, id);
-  const budget = {
-    ...budgetLimits,
-    ...budgetUsage,
-    ...evaluateTaskBudget(budgetLimits, budgetUsage),
-    parkedAt: task.budgetParkedAt ?? null,
-  };
+  let budget = null;
+  try {
+    const budgetUsage = await loadTaskBudgetUsage(db, id);
+    budget = {
+      ...budgetLimits,
+      ...budgetUsage,
+      totalTokens: Number.isFinite(budgetUsage.totalTokens) ? budgetUsage.totalTokens : null,
+      ...evaluateTaskBudget(budgetLimits, budgetUsage),
+      parkedAt: task.budgetParkedAt ?? null,
+    };
+  } catch (err) {
+    logger.warn(
+      { err, taskId: id, error: safeErrorMessage(err) },
+      'task budget unavailable (non-fatal)',
+    );
+  }
   // Costs are stored in USD (what every vendor bills); this is the rate the UI formats
   // them at, dated on the task so a finished task keeps reporting the same figure.
   const displayCurrencyRaw = await configService.get(CONFIG_KEYS.COST_DISPLAY_CURRENCY);

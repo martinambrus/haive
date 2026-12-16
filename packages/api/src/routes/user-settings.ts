@@ -409,14 +409,18 @@ userSettingsRoutes.get('/task-budget', async (c) => {
 userSettingsRoutes.put('/task-budget', async (c) => {
   const userId = c.get('userId');
   const limits = taskBudgetLimitsSchema.parse(await c.req.json());
-  await getDb()
+  const [saved] = await getDb()
     .insert(schema.userTaskBudgetSettings)
     .values({ userId, ...limits })
     .onConflictDoUpdate({
       target: schema.userTaskBudgetSettings.userId,
       set: { ...limits, updatedAt: new Date() },
+    })
+    .returning({
+      tokenLimit: schema.userTaskBudgetSettings.tokenLimit,
+      costLimitUsd: schema.userTaskBudgetSettings.costLimitUsd,
     });
-  return c.json(limits);
+  return c.json(saved!);
 });
 
 userSettingsRoutes.get('/notifications', async (c) => {

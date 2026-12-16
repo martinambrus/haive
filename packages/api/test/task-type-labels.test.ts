@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const USER = vi.hoisted(() => '00000000-0000-4000-8000-0000000000a1');
 const h = vi.hoisted(() => ({
   tasks: [] as Record<string, unknown>[],
+  budgetFailure: false,
   definitions: [] as { slug: string; displayName: string }[],
 }));
 
@@ -65,6 +66,14 @@ vi.mock('@haive/shared', async (importOriginal) => {
 vi.mock('@haive/shared/stats-server', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared/stats-server')>()),
   resolveCostDisplay: async () => ({ currency: 'USD', rate: 1 }),
+  loadTaskBudgetUsage: async (
+    ...args: Parameters<typeof import('@haive/shared/stats-server').loadTaskBudgetUsage>
+  ) => {
+    if (h.budgetFailure) throw new Error('budget unavailable');
+    return (
+      await importOriginal<typeof import('@haive/shared/stats-server')>()
+    ).loadTaskBudgetUsage(...args);
+  },
 }));
 vi.mock('../src/routes/tasks/_helpers.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/routes/tasks/_helpers.js')>()),
@@ -123,6 +132,7 @@ function taskRow(id: string, type: string) {
 }
 
 beforeEach(() => {
+  h.budgetFailure = false;
   h.tasks = [
     taskRow('custom', 'acme_audit'),
     taskRow('renamed', 'workflow'),
@@ -158,4 +168,12 @@ describe('task type labels', () => {
     const body = (await res.json()) as { task: { typeLabel: string | null } };
     expect(body.task.typeLabel).toBe(label);
   });
+});
+
+it('keeps task detail available with budget null when accounting fails', async () => {
+  h.tasks = [taskRow('custom', 'acme_audit')];
+  h.budgetFailure = true;
+  const res = await app.request('/tasks/custom');
+  expect(res.status).toBe(200);
+  expect(await res.json()).toMatchObject({ task: { id: 'custom' }, budget: null });
 });

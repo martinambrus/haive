@@ -30,10 +30,18 @@ function band(used: bigint, limit: bigint): TaskBudgetBand {
 
 export function evaluateTaskBudget(
   limits: TaskBudgetLimits,
-  usage: { totalTokens: number; costUsd: string },
-): { tokenBand: TaskBudgetBand | null; costBand: TaskBudgetBand | null; exceeded: boolean } {
+  usage: { totalTokens: number; costUsd: string; partial?: boolean },
+): {
+  tokenBand: TaskBudgetBand | null;
+  costBand: TaskBudgetBand | null;
+  exceeded: boolean;
+  partial: boolean;
+} {
+  const tokensKnown = Number.isFinite(usage.totalTokens);
   const tokenBand =
-    limits.tokenLimit === null ? null : band(BigInt(usage.totalTokens), BigInt(limits.tokenLimit));
+    limits.tokenLimit === null || !tokensKnown
+      ? null
+      : band(BigInt(Math.ceil(usage.totalTokens)), BigInt(limits.tokenLimit));
   let costBand: TaskBudgetBand | null = null;
   if (limits.costLimitUsd !== null) {
     const used = decimal(usage.costUsd);
@@ -43,5 +51,10 @@ export function evaluateTaskBudget(
       limit.units * 10n ** BigInt(used.scale),
     );
   }
-  return { tokenBand, costBand, exceeded: tokenBand === 100 || costBand === 100 };
+  return {
+    tokenBand,
+    costBand,
+    exceeded: tokenBand === 100 || costBand === 100,
+    partial: (usage.partial ?? false) || !tokensKnown,
+  };
 }

@@ -1,7 +1,21 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { createDatabase, schema, type Database } from '@haive/database';
+
+import { Hono } from 'hono';
+import type { AppEnv } from '../src/context.js';
+
+const routeState = vi.hoisted(() => ({ db: undefined as unknown, userId: '' }));
+vi.mock('../src/db.js', () => ({ getDb: () => routeState.db }));
+vi.mock('../src/middleware/auth.js', () => ({
+  requireAuth: async (c: { set: (k: string, v: string) => void }, next: () => unknown) => {
+    c.set('userId', routeState.userId);
+    await next();
+  },
+  requireAuthAllowingPasswordChange: async (_c: unknown, next: () => unknown) => next(),
+  requireAdmin: async (_c: unknown, next: () => unknown) => next(),
+}));
 
 const url = process.env.TASK_BUDGET_TEST_URL;
 if (url && new URL(url).pathname !== '/task_budget_test')
@@ -9,11 +23,18 @@ if (url && new URL(url).pathname !== '/task_budget_test')
 
 describe.skipIf(!url)('budget accounting and snapshot SQL', () => {
   let db: Database;
+  const app = new Hono<AppEnv>();
   const owner = randomUUID();
   let loadUsage: typeof import('@haive/shared/stats-server').loadTaskBudgetUsage;
   let snapshot: typeof import('../src/lib/task-budget.js').taskBudgetSnapshot;
   beforeAll(async () => {
     db = createDatabase(url!);
+    routeState.db = db;
+    routeState.userId = owner;
+    app.route(
+      '/user-settings',
+      (await import('../src/routes/user-settings.js')).userSettingsRoutes,
+    );
     loadUsage = (await import('@haive/shared/stats-server')).loadTaskBudgetUsage;
     snapshot = (await import('../src/lib/task-budget.js')).taskBudgetSnapshot;
     await db.insert(schema.users).values({
@@ -131,9 +152,9 @@ describe.skipIf(!url)('budget accounting and snapshot SQL', () => {
       notionalCostUsd: '0.2',
       costUsd: '0.30000001',
       usageMissing: 1,
-      unpriced: 3,
+      unpriced: 2,
       inFlightCount: 1,
-      outputUnknownCount: 1,
+      outputUnknownCount: 0,
       partial: true,
     });
     // Snapshot money survives provider deletion. Token convention loss is disclosed.
@@ -145,6 +166,65 @@ describe.skipIf(!url)('budget accounting and snapshot SQL', () => {
       partial: true,
     });
     expect(await loadUsage(db, other.id)).toMatchObject({ usageMissing: 0, unpriced: 0 });
+  });
+
+  it('counts a running invocation only as in-flight without marking coverage partial', async () => {
+    const [task] = await db
+      .insert(schema.tasks)
+      .values({ userId: owner, type: 'workflow', title: 'running' })
+      .returning();
+    const [provider] = await db
+      .insert(schema.cliProviders)
+      .values({ userId: owner, name: 'codex', label: 'running fixture', authMode: 'subscription' })
+      .returning();
+    const [invocation] = await db
+      .insert(schema.cliInvocations)
+      .values({
+        taskId: task!.id,
+        cliProviderId: provider!.id,
+        mode: 'cli',
+        prompt: 'fixture',
+        startedAt: new Date(),
+        endedAt: null,
+        cost: null,
+        tokenUsage: { inputTokens: 5, outputTokens: null, totalTokens: 5 },
+      })
+      .returning();
+    const expected = {
+      inFlightCount: 1,
+      usageMissing: 0,
+      unpriced: 0,
+      outputUnknownCount: 0,
+      partial: false,
+    };
+    expect(await loadUsage(db, task!.id)).toMatchObject({ ...expected, totalTokens: 5 });
+    await db
+      .update(schema.cliInvocations)
+      .set({ tokenUsage: null })
+      .where(eq(schema.cliInvocations.id, invocation!.id));
+    expect(await loadUsage(db, task!.id)).toMatchObject({ ...expected, totalTokens: 0 });
+  });
+
+  it('PUT returns stored numeric text matching GET on insert and update', async () => {
+    await db
+      .delete(schema.userTaskBudgetSettings)
+      .where(eq(schema.userTaskBudgetSettings.userId, owner));
+    for (const costLimitUsd of ['5', '0.5']) {
+      const put = await app.request('/user-settings/task-budget', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tokenLimit: 100, costLimitUsd }),
+      });
+      expect(put.status).toBe(200);
+      const get = await app.request('/user-settings/task-budget');
+      expect(get.status).toBe(200);
+      const stored = await get.json();
+      expect(stored).toEqual({
+        tokenLimit: 100,
+        costLimitUsd: costLimitUsd === '5' ? '5.0000' : '0.5000',
+      });
+      expect(await put.json()).toEqual(stored);
+    }
   });
 
   it('distinguishes usable legacy prices and recorded zero from missing pricing', async () => {

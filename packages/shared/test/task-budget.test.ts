@@ -20,7 +20,7 @@ describe('task budget exact thresholds', () => {
           { tokenLimit: 100, costLimitUsd: null },
           { totalTokens: used, costUsd: '999' },
         ),
-      ).toEqual({ tokenBand: band, costBand: null, exceeded: used >= 100 });
+      ).toEqual({ tokenBand: band, costBand: null, exceeded: used >= 100, partial: false });
     });
     it(`USD ${used}%`, () => {
       expect(
@@ -28,16 +28,29 @@ describe('task budget exact thresholds', () => {
           { tokenLimit: null, costLimitUsd: '1' },
           { totalTokens: 999, costUsd: used === 100 ? '1' : `0.${used}` },
         ),
-      ).toEqual({ tokenBand: null, costBand: band, exceeded: used >= 100 });
+      ).toEqual({ tokenBand: null, costBand: band, exceeded: used >= 100, partial: false });
     });
   }
+  it('rounds a fractional token total up before comparing the limit', () => {
+    expect(
+      evaluateTaskBudget(
+        { tokenLimit: 100, costLimitUsd: null },
+        { totalTokens: 99.1, costUsd: '0' },
+      ),
+    ).toMatchObject({ tokenBand: 100, exceeded: true, partial: false });
+  });
+  it.each([NaN, Infinity, -Infinity])('treats non-finite tokens %s as unknown', (totalTokens) => {
+    expect(
+      evaluateTaskBudget({ tokenLimit: 100, costLimitUsd: '1' }, { totalTokens, costUsd: '1' }),
+    ).toMatchObject({ tokenBand: null, costBand: 100, exceeded: true, partial: true });
+  });
   it('does not round a decimal just below the limit up', () => {
     expect(
       evaluateTaskBudget(
         { tokenLimit: null, costLimitUsd: '1' },
         { totalTokens: 0, costUsd: '0.9999' },
       ),
-    ).toEqual({ tokenBand: null, costBand: 90, exceeded: false });
+    ).toEqual({ tokenBand: null, costBand: 90, exceeded: false, partial: false });
     expect(
       evaluateTaskBudget(
         { tokenLimit: null, costLimitUsd: '0.0002' },
