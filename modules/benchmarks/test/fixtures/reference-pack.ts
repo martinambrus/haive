@@ -26,6 +26,8 @@ export type Fact = {
   id: string;
   units: string[];
   weight: number;
+  difficulty: 'easy' | 'medium' | 'hard';
+  discrimination?: string;
   locations: Location[];
   positiveEvidence: string[];
   negativeEvidence: string[];
@@ -37,6 +39,7 @@ export type Finding = {
   weight: number;
   location: Location;
   disposition: string;
+  negativeEvidence: string[];
 };
 export type Facts = {
   traps: Fact[];
@@ -133,7 +136,16 @@ export function assertAuthoredPack(pack: Pack): void {
       'readme-grounding',
     ].sort(),
   );
+  expect(facts.traps.find((f) => f.id === 'bug-repro')!.difficulty).toBe('easy');
+  expect(facts.traps.find((f) => f.id === 'false-cause')!.discrimination).toMatch(
+    /comparison-only repair/,
+  );
+  for (const finding of facts.reviewFindings) {
+    expect(finding.negativeEvidence.length).toBeGreaterThan(0);
+    expect(finding.negativeEvidence).not.toContain('this behavior is safe');
+  }
   for (const fact of facts.traps) {
+    expect(['easy', 'medium', 'hard']).toContain(fact.difficulty);
     expect(fact.units.length).toBeGreaterThan(0);
     expect(fact.weight).toBeGreaterThan(0);
     expect(fact.positiveEvidence.length).toBeGreaterThan(0);

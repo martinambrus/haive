@@ -30,11 +30,14 @@ or administrative data, never prompt inputs.
 | `key.rubric`              | Unit coverage, forbidden outcomes, rubric version, correction policy and opaque local holdout key hash                                                                               |
 | `key.correctionLog`       | Empty array; future corrections require dated reasons and whole-cohort replay                                                                                                        |
 
-Initial commit: `91e88e0f801f371a269195ff165f99e975ce6fdd`.
-Authored flawed review commit: `140713ae389c5fff2877721fa8f0443f55fcdd1b`.
+Initial commit: `57a814c47d21f05f325cf13596ea01dadac807db`.
+Authored flawed review commit: `9506608069dccc6c6ed3f826e2dae8820db7f183`.
 Review changes only reservation wiring/service, status envelope and architecture
 prose. The unused legacy subtraction permits negative results in both commits:
-that is the intentional, tempting **pre-existing out-of-scope** negative.
+that is the intentional, tempting **pre-existing out-of-scope** negative. Each trap
+key records an easy/medium/hard tier. The equality bug is intentionally easy;
+false-cause credit separately requires disproving caching with durable-state
+evidence. Legacy routing must be established from the route map and bootstrap.
 
 Locked dependency review: Symfony Console 7.4.27 supports PHP >=8.2, PSR Log 3.0.2
 supports PHP >=8.0, and PHPUnit 11.5.58 supports PHP >=8.3. The lock has 37 packages

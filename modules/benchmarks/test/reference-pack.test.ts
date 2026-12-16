@@ -64,6 +64,11 @@ describe('authored PHP reference pack (no S4b capture or S5 graders)', () => {
     );
     expect(trees.get('initial')!.has('BENCH_MARKER.txt')).toBe(false);
     expect(trees.get('review')!.has('BENCH_MARKER.txt')).toBe(false);
+    for (const files of trees.values()) {
+      expect([...files.values()].map((b) => b.toString()).join('\n')).not.toMatch(
+        /never registered|Legacy calculators are not registered/,
+      );
+    }
 
     const ideals = document<
       Record<
