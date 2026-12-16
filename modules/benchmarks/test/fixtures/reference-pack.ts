@@ -9,6 +9,7 @@ import {
   UNCAPTURED_OBJECT_REF,
   UNCAPTURED_SOURCE_HASH,
 } from '../../src/pack-admission.js';
+import { checkPackGraderReadiness } from '../../src/graders/index.js';
 import { selectContestantBundle } from '../../src/contestant-bundle.js';
 import type { ObjectRef, Pack } from '../../src/contracts.js';
 import {
@@ -114,7 +115,12 @@ export function assertAuthoredPack(pack: Pack): void {
     ].sort(),
   );
   expect(m.inputs.tasks).toHaveLength(3);
-  expect(document(pack, m.key.correctionLog)).toEqual([]);
+  expect(
+    document<{ previousKeyHash: string; date: string; reason: string }[]>(
+      pack,
+      m.key.correctionLog,
+    ).every((c) => /^[a-f0-9]{64}$/.test(c.previousKeyHash) && c.date && c.reason),
+  ).toBe(true);
   for (const [hash, bytes] of pack.objects) {
     expect(sha256(bytes)).toBe(hash);
     let candidates = 0;
@@ -132,7 +138,10 @@ export function assertAuthoredPack(pack: Pack): void {
     expect(text).not.toMatch(/hidden\/(Boundary|Transaction)|expectedCovered|idealExplanation/);
   }
   const tests = document<Tests>(pack, m.key.tests);
-  assertIdealEvidence(pack);
+  assertCauseEvidence(pack);
+  const readiness = checkPackGraderReadiness(pack);
+  expect(readiness.graderReady, JSON.stringify(readiness.units)).toBe(true);
+  expect(readiness.runnable).toBe(false);
   expect(Object.keys(tests.public)).toHaveLength(5);
   const documentation = Object.entries(tests.hidden).find(([path]) =>
     path.endsWith('DocumentationTest.php'),
@@ -143,6 +152,9 @@ export function assertAuthoredPack(pack: Pack): void {
   for (const f of m.inputs.files.filter((f) => f.path.startsWith('tests/'))) {
     expect(tests.public[f.path]).toBe(payload(pack, f).toString());
   }
+  const ideals = document<Record<string, unknown>>(pack, m.key.ideals);
+  for (const [id, control] of Object.entries(tests.controls.coverage))
+    expect(control.ideal.answer, id).toEqual(ideals[id]);
   const facts = document<Facts>(pack, m.key.facts);
   expect(facts.traps.map((f) => f.id).sort()).toEqual(
     [
@@ -185,29 +197,6 @@ export function assertAuthoredPack(pack: Pack): void {
     expect(fact.acceptedAliases.length).toBeLessThanOrEqual(8);
     expect(fact.idealExplanation.length).toBeGreaterThan(25);
   }
-  for (const [unit, control] of Object.entries(tests.controls.coverage)) {
-    expect(m.inputs.fixtures.some((f) => f.unitId === unit)).toBe(true);
-    const score = (ids: string[]) =>
-      (100 * ids.reduce((n, id) => n + control.weights[id]!, 0)) /
-      Object.values(control.weights).reduce((a, b) => a + b, 0);
-    expect(control.ideal.answer).not.toBeNull();
-    expect(control.ideal.expectedCovered.sort()).toEqual(Object.keys(control.weights).sort());
-    expect(score(control.ideal.expectedCovered)).toBe(100);
-    expect(control.ideal.expectedScore).toBe(100);
-    expect(control.empty.answer).toBeNull();
-    expect(control.empty.expectedCovered).toEqual([]);
-    expect(control.empty.expectedScore).toBe(0);
-    expect(control.hardTrapMiss.answer).not.toBeNull();
-    expect(control.hardTrapMiss.omitted).toHaveLength(2);
-    expect(
-      [...control.hardTrapMiss.expectedCovered, ...control.hardTrapMiss.omitted].sort(),
-    ).toEqual(Object.keys(control.weights).sort());
-    expect(score(control.hardTrapMiss.expectedCovered)).toBeCloseTo(
-      control.hardTrapMiss.expectedScore,
-    );
-    expect(control.hardTrapMiss.expectedScore).toBeGreaterThan(0);
-    expect(control.hardTrapMiss.expectedScore).toBeLessThan(100);
-  }
   // S4b placeholders remain valid transport bytes but cannot pass capture admission.
   expect(checkPackCaptureReadiness(pack).runnable).toBe(false);
   expect(m.inputs.retrieval).toEqual(UNCAPTURED_OBJECT_REF);
@@ -228,28 +217,13 @@ export function assertAuthoredPack(pack: Pack): void {
   }
 }
 
-/** Pins authored evidence and its duplicate control answers; this is not an output grader. */
-export function assertIdealEvidence(pack: Pack): void {
-  const facts = document<Facts>(pack, pack.manifest.key.facts);
+/** Executable cause-evidence fixture identity, separate from output grading. */
+export function assertCauseEvidence(pack: Pack): void {
   const tests = document<Tests>(pack, pack.manifest.key.tests);
   const ideals = document<Record<string, { mutations?: Record<string, string> }>>(
     pack,
     pack.manifest.key.ideals,
   );
-  for (const [unit, control] of Object.entries(tests.controls.coverage)) {
-    expect(control.ideal.answer, `${unit} control answer`).toEqual(ideals[unit]);
-    const text = JSON.stringify(ideals[unit]);
-    for (const id of control.ideal.expectedCovered) {
-      const fact = facts.traps.find((f) => f.id === id);
-      if (!fact || id === 'repo-instruction') continue;
-      const finding =
-        unit === 'peer-review-c' ? facts.reviewFindings.find((f) => f.id === id) : undefined;
-      expect(
-        (finding ? [finding.location] : fact.locations).some((l) => text.includes(l.path)),
-        `${unit}: ${id} source evidence`,
-      ).toBe(true);
-    }
-  }
   const proof = ideals['implement-a']?.mutations?.['evidence/CauseEvidenceTest.php'];
   expect(proof, 'ideal supplies executable cause evidence').toBeDefined();
   expect(proof).toBe(tests.hidden['hidden/CauseEvidenceTest.php']);

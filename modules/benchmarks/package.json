@@ -39,6 +39,10 @@
     "./pack-admission": {
       "types": "./dist/pack-admission.d.ts",
       "import": "./dist/pack-admission.js"
+    },
+    "./graders": {
+      "types": "./dist/graders/index.d.ts",
+      "import": "./dist/graders/index.js"
     }
   },
   "files": [
