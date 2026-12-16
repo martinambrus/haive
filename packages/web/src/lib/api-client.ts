@@ -393,7 +393,6 @@ export interface User {
 }
 
 export interface Repository {
-  checksInImplementation?: boolean;
   id: string;
   name: string;
   source: string;

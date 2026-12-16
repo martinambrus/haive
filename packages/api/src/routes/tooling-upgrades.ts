@@ -1,4 +1,3 @@
-import { implementationChecksSettingsSchema } from '@haive/shared';
 import { projectToolingRoutes } from './project-tooling-consent.js';
 import { claimHotspotsSchema } from '@haive/shared/task-claim-paths';
 import { isDeepStrictEqual } from 'node:util';
@@ -760,8 +759,7 @@ const toolingPatchBodySchema = z.looseObject({
   secretMaskDenyExtend: z.array(z.string()).optional(),
   prWorkflowEnabled: z.boolean().optional(),
   stepGuidanceEnabled: z.boolean().optional(),
-  checksInImplementation:
-    implementationChecksSettingsSchema.shape.checksInImplementation.optional(),
+  checksInImplementation: z.boolean().optional(),
   reviewDimensions: z.array(z.string()).optional(),
   verifyCommands: z.unknown().optional(),
   /** Absent: leave it. null: follow Haive's default rules again (column NULL). Text, '' included:
