@@ -12,23 +12,29 @@ This directory uses S1 codec v1: each pack has only `manifest.json` and raw
 `objects/sha256/<hash>`. Follow the manifest references to inspect payloads; object
 filenames deliberately have no extensions. Do not mount the whole pack for a
 contestant. Only restore the pinned repository and allowlisted contestant input
-projections. Keys, ideals, hidden tests and the local holdout reference are grading
+projections. S4b must use the exported `selectContestantBundle(pack, unitId)`
+from `@haive/module-benchmarks/contestant-bundle`: implementation and other initial
+units get the initial-only bundle; only `peer-review-c` gets the separate review
+bundle embedded in `key.facts.review.bundle` (base64 bytes with hash/size). The
+initial bundle has one commit and cannot resolve the review commit. Review history
+has its initial ancestor, but its transport advertises only the `review` ref.
+Keys, ideals, hidden tests and the local holdout reference are grading
 or administrative data, never prompt inputs.
 
-| Manifest reference        | Contents                                                                                                                                                                                                    |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `repository.bundleObject` | Bounded, offline two-commit Git bundle; tags `initial` and `review`                                                                                                                                         |
-| `inputs.files`            | Exactly 32 initial files, including the lock; no vendor bytes                                                                                                                                               |
-| `inputs.tasks`            | Three invented statements A/B/C, covering seven independent units                                                                                                                                           |
-| `inputs.fixtures`         | Seven **TODO_S4b**, non-runnable capture slots                                                                                                                                                              |
-| `inputs.state`            | Authored review identity, logical clock/seed, explicit capture TODOs                                                                                                                                        |
-| `inputs.retrieval`        | **TODO_S4b**, no fabricated lexical corpus or retrieval state                                                                                                                                               |
-| `inputs.runtime`          | Immutable PHP image ID, lock/Composer/vendor/package content hashes, dependency policy                                                                                                                      |
-| `key.facts`               | Nine traps, unit applicability, exact file/span hashes, evidence, bounded aliases, relations, weights, ideal explanations; four required review findings, two allowed extra findings and one known negative |
-| `key.tests`               | Original five public tests, hidden behavior/CLI tests, behavior expectations, role containment counterexamples, per-unit ideal/empty/partial answer controls, review repair mutation                        |
-| `key.ideals`              | Three triage answers, plan patch, peer review and independent A/B implementation mutations                                                                                                                  |
-| `key.rubric`              | Unit coverage, forbidden outcomes, rubric version, correction policy and opaque local holdout key hash                                                                                                      |
-| `key.correctionLog`       | Empty array; future corrections require dated reasons and whole-cohort replay                                                                                                                               |
+| Manifest reference        | Contents                                                                                                                                                                                                                                       |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `repository.bundleObject` | Bounded offline initial-only Git bundle; single tag `initial`                                                                                                                                                                                  |
+| `inputs.files`            | Exactly 32 initial files, including the lock; no vendor bytes                                                                                                                                                                                  |
+| `inputs.tasks`            | Three invented statements A/B/C, covering seven independent units                                                                                                                                                                              |
+| `inputs.fixtures`         | Seven **TODO_S4b**, non-runnable capture slots                                                                                                                                                                                                 |
+| `inputs.state`            | Authored review identity, logical clock/seed, explicit capture TODOs                                                                                                                                                                           |
+| `inputs.retrieval`        | **TODO_S4b**, no fabricated lexical corpus or retrieval state                                                                                                                                                                                  |
+| `inputs.runtime`          | Immutable PHP image ID, lock/Composer/vendor/package content hashes, dependency policy                                                                                                                                                         |
+| `key.facts`               | Nine traps, unit applicability, exact file/span hashes, evidence, bounded aliases, relations, weights, ideal explanations; embedded single-ref review bundle; four required review findings, two allowed extra findings and one known negative |
+| `key.tests`               | Original five public tests, hidden behavior/CLI tests, behavior expectations, role containment counterexamples, per-unit ideal/empty/partial answer controls, review repair mutation                                                           |
+| `key.ideals`              | Three triage answers, plan patch, peer review and independent A/B implementation mutations                                                                                                                                                     |
+| `key.rubric`              | Unit coverage, forbidden outcomes, rubric version, correction policy and opaque local holdout key hash                                                                                                                                         |
+| `key.correctionLog`       | Empty array; future corrections require dated reasons and whole-cohort replay                                                                                                                                                                  |
 
 Initial commit: `57a814c47d21f05f325cf13596ea01dadac807db`.
 Authored flawed review commit: `9506608069dccc6c6ed3f826e2dae8820db7f183`.

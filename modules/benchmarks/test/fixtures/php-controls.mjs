@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { selectContestantBundle } from '../../dist/contestant-bundle.js';
 import { phpControlArgs } from '../../dist/control-container.js';
 import { readPackDirectory, sha256, canonicalJson } from '../../dist/pack-codec.js';
 import { validateControlInputs, validateControlTree } from '../../dist/control-inputs.js';
@@ -106,7 +107,9 @@ const summary = [];
 let output;
 try {
   const bundle = join(scratch, 'fixture.bundle');
-  await writeFile(bundle, pack.objects.get(pack.manifest.repository.bundleObject.sha256));
+  await writeFile(bundle, selectContestantBundle(pack, 'implement-a').bytes);
+  const reviewBundle = join(scratch, 'review.bundle');
+  await writeFile(reviewBundle, selectContestantBundle(pack, 'peer-review-c').bytes);
   const gitdir = join(scratch, 'git');
   await mkdir(gitdir);
   const git = (...argv) =>
@@ -122,13 +125,8 @@ try {
       maxBuffer: 512 * 1024,
     });
   git('init', '-q');
-  git(
-    'fetch',
-    '-q',
-    bundle,
-    'refs/tags/initial:refs/tags/initial',
-    'refs/tags/review:refs/tags/review',
-  );
+  git('fetch', '-q', bundle, 'refs/tags/initial:refs/tags/initial');
+  git('fetch', '-q', reviewBundle, 'refs/tags/review:refs/tags/review');
   await mkdir(join(scratch, 'grading'), { recursive: true });
   for (const [path, body] of Object.entries(tests.hidden))
     await safeWrite(join(scratch, 'grading'), path, body);

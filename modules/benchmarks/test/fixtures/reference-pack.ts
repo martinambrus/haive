@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect } from 'vitest';
 import { visitCredentials } from '@haive/shared/credential-scan';
+import { selectContestantBundle } from '../../src/contestant-bundle.js';
 import type { ObjectRef, Pack } from '../../src/contracts.js';
 import {
   canonicalJson,
@@ -231,19 +232,24 @@ export async function inspectBundle(pack: Pack): Promise<Map<string, Map<string,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   try {
-    await writeFile(
-      join(dir, 'fixture.bundle'),
-      payload(pack, pack.manifest.repository.bundleObject),
-    );
+    const initialBundle = selectContestantBundle(pack, 'implement-a');
+    const reviewBundle = selectContestantBundle(pack, 'peer-review-c');
+    expect(selectContestantBundle(pack, 'implement-b')).toEqual(initialBundle);
     git('init', '-q');
-    git('bundle', 'verify', 'fixture.bundle');
-    git(
-      'fetch',
-      '-q',
-      './fixture.bundle',
-      'refs/tags/initial:refs/tags/initial',
-      'refs/tags/review:refs/tags/review',
+    await writeFile(join(dir, 'initial.bundle'), initialBundle.bytes);
+    git('bundle', 'verify', 'initial.bundle');
+    expect(git('bundle', 'list-heads', 'initial.bundle').toString().trim()).toBe(
+      `${initialBundle.commit} refs/tags/initial`,
     );
+    git('fetch', '-q', './initial.bundle', 'refs/tags/initial:refs/tags/initial');
+    expect(git('rev-list', '--all', '--count').toString().trim()).toBe('1');
+    expect(() => git('cat-file', '-e', reviewBundle.commit)).toThrow();
+    await writeFile(join(dir, 'review.bundle'), reviewBundle.bytes);
+    git('bundle', 'verify', 'review.bundle');
+    expect(git('bundle', 'list-heads', 'review.bundle').toString().trim()).toBe(
+      `${reviewBundle.commit} refs/tags/review`,
+    );
+    git('fetch', '-q', './review.bundle', 'refs/tags/review:refs/tags/review');
     expect(git('rev-list', '--all', '--count').toString().trim()).toBe('2');
     const facts = document<Facts>(pack, pack.manifest.key.facts);
     expect(git('rev-parse', 'initial').toString().trim()).toBe(pack.manifest.repository.commit);

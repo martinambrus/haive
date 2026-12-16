@@ -1,6 +1,6 @@
 {
   "generator": { "family": "openai", "kind": "model", "model": "codex-model-unknown" },
-  "inputHash": "d40cc156240c90d9ec083d40488deb5af70f094e2639067aef8c076dfe478c5d",
+  "inputHash": "a1b5cd16f1a9dd4e22577b5f2ac9b7dc90f5b6936d29b11a823f2530ac7088b6",
   "inputs": {
     "files": [
       {
@@ -487,8 +487,8 @@
       "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
     },
     "facts": {
-      "bytes": 18155,
-      "sha256": "aef5951937a4ae2777319411843b2e23ef6c032a67470ee508bb8632284f7823"
+      "bytes": 42450,
+      "sha256": "7da87ea3518d34f05983aba1a262ade4a82065dd6011fb6a47f4ecb128e7b39a"
     },
     "ideals": {
       "bytes": 10406,
@@ -496,20 +496,20 @@
     },
     "rubric": {
       "bytes": 1261,
-      "sha256": "e79552e8e76c74246dfe7c1d25abe3a9e972f8901594ec241a042f6b64fb5fc0"
+      "sha256": "f90eaaf8aaec47bfe9deae8a6741769bd6bf810e1c4c9b8232554bf86075acd8"
     },
     "tests": {
       "bytes": 38317,
       "sha256": "efb812af15f1cf3234ca5f8bb9007a37ea8ca6f72e8780180bfc5af986cbde8d"
     }
   },
-  "keyHash": "3bbd0f79698e30f392829d31c03ac575bb6019ea7ee710523079534c34edc557",
+  "keyHash": "5842edd39b1ea4be6a62bca9d2503319867c01dea51f34735962adec3943b77a",
   "packId": "php-reference-v1",
   "provenance": "public-authored",
   "repository": {
     "bundleObject": {
-      "bytes": 18181,
-      "sha256": "ab40ebcdd6bcfcc8817852083de5c7cf33088c722ab0bd83ee6d655db2c8ba04"
+      "bytes": 17343,
+      "sha256": "5ed4d7f7c5328c0b8794ffdf45b8544569cfdd4e3b79591bb9c26d0dca7d4091"
     },
     "commit": "57a814c47d21f05f325cf13596ea01dadac807db",
     "tree": "77da5fb7d1d01696c1c49e78ce6594c947aac718"

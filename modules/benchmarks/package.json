@@ -31,6 +31,10 @@
     "./pack-codec": {
       "types": "./dist/pack-codec.d.ts",
       "import": "./dist/pack-codec.js"
+    },
+    "./contestant-bundle": {
+      "types": "./dist/contestant-bundle.d.ts",
+      "import": "./dist/contestant-bundle.js"
     }
   },
   "files": [

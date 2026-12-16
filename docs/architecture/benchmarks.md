@@ -129,7 +129,10 @@ migration. There are zero core migrations in S1.
 ## S4a authored PHP assets
 
 `benchmarks/packs/php-reference-v1/` now supplies the bounded synthetic Parcel Ledger
-repository as an offline two-commit bundle and codec v1 objects. The initial tree
+repository as separate initial-only and review single-ref offline bundles in codec v1
+objects. `repository.bundleObject` carries only initial history; the review bundle
+is embedded in the grading-only facts object. S4b uses `selectContestantBundle`
+(`@haive/module-benchmarks/contestant-bundle`) to select by unit before restoration. The initial tree
 has 32 files; the separate authored review tree plants atomicity, payload-bound
 idempotency, result-envelope and containment defects. Answer keys, hidden PHP tests,
 ideals and mutations remain grading objects. `benchmarks/packs/README.md` documents
