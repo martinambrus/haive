@@ -227,6 +227,19 @@ export function assertAuthoredPack(pack: Pack): void {
   }
 }
 
+/** The same assertions govern every restored contestant tree, including review. */
+export function assertContestantEntry(entry: {
+  tree: string;
+  mode: string;
+  expectedMode: string;
+  source: string;
+}): void {
+  expect(entry.mode, `${entry.tree} entry mode`).toBe(entry.expectedMode);
+  expect(entry.source, `${entry.tree} key separation`).not.toMatch(
+    /hidden\/(?:Boundary|Transaction|Documentation)|expectedCovered|idealExplanation/,
+  );
+}
+
 /** A single offline Git interaction proves bundle restoration, not a fake Git model. */
 export async function inspectBundle(pack: Pack): Promise<Map<string, Map<string, Buffer>>> {
   const dir = await mkdtemp(join(tmpdir(), 'bench-pack-'));
@@ -290,10 +303,15 @@ export async function inspectBundle(pack: Pack): Promise<Map<string, Map<string,
         expect(source).not.toMatch(/zathrus|haive|\/home\/|\.claude\/worktrees|codex-run|SB-PREQ/i);
         if (path !== 'composer.lock') expect(source).not.toMatch(/https?:\/\//i);
         expect(pack.manifest.inputs.files.some((f) => f.path === path)).toBe(true);
+        const ref = pack.manifest.inputs.files.find((f) => f.path === path)!;
+        assertContestantEntry({
+          tree: version,
+          mode: header!.split(' ')[0]!,
+          expectedMode: ref.mode,
+          source,
+        });
         if (version === 'initial') {
-          const ref = pack.manifest.inputs.files.find((f) => f.path === path)!;
           expect(ref).toBeDefined();
-          expect(header!.split(' ')[0]).toBe(ref.mode);
           expect(files.get(path!)).toEqual(payload(pack, ref));
         }
       }
