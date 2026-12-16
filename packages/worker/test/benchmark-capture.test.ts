@@ -655,7 +655,9 @@ describe('benchmark frozen reads', () => {
     const pending = reads.database.find((r) => r.params.includes('fix_tests.before'))!;
     pending.rows = [[randomUUID()]];
     replaceReads(ref, reads);
-    await expect(prepareBenchmarkUnit(ref, prepareCtx())).rejects.toThrow();
+    await expect(prepareBenchmarkUnit(ref, prepareCtx())).rejects.toMatchObject({
+      cause: { message: 'Unsettled/nonempty test capture history is outside benchmark v1' },
+    });
   });
   it('refuses a missing verification stamp before the peer observer can inspect git', async () => {
     const { ref, reads } = await example('08c-code-review');
