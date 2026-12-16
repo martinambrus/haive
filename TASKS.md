@@ -1379,6 +1379,16 @@ Found by the ECC P1.2 reviews (test-quality lens, enterprise only; merged as #14
 - `tamperReviewNotice` uses `Object.hasOwn(TAMPER_CLASSES, f.class)` (`_check-tamper.ts` ~:492), which coerces a non-string class; a corrupted stored flag `['coverage']` prints `coverage` instead of `unknown`. Display only. Fix: `typeof f.class === 'string' &&`.
 - The persona's "high" carve-out now names itself as the one exception to the closing severity note (#1457 fix 14764bfc9), but that reference is positional: it stays true only while `SEVERITY_GUIDANCE` is the last line `buildLensPrompt` emits (`08c-code-review.ts` ~:1025-1043), and no test pins the order. PRE-EXISTING ordering, low. Fix: a test asserting `SEVERITY_GUIDANCE` closes every lens prompt.
 
+### T848 · FNF[ECC-P1C]: pre-report gate leftovers (+3)
+
+status: open · kind: fix · found: ECC P1.3 reviews (PR #1459, 2026-12-16) · priority: P4
+
+Found by the ECC P1.3 reviews (pre-report gate in the 07b, 08c and 08d reviewer prompts, `steps/_pre-report-gate.ts`).
+
+- 04a spec audit, 05 spec quality, 08c2 code audit and the DAG node reviewer emit findings with no pre-report gate (`04a-spec-audit.ts` ~:83, `05-phase-0b5-spec-quality.ts` ~:529, `08c2-code-audit.ts` ~:69, `dag-executor.ts` ~:1256). PRE-EXISTING, outside the plan item's three steps. Fix: a `preReportGate({ severity, outOfScope })` call in each, with a severity sentence and routing line true for that step (04a/08c2 are report-only, so their severity sentence must not say "blocks").
+- The 08c out-of-scope routing sentence carries the security reviewer's `in_scope: "no"` clause into all six reviewers (`08c-code-review.ts` ~:771). True and harmless, cosmetic noise. Fix: pass the security clause only from `buildSecurityPrompt`.
+- The 07b documentation validator's severity sentence covers only the protocol's explicit rule (a claim a reader would act on); the protocol also files an undisclosed security risk (Step 4) and omissions as issues with no severity rule of their own (`07b-phase-4-validate.ts` ~:512-530, ~:650). PRE-EXISTING gap in the doc protocol. Fix: give those two issue kinds a severity rule in the protocol, then mirror it in the gate sentence.
+
 ### T839 · ci · translator module: `schema` job runs at its 60-minute cap
 
 status: open · kind: ci · repo: haive-module-translator · found: PR #41 timeout (2026-12-15) · priority: P4
