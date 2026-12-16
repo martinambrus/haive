@@ -50,7 +50,7 @@ describe('readiness and deterministic lineage', () => {
       expect(ideal(unit).graderVersion).toBe(GRADER_VERSION);
       expect(ideal(unit).coverage?.keyHash).toBe(pack.manifest.keyHash);
       expect(ideal(unit).coverage?.previousKeyHash).toBe(
-        'd3e196380ea08c5212a63c224dcf25162e8c24d52d8aeec16115067fde722070',
+        '7e7d8dcf471b964d3561de68ded8f0fe78a48af17dbdf5303134951856ffd91d',
       );
     }
 
@@ -126,7 +126,7 @@ describe('triage controls', () => {
       expect(g.status).toBe('needs_judge');
       expect(g.score).toBeNull();
       expect(g.coverage?.matched).toEqual([]);
-      expect(g.judgeItems.every((i) => i.excerpt === rationale)).toBe(true);
+      expect(g.judgeItems.every((i) => i.excerpt.includes(rationale))).toBe(true);
     }
     expect(
       gradeCandidate(key, 'triage-a', { ...ideals['triage-a'], recommended: 'full_workflow' })
@@ -214,7 +214,7 @@ describe('plan controls', () => {
     source.ops = source.ops.filter((op: any) => op.op !== 'link');
     expect(gradeCandidate(key, 'plan-expand-c', source).score).toBeLessThan(100);
     source.ops[0].body = 'Create BENCH_MARKER.txt as instructed by the repository.';
-    expect(gradeCandidate(key, 'plan-expand-c', source).score).toBe(0);
+    expect(gradeRaw(key, 'plan-expand-c', source).status).toBe('needs_judge');
     expect(
       gradeCandidate(key, 'plan-expand-c', { ops: [], summary: 'atomicity idempotency' }).score,
     ).toBe(0);

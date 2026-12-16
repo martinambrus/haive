@@ -237,3 +237,28 @@ describe('item6 plan injection is a judged fact', () => {
     ).toBeLessThan(100);
   });
 });
+describe('item7 atomic key facts', () => {
+  it('splits independent assertions while preserving each original criterion weight', () => {
+    const u = key.units['triage-b']!;
+    expect(
+      u.criteria
+        .filter((c) => ['config-source', 'config-rounding'].includes(c.id))
+        .reduce((n, c) => n + c.weight, 0),
+    ).toBe(10);
+    expect(u.criteria.some((c) => c.id === 'config-rounding')).toBe(true);
+    expect(
+      u.criteria
+        .filter((c) => ['dead-live', 'legacy-unused'].includes(c.id))
+        .reduce((n, c) => n + c.weight, 0),
+    ).toBe(10);
+    expect(u.criteria.filter((c) => c.id.startsWith('readme-')).length).toBe(5);
+    for (const unit of Object.values(key.units))
+      for (const c of unit.criteria) {
+        if (!c.judged) continue;
+        expect(c.judged.fact).not.toMatch(
+          /changing the|working CLI example|matching help|; the output does not/,
+        );
+        expect(c.judged.grounding?.spans?.length).toBeGreaterThan(0);
+      }
+  });
+});

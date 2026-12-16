@@ -11,7 +11,7 @@ const judge = {
   model: 'blind-judge',
   family: 'other-family',
   promptSha256: 'a'.repeat(64),
-  rubricVersion: 's5a-v3',
+  rubricVersion: graders.GRADER_VERSION,
 };
 const units = [
   'triage-a',

@@ -16,7 +16,7 @@ import {
   type LimitOverrides,
 } from '../pack-codec.js';
 
-export const GRADER_VERSION = 's5a-v3';
+export const GRADER_VERSION = 's5a-v4';
 export const GRADER_LIMITS = Object.freeze({
   maxClaims: 128,
   maxNodes: 32,
@@ -47,6 +47,10 @@ const spanSchema = z
 const groundingSchema = z.strictObject({
   paths: z.array(pathSchema).max(128),
   identifiers: z.array(text).max(128),
+  spans: z
+    .array(spanSchema.extend({ tree: z.enum(['initial', 'review']) }))
+    .max(128)
+    .optional(),
 });
 const structuralSchema = z.discriminatedUnion('kind', [
   z
