@@ -518,16 +518,26 @@ grant; every other state is PR1/PR2 protection. Consent never removes a mask and
 - **Out of scope, stated in the form.** Scripts a hook calls are not fingerprinted; skill, agent, command and plugin hooks, MCP
   tool descriptions and arbitrary repository code are unchanged; the stat-then-bind mask window remains.
 
-**P0c. Agent-config report at onboarding.** A deterministic, read-only step modelled on
-`07_7-secret-sweep`: it never edits, and it reports once per repository. It lists, for the human at
-the gate (it reuses P0b PR3's reader and never authorises a launch):
-- each committed hook command and its event;
-- each settings `env` key;
-- permission allows;
-- MCP commands that P0b did not already hold;
-- rules-file phrasing that asks for automatic execution.
+**P0c. Agent-config report at onboarding.** Completed 2026-12-16. A deterministic,
+read-only step, `03_5-agent-config-report` (index 3.5), runs on every onboarding pass before
+04 writes MCP settings and 07 generates rules. It reuses P0b PR3's capture/parsing primitives
+unchanged, with additive report extraction that retains exact RTK hooks. It never authorises
+a launch. The standard informational form lists:
+- each tracked hook command, event, matcher and original order;
+- settings and hook-local `env` key names only;
+- permission allows, including Gemini `tools.allowed`;
+- MCP declarations except equal full definitions currently pending in this install's imported-MCP hold;
+- **rules files present**, by path only. Filenames are an explainable inventory invariant;
+  prose patterns cannot reliably classify requests for automatic execution.
 
-No A-to-F grade and no autofix.
+Scope follows the credential aid's tracked working-tree convention, not a pinned commit.
+Codex TOML and Cursor rules are listed as present, not parsed; no TOML/JSONC parser was added.
+Bounded reads/extraction disclose partial coverage and omitted counts. Previews redact recognized
+credentials before truncation and withhold copied env values; redaction is not exhaustive.
+Acknowledgment is optional. No grade, autofix, repository write, consent change, CLI dispatch,
+separate table, API, UI or template/upgrade integration. Only normal step records persist the
+sanitized report. Re-onboarding can report Haive's own previously generated tracked files too.
+See [Agent-config report (P0c)](../architecture/repository-tooling-consent.md#agent-config-report-p0c).
 
 **P0d. Flag sensitive paths in the diff at the gates.** Completed 2026-12-15. Gate 2 and gate 3 show a fixed row when the
 task diff touches:

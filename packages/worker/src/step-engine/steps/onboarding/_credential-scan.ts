@@ -94,7 +94,7 @@ class BoundedCandidates {
 /** Stream Git's sorted index with backpressure; retain only one unfinished pathname.
  * Filesystem paths that cannot be represented by fs-safe's UTF-8 string interface
  * are counted as unreadable instead of decoding to a different file's name. */
-async function* trackedPaths(
+export async function* trackedPaths(
   repoPath: string,
   checkCancelled: () => void,
   signal: AbortSignal,

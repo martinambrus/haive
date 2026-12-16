@@ -229,3 +229,66 @@ Both the repository `BeforeTool` and the managed user `rtk hook gemini` run on t
 does not suppress the managed hook. An instrumented wrapper records invocation and delegates
 to the real RTK binary; the deny case records RTK's emitted `rtk git status` rewrite. Both runs
 use uid 1000, networking disabled and a generated fake key; scratch containers/images are removed.
+
+## Agent-config report (P0c)
+
+`03_5-agent-config-report` is a deterministic, read-only onboarding step at index 3.5,
+registered between detection confirmation and tooling infrastructure. It runs before 04 writes
+`.claude/mcp_settings.json` and 07 generates rules, so a first onboarding sees the configuration
+the repository brought. Every onboarding run scans again: re-onboarding also shows Haive's
+previously generated tracked files. There is no lifetime marker or special treatment of those
+files. The report authorises nothing, has no CLI/LLM phase, and never edits source, changes
+consent, or launches hooks or MCP servers. The optional, initially unchecked acknowledgment
+never blocks continuation.
+
+| Source (tracked paths only)                                                                                   | Report coverage                                                                                                                 |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Root or nested `.claude/settings.json`, `.claude/settings.local.json`                                         | Hook commands with event, matcher and original order; top-level and hook-local env key names; `permissions.allow`; `mcpServers` |
+| Root or nested `.gemini/settings.json`, `.gemini/settings.local.json`                                         | Command hooks and env key names; `permissions.allow` and `tools.allowed`; `mcpServers`                                          |
+| Root `.mcp.json`, `.claude/mcp_settings.json`, `.cursor/mcp.json`                                             | MCP command/args and declared URL/transport/cwd, with env key names only                                                        |
+| Root or nested `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.cursorrules` | Rules files present, by path only; no prose interpretation or verdict                                                           |
+| Root or nested `.codex/config.toml`, `.cursor/rules/*`                                                        | Present, not parsed; paths only                                                                                                 |
+| Untracked files, ordinary source, dotenv, arbitrary imports, other config formats, scripts invoked by hooks   | Outside this inventory; no TOML or JSONC parser                                                                                 |
+
+Scope matches the credential aid's `git ls-files` inventory, reused through `trackedPaths`:
+tracked **working-tree bytes**, including staged additions and local edits, rather than a
+pinned commit or history scan. Files are read with bounded fs-safe operations anchored at the
+repository root; settings links are refused. Rules and unsupported files are inventoried without
+reading their bodies. Canonical Claude settings reuse PR3's `captureProjectTooling`. Other JSON
+sources use fs-safe; both families reuse the exported PR3 pure parsers unchanged, with only the
+settings buffer passed to Gemini so no dotenv is read. Additive report extraction preserves exact
+RTK hooks and recognizable commands that launch projection omits. Unsupported shapes are explicit
+partial coverage while healthy siblings remain visible. This report does not broaden replay.
+
+MCP suppression compares the same name and **complete definition** against the current
+installation-local pending `importedMcpSettingsJson`, restricted to its pending names. Object key
+order is irrelevant; argument order, env values, transport and extension fields matter. An
+accepted active list, a familiar managed name or a project-tooling grant suppresses nothing.
+The report reads the hold directly from the repository's tooling column; it never invokes
+hold/accept/discard/revoke or runtime loading. An unreadable, malformed or oversized hold
+suppresses nothing and explicitly says comparison was unavailable. Native `.mcp.json` is a
+separate declaration surface; this difference is a report-time snapshot, not an execution control.
+
+`AGENT_CONFIG_REPORT_LIMITS` supplies injectable limits: PR3's 256 KiB/file, 1 MiB total JSON
+bytes, depth 64 and 512 retained entries, plus 256 source files, 2,048 characters per preview,
+32 MiB of tracked path bytes and a 120-second inventory deadline. Individual previews are
+redacted before truncation and get a trusted truncation marker. File/entry omissions and preview
+truncations have counts; interrupted or bounded path inventories state that further omitted
+counts are unknown. Malformed, unreadable and oversized sources are partial, never clean.
+
+Env values remain transient and never enter report output. Commands, args and permission entries
+pass through `redactCredentialText` before truncation; a preview containing any nonempty captured
+env value from that source is withheld. Command and args are checked together so private keys
+split across arguments are also withheld. Each neighboring command is independent. Paths,
+matchers, names and env keys receive the same sanitizer. **Redaction is not a guarantee:** an
+unknown opaque or encoded credential can evade recognition. There is no reveal or secret hash.
+Repository strings are control/bidi-escaped and rendered only as literal, content-sized fences
+using `toolingCode` through the standard FormSchema/MarkdownView path. Fixed titles and field ids
+contain no repository strings. Persisted report entries are sanitized again in form/apply;
+logs and the summary carry counts only. The existing
+[prompt containment](prompt-containment.md) rules still apply if a future prompt quotes this data.
+
+The report persists only in the step's normal detect/form/output records, with a count summary
+and sanitized report in apply output. There is no report table, API, separate UI, repository
+artifact, template-manifest change, upgrade integration or once-per-repository state. A complete,
+empty report returns no form; findings or partial coverage produce ordinary info sections.

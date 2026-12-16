@@ -1,0 +1,581 @@
+import { posix } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import type { FormSchema } from '@haive/shared';
+import { pendingImportedMcpServers } from '@haive/shared';
+import { redactCredentialText } from '@haive/shared/credential-scan';
+import { decodeUtf8Strict, readFileNoFollow } from '@haive/shared/fs-safe';
+import {
+  captureProjectTooling,
+  parseClaudeSettings,
+  projectGeminiSettings,
+  toolingCode,
+  TOOLING_LIMITS,
+  ToolingCaptureError,
+  type ToolingInput,
+} from '@haive/shared/project-tooling';
+import { trackedPaths } from './_credential-scan.js';
+
+export const AGENT_CONFIG_REPORT_LIMITS = {
+  fileBytes: TOOLING_LIMITS.fileBytes,
+  totalBytes: TOOLING_LIMITS.totalBytes,
+  depth: TOOLING_LIMITS.depth,
+  maxEntries: TOOLING_LIMITS.entries,
+  maxPreviewChars: 2048,
+  maxFiles: 256,
+  maxPathBytes: 32 * 1024 * 1024,
+  timeoutMs: 120_000,
+};
+type Limits = typeof AGENT_CONFIG_REPORT_LIMITS;
+export const MCP_HOLD_UNAVAILABLE = Symbol('MCP hold unavailable');
+const WITHHELD = '[withheld]';
+const TRUNCATED = ' [preview truncated]';
+const KINDS = ['hooks', 'env', 'permissions', 'mcp', 'rules', 'notParsed'] as const;
+type Kind = (typeof KINDS)[number];
+const REASONS = [
+  'malformed',
+  'oversized',
+  'unreadable',
+  'unsupported-shape',
+  'depth',
+  'hold-unavailable',
+  'inventory-unavailable',
+  'inventory-limited',
+] as const;
+type Reason = (typeof REASONS)[number];
+export interface AgentConfigReport {
+  entries: Array<{ kind: Kind; source: string; detail: string }>;
+  notes: Array<{ source: string; reason: Reason }>;
+  partial: boolean;
+  files: number;
+  held: number;
+  omittedFiles: number;
+  omittedEntries: number;
+  truncatedPreviews: number;
+}
+function emptyReport(): AgentConfigReport {
+  return {
+    entries: [],
+    notes: [],
+    partial: false,
+    files: 0,
+    held: 0,
+    omittedFiles: 0,
+    omittedEntries: 0,
+    truncatedPreviews: 0,
+  };
+}
+function limitsWith(overrides: Partial<Limits>): Limits {
+  const limits = { ...AGENT_CONFIG_REPORT_LIMITS, ...overrides };
+  if (Object.values(limits).some((n) => !Number.isSafeInteger(n) || n < 0))
+    throw new RangeError('Invalid agent-config report limits');
+  return limits;
+}
+function object(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+function candidate(path: string): Kind | 'claude' | 'gemini' | null {
+  const name = posix.basename(path);
+  if (
+    [
+      'AGENTS.md',
+      'AGENTS.override.md',
+      'CLAUDE.md',
+      'CLAUDE.local.md',
+      'GEMINI.md',
+      '.cursorrules',
+    ].includes(name)
+  )
+    return 'rules';
+  if (/(?:^|\/)\.claude\/settings(?:\.local)?\.json$/.test(path)) return 'claude';
+  if (/(?:^|\/)\.gemini\/settings(?:\.local)?\.json$/.test(path)) return 'gemini';
+  if (['.mcp.json', '.claude/mcp_settings.json', '.cursor/mcp.json'].includes(path)) return 'mcp';
+  if (/(?:^|\/)\.codex\/config\.toml$/.test(path) || /(?:^|\/)\.cursor\/rules\/.+/.test(path))
+    return 'notParsed';
+  return null;
+}
+function note(report: AgentConfigReport, reason: Reason, source = '') {
+  report.partial = true;
+  // One fixed reason per bounded source, never exception or parser text.
+  if (!report.notes.some((n) => n.reason === reason && n.source === source))
+    report.notes.push({ source, reason });
+}
+function boundedJson(bytes: Buffer, limits: Limits): Record<string, unknown> {
+  if (bytes.length > limits.fileBytes) throw new ToolingCaptureError('bounds');
+  const text = decodeUtf8Strict(bytes);
+  if (text === null) throw new ToolingCaptureError('malformed');
+  const raw: unknown = JSON.parse(text);
+  if (!object(raw)) throw new ToolingCaptureError('malformed');
+  const stack: Array<[unknown, number]> = [[raw, 0]];
+  while (stack.length) {
+    const [value, depth] = stack.pop()!;
+    if (depth > limits.depth) throw new ToolingCaptureError('bounds');
+    if (value && typeof value === 'object')
+      for (const child of Object.values(value)) stack.push([child, depth + 1]);
+  }
+  return raw;
+}
+/** Env values stay transient, including hook-local and MCP env. Never serialize this set. */
+function envValues(raw: Record<string, unknown>): string[] {
+  const values = new Set<string>();
+  const stack: unknown[] = [raw];
+  while (stack.length) {
+    const value = stack.pop();
+    if (!object(value) && !Array.isArray(value)) continue;
+    if (object(value) && object(value.env))
+      for (const item of Object.values(value.env))
+        if (typeof item === 'string' && item.length) values.add(item);
+    for (const child of Object.values(value)) stack.push(child);
+  }
+  return [...values];
+}
+/** Redact each original string BEFORE JSON quoting or truncation. */
+function sanitizer(report: AgentConfigReport, limits: Limits, values: string[], replay = false) {
+  return (value: string): string => {
+    let safe = values.some((secret) => value.includes(secret))
+      ? WITHHELD
+      : redactCredentialText(value);
+    safe = safe.replace(
+      /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+      (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+    );
+    // Replaying a preview must preserve its existing trusted suffix and omission count.
+    const alreadyCut =
+      replay &&
+      safe.endsWith(TRUNCATED) &&
+      safe.length <= limits.maxPreviewChars + TRUNCATED.length;
+    if (safe.length > limits.maxPreviewChars && !alreadyCut) {
+      safe = safe.slice(0, limits.maxPreviewChars) + TRUNCATED;
+      report.truncatedPreviews++;
+      report.partial = true;
+    }
+    return safe;
+  };
+}
+function pendingDefinitions(mirror: unknown, limits: Limits): Record<string, unknown> | null {
+  if (mirror === MCP_HOLD_UNAVAILABLE || (mirror != null && !object(mirror))) return null;
+  if (object(mirror) && mirror.tooling != null && !object(mirror.tooling)) return null;
+  const tooling = object(mirror) && object(mirror.tooling) ? mirror.tooling : undefined;
+  if (!tooling || !Object.hasOwn(tooling, 'importedMcpSettingsJson')) return {};
+  const json = tooling.importedMcpSettingsJson;
+  if (
+    typeof json !== 'string' ||
+    Buffer.byteLength(json) > limits.fileBytes ||
+    !Array.isArray(tooling.importedMcpServerNames) ||
+    tooling.importedMcpServerNames.length > limits.maxEntries ||
+    tooling.importedMcpServerNames.some((n) => typeof n !== 'string')
+  )
+    return null;
+  try {
+    const held = boundedJson(Buffer.from(json), limits);
+    if (!object(held.mcpServers)) return null;
+    const names = pendingImportedMcpServers(mirror) ?? [];
+    const out: Record<string, unknown> = Object.create(null);
+    for (const name of names) {
+      if (!object(held.mcpServers[name])) return null;
+      out[name] = held.mcpServers[name];
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/** Report-only extraction. Launch projection/consent behavior is deliberately unchanged. */
+export function extractAgentConfigReport(
+  inputs: ToolingInput[],
+  mirror?: unknown,
+  overrides: Partial<Limits> = {},
+): AgentConfigReport {
+  const limits = limitsWith(overrides);
+  const report = emptyReport();
+  const held = pendingDefinitions(mirror, limits);
+  if (held === null) note(report, 'hold-unavailable');
+  let totalBytes = 0;
+  for (const input of inputs) {
+    const kind = candidate(input.path);
+    if (!kind) continue;
+    if (report.files >= limits.maxFiles) {
+      report.omittedFiles++;
+      report.partial = true;
+      continue;
+    }
+    report.files++;
+    const fallbackSafe = sanitizer(report, limits, []);
+    if (kind === 'rules' || kind === 'notParsed') {
+      if (report.entries.length >= limits.maxEntries) {
+        report.omittedEntries++;
+        report.partial = true;
+      } else report.entries.push({ kind, source: fallbackSafe(input.path), detail: '' });
+      continue;
+    }
+    if (input.bytes === null) {
+      note(report, 'unreadable', fallbackSafe(input.path));
+      continue;
+    }
+    if (
+      input.bytes.length > limits.fileBytes ||
+      input.bytes.length > limits.totalBytes - totalBytes
+    ) {
+      note(report, 'oversized', fallbackSafe(input.path));
+      continue;
+    }
+    totalBytes += input.bytes.length;
+    let raw: Record<string, unknown>;
+    try {
+      raw = boundedJson(input.bytes, limits);
+    } catch (error) {
+      note(
+        report,
+        error instanceof ToolingCaptureError && error.reason === 'bounds' ? 'depth' : 'malformed',
+        fallbackSafe(input.path),
+      );
+      continue;
+    }
+    const values = envValues(raw);
+    const safe = sanitizer(report, limits, values);
+    const source = safe(input.path);
+    const add = (entryKind: Kind, detail: Record<string, string | number>) => {
+      if (report.entries.length >= limits.maxEntries) {
+        report.omittedEntries++;
+        report.partial = true;
+        return;
+      }
+      const sanitized = Object.fromEntries(
+        Object.entries(detail).map(([k, v]) => [k, typeof v === 'string' ? safe(v) : v]),
+      );
+      report.entries.push({ kind: entryKind, source, detail: JSON.stringify(sanitized) });
+    };
+    const unsupported = () => note(report, 'unsupported-shape', source);
+    const env = (value: unknown, scope: Record<string, string | number>) => {
+      if (value === undefined) return;
+      if (!object(value)) {
+        unsupported();
+        return;
+      }
+      for (const [key, val] of Object.entries(value)) {
+        add('env', { ...scope, key });
+        if (typeof val !== 'string') unsupported();
+      }
+    };
+    if (kind === 'claude' || kind === 'gemini') {
+      // Reuse PR3 validation, but not its deliberately narrowed launch projection as inventory.
+      // Only this settings buffer is passed to Gemini: dotenv is outside this report's scope.
+      try {
+        if (kind === 'claude') parseClaudeSettings([input], { depth: limits.depth });
+        else projectGeminiSettings([input], {}, { depth: limits.depth });
+      } catch {
+        unsupported();
+      }
+      env(raw.env, { scope: 'settings' });
+      if (raw.hooks !== undefined) {
+        if (!object(raw.hooks)) unsupported();
+        else
+          for (const [event, groups] of Object.entries(raw.hooks)) {
+            if (!Array.isArray(groups)) {
+              unsupported();
+              continue;
+            }
+            groups.forEach((group: unknown, groupIndex) => {
+              if (!object(group) || !Array.isArray(group.hooks)) {
+                unsupported();
+                return;
+              }
+              const matcher = typeof group.matcher === 'string' ? group.matcher : '';
+              group.hooks.forEach((hook: unknown, index: number) => {
+                if (!object(hook)) {
+                  unsupported();
+                  return;
+                }
+                if (typeof hook.command === 'string')
+                  add('hooks', { event, matcher, group: groupIndex, index, command: hook.command });
+                else if (hook.type !== 'prompt' && hook.type !== 'agent') unsupported();
+                env(hook.env, { scope: 'hook', event, group: groupIndex, index });
+              });
+            });
+          }
+      }
+      const allows = (container: unknown, key: string, scope: string) => {
+        if (container === undefined) return;
+        if (!object(container)) {
+          unsupported();
+          return;
+        }
+        if (container[key] === undefined) return;
+        if (!Array.isArray(container[key])) {
+          unsupported();
+          return;
+        }
+        container[key].forEach((value: unknown, index: number) => {
+          if (typeof value === 'string') add('permissions', { scope, index, allow: value });
+          else unsupported();
+        });
+      };
+      allows(raw.permissions, 'allow', 'permissions.allow');
+      if (kind === 'gemini') allows(raw.tools, 'allowed', 'tools.allowed');
+    }
+    if (raw.mcpServers !== undefined) {
+      if (!object(raw.mcpServers)) unsupported();
+      else
+        for (const [name, definition] of Object.entries(raw.mcpServers)) {
+          if (!object(definition)) {
+            unsupported();
+            continue;
+          }
+          if (held && Object.hasOwn(held, name) && isDeepStrictEqual(definition, held[name])) {
+            report.held++;
+            continue;
+          }
+          const detail: Record<string, string | number> = { name };
+          for (const field of ['command', 'url', 'type', 'transport', 'cwd']) {
+            if (typeof definition[field] === 'string') detail[field] = definition[field];
+            else if (definition[field] !== undefined) unsupported();
+          }
+          // Treat command+args as one logical preview when a copied env value occurs in either.
+          const args = definition.args;
+          if (
+            args !== undefined &&
+            (!Array.isArray(args) || args.some((a) => typeof a !== 'string'))
+          )
+            unsupported();
+          else if (Array.isArray(args)) {
+            const execution = [detail.command ?? '', ...args].join('\n');
+            if (
+              values.some((v) => execution.includes(v)) ||
+              redactCredentialText(execution) !== execution
+            ) {
+              detail.command = WITHHELD;
+              detail.args = WITHHELD;
+            } else detail.args = args.join('\n');
+          }
+          add('mcp', detail);
+          env(definition.env, { scope: 'mcp', name });
+        }
+    }
+  }
+  return report;
+}
+
+/** Same tracked-working-tree convention and Git iterator as the credential aid. */
+export async function scanAgentConfigReport(
+  repoPath: string,
+  mirror?: unknown,
+  options: { limits?: Partial<Limits>; checkCancelled?: () => void } = {},
+): Promise<AgentConfigReport> {
+  const limits = limitsWith(options.limits ?? {});
+  const checkCancelled = options.checkCancelled ?? (() => {});
+  checkCancelled();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), limits.timeoutMs);
+  timer.unref();
+  if (!limits.timeoutMs) controller.abort();
+  const inputs: ToolingInput[] = [];
+  const failures: Array<{ source: string; reason: Reason }> = [];
+  let omittedFiles = 0;
+  let bytes = 0;
+  let pathBytes = 0;
+  let limited = false;
+  try {
+    for await (const path of trackedPaths(repoPath, checkCancelled, controller.signal, (n) => {
+      if (pathBytes + n > limits.maxPathBytes) {
+        limited = true;
+        return false;
+      }
+      pathBytes += n;
+      return true;
+    })) {
+      checkCancelled();
+      if (controller.signal.aborted) {
+        limited = true;
+        break;
+      }
+      if (path === null) {
+        limited = true;
+        continue;
+      }
+      const kind = candidate(path);
+      if (!kind) continue;
+      if (inputs.length + failures.length >= limits.maxFiles) {
+        omittedFiles++;
+        continue;
+      }
+      if (kind === 'rules' || kind === 'notParsed') {
+        inputs.push({ path, bytes: null });
+        continue;
+      }
+      const cap = Math.min(limits.fileBytes, limits.totalBytes - bytes);
+      let captured: Buffer | null = null;
+      let reason: Reason = 'unreadable';
+      try {
+        if (/(?:^|\/)\.claude\/settings\.json$/.test(path)) {
+          // Claude's canonical capture reads exactly this one tracked file. Gemini capture
+          // also reads dotenv, so its settings use fs-safe and the pure PR3 parser instead.
+          const cwdRel = posix.dirname(posix.dirname(path));
+          const read = await captureProjectTooling(
+            repoPath,
+            '',
+            {
+              ownerId: '',
+              repositoryId: '',
+              family: 'claude',
+              cwdRel,
+              loaderContract: '',
+            },
+            { limits: { fileBytes: cap, totalBytes: cap } },
+          );
+          captured = read[0]?.bytes ?? null;
+        } else {
+          const read = await readFileNoFollow(repoPath, path, { maxBytes: cap });
+          if (read?.truncated) {
+            reason = 'oversized';
+            bytes += read.data.length;
+          } else captured = read?.data ?? null;
+        }
+      } catch (error) {
+        if (error instanceof ToolingCaptureError && error.reason === 'bounds') reason = 'oversized';
+      }
+      if (captured) {
+        bytes += captured.length;
+        inputs.push({ path, bytes: captured });
+      } else failures.push({ source: path, reason });
+    }
+  } catch {
+    checkCancelled();
+    failures.push({ source: '', reason: 'inventory-unavailable' });
+  } finally {
+    clearTimeout(timer);
+  }
+  checkCancelled();
+  const report = extractAgentConfigReport(inputs, mirror, limits);
+  const safe = sanitizer(report, limits, []);
+  for (const failure of failures) note(report, failure.reason, safe(failure.source));
+  report.files += failures.filter((f) => f.source !== '').length;
+  report.omittedFiles += omittedFiles;
+  if (omittedFiles) report.partial = true;
+  if (limited || controller.signal.aborted) note(report, 'inventory-limited');
+  return report;
+}
+
+/** Recheck persisted data at each presentation/apply boundary. No raw fallback. */
+export function sanitizeAgentConfigReport(
+  report: AgentConfigReport,
+  overrides: Partial<Limits> = {},
+): AgentConfigReport {
+  const limits = limitsWith(overrides);
+  const out = emptyReport();
+  const safe = sanitizer(out, limits, [], true);
+  for (const key of [
+    'files',
+    'held',
+    'omittedFiles',
+    'omittedEntries',
+    'truncatedPreviews',
+  ] as const)
+    out[key] = Number.isSafeInteger(report[key]) && report[key] >= 0 ? report[key] : 0;
+  out.partial = report.partial === true;
+  for (const entry of report.entries.slice(0, limits.maxEntries)) {
+    if (!KINDS.includes(entry.kind)) {
+      note(out, 'unsupported-shape');
+      continue;
+    }
+    let detail = '';
+    if (entry.detail) {
+      try {
+        const parsed = boundedJson(Buffer.from(entry.detail), limits);
+        // Only report fields, never env maps or arbitrary persisted extensions.
+        const fields: Record<string, string | number> = {};
+        const allowed = new Set([
+          'event',
+          'matcher',
+          'group',
+          'index',
+          'command',
+          'scope',
+          'key',
+          'allow',
+          'name',
+          'args',
+          'url',
+          'type',
+          'transport',
+          'cwd',
+        ]);
+        for (const [key, value] of Object.entries(parsed)) {
+          if (!allowed.has(key)) continue;
+          if (typeof value === 'string') fields[key] = safe(value);
+          else if (typeof value === 'number' && Number.isSafeInteger(value)) fields[key] = value;
+        }
+        detail = JSON.stringify(fields);
+      } catch {
+        detail = WITHHELD;
+        note(out, 'malformed');
+      }
+    }
+    out.entries.push({ kind: entry.kind, source: safe(entry.source), detail });
+  }
+  if (report.entries.length > limits.maxEntries) {
+    out.omittedEntries += report.entries.length - limits.maxEntries;
+    out.partial = true;
+  }
+  for (const n of report.notes.slice(0, limits.maxFiles * REASONS.length))
+    if (REASONS.includes(n.reason)) note(out, n.reason, safe(n.source));
+  return out;
+}
+const NOTE_TEXT: Record<Reason, string> = {
+  malformed: 'Malformed JSON; source was not parsed.',
+  oversized: 'Oversized source or total-byte limit; source was not parsed.',
+  unreadable: 'Source could not be read safely.',
+  'unsupported-shape':
+    'Some settings shapes are unsupported; recognizable sibling entries are retained.',
+  depth: 'JSON depth limit exceeded; source was not parsed.',
+  'hold-unavailable': 'Imported-MCP hold comparison was unavailable; all declarations are shown.',
+  'inventory-unavailable': 'Tracked-file inventory was unavailable; coverage is partial.',
+  'inventory-limited': 'Tracked-file inventory was limited; further omitted file count is unknown.',
+};
+export function agentConfigReportForm(detected: AgentConfigReport): FormSchema | null {
+  const report = sanitizeAgentConfigReport(detected);
+  if (!report.entries.length && !report.partial) return null;
+  const titles: Record<Kind, string> = {
+    hooks: 'Hooks by event',
+    env: 'Environment key names',
+    permissions: 'Permission allows',
+    mcp: 'MCP declarations outside the imported hold',
+    rules: 'Rules files present',
+    notParsed: 'Present, not parsed',
+  };
+  return {
+    title: 'Agent configuration report',
+    description:
+      'This read-only report authorises nothing. Onboarding continues with or without acknowledgment. Tracked working-tree files only; previews may be redacted. Redaction is not a guarantee of secret-free source. Rules prose and transitive scripts are not interpreted. Re-onboarding can include files previously generated by Haive.',
+    infoSections: [
+      ...KINDS.flatMap((kind) => {
+        const entries = report.entries.filter((e) => e.kind === kind);
+        return entries.length
+          ? [
+              {
+                title: titles[kind],
+                preview: `${entries.length} entries`,
+                body: entries.map((e) => toolingCode(`${e.source}\n${e.detail}`)).join('\n\n'),
+              },
+            ]
+          : [];
+      }),
+      ...(report.partial
+        ? [
+            {
+              title: 'Partial coverage',
+              body: [
+                `Partial report: ${report.omittedFiles} omitted files; ${report.omittedEntries} omitted entries; ${report.truncatedPreviews} truncated previews.`,
+                ...report.notes.map(
+                  (n) => `${NOTE_TEXT[n.reason]}${n.source ? '\n' + toolingCode(n.source) : ''}`,
+                ),
+              ].join('\n\n'),
+              defaultOpen: true,
+            },
+          ]
+        : []),
+    ],
+    fields: [
+      { id: 'acknowledged', type: 'checkbox', label: 'I have read this report', default: false },
+    ],
+  };
+}

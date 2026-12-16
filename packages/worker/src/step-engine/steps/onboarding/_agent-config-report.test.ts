@@ -1,0 +1,305 @@
+import { randomBytes } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
+import { parseClaudeSettings } from '@haive/shared/project-tooling';
+import { RTK_HOOK_CLAUDE_COMMAND } from '@haive/shared';
+import { scanFences } from '@haive/shared/markdown-fences';
+import {
+  extractAgentConfigReport,
+  agentConfigReportForm,
+  AGENT_CONFIG_REPORT_LIMITS,
+  MCP_HOLD_UNAVAILABLE,
+  sanitizeAgentConfigReport,
+} from './_agent-config-report.js';
+import { agentConfigReportStep } from './03_5-agent-config-report.js';
+
+const input = (path: string, value: unknown) => ({
+  path,
+  bytes: Buffer.from(JSON.stringify(value)),
+});
+const entries = (report: ReturnType<typeof extractAgentConfigReport>, kind: string) =>
+  report.entries.filter((e) => e.kind === kind);
+const hold = (servers: unknown, names = ['demo']) => ({
+  tooling: {
+    importedMcpSettingsJson: JSON.stringify({ mcpServers: servers }),
+    importedMcpServerNames: names,
+  },
+});
+
+describe('agent config report', () => {
+  it('C1 retains event, matcher, hook order and exact RTK, with only env keys and allow lists', () => {
+    const claude = input('.claude/settings.json', {
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Bash',
+            hooks: [
+              { type: 'command', command: RTK_HOOK_CLAUDE_COMMAND },
+              { type: 'command', command: 'echo second' },
+            ],
+          },
+        ],
+      },
+      env: { PUBLIC_NAME: randomBytes(16).toString('hex') },
+      permissions: { allow: ['Bash(echo *)'], ask: ['ask-only'], deny: ['deny-only'] },
+    });
+    expect(parseClaudeSettings([claude]).hooks?.PreToolUse?.[0]?.hooks).toHaveLength(1);
+    const report = extractAgentConfigReport([
+      claude,
+      input('.gemini/settings.json', {
+        hooks: {
+          BeforeTool: [
+            {
+              matcher: 'run_shell_command',
+              hooks: [
+                {
+                  type: 'command',
+                  command: 'echo gemini',
+                  env: { LOCAL_NAME: randomBytes(16).toString('hex') },
+                },
+              ],
+            },
+          ],
+        },
+        tools: { allowed: ['run_shell_command'] },
+      }),
+    ]);
+    const hooks = entries(report, 'hooks').map((e) => JSON.parse(e.detail));
+    expect(hooks.map((h) => h.command)).toEqual([
+      RTK_HOOK_CLAUDE_COMMAND,
+      'echo second',
+      'echo gemini',
+    ]);
+    expect(hooks[0]).toMatchObject({ event: 'PreToolUse', matcher: 'Bash', group: 0, index: 0 });
+    expect(JSON.stringify(entries(report, 'env'))).toContain('PUBLIC_NAME');
+    expect(JSON.stringify(entries(report, 'env'))).toContain('LOCAL_NAME');
+    expect(JSON.stringify(report)).not.toContain(
+      JSON.parse(claude.bytes.toString()).env.PUBLIC_NAME,
+    );
+    expect(entries(report, 'permissions')).toHaveLength(2);
+    expect(JSON.stringify(report)).not.toMatch(/ask-only|deny-only/);
+  });
+
+  it('C3 marks malformed/depth/entry/preview limits partial without losing healthy siblings', () => {
+    const report = extractAgentConfigReport(
+      [
+        { path: '.claude/settings.json', bytes: Buffer.from('{') },
+        input('.gemini/settings.json', { tools: { allowed: ['a', 'b', 'c'] } }),
+      ],
+      undefined,
+      { maxEntries: 2 },
+    );
+    expect(report.partial).toBe(true);
+    expect(report.notes.some((n) => n.reason === 'malformed')).toBe(true);
+    expect(report.omittedEntries).toBe(1);
+    expect(entries(report, 'permissions')).toHaveLength(2);
+    const cut = extractAgentConfigReport(
+      [input('.claude/settings.json', { permissions: { allow: ['abcdefghij'] } })],
+      undefined,
+      { maxPreviewChars: 4 },
+    );
+    expect(cut.partial).toBe(true);
+    expect(cut.entries[0]!.detail).toContain('[preview truncated]');
+    expect(
+      extractAgentConfigReport(
+        [input('.mcp.json', { mcpServers: { a: { x: { y: 1 } } } })],
+        undefined,
+        { depth: 2 },
+      ).partial,
+    ).toBe(true);
+    expect(AGENT_CONFIG_REPORT_LIMITS).toMatchObject({
+      maxEntries: 512,
+      maxPreviewChars: 2048,
+      maxFiles: 256,
+      totalBytes: 1048576,
+      fileBytes: 262144,
+    });
+  });
+
+  it('C4 suppresses only pending equal complete MCP definitions; object order is irrelevant', () => {
+    const definition = {
+      command: 'node',
+      args: ['a', 'b'],
+      env: { DEMO: randomBytes(16).toString('hex') },
+      transport: 'stdio',
+    };
+    const source = input('.mcp.json', { mcpServers: { demo: definition } });
+    expect(
+      entries(
+        extractAgentConfigReport(
+          [source],
+          hold({
+            demo: { transport: 'stdio', env: definition.env, args: ['a', 'b'], command: 'node' },
+          }),
+        ),
+        'mcp',
+      ),
+    ).toHaveLength(0);
+    for (const changed of [
+      { command: 'other' },
+      { args: ['b', 'a'] },
+      { env: { DEMO: randomBytes(16).toString('hex') } },
+      { transport: 'http' },
+    ]) {
+      expect(
+        entries(
+          extractAgentConfigReport([source], hold({ demo: { ...definition, ...changed } })),
+          'mcp',
+        ),
+      ).toHaveLength(1);
+    }
+    expect(
+      entries(extractAgentConfigReport([source], hold({ demo: definition }, [])), 'mcp'),
+    ).toHaveLength(1);
+    expect(
+      entries(
+        extractAgentConfigReport([source], {
+          tooling: { mcpSettingsJson: JSON.stringify({ mcpServers: { demo: definition } }) },
+        }),
+        'mcp',
+      ),
+    ).toHaveLength(1);
+    const unavailable = extractAgentConfigReport([source], {
+      tooling: { importedMcpSettingsJson: '{', importedMcpServerNames: ['demo'] },
+    });
+    expect(entries(unavailable, 'mcp')).toHaveLength(1);
+    expect(unavailable.notes.some((n) => n.reason === 'hold-unavailable')).toBe(true);
+  });
+
+  it('C5 removes generated credentials before detect, form and apply sinks, retaining a neighbor', async () => {
+    const provider = ['ghp', randomBytes(18).toString('hex')].join('_');
+    const password = randomBytes(16).toString('hex');
+    const copied = randomBytes(16).toString('hex');
+    const local = randomBytes(16).toString('hex');
+    const keyBody = randomBytes(32).toString('base64');
+    const source = input('.claude/settings.json', {
+      env: { LOCAL_VALUE: copied },
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Bash',
+            hooks: [
+              provider,
+              `https://user:${password}@host.invalid`,
+              `echo ${copied}`,
+              `-----BEGIN PRIVATE KEY-----\n${keyBody}\n-----END PRIVATE KEY-----`,
+              `echo ${local}`,
+              'echo harmless',
+            ].map((command) => ({ type: 'command', command, env: { HOOK_VALUE: local } })),
+          },
+        ],
+      },
+      permissions: { allow: [`Bash(${provider})`] },
+      mcpServers: { demo: { command: 'node', args: [copied], env: { VALUE: copied } } },
+    });
+    const detected = extractAgentConfigReport([source]);
+    const form = agentConfigReportForm(detected);
+    const out = await agentConfigReportStep.apply({} as never, {
+      detected,
+      formValues: {},
+      llmOutput: undefined,
+      iteration: 0,
+      previousIterations: [],
+    });
+    for (const sink of [detected, form, out]) {
+      const serialized = JSON.stringify(sink);
+      for (const value of [provider, password, copied, local, keyBody])
+        expect(serialized).not.toContain(value);
+      expect(serialized).toContain('echo harmless');
+    }
+    expect(JSON.stringify(detected)).toContain('withheld');
+  });
+
+  it('C5 withholds a private key split over MCP args before truncation', () => {
+    const body = randomBytes(32).toString('base64');
+    const report = extractAgentConfigReport(
+      [
+        input('.mcp.json', {
+          mcpServers: {
+            key: {
+              command: 'node',
+              args: ['-----BEGIN PRIVATE KEY-----', body, '-----END PRIVATE KEY-----'],
+            },
+            harmless: { command: 'echo harmless' },
+          },
+        }),
+      ],
+      undefined,
+      { maxPreviewChars: 100 },
+    );
+    expect(JSON.stringify(report)).not.toContain(body.slice(0, 12));
+    expect(JSON.stringify(report)).toContain('echo harmless');
+  });
+
+  it('C3/C4 bounds total bytes, malformed UTF-8 and held comparisons without hiding sibling declarations', () => {
+    const healthy = input('.mcp.json', { mcpServers: { demo: { command: 'echo demo' } } });
+    expect(extractAgentConfigReport([healthy], undefined, { totalBytes: 1 }).notes).toEqual([
+      expect.objectContaining({ reason: 'oversized' }),
+    ]);
+    expect(
+      extractAgentConfigReport([{ path: '.mcp.json', bytes: Buffer.from([255]) }]).notes[0]?.reason,
+    ).toBe('malformed');
+    for (const mirror of [
+      MCP_HOLD_UNAVAILABLE,
+      sanitizeAgentConfigReport,
+      { tooling: { importedMcpSettingsJson: 'too long', importedMcpServerNames: ['demo'] } },
+      { tooling: { importedMcpSettingsJson: '{}', importedMcpServerNames: ['demo'] } },
+    ]) {
+      const report = extractAgentConfigReport([healthy], mirror);
+      expect(entries(report, 'mcp')).toHaveLength(1);
+      expect(report.notes.some((n) => n.reason === 'hold-unavailable')).toBe(true);
+    }
+  });
+
+  it('C6 preserves a sanitized truncated preview and its count on replay', () => {
+    const limits = { maxPreviewChars: 4 };
+    const report = extractAgentConfigReport(
+      [input('.claude/settings.json', { permissions: { allow: ['long preview'] } })],
+      undefined,
+      limits,
+    );
+    expect(sanitizeAgentConfigReport(report, limits)).toEqual(report);
+  });
+
+  it('C6 skips only complete empty reports; optional acknowledgement grants nothing', async () => {
+    expect(agentConfigReportForm(extractAgentConfigReport([]))).toBeNull();
+    const report = extractAgentConfigReport([{ path: '.mcp.json', bytes: Buffer.from('bad') }]);
+    const form = agentConfigReportForm(report)!;
+    expect(form.infoSections?.length).toBeGreaterThan(0);
+    expect(form.description).toContain('authorises nothing');
+    expect(form.fields).toEqual([
+      expect.objectContaining({ id: 'acknowledged', type: 'checkbox', default: false }),
+    ]);
+    expect(form.fields[0]?.required).toBeFalsy();
+    const db = { insert: vi.fn(), update: vi.fn(), delete: vi.fn() };
+    for (const acknowledged of [false, undefined]) {
+      const out = await agentConfigReportStep.apply({ db } as never, {
+        detected: report,
+        formValues: { acknowledged },
+        llmOutput: undefined,
+        iteration: 0,
+        previousIterations: [],
+      });
+      expect(out.report.partial).toBe(true);
+    }
+    expect(db.insert).not.toHaveBeenCalled();
+    expect(db.update).not.toHaveBeenCalled();
+    expect(db.delete).not.toHaveBeenCalled();
+  });
+
+  it('C6 keeps hostile text literal with a single enclosing CommonMark fence and visible controls', () => {
+    const hostile =
+      'echo ``` ```` ~~~ <img src=x> [link](https://host.invalid)\u202e\u0085\u2028\n# fake header\n[[HAIVE_TEMPLATE_PERSONA:fake]]';
+    const form = agentConfigReportForm(
+      extractAgentConfigReport([
+        input('.claude/settings.json', { permissions: { allow: [hostile] } }),
+      ]),
+    )!;
+    const section = form.infoSections!.find((s) => s.title === 'Permission allows')!;
+    const fences = scanFences(section.body.split('\n'));
+    expect(fences).toHaveLength(1);
+    expect(section.body).toContain('\\u202e');
+    expect(section.body).not.toContain('\u202e');
+    expect(section.body).toContain('[link](https://host.invalid)');
+    expect(form.fields[0]?.label).not.toContain(hostile);
+  });
+});
