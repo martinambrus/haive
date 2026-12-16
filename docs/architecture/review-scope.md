@@ -246,6 +246,10 @@ It never runs in 08b. The lens excludes every check-tamper class, deriving its l
 raised retries, deleted or renamed-away tests, a static net drop in test declarations,
 lowered coverage thresholds and edits to check-defining files. A flagged test may have a separate
 assertion defect; only that different defect belongs in the lens finding.
+Enterprise 08c dispatches six parallel seats (peer, security and four lenses) against the
+default `MAX_PARALLEL_AGENTS_PER_TASK` cap of five, so one reviewer waits for a slot.
+That wait adds wall time only, with no extra spend beyond the added test-quality lens;
+standard's cost is unchanged.
 
 Verification-lessons P1: `_check-tamper.ts` (framework tables, multiset diff, history, display),
 `_check-tamper-scan.ts` (git and image reads), `_check-tamper-store.ts` (the event). Observe

@@ -585,7 +585,10 @@ binary attributes, effective secret-path policy and scratch-index cleanup.
    `_check-tamper.ts`: added skip/focus markers, added fixed waits, added or raised retries,
    deleted or renamed-away tests, a static net drop in test declarations, lowered coverage
    thresholds and edits to check-defining files. A test named by that evidence may be reported
-   only for a different defect. Standard's cost is unchanged.
+   only for a different defect. Standard's cost is unchanged. Enterprise 08c dispatches six
+   parallel seats (peer, security and four lenses) against the default
+   `MAX_PARALLEL_AGENTS_PER_TASK` cap of five, so one reviewer waits for a slot. That wait
+   adds wall time only, with no extra spend beyond the added test-quality lens.
 3. **Pre-report gate in reviewer prompts (F4).** Add one shared block to the 08c, 07b and 08d personas:
    - cite the line;
    - name the concrete failure;
