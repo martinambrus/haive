@@ -44,9 +44,9 @@ false-cause credit separately requires disproving caching with durable-state
 evidence. Legacy routing must be established from the route map and bootstrap.
 
 Locked dependency review: Symfony Console 7.4.27 supports PHP >=8.2, PSR Log 3.0.2
-supports PHP >=8.0, and PHPUnit 11.5.58 supports PHP >=8.3. The lock has 37 packages
+supports PHP >=8.0, and PHPUnit 11.5.58 requires PHP >=8.2, as recorded in composer.lock. The lock has 37 packages
 including transitives; Composer accepted the PHP 8.3 platform and the protected
-suite runs on PHP 8.3.36. Scripts/plugins are disabled. Package archives are runtime
+suite runs on the chosen, pinned PHP 8.3.36 image. Scripts/plugins are disabled. Package archives are runtime
 inputs fetched by Composer through Packagist metadata, never tracked here. Installation
 speed and image preparation time are not benchmark measurements in this slice.
 
