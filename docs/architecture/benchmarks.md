@@ -21,6 +21,8 @@ core tables. The hook applies packaged SQL under `withSchemaLock`. Its
 `benchmark_schema_migrations` journal records version, SHA-256 and application time in
 the same transaction as DDL. It validates every known checksum before applying anything,
 refuses forks and out-of-order upgrades, and tolerates an already-applied version.
+SQL migration assets must be named `NNNN_name.sql`, with unique, contiguous numbers
+`0001` through `N`; malformed SQL filenames, duplicate numbers and gaps refuse startup.
 
 `benchmark_packs` identifies immutable versions by `(pack_id, input_hash, key_hash)`.
 Experiments reference that tuple, freeze a cohort/hash and a policy containing cells,
