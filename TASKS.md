@@ -3884,6 +3884,8 @@ All low unless marked.
 
 ## Done
 
+ECC P0c — agent-configuration report onboarding step `03_5-agent-config-report` — PR #1455 (4dbc37bf4), 2026-12-16 (merged; deploy pending the HC-P0 idle point; leftovers T842, redactor T843)
+
 - ECC lessons P0d+P0e · gate attention rows · #1454 `4a4a06367`, 2026-12-16 (plan `docs/plans/ecc-lessons.md`, self-approved overnight). Gates 2 and 3 show a Sensitive paths row (CI workflows, agent config, rules files, migrations, secret paths); gate 3 shows a Staged credentials row (existing scanner over exactly what Commit stages, from the task fork point, so DAG commits count; file/line/kind only). Informational, never blocks. Deployed; live check rides on HC-P0 A1. Leftovers: T841.
 - T835 · Serena LSP bridge P1: pinned install layer · #1452 `d3c27c1e6`, 2026-12-16. Hashed uv venv for serena-agent plus a baked TypeScript tree, added only for LSP repos with a non-Claude MCP-capable CLI; core identity and provider tags unchanged; Alpine/musl skips. Deployed (no image rebuilds). Leftovers: T840. P2 (wiring) not started.
 - T837 · translator `selectable: true` committed · module #42 `a65e327`, 2026-12-16. The description drops "Not yet available for general use"; the display name keeps "(in development)". Deployed; the live clone is clean (the manifest carry is over); the task-types API lists `translator__translate` as available.
