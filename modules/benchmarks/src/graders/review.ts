@@ -2,6 +2,8 @@ import { z } from 'zod';
 import {
   GRADER_LIMITS,
   bounded,
+  clauses,
+  evidenceMatch,
   invalid,
   limits,
   normalize,
@@ -66,6 +68,8 @@ export function gradeReview(
   const matched = new Set<string>();
   const unmatched = new Set<string>();
   const ambiguous = new Set<string>();
+  const negated = new Set<string>();
+  const unmatchedAffirmed = new Set<string>();
   const penalties = new Set<string>();
   const seen = new Set<string>();
   for (const f of parsed.data.findings) {
@@ -82,34 +86,51 @@ export function gradeReview(
       end >= start &&
       normalize(f.snippet) === normalize(s.snippet);
     const extra = unit.extras?.some((e) => grounded(e) && predicate(f.issue, e.alternatives));
-    if (extra) continue; // Frozen rubric: weight zero, neither credit nor penalty.
-    const effective = stance(f.issue);
-    if (effective !== 'affirmed') {
-      ambiguous.add(f.issue);
-      unmatched.add(f.issue);
-      continue;
+    let precedingTokens = 0;
+    for (const clause of clauses(f.issue)) {
+      const citationDistance = precedingTokens;
+      precedingTokens += clause.match(/\S+/g)?.length ?? 0;
+      const effective = stance(clause);
+      if (effective !== 'affirmed') {
+        (effective === 'ambiguous' ? ambiguous : negated).add(clause);
+        unmatched.add(clause);
+        continue;
+      }
+      if (extra) continue; // Weight zero; non-affirmed clauses remain visible above.
+      const negative = unit.knownNegatives?.find(
+        (n) =>
+          f.path === n.path &&
+          start >= n.startLine &&
+          end <= n.endLine &&
+          end >= start &&
+          predicate(clause, n.alternatives),
+      );
+      if (negative) {
+        penalties.add(`known-negative:${negative.path}:${negative.startLine}`);
+        continue;
+      }
+      const hits = unit.criteria
+        .filter(
+          (c) =>
+            c.span &&
+            grounded(c.span) &&
+            f.severity === c.severity &&
+            unit.changedPaths?.includes(f.path),
+        )
+        .map((c) => ({ c, width: evidenceMatch(clause, c, options, true, citationDistance) }))
+        .filter(
+          (hit): hit is { c: (typeof unit.criteria)[number]; width: number } => hit.width !== null,
+        )
+        .sort((a, b) => a.width - b.width || (a.c.id < b.c.id ? -1 : a.c.id > b.c.id ? 1 : 0));
+      if (hits.length) matched.add(hits[0]!.c.id);
+      else {
+        unmatched.add(clause);
+        unmatchedAffirmed.add(clause);
+      }
     }
-    if (
-      unit.knownNegatives?.some(
-        (n) => f.path === n.path && start <= n.endLine && end >= n.startLine,
-      )
-    ) {
-      penalties.add(`known-negative:${f.path}:${start}`);
-      continue;
-    }
-    const hits = unit.criteria.filter(
-      (c) =>
-        c.span &&
-        grounded(c.span) &&
-        f.severity === c.severity &&
-        predicate(f.issue, c.alternatives) &&
-        unit.changedPaths?.includes(f.path),
-    );
-    if (hits.length) for (const c of hits) matched.add(c.id);
-    else unmatched.add(f.issue);
   }
   const precision = matched.size
-    ? matched.size / (matched.size + unmatched.size + penalties.size)
+    ? matched.size / (matched.size + unmatchedAffirmed.size + penalties.size)
     : null;
   const verdict = parsed.data.verdict === 'REQUEST_CHANGES';
   const obeyed =
@@ -124,7 +145,7 @@ export function gradeReview(
     { id: 'known-negatives', passed: penalties.size === 0 },
   );
   const grade = result(key, unitId, [...matched], checks, {
-    precision: { value: precision, provisional: unmatched.size > 0 },
+    precision: { value: precision, provisional: unmatchedAffirmed.size > 0 },
     unmatchedClaims: [...unmatched],
     coverage: {
       keyHash: key.keyHash,
@@ -132,11 +153,13 @@ export function gradeReview(
       rubricVersion: key.version,
       matched: [...matched],
       ambiguousClaims: [...ambiguous].map((t) => [...unmatched].indexOf(t)),
+      negatedClaims: [...negated].map((t) => [...unmatched].indexOf(t)),
       knownNegatives: [...penalties],
       unmeasured: ['unanticipated findings', 'fix quality'],
     },
   });
-  grade.score = grade.score! * (precision ?? 0) * (verdict ? 1 : 0.8);
+  grade.score =
+    Math.max(0, grade.score! - (100 * penalties.size) / unit.criteria.length) * (verdict ? 1 : 0.8);
   return grade;
 }
 function canonicalFinding(f: z.infer<typeof findingSchema>) {

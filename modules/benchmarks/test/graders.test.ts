@@ -47,7 +47,7 @@ describe('readiness and deterministic lineage', () => {
       expect(ideal(unit).graderVersion).toBe(GRADER_VERSION);
       expect(ideal(unit).coverage?.keyHash).toBe(pack.manifest.keyHash);
       expect(ideal(unit).coverage?.previousKeyHash).toBe(
-        'b1a95ecacad2cfab40d2e8c6ed62ae45f5a8f659af851c9ac3251becbe4a7611',
+        'd12fe598e14714f0f9583e6597098a6ad33d0dfa3fc5b4c32560858ca78ae04a',
       );
     }
 
@@ -298,7 +298,10 @@ describe('peer review controls', () => {
   it('does not reward keyword-only, negated, ambiguous or unknown findings', () => {
     for (const prefix of ['Perhaps ', 'It is not true that ']) {
       const x = structuredClone(ideals['peer-review-c']);
-      for (const f of x.findings) f.issue = prefix + f.issue;
+      for (const f of x.findings)
+        f.issue = clauses(f.issue)
+          .map((t) => prefix + t)
+          .join('; ');
       expect(gradeCandidate(key, 'peer-review-c', x).score).toBe(0);
     }
     const x = structuredClone(ideals['peer-review-c']);

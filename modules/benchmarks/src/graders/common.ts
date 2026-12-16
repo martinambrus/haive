@@ -94,7 +94,9 @@ const unitSchema = z.strictObject({
     })
     .optional(),
   extras: z.array(spanSchema.extend({ example: text, alternatives })).optional(),
-  knownNegatives: z.array(spanSchema).optional(),
+  knownNegatives: z
+    .array(spanSchema.extend({ alternatives, identifiers: z.array(text) }))
+    .optional(),
   changedPaths: z.array(pathSchema).optional(),
   requiredTests: z.array(text).optional(),
   lintPaths: z.array(pathSchema).optional(),
@@ -168,6 +170,7 @@ export function evidenceMatch(
   c: Criterion,
   options: GraderOptions = {},
   citedSpan = false,
+  precedingTokens = 0,
 ): number | null {
   const value = normalize(clause);
   const tokens = [...value.matchAll(/\S+/g)];
@@ -210,7 +213,8 @@ export function evidenceMatch(
       if (a >= c.span.startLine && b <= c.span.endLine && a <= b) anchors.push(m.index!);
     }
   }
-  // Structured review path/line/snippet fields ground each issue clause at its start.
+  // Structured review fields anchor at the finding start, once. Later clauses
+  // retain that token distance unless they supply their own inline anchors.
   if (citedSpan) {
     pathOffsets.push(0);
     anchors.push(0);
@@ -218,7 +222,7 @@ export function evidenceMatch(
   if (!pathOffsets.length) return null;
   if (!c.identifiers.length && !c.span) anchors.push(...pathOffsets);
   if (!anchors.length) return null;
-  let best = Infinity;
+  let best = citedSpan ? (evidenceMatch(clause, c, options) ?? Infinity) : Infinity;
   for (const group of c.alternatives) {
     const positions = [pathOffsets, anchors, ...group.map((t) => occurrences(t))].map((p) =>
       [...p].sort((a, b) => a - b),
@@ -229,7 +233,7 @@ export function evidenceMatch(
       const chosen = positions.map((p) => p.find((i) => i >= start));
       if (chosen.some((i) => i === undefined)) continue;
       const ends = chosen.map((i, j) => i! + (j < 2 ? 1 : normalize(group[j - 2]!).length));
-      const width = at(Math.max(...ends) - 1) - at(start) + 1;
+      const width = at(Math.max(...ends) - 1) - at(start) + 1 + (citedSpan ? precedingTokens : 0);
       if (width <= limits(options).maxEvidenceTokens) best = Math.min(best, width);
     }
   }

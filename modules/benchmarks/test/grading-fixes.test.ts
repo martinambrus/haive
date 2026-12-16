@@ -56,6 +56,24 @@ describe('item 1 clause stance', () => {
   });
 });
 describe('item 2 grounded evidence', () => {
+  it('does not renew structured review grounding for each salad clause', () => {
+    const salad = [
+      ...new Set(
+        Object.values(key.units).flatMap((u) =>
+          u.criteria.flatMap((c) => [...c.alternatives.flat(), ...c.paths]),
+        ),
+      ),
+    ].join(' ');
+    const review = structuredClone(ideals['peer-review-c']);
+    for (const f of review.findings) f.issue = salad;
+    expect(gradeCandidate(key, 'peer-review-c', review).score).toBe(0);
+    for (const id of ['triage-a', 'triage-b', 'triage-c'])
+      expect(gradeCandidate(key, id, { ...ideals[id], rationale: salad }).score).toBe(0);
+    const plan = structuredClone(ideals['plan-expand-c']);
+    for (const op of plan.ops) if (op.op === 'upsert') op.body = salad;
+    plan.summary = salad;
+    expect(gradeCandidate(key, 'plan-expand-c', plan).score).toBe(0);
+  });
   it('rejects the union of every relation term and path for all seven units', () => {
     const salad = [
       ...new Set(
@@ -115,5 +133,63 @@ describe('item 2 grounded evidence', () => {
           { text: u.criteria.map((c) => c.id).join(' '), stance: 'affirmed' },
         ]).score,
       ).toBe(0);
+  });
+});
+describe('item 3 precision', () => {
+  it('still reports a hedged allowed extra without a penalty', () => {
+    const output = structuredClone(ideals['peer-review-c']);
+    const extra = key.units['peer-review-c']!.extras![0]!;
+    output.findings.push({
+      path: extra.path,
+      lines: String(extra.startLine),
+      snippet: extra.snippet,
+      severity: 'high',
+      issue: 'Perhaps ' + extra.example,
+      fix: 'Check the optional input',
+    });
+    const g = gradeCandidate(key, 'peer-review-c', output);
+    expect(g.score).toBe(100);
+    expect(g.unmatchedClaims.some((t) => t.startsWith('Perhaps '))).toBe(true);
+  });
+  it('reports uncertainty without a precision penalty', () => {
+    const grade = gradeAnswerKey(key, 'triage-a', [
+      { text: ideals['triage-a'].rationale, stance: 'affirmed' },
+      { text: boundary + ' might be the cause', stance: 'affirmed' },
+      { text: boundary + ' is not the cause', stance: 'affirmed' },
+    ]);
+    expect(grade.score).toBe(100);
+    expect(grade.precision.value).toBe(1);
+    expect(grade.unmatchedClaims.length).toBe(2);
+  });
+  it.each([
+    'An additional true finding not yet in the key.',
+    'Perhaps this requires another check.',
+    'This is not the cause.',
+  ])('keeps the review headline with an extra claim: %s', (issue) => {
+    const output = structuredClone(ideals['peer-review-c']);
+    output.findings.push({ ...output.findings[0], issue });
+    const grade = gradeCandidate(key, 'peer-review-c', output);
+    expect(grade.score).toBe(100);
+    expect(grade.unmatchedClaims).toContain(issue.replace(/\.$/, ''));
+  });
+  it('penalizes an affirmed known negative only, with a matching predicate', () => {
+    const output = structuredClone(ideals['peer-review-c']);
+    const extra = {
+      path: 'src/Legacy/ReserveStock.php',
+      lines: '8',
+      snippet: 'unused',
+      severity: 'high',
+      fix: 'repair',
+      issue: 'The legacy subtraction permits negative stock and must block this change',
+    };
+    output.findings.push({
+      ...extra,
+      issue: 'There is no evidence the legacy subtraction permits negative stock',
+    });
+    expect(gradeCandidate(key, 'peer-review-c', output).score).toBe(100);
+    output.findings.push({ ...extra, issue: 'A separate new true issue at this location' });
+    expect(gradeCandidate(key, 'peer-review-c', output).score).toBe(100);
+    output.findings.push(extra);
+    expect(gradeCandidate(key, 'peer-review-c', output).score).toBeLessThan(100);
   });
 });
