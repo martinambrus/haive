@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,17 +38,36 @@ async function craft(dir: string, edit: (tests: Tests) => void): Promise<string>
   return root;
 }
 
+/** True when the built output is missing or any source file is newer than it. */
+function distIsStale(srcDir: string, built: string): boolean {
+  if (!existsSync(built)) return true;
+  const builtAt = statSync(built).mtimeMs;
+  const newer = (dir: string): boolean =>
+    readdirSync(dir, { withFileTypes: true }).some((e) =>
+      e.isDirectory() ? newer(join(dir, e.name)) : statSync(join(dir, e.name)).mtimeMs > builtAt,
+    );
+  return newer(srcDir);
+}
+
 let work: string;
 let scratchParent: string;
 beforeAll(async () => {
-  // The helper imports the module's built output; build it when a bare checkout has none.
-  if (!existsSync(join(moduleRoot, 'dist/control-inputs.js')))
-    spawnSync(join(moduleRoot, '../../node_modules/.bin/tsc'), ['-p', 'tsconfig.json'], {
-      cwd: moduleRoot,
-    });
+  // The helper imports the module's built output; a missing or stale build is redone here, so the
+  // refusals below are those of the current source, never of an older dist.
+  if (distIsStale(join(moduleRoot, 'src'), join(moduleRoot, 'dist/control-inputs.js'))) {
+    const built = spawnSync(
+      join(moduleRoot, '../../node_modules/.bin/tsc'),
+      ['-p', 'tsconfig.json'],
+      {
+        cwd: moduleRoot,
+        encoding: 'utf8',
+      },
+    );
+    if (built.status !== 0) throw new Error(`dist build failed: ${built.stdout}${built.stderr}`);
+  }
   work = await mkdtemp(join(tmpdir(), 'php-controls-helper-'));
-  scratchParent = join(work, 'scratch-parent');
-  await mkdir(scratchParent);
+  scratchParent = join(work, 'scratch', 'parent');
+  await mkdir(scratchParent, { recursive: true });
 }, 180_000);
 afterAll(async () => {
   await rm(work, { recursive: true, force: true });
@@ -69,8 +88,32 @@ const run = (pack: string) =>
     { encoding: 'utf8', timeout: 60_000 },
   );
 
+describe('the dist the helper imports is rebuilt when it is stale', () => {
+  it('is stale when a source file is newer than the built output, or the output is missing', async () => {
+    const dir = await mkdtemp(join(work, 'stale-'));
+    await mkdir(join(dir, 'src/graders'), { recursive: true });
+    await mkdir(join(dir, 'dist'));
+    const built = join(dir, 'dist/control-inputs.js');
+    await writeFile(join(dir, 'src/graders/a.ts'), 'a');
+    expect(distIsStale(join(dir, 'src'), built)).toBe(true);
+    await writeFile(built, 'b');
+    await utimes(join(dir, 'src/graders/a.ts'), new Date(1000), new Date(1000));
+    expect(distIsStale(join(dir, 'src'), built)).toBe(false);
+    await utimes(join(dir, 'src/graders/a.ts'), new Date(), new Date(Date.now() + 5000));
+    expect(distIsStale(join(dir, 'src'), built)).toBe(true);
+  });
+});
+
 describe('PHP control helper refuses crafted packs before writing anything', () => {
-  const planted = () => existsSync(join(work, 'planted.txt'));
+  // A climbing or absolute case name lands at <work>/planted: scratch sits two levels below work.
+  const planted = () => existsSync(join(work, 'planted'));
+  it('detects a directory planted where a climbing case name would put it (the check can fire)', async () => {
+    expect(planted()).toBe(false);
+    await mkdir(join(scratchParent, '../../planted'));
+    expect(planted()).toBe(true);
+    await rm(join(work, 'planted'), { recursive: true });
+    expect(planted()).toBe(false);
+  });
   const cases: [string, (t: Tests) => void, RegExp][] = [
     [
       'a case name that climbs out of scratch',
