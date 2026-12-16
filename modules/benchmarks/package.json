@@ -43,6 +43,10 @@
     "./graders": {
       "types": "./dist/graders/index.d.ts",
       "import": "./dist/graders/index.js"
+    },
+    "./judge": {
+      "types": "./dist/judge/index.d.ts",
+      "import": "./dist/judge/index.js"
     }
   },
   "files": [
