@@ -209,6 +209,30 @@ describe('agent config report', () => {
     expect(JSON.stringify(detected)).toContain('withheld');
   });
 
+  it('S1 shows MCP URL origin and pathname only at extraction and replay boundaries', () => {
+    const user = randomBytes(16).toString('hex');
+    const token = randomBytes(16).toString('hex');
+    for (const url of [
+      `https://${user}@host.invalid/mcp?token=${token}#private`,
+      `https://host.invalid/mcp?access_token=${token}#private`,
+      `invalid ${token}`,
+    ]) {
+      const report = extractAgentConfigReport([
+        input('.mcp.json', { mcpServers: { demo: { url } } }),
+      ]);
+      const expected = url.startsWith('https:') ? 'https://host.invalid/mcp' : '[withheld]';
+      expect(JSON.parse(entries(report, 'mcp')[0]!.detail).url).toBe(expected);
+      // A stored detect record can predate the sanitizer change.
+      report.entries[0]!.detail = JSON.stringify({ name: 'demo', url });
+      const replayed = sanitizeAgentConfigReport(report);
+      expect(JSON.parse(entries(replayed, 'mcp')[0]!.detail).url).toBe(expected);
+      for (const sink of [replayed, agentConfigReportForm(report)]) {
+        expect(JSON.stringify(sink)).not.toContain(user);
+        expect(JSON.stringify(sink)).not.toContain(token);
+      }
+    }
+  });
+
   it('C5 withholds a private key split over MCP args before truncation', () => {
     const body = randomBytes(32).toString('base64');
     const report = extractAgentConfigReport(

@@ -153,6 +153,15 @@ function sanitizer(report: AgentConfigReport, limits: Limits, values: string[], 
     return safe;
   };
 }
+/** URL previews disclose only location, never credentials, query or fragment. */
+function endpointPreview(value: string): string {
+  try {
+    const url = new URL(value);
+    return url.origin === 'null' ? WITHHELD : url.origin + url.pathname;
+  } catch {
+    return WITHHELD;
+  }
+}
 function pendingDefinitions(mirror: unknown, limits: Limits): Record<string, unknown> | null {
   if (mirror === MCP_HOLD_UNAVAILABLE || (mirror != null && !object(mirror))) return null;
   if (object(mirror) && mirror.tooling != null && !object(mirror.tooling)) return null;
@@ -329,7 +338,9 @@ export function extractAgentConfigReport(
           }
           const detail: Record<string, string | number> = { name };
           for (const field of ['command', 'url', 'type', 'transport', 'cwd']) {
-            if (typeof definition[field] === 'string') detail[field] = definition[field];
+            if (typeof definition[field] === 'string')
+              detail[field] =
+                field === 'url' ? endpointPreview(definition[field]) : definition[field];
             else if (definition[field] !== undefined) unsupported();
           }
           // Treat command+args as one logical preview when a copied env value occurs in either.
@@ -515,7 +526,8 @@ export function sanitizeAgentConfigReport(
         ]);
         for (const [key, value] of Object.entries(parsed)) {
           if (!allowed.has(key)) continue;
-          if (typeof value === 'string') fields[key] = safe(value);
+          if (typeof value === 'string')
+            fields[key] = safe(key === 'url' ? endpointPreview(value) : value);
           else if (typeof value === 'number' && Number.isSafeInteger(value)) fields[key] = value;
         }
         detail = JSON.stringify(fields);
