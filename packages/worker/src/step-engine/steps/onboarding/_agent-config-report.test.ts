@@ -251,7 +251,27 @@ describe('agent config report', () => {
     }
   });
 
-  it('S2 replaces long env values in place, longest first, and preserves trusted scope', () => {
+  it('L-a replaces the union of overlapping and adjacent env-value occurrences', () => {
+    const head = randomBytes(12).toString('hex');
+    const tail = randomBytes(12).toString('hex');
+    const a = `${head}12345678`;
+    const b = `12345678${tail}`;
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', {
+        env: { A: a, B: b },
+        hooks: {
+          Stop: [{ hooks: [{ type: 'command', command: `echo ${a}${tail} ${a}${b} done` }] }],
+        },
+      }),
+    ]);
+    const command = JSON.parse(entries(report, 'hooks')[0]!.detail).command;
+    expect(command).toBe('echo [env value] [env value] done');
+    for (const value of [a, b])
+      for (let i = 0; i <= value.length - 8; i++)
+        expect(command).not.toContain(value.slice(i, i + 8));
+  });
+
+  it('S2 replaces long env values in place and preserves trusted scope', () => {
     const secret = randomBytes(16).toString('hex');
     const longer = secret + randomBytes(8).toString('hex');
     const report = extractAgentConfigReport([

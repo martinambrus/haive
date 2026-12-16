@@ -282,8 +282,9 @@ truncations have counts; interrupted or bounded path inventories state that furt
 counts are unknown. Malformed, unreadable and oversized sources are partial, never clean.
 
 Env values stay transient and are never inventoried as values. Commands, args and permission entries
-first replace each occurrence of captured env values of at least eight characters with
-`[env value]`, longest values first, then pass through `redactCredentialText` before truncation.
+first merge overlapping or adjacent occurrences of captured env values of at least eight
+characters in the raw text and replace each merged interval with `[env value]`, then pass
+through `redactCredentialText` before truncation.
 Shorter env values are not treated as secrets; entries stay visible around replacements.
 Command and args are checked together so private keys split across arguments are withheld. Each neighboring command is independent. Paths,
 matchers, names and env keys receive the same sanitizer. **Redaction is not a guarantee:** an

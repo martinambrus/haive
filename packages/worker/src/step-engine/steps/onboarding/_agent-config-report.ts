@@ -131,25 +131,49 @@ function envValues(raw: Record<string, unknown>): string[] {
   return [...values].sort((a, b) => b.length - a.length);
 }
 function envReplacer(values: string[]) {
-  // Match once against the original text so inserted markers cannot become later matches.
-  const pattern = values.length
-    ? new RegExp(values.map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g')
-    : null;
-  const replace = (value: string) => (pattern ? value.replace(pattern, '[env value]') : value);
+  function intervals(text: string): Array<[number, number]> {
+    if (!values.length || !text.length) return [];
+    // Both text and values come from bounded source bytes. Keep memory linear in text
+    // length even when many values match at the same positions. Search raw text only.
+    const ends = new Uint32Array(text.length);
+    for (const value of values) {
+      let start = text.indexOf(value);
+      while (start !== -1) {
+        ends[start] = Math.max(ends[start]!, start + value.length);
+        start = text.indexOf(value, start + 1); // Include overlapping occurrences.
+      }
+    }
+    const merged: Array<[number, number]> = [];
+    for (let start = 0; start < ends.length; start++) {
+      if (!ends[start]) continue;
+      const last = merged.at(-1);
+      if (last && start <= last[1]) last[1] = Math.max(last[1], ends[start]!);
+      else merged.push([start, ends[start]!]);
+    }
+    return merged;
+  }
+  function replace(value: string) {
+    let cursor = 0;
+    let out = '';
+    for (const [start, end] of intervals(value)) {
+      out += value.slice(cursor, start) + '[env value]';
+      cursor = end;
+    }
+    return out + value.slice(cursor);
+  }
   return {
     replace,
     // Preserve field boundaries even when a multiline value crosses command + args.
     parts(parts: string[]): string[] {
-      if (!pattern) return parts;
-      const joined = parts.join('\n');
-      const matches = [...joined.matchAll(pattern)];
+      if (!values.length) return parts;
+      const matches = intervals(parts.join('\n'));
       let offset = 0;
       return parts.map((part) => {
         let cursor = 0;
         let out = '';
-        for (const match of matches) {
-          const start = Math.max(0, match.index - offset);
-          const end = Math.min(part.length, match.index + match[0].length - offset);
+        for (const [matchStart, matchEnd] of matches) {
+          const start = Math.max(0, matchStart - offset);
+          const end = Math.min(part.length, matchEnd - offset);
           if (start >= end) continue;
           out += part.slice(cursor, start) + '[env value]';
           cursor = end;
