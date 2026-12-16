@@ -3,7 +3,7 @@ import { normalizeOpRefs, isPlanNodeId } from '@haive/shared/plan';
 import {
   bounded,
   result,
-  anchorEvidence,
+  sourceFields,
   invalid,
   limits,
   unitOf,
@@ -67,12 +67,8 @@ export function gradePlan(
     }
     return seen;
   };
-  const rawTitles = new Map<string, string>();
-  for (const [index, op] of ops.entries()) {
+  for (const op of ops) {
     if (op.op === 'upsert') {
-      const rawOp = (raw as { ops: PlanPatchOp[] }).ops[index];
-      if (rawOp?.op === 'upsert' && rawOp.title !== undefined)
-        rawTitles.set(op.nodeRef, rawOp.title);
       const existing = live(op.nodeRef);
       if (dead.has(op.nodeRef)) {
         valid = false;
@@ -187,33 +183,9 @@ export function gradePlan(
       );
     }),
   );
-  const rawNodes = nodes.map((n) => ({ ...n, title: rawTitles.get(n.nodeRef) ?? n.title }));
-  const texts = rawNodes.flatMap((n) => [
-    n.title ?? '',
-    n.body ?? '',
-    ...(n.codeLinks ?? []).map((l) => l.evidence ?? ''),
-  ]);
-  texts.push(parsed.data.summary ?? '');
-  const excerpts = Object.fromEntries(
-    unit.criteria.map((c) => {
-      const grounding = c.judged?.grounding;
-      const relevant = (value: string) =>
-        !!grounding &&
-        (grounding.paths.some((p) => value.includes(p)) ||
-          grounding.identifiers.some((id) => anchorEvidence(value, [], [id])));
-      const selected = rawNodes.flatMap((n) => {
-        const links = (n.codeLinks ?? []).filter(
-          (l) => relevant(l.repoPath) || relevant(l.evidence ?? ''),
-        );
-        return relevant(n.title ?? '') || relevant(n.body ?? '') || links.length
-          ? [n.title ?? '', n.body ?? '', ...links.map((l) => l.evidence ?? '')]
-          : [];
-      });
-      // Summary is the relevant raw text for a fact reported outside operations.
-      if (relevant(parsed.data.summary ?? '')) selected.unshift(parsed.data.summary!);
-      return [c.id, (selected.length ? selected : texts).join('\n')];
-    }),
-  );
+  // Keep the entire patch, including non-node fields, verbatim for the judge.
+  const fields = sourceFields(raw);
+  const excerpts = Object.fromEntries(unit.criteria.map((c) => [c.id, fields]));
   const matched = unit.criteria
     .filter(
       (c) =>

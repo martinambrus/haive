@@ -68,3 +68,31 @@ describe('item1 excerpt integrity', () => {
     expect(withOracle(cut).score).toBeNull();
   });
 });
+describe('item2 grounding is context', () => {
+  it('keeps README and every other mutation despite a grounded source edit', () => {
+    const answer = structuredClone(ideals['implement-b']);
+    answer.summary = 'Done';
+    answer.mutations['src/Storage/Connection.php'] = 'source edit';
+    answer.mutations['new.php'] = 'decoy outside grounding';
+    const g = grade('implement-b', answer);
+    for (const item of g.judgeItems) {
+      expect(item.excerpt).toContain(answer.mutations['README.md']);
+      expect(item.excerpt).toContain('source edit');
+      expect(item.excerpt).toContain('decoy outside grounding');
+      expect(item.excerpt).toContain('Done');
+      expect(item.grounding).toEqual(
+        key.units['implement-b']!.criteria.find((c) => c.id === item.criterionId)!.judged!
+          .grounding,
+      );
+    }
+  });
+  it('does not drop other plan nodes after finding a grounded node', () => {
+    const answer = structuredClone(ideals['plan-expand-c']);
+    const last = answer.ops.filter((op: any) => op.op === 'upsert').at(-1);
+    last.body = 'Unrelated node evidence';
+    for (const item of grade('plan-expand-c', answer).judgeItems) {
+      expect(item.excerpt).toContain('Unrelated node evidence');
+      expect(item.fields.some((f) => f.field === '$.ops[0].title')).toBe(true);
+    }
+  });
+});

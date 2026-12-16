@@ -6,6 +6,7 @@ import {
   limits,
   recordedResultSchema,
   result,
+  sourceFields,
   unavailable,
   unitOf,
   type GraderOptions,
@@ -113,20 +114,9 @@ export function gradeImplementation(
     if (passed) matched.push(c.id);
     if (s.kind === 'file-report' && !filesMatch) credits[c.id] = fileRatio;
   }
-  const o = output as { summary?: string; mutations?: Record<string, string> };
-  const excerpts = Object.fromEntries(
-    unit.criteria.map((c) => {
-      const paths = c.judged?.grounding?.paths;
-      const bodies = Object.entries(o.mutations ?? {});
-      const relevant = bodies
-        .filter(([path]) => !paths?.length || paths.includes(path))
-        .map(([, body]) => body);
-      // A documentation fact can be stated in the edited document without naming
-      // its source path. Grounding is judge context, never a prose credit gate.
-      if (!relevant.length && !o.summary) relevant.push(...bodies.map(([, body]) => body));
-      return [c.id, [...relevant, ...(o.summary ? [o.summary] : [])].join('\n')];
-    }),
-  );
+  // Grounding describes source context. It never selects candidate evidence.
+  const fields = sourceFields(output);
+  const excerpts = Object.fromEntries(unit.criteria.map((c) => [c.id, fields]));
   return result(key, unitId, matched, checks, {
     options,
     credits,
