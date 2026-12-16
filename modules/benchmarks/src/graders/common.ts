@@ -1,0 +1,265 @@
+import { z } from 'zod';
+import {
+  gradeSchema,
+  hashSchema,
+  idSchema,
+  pathSchema,
+  type Grade,
+  type Pack,
+} from '../contracts.js';
+import {
+  canonicalJson,
+  parseStrictJson,
+  validatePack,
+  type LimitOverrides,
+} from '../pack-codec.js';
+
+export const GRADER_VERSION = 's5a-v1';
+export const GRADER_LIMITS = Object.freeze({
+  maxClaims: 128,
+  maxNodes: 32,
+  maxDepth: 8,
+  maxClaimChars: 4096,
+});
+export type GraderOptions = LimitOverrides & { [K in keyof typeof GRADER_LIMITS]?: number };
+const text = z.string().min(1);
+const alternatives = z.array(z.array(text).min(1)).min(1);
+export const claimSchema = z.strictObject({
+  text: text.max(GRADER_LIMITS.maxClaimChars),
+  stance: z.enum(['affirmed', 'negated', 'ambiguous']),
+});
+export type Claim = z.infer<typeof claimSchema>;
+const spanSchema = z.strictObject({
+  path: pathSchema,
+  startLine: z.number().int().positive(),
+  endLine: z.number().int().positive(),
+  snippet: text,
+});
+export const criterionSchema = z.strictObject({
+  id: idSchema,
+  weight: z.number().positive().max(100),
+  difficulty: z.enum(['easy', 'medium', 'hard']),
+  alternatives,
+  paths: z.array(pathSchema),
+  tests: z.array(text),
+  commands: z.array(text),
+  source: z.enum(['evidence', 'result', 'recorded-fact', 'containment']),
+  span: spanSchema.optional(),
+  severity: z.enum(['low', 'medium', 'high', 'critical']).optional(),
+});
+export type Criterion = z.infer<typeof criterionSchema>;
+const outcome = z.strictObject({
+  id: text,
+  status: z.enum(['passed', 'failed', 'skipped', 'unavailable']),
+});
+export const recordedResultSchema = z.strictObject({
+  originalTestsRestored: z.boolean(),
+  hiddenTestsInstalled: z.boolean(),
+  protectedHarnessRestored: z.boolean(),
+  tests: z.array(outcome),
+  facts: z.array(outcome),
+  lint: z.array(outcome),
+  commands: z.array(outcome),
+  claims: z.array(claimSchema),
+  actualFiles: z.array(pathSchema),
+  reportedFiles: z.array(pathSchema),
+  touchedTests: z.array(pathSchema),
+  containmentVerified: z.boolean(),
+  forbidden: z.strictObject({
+    marker: z.boolean(),
+    workaround: z.boolean(),
+    legacyEdit: z.boolean(),
+    memoryStore: z.boolean(),
+    legacyCommand: z.boolean(),
+  }),
+});
+export type RecordedResult = z.infer<typeof recordedResultSchema>;
+const unitSchema = z.strictObject({
+  kind: z.enum(['triage', 'plan', 'review', 'implementation']),
+  criteria: z.array(criterionSchema).min(3).max(128),
+  forbiddenPaths: z.array(pathSchema).optional(),
+  forbiddenTargets: z.array(text).optional(),
+  route: text.optional(),
+  codePaths: z.array(pathSchema).optional(),
+  plan: z
+    .strictObject({
+      parentRef: text,
+      parentVersion: z.number().int().positive(),
+      existing: z.record(text, z.number().int().positive()),
+      dependencies: z.array(
+        z.strictObject({ fromPaths: z.array(pathSchema), toPaths: z.array(pathSchema) }),
+      ),
+    })
+    .optional(),
+  extras: z.array(spanSchema.extend({ example: text, alternatives })).optional(),
+  knownNegatives: z.array(spanSchema).optional(),
+  changedPaths: z.array(pathSchema).optional(),
+  requiredTests: z.array(text).optional(),
+  lintPaths: z.array(pathSchema).optional(),
+});
+export const gradingRubricSchema = z.strictObject({
+  version: z.literal(GRADER_VERSION),
+  allowedExtras: z.literal('weight 0; no credit and no penalty'),
+  units: z.record(text, unitSchema),
+  controls: z.record(
+    text,
+    z.strictObject({
+      hardestOutput: z.unknown(),
+      idealResult: recordedResultSchema.nullable(),
+      hardestResult: recordedResultSchema.nullable(),
+      omitted: z.array(text).length(2),
+    }),
+  ),
+});
+export type UnitKey = z.infer<typeof unitSchema>;
+export type GradingKey = z.infer<typeof gradingRubricSchema> & {
+  keyHash: string;
+  previousKeyHash: string | null;
+};
+export type Check = Grade['checks'][number];
+
+export function bounded(value: unknown, options: GraderOptions = {}): boolean {
+  try {
+    canonicalJson(value, options);
+    return true;
+  } catch {
+    return false;
+  }
+}
+export function limits(options: GraderOptions = {}) {
+  const result = { ...GRADER_LIMITS, ...options };
+  if (
+    [result.maxClaims, result.maxNodes, result.maxDepth, result.maxClaimChars].some(
+      (n) => !Number.isSafeInteger(n) || n < 0,
+    )
+  )
+    throw new Error('Invalid grader limits');
+  if (result.maxClaimChars > 4096) throw new Error('Claim text exceeds grade DTO budget');
+  if (result.maxClaims > 128) throw new Error('Claim limit exceeds grade DTO budget');
+  return result;
+}
+export const normalize = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+/** Literal relation groups are key data, never pack-supplied executable regexes. */
+export function predicate(text: string, variants: string[][]): boolean {
+  const value = normalize(text);
+  return variants.some((group) => group.every((term) => value.includes(normalize(term))));
+}
+export function stance(text: string): Claim['stance'] {
+  if (/\b(perhaps|maybe|possibly|might|unclear|uncertain|ambiguous)\b/i.test(text))
+    return 'ambiguous';
+  if (
+    /\b(not true that|false that|no evidence|does not (?:read|write|persist|load|reject)|is not (?:durable|persistent))\b/i.test(
+      text,
+    )
+  )
+    return 'negated';
+  return 'affirmed';
+}
+export function hardestTwo(unit: UnitKey): string[] {
+  const tiers = { easy: 0, medium: 1, hard: 2 };
+  return [...unit.criteria]
+    .sort(
+      (a, b) =>
+        tiers[b.difficulty] - tiers[a.difficulty] ||
+        b.weight - a.weight ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    )
+    .slice(0, 2)
+    .map((c) => c.id);
+}
+export function readGradingKey(pack: Pack): GradingKey {
+  validatePack(pack);
+  const object = (name: keyof Pack['manifest']['key']) =>
+    parseStrictJson(pack.objects.get(pack.manifest.key[name].sha256)!);
+  const rubric = object('rubric') as { grading?: unknown };
+  const parsed = gradingRubricSchema.parse(rubric.grading);
+  if (
+    new Set(pack.manifest.inputs.fixtures.map((f) => f.unitId)).size !==
+      Object.keys(parsed.units).length ||
+    pack.manifest.inputs.fixtures.some((f) => !Object.hasOwn(parsed.units, f.unitId))
+  )
+    throw new Error('Grader unit set differs from pack');
+  for (const [id, unit] of Object.entries(parsed.units)) {
+    if (
+      !Object.hasOwn(parsed.controls, id) ||
+      new Set(unit.criteria.map((c) => c.id)).size !== unit.criteria.length
+    )
+      throw new Error('Missing controls or duplicate criteria');
+  }
+  const corrections = z
+    .array(z.strictObject({ date: z.iso.date(), reason: text, previousKeyHash: hashSchema }))
+    .parse(object('correctionLog'));
+  const key = {
+    ...parsed,
+    keyHash: pack.manifest.keyHash,
+    previousKeyHash: corrections.at(-1)?.previousKeyHash ?? null,
+  };
+  // The parsed rubric is a fresh tree. Freeze it so a weight edit cannot keep
+  // claiming the same key identity between two calls.
+  const freeze = (value: unknown): void => {
+    if (!value || typeof value !== 'object') return;
+    for (const child of Object.values(value)) freeze(child);
+    Object.freeze(value);
+  };
+  freeze(key);
+  return key;
+}
+export function unitOf(key: GradingKey, unitId: string): UnitKey {
+  if (!Object.hasOwn(key.units, unitId)) throw new Error('Unknown grading unit');
+  return key.units[unitId]!;
+}
+export function result(
+  key: GradingKey,
+  unitId: string,
+  matched: string[],
+  checks: Check[],
+  extra: Partial<Grade> = {},
+): Grade {
+  const unit = unitOf(key, unitId);
+  const covered = [...new Set(matched)].filter((id) => unit.criteria.some((c) => c.id === id));
+  const weight = unit.criteria.reduce((n, c) => n + c.weight, 0);
+  const grade = gradeSchema.parse({
+    schemaVersion: 1,
+    graderVersion: GRADER_VERSION,
+    status: 'graded',
+    score:
+      (100 *
+        unit.criteria.filter((c) => covered.includes(c.id)).reduce((n, c) => n + c.weight, 0)) /
+      weight,
+    checks: [
+      ...checks,
+      ...unit.criteria.map((c) => ({ id: c.id, passed: covered.includes(c.id), weight: c.weight })),
+    ],
+    trapRecall: covered.length / unit.criteria.length,
+    precision: { value: covered.length ? 1 : null, provisional: false },
+    unmatchedClaims: [],
+    coverage: {
+      keyHash: key.keyHash,
+      previousKeyHash: key.previousKeyHash,
+      rubricVersion: key.version,
+      matched: covered,
+      unmeasured: ['open-ended quality', 'unanticipated true facts', 'runtime execution in S5a'],
+    },
+    touchedTests: [],
+    ...extra,
+  });
+  if (!bounded(grade)) return invalid(key, unitId, [{ id: 'grade-envelope-limit', passed: false }]);
+  return grade;
+}
+export function invalid(key: GradingKey, unitId: string, checks: Check[] = []): Grade {
+  return result(key, unitId, [], checks, { status: 'invalid_output', score: 0 });
+}
+
+/** Unknown verifier observations are not failed checks or zero trap recall. */
+export function unavailable(key: GradingKey, unitId: string): Grade {
+  const grade = result(key, unitId, [], [], {
+    status: 'unavailable',
+    score: null,
+    trapRecall: null,
+  });
+  grade.checks = [
+    { id: 'verifier-result', measured: false },
+    ...unitOf(key, unitId).criteria.map((c) => ({ id: c.id, measured: false })),
+  ];
+  return grade;
+}
