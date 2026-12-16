@@ -1,3 +1,4 @@
+import { taskBudgetSnapshot } from '../lib/task-budget.js';
 import { assertTaskRootMergeIdle } from '../lib/root-merge-busy.js';
 import { Hono } from 'hono';
 import { z } from 'zod';
@@ -1208,6 +1209,7 @@ upgradeRoutes.post('/:id/rollback-upgrade', requireNewWorkAllowed, async (c) => 
         .insert(schema.tasks)
         .values({
           userId,
+          ...taskBudgetSnapshot(userId),
           type: 'onboarding_upgrade',
           title: `Rollback upgrade: ${repo.name}`,
           description: 'Revert the most recent onboarding upgrade for this repository.',

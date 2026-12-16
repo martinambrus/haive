@@ -164,7 +164,9 @@ import {
   sumTaskProviderBreakdown,
   TASK_REPOSITORY_COLUMNS,
 } from './_helpers.js';
-import { resolveCostDisplay } from '@haive/shared/stats-server';
+import { resolveCostDisplay, loadTaskBudgetUsage } from '@haive/shared/stats-server';
+import { evaluateTaskBudget, taskBudgetPatchSchema } from '@haive/shared';
+import { taskBudgetSnapshot } from '../../lib/task-budget.js';
 import { fileRoutes } from './files.js';
 import { resetRowsForRerun, retryTaskAtStep, stepRoutes } from './steps.js';
 import {
@@ -779,6 +781,7 @@ taskRoutes.post('/', requireNewWorkAllowed, async (c) => {
       .values({
         userId,
         type: body.type,
+        ...taskBudgetSnapshot(userId, body.budget),
         title: body.title,
         description: body.description ?? null,
         repositoryId: body.repositoryId ?? null,
@@ -1266,6 +1269,17 @@ taskRoutes.get('/:id', async (c) => {
   );
   const active = await findActiveCliInvocation(db, id);
   const providerBreakdown = await sumTaskProviderBreakdown(db, id);
+  const budgetLimits = {
+    tokenLimit: task.budgetTokenLimit ?? null,
+    costLimitUsd: task.budgetCostLimitUsd ?? null,
+  };
+  const budgetUsage = await loadTaskBudgetUsage(db, id);
+  const budget = {
+    ...budgetLimits,
+    ...budgetUsage,
+    ...evaluateTaskBudget(budgetLimits, budgetUsage),
+    parkedAt: task.budgetParkedAt ?? null,
+  };
   // Costs are stored in USD (what every vendor bills); this is the rate the UI formats
   // them at, dated on the task so a finished task keeps reporting the same figure.
   const displayCurrencyRaw = await configService.get(CONFIG_KEYS.COST_DISPLAY_CURRENCY);
@@ -1412,6 +1426,7 @@ taskRoutes.get('/:id', async (c) => {
     steps,
     upcomingCliSteps,
     providerBreakdown,
+    budget,
     loggedCallCount: callCounts.logged,
     runningCallCount: callCounts.running,
     finishedRunsRevision: await loadFinishedRunsRevision(db, id),
@@ -1420,6 +1435,24 @@ taskRoutes.get('/:id', async (c) => {
     childTasks,
     globalPause,
   });
+});
+
+taskRoutes.patch('/:id/budget', async (c) => {
+  const patch = taskBudgetPatchSchema.parse(await c.req.json());
+  const rows = await getDb()
+    .update(schema.tasks)
+    .set({
+      ...(patch.tokenLimit === undefined ? {} : { budgetTokenLimit: patch.tokenLimit }),
+      ...(patch.costLimitUsd === undefined ? {} : { budgetCostLimitUsd: patch.costLimitUsd }),
+      updatedAt: new Date(),
+    })
+    .where(and(eq(schema.tasks.id, c.req.param('id')), eq(schema.tasks.userId, c.get('userId'))))
+    .returning({
+      tokenLimit: schema.tasks.budgetTokenLimit,
+      costLimitUsd: schema.tasks.budgetCostLimitUsd,
+    });
+  if (!rows[0]) throw new HttpError(404, 'Task not found');
+  return c.json(rows[0]);
 });
 
 taskRoutes.patch('/:id', async (c) => {

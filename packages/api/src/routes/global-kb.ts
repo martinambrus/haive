@@ -1,3 +1,4 @@
+import { taskBudgetSnapshot } from '../lib/task-budget.js';
 import { OllamaProbeTimeoutError, probeGlobalKbEmbedding } from '../lib/global-kb-embed-probe.js';
 import {
   displayOllamaUrl,
@@ -960,6 +961,7 @@ globalKbRoutes.post('/enrich', requireNewWorkAllowed, async (c) => {
       await tx.insert(schema.tasks).values({
         id: taskId,
         userId,
+        ...taskBudgetSnapshot(userId),
         type: 'kb_author',
         title: `Enrich: ${data.title}`.slice(0, 512),
         description: data.seedText,

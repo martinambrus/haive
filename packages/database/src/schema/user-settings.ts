@@ -1,4 +1,13 @@
-import { boolean, pgTable, text, timestamp, uuid, varchar } from 'drizzle-orm/pg-core';
+import {
+  bigint,
+  numeric,
+  boolean,
+  pgTable,
+  text,
+  timestamp,
+  uuid,
+  varchar,
+} from 'drizzle-orm/pg-core';
 import { users } from './auth.js';
 
 /** Per-user task-attention notification preferences. One row per user; an
@@ -42,5 +51,15 @@ export const userUiPrefs = pgTable('user_ui_prefs', {
     .primaryKey()
     .references(() => users.id, { onDelete: 'cascade' }),
   settingsJson: text('settings_json').notNull().default('{}'),
+  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+});
+
+/** Missing row or both NULL limits means off. Defaults are copied at task insertion. */
+export const userTaskBudgetSettings = pgTable('user_task_budget_settings', {
+  userId: uuid('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  tokenLimit: bigint('token_limit', { mode: 'number' }),
+  costLimitUsd: numeric('cost_limit_usd', { precision: 12, scale: 4 }),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
 });

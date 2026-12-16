@@ -1,3 +1,4 @@
+import { taskBudgetSnapshot } from './task-budget.js';
 import {
   TASK_START_LOCK_TIMEOUT_MS,
   lockRepositoryTasksKey,
@@ -61,6 +62,7 @@ export async function spawnPlanTask(args: {
       .insert(schema.tasks)
       .values({
         userId: args.userId,
+        ...taskBudgetSnapshot(args.userId),
         type: args.type,
         title: args.title.slice(0, 512),
         description: args.description ?? null,

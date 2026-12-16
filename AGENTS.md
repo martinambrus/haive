@@ -224,7 +224,7 @@ in-progress task steps.
 
 ## Topic index
 
-The rest of the project's documentation lives under `docs/architecture/`, one file per topic.
+`docs/architecture/` holds one file per topic.
 Before changing code in an area below, or answering a question about it, read its file in full:
 most records MEASURED decisions that look wrong in isolation. Entries name governed code.
 Put new material in its topic, or in a new file
@@ -314,6 +314,8 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 - [Error diagnostics](docs/architecture/error-diagnostics.md): bound query errors, logs, queue transport, stored failure text, repository-path reads. `safeErrorMessage`, `safeErrorForTransport`.
 
 ### Spend and statistics
+
+- [Task budget](docs/architecture/task-budget.md).
 
 - [Model pricing and spend](docs/architecture/model-pricing.md): cost precedence, billable and
   notional spend, price feeds, FX. `resolveCostDecision`, `model-prices.ts`.

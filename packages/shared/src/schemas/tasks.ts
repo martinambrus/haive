@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { taskBudgetLimitsSchema } from './task-budget.js';
 import { PLAN_TASK_MAX_NODES, planNodeTaskRoleSchema, type PlanNodeTaskRole } from './plan.js';
 import { taskIntegrationChoicesSchema } from './task-integrations.js';
 
@@ -66,6 +67,7 @@ export type StepLoopLimits = z.infer<typeof stepLoopLimitsSchema>;
 
 export const createTaskRequestSchema = z
   .object({
+    budget: taskBudgetLimitsSchema.optional(),
     type: z.string().min(1).max(128),
     title: z.string().min(1).max(512),
     description: z.string().optional(),

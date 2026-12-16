@@ -1,3 +1,8 @@
+// The INSERT snapshot SQL is exercised with a real store in task-budget-db.test.ts.
+vi.mock('../src/lib/task-budget.js', () => ({
+  taskBudgetSnapshot: () => ({ budgetTokenLimit: null, budgetCostLimitUsd: null }),
+}));
+
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';

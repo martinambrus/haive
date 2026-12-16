@@ -5,6 +5,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { and, eq, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import {
+  taskBudgetLimitsSchema,
   accountUpdateSchema,
   gitIdentityUpdateSchema,
   notificationSettingsUpdateSchema,
@@ -396,6 +397,26 @@ userSettingsRoutes.patch('/ui-prefs', async (c) => {
       },
     });
   return c.json({ ok: true });
+});
+
+userSettingsRoutes.get('/task-budget', async (c) => {
+  const row = await getDb().query.userTaskBudgetSettings.findFirst({
+    where: eq(schema.userTaskBudgetSettings.userId, c.get('userId')),
+  });
+  return c.json({ tokenLimit: row?.tokenLimit ?? null, costLimitUsd: row?.costLimitUsd ?? null });
+});
+
+userSettingsRoutes.put('/task-budget', async (c) => {
+  const userId = c.get('userId');
+  const limits = taskBudgetLimitsSchema.parse(await c.req.json());
+  await getDb()
+    .insert(schema.userTaskBudgetSettings)
+    .values({ userId, ...limits })
+    .onConflictDoUpdate({
+      target: schema.userTaskBudgetSettings.userId,
+      set: { ...limits, updatedAt: new Date() },
+    });
+  return c.json(limits);
 });
 
 userSettingsRoutes.get('/notifications', async (c) => {

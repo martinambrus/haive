@@ -1,0 +1,185 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { createDatabase, schema, type Database } from '@haive/database';
+
+const url = process.env.TASK_BUDGET_TEST_URL;
+if (url && new URL(url).pathname !== '/task_budget_test')
+  throw new Error('Use a dedicated task_budget_test database');
+
+describe.skipIf(!url)('budget accounting and snapshot SQL', () => {
+  let db: Database;
+  const owner = randomUUID();
+  let loadUsage: typeof import('@haive/shared/stats-server').loadTaskBudgetUsage;
+  let snapshot: typeof import('../src/lib/task-budget.js').taskBudgetSnapshot;
+  beforeAll(async () => {
+    db = createDatabase(url!);
+    loadUsage = (await import('@haive/shared/stats-server')).loadTaskBudgetUsage;
+    snapshot = (await import('../src/lib/task-budget.js')).taskBudgetSnapshot;
+    await db.insert(schema.users).values({
+      id: owner,
+      emailEncrypted: 'fixture',
+      emailBlindIndex: owner,
+      passwordHash: 'fixture',
+    });
+  });
+  afterAll(async () => {
+    if (db) {
+      await db.delete(schema.users).where(eq(schema.users.id, owner));
+      await db.$client.end({ timeout: 5 });
+    }
+  });
+  it('snapshots defaults, omission, per-task overrides and explicit off in the inserting statement', async () => {
+    const create = async (budget?: { tokenLimit: number | null; costLimitUsd: string | null }) =>
+      (
+        await db
+          .insert(schema.tasks)
+          .values({
+            userId: owner,
+            type: 'workflow',
+            title: 'snapshot',
+            ...snapshot(owner, budget),
+          })
+          .returning()
+      )[0]!;
+    const off = await create();
+    expect([off.budgetTokenLimit, off.budgetCostLimitUsd]).toEqual([null, null]);
+    await db
+      .insert(schema.userTaskBudgetSettings)
+      .values({ userId: owner, tokenLimit: 80, costLimitUsd: '1.2345' });
+    const inherited = await create();
+    expect([inherited.budgetTokenLimit, inherited.budgetCostLimitUsd]).toEqual([80, '1.2345']);
+    const override = await create({ tokenLimit: 10, costLimitUsd: null });
+    expect([override.budgetTokenLimit, override.budgetCostLimitUsd]).toEqual([10, null]);
+    const explicitOff = await create({ tokenLimit: null, costLimitUsd: null });
+    expect([explicitOff.budgetTokenLimit, explicitOff.budgetCostLimitUsd]).toEqual([null, null]);
+    await db
+      .update(schema.userTaskBudgetSettings)
+      .set({ tokenLimit: 90 })
+      .where(eq(schema.userTaskBudgetSettings.userId, owner));
+    expect(
+      (await db.query.tasks.findFirst({ where: eq(schema.tasks.id, inherited.id) }))!
+        .budgetTokenLimit,
+    ).toBe(80);
+  });
+  it('counts superseded, summary, mining and refuter runs, with honest missing and unpriced coverage', async () => {
+    const [task] = await db
+      .insert(schema.tasks)
+      .values({ userId: owner, type: 'workflow', title: 'accounting' })
+      .returning();
+    const [step] = await db
+      .insert(schema.taskSteps)
+      .values({ taskId: task!.id, stepId: '08c-code-review', stepIndex: 8.3, title: 'review' })
+      .returning();
+    const [provider] = await db
+      .insert(schema.cliProviders)
+      .values({ userId: owner, name: 'codex', label: 'budget fixture', authMode: 'subscription' })
+      .returning();
+    const usage = { inputTokens: 100, cacheReadTokens: 80, outputTokens: 10, totalTokens: 110 };
+    const base = {
+      taskId: task!.id,
+      cliProviderId: provider!.id,
+      prompt: 'fixture',
+      startedAt: new Date(),
+      endedAt: new Date(),
+      tokenUsage: usage,
+      mode: 'cli' as const,
+    };
+    const price = (costUsd: number, billable: boolean) => ({
+      costUsd,
+      billable,
+      source: 'computed' as const,
+    });
+    // Every recorded attempt counts, even without attribution. A separate task never does.
+    await db.insert(schema.cliInvocations).values([
+      { ...base, supersededAt: new Date(), cost: price(0.1, true) },
+      { ...base, taskStepId: null, summaryForStepId: step!.id, cost: price(0.2, false) },
+      { ...base, mode: 'agent_mining', agentTitle: 'refuter', cost: price(0, false) },
+      {
+        ...base,
+        mode: 'subagent_emulated',
+        agentTitle: 'sub-agent',
+        cost: price(0.00000001, true),
+      },
+      { ...base, tokenUsage: null, cost: null },
+      { ...base, cost: null },
+      { ...base, cost: { source: 'none', billable: false, costUsd: 0 } },
+      {
+        ...base,
+        endedAt: null,
+        tokenUsage: { inputTokens: 5, outputTokens: null, totalTokens: 5 },
+        cost: null,
+      },
+      { ...base, startedAt: null, endedAt: null, tokenUsage: null, cost: null },
+      { ...base, startedAt: null, tokenUsage: null, cost: null },
+    ] as (typeof schema.cliInvocations.$inferInsert)[]);
+    const other = (
+      await db
+        .insert(schema.tasks)
+        .values({ userId: owner, type: 'workflow', title: 'other' })
+        .returning()
+    )[0]!;
+    await db.insert(schema.cliInvocations).values({
+      ...base,
+      taskId: other.id,
+      cost: price(999, true),
+    } as typeof schema.cliInvocations.$inferInsert);
+    const result = await loadUsage(db, task!.id);
+    expect(result).toMatchObject({
+      totalTokens: 665,
+      realCostUsd: '0.10000001',
+      notionalCostUsd: '0.2',
+      costUsd: '0.30000001',
+      usageMissing: 1,
+      unpriced: 3,
+      inFlightCount: 1,
+      outputUnknownCount: 1,
+      partial: true,
+    });
+    // Snapshot money survives provider deletion. Token convention loss is disclosed.
+    await db.delete(schema.cliProviders).where(eq(schema.cliProviders.id, provider!.id));
+    expect(await loadUsage(db, task!.id)).toMatchObject({
+      totalTokens: 665,
+      costUsd: '0.30000001',
+      unknownProviderCount: 7,
+      partial: true,
+    });
+    expect(await loadUsage(db, other.id)).toMatchObject({ usageMissing: 0, unpriced: 0 });
+  });
+
+  it('distinguishes usable legacy prices and recorded zero from missing pricing', async () => {
+    const [task] = await db
+      .insert(schema.tasks)
+      .values({ userId: owner, type: 'workflow', title: 'legacy prices' })
+      .returning();
+    const [provider] = await db
+      .insert(schema.cliProviders)
+      .values({ userId: owner, name: 'claude-code', label: 'legacy fixture', authMode: 'api_key' })
+      .returning();
+    const base = {
+      taskId: task!.id,
+      cliProviderId: provider!.id,
+      mode: 'cli' as const,
+      prompt: 'fixture',
+      startedAt: new Date(),
+      endedAt: new Date(),
+    };
+    await db.insert(schema.cliInvocations).values([
+      {
+        ...base,
+        tokenUsage: { inputTokens: 10, outputTokens: 2, totalTokens: 12, costUsd: 0.125 },
+      },
+      { ...base, tokenUsage: { inputTokens: 10, outputTokens: 2, totalTokens: 12, costUsd: 0 } },
+      { ...base, tokenUsage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 } },
+      // Missing usage adds nothing even if a stray cost snapshot exists.
+      { ...base, tokenUsage: null, cost: { source: 'computed', billable: true, costUsd: 99 } },
+    ] as (typeof schema.cliInvocations.$inferInsert)[]);
+    expect(await loadUsage(db, task!.id)).toMatchObject({
+      totalTokens: 36,
+      costUsd: '0.125',
+      unpriced: 1,
+      usageMissing: 1,
+      partial: true,
+    });
+  });
+});

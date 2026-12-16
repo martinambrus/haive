@@ -1,4 +1,6 @@
 import {
+  bigint,
+  numeric,
   pgTable,
   uuid,
   text,
@@ -489,6 +491,10 @@ export const tasks = pgTable(
     dataEdgePlan: jsonb('data_edge_plan').$type<unknown>(),
     /** INSERT-only execution declaration. NULL retains legacy execution. */
     executionContract: jsonb('execution_contract').$type<unknown>(),
+    budgetTokenLimit: bigint('budget_token_limit', { mode: 'number' }),
+    budgetCostLimitUsd: numeric('budget_cost_limit_usd', { precision: 12, scale: 4 }),
+    /** Reserved for P2.1b enforcement; no writer in P2.1a. */
+    budgetParkedAt: timestamp('budget_parked_at'),
   },
   (table) => [
     index('tasks_user_id_idx').on(table.userId),

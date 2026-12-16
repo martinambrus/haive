@@ -25,6 +25,18 @@ vi.mock('@haive/shared', async (importOriginal) => {
 });
 vi.mock('@haive/shared/stats-server', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared/stats-server')>()),
+  loadTaskBudgetUsage: async () => ({
+    totalTokens: 0,
+    realCostUsd: '0',
+    notionalCostUsd: '0',
+    costUsd: '0',
+    usageMissing: 0,
+    unpriced: 0,
+    inFlightCount: 0,
+    outputUnknownCount: 0,
+    unknownProviderCount: 0,
+    partial: false,
+  }),
   resolveCostDisplay: async () => ({ currency: 'USD', rate: 1 }),
 }));
 vi.mock('../src/routes/tasks/_helpers.js', async (importOriginal) => ({
