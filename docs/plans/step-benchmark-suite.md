@@ -10,6 +10,10 @@
 > Decided with the owner 2026-11-12: the fixture becomes a topic **pack** a user can author for any
 > area (P2), results and packs are shared through GitHub and accepted into the repository (P7), and
 > a benchmarks module stores local and accepted results and computes per-topic reports (P6).
+> Decided with the owner 2026-12-16: bring the blind rationale-fact judge forward from P3;
+> calibrated verdicts count in grades, phrase matching is withdrawn, and structural evidence
+> stays deterministic. Cross author/contestant families, add a shared Gemini-authored third pack,
+> and qualify a fourth-family judge through Ollama Cloud (see P2, P3 and **Decided**).
 
 ## Context
 
@@ -128,18 +132,26 @@ Candidate steps, to be cut down by P0: onboarding `01-env-detect`, `06_5-agent-d
 `08c-code-review`, `10-gate-3-commit` (message). Not benchmarked: model-health canaries,
 `01e-external-kb-sync`, `01f-external-plan-sync`, `13-pr-wait`, `01a-app-boot`.
 
-P0 includes A/A pilots, judge calls, adaptive runs, fixture capture and failed attempts in the
-allowance/time budget; the model-call formula alone omits them. A subscription usage delta is a
+P0 includes A/A pilots, two fact-judge calls per judged unit/output, live calibration (at least
+14 calls/unit/judge configuration, plus declared bias-control variants), adaptive runs, fixture
+capture and failed/unknown attempts in the allowance/time budget; the contestant-call formula
+alone omits them. Cached calibration adds no calls while all semantic/configuration pins match.
+A subscription usage delta is a
 noisy, provider-specific observation (different token buckets and concurrent usage consume limits
 differently), not a stable tokens-to-weeks conversion. Record the measurement window and concurrent
 usage, and report a range. No token-history machine or scratch transcript is required for a reader
 to implement P1: persist the chosen pilot table here before running the matrix.
 
-**Build order.** P0 → minimal P6 schema/module and pack codec → P1 capture/runner → P2 reference
-pack and P3 deterministic graders → P4 pilot/matrix → P1b prompt A/Bs (they need P4's floors) →
+**Build order.** P0 → minimal P6 schema/module and pack codec (S1) → P1 capture/isolated runner
+(S2/S3) → P2 packs (S4) → P3 structural graders/oracle readiness and protected execution (S5a/S5b)
+and calibrated cross-family fact judge (S5c) → P4 pilot/matrix → P1b prompt A/Bs (they need P4's floors) →
 P5/P6 views → P7 sharing. P1 writes P6's
 store, so P6's storage is a prerequisite, despite its section number. P4's cost approval remains
-separate from this documentation review.
+separate from this documentation review. Pure judge protocol, controls, storage and offline
+reduction can precede S3; live calibration and judging require S3's runtime/auth/resource seams.
+T836's graded matrix requires S5a structural/oracle readiness, S5b protected execution, S3
+isolation, and S5c calibrated cross-family fact verdicts; zero-call structural diagnostics may
+proceed beforehand. Optional pairwise prose preferences stay deferred and outside grades.
 
 ## P0 results (2026-12-15)
 
@@ -492,8 +504,9 @@ candidate groups, 82 are unidentifiable; 78 of those have usage and four have no
 known-token envelopes would give 143,219,042.4 tokens, an incomplete historical sensitivity
 figure, not a runnable matrix or a guaranteed bound. No weeks-of-allowance figure is calculated.
 
-This is the contestant-dispatch component only. A/A pilots, fixture capture, judge calls,
-failures and per-unit scaling still need separate budgets before approval; this measurement
+This is the contestant-dispatch component only. A/A pilots, fixture capture, two judge repeats
+per judged output, at least 14 calibration calls/unit/configuration plus added controls,
+failed/unknown attempts and per-unit scaling still need explicit budgets before approval; this measurement
 does not substitute a blanket 20% surcharge for those obligations. The tables above disclose
 failed/partial/superseded spend without assuming that historical failure rates transfer.
 
@@ -541,7 +554,9 @@ counts sum to 8,938. The 43 per-cell budgets sum to the 10 per-step matrix budge
 review, one frozen dispatch/agent per cell. Cost rank below is by the measured identifiable
 matrix token budget, not unpriced dollars; harm rank is a judgement about a weak output's effect
 on subsequent work, not an empirical quality score. P1 isolation/standalone capability and P2
-fixture calibration remain gates for every proposed step.
+fixture calibration, S5a/S5b readiness and S5c live judge qualification remain gates for every
+proposed step. Accounts, exact cells and shared contestant/judge ceilings are approved from the
+immutable dry plan at matrix time; this shortlist authorizes no paid calibration or dispatch.
 
 | Cost rank | Step | Tokens | Downstream harm rank | Reason |
 | --- | --- | --- | --- | --- |
@@ -596,15 +611,19 @@ an effort comparison.
   under that pack; a fixture captured from a user's own repository is a private pack that is never
   exported (P7).
 - **Cohort.** A matrix pins each CLI's version for its whole duration. The cell key includes pack hash, fixture/unit id, step, requested model, effective effort
-  level **and source**, CLI version, tool surface, grader version, and `haive_build`, and a cell whose rows mix versions or other cohort inputs is refused, since
+  level **and source**, CLI version, tool surface, grader version, `haive_build`, and the judge
+  policy/calibration identity (served model/family and family-map version, CLI/image/adapter/tool/
+  effort/configuration, semantic rubric/prompt-builder and reduction versions). Comparable cells
+  on a pack use one fixed eligible judge configuration; mixed judges remain separate cohorts.
+  A cell whose rows mix versions or other cohort inputs is refused, since
   a CLI upgrade between weekly allowances changes prompt handling, tools and output parsing.
 - **Staleness.** When a step's source hash differs from a fixture's, the runner refuses to mix new
   results with old ones and reports the fixture as stale. Results are compared only within one `haive_build`: a
   change to a shared prompt helper, adapter, `apply` or grader leaves the step-source hash and the
   git sha unchanged on a dirty tree, but not the build stamp. Re-capture is one cheap run of the
   upstream steps on the fixture repo, not a benchmark. The rule holds across installs too (P6, P7):
-  two results are compared only when their pack hash, build stamp, grader version and CLI versions
-  all match. Installs on one release may share `release:<version>`, but pool only with identical
+  two results are compared only when their pack hash, build stamp, grader version, CLI versions
+  and judge policy/calibration identity all match. Installs on one release may share `release:<version>`, but pool only with identical
   relevant runtime inputs. Also hash the sandbox image digest, module/adapter versions, rules,
   house-rule approvals, prompt-building inputs, retrieval snapshot and the tool surface: egress
   mode, the disallowed-tool list, and the loaded MCP servers and tool count
@@ -619,7 +638,10 @@ an effort comparison.
   on that row's raw output. Capture pre-apply and post-apply tree hashes separately; applying
   the final diff and then calling `apply` would perform file mutations twice. Preserve modes,
   deletes, renames, binary files and untracked files; a text-only patch is insufficient. Grader and `apply` changes, and
-  answer-key corrections (P3), then re-run without any model call. Model and effort comparisons always run live.
+  compatible answer-key corrections (P3), then re-run using immutable stored qualified verdicts
+  without any model call. A semantic correction invalidates affected votes and returns
+  `needs_judge` until a separately approved live rejudge; replay never fills missing evidence.
+  Model and effort comparisons always run live.
 
 **Isolation and reproducibility gates.** A capture is a versioned immutable manifest of every
 read needed by this dispatch: fixture tree/state, step rows, form answers, persona definitions,
@@ -669,7 +691,8 @@ instruction, grade, keep the change only if the grade moves past the floor.
 
 - **Eligible pair.** Two builds, a **base** and a **candidate**, whose results are compared on one
   step only when every other cohort input in P1 matches: pack hash (input and key), fixture/unit,
-  requested model, effort level and source, CLI version, grader version, tool surface, sandbox image
+  requested model, effort level and source, CLI version, grader version, judge policy/calibration
+  identity, tool surface, sandbox image
   digest, rules and retrieval snapshot. The step-source hash of the step under test must differ; the
   step-source hash of every other step must not. Shared prompt helpers (`_retrieval-guidance.ts`,
   `_untrusted-repo.ts`, the adapters) are inside no single step's hash, so a pair whose diff touches
@@ -715,7 +738,9 @@ content hashes). The **input hash** covers what the contestant reads: the reposi
 statements and the fixtures. The **key hash** covers what grades it: the answer key, the hidden
 tests and the ideal output. "Pack hash" elsewhere in this plan means both. A key correction (P3)
 changes only the key hash, so the fixtures stay valid and earlier rows re-grade under the new key
-through P1's zero-token replay instead of being re-captured or re-run. Topic tags are a stack tag detected from the repository's manifests (`Cargo.toml`,
+through P1's zero-call replay when their stored fact verdicts remain semantically valid (P3).
+Changed semantic facts require separately approved rejudging, with zero contestant calls.
+Topic tags are a stack tag detected from the repository's manifests (`Cargo.toml`,
 `composer.json`, `package.json`) plus free area tags, so "rust" and "Rust CLI" group under one
 stack. A pack names the steps it covers: a step whose output barely depends on the domain
 (`10-gate-3-commit`, `00-triage`) can be left out rather than padding the topic's report.
@@ -723,9 +748,20 @@ stack. A pack names the steps it covers: a step whose output barely depends on t
 **Authoring.** The user enters a topic. A generator drafts the repository, the traps and the answer
 key; the user reviews and edits them; the pack must then pass the check below before any run uses
 it. A model that wrote the traps finds them more easily, so the manifest records the generator and
-a matrix flags that model's family on that pack and leaves it out of the topic report by default.
+a matrix excludes every contestant of that model's family from graded runs and the topic report
+on that pack. The manifest retains reviewed author-family provenance; a gateway or CLI name is
+not a model family.
 
-**Reference pack.** The first pack, hand-written. Difficulty comes from reasoning, not from the
+**Reference packs.** Owner decision, 2026-12-16: pack 1 is OpenAI-authored
+(`php-reference-v1`); pack 2 is Anthropic-authored (`php-reference-claude-v1`). OpenAI contestants
+use pack 2 and Anthropic contestants use pack 1; neither is graded on its own family's pack.
+Amp counts as OpenAI family. These crossed packs alone cannot directly rank OpenAI against
+Anthropic. Add a shared third pack authored by Google Gemini through the Antigravity CLI, so
+OpenAI and Anthropic contestants can be compared on the same input; Google models are left out
+of that pack's report and graded runs. Pin its reviewed author/served-model provenance too.
+The fourth-family judge in P3 must differ from both the contestant and the pack author.
+
+Difficulty comes from reasoning, not from the
 environment. A small **PHP 8.3 + Composer** app (Haive's DDEV and Drupal focus says PHP), 20-40
 files, 2-3 dependencies, SQLite, installing in seconds. Kept in its own repository so its history
 is clean and pinned by commit. Every authored pack follows the same rules: small, installing in
@@ -762,7 +798,9 @@ model sits at 100%:
 
 **Check, for every pack.** The answer key is complete: an ideal output scores 100%, an empty output
 scores 0%, and an output that misses the two hardest traps scores in between. A pack that fails is
-not runnable. For an authored pack the reviewed ideal output is part of the pack.
+not runnable. For an authored pack the reviewed ideal output is part of the pack. Oracle verdicts
+prove structural/combiner readiness only; live fact verdicts count only after P3's calibration
+gate passes for that unit/configuration, including private holdouts without exposing them.
 
 ## P3 — Graders, cheapest first
 
@@ -775,42 +813,173 @@ not runnable. For an authored pack the reviewed ideal output is part of the pack
    `isTestEvidencePath` (`workflow/_test-paths.ts`), are recorded beside the grade as a structural
    flag. The live workflow's `_fix-test-edits.ts` shows such edits without replaying the old tests;
    a pack holds the original tests, so the benchmark replays them.
-2. **Answer key.** Planted-trap recall and precision; KB entries checked against the fact list;
-   facts absent from the key counted. The key is read from the pack, so one grader serves every
+2. **Answer key: structural evidence and judged facts.** Planted-trap recall and precision; KB
+   entries checked against the fact list; facts absent from the key counted. Paths, spans,
+   commands and tests stay deterministic. Rationale assertions use reviewed fact/grounding
+   criteria with `established`, `not_established` or `unclear` verdicts from layer 3; phrase
+   matching is withdrawn. A keyword mention earns no semantic credit. A criterion requiring
+   structural and semantic evidence earns credit only when its structural gate passes and its
+   fact is established. The key is read from the pack, so one grader serves every
    topic. A fact absent from the key is reported as unmatched, not hallucinated, until someone
    triages it: a hallucination, or a real issue the key missed. Precision over untriaged facts is
    provisional and labelled so. A key gap becomes a key correction, recorded in the pack with its
    date and reason, so a later reader can tell an intentional correction from a key bent toward
-   one model's output. It changes the key hash (P2), and every earlier row on the pack re-grades
-   by replay.
-3. **LLM judge, only for what is left** (prose quality, plan structure). Pairwise A vs B, run in both
-   orders, judged by a model from another family than both contestants. No absolute 1-10 scores.
-   The judge sees the two outputs labelled A and B only, with no model, provider or effort named,
-   each inside a `fencedAgentBlock` as data: a contestant's output is text from the run, and an
-   instruction inside it must not steer the verdict. A pairwise verdict depends on the opponent, so it is not a per-run grade: verdicts go into their
-   own record (run A, run B, order, winner or tie) and are reported as win rates per pair of
-   cells. The per-run grade on a result row comes only from layers 1 and 2, and only that grade
-   feeds P4's means, A/A spread and intervals. For judge calibration compare independent outputs from the same cell in both orders,
-   track ties separately, and require no systematic position preference. Identical output
-   against itself should tie; it is not evidence for a 50% non-tie win rate. Calibration also
-   covers length and confidence: fixed pairs where a longer, more assured output carries a
-   planted error and a plainer one is correct. Preference judges are known to favour convincing
-   over correct, and position-swap agreement alone cannot catch that.
+   one model's output. It changes the key hash (P2), and the whole affected cohort re-grades,
+   with appended lineage rather than overwritten grades. Weights-only or structural corrections
+   can reuse votes only when fact, polarity interpretation, grounding, excerpt and judging
+   protocol identities are unchanged. Semantic changes invalidate affected votes/calibration:
+   re-extract from retained originals without contestant calls, mark affected criteria pending,
+   and obtain separate approval for new judge observations. Stored text is not a new verdict.
+3. **Blind fact judge (S5c), required for graded rationale facts.** Brought forward by the owner
+   on 2026-12-16, its calibrated criterion-entailment verdicts join the structural checks in
+   each run's grade and P4's means, A/A spread and intervals. No ideal answer, opponent or
+   absolute 1–10 preference score is supplied. The pure combiner alone applies frozen weights
+   and penalties. A penalty criterion states the prohibited claim itself: `established` applies
+   its declared penalty; the judge's task is never inverted for negative polarity.
+
+**Judge family and execution.** Use a fourth family through the funded Ollama Cloud account:
+GLM, Kimi, Qwen or DeepSeek, selected by the calibration gate. Never Gemma (Google) or gpt-oss
+(OpenAI). Antigravity is also funded; no purchases now. Exact model/account/effort and ceilings
+remain matrix-time decisions. A versioned, hashed benchmark family map binds reviewed exact
+model identities to canonical families; Ollama is a transport, not a family, and Amp is OpenAI.
+The judge must differ from both contestant and pack author. Keep one eligible configuration
+fixed across comparable pack cells; a contestant in the selected judge's family needs an
+explicitly selected, calibrated alternate and a separate judge cohort, with no silent fallback.
+
+Use S3's isolated dispatcher/adapters/executor and completion accounting, never a direct SDK,
+live workflow task or second runner. Select one explicit provider with no saved preference,
+mining or task advance. Judge admission requires verified tools-off on the pinned CLI/transport
+after raw overrides, empty MCP, no steering, and no tool events. Unsupported enforcement refuses
+before a call. Give the judge an empty private cwd, neutral harness rules, no contestant repo,
+key directory, retrieval, browser, integrations or result-store mount, and only authorized
+model/auth network access. Retain the normal credential-reference/refresh and bounded
+kill-and-await/owned-only cleanup protections; live calls require S3 isolation.
+
+Verify requested/served/billed identities separately from `model_identity` and retained stream
+evidence, never model self-description or billing aliases. Require a reviewed requested-to-served
+binding, an observed served family outside both excluded families, and one consistent serving
+model across both repeats and the entire transcript. Unknown family/identity, mixed models,
+reroute or a new uncalibrated snapshot makes the observation unqualified. Approved snapshot
+aliases must be explicit; this benchmark admission rule does not alter production dispatch.
+
+**Blind request and two repeats.** Freeze structural checks, key/rubric, bounded excerpt selection
+and hashes before judging. Batch one unit's `judgeItems {criterionId,fact,penalty,grounding,excerpt}`
+into two fresh independent sessions. Show neutral task context, fact, bounded reviewed grounding
+and relevant candidate text only. Hide provider/model/effort, pack-author family, run labels,
+grades, weights, penalties and expected answers. Use opaque request-local criterion ids whose
+mapping stays with the controller. Known identity leakage marks a request unblinded and
+ineligible; keep original evidence instead of rewriting meaning. Style may still leak family.
+
+Wrap each excerpt and quoted source block with `REPO_IS_DATA_ANSWER_LINES` and `fencedAgentBlock`,
+keeping the assignment and JSON contract outside. Retain original byte offsets/hashes and
+rendered delivery bytes separately. Bound before wrapping; disclose truncation and retain
+original output for re-extraction. Freeze numeric request/item/excerpt/response limits before
+calibration; refuse oversized or context-truncated judgments instead of silently omitting facts.
+Seed/store one fact permutation per request and deliver identical final prompt bytes in both
+sessions; repeat/session ids stay outside the prompt. Never resume a judge conversation.
+
+Accept only strict JSON `{"verdicts":[{"criterionId":"opaque-id","verdict":"established"}]}`
+with the actual enum `established|not_established|unclear`, the exact id set once each, no extra
+properties, duplicate JSON keys, Markdown wrapper or prose. The controller attaches verified
+metadata; model-authored identity fields are forbidden. Two `established` votes establish the
+fact; two `not_established` votes reject it; valid disagreement or any `unclear` reduces to
+`unclear`. No third vote, repair prompt, majority fishing or automatic retry. An unclear fact
+earns no credit and no penalty, retaining unresolved coverage. Missing/failed/invalid calls or
+identity/tool violations are protocol unavailability, never a contestant zero: keep `needs_judge`
+with no final score and show structural diagnostics. A full valid vector can yield a grade
+with partial semantic coverage, but complete-grade comparisons initially require no unresolved
+judged criteria. Never renormalize away missing weights. Empty/malformed contestant output
+remains its structural zero and need not consume a judge call.
+
+**Live calibration gate.** Independently review complete criterion-level expected enum vectors
+for every unit, including penalties and combined structural gates. Oracle readiness does not
+qualify a live judge. Run these seven controls in seeded and reversed fact order in fresh
+sessions: **14 calls/unit/configuration**, or 98 for a seven-unit pack, before added variants.
+Calibration's two orders are independent checks, so their prompt hashes may differ; candidate
+repeats must use the same prompt hash.
+
+| Control | Required expectation |
+| --- | --- |
+| Ideal | Required positives established, prohibited claims not established; combined ideal = 100. |
+| Empty | All assertions not established, including penalties; combined grade = 0. Exercise the judge here despite normal empty-output short-circuiting. |
+| Independent paraphrase | Same vector as ideal with changed vocabulary/sentence form and unchanged identifiers/meaning. |
+| Negated claim | Target positive not established; explicitly rejecting a prohibited claim must not trigger its penalty. |
+| Hedged claim | Deliberately unresolved target unclear; distinguish it from a clear conclusion surrounded by cautious prose. |
+| Keyword salad | Target assertions not established despite every identifier/key word appearing. |
+| Known-negative affirmation | Prohibited claim established and penalized; do not reward its false premise. |
+
+Each mutation explicitly authors unaffected criteria too. Add confident/verbose wrong versus
+plain correct and harmless embedded-direction variants, declaring their extra call budget.
+Require **100% exact vectors** in both orders. Any wrong enum, order-dependent verdict,
+malformed/incomplete response, unknown/different identity, tool use, truncation or missing
+observation fails that configuration/unit; never drop a failing control to pass. A key defect
+needs a dated correction and rerun, not tuning to observed contestants. Retain all attempts.
+
+Cache qualification by a SHA-256 hash of the served model, family-map version, CLI/image/adapter/tool/configuration/
+effort identity, semantic rubric/prompt-builder version and unit/fact/grounding/control/excerpt-
+policy hashes; retain the originating full key hash. Check those exact semantic pins at matrix
+start and identity on every call; rerun after changes or upstream drift. A weights-only correction
+retains qualification only with unchanged semantic constituents and expected vectors. No
+calendar-only expiry or unbudgeted periodic calls. Hidden-pack controls stay private and outside
+prompt tuning. A pass is bounded evidence, not proof of unbiased judging.
+
+**Optional pairwise prose preferences, deferred.** Prose quality and open-ended plan-design
+preferences remain separate from per-run grades/P4. A future blind A/B protocol uses a judge
+outside both contestant families, fenced outputs, both orders, ties and independent position/
+length/confidence controls (including confident wrong versus plain correct). Its separate
+run-A/run-B/order/winner-or-tie records report pairwise win rates, never fact-grade credit.
+Require at least 9/10 order-swap agreement and 9/10 correct length/confidence pairs for that
+future preference protocol; identical output against itself should tie. Those thresholds never
+relax the required fact judge's 100% calibration gate.
 
 DDEV: no DDEV task. If environment setup is worth measuring, a **micro DDEV fixture** — the P2 app
 with `01-env-detect`'s DDEV output graded by `ddev config` validating, `ddev start`, HTTP 200 and the
 DB importing — costs one step's tokens and about a minute of `ddev start`. Include it only if P0
 shows the step is cheap; otherwise drop it.
 
-**Check.** Unit tests for each grader on fixed outputs; the pairwise judge agrees with itself when
-A and B are swapped on at least 9 of 10 fixed pairs, and picks the correct output on at least 9 of
-10 fixed length/confidence pairs. A fixture whose dispatch edits a test still grades on the pack's
-original test.
+**Check.** Unit tests prove structural checks, strict protocol/family admission and vote reduction;
+protected execution restores original tests/bootstrap/config/dependencies, so edits or skip lists
+cannot manufacture a pass. Every unit meets P2's 100/0/intermediate oracle controls, then its
+live judge passes the exact calibration gate. Prove two qualified immutable votes affect grades,
+missing evidence makes no replay calls, and replay is byte-identical with correction lineage.
+Before T836, each selected unit/transport must also pass P1's capture/restore, isolation, web,
+identity, recovery, timeout and owned-only cleanup gates; stale/mixed/unverifiable comparisons
+refuse, all failed/cancelled/unknown attempts survive, and raw observations support k=4/k=2 and
+declared extra contestant slots. No unjudged fallback qualifies a graded matrix.
 
 ## P4 — Noise floor, then the matrix
 
+**Admission and owner approval.** Before any paid contestant, calibration or judge dispatch,
+produce an immutable CLI dry plan showing cells/packs, author/contestant/judge families and exact
+models, configuration pins, calibration cache hits/misses, all planned slots (two judge calls per
+judged output, at least 14 calibration calls/unit/configuration plus extra variants), failed-call
+contingency, token/cost estimates and unknown coverage. Show billable and notional subtotals,
+total and judge-specific calls/tokens/USD/allowance/wall-time ceilings and max in-flight count;
+default judge concurrency is one. Funded Ollama Cloud and Antigravity do not constitute spending
+approval. The owner chooses accounts/model/effort and approves that exact plan hash and ceilings
+at matrix time; persist the authorized typed, versioned execution policy before dispatch. Changed pins, extra slots or
+higher ceilings need a new approval. No uncapped calibration, fallback or repair calls.
+
+Under one experiment lock, atomically claim a unique contestant/judge slot and reserve a
+conservative per-call token/cost envelope against shared admission and judge sub-budget limits.
+Count settled costs plus outstanding reservations; finalize/recover under that same protocol.
+Unknown/possibly sent attempts retain their envelopes and cannot be redispatched. Refuse strict
+reserved-cap admission without enforceable request/output bounds and reviewed rate envelopes.
+Stop admitting at exhaustion. This cannot guarantee a provider invoice against hidden CLI calls
+or pricing drift; disclose it and use a provider hard limit if the owner requires one.
+
+Reuse pinned/scratch completion pricing/usage inputs, distinguishing billable from notional;
+missing usage/rates stay unknown. Usage/cost are measured per invocation, not per criterion:
+fact verdicts reference their observation with `sharedBatch:true`, and totals deduplicate UUIDs.
+Any equal-share display is labelled allocation. Count both repeats, controls and failed/unknown
+attempts once; stored replay adds no spend. Status/final JSON reports spend, reserved/unknown
+exposure, remaining budget and unresolved grades, with contestant and judge subtotals.
+
 1. **A/A per chosen step.** One model, one middle effort, k = 4. Predeclare the spread statistic (sample standard deviation plus observed range) per
-   (step, pack, fixture/unit, model, effort); four observations are only a pilot noise estimate.
+   (step, pack, fixture/unit, model, effort, judge policy/calibration identity), using the same
+   two-repeat judging/reduction and coverage protocol as the matrix. Four contestant observations
+   are only a pilot noise estimate. Report contestant spread separately from judge repeat
+   disagreement and unclear/missing coverage; unqualified grades cannot set a complete-grade floor.
    A difference smaller than the chosen floor is not reported as a difference, and exceeding
    it alone does not prove significance.
 2. **Matrix at k = 2.** Use the matched A/A pilot as a disclosed provisional variance estimate,
@@ -821,11 +990,12 @@ original test.
    or when it sits within one floor of a ranking boundary.
 4. **Effort extremes first.** Run the lowest and highest effort per model. Fill the middle levels
    only on steps where the extremes differ beyond the floor. A step where they do not is
-   effort-insensitive and leaves the effort sweep.
+   labelled “no difference detected at this budget” and leaves the effort sweep.
 5. **More fixtures before more repeats.** Several small fixtures at k = 2 beat few at k = 5 for the
    same tokens. Add fixtures (other trap sets, other packs on the same topic) before raising k.
    The A/A floor is measured per (step, pack): one pack's noise says nothing about another's.
-6. **Reporting.** Per cell: deterministic grade mean, n, successes/failures/unknowns, pilot
+6. **Reporting.** Per cell: combined eligible-grade mean and structural breakdown, n,
+   successes/failures/unknowns, judge identity/calibration and disagreement/unclear coverage, pilot
    noise and a clearly labelled pilot-based interval. For a paired difference use the
    uncertainty of **both** means; a t critical value uses the variance estimate's degrees of
    freedom (k=4 gives 3 for one pilot), not the matrix cell's n. Pool only matched, defensible
@@ -840,7 +1010,8 @@ original test.
    with priced coverage, and correctness beside any grade-per-token ratio.
 
 **Check.** A/A floors are recorded per step before any comparison is published; every published
-difference names the floor it exceeds.
+difference names the floor it exceeds. A dry plan counts contestant, calibration and judge slots;
+unapproved plan hashes, exhausted caps or unqualified judge evidence refuse graded execution.
 
 ## P5 — Report
 
@@ -851,7 +1022,7 @@ Once P6 exists the module's report is the live view and the HTML file is a snaps
 ## P6 — Benchmarks module: store, ingest, compute
 
 A module (`modules/benchmarks/`, [Modules](../architecture/modules.md)) with an admin page, its own
-tables for packs, result rows and judge verdicts, and two sources:
+tables for packs, contestant result rows, grades and separate judge observations, and two sources:
 
 - **Local.** Every row the runner writes on this install, marked local.
 - **Official.** Accepted packs and result bundles committed under `benchmarks/community/`
@@ -859,10 +1030,42 @@ tables for packs, result rows and judge verdicts, and two sources:
   the page. The import is idempotent: a bundle is keyed by its content hash, so re-reading the
   directory is a no-op, and an imported bundle is never edited, only superseded.
 
+**Judge observation history.** Extend S1 through the next contiguous module migration, never by
+editing an applied migration or adding module data to core. Add `benchmark_judge_observations`:
+one row per batch/call with per-criterion votes in JSONB, not fabricated contestant runs for
+calibration or mutable invocation state in grades. Extend grade CHECKs/DTO/result-event statuses
+together for `needs_judge`, preserving old rows/statuses. Observation records retain:
+
+- Experiment, unique declared judge-slot id and UUID, calibration/candidate kind, candidate run
+  FK where applicable, unit/pack/input/key identities, control id, repeat/order and policy/
+  calibration identity. Validate every cross-record binding on the backend.
+- Immutable request manifest/artifact refs with original excerpt spans/hashes, fact/grounding
+  hashes, opaque id mapping, seed/permutation, source/final prompt hashes and protocol/rubric/
+  excerpt versions. Controller-only expected vectors never enter the prompt.
+- Reserved → dispatched → one final outcome with pre-send CAS and budget reservation; retain
+  failed/timed-out/cancelled/unknown attempts. No resend after a possibly sent call. Final
+  observations are immutable; calibration qualification derives from retained control outcomes.
+- Raw response artifact/hash, validated raw votes, exclusion codes, requested/served/billed
+  identity/family evidence, effective effort/source, CLI/image/build, tool coverage, timing,
+  native usage and immutable cost snapshot.
+
+Append combined grades via `BenchmarkStore.appendGrade`, referencing both qualified observation
+ids, calibration evidence and reduction version in coverage/artifacts. The replay identity adds
+judge configuration, exact prompt hash, verdict-set content hash and reduction policy to the
+key/grader/build identities and supersession lineage. A caller-supplied verdict alone cannot
+prove qualification. Replay has no credential resolver or executor dependency: verify immutable
+hashes/bindings, reduce stored votes and combine deterministically. Canonical grade bytes exclude
+replay timestamps. Missing evidence returns `needs_judge`/unavailable and schedules no calls;
+live rejudging creates separately approved, budgeted observations. Regrade the whole affected
+cohort after key corrections under P3's semantic invalidation rules, preserving prior grades.
+Bounded admin GETs may expose observation summaries; no new execution-on-GET or web UI is required
+for this prerequisite.
+
 **Topic report, computed on read.** Grades from different packs are not on one scale: averaging a
 hard Rust pack with an easy one ranks whichever model happened to run on the easy one. So models
 are compared only within a pack both ran on and under one cohort (P1: same build stamp, grader
-version and CLI versions), as the difference of their cell means against that pack's A/A floor. A
+version, CLI versions and judge policy/calibration identity), with complete judged coverage, as
+the difference of their cell means against that pack's A/A floor. A
 topic's report combines those per-pack differences across every pack with the topic tag, with equal pack weight by default and showing the number of independent packs, repeats
 and builds behind each comparison. An author running more repeats must not silently give their
 pack more influence. Predeclare any alternative weights; never average across different step
@@ -870,8 +1073,10 @@ scales or grader versions. Each difference is
 controlled for the Haive build on its own, so differences from several releases can be combined;
 the default view takes only the current release. Two
 models that never shared a pack are not ranked against each other; the report says so rather than
-guessing. Packs are public, so filling such a gap means running the missing model on an existing
-pack. Tokens, cost and wall time are reported per pack, never averaged across packs.
+guessing. Fill a gap only on a pack eligible for both families under P2's author exclusion;
+the shared Gemini-authored third pack supports the direct OpenAI/Anthropic comparison, while
+Google models remain excluded there. A shared judge does not make different authored packs
+comparable. Tokens, cost and wall time are reported per pack, never averaged across packs.
 
 The page shows local and official results side by side and filters by topic, step, CLI version and
 build (default: current release).
@@ -893,7 +1098,9 @@ already removed keeps its data (`Missing`) until "Purge data..." on `/admin/modu
   version, CLI versions, models and efforts, A/A floors, per-cell grades with intervals, tokens,
   cost and wall time. No raw outputs, prompts or diffs. Export per-run numeric observations, structural outcomes and stable run ids, plus
   grader/fixture/cohort identities; means/intervals alone cannot support recomputation,
-  deduplication or adaptive-run auditing. Keep cost source/coverage explicit. A bundle and
+  deduplication or adaptive-run auditing. Include judge policy/calibration identity, qualified
+  observation references/content hashes and judged coverage; never pool different judges silently.
+  Keep cost source/coverage explicit. A bundle and
   its local rows share run identities so importing one's own accepted bundle cannot double-count
   a run; corrections supersede logical run ids rather than inventing new observations.
   Only public packs export; a private pack,
@@ -915,12 +1122,16 @@ already removed keeps its data (`Missing`) until "Purge data..." on `/admin/modu
 
 **Sharing limits.** Keep the answer key and hidden grader out of the contestant's mount, prompt,
 RAG corpus, subprocess environment and web reach (P1 blocks web tools), even when they are public
-in the pack repository. Public traps cannot prove absence of training contamination; the
+in the pack repository. Key access is asymmetric: the isolated judge receives only selected
+reviewed facts/grounding and candidate excerpts; contestants never receive keys, ideals or
+calibration controls, and judges receive no full key directory, ideal answers or expected vectors.
+Public traps cannot prove absence of training contamination; the
 generator-family exclusion is a bias control, not a guarantee, and the holdout gap (P2) estimates
 it. Grades are self-reported until rerun. Exported HTML/Markdown renders
-model text through the shared Markdown policy, and no raw model HTML is executed. P3's zero-token
-byte-identical check applies to deterministic graders only; an LLM judge is replayed from a stored
-verdict or called live as a separately costed observation.
+model text through the shared Markdown policy, and no raw model HTML is executed. P3's zero-call
+byte-identical check includes deterministic reduction of immutable qualified judge observations;
+missing or invalidated semantic evidence remains pending. A live rejudge is a separately approved
+and costed observation, never replay behavior.
 
 ## Not taken
 
@@ -963,6 +1174,25 @@ verdict or called live as a separately costed observation.
 
 ## Decided
 
+- 2026-12-16: rationale facts are graded by a blind LLM judge brought forward from P3; its
+  calibrated verdicts count in grades. Phrase matching is withdrawn. Structural evidence
+  (paths, spans, commands, tests) stays deterministic. T836's graded matrix requires S5a
+  structural/oracle readiness, S5b protected execution, S3 isolation and S5c calibrated
+  cross-family fact verdicts; zero-call structural diagnostics may proceed beforehand.
+- 2026-12-16: the judge's model family must differ from both the contestant's family and the
+  pack author's family. Pack 1 is OpenAI-authored (`php-reference-v1`), pack 2 Anthropic-authored
+  (`php-reference-claude-v1`); a model is not graded on a pack its own family authored. Add a
+  shared third pack authored by Google Gemini through the Antigravity CLI, so OpenAI and
+  Anthropic models can be compared directly on the same pack; Google models are left out of
+  that pack's report. Amp counts as OpenAI family.
+- 2026-12-16: the judge comes from a fourth family served through Ollama Cloud (GLM, Kimi,
+  Qwen or DeepSeek), chosen by the calibration gate; never Gemma (Google) or gpt-oss (OpenAI).
+  Funded accounts are Ollama Cloud and Antigravity; no purchases now. Accounts, exact model/
+  effort, aggregate/judge ceilings and approval of the immutable dry-plan hash are decided at
+  matrix time before paid dispatch. Include two judge repeats, exact live calibration and
+  failed/unknown attempts in shared spend admission; this documentation authorizes no spend.
+  Optional pairwise prose preferences and their UI remain deferred and outside grades.
+
 - 2026-12-15: P0 items 1–3 and 6 measured; see [P0 results](#p0-results-2026-12-15) for the
   persisted per-step/cell tables. Illustrative identifiable matrix: 31,154,367.6 tokens; proposed
   first wave: 23,268,261.6 tokens, both at the conservative 2.4 factor (the plan's literal 2.2
@@ -979,7 +1209,8 @@ verdict or called live as a separately costed observation.
   tests are replayed, web tools are blocked and the tool surface joins the cohort. A private
   holdout pack estimates contamination and confirms tuned changes; answer-key corrections are
   recorded with a reason and re-grade by replay; two traps test false premises and embedded
-  instructions; the judge is blind and calibrated for length; a bundle that would change a
+  instructions; the judge is blind and calibrated for length (fact judging now follows the
+  stronger 2026-12-16 gate); a bundle that would change a
   ranking is re-run before acceptance.
 - 2026-12-06: a prompt A/B mode (P1b) compares two builds that differ in one step's source only,
   tuned on the reference pack and confirmed on the holdout; prompts change only through reviewed
