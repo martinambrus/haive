@@ -1214,6 +1214,25 @@ describe('snippet dispatch identity', () => {
     expect(peerId('Different diagnosis', boundary)).toBe(peerId(bug.issue, boundary));
   });
 
+  it.each([
+    { kind: 'absent', snippet: undefined },
+    { kind: 'short', snippet: 'return null;' },
+    { kind: 'snippet', snippet },
+    { kind: 'credential', snippet, cwe: 'CWE-798' },
+  ])('keeps new $kind panel ids outside the legacy domain', ({ snippet, cwe }) => {
+    const issue = 'generated query evidence';
+    const finding = { ...bug, issue, snippet, cwe };
+    const rows = cwe
+      ? collectRefutable({ findings: [] }, { findings: [finding] }, [])
+      : collectRefutable({ findings: [finding] }, { findings: [] }, []);
+    const legacy = `refute-${findingFingerprint('', bug.path, issue).slice(0, 16)}`;
+    expect(rows[0]!.agentId).not.toBe(legacy);
+    if (!snippet || cwe || snippet.replace(/\s/g, '').length < 16) {
+      // Even equal normalized prose/code must not merge fallback and snippet panels.
+      expect(rows[0]!.agentId).not.toBe(peerId(issue, issue));
+    }
+  });
+
   it.each(['CWE-798', 'CWE-259', 'cwe_321', 'CWE-312'])(
     'never derives a credential panel id from the snippet: %s',
     (cwe) => {
@@ -1557,6 +1576,72 @@ describe('codeReviewStep refutation pass', () => {
     ]);
     expect(out.refutedCount).toBe(2);
     expect(out.blocking).toBe(false);
+  });
+
+  it.each([undefined, 'return null;'])(
+    'keeps overflow standing when a new fallback panel refutes the same issue: %j',
+    async (snippet) => {
+      const findings = [
+        { ...snippetBug, snippet, lines: '4' },
+        ...Array.from({ length: 9 }, (_, i) => ({
+          severity: 'high' as const,
+          path: `filler-${i}.ts`,
+          issue: 'Other generated finding',
+        })),
+        { ...snippetBug, lines: '80' },
+      ];
+      const reviews = [
+        mining('peer-reviewer', JSON.stringify({ verdict: 'REQUEST_CHANGES', findings })),
+      ];
+      const err = await firstPass(reviews).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(MiningWaveError);
+      const dispatches = (err as MiningWaveError).dispatches;
+      const rows = collectRefutable({ findings }, { findings: [] }, []);
+      expect(dispatches).toHaveLength(30);
+      expect(dispatches.map((d) => d.agentId)).toEqual(
+        rows.slice(0, -1).flatMap((row) => panelIds(row.agentId)),
+      );
+      const out = await firstPass([...reviews, ...unanimous(rows[0]!.agentId)]);
+      expect(out.refutedCount).toBe(1);
+      expect(out.peer.findings.map((f) => !!f.refuted)).toEqual([
+        true,
+        ...Array.from({ length: 10 }, () => false),
+      ]);
+      expect(out.blocking).toBe(true);
+    },
+  );
+
+  it('reads an old issue panel shared by fallback and snippet findings', async () => {
+    const findings = [
+      { ...snippetBug, snippet: undefined, lines: '4' },
+      { ...snippetBug, lines: '80' },
+    ];
+    const out = await firstPass([
+      mining('peer-reviewer', JSON.stringify({ verdict: 'REQUEST_CHANGES', findings })),
+      ...unanimous(legacyId(snippetBug.issue)),
+    ]);
+    expect(out.refutedCount).toBe(2);
+    expect(out.peer.findings.every((f) => f.refuted)).toBe(true);
+    expect(out.blocking).toBe(false);
+  });
+
+  it('leaves findings standing on rollback when results contain only new panel ids', async () => {
+    const findings = [{ ...snippetBug, snippet: undefined }, snippetBug];
+    const err = await firstPass([
+      mining('peer-reviewer', JSON.stringify({ verdict: 'REQUEST_CHANGES', findings })),
+    ]).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(MiningWaveError);
+    const results = (err as MiningWaveError).dispatches.map((d) =>
+      mining(d.agentId, JSON.stringify({ refuted: true, evidence: 'src/query.ts:4' })),
+    );
+    expect(results).toHaveLength(6);
+    // The old reader rebuilds only issue ids; none of this new wave can satisfy it.
+    const legacyDismissed = findings.filter((f) =>
+      panelIds(legacyId(f.issue)).every((id) =>
+        isRefuted(results.find((r) => r.agentId === id)?.rawOutput),
+      ),
+    );
+    expect(legacyDismissed).toEqual([]);
   });
 
   it.each(['missing', 'disagrees'])(

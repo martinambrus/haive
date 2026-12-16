@@ -32,7 +32,10 @@ The key is `(reviewerId, normalised path)` — deliberately NOT `fingerprint`. M
 08c's reviewer-agnostic refuter `dispatchKey` is separate from durable identity. It
 hashes the normalised path and a whitespace-collapsed, trimmed snippet, preserving
 code case, numbers and ids. A snippet shorter than 16 non-whitespace characters, an
-absent snippet, or a credential finding uses the legacy issue-based key instead.
+absent snippet, or a credential finding uses issue identity in the internal
+`refuter-fallback` reviewer namespace instead. That dispatch domain is separate from
+both snippet keys and legacy empty-reviewer issue keys; durable reviewer identities
+stay unchanged.
 Credential classification shares `isCredentialFinding` with durable raw redaction:
 credential CWEs (`isCredentialCwe`) and credential reviewers (`CREDENTIAL_REVIEWERS`)
 use the issue fallback. A peer or lens finding with no CWE is keyed on its snippet
@@ -48,9 +51,14 @@ existing prompt. Snippets never enter the prompt.
 One panel's unanimous cited verdict applies to every eligible row with that dispatch key,
 not every row with its durable fingerprint: identical issue prose can name different snippets.
 On deploy-straddling reads, any current-panel result takes precedence. With none,
-08c accepts the legacy issue panels, requiring unanimous cited refutations from every
-old panel merged into the new entry. The existing refuter-prefix wave check prevents
-a second dispatch. No durable fingerprint, recurrence key or persisted shape changes.
+08c accepts results only under legacy issue-panel ids, requiring unanimous cited
+refutations from every old panel merged into the new entry. Only old code produces
+those ids: every new dispatch, including an issue fallback, uses a separate domain.
+The existing refuter-prefix wave check permits one wave and prevents a second dispatch,
+so a new wave cannot supply legacy evidence for an undispatched overflow finding.
+Old-wave overflow findings also stand without their own legacy results. On rollback,
+an old reader cannot match new panel ids, so those findings stand. No durable
+fingerprint, recurrence key or persisted shape changes.
 
 The canonical `findingFingerprint` implementation lives in
 `packages/shared/src/step/review.ts`, re-exported by the worker's `_review-findings.ts`.

@@ -437,7 +437,10 @@ function dispatchKey(reviewerId: string, path: string, f: PeerFinding | Security
       return findingFingerprint('', path, f.snippet, 'snippet');
     }
   }
-  return findingFingerprint('', path, f.issue);
+  // Reserve an internal reviewer namespace for fallback dispatches. Like the snippet
+  // domain, it cannot alias an old wave's empty-reviewer issue key. Otherwise a fresh
+  // fallback panel could masquerade as legacy evidence for an undispatched snippet.
+  return findingFingerprint('refuter-fallback', path, f.issue);
 }
 
 /** Deterministic, so the agent id is the same on the apply() that dispatches the wave
@@ -700,6 +703,8 @@ export function applyRefutations(
   // An old wave can finish after a deploy. Rebuild its issue-keyed panels without
   // changing stored findings or wave records. All old panels merged by a new snippet
   // key must agree; a missing/failed voter still leaves the finding standing.
+  // New snippet AND fallback dispatches have separate domains, so only old waves can
+  // supply these legacy ids; fresh fallback results cannot dismiss overflow findings.
   // Only for waves in flight across deploy; remove this legacy read path after the next release.
   const legacyByFingerprint = new Map(
     collectRefutableByKey(peer, security, lenses, given, (_reviewerId, path, f) =>
