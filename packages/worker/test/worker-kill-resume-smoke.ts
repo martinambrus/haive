@@ -152,6 +152,7 @@ async function main(): Promise<void> {
         projectDescription: 'Resume fixture.',
       },
       '04_5-global-kb': {},
+      '03_5-agent-config-report': {},
       '04-tooling-infrastructure': {
         ragMode: 'none',
         ragConnectionString: '',

@@ -67,7 +67,10 @@ export const agentConfigReportStep: StepDefinition<AgentConfigReport, AgentConfi
       omittedEntries: report.omittedEntries,
     };
     return {
-      summary: `Agent configuration report: ${counts.entries} entries in ${counts.files} tracked files; ${counts.held} MCP declarations already held; ${report.partial ? 'partial coverage' : 'complete inventory'}.`,
+      summary:
+        report.state === 'not-a-repository'
+          ? 'Agent configuration report: not-a-repository; no committed configuration to inventory.'
+          : `Agent configuration report: ${counts.entries} entries in ${counts.files} tracked files; ${counts.held} MCP declarations already held; ${report.partial ? 'partial coverage' : 'complete inventory'}.`,
       counts,
       report,
     };

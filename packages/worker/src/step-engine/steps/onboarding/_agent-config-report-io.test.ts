@@ -1,6 +1,11 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fsSafe from '@haive/shared/fs-safe';
 import * as inventory from './_credential-scan.js';
-import { scanAgentConfigReport } from './_agent-config-report.js';
+import { scanAgentConfigReport, agentConfigReportForm } from './_agent-config-report.js';
+
+beforeEach(() => {
+  vi.spyOn(fsSafe, 'lstatNoFollow').mockResolvedValue({ kind: 'directory' } as never);
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -8,6 +13,29 @@ afterEach(() => {
 });
 
 describe('agent config report inventory failures', () => {
+  it('B2 skips a structurally non-git directory without asking Git or parking', async () => {
+    const stat = vi.mocked(fsSafe.lstatNoFollow).mockResolvedValue(null);
+    const git = vi.spyOn(inventory, 'trackedPaths');
+    const report = await scanAgentConfigReport('/unused');
+    expect(stat).toHaveBeenCalledWith('/unused', '.git', { strict: true });
+    expect(git).not.toHaveBeenCalled();
+    expect(report).toMatchObject({
+      state: 'not-a-repository',
+      partial: false,
+      entries: [],
+      notes: [],
+    });
+    expect(agentConfigReportForm(report)).toBeNull();
+  });
+
+  it('B2 keeps a failed structural check partial and waiting for Continue', async () => {
+    vi.mocked(fsSafe.lstatNoFollow).mockRejectedValue(new Error('unreadable root'));
+    const report = await scanAgentConfigReport('/unused');
+    expect(report.partial).toBe(true);
+    expect(report.notes).toContainEqual({ source: '', reason: 'inventory-unavailable' });
+    expect(agentConfigReportForm(report)).not.toBeNull();
+  });
+
   it('C3 marks deadline exhaustion partial using an injectable deadline', async () => {
     vi.useFakeTimers();
     vi.spyOn(inventory, 'trackedPaths').mockImplementation(async function* (_root, _check, signal) {
@@ -44,6 +72,7 @@ describe('agent config report inventory failures', () => {
     });
     const unavailable = await scanAgentConfigReport('/unused');
     expect(unavailable.notes[0]?.reason).toBe('inventory-unavailable');
+    expect(agentConfigReportForm(unavailable)).not.toBeNull();
     expect(JSON.stringify(unavailable)).not.toContain('raw error');
   });
 

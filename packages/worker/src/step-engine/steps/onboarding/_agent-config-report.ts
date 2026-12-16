@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { FormSchema } from '@haive/shared';
 import { pendingImportedMcpServers } from '@haive/shared';
 import { redactCredentialText } from '@haive/shared/credential-scan';
-import { decodeUtf8Strict, readFileNoFollow } from '@haive/shared/fs-safe';
+import { decodeUtf8Strict, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
 import {
   captureProjectTooling,
   parseClaudeSettings,
@@ -43,6 +43,7 @@ const REASONS = [
 ] as const;
 type Reason = (typeof REASONS)[number];
 export interface AgentConfigReport {
+  state: 'repository' | 'not-a-repository';
   entries: Array<{ kind: Kind; source: string; detail: string }>;
   notes: Array<{ source: string; reason: Reason }>;
   partial: boolean;
@@ -54,6 +55,7 @@ export interface AgentConfigReport {
 }
 function emptyReport(): AgentConfigReport {
   return {
+    state: 'repository',
     entries: [],
     notes: [],
     partial: false,
@@ -364,6 +366,17 @@ export async function scanAgentConfigReport(
   const limits = limitsWith(options.limits ?? {});
   const checkCancelled = options.checkCancelled ?? (() => {});
   checkCancelled();
+  try {
+    if ((await lstatNoFollow(repoPath, '.git', { strict: true })) === null) {
+      checkCancelled();
+      return { ...emptyReport(), state: 'not-a-repository' };
+    }
+  } catch {
+    checkCancelled();
+    const report = emptyReport();
+    note(report, 'inventory-unavailable');
+    return report;
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), limits.timeoutMs);
   timer.unref();
@@ -462,6 +475,7 @@ export function sanitizeAgentConfigReport(
 ): AgentConfigReport {
   const limits = limitsWith(overrides);
   const out = emptyReport();
+  if (report.state === 'not-a-repository') out.state = 'not-a-repository';
   const safe = sanitizer(out, limits, [], true);
   for (const key of [
     'files',
