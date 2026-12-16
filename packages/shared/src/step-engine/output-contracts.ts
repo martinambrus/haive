@@ -303,6 +303,16 @@ const codeReviewOutputSchema = z
         verdict: z.string(),
         findings: z.array(peerFindingSchema),
         positives: z.array(z.string()),
+        // Optional for persisted reviews written before dimension coverage was recorded.
+        checks: z
+          .array(
+            z.object({
+              dimension: z.string(),
+              status: z.enum(['pass', 'finding', 'not-applicable']),
+              note: z.string(),
+            }),
+          )
+          .optional(),
       })
       .passthrough(),
     security: z

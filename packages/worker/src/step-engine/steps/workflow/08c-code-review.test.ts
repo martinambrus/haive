@@ -51,7 +51,7 @@ import {
   buildRefutePrompt,
   REFUTE_LENSES,
 } from './08c-code-review.js';
-import { ALL_REVIEW_DIMENSION_IDS } from '@haive/shared/review';
+import { ALL_REVIEW_DIMENSION_IDS, REVIEW_DIMENSIONS } from '@haive/shared/review';
 import { buildRecurringNote } from './08c-code-review.js';
 import { findingFingerprint, recurrenceKey } from './_review-findings.js';
 import { isOutOfScope, SCOPE_FENCE_INSIGHTS } from '../_scope-fence.js';
@@ -67,6 +67,15 @@ const fakeCtx = {
   round: 0,
   db: { insert: () => ({ values: () => ({ onConflictDoNothing: async () => undefined }) }) },
 } as unknown as StepContext;
+const COMPLETE_CHECKS = REVIEW_DIMENSIONS.map(({ id }) => ({
+  dimension: id,
+  status: 'pass' as const,
+  note: 'Checked the change',
+}));
+/** Readable peer fixtures cover the catalog unless the test explicitly omits rows. */
+const peerReply = (reply: Record<string, unknown>) =>
+  JSON.stringify({ checks: COMPLETE_CHECKS, ...reply });
+
 function mining(agentId: string, rawOutput: string | null): AgentMiningResult {
   return {
     agentId,
@@ -434,7 +443,7 @@ describe('test-quality-reviewer', () => {
   };
   const lens = { id, title, verdict: 'REQUEST_CHANGES', findings: [finding] };
   const results = () => [
-    mining('peer-reviewer', JSON.stringify({ verdict: 'APPROVE', findings: [], positives: [] })),
+    mining('peer-reviewer', peerReply({ verdict: 'APPROVE', findings: [], positives: [] })),
     mining('security-code-reviewer', JSON.stringify({ verdict: 'SECURE', findings: [] })),
     mining(id, JSON.stringify(lens)),
   ];
@@ -812,7 +821,7 @@ describe('codeReviewStep.apply de-silence', () => {
         [
           ...(reviewer === 'peer-reviewer'
             ? []
-            : [mining('peer-reviewer', JSON.stringify({ verdict: 'APPROVE', findings: [] }))]),
+            : [mining('peer-reviewer', peerReply({ verdict: 'APPROVE', findings: [] }))]),
           mining(
             reviewer,
             JSON.stringify({
@@ -861,7 +870,10 @@ describe('codeReviewStep.apply de-silence', () => {
     const out = await runReview([
       mining(
         'peer-reviewer',
-        '```json\n{"verdict":"REQUEST_CHANGES","findings":[{"severity":"critical","path":"src/a.ts","issue":"bug"}]}\n```',
+        peerReply({
+          verdict: 'REQUEST_CHANGES',
+          findings: [{ severity: 'critical', path: 'src/a.ts', issue: 'bug' }],
+        }),
       ),
     ]);
     expect(out.reviewed).toBe(true);
@@ -870,7 +882,7 @@ describe('codeReviewStep.apply de-silence', () => {
 
   it('parses an extra review lens into extraLenses without blocking on its verdict alone', async () => {
     const out = await runReview([
-      mining('peer-reviewer', '```json\n{"verdict":"APPROVE","findings":[],"positives":[]}\n```'),
+      mining('peer-reviewer', peerReply({ verdict: 'APPROVE', findings: [], positives: [] })),
       mining('security-code-reviewer', '```json\n{"verdict":"SECURE","findings":[]}\n```'),
       mining(
         'operational-reviewer',
@@ -889,7 +901,7 @@ describe('codeReviewStep.apply de-silence', () => {
 
   it('blocks when an extra lens raises a critical finding', async () => {
     const out = await runReview([
-      mining('peer-reviewer', '```json\n{"verdict":"APPROVE","findings":[],"positives":[]}\n```'),
+      mining('peer-reviewer', peerReply({ verdict: 'APPROVE', findings: [], positives: [] })),
       mining(
         'operational-reviewer',
         '```json\n{"verdict":"REQUEST_CHANGES","findings":[{"severity":"critical","path":"a.ts","issue":"migration is irreversible"}]}\n```',
@@ -905,7 +917,15 @@ describe('codeReviewStep.apply de-silence', () => {
     const out = await runReview([
       mining(
         'peer-reviewer',
-        '```json\n{"verdict":"DISCUSS","findings":[{"severity":"warning","issue":"w"},{"severity":"suggestion","issue":"s"},{"severity":"blocker","path":"src/a.ts","issue":"b"}],"positives":[]}\n```',
+        peerReply({
+          verdict: 'DISCUSS',
+          findings: [
+            { severity: 'warning', issue: 'w' },
+            { severity: 'suggestion', issue: 's' },
+            { severity: 'blocker', path: 'src/a.ts', issue: 'b' },
+          ],
+          positives: [],
+        }),
       ),
     ]);
     expect(out.peer.findings.map((f) => f.severity)).toEqual(['medium', 'low', 'critical']);
@@ -930,7 +950,7 @@ describe('codeReviewStep.apply de-silence', () => {
   it('does not throw when every reviewer is readable', async () => {
     const out = await runReview(
       [
-        mining('peer-reviewer', '```json\n{"verdict":"APPROVE","findings":[],"positives":[]}\n```'),
+        mining('peer-reviewer', peerReply({ verdict: 'APPROVE', findings: [], positives: [] })),
         mining('security-code-reviewer', '```json\n{"verdict":"SECURE","findings":[]}\n```'),
       ],
       false,
@@ -948,7 +968,7 @@ describe('codeReviewStep.apply de-silence', () => {
 
   it('surfaces an unparseable lens as non-approving, not silently approving', async () => {
     const out = await runReview([
-      mining('peer-reviewer', '```json\n{"verdict":"APPROVE","findings":[],"positives":[]}\n```'),
+      mining('peer-reviewer', peerReply({ verdict: 'APPROVE', findings: [], positives: [] })),
       mining('operational-reviewer', 'I checked everything but emitted no JSON'),
     ]);
     const op = out.extraLenses.find((l) => l.id === 'operational-reviewer');
@@ -1047,7 +1067,7 @@ describe('codeReviewStep.apply de-silence', () => {
   it('surfaces a killed lens instead of dropping it from the report', async () => {
     const out = await runReview(
       [
-        mining('peer-reviewer', '```json\n{"verdict":"APPROVE","findings":[],"positives":[]}\n```'),
+        mining('peer-reviewer', peerReply({ verdict: 'APPROVE', findings: [], positives: [] })),
         failedMining('operational-reviewer', TIMEOUT_ERR),
       ],
       true,
@@ -1575,7 +1595,7 @@ describe('scope fence', () => {
     const out = await codeReviewStep.apply(ctx, {
       detected: { spec: 's', implementationFiles: [], debtBlock: '', level: 'none' },
       agentMiningResults: [
-        mining('peer-reviewer', '```json\n{"verdict":"APPROVE","findings":[],"positives":[]}\n```'),
+        mining('peer-reviewer', peerReply({ verdict: 'APPROVE', findings: [], positives: [] })),
         mining(
           'security-code-reviewer',
           `\`\`\`json\n${JSON.stringify({ verdict: 'VULNERABLE', findings: [fenced] })}\n\`\`\``,
@@ -1624,8 +1644,11 @@ describe('isRefuted', () => {
 });
 
 describe('codeReviewStep refutation pass', () => {
-  const CRITICAL_PEER =
-    '```json\n{"verdict":"REQUEST_CHANGES","findings":[{"severity":"critical","path":"a.ts","lines":"4","issue":"npe","fix":"guard"}],"positives":[]}\n```';
+  const CRITICAL_PEER = peerReply({
+    verdict: 'REQUEST_CHANGES',
+    findings: [{ severity: 'critical', path: 'a.ts', lines: '4', issue: 'npe', fix: 'guard' }],
+    positives: [],
+  });
   const CLEAN_SECURITY = '```json\n{"verdict":"SECURE","findings":[]}\n```';
 
   /** The base agent id 08c derives this finding's refuters from. */
@@ -1665,7 +1688,7 @@ describe('codeReviewStep refutation pass', () => {
   const legacyId = (issue: string) =>
     `refute-${findingFingerprint('', snippetBug.path, issue).slice(0, 16)}`;
   const snippetReviews = (second = false) => [
-    mining('peer-reviewer', JSON.stringify({ verdict: 'REQUEST_CHANGES', findings: [snippetBug] })),
+    mining('peer-reviewer', peerReply({ verdict: 'REQUEST_CHANGES', findings: [snippetBug] })),
     mining(
       'security-code-reviewer',
       JSON.stringify({
@@ -1724,7 +1747,7 @@ describe('codeReviewStep refutation pass', () => {
     const rows = collectRefutable({ findings }, { findings: [] }, []);
     expect(rows).toHaveLength(2);
     const out = await firstPass([
-      mining('peer-reviewer', JSON.stringify({ verdict: 'REQUEST_CHANGES', findings })),
+      mining('peer-reviewer', peerReply({ verdict: 'REQUEST_CHANGES', findings })),
       ...unanimous(rows[0]!.agentId),
     ]);
     expect(out.refutedCount).toBe(1);
@@ -1755,7 +1778,7 @@ describe('codeReviewStep refutation pass', () => {
         { ...snippetBug, lines: '80' },
       ];
       const reviews = [
-        mining('peer-reviewer', JSON.stringify({ verdict: 'REQUEST_CHANGES', findings })),
+        mining('peer-reviewer', peerReply({ verdict: 'REQUEST_CHANGES', findings })),
       ];
       const err = await firstPass(reviews).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(MiningWaveError);
@@ -1781,7 +1804,7 @@ describe('codeReviewStep refutation pass', () => {
       { ...snippetBug, lines: '80' },
     ];
     const out = await firstPass([
-      mining('peer-reviewer', JSON.stringify({ verdict: 'REQUEST_CHANGES', findings })),
+      mining('peer-reviewer', peerReply({ verdict: 'REQUEST_CHANGES', findings })),
       ...unanimous(legacyId(snippetBug.issue)),
     ]);
     expect(out.refutedCount).toBe(2);
@@ -1792,7 +1815,7 @@ describe('codeReviewStep refutation pass', () => {
   it('leaves findings standing on rollback when results contain only new panel ids', async () => {
     const findings = [{ ...snippetBug, snippet: undefined }, snippetBug];
     const err = await firstPass([
-      mining('peer-reviewer', JSON.stringify({ verdict: 'REQUEST_CHANGES', findings })),
+      mining('peer-reviewer', peerReply({ verdict: 'REQUEST_CHANGES', findings })),
     ]).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(MiningWaveError);
     const results = (err as MiningWaveError).dispatches.map((d) =>
@@ -1985,7 +2008,7 @@ describe('codeReviewStep refutation pass', () => {
 
   it('never fans out when nothing blocks', async () => {
     const out = await firstPass([
-      mining('peer-reviewer', '```json\n{"verdict":"APPROVE","findings":[],"positives":[]}\n```'),
+      mining('peer-reviewer', peerReply({ verdict: 'APPROVE', findings: [], positives: [] })),
       mining('security-code-reviewer', CLEAN_SECURITY),
     ]);
     expect(out.blocking).toBe(false);
@@ -1998,7 +2021,11 @@ describe('codeReviewStep refutation pass', () => {
     const out = await firstPass([
       mining(
         'peer-reviewer',
-        '```json\n{"verdict":"REQUEST_CHANGES","findings":[{"severity":"medium","issue":"m"}],"positives":[]}\n```',
+        peerReply({
+          verdict: 'REQUEST_CHANGES',
+          findings: [{ severity: 'medium', issue: 'm' }],
+          positives: [],
+        }),
       ),
     ]);
     expect(out.blocking).toBe(false);
@@ -2114,8 +2141,14 @@ describe('codeReviewStep refutation pass', () => {
   });
 
   it('keeps the surviving findings blocking when only one of two is refuted', async () => {
-    const twoFindings =
-      '```json\n{"verdict":"REQUEST_CHANGES","findings":[{"severity":"critical","path":"a.ts","lines":"4","issue":"npe","fix":"guard"},{"severity":"high","path":"b.ts","issue":"race","fix":"lock"}],"positives":[]}\n```';
+    const twoFindings = peerReply({
+      verdict: 'REQUEST_CHANGES',
+      findings: [
+        { severity: 'critical', path: 'a.ts', lines: '4', issue: 'npe', fix: 'guard' },
+        { severity: 'high', path: 'b.ts', issue: 'race', fix: 'lock' },
+      ],
+      positives: [],
+    });
     const raceId = collectRefutable(
       { findings: [{ severity: 'high', path: 'b.ts', issue: 'race', fix: 'lock' }] },
       { findings: [] },
@@ -2178,7 +2211,7 @@ describe('codeReviewStep refutation pass', () => {
       [],
     )[0]!.agentId;
     const out = await firstPass([
-      mining('peer-reviewer', '```json\n{"verdict":"APPROVE","findings":[],"positives":[]}\n```'),
+      mining('peer-reviewer', peerReply({ verdict: 'APPROVE', findings: [], positives: [] })),
       mining('security-code-reviewer', vulnerable),
       ...unanimous(sqliId, 'c.ts:9 uses a prepared statement'),
     ]);
@@ -2355,7 +2388,7 @@ describe('08c: a change set whose scan failed', () => {
 
   it('stores the failed scan on the coverage the gate reads, and leaves the flag off where it ran', async () => {
     const results = [
-      mining('peer-reviewer', '```json\n{"verdict":"APPROVE","findings":[],"positives":[]}\n```'),
+      mining('peer-reviewer', peerReply({ verdict: 'APPROVE', findings: [], positives: [] })),
       mining('security-code-reviewer', '```json\n{"verdict":"SECURE","findings":[]}\n```'),
     ];
     const run = (scanError: string | null) =>
@@ -2531,7 +2564,7 @@ describe('08c review-dimension scope', () => {
 describe('upstream ownership routing', () => {
   it('keeps upstream observations visible without sending them to refuters or fixers', async () => {
     const out = await runReview([
-      mining('peer-reviewer', JSON.stringify({ verdict: 'APPROVE', findings: [] })),
+      mining('peer-reviewer', peerReply({ verdict: 'APPROVE', findings: [] })),
       mining(
         'security-code-reviewer',
         JSON.stringify({
@@ -2560,7 +2593,7 @@ describe('upstream ownership routing', () => {
     const out = await runReview([
       mining(
         'peer-reviewer',
-        JSON.stringify({
+        peerReply({
           verdict: 'REQUEST_CHANGES',
           findings: [
             {
@@ -2748,7 +2781,7 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
     ...over,
   });
   const peerText = (findings: unknown[], extra: Record<string, unknown> = {}): string =>
-    fenced({ verdict: 'REQUEST_CHANGES', findings, positives: [], ...extra });
+    peerReply({ verdict: 'REQUEST_CHANGES', findings, positives: [], ...extra });
   const peerResult = (text: string, invocationId: string | null = PEER_INVOCATION) =>
     withInvocation(mining('peer-reviewer', text), invocationId);
   const securityResult = (findings: unknown[] = []) =>
@@ -3175,7 +3208,7 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
         peerResult(peerText([], { rule_conflicts: [conflict] })),
         securityResult(),
       ]);
-      expect(Object.keys(out.peer).sort()).toEqual(['findings', 'positives', 'verdict']);
+      expect(Object.keys(out.peer).sort()).toEqual(['checks', 'findings', 'positives', 'verdict']);
     });
 
     it('stores neither when the peer output could not be read', async () => {
@@ -3384,5 +3417,220 @@ describe('pre-report gate: 08c', () => {
       lens,
     );
     expect(prompt).not.toContain(PRE_REPORT_GATE.split('\n')[0]);
+  });
+});
+
+describe('08c peer dimension checks', () => {
+  const checks = REVIEW_DIMENSIONS.map(({ id }) => ({
+    dimension: id,
+    status: 'pass',
+    note: 'Checked the change',
+  }));
+  const applyChecks = (
+    value: unknown,
+    ids?: string[],
+    findings: unknown[] = [],
+    verdict = 'APPROVE',
+  ) =>
+    codeReviewStep.apply(fakeCtx, {
+      detected: {
+        spec: 's',
+        implementationFiles: { files: ['src/a.ts'], total: 1, truncated: false },
+        debtBlock: '',
+        level: 'none',
+        reviewDimensionIds: ids,
+        refuteEnabled: true,
+        refuteLensCount: 1,
+      },
+      agentMiningResults: [
+        mining(
+          'peer-reviewer',
+          JSON.stringify({
+            verdict,
+            findings,
+            positives: ['Clear names'],
+            checks: value,
+          }),
+        ),
+        mining('security-code-reviewer', JSON.stringify({ verdict: 'SECURE', findings: [] })),
+      ],
+      isFinalMiningAttempt: false,
+      miningWaveExhausted: false,
+    } as never);
+
+  it('records complete checks without marking the review incomplete', async () => {
+    const out = await applyChecks(checks);
+    expect(out.reviewIncomplete).toBe(false);
+    expect(out.peer.verdict).toBe('APPROVE');
+    expect(out.peer.findings).toEqual([]);
+    expect(out.peer.checks).toEqual(checks);
+    expect(safeParseStepOutput(CODE_REVIEW_OUTPUT_CONTRACT, out)).toEqual({
+      success: true,
+      data: out,
+    });
+  });
+
+  it.each([
+    ['one missing', checks.filter((c) => c.dimension !== 'data-integrity')],
+    ['absent', undefined],
+    ['non-array', {}],
+    [
+      'unknown status',
+      checks.map((c) => (c.dimension === 'data-integrity' ? { ...c, status: 'looks-good' } : c)),
+    ],
+  ])(
+    'marks %s checks incomplete without rerolling, refuting or repairing',
+    async (_name, value) => {
+      // A readable reply with retry budget left must resolve, never throw a mining retry/wave.
+      const out = await applyChecks(value);
+      expect(out.reviewIncomplete).toBe(true);
+      expect(out.peer.verdict).toBe('DISCUSS');
+      expect(out.blocking).toBe(false);
+      expect(out.advisoryVerdict).toBe(true);
+      expect(out.peer.positives).toEqual(['Clear names']);
+      expect(out.peer.findings).toHaveLength(1);
+      expect(out.peer.findings[0]).toMatchObject({ severity: 'medium' });
+      expect(out.peer.findings[0]!.issue).toContain('Data Integrity');
+      expect(out.peer.findings[0]!.issue).toContain('review did not complete');
+      expect(out.peer.findings[0]!.refuted).not.toBe(true);
+      expect(collectRefutable(out.peer, out.security, out.extraLenses)).toEqual([]);
+      expect(codeReviewStep.fixLoop!.evaluate(out)).toBeNull();
+    },
+  );
+
+  it('preserves real findings, verdict and durable fingerprints beside the incomplete finding', async () => {
+    const finding = {
+      severity: 'low',
+      path: 'src/a.ts',
+      lines: '4',
+      issue: 'Real advisory',
+      fix: 'Guard it',
+    };
+    const values = vi.fn((_rows: unknown[]) => ({ onConflictDoNothing: async () => undefined }));
+    const insert = vi.spyOn(fakeCtx.db, 'insert').mockReturnValue({ values } as never);
+    try {
+      const out = await applyChecks([], ['security'], [finding], 'REQUEST_CHANGES');
+      expect(out.peer.verdict).toBe('REQUEST_CHANGES');
+      expect(out.peer.findings[0]).toMatchObject(finding);
+      expect(out.peer.findings).toHaveLength(2);
+      const rows = values.mock.calls[0]![0] as unknown as {
+        fingerprint: string;
+        blocking: boolean;
+        disposition: string;
+        severity: string;
+      }[];
+      expect(rows[0]!.fingerprint).toBe(
+        findingFingerprint('peer-reviewer', finding.path, finding.issue),
+      );
+      expect(rows[1]).toMatchObject({ blocking: false, disposition: 'open', severity: 'medium' });
+    } finally {
+      insert.mockRestore();
+    }
+  });
+
+  it('matches ids and labels without case and ignores disabled and unknown rows', async () => {
+    const out = await applyChecks(
+      [
+        { dimension: 'SeCuRiTy', status: 'finding', note: 'Advisory above' },
+        { dimension: 'dAtA iNtEgRiTy', status: 'not-applicable', note: 'No data writes' },
+        { dimension: 'accessibility', status: 'pass', note: 'Disabled' },
+        { dimension: 'invented', status: 'pass', note: 'Unknown' },
+        null,
+        { dimension: 'security', status: false },
+      ],
+      ['security', 'data-integrity'],
+    );
+    expect(out.reviewIncomplete).toBe(false);
+    expect(out.peer.findings).toEqual([]);
+    expect(out.peer.checks).toEqual([
+      { dimension: 'security', status: 'finding', note: 'Advisory above' },
+      { dimension: 'data-integrity', status: 'not-applicable', note: 'No data writes' },
+    ]);
+  });
+
+  it('keeps incompleteness after a real blocking finding is refuted', async () => {
+    const finding = { severity: 'high', path: 'src/a.ts', lines: '4', issue: 'Claimed defect' };
+    const err = await applyChecks([], ['security'], [finding]).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(MiningWaveError);
+    expect((err as MiningWaveError).dispatches).toHaveLength(1);
+    const out = await codeReviewStep.apply(fakeCtx, {
+      detected: { spec: 's', reviewDimensionIds: ['security'], refuteLensCount: 1 },
+      agentMiningResults: [
+        mining(
+          'peer-reviewer',
+          JSON.stringify({ verdict: 'REQUEST_CHANGES', findings: [finding] }),
+        ),
+        ...(err as MiningWaveError).dispatches.map((w) =>
+          mining(w.agentId, JSON.stringify({ refuted: true, evidence: 'src/a.ts:4' })),
+        ),
+      ],
+      isFinalMiningAttempt: false,
+    } as never);
+    expect(out.peer.findings[0]!.refuted).toBe(true);
+    expect(out.peer.findings[1]).toMatchObject({ severity: 'medium' });
+    expect(out.peer.findings[1]!.refuted).not.toBe(true);
+    expect(out.peer.verdict).toBe('DISCUSS');
+    expect(out.reviewIncomplete).toBe(true);
+    expect(out.blocking).toBe(false);
+  });
+
+  it.each([undefined, null, {}, 'invalid', [null, { dimension: 'security', status: 'unknown' }]])(
+    'never rejects the peer reply because checks is %j',
+    (value) => {
+      const parsed = parsePeerReview(
+        JSON.stringify({ verdict: 'APPROVE', findings: [], checks: value }),
+      );
+      expect(parsed).not.toBeNull();
+      expect(parsed!.checks).toEqual([]);
+    },
+  );
+
+  it('requires only enabled ids outside both pasted and path-pointed personas; other seats stay unchanged', async () => {
+    const make = async (ids?: string[]) =>
+      codeReviewStep.agentMining!.selectAgents({
+        ctx: fakeCtx,
+        detected: {
+          spec: 's',
+          implementationFiles: { files: ['src/a.ts'], total: 1, truncated: false },
+          debtBlock: '',
+          level: 'enterprise',
+          reviewDimensionIds: ids,
+        },
+      } as never);
+    const agents = await make(['security', 'data-integrity']);
+    const all = await make();
+    const prompt = agents.find((a) => a.agentId === 'peer-reviewer')!.prompt;
+    const instruction =
+      'Include one checks row for EVERY enabled dimension: security, data-integrity.';
+    expect(prompt).toContain(instruction);
+    expect(prompt).toContain(
+      '"checks": [{ "dimension": "security|data-integrity", "status": "pass|finding|not-applicable", "note": "..." }]',
+    );
+    for (const forkPointPersonas of [
+      undefined,
+      { 'peer-reviewer': { body: 'REPOSITORY METHOD' } },
+    ]) {
+      const adapted = adaptPromptForCliCapabilities(prompt, {
+        supportsLsp: true,
+        ragWired: false,
+        projectAgentsDir: '.claude/agents',
+        agentFileFormat: 'markdown',
+        assignedAgentIds: ['peer-reviewer'],
+        forkPointPersonas,
+      });
+      expect(adapted).toContain(instruction);
+      expect(adapted.indexOf(instruction)).toBeGreaterThan(
+        adapted.indexOf(
+          forkPointPersonas ? 'REPOSITORY METHOD' : '.claude/agents/peer-reviewer.md',
+        ),
+      );
+    }
+    for (const seat of agents.filter((a) => a.agentId !== 'peer-reviewer')) {
+      expect(seat.prompt).toBe(all.find((a) => a.agentId === seat.agentId)!.prompt);
+      expect(seat.prompt).not.toContain('"checks"');
+    }
+    expect(all.find((a) => a.agentId === 'peer-reviewer')!.prompt).toContain(
+      `Include one checks row for EVERY enabled dimension: ${ALL_REVIEW_DIMENSION_IDS.join(', ')}.`,
+    );
   });
 });

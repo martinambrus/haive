@@ -196,3 +196,57 @@ describe('08c apply with a detect stored before the settings were carried', () =
     await expect(firstPass()).rejects.toBe(unavailable);
   });
 });
+
+describe('08c peer checks follow the repository policy and task override', () => {
+  it.each([
+    { task: null, repo: ['security'], expected: ['security'] },
+    { task: ['data-integrity'], repo: ['security'], expected: ['data-integrity'] },
+  ])('requires only $expected with task=$task and repo=$repo', async ({ task, repo, expected }) => {
+    const dimensionContext = await vi.importActual<
+      typeof import('../../review-dimension-context.js')
+    >('../../review-dimension-context.js');
+    const { resolveTaskReviewDimensions } = await import('../../review-dimension-context.js');
+    vi.mocked(resolveTaskReviewDimensions).mockImplementationOnce(
+      dimensionContext.resolveTaskReviewDimensions,
+    );
+    vi.spyOn(configService, 'getNumber').mockResolvedValue(1);
+    vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+    const policyCtx = {
+      ...ctx,
+      db: {
+        ...ctx.db,
+        query: {
+          ...ctx.db.query,
+          tasks: { findFirst: async () => ({ repositoryId: 'repo', reviewDimensions: task }) },
+          repositories: { findFirst: async () => ({ reviewDimensions: repo }) },
+        },
+      },
+    } as unknown as StepContext;
+    const detected = await codeReviewStep.detect!(policyCtx);
+    expect(detected.reviewDimensionIds).toEqual(expected);
+    const agents = await codeReviewStep.agentMining!.selectAgents({
+      ctx: policyCtx,
+      detected,
+    } as never);
+    expect(agents.find((a) => a.agentId === 'peer-reviewer')!.prompt).toContain(
+      `Include one checks row for EVERY enabled dimension: ${expected.join(', ')}.`,
+    );
+    const out = await codeReviewStep.apply(policyCtx, {
+      detected,
+      isFinalMiningAttempt: false,
+      agentMiningResults: [
+        mining(
+          'peer-reviewer',
+          JSON.stringify({
+            verdict: 'APPROVE',
+            findings: [],
+            checks: expected.map((dimension) => ({ dimension, status: 'pass', note: 'Checked' })),
+          }),
+        ),
+      ],
+    } as never);
+    expect(out.reviewIncomplete).toBe(false);
+    expect(out.peer.verdict).toBe('APPROVE');
+    expect(out.peer.findings).toEqual([]);
+  });
+});
