@@ -232,6 +232,7 @@ export function gradePlan(
   return result(key, unitId, matched, checks, {
     options,
     excerpts,
+    answer: raw,
     unmatchedClaims: nodes.map((n) => n.body ?? ''),
     multiplier: dependencies ? 1 : 0.8,
   });

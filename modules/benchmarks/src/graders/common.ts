@@ -22,7 +22,7 @@ export const GRADER_LIMITS = Object.freeze({
   maxNodes: 32,
   maxDepth: 8,
   maxClaimChars: 4096,
-  maxExcerptChars: 2048,
+  maxExcerptChars: 16384,
   lineTolerance: 0,
   maxChecks: 256,
   maxUnmatchedClaims: 256,
@@ -186,7 +186,66 @@ export type JudgeItem = {
   penalty: boolean;
   grounding: z.infer<typeof groundingSchema> | null;
   excerpt: string;
+  truncated: boolean;
+  originalChars: number;
+  sourceSha256: string;
+  fields: ExcerptField[];
 };
+export type SourceField = { field: string; text: string };
+export type ExcerptField = {
+  field: string;
+  sourceSha256: string;
+  originalChars: number;
+  originalBytes: number;
+  sourceStartByte: number;
+  sourceEndByte: number;
+  excerptStartByte: number;
+  excerptEndByte: number;
+};
+/** Labels are JSON paths; offsets are UTF-8 bytes, end-exclusive. Input has
+ * already passed the bounded JSON check. Values are never normalized. */
+export function sourceFields(value: unknown, field = '$'): SourceField[] {
+  if (typeof value === 'string') return [{ field, text: value }];
+  if (Array.isArray(value)) return value.flatMap((v, i) => sourceFields(v, `${field}[${i}]`));
+  if (value && typeof value === 'object')
+    return Object.entries(value).flatMap(([k, v]) => sourceFields(v, `${field}.${k}`));
+  if (value !== undefined) return [{ field, text: JSON.stringify(value) }];
+  return [];
+}
+function excerptEvidence(fields: SourceField[], cap: number) {
+  let full = '';
+  const spans = fields.map(({ field, text }) => {
+    full += `[${field}]\n`;
+    const start = Buffer.byteLength(full);
+    full += text;
+    const end = Buffer.byteLength(full);
+    full += '\n';
+    return {
+      field,
+      sourceSha256: sha256(Buffer.from(text)),
+      originalChars: [...text].length,
+      originalBytes: Buffer.byteLength(text),
+      start,
+      end,
+    };
+  });
+  const points = [...full];
+  const excerpt = points.slice(0, cap).join('');
+  const size = Buffer.byteLength(excerpt);
+  return {
+    excerpt,
+    truncated: points.length > cap,
+    originalChars: points.length,
+    sourceSha256: sha256(Buffer.from(full)),
+    fields: spans.map(({ start, end, ...span }) => ({
+      ...span,
+      sourceStartByte: 0,
+      sourceEndByte: Math.max(0, Math.min(end, size) - start),
+      excerptStartByte: Math.min(start, size),
+      excerptEndByte: Math.min(end, size),
+    })),
+  };
+}
 export type CriterionResult = {
   id: string;
   weight: number;
@@ -225,7 +284,7 @@ export function limits(options: GraderOptions = {}): GraderLimits {
   for (const [k, cap] of Object.entries({
     maxClaims: 128,
     maxClaimChars: 4096,
-    maxExcerptChars: 4096,
+    maxExcerptChars: 16384,
     maxChecks: 256,
     maxUnmatchedClaims: 256,
     maxTouchedTests: 256,
@@ -345,7 +404,8 @@ export function unitOf(key: GradingKey, unitId: string): UnitKey {
 }
 export type ResultOptions = {
   options?: GraderOptions;
-  excerpts?: Record<string, string>;
+  excerpts?: Record<string, string | SourceField[]>;
+  answer?: unknown;
   credits?: Record<string, number>;
   unmatchedClaims?: string[];
   touchedTests?: string[];
@@ -389,7 +449,14 @@ export function result(
             fact: c.judged!.fact,
             penalty: c.penalty,
             grounding: c.judged!.grounding ?? null,
-            excerpt: (extra.excerpts?.[c.id] ?? '').slice(0, used.maxExcerptChars),
+            ...excerptEvidence(
+              c.penalty && extra.answer !== undefined
+                ? sourceFields(extra.answer)
+                : typeof extra.excerpts?.[c.id] === 'string'
+                  ? sourceFields(extra.excerpts[c.id], '$.excerpt')
+                  : ((extra.excerpts?.[c.id] as SourceField[] | undefined) ?? []),
+              used.maxExcerptChars,
+            ),
           }))
       : [];
   const grade: CandidateGrade = {
@@ -428,16 +495,18 @@ function finish(grade: CandidateGrade): CandidateGrade {
   const positives = grade.criteria.filter((c) => !c.penalty);
   const total = positives.reduce((n, c) => n + c.weight, 0);
   const verdicts = new Map(grade.verdicts.map((v) => [v.criterionId, v.verdict]));
+  const truncated = new Set(grade.judgeItems.filter((i) => i.truncated).map((i) => i.criterionId));
   for (const c of grade.criteria) {
-    c.measured = active && (!c.judged || verdicts.has(c.id));
+    c.measured = active && !truncated.has(c.id) && (!c.judged || verdicts.has(c.id));
     c.passed =
       active &&
+      !truncated.has(c.id) &&
       c.structuralPassed !== false &&
       (!c.judged || verdicts.get(c.id) === 'established') &&
       c.structuralCredit === 1;
   }
   if (active) {
-    grade.status = grade.judgeItems.some((i) => !verdicts.has(i.criterionId))
+    grade.status = grade.judgeItems.some((i) => i.truncated || !verdicts.has(i.criterionId))
       ? 'needs_judge'
       : 'graded';
     const earned = positives.reduce(
@@ -473,6 +542,20 @@ function finish(grade: CandidateGrade): CandidateGrade {
   ].slice(0, grade.limits.maxChecks);
   grade.coverage = {
     ...grade.coverage,
+    unresolved: grade.judgeItems.flatMap((i) =>
+      i.truncated || !verdicts.has(i.criterionId) || verdicts.get(i.criterionId) === 'unclear'
+        ? [
+            {
+              criterionId: i.criterionId,
+              reason: i.truncated
+                ? 'truncated_excerpt'
+                : !verdicts.has(i.criterionId)
+                  ? 'missing_verdict'
+                  : 'unclear_verdict',
+            },
+          ]
+        : [],
+    ),
     matched: positives.filter((c) => c.passed).map((c) => c.id),
     penalties: grade.criteria.filter((c) => c.penalty && c.passed).map((c) => c.id),
   };

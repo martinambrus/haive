@@ -7,6 +7,7 @@ import {
   bounded,
   invalid,
   result,
+  sourceFields,
   unitOf,
   type GraderOptions,
   type GradingKey,
@@ -72,7 +73,10 @@ export function gradeTriage(
     .map((c) => c.id);
   return result(key, unitId, matched, checks, {
     options,
-    excerpts: Object.fromEntries(unit.criteria.map((c) => [c.id, native.rationale])),
+    answer: raw,
+    excerpts: Object.fromEntries(
+      unit.criteria.map((c) => [c.id, sourceFields(native.rationale, '$.rationale')]),
+    ),
     unmatchedClaims: [native.rationale],
   });
 }

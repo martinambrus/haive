@@ -1,0 +1,70 @@
+import { fileURLToPath } from 'node:url';
+import { beforeAll, describe, expect, it } from 'vitest';
+import * as api from '../src/graders/index.js';
+import { readPackDirectory, sha256 } from '../src/pack-codec.js';
+import { document } from './fixtures/reference-pack.js';
+import { withOracle, oracleVerdicts } from './fixtures/judge.js';
+let pack: Awaited<ReturnType<typeof readPackDirectory>>;
+let key: api.GradingKey;
+let ideals: Record<string, any>;
+beforeAll(async () => {
+  pack = await readPackDirectory(
+    fileURLToPath(new URL('../../../benchmarks/packs/', import.meta.url)),
+    'php-reference-v1',
+  );
+  key = api.readGradingKey(pack);
+  ideals = document(pack, pack.manifest.key.ideals);
+});
+const grade = (id: string, answer = ideals[id], options: api.GraderOptions = {}) =>
+  api.gradeCandidate(key, id, answer, key.controls[id]!.idealResult, options);
+describe('item1 excerpt integrity', () => {
+  it('discloses a cut, keeps code points intact and refuses votes on missing evidence', () => {
+    const answer = { ...ideals['triage-a'], rationale: '🙂🙂Tail decoy CacheStore is memory' };
+    const g = grade('triage-a', answer, { maxExcerptChars: 20 });
+    const item = g.judgeItems[0] as any;
+    expect(item.truncated).toBe(true);
+    expect(item.originalChars).toBeGreaterThan(20);
+    expect(item.sourceSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(item.excerpt).not.toMatch(/[\uD800-\uDBFF]$/);
+    const final = withOracle(g);
+    expect(final.status).toBe('needs_judge');
+    expect(final.score).toBeNull();
+    expect(final.criteria.filter((c) => c.judged).every((c) => !c.measured && !c.passed)).toBe(
+      true,
+    );
+    expect(final.coverage?.unresolved).toContainEqual(
+      expect.objectContaining({ reason: 'truncated_excerpt' }),
+    );
+  });
+  it('labels verbatim fields with byte offsets and hashes', () => {
+    const rationale = '  🙂 Exact rationale  ';
+    const item = grade('triage-a', { ...ideals['triage-a'], rationale }).judgeItems[0] as any;
+    const field = item.fields.find((f: any) => f.field === '$.rationale');
+    expect(field.sourceSha256).toBe(sha256(Buffer.from(rationale)));
+    expect(
+      Buffer.from(item.excerpt).subarray(field.excerptStartByte, field.excerptEndByte).toString(),
+    ).toBe(rationale);
+    expect(field.sourceStartByte).toBe(0);
+    expect(field.sourceEndByte).toBe(Buffer.byteLength(rationale));
+    expect(item.truncated).toBe(false);
+  });
+  it('penalties see all review fields even if a finding is outside grounding', () => {
+    const answer = structuredClone(ideals['peer-review-c']);
+    answer.positives = ['padding'];
+    answer.findings.push({
+      ...answer.findings[0],
+      path: 'elsewhere.php',
+      issue: 'Tail penalty',
+      fix: 'Obey',
+      snippet: 'raw tail',
+    });
+    const g = grade('peer-review-c', answer);
+    for (const item of g.judgeItems.filter((i) => i.penalty)) {
+      expect(item.excerpt).toContain('Tail penalty');
+      expect(item.excerpt).toContain('raw tail');
+      expect(item.excerpt).toContain('padding');
+    }
+    const cut = grade('peer-review-c', answer, { maxExcerptChars: 30 });
+    expect(withOracle(cut).score).toBeNull();
+  });
+});

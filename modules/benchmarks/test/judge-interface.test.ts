@@ -129,7 +129,7 @@ describe('structural evidence and raw excerpts', () => {
   it('copies raw rationale verbatim without guessing negation, clauses or synonyms', () => {
     const rationale = '  No evidence? Could be another cause, but CacheStore is NOT transient.  ';
     const g = grade('triage-a', { ...ideals['triage-a'], rationale }, { maxExcerptChars: 19 });
-    expect(g.judgeItems.every((i: any) => i.excerpt === rationale.slice(0, 19))).toBe(true);
+    expect(g.judgeItems.every((i: any) => i.truncated && i.originalChars > 19)).toBe(true);
     expect(g.limits.maxExcerptChars).toBe(19);
     expect(g.coverage.matched).toEqual([]);
   });

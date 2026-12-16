@@ -132,6 +132,7 @@ export function gradeImplementation(
     credits,
     gates,
     excerpts,
+    answer: output,
     touchedTests: r.touchedTests,
   });
 }

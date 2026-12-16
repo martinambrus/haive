@@ -150,7 +150,7 @@ describe('answer-key controls', () => {
       maxNodes: 32,
       maxDepth: 8,
       maxClaimChars: 4096,
-      maxExcerptChars: 2048,
+      maxExcerptChars: 16384,
       lineTolerance: 0,
       maxChecks: 256,
       maxUnmatchedClaims: 256,

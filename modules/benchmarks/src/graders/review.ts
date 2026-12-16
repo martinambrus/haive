@@ -104,6 +104,7 @@ export function gradeReview(
   return result(key, unitId, matched, [...checks, { id: 'verdict', passed: verdict }], {
     options,
     excerpts,
+    answer: raw,
     unmatchedClaims: unique.map((f) => f.issue),
     multiplier: verdict ? 1 : 0.8,
   });
