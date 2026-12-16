@@ -1,3 +1,5 @@
+import { STEP_ROLES } from '@haive/shared/step-outputs';
+import { FIX_LOOP_TARGET_STEP_ID } from '@haive/shared/modularity';
 import { getCliProviderMetadata, logger, type FormValues } from '@haive/shared';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { VERIFICATION_TREE_EVENT } from '../step-engine/steps/workflow/_verification-stamps.js';
@@ -107,7 +109,7 @@ export async function prepareBenchmarkUnit(
   // The lexical corpus is an explicit frozen object, even when empty.
   getObject(ref.objects, reads.retrieval.corpus);
   if (reads.runtime.image !== environment.imageIdentity) throw new Error('Mixed runtime image');
-  if (identity.stepId === '08c-code-review') {
+  if (identity.stepId === STEP_ROLES.codeReview) {
     // The exported selector is decorated with a verification observer. A frozen first-wave
     // read stamp prevents it from measuring git or attempting an observation transaction.
     const stamps = reads.database.filter((r) => r.params.includes(VERIFICATION_TREE_EVENT));
@@ -165,7 +167,7 @@ export async function prepareBenchmarkUnit(
       node,
       1,
     );
-  } else if (identity.stepId === '08c-code-review') {
+  } else if (identity.stepId === STEP_ROLES.codeReview) {
     step = codeReviewStep;
     const offers = await step.agentMining!.selectAgents({
       ctx: stepCtx,
@@ -178,7 +180,7 @@ export async function prepareBenchmarkUnit(
     );
     if (peers.length !== 1) throw new Error('Peer selector did not offer exactly one peer');
     offer = peers[0]!;
-  } else if (identity.stepId === '07-phase-2-implement') {
+  } else if (identity.stepId === FIX_LOOP_TARGET_STEP_ID) {
     step = phase2ImplementStep;
     const prepared = await step.llm!.prepare!({ ctx: stepCtx, detected, formValues });
     if (prepared === false) throw new Error('Implementation preparation refused');
@@ -242,7 +244,7 @@ export async function prepareBenchmarkUnit(
     (offer ? codeReviewStep.agentMining!.requiredCapabilities : step.llm!.requiredCapabilities);
   const assignedAgentIds =
     offer?.personaIds ??
-    (offer && identity.stepId === '08c-code-review'
+    (offer && identity.stepId === STEP_ROLES.codeReview
       ? codeReviewStep.agentMining!.personaIds?.(offer.agentId)
       : undefined);
   // Match resolveForkPointPersonas: only declared judging seats on an LSP-ready,

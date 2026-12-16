@@ -1,10 +1,12 @@
 import { z } from 'zod';
+import { FIX_LOOP_TARGET_STEP_ID } from '@haive/shared/modularity';
+import { STEP_ROLES } from '@haive/shared/step-outputs';
 
 export const benchmarkStepSchema = z.enum([
   '00-triage',
   '01-plan-build',
-  '08c-code-review',
-  '07-phase-2-implement',
+  STEP_ROLES.codeReview,
+  FIX_LOOP_TARGET_STEP_ID,
 ]);
 export type BenchmarkStep = z.infer<typeof benchmarkStepSchema>;
 
@@ -26,7 +28,7 @@ const detectionSchemas = {
     brief: z.string(),
     repoName: z.string(),
   }),
-  '07-phase-2-implement': z.object({
+  [FIX_LOOP_TARGET_STEP_ID]: z.object({
     specSummary: z.string(),
     spec: z.string(),
     specView: z.string(),
@@ -42,7 +44,7 @@ const detectionSchemas = {
     planImpact: z.string(),
     browserTesting: z.literal(false),
   }),
-  '08c-code-review': z.object({
+  [STEP_ROLES.codeReview]: z.object({
     spec: z.string(),
     implementationFiles: z.object({
       files: z.array(z.string()),
@@ -83,7 +85,7 @@ export function assertBenchmarkUnit(
       !/^plan-expand-[a-f0-9-]{36}-p1$/.test(unit.agentId ?? '')
     )
       throw new Error('Benchmark requires the named first expansion seat');
-  } else if (unit.stepId === '08c-code-review') {
+  } else if (unit.stepId === STEP_ROLES.codeReview) {
     if (
       unit.shape !== 'mining' ||
       unit.agentId !== 'peer-reviewer' ||

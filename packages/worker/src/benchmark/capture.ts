@@ -1,3 +1,4 @@
+import { FIX_LOOP_TARGET_STEP_ID } from '@haive/shared/modularity';
 import { z } from 'zod';
 import {
   assertSafeData,
@@ -142,7 +143,7 @@ export async function capturePreparedDispatch(
     finalPrompt: promptObject(objects, args.adaptedPrompt),
     stepSourceHash: sha256(canonicalJson(sourceHashes)),
     environment: putObject(objects, environment),
-    applyMode: args.stepId === '07-phase-2-implement' ? 'isolated-once' : 'none',
+    applyMode: args.stepId === FIX_LOOP_TARGET_STEP_ID ? 'isolated-once' : 'none',
   };
   if (!objects.has(reads.retrieval.corpus.sha256)) {
     const inputs = ctx.frozenObjects ?? new Map<string, Buffer>();
@@ -169,7 +170,7 @@ export function readPreparation(ref: FixtureRef) {
   fixtureSchema.parse(ref.fixture);
   if (
     ref.fixture.applyMode !==
-    (ref.fixture.stepId === '07-phase-2-implement' ? 'isolated-once' : 'none')
+    (ref.fixture.stepId === FIX_LOOP_TARGET_STEP_ID ? 'isolated-once' : 'none')
   )
     throw new Error('Mixed fixture apply mode');
   promptBytes(ref, ref.fixture.sourcePrompt);
