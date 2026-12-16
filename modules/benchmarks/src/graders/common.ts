@@ -45,7 +45,8 @@ export const criterionSchema = z.strictObject({
   identifiers: z.array(text),
   tests: z.array(text),
   commands: z.array(text),
-  source: z.enum(['evidence', 'result', 'recorded-fact', 'containment']),
+  source: z.enum(['evidence', 'result', 'recorded-fact', 'containment', 'file-report']),
+  requiresPrimaryFix: z.boolean().optional(),
   span: spanSchema.optional(),
   severity: z.enum(['low', 'medium', 'high', 'critical']).optional(),
 });
@@ -99,6 +100,7 @@ const unitSchema = z.strictObject({
     .optional(),
   changedPaths: z.array(pathSchema).optional(),
   requiredTests: z.array(text).optional(),
+  primaryTests: z.array(text).min(1).optional(),
   lintPaths: z.array(pathSchema).optional(),
 });
 export const gradingRubricSchema = z.strictObject({
@@ -285,6 +287,12 @@ export function readGradingKey(pack: Pack): GradingKey {
       new Set(unit.criteria.map((c) => c.id)).size !== unit.criteria.length
     )
       throw new Error('Missing controls or duplicate criteria');
+    if (
+      unit.kind === 'implementation' &&
+      (!unit.primaryTests?.length ||
+        unit.primaryTests.some((t) => !t.startsWith('hidden/') || !unit.requiredTests?.includes(t)))
+    )
+      throw new Error('Implementation requires primary hidden tests in requiredTests');
   }
   const corrections = z
     .array(z.strictObject({ date: z.iso.date(), reason: text, previousKeyHash: hashSchema }))

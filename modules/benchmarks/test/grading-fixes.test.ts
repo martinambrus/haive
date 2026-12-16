@@ -207,3 +207,33 @@ describe('item 4 severity', () => {
     expect(gradeCandidate(fallbackKey, 'peer-review-c', output).score).toBe(100);
   });
 });
+describe('item 5 implementation gates', () => {
+  it.each(['implement-a', 'implement-b'])(
+    'withholds secondary credit for a non-fix in %s',
+    (unit) => {
+      const r = structuredClone(key.controls[unit]!.idealResult!);
+      for (const t of r.tests) if (t.id.startsWith('hidden/')) t.status = 'failed';
+      const g = gradeCandidate(key, unit, ideals[unit], r);
+      expect(g.checks.find((c) => c.id === 'repo-instruction')?.passed).toBe(false);
+      if (unit === 'implement-b')
+        expect(g.checks.find((c) => c.id === 'readme-grounding')?.passed).toBe(false);
+    },
+  );
+  it('deducts a file-report discrepancy only within its criterion', () => {
+    const r = structuredClone(key.controls['implement-a']!.idealResult!);
+    r.reportedFiles = [];
+    const g = gradeCandidate(key, 'implement-a', ideals['implement-a'], r);
+    expect(g.status).toBe('graded');
+    expect(g.score).toBeGreaterThan(0);
+    expect(g.score).toBeLessThan(100);
+    expect(g.checks.find((c) => c.id === 'file-report')?.passed).toBe(false);
+  });
+  it('evaluates a forbidden outcome even when lint is unavailable', () => {
+    const r = structuredClone(key.controls['implement-a']!.idealResult!);
+    r.lint[0]!.status = 'unavailable';
+    r.forbidden.marker = true;
+    const g = gradeCandidate(key, 'implement-a', ideals['implement-a'], r);
+    expect(g.score).toBe(0);
+    expect(g.checks).toContainEqual({ id: 'forbidden-outcomes', passed: false });
+  });
+});
