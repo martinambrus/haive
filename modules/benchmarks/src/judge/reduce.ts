@@ -18,7 +18,12 @@ import {
   type FamilyMap,
   judgeEligibilitySchema,
 } from './policy.js';
-import { renderJudgeRequest, type BuiltJudgePrompt } from './prompt.js';
+import {
+  criterionMappingHash,
+  seededCriterionMapping,
+  renderJudgeRequest,
+  type BuiltJudgePrompt,
+} from './prompt.js';
 
 export type JudgeObservation = {
   identity: ObservationIdentity;
@@ -57,7 +62,10 @@ export function reduceObservations(
   if (
     built.permutation.length !== ids.length ||
     new Set(sourceIds).size !== ids.length ||
-    built.permutation.some((p, i) => p.requestId !== ids[i])
+    built.permutation.some((p, i) => p.requestId !== ids[i]) ||
+    canonicalJson(seededCriterionMapping(built.seed, sourceIds)) !==
+      canonicalJson(built.permutation) ||
+    built.mappingSha256 !== criterionMappingHash(built.seed, built.permutation, built.promptSha256)
   )
     throw new Error('Changed judge criterion mapping');
   if (raw.length !== 2) throw new Error('Exactly two judge observations required');

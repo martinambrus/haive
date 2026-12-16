@@ -540,6 +540,46 @@ describe('two-observation reduction', () => {
     obs[1]!.identity = { ...obs[1]!.identity, ...change };
     expect(() => reduceObservations(built, obs, admission())).toThrow();
   });
+  it.each(['mapping', 'seed'])('F6 refuses changed %s against the recorded prompt', (field) => {
+    // The historical map is a fixture so the same control can run on c4732bf15.
+    const models = Object.fromEntries(
+      Object.entries(fixtureModels).filter(([id]) => !id.startsWith('fixture-')),
+    );
+    const version = 's5c-family-v1';
+    const map = { models, version, sha256: sha256(canonicalJson({ version, models })) };
+    const value = input(['a', 'b', 'c'].map((id) => item(id)));
+    const built = buildJudgePrompt(value);
+    const obs = [0, 1].map((repeatIndex) => ({
+      identity: {
+        ...identity(repeatIndex, built.promptSha256),
+        familyMapVersion: map.version,
+        familyMapSha256: map.sha256,
+      },
+      observedModels: ['glm-4.6:cloud'],
+      reply: {
+        verdicts: built.permutation.map((p) => ({
+          criterionId: p.requestId,
+          verdict: 'established',
+        })),
+      },
+    }));
+    expect(reduceWithMap(built, obs, admission(), map)).toHaveLength(3);
+    const changed = structuredClone(built);
+    if (field === 'mapping') {
+      [changed.permutation[0]!.criterionId, changed.permutation[1]!.criterionId] = [
+        changed.permutation[1]!.criterionId,
+        changed.permutation[0]!.criterionId,
+      ];
+    } else {
+      changed.seed = ['one', 'two', 'three', 'four'].find(
+        (seed) =>
+          canonicalJson(buildJudgePrompt({ ...value, seed }).permutation) !==
+          canonicalJson(built.permutation),
+      )!;
+      expect(changed.seed).toBeTruthy();
+    }
+    expect(() => reduceWithMap(changed, obs, admission(), map)).toThrow(/criterion mapping/i);
+  });
   it('refuses mixed transcript models and metadata unsupported by the map', () => {
     const built = build();
     const obs = [observation(0), observation(1)].map((o) => ({
