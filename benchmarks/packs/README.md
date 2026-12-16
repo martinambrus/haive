@@ -77,7 +77,11 @@ commit adds two files, so the review tree is the initial tree plus `facts.review
 (path and mode), and the PHP helper allowlists exactly that set. Its key objects declare their
 own control `cases`, `suites` and `partials` under `key.tests.controls`; the helper falls back to
 the first pack's fixed table when they are absent. The tracked rubric holds only the opaque key
-hash of its private holdout.
+hash of its private holdout (`holdoutReference`) beside `version`, `units`, `forbiddenOutcomes`, `lineage` and the S5a
+`grading` object, the same shape as the first pack. Its grading data has 39 judged facts over the seven units (positive
+facts and weighted penalties), structural gates, review spans, seven weight-zero allowed extras and tiers; its readiness
+table (`checkPackGraderReadiness`) is ideal 100, empty 0 and a hard-miss control strictly between for every unit, with
+the hard-miss control omitting exactly the two hardest criteria (`test/claude-grading.test.ts`).
 
 Initial commit: `137d44089b79e2dc66c8f5ff251bf1a620439f9c`.
 Authored flawed review commit: `7a63195120e43a93588022fd6632bc83a21bcdf5`.

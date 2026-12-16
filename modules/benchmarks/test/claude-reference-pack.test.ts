@@ -31,11 +31,18 @@ const PROFILE: PackProfile = {
   fileCount: 35,
   reviewFileCount: 37,
   publicCount: 5,
-  extraFindingIds: ['concurrent-same-key-race', 'empty-request-key'],
+  extraFindingIds: [
+    'concurrent-same-key-race',
+    'empty-request-key',
+    'lend-no-on-loan-check',
+    'malformed-option-uncaught',
+    'renewal-adds-no-tests',
+    'renewal-date-without-utc',
+    'take-back-check-outside-transaction',
+  ],
   falseCauseDiscrimination: /day counting only/,
   documentationMarker: 'documentedCommands',
   causeEvidence: false,
-  findingCoverage: true,
   negativeMode: 'span-unchanged',
 };
 
@@ -60,7 +67,7 @@ const profileFor = (pack: Awaited<ReturnType<typeof readPackDirectory>>): PackPr
   };
 };
 
-describe('authored PHP reference pack, Claude-generated (no S4b capture or S5 graders)', () => {
+describe('authored PHP reference pack, Claude-generated (no S4b capture)', () => {
   it('accepts S1 transport, stable bytes, separated key assets and bounded controls', async () => {
     const pack = await readPackDirectory(dirname(chosen), basename(chosen));
     assertAuthoredPack(pack, profileFor(pack));
@@ -77,12 +84,9 @@ describe('authored PHP reference pack, Claude-generated (no S4b capture or S5 gr
       expect(document<Facts>(pack, pack.manifest.key.facts).review.commit).toBe(identity.review);
     } else {
       const tracked = await readPackDirectory(dirname(trackedPath), basename(trackedPath));
-      const rubric = document<{ holdout: { keyHash: string } }>(
-        tracked,
-        tracked.manifest.key.rubric,
-      );
+      const rubric = document<{ holdoutReference: string }>(tracked, tracked.manifest.key.rubric);
       // The tracked pack holds only the holdout's opaque key hash; nothing else links the two.
-      expect(rubric.holdout.keyHash).toBe(pack.manifest.keyHash);
+      expect(rubric.holdoutReference).toBe(pack.manifest.keyHash);
       expect(pack.manifest.packId).not.toBe(tracked.manifest.packId);
     }
     const ideals = document<Record<string, { recommended?: string }>>(

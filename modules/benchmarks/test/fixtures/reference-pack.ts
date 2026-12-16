@@ -92,8 +92,6 @@ export type PackProfile = {
   falseCauseDiscrimination: RegExp;
   documentationMarker: string;
   causeEvidence: boolean;
-  /** Review coverage keys are finding ids, not trap ids. */
-  findingCoverage: boolean;
   /** 'span-unchanged': the file may change, the known negative's lines may not. */
   negativeMode: 'file-unchanged' | 'span-unchanged';
 };
@@ -105,7 +103,6 @@ export const REFERENCE_PROFILE: PackProfile = {
   falseCauseDiscrimination: /comparison-only repair/,
   documentationMarker: 'documentedArguments',
   causeEvidence: true,
-  findingCoverage: false,
   negativeMode: 'file-unchanged',
 };
 export const payload = (pack: Pack, ref: ObjectRef): Buffer => {
