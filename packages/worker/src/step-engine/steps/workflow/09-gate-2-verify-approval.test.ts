@@ -1767,7 +1767,70 @@ describe('gate-2 coverage rows: a scan that failed behind the list', () => {
     expect(review?.body).toContain(
       '[refuted] [Test Quality Reviewer] [high] src/parse.ts:12 Missing rejection test',
     );
-    expect(review?.detail).toContain('+1 lens findings');
+    expect(review?.detail).toBe('peer APPROVE, security SECURE, +1 lens finding');
+  });
+
+  it('renders stored pre-test-quality output with the original three lenses unchanged', async () => {
+    const { rows, decision } = await gate({}, [
+      {
+        id: 'operational-reviewer',
+        title: 'Operational Reviewer',
+        verdict: 'DISCUSS',
+        findings: [
+          {
+            severity: 'medium',
+            path: 'src/health.ts',
+            lines: '10',
+            issue: 'Health signal is missing',
+            fix: 'Add a health signal',
+          },
+        ],
+      },
+      {
+        id: 'performance-reviewer',
+        title: 'Performance Reviewer',
+        verdict: 'DISCUSS',
+        findings: [
+          {
+            severity: 'high',
+            path: 'src/query.ts',
+            lines: '20',
+            issue: 'Repeated query',
+            refuted: true,
+          },
+        ],
+      },
+      {
+        id: 'simplicity-reviewer',
+        title: 'Simplicity Reviewer',
+        verdict: 'DISCUSS',
+        findings: [
+          {
+            severity: 'low',
+            path: 'src/helper.ts',
+            lines: '30',
+            issue: 'Existing helper can be reused',
+          },
+        ],
+      },
+    ]);
+    expect(rows.find((r) => r.label === 'Code review')).toEqual({
+      label: 'Code review',
+      status: 'pass',
+      statusLabel: 'OK',
+      detail: 'peer APPROVE, security SECURE, +3 lens findings',
+      body: [
+        '**Peer review:** APPROVE',
+        '**Security review:** SECURE',
+        '',
+        '## Additional review lenses',
+        '- [Operational Reviewer] [medium] src/health.ts:10 Health signal is missing → Add a health signal',
+        '- [refuted] [Performance Reviewer] [high] src/query.ts:20 Repeated query',
+        '- [Simplicity Reviewer] [low] src/helper.ts:30 Existing helper can be reused',
+      ].join('\n'),
+      defaultOpen: false,
+    });
+    expect(decision).toBe('approve');
   });
 
   it('reads each of the four rows as PARTIAL, and names the failed scan', async () => {

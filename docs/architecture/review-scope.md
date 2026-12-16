@@ -235,6 +235,15 @@ are described in [Fix loop](fix-loop.md#test-edits-during-a-repair).
 
 ## Check-tamper evidence
 
+Verification-lessons P1: `_check-tamper.ts` (framework tables, multiset diff, history, display),
+`_check-tamper-scan.ts` (git and image reads), `_check-tamper-store.ts` (the event). Observe
+mode only. `TAMPER_OBSERVE_ENABLED` is a constant, not a setting; false restores P6's repair-only
+capture, classifier, gate row and notice, and nothing reads the event. Some P1 changes stay in
+both modes: the BEFORE payload keeps `worktreeRel` (finish resolves that tree when set; no P6 site
+sets it), begin reads for an existing BEFORE once more, a begin that did not own the invocation
+still records `not captured` and then throws `StepSupersededError` so the stale dispatch stops
+(P6 went on to enqueue), and finish runs an empty SAVEPOINT scope.
+
 08c's enterprise-only `test-quality-reviewer` maps each changed behaviour to an asserting test
 (changed tests first, then existing module tests). It flags no-throw-only assertions,
 self-fulfilling mock/stub or self-set-value checks, timing dependence and missing tests for
@@ -250,15 +259,6 @@ Enterprise 08c dispatches six parallel seats (peer, security and four lenses) ag
 default `MAX_PARALLEL_AGENTS_PER_TASK` cap of five, so one reviewer waits for a slot.
 That wait adds wall time only, with no extra spend beyond the added test-quality lens;
 standard's cost is unchanged.
-
-Verification-lessons P1: `_check-tamper.ts` (framework tables, multiset diff, history, display),
-`_check-tamper-scan.ts` (git and image reads), `_check-tamper-store.ts` (the event). Observe
-mode only. `TAMPER_OBSERVE_ENABLED` is a constant, not a setting; false restores P6's repair-only
-capture, classifier, gate row and notice, and nothing reads the event. Some P1 changes stay in
-both modes: the BEFORE payload keeps `worktreeRel` (finish resolves that tree when set; no P6 site
-sets it), begin reads for an existing BEFORE once more, a begin that did not own the invocation
-still records `not captured` and then throws `StepSupersededError` so the stale dispatch stops
-(P6 went on to enqueue), and finish runs an empty SAVEPOINT scope.
 
 When on, P6's begin and finish capture every writing pass, first authors included: a step whose
 LLM spec needs `file_write`, a step with `editsCodeOrTests`, a fix consumer, the retry-AI fix

@@ -1312,7 +1312,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
             ? 'upstream observations require a user decision — no upstream repair was assigned'
             : cr.advisoryVerdict
               ? `a reviewer requested changes but raised no critical/high finding, so nothing was sent back — read the findings and decide (peer ${cr.peerVerdict}, security ${cr.securityVerdict})`
-              : `peer ${cr.peerVerdict}, security ${cr.securityVerdict}${cr.lensFindings.length ? `, +${cr.lensFindings.length} lens findings` : ''}`;
+              : `peer ${cr.peerVerdict}, security ${cr.securityVerdict}${cr.lensFindings.length ? `, +${cr.lensFindings.length} lens finding${cr.lensFindings.length === 1 ? '' : 's'}` : ''}`;
       const detail = crCoverage ? `${base}; ${crCoverage}` : base;
       const crPartial = partialCoverage(cr.coverage);
       rows.push({
