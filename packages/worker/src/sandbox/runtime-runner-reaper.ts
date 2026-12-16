@@ -49,6 +49,7 @@ export interface ReaperTask {
   status: string;
   completedAt: Date | null;
   pausedAt?: Date | null;
+  budgetParkedAt?: Date | null;
   /** When the task was marked dead: a hold like a pause, with nothing running on it. */
   deadAt?: Date | null;
   settled?: boolean;
@@ -91,11 +92,11 @@ export function reapDecision(
   // long-dead task re-arm a full grace on every stray (re)boot and squat a slot for hours.
   // `settled` is required — a hold whose final CLI run is still going may be driving this very
   // container. A dead task is held the same way, from `dead_at`.
-  const heldAt = task.pausedAt ?? task.deadAt;
+  const heldAt = task.pausedAt ?? task.budgetParkedAt ?? task.deadAt;
   if (heldAt && task.settled) {
     if (failedGraceMs <= 0) return null; // grace disabled — keep for an immediate resume
     if (nowMs - heldAt.getTime() >= failedGraceMs)
-      return task.pausedAt ? 'paused-grace' : 'dead-grace';
+      return task.pausedAt || task.budgetParkedAt ? 'paused-grace' : 'dead-grace';
     return null;
   }
   // running / waiting_* / created / queued — in use, keep.
@@ -170,12 +171,12 @@ export function pickPreemptibleRunner(
   const held = running.filter((c) => {
     if (!c.taskId) return false; // already covered by tier 1
     const task = taskById.get(c.taskId);
-    return Boolean((task?.pausedAt || task?.deadAt) && task.settled);
+    return Boolean((task?.pausedAt || task?.budgetParkedAt || task?.deadAt) && task.settled);
   });
   if (held.length > 0) {
     const heldAtMs = (c: RunnerContainer): number => {
       const task = c.taskId ? taskById.get(c.taskId) : undefined;
-      return (task?.pausedAt ?? task?.deadAt)?.getTime() ?? 0;
+      return (task?.pausedAt ?? task?.budgetParkedAt ?? task?.deadAt)?.getTime() ?? 0;
     };
     return held.reduce((best, c) => (heldAtMs(c) < heldAtMs(best) ? c : best));
   }
@@ -407,6 +408,7 @@ export class RuntimeRunnerReaper {
             status: true,
             completedAt: true,
             pausedAt: true,
+            budgetParkedAt: true,
             deadAt: true,
             voteScore: true,
           },
@@ -419,7 +421,7 @@ export class RuntimeRunnerReaper {
           taskById.set(c.taskId, {
             ...t,
             settled:
-              t.pausedAt || t.deadAt || couldBeScoreTier
+              t.pausedAt || t.budgetParkedAt || t.deadAt || couldBeScoreTier
                 ? await runnerSettled(this.db, c.taskId)
                 : false,
           });
@@ -461,7 +463,13 @@ export class RuntimeRunnerReaper {
         try {
           const t = await this.db.query.tasks.findFirst({
             where: eq(schema.tasks.id, taskId),
-            columns: { status: true, pausedAt: true, deadAt: true, voteScore: true },
+            columns: {
+              status: true,
+              pausedAt: true,
+              budgetParkedAt: true,
+              deadAt: true,
+              voteScore: true,
+            },
           });
           if (!(await ownsRuntimeRunner(pick.id, pick.install, async () => !!t))) return false;
           // Still a valid target if it is dead, or still held or outscored AND settled. The
@@ -470,7 +478,10 @@ export class RuntimeRunnerReaper {
           // never do.
           if (t && !PREEMPTIBLE_TASK_STATUSES.has(t.status)) {
             const heldOrOutscored =
-              !!t.pausedAt || !!t.deadAt || (scoreTier !== null && t.voteScore < scoreTier);
+              !!t.pausedAt ||
+              !!t.budgetParkedAt ||
+              !!t.deadAt ||
+              (scoreTier !== null && t.voteScore < scoreTier);
             if (!heldOrOutscored || !(await runnerSettled(this.db, taskId))) return false;
           }
         } catch (err) {
@@ -529,14 +540,23 @@ export class RuntimeRunnerReaper {
     try {
       const row = await this.db.query.tasks.findFirst({
         where: eq(schema.tasks.id, c.taskId),
-        columns: { status: true, completedAt: true, pausedAt: true, deadAt: true },
+        columns: {
+          status: true,
+          completedAt: true,
+          pausedAt: true,
+          budgetParkedAt: true,
+          deadAt: true,
+        },
       });
       // Only a held task can reach the settled test, so the extra query stays off the hot
       // path of an ordinary sweep.
       task = row
         ? {
             ...row,
-            settled: row.pausedAt || row.deadAt ? await runnerSettled(this.db, c.taskId) : false,
+            settled:
+              row.pausedAt || row.budgetParkedAt || row.deadAt
+                ? await runnerSettled(this.db, c.taskId)
+                : false,
           }
         : undefined;
     } catch (err) {

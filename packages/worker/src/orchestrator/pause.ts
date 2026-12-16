@@ -1,6 +1,8 @@
 import { and, eq, isNull, isNotNull, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { CONFIG_KEYS, ConfigUnavailableError, configService, logger } from '@haive/shared';
+import { reconcileTaskBudget } from '@haive/shared/stats-server';
+import { safeErrorMessage } from '@haive/shared/logger';
 
 const log = logger.child({ module: 'pause' });
 
@@ -11,10 +13,11 @@ const log = logger.child({ module: 'pause' });
 export const PAUSE_POLL_MS = 30_000;
 
 /** Why a task is being held. `global` is the admin kill-switch, `task` is the per-task
- *  Pause button. Reported so the park banner can name the one the user has to undo.
+ *  Pause button; `budget` is the independent spend latch. Reported so the park banner can name the one the user has to undo.
+ *  `budget_unreadable` holds a failed budget evaluation;
  *  `unreadable` is neither: the pause state could not be read (config store down, task read
  *  failed), so the task is held until a read answers. There is nothing for a user to undo. */
-export type PauseScope = 'global' | 'task' | 'unreadable';
+export type PauseScope = 'global' | 'task' | 'budget' | 'budget_unreadable' | 'unreadable';
 
 /** Is this task held right now, and by what?
  *
@@ -31,10 +34,14 @@ export type PauseScope = 'global' | 'task' | 'unreadable';
  *  checked first and wins, so the kill-switch still holds a task that carries no `paused_at`
  *  of its own.
  *
- *  Both reads are cheap — the config value comes from the ~30s cache and the task read is a
- *  primary-key lookup — so this is called per advance and per job pickup rather than being
- *  threaded through the call graph. */
-export async function resolvePause(db: Database, taskId: string): Promise<PauseScope | null> {
+ *  The config value comes from the ~30s cache and the task read is a primary-key lookup.
+ *  An enabled, unlatched budget also reads recorded usage. Each fresh advance and job pickup
+ *  re-evaluates it so a lost completion reconciliation cannot admit over-budget work. */
+export async function resolvePause(
+  db: Database,
+  taskId: string,
+  invocationId: string | null = null,
+): Promise<PauseScope | null> {
   try {
     if (await configService.getBoolean(CONFIG_KEYS.GLOBAL_PAUSE, false)) return 'global';
   } catch (err) {
@@ -46,24 +53,41 @@ export async function resolvePause(db: Database, taskId: string): Promise<PauseS
   }
   try {
     const rows = await db
-      .select({ pausedAt: schema.tasks.pausedAt })
+      .select({
+        pausedAt: schema.tasks.pausedAt,
+        status: schema.tasks.status,
+        budgetTokenLimit: schema.tasks.budgetTokenLimit,
+        budgetCostLimitUsd: schema.tasks.budgetCostLimitUsd,
+        budgetParkedAt: schema.tasks.budgetParkedAt,
+      })
       .from(schema.tasks)
       .where(eq(schema.tasks.id, taskId))
       .limit(1);
-    return rows[0]?.pausedAt ? 'task' : null;
+    const task = rows[0];
+    let budget = false;
+    try {
+      budget = task ? await reconcileTaskBudget(db, taskId, invocationId, task) : false;
+    } catch (err) {
+      log.warn({ taskId, error: safeErrorMessage(err) }, 'task budget evaluation failed; holding');
+      return 'budget_unreadable';
+    }
+    return task?.pausedAt ? 'task' : budget ? 'budget' : null;
   } catch (err) {
     log.warn({ err, taskId }, 'task pause read failed; holding');
     return 'unreadable';
   }
 }
 
-/** Copy for the pause park banner. Display only — every consumer keys on `tasks.paused_at` or
- *  the config switch, never on this text. Printed to every viewer, including one an
- *  administrator's pause has locked out of Resume, so it does not tell the reader to resume. */
+/** Display only: holds come from pause/budget columns and the global switch, never this copy.
+ * Manual/global copy also reaches viewers locked out of Resume. A budget-only hold names
+ * its distinct recovery action; a standing manual/admin pause takes precedence above. */
 export function pauseParkMessage(scope: PauseScope): string {
   if (scope === 'unreadable') {
     return 'Waiting for the configuration store — the pause setting cannot be read, so this step is held until it can';
   }
+  if (scope === 'budget_unreadable') return 'Waiting: the task budget could not be evaluated';
+  if (scope === 'budget')
+    return 'Task budget reached — raise or clear the limit, then press Resume';
   return scope === 'global'
     ? 'Paused — all execution is paused by an administrator'
     : 'Paused — this task continues when it is resumed';

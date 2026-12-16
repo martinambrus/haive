@@ -2,8 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   db: undefined as unknown,
+  budgetUsage: vi.fn(async () => ({
+    totalTokens: 10,
+    costUsd: '1',
+    partial: false,
+    inFlightCount: 0,
+  })),
   actor: { id: '', role: 'user' as string },
   add: vi.fn(async (..._args: unknown[]) => undefined),
+}));
+
+vi.mock('@haive/shared/stats-server', async (original) => ({
+  ...(await original<object>()),
+  loadTaskBudgetUsage: h.budgetUsage,
 }));
 
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
@@ -579,4 +590,100 @@ describe.each(['cancel', 'abort', 'discard'] as const)('%s clearing a pause', (a
       error.mockRestore();
     }
   });
+});
+
+describe('budget Resume', () => {
+  it.each([{ budgetTokenLimit: 10 }, { budgetCostLimitUsd: '1' }])(
+    'refuses equality with current figures (%j)',
+    async (limits) => {
+      const fake = setup({ budgetParkedAt: new Date(), ...limits });
+      const result = await resumeBy(OWNER);
+      expect(result.status).toBe(409);
+      expect(await result.json()).toMatchObject({
+        code: 'task_budget_exceeded',
+        budget: { totalTokens: 10, costUsd: '1' },
+      });
+      expect(fake.rows(schema.tasks)[0]?.budgetParkedAt).toBeInstanceOf(Date);
+    },
+  );
+  it('clears only the budget latch after a raise, preserving step and epoch', async () => {
+    const fake = setup({
+      budgetParkedAt: new Date(),
+      budgetTokenLimit: 11,
+      currentStepId: 's',
+      orchestrationEpoch: 5,
+    });
+    expect((await resumeBy(OWNER)).status).toBe(200);
+    expect(fake.rows(schema.tasks)[0]).toMatchObject({
+      budgetParkedAt: null,
+      currentStepId: 's',
+      orchestrationEpoch: 5,
+    });
+    expect(
+      fake.rows(schema.taskEvents).filter((e) => e.eventType === 'task.budget_resumed'),
+    ).toHaveLength(1);
+    expect(h.add).not.toHaveBeenCalled();
+  });
+  it('PATCH raises a limit while retaining the latch', async () => {
+    const fake = setup({ budgetParkedAt: new Date(), budgetTokenLimit: 10 });
+    h.actor = OWNER;
+    const result = await app.request(`/tasks/${TASK}/budget`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tokenLimit: 11 }),
+    });
+    expect(result.status).toBe(200);
+    expect(fake.rows(schema.tasks)[0]).toMatchObject({
+      budgetTokenLimit: 11,
+      budgetParkedAt: expect.any(Date),
+    });
+  });
+  it('cannot clear an administrator pause by releasing a budget hold', async () => {
+    const fake = setup({ budgetParkedAt: new Date(), budgetTokenLimit: 11 });
+    expect((await adminPause()).status).toBe(200);
+    expect((await resumeBy(OWNER)).status).toBe(409);
+    expect(fake.rows(schema.tasks)[0]).toMatchObject({
+      budgetParkedAt: expect.any(Date),
+      pausedAt: expect.any(Date),
+    });
+  });
+});
+
+it.each(['completed', 'cancelled', 'failed'])(
+  'budget Resume retains a %s task historical latch',
+  async (status) => {
+    const fake = setup({ status, budgetParkedAt: new Date(), budgetTokenLimit: 10 });
+    expect((await resumeBy(OWNER)).status).toBe(200);
+    expect(fake.rows(schema.tasks)[0]?.budgetParkedAt).toBeInstanceOf(Date);
+    expect(
+      fake.rows(schema.taskEvents).filter((e) => e.eventType === 'task.budget_resumed'),
+    ).toHaveLength(0);
+  },
+);
+
+describe.each(['completed', 'cancelled', 'failed'])('terminal %s budget Resume', (status) => {
+  it.each(['unusable contract', 'merge busy'])(
+    'skips budget admission with %s',
+    async (obstacle) => {
+      const fake = setup({
+        status,
+        budgetParkedAt: new Date(),
+        budgetTokenLimit: 10,
+        ...(obstacle === 'unusable contract' ? { executionContract: { version: 999 } } : {}),
+      });
+      const before = fake.rows(schema.tasks)[0];
+      const usageCalls = h.budgetUsage.mock.calls.length;
+      fake.hooks.beforeLock = async (key) => {
+        if (obstacle === 'merge busy' && key === `onboarding-upgrade:${TASK}`)
+          throw new Error('terminal Resume must not inspect root merge state');
+      };
+      const result = await resumeBy(OWNER);
+      expect(result.status).toBe(200);
+      expect(await result.json()).toEqual({ ok: true, pausedAt: null });
+      expect(fake.rows(schema.tasks)[0]).toEqual(before);
+      expect(h.budgetUsage.mock.calls).toHaveLength(usageCalls);
+      expect(fake.rows(schema.taskEvents)).toEqual([]);
+      expect(h.add).not.toHaveBeenCalled();
+    },
+  );
 });

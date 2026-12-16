@@ -477,6 +477,28 @@ to `error`. The final update repeats status, age and claim checks. It starts no 
 no task or runtime state. Both repository and bundle Workers tolerate ten stalls; this policy
 belongs to those two queues alone.
 
+**Task budgets preserve the same continuation and recovery ownership.** A recorded
+token or USD limit reached at 100% latches `tasks.budget_parked_at` separately from
+manual/admin pause, with one atomic `task.budget_parked` event. `resolvePause` holds
+fresh steps, including the first START step, through `writeFencedPark` and the normal
+delayed advance chain. Form and `waiting_cli` continuations keep their paid replies
+and unsent reservations. The common CLI handler gates all invocation kinds and
+summaries before starting, including direct token-less entries; queue deferral failure
+never starts or finalizes the invocation. The start CAS checks the latch in the same
+UPDATE, without new task-row locks or changes to run → step → task ordering.
+
+Already-admitted calls finish and can overshoot together. Reconciliation follows
+success/failure usage commits and logs sanitized failures without replacing outcomes;
+admission recomputes independently if bookkeeping or the worker died in that gap.
+Stop's early `ended_at` is not proof of final usage. The hold changes no epoch,
+generation, attempt, reply, reservation or task status. Limits PATCH keeps the latch;
+Resume refuses equality/excess with 409 `task_budget_exceeded`, or clears the latch
+and records `task.budget_resumed` after a raise/clear, preserving administrator-pause
+authorization. Existing delayed jobs continue without a new advance chain. Terminal
+tasks are exempt from the budget gate. Late summaries on completed/cancelled tasks
+run; queued invocations on failed tasks remain refused, including summaries. See
+[Task budget](model-pricing.md#task-budget) for coverage and rollback.
+
 **START claims the task, or does nothing.** `claimTaskStart` moves only a `queued` task to
 `running` (a stray START leaves a `created` draft alone), pointed at its first step, in one statement fenced on the epoch START read, and writes the generation's `task.running` event in the same
 transaction, so a claimed START always has the marker that scopes its fix-round requests ([Fix loop](fix-loop.md)). A START that

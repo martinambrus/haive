@@ -385,14 +385,15 @@ ids were written to the measurement artifact.
 
 ## Task budget
 
-P2.1a is **storage only until P2.1b**. Limits and bands do not block, park or warn.
-P2.1b will park at 100% (owner decision, 2026-12-16), allowing admitted calls to
-finish; P2.1c adds the web controls and alerts. There is no enforcement reader in
-this PR, no Resume change and no budget events.
+P2.1b enforces a **stop-admitting budget** at 100% (owner decision, 2026-12-16).
+A recorded token or real-plus-notional USD total at or above either enabled limit
+holds fresh steps and unstarted invocations. Already-admitted calls finish and record
+their usage normally: several calls admitted below the limit can overshoot it together.
+This is not a hard invoice cap. P2.1c adds web controls and alerts.
 
 Migration `0262_task_budgets.sql` adds owner-keyed `user_task_budget_settings`
 and appends nullable `tasks.budget_token_limit`, `budget_cost_limit_usd` and
-`budget_parked_at`. The last column is reserved for P2.1b and has no writer yet.
+`budget_parked_at`. The last column latches the budget hold independently of `paused_at`.
 A missing settings row or both limits NULL means off; each NULL disables its
 dimension. Existing tasks remain off. Each production task INSERT snapshots the
 owner's defaults using scalar subqueries in that same statement, including plan
@@ -454,7 +455,10 @@ counts only as in-flight, not as unpriced or output-unknown; a normal running
 call alone does not make coverage partial. Empty tasks have zero observed
 totals and zero coverage counts; missing records never mean a run was free.
 Live usage replaces the prior observation rather than incrementing a counter.
-Finalization writes final usage and `ended_at` together. Live writes require
+Normal CLI finalization writes final usage and `ended_at` together. Stop can stamp
+`ended_at` before that final usage arrives; an end timestamp alone never proves
+final usage is recorded. Enforcement reads recorded usage, and uses `inFlightCount`
+to describe running calls rather than treating `partial` as an in-flight flag. Live writes require
 `ended_at IS NULL`, so a delayed snapshot cannot overwrite the final usage.
 
 ### API
@@ -476,13 +480,58 @@ use the authenticated user id; task routes require task ownership.
 - `GET /tasks/:id`: read-only top-level `budget` object containing `tokenLimit`,
   `costLimitUsd`, `totalTokens`, `realCostUsd`, `notionalCostUsd`, `costUsd`,
   `tokenBand`, `costBand`, `exceeded`, `partial`, all five coverage counts above,
-  and `parkedAt` (NULL until enforcement writes it). USD totals are exact decimal
+  and `parkedAt` (the latch for live tasks, NULL for completed/cancelled/failed tasks). USD totals are exact decimal
   strings, not formatted display values. If budget loading or evaluation fails,
   the route logs a sanitized warning and returns `budget: null` with HTTP 200;
   the rest of the task detail remains available.
 
-Roll back application code while retaining the additive migration and columns.
+### Enforcement and recovery
+
+`reconcileTaskBudget` reuses the query and pure evaluator above. An exceeded live
+task sets `budget_parked_at` only while NULL and records one `task.budget_parked`
+event in the same transaction. Its version-1 payload carries used tokens/USD,
+limits, partial coverage, in-flight count and an optional triggering invocation id;
+no prompt or credential data. Limit edits racing the latch require a new evaluation.
+A manual/admin pause and budget hold coexist. Neither clears the other.
+
+Fresh steps, including START's first step, compose with `resolvePause`; the normal
+`writeFencedPark` and delayed advance chain own the wait. Existing form/CLI
+continuations retain their status, replies and reservations. Every execution kind
+and summary reaches the common invocation admission before `started_at`, including
+direct calls without a queue token. The INVOKE processor retains its lane until
+its `finally` releases it. A held queued invocation uses `moveToDelayed` and
+`DelayedError`; an absent token or refused defer throws a retryable admission error
+outside outcome handling, leaving the invocation and reservations unstarted.
+
+The existing start CAS also tests the task latch in its UPDATE (terminal tasks
+are exempt). No new task-row lock, usage-publication serialization or lock-order
+change is added. Successful and failed finalization reconcile after usage commits;
+a sanitized warning on reconciliation failure cannot rewrite the outcome or rerun
+the call. The next admission recomputes independently, covering a crash in that gap.
+Completed, cancelled and failed tasks are exempt from the budget gate. Late summaries
+on completed/cancelled tasks still record usage; queued invocations on failed tasks
+remain refused, including summaries.
+Their historical latch remains stored, hidden in `budget.parkedAt`.
+
+Owner task Resume recomputes a held budget using the current limits. Equality or
+excess returns 409 `task_budget_exceeded` with current budget figures, rolling
+back the clear. Raising or clearing limits and pressing Resume clears the latch
+and records `task.budget_resumed`; PATCH alone never clears it. Existing admin-pause
+authorization still applies, and neither Resume nor enforcement resets a step,
+bumps an epoch, kills a call or refunds spend. Existing deferred jobs/advances resume
+on their ordinary polls. Budget-held runtime runners follow paused runners' settled
+checks and grace, including the final fence before reclamation. List/detail slot-wait
+badges are suppressed during the hold.
+
+Rollback must first disable new opt-ins and release or settle held tasks using a
+capable worker/API. Older workers ignore the latch and cannot preserve expected holds.
+Retain the additive migration, columns and events.
 Applied migrations are never removed or edited. Pure threshold/schema controls,
 route controls and the gated `api/test/task-budget-db.test.ts` pin these contracts.
 The gated file runs under `TASK_BUDGET_TEST_URL` against `task_budget_test` only
 and is registered in CI. It uses no development database or model provider.
+
+The gated `worker/test/task-budget-admission-db.test.ts`, under
+`TASK_BUDGET_ADMISSION_TEST_URL` against `task_budget_admission_test`, checks the
+real start CAS, concurrent overshoot, fresh-step/START parking and reconciliation.
+It uses promise barriers and its own throwaway PostgreSQL, never a dev service.

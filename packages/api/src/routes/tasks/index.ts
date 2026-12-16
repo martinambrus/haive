@@ -165,9 +165,15 @@ import {
   sumTaskProviderBreakdown,
   TASK_REPOSITORY_COLUMNS,
 } from './_helpers.js';
-import { resolveCostDisplay, loadTaskBudgetUsage } from '@haive/shared/stats-server';
+import {
+  resolveCostDisplay,
+  loadTaskBudgetUsage,
+  taskBudgetIsLive,
+  TASK_BUDGET_TERMINAL_STATUSES,
+} from '@haive/shared/stats-server';
 import { evaluateTaskBudget, taskBudgetPatchSchema } from '@haive/shared';
 import { taskBudgetSnapshot } from '../../lib/task-budget.js';
+import { TaskBudgetExceededError } from '../../lib/task-budget-exceeded.js';
 import { fileRoutes } from './files.js';
 import { resetRowsForRerun, retryTaskAtStep, stepRoutes } from './steps.js';
 import {
@@ -511,7 +517,7 @@ taskRoutes.get('/', async (c) => {
             currentRound: t.currentRound,
             steps,
             queuedInvocationStepRowIds: queuedInvocationStepIds,
-            paused: t.pausedAt !== null || globalPause,
+            paused: t.pausedAt !== null || !!t.budgetParkedAt || globalPause,
             nowMs: now,
           }),
       allowanceReplenishedAt: t.allowanceReplenishedAt
@@ -1282,7 +1288,9 @@ taskRoutes.get('/:id', async (c) => {
       ...budgetUsage,
       totalTokens: Number.isFinite(budgetUsage.totalTokens) ? budgetUsage.totalTokens : null,
       ...evaluateTaskBudget(budgetLimits, budgetUsage),
-      parkedAt: task.budgetParkedAt ?? null,
+      parkedAt: ['completed', 'cancelled', 'failed'].includes(task.status)
+        ? null
+        : (task.budgetParkedAt ?? null),
     };
   } catch (err) {
     logger.warn(
@@ -1386,7 +1394,7 @@ taskRoutes.get('/:id', async (c) => {
           currentRound: task.currentRound,
           steps: stepRows,
           queuedInvocationStepRowIds: await findQueuedInvocationStepIds(db, [id]),
-          paused: task.pausedAt !== null || globalPause,
+          paused: task.pausedAt !== null || !!task.budgetParkedAt || globalPause,
           nowMs: Date.now(),
         }),
     // Same helper the listing uses, over the already-ordered rows above, so the header
@@ -1816,12 +1824,40 @@ taskRoutes.post('/:id/action', async (c) => {
       return c.json({ ok: true, pausedAt: pausedAt.toISOString() });
     }
     case 'resume': {
-      if (!task.pausedAt) return c.json({ ok: true, pausedAt: null });
+      if (!task.pausedAt && (!task.budgetParkedAt || !taskBudgetIsLive(task)))
+        return c.json({ ok: true, pausedAt: null });
       assertExecutionContractUsable(task.executionContract);
       const resumed = await db.transaction(async (tx) => {
         await assertTaskRootMergeIdle(tx, id);
+        // An UPDATE takes the same row ownership as manual Resume, without taking
+        // any invocation/step locks. Recompute from the returned current limits;
+        // a refusal rolls the clear and its event back with the manual pause.
+        const [budgetTask] = taskBudgetIsLive(task)
+          ? await tx
+              .update(schema.tasks)
+              .set({ budgetParkedAt: null, updatedAt: new Date() })
+              .where(
+                and(
+                  eq(schema.tasks.id, id),
+                  isNotNull(schema.tasks.budgetParkedAt),
+                  notInArray(schema.tasks.status, [...TASK_BUDGET_TERMINAL_STATUSES]),
+                ),
+              )
+              .returning()
+          : [];
+        if (budgetTask && taskBudgetIsLive(budgetTask)) {
+          const limits = {
+            tokenLimit: budgetTask.budgetTokenLimit,
+            costLimitUsd: budgetTask.budgetCostLimitUsd,
+          };
+          const usage = await loadTaskBudgetUsage(tx, id);
+          const evaluated = evaluateTaskBudget(limits, usage);
+          if (evaluated.exceeded)
+            throw new TaskBudgetExceededError({ ...limits, ...usage, ...evaluated });
+          await appendTaskEvent(tx, id, null, 'task.budget_resumed', { version: 1, by: userId });
+        }
         // Only the resume that changes the row is recorded.
-        if (!(await clearTaskPause(tx, id))) return null;
+        if (!(await clearTaskPause(tx, id))) return budgetTask ? { audit: null } : null;
         // Judged after the clear so a pause placed since the route's read is the one refused.
         const pausedByAdmin = (await findAdminPausedTaskIds(tx, [id])).has(id);
         if (adminPauseLocks(pausedByAdmin, c.get('userRole'))) {

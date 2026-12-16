@@ -112,9 +112,11 @@ function fakeDb(opts: {
   summaryLands?: { stepId: string; round: number };
   /** A Retry or a Stop superseded the run between the job's read and its start. */
   supersededBeforeStart?: boolean;
+  /** Budget latch refuses the first CAS, then Resume clears it before the task re-read. */
+  budgetRefusedBeforeStart?: boolean;
   finalized?: boolean;
   /** The task the job's one read of the run returns with it. */
-  task?: { status: string; deadAt: Date | null };
+  task?: { status: string; deadAt: Date | null; budgetParkedAt?: Date | null };
   /** Rows the provider-secrets read returns. */
   providerSecrets?: unknown[];
   /** The step row a task_steps update lands on; unset, the update finds no row. */
@@ -123,6 +125,8 @@ function fakeDb(opts: {
 }) {
   const writes: Write[] = [];
   let txSeq = 0;
+  let invocationReads = 0;
+  let budgetRefused = false;
   const handle = (tx: number | null): unknown => ({
     query: {
       cliInvocations: {
@@ -131,7 +135,7 @@ function fakeDb(opts: {
           endedAt: opts.finalized ? new Date() : null,
           ...ok,
           tokenUsage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
-          supersededAt: null,
+          supersededAt: ++invocationReads > 1 && opts.supersededBeforeStart ? new Date() : null,
           task: opts.task ?? { status: 'running', deadAt: null },
         }),
       },
@@ -144,8 +148,10 @@ function fakeDb(opts: {
           if ('errorHint' in set && opts.hintError) throw opts.hintError;
           writes.push({ tx, table: tableNameOf(table), set, where });
           const start = 'startedAt' in set && tableNameOf(table) === 'cli_invocations';
+          const budgetRefusal = start && opts.budgetRefusedBeforeStart && !budgetRefused;
+          if (budgetRefusal) budgetRefused = true;
           const landed = start
-            ? opts.supersededBeforeStart
+            ? opts.supersededBeforeStart || budgetRefusal
               ? []
               : [{ id: RUN }]
             : tableNameOf(table) === 'task_steps' && opts.stepOwned
@@ -789,4 +795,130 @@ describe('a codex run that fell back to codex exec', () => {
     const result = await handleCliExecJob(db, job);
     expect(result).toMatchObject({ exitCode: 0, rawOutput: ok.rawOutput });
   });
+});
+
+describe('budget admission on direct handler entry', () => {
+  it.each(['cli', 'subagent_native', 'subagent_sequential', 'agent_mining'] as const)(
+    'holds unstarted %s calls without a worker token',
+    async (kind) => {
+      const { db, writes } = fakeDb({
+        task: { status: 'running', deadAt: null, budgetParkedAt: new Date() },
+      });
+      await expect(handleCliExecJob(db, { ...base, kind })).rejects.toThrow();
+      expect(stubs.executeByKind).not.toHaveBeenCalled();
+      expect(runWrites(writes)).toEqual([]);
+      expect(miningWrites(writes)).toEqual([]);
+    },
+  );
+  it('holds a live summary without converting it into an outcome failure', async () => {
+    const { db, writes } = fakeDb({
+      task: { status: 'running', deadAt: null, budgetParkedAt: new Date() },
+    });
+    await expect(handleCliExecJob(db, recap)).rejects.toThrow();
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+    expect(runWrites(writes)).toEqual([]);
+  });
+  it.each([null, new Date()])(
+    'supersedes a failed task summary without spending (latch: %s)',
+    async (budgetParkedAt) => {
+      const { db, writes } = fakeDb({
+        task: { status: 'failed', deadAt: null, budgetParkedAt },
+        lockedRun: { id: RUN, supersededAt: null },
+      });
+      await handleCliExecJob(db, recap);
+      expect(stubs.executeByKind).not.toHaveBeenCalled();
+      expect(runWrites(writes)).toHaveLength(1);
+      expect(runWrites(writes)[0]!.set).toMatchObject({
+        exitCode: 137,
+        endedAt: expect.any(Date),
+        supersededAt: expect.any(Date),
+      });
+      expect(runWrites(writes).some((w) => 'startedAt' in w.set)).toBe(false);
+    },
+  );
+  it.each(['completed', 'cancelled'])('allows a late summary on a %s task', async (status) => {
+    stubs.executeByKind.mockResolvedValue(ok);
+    const { db, writes } = fakeDb({ task: { status, deadAt: null, budgetParkedAt: new Date() } });
+    await handleCliExecJob(db, recap);
+    expect(stubs.executeByKind).toHaveBeenCalledOnce();
+    expect(runWrites(writes).some((w) => w.set.exitCode === 0)).toBe(true);
+  });
+});
+
+it('a refused budget defer never starts or records an invocation failure', async () => {
+  vi.useFakeTimers();
+  try {
+    const { db, writes } = fakeDb({
+      task: { status: 'running', deadAt: null, budgetParkedAt: new Date() },
+    });
+    const moveToDelayed = vi.fn(async () => {
+      throw new Error('delay unavailable');
+    });
+    const pending = handleCliExecJob(db, base, undefined, {
+      job: { id: 'refused', moveToDelayed },
+      token: 'tok',
+    }).catch((error) => error);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await pending).toMatchObject({
+      name: 'TaskBudgetAdmissionError',
+      cause: expect.any(Error),
+    });
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+    expect(runWrites(writes)).toEqual([]);
+    expect(miningWrites(writes)).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ['linked', base],
+  ['summary', recap],
+] as const)(
+  'retries a live %s invocation when Resume clears the latch after a refused CAS',
+  async (_name, job) => {
+    const { db, writes } = fakeDb({ budgetRefusedBeforeStart: true });
+    const info = vi.spyOn(log, 'info');
+    try {
+      await expect(handleCliExecJob(db, job)).rejects.toMatchObject({
+        name: 'TaskBudgetAdmissionError',
+      });
+      expect(stubs.executeByKind).not.toHaveBeenCalled();
+      expect(runWrites(writes).some((w) => 'endedAt' in w.set || 'supersededAt' in w.set)).toBe(
+        false,
+      );
+      expect(
+        info.mock.calls.some((call) => call[1] === 'cli invocation superseded before it started'),
+      ).toBe(false);
+      stubs.executeByKind.mockResolvedValue(ok);
+      await handleCliExecJob(db, job);
+      expect(stubs.executeByKind).toHaveBeenCalledOnce();
+    } finally {
+      info.mockRestore();
+    }
+  },
+);
+
+it('logs a successful task budget defer with only task and invocation ids', async () => {
+  const { db } = fakeDb({
+    task: { status: 'running', deadAt: null, budgetParkedAt: new Date() },
+  });
+  const debug = vi.spyOn(log, 'debug');
+  const moveToDelayed = vi.fn(async () => {});
+  try {
+    await expect(
+      handleCliExecJob(db, base, undefined, {
+        job: { id: 'budget-defer', moveToDelayed },
+        token: 'tok',
+      }),
+    ).rejects.toMatchObject({ name: 'DelayedError' });
+    expect(moveToDelayed).toHaveBeenCalledOnce();
+    expect(debug).toHaveBeenCalledWith(
+      { taskId: base.taskId, invocationId: base.invocationId },
+      'task budget: deferred invocation',
+    );
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+  } finally {
+    debug.mockRestore();
+  }
 });

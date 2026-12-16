@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DelayedError } from 'bullmq';
+import { schema } from '@haive/database';
 import {
   CLI_EXEC_JOB_NAMES,
   CONFIG_KEYS,
@@ -11,6 +12,8 @@ import {
 let poolFull = false;
 /** How many agents the task already runs, as the per-task cap counts them. */
 let runningAgents = 0;
+let budgetHeld = false;
+let budgetUnreadable = false;
 const fakeRedis = {
   hset: async () => 1,
   hdel: async () => 1,
@@ -38,12 +41,23 @@ vi.mock('../../db.js', () => ({
   getDb: () => ({
     query: { cliInvocations: { findFirst: findInvocation } },
     select: () => ({
-      from: () => ({
-        where: () =>
-          Object.assign(Promise.resolve([{ n: runningAgents }]), {
-            limit: async () => [{ pausedAt: null }],
-          }),
-      }),
+      from: (table: unknown) => {
+        if (table === schema.cliInvocations && budgetUnreadable)
+          throw new Error('usage unavailable');
+        return {
+          where: () =>
+            Object.assign(Promise.resolve([{ n: runningAgents }]), {
+              limit: async () => [
+                {
+                  pausedAt: null,
+                  status: 'running',
+                  budgetParkedAt: budgetHeld ? new Date() : null,
+                  budgetTokenLimit: budgetUnreadable ? 10 : null,
+                },
+              ],
+            }),
+        };
+      },
     }),
   }),
 }));
@@ -86,6 +100,8 @@ beforeEach(async () => {
   moveToDelayed.mockResolvedValue(undefined);
   poolFull = false;
   runningAgents = 0;
+  budgetHeld = false;
+  budgetUnreadable = false;
   readsFail('', 'getBoolean', plain());
   await startCliExecWorker();
 });
@@ -187,6 +203,19 @@ describe('a defer the store refuses is retried before the job is let through', (
     expect(moveToDelayed).toHaveBeenCalledTimes(3);
     expect(findInvocation).not.toHaveBeenCalled();
   });
+
+  it.each(['latched', 'unreadable'])(
+    'fails retryably without entering the handler when a %s budget defer is refused for the whole window',
+    async (state) => {
+      budgetHeld = state === 'latched';
+      budgetUnreadable = state === 'unreadable';
+      moveToDelayed.mockRejectedValue(loading());
+      expect(await runFor(DEFER_RETRY_WINDOW_MS + 5_000)).toMatchObject({
+        name: 'TaskBudgetAdmissionError',
+      });
+      expect(findInvocation).not.toHaveBeenCalled();
+    },
+  );
 
   it('lets the job run once the store has refused the defer for the whole window', async () => {
     readsFail(CONFIG_KEYS.MAX_PARALLEL_AGENTS_PER_TASK, 'getNumber', cue());
