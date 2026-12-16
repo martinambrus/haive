@@ -144,7 +144,7 @@ describe('benchmark read routes through module loader', () => {
     expect(
       (
         await a.request(
-          `/m/benchmarks/runs?experimentId=${id}&cursor=${cursor('runs:' + id, [randomUUID()])}`,
+          `/m/benchmarks/runs?experimentId=${id}&cursor=${cursor('runs:' + id, ['0', 'slot-1'])}`,
         )
       ).status,
     ).toBe(200);

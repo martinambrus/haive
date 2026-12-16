@@ -67,6 +67,7 @@ export type RunRow = {
   keyHash: string;
   cohortHash: string;
   snapshot: ExperimentRow['policy']['cells'][number]['snapshot'];
+  dispatchedAt: string | null;
   outcome: RunResult['outcome'] | null;
   result: RunResult | null;
   createdAt: string;
@@ -121,8 +122,10 @@ export function parsePageQuery(
     hashSchema.parse(cursor.keys[1]);
     hashSchema.parse(cursor.keys[2]);
   } else if (scope.startsWith('runs:')) {
-    if (cursor.keys.length !== 1) throw new Error('Invalid cursor keys');
-    uuid(cursor.keys[0]!);
+    if (cursor.keys.length !== 2 || !/^(?:0|[1-9][0-9]*)$/.test(cursor.keys[0]!))
+      throw new Error('Invalid cursor keys');
+    z.number().int().nonnegative().safe().parse(Number(cursor.keys[0]));
+    idSchema.parse(cursor.keys[1]);
   } else throw new Error('Invalid cursor scope');
   return { ...q, after: cursor.keys };
 }
@@ -197,6 +200,38 @@ export class BenchmarkStore {
         throw error;
       }) as Promise<RunRow>;
   }
+  /** Stamp before sending. Repeated recovery marks retain the first dispatch time. */
+  async markRunDispatched(id: string): Promise<RunRow> {
+    uuid(id);
+    return this.sql.begin(async (tx) => {
+      const run = mapped<RunRow>(
+        await tx`SELECT * FROM benchmark_runs WHERE id = ${id} FOR UPDATE`,
+      )[0];
+      if (!run) throw new BenchmarkStoreError('run_missing');
+      if (run.outcome !== null) throw new BenchmarkStoreError('run_already_finalized');
+      if (run.dispatchedAt !== null) return run;
+      return mapped<RunRow>(
+        await tx`UPDATE benchmark_runs SET dispatched_at = clock_timestamp() WHERE id = ${id} RETURNING *`,
+      )[0]!;
+    }) as Promise<RunRow>;
+  }
+  async getRunBySlot(experimentId: string, slotId: string): Promise<RunRow | null> {
+    uuid(experimentId);
+    idSchema.parse(slotId);
+    return (
+      mapped<RunRow>(
+        await this
+          .sql`SELECT * FROM benchmark_runs WHERE experiment_id = ${experimentId} AND slot_id = ${slotId}`,
+      )[0] ?? null
+    );
+  }
+  async listUnfinalizedRuns(experimentId: string): Promise<RunRow[]> {
+    uuid(experimentId);
+    return mapped<RunRow>(
+      await this
+        .sql`SELECT * FROM benchmark_runs WHERE experiment_id = ${experimentId} AND outcome IS NULL ORDER BY run_index, slot_id`,
+    );
+  }
   async finalizeRun(id: string, value: unknown): Promise<RunRow> {
     uuid(id);
     assertSafeData(value);
@@ -269,15 +304,15 @@ export class BenchmarkStore {
     uuid(experimentId);
     const scope = `runs:${experimentId}`;
     const q = parsePageQuery(query, scope);
-    if (q.after && q.after.length !== 1) throw new Error('Invalid cursor keys');
-    const after = q.after ? uuid(q.after[0]!) : null;
-    const rows = after
+    const keys = q.after;
+    const rows = keys
       ? await this
-          .sql`SELECT * FROM benchmark_runs WHERE experiment_id = ${experimentId} AND id > ${after} ORDER BY id LIMIT ${q.limit + 1}`
+          .sql`SELECT * FROM benchmark_runs WHERE experiment_id = ${experimentId} AND (run_index,slot_id) > (${Number(keys[0])},${keys[1]!}) ORDER BY run_index,slot_id LIMIT ${q.limit + 1}`
       : await this
-          .sql`SELECT * FROM benchmark_runs WHERE experiment_id = ${experimentId} ORDER BY id LIMIT ${q.limit + 1}`;
-    return page(mapped<RunRow>(rows), q, scope, (r) => [r.id]);
+          .sql`SELECT * FROM benchmark_runs WHERE experiment_id = ${experimentId} ORDER BY run_index,slot_id LIMIT ${q.limit + 1}`;
+    return page(mapped<RunRow>(rows), q, scope, (r) => [String(r.runIndex), r.slotId]);
   }
+
   async listGrades(runId: string, query: PageQuery): Promise<Page<GradeRow>> {
     uuid(runId);
     const scope = `grades:${runId}`;

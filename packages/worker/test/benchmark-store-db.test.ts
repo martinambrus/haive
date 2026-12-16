@@ -354,6 +354,82 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
     await expect(store.listPacks({ limit: 101 })).rejects.toThrow();
     await expect(store.listPacks({ limit: 1, cursor: 'bad' })).rejects.toThrow();
   });
+  it('recovers slots and distinguishes never dispatched from dispatched without a result', async () => {
+    const exp = await store.createExperiment({
+      packId: pack.manifest.packId,
+      inputHash: pack.manifest.inputHash,
+      keyHash: pack.manifest.keyHash,
+      cohort: {},
+      policy,
+    });
+    const run = await store.reserveRun(exp.id, 'slot-1');
+    expect(await store.getRunBySlot(exp.id, 'absent')).toBeNull();
+    expect(await store.getRunBySlot(exp.id, 'slot-1')).toMatchObject({
+      id: run.id,
+      dispatchedAt: null,
+    });
+    expect(await store.listUnfinalizedRuns(exp.id)).toMatchObject([
+      { id: run.id, dispatchedAt: null },
+    ]);
+    const marks = await Promise.all([
+      store.markRunDispatched(run.id),
+      store.markRunDispatched(run.id),
+    ]);
+    expect(marks[0]!.dispatchedAt).toEqual(expect.any(String));
+    expect(marks[1]!.dispatchedAt).toBe(marks[0]!.dispatchedAt);
+    expect(await store.listUnfinalizedRuns(exp.id)).toMatchObject([
+      { id: run.id, dispatchedAt: marks[0]!.dispatchedAt },
+    ]);
+    await store.finalizeRun(run.id, {
+      outcome: 'unknown',
+      exclusions: ['transport_unknown'],
+      startedAt: null,
+      endedAt: new Date().toISOString(),
+      durationMs: null,
+      servedModel: null,
+      effortDecision: null,
+      usage: null,
+      cost: null,
+      tools: null,
+      touchedTests: [],
+      artifactRef: null,
+      preApplyHash: null,
+      postApplyHash: null,
+    });
+    expect(await store.listUnfinalizedRuns(exp.id)).toEqual([]);
+    await expect(store.markRunDispatched(run.id)).rejects.toMatchObject({
+      code: 'run_already_finalized',
+    });
+    await expect(store.markRunDispatched(randomUUID())).rejects.toMatchObject({
+      code: 'run_missing',
+    });
+    expect((await store.getRun(run.id))!.dispatchedAt).toBe(marks[0]!.dispatchedAt);
+  });
+  it('pages runs and lists pending runs in run-index/slot order', async () => {
+    const slots = [
+      { id: 'later', runIndex: 2 },
+      { id: 'b', runIndex: 0 },
+      { id: 'a', runIndex: 0 },
+    ].map((s) => ({ ...s, cellId: 'cell', phase: 'pilot' }));
+    const exp = await store.createExperiment({
+      packId: pack.manifest.packId,
+      inputHash: pack.manifest.inputHash,
+      keyHash: pack.manifest.keyHash,
+      cohort: {},
+      policy: { ...policy, slots, limits: { ...policy.limits, maxCalls: 3 } },
+    });
+    for (const slot of slots) await store.reserveRun(exp.id, slot.id);
+    const first = await store.listRuns(exp.id, { limit: 1 });
+    const second = await store.listRuns(exp.id, { limit: 1, cursor: first.nextCursor! });
+    const third = await store.listRuns(exp.id, { limit: 1, cursor: second.nextCursor! });
+    expect([first, second, third].map((p) => p.items[0]!.slotId)).toEqual(['a', 'b', 'later']);
+    expect(third.nextCursor).toBeNull();
+    expect((await store.listUnfinalizedRuns(exp.id)).map((r) => r.slotId)).toEqual([
+      'a',
+      'b',
+      'later',
+    ]);
+  });
   it('refuses grades on unfinished runs and invalid lifecycle transitions', async () => {
     const run = (await store.listRuns(experimentId, { limit: 10 })).items.find(
       (r) => r.outcome === null,

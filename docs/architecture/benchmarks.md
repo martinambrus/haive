@@ -33,7 +33,11 @@ vocabulary; `minimal` is excluded by the current catalog and `ultra` is supporte
 keys exist. Key corrections insert pack versions and append grades without another run.
 
 The `BenchmarkStore` server export provides insertPack, createExperiment, reserveRun,
-finalizeRun, appendGrade and finishExperiment plus bounded reads. Callers must check
+finalizeRun, appendGrade and finishExperiment plus bounded reads. Recovery uses
+getRunBySlot and listUnfinalizedRuns; run lists sort by `(run_index, slot_id)`.
+markRunDispatched stamps `dispatched_at` once before sending and refuses a finalized run.
+A null stamp means reserved but never sent; a stamp without a result requires conservative
+recovery. Store lifecycle refusals carry a stable `BenchmarkStoreError.code`. Callers must check
 module active/ready before starting work. They must publish bounded artifacts before
 inserting opaque `artifact:` references; S1 does not publish artifacts or resolve paths.
 Secret-looking data is refused before SQL writes. JSONB uses postgres's explicit JSON

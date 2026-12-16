@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS benchmark_runs (
   result jsonb,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   ended_at timestamptz,
+  dispatched_at timestamptz,
   UNIQUE (experiment_id, slot_id),
   UNIQUE (id, pack_id, input_hash),
   FOREIGN KEY (experiment_id, pack_id, input_hash, key_hash, cohort_hash)
@@ -90,6 +91,10 @@ BEGIN
 END $$;
 CREATE OR REPLACE FUNCTION benchmark_run_transition() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  IF OLD.outcome IS NULL AND OLD.dispatched_at IS NULL AND NEW.dispatched_at IS NOT NULL AND
+    (to_jsonb(OLD) - 'dispatched_at') IS NOT DISTINCT FROM (to_jsonb(NEW) - 'dispatched_at') THEN
+    RETURN NEW;
+  END IF;
   IF OLD.outcome IS NOT NULL OR NEW.outcome IS NULL OR
     (to_jsonb(OLD) - ARRAY['outcome','result','ended_at']) IS DISTINCT FROM (to_jsonb(NEW) - ARRAY['outcome','result','ended_at']) THEN
     RAISE EXCEPTION 'invalid benchmark run transition';
