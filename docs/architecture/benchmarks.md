@@ -156,7 +156,7 @@ real S2 captures; S5 supplies actual graders and proves semantic 100/0/intermedi
 controls. Vitest checks structure, authored coverage-vector consistency and declared
 expectations only. Real PHP red/green behavior is established by the manual runner:
 `node modules/benchmarks/test/fixtures/php-controls.mjs --vendor "$PARCEL_VENDOR" --report "$PARCEL_REPORT"`.
-Last recorded run: 16/16 suite expectations matched, plus the partial repair stayed
-red (four boundary failures); this does not establish model-output grades.
+Last recorded run: 18/18 suite expectations matched, plus the partial repair stayed
+red (four boundary failures). The ideal A supplies executable equality/durable-read/restart evidence, and all seven ideals ground their declared coverage; this does not establish model-output grades.
 The standalone PHP control helper takes preinstalled,
 hashed dependency bytes and uses only its owned, bounded, offline throwaway container.

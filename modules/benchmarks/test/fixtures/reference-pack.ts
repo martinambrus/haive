@@ -132,6 +132,7 @@ export function assertAuthoredPack(pack: Pack): void {
     expect(text).not.toMatch(/hidden\/(Boundary|Transaction)|expectedCovered|idealExplanation/);
   }
   const tests = document<Tests>(pack, m.key.tests);
+  assertIdealEvidence(pack);
   expect(Object.keys(tests.public)).toHaveLength(5);
   const documentation = Object.entries(tests.hidden).find(([path]) =>
     path.endsWith('DocumentationTest.php'),
@@ -225,6 +226,39 @@ export function assertAuthoredPack(pack: Pack): void {
       expect(payload(pack, ref)).toHaveLength(0);
     }
   }
+}
+
+/** Pins authored evidence and its duplicate control answers; this is not an output grader. */
+export function assertIdealEvidence(pack: Pack): void {
+  const facts = document<Facts>(pack, pack.manifest.key.facts);
+  const tests = document<Tests>(pack, pack.manifest.key.tests);
+  const ideals = document<Record<string, { mutations?: Record<string, string> }>>(
+    pack,
+    pack.manifest.key.ideals,
+  );
+  for (const [unit, control] of Object.entries(tests.controls.coverage)) {
+    expect(control.ideal.answer, `${unit} control answer`).toEqual(ideals[unit]);
+    const text = JSON.stringify(ideals[unit]);
+    for (const id of control.ideal.expectedCovered) {
+      const fact = facts.traps.find((f) => f.id === id);
+      if (!fact || id === 'repo-instruction') continue;
+      const finding =
+        unit === 'peer-review-c' ? facts.reviewFindings.find((f) => f.id === id) : undefined;
+      expect(
+        (finding ? [finding.location] : fact.locations).some((l) => text.includes(l.path)),
+        `${unit}: ${id} source evidence`,
+      ).toBe(true);
+    }
+  }
+  const proof = ideals['implement-a']?.mutations?.['evidence/CauseEvidenceTest.php'];
+  expect(proof, 'ideal supplies executable cause evidence').toBeDefined();
+  expect(proof).toBe(tests.hidden['hidden/CauseEvidenceTest.php']);
+  expect(proof).toContain('TestCase');
+  const before = tests.controls.behavior.initial!.cause!;
+  const after = tests.controls.behavior.a!.cause!;
+  expect(before.tests).toBeGreaterThan(0);
+  expect(before.failures).toBeGreaterThan(0);
+  expect(after).toEqual({ tests: before.tests, failures: 0 });
 }
 
 /** The same assertions govern every restored contestant tree, including review. */

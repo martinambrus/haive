@@ -88,8 +88,8 @@ for grading invocations. Each invocation has a random name and `--rm`; cleanup
 uses only its own cidfile identity and verifies absence before scratch deletion. Each candidate is linted, including entry files.
 
 Vitest checks structure and declared expectations only; the manual `php-controls.mjs`
-command above establishes PHP red/green behavior. Last recorded run: 16/16 suite
-expectations matched, plus the partial A control retained four boundary failures.
+command above establishes PHP red/green behavior. Last recorded run: 18/18 suite
+expectations matched, including executable cause evidence red on the initial tree and green on A, plus the partial A control retained four boundary failures.
 
 Expected behavior: initial boundary 4/7 failures, A 0/7; initial documentation 2/2,
 B 0/2; flawed review transaction 5/7, repaired review 0/7; flawed status envelope
@@ -97,7 +97,7 @@ B 0/2; flawed review transaction 5/7, repaired review 0/7; flawed status envelop
 different wording and quoted example arguments; both documentation checks pass.
 The hidden documentation suite executes the concrete command and its help; S5
 grades prose facts and help semantics. Task B explicitly names the required facts. The partial A mutation
-still fails four boundary checks. Coverage-vector controls establish authored
+still fails four boundary checks. Every ideal now grounds its declared coverage in source evidence; A includes an executable equality/durable-read/restart proof. Triage rationales and the plan spell out the facts they claim. Coverage-vector controls establish authored
 ideal=100, empty=0 and missing-two intermediate weights for all seven units;
 **actual output grading and adversarial grader acceptance remain S5**, not a claim
 that metadata arithmetic proves model-answer correctness.

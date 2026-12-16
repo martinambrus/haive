@@ -162,6 +162,7 @@ try {
   const suiteFiles = {
     public: 'tests',
     boundary: '/grading/hidden/BoundaryTest.php',
+    cause: '/grading/hidden/CauseEvidenceTest.php',
     documentation: '/grading/hidden/DocumentationTest.php',
     transaction: '/grading/hidden/TransactionTest.php',
     envelope: '/grading/hidden/BoundaryTest.php',

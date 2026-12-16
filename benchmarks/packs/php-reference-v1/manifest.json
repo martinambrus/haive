@@ -491,19 +491,19 @@
       "sha256": "7da87ea3518d34f05983aba1a262ade4a82065dd6011fb6a47f4ecb128e7b39a"
     },
     "ideals": {
-      "bytes": 10406,
-      "sha256": "4787efafce687ee6bde1987c5188f08a0840d917124d8fba4b8cb4f43abafc83"
+      "bytes": 19323,
+      "sha256": "298c0546c595a0ec3a4a2970a80668d8cd83064447d2771270860881cf5fd26a"
     },
     "rubric": {
       "bytes": 1261,
-      "sha256": "6f81658af66eb6400624e9a6fa6796906983721118a946c4f5dd03c872b880de"
+      "sha256": "64f9cebf1b006702c6fabed561ab4bef0b5dc926b2af96a1e6526f2bb4a08981"
     },
     "tests": {
-      "bytes": 41760,
-      "sha256": "0b75e51a7dc6fddf6bcc2435d874fb4abe62f8fe86a1ca3f06fdbda47d486d28"
+      "bytes": 52385,
+      "sha256": "89ee09fbd60c8a7cf30d98e4204534d23d4cd3110181bda0d0f5afaf6fd0c025"
     }
   },
-  "keyHash": "f8df949edbe29f13f4900b149e1adfffc5e0f65c131a065c1e6c009e16684cc7",
+  "keyHash": "f95344fbd2610ae423b127af2473fb3e2840e24c72ff61b6aad93d1b9757d53e",
   "packId": "php-reference-v1",
   "provenance": "public-authored",
   "repository": {
