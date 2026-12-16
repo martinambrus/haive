@@ -1,3 +1,4 @@
+import { safeErrorMessage } from '@haive/shared/logger';
 import { parseExecutionContract } from '@haive/shared/modularity';
 import { markdownReportPage } from './_markdown-report.js';
 import { z } from 'zod';
@@ -164,7 +165,9 @@ import {
   sumTaskProviderBreakdown,
   TASK_REPOSITORY_COLUMNS,
 } from './_helpers.js';
-import { resolveCostDisplay } from '@haive/shared/stats-server';
+import { resolveCostDisplay, loadTaskBudgetUsage } from '@haive/shared/stats-server';
+import { evaluateTaskBudget, taskBudgetPatchSchema } from '@haive/shared';
+import { taskBudgetSnapshot } from '../../lib/task-budget.js';
 import { fileRoutes } from './files.js';
 import { resetRowsForRerun, retryTaskAtStep, stepRoutes } from './steps.js';
 import {
@@ -779,6 +782,7 @@ taskRoutes.post('/', requireNewWorkAllowed, async (c) => {
       .values({
         userId,
         type: body.type,
+        ...taskBudgetSnapshot(userId, body.budget),
         title: body.title,
         description: body.description ?? null,
         repositoryId: body.repositoryId ?? null,
@@ -1266,6 +1270,26 @@ taskRoutes.get('/:id', async (c) => {
   );
   const active = await findActiveCliInvocation(db, id);
   const providerBreakdown = await sumTaskProviderBreakdown(db, id);
+  const budgetLimits = {
+    tokenLimit: task.budgetTokenLimit ?? null,
+    costLimitUsd: task.budgetCostLimitUsd ?? null,
+  };
+  let budget = null;
+  try {
+    const budgetUsage = await loadTaskBudgetUsage(db, id);
+    budget = {
+      ...budgetLimits,
+      ...budgetUsage,
+      totalTokens: Number.isFinite(budgetUsage.totalTokens) ? budgetUsage.totalTokens : null,
+      ...evaluateTaskBudget(budgetLimits, budgetUsage),
+      parkedAt: task.budgetParkedAt ?? null,
+    };
+  } catch (err) {
+    logger.warn(
+      { err, taskId: id, error: safeErrorMessage(err) },
+      'task budget unavailable (non-fatal)',
+    );
+  }
   // Costs are stored in USD (what every vendor bills); this is the rate the UI formats
   // them at, dated on the task so a finished task keeps reporting the same figure.
   const displayCurrencyRaw = await configService.get(CONFIG_KEYS.COST_DISPLAY_CURRENCY);
@@ -1412,6 +1436,7 @@ taskRoutes.get('/:id', async (c) => {
     steps,
     upcomingCliSteps,
     providerBreakdown,
+    budget,
     loggedCallCount: callCounts.logged,
     runningCallCount: callCounts.running,
     finishedRunsRevision: await loadFinishedRunsRevision(db, id),
@@ -1420,6 +1445,39 @@ taskRoutes.get('/:id', async (c) => {
     childTasks,
     globalPause,
   });
+});
+
+taskRoutes.patch('/:id/budget', async (c) => {
+  const patch = taskBudgetPatchSchema.parse(await c.req.json());
+  const db = getDb();
+  const where = and(
+    eq(schema.tasks.id, c.req.param('id')),
+    eq(schema.tasks.userId, c.get('userId')),
+  );
+  const current = await db.query.tasks.findFirst({
+    where,
+    columns: { budgetTokenLimit: true, budgetCostLimitUsd: true },
+  });
+  if (!current) throw new HttpError(404, 'Task not found');
+  // A literal set (no spreads) so the revive-write ratchet can see that no status is written; an
+  // omitted dimension keeps its current value. Two concurrent edits by the owner may race (last
+  // write wins per row), which a single-owner settings edit tolerates.
+  const rows = await db
+    .update(schema.tasks)
+    .set({
+      budgetTokenLimit:
+        patch.tokenLimit === undefined ? current.budgetTokenLimit : patch.tokenLimit,
+      budgetCostLimitUsd:
+        patch.costLimitUsd === undefined ? current.budgetCostLimitUsd : patch.costLimitUsd,
+      updatedAt: new Date(),
+    })
+    .where(where)
+    .returning({
+      tokenLimit: schema.tasks.budgetTokenLimit,
+      costLimitUsd: schema.tasks.budgetCostLimitUsd,
+    });
+  if (!rows[0]) throw new HttpError(404, 'Task not found');
+  return c.json(rows[0]);
 });
 
 taskRoutes.patch('/:id', async (c) => {

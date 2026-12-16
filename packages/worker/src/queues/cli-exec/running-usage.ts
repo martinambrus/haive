@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import type { CliTokenUsage } from '@haive/shared';
 import { log } from './_shared.js';
@@ -25,7 +25,11 @@ export function makeUsageSnapshotPersister(
         await db
           .update(schema.cliInvocations)
           .set({ tokenUsage: usage })
-          .where(eq(schema.cliInvocations.id, invocationId));
+          // Completion writes final usage and endedAt together. A throttled write
+          // already in flight must not replace that authoritative result.
+          .where(
+            and(eq(schema.cliInvocations.id, invocationId), isNull(schema.cliInvocations.endedAt)),
+          );
       } catch (err) {
         log.warn({ err, invocationId }, 'running token-usage snapshot persist failed');
       } finally {

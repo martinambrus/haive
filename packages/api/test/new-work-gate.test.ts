@@ -1,3 +1,8 @@
+// The INSERT snapshot SQL is exercised with a real store in task-budget-db.test.ts.
+vi.mock('../src/lib/task-budget.js', () => ({
+  taskBudgetSnapshot: () => ({ budgetTokenLimit: null, budgetCostLimitUsd: null }),
+}));
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const USER = vi.hoisted(() => '00000000-0000-4000-8000-0000000000a1');

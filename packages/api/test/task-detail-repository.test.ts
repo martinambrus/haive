@@ -26,6 +26,18 @@ vi.mock('@haive/shared', async (importOriginal) => {
 vi.mock('@haive/shared/stats-server', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared/stats-server')>()),
   resolveCostDisplay: async () => ({ currency: 'USD', rate: 1 }),
+  loadTaskBudgetUsage: async () => ({
+    totalTokens: 50,
+    realCostUsd: '0.1',
+    notionalCostUsd: '0.2',
+    costUsd: '0.3',
+    usageMissing: 1,
+    unpriced: 2,
+    outputUnknownCount: 0,
+    unknownProviderCount: 0,
+    inFlightCount: 1,
+    partial: true,
+  }),
 }));
 vi.mock('../src/routes/tasks/_helpers.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/routes/tasks/_helpers.js')>()),
@@ -140,6 +152,35 @@ async function repositoryOf(): Promise<unknown> {
 }
 
 describe('GET /tasks/:id repository', () => {
+  it('returns a read-only budget DTO with exact bands and coverage', async () => {
+    const f = setup({ writable: true });
+    await f.db
+      .update(schema.tasks)
+      .set({ budgetTokenLimit: 100, budgetCostLimitUsd: '0.3000' })
+      .where(eq(schema.tasks.id, TASK));
+    const res = await app.request(`/${TASK}`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { budget: unknown };
+    expect(body.budget).toEqual({
+      tokenLimit: 100,
+      costLimitUsd: '0.3000',
+      totalTokens: 50,
+      realCostUsd: '0.1',
+      notionalCostUsd: '0.2',
+      costUsd: '0.3',
+      tokenBand: 50,
+      costBand: 100,
+      exceeded: true,
+      partial: true,
+      usageMissing: 1,
+      unpriced: 2,
+      outputUnknownCount: 0,
+      unknownProviderCount: 0,
+      inFlightCount: 1,
+      parkedAt: null,
+    });
+    expect(f.rows(schema.tasks)[0]!.status).toBe('running');
+  });
   it('returns suite measurements only for this owned task and test slots', async () => {
     const f = setup({ writable: true });
     for (const [slot, taskId] of [

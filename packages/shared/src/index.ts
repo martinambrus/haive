@@ -29,3 +29,5 @@ export {
   TASK_SETTLEMENT_TIMEOUT_MS,
   type TaskFence,
 } from './task-fence.js';
+
+export * from './task-budget.js';

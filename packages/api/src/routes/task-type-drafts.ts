@@ -1,3 +1,4 @@
+import { taskBudgetSnapshot } from '../lib/task-budget.js';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { and, asc, desc, eq } from 'drizzle-orm';
@@ -95,6 +96,7 @@ taskTypeDraftRoutes.post('/', async (c) => {
       .insert(schema.tasks)
       .values({
         userId,
+        ...taskBudgetSnapshot(userId),
         type: 'type_draft',
         title: 'Draft a task type',
         description: body.message,

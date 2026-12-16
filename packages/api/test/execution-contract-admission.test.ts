@@ -1,3 +1,8 @@
+// The INSERT snapshot SQL is exercised with a real store in task-budget-db.test.ts.
+vi.mock('../src/lib/task-budget.js', () => ({
+  taskBudgetSnapshot: () => ({ budgetTokenLimit: null, budgetCostLimitUsd: null }),
+}));
+
 import { z } from 'zod';
 import { moduleManifestSchema } from '@haive/shared/modularity';
 import { registerModuleExecutionPredicates } from '../src/modules/execution-predicates.js';

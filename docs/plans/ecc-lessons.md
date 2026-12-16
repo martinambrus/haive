@@ -620,12 +620,15 @@ binary attributes, effective secret-path policy and scratch-index cleanup.
 
 ### P2. Spend and routing
 
-1. **Task budget (F7).** Add a per-task budget on tokens and on cost, counting real plus notional
-   cost, because subscription runs are notional. It has 50/75/90% alerts on the task page and a
-   park, not a kill, at 100%: the task waits in a resumable state with a banner, like the existing
-   capacity parks. The default is off; a per-user default and a per-task override live in settings.
-   Design questions for the PR: which spend counts (sub-agents, refuters, summaries), and how a
-   park at 100% interacts with step ownership (`worker-restarts.md`).
+1. **Task budget (F7).** Default-off per-task token and real-plus-notional USD limits, with
+   per-user defaults snapshotted at creation and a per-task override. Reaching 100% will **park**
+   the task in a resumable state (owner decision, 2026-12-16); admitted calls finish.
+   Three PRs: **P2.1a implemented 2026-12-16**, storage, all-task-invocation accounting and owner API
+   only; **P2.1b pending**, enforcement and recovery integrated with step ownership
+   (`worker-restarts.md`); **P2.1c pending**, settings, overrides and 50/75/90% task-page alerts.
+   P2.1a blocks, parks and warns nowhere. Its accounting includes sub-agents, fan-out mining,
+   refuters, summaries, superseded attempts and retries. Unknown usage or prices stay partial.
+   See [Task budget](../architecture/model-pricing.md#task-budget).
 2. **Triage-derived model defaults (F8).** The `00-triage` result picks a default model and effort
    per step from a table, and the user's per-step choice still overrides it. Gated on
    `harness-cadence-by-model.md` P0's measurement for which seats tolerate a cheaper model; without
@@ -685,8 +688,7 @@ binary attributes, effective secret-path policy and scratch-index cleanup.
 
 P0b design is settled above: default protection, a Haive-owned settings file, and PR3 consent.
 
-1. P2.1: does reaching 100% of the budget park the task (recommended) or warn only?
-2. P3.3: where spec-miner records live, if built.
+1. P3.3: where spec-miner records live, if built.
 
 ## Critical files
 
