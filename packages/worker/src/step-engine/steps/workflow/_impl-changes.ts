@@ -161,7 +161,7 @@ const MAX_DIFF_BUFFER_BYTES = 64 * 1024 * 1024;
  * Falls back to HEAD when the base branch is unknown or gone, and to null when even HEAD
  * does not resolve. Every failure ends in fewer notes, never wrong ones.
  */
-async function resolveDiffBase(
+export async function resolveDiffBase(
   worktreePath: string,
   baseBranch: string | null,
   timeout?: number,
@@ -270,18 +270,23 @@ export async function readChangedPaths(
     propagateResourceErrors?: boolean;
     gitCwd?: string;
     ignoreSubmodules?: 'none';
+    /** A caller sharing one frozen fork point across inventories; null means unavailable. */
+    resolvedBase?: string | null;
   } = {},
 ): Promise<string[] | null> {
   const gitCwd = options.gitCwd ?? worktreePath;
-  const base = await resolveDiffBase(
-    worktreePath,
-    baseBranch,
-    options.timeoutMs,
-    options.forkPointOnly,
-    options.signal,
-    options.propagateResourceErrors,
-    options.gitCwd,
-  );
+  const base =
+    options.resolvedBase === undefined
+      ? await resolveDiffBase(
+          worktreePath,
+          baseBranch,
+          options.timeoutMs,
+          options.forkPointOnly,
+          options.signal,
+          options.propagateResourceErrors,
+          options.gitCwd,
+        )
+      : options.resolvedBase;
   if (!base) return null;
   try {
     const { stdout } = await gitExec(

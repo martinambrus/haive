@@ -1,3 +1,12 @@
+import {
+  previewStagedCredentials,
+  scanStagedCredentials,
+  stagedCredentialsRow,
+  stagedCredentialsWarning,
+  STAGED_SCAN_LIMITS,
+  type StagedCredentialScan,
+} from './_staged-credentials.js';
+import { gateAttentionRow, loadGateAttention, type GateAttention } from './_gate-attention.js';
 import { tamperRow, projectTamperHistory, type TamperHistory } from './_check-tamper.js';
 import { loadTamperHistory } from './_check-tamper-store.js';
 import {
@@ -29,6 +38,9 @@ import { assertDependencyCommitSafe } from './_dependency-policy.js';
 import type { FormSchema } from '@haive/shared';
 import type { CommitDiffArtifact } from '@haive/shared/commit-diff-artifact';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
+import { TaskCancelledError } from '../../step-definition.js';
+import { StepSupersededError } from '../../step-ownership.js';
+import { resolveDiffBase } from './_impl-changes.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
@@ -116,6 +128,12 @@ interface CommitGateDetect {
   outOfScopeInsightsOmitted?: number;
   /** Only when no gate 2 decided on the house rules. Optional because this payload is persisted. */
   houseRules?: GateHouseRules | null;
+  /** Optional for gates detected or parked before sensitive-path attention shipped. */
+  sensitivePaths?: GateAttention;
+  /** Optional for existing persisted detection and frozen gate forms. */
+  credentialScan?: StagedCredentialScan;
+  /** Shared frozen fork point; null discloses staged-only coverage, absent on older detects. */
+  credentialBase?: string | null;
   /** Nested repositories the commit would record as a gitlink with no registered url. Optional because this payload is persisted. */
   unregisteredGitlinks?: string[];
 }
@@ -129,6 +147,13 @@ interface CommitGateApply {
   commitSha: string | null;
   message: string;
   excludedRepositories?: string[];
+  /** Counts and fixed coverage reasons only: generic recap prompts may read this output. */
+  credentialScan?: {
+    candidates: number;
+    omitted: number;
+    files: number;
+    incomplete: StagedCredentialScan['incomplete'];
+  };
 }
 
 const COMMIT_CONTEXT_LIMIT = 24000;
@@ -290,7 +315,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
 
   async detect(ctx: StepContext): Promise<CommitGateDetect> {
     const prev = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
-    const worktreeOutput = prev?.output as { worktreePath?: string } | null;
+    const worktreeOutput = prev?.output as { worktreePath?: string; baseBranch?: string } | null;
     const workspacePath = worktreeOutput?.worktreePath ?? ctx.workspacePath;
     const gate2 = await loadPreviousStepOutput(ctx.db, ctx.taskId, '09-gate-2-verify-approval');
     const priorDecision = (gate2?.output as { decision?: unknown } | null)?.decision;
@@ -397,6 +422,13 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     let changedFileCount = 0;
     let diffArtifactTruncated = false;
     let messageContext: string | undefined;
+    let policy: SecretMaskPolicy | null = null;
+    try {
+      policy = (await taskSecretMaskPolicy(ctx.db, ctx.taskId)) ?? secretMaskPolicy({});
+    } catch (error) {
+      if (error instanceof TaskCancelledError || error instanceof StepSupersededError) throw error;
+      ctx.logger.warn('Could not read the repository secret-path policy.');
+    }
     if (dirtyFiles > 0) {
       try {
         const res = await buildCommitDiffArtifact(workspacePath, gitRun);
@@ -404,13 +436,46 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
         changedFileCount = res.changedFileCount;
         diffArtifactTruncated = res.truncated;
         try {
-          const policy = (await taskSecretMaskPolicy(ctx.db, ctx.taskId)) ?? secretMaskPolicy({});
-          messageContext = commitMessageContext(res.artifact, policy, excludedRepositories);
+          if (policy)
+            messageContext = commitMessageContext(res.artifact, policy, excludedRepositories);
         } catch (err) {
           ctx.logger.warn({ err }, 'failed to build safe commit message context');
         }
       } catch (err) {
         ctx.logger.warn({ err }, 'failed to build commit diff artifact');
+      }
+    }
+
+    const credentialDeadline = Date.now() + STAGED_SCAN_LIMITS.timeoutMs;
+    const credentialBase = await resolveDiffBase(
+      workspacePath,
+      worktreeOutput?.baseBranch ?? null,
+      STAGED_SCAN_LIMITS.timeoutMs,
+      true,
+      ctx.signal,
+    );
+    if (ctx.signal?.aborted) ctx.throwIfCancelled();
+    let credentialScan: StagedCredentialScan | undefined;
+    if (dirtyFiles > 0) {
+      credentialScan = await previewStagedCredentials(workspacePath, excludedRepositories, {
+        signal: ctx.signal,
+        base: credentialBase,
+        deadline: credentialDeadline,
+      });
+    } else {
+      // No add is needed for a clean tree. Read committed task changes directly from the index.
+      const head = credentialBase
+        ? await gitRun(workspacePath, ['rev-parse', '--verify', 'HEAD'], undefined, {
+            timeout: Math.max(1, credentialDeadline - Date.now()),
+            signal: ctx.signal,
+          })
+        : null;
+      if (!credentialBase || head?.code !== 0 || head.stdout.trim() !== credentialBase) {
+        credentialScan = await scanStagedCredentials(workspacePath, {
+          signal: ctx.signal,
+          base: credentialBase,
+          deadline: credentialDeadline,
+        });
       }
     }
 
@@ -425,6 +490,12 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       changedFileCount,
       diffArtifactTruncated,
       commitMessageContext: messageContext,
+      credentialScan,
+      credentialBase,
+      sensitivePaths: await loadGateAttention(ctx, worktreeOutput ?? null, {
+        policy,
+        resolvedBase: credentialBase ?? (worktreeOutput?.baseBranch ? null : 'HEAD'),
+      }),
       ...(tamperHistory ? { tamperHistory } : {}),
       fixTestRecords: hadGate2Decision
         ? []
@@ -513,6 +584,8 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     const statusRows = [
       ...verificationFreshnessRows(detected.verificationFreshness),
       houseRulesRow(detected.houseRules),
+      gateAttentionRow(detected.sensitivePaths),
+      stagedCredentialsRow(detected.credentialScan),
       similarRow,
       fixTestEditsRow(displayTestRecords.get(detected) ?? []),
       tamperRow(detected.tamperHistory),
@@ -698,6 +771,11 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     if (add.code !== 0) {
       throw new Error(`git add failed: ${add.stderr || add.stdout}`);
     }
+    const credentialScan = await scanStagedCredentials(workspace, {
+      signal: ctx.signal,
+      base: args.detected.credentialBase,
+    });
+    ctx.throwIfCancelled();
     const userEnv = await resolveGitEnv(ctx.db, { userId: ctx.userId, taskId: ctx.taskId });
     const commitEnv = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
     if (!(await gitCommitStaged(workspace, message, commitEnv))) {
@@ -713,6 +791,18 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     const commitSha = sha.code === 0 ? sha.stdout.trim() : null;
     ctx.logger.info({ commitSha, message }, 'workflow commit finalised');
     const notes = await persistCommitOutcome(ctx, workspace, commitSha, gitGaveNoAnswer(sha));
+    const credentialWarning = stagedCredentialsWarning(credentialScan);
+    if (credentialWarning) {
+      try {
+        await warnStep(ctx, [credentialWarning]);
+      } catch (error) {
+        if (error instanceof TaskCancelledError || error instanceof StepSupersededError)
+          throw error;
+        ctx.logger.warn(
+          'Could not save staged-credential locations; scan counts and coverage remain in step output.',
+        );
+      }
+    }
     if (gitGaveNoAnswer(sha)) {
       notes.unshift(
         "The commit landed, but git gave no answer when its id was read, so this task's recorded commit id is not updated.",
@@ -722,6 +812,12 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     return {
       ...summary,
       committed: true,
+      credentialScan: {
+        candidates: credentialScan.hits.length + credentialScan.omitted,
+        omitted: credentialScan.omitted,
+        files: credentialScan.files,
+        incomplete: credentialScan.incomplete,
+      },
       commitSha,
       message,
       ...(excludedRepositories.length ? { excludedRepositories } : {}),

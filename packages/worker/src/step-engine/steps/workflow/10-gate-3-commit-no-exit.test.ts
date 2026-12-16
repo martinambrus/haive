@@ -41,6 +41,9 @@ function mkCtx(
   storedRow: Record<string, unknown> = { repositoryId: null, changedPaths: [] },
 ): { ctx: StepContext; rec: Recorded } {
   let warningMessage: string | null = null;
+  // Detect's first read is setup. Keep post-commit diagnostics independent of
+  // the credential scan's intentional missing-base coverage warning.
+  let setupRead = false;
   const rec: Recorded = { taskWrites: [], stepWrites: [], warning: () => warningMessage };
   const chain: Record<string, unknown> = {};
   Object.assign(chain, {
@@ -48,7 +51,17 @@ function mkCtx(
     innerJoin: () => chain,
     where: () => chain,
     orderBy: () => chain,
-    limit: () => Promise.resolve([]),
+    limit: () => {
+      if (setupRead) return Promise.resolve([]);
+      setupRead = true;
+      return Promise.resolve([
+        {
+          stepId: '01-worktree-setup',
+          status: 'done',
+          output: { worktreePath: workspacePath, baseBranch: 'main' },
+        },
+      ]);
+    },
     then: (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) =>
       Promise.resolve([]).then(resolve, reject),
   });

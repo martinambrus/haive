@@ -1,3 +1,7 @@
+vi.mock('./_gate-attention.js', async (original) => ({
+  ...(await original<typeof import('./_gate-attention.js')>()),
+  loadGateAttention: vi.fn(async () => undefined),
+}));
 vi.mock('./_fix-attempts.js', async (original) => ({
   ...(await original<typeof import('./_fix-attempts.js')>()),
   loadAttempts: async () => [],
@@ -31,6 +35,7 @@ const m = vi.hoisted(() => ({
   loadUnactedInsights: vi.fn(),
   loadGateHouseRules: vi.fn(),
   changeFingerprint: vi.fn(),
+  readChangedFiles: vi.fn(),
 }));
 
 vi.mock('../onboarding/_helpers.js', async (importOriginal) => ({
@@ -77,9 +82,11 @@ vi.mock('./_gate-house-rules.js', async (importOriginal) => ({
 vi.mock('../../../orchestrator/house-rules-dispatch.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../orchestrator/house-rules-dispatch.js')>()),
   changeFingerprint: m.changeFingerprint,
+  readChangedFiles: m.readChangedFiles,
 }));
 
 import { INSIGHTS_AT_GATE } from './_gate-insights.js';
+import { loadGateAttention } from './_gate-attention.js';
 import { recurrenceTag } from './09-gate-2-verify-approval.js';
 import { recurrenceKey } from './_review-findings.js';
 import { gate2VerifyApprovalStep } from './09-gate-2-verify-approval.js';
@@ -141,6 +148,19 @@ describe('gate-2 status summary', () => {
   };
   const rows = (detected: never) => form(detected).statusSummary ?? [];
   const row = (detected: never, label: string) => rows(detected).find((r) => r.label === label);
+
+  it('shows sensitive-path attention without changing approval and accepts legacy absence', () => {
+    const attention = {
+      groups: [{ category: 'CI workflows', files: ['.github/workflows/ci.yml'] }],
+      omitted: 0,
+      incomplete: false,
+    };
+    const detected = baseDetect({ sensitivePaths: attention });
+    expect(row(detected, 'Sensitive paths')?.body).toContain('.github/workflows/ci.yml');
+    expect(rows(detected).filter((r) => r.label === 'Sensitive paths')).toHaveLength(1);
+    expect(decisionDefault(detected)).toBe('approve');
+    expect(row(baseDetect({}), 'Sensitive paths')).toBeUndefined();
+  });
 
   const failSmoke = (httpStatus: number | null) => ({
     ran: true,
@@ -1803,6 +1823,48 @@ describe('gate-2 verification results read from 08', () => {
     m.loadUnactedInsights.mockReset().mockResolvedValue({ insights: [], omitted: 0 });
     m.loadGateHouseRules.mockReset().mockResolvedValue(null);
     m.changeFingerprint.mockReset().mockResolvedValue(null);
+  });
+
+  it('detects and renders sensitive paths through the real attention loader', async () => {
+    const actual =
+      await vi.importActual<typeof import('./_gate-attention.js')>('./_gate-attention.js');
+    vi.mocked(loadGateAttention).mockImplementationOnce(actual.loadGateAttention);
+    m.readChangedFiles.mockResolvedValue(['.github/workflows/ci.yml', 'db/migrations/1.sql']);
+    m.loadPreviousStepOutput.mockImplementation(
+      async (_db: unknown, _task: unknown, id: StepSelector) =>
+        selectorId(id) === '01-worktree-setup'
+          ? { output: { worktreePath: '/task', baseBranch: 'main' } }
+          : selectorId(id) === '08-phase-5-verify'
+            ? {
+                output: {
+                  test: passedRun,
+                  lint: passedRun,
+                  typecheck: passedRun,
+                  passed: true,
+                  runtimeSmoke: null,
+                },
+              }
+            : null,
+    );
+    const context = {
+      taskId: 'task-1',
+      workspacePath: '/task',
+      repoPath: '/task',
+      round: 0,
+      db: { query: { tasks: { findFirst: async () => ({ repositoryId: null }) } } },
+      logger: { info: vi.fn(), warn: vi.fn() },
+    } as never;
+    const detected = await gate2VerifyApprovalStep.detect!(context);
+    expect(detected.sensitivePaths?.groups).toEqual([
+      { category: 'CI workflows', files: ['.github/workflows/ci.yml'] },
+      { category: 'Database migrations', files: ['db/migrations/1.sql'] },
+    ]);
+    expect(m.readChangedFiles).toHaveBeenCalledWith('/task', 'main');
+    const row = gate2VerifyApprovalStep.form!(context, detected)!.statusSummary?.find(
+      (r) => r.label === 'Sensitive paths',
+    );
+    expect(row?.body).toContain('.github/workflows/ci.yml');
+    expect(row?.statusLabel).toBe('ATTENTION');
   });
 
   it.each(['done', 'skipped audit', 'reset review', 'no row'])(

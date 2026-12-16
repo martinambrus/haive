@@ -6,6 +6,7 @@ import { recordGate2Tree } from './_verification-stamps.js';
 import { schema } from '@haive/database';
 import gateFixture from '../../../../test/fixtures/insight-gate-base.json' with { type: 'json' };
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdtemp, mkdir, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,6 +17,10 @@ import { loadFixTestRecords } from './_fix-test-store.js';
 import { readFileNoFollow } from '@haive/shared/fs-safe';
 import { changeFingerprint } from '../../../orchestrator/house-rules-dispatch.js';
 import { gate3CommitStep } from './10-gate-3-commit.js';
+import * as credentialScans from './_staged-credentials.js';
+import * as stepWarnings from '../../../project-state/branch-revert.js';
+import { TaskCancelledError } from '../../step-definition.js';
+import { StepSupersededError } from '../../step-ownership.js';
 import type { StepContext } from '../../step-definition.js';
 import { UNTRUSTED_OPEN, UNTRUSTED_CLOSE } from '../_untrusted-repo.js';
 
@@ -84,6 +89,8 @@ function mkCtx(workspacePath: string, results: unknown[][] = []): StepContext {
     logger,
   } as unknown as StepContext;
 }
+
+const knownCleanBase = (worktreePath: string) => [{ output: { worktreePath, baseBranch: 'main' } }];
 
 const dirs: string[] = [];
 async function tmp(prefix: string): Promise<string> {
@@ -606,7 +613,9 @@ describe('10-gate-3-commit out-of-scope insights', () => {
 
   it('lists them when no gate 2 decided on them (quick_bugfix has none)', async () => {
     const repo = await seedRepo();
-    const detected = await gate3CommitStep.detect!(mkCtx(repo, [[], [], [], [], [noted], []]));
+    const detected = await gate3CommitStep.detect!(
+      mkCtx(repo, [knownCleanBase(repo), [], [], [], [noted], []]),
+    );
     expect(detected.outOfScopeInsights?.map((i) => i.title)).toEqual(['Cache lookup']);
     const rows = gate3CommitStep.form!({} as never, detected)!.statusSummary ?? [];
     expect(rows).toHaveLength(1);
@@ -640,7 +649,12 @@ describe('10-gate-3-commit similar sites', () => {
   it('lists them when no gate 2 decided on them (quick_bugfix has none)', async () => {
     const repo = await seedRepo();
     const detected = await gate3CommitStep.detect!(
-      mkCtx(repo, [[], [], [], [{ round: 0, output: { summary: 's', similarSites: [site] } }]]),
+      mkCtx(repo, [
+        knownCleanBase(repo),
+        [],
+        [],
+        [{ round: 0, output: { summary: 's', similarSites: [site] } }],
+      ]),
     );
     expect(detected.similarSites).toEqual([{ ...site, source: 'implementation round 0' }]);
     const rows = gate3CommitStep.form!({} as never, detected)!.statusSummary ?? [];
@@ -654,7 +668,7 @@ describe('10-gate-3-commit similar sites', () => {
     const repo = await seedRepo();
     const detected = await gate3CommitStep.detect!(
       mkCtx(repo, [
-        [],
+        knownCleanBase(repo),
         [{ detectOutput: null, output: { decision: 'approve' }, iterations: [] }],
         [],
         [{ round: 0, output: { summary: 's', similarSites: [site] } }],
@@ -718,8 +732,8 @@ describe('10-gate-3-commit house rules', () => {
   const site = { path: 'src/other.ts', lines: '3-5', reason: 'same null check' };
   // In the order detect asks: 01-worktree-setup, 09-gate-2, the DAG issues, 07's rounds, the
   // insight outputs, the DAG issues' reviewer verdicts, 08e's rows, and then 07b's output and the validator invocation it names.
-  const withoutGate2 = (rows07b: unknown[], invocation: unknown[]) => [
-    [],
+  const withoutGate2 = (rows07b: unknown[], invocation: unknown[], repo?: string) => [
+    repo ? knownCleanBase(repo) : [],
     [],
     [],
     [{ round: 0, output: { summary: 's', similarSites: [site] } }],
@@ -735,7 +749,7 @@ describe('10-gate-3-commit house rules', () => {
   it('lists them first when no gate 2 decided on them (quick_bugfix has none)', async () => {
     const repo = await seedRepo();
     const detected = await gate3CommitStep.detect!(
-      mkCtx(repo, withoutGate2([output07b()], [{ houseRules: stamp }])),
+      mkCtx(repo, withoutGate2([output07b()], [{ houseRules: stamp }], repo)),
     );
     expect(detected.houseRules?.entries.map((e) => e.title)).toEqual(['No inline SVGs']);
     expect(labels(detected)).toEqual([
@@ -844,7 +858,7 @@ describe('10-gate-3-commit house rules', () => {
     const repo = await seedRepo();
     const detected = await gate3CommitStep.detect!(
       mkCtx(repo, [
-        [],
+        knownCleanBase(repo),
         [{ detectOutput: null, output: { decision: 'approve' }, iterations: [] }],
         [output07b()],
         [{ houseRules: stamp }],
@@ -1141,4 +1155,301 @@ it('C2: detects a manual tree edit after the durable gate-2 decision through the
       expect.objectContaining({ label: 'Tree since gate 2', statusLabel: 'STALE SINCE DECISION' }),
     ]),
   );
+});
+
+describe('gate-3 staged credential attention', () => {
+  it.each([false, true])(
+    'reports only task credentials after the base advances (merged from base: %s)',
+    async (mergeBase) => {
+      const repo = await seedRepo();
+      const fork = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+      await git(repo, ['branch', 'task']);
+      const baseValue = randomBytes(24).toString('hex');
+      await writeFile(path.join(repo, 'base-secret.ts'), `password = "${baseValue}"\n`);
+      await git(repo, ['add', '-A']);
+      await git(repo, ['commit', '-qm', 'advance base']);
+      const advancedBase = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+      await git(repo, ['checkout', '-q', 'task']);
+      const taskValue = randomBytes(24).toString('hex');
+      await writeFile(path.join(repo, 'task-secret.ts'), `password = "${taskValue}"\n`);
+      await git(repo, ['add', '-A']);
+      await git(repo, ['commit', '-qm', 'task issue']);
+      if (mergeBase) await git(repo, ['merge', '-q', '--no-edit', 'main']);
+      const ctx = mkCtx(repo, [[{ output: { worktreePath: repo, baseBranch: 'main' } }]]);
+      const detected = await gate3CommitStep.detect!(ctx);
+      expect(detected.dirtyFiles).toBe(0);
+      expect(detected.credentialBase).toBe(mergeBase ? advancedBase : fork);
+      expect(detected.credentialScan?.incomplete).toEqual([]);
+      expect(detected.credentialScan?.hits).toEqual([
+        { file: 'task-secret.ts', line: 1, kind: 'credential assignment' },
+      ]);
+      const form = gate3CommitStep.form!(ctx, detected)!;
+      expect(form.statusSummary?.find((row) => row.label === 'Staged credentials')?.body).toContain(
+        'task-secret.ts',
+      );
+      for (const value of [baseValue, taskValue]) {
+        expect(JSON.stringify(detected)).not.toContain(value);
+        expect(JSON.stringify(form)).not.toContain(value);
+      }
+    },
+  );
+
+  it('keeps the incomplete row and apply warning when setup supplied no task base', async () => {
+    const repo = await seedRepo();
+    await writeFile(path.join(repo, 'pending.ts'), 'safe\n');
+    const ctx = mkCtx(repo);
+    const detected = await gate3CommitStep.detect!(ctx);
+    expect(detected.credentialBase).toBeNull();
+    expect(detected.credentialScan?.incomplete).toEqual(['task base unavailable']);
+    expect(
+      gate3CommitStep.form!(ctx, detected)!.statusSummary?.find(
+        (row) => row.label === 'Staged credentials',
+      ),
+    ).toMatchObject({ statusLabel: 'INCOMPLETE' });
+    const warning = vi.spyOn(stepWarnings, 'warnStep').mockResolvedValue();
+    try {
+      const out = await gate3CommitStep.apply(ctx, {
+        detected,
+        formValues: { commit: true, commitMessage: 'test: commit with no task base' },
+        iteration: 0,
+        previousIterations: [],
+      });
+      expect(out.committed).toBe(true);
+      expect(out.credentialScan?.incomplete).toEqual(['task base unavailable']);
+      expect(warning.mock.calls.flatMap(([, notes]) => notes)).toContainEqual(
+        expect.stringContaining('Staged credentials: INCOMPLETE.'),
+      );
+      expect(warning.mock.calls.flatMap(([, notes]) => notes)).toContainEqual(
+        expect.stringContaining(
+          'Only staged added lines were scanned; committed task changes may be missing.',
+        ),
+      );
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it('scans a committed DAG secret with a clean index using the inventory fork point', async () => {
+    const repo = await seedRepo();
+    await git(repo, ['branch', 'task-base']);
+    const value = randomBytes(24).toString('hex');
+    await writeFile(path.join(repo, 'committed.ts'), `password = "${value}"\n`);
+    await git(repo, ['add', '-A']);
+    await git(repo, ['commit', '-qm', 'task issue']);
+    const ctx = mkCtx(repo, [[{ output: { worktreePath: repo, baseBranch: 'task-base' } }]]);
+    const detected = await gate3CommitStep.detect!(ctx);
+    expect(detected.dirtyFiles).toBe(0);
+    expect(detected.credentialScan?.hits).toEqual([
+      { file: 'committed.ts', line: 1, kind: 'credential assignment' },
+    ]);
+    expect(JSON.stringify(detected)).not.toContain(value);
+    expect(
+      gate3CommitStep.form!(ctx, detected)!.statusSummary?.find(
+        (r) => r.label === 'Staged credentials',
+      )?.body,
+    ).toContain('committed.ts');
+    const pending = randomBytes(24).toString('hex');
+    await writeFile(path.join(repo, 'pending.ts'), `token = "${pending}"\n`);
+    const next = mkCtx(repo, [[{ output: { worktreePath: repo, baseBranch: 'task-base' } }]]);
+    const combined = await gate3CommitStep.detect!(next);
+    expect(combined.credentialScan?.hits.map((h) => h.file)).toEqual([
+      'committed.ts',
+      'pending.ts',
+    ]);
+    for (const secret of [value, pending]) {
+      expect(JSON.stringify(combined)).not.toContain(secret);
+      expect(JSON.stringify(gate3CommitStep.form!(next, combined))).not.toContain(secret);
+    }
+  });
+
+  it.each([false, true])(
+    'skips staging preview when clean with no task commits (known base: %s)',
+    async (knownBase) => {
+      const repo = await seedRepo();
+      await git(repo, ['branch', 'task-base']);
+      const spy = vi.spyOn(credentialScans, 'previewStagedCredentials');
+      try {
+        const ctx = mkCtx(
+          repo,
+          knownBase ? [[{ output: { worktreePath: repo, baseBranch: 'task-base' } }]] : [],
+        );
+        await gate3CommitStep.detect!(ctx);
+        expect(spy).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it('discloses a missing task base while still scanning staged additions', async () => {
+    const repo = await seedRepo();
+    const value = randomBytes(24).toString('hex');
+    await writeFile(path.join(repo, 'candidate.ts'), `password = "${value}"\n`);
+    const ctx = mkCtx(repo, [[{ output: { worktreePath: repo, baseBranch: 'gone-base' } }]]);
+    const detected = await gate3CommitStep.detect!(ctx);
+    expect(detected.credentialScan?.hits).toHaveLength(1);
+    const row = gate3CommitStep.form!(ctx, detected)!.statusSummary?.find(
+      (r) => r.label === 'Staged credentials',
+    );
+    expect(row?.body).toContain('only staged added lines');
+    expect(row?.statusLabel).toBe('INCOMPLETE');
+  });
+
+  it.each([new TaskCancelledError(), new StepSupersededError('step1')])(
+    'propagates control errors from the apply warning write',
+    async (error) => {
+      const repo = await seedRepo();
+      await writeFile(
+        path.join(repo, 'candidate.ts'),
+        `password = "${randomBytes(24).toString('hex')}"\n`,
+      );
+      const ctx = mkCtx(repo);
+      const detected = await gate3CommitStep.detect!(ctx);
+      const spy = vi.spyOn(stepWarnings, 'warnStep').mockImplementation(async (_ctx, notes) => {
+        if (notes.some((note) => note.startsWith('Staged credentials'))) throw error;
+      });
+      try {
+        await expect(
+          gate3CommitStep.apply(ctx, {
+            detected,
+            formValues: { commit: true, commitMessage: 'test: cancellation fence' },
+            iteration: 0,
+            previousIterations: [],
+          }),
+        ).rejects.toBe(error);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it('shows generated staged and prospective added secrets in the whole form without leaking them or blocking', async () => {
+    const repo = await seedRepo();
+    const old = randomBytes(24).toString('hex');
+    const value = randomBytes(24).toString('hex');
+    await writeFile(path.join(repo, 'a.txt'), `password = "${old}"\n`);
+    await git(repo, ['add', '-A']);
+    await git(repo, ['commit', '-qm', 'seed']);
+    await writeFile(path.join(repo, 'a.txt'), `password = "${value}"\n`);
+    await git(repo, ['add', '-A']);
+    const unstaged = randomBytes(24).toString('hex');
+    await writeFile(path.join(repo, 'new.ts'), `token = "${unstaged}"\n`);
+    const beforeIndex = await git(repo, ['write-tree']);
+    const ctx = mkCtx(repo);
+    const detected = await gate3CommitStep.detect!(ctx);
+    const form = gate3CommitStep.form!(ctx, detected)!;
+    const row = form.statusSummary?.find((r) => r.label === 'Staged credentials');
+    expect(row?.body).toContain('a.txt');
+    expect(row?.body).toContain('new.ts');
+    expect(row?.body).toContain('credential assignment');
+    expect(row?.body).toContain('1');
+    for (const secret of [old, value, unstaged]) expect(JSON.stringify(form)).not.toContain(secret);
+    for (const secret of [old, value, unstaged])
+      expect(JSON.stringify(detected)).not.toContain(secret);
+    expect(await git(repo, ['write-tree'])).toBe(beforeIndex);
+    expect(form.fields.find((f) => f.id === 'commit')).toMatchObject({ default: true });
+    const late = randomBytes(24).toString('hex');
+    await writeFile(path.join(repo, 'after-form.ts'), `password = "${late}"\n`);
+    // Existing frozen detection payloads can lack the new scan field; apply still scans.
+    delete detected.credentialScan;
+    const warning = vi.spyOn(stepWarnings, 'warnStep').mockResolvedValue();
+    let out;
+    try {
+      out = await gate3CommitStep.apply(ctx, {
+        detected,
+        formValues: { commit: true, commitMessage: 'test: commit candidates' },
+        iteration: 0,
+        previousIterations: [],
+      });
+      const savedWarnings = JSON.stringify(warning.mock.calls);
+      for (const secret of [old, value, unstaged, late])
+        expect(savedWarnings).not.toContain(secret);
+      expect(savedWarnings).toContain('after-form.ts');
+      expect(savedWarnings).not.toContain('`');
+      expect(savedWarnings).not.toContain('**');
+    } finally {
+      warning.mockRestore();
+    }
+    expect(out.committed).toBe(true);
+    expect(out.credentialScan?.candidates).toBe(3);
+    expect(JSON.stringify(out)).not.toContain('after-form.ts');
+    expect(JSON.stringify(out)).not.toContain(late);
+  });
+
+  it('shows binary scan incompleteness and sensitive paths even after gate 2 approved', async () => {
+    const repo = await seedRepo();
+    await mkdir(path.join(repo, '.github/workflows'), { recursive: true });
+    await writeFile(path.join(repo, '.github/workflows/ci.yml'), 'name: ci\n');
+    await writeFile(path.join(repo, 'binary.bin'), Buffer.from([0, 1, 2]));
+    const ctx = mkCtx(repo, [[], [{ output: { decision: 'approve' } }]]);
+    const detected = await gate3CommitStep.detect!(ctx);
+    const rows = gate3CommitStep.form!(ctx, detected)!.statusSummary ?? [];
+    expect(rows.find((r) => r.label === 'Staged credentials')?.statusLabel).toBe('INCOMPLETE');
+    expect(rows.filter((r) => r.label === 'Sensitive paths')).toHaveLength(1);
+    expect(rows.find((r) => r.label === 'Sensitive paths')?.body).toContain(
+      '.github/workflows/ci.yml',
+    );
+    const result = await gate3CommitStep.apply(ctx, {
+      detected,
+      formValues: { commit: true, commitMessage: 'test: binary remains committable' },
+      iteration: 0,
+      previousIterations: [],
+    });
+    expect(result.committed).toBe(true);
+    expect(result.credentialScan?.incomplete).toContain('binary');
+  });
+
+  it('scans the actual staged bytes and preserves flags in the preview', async () => {
+    const repo = await seedRepo();
+    const staged = randomBytes(24).toString('hex');
+    await writeFile(path.join(repo, 'a.txt'), `password = "${staged}"\n`);
+    await git(repo, ['add', '-A']);
+    await git(repo, ['update-index', '--assume-unchanged', 'a.txt']);
+    await writeFile(path.join(repo, 'a.txt'), 'safe working bytes\n');
+    const ctx = mkCtx(repo);
+    const detected = await gate3CommitStep.detect!(ctx);
+    expect(detected.credentialScan?.hits).toEqual([
+      { file: 'a.txt', line: 1, kind: 'credential assignment' },
+    ]);
+    expect(JSON.stringify(gate3CommitStep.form!(ctx, detected))).not.toContain(staged);
+    const result = await gate3CommitStep.apply(ctx, {
+      detected,
+      formValues: { commit: true, commitMessage: 'test: honor index flags' },
+      iteration: 0,
+      previousIterations: [],
+    });
+    expect(result.committed).toBe(true);
+    expect(result.credentialScan?.candidates).toBe(1);
+    expect(await git(repo, ['show', 'HEAD:a.txt'])).toContain(staged);
+  });
+});
+
+describe('gate-3 sensitive-path inventory', () => {
+  it('keeps deleted paths and a rename source in attention after the task commits its changes', async () => {
+    const repo = await seedRepo();
+    await mkdir(path.join(repo, '.github/workflows'), { recursive: true });
+    await writeFile(path.join(repo, '.github/workflows/old.yml'), 'name: ci\n');
+    await writeFile(path.join(repo, '.mcp.json'), '{}\n');
+    await git(repo, ['add', '-A']);
+    await git(repo, ['commit', '-qm', 'base']);
+    await git(repo, ['branch', 'task-base']);
+    await rename(path.join(repo, '.github/workflows/old.yml'), path.join(repo, 'moved.yml'));
+    await unlink(path.join(repo, '.mcp.json'));
+    await git(repo, ['add', '-A']);
+    const ctx = mkCtx(repo, [[{ output: { worktreePath: repo, baseBranch: 'task-base' } }]]);
+    const dirty = await gate3CommitStep.detect!(ctx);
+    let row = gate3CommitStep.form!(ctx, dirty)!.statusSummary?.find(
+      (r) => r.label === 'Sensitive paths',
+    );
+    expect(row?.body).toContain('.github/workflows/old.yml');
+    expect(row?.body).toContain('.mcp.json');
+    await git(repo, ['commit', '-qm', 'task edits']);
+    const cleanCtx = mkCtx(repo, [[{ output: { worktreePath: repo, baseBranch: 'task-base' } }]]);
+    const clean = await gate3CommitStep.detect!(cleanCtx);
+    row = gate3CommitStep.form!(cleanCtx, clean)!.statusSummary?.find(
+      (r) => r.label === 'Sensitive paths',
+    );
+    expect(row?.body).toContain('.github/workflows/old.yml');
+    expect(row?.body).toContain('.mcp.json');
+  });
 });

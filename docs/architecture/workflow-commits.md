@@ -247,3 +247,75 @@ Raw artifact reads are bounded to 128 MiB (including JSON escaping) and refuse l
 files. Existing repository files and Git contents are unchanged. The ordinary
 worktree/editor/archive endpoints still serve actual files; these are separate from
 the named diff artifacts. Existing artifact files are rechecked on serve, not backfilled.
+
+## Sensitive-path attention at the gates
+
+Gates 2 and 3 each show one fixed **Sensitive paths** status row for CI workflows,
+agent configuration/hooks/personas/skills, database migration directories and secret-pattern
+paths (`_gate-attention.ts`). This is informational: neither approval nor commit defaults change.
+Both reuse the House rules change reader (dirty/untracked plus the task fork point), so deleted
+files, rename sources and clean DAG commits count. Agent directories come from the CLI catalog;
+rules files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) at any depth count too. Secret paths use
+the effective commit-context masking policy: default deny globs and carve-outs, repository
+allow rules and deny extensions, even with masking off. Tracked paths count. A failed policy
+lookup keeps the defaults and marks the row INCOMPLETE.
+
+The row groups by category, reserves one named entry per matched category before filling its
+30 category/file slots, and counts omissions while naming the affected categories.
+Paths are capped at 500 Unicode code points with an explicit truncation marker, JSON-quoted in safely delimited inline
+code spans, then bounded again when rendering persisted data. A failed inventory shows INCOMPLETE,
+never a clean claim. These locations are display data only; no new evidence enters prompts.
+Bidirectional formatting controls (U+202A–U+202E, U+2066–U+2069) and Unicode line separators
+are visible escapes; truncation never splits a surrogate pair.
+Optional detect fields preserve older payloads; already parked form schemas stay frozen.
+
+## Staged credential attention
+
+Before gate 3 parks, `_staged-credentials.ts` scans added lines in a scratch index built from
+the real index plus `stageAllArgs` (the same operation apply will run). The scratch helper is
+shared with the gitlink check and preserves assume-unchanged and skip-worktree flags; it never
+writes the real index. Thus unstaged and untracked files that Commit will stage are included.
+The diff starts at the same frozen fork point passed to the Sensitive paths inventory
+(`resolveDiffBase` / `readChangedFiles`), so already-committed DAG issue changes count too.
+With a clean tree there is no scratch staging: committed task changes are read directly from
+the index, and a known base equal to HEAD skips the scan. An unavailable task base falls back
+to staged-only coverage and states that committed task changes may be missing, even on a clean tree.
+Apply scans the actual index against that frozen base again after staging and before committing;
+older detection without a base retains staged-only behavior. Only counts and fixed
+coverage reasons remain in apply output, since generic recap prompts can receive it. Detailed
+locations and incompleteness are saved as best-effort plain-text step warnings, matching the
+existing warning banner. Ordinary warning-write failures cannot block this informational scan;
+TaskCancelledError and StepSupersededError propagate, including through scan/preview catches.
+Scratch indexes and their companion locks are removed after success, Git failure and cancellation.
+
+The fixed **Staged credentials** status row names only file, new-side line and the existing
+scanner's pattern kind. It never keeps patch bytes, error text or any part/hash of a matched
+value. Only added lines count; removed lines and context are not nominated. The scanner already
+exports its pure text rules through `_credential-scan.ts`; onboarding behavior is unchanged.
+Git textconv and external diff drivers are disabled, renames are read as deletion plus addition,
+and literal pathspecs keep repository names from becoming options or patterns. Both diff reads
+pass `--text`. Git numstat may still report `-` under `-diff` / `binary` attributes, so those
+records receive a forced-text probe capped at 64 KiB (or the injected per-file limit if smaller).
+A NUL-containing or overflowing probe is disclosed as binary without spending text-file slots
+or the total patch-byte budget. A complete probe without NUL is scanned as text; zero added
+lines, including a deleted attribute-marked text file, are clean.
+Invalid UTF-8 in a path, hunk header or file marks that file unreadable and scanning continues
+with later files. Unreadable patches and exceeded limits produce INCOMPLETE with fixed reasons;
+timeouts say time limit and output overflow says byte limit (oversized for a per-file patch).
+A clean bounded scan adds no row and makes no exhaustive coverage claim.
+
+Limits (injectable for tests): 500 non-binary patch candidates, 512 KiB per text patch,
+8 MiB of patches total, 2 MiB per change inventory, 100 retained candidates, and 20 seconds
+for each scan including fork-point resolution and scratch preparation for the preview.
+Index-copy listings retain the gitlink helper's repository-sized 64 MiB budget instead of the
+change-inventory cap; staging commands retain Git's normal 64 MiB budget too. Only the scan's
+diff/numstat reads use its smaller output caps. Output overflow is disclosed as byte limit.
+Deletions and mode-only records
+with zero added lines spend no file slot. Limits and omitted hits are stated in the row.
+These are patch-byte limits, so a large single added line can be unavailable. Paths are capped
+at 500 Unicode code points and JSON-quoted inside CommonMark code spans whose delimiters are sized to
+the path. No new location or match data is included in agent prompts. New detect/output keys
+are optional: pre-deploy detection still applies, and already parked forms stay frozen. Edits
+made after the preview can therefore be reported only by the actual-index scan's counts and
+warnings; they never block or reopen the gate. There is no credential validity check and the
+shared scanner's placeholder exclusions and lexical blind spots still apply.

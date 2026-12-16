@@ -106,8 +106,12 @@ async function registeredPaths(
  * `git add` passes over what these two flags hide, and `ls-files -s` does not carry them, so without
  * this the scratch add stages an edit the real add would leave out.
  */
-async function copyIndexFlags(workspace: string, env: Record<string, string>): Promise<void> {
-  const tagged = await gitRun(workspace, ['ls-files', '-v', '-z'], undefined, LISTING);
+async function copyIndexFlags(
+  workspace: string,
+  env: Record<string, string>,
+  run = gitRun,
+): Promise<void> {
+  const tagged = await run(workspace, ['ls-files', '-v', '-z'], undefined, LISTING);
   expectOk('git ls-files', tagged);
   const assumed: string[] = [];
   const skipped: string[] = [];
@@ -123,7 +127,7 @@ async function copyIndexFlags(workspace: string, env: Record<string, string>): P
     ['--skip-worktree', skipped],
   ] as const) {
     if (names.length === 0) continue;
-    const marked = await gitRun(
+    const marked = await run(
       workspace,
       [...NO_SPLIT_INDEX, 'update-index', '-z', flag, '--stdin'],
       env,
@@ -243,28 +247,7 @@ async function computeUnregisteredGitlinks(
       const fill = await gitRun(workspace, [...NO_SPLIT_INDEX, 'read-tree', pinned.tree], env);
       expectOk('git read-tree', fill);
     } else {
-      const listing = await gitRun(workspace, ['ls-files', '-s', '-z'], undefined, LISTING);
-      expectOk('git ls-files', listing);
-      const fill = await gitRun(
-        workspace,
-        [...NO_SPLIT_INDEX, 'update-index', '--add', '-z', '--index-info'],
-        env,
-        { input: Buffer.from(listing.stdout, 'latin1') },
-      );
-      expectOk('git update-index', fill);
-      await copyIndexFlags(workspace, env);
-      const batches = scope
-        ? Array.from({ length: Math.ceil(scope.length / 128) }, (_, i) => [
-            'add',
-            '-A',
-            '--',
-            ...scope.slice(i * 128, (i + 1) * 128).map((p) => `:(top,literal)${p}`),
-          ])
-        : [stageAllArgs(excluded)];
-      for (const args of batches) {
-        const add = await gitRun(workspace, [...NO_SPLIT_INDEX, ...args], env);
-        expectOk('git add', add);
-      }
+      await populateStagedIndex(workspace, env, excluded, scope);
     }
     const added = (await newGitlinks(workspace, env, pinned?.head)).filter(inScope);
     if (added.length === 0) return [];
@@ -272,6 +255,56 @@ async function computeUnregisteredGitlinks(
     return added.filter((p) => !registered.has(p));
   } finally {
     await removeNoFollow(os.tmpdir(), name).catch(() => false);
+  }
+}
+
+/** Fill from the real index, including hidden-entry flags, then apply the real commit's add. */
+async function populateStagedIndex(
+  workspace: string,
+  env: Record<string, string>,
+  excluded: string[],
+  scope?: readonly string[],
+  run = gitRun,
+): Promise<void> {
+  const listing = await run(workspace, ['ls-files', '-s', '-z'], undefined, LISTING);
+  expectOk('git ls-files', listing);
+  const fill = await run(
+    workspace,
+    [...NO_SPLIT_INDEX, 'update-index', '--add', '-z', '--index-info'],
+    env,
+    { input: Buffer.from(listing.stdout, 'latin1') },
+  );
+  expectOk('git update-index', fill);
+  await copyIndexFlags(workspace, env, run);
+  const batches = scope
+    ? Array.from({ length: Math.ceil(scope.length / 128) }, (_, i) => [
+        'add',
+        '-A',
+        '--',
+        ...scope.slice(i * 128, (i + 1) * 128).map((p) => `:(top,literal)${p}`),
+      ])
+    : [stageAllArgs(excluded)];
+  for (const args of batches) {
+    const add = await run(workspace, [...NO_SPLIT_INDEX, ...args], env);
+    expectOk('git add', add);
+  }
+}
+
+/** Inspect what gate 3 will stage without writing the real index. The caller can bound every git read/write. */
+export async function withStagedIndex<T>(
+  workspace: string,
+  excluded: string[],
+  inspect: (env: Record<string, string>) => Promise<T>,
+  run = gitRun,
+): Promise<T> {
+  const name = `gate-3-preview-index-${randomUUID()}`;
+  const env = { GIT_INDEX_FILE: path.join(os.tmpdir(), name) };
+  try {
+    await populateStagedIndex(workspace, env, excluded, undefined, run);
+    return await inspect(env);
+  } finally {
+    await removeNoFollow(os.tmpdir(), name).catch(() => false);
+    await removeNoFollow(os.tmpdir(), `${name}.lock`).catch(() => false);
   }
 }
 

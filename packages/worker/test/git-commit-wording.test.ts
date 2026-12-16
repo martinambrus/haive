@@ -56,6 +56,7 @@ function context(repo: string): { ctx: StepContext; writes: unknown[] } {
     userId: 'u',
     taskId: 't',
     taskStepId: 's',
+    throwIfCancelled() {},
     logger: { info: vi.fn(), warn: vi.fn() },
     db: {
       select: () => chain,
