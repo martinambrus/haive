@@ -10,13 +10,18 @@ and previously generated personas (see [Agent rules](agent-rules.md)).
 `REVIEW_DIMENSIONS` (`packages/shared/src/review/dimensions.ts`) is the canonical set of 14 a
 change is scored against. Before it, the same names were hardcoded prose in five files across
 eleven sites, worded three ways (`Privacy/Compliance` / `Privacy / Compliance` / `Privacy`;
-`Internationalization` / `i18n`). The per-dimension `criteria` are lifted VERBATIM from 07b's
+`Internationalization` / `i18n`). The per-dimension `criteria` were originally lifted from 07b's
 Step 7 — the only copy that carried criteria rather than names — and stored as ALREADY-WRAPPED
 lines so `numberedDimensionBlock` only re-numbers and re-indents. That is what makes the
-full-set render byte-identical to the old literal, including the 3-space vs 4-space
-continuation indent for items 1-9 vs 10-14; `dimensions.test.ts` asserts the whole 32-line
-table against the original, because every install that has not touched the setting still
-renders it and a diff there is a prompt regression for everyone.
+full-set render preserve the original wrapping, including the 3-space vs 4-space
+continuation indent for items 1-9 vs 10-14; `dimensions.test.ts` pins the whole table, because
+every install that has not touched the setting still renders it. ECC P1.5 deliberately adds
+three criteria: Developer Experience checks that a comment's factual claim matches the code;
+Stability rejects error-to-empty-value fallbacks unless the spec asks for them; Maintainability
+checks that types encode relied-on invariants without hiding them behind casts or `any`, skipped
+for untyped code. The full-set pin includes these additions, with exclusion controls for each.
+Criteria feed 07b's prompt and the repository/task selection hints, not the onboarding agent
+templates, which name dimensions only; these additions require no template or manifest bump.
 
 NOT the same list as `QUALITY_DIMENSIONS` in `05-phase-0b5-spec-quality` (`goal_clarity` …
 `documentation_updates`), which scores the SPEC. Both have 14 entries and share nothing else.

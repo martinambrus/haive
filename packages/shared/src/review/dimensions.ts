@@ -3,7 +3,7 @@
  *  Before this module the same 14 names were hardcoded prose in five files and
  *  eleven sites, worded three different ways (`Privacy/Compliance` /
  *  `Privacy / Compliance` / `Privacy`; `Internationalization` / `i18n`). The
- *  per-dimension `criteria` below are lifted VERBATIM from the richest of those
+ *  per-dimension `criteria` below were originally lifted from the richest of those
  *  copies — 07b-phase-4-validate's Step 7 — because the other four sites carry
  *  names only.
  *
@@ -24,8 +24,7 @@ export interface ReviewDimension {
   label: string;
   /** The scoring criteria, as already-wrapped lines. Line 0 follows
    *  `<n>. <label> - ` and the rest are continuation lines that the renderer
-   *  indents; stored pre-wrapped so a full-set render reproduces the original
-   *  prompt byte for byte. */
+   *  indents; stored pre-wrapped to keep the prompt's line breaks stable. */
   criteria: readonly string[];
 }
 
@@ -44,7 +43,9 @@ export const REVIEW_DIMENSIONS: readonly ReviewDimension[] = [
     label: 'Maintainability',
     criteria: [
       'no hidden complexity that should be config; no new helper duplicating an',
-      'existing function; new code in the right file/module',
+      'existing function; new code in the right file/module;',
+      'in typed languages, types encode the invariants code relies on (no casts or `any`',
+      'hiding them); skip for untyped code',
     ],
   },
   {
@@ -71,7 +72,9 @@ export const REVIEW_DIMENSIONS: readonly ReviewDimension[] = [
       'dependency failures (DB, HTTP, file IO) caught and handled per spec; no empty',
       'catch blocks; any write/charge/external-effect that can run twice (retry, redelivery,',
       'double-submit) is guarded against double-writes (idempotency key, dedupe, upsert, or unique',
-      'constraint), whether or not the spec named it idempotent',
+      'constraint), whether or not the spec named it idempotent;',
+      'no fallback that turns an error into a valid-looking empty value (empty list, null,',
+      'default object) unless the spec asks for it',
     ],
   },
   {
@@ -111,7 +114,8 @@ export const REVIEW_DIMENSIONS: readonly ReviewDimension[] = [
     label: 'Developer Experience',
     criteria: [
       'matches existing structure and naming; comments only where',
-      'non-obvious; no "TODO: figure out later" left in code',
+      'non-obvious; no "TODO: figure out later" left in code;',
+      "a comment's factual claim matches the code it describes",
     ],
   },
   {

@@ -9,16 +9,15 @@ import {
   resolveReviewDimensions,
 } from './dimensions.js';
 
-// The exact Step 7 table 07b-phase-4-validate emitted before the dimension set
-// became selectable, pasted verbatim. Every install that has not touched the
-// setting still renders this, so a diff here is a prompt regression for
-// everyone — not a formatting nit.
-const ORIGINAL_STEP_7_TABLE = [
+// Pin 07b's full Step 7 table, including the deliberate ECC P1.5 criteria additions.
+const EXPECTED_STEP_7_TABLE = [
   '1. Security - spec-named inputs validated/escaped at entry; required permission/authz gates',
   '   present; no hardcoded secrets; parameterized queries; output escaped (e.g. check_plain()/',
   "   filter_xss() or your framework's escaping)",
   '2. Maintainability - no hidden complexity that should be config; no new helper duplicating an',
-  '   existing function; new code in the right file/module',
+  '   existing function; new code in the right file/module;',
+  '   in typed languages, types encode the invariants code relies on (no casts or `any`',
+  '   hiding them); skip for untyped code',
   '3. Testability - every spec-listed error branch is triggerable; functions not monolithic; no',
   '   hidden time/random/network dependencies (or isolated behind an injectable seam)',
   '4. Usability - user-facing strings exist and are correct; error messages user-friendly;',
@@ -27,7 +26,9 @@ const ORIGINAL_STEP_7_TABLE = [
   '5. Stability - dependency failures (DB, HTTP, file IO) caught and handled per spec; no empty',
   '   catch blocks; any write/charge/external-effect that can run twice (retry, redelivery,',
   '   double-submit) is guarded against double-writes (idempotency key, dedupe, upsert, or unique',
-  '   constraint), whether or not the spec named it idempotent',
+  '   constraint), whether or not the spec named it idempotent;',
+  '   no fallback that turns an error into a valid-looking empty value (empty list, null,',
+  '   default object) unless the spec asks for it',
   '6. Performance - no new N+1 queries; new WHERE/ORDER BY columns indexed per spec; no blocking',
   '   external HTTP on the request hot path',
   '7. Observability - failure paths log with context; no silent catches (log OR rethrow OR typed',
@@ -37,7 +38,8 @@ const ORIGINAL_STEP_7_TABLE = [
   '9. Data Integrity - atomic operations wrapped in transactions; cascading deletes honored;',
   '   server-side validation at every boundary; read-modify-write races identified',
   '10. Developer Experience - matches existing structure and naming; comments only where',
-  '    non-obvious; no "TODO: figure out later" left in code',
+  '    non-obvious; no "TODO: figure out later" left in code;',
+  "    a comment's factual claim matches the code it describes",
   '11. Accessibility - ARIA labels per spec; form fields labeled; keyboard navigation works; color',
   '    not the sole carrier of information',
   '12. Internationalization - cross-reference Step 6 findings',
@@ -49,8 +51,36 @@ const ORIGINAL_STEP_7_TABLE = [
 ];
 
 describe('numberedDimensionBlock', () => {
-  it('reproduces the original 14-dimension table byte for byte', () => {
-    expect(numberedDimensionBlock(REVIEW_DIMENSIONS)).toEqual(ORIGINAL_STEP_7_TABLE);
+  it('reproduces the pinned 14-dimension table byte for byte', () => {
+    expect(numberedDimensionBlock(REVIEW_DIMENSIONS)).toEqual(EXPECTED_STEP_7_TABLE);
+  });
+
+  const addedCriteria = [
+    {
+      id: 'developer-experience',
+      criterion: "a comment's factual claim matches the code it describes",
+    },
+    {
+      id: 'stability',
+      criterion:
+        'no fallback that turns an error into a valid-looking empty value (empty list, null, default object) unless the spec asks for it',
+    },
+    {
+      id: 'maintainability',
+      criterion:
+        'in typed languages, types encode the invariants code relies on (no casts or `any` hiding them); skip for untyped code',
+    },
+  ];
+
+  it.each(addedCriteria)('includes the $id criterion in the full set', ({ criterion }) => {
+    const text = numberedDimensionBlock(REVIEW_DIMENSIONS).join(' ').replace(/\s+/g, ' ');
+    expect(text).toContain(criterion);
+  });
+
+  it.each(addedCriteria)('omits the $id criterion when excluded', ({ id, criterion }) => {
+    const { enabled } = resolveReviewDimensions(ALL_REVIEW_DIMENSION_IDS.filter((d) => d !== id));
+    const text = numberedDimensionBlock(enabled).join(' ').replace(/\s+/g, ' ');
+    expect(text).not.toContain(criterion);
   });
 
   it('renumbers and re-indents when dimensions are dropped', () => {
