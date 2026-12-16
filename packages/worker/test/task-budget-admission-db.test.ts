@@ -9,11 +9,7 @@ import {
   type CliExecJobPayload,
   type WorkflowType,
 } from '@haive/shared';
-import {
-  TASK_BUDGET_RECONCILE_ATTEMPTS,
-  loadTaskBudgetUsage,
-  reconcileTaskBudget,
-} from '@haive/shared/stats-server';
+import { loadTaskBudgetUsage, reconcileTaskBudget } from '@haive/shared/stats-server';
 import { handleCliExecJob } from '../src/queues/cli-exec/handlers.js';
 import { processTaskJob } from '../src/queues/task-queue.js';
 import { stepRegistry } from '../src/step-engine/registry.js';
@@ -424,8 +420,69 @@ describe.skipIf(!url)('budget admission and reconciliation on PostgreSQL', () =>
     expect((await readTask(t.id))?.budgetParkedAt).toBeInstanceOf(Date);
   });
 
+  it.each([
+    [
+      { budgetTokenLimit: 10, budgetCostLimitUsd: null },
+      { budgetTokenLimit: 11, budgetCostLimitUsd: null },
+    ],
+    [
+      { budgetTokenLimit: null, budgetCostLimitUsd: '1' },
+      { budgetTokenLimit: null, budgetCostLimitUsd: '2' },
+    ],
+  ])('re-evaluates a limit raised after observing equality (%j)', async (limits, raised) => {
+    const t = await task(limits);
+    await paid(t.id);
+    const seam = Object.create(db) as Database;
+    const beforeSwap = vi.fn(async () => {
+      await db
+        .update(schema.tasks)
+        .set({
+          budgetTokenLimit: raised.budgetTokenLimit,
+          budgetCostLimitUsd: raised.budgetCostLimitUsd,
+        })
+        .where(eq(schema.tasks.id, t.id));
+    });
+    seam.transaction = (async (callback: Parameters<Database['transaction']>[0]) => {
+      // Usage was read with the old limits; commit the owner's raise before the latch UPDATE.
+      await beforeSwap();
+      return db.transaction(callback);
+    }) as Database['transaction'];
+    expect(await reconcileTaskBudget(seam, t.id)).toBe(false);
+    expect(beforeSwap).toHaveBeenCalledOnce();
+    expect((await readTask(t.id))?.budgetParkedAt).toBeNull();
+    expect(
+      (await db.query.taskEvents.findMany({ where: eq(schema.taskEvents.taskId, t.id) })).filter(
+        (e) => e.eventType === 'task.budget_parked',
+      ),
+    ).toEqual([]);
+  });
+
+  it('throws when repeated limit edits exhaust the admission re-read attempts', async () => {
+    const t = await task({ budgetTokenLimit: 10 });
+    await paid(t.id);
+    const seam = Object.create(db) as Database;
+    let swaps = 0;
+    seam.transaction = (async (callback: Parameters<Database['transaction']>[0]) => {
+      // Both limits are exceeded; every swap loses to a different current limit.
+      await db
+        .update(schema.tasks)
+        .set({ budgetTokenLimit: ++swaps % 2 ? 9 : 10 })
+        .where(eq(schema.tasks.id, t.id));
+      return db.transaction(callback);
+    }) as Database['transaction'];
+    await expect(reconcileTaskBudget(seam, t.id, null, undefined, 2)).rejects.toThrow(
+      'Task budget changed repeatedly during admission',
+    );
+    expect(swaps).toBe(2);
+    expect((await readTask(t.id))?.budgetParkedAt).toBeNull();
+    expect(
+      (await db.query.taskEvents.findMany({ where: eq(schema.taskEvents.taskId, t.id) })).filter(
+        (e) => e.eventType === 'task.budget_parked',
+      ),
+    ).toEqual([]);
+  });
+
   it('running usage can reach a token limit while coverage remains non-partial', async () => {
-    expect(TASK_BUDGET_RECONCILE_ATTEMPTS).toBe(3);
     const t = await task({ budgetTokenLimit: 6 });
     await invocation(t.id, { startedAt: new Date(), tokenUsage: ok.tokenUsage });
     expect(await loadTaskBudgetUsage(db, t.id)).toMatchObject({
