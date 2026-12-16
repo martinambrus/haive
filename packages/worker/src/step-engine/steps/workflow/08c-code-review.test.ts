@@ -1,5 +1,5 @@
 import { adaptPromptForCliCapabilities } from '../_retrieval-guidance.js';
-import { PRE_REPORT_GATE } from '../_pre-report-gate.js';
+import { preReportGate } from '../_pre-report-gate.js';
 vi.mock('./_check-tamper-store.js', () => ({ loadTamperHistory: vi.fn(async () => undefined) }));
 import { loadTamperHistory } from './_check-tamper-store.js';
 import { TAMPER_CLASSES } from './_check-tamper.js';
@@ -482,7 +482,7 @@ describe('test-quality-reviewer', () => {
   it('calibrates missing or weak tests to medium, reserves high for untested effects, and never uses critical', () => {
     const persona = lensesForLevel('enterprise').find((l) => l.id === id)!.persona;
     expect(persona).toContain(
-      'Severity: a missing or weak test is medium; never critical. One exception overrides the closing severity note: a changed behaviour with a data or user-visible effect that has no asserting test at all is high.',
+      'Severity: a missing or weak test is medium; never critical. One exception overrides the general severity note in this prompt: a changed behaviour with a data or user-visible effect that has no asserting test at all is high.',
     );
   });
 
@@ -3306,6 +3306,13 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
 });
 
 describe('pre-report gate: 08c', () => {
+  const PRE_REPORT_GATE = preReportGate({
+    severity:
+      'Defend the severity against the severity guidance above, including any lens-specific rule.',
+    outOfScope:
+      'Route an observation outside the change where the scope fence above says; for security, report every out-of-scope vulnerability as a finding with `in_scope: "no"`, never dropped.',
+  });
+
   it.each([
     'peer-reviewer',
     'security-code-reviewer',
@@ -3321,6 +3328,23 @@ describe('pre-report gate: 08c', () => {
       },
     } as never);
     const prompt = agents.find((agent) => agent.agentId === id)!.prompt;
+    // Inspect the persona before the reply contract, so the shared gate cannot satisfy this.
+    const persona = prompt.slice(0, prompt.indexOf('When finished emit ONE JSON object'));
+    expect(persona.replace(/\s+/g, ' ')).toContain(
+      'Report EVERY finding that passes the pre-report gate in full — never just counts.',
+    );
+    expect(prompt).toContain(
+      'Defend the severity against the severity guidance above, including any lens-specific rule.',
+    );
+    expect(prompt).toContain(
+      'Route an observation outside the change where the scope fence above says; for security, report every out-of-scope vulnerability as a finding with `in_scope: "no"`, never dropped.',
+    );
+    expect(
+      prompt
+        .split('\n')
+        .filter((line) => line.trimStart().startsWith('- '))
+        .join('\n'),
+    ).not.toContain('A concern outside the change');
     expect(prompt).toContain(PRE_REPORT_GATE);
     const at = prompt.indexOf(PRE_REPORT_GATE);
     expect(prompt.split(PRE_REPORT_GATE)).toHaveLength(2);
@@ -3344,5 +3368,19 @@ describe('pre-report gate: 08c', () => {
     expect(adapted.indexOf(PRE_REPORT_GATE)).toBeGreaterThan(
       adapted.indexOf('REPOSITORY REVIEWER METHOD'),
     );
+  });
+
+  it.each([null, ...REFUTE_LENSES])('keeps refuter %s ungated', (lens) => {
+    const prompt = buildRefutePrompt(
+      { spec: 's' } as never,
+      {
+        reviewerId: 'peer-reviewer',
+        path: 'src/a.ts',
+        severity: 'high',
+        issue: 'Wrong result',
+      } as never,
+      lens,
+    );
+    expect(prompt).not.toContain(PRE_REPORT_GATE.split('\n')[0]);
   });
 });

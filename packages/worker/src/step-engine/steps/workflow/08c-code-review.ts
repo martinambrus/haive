@@ -1,4 +1,4 @@
-import { PRE_REPORT_GATE } from '../_pre-report-gate.js';
+import { preReportGate } from '../_pre-report-gate.js';
 import { TAMPER_CLASSES, tamperReviewNotice } from './_check-tamper.js';
 import { loadTamperHistory } from './_check-tamper-store.js';
 import { stampVerificationStep } from './_verification-stamps.js';
@@ -768,6 +768,13 @@ const SEARCH_LADDER = [
   ...retrievalGuidanceLines(),
 ] as const;
 
+const PRE_REPORT_GATE = preReportGate({
+  severity:
+    'Defend the severity against the severity guidance above, including any lens-specific rule.',
+  outOfScope:
+    'Route an observation outside the change where the scope fence above says; for security, report every out-of-scope vulnerability as a finding with `in_scope: "no"`, never dropped.',
+});
+
 // Reviewers pick the severity; severity picks whether the change goes back to the
 // implementer. Say so, so critical/high stay a judgement about impact rather than a
 // way to add emphasis.
@@ -909,7 +916,7 @@ const TEST_QUALITY_PERSONA = [
   '- Timing-dependent tests: wall-clock reads, real timers, ordering of concurrent work, or',
   '  network or filesystem timing that makes the assertion depend on scheduling or elapsed time.',
   '- Missing error-path tests: error handling the change adds without a test asserting that path.',
-  'Severity: a missing or weak test is medium; never critical. One exception overrides the closing severity note: a changed behaviour with a data or user-visible effect that has no asserting test at all is high.',
+  'Severity: a missing or weak test is medium; never critical. One exception overrides the general severity note in this prompt: a changed behaviour with a data or user-visible effect that has no asserting test at all is high.',
   "Do NOT report the classes the host's check-tamper evidence already lists mechanically:",
   `${Object.values(TAMPER_CLASSES).join('; ')}. A finding about a test the tamper`,
   'evidence flagged is allowed only for a different defect than the flagged marker.',

@@ -1,4 +1,4 @@
-import { PRE_REPORT_GATE } from '../_pre-report-gate.js';
+import { preReportGate } from '../_pre-report-gate.js';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -2423,6 +2423,13 @@ describe('phase4ValidateStep: the change each validator pass is given', () => {
 });
 
 describe('pre-report gate: 07b', () => {
+  const PRE_REPORT_GATE = preReportGate({
+    severity:
+      'Critical/high block and go to the fix agent; medium/low are advisory; reserve critical/high for behaviour-breaking, data-loss or security impact, or a spec requirement the code does not meet.',
+    outOfScope:
+      'Route an observation outside the change to the markdown report, as the report-only fence says, never as an in-scope issue.',
+  });
+
   const detected = (docsOnly: boolean) => ({
     worktreePath: '/wt',
     sandboxWorktreePath: '/ws',
@@ -2453,6 +2460,15 @@ describe('pre-report gate: 07b', () => {
             previousIterations: [],
             formValues: {},
           } as never);
+    expect(prompt).toContain(
+      'Critical/high block and go to the fix agent; medium/low are advisory; reserve critical/high for behaviour-breaking, data-loss or security impact, or a spec requirement the code does not meet.',
+    );
+    expect(prompt).toContain(
+      'Route an observation outside the change to the markdown report, as the report-only fence says, never as an in-scope issue.',
+    );
+    expect(prompt.replace(/\s+/g, ' ')).toContain(
+      'list every issue; critical/high issues go to the fix agent.',
+    );
     expect(prompt).toContain(PRE_REPORT_GATE);
     const at = prompt.indexOf(PRE_REPORT_GATE);
     expect(prompt.split(PRE_REPORT_GATE)).toHaveLength(2);

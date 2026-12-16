@@ -1,5 +1,5 @@
 import { adaptPromptForCliCapabilities } from '../_retrieval-guidance.js';
-import { PRE_REPORT_GATE } from '../_pre-report-gate.js';
+import { preReportGate } from '../_pre-report-gate.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { configService, logger, STEP_MINING_SEATS } from '@haive/shared';
 import {
@@ -15,6 +15,8 @@ import {
   verificationForFinding,
   verifierPanelDetail,
   verificationTiers,
+  buildVerifyPrompt,
+  VERIFY_LENSES,
 } from './08d-adversarial-qa.js';
 import { MiningRetryError, MiningWaveError } from '../../step-definition.js';
 import type { AgentMiningResult, StepContext } from '../../step-definition.js';
@@ -1466,6 +1468,11 @@ describe('08d disproved-finding ledger entry', () => {
 });
 
 describe('pre-report gate: 08d', () => {
+  const PRE_REPORT_GATE = preReportGate({
+    severity:
+      'Critical/high block; medium/low are advisory; reserve critical/high for an attack that succeeds against the running app with a data, security or user-visible effect.',
+  });
+
   it.each(adversaryIdsForLevel('enterprise'))(
     'keeps %s gated outside its overridable persona',
     async (id) => {
@@ -1478,6 +1485,14 @@ describe('pre-report gate: 08d', () => {
         },
       } as never);
       const prompt = agents.find((agent) => agent.agentId === id)!.prompt;
+      expect(prompt).not.toMatch(/scope fence/i);
+      // The existing optional INSIGHTS footer describes improvements, not finding routing.
+      const gate = prompt.slice(prompt.indexOf('PRE-REPORT GATE'), prompt.indexOf('=== Spec'));
+      expect(gate).not.toMatch(/out.of.scope|outside the change/i);
+      expect(prompt).not.toMatch(/^Route an observation outside the change/m);
+      expect(prompt).toContain(
+        'Critical/high block; medium/low are advisory; reserve critical/high for an attack that succeeds against the running app with a data, security or user-visible effect.',
+      );
       expect(prompt).toContain(PRE_REPORT_GATE);
       const at = prompt.indexOf(PRE_REPORT_GATE);
       expect(prompt.split(PRE_REPORT_GATE)).toHaveLength(2);
@@ -1502,4 +1517,15 @@ describe('pre-report gate: 08d', () => {
       );
     },
   );
+
+  it.each([null, ...VERIFY_LENSES])('keeps verifier %s ungated', (lens) => {
+    const prompt = buildVerifyPrompt(
+      { spec: 's' } as never,
+      {
+        findings: [{ severity: 'high', location: 'src/a.ts:1', poc: 'Observe wrong result' }],
+      } as never,
+      lens,
+    );
+    expect(prompt).not.toContain(PRE_REPORT_GATE.split('\n')[0]);
+  });
 });

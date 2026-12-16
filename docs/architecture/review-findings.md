@@ -65,15 +65,32 @@ The canonical `findingFingerprint` implementation lives in
 
 ## Pre-report gate
 
-`PRE_REPORT_GATE` (`steps/_pre-report-gate.ts`) is one shared assignment contract for
-07b's initial and repeat validators (code and documentation), every 08c reviewer
-(peer, security and all four lenses), and every 08d finding-producing adversary.
-It requires file:line evidence, a concrete input/state-to-failure account, reading
-callers/readers before claiming a broken contract, and a severity defence against
-the prompt's guidance. Six false-positive checks cover impossible inputs, style or
-narration preferences, established patterns without demonstrated failure,
-speculative performance, scope (by reference to the existing fence), and unrequested
-features. Every finding that passes is still reported in full; no findings is valid.
+`preReportGate({ severity, outOfScope })` (`steps/_pre-report-gate.ts`) builds one
+shared assignment contract for 07b's initial and repeat validators (code and
+documentation), every 08c reviewer (peer, security and all four lenses), and every
+08d finding-producing adversary. It requires file:line evidence, a concrete
+input/state-to-failure account, and reading callers/readers before claiming a broken
+contract. Five false-positive checks cover impossible inputs, style or narration
+preferences, established patterns without demonstrated failure, speculative
+performance, and unrequested features. Every finding that passes is still reported
+in full; no findings is valid.
+
+Each step supplies its own severity sentence: 08c defends severity against its
+existing guidance, including lens-specific rules; 07b sends critical/high to the fix
+agent and treats medium/low as advisory, reserving critical/high for behaviour,
+data-loss or security impact, or an unmet spec requirement; 08d blocks on
+critical/high and treats medium/low as advisory, reserving critical/high for an
+attack that succeeds against the running app with a data, security or user-visible
+effect. Verification still removes `not_reproduced` findings from 08d's blocking set;
+untestable findings remain blocking.
+
+Out-of-scope routing is separate from the false-positive checks. 08c follows its
+scope fence: peer/lens observations go to `## INSIGHTS`, while security still reports
+every out-of-scope vulnerability in full as a finding with `in_scope: "no"`.
+07b routes out-of-scope observations to its markdown report, never to in-scope
+`issues`; its verdict key lists every issue and identifies critical/high as the
+ones sent to the fixer. 08d has no scope fence and supplies no routing line:
+pre-existing weaknesses its adversaries reach remain findings.
 
 Placement is part of the contract: append the gate after the fallback persona,
 beside the assignment/reply shape and severity guidance. `agentDefinitionGuidance`

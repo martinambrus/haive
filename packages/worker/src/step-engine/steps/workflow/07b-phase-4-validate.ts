@@ -1,4 +1,4 @@
-import { PRE_REPORT_GATE } from '../_pre-report-gate.js';
+import { preReportGate } from '../_pre-report-gate.js';
 import { CHECK_RESULT_ROLES, VALIDATION_OUTPUT_CONTRACT } from '@haive/shared/step-outputs';
 import {
   affectedValidationFiles,
@@ -625,13 +625,13 @@ const DOC_REPORT_CONTENTS = [
 // protocol required it to make; the documentation pass fixes nothing, so it does not.
 const CODE_VERDICT_KEY = [
   'verdict VALID = no blocking issues (the dead code you removed and stale callers you fixed do',
-  'not count as open issues). verdict ISSUES_FOUND = open issues remain that a fix agent must',
-  'address; list each one.',
+  'not count as open issues). verdict ISSUES_FOUND = open issues remain;',
+  'list every issue; critical/high issues go to the fix agent.',
 ] as const;
 
 const DOC_VERDICT_KEY = [
-  'verdict VALID = no blocking issues remain in the document. verdict ISSUES_FOUND = open issues',
-  'remain that a fix agent must address; list each one.',
+  'verdict VALID = no blocking issues remain in the document. verdict ISSUES_FOUND = open issues remain;',
+  'list every issue; critical/high issues go to the fix agent.',
 ] as const;
 
 function outputContract(docsOnly: boolean, dimensions: readonly ReviewDimension[]): string[] {
@@ -647,7 +647,12 @@ function outputContract(docsOnly: boolean, dimensions: readonly ReviewDimension[
     `"dimensions": [{ "name": "${exampleDimension}", "status": "PASS|FAIL|N/A", "note": "<one line>" }] }`,
     ...(docsOnly ? DOC_VERDICT_KEY : CODE_VERDICT_KEY),
     // Assignment contract, outside either validator protocol; shared by initial and repeat passes.
-    PRE_REPORT_GATE,
+    preReportGate({
+      severity:
+        'Critical/high block and go to the fix agent; medium/low are advisory; reserve critical/high for behaviour-breaking, data-loss or security impact, or a spec requirement the code does not meet.',
+      outOfScope:
+        'Route an observation outside the change to the markdown report, as the report-only fence says, never as an in-scope issue.',
+    }),
   ];
 }
 
