@@ -1371,13 +1371,13 @@ Found by the ECC P1.1 reviews (PR #1456). All in `packages/worker/src/step-engin
 
 ### T847 · FNF[ECC-P1B]: test-quality lens leftovers (+5)
 
-Found by the ECC P1.2 reviews (test-quality lens, enterprise only).
+Found by the ECC P1.2 reviews (test-quality lens, enterprise only; merged as #1457, 56394df8e). The original severity-conflict item was fixed in #1457 after the Greptile P2; its successor is the last item.
 
 - The CLI picker shows every 08c seat at every QA level, so a standard task lists a Test Quality Reviewer (and Performance, Simplicity) that never runs (`packages/api/src/routes/tasks/_helpers.ts` ~:489 `enrichStepsWithCliPreferences`, ~:1400 `buildUpcomingCliSteps`). PRE-EXISTING mechanism. Fix: level-aware seat filtering.
 - Onboarding discovery presets omit the simplicity and test-quality lenses (`06_5-agent-discovery.ts` ~:149). PRE-EXISTING. Fix: derive the presets from the lens registry.
 - `BEHAVIOUR_FIX_LINES` (`_fix-loop.ts` ~:735) tells the fixer to change a test expectation only where the spec proves it wrong; a "cannot fail" or "no-throw-only" finding needs exactly that. Unverified hesitation. Fix: a line allowing a test to be strengthened when a review finding asks for it.
 - `tamperReviewNotice` uses `Object.hasOwn(TAMPER_CLASSES, f.class)` (`_check-tamper.ts` ~:492), which coerces a non-string class; a corrupted stored flag `['coverage']` prints `coverage` instead of `unknown`. Display only. Fix: `typeof f.class === 'string' &&`.
-- The persona's "high" carve-out for wholly untested behaviour with a data or user effect pulls against `SEVERITY_GUIDANCE` appended after it (08c ~:680-685, ~:813). By design; revisit if refuted-rate data shows test-quality highs are mostly refuted.
+- The persona's "high" carve-out now names itself as the one exception to the closing severity note (#1457 fix 14764bfc9), but that reference is positional: it stays true only while `SEVERITY_GUIDANCE` is the last line `buildLensPrompt` emits (`08c-code-review.ts` ~:1025-1043), and no test pins the order. PRE-EXISTING ordering, low. Fix: a test asserting `SEVERITY_GUIDANCE` closes every lens prompt.
 
 ### T839 · ci · translator module: `schema` job runs at its 60-minute cap
 
