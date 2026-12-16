@@ -162,6 +162,54 @@ describe('Claude-generated pack: grading data and readiness', () => {
     expect(bundled).toEqual([]);
   });
 
+  // A structural anchor is part of the gate in front of the judge, so it may only demand what a
+  // correct answer to the fact necessarily states: every anchor token is a word of the fact itself.
+  const anchoredTriage = () =>
+    UNITS.flatMap((unit) =>
+      key.units[unit]!.kind === 'triage'
+        ? key.units[unit]!.criteria.filter(
+            (c) => !c.penalty && c.judged && c.structural?.kind === 'anchors',
+          ).map((c) => ({ unit, c }))
+        : [],
+    );
+  it('anchors every triage fact on tokens the fact itself names', () => {
+    const missing: string[] = [];
+    for (const { unit, c } of anchoredTriage()) {
+      const s = c.structural as { paths: string[]; identifiers: string[] };
+      for (const token of [...s.paths, ...s.identifiers])
+        if (!c.judged!.fact.includes(token)) missing.push(`${unit}/${c.id}: ${token}`);
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it('lets a rationale that states only the fact reach the judge for every anchored triage fact', () => {
+    expect(anchoredTriage().length).toBeGreaterThan(0);
+    for (const { unit, c } of anchoredTriage()) {
+      const rationale = c.judged!.fact.replace(/^The rationale\s+/, '');
+      const grade = gradeCandidate(key, unit, {
+        recommended: key.units[unit]!.route,
+        confidence: 'medium',
+        rationale,
+      });
+      expect(
+        grade.judgeItems.map((i) => i.criterionId),
+        `${unit}/${c.id}: ${rationale}`,
+      ).toContain(c.id);
+    }
+  });
+
+  it('would refuse a fact whose anchor demands a token the fact does not name (the control can fail)', () => {
+    const crafted = copy(key);
+    const c = crafted.units['triage-a']!.criteria.find((x) => x.id === 'dead-live')!;
+    (c.structural as { identifiers: string[] }).identifiers = ['NotInTheFact'];
+    const grade = gradeCandidate(crafted, 'triage-a', {
+      recommended: key.units['triage-a']!.route,
+      confidence: 'medium',
+      rationale: c.judged!.fact.replace(/^The rationale\s+/, ''),
+    });
+    expect(grade.judgeItems.map((i) => i.criterionId)).not.toContain('dead-live');
+  });
+
   it('refuses a fact that bundles a contrast, a reason, an alternative or a second claim', () => {
     for (const fact of [
       'The rationale identifies lateFee as the live handler, and not RateTable.',
@@ -199,12 +247,16 @@ describe('Claude-generated pack: grading data and readiness', () => {
     expect(log.map((e) => e.previousKeyHash)).toEqual([
       'f7470b3d443999833296ec32b0a139dc79b2e5ae658efff54f8cdb06d4c87d2b',
       '5bcccabcbd74490f371a40f09bc0f5d1ab8ad1b5393e6466ea3c5038e5d0f1ad',
+      '525d2b53459dfa1ad264c26ba668efe352bb0ed1321934959d5105114d272757',
     ]);
     expect(log.map((e) => e.previousKeyHash)).not.toContain(pack.manifest.keyHash);
     expect(key.previousKeyHash).toBe(log.at(-1)!.previousKeyHash);
     // Moving the private holdout's key hash moves this key's hash, so every move is on the record.
     expect(log[0]!.reason).toContain('holdoutReference 67dde821 to 555fc430');
     expect(log[1]!.reason).toContain('holdoutReference 555fc430 to');
+    expect(log[2]!.reason).toContain('holdoutReference 389608b1 to');
+    // The round that narrowed the facts also dropped the anchors those facts no longer name.
+    expect(log[2]!.reason).toContain('UTC identifier');
     // The input hash is the one S4c published: key-only corrections never move it.
     expect(pack.manifest.inputHash).toBe(
       '63be73fb0f469f86004ad74d2f49ba629f950d3e9433e2981d49f7970e6ba842',

@@ -501,8 +501,8 @@
   },
   "key": {
     "correctionLog": {
-      "bytes": 1367,
-      "sha256": "c2d3233595b489398faba62acc0cdade402d2d9b3bc1108d177bf02a887d8ab2"
+      "bytes": 2015,
+      "sha256": "56ebc7a088e9dde4ea5bf6d332c01a08ca94eda75db41a24cb6ced9ac4b609ed"
     },
     "facts": {
       "bytes": 48926,
@@ -513,15 +513,15 @@
       "sha256": "1abf31fb85d25fdee5ef13f70fe5970802d9ea1caffb611f588d86abf85961ca"
     },
     "rubric": {
-      "bytes": 24507,
-      "sha256": "ec7ed4344805c438bc499bbf6e0b6a2356e370ff704127812e475606609a4798"
+      "bytes": 24369,
+      "sha256": "97c063bda910ff0b36c623e27c91afe43ce90869df195f38a69d0d152e7b1d7d"
     },
     "tests": {
       "bytes": 84920,
       "sha256": "f6187d4ea5b992886e7169b8547bb58a74b027f5c9e20aec2d437094fe713282"
     }
   },
-  "keyHash": "525d2b53459dfa1ad264c26ba668efe352bb0ed1321934959d5105114d272757",
+  "keyHash": "edb5c5f43b592090bd976d9e603329d40db98f33127a22ea4986454dd2cbb9da",
   "packId": "php-reference-claude-v1",
   "provenance": "public-authored",
   "repository": {
