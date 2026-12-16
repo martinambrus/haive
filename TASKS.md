@@ -1390,14 +1390,15 @@ Found by the ECC P1.4 reviews (one check row per enabled dimension in the 08c pe
 - The synthetic "omitted dimension checks" finding is counted like a real peer finding by three readers: the step 11 learning digest (`_task-history-digest.ts` ~:96 `findingCount`, tier at ~:288-291), `review_findings` rows (`recordReviewFindings`, later accepted by `acceptRemainingReviewFindings` in `task-queue.ts` ~:3457, so it reaches `modules/statistics/src/routes.ts` ~:1793-1812), and the gate-2 `recurrenceTag` on a pathless finding. PRE-EXISTING mechanism (the unreadable-reviewer finding already does this), made more frequent by #1460. Fix if the rate is high: mark synthetic findings (a `synthetic: true` raw flag) and skip them in the digest, statistics and recurrence.
 - A status with a run of spaces (`not  applicable`) normalises to `not--applicable` and counts as missing (`08c-code-review.ts` ~:149, `/[_ ]/g` replaces each character, not a run). Harmless false "incomplete", unlikely. Fix: `/[_\s]+/g`.
 
-### T850 · FNF[ECC-P2A]: task budget leftovers after P2.1a (+2)
+### T850 · FNF[ECC-P2A]: task budget leftovers after P2.1a (+3)
 
 status: open · kind: fix · found: ECC P2.1a review (2026-12-16) · priority: P4
 
-From the ECC P2.1a review (task budget storage, accounting and API; branch feat/ecc-p2-budget-storage).
+From the ECC P2.1a reviews (task budget storage, accounting and API; merged as #1461, a17c1d5c9; deploy held until HC-P0 ends).
 
 1. `packages/api/test/task-budget-snapshots.test.ts` checks a fixed list of five creation files, so a sixth production insert into `tasks` would skip the user's budget defaults and still pass. REGRESSION-adjacent (new test's coverage gap). Fix: derive the list from a scan of production sources, or assert through each creation route.
 2. The task detail GET (polled every 2 s) gains a third sequential aggregate over the task's invocations (`packages/api/src/routes/tasks/index.ts` ~:1275). Unmeasured. After deploy, measure it with EXPLAIN ANALYZE on the largest task (A1, 177 invocations) and fold it into an existing aggregate if it costs more than a few ms.
+3. No route control pins `budget.totalTokens` to null when the spend loader returns a non-finite total (`packages/api/src/routes/tasks/index.ts` ~:1284, the `Number.isFinite` guard). The evaluator side is tested; the route side is not. REGRESSION-adjacent (coverage gap). Fix: one detail-route test with a stubbed loader returning NaN.
 
 ### T851 · docs · AGENTS.md is 27 bytes under its 32 KiB limit
 
@@ -3934,6 +3935,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+ECC P2.1a — task spend budget storage, accounting and API (no enforcement yet) — PR #1461 (a17c1d5c9), 2026-12-16 (deploy held until HC-P0 ends; applies migration 0262; leftovers T850; P2.1b enforcement building)
 
 T845 — Serena lock security alerts — no PR: owner decision 2026-12-16, 37 Dependabot alerts on `packages/worker/sandbox-image/serena-mcp-requirements.txt` dismissed as tolerable_risk (Serena 2.1.0 pins the vulnerable filelock and Werkzeug versions exactly; only plain FileLock is used, in a single-user sandbox). Revisit when Serena updates its pins. The unrelated pnpm-lock semver alert #179 stays open, 2026-12-16
 
