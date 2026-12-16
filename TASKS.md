@@ -1312,7 +1312,7 @@ status: open (VL-P1 landed #1441 2026-12-15) · kind: fnf · found: VL-P1 review
 
 ### T836 · run · Step benchmark P4: contestant matrix
 
-status: open, owner approved the contestant runs 2026-12-15 · kind: run · plan: `docs/plans/step-benchmark-suite.md` (P4) · priority: P3
+status: open, owner approved the contestant runs 2026-12-15; prerequisites first (owner 2026-12-16): the plan's P6 results store, P1 capture runner, P2 reference pack and P3 graders, built after ECC P2.1, then the matrix on an idle machine · kind: run · plan: `docs/plans/step-benchmark-suite.md` (P4) · priority: P3
 
 Owner approved the contestant matrix on the P0 estimate (about 143M tokens, an incomplete historical figure); price trial runs, judges, failures and per-unit scaling as it goes and report them. The 2026-11-28 rule holds: runs only on an idle machine, after the owner confirms nothing else is going on.
 
@@ -1351,14 +1351,6 @@ PRE-EXISTING. `redactCredentialText` (`packages/shared/src/credential-scan.ts` ~
 status: open · kind: fix · found: HC-P0 A1 (2026-12-16) · priority: P4
 
 PRE-EXISTING. The 01g RAG source form defaults (and the onboarding 11b1 equivalent) pre-tick `.haive-data/.state-writes/<uuid>` and `.haive-data/state/*`, Haive-managed directories that are not knowledge, because `collectDefaults` filters only by the saved repoRaw scope and `agentToolingDirsInTree` is not unioned onto repoRaw (`onboarding/09_7-rag-source-selection.ts` ~:96-125, `_scope.ts` ~:240). Accepting the defaults widens RAG scope with Haive's own state files. Fix direction: always exclude Haive-managed non-knowledge directories from candidates and defaults; control with a tree carrying both. (HC-P0 answered 01g with the onboarding 09_7 selection verbatim.)
-
-### T845 · Serena lock: filelock and Werkzeug security bump (Dependabot #1453 fails the pins)
-
-status: waiting owner decision (2026-12-16) · kind: deps · found: Dependabot alerts 2026-12-15 (38 open: 1 high, 12 medium, 25 low) · priority: P3
-
-37 of the 38 open alerts are in `packages/worker/sandbox-image/serena-mcp-requirements.txt` from T835 (#1452): `filelock==3.25.2` (36 advisories; the high, #143, is a symlink/journal planting in `ReadWriteLock`, patched in 4.2.1) and `werkzeug==3.1.7` (#142, patched 3.1.9). Dependabot PR #1453 bumps them to filelock 4.3.0 and werkzeug 3.1.9 but fails by design: its regeneration dropped the lock's trailing source-commit comment and source-verified wheel pin, so `test/serena-mcp-baked.test.ts` (expects commit `5e4f5cd...`) and the installer (exit 2 on all arm64 adapters) refuse it. Fix: follow `docs/architecture/sandbox.md` ~:1556 (uv 0.12.5, CPython 3.13.15, constraints update for the intentional transitive bumps, preserve header and trailer), update `serena-mcp-pin.ts` if its digests change, check Serena 2.1.0 works with filelock 4.x (major), build the generated Dockerfile on a throwaway tag and run the documented probes, then close #1453 as superseded. The remaining alert (#179, `semver` < 7.8.6 in `pnpm-lock.yaml`, ReDoS, medium) rides along if a lockfile override is cheap, else stays for Dependabot.
-
-Blocked upstream (Codex 2026-12-16, `.claude/tmp/codex-run/T845/`): Serena 2.1.0, still the latest on PyPI, pins exactly `filelock==3.25.2` and `werkzeug==3.1.7` (`pyproject.toml` :48/:51 at 5e4f5cd, wheel METADATA :21/:48, wheel hash verified), so the documented regeneration cannot move them without overriding Serena's metadata. Exposure: Serena imports only `FileLock`/`Timeout` (`serena_config.py`, `jetbrains/launch_coordinator.py`, `kotlin_language_server.py`); no `ReadWriteLock` or `SoftFileLock`, which most advisories (and the high) concern; the two Unix `FileLock` advisories need another local user, and the per-task sandbox runs Serena under the agent's single uid; the Werkzeug advisory is Windows-only (`safe_join`, unused). Recommendation: dismiss the 37 Serena-lock alerts as `tolerable_risk` with this evidence, revisit when Serena publishes updated pins; do not override its metadata. Dependabot #1453 cannot pass (it drops the source trailer and fights the exact pins).
 
 ### T846 · FNF[ECC-P1A]: refuter snippet-dedupe leftovers (+4)
 
@@ -3923,6 +3915,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T845 — Serena lock security alerts — no PR: owner decision 2026-12-16, 37 Dependabot alerts on `packages/worker/sandbox-image/serena-mcp-requirements.txt` dismissed as tolerable_risk (Serena 2.1.0 pins the vulnerable filelock and Werkzeug versions exactly; only plain FileLock is used, in a single-user sandbox). Revisit when Serena updates its pins. The unrelated pnpm-lock semver alert #179 stays open, 2026-12-16
 
 ECC P0c — agent-configuration report onboarding step `03_5-agent-config-report` — PR #1455 (4dbc37bf4), 2026-12-16 (deployed 02:47; leftovers T842, redactor T843)
 
