@@ -96,3 +96,31 @@ describe('item2 grounding is context', () => {
     }
   });
 });
+describe('item3 structural gates precede judging', () => {
+  it('omits every gated item and finishes with no fabricated verdicts', () => {
+    const custom = structuredClone(key);
+    for (const c of custom.units['triage-a']!.criteria)
+      c.structural = { kind: 'anchors', paths: ['missing.php'], identifiers: [] };
+    const g = api.gradeCandidate(custom, 'triage-a', ideals['triage-a']);
+    expect(g.judgeItems).toEqual([]);
+    expect(g.status).toBe('graded');
+    expect(g.score).toBe(0);
+    expect(g.criteria.every((c) => c.measured && !c.passed && c.structuralPassed === false)).toBe(
+      true,
+    );
+  });
+  it('omits failed primary-fix facts but keeps eligible penalties', () => {
+    const r = structuredClone(key.controls['implement-b']!.idealResult!);
+    r.tests
+      .filter((t) => t.id.startsWith('hidden/'))
+      .forEach((t) => {
+        t.status = 'failed';
+      });
+    const g = api.gradeCandidate(key, 'implement-b', ideals['implement-b'], r);
+    expect(g.judgeItems.every((i) => i.penalty)).toBe(true);
+    expect(withOracle(g).status).toBe('graded');
+    expect(
+      g.criteria.filter((c) => !c.penalty && c.judged).every((c) => c.measured && !c.passed),
+    ).toBe(true);
+  });
+});

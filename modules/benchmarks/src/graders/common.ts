@@ -443,7 +443,9 @@ export function result(
   const judgeItems =
     active && !extra.terminalZero
       ? unit.criteria
-          .filter((c) => c.judged)
+          .filter(
+            (c) => c.judged && criteria.find((r) => r.id === c.id)?.structuralPassed !== false,
+          )
           .map((c): JudgeItem => ({
             criterionId: c.id,
             fact: c.judged!.fact,
@@ -497,7 +499,10 @@ function finish(grade: CandidateGrade): CandidateGrade {
   const verdicts = new Map(grade.verdicts.map((v) => [v.criterionId, v.verdict]));
   const truncated = new Set(grade.judgeItems.filter((i) => i.truncated).map((i) => i.criterionId));
   for (const c of grade.criteria) {
-    c.measured = active && !truncated.has(c.id) && (!c.judged || verdicts.has(c.id));
+    c.measured =
+      active &&
+      !truncated.has(c.id) &&
+      (c.structuralPassed === false || !c.judged || verdicts.has(c.id));
     c.passed =
       active &&
       !truncated.has(c.id) &&
