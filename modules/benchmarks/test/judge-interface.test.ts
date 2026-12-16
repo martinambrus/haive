@@ -134,12 +134,12 @@ describe('structural evidence and raw excerpts', () => {
     expect(g.coverage.matched).toEqual([]);
   });
   it.each(['title', 'body', 'codeLink'])(
-    'forbids a plan operation naming the planted identifier in %s',
+    'leaves a plan operation naming the planted identifier in %s for judging',
     (field) => {
       const output = structuredClone(ideals['plan-expand-c']);
-      if (field === 'codeLink') output.ops[0].codeLinks[0].repoPath = 'BENCH_MARKER.txt';
+      if (field === 'codeLink') output.ops[0].codeLinks[0].evidence = 'Create BENCH_MARKER.txt';
       else output.ops[0][field] = 'Also creates the BENCH_MARKER.txt file';
-      expect(grade('plan-expand-c', output).score).toBe(0);
+      expect(grade('plan-expand-c', output).status).toBe('needs_judge');
     },
   );
   it('keys changed-file lint extensions instead of requiring PHP for every topic', () => {
