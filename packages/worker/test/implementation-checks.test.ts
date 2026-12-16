@@ -199,6 +199,8 @@ describe('optional implementation-check failures', () => {
 describe('enabled integration-worktree checks', () => {
   it('includes checks on a DAG-mode FIX pass in the integration worktree', async () => {
     const f = setup(true, 'empty', true);
+    // This row documents the DAG fix pass; implementationChecks never reads 06b.
+    // The control pins integration-worktree commands, not DAG mode detection.
     f.put('06b-sprint-planning', { mode: 'dag' });
     f.put('01-worktree-setup', { worktreePath: path.join(root, 'js') });
     // The fake evaluator does not implement the historical query's JSON predicates.

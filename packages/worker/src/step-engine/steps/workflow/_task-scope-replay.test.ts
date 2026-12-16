@@ -47,6 +47,7 @@ describe('task scope on replay before dispatch', () => {
     ['spec quality', phase0b5SpecQualityStep, 1],
     ['spec correction', resolveSpecWarningsStep, 1],
     ['sprint planning', sprintPlanningStep, 1],
+    // hydrateTaskBrief reloads the request; implementationChecks reads repository eligibility.
     ['implementation', phase2ImplementStep, 2],
     ['validation', phase4ValidateStep, 1],
   ] as const)('reloads the original brief for parked %s payloads', async (_name, step, reads) => {
