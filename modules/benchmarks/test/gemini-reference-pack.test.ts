@@ -35,6 +35,13 @@ const PUBLIC_PROFILE: PackProfile = {
     'extra-schema-request-key',
     'extra-marker-callsite',
     'extra-dispatcher-float-conversion',
+    'extra-repo-ctor-no-clock',
+    'extra-repo-float-param',
+    'extra-service-project-root',
+    'extra-service-float-param',
+    'extra-service-rebate-bounds',
+    'extra-dispatcher-no-clock',
+    'extra-dispatcher-project-root',
   ],
   falseCauseDiscrimination: /false-premise/,
   documentationMarker: 'extractFencedCommands',
@@ -65,7 +72,7 @@ describe('Gemini-authored shared PHP reference pack', () => {
         extraFindingIds: facts.allowedExtraFindings.map((e) => e.id),
         falseCauseDiscrimination: /false-premise/,
         documentationMarker: 'extractFencedCommands',
-        causeEvidence: true,
+        causeEvidence: false,
         negativeMode: 'file-unchanged',
       };
     } else {
