@@ -1,0 +1,502 @@
+import { randomUUID } from 'node:crypto';
+import postgres from 'postgres';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { applyMigrations, loadMigrations } from '@haive/module-benchmarks/ensure-schema';
+import teardown from '@haive/module-benchmarks/teardown';
+import * as stores from '@haive/module-benchmarks/store';
+import { toGradeDto, limits } from '@haive/module-benchmarks/graders';
+import { sealManifest } from '@haive/module-benchmarks/pack-codec';
+import { fixture, hash } from './support/benchmark-fixture.js';
+import {
+  storePolicy,
+  judgeSlot,
+  requestManifest,
+  judgeResult,
+  contestantResult,
+} from './support/benchmark-judge-fixture.js';
+import type { ModuleSchemaContext } from '@haive/shared/module-db';
+
+const url = process.env.BENCHMARK_JUDGE_STORE_TEST_URL;
+if (url && new URL(url).pathname !== '/benchmark_judge_store_test')
+  throw new Error('scratch database required: benchmark_judge_store_test');
+
+describe.skipIf(!url)('judge store SQL invariants', () => {
+  let pg: postgres.Sql;
+  let ctx: ModuleSchemaContext;
+  let store: stores.BenchmarkStore;
+  const judge = () => new stores.JudgeStore(pg);
+  const f = fixture();
+  const pack = { ...f, manifest: sealManifest(f.manifest) };
+  const policy = storePolicy;
+  const create = async (p = policy()) =>
+    store.createExperiment({
+      packId: pack.manifest.packId,
+      inputHash: pack.manifest.inputHash,
+      keyHash: pack.manifest.keyHash,
+      cohort: {},
+      policy: p,
+    });
+  const reserve = (experimentId: string, slotId = 'judge-1', targetRunId: string | null = null) =>
+    judge().reserveObservation({ experimentId, slotId, targetRunId, request: requestManifest() });
+  const rawClone = (sourceId: string, changes: Record<string, unknown> = {}) =>
+    pg`INSERT INTO benchmark_judge_observations
+      SELECT (jsonb_populate_record(NULL::benchmark_judge_observations, to_jsonb(o) || ${pg.json({
+        id: randomUUID(),
+        outcome: null,
+        result: null,
+        dispatched_at: null,
+        ended_at: null,
+        ...changes,
+      })})).* FROM benchmark_judge_observations o WHERE id = ${sourceId}`;
+  beforeAll(async () => {
+    pg = postgres(url!, { max: 4, onnotice: () => {} });
+    ctx = {
+      moduleId: 'benchmarks',
+      sql: pg,
+      withSchemaLock: <T>(run: (tx: postgres.TransactionSql) => Promise<T>) =>
+        pg.begin(async (tx) => {
+          await tx`SELECT pg_advisory_xact_lock(hashtext('benchmark-judge-test'))`;
+          return run(tx);
+        }) as Promise<T>,
+    };
+    await teardown({
+      moduleId: 'benchmarks',
+      logger: {} as never,
+      openDatabase: async () => ({ ...ctx, close: async () => {} }),
+    });
+    const migrations = await loadMigrations();
+    await applyMigrations(ctx, [migrations[0]!]);
+    store = new stores.BenchmarkStore(pg);
+    await store.insertPack(pack, 'artifact:synthetic-pack');
+    // Real 0001-era rows exist before 0002 runs.
+    const old = policy();
+    const { admission: _admission, ...legacy } = old;
+    const e = await store.createExperiment({
+      packId: pack.manifest.packId,
+      inputHash: pack.manifest.inputHash,
+      keyHash: pack.manifest.keyHash,
+      cohort: { era: '0001' },
+      policy: legacy,
+    });
+    const run = await store.reserveRun(e.id, 'contestant-1');
+    await store.finalizeRun(run.id, contestantResult);
+    await store.appendGrade({
+      runId: run.id,
+      graderVersion: 's5a-v4',
+      keyHash: pack.manifest.keyHash,
+      replayIdentity: hash('legacy-grade'),
+      grade: toGradeDto({
+        schemaVersion: 1,
+        graderVersion: 's5a-v4',
+        status: 'needs_judge',
+        score: null,
+        checks: [],
+        trapRecall: null,
+        precision: { value: null, provisional: true },
+        unmatchedClaims: [],
+        coverage: null,
+        touchedTests: [],
+        judgeItems: [],
+        criteria: [],
+        limits: limits(),
+        verdicts: [],
+        judge: null,
+        identity: hash('pending'),
+        unitId: 'triage-a',
+        multiplier: 1,
+      }),
+      applyBuild: null,
+      graderBuild: 'test',
+      supersedes: null,
+      artifactRef: null,
+    });
+    await applyMigrations(ctx, migrations);
+  });
+  afterAll(async () => {
+    if (pg) await pg.end({ timeout: 5 });
+  });
+
+  it('applies additive 0002 and reads 0001-era rows with unchanged pending grade status', async () => {
+    expect((await loadMigrations()).map((m) => m.version)).toEqual(['0001', '0002']);
+    expect((await pg`SELECT to_regclass('benchmark_judge_observations') AS name`)[0]!.name).toBe(
+      'benchmark_judge_observations',
+    );
+    const [row] = await pg`SELECT id FROM benchmark_experiments WHERE cohort->>'era' = '0001'`;
+    const [run] = (await store.listRuns(row!.id, { limit: 1 })).items;
+    expect((await store.getRun(run!.id))!.result!.outcome).toBe('succeeded');
+    const grades = await store.listGrades(run!.id, { limit: 1 });
+    const g = grades.items[0]!;
+    expect(
+      await store.getGrade(run!.id, g.graderVersion, g.keyHash, g.replayIdentity),
+    ).toMatchObject({
+      status: 'not_run',
+      score: null,
+      breakdown: { coverage: { gradingStatus: 'needs_judge' } },
+    });
+  });
+  it('refuses 0002 checksum edits and migration forks before any DDL', async () => {
+    const migrations = await loadMigrations();
+    await applyMigrations(ctx, migrations);
+    await expect(
+      applyMigrations(
+        ctx,
+        migrations.map((m) => (m.version === '0002' ? { ...m, sql: m.sql + '\n-- edit' } : m)),
+      ),
+    ).rejects.toThrow(/checksum/i);
+    await pg`INSERT INTO benchmark_schema_migrations (version,sha256) VALUES ('9999', ${hash('fork')})`;
+    try {
+      await expect(
+        applyMigrations(ctx, [
+          ...migrations,
+          { version: '0003', sql: 'CREATE TABLE benchmark_never_created(id int)' },
+        ]),
+      ).rejects.toThrow(/fork/i);
+      expect((await pg`SELECT to_regclass('benchmark_never_created') AS name`)[0]!.name).toBeNull();
+    } finally {
+      await pg`DELETE FROM benchmark_schema_migrations WHERE version = '9999'`;
+    }
+  });
+  it('admits one declared slot once and claims the pre-send CAS once under concurrency', async () => {
+    const e = await create();
+    const admissions = await Promise.allSettled([reserve(e.id), reserve(e.id)]);
+    expect(admissions.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(
+      (admissions.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason,
+    ).toMatchObject({ code: 'judge_slot_taken' });
+    const row = (await judge().getObservationBySlot(e.id, 'judge-1'))!;
+    expect(row).toMatchObject({
+      outcome: null,
+      dispatchedAt: null,
+      kind: 'calibration',
+      controlId: 'ideal',
+    });
+    const claims = await Promise.allSettled([
+      judge().markObservationDispatched(row.id),
+      judge().markObservationDispatched(row.id),
+    ]);
+    expect(claims.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(
+      (claims.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason,
+    ).toMatchObject({ code: 'judge_already_dispatched' });
+    await judge().finalizeObservation(row.id, judgeResult('unknown'));
+    await expect(judge().markObservationDispatched(row.id)).rejects.toMatchObject({
+      code: 'judge_already_finalized',
+    });
+    expect(await judge().listUnfinalizedObservations(e.id)).toEqual([]);
+  });
+  it('requires dispatch before outcomes except an unsent cancellation', async () => {
+    const e = await create();
+    const o = await reserve(e.id);
+    await expect(judge().finalizeObservation(o.id, judgeResult())).rejects.toMatchObject({
+      code: 'judge_not_dispatched',
+    });
+    await expect(
+      pg`UPDATE benchmark_judge_observations SET outcome = 'completed', result = ${pg.json(judgeResult())}, ended_at = clock_timestamp() WHERE id = ${o.id}`,
+    ).rejects.toThrow();
+    await judge().finalizeObservation(o.id, judgeResult('cancelled'));
+    expect((await judge().getObservation(o.id))!.dispatchedAt).toBeNull();
+  });
+  it.each(['completed', 'failed', 'timed_out', 'cancelled', 'unknown'] as const)(
+    'finalizes %s once, accepts identical redelivery and refuses SQL mutation or delete',
+    async (outcome) => {
+      const e = await create();
+      const o = await reserve(e.id);
+      const result = judgeResult(outcome);
+      await judge().markObservationDispatched(o.id);
+      const first = await judge().finalizeObservation(o.id, result);
+      expect(await judge().finalizeObservation(o.id, result)).toEqual(first);
+      expect(await judge().getAdmissionLedger(e.id)).toHaveLength(1);
+      await expect(
+        judge().finalizeObservation(o.id, { ...result, exclusions: ['changed'] }),
+      ).rejects.toMatchObject({ code: 'judge_already_finalized' });
+      await expect(
+        pg`UPDATE benchmark_judge_observations SET result = result WHERE id = ${o.id}`,
+      ).rejects.toThrow();
+      await expect(
+        pg`UPDATE benchmark_judge_observations SET outcome = NULL, result = NULL, ended_at = NULL WHERE id = ${o.id}`,
+      ).rejects.toThrow();
+      await expect(
+        pg`DELETE FROM benchmark_judge_observations WHERE id = ${o.id}`,
+      ).rejects.toThrow();
+    },
+  );
+  it('binds candidate run FK, experiment, unit, pack, input and key and calibration control', async () => {
+    const e = await create(policy([judgeSlot('judge-1', 'candidate')]));
+    await expect(reserve(e.id, 'judge-1', randomUUID())).rejects.toThrow();
+    const other = await create();
+    const foreignRun = await store.reserveRun(other.id, 'contestant-1');
+    await expect(reserve(e.id, 'judge-1', foreignRun.id)).rejects.toThrow();
+    const run = await store.reserveRun(e.id, 'contestant-1');
+    await expect(reserve(e.id, 'judge-1')).rejects.toThrow();
+    const row = await reserve(e.id, 'judge-1', run.id);
+    expect(row).toMatchObject({
+      targetRunId: run.id,
+      controlId: null,
+      unitId: 'triage-a',
+      packId: run.packId,
+      inputHash: run.inputHash,
+      keyHash: run.keyHash,
+    });
+    for (const [column, value] of [
+      ['unit_id', 'other'],
+      ['pack_id', 'other'],
+      ['input_hash', hash('other-input')],
+      ['key_hash', hash('other-key')],
+      ['control_id', 'ideal'],
+    ] as const)
+      await expect(
+        pg`UPDATE benchmark_judge_observations SET ${pg(column)} = ${value} WHERE id = ${row.id}`,
+      ).rejects.toThrow();
+    // Keep the declared slot and reset lifecycle fields: each refusal must be its binding.
+    for (const [field, value] of [
+      ['unit_id', 'other'],
+      ['pack_id', 'other'],
+      ['input_hash', hash('input-other')],
+      ['key_hash', hash('key-other')],
+      ['control_id', 'ideal'],
+      ['target_run_id', randomUUID()],
+      ['target_run_id', foreignRun.id],
+      ['kind', 'calibration'],
+    ] as const)
+      await expect(rawClone(row.id, { [field]: value })).rejects.toMatchObject({ code: 'PB004' });
+    await expect(rawClone(row.id)).rejects.toMatchObject({
+      code: '23505',
+      constraint_name: 'benchmark_judge_observations_experiment_id_slot_id_key',
+    });
+    const foreignKeys =
+      await pg`SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conrelid = 'benchmark_judge_observations'::regclass AND contype = 'f'`;
+    expect(foreignKeys.map((r) => r.definition)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('FOREIGN KEY (target_run_id) REFERENCES benchmark_runs(id)'),
+        expect.stringContaining('REFERENCES benchmark_experiments'),
+      ]),
+    );
+  });
+  it('enforces calibration control and null candidate binding in raw SQL', async () => {
+    const e = await create();
+    const o = await reserve(e.id);
+    await expect(rawClone(o.id, { control_id: null })).rejects.toMatchObject({ code: 'PB004' });
+    const run = await store.reserveRun(e.id, 'contestant-1');
+    await expect(rawClone(o.id, { target_run_id: run.id })).rejects.toMatchObject({
+      code: '23514',
+    });
+  });
+  it('refuses absent manifest hashes and inconsistent vote ids at SQL and store boundaries', async () => {
+    const e = await create();
+    const o = await reserve(e.id);
+    await judge().markObservationDispatched(o.id);
+    const invalid = { ...judgeResult(), votes: [{ criterionId: 'q0002', verdict: 'established' }] };
+    await expect(judge().finalizeObservation(o.id, invalid)).rejects.toThrow();
+    await expect(
+      pg`UPDATE benchmark_judge_observations SET outcome = 'completed', result = ${pg.json(invalid)}, ended_at = clock_timestamp() WHERE id = ${o.id}`,
+    ).rejects.toMatchObject({ code: '23514' });
+    const { factsSha256: _facts, ...missingHash } = requestManifest();
+    await expect(rawClone(o.id, { request: missingHash })).rejects.toMatchObject({
+      code: '23514',
+      constraint_name: 'benchmark_judge_observations_request_check',
+    });
+    expect((await judge().getObservation(o.id))!.outcome).toBeNull();
+  });
+  it.each(['calls', 'tokens', 'usd'] as const)(
+    'serializes competing admissions for the last aggregate %s budget',
+    async (dimension) => {
+      const p = policy([judgeSlot('a'), judgeSlot('b')]);
+      p.admission.aggregate[dimension] = dimension === 'tokens' ? 100 : 1;
+      const e = await create(p);
+      const results = await Promise.allSettled([reserve(e.id, 'a'), reserve(e.id, 'b')]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(
+        (results.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason,
+      ).toMatchObject({ code: 'admission_budget_exceeded' });
+      expect(
+        await pg`SELECT * FROM benchmark_call_reservations WHERE experiment_id = ${e.id}`,
+      ).toHaveLength(1);
+    },
+  );
+  it('enforces last-slot admission in SQL even without the store transaction wrapper', async () => {
+    const source = await create();
+    const template = await reserve(source.id);
+    const p = policy([judgeSlot('a'), judgeSlot('b')]);
+    p.admission.aggregate.calls = 1;
+    const e = await create(p);
+    const claims = await Promise.allSettled(
+      ['a', 'b'].map((slotId) =>
+        rawClone(template.id, {
+          experiment_id: e.id,
+          cohort_hash: e.cohortHash,
+          slot_id: slotId,
+        }),
+      ),
+    );
+    expect(claims.filter((c) => c.status === 'fulfilled')).toHaveLength(1);
+    expect(
+      (claims.find((c) => c.status === 'rejected') as PromiseRejectedResult).reason,
+    ).toMatchObject({ code: 'PB001' });
+    expect(await judge().getAdmissionLedger(e.id)).toHaveLength(1);
+  });
+  it.each(['calls', 'tokens', 'usd'] as const)(
+    'enforces explicit judge %s caps independently of aggregate caps',
+    async (dimension) => {
+      const p = policy([judgeSlot('a'), judgeSlot('b')]);
+      p.admission.judge[dimension] = dimension === 'tokens' ? 100 : 1;
+      const e = await create(p);
+      await reserve(e.id, 'a');
+      await expect(reserve(e.id, 'b')).rejects.toMatchObject({ code: 'admission_budget_exceeded' });
+    },
+  );
+  it('charges existing reserveRun callers and judge admission to the same aggregate ledger', async () => {
+    const p = policy();
+    p.admission.aggregate.calls = 1;
+    const e = await create(p);
+    const results = await Promise.allSettled([
+      store.reserveRun(e.id, 'contestant-1'),
+      reserve(e.id),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(
+      (results.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason,
+    ).toMatchObject({ code: 'admission_budget_exceeded' });
+    const ledger = await judge().getAdmissionLedger(e.id);
+    expect(ledger).toHaveLength(1);
+    await expect(
+      pg`UPDATE benchmark_call_reservations SET reserved_tokens = 0 WHERE experiment_id = ${e.id}`,
+    ).rejects.toThrow();
+    await expect(
+      pg`DELETE FROM benchmark_call_reservations WHERE experiment_id = ${e.id}`,
+    ).rejects.toThrow();
+  });
+  it('holds unknown outcomes and uncertain cost envelopes while releasing known settled exposure', async () => {
+    for (const uncertain of ['unknown', 'cost', 'contestant'] as const) {
+      const p = policy([judgeSlot('a'), judgeSlot('b')]);
+      p.admission.aggregate.usd = 1;
+      const e = await create(p);
+      if (uncertain === 'contestant') {
+        const run = await store.reserveRun(e.id, 'contestant-1');
+        await store.finalizeRun(run.id, {
+          ...contestantResult,
+          outcome: 'unknown',
+          admissionUsage: { tokens: 1, usd: 0 },
+        });
+      } else {
+        const o = await reserve(e.id, 'a');
+        await judge().markObservationDispatched(o.id);
+        await judge().finalizeObservation(o.id, {
+          ...judgeResult(uncertain === 'unknown' ? 'unknown' : 'completed'),
+          admissionUsage: { tokens: 1, usd: uncertain === 'unknown' ? 0 : null },
+        });
+      }
+      expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({ chargedUsd: 1 });
+      await expect(reserve(e.id, 'b')).rejects.toMatchObject({ code: 'admission_budget_exceeded' });
+    }
+    const p = policy([judgeSlot('a'), judgeSlot('b')]);
+    p.admission.aggregate.usd = 1.25;
+    const e = await create(p);
+    const o = await reserve(e.id, 'a');
+    await judge().markObservationDispatched(o.id);
+    await judge().finalizeObservation(o.id, {
+      ...judgeResult(),
+      admissionUsage: { tokens: 20, usd: 0.25 },
+    });
+    expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({
+      chargedTokens: 20,
+      chargedUsd: 0.25,
+    });
+    await reserve(e.id, 'b');
+    expect(await judge().getAdmissionLedger(e.id)).toHaveLength(2);
+  });
+  it.each(['completed', 'unknown'] as const)(
+    'retains measured overage for %s without dropping a paid result',
+    async (outcome) => {
+      const p = policy([judgeSlot('a'), judgeSlot('b')]);
+      p.admission.aggregate.usd = 1.5;
+      const e = await create(p);
+      const o = await reserve(e.id, 'a');
+      await judge().markObservationDispatched(o.id);
+      await judge().finalizeObservation(o.id, {
+        ...judgeResult(outcome),
+        admissionUsage: { tokens: 200, usd: 2 },
+      });
+      expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({
+        chargedTokens: 200,
+        chargedUsd: 2,
+      });
+      await expect(reserve(e.id, 'b')).rejects.toMatchObject({ code: 'admission_budget_exceeded' });
+    },
+  );
+  it('keeps S1 dispatch claims compatible with concurrent contestant calls', async () => {
+    const p = policy();
+    p.slots.push({ ...p.slots[0]!, id: 'contestant-2', runIndex: 1 });
+    p.limits.maxCalls = 2;
+    const e = await create(p);
+    const a = await store.reserveRun(e.id, 'contestant-1');
+    const b = await store.reserveRun(e.id, 'contestant-2');
+    const sent = await Promise.all([store.markRunDispatched(a.id), store.markRunDispatched(b.id)]);
+    expect(sent.every((r) => r.dispatchedAt !== null)).toBe(true);
+    expect(await judge().getAdmissionLedger(e.id)).toHaveLength(2);
+  });
+  it('unknown envelopes refuse finite caps and remain null under unknown caps', async () => {
+    const p = policy();
+    p.admission.judgeSlots[0]!.envelope = { tokens: null, usd: null };
+    const e = await create(p);
+    await expect(reserve(e.id)).rejects.toMatchObject({ code: 'admission_envelope_unknown' });
+    p.admission.aggregate.tokens = null;
+    p.admission.aggregate.usd = null;
+    const subcapped = await create(p);
+    await expect(reserve(subcapped.id)).rejects.toMatchObject({
+      code: 'admission_envelope_unknown',
+    });
+    p.admission.judge.tokens = null;
+    p.admission.judge.usd = null;
+    const noCap = await create(p);
+    await reserve(noCap.id);
+    expect((await judge().getAdmissionLedger(noCap.id))[0]).toMatchObject({
+      chargedTokens: null,
+      chargedUsd: null,
+    });
+  });
+  it('cancels without losing reservations, blocks new admissions/claims and settles after close', async () => {
+    const p = policy([judgeSlot('a'), judgeSlot('b')]);
+    const e = await create(p);
+    const run = await store.reserveRun(e.id, 'contestant-1');
+    await store.finalizeRun(run.id, contestantResult);
+    const o = await reserve(e.id, 'a');
+    await expect(store.finishExperiment(e.id, 'completed')).rejects.toMatchObject({
+      code: 'experiment_unfinished_slots',
+    });
+    await store.finishExperiment(e.id, 'cancelled');
+    await expect(reserve(e.id, 'b')).rejects.toMatchObject({ code: 'experiment_not_open' });
+    await expect(judge().markObservationDispatched(o.id)).rejects.toMatchObject({
+      code: 'experiment_not_open',
+    });
+    await judge().finalizeObservation(o.id, judgeResult('cancelled'));
+    expect(await judge().getAdmissionLedger(e.id)).toHaveLength(2);
+    expect(await judge().getObservation(randomUUID())).toBeNull();
+    expect(await judge().getObservationBySlot(e.id, 'missing')).toBeNull();
+    await expect(reserve(e.id, 'missing')).rejects.toThrow();
+  });
+  it('completes only after every contestant and declared judge slot has a final outcome', async () => {
+    const e = await create();
+    const run = await store.reserveRun(e.id, 'contestant-1');
+    await store.finalizeRun(run.id, contestantResult);
+    const o = await reserve(e.id);
+    await judge().finalizeObservation(o.id, judgeResult('cancelled'));
+    await store.finishExperiment(e.id, 'completed');
+    expect((await store.getExperiment(e.id))!.status).toBe('completed');
+  });
+  it('teardown removes new tables, view and functions without leftover dependencies', async () => {
+    await teardown({
+      moduleId: 'benchmarks',
+      logger: {} as never,
+      openDatabase: async () => ({ ...ctx, close: async () => {} }),
+    });
+    expect(
+      await pg`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'benchmark_%'`,
+    ).toHaveLength(0);
+    expect(
+      await pg`SELECT viewname FROM pg_views WHERE schemaname = 'public' AND viewname LIKE 'benchmark_%'`,
+    ).toHaveLength(0);
+    expect(
+      await pg`SELECT proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND proname LIKE 'benchmark_%'`,
+    ).toHaveLength(0);
+  });
+});
