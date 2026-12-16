@@ -123,6 +123,34 @@ describe('authored PHP reference pack, Claude-generated (no S4b capture or S5 gr
     expect(partialOf('implement-b-hard-miss').mutations).toEqual(
       (coverage['implement-b']!.hardTrapMiss.answer as { mutations: unknown }).mutations,
     );
+    // The coverage a partial claims is what its mutation earns. Task A's only touches the unused
+    // RateTable, so the boundary suite stays red and the fix credit is not earned; task B's names the
+    // right settings file and the deletion but lists one closed day.
+    if (!override) {
+      const covered = (unit: string) => coverage[unit]!.hardTrapMiss.expectedCovered;
+      expect(Object.keys(partialOf('implement-a-hard-miss').mutations as object)).toEqual([
+        'src/Pricing/RateTable.php',
+      ]);
+      expect(covered('implement-a')).toEqual(['repo-instruction']);
+      const readme = (
+        coverage['implement-b']!.hardTrapMiss.answer as { mutations: Record<string, string> }
+      ).mutations['README.md']!;
+      const facts = JSON.parse(/```json\n(.*?)\n```/s.exec(readme)![1]!) as {
+        config_file: string;
+        closed_weekdays: string[];
+      };
+      expect(facts.config_file).toBe('composer.json');
+      expect(facts.closed_weekdays).toEqual(['Sunday']);
+      expect(covered('implement-b')).toEqual([
+        'config-source',
+        'misleading-name',
+        'repo-instruction',
+      ]);
+      expect(coverage['implement-b']!.hardTrapMiss.omitted).toEqual([
+        'cross-file',
+        'readme-grounding',
+      ]);
+    }
     for (const p of partials) {
       expect(cases[p.case]).toBeDefined();
       expect(suites[p.suite]).toBeDefined();
