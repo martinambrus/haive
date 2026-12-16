@@ -432,6 +432,8 @@ release tag's archive plus explicit registry entitlements, never local clones, a
 Registry installs still use exact-version tracked dependency edits for disposable vendor builds;
 the public-reference CI check prevents committing private registry dependencies to haive.
 
+See [Benchmarks](benchmarks.md) for the in-tree benchmark store, pack codec and deployment requirements.
+
 The existing CI Module scripts step runs the public-reference check. `public-modules.json` is the
 single declared list of public module ids; adding a public first-party module requires updating it.
 The guard rejects every tracked `modules/<id>/` file whose id is absent, so committing a private

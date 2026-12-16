@@ -4,6 +4,15 @@
 codec v1; it starts no jobs, invokes no models, imports no worker code and has no web part.
 `public-modules.json` lists it; api and worker depend on it through `pnpm module add`.
 
+## Deploy
+
+Listing in `public-modules.json` is mandatory (`check-public-modules`); the module is
+installed and active by default. While active, every worker boot runs its ensure-schema.
+The first boot creates `haive_module_benchmarks`. Stock compose Postgres uses a superuser,
+so this works; a database role without CREATEDB stops the worker at boot if the database
+has not been provisioned. Removing the module leaves its database as Missing data.
+Schema rollback is roll-forward only; retain applied migrations.
+
 ## Store
 
 The worker's `./ensure-schema` hook receives the module database context opened by
