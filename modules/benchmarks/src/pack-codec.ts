@@ -48,6 +48,14 @@ export function canonicalJson(
   overrides: LimitOverrides = {},
   arrayEntries: Readonly<Record<string, number>> = {},
 ): string {
+  return encodeCanonicalJson(value, overrides, arrayEntries);
+}
+function encodeCanonicalJson(
+  value: unknown,
+  overrides: LimitOverrides,
+  arrayEntries: Readonly<Record<string, number>>,
+  visitString?: (text: string) => void,
+): string {
   const limits = limitsOf(overrides);
   if (Object.values(arrayEntries).some((n) => !Number.isSafeInteger(n) || n < 0))
     throw new Error('Invalid JSON array limits');
@@ -62,6 +70,7 @@ export function canonicalJson(
     validString(text);
     if (text.length > limits.jsonBytes || Buffer.byteLength(text) > limits.jsonBytes)
       throw new Error('JSON byte limit');
+    visitString?.(text);
     return charge(JSON.stringify(text));
   };
   const encode = (v: unknown, depth: number, path: string): string => {
@@ -198,7 +207,12 @@ export function assertSafeData(
   value: unknown,
   arrayEntries: Readonly<Record<string, number>> = {},
 ): void {
-  assertSafeBytes(Buffer.from(canonicalJson(value, {}, arrayEntries)));
+  // The bounded encoder walks original values and keys before JSON escaping can
+  // hide quoted assignments. Scan the result too for structured key/value pairs.
+  const json = encodeCanonicalJson(value, {}, arrayEntries, (text) =>
+    assertSafeBytes(Buffer.from(text)),
+  );
+  assertSafeBytes(Buffer.from(json));
 }
 function assertSafeBytes(data: Buffer): void {
   // Binary bundles are scanned too; NUL must not bypass the shared text scanner.

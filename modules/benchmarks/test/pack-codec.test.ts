@@ -10,6 +10,7 @@ import {
   sealManifest,
   readPackDirectory,
   PACK_LIMITS,
+  assertSafeData,
 } from '../src/pack-codec.js';
 import { fixture, hash, secret } from './fixture.js';
 
@@ -18,6 +19,25 @@ const pack = () => {
   return { ...f, manifest: sealManifest(f.manifest) };
 };
 describe('pack codec v1', () => {
+  it.each(['nested string', 'array element', 'object key'])(
+    'refuses quoted assignments in an original %s',
+    (kind) => {
+      const assignment = `api_key = "${secret()}"`;
+      const value =
+        kind === 'nested string'
+          ? { nested: { text: assignment } }
+          : kind === 'array element'
+            ? { nested: [assignment] }
+            : { nested: { [assignment]: 'value' } };
+      expect(() => assertSafeData(value)).toThrow('Secret-looking material refused');
+    },
+  );
+  it('accepts clean original strings and keys while retaining JSON bounds', () => {
+    expect(() =>
+      assertSafeData({ nested: ['ordinary "quoted" text', { clean: true }] }),
+    ).not.toThrow();
+    expect(() => assertSafeData({ values: [1, 2] }, { '/values': 1 })).toThrow(/JSON entry limit/);
+  });
   it('round-trips byte-stably with canonical object ordering and meaningful arrays', () => {
     const p = pack();
     const bytes = Buffer.from(canonicalJson(p.manifest));
