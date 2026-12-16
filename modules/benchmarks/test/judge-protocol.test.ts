@@ -367,6 +367,9 @@ describe('reviewed family policy', () => {
 
 describe('deterministic blind prompt', () => {
   it('R1 bounds copied text for label-dense evidence at the request cap', () => {
+    // A small injected cap proves the same bound as production (testing.md: limits are injectable).
+    expect(JUDGE_LIMITS.maxRequestBytes).toBe(512 * 1024);
+    const limits = { maxRequestBytes: 32 * 1024, maxExcerptChars: 2048 };
     const items = Array.from({ length: 32 }, (_, i) => item(`dense-${i}`, 'x'));
     const value = input(items);
     const request = () => ({
@@ -378,19 +381,19 @@ describe('deterministic blind prompt', () => {
         excerpt,
       })),
     });
-    let remaining = JUDGE_LIMITS.maxRequestBytes - Buffer.byteLength(canonicalJson(request()));
+    let remaining = limits.maxRequestBytes - Buffer.byteLength(canonicalJson(request()));
     for (const candidate of items) {
-      const room = Math.min(remaining, JUDGE_LIMITS.maxExcerptChars - candidate.excerpt.length);
+      const room = Math.min(remaining, limits.maxExcerptChars - candidate.excerpt.length);
       // Every label has a letter immediately before it, so the scan must finish.
       candidate.excerpt += 'xclaude'.repeat(Math.floor(room / 7)) + 'x'.repeat(room % 7);
       remaining -= room;
     }
     expect(remaining).toBe(0);
-    expect(Buffer.byteLength(canonicalJson(request()))).toBe(JUDGE_LIMITS.maxRequestBytes);
+    expect(Buffer.byteLength(canonicalJson(request()))).toBe(limits.maxRequestBytes);
     // Count copied UTF-16 units, not elapsed time. Stop the old quadratic scan
-    // after a few occurrences rather than letting it stall at the production cap.
+    // after a few occurrences rather than letting it stall at the cap.
     const slice = String.prototype.slice;
-    const budget = 8 * JUDGE_LIMITS.maxRequestBytes;
+    const budget = 8 * limits.maxRequestBytes;
     let copied = 0;
     const spy = vi.spyOn(String.prototype, 'slice').mockImplementation(function (
       this: string,
@@ -403,8 +406,8 @@ describe('deterministic blind prompt', () => {
       return result;
     });
     try {
-      const built = buildJudgePrompt(value);
-      expect(Buffer.byteLength(canonicalJson(built.request))).toBe(JUDGE_LIMITS.maxRequestBytes);
+      const built = buildJudgePrompt(value, limits);
+      expect(Buffer.byteLength(canonicalJson(built.request))).toBe(limits.maxRequestBytes);
       expect(copied).toBeLessThanOrEqual(budget);
     } finally {
       spy.mockRestore();
