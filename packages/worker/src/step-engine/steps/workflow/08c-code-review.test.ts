@@ -3471,6 +3471,26 @@ describe('08c peer dimension checks', () => {
   });
 
   it.each([
+    ['PASS', 'pass'],
+    ['Pass', 'pass'],
+    [' Pass ', 'pass'],
+    [' FINDING ', 'finding'],
+    ['not_applicable', 'not-applicable'],
+    ['Not Applicable', 'not-applicable'],
+  ])('accepts check status %j as %s without losing coverage', async (status, expected) => {
+    const out = await applyChecks(
+      [{ dimension: 'security', status, note: 'Checked the change' }],
+      ['security'],
+    );
+    expect(out.reviewIncomplete).toBe(false);
+    expect(out.peer.verdict).toBe('APPROVE');
+    expect(out.peer.findings).toEqual([]);
+    expect(out.peer.checks).toEqual([
+      { dimension: 'security', status: expected, note: 'Checked the change' },
+    ]);
+  });
+
+  it.each([
     ['one missing', checks.filter((c) => c.dimension !== 'data-integrity')],
     ['absent', undefined],
     ['non-array', {}],
@@ -3478,6 +3498,10 @@ describe('08c peer dimension checks', () => {
       'unknown status',
       checks.map((c) => (c.dimension === 'data-integrity' ? { ...c, status: 'looks-good' } : c)),
     ],
+    ...['maybe', 'n/a', ''].map((status): [string, unknown] => [
+      `unknown status ${JSON.stringify(status)}`,
+      checks.map((c) => (c.dimension === 'data-integrity' ? { ...c, status } : c)),
+    ]),
   ])(
     'marks %s checks incomplete without rerolling, refuting or repairing',
     async (_name, value) => {

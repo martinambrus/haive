@@ -142,7 +142,12 @@ type CodeReviewApply = CodeReviewOutput;
 
 const peerCheckSchema = z.object({
   dimension: z.string(),
-  status: z.enum(['pass', 'finding', 'not-applicable']),
+  status: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .transform((value) => value.replace(/[_ ]/g, '-'))
+    .pipe(z.enum(['pass', 'finding', 'not-applicable'])),
   note: z.string().default(''),
 });
 
@@ -1669,9 +1674,6 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
         );
       }
     }
-
-    // Refuting the peer's real findings cannot fill the missing dimension coverage.
-    if (checksIssue && peerOut.verdict === 'APPROVE') peerOut.verdict = 'DISCUSS';
 
     await recordReviewFindings(ctx, '08c-code-review', [
       ...peerOut.findings.map((f) => ({

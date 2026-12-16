@@ -102,5 +102,7 @@ rows add one medium synthetic incomplete-review finding naming the missing dimen
 findings cannot clear the incomplete verdict. Parsed enabled rows, with canonical ids, persist
 as `peer.checks` (optional for old stored outputs).
 
+Check statuses trim whitespace, lowercase and map underscores/spaces to hyphens before validation.
+
 Gate 2 keeps its existing form: it projects the incomplete flag and finding text, does not render
 a checks table, and holds its approve default. No parked form-schema back-fill is needed.

@@ -1305,7 +1305,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       const crCoverage = coverageNote(cr.coverage);
       if (crCoverage) lines.push('', `## Coverage`, `- ${crCoverage}`);
       const base = cr.reviewIncomplete
-        ? `a reviewer's output could not be read after re-rolling — part of the change is unreviewed (peer ${cr.peerVerdict}, security ${cr.securityVerdict})`
+        ? `a review did not complete — a reviewer's output was unreadable or omitted required dimension checks; read the findings (peer ${cr.peerVerdict}, security ${cr.securityVerdict})`
         : cr.unknownOwnership
           ? 'findings with unknown ownership require a user decision — those findings were not assigned for automatic repair'
           : cr.upstreamObservations
