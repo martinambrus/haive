@@ -5,7 +5,9 @@ import { taskTone } from './task-tone';
 
 describe('structural budget holds', () => {
   it('uses the park marker, never limit bands or message text', () => {
-    expect(isBudgetHeld({ status: 'running', budget: { parkedAt: 'stamp' } })).toBe(true);
+    expect(
+      isBudgetHeld({ status: 'running', budgetParkedAt: 'stamp', budget: { parkedAt: 'stamp' } }),
+    ).toBe(true);
     expect(
       isBudgetHeld({
         status: 'running',
@@ -15,13 +17,26 @@ describe('structural budget holds', () => {
     ).toBe(false);
     expect(isBudgetHeld({ status: 'running', budget: null })).toBe(false);
   });
+  it('uses the row latch even when the budget loader failed or disagrees', () => {
+    for (const budget of [null, { parkedAt: null }]) {
+      const task = { status: 'running', budgetParkedAt: 'stamp', budget };
+      expect(isBudgetHeld(task)).toBe(true);
+      expect(taskMenuKeys(task, { stepRunning: false })).toEqual(['resume', 'cancel']);
+    }
+    expect(
+      isBudgetHeld({ status: 'running', budgetParkedAt: null, budget: { parkedAt: 'stale' } }),
+    ).toBe(false);
+    expect(
+      isBudgetHeld({ status: 'running', deadAt: 'dead', budgetParkedAt: 'stamp', budget: null }),
+    ).toBe(false);
+  });
   it.each(['completed', 'cancelled', 'failed'])('ignores a stale hold on terminal %s', (status) => {
     const task = { status, budgetParkedAt: 'stamp', budget: { parkedAt: 'stamp' } };
     expect(isBudgetHeld(task)).toBe(false);
     expect(taskMenuKeys(task, { stepRunning: false })).not.toContain('resume');
   });
   it('offers Resume for a live hold and respects a locked manual pause', () => {
-    const task = { status: 'running', budget: { parkedAt: 'stamp' } };
+    const task = { status: 'running', budgetParkedAt: 'stamp', budget: { parkedAt: 'stamp' } };
     expect(taskMenuKeys(task, { stepRunning: false })).toEqual(['resume', 'cancel']);
     expect(
       taskMenuKeys({ ...task, pausedAt: 'manual', pauseLocked: true }, { stepRunning: false }),

@@ -2277,6 +2277,8 @@ export default function TaskDetailPage() {
         key={task.id}
         taskId={task.id}
         status={task.status}
+        budgetParkedAt={task.budgetParkedAt}
+        deadAt={task.deadAt}
         budget={task.budget}
         onSaved={() => void reload()}
       />

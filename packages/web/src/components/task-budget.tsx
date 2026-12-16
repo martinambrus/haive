@@ -118,14 +118,31 @@ function BudgetMeter({
     </div>
   );
 }
+function BudgetHoldBanner() {
+  return (
+    <div
+      role="status"
+      className="mt-3 rounded border border-amber-500/50 bg-amber-500/10 px-3 py-2"
+    >
+      <InlineMarkdown
+        body="This task is held at its budget. Raise or clear a limit, then choose Resume. Calls already running can finish. A manual or administrator pause still applies."
+        className="text-sm text-amber-200"
+      />
+    </div>
+  );
+}
 export function TaskBudgetPanel({
   taskId,
   status,
+  budgetParkedAt,
+  deadAt,
   budget,
   onSaved,
 }: {
   taskId: string;
   status: string;
+  budgetParkedAt?: string | null;
+  deadAt?: string | null;
   budget: TaskBudget | null | undefined;
   onSaved: () => void;
 }) {
@@ -133,9 +150,9 @@ export function TaskBudgetPanel({
   const [draft, setDraft] = useState<BudgetDraft>({ tokenLimit: '', costLimitUsd: '' });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (!budget) return null;
+  const held = isBudgetHeld({ status, budgetParkedAt, deadAt });
+  if (!budget) return held ? <BudgetHoldBanner /> : null;
   const enabled = budget.tokenLimit !== null || budget.costLimitUsd !== null;
-  const held = isBudgetHeld({ status, budget });
   async function save(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
@@ -201,17 +218,7 @@ export function TaskBudgetPanel({
           )}
         </div>
       )}
-      {held && (
-        <div
-          role="status"
-          className="mt-3 rounded border border-amber-500/50 bg-amber-500/10 px-3 py-2"
-        >
-          <InlineMarkdown
-            body="This task is held at its budget. Raise or clear a limit, then choose Resume. Calls already running can finish. A manual or administrator pause still applies."
-            className="text-sm text-amber-200"
-          />
-        </div>
-      )}
+      {held && <BudgetHoldBanner />}
       <Dialog open={open} onOpenChange={setOpen} aria-label="Edit task budget">
         <DialogContent>
           <DialogTitle>Edit task budget</DialogTitle>

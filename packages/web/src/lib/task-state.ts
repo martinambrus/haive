@@ -7,9 +7,7 @@ export type TaskBadgeKind = 'finished' | 'dead' | 'paused' | 'slotWait' | 'statu
 /** Durable budget park on a live task, independent of stored display copy. */
 export function isBudgetHeld(task: TaskToneLike): boolean {
   if (['completed', 'cancelled', 'failed'].includes(task.status) || isTaskDead(task)) return false;
-  // Detail explicitly reports null on loader failure; do not fall back to its raw latch.
-  const parkedAt = task.budget === undefined ? task.budgetParkedAt : task.budget?.parkedAt;
-  return parkedAt != null;
+  return task.budgetParkedAt != null;
 }
 
 /** Resume carries fresh figures, which can differ from the last successful poll. */

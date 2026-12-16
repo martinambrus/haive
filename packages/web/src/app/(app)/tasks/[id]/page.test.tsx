@@ -936,7 +936,7 @@ it('T594 C4: hides header and step recovery for a structurally deleted repositor
 
 describe('task page budget hold', () => {
   it('shows the structural hold and current refusal figures on Resume', async () => {
-    const view = await mount({ pausedAt: null }, [], {
+    const view = await mount({ pausedAt: null, budgetParkedAt: PAUSED_AT }, [], {
       parkedAt: PAUSED_AT,
       tokenLimit: 100,
       costLimitUsd: '3',
@@ -971,4 +971,31 @@ describe('task page budget hold', () => {
       ),
     ).toHaveLength(0);
   });
+});
+
+describe('task row budget latch survives unavailable budget figures', () => {
+  it.each([
+    { pausedAt: null },
+    { pausedAt: PAUSED_AT, pausedByAdmin: false, pauseLocked: false },
+    { pausedAt: PAUSED_AT, pausedByAdmin: true, pauseLocked: true },
+  ])('shows the hold and respects manual pause rules: %j', async (pause) => {
+    const view = await mount({ ...pause, budgetParkedAt: PAUSED_AT }, [], null);
+    expect(textOf(view.tree())).toContain('held at its budget');
+    expect(findAll(view.tree(), (h) => h.props.role === 'meter')).toHaveLength(0);
+    const labels = await menuLabels(view);
+    expect(labels).not.toContain('Pause');
+    expect(labels.includes('Resume')).toBe(!pause.pauseLocked);
+    if (pause.pausedAt)
+      expect(textOf(view.tree())).toContain(
+        pause.pauseLocked ? 'Only an administrator can resume' : 'Paused by you',
+      );
+  });
+  it.each(['completed', 'cancelled', 'failed'])(
+    'ignores a historical row latch on %s',
+    async (status) => {
+      const view = await mount({ status, pausedAt: null, budgetParkedAt: PAUSED_AT }, [], null);
+      expect(textOf(view.tree())).not.toContain('held at its budget');
+      expect(await menuLabels(view)).not.toContain('Resume');
+    },
+  );
 });
