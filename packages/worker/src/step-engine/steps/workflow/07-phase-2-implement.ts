@@ -1,3 +1,4 @@
+import { implementationChecks, type ImplChecks } from './_impl-checks.js';
 import { and, eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import {
@@ -50,6 +51,8 @@ import { startBrowserDesktop } from '../../../sandbox/ddev-runner.js';
 import { startBrowserDesktop as startAppBrowserDesktop } from '../../../sandbox/app-runner.js';
 
 interface ImplementDetect {
+  implCheckLines?: string[];
+  implChecks?: ImplChecks;
   taskBrief?: string;
   specSummary: string;
   /** The WHOLE approved spec. Not for the prompt — used for the ddev keyword scan and
@@ -91,6 +94,7 @@ interface ImplementDetect {
 }
 
 interface ImplementApply {
+  implChecks: ImplChecks;
   summary: string;
   filesTouched: string[];
   notes: string;
@@ -433,6 +437,9 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
     prepare: async ({ ctx, detected }) => {
       const d = detected as ImplementDetect;
       await hydrateTaskBrief(ctx, d);
+      const checks = await implementationChecks(ctx, Boolean(d.fixContext));
+      d.implCheckLines = checks.lines;
+      d.implChecks = { included: checks.included, slots: checks.slots };
       d.attemptsContext =
         ctx.round > 0
           ? attemptsPrompt(
@@ -483,6 +490,7 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
         `Gate 1 feedback: ${detected.gateFeedback || '(none)'}`,
         `Extra instructions: ${values.instructions ?? '(none)'}`,
         ...ddevConfigGuidanceLines(detected.spec),
+        ...(detected.implCheckLines ?? []),
         ...(detected.planImpact ? ['', detected.planImpact] : []),
       ];
 
@@ -637,6 +645,7 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
       await recordLedgerEntry(ctx.db, ctx.taskId, ctx.taskStepId, { ...entry, text: out.notes });
     };
 
+    const implChecks = args.detected.implChecks ?? { included: false, slots: 0 };
     const parsed = parseImplementOutput(args.llmOutput ?? null);
     if (parsed) {
       ctx.logger.info(
@@ -645,6 +654,7 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
       );
       await record(parsed);
       return {
+        implChecks,
         summary: parsed.summary,
         filesTouched: parsed.filesTouched,
         notes: parsed.notes,
@@ -663,11 +673,12 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
         'implementation summary salvaged from off-format agent output',
       );
       await record(salvaged);
-      return { source: 'llm', ...salvaged };
+      return { source: 'llm', ...salvaged, implChecks };
     }
     const stub = stubImplement(args.detected);
     ctx.logger.info({ source: 'stub' }, 'implementation stubbed (no agent output)');
     return {
+      implChecks,
       summary: stub.summary,
       filesTouched: stub.filesTouched,
       notes: stub.notes,
