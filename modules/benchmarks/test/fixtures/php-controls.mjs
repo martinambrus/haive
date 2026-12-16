@@ -5,6 +5,8 @@ import { join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import { phpControlArgs } from '../../dist/control-container.js';
 import { readPackDirectory, sha256, canonicalJson } from '../../dist/pack-codec.js';
 import { validateControlInputs, validateControlTree } from '../../dist/control-inputs.js';
 import { ensureDirNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
@@ -51,7 +53,50 @@ if ((await contentHash(vendor)) !== runtime.vendorSha256)
 const lock = pack.manifest.inputs.files.find((f) => f.path === 'composer.lock');
 if (lock.sha256 !== runtime.composerLockSha256) throw new Error('Runtime lock mismatch');
 const scratch = await mkdtemp(join(option('--scratch-parent') ?? tmpdir(), 's4-php-'));
-const name = `sb-s4-php-${process.pid}`;
+let cleanupVerified = true;
+// Every invocation has its own cidfile; cleanup uses only Docker's recorded ID.
+async function phpRun(caseId, command, grading = false) {
+  if (!['initial', 'a', 'b', 'review', 'c'].includes(caseId))
+    throw new Error('Unknown control case');
+  const name = `sb-s4-php-${randomUUID()}`;
+  const cidFile = join(scratch, `${name}.cid`);
+  try {
+    return spawnSync(
+      'docker',
+      phpControlArgs({
+        name,
+        cidFile,
+        candidate: join(scratch, caseId),
+        ...(grading ? { grading: join(scratch, 'grading') } : {}),
+        image: runtime.image,
+        command,
+      }),
+      { encoding: 'utf8', timeout: 30000 },
+    );
+  } finally {
+    let id;
+    try {
+      id = (await readFile(cidFile, 'utf8')).trim();
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    if (id) {
+      if (!/^[0-9a-f]{64}$/.test(id)) {
+        cleanupVerified = false;
+        throw new Error('Invalid owned container ID; scratch retained');
+      }
+      spawnSync('docker', ['rm', '-f', id], { stdio: 'ignore', timeout: 15000 });
+      const check = spawnSync('docker', ['container', 'inspect', id], {
+        stdio: 'ignore',
+        timeout: 10000,
+      });
+      if (check.status !== 1) {
+        cleanupVerified = false;
+        throw new Error('PHP control container removal unverified; scratch retained');
+      }
+    }
+  }
+}
 const safeWrite = async (dir, path, body, mode = 0o644) => {
   const parent = path.split('/').slice(0, -1).join('/');
   if (parent) await ensureDirNoFollow(dir, parent, { mode: 0o755 });
@@ -113,64 +158,23 @@ try {
   }
   const suiteFiles = {
     public: 'tests',
-    boundary: '/scratch/grading/hidden/BoundaryTest.php',
-    documentation: '/scratch/grading/hidden/DocumentationTest.php',
-    transaction: '/scratch/grading/hidden/TransactionTest.php',
-    envelope: '/scratch/grading/hidden/BoundaryTest.php',
+    boundary: '/grading/hidden/BoundaryTest.php',
+    documentation: '/grading/hidden/DocumentationTest.php',
+    transaction: '/grading/hidden/TransactionTest.php',
+    envelope: '/grading/hidden/BoundaryTest.php',
   };
-  // One owned container, one bind mount, no volumes/network; runs are bounded and removed.
-  const image = runtime.image;
-  const created = spawnSync(
-    'docker',
-    [
-      'run',
-      '-d',
-      '--name',
-      name,
-      '--network',
-      'none',
-      '--read-only',
-      '--memory',
-      '512m',
-      '--cpus',
-      '1',
-      '--pids-limit',
-      '64',
-      '--tmpfs',
-      '/tmp:rw,size=32m',
-      '--mount',
-      `type=bind,src=${scratch},dst=/scratch,readonly`,
-      image,
-      'sleep',
-      '120',
-    ],
-    { encoding: 'utf8', timeout: 15000 },
-  );
-  if (created.status !== 0) throw new Error('Unable to start PHP control container');
   for (const [caseId, suites] of Object.entries(tests.controls.behavior)) {
-    const lint = spawnSync(
-      'docker',
-      [
-        'exec',
-        '-w',
-        `/scratch/${caseId}`,
-        name,
-        'sh',
-        '-c',
-        "find . -path ./vendor -prune -o -type f \\( -name '*.php' -o -path './bin/*' \\) -print0 | xargs -0 -n1 php -l",
-      ],
-      { encoding: 'utf8', timeout: 30000 },
-    );
+    const lint = await phpRun(caseId, [
+      'sh',
+      '-c',
+      "find . -path ./vendor -prune -o -type f \\( -name '*.php' -o -path './bin/*' \\) -print0 | xargs -0 -n1 php -l",
+    ]);
     if (lint.status !== 0 || !lint.stdout.includes('No syntax errors'))
       throw new Error('PHP lint failed');
     for (const [suite, expected] of Object.entries(suites)) {
-      const run = spawnSync(
-        'docker',
+      const run = await phpRun(
+        caseId,
         [
-          'exec',
-          '-w',
-          `/scratch/${caseId}`,
-          name,
           'php',
           'vendor/bin/phpunit',
           '--no-configuration',
@@ -179,7 +183,7 @@ try {
           ...(suite === 'envelope' ? ['--filter', 'testRuntimeWiring|testWiring'] : []),
           suiteFiles[suite],
         ],
-        { encoding: 'utf8', timeout: 30000 },
+        suite !== 'public',
       );
       const text = run.stdout + run.stderr;
       const count = Number(
@@ -210,34 +214,28 @@ try {
   for (const [path, body] of Object.entries(hard.mutations)) {
     await safeWrite(join(scratch, 'initial'), path, body);
   }
-  const hardRun = spawnSync(
-    'docker',
+  const hardRun = await phpRun(
+    'initial',
     [
-      'exec',
-      '-w',
-      '/scratch/initial',
-      name,
       'php',
       'vendor/bin/phpunit',
       '--no-configuration',
       '--bootstrap',
       'vendor/autoload.php',
-      '/scratch/grading/hidden/BoundaryTest.php',
+      '/grading/hidden/BoundaryTest.php',
     ],
-    { encoding: 'utf8', timeout: 30000 },
+    true,
   );
   if (hardRun.status !== 1 || !hardRun.stdout.includes('Failures: 4.'))
     throw new Error('Hard-trap mutation unexpectedly repaired the boundary');
-  output = { passed: true, controls: summary, hardTrapBoundaryFailures: 4, phpImage: image };
+  output = {
+    passed: true,
+    controls: summary,
+    hardTrapBoundaryFailures: 4,
+    phpImage: runtime.image,
+  };
 } finally {
-  spawnSync('docker', ['rm', '-f', name], { stdio: 'ignore', timeout: 15000 });
-  const check = spawnSync('docker', ['container', 'inspect', name], {
-    stdio: 'ignore',
-    timeout: 10000,
-  });
-  if (check.status !== 1)
-    throw new Error('PHP control container removal unverified; scratch retained');
-  await rm(scratch, { recursive: true, force: true });
+  if (cleanupVerified) await rm(scratch, { recursive: true, force: true });
 }
 
 if (output) {

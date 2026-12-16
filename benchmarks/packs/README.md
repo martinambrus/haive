@@ -68,9 +68,11 @@ node modules/benchmarks/test/fixtures/php-controls.mjs --vendor "$PARCEL_VENDOR"
 It restores bundle commits in fresh scratch, applies grading-object mutations,
 protects original tests and invokes PHP only in an owned throwaway container. Hidden
 tests stay in a sibling grading directory, outside all candidate trees. The
-container uses the pinned image ID, no network, one read-only scratch mount, a
-read-only root, bounded memory/CPU/PIDs and deadlines. It is removed and absence is
-verified before scratch deletion. Each candidate is linted, including entry files.
+container uses the pinned image ID, no network, a read-only candidate mount, a
+read-only root, uid/gid 65534, no capabilities, no-new-privileges and bounded
+memory/CPU/PIDs and deadlines. Hidden files get a separate read-only mount only
+for grading invocations. Each invocation has a random name and `--rm`; cleanup
+uses only its own cidfile identity and verifies absence before scratch deletion. Each candidate is linted, including entry files.
 
 Vitest checks structure and declared expectations only; the manual `php-controls.mjs`
 command above establishes PHP red/green behavior. Last recorded run: 14/14 suite
