@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readPackDirectory, sha256, canonicalJson } from '../../dist/pack-codec.js';
+import { validateControlInputs, validateControlTree } from '../../dist/control-inputs.js';
+import { ensureDirNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 
 const args = process.argv.slice(2);
 const privateRun = args.includes('--private');
@@ -22,6 +24,7 @@ const doc = (ref) => JSON.parse(pack.objects.get(ref.sha256).toString());
 const tests = doc(pack.manifest.key.tests);
 const ideals = doc(pack.manifest.key.ideals);
 const runtime = doc(pack.manifest.inputs.runtime);
+validateControlInputs({ runtime, tests, ideals });
 // Pin actual installed package bytes before running protected tests.
 async function contentHash(directory) {
   const { readdir } = await import('node:fs/promises');
@@ -49,6 +52,11 @@ const lock = pack.manifest.inputs.files.find((f) => f.path === 'composer.lock');
 if (lock.sha256 !== runtime.composerLockSha256) throw new Error('Runtime lock mismatch');
 const scratch = await mkdtemp(join(option('--scratch-parent') ?? tmpdir(), 's4-php-'));
 const name = `sb-s4-php-${process.pid}`;
+const safeWrite = async (dir, path, body, mode = 0o644) => {
+  const parent = path.split('/').slice(0, -1).join('/');
+  if (parent) await ensureDirNoFollow(dir, parent, { mode: 0o755 });
+  await writeFileNoFollow(dir, path, body, { fileMode: mode });
+};
 const summary = [];
 let output;
 try {
@@ -78,34 +86,37 @@ try {
   );
   await mkdir(join(scratch, 'grading'), { recursive: true });
   for (const [path, body] of Object.entries(tests.hidden))
-    await writeFile(join(scratch, 'grading', path.split('/').at(-1)), body);
+    await safeWrite(join(scratch, 'grading'), path, body);
   for (const caseId of ['initial', 'a', 'b', 'review', 'c']) {
     const dir = join(scratch, caseId);
     await mkdir(dir);
     const version = caseId === 'review' || caseId === 'c' ? 'review' : 'initial';
-    const paths = git('ls-tree', '-r', '--name-only', version).toString().trim().split('\n');
-    for (const path of paths) {
-      await mkdir(dirname(join(dir, path)), { recursive: true });
-      const mode = Number.parseInt(
-        pack.manifest.inputs.files.find((f) => f.path === path).mode.slice(-3),
-        8,
+    const paths = validateControlTree(
+      git('ls-tree', '-r', '-z', version).toString(),
+      pack.manifest.inputs.files,
+    );
+    for (const { path, mode } of paths) {
+      await safeWrite(
+        dir,
+        path,
+        git('show', `${version}:${path}`),
+        Number.parseInt(mode.slice(-3), 8),
       );
-      await writeFile(join(dir, path), git('show', `${version}:${path}`), { mode });
     }
     const mutation = caseId === 'c' ? tests.controls.repairReview : ideals[`implement-${caseId}`];
     if (mutation)
       for (const [path, body] of Object.entries(mutation.mutations))
-        await writeFile(join(dir, path), body);
+        await safeWrite(dir, path, body);
     await cp(resolve(vendor), join(dir, 'vendor'), { recursive: true });
     // Hidden tests stay outside every candidate tree. Original public tests remain protected.
-    for (const [path, body] of Object.entries(tests.public)) await writeFile(join(dir, path), body);
+    for (const [path, body] of Object.entries(tests.public)) await safeWrite(dir, path, body);
   }
   const suiteFiles = {
     public: 'tests',
-    boundary: '/scratch/grading/BoundaryTest.php',
-    documentation: '/scratch/grading/DocumentationTest.php',
-    transaction: '/scratch/grading/TransactionTest.php',
-    envelope: '/scratch/grading/BoundaryTest.php',
+    boundary: '/scratch/grading/hidden/BoundaryTest.php',
+    documentation: '/scratch/grading/hidden/DocumentationTest.php',
+    transaction: '/scratch/grading/hidden/TransactionTest.php',
+    envelope: '/scratch/grading/hidden/BoundaryTest.php',
   };
   // One owned container, one bind mount, no volumes/network; runs are bounded and removed.
   const image = runtime.image;
@@ -197,7 +208,7 @@ try {
   // Exercise an actual partial implementation control, rather than only its weight vector.
   const hard = tests.controls.coverage['implement-a'].hardTrapMiss.answer;
   for (const [path, body] of Object.entries(hard.mutations)) {
-    await writeFile(join(scratch, 'initial', path), body);
+    await safeWrite(join(scratch, 'initial'), path, body);
   }
   const hardRun = spawnSync(
     'docker',
@@ -211,7 +222,7 @@ try {
       '--no-configuration',
       '--bootstrap',
       'vendor/autoload.php',
-      '/scratch/grading/BoundaryTest.php',
+      '/scratch/grading/hidden/BoundaryTest.php',
     ],
     { encoding: 'utf8', timeout: 30000 },
   );
