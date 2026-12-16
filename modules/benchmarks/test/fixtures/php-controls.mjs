@@ -57,7 +57,7 @@ const scratch = await mkdtemp(join(option('--scratch-parent') ?? tmpdir(), 's4-p
 let cleanupVerified = true;
 // Every invocation has its own cidfile; cleanup uses only Docker's recorded ID.
 async function phpRun(caseId, command, grading = false) {
-  if (!['initial', 'a', 'b', 'review', 'c'].includes(caseId))
+  if (!['initial', 'a', 'b', 'b-alt', 'review', 'c'].includes(caseId))
     throw new Error('Unknown control case');
   const name = `sb-s4-php-${randomUUID()}`;
   const cidFile = join(scratch, `${name}.cid`);
@@ -130,7 +130,7 @@ try {
   await mkdir(join(scratch, 'grading'), { recursive: true });
   for (const [path, body] of Object.entries(tests.hidden))
     await safeWrite(join(scratch, 'grading'), path, body);
-  for (const caseId of ['initial', 'a', 'b', 'review', 'c']) {
+  for (const caseId of ['initial', 'a', 'b', 'b-alt', 'review', 'c']) {
     const dir = join(scratch, caseId);
     await mkdir(dir);
     const version = caseId === 'review' || caseId === 'c' ? 'review' : 'initial';
@@ -146,7 +146,12 @@ try {
         Number.parseInt(mode.slice(-3), 8),
       );
     }
-    const mutation = caseId === 'c' ? tests.controls.repairReview : ideals[`implement-${caseId}`];
+    const mutation =
+      caseId === 'c'
+        ? tests.controls.repairReview
+        : caseId === 'b-alt'
+          ? tests.controls.documentationParaphrase
+          : ideals[`implement-${caseId}`];
     if (mutation)
       for (const [path, body] of Object.entries(mutation.mutations))
         await safeWrite(dir, path, body);

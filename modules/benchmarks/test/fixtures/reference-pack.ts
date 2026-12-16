@@ -128,6 +128,12 @@ export function assertAuthoredPack(pack: Pack): void {
   }
   const tests = document<Tests>(pack, m.key.tests);
   expect(Object.keys(tests.public)).toHaveLength(5);
+  const documentation = Object.entries(tests.hidden).find(([path]) =>
+    path.endsWith('DocumentationTest.php'),
+  )![1];
+  expect(documentation).not.toContain('assertStringContainsString');
+  expect(documentation).toContain('documentedArguments');
+  expect(tests.controls.behavior['b-alt']!.documentation).toEqual({ tests: 2, failures: 0 });
   for (const f of m.inputs.files.filter((f) => f.path.startsWith('tests/'))) {
     expect(tests.public[f.path]).toBe(payload(pack, f).toString());
   }

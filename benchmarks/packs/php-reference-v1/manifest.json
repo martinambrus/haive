@@ -1,6 +1,6 @@
 {
   "generator": { "family": "openai", "kind": "model", "model": "codex-model-unknown" },
-  "inputHash": "a1b5cd16f1a9dd4e22577b5f2ac9b7dc90f5b6936d29b11a823f2530ac7088b6",
+  "inputHash": "3e093b053302e7b74388bcf6aed2bd40615fc3150ccaa7e585b88580f696c032",
   "inputs": {
     "files": [
       {
@@ -475,8 +475,8 @@
         "sha256": "97ead52107e4c3afe559afe8578b45249c8c93dd53ffea33966fdf8f54cf72f1"
       },
       {
-        "bytes": 146,
-        "sha256": "f4d63a01f3baa5b49e7c73352a9856621da959b6fa3e68f078030a20a8ccefc4"
+        "bytes": 828,
+        "sha256": "0eaa6806bf2e0e31109a5ed71a230c1da2c732b991c804eb83d176bced994b29"
       },
       { "bytes": 177, "sha256": "7137ee92da262b773943655b62276ebb838cf25acd6d8d62ec5454cc8d715756" }
     ]
@@ -496,14 +496,14 @@
     },
     "rubric": {
       "bytes": 1261,
-      "sha256": "f90eaaf8aaec47bfe9deae8a6741769bd6bf810e1c4c9b8232554bf86075acd8"
+      "sha256": "6f81658af66eb6400624e9a6fa6796906983721118a946c4f5dd03c872b880de"
     },
     "tests": {
-      "bytes": 38317,
-      "sha256": "efb812af15f1cf3234ca5f8bb9007a37ea8ca6f72e8780180bfc5af986cbde8d"
+      "bytes": 41760,
+      "sha256": "0b75e51a7dc6fddf6bcc2435d874fb4abe62f8fe86a1ca3f06fdbda47d486d28"
     }
   },
-  "keyHash": "5842edd39b1ea4be6a62bca9d2503319867c01dea51f34735962adec3943b77a",
+  "keyHash": "f8df949edbe29f13f4900b149e1adfffc5e0f65c131a065c1e6c009e16684cc7",
   "packId": "php-reference-v1",
   "provenance": "public-authored",
   "repository": {

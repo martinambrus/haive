@@ -88,12 +88,15 @@ for grading invocations. Each invocation has a random name and `--rm`; cleanup
 uses only its own cidfile identity and verifies absence before scratch deletion. Each candidate is linted, including entry files.
 
 Vitest checks structure and declared expectations only; the manual `php-controls.mjs`
-command above establishes PHP red/green behavior. Last recorded run: 14/14 suite
+command above establishes PHP red/green behavior. Last recorded run: 16/16 suite
 expectations matched, plus the partial A control retained four boundary failures.
 
 Expected behavior: initial boundary 4/7 failures, A 0/7; initial documentation 2/2,
 B 0/2; flawed review transaction 5/7, repaired review 0/7; flawed status envelope
-1/1, repaired 0/1. All five public cases pass on every tree. The partial A mutation
+1/1, repaired 0/1. All five public cases pass on every tree. A second correct B README uses
+different wording and quoted example arguments; both documentation checks pass.
+The hidden documentation suite executes the concrete command and its help; S5
+grades prose facts and help semantics. Task B explicitly names the required facts. The partial A mutation
 still fails four boundary checks. Coverage-vector controls establish authored
 ideal=100, empty=0 and missing-two intermediate weights for all seven units;
 **actual output grading and adversarial grader acceptance remain S5**, not a claim
