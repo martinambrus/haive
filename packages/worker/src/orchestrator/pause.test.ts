@@ -4,7 +4,9 @@ import { ConfigUnavailableError, configService } from '@haive/shared';
 import { pauseParkMessage, resolvePause } from './pause.js';
 
 /** A db whose task-row read answers `row`, or throws when `row` is an Error. */
-function fakeDb(row: { pausedAt: Date | null } | Error): Database {
+function fakeDb(
+  row: { pausedAt: Date | null; status?: string; budgetParkedAt?: Date | null } | Error,
+): Database {
   return {
     select: () => ({
       from: () => ({
@@ -69,4 +71,14 @@ describe('pauseParkMessage', () => {
     expect(text).not.toMatch(/^Paused/);
     expect(text).not.toMatch(/\bresume\b/i);
   });
+});
+
+it('holds a budget latch independently of manual pause', async () => {
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+  expect(
+    await resolvePause(
+      fakeDb({ pausedAt: null, status: 'running', budgetParkedAt: new Date() }),
+      't',
+    ),
+  ).toBe('budget');
 });

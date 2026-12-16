@@ -368,6 +368,18 @@ describe('RuntimeRunnerReaper.reclaimOnePreemptible: a dead task', () => {
     expect(reap).not.toHaveBeenCalled();
   });
 
+  it.each([0, 1])(
+    'budget hold projections reclaim only a settled runner (%i live calls)',
+    async (liveRuns) => {
+      const { reaper, reap } = reaperOf(
+        row({ deadAt: null, budgetParkedAt: ago(60_000) }),
+        liveRuns,
+      );
+      expect(await reaper.reclaimOnePreemptible()).toBe(liveRuns === 0);
+      expect(reap).toHaveBeenCalledTimes(liveRuns === 0 ? 1 : 0);
+    },
+  );
+
   it('leaves the runner of a task that is not dead', async () => {
     const { reaper, reap } = reaperOf(row({ deadAt: null }));
 
@@ -568,4 +580,15 @@ describe('pickPreemptibleRunner: score tier', () => {
     const c = [runner({ id: 'low', taskId: 'low', running: false })];
     expect(pickPreemptibleRunner(c, new Map([['low', live(0, true)]]), 2)).toBeNull();
   });
+});
+
+it('reclaims a settled budget hold on the pause grace and keeps a running call', () => {
+  const task = {
+    status: 'running',
+    completedAt: null,
+    budgetParkedAt: ago(GRACE + 1),
+    settled: true,
+  };
+  expect(reapDecision(freshRunner, task, GRACE, NOW)).toBe('paused-grace');
+  expect(reapDecision(freshRunner, { ...task, settled: false }, GRACE, NOW)).toBeNull();
 });

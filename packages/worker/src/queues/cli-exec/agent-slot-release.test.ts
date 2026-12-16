@@ -46,6 +46,7 @@ vi.mock('../../db.js', () => ({
 }));
 const pauseCheck = vi.fn(async (_taskId: string): Promise<boolean> => false);
 vi.mock('../../orchestrator/pause.js', () => ({
+  PAUSE_POLL_MS: 30_000,
   resolvePause: (_db: unknown, taskId: string) => pauseCheck(taskId),
 }));
 vi.mock('../../sandbox/runtime-admission.js', async (importOriginal) => ({
@@ -172,4 +173,15 @@ describe('a refused job waits briefly for a slot a turned-away holder frees', ()
     expect(Date.now() - started).toBeGreaterThanOrEqual(900);
     expect(job.moveToDelayed).toHaveBeenCalledTimes(1);
   });
+});
+
+it('releases the acquired lane when budget admission defers a summary', async () => {
+  findInvocation.mockResolvedValue({
+    id: 'inv-7',
+    task: { status: 'running', budgetParkedAt: new Date() },
+  });
+  await expect(
+    processor({ ...invokeJob, data: { ...invokeJob.data, purpose: 'step_summary' } }, 'tok'),
+  ).rejects.toBeInstanceOf(DelayedError);
+  expect(invokeFields()).toEqual([]);
 });

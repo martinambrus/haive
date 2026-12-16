@@ -11,6 +11,7 @@ import {
 let poolFull = false;
 /** How many agents the task already runs, as the per-task cap counts them. */
 let runningAgents = 0;
+let budgetHeld = false;
 const fakeRedis = {
   hset: async () => 1,
   hdel: async () => 1,
@@ -41,7 +42,9 @@ vi.mock('../../db.js', () => ({
       from: () => ({
         where: () =>
           Object.assign(Promise.resolve([{ n: runningAgents }]), {
-            limit: async () => [{ pausedAt: null }],
+            limit: async () => [
+              { pausedAt: null, status: 'running', budgetParkedAt: budgetHeld ? new Date() : null },
+            ],
           }),
       }),
     }),
@@ -86,6 +89,7 @@ beforeEach(async () => {
   moveToDelayed.mockResolvedValue(undefined);
   poolFull = false;
   runningAgents = 0;
+  budgetHeld = false;
   readsFail('', 'getBoolean', plain());
   await startCliExecWorker();
 });
@@ -185,6 +189,15 @@ describe('a defer the store refuses is retried before the job is let through', (
 
     expect(await runFor(5_000)).toBeInstanceOf(DelayedError);
     expect(moveToDelayed).toHaveBeenCalledTimes(3);
+    expect(findInvocation).not.toHaveBeenCalled();
+  });
+
+  it('fails retryably without entering the handler when a budget defer is refused for the whole window', async () => {
+    budgetHeld = true;
+    moveToDelayed.mockRejectedValue(loading());
+    expect(await runFor(DEFER_RETRY_WINDOW_MS + 5_000)).toMatchObject({
+      name: 'TaskBudgetAdmissionError',
+    });
     expect(findInvocation).not.toHaveBeenCalled();
   });
 

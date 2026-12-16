@@ -3,6 +3,13 @@ import {
   setTaskSettlementTimeout,
   withTaskSettlementTransaction,
 } from '@haive/shared';
+import { taskBudgetColumns } from '@haive/shared/stats-server';
+import {
+  deferBudgetInvocation,
+  enforceTaskBudgetGate,
+  reconcileCompletedTaskBudget,
+  type BudgetJob,
+} from './task-budget.js';
 import { safeProcessor } from '../safe-processor.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
@@ -266,11 +273,12 @@ export async function handleCliExecJob(
   db: Database,
   payload: CliExecJobPayload,
   deps: CliExecDeps = defaultDeps,
+  budgetJob?: BudgetJob,
 ): Promise<ExecutionOutcome | void> {
   const house: { scoring?: Promise<void> } = {};
   try {
     return await whileTaskRunnersBusy(payload.taskId, () =>
-      runCliExecJob(db, payload, deps, house),
+      runCliExecJob(db, payload, deps, house, budgetJob),
     );
   } finally {
     // Every invocation can be the last holder of task scratch, including a scan or a
@@ -290,10 +298,11 @@ async function runCliExecJob(
   payload: CliExecJobPayload,
   deps: CliExecDeps,
   house: { scoring?: Promise<void> },
+  budgetJob?: BudgetJob,
 ): Promise<ExecutionOutcome | void> {
   const row = await db.query.cliInvocations.findFirst({
     where: eq(schema.cliInvocations.id, payload.invocationId),
-    with: { task: { columns: { status: true, deadAt: true } } },
+    with: { task: { columns: { ...taskBudgetColumns, deadAt: true } } },
   });
   if (!row) {
     log.warn({ invocationId: payload.invocationId }, 'cli invocation row missing');
@@ -323,8 +332,11 @@ async function runCliExecJob(
   // A permanent pin failure clears deadAt before its retryable run cleanup. Neither
   // a dead nor a failed task may start a queued invocation in that gap.
   if (
-    row.task.status === 'failed' ||
-    (row.task.deadAt && row.task.status !== 'cancelled' && row.task.status !== 'completed')
+    (row.task.status === 'failed' && payload.purpose !== 'step_summary') ||
+    (row.task.deadAt &&
+      row.task.status !== 'cancelled' &&
+      row.task.status !== 'completed' &&
+      row.task.status !== 'failed')
   ) {
     await db.transaction((tx) => supersedeDeadTaskRuns(tx, eq(schema.cliInvocations.id, row.id)));
     log.info(
@@ -333,6 +345,9 @@ async function runCliExecJob(
     );
     return;
   }
+
+  // This common entry also covers token-less direct callers and every execution kind.
+  await enforceTaskBudgetGate(db, payload.taskId, payload.invocationId, row.task, budgetJob);
 
   // Decided with the prompt at dispatch, recorded when the run starts: a job that never starts was
   // given nothing.
@@ -356,6 +371,7 @@ async function runCliExecJob(
     .where(
       and(
         eq(schema.cliInvocations.id, row.id),
+        sql`exists (select 1 from ${schema.tasks} where ${schema.tasks.id} = ${schema.cliInvocations.taskId} and (${schema.tasks.budgetParkedAt} is null or ${schema.tasks.status} in ('completed', 'cancelled', 'failed')))`,
         isNull(schema.cliInvocations.endedAt),
         isNull(schema.cliInvocations.supersededAt),
       ),
@@ -364,6 +380,12 @@ async function runCliExecJob(
   // A Retry or a Stop can supersede the run after the read above, and its sandbox kill runs before
   // this job has a container to kill.
   if (!started) {
+    const task = await db.query.tasks.findFirst({
+      where: eq(schema.tasks.id, payload.taskId),
+      columns: taskBudgetColumns,
+    });
+    if (task)
+      await enforceTaskBudgetGate(db, payload.taskId, payload.invocationId, task, budgetJob);
     log.info({ invocationId: payload.invocationId }, 'cli invocation superseded before it started');
     return;
   }
@@ -555,6 +577,7 @@ async function runCliExecJob(
           .where(ownMiningRow(payload.agentMiningId, row.id));
       }
     });
+    await reconcileCompletedTaskBudget(db, payload.taskId, row.id);
     // Summarizer is best-effort: on failure leave summary null and do not resume or
     // retry (taskStepId is null so resumeStepIfLinked is a no-op anyway).
     if (payload.purpose === 'step_summary') {
@@ -577,6 +600,8 @@ async function runCliExecJob(
     await resumeStepIfLinked(payload, false, message);
     throw err;
   }
+
+  await reconcileCompletedTaskBudget(db, payload.taskId, row.id);
 
   // The run is recorded as it ended, so nothing below may rewrite it: an error from here on
   // leaves the step to recovery instead of turning a finished run into a failed one.
@@ -1801,8 +1826,10 @@ async function enforcePauseGate(
   token: string | undefined,
 ): Promise<void> {
   if (!token) return;
-  const pause = await resolvePause(db, payload.taskId);
+  const pause = await resolvePause(db, payload.taskId, payload.invocationId);
   if (!pause) return;
+  // Budget deferral is strict: never use manual pause's failure-open fallback.
+  if (pause === 'budget') await deferBudgetInvocation({ job, token });
   try {
     await deferJob(job, PAUSE_DEFER_MS, token);
   } catch (err) {
@@ -1953,7 +1980,7 @@ export async function startCliExecWorker(
           // release by finishing. Last of the three because it is the only one that reads docker.
           // Throws DelayedError on defer; no-op when this task holds a runner or none does.
           await enforceRuntimeHolderReserve(db, payload, job, token);
-          await handleCliExecJob(db, payload, deps);
+          await handleCliExecJob(db, payload, deps, { job, token });
         } finally {
           await slot?.release();
         }

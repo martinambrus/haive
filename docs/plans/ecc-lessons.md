@@ -621,12 +621,14 @@ binary attributes, effective secret-path policy and scratch-index cleanup.
 ### P2. Spend and routing
 
 1. **Task budget (F7).** Default-off per-task token and real-plus-notional USD limits, with
-   per-user defaults snapshotted at creation and a per-task override. Reaching 100% will **park**
+   per-user defaults snapshotted at creation and a per-task override. Reaching 100% **parks**
    the task in a resumable state (owner decision, 2026-12-16); admitted calls finish.
    Three PRs: **P2.1a implemented 2026-12-16**, storage, all-task-invocation accounting and owner API
-   only; **P2.1b pending**, enforcement and recovery integrated with step ownership
+   only; **P2.1b implemented 2026-12-16**, stop-admitting enforcement and recovery integrated
+   with step ownership
    (`worker-restarts.md`); **P2.1c pending**, settings, overrides and 50/75/90% task-page alerts.
-   P2.1a blocks, parks and warns nowhere. Its accounting includes sub-agents, fan-out mining,
+   P2.1a supplied storage/accounting; P2.1b parks at 100%, lets admitted calls finish and
+   requires a raise/clear plus Resume. Its accounting includes sub-agents, fan-out mining,
    refuters, summaries, superseded attempts and retries. Unknown usage or prices stay partial.
    See [Task budget](../architecture/model-pricing.md#task-budget).
 2. **Triage-derived model defaults (F8).** The `00-triage` result picks a default model and effort

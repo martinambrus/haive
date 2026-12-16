@@ -114,7 +114,7 @@ function fakeDb(opts: {
   supersededBeforeStart?: boolean;
   finalized?: boolean;
   /** The task the job's one read of the run returns with it. */
-  task?: { status: string; deadAt: Date | null };
+  task?: { status: string; deadAt: Date | null; budgetParkedAt?: Date | null };
   /** Rows the provider-secrets read returns. */
   providerSecrets?: unknown[];
   /** The step row a task_steps update lands on; unset, the update finds no row. */
@@ -789,4 +789,63 @@ describe('a codex run that fell back to codex exec', () => {
     const result = await handleCliExecJob(db, job);
     expect(result).toMatchObject({ exitCode: 0, rawOutput: ok.rawOutput });
   });
+});
+
+describe('budget admission on direct handler entry', () => {
+  it.each(['cli', 'subagent_native', 'subagent_sequential', 'agent_mining'] as const)(
+    'holds unstarted %s calls without a worker token',
+    async (kind) => {
+      const { db, writes } = fakeDb({
+        task: { status: 'running', deadAt: null, budgetParkedAt: new Date() },
+      });
+      await expect(handleCliExecJob(db, { ...base, kind })).rejects.toThrow();
+      expect(stubs.executeByKind).not.toHaveBeenCalled();
+      expect(runWrites(writes)).toEqual([]);
+      expect(miningWrites(writes)).toEqual([]);
+    },
+  );
+  it('holds a live summary without converting it into an outcome failure', async () => {
+    const { db, writes } = fakeDb({
+      task: { status: 'running', deadAt: null, budgetParkedAt: new Date() },
+    });
+    await expect(handleCliExecJob(db, recap)).rejects.toThrow();
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+    expect(runWrites(writes)).toEqual([]);
+  });
+  it.each(['completed', 'cancelled', 'failed'])(
+    'allows a late summary on a %s task',
+    async (status) => {
+      stubs.executeByKind.mockResolvedValue(ok);
+      const { db, writes } = fakeDb({ task: { status, deadAt: null, budgetParkedAt: new Date() } });
+      await handleCliExecJob(db, recap);
+      expect(stubs.executeByKind).toHaveBeenCalledOnce();
+      expect(runWrites(writes).some((w) => w.set.exitCode === 0)).toBe(true);
+    },
+  );
+});
+
+it('a refused budget defer never starts or records an invocation failure', async () => {
+  vi.useFakeTimers();
+  try {
+    const { db, writes } = fakeDb({
+      task: { status: 'running', deadAt: null, budgetParkedAt: new Date() },
+    });
+    const moveToDelayed = vi.fn(async () => {
+      throw new Error('delay unavailable');
+    });
+    const pending = handleCliExecJob(db, base, undefined, {
+      job: { id: 'refused', moveToDelayed },
+      token: 'tok',
+    }).catch((error) => error);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await pending).toMatchObject({
+      name: 'TaskBudgetAdmissionError',
+      cause: expect.any(Error),
+    });
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+    expect(runWrites(writes)).toEqual([]);
+    expect(miningWrites(writes)).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
 });

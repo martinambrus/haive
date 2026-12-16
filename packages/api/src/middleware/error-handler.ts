@@ -17,6 +17,7 @@ import { ZodError } from 'zod';
 import { hasPgCode, isUniqueViolationOf, ONE_LIVE_UPGRADE_INDEX } from '@haive/database';
 import { ConfigUnavailableError, logger } from '@haive/shared';
 import { UserPostgresDsnError } from '@haive/shared/egress';
+import { TaskBudgetExceededError } from '../lib/task-budget-exceeded.js';
 import { HttpError, type AppEnv } from '../context.js';
 import { isUuid } from '../lib/uuid.js';
 
@@ -72,6 +73,8 @@ export const errorHandler: ErrorHandler<AppEnv> = (err, c) => {
     return c.json({ error: err.message, code: err.code }, 409);
   if (err instanceof DerivedTaskAdmissionError || err instanceof DerivedCatalogBusyError)
     return c.json({ error: err.message, code: err.code, issues: err.issues }, 409);
+  if (err instanceof TaskBudgetExceededError)
+    return c.json({ error: err.message, code: err.code, budget: err.budget }, 409);
   if (err instanceof HttpError) {
     return c.json(
       { error: err.message, code: err.code ?? null },

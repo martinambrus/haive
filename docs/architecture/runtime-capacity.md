@@ -4,7 +4,7 @@ A disabled explicit CLI park is shown as `slotWait.kind = 'provider'` and the
 `waiting: disabled provider` badge, including on module steps whose schema is ready.
 `deriveSlotWait` reads the structural `provider_wait_provider_id` marker before inferring a
 module wait from the step id; integration waits keep their existing precedence. Runtime, agent,
-module, integration and provider are distinct derived kinds. A pause or dead task shows no
+module, integration and provider are distinct derived kinds. A pause, budget-held or dead task shows no
 slot wait, and the park's message is tooltip copy only. See [Worker restarts](worker-restarts.md)
 for provider marker lifecycle and disable-impact confirmation.
 
@@ -33,3 +33,10 @@ the local queue, so a brief outage neither boots past unknown capacity nor queue
 behind its own reservation. A polling agent-lease acquire similarly keeps one UUID across
 attempts: a timed-out EVAL may already have reserved that field. Outage progress identifies
 Redis recovery rather than reporting an occupied agent pool.
+
+A `budget_parked_at` latch holds a runtime like `paused_at`: the grace and
+demand-driven held tier use the latch timestamp and the same `runnerSettled`
+checks. Lookup projections and the final preemption recheck include it. A call
+admitted before the budget was reached keeps its runner through the existing
+CLI/exec activity fence; no budget action kills it to reclaim capacity. Resume
+releases only the hold, and a later runtime ensure recreates a reaped environment.

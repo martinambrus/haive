@@ -257,3 +257,36 @@ describe('GET /tasks/:id repository', () => {
     });
   });
 });
+
+it.each(['running', 'completed', 'cancelled', 'failed'])(
+  'reports a budget latch only while live (%s)',
+  async (status) => {
+    const f = setup({ writable: true });
+    const stamp = new Date('2026-12-16T08:00:00Z');
+    await f.db
+      .update(schema.tasks)
+      .set({
+        status: status as (typeof schema.tasks.$inferSelect)['status'],
+        budgetParkedAt: stamp,
+        currentStepId: '01-runtime',
+      })
+      .where(eq(schema.tasks.id, TASK));
+    f.insert(schema.taskSteps, {
+      taskId: TASK,
+      stepId: '01-runtime',
+      title: 'runtime',
+      stepIndex: 1,
+      status: 'pending',
+      waitingStartedAt: stamp,
+    });
+    const result = await app.request(`/${TASK}`);
+    expect(result.status).toBe(200);
+    const body = (await result.json()) as {
+      budget: { parkedAt: string | null };
+      task: { slotWait: unknown };
+    };
+    expect(body.budget.parkedAt).toBe(status === 'running' ? stamp.toISOString() : null);
+    expect(body.task.slotWait).toBeNull();
+    expect(f.rows(schema.tasks)[0]?.budgetParkedAt).toEqual(stamp);
+  },
+);
