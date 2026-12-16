@@ -48,6 +48,16 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
         ended_at: null,
         ...changes,
       })})).* FROM benchmark_judge_observations o WHERE id = ${sourceId}`;
+  // Observe the actual lock wait, never infer overlap from a timer or Promise.all.
+  async function waiting(pid: number) {
+    for (let attempt = 0; attempt < 1000; attempt++) {
+      const [row] = await pg`SELECT EXISTS (
+        SELECT 1 FROM pg_locks WHERE pid = ${pid} AND NOT granted
+      ) AS blocked`;
+      if (row!.blocked) return;
+    }
+    throw new Error('contender never reached the lock barrier');
+  }
   beforeAll(async () => {
     pg = postgres(url!, { max: 4, onnotice: () => {} });
     ctx = {
@@ -433,6 +443,80 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
     const sent = await Promise.all([store.markRunDispatched(a.id), store.markRunDispatched(b.id)]);
     expect(sent.every((r) => r.dispatchedAt !== null)).toBe(true);
     expect(await judge().getAdmissionLedger(e.id)).toHaveLength(2);
+  });
+  it('orders admission finalization before the run lock when dispatch holds experiment SHARE', async () => {
+    const e = await create();
+    const run = await store.reserveRun(e.id, 'contestant-1');
+    const contender = postgres(url!, { max: 1, onnotice: () => {} });
+    let finalization: Promise<PromiseSettledResult<stores.RunRow>[]> | undefined;
+    try {
+      const [backend] = await contender`SELECT pg_backend_pid() AS pid`;
+      await pg.begin(async (tx) => {
+        await tx`SELECT id FROM benchmark_experiments WHERE id = ${e.id} FOR SHARE`;
+        finalization = Promise.allSettled([
+          new stores.BenchmarkStore(contender).finalizeRun(run.id, {
+            ...contestantResult,
+            outcome: 'cancelled',
+          }),
+        ]);
+        await waiting(backend!.pid);
+        // Before the fix the waiter already held the run tuple: this completes a cycle.
+        const claimed = await new stores.BenchmarkStore(
+          tx as unknown as postgres.Sql,
+        ).markRunDispatched(run.id);
+        expect(claimed.dispatchedAt).not.toBeNull();
+      });
+      const [settled] = await finalization!;
+      if (settled!.status === 'rejected')
+        expect(settled!.reason).not.toMatchObject({ code: '40P01' });
+      expect(settled!.status).toBe('fulfilled');
+      await expect(store.markRunDispatched(run.id)).rejects.toMatchObject({
+        code: 'run_already_finalized',
+      });
+    } finally {
+      await finalization;
+      await contender.end({ timeout: 5 });
+    }
+  });
+  it('gives a competing dispatcher the typed refusal when admission cancellation wins', async () => {
+    const e = await create();
+    const run = await store.reserveRun(e.id, 'contestant-1');
+    const finalizer = postgres(url!, { max: 1, onnotice: () => {} });
+    const dispatcher = postgres(url!, { max: 1, onnotice: () => {} });
+    let finalization: Promise<PromiseSettledResult<stores.RunRow>[]> | undefined;
+    let dispatch: Promise<PromiseSettledResult<stores.RunRow>[]> | undefined;
+    try {
+      const [[a], [b]] = await Promise.all([
+        finalizer`SELECT pg_backend_pid() AS pid`,
+        dispatcher`SELECT pg_backend_pid() AS pid`,
+      ]);
+      await pg.begin(async (tx) => {
+        // Hold only the tuple as a gate. The finalizer must hold the experiment
+        // before waiting here, so the dispatcher cannot obtain experiment SHARE.
+        await tx`SELECT id FROM benchmark_runs WHERE id = ${run.id} FOR UPDATE`;
+        finalization = Promise.allSettled([
+          new stores.BenchmarkStore(finalizer).finalizeRun(run.id, {
+            ...contestantResult,
+            outcome: 'cancelled',
+          }),
+        ]);
+        await waiting(a!.pid);
+        dispatch = Promise.allSettled([
+          new stores.BenchmarkStore(dispatcher).markRunDispatched(run.id),
+        ]);
+        await waiting(b!.pid);
+      });
+      expect(await finalization!).toMatchObject([{ status: 'fulfilled' }]);
+      expect(await dispatch!).toMatchObject([
+        {
+          status: 'rejected',
+          reason: { code: 'run_already_finalized' },
+        },
+      ]);
+    } finally {
+      await Promise.all([finalization, dispatch]);
+      await Promise.all([finalizer.end({ timeout: 5 }), dispatcher.end({ timeout: 5 })]);
+    }
   });
   it('unknown envelopes refuse finite caps and remain null under unknown caps', async () => {
     const p = policy();

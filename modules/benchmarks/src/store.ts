@@ -258,9 +258,15 @@ export class BenchmarkStore {
     uuid(id);
     assertSafeData(value);
     const result = runResultSchema.parse(value);
-    const rows = await this
-      .sql`UPDATE benchmark_runs SET outcome = ${result.outcome}, result = ${this.sql.json(JSON.parse(json(result)))}::jsonb, ended_at = ${result.endedAt}
-      WHERE id = ${id} AND outcome IS NULL RETURNING *`;
+    const rows = await this.sql.begin(async (tx) => {
+      // Admission/close/dispatch all lock the experiment before any source tuple.
+      // An UPDATE trigger alone is too late: PostgreSQL already holds the run lock.
+      await tx`SELECT e.id FROM benchmark_experiments e
+        JOIN benchmark_runs r ON r.experiment_id = e.id
+        WHERE r.id = ${id} AND e.policy ? 'admission' FOR UPDATE OF e`;
+      return tx`UPDATE benchmark_runs SET outcome = ${result.outcome}, result = ${this.sql.json(JSON.parse(json(result)))}::jsonb, ended_at = ${result.endedAt}
+        WHERE id = ${id} AND outcome IS NULL RETURNING *`;
+    });
     if (!rows.length) {
       const existing = await this.getRun(id);
       throw new BenchmarkStoreError(existing ? 'run_already_finalized' : 'run_missing');
