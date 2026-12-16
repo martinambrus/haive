@@ -83,22 +83,28 @@ const BAND_TONE: Record<TaskBudgetBand, string> = {
 function BudgetMeter({
   label,
   used,
+  usedValue,
+  limit,
   band,
 }: {
   label: string;
   used: string;
+  usedValue: number | null;
+  limit: number;
   band: TaskBudgetBand | null;
 }) {
-  // Server-evaluated percentage bands: no second threshold or decimal evaluator.
-  const percent =
-    band === null ? 'Percentage unknown' : band === 0 ? 'Below 50%' : `${band}% band reached`;
+  // Display arithmetic only; warning tones and enforcement use the server's band.
+  const ratio = usedValue === null ? NaN : (usedValue / limit) * 100;
+  const percentage = Number.isFinite(ratio) ? ratio : null;
+  const barPercent = percentage === null ? undefined : Math.max(0, Math.min(100, percentage));
+  const percent = percentage === null ? 'Percentage unknown' : `${Number(percentage.toFixed(2))}%`;
   return (
     <div
       role="meter"
       aria-label={label}
       aria-valuemin={0}
       aria-valuemax={100}
-      aria-valuenow={band ?? undefined}
+      aria-valuenow={barPercent}
       aria-valuetext={percent}
       className={band === null ? BAND_TONE[0] : BAND_TONE[band]}
     >
@@ -107,7 +113,7 @@ function BudgetMeter({
         <span>{percent}</span>
       </div>
       <div className="mt-1 h-1 rounded bg-neutral-800" aria-hidden="true">
-        <div className="h-1 rounded bg-current" style={{ width: `${band ?? 0}%` }} />
+        <div className="h-1 rounded bg-current" style={{ width: `${barPercent ?? 0}%` }} />
       </div>
     </div>
   );
@@ -167,6 +173,8 @@ export function TaskBudgetPanel({
             <BudgetMeter
               label="Token budget"
               used={`${budget.totalTokens ?? 'Unknown'} / ${budget.tokenLimit} tokens`}
+              usedValue={budget.totalTokens}
+              limit={budget.tokenLimit}
               band={budget.tokenBand}
             />
           )}
@@ -174,6 +182,8 @@ export function TaskBudgetPanel({
             <BudgetMeter
               label="USD budget"
               used={`$${budget.costUsd} / $${budget.costLimitUsd} USD`}
+              usedValue={Number(budget.costUsd)}
+              limit={Number(budget.costLimitUsd)}
               band={budget.costBand}
             />
           )}

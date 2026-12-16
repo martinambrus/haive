@@ -50,18 +50,43 @@ describe('task budget meter', () => {
   ] as const)('shows server band for %s percent', (used, band, tone) => {
     panel(budget({ totalTokens: used, tokenBand: band, costLimitUsd: null }));
     const meter = screen.getByRole('meter', { name: 'Token budget' });
-    expect(meter.getAttribute('aria-valuenow')).toBe(String(band));
+    expect(meter.getAttribute('aria-valuenow')).toBe(String(used));
+    expect(meter.querySelector('[style]')?.getAttribute('style')).toContain(`width: ${used}%`);
     expect(meter.className).toContain(`text-${tone}-`);
     expect(screen.getByText(`${used} / 100 tokens`)).toBeTruthy();
   });
   it('uses the evaluator rather than re-deriving a warning from usage', () => {
     panel(budget({ totalTokens: 100, tokenBand: 50, costLimitUsd: null }));
-    expect(screen.getByRole('meter').getAttribute('aria-valuenow')).toBe('50');
+    expect(screen.getByRole('meter').getAttribute('aria-valuenow')).toBe('100');
+    expect(screen.getByRole('meter').className).toContain('text-amber-');
+    expect(screen.getByRole('meter').className).not.toContain('text-red-');
   });
   it('shows exact USD text and the independently evaluated cost band', () => {
     panel(budget({ tokenLimit: null, costLimitUsd: '1.0001', costUsd: '0.90009', costBand: 90 }));
     expect(screen.getByRole('meter', { name: 'USD budget' }).className).toContain('text-orange-');
     expect(screen.getByText('$0.90009 / $1.0001 USD')).toBeTruthy();
+    expect(Number(screen.getByRole('meter').getAttribute('aria-valuenow'))).toBeCloseTo(90);
+  });
+  it.each([
+    [74, 50, 74],
+    [89, 75, 89],
+    [99, 90, 99],
+    [125, 100, 100],
+    [-5, 0, 0],
+  ] as const)('shows actual %s percent and clamps only the bar', (used, band, clamped) => {
+    panel(budget({ totalTokens: used, tokenBand: band, costLimitUsd: null }));
+    const meter = screen.getByRole('meter');
+    expect(meter.getAttribute('aria-valuenow')).toBe(String(clamped));
+    expect(meter.getAttribute('aria-valuetext')).toBe(`${used}%`);
+    expect(meter.querySelector('[style]')?.getAttribute('style')).toContain(`width: ${clamped}%`);
+    expect(screen.getByText(`${used}%`)).toBeTruthy();
+  });
+  it('uses the USD ratio independently of its server warning band', () => {
+    panel(budget({ tokenLimit: null, costUsd: '7.4000', costBand: 50 }));
+    const meter = screen.getByRole('meter');
+    expect(meter.getAttribute('aria-valuenow')).toBe('74');
+    expect(meter.getAttribute('aria-valuetext')).toBe('74%');
+    expect(meter.className).toContain('text-amber-');
   });
   it.each([false, true])(
     'running calls disclose partial live cost even when partial=%s',
