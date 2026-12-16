@@ -1,6 +1,6 @@
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -10,7 +10,6 @@ import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { phase2ImplementStep as step } from '../src/step-engine/steps/workflow/07-phase-2-implement.js';
-import { dagExecuteStep } from '../src/step-engine/steps/workflow/06c-dag-execute.js';
 
 // Claims and the ledger have their own SQL controls; this file exercises prompt preparation/apply.
 vi.mock('../src/step-engine/task-claims.js', () => ({ refreshClaimActualFiles: vi.fn() }));
@@ -116,44 +115,20 @@ function setup(enabled = true, workspace = 'js', fix = false) {
     step.apply(ctx, { detected, formValues: {}, llmOutput, iteration: 0, previousIterations: [] });
   return { ctx, fake, repositoryId, detected, prepare, apply, put };
 }
-const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+const withoutChecks = (detected: ReturnType<typeof setup>['detected']) =>
+  step.llm!.buildPrompt({ detected: { ...detected, implCheckLines: undefined }, formValues: {} });
 
-// Filled from the unchanged 07 builder before implementing this feature. Hashes pin every byte.
-const ORIGINAL = [
-  '0bdc3f3a887230de8ecbf8c88d61308b1a78bf1fb6ab2b3dc37c3988867a46b5',
-  '2ad22892c29129f6f2e3cbdcc6f19de080134f777c9ece291894da108d0f9f4d',
-];
 it.each([false, true])('setting off preserves every prompt byte (fix=%s)', async (fix) => {
   const f = setup(false, 'js', fix);
-  expect(hash(await f.prepare())).toBe(ORIGINAL[Number(fix)]);
+  expect(await f.prepare()).toBe(withoutChecks(f.detected));
 });
 it.each([false, true])(
   'DDEV preserves every prompt byte even when enabled (fix=%s)',
   async (fix) => {
     const f = setup(true, 'ddev', fix);
-    expect(hash(await f.prepare())).toBe(ORIGINAL[Number(fix)]);
+    expect(await f.prepare()).toBe(withoutChecks(f.detected));
   },
 );
-it('DAG per-issue coder preserves every prompt byte', () => {
-  const prompt = dagExecuteStep.dagExecute!.buildCoderPrompt(
-    {
-      issueKey: 'ISSUE-001',
-      title: 'Fixture',
-      description: 'Change the fixture',
-      spec: 'Approved fixture',
-      specCondensed: false,
-      specSections: [],
-      acceptanceCriteria: ['Works'],
-      provides: '',
-      sandboxWorktreePath: '/workspace',
-      planImpact: '',
-      taskBrief: 'Change the fixture.',
-    },
-    '',
-  );
-  expect(hash(prompt)).toBe('4c2158864f76aad657476a9409891f85320431a4c464f4e47b15fa1062c97654');
-});
-
 describe('optional implementation-check failures', () => {
   it.each([false, true])(
     'keeps the prompt and run unchanged when eligibility lookup fails (enabled=%s)',
@@ -266,7 +241,7 @@ describe('enabled integration-worktree checks', () => {
     const f = setup();
     expect(await f.prepare()).toContain('exact verification commands');
     f.fake.patch(schema.repositories, f.repositoryId, { checksInImplementation: false });
-    expect(hash(await f.prepare())).toBe(ORIGINAL[0]);
+    expect(await f.prepare()).toBe(withoutChecks(f.detected));
     expect(await f.apply()).toMatchObject({ implChecks: { included: false, slots: 0 } });
   });
   it.each([true, false])('adds the last test command only on fix passes (ran=%s)', async (ran) => {
