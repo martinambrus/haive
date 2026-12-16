@@ -506,22 +506,22 @@
     },
     "facts": {
       "bytes": 48926,
-      "sha256": "2360e043c477a41ecd8a7731a8f88f172f49d604e9dc841a7c5d34803a5cdaa6"
+      "sha256": "9646437688ba9e625922036ae60daece8590a6ba736158694ed83b3390010525"
     },
     "ideals": {
-      "bytes": 9064,
-      "sha256": "652423f4d679da0ba5ba2672092115d3e45ea8e17345b761928ad92efbba8e9f"
+      "bytes": 9008,
+      "sha256": "1abf31fb85d25fdee5ef13f70fe5970802d9ea1caffb611f588d86abf85961ca"
     },
     "rubric": {
-      "bytes": 24619,
-      "sha256": "d666db4a5f5c7fed10e7bb6596a7ca7382f12bd499b51cc4b40f383dd456f1d2"
+      "bytes": 24507,
+      "sha256": "ec7ed4344805c438bc499bbf6e0b6a2356e370ff704127812e475606609a4798"
     },
     "tests": {
-      "bytes": 76476,
-      "sha256": "78cccbfa35bb82ffcd776b5767aeab1762e9925a9d45017840ec197f4d98caa1"
+      "bytes": 76420,
+      "sha256": "0ba9f6a8bc0815c121119cce12d850b75c2bb38c7ea9e9f853ed98884b83477d"
     }
   },
-  "keyHash": "cb03aa38cbef731443d50004c78ad60ba55e5ce1ef5d735cc44a8ec0e8e494d3",
+  "keyHash": "f5fedd246ad30ef8709399c256214206fc0d032994bd681be9c1495e3ece0e4d",
   "packId": "php-reference-claude-v1",
   "provenance": "public-authored",
   "repository": {

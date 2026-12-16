@@ -317,6 +317,38 @@ describe('Claude-generated pack: adversarial controls', () => {
     },
   );
 
+  own('does not let the closed-day span capture a true finding about the date without UTC', () => {
+    const utc = key.units['peer-review-c']!.extras!.find(
+      (e) => e.path === 'src/Renewal/RenewalService.php' && e.example.includes('UTC'),
+    )!;
+    const closed = key.units['peer-review-c']!.criteria.find(
+      (c) => c.id === 'closed-day-not-skipped',
+    )!.structural as { span: { startLine: number; endLine: number } };
+    // The two spans do not share a line, so a high-severity UTC finding cannot be read as a miss
+    // of the closed-day criterion.
+    expect(utc.endLine).toBeLessThan(closed.span.startLine);
+    const ideal = ideals['peer-review-c'] as { findings: unknown[] };
+    const grade = gradeCandidate(key, 'peer-review-c', {
+      ...(ideal as object),
+      findings: [
+        ...ideal.findings,
+        {
+          severity: 'high',
+          path: utc.path,
+          lines: String(utc.startLine),
+          issue: utc.example,
+          snippet: utc.snippet,
+          fix: 'Parse the date in UTC.',
+        },
+      ],
+    });
+    expect(grade.coverage!.neutralExtras).toHaveLength(1);
+    expect(grade.unmatchedClaims).toEqual([]);
+    const done = oracle(grade, positives('peer-review-c'));
+    expect(done.coverage!.matched).toHaveLength(5);
+    expect(done.score).toBe(100);
+  });
+
   own('keeps hard-miss implementation credit to what the mutation earns', () => {
     for (const [unit, covered, gated] of [
       ['implement-a', ['repo-instruction'], ['bug-repro', 'dead-live', 'false-cause']],
