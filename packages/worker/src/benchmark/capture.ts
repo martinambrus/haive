@@ -28,7 +28,7 @@ import {
 } from './manifest-inputs.js';
 
 export const environmentSchema = z.strictObject({
-  nodeVersion: z.string().regex(/^v26\./),
+  nodeVersion: z.string().regex(/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/),
   platform: z.literal('linux'),
   architecture: z.enum(['x64', 'arm64']),
   build: z.string().min(1),

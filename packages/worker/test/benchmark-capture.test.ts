@@ -22,6 +22,7 @@ import {
 import { prepareBenchmarkUnit, type BenchmarkProvider } from '../src/benchmark/prepare-unit.js';
 import {
   frozenDatabase,
+  getObject,
   inspectSources,
   inspectTree,
   putObject,
@@ -527,7 +528,7 @@ describe('benchmark frozen reads', () => {
     ).rejects.toThrow('Moving source');
     expect(recorder).not.toHaveBeenCalled();
   });
-  it('refuses stale node versions, wrong seats, fix rounds and owner capture', async () => {
+  it('refuses stale plan-node versions, wrong seats, fix rounds and owner capture', async () => {
     const { ref, reads, args } = await example('01-plan-build');
     reads.plan.expectedVersion = 3;
     replaceReads(ref, reads);
@@ -585,7 +586,7 @@ describe('benchmark frozen reads', () => {
       ).rejects.toThrow();
     },
   );
-  it('refuses mixed node and provider versions', async () => {
+  it('refuses mixed provider versions and incompatible host architecture', async () => {
     const { ref } = await example();
     await expect(
       prepareBenchmarkUnit(ref, {
@@ -593,10 +594,28 @@ describe('benchmark frozen reads', () => {
         provider: { ...provider, cliVersion: 'other' },
       }),
     ).rejects.toThrow('provider version');
-    ref.fixture.environment = putObject(ref.objects, { ...environment, nodeVersion: 'v26.0.0' });
-    if (process.version !== 'v26.0.0')
-      await expect(prepareBenchmarkUnit(ref, prepareCtx())).rejects.toThrow('node/platform');
+    ref.fixture.environment = putObject(ref.objects, {
+      ...environment,
+      architecture: process.arch === 'x64' ? 'arm64' : 'x64',
+    });
+    await expect(prepareBenchmarkUnit(ref, prepareCtx())).rejects.toThrow('platform/architecture');
   });
+  it.each(['v26.0.0', 'v27.1.2'])(
+    'records exact Node %s as provenance without refusing preparation on version alone',
+    async (nodeVersion) => {
+      const { args } = await example();
+      const ref = await capturePreparedDispatch(
+        { ...args, environment: { ...environment, nodeVersion } },
+        prepareCtx(),
+      );
+      expect(getObject(ref.objects, ref.fixture.environment)).toMatchObject({ nodeVersion });
+      const result = await prepareBenchmarkUnit(ref, prepareCtx());
+      const current = await capturePreparedDispatch(args, prepareCtx());
+      const currentResult = await prepareBenchmarkUnit(current, prepareCtx());
+      expect(result.sourcePrompt).toBe(currentResult.sourcePrompt);
+      expect(result.fingerprint).not.toBe(currentResult.fingerprint);
+    },
+  );
   it('creates and appends S1 codec packs without a module store', async () => {
     const { ref } = await example();
     const empty = { sha256: sha256('{}'), bytes: 2 };

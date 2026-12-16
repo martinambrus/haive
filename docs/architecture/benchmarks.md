@@ -190,6 +190,12 @@ credential-free provider projection; wrappers, environment variables, extra argu
 credential objects are excluded. The fingerprint includes the provider, requested effort
 and transport in addition to the frozen inputs. Unsupported/dropped effort refuses.
 
+The exact captured Node version is always retained in the environment object and input
+fingerprint. Preparation does not require that historical version to equal the host's:
+S3 owns refusing mixed comparison cohorts using source/dependency/build/runtime identity.
+S2 still refuses changed sources/trees, incompatible platform/architecture, mixed provider
+CLI versions/rules and runtime image identity.
+
 The preparation payload is a strict, versioned frozen-read set. Every optional group is
 explicit: absent is an error, while an empty array records known absence. V1 supports
 known-empty attachments, ledger, learned guidance and global KB; lexical retrieval has an
@@ -227,7 +233,7 @@ S2 does not attest that an arbitrary inventory proves an entire installed runtim
 Controls compare augmentation from baseline `b433c88a4` (frozen unchanged control code
 in `test/support/dispatch-baseline.ts`, without copied prompts) with all four real builders, final Codex argv/stdin and app-server JSON-RPC bytes.
 Tests cover T853 on/off, optional builder branches, peer persona/history, missing frozen
-reads, moving trees, node/seat/version mismatches, key separation, codec assembly and a
+reads, moving trees, plan-node/seat/provider-version mismatches, key separation, codec assembly and a
 single descriptor-tree fixture built once and copied for each filesystem control.
 Rollback removes harness consumers before shared exports; retain fixtures and applied S1
 migrations. There is no production capture switch to enable in this slice.

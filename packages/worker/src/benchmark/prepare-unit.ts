@@ -93,12 +93,8 @@ export async function prepareBenchmarkUnit(
   const environment = environmentSchema.parse(getObject(ref.objects, ref.fixture.environment));
   const identity = ref.fixture;
   assertBenchmarkUnit(identity, reads.detect, reads.task.round);
-  if (
-    environment.nodeVersion !== process.version ||
-    environment.platform !== process.platform ||
-    environment.architecture !== process.arch
-  )
-    throw new Error('Frozen node/platform version mismatch');
+  if (environment.platform !== process.platform || environment.architecture !== process.arch)
+    throw new Error('Frozen platform/architecture mismatch');
   const providerInput = benchmarkProviderSchema.parse(ctx.provider);
   if (
     providerInput.cliVersion !== environment.cliVersion ||
