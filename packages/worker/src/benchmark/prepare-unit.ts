@@ -206,7 +206,7 @@ export async function prepareBenchmarkUnit(
         guidance: unchanged,
         terseness,
       });
-  const provider = {
+  const provider: CliProviderRecord = {
     ...providerInput,
     label: providerInput.name,
     enabled: true,
@@ -216,10 +216,31 @@ export async function prepareBenchmarkUnit(
     wrapperPath: null,
     wrapperContent: null,
     supportsSubagents: false,
+    networkPolicy: { mode: 'none', domains: [], ips: [] },
+    egressDomains: [],
+    modelfile: null,
+    modelProvisionStatus: 'idle',
+    modelProvisionError: null,
+    sandboxDockerfileExtra: null,
+    sandboxImageTag: null,
+    sandboxImageBuildStatus: 'idle',
+    sandboxImageBuildError: null,
+    sandboxImageBuiltAt: null,
+    isolateAuth: false,
+    disableThinking: false,
+    authStatus: 'unknown',
+    authLastCheckedAt: null,
+    authMessage: null,
+    createdAt: new Date(reads.seeds.clock),
+    updatedAt: new Date(reads.seeds.clock),
+    // Synthetic identity only: preparation never resolves an authentication scope.
+    authGeneration: providerInput.id,
+    sandboxImageEnqueueId: null,
+    modelProvisionEnqueueId: null,
     modelLimits: null,
     autoCompactWindow: null,
     autoCompactPercent: null,
-  } as CliProviderRecord;
+  };
   const capabilities =
     offer?.capabilities ??
     (offer ? codeReviewStep.agentMining!.requiredCapabilities : step.llm!.requiredCapabilities);
