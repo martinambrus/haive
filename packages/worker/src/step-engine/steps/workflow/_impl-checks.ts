@@ -1,6 +1,6 @@
 import { and, desc, eq, lt, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import type { StepContext } from '../../step-definition.js';
+import { TaskCancelledError, type StepContext } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { fencedAgentBlock } from '../_untrusted-repo.js';
 import { hasDdevConfig, loadDeclaredVerifyCommands, resolveDdevWorkspace } from './_task-meta.js';
@@ -98,6 +98,7 @@ export async function implementationChecks(
       ],
     };
   } catch (err) {
+    if (err instanceof TaskCancelledError) throw err;
     ctx.logger.warn(
       { err },
       'Implementation checks unavailable; continuing without the optional block',

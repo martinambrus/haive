@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { logger } from '@haive/shared';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import type { StepContext } from '../src/step-engine/step-definition.js';
+import { TaskCancelledError, type StepContext } from '../src/step-engine/step-definition.js';
 import { phase2ImplementStep as step } from '../src/step-engine/steps/workflow/07-phase-2-implement.js';
 
 // Claims and the ledger have their own SQL controls; this file exercises prompt preparation/apply.
@@ -130,6 +130,21 @@ it.each([false, true])(
   },
 );
 describe('optional implementation-check failures', () => {
+  it.each(['eligibility', 'block building'] as const)(
+    'propagates cancellation during %s without warning',
+    async (phase) => {
+      const f = setup();
+      const warn = vi.fn();
+      f.ctx.logger = logger.child({});
+      f.ctx.logger.warn = warn;
+      const error = new TaskCancelledError();
+      const query = phase === 'eligibility' ? f.ctx.db.query.tasks : f.ctx.db.query.taskSteps;
+      query.findFirst = vi.fn().mockRejectedValue(error);
+      await expect(f.prepare()).rejects.toBe(error);
+      expect(warn).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([false, true])(
     'keeps the prompt and run unchanged when eligibility lookup fails (enabled=%s)',
     async (enabled) => {
