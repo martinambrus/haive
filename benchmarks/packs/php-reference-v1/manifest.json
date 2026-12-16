@@ -490,8 +490,8 @@
   },
   "key": {
     "correctionLog": {
-      "bytes": 1557,
-      "sha256": "27d4c16f817797e400165c4ae6120dacd5127f5b1d1205ae25ee8f91f88b16eb"
+      "bytes": 1844,
+      "sha256": "36b8235fa65eaf42dc5142bd13dbd0b2dff6e9e96ec3ea7ada3210f0d67281be"
     },
     "facts": {
       "bytes": 42450,
@@ -502,15 +502,15 @@
       "sha256": "3948a62090549757e7e2d4767607d1d0d4d71badbc5c4e960f077d39cf1b8488"
     },
     "rubric": {
-      "bytes": 48517,
-      "sha256": "c12eede5942b2558872b795bcc0732ba903e5219e6ddb2fa76ad10c8fd41920a"
+      "bytes": 18472,
+      "sha256": "415bacd7c81fb601d78474e6c2471e5fbf8c077bdd5c77f9d1b1dd8512358c1e"
     },
     "tests": {
-      "bytes": 49993,
-      "sha256": "0aa10c49cdf415f71a0f79e9e0587bb79e421049fa1c7afe981b39a9f9f839cf"
+      "bytes": 71031,
+      "sha256": "9bdb78d1d3672d5f7849496112ab47177bf1c7f8ca881c4507b873a96a9e1f73"
     }
   },
-  "keyHash": "633b85b9ba3543af5210c3ce27cc0f66b6cf320fee374257e69a337c7dfe4582",
+  "keyHash": "d3e196380ea08c5212a63c224dcf25162e8c24d52d8aeec16115067fde722070",
   "packId": "php-reference-v1",
   "provenance": "public-authored",
   "repository": {
@@ -522,16 +522,6 @@
     "tree": "77da5fb7d1d01696c1c49e78ce6594c947aac718"
   },
   "schemaVersion": 1,
-  "stack": [
-    "php:8.3",
-    "composer",
-    "sqlite"
-  ],
-  "topicTags": [
-    "php",
-    "inventory",
-    "reservation",
-    "documentation",
-    "containment"
-  ]
+  "stack": ["php:8.3", "composer", "sqlite"],
+  "topicTags": ["php", "inventory", "reservation", "documentation", "containment"]
 }

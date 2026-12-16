@@ -47,7 +47,7 @@ describe('readiness and deterministic lineage', () => {
       expect(ideal(unit).graderVersion).toBe(GRADER_VERSION);
       expect(ideal(unit).coverage?.keyHash).toBe(pack.manifest.keyHash);
       expect(ideal(unit).coverage?.previousKeyHash).toBe(
-        'a50a1958c69eba0fc59de8fc81166a36a6f80fca503e75e5cc33bd65c20f2fd6',
+        '633b85b9ba3543af5210c3ce27cc0f66b6cf320fee374257e69a337c7dfe4582',
       );
     }
 
@@ -80,15 +80,15 @@ describe('readiness and deterministic lineage', () => {
   });
   it('refuses a pack when one ideal or intermediate control fails', () => {
     const broken = { manifest: structuredClone(pack.manifest), objects: new Map(pack.objects) };
-    const rubric: any = document(broken, broken.manifest.key.rubric);
-    rubric.grading.controls['triage-a'].hardestOutput = null;
-    const bytes = Buffer.from(canonicalJson(rubric));
+    const controls: any = document(broken, broken.manifest.key.tests);
+    controls.controls.coverage['triage-a'].hardTrapMiss.answer = null;
+    const bytes = Buffer.from(canonicalJson(controls));
     const ref = { sha256: sha256(bytes), bytes: bytes.length };
-    broken.objects.delete(broken.manifest.key.rubric.sha256);
+    broken.objects.delete(broken.manifest.key.tests.sha256);
     broken.objects.set(ref.sha256, bytes);
     broken.manifest = sealManifest({
       ...broken.manifest,
-      key: { ...broken.manifest.key, rubric: ref },
+      key: { ...broken.manifest.key, tests: ref },
     });
     expect(checkPackGraderReadiness(broken).graderReady).toBe(false);
     expect(readGradingKey(broken).keyHash).not.toBe(key.keyHash);

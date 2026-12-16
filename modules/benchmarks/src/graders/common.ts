@@ -109,18 +109,32 @@ export const gradingRubricSchema = z.strictObject({
     'Model-neutral anchors first; relation terms are secondary within the same clause and token window; one clause credits at most one criterion',
   ),
   units: z.record(text, unitSchema),
-  controls: z.record(
-    text,
-    z.strictObject({
-      hardestOutput: z.unknown(),
-      idealResult: recordedResultSchema.nullable(),
-      hardestResult: recordedResultSchema.nullable(),
-      omitted: z.array(text).length(2),
-    }),
-  ),
 });
+const controlCaseSchema = z.strictObject({
+  answer: z.unknown(),
+  result: recordedResultSchema.nullable(),
+  expectedCovered: z.array(text),
+  expectedScore: z.number().min(0).max(100),
+});
+export const coverageControlSchema = z.strictObject({
+  ideal: controlCaseSchema,
+  empty: controlCaseSchema.extend({ answer: z.null() }),
+  hardTrapMiss: controlCaseSchema.extend({ omitted: z.array(text).length(2) }),
+  weights: z.record(text, z.number().positive()),
+});
+type Control = z.infer<typeof coverageControlSchema>;
 export type UnitKey = z.infer<typeof unitSchema>;
 export type GradingKey = z.infer<typeof gradingRubricSchema> & {
+  controls: Record<
+    string,
+    {
+      hardestOutput: unknown;
+      idealResult: RecordedResult | null;
+      hardestResult: RecordedResult | null;
+      omitted: string[];
+      coverage: Control;
+    }
+  >;
   keyHash: string;
   previousKeyHash: string | null;
 };
@@ -274,6 +288,21 @@ export function readGradingKey(pack: Pack): GradingKey {
     parseStrictJson(pack.objects.get(pack.manifest.key[name].sha256)!);
   const rubric = object('rubric') as { grading?: unknown };
   const parsed = gradingRubricSchema.parse(rubric.grading);
+  const tests = z
+    .object({ controls: z.object({ coverage: z.record(text, coverageControlSchema) }) })
+    .parse(object('tests'));
+  const controls = Object.fromEntries(
+    Object.entries(tests.controls.coverage).map(([id, c]) => [
+      id,
+      {
+        hardestOutput: c.hardTrapMiss.answer,
+        idealResult: c.ideal.result,
+        hardestResult: c.hardTrapMiss.result,
+        omitted: c.hardTrapMiss.omitted,
+        coverage: c,
+      },
+    ]),
+  );
   if (
     new Set(pack.manifest.inputs.fixtures.map((f) => f.unitId)).size !==
       Object.keys(parsed.units).length ||
@@ -282,7 +311,7 @@ export function readGradingKey(pack: Pack): GradingKey {
     throw new Error('Grader unit set differs from pack');
   for (const [id, unit] of Object.entries(parsed.units)) {
     if (
-      !Object.hasOwn(parsed.controls, id) ||
+      !Object.hasOwn(controls, id) ||
       new Set(unit.criteria.map((c) => c.id)).size !== unit.criteria.length
     )
       throw new Error('Missing controls or duplicate criteria');
@@ -298,6 +327,7 @@ export function readGradingKey(pack: Pack): GradingKey {
     .parse(object('correctionLog'));
   const key = {
     ...parsed,
+    controls,
     keyHash: pack.manifest.keyHash,
     previousKeyHash: corrections.at(-1)?.previousKeyHash ?? null,
   };

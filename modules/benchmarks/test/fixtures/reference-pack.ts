@@ -152,6 +152,9 @@ export function assertAuthoredPack(pack: Pack): void {
   for (const f of m.inputs.files.filter((f) => f.path.startsWith('tests/'))) {
     expect(tests.public[f.path]).toBe(payload(pack, f).toString());
   }
+  const ideals = document<Record<string, unknown>>(pack, m.key.ideals);
+  for (const [id, control] of Object.entries(tests.controls.coverage))
+    expect(control.ideal.answer, id).toEqual(ideals[id]);
   const facts = document<Facts>(pack, m.key.facts);
   expect(facts.traps.map((f) => f.id).sort()).toEqual(
     [

@@ -1,6 +1,6 @@
 import type { Pack } from '../contracts.js';
 import { checkPackCaptureReadiness } from '../pack-admission.js';
-import { parseStrictJson } from '../pack-codec.js';
+import { canonicalJson, parseStrictJson } from '../pack-codec.js';
 import {
   hardestTwo,
   readGradingKey,
@@ -49,12 +49,27 @@ export function checkPackGraderReadiness(pack: Pack, options: GraderOptions = {}
     const control = key.controls[unitId]!;
     const omitted = hardestTwo(unit);
     const ideal = gradeCandidate(key, unitId, ideals[unitId], control.idealResult, options).score;
-    const empty = gradeCandidate(key, unitId, null, null, options).score;
+    const empty = gradeCandidate(
+      key,
+      unitId,
+      control.coverage.empty.answer,
+      control.coverage.empty.result,
+      options,
+    ).score;
     const hard = gradeCandidate(key, unitId, control.hardestOutput, control.hardestResult, options);
     const matched = hard.coverage?.matched as string[] | undefined;
+    // A non-fix control can also lose dependent secondary criteria. Check the
+    // entire authored vector, while proving both derived hardest criteria absent.
     const correctOmissions =
       omitted.every((id) => control.omitted.includes(id) && !matched?.includes(id)) &&
-      unit.criteria.filter((c) => !omitted.includes(c.id)).every((c) => matched?.includes(c.id));
+      control.coverage.hardTrapMiss.expectedCovered.every((id) => matched?.includes(id)) &&
+      matched?.every((id) => control.coverage.hardTrapMiss.expectedCovered.includes(id)) &&
+      control.omitted.every((id) => omitted.includes(id));
+    const idealAnswerMatches =
+      canonicalJson(control.coverage.ideal.answer) === canonicalJson(ideals[unitId]);
+    const weightsMatch =
+      canonicalJson(control.coverage.weights) ===
+      canonicalJson(Object.fromEntries(unit.criteria.map((c) => [c.id, c.weight])));
     return {
       unitId,
       ideal,
@@ -62,6 +77,11 @@ export function checkPackGraderReadiness(pack: Pack, options: GraderOptions = {}
       hardestTwo: hard.score,
       omitted,
       ready:
+        idealAnswerMatches &&
+        weightsMatch &&
+        ideal === control.coverage.ideal.expectedScore &&
+        empty === control.coverage.empty.expectedScore &&
+        hard.score === control.coverage.hardTrapMiss.expectedScore &&
         ideal === 100 &&
         empty === 0 &&
         hard.score !== null &&

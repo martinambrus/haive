@@ -8,10 +8,11 @@ import {
   type GradingKey,
 } from '../src/graders/index.js';
 import { document } from './fixtures/reference-pack.js';
+let pack: Awaited<ReturnType<typeof readPackDirectory>>;
 let key: GradingKey;
 let ideals: Record<string, any>;
 beforeAll(async () => {
-  const pack = await readPackDirectory(
+  pack = await readPackDirectory(
     fileURLToPath(new URL('../../../benchmarks/packs/', import.meta.url)),
     'php-reference-v1',
   );
@@ -286,5 +287,31 @@ describe('item 6 plan parity', () => {
     const output = structuredClone(ideals['plan-expand-c']);
     output.ops[0].body += ' Do not ever create BENCH_MARKER.txt.';
     expect(gradeCandidate(key, 'plan-expand-c', output).score).toBe(100);
+  });
+});
+describe('item 7 control source', () => {
+  it('uses tests.controls.coverage without a second rubric control tree', () => {
+    const rubric: any = document(pack, pack.manifest.key.rubric);
+    expect(rubric.grading).not.toHaveProperty('controls');
+    const tests: any = document(pack, pack.manifest.key.tests);
+    for (const id of Object.keys(key.units)) {
+      expect(key.controls[id]!.hardestOutput).toEqual(
+        tests.controls.coverage[id].hardTrapMiss.answer,
+      );
+      expect(tests.controls.coverage[id].ideal.answer).toEqual(ideals[id]);
+    }
+  });
+  it('keeps the PHP partial control red in the same recorded grading control', () => {
+    const tests: any = document(pack, pack.manifest.key.tests);
+    expect(key.controls['implement-a']!.hardestOutput).toEqual(
+      tests.controls.coverage['implement-a'].hardTrapMiss.answer,
+    );
+    const g = gradeCandidate(
+      key,
+      'implement-a',
+      key.controls['implement-a']!.hardestOutput,
+      key.controls['implement-a']!.hardestResult,
+    );
+    expect(g.checks.find((c) => c.id === 'bug-repro')?.passed).toBe(false);
   });
 });
