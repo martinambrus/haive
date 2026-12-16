@@ -52,12 +52,20 @@ export function familyFromEvidence(raw: ModelEvidence): CanonicalFamily {
     throw new Error('Amp requires OpenAI served identity');
   return family;
 }
-/** Family separation only. C3/C4 must additionally enforce funded transport,
+export const ALLOWED_JUDGE_FAMILIES = Object.freeze([
+  'zai',
+  'moonshot',
+  'alibaba',
+  'deepseek',
+] as const satisfies readonly CanonicalFamily[]);
+/** Allowed fourth-family judges and family separation only. C3/C4 must additionally enforce funded transport,
  * requested/served binding, tools-off, isolation, calibration and authorization.
  */
 export function assertJudgeEligible(raw: unknown): CanonicalFamily {
   const input = judgeEligibilitySchema.parse(raw);
   const judge = familyFromEvidence(input.judge);
+  if (!ALLOWED_JUDGE_FAMILIES.some((family) => family === judge))
+    throw new Error('Not an allowed judge family');
   if (judge === familyFromEvidence(input.contestant) || judge === input.packAuthorFamily)
     throw new Error('Judge family must differ from contestant and pack author');
   return judge;

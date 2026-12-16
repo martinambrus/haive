@@ -201,6 +201,18 @@ describe('reviewed family policy', () => {
     ['qwen3-coder:480b-cloud', 'alibaba'],
     ['deepseek-v3.1:671b-cloud', 'deepseek'],
   ])('maps exact served %s to %s', (model, family) => expect(familyOf(model)).toBe(family));
+  it.each(['gemma3:27b', 'gpt-oss:120b-cloud', 'claude-opus-4-6', 'gemini-2.5-pro'])(
+    'F3 refuses separated but forbidden judge %s',
+    (model) => {
+      expect(() =>
+        assertJudgeEligible({
+          judge: route(model),
+          contestant: route(),
+          packAuthorFamily: 'moonshot',
+        }),
+      ).toThrow(/allowed judge family/i);
+    },
+  );
   it('hashes the immutable version and complete exact map', () => {
     expect(FAMILY_MAP.version).toBe('s5c-family-v1');
     expect(FAMILY_MAP.sha256).toBe(
