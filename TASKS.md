@@ -1390,7 +1390,7 @@ Found by the ECC P1.4 reviews (one check row per enabled dimension in the 08c pe
 - The synthetic "omitted dimension checks" finding is counted like a real peer finding by three readers: the step 11 learning digest (`_task-history-digest.ts` ~:96 `findingCount`, tier at ~:288-291), `review_findings` rows (`recordReviewFindings`, later accepted by `acceptRemainingReviewFindings` in `task-queue.ts` ~:3457, so it reaches `modules/statistics/src/routes.ts` ~:1793-1812), and the gate-2 `recurrenceTag` on a pathless finding. PRE-EXISTING mechanism (the unreadable-reviewer finding already does this), made more frequent by #1460. Fix if the rate is high: mark synthetic findings (a `synthetic: true` raw flag) and skip them in the digest, statistics and recurrence.
 - A status with a run of spaces (`not  applicable`) normalises to `not--applicable` and counts as missing (`08c-code-review.ts` ~:149, `/[_ ]/g` replaces each character, not a run). Harmless false "incomplete", unlikely. Fix: `/[_\s]+/g`.
 
-### T850 · FNF[ECC-P2A]: task budget leftovers after P2.1a/b/c (+12)
+### T850 · FNF[ECC-P2A]: task budget leftovers after P2.1a/b/c (+14)
 
 status: open · kind: fix · found: ECC P2.1a review (2026-12-16) · priority: P4
 
@@ -1408,6 +1408,9 @@ From the ECC P2.1a reviews (task budget storage, accounting and API; merged as #
 10. (P2.1b re-review) A persistent budget-evaluation failure defers the job forever with a warn per poll and no alert (`handlers.ts` ~:1838). Intended fail-closed; surface it (event or banner) so it is not silent.
 11. (P2.1b re-review) The F2 control (latch cleared between the refused start CAS and the re-read) runs on the fake DB only (`worker/test/cli-exec-completion.test.ts` ~:874); add the case to the gated Postgres file.
 12. (P2.1c build and review) The API list filters (Paused, Hide paused, Running, Waiting for slot) key on `paused_at` only (`packages/api/src/routes/tasks/index.ts` ~:287), so a budget-held row badged paused is missing from the Paused filter. PRE-EXISTING to P2.1c. Fix: include live `budget_parked_at` in those predicates.
+
+13. (P2.1c review 3, low UX) On the new-task form, with the user's defaults unavailable, the rule that an override needs both dimensions explicitly set or cleared counts a field as explicit only after an `onChange` on it (`packages/web/src/app/(app)/tasks/new/page.tsx` ~:842-858, :1291), so a field the user looked at and left empty still blocks the override. REGRESSION of P2.1c, low. Fix: a per-field "no limit" choice, or treat a focused-and-left-empty field as cleared.
+14. (P2.1c review 3, low a11y) The budget token and USD inputs carry no `aria-invalid` or `aria-describedby`; the validation error shows only in the form-level `FormError` (`role=alert`), far from the budget card on the new-task form (`packages/web/src/components/task-budget.tsx` ~:42-67, :235). REGRESSION of P2.1c, low. Fix: a field-level error id tied to each input.
 
 ### T851 · docs · AGENTS.md is 27 bytes under its 32 KiB limit
 
@@ -3950,6 +3953,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+ECC P2.1c — task spend budget web UI: settings defaults, new-task limits, task-page meter and edit dialog, hold banner and Resume — PR #1463 (da9676bdb), 2026-12-16 (deploy held until HC-P0 ends, together with #1461 and #1462, then a browser check; leftovers T850)
 
 ECC P2.1b — task spend budget enforcement, park at 100% — PR #1462 (e3bd70344), 2026-12-16 (deploy held until HC-P0 ends, together with P2.1c; leftovers T850, summary recovery T852)
 
