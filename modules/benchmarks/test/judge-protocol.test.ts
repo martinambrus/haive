@@ -611,6 +611,76 @@ describe('deterministic blind prompt', () => {
       } as never),
     ).toThrow();
   });
+  it('R3 refuses a contestant family inconsistent with the default served identity', () => {
+    expect(() =>
+      buildJudgePrompt({
+        ...input(),
+        identityEvidence: {
+          ...input().identityEvidence,
+          contestant: { servedModel: 'claude-opus-4-6', family: 'openai' },
+        },
+      }),
+    ).toThrow(/contestant family.*served model/i);
+  });
+  it.each(['unreviewed-tag', ' claude-opus-4-6 ', 'CLAUDE-OPUS-4-6'])(
+    'R3 refuses unknown exact served identity %s before scanning neutral evidence',
+    (servedModel) => {
+      expect(() =>
+        buildJudgePrompt({
+          ...input(),
+          identityEvidence: {
+            ...input().identityEvidence,
+            contestant: { servedModel, family: 'anthropic' },
+          },
+        }),
+      ).toThrow(/unknown served model/i);
+    },
+  );
+  it.each([
+    ['fixture-glm', 'zai'],
+    ['fixture-kimi', 'moonshot'],
+    ['fixture-qwen', 'alibaba'],
+    ['fixture-deepseek', 'deepseek'],
+  ] as const)('R3 checks injected identity %s / %s against its map', (servedModel, family) => {
+    const value = {
+      ...input(),
+      identityEvidence: {
+        contestant: { servedModel, family },
+        packAuthorFamily: 'google' as const,
+        runLabels: [],
+      },
+    };
+    expect(buildJudgePrompt(value, {}, FIXTURE_MAP).request.items).toHaveLength(1);
+    expect(() =>
+      buildJudgePrompt(
+        {
+          ...value,
+          identityEvidence: {
+            ...value.identityEvidence,
+            contestant: { servedModel, family: 'openai' },
+          },
+        },
+        {},
+        FIXTURE_MAP,
+      ),
+    ).toThrow(/contestant family.*served model/i);
+  });
+  it('R3 refuses a changed injected family-map hash', () => {
+    expect(() => buildJudgePrompt(input(), {}, { ...FIXTURE_MAP, sha256: '0'.repeat(64) })).toThrow(
+      /changed family map hash/i,
+    );
+  });
+  it.each(['ollama', 'amp', 'agy', 'meta', '__proto__', ''])(
+    'R3 refuses noncanonical pack-author family %s',
+    (packAuthorFamily) => {
+      expect(() =>
+        buildJudgePrompt({
+          ...input(),
+          identityEvidence: { ...input().identityEvidence, packAuthorFamily },
+        } as never),
+      ).toThrow(/packAuthorFamily/);
+    },
+  );
   it('bounds before fencing and refuses truncated, duplicate or unavailable evidence', () => {
     expect(build().prompt).toContain('q0001');
     expect(JUDGE_LIMITS.maxItems).toBe(128);

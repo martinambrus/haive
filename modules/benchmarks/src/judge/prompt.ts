@@ -4,6 +4,7 @@ import { canonicalFamilySchema, type CanonicalFamily } from './contracts.js';
 import { idSchema } from '../contracts.js';
 import type { JudgeItem } from '../graders/common.js';
 import { canonicalJson, sha256 } from '../pack-codec.js';
+import { FAMILY_MAP, familyOf, type FamilyMap } from './policy.js';
 import {
   JUDGE_PROTOCOL_VERSION,
   judgeLimits,
@@ -38,7 +39,10 @@ export type JudgePromptInput = {
 };
 const identityLabel = z.string().trim().min(1).max(256);
 const identityEvidenceSchema = z.strictObject({
-  contestant: z.strictObject({ servedModel: identityLabel, family: canonicalFamilySchema }),
+  contestant: z.strictObject({
+    servedModel: z.string().min(1).max(256),
+    family: canonicalFamilySchema,
+  }),
   packAuthorFamily: canonicalFamilySchema,
   runLabels: z.array(identityLabel),
 });
@@ -51,8 +55,10 @@ const FAMILY_IDENTITY_LABELS: Record<CanonicalFamily, readonly string[]> = {
   alibaba: ['alibaba', 'qwen'],
   deepseek: ['deepseek'],
 };
-function derivedIdentityLabels(input: JudgePromptInput): string[] {
+function derivedIdentityLabels(input: JudgePromptInput, map: FamilyMap): string[] {
   const evidence = identityEvidenceSchema.parse(input.identityEvidence);
+  if (familyOf(evidence.contestant.servedModel, map) !== evidence.contestant.family)
+    throw new Error('Contestant family disagrees with served model');
   const labels = [
     evidence.contestant.servedModel,
     ...FAMILY_IDENTITY_LABELS[evidence.contestant.family],
@@ -149,6 +155,7 @@ export function renderJudgeRequest(request: JudgeRequest): string {
 export function buildJudgePrompt(
   input: JudgePromptInput,
   options: JudgeOptions = {},
+  map: FamilyMap = FAMILY_MAP,
 ): BuiltJudgePrompt {
   const limits = judgeLimits(options);
   if (!input.seed.trim() || input.seed.length > 256 || !input.seed.isWellFormed())
@@ -177,7 +184,7 @@ export function buildJudgePrompt(
     })),
   });
   const data = canonicalJson(request, { jsonBytes: limits.maxRequestBytes });
-  const labels = derivedIdentityLabels(input);
+  const labels = derivedIdentityLabels(input, map);
   // Inspect decoded strings too: JSON escaping must not hide a known label.
   const texts = (value: unknown): string[] =>
     typeof value === 'string'

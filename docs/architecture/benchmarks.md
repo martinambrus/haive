@@ -341,7 +341,10 @@ version/map, currently `421edabc7df5df8fda4a0d315a6be3ce89f74eeb3fcc8e03d35323ca
 `REPO_IS_DATA_ANSWER_LINES` / `fencedAgentBlock` containment. Original S5a items and
 their labelled excerpt offsets/hashes remain controller evidence; only opaque local
 IDs, context, facts, grounding and excerpts reach delivery. Identity labels derive from
-contestant served model/family, pack-author family and run labels. Only request data
+contestant served model/family, pack-author family and run labels. The prompt builder
+checks the contestant's supplied family against the exact served model in the default
+or injected family map (including its hash), and requires a canonical pack-author
+family. Unknown models or mismatched evidence refuse. Only request data
 is scanned in linear time per bounded label using indexed neighbouring code points.
 One family-name list includes model names such as Opus, Sonnet, ChatGPT and Gemma.
 Hyphens, digit runs, underscores and sentence-ending dots end identity tokens;
