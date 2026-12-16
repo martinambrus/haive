@@ -3970,6 +3970,8 @@ All low unless marked.
 
 ## Done
 
+Budget UI follow-up — the task budget panel's React key collided with TaskClaims (duplicate-key error on every task page, regression of #1463), and a finished or dead task with no limits showed an empty budget card; found by the post-deploy browser check — PR #1466 (74ff15e2d), 2026-12-16, deployed and live-checked (task page renders, no card, no console errors). Hold banner and Resume not live-checked (no held task; unit-tested).
+
 HC-P0 — harness cadence P0 measurement finished: 8/8 runs accepted 35/35 by the hidden suite; arm B (exact 08 checks inside 07) 0.31x spend per accepted run on the cheap model ($13.65 vs $44.23), 0.44x on the frontier pair ($20.83 vs $47.07), fewer fix rounds; qualifies by the preregistered rule. Local patch reverted at idle with hash checks, pins and allowlist removed. Report: docs PR #1465. P1 awaits the owner. 2026-12-16. Deployed the same day at 12:11 UTC (main 7d9208c6a + `pnpm docker libs`, migration 0262 applied): ECC P1 #1456-#1460 and P2.1 #1461-#1463.
 
 ECC P2.1c — task spend budget web UI: settings defaults, new-task limits, task-page meter and edit dialog, hold banner and Resume — PR #1463 (da9676bdb), 2026-12-16 (deploy held until HC-P0 ends, together with #1461 and #1462, then a browser check; leftovers T850)
