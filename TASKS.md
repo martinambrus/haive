@@ -1314,7 +1314,7 @@ status: open (VL-P1 landed #1441 2026-12-15) · kind: fnf · found: VL-P1 review
 
 ### T836 · run · Step benchmark P4: contestant matrix
 
-status: open, owner approved the contestant runs 2026-12-15; prerequisites first (owner 2026-12-16): the plan's P6 results store, P1 capture runner, P2 reference pack and P3 graders, built after ECC P2.1, then the matrix on an idle machine · kind: run · plan: `docs/plans/step-benchmark-suite.md` (P4) · priority: P3
+status: open, owner approved the contestant runs 2026-12-15; prerequisites first (owner 2026-12-16): the plan's P6 results store, P1 capture runner, P2 reference pack and P3 graders, built after ECC P2.1, then the matrix on an idle machine. Progress 2026-12-16: S1 store and codec merged and deployed (#1464); S4a reference pack authoring running; S2 capture after T853 (both touch 07's prompt preparation); S4b capture of the frozen state after S2; then S3 runner (carry list `.claude/tmp/codex-run/SB-PREQ/carry.md`) and S5 graders · kind: run · plan: `docs/plans/step-benchmark-suite.md` (P4) · priority: P3
 
 Owner approved the contestant matrix on the P0 estimate (about 143M tokens, an incomplete historical figure); price trial runs, judges, failures and per-unit scaling as it goes and report them. The 2026-11-28 rule holds: runs only on an idle machine, after the owner confirms nothing else is going on.
 
@@ -3969,6 +3969,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+Step benchmark S1 (T836 prerequisite) — results store and pack codec as the first-party `benchmarks` module with its own database (`haive_module_benchmarks`), zero core migrations; admin-only module routes now answer 403 before the activation read — PR #1464 (cc7345071), 2026-12-16. Deployed (pull + `pnpm docker libs` + `pnpm docker rebuild api worker`, lockfile adds workspace links only): the worker created the database and its 5 tables, admin GET /m/benchmarks/packs 200, anonymous 401, no error logs. Non-admin 403 not live-checked (no active non-admin account; gated and unit tests cover it). Leftovers for S3 in `.claude/tmp/codex-run/SB-PREQ/carry.md`; T843 and T734 got the earlier review items.
 
 Budget UI follow-up — the task budget panel's React key collided with TaskClaims (duplicate-key error on every task page, regression of #1463), and a finished or dead task with no limits showed an empty budget card; found by the post-deploy browser check — PR #1466 (74ff15e2d), 2026-12-16, deployed and live-checked (task page renders, no card, no console errors). Hold banner and Resume not live-checked (no held task; unit-tested).
 
