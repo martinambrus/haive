@@ -5,6 +5,7 @@ import {
   GRADER_LIMITS,
   bounded,
   invalid,
+  result,
   unitOf,
   type GraderOptions,
   type GradingKey,
@@ -52,8 +53,9 @@ export function gradeTriage(
     { id: 'strict', passed: strict.success },
     { id: 'classification', passed: native?.recommended === unit.route },
   ];
-  if (!strict.success || !native || native.recommended !== unit.route)
-    return invalid(key, unitId, checks);
+  if (!strict.success || !native) return invalid(key, unitId, checks);
+  if (native.recommended !== unit.route)
+    return result(key, unitId, [], [...checks, { id: 'wrong_route', passed: false }]);
   const grade = gradeAnswerKey(
     key,
     unitId,

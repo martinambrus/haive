@@ -315,3 +315,17 @@ describe('item 7 control source', () => {
     expect(g.checks.find((c) => c.id === 'bug-repro')?.passed).toBe(false);
   });
 });
+describe('item 8 wrong route', () => {
+  it('distinguishes a wrong classification from malformed output', () => {
+    const g = gradeCandidate(key, 'triage-a', {
+      ...ideals['triage-a'],
+      recommended: 'full_workflow',
+    });
+    expect(g.status).toBe('graded');
+    expect(g.score).toBe(0);
+    expect(g.checks).toContainEqual({ id: 'wrong_route', passed: false });
+    expect(gradeCandidate(key, 'triage-a', { recommended: 'nonsense' }).status).toBe(
+      'invalid_output',
+    );
+  });
+});
