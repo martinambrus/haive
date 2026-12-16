@@ -439,9 +439,10 @@ describe('Claude-generated pack: adversarial controls', () => {
       const files = Object.entries(mutations).map(([path, text]) => ({ path, text }));
       const result = copy(base.result) as NonNullable<Result> & Record<string, unknown>;
       result.changedFiles = files;
-      result.actualFiles = files.map((f) => f.path);
-      result.reportedFiles = files.map((f) => f.path);
-      result.lint = ['bin/toolshed', ...result.actualFiles].map((id) => ({
+      const paths = files.map((f) => f.path);
+      result.actualFiles = paths;
+      result.reportedFiles = paths;
+      result.lint = ['bin/toolshed', ...paths].map((id) => ({
         id,
         status: 'passed' as const,
       }));
