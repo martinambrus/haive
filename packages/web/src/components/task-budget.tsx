@@ -44,10 +44,10 @@ export function TaskBudgetFields({
           <Label htmlFor={`${id}-tokens`}>Token limit</Label>
           <Input
             id={`${id}-tokens`}
-            type="number"
-            min="1"
-            max={Number.MAX_SAFE_INTEGER}
-            step="1"
+            // Keep incomplete numbers such as "-" or "1e" for inline schema validation.
+            // A number input sanitizes them to empty, which would clear the limit.
+            type="text"
+            inputMode="numeric"
             value={value.tokenLimit}
             disabled={disabled}
             onChange={(e) => onChange({ ...value, tokenLimit: e.target.value })}

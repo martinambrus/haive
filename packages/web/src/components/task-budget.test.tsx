@@ -110,6 +110,15 @@ describe('task budget meter', () => {
 });
 
 describe('edit limits', () => {
+  it.each(['-', '1e'])('rejects unparsable token input %s without clearing the limit', (value) => {
+    panel(budget());
+    fireEvent.click(screen.getByRole('button', { name: 'Edit limits' }));
+    fireEvent.change(screen.getByLabelText('Token limit'), { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save limits' }));
+    expect(screen.getByRole('alert').textContent).toContain('Use a positive whole token limit');
+    expect((screen.getByLabelText('Token limit') as HTMLInputElement).value).toBe(value);
+    expect(net.patch).not.toHaveBeenCalled();
+  });
   it('sends one PATCH containing both dimensions, including a cleared one', async () => {
     net.patch.mockResolvedValue({ tokenLimit: 200, costLimitUsd: null });
     const saved = vi.fn();
@@ -171,6 +180,19 @@ describe('edit limits', () => {
 });
 
 describe('settings defaults', () => {
+  it.each(['-', '1e'])(
+    'rejects unparsable default token input %s without clearing it',
+    async (value) => {
+      net.get.mockResolvedValue({ tokenLimit: 500, costLimitUsd: '2.5000' });
+      render(<TaskBudgetSettings />);
+      await screen.findByLabelText('Token limit');
+      fireEvent.change(screen.getByLabelText('Token limit'), { target: { value } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save defaults' }));
+      expect(screen.getByRole('alert').textContent).toContain('Use a positive whole token limit');
+      expect((screen.getByLabelText('Token limit') as HTMLInputElement).value).toBe(value);
+      expect(net.put).not.toHaveBeenCalled();
+    },
+  );
   it('loads and replaces both defaults, then clears both with nulls', async () => {
     net.get.mockResolvedValue({ tokenLimit: 500, costLimitUsd: '2.5000' });
     net.put.mockImplementation(async (_path, body) => body);

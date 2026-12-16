@@ -1582,6 +1582,23 @@ it('invalidates a Workflow preview when a failed reset changes the actual create
 });
 
 describe('new task budget overrides', () => {
+  it.each(['-', '1e'])(
+    'keeps unparsable token input %s available for inline validation',
+    async (value) => {
+      const view = await mount();
+      chooseType(view, 'repoless');
+      fire.type(controls(view.tree(), /^title$/)[0]!, 'Invalid budget task');
+      await view.flush();
+      const input = controls(view.tree(), /^token limit$/)[0]!;
+      expect(input.props.type).toBe('text');
+      expect(input.props.inputMode).toBe('numeric');
+      fire.type(input, value);
+      view.draw();
+      await submitForm(view);
+      expect(page(view)).toContain('Use a positive whole token limit');
+      expect(posted).toHaveLength(0);
+    },
+  );
   it('prefills defaults and sends both dimensions in the create body', async () => {
     const view = await mount();
     chooseType(view, 'repoless');
