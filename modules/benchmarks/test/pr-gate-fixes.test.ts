@@ -80,6 +80,40 @@ describe('PR gate round 2: additive code links', () => {
   });
 });
 
+describe('PR gate round 3: captured ancestry', () => {
+  const plan = () => key.units['plan-expand-c']!.plan!;
+  it('accepts a node created beneath a captured node other than the expansion root', () => {
+    const output = structuredClone(ideals['plan-expand-c']);
+    const template = output.ops.find((o: any) => o.op === 'upsert' && o.title);
+    const local = structuredClone(key);
+    const captured = 'captured-sibling';
+    local.units['plan-expand-c']!.plan!.existing[captured] = 3;
+    output.ops.push({
+      ...structuredClone(template),
+      nodeRef: 'under-captured',
+      parentRef: captured,
+    });
+    expect(gradeCandidate(local, 'plan-expand-c', output).status).toBe('needs_judge');
+  });
+  it('accepts restating the plan root parent of a captured node and defers it to the applier', () => {
+    const output = structuredClone(ideals['plan-expand-c']);
+    const root = plan().parentRef;
+    output.ops.push({
+      op: 'upsert',
+      nodeRef: root,
+      parentRef: null,
+      ...(plan().existing[root] === undefined ? {} : { expectedVersion: plan().existing[root] }),
+    });
+    expect(gradeCandidate(key, 'plan-expand-c', output).status).toBe('needs_judge');
+  });
+  it('still refuses a null parent on a created node or after an in-patch move', () => {
+    const created = structuredClone(ideals['plan-expand-c']);
+    const first = created.ops.find((o: any) => o.op === 'upsert' && o.title);
+    created.ops.push({ op: 'upsert', nodeRef: first.nodeRef, parentRef: null });
+    expect(gradeCandidate(key, 'plan-expand-c', created).status).toBe('invalid_output');
+  });
+});
+
 describe('PR gate item 2: moved descendant depth', () => {
   it('refuses a move that pushes a surviving descendant past maxDepth', () => {
     const output = structuredClone(ideals['plan-expand-c']);

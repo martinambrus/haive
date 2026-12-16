@@ -76,8 +76,10 @@ export function gradePlan(
         break;
       }
       seen.add(cursor);
-      cursor = parents.get(cursor);
-      if (cursor === undefined && known.has(r)) break; // snapshot ancestry awaits SQL
+      const child: string = cursor;
+      cursor = parents.get(child);
+      // A captured node's own parent is not in the key: its ancestry awaits the disposable applier.
+      if (cursor === undefined && known.has(child)) break;
       if (!cursor) valid = false;
     }
     return seen;
@@ -106,9 +108,13 @@ export function gradePlan(
         codeLinks: mergeCodeLinks(previous?.codeLinks, op.codeLinks),
       };
       if (!existing && (!op.parentRef || !live(op.parentRef) || !op.title)) valid = false;
-      if (op.parentRef !== undefined) {
+      if (op.parentRef === null) {
+        // The applier accepts null only where it leaves a node at the plan root. The key records
+        // captured versions, not parents, so that check is the disposable applier's; a created or
+        // already moved node taking null is a promotion either way.
+        if (!known.has(op.nodeRef) || parents.get(op.nodeRef)) valid = false;
+      } else if (op.parentRef !== undefined) {
         if (
-          op.parentRef === null ||
           !live(op.parentRef) ||
           op.parentRef === op.nodeRef ||
           ancestry(op.parentRef).has(op.nodeRef)
