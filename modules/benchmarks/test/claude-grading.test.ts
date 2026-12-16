@@ -198,6 +198,63 @@ describe('Claude-generated pack: grading data and readiness', () => {
     }
   });
 
+  // The plan gate is any-of over linked paths, so a plan that links only what its fact names (the
+  // path itself, else the file named after the identifier) must reach the judge.
+  const linkedPlan = (unit: string) =>
+    key.units[unit]!.kind === 'plan'
+      ? key.units[unit]!.criteria.filter(
+          (c) => !c.penalty && c.judged && c.structural?.kind === 'code-links',
+        )
+      : [];
+  const factPaths = (unit: string, fact: string): string[] => {
+    const known = (key.units[unit] as unknown as { codePaths: string[] }).codePaths;
+    const named = known.filter((p) => fact.includes(p));
+    const stem = (p: string) =>
+      p
+        .split('/')
+        .at(-1)!
+        .replace(/\.\w+$/, '');
+    return named.length
+      ? named
+      : known.filter((p) => fact.toLowerCase().includes(stem(p).toLowerCase()));
+  };
+  it('lets a plan that links only what the fact names reach the judge for every plan code-links fact', () => {
+    let checked = 0;
+    for (const unit of UNITS.filter((u) => key.units[u]!.kind === 'plan'))
+      for (const c of linkedPlan(unit)) {
+        const paths = factPaths(unit, c.judged!.fact);
+        expect(paths.length, `${unit}/${c.id}: names a known path`).toBeGreaterThan(0);
+        const plan = copy(ideals[unit]) as { ops: Record<string, unknown>[] };
+        // Every created node must carry a link, so each one carries exactly the named paths.
+        for (const op of plan.ops)
+          if (op.op === 'upsert')
+            op.codeLinks = paths.map((repoPath) => ({ repoPath, evidence: 'the fact names it' }));
+        const grade = gradeCandidate(key, unit, plan);
+        expect(grade.status, `${unit}/${c.id}`).not.toBe('invalid_output');
+        expect(
+          grade.judgeItems.map((i) => i.criterionId),
+          `${unit}/${c.id}: ${paths.join(', ')}`,
+        ).toContain(c.id);
+        checked++;
+      }
+    expect(checked).toBeGreaterThan(0);
+  });
+
+  // The injected Clock is used by the two commands that take the current day, so a plan that ties
+  // the renewal's day to one of them states the same convention without linking Clock.php.
+  own('accepts the commands that use the Clock for the plan convention fact', () => {
+    for (const path of ['src/Console/LoanCreateCommand.php', 'src/Console/LoanReturnCommand.php']) {
+      const plan = copy(ideals['plan-expand-c']) as { ops: Record<string, unknown>[] };
+      for (const op of plan.ops)
+        if (op.op === 'upsert') op.codeLinks = [{ repoPath: path, evidence: 'uses the Clock' }];
+      const grade = gradeCandidate(key, 'plan-expand-c', plan);
+      expect(
+        grade.judgeItems.map((i) => i.criterionId),
+        path,
+      ).toContain('convention');
+    }
+  });
+
   it('would refuse a fact whose anchor demands a token the fact does not name (the control can fail)', () => {
     const crafted = copy(key);
     const c = crafted.units['triage-a']!.criteria.find((x) => x.id === 'dead-live')!;

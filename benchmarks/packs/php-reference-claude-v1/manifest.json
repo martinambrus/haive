@@ -513,15 +513,15 @@
       "sha256": "1abf31fb85d25fdee5ef13f70fe5970802d9ea1caffb611f588d86abf85961ca"
     },
     "rubric": {
-      "bytes": 24415,
-      "sha256": "696cb03a064eec7bb5402dc3f6b09628e073ce6442228651e0a0738515afb6a1"
+      "bytes": 24575,
+      "sha256": "a1586270a370fb5860622d670ed01588f96434f79a84eb7b84f5be2a80e4a04a"
     },
     "tests": {
       "bytes": 88918,
       "sha256": "ed199464b12c5f6f4834076d69af97fc0cd754f9e5e9e4279b8ddc2318c4dea1"
     }
   },
-  "keyHash": "641475c17c750a8fa57cb5a542e2e0aedf63c1f385c6a2e1ae8df650f573fb00",
+  "keyHash": "edec29de88f015cfec9cc3391f00bad37cc15a81ccac31b819f520273d09aa0d",
   "packId": "php-reference-claude-v1",
   "provenance": "public-authored",
   "repository": {
