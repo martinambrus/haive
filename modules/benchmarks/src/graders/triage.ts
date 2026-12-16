@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { EXECUTION_PATHS } from '@haive/shared/schemas';
-import { gradeAnswerKey } from './answer-key.js';
 import {
   GRADER_LIMITS,
+  anchorEvidence,
+  limits,
   bounded,
   invalid,
   result,
@@ -45,7 +46,7 @@ export function gradeTriage(
   options: GraderOptions = {},
 ) {
   const unit = unitOf(key, unitId);
-  if (!bounded(raw, options)) return invalid(key, unitId);
+  if (!bounded(raw, options)) return invalid(key, unitId, [], options);
   const native = parseNativeTriageObject(raw);
   const strict = strictSchema.safeParse(raw);
   const checks = [
@@ -53,15 +54,25 @@ export function gradeTriage(
     { id: 'strict', passed: strict.success },
     { id: 'classification', passed: native?.recommended === unit.route },
   ];
-  if (!strict.success || !native) return invalid(key, unitId, checks);
+  if (!strict.success || !native || native.rationale.length > limits(options).maxClaimChars)
+    return invalid(key, unitId, checks, options);
   if (native.recommended !== unit.route)
-    return result(key, unitId, [], [...checks, { id: 'wrong_route', passed: false }]);
-  const grade = gradeAnswerKey(
-    key,
-    unitId,
-    [{ text: strict.data.rationale, stance: 'affirmed' }],
+    return result(key, unitId, [], [...checks, { id: 'wrong_route', passed: false }], {
+      status: 'graded',
+      options,
+      multiplier: 0,
+      terminalZero: true,
+    });
+  const matched = unit.criteria
+    .filter(
+      (c) =>
+        c.structural?.kind === 'anchors' &&
+        anchorEvidence(native.rationale, c.structural.paths, c.structural.identifiers),
+    )
+    .map((c) => c.id);
+  return result(key, unitId, matched, checks, {
     options,
-  );
-  grade.checks.unshift(...checks);
-  return grade;
+    excerpts: Object.fromEntries(unit.criteria.map((c) => [c.id, native.rationale])),
+    unmatchedClaims: [native.rationale],
+  });
 }

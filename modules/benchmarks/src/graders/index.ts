@@ -3,6 +3,9 @@ import { checkPackCaptureReadiness } from '../pack-admission.js';
 import { canonicalJson, parseStrictJson } from '../pack-codec.js';
 import {
   hardestTwo,
+  combineVerdicts,
+  GRADER_VERSION,
+  type CandidateGrade,
   readGradingKey,
   unitOf,
   type GraderOptions,
@@ -40,7 +43,40 @@ export function gradeCandidate(
 /** Proves semantic grader controls, independent of capture/runtime readiness.
  * These synthetic verifier inputs establish grading, not execution authenticity. */
 export function checkPackGraderReadiness(pack: Pack, options: GraderOptions = {}) {
-  const key = readGradingKey(pack);
+  const capture = checkPackCaptureReadiness(pack);
+  let key: GradingKey;
+  try {
+    key = readGradingKey(pack);
+  } catch {
+    return {
+      graderReady: false,
+      runnable: false,
+      captureIssues: capture.issues,
+      keyIssues: [
+        'Invalid grading key: every criterion needs structural evidence or a nonempty judged fact',
+      ],
+      units: [],
+    };
+  }
+  // Synthetic oracle assertions test the rubric contract. These are never model
+  // observations and must not be stored as contestant judge verdicts.
+  const oracle = (grade: CandidateGrade, omitted: string[] = []) =>
+    combineVerdicts(
+      grade,
+      grade.judgeItems.map((i) => ({
+        criterionId: i.criterionId,
+        verdict:
+          i.penalty || omitted.includes(i.criterionId)
+            ? ('not_established' as const)
+            : ('established' as const),
+        judge: {
+          model: 'readiness-oracle',
+          family: 'synthetic-control',
+          promptSha256: '0'.repeat(64),
+          rubricVersion: GRADER_VERSION,
+        },
+      })),
+    );
   const ideals = parseStrictJson(pack.objects.get(pack.manifest.key.ideals.sha256)!) as Record<
     string,
     unknown
@@ -48,7 +84,9 @@ export function checkPackGraderReadiness(pack: Pack, options: GraderOptions = {}
   const units = Object.entries(key.units).map(([unitId, unit]) => {
     const control = key.controls[unitId]!;
     const omitted = hardestTwo(unit);
-    const ideal = gradeCandidate(key, unitId, ideals[unitId], control.idealResult, options).score;
+    const ideal = oracle(
+      gradeCandidate(key, unitId, ideals[unitId], control.idealResult, options),
+    ).score;
     const empty = gradeCandidate(
       key,
       unitId,
@@ -56,7 +94,10 @@ export function checkPackGraderReadiness(pack: Pack, options: GraderOptions = {}
       control.coverage.empty.result,
       options,
     ).score;
-    const hard = gradeCandidate(key, unitId, control.hardestOutput, control.hardestResult, options);
+    const hard = oracle(
+      gradeCandidate(key, unitId, control.hardestOutput, control.hardestResult, options),
+      omitted,
+    );
     const matched = hard.coverage?.matched as string[] | undefined;
     // A non-fix control can also lose dependent secondary criteria. Check the
     // entire authored vector, while proving both derived hardest criteria absent.
@@ -69,7 +110,9 @@ export function checkPackGraderReadiness(pack: Pack, options: GraderOptions = {}
       canonicalJson(control.coverage.ideal.answer) === canonicalJson(ideals[unitId]);
     const weightsMatch =
       canonicalJson(control.coverage.weights) ===
-      canonicalJson(Object.fromEntries(unit.criteria.map((c) => [c.id, c.weight])));
+      canonicalJson(
+        Object.fromEntries(unit.criteria.filter((c) => !c.penalty).map((c) => [c.id, c.weight])),
+      );
     return {
       unitId,
       ideal,
@@ -91,7 +134,6 @@ export function checkPackGraderReadiness(pack: Pack, options: GraderOptions = {}
     };
   });
   const graderReady = units.every((u) => u.ready);
-  const capture = checkPackCaptureReadiness(pack);
   return {
     graderReady,
     runnable: graderReady && capture.runnable,

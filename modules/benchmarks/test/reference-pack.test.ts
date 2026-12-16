@@ -61,7 +61,12 @@ describe('authored PHP reference pack with pure grader readiness (no S4b capture
     const pack = await readPackDirectory(root, relative);
     const trees = await inspectBundle(pack);
     const grading = readGradingKey(pack).units['peer-review-c']!;
-    for (const span of [...grading.extras!, ...grading.knownNegatives!]) {
+    for (const span of [
+      ...grading.extras!,
+      ...grading.criteria.flatMap((c) =>
+        c.structural?.kind === 'review' ? [c.structural.span] : [],
+      ),
+    ]) {
       expect(trees.get('review')!.get(span.path)!.toString().split('\n')[span.startLine - 1]).toBe(
         span.snippet,
       );
