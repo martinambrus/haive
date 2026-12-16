@@ -1,5 +1,4 @@
 import { pinnedTaskStepIds } from '@haive/shared/modularity';
-import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { and, desc, eq, isNotNull } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { autoActOnInsightsField, INSIGHT_AUTO_ACTION_AVAILABLE } from '@haive/shared/schemas';
@@ -8,7 +7,7 @@ import { CONFIG_KEYS, configService, extractFormDefaults } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { readSpecStages } from './_spec-artifact.js';
 import { legacyRoleOutput } from '../../read-role.js';
-import { loadDeclaredVerifyCommands, resolveDdevWorkspace } from './_task-meta.js';
+import { hasDdevConfig, loadDeclaredVerifyCommands, resolveDdevWorkspace } from './_task-meta.js';
 import { codeBlock } from './_plan-ops.js';
 import { parseConfigRecommendation, markRecommended } from './_gate1-recommendation.js';
 import { buildBrowserModeOptions } from './_browser-modes.js';
@@ -219,7 +218,7 @@ export const runConfigStep: StepDefinition<RunConfigDetect, RunConfig> = {
     // ddev probe mirrors 08a's detect. Determines whether the mcp/interactive browser
     // options are offered.
     const ws = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
-    const ddevMode = ws !== null && (await hasWorkspaceEntry(ws.workspace, '.ddev/config.yaml'));
+    const ddevMode = await hasDdevConfig(ws);
     // Best-effort app-runner detection: a ready env image with browser testing means 08a
     // will run mcp/interactive INSIDE the app-runner. 08a is authoritative.
     let appRunnerMode = false;

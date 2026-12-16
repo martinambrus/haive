@@ -647,7 +647,7 @@ export default function RepoToolingPage() {
                         }}
                       />
                     ) : (
-                      <span className="text-xs text-neutral-600">(not pinnable)</span>
+                      <span className="text-xs text-neutral-400">(not pinnable)</span>
                     )}
                   </div>
                 );
@@ -723,7 +723,7 @@ export default function RepoToolingPage() {
                   markDirty();
                 }}
               />
-              <p className="text-xs text-neutral-600">
+              <p className="text-xs text-neutral-400">
                 Files matching these globs stay readable even if they match the deny list.
               </p>
             </div>
@@ -740,7 +740,7 @@ export default function RepoToolingPage() {
                   markDirty();
                 }}
               />
-              <p className="text-xs text-neutral-600">
+              <p className="text-xs text-neutral-400">
                 Extra globs to mask on top of the built-in deny list (e.g. SQL files if your repo
                 uses them as dumps rather than schema/migrations).
               </p>
@@ -944,7 +944,7 @@ export default function RepoToolingPage() {
                 />
               </div>
             </div>
-            <p className="mt-2 text-xs text-neutral-600">
+            <p className="mt-2 text-xs text-neutral-400">
               {appAuthUsernameSet && appAuthPasswordSet
                 ? 'Credentials are stored. Leave both blank to keep them; type to replace.'
                 : "Credentials are stored encrypted, separately from this repository's settings."}
@@ -1059,7 +1059,7 @@ export default function RepoToolingPage() {
                     />
                     <div className="min-w-0">
                       <Label htmlFor={`dimension-${opt.value}`}>{opt.label}</Label>
-                      <p className="text-xs text-neutral-600">{opt.hint}</p>
+                      <p className="text-xs text-neutral-400">{opt.hint}</p>
                     </div>
                   </div>
                 );
@@ -1291,7 +1291,7 @@ export default function RepoToolingPage() {
             </div>
 
             {guidance.length === 0 ? (
-              <p className="mt-4 text-xs text-neutral-600">
+              <p className="mt-4 text-xs text-neutral-400">
                 No guidance is steering this repository yet.
               </p>
             ) : (

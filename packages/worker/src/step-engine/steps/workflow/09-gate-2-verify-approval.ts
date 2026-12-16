@@ -49,7 +49,7 @@ import {
   type VerifySlotName,
 } from './08-phase-5-verify.js';
 import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
-import { resolveDdevWorkspace, loadAppBootOutput } from './_task-meta.js';
+import { hasDdevConfig, resolveDdevWorkspace, loadAppBootOutput } from './_task-meta.js';
 import {
   startBrowserDesktop,
   stopBrowserDesktop as stopDdevBrowserDesktop,
@@ -805,7 +805,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         // but the implementation added `.ddev`) brings up the DDEV runner here
         // too, matching where 08a started the desktop.
         const ws = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
-        const isDdev = !!ws && (await hasWorkspaceEntry(ws.workspace, '.ddev/config.yaml'));
+        const isDdev = await hasDdevConfig(ws);
         if (isDdev && ws) {
           const handle = await ensureDdevWithProgress(ctx, ws.repoSubpath);
           await startBrowserDesktop(handle);

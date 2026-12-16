@@ -19,7 +19,6 @@ import {
   UNTRUSTED_OPEN,
 } from '../_untrusted-repo.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
-import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { hydrateNoSpecBrief, resolveSpecView } from './_spec-artifact.js';
 import { recordLedgerEntry } from '../../task-ledger.js';
 import { hasAnyKey, parseAgentJson } from './_agent-json.js';
@@ -32,7 +31,7 @@ import {
   collectImplementationFiles,
   type ImplementationFileSet,
 } from './_impl-changes.js';
-import { loadAppBootOutput, resolveDdevWorkspace } from './_task-meta.js';
+import { hasDdevConfig, loadAppBootOutput, resolveDdevWorkspace } from './_task-meta.js';
 import { resolveBrowserRuntime } from './_browser-runtime.js';
 import {
   buildScreenshotManifest,
@@ -566,7 +565,7 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
     // DDEV-enabled projects run in the per-task runner. `.ddev` lives in the
     // worktree — the implementation may have just written it (add-ddev task).
     const ws = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
-    if (ws && (await hasWorkspaceEntry(ws.workspace, '.ddev/config.yaml'))) return true;
+    if (ws && (await hasDdevConfig(ws))) return true;
     // Otherwise rely on the legacy 01a-app-boot path.
     const boot = await loadAppBootOutput(ctx.db, ctx.taskId);
     return boot !== null && boot.booted && !boot.skipped;

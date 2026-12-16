@@ -1,10 +1,9 @@
 import { and, desc, eq, lt, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import type { StepContext } from '../../step-definition.js';
-import { hasWorkspaceEntry } from '../../workspace-probe.js';
+import { TaskCancelledError, type StepContext } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { fencedAgentBlock } from '../_untrusted-repo.js';
-import { loadDeclaredVerifyCommands, resolveDdevWorkspace } from './_task-meta.js';
+import { hasDdevConfig, loadDeclaredVerifyCommands, resolveDdevWorkspace } from './_task-meta.js';
 
 export interface ImplChecks {
   included: boolean;
@@ -35,7 +34,7 @@ export async function implementationChecks(
     const worktree = previous?.output as { worktreePath?: string } | null;
     const workspace = worktree?.worktreePath ?? ctx.workspacePath;
     const ws = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
-    if (ws && (await hasWorkspaceEntry(ws.workspace, '.ddev/config.yaml'))) {
+    if (ws && (await hasDdevConfig(ws))) {
       return excluded;
     }
     // Keep the optional resolver graph out of legacy/off dispatches.
@@ -99,6 +98,7 @@ export async function implementationChecks(
       ],
     };
   } catch (err) {
+    if (err instanceof TaskCancelledError) throw err;
     ctx.logger.warn(
       { err },
       'Implementation checks unavailable; continuing without the optional block',

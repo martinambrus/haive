@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { logger } from '@haive/shared';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import type { StepContext } from '../src/step-engine/step-definition.js';
+import { TaskCancelledError, type StepContext } from '../src/step-engine/step-definition.js';
 import { phase2ImplementStep as step } from '../src/step-engine/steps/workflow/07-phase-2-implement.js';
 
 // Claims and the ledger have their own SQL controls; this file exercises prompt preparation/apply.
@@ -120,16 +120,35 @@ const withoutChecks = (detected: ReturnType<typeof setup>['detected']) =>
 
 it.each([false, true])('setting off preserves every prompt byte (fix=%s)', async (fix) => {
   const f = setup(false, 'js', fix);
-  expect(await f.prepare()).toBe(withoutChecks(f.detected));
+  const prompt = await f.prepare();
+  expect(prompt).toBe(withoutChecks(f.detected));
+  expect(prompt).not.toContain('exact verification commands');
 });
 it.each([false, true])(
   'DDEV preserves every prompt byte even when enabled (fix=%s)',
   async (fix) => {
     const f = setup(true, 'ddev', fix);
-    expect(await f.prepare()).toBe(withoutChecks(f.detected));
+    const prompt = await f.prepare();
+    expect(prompt).toBe(withoutChecks(f.detected));
+    expect(prompt).not.toContain('exact verification commands');
   },
 );
 describe('optional implementation-check failures', () => {
+  it.each(['eligibility', 'block building'] as const)(
+    'propagates cancellation during %s without warning',
+    async (phase) => {
+      const f = setup();
+      const warn = vi.fn();
+      f.ctx.logger = logger.child({});
+      f.ctx.logger.warn = warn;
+      const error = new TaskCancelledError();
+      const query = phase === 'eligibility' ? f.ctx.db.query.tasks : f.ctx.db.query.taskSteps;
+      query.findFirst = vi.fn().mockRejectedValue(error);
+      await expect(f.prepare()).rejects.toBe(error);
+      expect(warn).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([false, true])(
     'keeps the prompt and run unchanged when eligibility lookup fails (enabled=%s)',
     async (enabled) => {
@@ -180,6 +199,8 @@ describe('optional implementation-check failures', () => {
 describe('enabled integration-worktree checks', () => {
   it('includes checks on a DAG-mode FIX pass in the integration worktree', async () => {
     const f = setup(true, 'empty', true);
+    // This row documents the DAG fix pass; implementationChecks never reads 06b.
+    // The control pins integration-worktree commands, not DAG mode detection.
     f.put('06b-sprint-planning', { mode: 'dag' });
     f.put('01-worktree-setup', { worktreePath: path.join(root, 'js') });
     // The fake evaluator does not implement the historical query's JSON predicates.

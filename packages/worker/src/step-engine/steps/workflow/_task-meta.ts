@@ -3,6 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { verifyCommandsSchema, type VerifyCommands, type logger } from '@haive/shared';
 import { decidedWorktreePath, loadTaskWorktreeDecision } from '../../../repo/task-worktree.js';
+import { hasWorkspaceEntry } from '../../workspace-probe.js';
 
 export interface TaskMeta {
   title: string;
@@ -70,6 +71,12 @@ export async function resolveDdevWorkspace(
     : `${task.userId}/${task.repositoryId}`;
 
   return { workspace, repoSubpath };
+}
+
+/** Probe the resolved workspace, leaving resolution, short-circuiting and error handling
+ * to the caller. A declared DDEV runtime may not have generated its config yet. */
+export async function hasDdevConfig(workspace: DdevWorkspace | null): Promise<boolean> {
+  return workspace !== null && hasWorkspaceEntry(workspace.workspace, '.ddev/config.yaml');
 }
 
 export async function loadTaskMeta(db: Database, taskId: string): Promise<TaskMeta> {
