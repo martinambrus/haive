@@ -1,18 +1,35 @@
 import { fileURLToPath } from 'node:url';
-import { readFileNoFollow } from '@haive/shared/fs-safe';
+import { readFileNoFollow, readdirNoFollow } from '@haive/shared/fs-safe';
 import type { ModuleSchemaContext } from '@haive/shared/module-db';
 import { sha256 } from './pack-codec.js';
 
 export type Migration = { version: string; sql: string };
-export async function loadMigrations(): Promise<Migration[]> {
+export async function loadMigrations(assetAnchor?: string): Promise<Migration[]> {
   // Installed, trusted package asset anchor (src/ in development, dist/ when packaged).
-  const anchor = fileURLToPath(
-    new URL(import.meta.url.endsWith('.ts') ? '../' : './', import.meta.url),
-  );
-  const rel = 'migrations/0001_benchmark_store.sql';
-  const read = await readFileNoFollow(anchor, rel, { strict: true, maxBytes: 128 * 1024 });
-  if (!read || read.truncated) throw new Error('Missing/oversize benchmark migration asset');
-  return [{ version: '0001', sql: read.data.toString('utf8') }];
+  const anchor =
+    assetAnchor ??
+    fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../' : './', import.meta.url));
+  const entries = await readdirNoFollow(anchor, 'migrations', {
+    strict: true,
+    strictNames: true,
+    maxEntries: 10000,
+  });
+  if (!entries) throw new Error('Missing benchmark migration assets');
+  const files = entries
+    .filter((entry) => /^\d{4}_.+\.sql$/.test(entry.name))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  if (!files.length) throw new Error('Missing benchmark migration assets');
+  const migrations: Migration[] = [];
+  for (const file of files) {
+    if (!file.isFile()) throw new Error('Invalid benchmark migration asset');
+    const read = await readFileNoFollow(anchor, 'migrations/' + file.name, {
+      strict: true,
+      maxBytes: 128 * 1024,
+    });
+    if (!read || read.truncated) throw new Error('Missing/oversize benchmark migration asset');
+    migrations.push({ version: file.name.slice(0, 4), sql: read.data.toString('utf8') });
+  }
+  return migrations;
 }
 export async function applyMigrations(
   ctx: ModuleSchemaContext,

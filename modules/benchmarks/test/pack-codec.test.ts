@@ -8,12 +8,10 @@ import {
   parseStrictJson,
   validatePack,
   sealManifest,
-  encodePack,
-  decodePack,
   readPackDirectory,
   PACK_LIMITS,
 } from '../src/pack-codec.js';
-import { fixture, hash, secret } from './fixture.js';
+import { fixture, hash, secret } from '../../../packages/worker/test/support/benchmark-fixture.js';
 
 const pack = () => {
   const f = fixture();
@@ -22,22 +20,24 @@ const pack = () => {
 describe('pack codec v1', () => {
   it('round-trips byte-stably with canonical object ordering and meaningful arrays', () => {
     const p = pack();
-    const bytes = encodePack(p);
-    const decoded = decodePack(bytes);
-    expect(encodePack(decoded)).toEqual(bytes);
+    const bytes = Buffer.from(canonicalJson(p.manifest));
+    const decoded = validatePack({
+      manifest: parseStrictJson(bytes) as typeof p.manifest,
+      objects: new Map(p.objects),
+    });
+    expect(Buffer.from(canonicalJson(decoded.manifest))).toEqual(bytes);
     expect(decoded.manifest).toEqual(p.manifest);
     expect(canonicalJson({ z: 1, a: { y: 1, x: 2 } })).toBe('{"a":{"x":2,"y":1},"z":1}');
     expect(canonicalJson({ '\u{10000}': 1, '\ue000': 2 })).toBe('{"\ue000":2,"\u{10000}":1}');
     expect(canonicalJson([2, 1])).toBe('[2,1]');
   });
-  it('validates raw directory bytes independently of optional envelope encoding overhead', () => {
+  it('counts manifest and raw object bytes exactly', () => {
     const p = pack();
     const rawBytes =
       Buffer.byteLength(canonicalJson(p.manifest)) +
       [...p.objects.values()].reduce((sum, data) => sum + data.length, 0);
     expect(validatePack(p, { packBytes: rawBytes }).manifest).toEqual(p.manifest);
     expect(() => validatePack(p, { packBytes: rawBytes - 1 })).toThrow();
-    expect(() => encodePack(p, { packBytes: rawBytes })).toThrow();
   });
   it('changes only input identity for contestant input edits', () => {
     const f = fixture();
@@ -155,18 +155,9 @@ describe('pack codec v1', () => {
       new Map([...p.objects, [hash('extra'), Buffer.from('extra')]]),
       new Map([...p.objects, [first, Buffer.from('different')]]),
     ];
-    for (const objects of cases) expect(() => encodePack({ ...p, objects })).toThrow();
+    for (const objects of cases) expect(() => validatePack({ ...p, objects })).toThrow();
     p.manifest.inputs.tasks[0]!.bytes++;
-    expect(() => encodePack(p)).toThrow();
-  });
-  it('refuses duplicate transport objects and noncanonical base64', () => {
-    const p = pack();
-    const raw = JSON.parse(encodePack(p).toString());
-    raw.objects.push(raw.objects[0]);
-    expect(() => decodePack(Buffer.from(JSON.stringify(raw)))).toThrow();
-    raw.objects.pop();
-    raw.objects[0].data += '\n';
-    expect(() => decodePack(Buffer.from(JSON.stringify(raw)))).toThrow();
+    expect(() => validatePack(p)).toThrow();
   });
   it('enforces injectable total, JSON, depth, entry, source-byte and file-count bounds', () => {
     const p = pack();
@@ -186,7 +177,7 @@ describe('pack codec v1', () => {
       { sourceBytes: 1 },
       { sourceFiles: 0 },
     ])
-      expect(() => encodePack(p, limits)).toThrow();
+      expect(() => validatePack(p, limits)).toThrow();
   });
   it.each(['assignment', 'provider', 'private-key', 'url', 'nul'])(
     'refuses secret-looking %s material without reflecting it',
@@ -205,9 +196,9 @@ describe('pack codec v1', () => {
       f.manifest.key.facts = ref;
       f.objects.set(ref.sha256, data);
       const p = { manifest: sealManifest(f.manifest), objects: f.objects };
-      expect(() => encodePack(p)).toThrow(/secret/i);
+      expect(() => validatePack(p)).toThrow(/secret/i);
       try {
-        encodePack(p);
+        validatePack(p);
       } catch (e) {
         expect(String(e)).not.toContain(value);
       }

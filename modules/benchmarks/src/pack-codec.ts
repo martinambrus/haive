@@ -298,51 +298,6 @@ export function validatePack(pack: Pack, overrides: LimitOverrides = {}): Pack {
   for (const hash of expected) if (!pack.objects.has(hash)) throw new Error('Missing object');
   return { manifest, objects: pack.objects };
 }
-/** Canonical in-memory envelope; directory transport remains manifest.json + raw objects. */
-export function encodePack(pack: Pack, overrides: LimitOverrides = {}): Buffer {
-  const limits = limitsOf(overrides);
-  const valid = validatePack(pack, limits);
-  const envelope = {
-    manifest: valid.manifest,
-    objects: [...valid.objects]
-      .sort(([a], [b]) => compareKeys(a, b))
-      .map(([sha256, data]) => ({ sha256, data: data.toString('base64') })),
-  };
-  const bytes = Buffer.from(canonicalJson(envelope, { ...limits, jsonBytes: limits.packBytes }));
-  if (bytes.length > limits.packBytes) throw new Error('Pack byte limit');
-  return bytes;
-}
-export function decodePack(bytes: Buffer, overrides: LimitOverrides = {}): Pack {
-  const limits = limitsOf(overrides);
-  if (bytes.length > limits.packBytes) throw new Error('Pack byte limit');
-  const raw = parseStrictJson(bytes, { ...limits, jsonBytes: limits.packBytes }) as Record<
-    string,
-    unknown
-  >;
-  if (
-    !raw ||
-    typeof raw !== 'object' ||
-    Object.keys(raw).sort().join(',') !== 'manifest,objects' ||
-    !Array.isArray(raw.objects)
-  )
-    throw new Error('Invalid pack envelope');
-  const objects = new Map<string, Buffer>();
-  for (const item of raw.objects) {
-    if (
-      !item ||
-      typeof item !== 'object' ||
-      Object.keys(item).sort().join(',') !== 'data,sha256' ||
-      typeof item.sha256 !== 'string' ||
-      typeof item.data !== 'string'
-    )
-      throw new Error('Invalid object entry');
-    if (objects.has(item.sha256)) throw new Error('Duplicate object entry');
-    const data = Buffer.from(item.data, 'base64');
-    if (data.toString('base64') !== item.data) throw new Error('Noncanonical base64');
-    objects.set(item.sha256, data);
-  }
-  return validatePack({ manifest: raw.manifest as PackManifest, objects }, limits);
-}
 export async function readPackDirectory(
   anchor: string,
   relative: string,

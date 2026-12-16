@@ -89,6 +89,9 @@ export type GradeRow = {
   artifactRef: string | null;
   createdAt: string;
 };
+export type PackSummary = Omit<PackRow, 'manifest'>;
+export type RunSummary = Omit<RunRow, 'snapshot' | 'result'>;
+export type GradeSummary = Omit<GradeRow, 'breakdown'>;
 const uuid = (id: string) => z.uuid().parse(id);
 const json = (value: unknown, arrayEntries: Readonly<Record<string, number>> = {}) => {
   assertSafeData(value, arrayEntries);
@@ -150,10 +153,12 @@ function mapped<T>(rows: Record<string, unknown>[]): T[] {
     ),
   ) as T[];
 }
-const packColumns =
-  'pack_id, input_hash, key_hash, manifest, provenance, origin, artifact_ref, created_at';
+const packColumns = 'pack_id, input_hash, key_hash, provenance, origin, artifact_ref, created_at';
 const gradeColumns =
-  'run_id, grader_version, key_hash, replay_identity, status, score, breakdown, apply_build, grader_build, superseded_grader_version, superseded_key_hash, superseded_replay_identity, artifact_ref, created_at';
+  'run_id, grader_version, key_hash, replay_identity, status, score, apply_build, grader_build, superseded_grader_version, superseded_key_hash, superseded_replay_identity, artifact_ref, created_at';
+
+const runColumns =
+  'id, experiment_id, slot_id, phase, run_index, pack_id, input_hash, key_hash, cohort_hash, outcome, dispatched_at, created_at, ended_at';
 
 /** Server-only writer contract. Callers must check module active/ready before starting work.
  * Artifacts must already have been published under the supplied opaque reference. */
@@ -276,6 +281,34 @@ export class BenchmarkStore {
       await tx`UPDATE benchmark_experiments SET status = ${status}, ended_at = clock_timestamp() WHERE id = ${id}`;
     });
   }
+  async getPack(packId: string, inputHash: string, keyHash: string): Promise<PackRow | null> {
+    idSchema.parse(packId);
+    hashSchema.parse(inputHash);
+    hashSchema.parse(keyHash);
+    return (
+      mapped<PackRow>(
+        await this
+          .sql`SELECT * FROM benchmark_packs WHERE pack_id = ${packId} AND input_hash = ${inputHash} AND key_hash = ${keyHash}`,
+      )[0] ?? null
+    );
+  }
+  async getGrade(
+    runId: string,
+    graderVersion: string,
+    keyHash: string,
+    replayIdentity: string,
+  ): Promise<GradeRow | null> {
+    uuid(runId);
+    idSchema.parse(graderVersion);
+    hashSchema.parse(keyHash);
+    hashSchema.parse(replayIdentity);
+    return (
+      mapped<GradeRow>(
+        await this
+          .sql`SELECT * FROM benchmark_grades WHERE run_id = ${runId} AND grader_version = ${graderVersion} AND key_hash = ${keyHash} AND replay_identity = ${replayIdentity}`,
+      )[0] ?? null
+    );
+  }
   async getExperiment(id: string): Promise<ExperimentRow | null> {
     uuid(id);
     return (
@@ -288,7 +321,7 @@ export class BenchmarkStore {
     uuid(id);
     return mapped<RunRow>(await this.sql`SELECT * FROM benchmark_runs WHERE id = ${id}`)[0] ?? null;
   }
-  async listPacks(query: PageQuery): Promise<Page<PackRow>> {
+  async listPacks(query: PageQuery): Promise<Page<PackSummary>> {
     const q = parsePageQuery(query, 'packs');
     const keys = q.after;
     if (keys && (keys.length !== 3 || keys.some((k) => !/^[a-zA-Z0-9_.:@-]+$/.test(k))))
@@ -298,22 +331,22 @@ export class BenchmarkStore {
           .sql`SELECT ${this.sql.unsafe(packColumns)} FROM benchmark_packs WHERE (pack_id,input_hash,key_hash) > (${keys[0]!},${keys[1]!},${keys[2]!}) ORDER BY pack_id,input_hash,key_hash LIMIT ${q.limit + 1}`
       : await this
           .sql`SELECT ${this.sql.unsafe(packColumns)} FROM benchmark_packs ORDER BY pack_id,input_hash,key_hash LIMIT ${q.limit + 1}`;
-    return page(mapped<PackRow>(rows), q, 'packs', (r) => [r.packId, r.inputHash, r.keyHash]);
+    return page(mapped<PackSummary>(rows), q, 'packs', (r) => [r.packId, r.inputHash, r.keyHash]);
   }
-  async listRuns(experimentId: string, query: PageQuery): Promise<Page<RunRow>> {
+  async listRuns(experimentId: string, query: PageQuery): Promise<Page<RunSummary>> {
     uuid(experimentId);
     const scope = `runs:${experimentId}`;
     const q = parsePageQuery(query, scope);
     const keys = q.after;
     const rows = keys
       ? await this
-          .sql`SELECT * FROM benchmark_runs WHERE experiment_id = ${experimentId} AND (run_index,slot_id) > (${Number(keys[0])},${keys[1]!}) ORDER BY run_index,slot_id LIMIT ${q.limit + 1}`
+          .sql`SELECT ${this.sql.unsafe(runColumns)} FROM benchmark_runs WHERE experiment_id = ${experimentId} AND (run_index,slot_id) > (${Number(keys[0])},${keys[1]!}) ORDER BY run_index,slot_id LIMIT ${q.limit + 1}`
       : await this
-          .sql`SELECT * FROM benchmark_runs WHERE experiment_id = ${experimentId} ORDER BY run_index,slot_id LIMIT ${q.limit + 1}`;
-    return page(mapped<RunRow>(rows), q, scope, (r) => [String(r.runIndex), r.slotId]);
+          .sql`SELECT ${this.sql.unsafe(runColumns)} FROM benchmark_runs WHERE experiment_id = ${experimentId} ORDER BY run_index,slot_id LIMIT ${q.limit + 1}`;
+    return page(mapped<RunSummary>(rows), q, scope, (r) => [String(r.runIndex), r.slotId]);
   }
 
-  async listGrades(runId: string, query: PageQuery): Promise<Page<GradeRow>> {
+  async listGrades(runId: string, query: PageQuery): Promise<Page<GradeSummary>> {
     uuid(runId);
     const scope = `grades:${runId}`;
     const q = parsePageQuery(query, scope);
@@ -324,7 +357,7 @@ export class BenchmarkStore {
           .sql`SELECT ${this.sql.unsafe(gradeColumns)} FROM benchmark_grades WHERE run_id = ${runId} AND (grader_version,key_hash,replay_identity) > (${keys[0]!},${keys[1]!},${keys[2]!}) ORDER BY grader_version,key_hash,replay_identity LIMIT ${q.limit + 1}`
       : await this
           .sql`SELECT ${this.sql.unsafe(gradeColumns)} FROM benchmark_grades WHERE run_id = ${runId} ORDER BY grader_version,key_hash,replay_identity LIMIT ${q.limit + 1}`;
-    return page(mapped<GradeRow>(rows), q, scope, (r) => [
+    return page(mapped<GradeSummary>(rows), q, scope, (r) => [
       r.graderVersion,
       r.keyHash,
       r.replayIdentity,

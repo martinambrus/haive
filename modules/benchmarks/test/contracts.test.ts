@@ -9,7 +9,7 @@ import {
 } from '../src/contracts.js';
 import manifest from '../src/manifest.js';
 import { moduleManifestSchema } from '@haive/shared/modularity';
-import { hash } from './fixture.js';
+import { hash } from '../../../packages/worker/test/support/benchmark-fixture.js';
 
 describe('public DTO contracts', () => {
   it('declares an admin-only module without browser parts', () => {

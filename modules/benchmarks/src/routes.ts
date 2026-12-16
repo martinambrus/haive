@@ -4,6 +4,8 @@ import { openModuleDatabase } from '@haive/shared/module-db';
 import { HttpError, type AppEnv, type ModuleRouteContext } from '@haive/shared/module-host';
 import { BenchmarkStore, parsePageQuery } from './store.js';
 
+import { idSchema, hashSchema, gradeIdentitySchema } from './contracts.js';
+
 /** Auth, admin, and activation guards are supplied by the module loader. */
 export default function routes(ctx: ModuleRouteContext): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
@@ -57,6 +59,34 @@ export default function routes(ctx: ModuleRouteContext): Hono<AppEnv> {
       throw new HttpError(400, 'Invalid benchmark query');
     }
   };
+  const detailQuery = <T>(raw: Record<string, string[]>, schema: z.ZodType<T>): T => {
+    try {
+      if (Object.values(raw).some((values) => values.length !== 1))
+        throw new Error('Duplicate query');
+      return schema.parse(
+        Object.fromEntries(Object.entries(raw).map(([k, values]) => [k, values[0]])),
+      );
+    } catch {
+      throw new HttpError(400, 'Invalid benchmark query');
+    }
+  };
+  app.get('/pack', async (c) => {
+    const q = detailQuery(
+      c.req.queries(),
+      z.strictObject({ packId: idSchema, inputHash: hashSchema, keyHash: hashSchema }),
+    );
+    const row = await withStore((store) => store.getPack(q.packId, q.inputHash, q.keyHash));
+    if (!row) throw new HttpError(404, 'Benchmark pack not found');
+    return c.json(row);
+  });
+  app.get('/grade', async (c) => {
+    const q = detailQuery(c.req.queries(), gradeIdentitySchema);
+    const row = await withStore((store) =>
+      store.getGrade(q.runId, q.graderVersion, q.keyHash, q.replayIdentity),
+    );
+    if (!row) throw new HttpError(404, 'Benchmark grade not found');
+    return c.json(row);
+  });
   app.get('/packs', async (c) => {
     const q = query(c.req.queries(), null, true, 'packs');
     return c.json(

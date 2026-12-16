@@ -1,3 +1,6 @@
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import postgres from 'postgres';
 import { beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
@@ -119,7 +122,16 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
       { ...revised, manifest: sealManifest(revised.manifest) },
       'artifact:pack-2',
     );
-    expect((await store.listPacks({ limit: 10 })).items.length).toBe(2);
+    const packs = (await store.listPacks({ limit: 10 })).items;
+    expect(packs).toHaveLength(2);
+    expect(packs[0]).not.toHaveProperty('manifest');
+    expect(
+      (await store.getPack(pack.manifest.packId, pack.manifest.inputHash, pack.manifest.keyHash))!
+        .manifest,
+    ).toEqual(pack.manifest);
+    expect(
+      await store.getPack('missing', pack.manifest.inputHash, pack.manifest.keyHash),
+    ).toBeNull();
   });
   it('refuses experiments with missing packs, invalid slot budgets and duplicate slots without writes', async () => {
     const base = {
@@ -306,6 +318,14 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
       }),
     ).rejects.toThrow();
     const first = (await store.listGrades(runId, { limit: 10 })).items[0]!;
+    expect(first).not.toHaveProperty('breakdown');
+    expect(
+      (await store.getGrade(runId, input.graderVersion, input.keyHash, input.replayIdentity))!
+        .breakdown,
+    ).toEqual(grade);
+    expect(
+      await store.getGrade(randomUUID(), input.graderVersion, input.keyHash, input.replayIdentity),
+    ).toBeNull();
     await store.appendGrade({
       ...input,
       replayIdentity: hash('regrade'),
@@ -360,6 +380,8 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
     await store.reserveRun(experimentId, 'slot-2');
     const page = await store.listRuns(experimentId, { limit: 1 });
     expect(page.items).toHaveLength(1);
+    expect(page.items[0]).not.toHaveProperty('result');
+    expect(page.items[0]).not.toHaveProperty('snapshot');
     expect(page.nextCursor).not.toBeNull();
     const next = await store.listRuns(experimentId, { limit: 1, cursor: page.nextCursor! });
     expect(next.items).toHaveLength(1);
@@ -526,6 +548,32 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
     await expect(store.finishExperiment(experimentId, 'cancelled')).rejects.toMatchObject({
       code: 'experiment_not_open',
     });
+  });
+  it('loads numbered fixture migrations in order and applies future 0002 with its checksum', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'benchmark-migrations-'));
+    const first = (await loadMigrations())[0]!;
+    const second = 'CREATE TABLE migration_fixture_probe (id integer PRIMARY KEY);';
+    try {
+      await mkdir(join(root, 'migrations'));
+      await writeFile(join(root, 'migrations/0002_future.sql'), second);
+      await writeFile(join(root, 'migrations/0001_initial.sql'), first.sql);
+      await writeFile(join(root, 'migrations/README.md'), 'ignored');
+      const migrations = await loadMigrations(root);
+      expect(migrations.map((m) => m.version)).toEqual(['0001', '0002']);
+      await applyMigrations(ctx, migrations);
+      expect(
+        (await pg`SELECT sha256 FROM benchmark_schema_migrations WHERE version = '0002'`)[0]!
+          .sha256,
+      ).toBe(hash(second));
+      expect((await pg`SELECT to_regclass('migration_fixture_probe') AS name`)[0]!.name).toBe(
+        'migration_fixture_probe',
+      );
+      await writeFile(join(root, 'migrations/0002_future.sql'), second + '\n-- changed');
+      await expect(applyMigrations(ctx, await loadMigrations(root))).rejects.toThrow(/checksum/i);
+    } finally {
+      await pg`DROP TABLE IF EXISTS migration_fixture_probe`;
+      await rm(root, { recursive: true, force: true });
+    }
   });
   it('tears down a populated database without leaving module tables or functions', async () => {
     expect((await pg`SELECT count(*)::int AS n FROM benchmark_runs`)[0]!.n).toBeGreaterThan(0);

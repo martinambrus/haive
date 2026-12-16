@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   closes: 0,
   reads: [] as unknown[],
   fail: false,
+  details: false,
 }));
 vi.mock('../src/middleware/auth.js', async (original) => ({
   ...(await original<typeof import('../src/middleware/auth.js')>()),
@@ -54,7 +55,7 @@ vi.mock('@haive/module-benchmarks/store', async (original) => ({
     async listRuns(id: string, q: unknown) {
       h.reads.push([id, q]);
       return {
-        items: [{ id, outcome: 'unknown', result: { usage: null, cost: null, servedModel: null } }],
+        items: [{ id, outcome: 'unknown' }],
         nextCursor: null,
       };
     }
@@ -62,7 +63,15 @@ vi.mock('@haive/module-benchmarks/store', async (original) => ({
       return null;
     }
     async getRun() {
-      return null;
+      return h.details
+        ? { outcome: 'unknown', result: { usage: null, cost: null, servedModel: null } }
+        : null;
+    }
+    async getPack() {
+      return h.details ? { manifest: { schemaVersion: 1 } } : null;
+    }
+    async getGrade() {
+      return h.details ? { breakdown: { status: 'unavailable', score: null } } : null;
     }
     async listGrades() {
       return { items: [], nextCursor: null };
@@ -88,6 +97,7 @@ describe('benchmark read routes through module loader', () => {
       closes: 0,
       reads: [],
       fail: false,
+      details: false,
     });
   });
   it('requires authentication before module database access', async () => {
@@ -124,17 +134,47 @@ describe('benchmark read routes through module loader', () => {
       expect((await a.request('/m/benchmarks/' + path + '?id=../../x')).status).toBe(400);
     expect(h.opens).toBe(0);
   });
-  it('opens and closes one module pool per read and carries null observations', async () => {
+  it('opens and closes one module pool per read and carries summary outcomes', async () => {
     const a = await app();
     const id = randomUUID();
     const res = await a.request(`/m/benchmarks/runs?experimentId=${id}&limit=2`);
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({
-      items: [{ outcome: 'unknown', result: { usage: null, cost: null, servedModel: null } }],
+      items: [{ outcome: 'unknown' }],
       nextCursor: null,
     });
     expect(h.opens).toBe(1);
     expect(h.closes).toBe(1);
+  });
+  it('returns bodies only from detail endpoints, with strict identities and 404 for absent rows', async () => {
+    const a = await app();
+    const paths = [
+      '/m/benchmarks/pack?packId=synthetic-v1&inputHash=' +
+        'a'.repeat(64) +
+        '&keyHash=' +
+        'b'.repeat(64),
+      `/m/benchmarks/grade?runId=${randomUUID()}&graderVersion=test@1&keyHash=${'a'.repeat(64)}&replayIdentity=${'b'.repeat(64)}`,
+    ];
+    for (const path of paths) expect((await a.request(path)).status).toBe(404);
+    h.details = true;
+    expect(await (await a.request(paths[0]!)).json()).toHaveProperty('manifest');
+    expect(await (await a.request(paths[1]!)).json()).toHaveProperty('breakdown');
+    expect(await (await a.request(`/m/benchmarks/run?id=${randomUUID()}`)).json()).toMatchObject({
+      result: { usage: null, cost: null, servedModel: null },
+    });
+    for (const path of paths) {
+      expect((await a.request(path + '&path=../escape')).status).toBe(400);
+      expect((await a.request(path + '&keyHash=' + 'c'.repeat(64))).status).toBe(400);
+      h.anonymous = true;
+      expect((await a.request(path)).status).toBe(401);
+      h.anonymous = false;
+      h.role = 'user';
+      expect((await a.request(path)).status).toBe(403);
+      h.role = 'admin';
+      h.inactive = true;
+      expect((await a.request(path)).status).toBe(404);
+      h.inactive = false;
+    }
   });
   it('accepts a scoped cursor and rejects wrong-filter or malformed keys before opening', async () => {
     const a = await app();

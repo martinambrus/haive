@@ -66,9 +66,6 @@ importers:
 
   modules/benchmarks:
     dependencies:
-      '@haive/database':
-        specifier: workspace:*
-        version: link:../../packages/database
       '@haive/shared':
         specifier: workspace:*
         version: link:../../packages/shared

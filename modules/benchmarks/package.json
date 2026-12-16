@@ -43,7 +43,6 @@
     "clean": "rm -rf dist *.tsbuildinfo"
   },
   "dependencies": {
-    "@haive/database": "workspace:*",
     "@haive/shared": "workspace:*",
     "hono": "^4.13.23",
     "postgres": "^4.2.0",

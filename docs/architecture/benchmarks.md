@@ -60,6 +60,9 @@ schema; an active module still starting may return a database error until it is 
 - `GET /m/benchmarks/run?id=<uuid>`
 - `GET /m/benchmarks/grades?runId=<uuid>&limit=50&cursor=…`
 
+Lists return summaries without manifest, snapshot, result or breakdown bodies; detail
+endpoints retain those bodies. Pack detail is `GET /m/benchmarks/pack?packId=…&inputHash=…&keyHash=…`;
+grade detail is `GET /m/benchmarks/grade?runId=…&graderVersion=…&keyHash=…&replayIdentity=…`.
 Lists use unique-key cursors bound to their endpoint/filter, with a default of 50 and a
 maximum of 100. Missing single records return 404. Unknown/duplicate query fields and
 malformed bounds/cursors return 400 before opening the pool. GETs only read observations;
@@ -67,10 +70,10 @@ there are no execution or ingest HTTP routes. Private pack data remains admin-on
 
 ## Pack codec v1
 
-Directory transport is `manifest.json` plus raw `objects/sha256/<hash>` files. The codec
-also exposes a canonical in-memory envelope with base64 objects. Store insertion validates
-raw pack bytes directly, so envelope encoding overhead cannot reduce the directory limit. It validates complete
-contents before returning any bytes for later materialization; it executes nothing.
+Directory transport is `manifest.json` plus raw `objects/sha256/<hash>` files. There is
+no second envelope transport; S4's offline git bundle is a referenced raw byte object.
+The codec validates complete contents before returning bytes for later materialization;
+it executes nothing.
 Filesystem reads take a repository anchor and relative pack directory through fs-safe.
 The migration reader uses a trusted installed-package asset anchor, not repository data.
 
