@@ -196,6 +196,18 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
       artifactRef: null,
     };
     await store.appendGrade(input);
+    await expect(
+      store.appendGrade({
+        ...input,
+        replayIdentity: hash('self-revision'),
+        supersedes: {
+          runId,
+          graderVersion: input.graderVersion,
+          keyHash: input.keyHash,
+          replayIdentity: hash('self-revision'),
+        },
+      }),
+    ).rejects.toThrow();
     await expect(store.appendGrade(input)).rejects.toThrow();
     await expect(store.appendGrade({ ...input, runId: randomUUID() })).rejects.toThrow();
     await expect(

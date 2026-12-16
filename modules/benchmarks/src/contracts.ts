@@ -250,7 +250,11 @@ export const gradeInputSchema = gradeIdentitySchema
   .refine(
     (g) =>
       g.graderVersion === g.grade.graderVersion &&
-      (g.supersedes === null || g.supersedes.runId === g.runId),
+      (g.supersedes === null ||
+        (g.supersedes.runId === g.runId &&
+          (g.supersedes.graderVersion !== g.graderVersion ||
+            g.supersedes.keyHash !== g.keyHash ||
+            g.supersedes.replayIdentity !== g.replayIdentity))),
     'Grade lineage mismatch',
   );
 export type GradeInput = z.input<typeof gradeInputSchema>;
