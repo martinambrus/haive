@@ -1,8 +1,8 @@
 /** Every CLI provider ONE step will actually spend, not just the one it defaults to.
  *
  *  A fan-out step resolves a provider PER SEAT (worker `step-runner.ts`, `resolveSeat`), so
- *  08c-code-review can run its five reviewers and three refutation lenses on five different
- *  models at once; a loop step resolves one per ROLE. The task header used to read the
+ *  08c-code-review can run its reviewers and three refutation lenses on different models
+ *  at once; a loop step resolves one per ROLE. The task header used to read the
  *  step's single `preferredCliProviderId` — the `'default'` row only — and therefore named a
  *  CLI that no agent of a seat-configured step was running.
  *

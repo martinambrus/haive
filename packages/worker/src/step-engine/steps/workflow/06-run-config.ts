@@ -362,7 +362,11 @@ export const runConfigStep: StepDefinition<RunConfigDetect, RunConfig> = {
             { value: 'none', label: 'Basic — no extra review lens' },
             { value: 'poc', label: 'POC — no extra review lens' },
             { value: 'standard', label: 'Standard — adds an operational review lens' },
-            { value: 'enterprise', label: 'Enterprise — adds operational + performance lenses' },
+            {
+              value: 'enterprise',
+              label:
+                'Enterprise — adds operational, performance, simplicity and test-quality lenses',
+            },
           ],
       rec.adversarialQaLevel,
       detected.taskAdversarialQaLevel ?? 'none',

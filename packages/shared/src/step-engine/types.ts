@@ -175,7 +175,7 @@ export const HOUSE_RULE_EXEMPT: Readonly<Record<string, Readonly<Record<string, 
  *  behaves exactly as it did before per-seat selection existed.
  *
  *  Rosters are CUMULATIVE BY QA LEVEL, so not every seat listed here runs on every task:
- *  08c's lens reviewers arrive at `standard` (operational) and `enterprise` (all three),
+ *  08c's lens reviewers arrive at `standard` (operational) and `enterprise` (all four),
  *  and 08d's roster is 2 at `poc`, 4 at `standard`, 6 at `enterprise`. The registry lists
  *  every seat that can exist; a seat the level never dispatches simply goes unused.
  *
@@ -196,6 +196,7 @@ export const STEP_MINING_SEATS: Record<string, readonly CliRoleDescriptor[]> = {
     { id: 'operational-reviewer', label: 'Operational Reviewer' },
     { id: 'performance-reviewer', label: 'Performance Reviewer' },
     { id: 'simplicity-reviewer', label: 'Simplicity Reviewer' },
+    { id: 'test-quality-reviewer', label: 'Test Quality Reviewer' },
     // The refuter wave dispatches one agent per finding per lens, so the finding-derived
     // agent id is unbounded and the LENS is the stable seat. Namespaced so a lens id can
     // never collide with a reviewer id above.

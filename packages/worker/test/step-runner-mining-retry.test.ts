@@ -3718,13 +3718,14 @@ describe('the 08c fan-out and the house rules', () => {
     );
   }
 
-  it('sends all five reviewers of an enterprise task, so the seats below are the real ones', async () => {
+  it('sends all six reviewers of an enterprise task, so the seats below are the real ones', async () => {
     expect(Object.keys(await dispatchedSeats([RULE])).sort()).toEqual([
       'operational-reviewer',
       'peer-reviewer',
       'performance-reviewer',
       'security-code-reviewer',
       'simplicity-reviewer',
+      'test-quality-reviewer',
     ]);
   });
 
@@ -3752,6 +3753,7 @@ describe('the 08c fan-out and the house rules', () => {
       'operational-reviewer',
       'performance-reviewer',
       'simplicity-reviewer',
+      'test-quality-reviewer',
     ]) {
       expect(seats[seat]!.stamp, seat).toBeNull();
       expect(seats[seat]!.prompt, seat).not.toContain(HOUSE_RULES_MARKER);

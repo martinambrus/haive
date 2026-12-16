@@ -61,9 +61,15 @@ dimension ids. `field` is a grouping label with its own vocabulary (`testing`, `
 `quality`, `api`) that only coincidentally overlaps: `testing` and `testability` already do
 not match, so keying on it would filter some dimensions and silently miss others. An agent
 belongs on that list only when dropping the dimension makes the agent pointless. The level-gated
-08c lenses (operational/performance/simplicity) are NOT filtered — they describe their own
+08c lenses (operational/performance/simplicity/test-quality) are NOT filtered — they describe their own
 remit in their own words rather than naming the 14, and the QA level is a separate explicit
 choice. 08d's six adversaries are attack roles, not dimensions.
+
+Standard adds only operational; enterprise adds all four lenses, with `test-quality-reviewer`
+last. The test-quality lens maps changed behaviours to asserting tests and reviews assertion
+quality, timing dependence and error-path coverage. It excludes the mechanical classes owned
+by check-tamper evidence ([Review scope](review-scope.md#check-tamper-evidence)). It uses the
+same finding, refuter, gate and fix-loop path as the other lenses; 08b never grades itself.
 
 Admin surfaces: a card on the repo tooling page (`/repos/<id>/tooling`) for the policy, and a
 collapsed accordion in `06-run-config` for the per-task override — the one accordion allowed on

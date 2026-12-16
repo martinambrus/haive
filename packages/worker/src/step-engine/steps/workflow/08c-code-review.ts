@@ -1,4 +1,4 @@
-import { tamperReviewNotice } from './_check-tamper.js';
+import { TAMPER_CLASSES, tamperReviewNotice } from './_check-tamper.js';
 import { loadTamperHistory } from './_check-tamper-store.js';
 import { stampVerificationStep } from './_verification-stamps.js';
 import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
@@ -242,7 +242,7 @@ export function parseSecurityReview(
   });
 }
 
-/** Parse one extra review-lens (operational/performance) JSON; null when unparseable. */
+/** Parse one extra review-lens JSON; null when unparseable. */
 export function parseReviewLens(raw: unknown): { verdict: string; findings: PeerFinding[] } | null {
   return parseReviewJson(raw, (candidate) => {
     const parsed = reviewLensSchema.safeParse(candidate);
@@ -835,7 +835,8 @@ const OPERATIONAL_PERSONA = [
   '- Documentation: do READMEs and developer docs match the new behavior, and did the change leave any',
   '  comment WRONG? A missing comment is not a finding — asking for one produces narration git already',
   '  records.',
-  'Do NOT review test coverage (a separate step owns it) or security (a separate reviewer owns it).',
+  'Do NOT review test coverage (the test-quality lens owns it at enterprise level) or security',
+  '(a separate reviewer owns it).',
   'Every finding needs a file + line, the offending snippet, and a concrete fix. Report EVERY finding',
   'in full — never just counts. Do NOT edit code and do NOT run git (it is unavailable here — work',
   'from the changed-files list and read them directly).',
@@ -887,6 +888,33 @@ const SIMPLICITY_PERSONA = [
   ...SCOPE_FENCE_INSIGHTS,
 ] as const;
 
+const TEST_QUALITY_PERSONA = [
+  'You are the Test Quality Reviewer. Review the change AS WRITTEN for test quality and',
+  'NEVER rewrite the code (the author owns it). For each behaviour the change adds or alters,',
+  'find the test that asserts it: read changed test files first, then the',
+  "repository's existing tests for those modules. A changed",
+  'behaviour with no asserting test is a finding naming the behaviour and where its test belongs.',
+  'Raise every issue as a finding with the concern named in the issue:',
+  '- No-throw-only assertions: tests whose only check is that nothing throws, without asserting the',
+  '  behaviour or result the change promises.',
+  '- Tests that cannot fail: checks that assert only',
+  "  a mock's or stub's own configured return, or a value the test itself just set,",
+  '  rather than an observable result of the code under test.',
+  '- Timing-dependent tests: wall-clock reads, real timers, ordering of concurrent work, or',
+  '  network or filesystem timing that makes the assertion depend on scheduling or elapsed time.',
+  '- Missing error-path tests: error handling the change adds without a test asserting that path.',
+  'Severity: a missing or weak test is medium; never critical. One exception overrides the closing severity note: a changed behaviour with a data or user-visible effect that has no asserting test at all is high.',
+  "Do NOT report the classes the host's check-tamper evidence already lists mechanically:",
+  `${Object.values(TAMPER_CLASSES).join('; ')}. A finding about a test the tamper`,
+  'evidence flagged is allowed only for a different defect than the flagged marker.',
+  'Do NOT review production-code quality, security or performance (other reviewers own them).',
+  'Every finding needs a file + line, the offending snippet, and a concrete fix. Report EVERY finding',
+  'in full — never just counts. Do NOT edit code and do NOT run git (it is unavailable here — work',
+  'from the changed-files list and read them directly).',
+  '',
+  ...SCOPE_FENCE_INSIGHTS,
+] as const;
+
 interface ReviewLensDef {
   id: string;
   title: string;
@@ -897,19 +925,20 @@ interface ReviewLensDef {
 // level. They cover quality dimensions the single peer-reviewer blob under-serves and
 // that no 08d adversary re-derives (observability, operational readiness,
 // migration/rollback safety, backward compat, documentation; data-access performance;
-// and missed reuse / over-engineering) — so a miss there is otherwise final. Order
+// missed reuse / over-engineering; and test quality) — so a miss there is otherwise final. Order
 // matters: lensesForLevel slices this cumulatively.
 const REVIEW_LENSES: ReviewLensDef[] = [
   { id: 'operational-reviewer', title: 'Operational Reviewer', persona: OPERATIONAL_PERSONA },
   { id: 'performance-reviewer', title: 'Performance Reviewer', persona: PERFORMANCE_PERSONA },
   { id: 'simplicity-reviewer', title: 'Simplicity Reviewer', persona: SIMPLICITY_PERSONA },
+  { id: 'test-quality-reviewer', title: 'Test Quality Reviewer', persona: TEST_QUALITY_PERSONA },
 ];
 
 /** Cumulative roster by level: none/poc add nothing, standard adds operational,
- *  enterprise adds operational + performance + simplicity. Exported for the unit test. */
+ *  enterprise adds all four lenses. Exported for the unit test. */
 export function lensesForLevel(level: QaLevel): ReviewLensDef[] {
   if (level === 'standard') return REVIEW_LENSES.slice(0, 1);
-  if (level === 'enterprise') return REVIEW_LENSES.slice(0, 3);
+  if (level === 'enterprise') return REVIEW_LENSES.slice();
   return [];
 }
 
@@ -1403,7 +1432,7 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
       findings: securityIssue ? [{ severity: 'medium', issue: securityIssue }] : [],
     };
 
-    // Extra review lenses (operational/performance) — present only when the task
+    // Extra review lenses — present only when the task
     // level enabled them. Mirror the peer/security de-silence rule exactly: a lens that
     // was DISPATCHED and produced no usable verdict surfaces as non-approving, never
     // silent. Only a lens this level never selected is skipped.

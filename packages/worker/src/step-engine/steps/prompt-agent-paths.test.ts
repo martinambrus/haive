@@ -1446,8 +1446,8 @@ const DETECT_OVERRIDES: Record<string, Record<string, unknown>> = {
   '00b-plan-clarify': { rootId: null, rounds: [] },
   // `level` as well as the change set: `lensesForLevel` compares strictly against 'standard' and
   // 'enterprise', both of which a proxy fails, so 08c dispatched its refuter panel and NONE of its
-  // review lenses. `enterprise` is the cumulative top of that roster (`REVIEW_LENSES.slice(0, 3)`), so
-  // one value renders all three lens personas; `standard` would only re-render the first of them, and
+  // review lenses. `enterprise` is the cumulative top of that roster (`REVIEW_LENSES`), so
+  // one value renders all four lens personas; `standard` would only re-render the first of them, and
   // `buildLensPrompt` never reads `d.level` itself, so a second fixture would add no text.
   '08c-code-review': { implementationFiles: CHANGE_SET, level: 'enterprise' },
   '08c2-code-audit': { implementationFiles: CHANGE_SET },
@@ -1886,7 +1886,7 @@ describe('built-in prompt builders vs agentIsolationApplies', () => {
     expect(
       clean.length + named.length,
       'built prompt count changed: update the expected count when sources are added or removed',
-    ).toBe(221);
+    ).toBe(222);
     // What remains unreachable is listed rather than hidden — a mining step that selects nothing under
     // empty inputs, or a builder that rejects them outright.
 
@@ -2352,7 +2352,7 @@ describe('built-in prompt builders vs agentIsolationApplies', () => {
     expect(promptNamesAgentPath(digestDescriptionBenign, SANDBOX_WORKDIR)).toBe(false);
   });
 
-  it('RENDERS all three 08c review-lens personas', async () => {
+  it('RENDERS all four 08c review-lens personas', async () => {
     const built = (
       await Promise.all(
         promptSources()
@@ -2364,11 +2364,12 @@ describe('built-in prompt builders vs agentIsolationApplies', () => {
 
     // Each lens is a separate dispatch with its own persona and its own `agentDefinitionGuidance`
     // marker, and `buildLensPrompt` is PRIVATE — the refuter lenses scanned elsewhere are a different
-    // roster, so nothing else in this file reaches these three.
+    // roster, so nothing else in this file reaches these four.
     for (const lensTitle of [
       'Operational Reviewer',
       'Performance Reviewer',
       'Simplicity Reviewer',
+      'Test Quality Reviewer',
     ]) {
       expect(all, `${lensTitle} never rendered`).toContain(lensTitle);
     }

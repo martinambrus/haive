@@ -244,6 +244,22 @@ sets it), begin reads for an existing BEFORE once more, a begin that did not own
 still records `not captured` and then throws `StepSupersededError` so the stale dispatch stops
 (P6 went on to enqueue), and finish runs an empty SAVEPOINT scope.
 
+08c's enterprise-only `test-quality-reviewer` maps each changed behaviour to an asserting test
+(changed tests first, then existing module tests). It flags no-throw-only assertions,
+self-fulfilling mock/stub or self-set-value checks, timing dependence and missing tests for
+new error handling. Standard still adds only operational; none/poc add no lenses. Like the
+other lenses it reports the change as written, uses `SCOPE_FENCE_INSIGHTS`, and sends blocking
+findings through the existing refuter panel, `review_findings`, gate 2 and fix-loop diagnosis.
+It never runs in 08b. The lens excludes every check-tamper class, deriving its list from
+`TAMPER_CLASSES` in `_check-tamper.ts`: added skip/focus markers, added fixed waits, added or
+raised retries, deleted or renamed-away tests, a static net drop in test declarations,
+lowered coverage thresholds and edits to check-defining files. A flagged test may have a separate
+assertion defect; only that different defect belongs in the lens finding.
+Enterprise 08c dispatches six parallel seats (peer, security and four lenses) against the
+default `MAX_PARALLEL_AGENTS_PER_TASK` cap of five, so one reviewer waits for a slot.
+That wait adds wall time only, with no extra spend beyond the added test-quality lens;
+standard's cost is unchanged.
+
 When on, P6's begin and finish capture every writing pass, first authors included: a step whose
 LLM spec needs `file_write`, a step with `editsCodeOrTests`, a fix consumer, the retry-AI fix
 agent, a fan-out agent dispatched with `file_write`, a DAG level coder, the DAG review coder and

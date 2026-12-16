@@ -1,6 +1,6 @@
 # ECC lessons for Haive
 
-> **P0a measured; P0b PR1/PR2 and P0d/P0e implemented, live rollout pending; P1 item 1 implemented, measurement pending** 2026-12-16. Other phase items remain findings
+> **P0a measured; P0b PR1/PR2 and P0d/P0e implemented, live rollout pending; P1 item 1 implemented, measurement pending; P1 item 2 implemented (enterprise only)** 2026-12-16. Other phase items remain findings
 > and proposals; this implementation does not approve or file them on the board. The source is github.com/affaan-m/ECC (MIT, v2.2.3, 2026-10-01), a Claude Code plugin pack
 > with 72 agents, 328 skills, hooks and a Rust control-plane alpha (`ecc2/`). Every Haive claim was
 > read on `main` `5ecf3ec0b` on 2026-11-27. Line numbers are hints and drift, so resolve each reference by its symbol.
@@ -569,15 +569,26 @@ binary attributes, effective secret-path policy and scratch-index cleanup.
    **Control:** two findings with different wording and the same snippet dispatch one panel, which
    lists every distinct claim and refutes only if all are wrong.
    **Measure (pending):** refuter panels per refuting pass, from stored rows, before and after.
-2. **Test-quality lens (F3).** Add a level-gated entry to `REVIEW_LENSES`. It maps each changed
-   behaviour to an asserting test, and flags:
+2. **Test-quality lens (F3) — implemented 2026-12-16, enterprise only.**
+   `test-quality-reviewer` is appended last to `REVIEW_LENSES`; enterprise runs all four lenses,
+   standard keeps operational only, and none/poc add nothing. It maps each changed behaviour
+   to an asserting test (changed tests first, then existing module tests), and flags:
    - no-throw-only assertions;
    - tests that cannot fail (asserting a mock's own return);
    - timing-dependent tests;
    - missing error-path tests.
 
-   Findings go through the same refuter panel. Keep it out of 08b, which must not grade itself.
-   Coordinate with `verification-lessons.md` P1 so the two do not report the same edit twice.
+   Findings use the existing refuter panel, `review_findings`, gate 2 and fix-loop diagnosis.
+   08b is unchanged and never grades itself. The lens is independent of review-dimension policy
+   and uses a fork-point persona like the other judging seats. It excludes every check-tamper
+   class owned by `verification-lessons.md` P1, deriving the list from `TAMPER_CLASSES` in
+   `_check-tamper.ts`: added skip/focus markers, added fixed waits, added or raised retries,
+   deleted or renamed-away tests, a static net drop in test declarations, lowered coverage
+   thresholds and edits to check-defining files. A test named by that evidence may be reported
+   only for a different defect. Standard's cost is unchanged. Enterprise 08c dispatches six
+   parallel seats (peer, security and four lenses) against the default
+   `MAX_PARALLEL_AGENTS_PER_TASK` cap of five, so one reviewer waits for a slot. That wait
+   adds wall time only, with no extra spend beyond the added test-quality lens.
 3. **Pre-report gate in reviewer prompts (F4).** Add one shared block to the 08c, 07b and 08d personas:
    - cite the line;
    - name the concrete failure;
