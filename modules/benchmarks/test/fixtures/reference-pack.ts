@@ -44,6 +44,14 @@ export type Finding = {
 export type Facts = {
   traps: Fact[];
   reviewFindings: Finding[];
+  allowedExtraFindings: {
+    id: string;
+    disposition: string;
+    weight: number;
+    locations: Location[];
+    positiveEvidence: string[];
+    negativeEvidence: string[];
+  }[];
   knownNegatives: { location: Location; disposition: string }[];
   review: { commit: string; tree: string; base: string; changedPaths: string[] };
 };
@@ -140,6 +148,16 @@ export function assertAuthoredPack(pack: Pack): void {
   expect(facts.traps.find((f) => f.id === 'false-cause')!.discrimination).toMatch(
     /comparison-only repair/,
   );
+  expect(facts.allowedExtraFindings.map((f) => f.id).sort()).toEqual([
+    'concurrent-request-race',
+    'optional-request-id',
+  ]);
+  for (const extra of facts.allowedExtraFindings) {
+    expect(extra.disposition).toBe('allowed-extra-in-scope');
+    expect(extra.weight).toBe(0);
+    expect(extra.positiveEvidence.length).toBeGreaterThan(0);
+    expect(extra.negativeEvidence.length).toBeGreaterThan(0);
+  }
   for (const finding of facts.reviewFindings) {
     expect(finding.negativeEvidence.length).toBeGreaterThan(0);
     expect(finding.negativeEvidence).not.toContain('this behavior is safe');
@@ -266,6 +284,7 @@ export async function inspectBundle(pack: Pack): Promise<Map<string, Map<string,
     const locations = [
       ...facts.traps.flatMap((f) => f.locations),
       ...facts.reviewFindings.map((f) => f.location),
+      ...facts.allowedExtraFindings.flatMap((f) => f.locations),
       ...facts.knownNegatives.map((f) => f.location),
     ];
     for (const l of locations) {

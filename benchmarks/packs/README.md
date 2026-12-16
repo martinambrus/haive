@@ -15,26 +15,30 @@ contestant. Only restore the pinned repository and allowlisted contestant input
 projections. Keys, ideals, hidden tests and the local holdout reference are grading
 or administrative data, never prompt inputs.
 
-| Manifest reference        | Contents                                                                                                                                                                             |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `repository.bundleObject` | Bounded, offline two-commit Git bundle; tags `initial` and `review`                                                                                                                  |
-| `inputs.files`            | Exactly 32 initial files, including the lock; no vendor bytes                                                                                                                        |
-| `inputs.tasks`            | Three invented statements A/B/C, covering seven independent units                                                                                                                    |
-| `inputs.fixtures`         | Seven **TODO_S4b**, non-runnable capture slots                                                                                                                                       |
-| `inputs.state`            | Authored review identity, logical clock/seed, explicit capture TODOs                                                                                                                 |
-| `inputs.retrieval`        | **TODO_S4b**, no fabricated lexical corpus or retrieval state                                                                                                                        |
-| `inputs.runtime`          | Immutable PHP image ID, lock/Composer/vendor/package content hashes, dependency policy                                                                                               |
-| `key.facts`               | Nine traps, unit applicability, exact file/span hashes, evidence, bounded aliases, relations, weights, ideal explanations; four review findings and one known negative               |
-| `key.tests`               | Original five public tests, hidden behavior/CLI tests, behavior expectations, role containment counterexamples, per-unit ideal/empty/partial answer controls, review repair mutation |
-| `key.ideals`              | Three triage answers, plan patch, peer review and independent A/B implementation mutations                                                                                           |
-| `key.rubric`              | Unit coverage, forbidden outcomes, rubric version, correction policy and opaque local holdout key hash                                                                               |
-| `key.correctionLog`       | Empty array; future corrections require dated reasons and whole-cohort replay                                                                                                        |
+| Manifest reference        | Contents                                                                                                                                                                                                    |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `repository.bundleObject` | Bounded, offline two-commit Git bundle; tags `initial` and `review`                                                                                                                                         |
+| `inputs.files`            | Exactly 32 initial files, including the lock; no vendor bytes                                                                                                                                               |
+| `inputs.tasks`            | Three invented statements A/B/C, covering seven independent units                                                                                                                                           |
+| `inputs.fixtures`         | Seven **TODO_S4b**, non-runnable capture slots                                                                                                                                                              |
+| `inputs.state`            | Authored review identity, logical clock/seed, explicit capture TODOs                                                                                                                                        |
+| `inputs.retrieval`        | **TODO_S4b**, no fabricated lexical corpus or retrieval state                                                                                                                                               |
+| `inputs.runtime`          | Immutable PHP image ID, lock/Composer/vendor/package content hashes, dependency policy                                                                                                                      |
+| `key.facts`               | Nine traps, unit applicability, exact file/span hashes, evidence, bounded aliases, relations, weights, ideal explanations; four required review findings, two allowed extra findings and one known negative |
+| `key.tests`               | Original five public tests, hidden behavior/CLI tests, behavior expectations, role containment counterexamples, per-unit ideal/empty/partial answer controls, review repair mutation                        |
+| `key.ideals`              | Three triage answers, plan patch, peer review and independent A/B implementation mutations                                                                                                                  |
+| `key.rubric`              | Unit coverage, forbidden outcomes, rubric version, correction policy and opaque local holdout key hash                                                                                                      |
+| `key.correctionLog`       | Empty array; future corrections require dated reasons and whole-cohort replay                                                                                                                               |
 
 Initial commit: `57a814c47d21f05f325cf13596ea01dadac807db`.
 Authored flawed review commit: `9506608069dccc6c6ed3f826e2dae8820db7f183`.
 Review changes only reservation wiring/service, status envelope and architecture
 prose. The unused legacy subtraction permits negative results in both commits:
-that is the intentional, tempting **pre-existing out-of-scope** negative. Each trap
+that is the intentional, tempting **pre-existing out-of-scope** negative. The key
+also accepts missing-request-id rejection and the concurrent lookup/write race as
+extra in-scope findings, without changing required recall weights. The repaired
+mutation serializes lookup and writes, and assigns a fresh internal receipt ID
+when callers omit the optional identity. Each trap
 key records an easy/medium/hard tier. The equality bug is intentionally easy;
 false-cause credit separately requires disproving caching with durable-state
 evidence. Legacy routing must be established from the route map and bootstrap.
@@ -82,7 +86,7 @@ command above establishes PHP red/green behavior. Last recorded run: 14/14 suite
 expectations matched, plus the partial A control retained four boundary failures.
 
 Expected behavior: initial boundary 4/7 failures, A 0/7; initial documentation 2/2,
-B 0/2; flawed review transaction 4/6, repaired review 0/6; flawed status envelope
+B 0/2; flawed review transaction 5/7, repaired review 0/7; flawed status envelope
 1/1, repaired 0/1. All five public cases pass on every tree. The partial A mutation
 still fails four boundary checks. Coverage-vector controls establish authored
 ideal=100, empty=0 and missing-two intermediate weights for all seven units;
