@@ -523,7 +523,18 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
       const p = policy([judgeSlot('a'), judgeSlot('b')]);
       p.admission.aggregate[dimension] = dimension === 'tokens' ? 100 : 1;
       const e = await create(p);
-      const results = await Promise.allSettled([reserve(e.id, 'a'), reserve(e.id, 'b')]);
+      const results = await competingAdmissions(
+        e.id,
+        ['a', 'b'].map(
+          (slotId) => (sql) =>
+            new stores.JudgeStore(sql).reserveObservation({
+              experimentId: e.id,
+              slotId,
+              targetRunId: null,
+              request: requestManifest(),
+            }),
+        ),
+      );
       expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
       expect(
         (results.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason,
@@ -533,27 +544,36 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
       ).toHaveLength(1);
     },
   );
-  it('enforces last-slot admission in SQL even without the store transaction wrapper', async () => {
-    const source = await create();
-    const template = await reserve(source.id);
-    const p = policy([judgeSlot('a'), judgeSlot('b')]);
-    p.admission.aggregate.calls = 1;
-    const e = await create(p);
-    const claims = await Promise.allSettled(
-      ['a', 'b'].map((slotId) =>
-        rawClone(template.id, {
-          experiment_id: e.id,
-          cohort_hash: e.cohortHash,
-          slot_id: slotId,
-        }),
-      ),
-    );
-    expect(claims.filter((c) => c.status === 'fulfilled')).toHaveLength(1);
-    expect(
-      (claims.find((c) => c.status === 'rejected') as PromiseRejectedResult).reason,
-    ).toMatchObject({ code: 'PB001' });
-    expect(await judge().getAdmissionLedger(e.id)).toHaveLength(1);
-  });
+  it.each(['aggregate', 'judge'] as const)(
+    'enforces last-slot %s admission in raw SQL at a lock barrier',
+    async (scope) => {
+      const source = await create();
+      const template = await reserve(source.id);
+      const p = policy([judgeSlot('a'), judgeSlot('b')]);
+      p.admission[scope].calls = 1;
+      const e = await create(p);
+      const claims = await competingAdmissions(
+        e.id,
+        ['a', 'b'].map(
+          (slotId) => (sql) =>
+            rawClone(
+              template.id,
+              {
+                experiment_id: e.id,
+                cohort_hash: e.cohortHash,
+                slot_id: slotId,
+              },
+              sql,
+            ),
+        ),
+      );
+      expect(claims.filter((c) => c.status === 'fulfilled')).toHaveLength(1);
+      expect(
+        (claims.find((c) => c.status === 'rejected') as PromiseRejectedResult).reason,
+      ).toMatchObject({ code: 'PB001' });
+      expect(await judge().getAdmissionLedger(e.id)).toHaveLength(1);
+    },
+  );
   it('raw run inserts lock before FK checks and admit exactly one last call without deadlock', async () => {
     const source = await create();
     const template = await store.reserveRun(source.id, 'contestant-1');
@@ -588,17 +608,37 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
       const p = policy([judgeSlot('a'), judgeSlot('b')]);
       p.admission.judge[dimension] = dimension === 'tokens' ? 100 : 1;
       const e = await create(p);
-      await reserve(e.id, 'a');
-      await expect(reserve(e.id, 'b')).rejects.toMatchObject({ code: 'admission_budget_exceeded' });
+      const claims = await competingAdmissions(
+        e.id,
+        ['a', 'b'].map(
+          (slotId) => (sql) =>
+            new stores.JudgeStore(sql).reserveObservation({
+              experimentId: e.id,
+              slotId,
+              targetRunId: null,
+              request: requestManifest(),
+            }),
+        ),
+      );
+      expect(claims.filter((c) => c.status === 'fulfilled')).toHaveLength(1);
+      expect(
+        (claims.find((c) => c.status === 'rejected') as PromiseRejectedResult).reason,
+      ).toMatchObject({ code: 'admission_budget_exceeded' });
     },
   );
   it('charges existing reserveRun callers and judge admission to the same aggregate ledger', async () => {
     const p = policy();
     p.admission.aggregate.calls = 1;
     const e = await create(p);
-    const results = await Promise.allSettled([
-      store.reserveRun(e.id, 'contestant-1'),
-      reserve(e.id),
+    const results = await competingAdmissions(e.id, [
+      (sql) => new stores.BenchmarkStore(sql).reserveRun(e.id, 'contestant-1'),
+      (sql) =>
+        new stores.JudgeStore(sql).reserveObservation({
+          experimentId: e.id,
+          slotId: 'judge-1',
+          targetRunId: null,
+          request: requestManifest(),
+        }),
     ]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     expect(
