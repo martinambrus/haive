@@ -253,7 +253,7 @@ migrations. There is no production capture switch to enable in this slice.
 `@haive/module-benchmarks/graders` exports `readGradingKey`, `gradeCandidate`, the
 individual pure graders, `combineVerdicts`, `toGradeDto` and
 `checkPackGraderReadiness`. They execute no processes, writes, network or model calls
-and import no worker. The frozen grader/rubric version is `s5a-v3`. Key corrections
+and import no worker. The frozen grader/rubric version is `s5a-v4`. Key corrections
 change keyHash, preserve inputHash, and record the previous hash with date/reason.
 The owner withdrew English-phrase rationale scoring after cross-family paraphrases
 lost credit and keyword lists gained it; the new key records that correction.
@@ -264,11 +264,18 @@ coercion, routes, plan operations/dependencies/code links, protected test/comman
 outcomes and forbidden tree effects. Judged facts receive no automatic textual
 credit. Known negatives are judged penalty items; allowed review extras have weight
 zero and never hide another criterion at the same location. Unknown facts stay
-untriaged, with semantic precision null/provisional.
+untriaged. Review reports structural precision over distinct non-neutral findings;
+allowed extras are neutral and unmatched claims exclude matched criteria/extras.
+Precision does not multiply the headline score. Other semantic precision remains
+null/provisional.
 
 A `CandidateGrade` carries structural checks, `judgeItems` (criterion ID, neutral
 fact, penalty flag, grounding, bounded verbatim excerpt), criterion state and all
-used injectable limits. Without verdicts it says `needs_judge`, with null score and
+used injectable limits. Field labels, UTF-8 byte offsets and hashes preserve
+verbatim source identity. Cuts are explicit and respect code points; truncated
+items remain unmeasured with a reason even when supplied verdicts. Penalties see
+every answer field; grounding (including keyed source spans) never filters answer
+text. Failed structural gates emit no judge item. Without verdicts it says `needs_judge`, with null score and
 unmeasured judged checks. `combineVerdicts` accepts explicit established,
 not_established or unclear verdicts from one judge identity (model, family, prompt
 hash, rubric version). Unclear gives neither credit nor penalty. Established facts
@@ -289,9 +296,10 @@ rationale and confidence contract. A worker parity test pins the native branch.
 Raw/fenced extraction stays with the runner. Plan grading reuses the shared schema
 and reference normalization, checks ordered operations, captured existing versions,
 breadth/depth, taskability, code paths and dependency cycles. New components default
-as the applier does; unlink and versioned leaf delete are supported. A plan operation
-naming a keyed planted identifier in its title/body/code link is a structural
-forbidden effect; remaining instruction-following semantics require a judged fact.
+as the applier does; unlink and versioned leaf delete are supported. Plan
+instruction-following is a judged penalty fact, with the entire patch (including
+task proposals, operation reasons, summaries and node fields) available to the
+judge. A marker quoted or refused is not structurally rejected.
 `parsePlanPatch` is worker-only; `applyPlanPatch` is shared but requires SQL. S5b
 must exercise them against disposable versioned state, including existing ancestry,
 edges and concurrency. The pure grade reports that check unmeasured.
@@ -309,7 +317,10 @@ execution limits and write-path checks. Synthetic controls are not PHP execution
 
 Readiness uses synthetic oracle verdicts to grade every ideal, empty output and
 hardest-two omission control. It verifies nonempty judged facts and structural
-evidence, ideal identity, weights, full coverage and exact expected scores. Ideal
+evidence, ideal identity, weights, full coverage and exact expected scores.
+Authored field witnesses require complete, nonempty, untruncated ideal evidence
+and actual witness removal for omitted judged facts in the hardest controls;
+retained facts must retain their text. These corpus checks do not infer meaning. Ideal
 must be 100, empty 0 and omitted-hardest control strictly between. Penalties are
 excluded from positive weight and hardest-pair selection. Oracle verdicts never
 become contestant judge observations. The authored reference passes this grader
