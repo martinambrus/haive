@@ -42,6 +42,7 @@ const PUBLIC_PROFILE: PackProfile = {
     'extra-service-rebate-bounds',
     'extra-dispatcher-no-clock',
     'extra-dispatcher-project-root',
+    'extra-dispatcher-route-entry',
   ],
   falseCauseDiscrimination: /false-premise/,
   documentationMarker: 'extractFencedCommands',
