@@ -201,7 +201,11 @@ explicit: absent is an error, while an empty array records known absence. V1 sup
 known-empty attachments, ledger, learned guidance and global KB; lexical retrieval has an
 explicit corpus object and settings. Browser, DDEV, integrations, custom MCP, LSP, DAG and
 fix passes refuse. Rules, approvals, skills/personas, runtime image and seeds remain frozen
-input data. The pure dispatcher receives the declared lexical-only MCP surface; S3 still
+input data. Capture uses the production instruction-chain scanner and freezes its boolean
+verdict and rules-file identity for each registered adapter, without retaining instruction
+bodies. Preparation verifies the selected adapter's verdict before passing it to isolation;
+a missing, duplicate or changed verdict refuses, including imports into excluded git metadata.
+The pure dispatcher receives the declared lexical-only MCP surface; S3 still
 has to materialize and enforce that surface before any execution is possible.
 
 The database is an in-memory Drizzle pg-proxy reader keyed by exact SQL, parameters and

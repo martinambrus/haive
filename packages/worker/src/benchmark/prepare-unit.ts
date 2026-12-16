@@ -13,9 +13,11 @@ import {
 import type { PlanNodeSkeleton } from '@haive/shared/plan';
 import {
   resolveDispatch,
+  agentIsolationApplies,
   type DispatchPlan,
   type DispatchRequest,
 } from '../orchestrator/dispatcher.js';
+import { instructionsNameAgentPath } from '../orchestrator/agent-isolation.js';
 import { disabledSelection, houseRulesFor } from '../orchestrator/house-rules.js';
 import { emptyMcpSurface } from '../sandbox/mcp-surface.js';
 import { cliAdapterRegistry } from '../cli-adapters/registry.js';
@@ -91,7 +93,7 @@ export async function prepareBenchmarkUnit(
   };
   fingerprint: string;
 }> {
-  const { readSet: reads, sourceHashes, treeBefore } = readPreparation(ref);
+  const { readSet: reads, instructionScans, sourceHashes, treeBefore } = readPreparation(ref);
   const environment = environmentSchema.parse(getObject(ref.objects, ref.fixture.environment));
   const identity = ref.fixture;
   assertBenchmarkUnit(identity, reads.detect, reads.task.round);
@@ -286,6 +288,25 @@ export async function prepareBenchmarkUnit(
     sandboxToolchain: {},
     globalKbDigest: { entries: [], omitted: 0, scanSaturated: false },
   };
+  if (agentIsolationApplies(request)) {
+    const adapter = cliAdapterRegistry.get(provider.name);
+    const rulesFileMode = adapter.rulesFileMode === 'import' ? 'import' : 'native';
+    const scans = instructionScans.filter((scan) => scan.provider === provider.name);
+    const scan = scans[0];
+    if (
+      scans.length !== 1 ||
+      scan?.rulesFile !== adapter.rulesFile ||
+      scan.rulesFileMode !== rulesFileMode
+    )
+      throw new Error('Missing/mixed frozen instruction scan');
+    const namesAgentPath = await instructionsNameAgentPath({
+      workerTree: ctx.repositoryAnchor,
+      rulesFile: adapter.rulesFile,
+      rulesFileMode,
+    });
+    if (namesAgentPath !== scan.namesAgentPath) throw new Error('Frozen instruction scan drift');
+    request.instructionsNameAgentPath = scan.namesAgentPath;
+  }
   const dispatchPlan = resolveDispatch(request);
   if (dispatchPlan.mode === 'skip' || dispatchPlan.invocation?.kind !== 'cli')
     throw new Error(`Benchmark dispatch refused: ${dispatchPlan.reason}`);

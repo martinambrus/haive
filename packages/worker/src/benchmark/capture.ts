@@ -16,6 +16,8 @@ import {
   type PackManifest,
 } from '@haive/module-benchmarks/contracts';
 import { assertBenchmarkUnit } from './capabilities.js';
+import { instructionsNameAgentPath } from '../orchestrator/agent-isolation.js';
+import { cliAdapterRegistry } from '../cli-adapters/registry.js';
 import {
   frozenReadSetSchema,
   getObject,
@@ -126,6 +128,22 @@ export async function capturePreparedDispatch(
     seat: args.seat ?? null,
   };
   assertBenchmarkUnit(identity, reads.detect, reads.task.round);
+  // Rules can import excluded git metadata, so tree hashes alone cannot freeze
+  // the scan. Keep only verdicts, for every adapter a comparison cell may select.
+  const instructionScans = [];
+  for (const adapter of cliAdapterRegistry.list()) {
+    const rulesFileMode = adapter.rulesFileMode === 'import' ? 'import' : 'native';
+    instructionScans.push({
+      provider: adapter.providerName,
+      rulesFile: adapter.rulesFile,
+      rulesFileMode,
+      namesAgentPath: await instructionsNameAgentPath({
+        workerTree: ctx.repositoryAnchor,
+        rulesFile: adapter.rulesFile,
+        rulesFileMode,
+      }),
+    });
+  }
   const objects = new Map<string, Buffer>();
   const fixture: Fixture = {
     unitId: args.unitId,
@@ -135,6 +153,7 @@ export async function capturePreparedDispatch(
     upstream: putObject(objects, reads.upstream),
     preparation: putObject(objects, {
       readSet: reads,
+      instructionScans,
       sourceHashes,
       treeBefore: tree,
       provenance: args.provenance,
@@ -159,6 +178,14 @@ export async function capturePreparedDispatch(
 }
 export const preparationSchema = z.strictObject({
   readSet: frozenReadSetSchema,
+  instructionScans: z.array(
+    z.strictObject({
+      provider: z.string().min(1),
+      rulesFile: z.string().min(1),
+      rulesFileMode: z.enum(['import', 'native']),
+      namesAgentPath: z.boolean(),
+    }),
+  ),
   sourceHashes: sourceSchema,
   treeBefore: treeSchema,
   provenance: z.enum(['public-authored', 'private-authored']),

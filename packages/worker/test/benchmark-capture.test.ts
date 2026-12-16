@@ -2,6 +2,8 @@ import type { CliCommandSpec } from '../src/cli-adapters/types.js';
 import type { DispatchPlan } from '../src/orchestrator/dispatcher.js';
 import { Writable } from 'node:stream';
 import { resolveDispatch } from '../src/orchestrator/dispatcher.js';
+import { instructionsNameAgentPath } from '../src/orchestrator/agent-isolation.js';
+import { cliAdapterRegistry } from '../src/cli-adapters/registry.js';
 import { createCodexAppServerSession } from '../src/cli-executor/codex-app-server.js';
 import { appendTerseness } from '../src/step-engine/terseness-context.js';
 import { breakAugmentationMarkers } from '../src/step-engine/dispatch-preparation.js';
@@ -117,6 +119,12 @@ vi.mock('@haive/shared/fs-safe', async (original) => ({
       isDirectory: () => directory,
       isFile: () => !directory,
     }));
+  }),
+  readFileNoFollow: vi.fn(async (_anchor: string, rel: string) => {
+    const value = files.value[rel];
+    if (value === undefined) return null;
+    const data = Buffer.from(value);
+    return { data, size: data.length, truncated: false };
   }),
   readTextNoFollow: vi.fn(async (_anchor: string, rel: string) => files.value[rel] ?? null),
   lstatNoFollow: vi.fn(async (_anchor: string, rel: string) =>
@@ -407,6 +415,7 @@ async function example(
 const prepareCtx = () => ({ repositoryAnchor: anchor, sourceAnchor: anchor, inspect, provider });
 function replaceReads(ref: FixtureRef, reads: FrozenReadSet) {
   const preparation = {
+    ...readPreparation(ref),
     readSet: reads,
     sourceHashes,
     treeBefore: tree,
@@ -669,6 +678,138 @@ describe('benchmark frozen reads', () => {
     replaceReads(ref, reads);
     await expect(prepareBenchmarkUnit(ref, prepareCtx())).rejects.toThrow('Missing frozen');
   });
+  it.each<{
+    name: string;
+    providerName: BenchmarkProvider['name'];
+    instructions: Record<string, string>;
+    namesAgentPath: boolean;
+  }>([
+    {
+      name: 'native instruction reference',
+      providerName: 'codex' as const,
+      instructions: { 'AGENTS.md': 'Read .claude/agents/peer-reviewer.md first.' },
+      namesAgentPath: true,
+    },
+    {
+      name: 'imported instruction reference',
+      providerName: 'claude-code' as const,
+      instructions: {
+        'CLAUDE.md': '@docs/review.md',
+        'docs/review.md': '@../.claude/agents/peer-reviewer.md',
+      },
+      namesAgentPath: true,
+    },
+    {
+      name: 'native instruction with an unexpanded import',
+      providerName: 'codex' as const,
+      instructions: {
+        'AGENTS.md': '@docs/review.md',
+        'docs/review.md': 'Read .claude/agents/peer-reviewer.md first.',
+      },
+      namesAgentPath: false,
+    },
+    {
+      name: 'absent instruction file',
+      providerName: 'codex' as const,
+      instructions: {},
+      namesAgentPath: false,
+    },
+  ])('matches production isolation for a frozen $name', async (scenario) => {
+    const { args, reads } = await example('08c-code-review');
+    reads.rules.isolation = true;
+    files.value = { ...scenario.instructions, 'worker.ts': 'frozen source' };
+    // Use the descriptor inspectors so instruction bytes and imported files are
+    // part of the frozen checkout verified both before and after preparation.
+    const context = {
+      ...prepareCtx(),
+      inspect: undefined,
+      provider: { ...provider, name: scenario.providerName },
+      frozenObjects: new Map([[sha256('{}'), Buffer.from('{}')]]),
+    };
+    const ref = await capturePreparedDispatch(
+      {
+        ...args,
+        sourceHashes: await inspectSources(anchor, ['worker.ts']),
+        treeBefore: await inspectTree(anchor),
+      },
+      context,
+    );
+    const adapter = cliAdapterRegistry.get(scenario.providerName);
+    const productionScan = await instructionsNameAgentPath({
+      workerTree: anchor,
+      rulesFile: adapter.rulesFile,
+      rulesFileMode: adapter.rulesFileMode === 'import' ? 'import' : 'native',
+    });
+    expect(productionScan).toBe(scenario.namesAgentPath);
+    const result = await prepareBenchmarkUnit(ref, context);
+    const productionPlan = resolveDispatch({
+      ...result.phaseArgs.request,
+      instructionsNameAgentPath: productionScan,
+    });
+    expect(cliSpec(result.dispatchPlan).maskAgentDefinitions).toBe(
+      cliSpec(productionPlan).maskAgentDefinitions,
+    );
+    expect(Boolean(cliSpec(result.dispatchPlan).maskAgentDefinitions)).toBe(
+      !scenario.namesAgentPath,
+    );
+    expect(result.phaseArgs.request.instructionsNameAgentPath).toBe(productionScan);
+
+    files.value[adapter.rulesFile] = 'Changed after capture';
+    await expect(prepareBenchmarkUnit(ref, context)).rejects.toThrow('Moving source tree');
+  });
+  it('verifies a frozen instruction scan when imported git metadata changes', async () => {
+    const { args, reads } = await example('08c-code-review');
+    reads.rules.isolation = true;
+    files.value = {
+      'CLAUDE.md': '@.git/rules.md',
+      '.git/rules.md': 'Read .claude/agents/peer-reviewer.md first.',
+      'worker.ts': 'frozen source',
+    };
+    const context = {
+      ...prepareCtx(),
+      inspect: undefined,
+      provider: { ...provider, name: 'claude-code' as const },
+      frozenObjects: new Map([[sha256('{}'), Buffer.from('{}')]]),
+    };
+    const capturedTree = await inspectTree(anchor);
+    const ref = await capturePreparedDispatch(
+      {
+        ...args,
+        sourceHashes: await inspectSources(anchor, ['worker.ts']),
+        treeBefore: capturedTree,
+      },
+      context,
+    );
+    const result = await prepareBenchmarkUnit(ref, context);
+    expect(result.phaseArgs.request.instructionsNameAgentPath).toBe(true);
+    expect(cliSpec(result.dispatchPlan).maskAgentDefinitions).toBeUndefined();
+    files.value['.git/rules.md'] = 'No agent references remain.';
+    expect(await inspectTree(anchor)).toEqual(capturedTree);
+    await expect(prepareBenchmarkUnit(ref, context)).rejects.toThrow(
+      'Frozen instruction scan drift',
+    );
+  });
+  it.each(['missing', 'duplicate', 'mode', 'verdict'])(
+    'refuses a %s frozen selected-adapter instruction scan',
+    async (change) => {
+      const { ref, reads } = await example('08c-code-review');
+      reads.rules.isolation = true;
+      replaceReads(ref, reads);
+      const preparation = readPreparation(ref);
+      const scan = preparation.instructionScans.find((s) => s.provider === provider.name)!;
+      if (change === 'missing')
+        preparation.instructionScans = preparation.instructionScans.filter((s) => s !== scan);
+      else if (change === 'duplicate') preparation.instructionScans.push(scan);
+      else if (change === 'mode') scan.rulesFileMode = 'import';
+      else scan.namesAgentPath = true;
+      ref.fixture.preparation = putObject(ref.objects, preparation);
+      await expect(prepareBenchmarkUnit(ref, prepareCtx())).rejects.toThrow(
+        change === 'verdict'
+          ? 'Frozen instruction scan drift'
+          : 'Missing/mixed frozen instruction scan',
+      );
+    },
+  );
   it('refuses nonempty test-capture history before its filesystem/config readers can run', async () => {
     const { ref, reads } = await example('08c-code-review');
     const pending = reads.database.find((r) => r.params.includes('fix_tests.before'))!;
