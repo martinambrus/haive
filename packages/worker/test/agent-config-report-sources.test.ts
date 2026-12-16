@@ -3,11 +3,54 @@ import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { schema } from '@haive/database';
 import * as shared from '@haive/shared';
 import * as mcpConfig from '../src/sandbox/mcp-config.js';
 import * as mcpSurface from '../src/sandbox/mcp-surface.js';
 import { scanAgentConfigReport } from '../src/step-engine/steps/onboarding/_agent-config-report.js';
 import { agentConfigReportStep } from '../src/step-engine/steps/onboarding/03_5-agent-config-report.js';
+
+// Keep SQL construction real; model only the owner-qualified row lookup.
+function holdDatabase(owner: string) {
+  const dialect = new PgDialect();
+  const mirror = {
+    tooling: {
+      importedMcpSettingsJson: JSON.stringify({
+        mcpServers: { root: { command: 'echo root-mcp' } },
+      }),
+      importedMcpServerNames: ['root'],
+    },
+  };
+  const where = vi.fn((predicate: SQL) => ({
+    limit: async () => {
+      const { params } = dialect.sqlToQuery(predicate);
+      return params[0] === 'task' && params[1] === owner ? [{ onboardingTooling: mirror }] : [];
+    },
+  }));
+  const innerJoin = vi.fn((_table: unknown, _predicate: SQL) => ({ where }));
+  const from = vi.fn((_table: unknown) => ({ innerJoin }));
+  const select = vi.fn((_columns: unknown) => ({ from }));
+  return {
+    db: { select },
+    assertRead(userId: string) {
+      expect(select).toHaveBeenCalledWith({
+        onboardingTooling: schema.repositories.onboardingTooling,
+      });
+      expect(from).toHaveBeenCalledWith(schema.tasks);
+      expect(innerJoin.mock.calls[0]?.[0]).toBe(schema.repositories);
+      expect(dialect.sqlToQuery(innerJoin.mock.calls[0]![1]!)).toMatchObject({
+        sql: '"repositories"."id" = "tasks"."repository_id"',
+        params: [],
+      });
+      expect(dialect.sqlToQuery(where.mock.calls[0]![0])).toMatchObject({
+        sql: '("tasks"."id" = $1 and "repositories"."user_id" = $2)',
+        params: ['task', userId],
+      });
+    },
+  };
+}
 
 let root: string;
 const files: Record<string, string> = {
@@ -137,6 +180,43 @@ describe('tracked agent config inventory', () => {
     expect(decisionSpy).not.toHaveBeenCalled();
     expect(runtimeSpy).not.toHaveBeenCalled();
     vi.restoreAllMocks();
+  });
+
+  it('S4 detect suppresses an equal MCP definition from the selected pending hold', async () => {
+    const fixture = holdDatabase('owner');
+    const report = await agentConfigReportStep.detect!({
+      repoPath: root,
+      taskId: 'task',
+      userId: 'owner',
+      db: fixture.db,
+      logger: { info: () => {} },
+      throwIfCancelled: () => {},
+    } as never);
+    fixture.assertRead('owner');
+    expect(report.held).toBe(1);
+    expect(report.entries.filter((e) => e.kind === 'mcp')).toHaveLength(2);
+    expect(
+      report.entries
+        .filter((e) => e.kind === 'mcp')
+        .some((e) => JSON.parse(e.detail).name === 'root'),
+    ).toBe(false);
+    expect(report.notes.some((n) => n.reason === 'hold-unavailable')).toBe(false);
+  });
+
+  it('S4 detect reports hold-unavailable when the user predicate excludes the row', async () => {
+    const fixture = holdDatabase('owner');
+    const report = await agentConfigReportStep.detect!({
+      repoPath: root,
+      taskId: 'task',
+      userId: 'other-owner',
+      db: fixture.db,
+      logger: { info: () => {} },
+      throwIfCancelled: () => {},
+    } as never);
+    fixture.assertRead('other-owner');
+    expect(report.held).toBe(0);
+    expect(report.entries.filter((e) => e.kind === 'mcp')).toHaveLength(3);
+    expect(report.notes.some((n) => n.reason === 'hold-unavailable')).toBe(true);
   });
 
   it('C4 unavailable hold read still reports all MCP declarations', async () => {
