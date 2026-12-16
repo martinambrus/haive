@@ -272,9 +272,11 @@ Cleanup is recorded in `cleanup.json`, `containers-after.txt` and `images-after.
 ### F2. The 08c refuter dedupe keys on wording, not on the code
 
 `collectRefutable` (`08c-code-review.ts`) merges the peer, security and lens findings into one
-refuter dispatch per bug, keyed by `dispatchKey(path, issue)` = `findingFingerprint('', path, issue)`.
-That fingerprint hashes the normalised issue TEXT. `review-findings.md` measured the same
-fingerprint matching across rounds 5 times in 9,750 findings (0.05%), because two descriptions of
+refuter dispatch per bug. At this measurement it was keyed by
+`dispatchKey(path, issue)` = `findingFingerprint('', path, issue)`, hashing the normalised issue TEXT.
+P1.1 now keys on the whitespace-normalised snippet and path, falling back to that issue key for
+absent/short snippets and credential findings; see [Review findings](../architecture/review-findings.md).
+`review-findings.md` measured the same fingerprint matching across rounds 5 times in 9,750 findings (0.05%), because two descriptions of
 one defect are different sentences.
 
 *Inferred*: two reviewers in the same round who describe one bug in different words also miss each
@@ -558,7 +560,8 @@ binary attributes, effective secret-path policy and scratch-index cleanup.
 ### P1. Review precision (one PR per item)
 
 1. **Dedupe on the snippet (F2).** `dispatchKey` keys on path plus the whitespace-normalised
-   `snippet` and falls back to `issue` when the snippet is absent or too short to be distinctive.
+   `snippet` and falls back to `issue` when the snippet is absent, shorter than 16 non-whitespace
+   characters, or belongs to a credential finding.
    The key is a hash and never enters a prompt (a snippet may be a credential, see 08c's security
    schema note). The per-reviewer `findingFingerprint` in `review_findings` is unchanged.
    **Control:** two findings with different wording and the same snippet dispatch one panel.

@@ -83,6 +83,7 @@ import {
 import {
   findingFingerprint,
   hasFileLineEvidence,
+  isCredentialFinding,
   loadFindingRecurrence,
   recordReviewFindings,
   recurrenceKey,
@@ -419,14 +420,21 @@ export interface RefutableFinding {
   fix: string;
 }
 
-/** The reviewer-agnostic key two reviewers naming the same defect collapse onto.
- *
- *  findingFingerprint with an empty reviewer id, rather than a second normalizer: the
- *  path/issue normalization (case, whitespace, embedded ids and line numbers) is the same
- *  question and must not drift. The per-reviewer fingerprints are still what identifies a
- *  finding in `review_findings` — this key only decides the fan-out. */
-function dispatchKey(path: string, issue: string): string {
-  return findingFingerprint('', path, issue);
+// Below sixteen non-whitespace characters, common fragments like `return null;` are
+// too short to identify a bug reliably; retain the issue-based identity instead.
+const MIN_REFUTER_SNIPPET_CHARS = 16;
+
+/** Reviewer-agnostic fan-out identity, never prompt/log/event/title material. Reuse the
+ *  fingerprint's path normalizer and hash, but normalize code only by whitespace: case,
+ *  numbers and ids can distinguish defects. Durable per-reviewer fingerprints stay as-is. */
+function dispatchKey(reviewerId: string, path: string, f: PeerFinding | SecurityFinding): string {
+  // Decide before even normalizing the evidence: a credential is never hashed into an id.
+  if (!isCredentialFinding(reviewerId, 'cwe' in f ? f.cwe : undefined) && f.snippet) {
+    if (f.snippet.replace(/\s/g, '').length >= MIN_REFUTER_SNIPPET_CHARS) {
+      return findingFingerprint('', path, f.snippet, 'snippet');
+    }
+  }
+  return findingFingerprint('', path, f.issue);
 }
 
 /** Deterministic, so the agent id is the same on the apply() that dispatches the wave
@@ -471,6 +479,18 @@ export function collectRefutable(
   lenses: ReviewLensResult[],
   given: ReadonlySet<string> = new Set(),
 ): RefutableFinding[] {
+  return collectRefutableByKey(peer, security, lenses, given, dispatchKey);
+}
+
+/** The legacy key is used only while reading waves dispatched before snippet dedupe.
+ *  Neither the public finding shape nor any persisted shape needs compatibility metadata. */
+function collectRefutableByKey(
+  peer: { findings: PeerFinding[] },
+  security: { findings: SecurityFinding[] },
+  lenses: ReviewLensResult[],
+  given: ReadonlySet<string>,
+  keyFor: typeof dispatchKey,
+): RefutableFinding[] {
   const rows: { reviewerId: string; f: PeerFinding | SecurityFinding }[] = [
     ...peer.findings
       .filter((f) => !namesGivenRule(f, given))
@@ -487,7 +507,7 @@ export function collectRefutable(
     // examined once, which is exactly what the dedupe below is for.
     if (findingUpstream(f) || ('in_scope' in f && isOutOfScope(f))) continue;
     const path = f.path ?? '';
-    const key = dispatchKey(path, f.issue);
+    const key = keyFor(reviewerId, path, f);
     const fingerprint = findingFingerprint(reviewerId, path, f.issue);
     const existing = byBug.get(key);
     if (existing) {
@@ -629,11 +649,26 @@ export function applyRefutations(
   refuteLenses: (RefuteLens | null)[] = refuteLensesFor(REFUTE_LENSES.length),
   given: ReadonlySet<string> = new Set(),
 ): number {
-  const dismissed = new Set<string>();
+  // An old wave can finish after a deploy. Rebuild its issue-keyed panels without
+  // changing stored findings or wave records. All old panels merged by a new snippet
+  // key must agree; a missing/failed voter still leaves the finding standing.
+  const legacyByFingerprint = new Map(
+    collectRefutableByKey(peer, security, lenses, given, (_reviewerId, path, f) =>
+      findingFingerprint('', path, f.issue),
+    ).flatMap((f) => f.fingerprints.map((fp) => [fp, f] as const)),
+  );
+  const dismissed = new Map<string, ReadonlySet<string>>();
   for (const f of collectRefutable(peer, security, lenses, given)) {
-    if (!isRefutedByPanel(results, f, refuteLenses)) continue;
-    // One panel answered for the bug, so every reviewer that raised it is answered.
-    for (const fingerprint of f.fingerprints) dismissed.add(fingerprint);
+    const hasCurrentPanel = results.some((r) =>
+      refuteLenses.some((lens) => r.agentId === lensAgentId(f.agentId, lens)),
+    );
+    // Prefer a new panel whenever it has any result, including failure or unreadable
+    // output. Never replace an uncertain new verdict with an older successful one.
+    const panels = hasCurrentPanel
+      ? [f]
+      : [...new Set(f.fingerprints.map((fp) => legacyByFingerprint.get(fp)!))];
+    if (!panels.every((panel) => isRefutedByPanel(results, panel, refuteLenses))) continue;
+    dismissed.set(f.agentId, new Set(f.fingerprints));
   }
   if (dismissed.size === 0) return 0;
 
@@ -641,7 +676,11 @@ export function applyRefutations(
   const mark = (reviewerId: string, findings: (PeerFinding | SecurityFinding)[]): void => {
     for (const f of findings) {
       if (!isBlockingSeverity(f.severity)) continue;
-      if (!dismissed.has(findingFingerprint(reviewerId, f.path ?? '', f.issue))) continue;
+      // Identical issue fingerprints can describe different snippets. Dismiss only
+      // this dispatch's eligible fingerprints: a rule-bound peer finding excluded from
+      // refutation must not inherit the security reviewer's dismissal of the same bug.
+      const fingerprints = dismissed.get(refuterAgentId(dispatchKey(reviewerId, f.path ?? '', f)));
+      if (!fingerprints?.has(findingFingerprint(reviewerId, f.path ?? '', f.issue))) continue;
       f.refuted = true;
       count++;
     }

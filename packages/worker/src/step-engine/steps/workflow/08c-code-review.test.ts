@@ -48,7 +48,7 @@ import {
 } from './08c-code-review.js';
 import { ALL_REVIEW_DIMENSION_IDS } from '@haive/shared/review';
 import { buildRecurringNote } from './08c-code-review.js';
-import { recurrenceKey } from './_review-findings.js';
+import { findingFingerprint, recurrenceKey } from './_review-findings.js';
 import { isOutOfScope } from '../_scope-fence.js';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../_untrusted-repo.js';
 import { MiningRetryError, MiningWaveError } from '../../step-definition.js';
@@ -954,6 +954,114 @@ describe('collectRefutable', () => {
   });
 });
 
+describe('snippet dispatch identity', () => {
+  const bug = { severity: 'high' as const, path: 'src/query.ts', issue: 'Unchecked query' };
+  const snippet = 'return database.query(input);';
+  const peerId = (issue: string, snippet?: string, path = bug.path) =>
+    collectRefutable({ findings: [{ ...bug, issue, snippet, path }] }, { findings: [] }, [])[0]!
+      .agentId;
+
+  it('merges different wording and whitespace into one panel with both durable fingerprints', () => {
+    const otherIssue = 'User input reaches the database';
+    const rows = collectRefutable(
+      { findings: [{ ...bug, snippet }] },
+      {
+        findings: [
+          {
+            ...bug,
+            path: ' SRC/QUERY.TS ',
+            issue: otherIssue,
+            snippet: '  return\n  database.query(input);  ',
+          },
+        ],
+      },
+      [],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.fingerprints).toEqual([
+      findingFingerprint('peer-reviewer', bug.path, bug.issue),
+      findingFingerprint('security-code-reviewer', bug.path, otherIssue),
+    ]);
+    expect(rows[0]!.agentId).toBe(peerId(otherIssue, snippet));
+    // The dispatch evidence and its hash are never prompt or title material.
+    const prompt = buildRefutePrompt({ spec: 'Generated spec' } as never, rows[0]!, null);
+    const title = refuterTitle(rows[0]!, 0, 1);
+    expect(prompt).not.toContain(snippet);
+    expect(title).not.toContain(snippet);
+    expect(prompt).not.toContain(rows[0]!.agentId.slice('refute-'.length));
+    expect(title).not.toContain(rows[0]!.agentId.slice('refute-'.length));
+  });
+
+  it.each([
+    ['different code', 'return database.execute(input);'],
+    ['case', 'return Database.query(input);'],
+    ['digits', 'return database.query(input2);'],
+    ['embedded ids', 'return database.query("00000000-0000-4000-8000-000000000001");'],
+  ])('keeps the same wording with distinct snippets apart: %s', (_label, other) => {
+    const rows = collectRefutable(
+      {
+        findings: [
+          { ...bug, snippet },
+          { ...bug, snippet: other },
+        ],
+      },
+      { findings: [] },
+      [],
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.agentId).not.toBe(rows[1]!.agentId);
+  });
+
+  it('preserves embedded ids in snippet identity', () => {
+    const first = 'return lookup("00000000-0000-4000-8000-000000000001");';
+    const second = 'return lookup("00000000-0000-4000-8000-000000000002");';
+    expect(peerId(bug.issue, first)).not.toBe(peerId(bug.issue, second));
+  });
+
+  it('keeps the path in the snippet identity', () => {
+    expect(peerId(bug.issue, snippet)).not.toBe(peerId(bug.issue, snippet, 'src/other.ts'));
+  });
+
+  it.each([undefined, '', 'abcdefghijkl mno', ' \n\t '])(
+    'falls back to issue identity for an absent or short snippet: %j',
+    (short) => {
+      expect(peerId(bug.issue, short)).toBe(peerId(bug.issue));
+      expect(peerId('Different diagnosis', short)).not.toBe(peerId(bug.issue));
+    },
+  );
+
+  it('uses snippets at sixteen non-whitespace characters', () => {
+    const boundary = 'abcdefgh ijklmnop';
+    expect(peerId(bug.issue, boundary)).not.toBe(peerId(bug.issue));
+    expect(peerId('Different diagnosis', boundary)).toBe(peerId(bug.issue, boundary));
+  });
+
+  it.each(['CWE-798', 'CWE-259', 'cwe_321', 'CWE-312'])(
+    'never derives a credential panel id from the snippet: %s',
+    (cwe) => {
+      const id = (snippet?: string) =>
+        collectRefutable({ findings: [] }, { findings: [{ ...bug, cwe, snippet }] }, [])[0]!
+          .agentId;
+      expect(id(snippet)).toBe(id());
+      expect(id('generated credential evidence changed')).toBe(id());
+    },
+  );
+
+  it('uses the same credential rule for a credential-only reviewer', () => {
+    const id = (snippet?: string) =>
+      collectRefutable({ findings: [] }, { findings: [] }, [
+        {
+          id: 'secret-sweeper',
+          title: 'Generated lens',
+          verdict: 'DISCUSS',
+          findings: [{ ...bug, snippet }],
+        },
+      ])[0]!.agentId;
+    expect(id(snippet)).toBe(id());
+    expect(id('different generated credential evidence')).toBe(id());
+  });
+});
+
 describe('scope fence', () => {
   /** A security finding as the reviewer emits it, minus the scope flag. */
   const legacy = {
@@ -1186,6 +1294,94 @@ describe('codeReviewStep refutation pass', () => {
 
   /** apply() with no wave dispatched yet — the first pass, which may throw. */
   const firstPass = (results: AgentMiningResult[]) => runReview(results, true, false);
+
+  const snippetBug = {
+    severity: 'high' as const,
+    path: 'src/query.ts',
+    issue: 'Unchecked query',
+    snippet: 'return database.query(input);',
+  };
+  const legacyId = (issue: string) =>
+    `refute-${findingFingerprint('', snippetBug.path, issue).slice(0, 16)}`;
+  const snippetReviews = (second = false) => [
+    mining('peer-reviewer', JSON.stringify({ verdict: 'REQUEST_CHANGES', findings: [snippetBug] })),
+    mining(
+      'security-code-reviewer',
+      JSON.stringify({
+        verdict: second ? 'VULNERABLE' : 'SECURE',
+        findings: second ? [{ ...snippetBug, issue: 'Input reaches the database' }] : [],
+      }),
+    ),
+  ];
+
+  it('dispatches one snippet panel and reads its results on the next apply', async () => {
+    const err = await firstPass(snippetReviews(true)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(MiningWaveError);
+    const dispatches = (err as MiningWaveError).dispatches;
+    expect(dispatches).toHaveLength(3);
+    const out = await firstPass([
+      ...snippetReviews(true),
+      ...dispatches.map((d) =>
+        mining(d.agentId, JSON.stringify({ refuted: true, evidence: 'src/query.ts:4' })),
+      ),
+    ]);
+    expect(out.refutedCount).toBe(2);
+    expect(out.blocking).toBe(false);
+  });
+
+  it('dismisses only the refuted snippet when issue fingerprints are identical', async () => {
+    const findings = [snippetBug, { ...snippetBug, snippet: 'return database.execute(input);' }];
+    const rows = collectRefutable({ findings }, { findings: [] }, []);
+    expect(rows).toHaveLength(2);
+    const out = await firstPass([
+      mining('peer-reviewer', JSON.stringify({ verdict: 'REQUEST_CHANGES', findings })),
+      ...unanimous(rows[0]!.agentId),
+    ]);
+    expect(out.refutedCount).toBe(1);
+    expect(out.peer.findings.map((f) => !!f.refuted)).toEqual([true, false]);
+    expect(out.blocking).toBe(true);
+  });
+
+  it('reads legacy issue panels after a deploy without dispatching a second wave', async () => {
+    const out = await firstPass([
+      ...snippetReviews(true),
+      ...unanimous(legacyId(snippetBug.issue)),
+      ...unanimous(legacyId('Input reaches the database')),
+    ]);
+    expect(out.refutedCount).toBe(2);
+    expect(out.blocking).toBe(false);
+  });
+
+  it.each(['missing', 'disagrees'])(
+    'keeps a merged finding when a legacy panel %s',
+    async (state) => {
+      const out = await firstPass([
+        ...snippetReviews(true),
+        ...unanimous(legacyId(snippetBug.issue)),
+        ...(state === 'disagrees'
+          ? [
+              mining(
+                `${legacyId('Input reaches the database')}-reach`,
+                JSON.stringify({ refuted: false }),
+              ),
+            ]
+          : []),
+      ]);
+      expect(out.refutedCount).toBe(0);
+      expect(out.blocking).toBe(true);
+    },
+  );
+
+  it('does not replace a failed new panel with a successful legacy panel', async () => {
+    const id = collectRefutable({ findings: [snippetBug] }, { findings: [] }, [])[0]!.agentId;
+    const out = await firstPass([
+      ...snippetReviews(),
+      ...unanimous(legacyId(snippetBug.issue)),
+      mining(`${id}-reach`, JSON.stringify({ refuted: false })),
+    ]);
+    expect(out.refutedCount).toBe(0);
+    expect(out.blocking).toBe(true);
+  });
 
   it('seats each refuter by its LENS, not by the per-finding agent id', async () => {
     // The agent id here is derived from the finding, so it is unbounded and cannot be a

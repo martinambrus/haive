@@ -29,6 +29,20 @@ The key is `(reviewerId, normalised path)` — deliberately NOT `fingerprint`. M
 
 `fingerprint` is `sha256(reviewerId, path, normalised issue)` — line numbers and ids stripped, path KEPT, since the same defect in two files is two findings. Rows are written PRE-merge, one per adversary that reported a finding, while every later step sees only the survivor of 08d's location merge and has no reviewer id to rebuild a key from. That is why 08d attaches the collapsed set to each surviving finding as `fingerprints[]` (same shape and reason as 08c's `RefutableFinding.fingerprints`), on the OUTPUT copy only so the merge's own objects and `raw` stay untouched.
 
+08c's reviewer-agnostic refuter `dispatchKey` is separate from durable identity. It
+hashes the normalised path and a whitespace-collapsed, trimmed snippet, preserving
+code case, numbers and ids. A snippet shorter than 16 non-whitespace characters, an
+absent snippet, or a credential finding uses the legacy issue-based key instead.
+Credential classification shares `isCredentialFinding` with durable raw redaction
+(`CREDENTIAL_REVIEWERS` / `isCredentialCwe`); credential snippets never enter the hash.
+The dispatch key never enters prompts, logs, events or titles; only its hash prefix
+addresses the agent. One panel's result applies to every eligible row with that dispatch key,
+not every row with its durable fingerprint: identical issue prose can name different snippets.
+On deploy-straddling reads, any current-panel result takes precedence. With none,
+08c accepts the legacy issue panels, requiring unanimous cited refutations from every
+old panel merged into the new entry. The existing refuter-prefix wave check prevents
+a second dispatch. No durable fingerprint, recurrence key or persisted shape changes.
+
 The canonical `findingFingerprint` implementation lives in
 `packages/shared/src/step/review.ts`, re-exported by the worker's `_review-findings.ts`.
 
