@@ -193,3 +193,17 @@ describe('item 3 precision', () => {
     expect(gradeCandidate(key, 'peer-review-c', output).score).toBeLessThan(100);
   });
 });
+describe('item 4 severity', () => {
+  it.each(['High', ' HIGH ', 'major', 'error', 'blocking'])('grades %s like high', (severity) => {
+    const output = structuredClone(ideals['peer-review-c']);
+    output.findings[0].severity = severity;
+    expect(gradeCandidate(key, 'peer-review-c', output).score).toBe(100);
+  });
+  it('uses the worker fallback for unknown severity', () => {
+    const output = structuredClone(ideals['peer-review-c']);
+    output.findings[2].severity = 'unexpected';
+    const fallbackKey = structuredClone(key);
+    fallbackKey.units['peer-review-c']!.criteria[2]!.severity = 'low';
+    expect(gradeCandidate(fallbackKey, 'peer-review-c', output).score).toBe(100);
+  });
+});

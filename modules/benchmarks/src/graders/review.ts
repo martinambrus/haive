@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { coerceReviewSeverity } from '@haive/shared/review';
 import {
   GRADER_LIMITS,
   bounded,
@@ -15,7 +16,10 @@ import {
   type GradingKey,
 } from './common.js';
 const findingSchema = z.object({
-  severity: z.enum(['low', 'medium', 'high', 'critical']),
+  severity: z
+    .unknown()
+    .optional()
+    .transform((v) => coerceReviewSeverity(v, 'low')),
   path: z.string().min(1),
   lines: z.string().min(1),
   issue: z.string().trim().min(1).max(GRADER_LIMITS.maxClaimChars),
