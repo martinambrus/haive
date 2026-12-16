@@ -14,6 +14,20 @@ import {
 
 /** A pure expansion check, not a second plan applier. The shared SQL applier and
  * worker-only raw-output parser must also run against disposable state in S5b. */
+type Link = { repoPath: string; symbol?: string | null; role?: unknown };
+/** Mirrors the shared applier's writeCodeLinks: links are keyed by repoPath and symbol, a later
+ * link updates its key (keeping a role it does not name), and an empty or absent list changes
+ * nothing. */
+function mergeCodeLinks<T extends Link>(previous: T[] | undefined, next: T[] | undefined) {
+  if (!next?.length) return previous;
+  const keyOf = (l: Link) => `${l.repoPath}\0${l.symbol ?? ''}`;
+  const merged = new Map((previous ?? []).map((l) => [keyOf(l), l]));
+  for (const l of next) {
+    const old = merged.get(keyOf(l));
+    merged.set(keyOf(l), old && l.role === undefined ? { ...l, role: old.role } : l);
+  }
+  return [...merged.values()];
+}
 export function gradePlan(
   key: GradingKey,
   unitId: string,
@@ -86,7 +100,11 @@ export function gradePlan(
       )
         valid = false;
       const previous = refs.get(op.nodeRef);
-      const node = { ...previous, ...op };
+      const node = {
+        ...previous,
+        ...op,
+        codeLinks: mergeCodeLinks(previous?.codeLinks, op.codeLinks),
+      };
       if (!existing && (!op.parentRef || !live(op.parentRef) || !op.title)) valid = false;
       if (op.parentRef !== undefined) {
         if (

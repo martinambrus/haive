@@ -55,6 +55,31 @@ describe('PR gate item 1: repeated captured-node updates', () => {
   });
 });
 
+describe('PR gate round 2: additive code links', () => {
+  it('keeps accumulated code links when a node is upserted again', () => {
+    const base = structuredClone(ideals['plan-expand-c']);
+    const output = structuredClone(base);
+    for (const op of base.ops.filter((o: any) => o.op === 'upsert'))
+      output.ops.push({ op: 'upsert', nodeRef: op.nodeRef, codeLinks: [] });
+    const before = withOracle(gradeCandidate(key, 'plan-expand-c', base));
+    const after = withOracle(gradeCandidate(key, 'plan-expand-c', output));
+    expect(after.score).toBe(before.score);
+    expect(after.checks.find((c) => c.id === 'keyed-dependencies')?.passed).toBe(true);
+  });
+  it('updates a link by repoPath and symbol without dropping the others', () => {
+    const output = structuredClone(ideals['plan-expand-c']);
+    const first = output.ops.find((o: any) => o.op === 'upsert' && o.codeLinks?.length);
+    const link = first.codeLinks[0];
+    output.ops.push({
+      op: 'upsert',
+      nodeRef: first.nodeRef,
+      codeLinks: [{ ...link, evidence: `${link.evidence} (restated)` }],
+    });
+    const after = withOracle(gradeCandidate(key, 'plan-expand-c', output));
+    expect(after.checks.find((c) => c.id === 'keyed-dependencies')?.passed).toBe(true);
+  });
+});
+
 describe('PR gate item 2: moved descendant depth', () => {
   it('refuses a move that pushes a surviving descendant past maxDepth', () => {
     const output = structuredClone(ideals['plan-expand-c']);

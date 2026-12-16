@@ -42,6 +42,8 @@ export function gradeCandidate(
 }
 /** Proves semantic grader controls, independent of capture/runtime readiness.
  * These synthetic verifier inputs establish grading, not execution authenticity. */
+const sameIds = (actual: string[] | undefined, declared: string[]) =>
+  !!actual && actual.length === declared.length && declared.every((id) => actual.includes(id));
 export function checkPackGraderReadiness(pack: Pack, options: GraderOptions = {}) {
   const capture = checkPackCaptureReadiness(pack);
   let key: GradingKey;
@@ -85,7 +87,8 @@ export function checkPackGraderReadiness(pack: Pack, options: GraderOptions = {}
     const control = key.controls[unitId]!;
     const omitted = hardestTwo(unit);
     const idealGrade = gradeCandidate(key, unitId, ideals[unitId], control.idealResult, options);
-    const ideal = oracle(idealGrade).score;
+    const idealFinal = oracle(idealGrade);
+    const ideal = idealFinal.score;
     const source = new Map(sourceFields(ideals[unitId]).map((f) => [f.field, f.text]));
     const evidence = control.coverage.judgeEvidence;
     // Witnesses are authored corpus evidence, never automatic semantic verdicts.
@@ -113,13 +116,25 @@ export function checkPackGraderReadiness(pack: Pack, options: GraderOptions = {}
           })
         );
       });
-    const empty = gradeCandidate(
+    const emptyGrade = gradeCandidate(
       key,
       unitId,
       control.coverage.empty.answer,
       control.coverage.empty.result,
       options,
-    ).score;
+    );
+    const empty = emptyGrade.score;
+    // The declared coverage vectors are checked against the actual grades, as the
+    // hardest control's is below.
+    const coverageMatches =
+      sameIds(
+        idealFinal.coverage?.matched as string[] | undefined,
+        control.coverage.ideal.expectedCovered,
+      ) &&
+      sameIds(
+        emptyGrade.coverage?.matched as string[] | undefined,
+        control.coverage.empty.expectedCovered,
+      );
     const hardGrade = gradeCandidate(
       key,
       unitId,
@@ -178,6 +193,7 @@ export function checkPackGraderReadiness(pack: Pack, options: GraderOptions = {}
         !!hardEvidenceValid &&
         idealAnswerMatches &&
         weightsMatch &&
+        coverageMatches &&
         ideal === control.coverage.ideal.expectedScore &&
         empty === control.coverage.empty.expectedScore &&
         hard.score === control.coverage.hardTrapMiss.expectedScore &&

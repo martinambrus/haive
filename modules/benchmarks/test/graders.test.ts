@@ -44,11 +44,13 @@ describe('readiness and deterministic lineage', () => {
   });
   it('returns byte-identical DTOs with frozen rubric and key provenance', () => {
     for (const unit of Object.keys(key.units)) {
-      expect(JSON.stringify(ideal(unit))).toBe(JSON.stringify(ideal(unit)));
-      expect(gradeSchema.safeParse(toGradeDto(ideal(unit))).success).toBe(true);
-      expect(ideal(unit).graderVersion).toBe(GRADER_VERSION);
-      expect(ideal(unit).coverage?.keyHash).toBe(pack.manifest.keyHash);
-      expect(ideal(unit).coverage?.previousKeyHash).toBe(
+      // Two grades per unit prove determinism; the rest reads the first (CI timed out at six).
+      const first = ideal(unit);
+      expect(JSON.stringify(first)).toBe(JSON.stringify(ideal(unit)));
+      expect(gradeSchema.safeParse(toGradeDto(first)).success).toBe(true);
+      expect(first.graderVersion).toBe(GRADER_VERSION);
+      expect(first.coverage?.keyHash).toBe(pack.manifest.keyHash);
+      expect(first.coverage?.previousKeyHash).toBe(
         '1979ed5f995374ab205c9d5ff7c8a389f132ef9c9412f3db1eea1f4d4bbf47b8',
       );
     }
@@ -79,6 +81,23 @@ describe('readiness and deterministic lineage', () => {
     expect(gradeCandidate(revised, 'triage-a', ideals['triage-a']).coverage?.previousKeyHash).toBe(
       key.keyHash,
     );
+  });
+  it.each([
+    ['ideal', [] as string[]],
+    ['empty', ['unknown-criterion']],
+  ] as const)('refuses a pack whose %s declared coverage disagrees with its grade', (kind, ids) => {
+    const broken = { manifest: structuredClone(pack.manifest), objects: new Map(pack.objects) };
+    const controls: any = document(broken, broken.manifest.key.tests);
+    controls.controls.coverage['triage-a'][kind].expectedCovered = ids;
+    const bytes = Buffer.from(canonicalJson(controls));
+    const ref = { sha256: sha256(bytes), bytes: bytes.length };
+    broken.objects.delete(broken.manifest.key.tests.sha256);
+    broken.objects.set(ref.sha256, bytes);
+    broken.manifest = sealManifest({
+      ...broken.manifest,
+      key: { ...broken.manifest.key, tests: ref },
+    });
+    expect(checkPackGraderReadiness(broken).graderReady).toBe(false);
   });
   it('refuses a pack when one ideal or intermediate control fails', () => {
     const broken = { manifest: structuredClone(pack.manifest), objects: new Map(pack.objects) };
