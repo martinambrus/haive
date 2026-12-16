@@ -178,6 +178,7 @@ async function main(): Promise<void> {
         projectDescription: 'Drupal 7 fixture covering onboarding smoke end-to-end.',
       },
       '04_5-global-kb': {},
+      '03_5-agent-config-report': {},
       '04-tooling-infrastructure': {
         ragMode: 'none',
         ragConnectionString: '',

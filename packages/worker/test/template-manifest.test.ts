@@ -1,4 +1,6 @@
 import { describe, expect, it, beforeEach } from 'vitest';
+import { StepRegistry } from '../src/step-engine/registry.js';
+import { registerOnboardingUpgradeSteps } from '../src/step-engine/steps/onboarding-upgrade/index.js';
 import { CLI_PROVIDER_LIST, computeSetHash, hashRenderings } from '@haive/shared';
 import {
   expandManifestFor,
@@ -9,6 +11,28 @@ import {
 } from '../src/step-engine/template-manifest.js';
 
 describe('template manifest', () => {
+  it('C7 keeps the informational agent report outside artifacts and upgrade run lists', () => {
+    const registry = new StepRegistry();
+    registerOnboardingUpgradeSteps(registry);
+    expect(
+      registry.listByWorkflow('onboarding_upgrade').map((s) => [s.metadata.id, s.metadata.index]),
+    ).toEqual([
+      ['00-bundle-resync', 0],
+      ['01-upgrade-plan', 1],
+      ['02-upgrade-apply', 2],
+      ['03-upgrade-commit', 3],
+      ['04-upgrade-rollback', 4],
+    ]);
+    expect(
+      getTemplateManifest().items.some((item) => item.id.includes('agent-config-report')),
+    ).toBe(false);
+    expect(
+      expandManifestFor(REFERENCE_CONTEXT).some((item) =>
+        item.diskPath.includes('agent-config-report'),
+      ),
+    ).toBe(false);
+  });
+
   beforeEach(() => {
     resetTemplateManifestCache();
   });

@@ -3,6 +3,7 @@ import { makeModelHealthStep } from '../_model-health.js';
 import { envDetectStep } from './01-env-detect.js';
 import { ripgrepConfigStep } from './01_5-ripgrep-config.js';
 import { detectionConfirmationStep } from './02-detection-confirmation.js';
+import { agentConfigReportStep } from './03_5-agent-config-report.js';
 import { toolingInfrastructureStep } from './04-tooling-infrastructure.js';
 import { globalKbStep } from './04_5-global-kb.js';
 import { customBundlesStep } from './06_3-custom-bundles.js';
@@ -32,6 +33,7 @@ export {
   envDetectStep,
   ripgrepConfigStep,
   detectionConfirmationStep,
+  agentConfigReportStep,
   toolingInfrastructureStep,
   globalKbStep,
   customBundlesStep,
@@ -62,6 +64,7 @@ export function registerOnboardingSteps(registry: StepRegistry): void {
   registry.register(envDetectStep);
   registry.register(ripgrepConfigStep);
   registry.register(detectionConfirmationStep);
+  registry.register(agentConfigReportStep);
   registry.register(toolingInfrastructureStep);
   registry.register(globalKbStep);
   registry.register(customBundlesStep);

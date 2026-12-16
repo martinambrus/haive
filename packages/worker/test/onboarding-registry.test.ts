@@ -5,6 +5,7 @@ import {
   ripgrepConfigStep,
   detectionConfirmationStep,
   toolingInfrastructureStep,
+  agentConfigReportStep,
   postOnboardingStep,
 } from '../src/step-engine/steps/onboarding/index.js';
 
@@ -41,6 +42,7 @@ describe('onboarding registry', () => {
       '01-env-detect',
       '01_5-ripgrep-config',
       '02-detection-confirmation',
+      '03_5-agent-config-report',
       '04-tooling-infrastructure',
       '04_5-global-kb',
       '06_3-custom-bundles',
@@ -67,9 +69,16 @@ describe('onboarding registry', () => {
       '13-onboarding-push',
     ]);
     expect(steps.map((s) => s.metadata.index)).toEqual([
-      0, 1, 2, 3, 4, 4.5, 5.5, 6, 6.5, 7, 8, 8.5, 9, 10, 10.25, 10.5, 10.75, 11, 11.5, 12, 12.4,
-      12.5, 13, 14, 14.5, 15, 16, 17,
+      0, 1, 2, 3, 3.5, 4, 4.5, 5.5, 6, 6.5, 7, 8, 8.5, 9, 10, 10.25, 10.5, 10.75, 11, 11.5, 12,
+      12.4, 12.5, 13, 14, 14.5, 15, 16, 17,
     ]);
+  });
+
+  it('keeps the report deterministic and outside CLI dispatch', async () => {
+    const { CLI_DISPATCH_STEP_IDS } = await import('@haive/shared');
+    expect(agentConfigReportStep.metadata.requiresCli).toBe(false);
+    expect(agentConfigReportStep.llm).toBeUndefined();
+    expect(CLI_DISPATCH_STEP_IDS).not.toContain('03_5-agent-config-report');
   });
 
   it('ripgrep step emits the drupal template for drupal frameworks', async () => {
