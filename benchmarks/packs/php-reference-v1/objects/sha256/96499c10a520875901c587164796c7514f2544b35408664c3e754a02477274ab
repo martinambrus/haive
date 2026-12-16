@@ -1,0 +1,10 @@
+<?php
+use PHPUnit\Framework\TestCase;
+final class RoutingTest extends TestCase
+{
+    private string $file;
+    protected function setUp(): void { $this->file = tempnam(sys_get_temp_dir(), 'parcel-test-'); }
+    protected function tearDown(): void { @unlink($this->file); }
+    private function settings(): array { return ['sqlite_path' => $this->file, 'table_prefix' => 'parcel', 'rounding' => 0]; }
+    public function testContract(): void { self::assertSame(['ok', 'data', 'error'], array_keys(\Parcel\Bootstrap::boot($this->settings())['router']->dispatch('inventory', ['sku' => 'crate']))); }
+}

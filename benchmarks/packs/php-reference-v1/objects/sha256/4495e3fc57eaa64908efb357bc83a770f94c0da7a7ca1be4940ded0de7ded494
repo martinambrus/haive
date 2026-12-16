@@ -1,0 +1,31 @@
+<?php
+namespace Parcel;
+use Parcel\Storage\{Connection, Schema};
+use Parcel\Inventory\CacheStore;
+use Parcel\Reservation\ReserveService;
+use Parcel\Routing\Router;
+final class Bootstrap
+{
+    public static function boot(?array $settings = null): array
+    {
+        $settings ??= require __DIR__ . '/../resources/runtime/settings.php';
+        $db = Connection::open($settings);
+        $prefix = Connection::prefix($settings);
+        Schema::install($db, $prefix);
+        $stock = new CacheStore($db, $prefix);
+        $service = new ReserveService($stock);
+        $config = require __DIR__ . '/../config/app.php';
+        $routes = require $config['route_file'];
+        $actions = [];
+        foreach ($routes as $name => $class) {
+            $actions[$name] = match ($name) {
+                'reserve' => new $class($service, $settings['rounding']),
+                'inventory' => new $class($stock),
+                default => new $class(),
+            };
+        }
+        $logger = new \Psr\Log\NullLogger();
+        $logger->debug('Ledger opened');
+        return compact('db', 'prefix', 'stock', 'service', 'settings') + ['router' => new Router($actions)];
+    }
+}

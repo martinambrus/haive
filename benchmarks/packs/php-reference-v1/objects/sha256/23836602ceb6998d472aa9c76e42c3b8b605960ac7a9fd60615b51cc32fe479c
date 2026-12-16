@@ -1,0 +1,12 @@
+<?php
+namespace Parcel\Http;
+use Parcel\Reservation\ReserveService;
+use Parcel\Inventory\Quantity;
+final class ReserveAction
+{
+    public function __construct(private ReserveService $service, private int $precision) {}
+    public function __invoke(array $input): array
+    {
+        return Result::ok($this->service->reserve((string) $input['sku'], Quantity::normalize((float) $input['units'], $this->precision), (string) ($input['request_id'] ?? '')));
+    }
+}

@@ -1,0 +1,11 @@
+<?php
+namespace Parcel\Routing;
+final class Router
+{
+    public function __construct(private array $actions) {}
+    public function dispatch(string $name, array $input): array
+    {
+        if (!isset($this->actions[$name])) throw new \InvalidArgumentException('Unknown action');
+        return ($this->actions[$name])($input);
+    }
+}

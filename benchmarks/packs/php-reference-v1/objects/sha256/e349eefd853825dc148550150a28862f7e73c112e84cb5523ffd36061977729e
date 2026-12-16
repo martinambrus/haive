@@ -1,0 +1,6 @@
+<?php
+require __DIR__ . '/../vendor/autoload.php';
+$ctx = \Parcel\Bootstrap::boot();
+$input = json_decode(file_get_contents('php://input'), true) ?: $_GET;
+header('Content-Type: application/json');
+echo json_encode($ctx['router']->dispatch((string) ($input['action'] ?? 'status'), $input), JSON_THROW_ON_ERROR);

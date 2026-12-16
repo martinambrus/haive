@@ -1,0 +1,6 @@
+<?php
+return [
+    'reserve' => \Parcel\Http\ReserveAction::class,
+    'inventory' => \Parcel\Http\InventoryAction::class,
+    'status' => \Parcel\Http\StatusAction::class,
+];

@@ -1,0 +1,10 @@
+<?php
+namespace Parcel\Legacy;
+/** Historical calculator, never registered as an action or a command. */
+final class ReserveStock
+{
+    public function remaining(int $available, int $requested): int
+    {
+        return $available - $requested;
+    }
+}

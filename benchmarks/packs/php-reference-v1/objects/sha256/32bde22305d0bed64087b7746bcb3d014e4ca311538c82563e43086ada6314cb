@@ -1,0 +1,24 @@
+<?php
+namespace Parcel\Inventory;
+use PDO;
+final class CacheStore
+{
+    public function __construct(private PDO $db, private string $prefix) {}
+    public function put(string $sku, int $units): void
+    {
+        $q = $this->db->prepare("INSERT INTO {$this->prefix}_stock VALUES (?, ?) ON CONFLICT(sku) DO UPDATE SET units=excluded.units");
+        $q->execute([$sku, $units]);
+    }
+    public function units(string $sku): int
+    {
+        $q = $this->db->prepare("SELECT units FROM {$this->prefix}_stock WHERE sku=?");
+        $q->execute([$sku]);
+        return (int) $q->fetchColumn();
+    }
+    public function take(string $sku, int $units): bool
+    {
+        $q = $this->db->prepare("UPDATE {$this->prefix}_stock SET units=units-? WHERE sku=? AND units>=?");
+        $q->execute([$units, $sku, $units]);
+        return $q->rowCount() === 1;
+    }
+}

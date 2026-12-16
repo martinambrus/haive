@@ -1,0 +1,5 @@
+# Parcel Ledger
+
+A small inventory ledger for a dispatch desk. Requires PHP 8.3, PDO SQLite and Composer.
+Run `composer install --no-scripts --no-plugins`, then `vendor/bin/phpunit`.
+Use `php bin/ledger about` for a summary. Deployment notes and reservation examples are pending.

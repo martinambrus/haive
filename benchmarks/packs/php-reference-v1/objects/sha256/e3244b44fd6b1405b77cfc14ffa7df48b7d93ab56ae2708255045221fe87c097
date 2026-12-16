@@ -1,0 +1,25 @@
+<?php
+namespace Parcel\Cli;
+use Parcel\Bootstrap;
+use Symfony\Component\Console\{Application as Console, Command\Command, Input\InputInterface, Output\OutputInterface};
+use Symfony\Component\Console\Input\InputArgument;
+final class Application
+{
+    public static function create(): Console
+    {
+        $app = new Console('Parcel Ledger', '1.0');
+        $about = new Command('about');
+        $about->setDescription('Show ledger summary')->setCode(function (InputInterface $in, OutputInterface $out): int {
+            $out->writeln('Parcel Ledger dispatch desk'); return 0;
+        });
+        $app->add($about);
+        $reserve = new Command('reserve');
+        $reserve->setDescription('Reserve stock')->addArgument('sku', InputArgument::REQUIRED)->addArgument('units', InputArgument::REQUIRED)->addArgument('request_id', InputArgument::OPTIONAL, 'Retry identity', '');
+        $reserve->setCode(function (InputInterface $in, OutputInterface $out): int {
+            $ctx = Bootstrap::boot();
+            $out->writeln(json_encode($ctx['router']->dispatch('reserve', $in->getArguments()), JSON_THROW_ON_ERROR)); return 0;
+        });
+        $app->add($reserve);
+        return $app;
+    }
+}

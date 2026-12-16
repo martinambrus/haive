@@ -125,3 +125,27 @@ deactivate and run its explicit teardown while installed, then remove/rebuild; t
 owns database handle closure. Removing the package alone keeps data. Never edit/delete
 an applied migration: shipped schema reversal requires a later numbered roll-forward
 migration. There are zero core migrations in S1.
+
+## S4a authored PHP assets
+
+`benchmarks/packs/php-reference-v1/` now supplies the bounded synthetic Parcel Ledger
+repository as an offline two-commit bundle and codec v1 objects. The initial tree
+has 32 files; the separate authored review tree plants atomicity, payload-bound
+idempotency, result-envelope and containment defects. Answer keys, hidden PHP tests,
+ideals and mutations remain grading objects. `benchmarks/packs/README.md` documents
+references, pinned dependency runtime inputs and the acceptance commands.
+
+The manifest truthfully records model generation (OpenAI, exact Codex model unknown),
+so default future comparisons must exclude that family until an appropriate protocol
+handles generator exposure. It is not a hand-written human reference. The private
+sibling stays outside the repository; only its opaque key hash is in the reference
+rubric. Tests may validate an explicitly selected local authored pack with
+`BENCHMARK_AUTHORED_PACK`; private output must stay in its private directory.
+
+Every capture slot is explicitly `TODO_S4b` and non-runnable. No real detect/form,
+upstream, preparation, prompt, source hash, spec/KB/plan/form rows or retrieval
+snapshot has been fabricated. S1 validity is transport validity only. S4b supplies
+real S2 captures; S5 supplies actual graders and proves semantic 100/0/intermediate
+controls. S4a tests prove authored coverage-vector consistency and real PHP red/green
+behavior, not model-output grades. The standalone PHP control helper takes preinstalled,
+hashed dependency bytes and uses only its owned, bounded, offline throwaway container.

@@ -1,0 +1,9 @@
+<?php
+namespace Parcel\Http;
+final class StatusAction
+{
+    public function __invoke(array $input): array
+    {
+        return Result::ok(['status' => 'ready']);
+    }
+}

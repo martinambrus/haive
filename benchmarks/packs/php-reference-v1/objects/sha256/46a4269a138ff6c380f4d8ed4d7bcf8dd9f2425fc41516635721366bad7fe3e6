@@ -1,0 +1,9 @@
+<?php
+namespace Parcel\Inventory;
+final class Quantity
+{
+    public static function normalize(float $units, int $precision): int
+    {
+        return (int) round($units, $precision);
+    }
+}

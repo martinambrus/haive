@@ -1,0 +1,13 @@
+<?php
+namespace Parcel\Reservation;
+use Parcel\Inventory\CacheStore;
+final class ReserveService
+{
+    public function __construct(private CacheStore $stock) {}
+    public function reserve(string $sku, int $units, string $requestId = ''): array
+    {
+        if ($units < 1) return ['reserved' => false];
+        if ($this->stock->units($sku) <= $units) return ['reserved' => false];
+        return ['reserved' => $this->stock->take($sku, $units)];
+    }
+}
