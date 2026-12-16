@@ -1360,6 +1360,15 @@ status: waiting owner decision (2026-12-16) · kind: deps · found: Dependabot a
 
 Blocked upstream (Codex 2026-12-16, `.claude/tmp/codex-run/T845/`): Serena 2.1.0, still the latest on PyPI, pins exactly `filelock==3.25.2` and `werkzeug==3.1.7` (`pyproject.toml` :48/:51 at 5e4f5cd, wheel METADATA :21/:48, wheel hash verified), so the documented regeneration cannot move them without overriding Serena's metadata. Exposure: Serena imports only `FileLock`/`Timeout` (`serena_config.py`, `jetbrains/launch_coordinator.py`, `kotlin_language_server.py`); no `ReadWriteLock` or `SoftFileLock`, which most advisories (and the high) concern; the two Unix `FileLock` advisories need another local user, and the per-task sandbox runs Serena under the agent's single uid; the Werkzeug advisory is Windows-only (`safe_join`, unused). Recommendation: dismiss the 37 Serena-lock alerts as `tolerable_risk` with this evidence, revisit when Serena publishes updated pins; do not override its metadata. Dependabot #1453 cannot pass (it drops the source trailer and fights the exact pins).
 
+### T846 · FNF[ECC-P1A]: refuter snippet-dedupe leftovers (+4)
+
+Found by the ECC P1.1 reviews (PR #1456). All in `packages/worker/src/step-engine/steps/workflow/08c-code-review.ts` refuter dispatch.
+
+- The single-claim prompt reads `locations` through an array the entry shares with `claims[0]` (`{...claim, claims:[claim]}`, ~:557). A future clone would drop later locations silently; the test "lists every location of one claim" catches it. Fix: a one-line comment. Nit, regression risk only.
+- A peer or lens finding with no CWE that quotes a hard-coded secret is keyed on its snippet (hashed into the agent id prefix), and `withheldRaw` (`_review-findings.ts` ~:128) stores the snippet in `review_findings.raw`. PRE-EXISTING; documented in review-findings.md. Fix needs broader credential classification (design).
+- `secret-sweeper` in `CREDENTIAL_REVIEWERS` is never an 08c reviewer id, so that branch is dead in 08c. PRE-EXISTING, harmless.
+- Refuter prompt size is bounded only by reviewer output (no `.max()` on the finding arrays, ~:145-208); a snippet shared by N findings now lists N claims. Low.
+
 ### T839 · ci · translator module: `schema` job runs at its 60-minute cap
 
 status: open · kind: ci · repo: haive-module-translator · found: PR #41 timeout (2026-12-15) · priority: P4
