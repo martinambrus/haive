@@ -207,13 +207,19 @@ Use only the structural kinds consumed by the unit's grader:
 A different pairing cannot earn credit; readiness must reject an ideal that relies on it.
 
 A strict span contains `path`, positive one-based `startLine` and `endLine`
-(inclusive, end at least start) and nonempty `snippet`. Review line strings accept
-`L13`, `13`, `13-15`, `lines 12-14`, `L12-L14`, and colon/en-dash separators. Candidate
+(inclusive, end at least start) and nonempty `snippet`. Review line strings follow the
+worker's unanchored `parseLineRange`: the first number or range anywhere in the string
+(`L13`, `13`, `13-15`, `lines 12-14`, `L12-L14`, `a.ts:12`, `12-14, 20`), colon/en-dash
+separators; a reversed range is refused. Candidate
 ranges must overlap the keyed span; single-line key spans receive injectable
 `lineTolerance` (default 0). Snippets compare by containment in either direction
 after case and whitespace normalization, allowing an expression or a surrounding
-block. Review paths accept leading `./` or Git's `a/` and `b/` prefixes.
-Each right-path near-miss emits line, snippet and severity diagnostic checks. Severity uses shared
+block: a quoted sub-expression needs at least `SNIPPET_MIN_CHARS` (12) normalized characters
+or the whole keyed snippet, and a surrounding block may be at most `SNIPPET_MAX_EXPANSION` (4)
+times the keyed snippet plus `SNIPPET_BLOCK_SLACK` (400) characters, so a single token or a
+whole file does not match. Review paths accept leading `./` or Git's `a/` and `b/` prefixes.
+Each right-path near-miss emits line, snippet and severity diagnostic checks; under
+`maxChecks` they are cut first, after criterion results and other checks. Severity uses shared
 `coerceReviewSeverity`, including legacy aliases and the worker's `low` fallback.
 The worker's native object parser preserves line strings; it has no importable
 pure line parser to reuse. Duplicate findings cannot multiply criterion credit.

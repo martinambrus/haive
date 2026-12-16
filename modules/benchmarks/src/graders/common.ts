@@ -327,7 +327,7 @@ export const SNIPPET_MIN_CHARS = 12;
 /** A surrounding block may add at most this many times the keyed snippet's length, plus
  * SNIPPET_BLOCK_SLACK, so quoting the whole file cannot match. */
 export const SNIPPET_MAX_EXPANSION = 4;
-export const SNIPPET_BLOCK_SLACK = 160;
+export const SNIPPET_BLOCK_SLACK = 400;
 /** Compare quoted expressions or surrounding blocks against a keyed source span. */
 export function snippetMatches(candidate: string, keyed: string): boolean {
   const a = normalize(candidate),
