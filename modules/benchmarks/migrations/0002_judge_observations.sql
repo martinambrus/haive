@@ -108,13 +108,25 @@ BEGIN
   RETURN true;
 EXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range THEN RETURN false;
 END $$;
-CREATE OR REPLACE FUNCTION benchmark_judge_result_valid(r jsonb, request jsonb) RETURNS boolean
+CREATE OR REPLACE FUNCTION benchmark_judge_result_valid(r jsonb, request jsonb, repeat_index integer) RETURNS boolean
 LANGUAGE plpgsql IMMUTABLE AS $$
-DECLARE vote jsonb;
+DECLARE vote jsonb; identity jsonb;
 BEGIN
   IF jsonb_typeof(r) IS DISTINCT FROM 'object' OR NOT benchmark_usage_valid(r->'admissionUsage') THEN RETURN false; END IF;
   IF r->>'outcome' = 'completed' AND
-    (jsonb_typeof(r->'rawResponse') IS DISTINCT FROM 'object' OR jsonb_typeof(r->'votes') IS DISTINCT FROM 'array') THEN RETURN false; END IF;
+    (jsonb_typeof(r->'rawResponse') IS DISTINCT FROM 'object' OR jsonb_typeof(r->'votes') IS DISTINCT FROM 'array' OR
+     jsonb_typeof(r->'identity') IS DISTINCT FROM 'object') THEN RETURN false; END IF;
+  identity := r->'identity';
+  IF identity IS DISTINCT FROM 'null'::jsonb AND (
+    jsonb_typeof(identity) IS DISTINCT FROM 'object' OR
+    identity->>'promptSha256' IS DISTINCT FROM request->>'finalPromptSha256' OR
+    identity->>'rubricVersion' IS DISTINCT FROM request->>'rubricVersion' OR
+    identity->>'repeatIndex' IS DISTINCT FROM repeat_index::text OR
+    identity->>'cli' IS DISTINCT FROM request->'dispatch'->>'cli' OR
+    identity->>'adapter' IS DISTINCT FROM request->'dispatch'->>'adapter' OR
+    identity->>'familyMapVersion' IS DISTINCT FROM request->'dispatch'->>'familyMapVersion' OR
+    identity->>'familyMapSha256' IS DISTINCT FROM request->'dispatch'->>'familyMapSha256'
+  ) THEN RETURN false; END IF;
   IF r->'rawResponse' <> 'null'::jsonb AND
     (NOT coalesce(r->'rawResponse'->>'sha256' ~ '^[a-f0-9]{64}$', false) OR
      NOT coalesce(r->'rawResponse'->>'artifactRef' ~ '^artifact:[a-zA-Z0-9_.:-]+$', false)) THEN RETURN false; END IF;
@@ -157,7 +169,7 @@ CREATE TABLE IF NOT EXISTS benchmark_judge_observations (
     (kind = 'calibration' AND target_run_id IS NULL AND control_id IS NOT NULL)),
   CHECK ((outcome IS NULL AND result IS NULL AND ended_at IS NULL) OR
     (outcome IS NOT NULL AND result IS NOT NULL AND ended_at IS NOT NULL AND
-     coalesce(result->>'outcome' = outcome, false) AND benchmark_judge_result_valid(result, request))),
+     coalesce(result->>'outcome' = outcome, false) AND benchmark_judge_result_valid(result, request, repeat_index))),
   CHECK (outcome IS NULL OR dispatched_at IS NOT NULL OR outcome = 'cancelled'),
   -- Only an unsent cancellation can establish that no usage occurred. A dispatch
   -- stamp is possibly-sent evidence, even when the caller reports failure/timeout.

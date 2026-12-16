@@ -113,7 +113,20 @@ export function judgeResult(
       outcome === 'completed' ? { artifactRef: 'artifact:reply', sha256: hash('reply') } : null,
     votes: outcome === 'completed' ? [{ criterionId: 'q0001', verdict: 'established' }] : null,
     exclusions: [],
-    identity: null,
+    identity:
+      outcome === 'completed'
+        ? {
+            servedModel: 'synthetic-judge',
+            family: 'deepseek',
+            familyMapVersion: 'test-map',
+            familyMapSha256: hash('map'),
+            cli: 'test',
+            adapter: 'test',
+            promptSha256: hash('prompt'),
+            rubricVersion: 's5a-v4',
+            repeatIndex: 0,
+          }
+        : null,
     billedModel: null,
     observedModels: null,
     effortDecision: null,

@@ -135,8 +135,10 @@ export const judgeResultSchema = z
     'End precedes start',
   )
   .refine(
-    (r) => r.outcome !== 'completed' || (r.rawResponse !== null && r.votes !== null),
-    'Completed judge call requires response and votes',
+    (r) =>
+      r.outcome !== 'completed' ||
+      (r.rawResponse !== null && r.votes !== null && r.identity !== null),
+    'Completed judge call requires response, votes and identity',
   );
 export type JudgeResult = z.infer<typeof judgeResultSchema>;
 export const reserveJudgeObservationSchema = z.strictObject({

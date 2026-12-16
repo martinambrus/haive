@@ -394,8 +394,10 @@ A null dispatch stamp means reserved; `markObservationDispatched` wins one
 conditional pre-send claim. A stamped call cannot be sent again. Exactly one
 completed/failed/timed_out/cancelled/unknown result freezes response artifact/hash,
 raw votes, exclusions, requested/served/billed identity evidence, effort, tools,
-usage, cost snapshot and timing. Completed requires response and the exact local
-vote-id set; completion alone is not a qualified verdict. Identical finalize
+usage, cost snapshot and timing. Completed requires response, non-null identity
+and the exact local vote-id set. TypeScript and SQL bind any supplied identity's
+prompt hash, rubric version, repeat index, CLI/adapter and family-map identity to
+the stored request/slot; completion alone is not a qualified verdict. Identical finalize
 redelivery returns the saved row without an UPDATE; different evidence refuses.
 SQL triggers refuse any finalized UPDATE (including a no-op), DELETE, identity
 change or dispatch reset. Only cancellation may finalize an unsent reservation.

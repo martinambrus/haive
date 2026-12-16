@@ -94,6 +94,15 @@ describe('judge storage contracts', () => {
       }).success,
     ).toBe(false);
   });
+  it('requires identity on a completed judge result', () => {
+    expect(storageContracts.judgeResultSchema.safeParse(judgeResult()).success).toBe(true);
+    expect(
+      storageContracts.judgeResultSchema.safeParse({
+        ...judgeResult(),
+        identity: null,
+      }).success,
+    ).toBe(false);
+  });
   it('rejects secrets before SQL and invalid ids before pool access', async () => {
     const sql = vi.fn();
     const store = new stores.JudgeStore(sql as never);

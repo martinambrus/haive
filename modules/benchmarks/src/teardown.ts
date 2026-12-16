@@ -7,6 +7,6 @@ export default async function teardown(ctx: ModuleTeardownContext): Promise<void
     await tx`DROP VIEW IF EXISTS benchmark_admission_ledger`;
     await tx`DROP TABLE IF EXISTS benchmark_call_reservations, benchmark_judge_observations, benchmark_grades, benchmark_runs, benchmark_experiments, benchmark_packs, benchmark_schema_migrations`;
     await tx`DROP FUNCTION IF EXISTS benchmark_immutable(), benchmark_experiment_transition(), benchmark_run_transition(), benchmark_grade_finalized()`;
-    await tx`DROP FUNCTION IF EXISTS benchmark_usage_valid(jsonb), benchmark_admission_policy_valid(jsonb), benchmark_judge_request_valid(jsonb), benchmark_judge_result_valid(jsonb,jsonb), benchmark_reservation_admit(), benchmark_judge_insert(), benchmark_call_reserve(), benchmark_judge_transition(), benchmark_run_admission_lock()`;
+    await tx`DROP FUNCTION IF EXISTS benchmark_usage_valid(jsonb), benchmark_admission_policy_valid(jsonb), benchmark_judge_request_valid(jsonb), benchmark_judge_result_valid(jsonb,jsonb,integer), benchmark_reservation_admit(), benchmark_judge_insert(), benchmark_call_reserve(), benchmark_judge_transition(), benchmark_run_admission_lock()`;
   });
 }

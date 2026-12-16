@@ -447,6 +447,41 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
     });
     expect((await judge().getObservation(o.id))!.outcome).toBeNull();
   });
+  it.each([
+    'promptSha256',
+    'rubricVersion',
+    'repeatIndex',
+    'cli',
+    'adapter',
+    'familyMapVersion',
+    'familyMapSha256',
+  ])('binds result identity %s to the request in raw SQL and the store', async (field) => {
+    const e = await create();
+    const o = await reserve(e.id);
+    await judge().markObservationDispatched(o.id);
+    const identity: Record<string, unknown> = { ...judgeResult().identity! };
+    identity[field] =
+      field === 'repeatIndex' ? 1 : field.endsWith('Sha256') ? hash('other') : 'other';
+    const result = { ...judgeResult(), identity };
+    await expect(pg`UPDATE benchmark_judge_observations SET outcome = 'completed',
+        result = ${pg.json(result)}, ended_at = ${result.endedAt} WHERE id = ${o.id}`).rejects.toMatchObject(
+      { code: '23514' },
+    );
+    await expect(judge().finalizeObservation(o.id, result)).rejects.toMatchObject({
+      code: 'judge_binding_mismatch',
+    });
+  });
+  it('refuses a completed result with null identity in raw SQL and TypeScript', async () => {
+    const e = await create();
+    const o = await reserve(e.id);
+    await judge().markObservationDispatched(o.id);
+    const result = { ...judgeResult(), identity: null };
+    await expect(pg`UPDATE benchmark_judge_observations SET outcome = 'completed',
+      result = ${pg.json(result)}, ended_at = ${result.endedAt} WHERE id = ${o.id}`).rejects.toMatchObject(
+      { code: '23514' },
+    );
+    await expect(judge().finalizeObservation(o.id, result)).rejects.toThrow(/identity/i);
+  });
   it.each(['calls', 'tokens', 'usd'] as const)(
     'serializes competing admissions for the last aggregate %s budget',
     async (dimension) => {
