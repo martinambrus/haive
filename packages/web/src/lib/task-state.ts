@@ -4,11 +4,35 @@ import type { TaskToneLike } from './task-tone';
 
 export type TaskBadgeKind = 'finished' | 'dead' | 'paused' | 'slotWait' | 'status';
 
+/** Durable budget park on a live task, independent of stored display copy. */
+export function isBudgetHeld(task: TaskToneLike): boolean {
+  if (['completed', 'cancelled', 'failed'].includes(task.status) || isTaskDead(task)) return false;
+  // Detail explicitly reports null on loader failure; do not fall back to its raw latch.
+  const parkedAt = task.budget === undefined ? task.budgetParkedAt : task.budget?.parkedAt;
+  return parkedAt != null;
+}
+
+/** Resume carries fresh figures, which can differ from the last successful poll. */
+export function budgetResumeNotice(error: {
+  code?: string;
+  status?: number;
+  body?: unknown;
+}): string | null {
+  if (error.status !== 409 || error.code !== 'task_budget_exceeded') return null;
+  const budget = (error.body as { budget?: Record<string, unknown> } | undefined)?.budget;
+  const figures: string[] = [];
+  if (budget?.tokenLimit != null)
+    figures.push(`${budget.totalTokens ?? 'Unknown'} / ${budget.tokenLimit} tokens`);
+  if (budget?.costLimitUsd != null)
+    figures.push(`$${budget.costUsd ?? 'Unknown'} / $${budget.costLimitUsd} USD`);
+  return `Resume refused: task budget reached${figures.length ? ` (${figures.join('; ')})` : ''}. Raise or clear a limit, then Resume.`;
+}
+
 /** Which badge the task page wears, most specific first: finished, dead, paused, slot wait, status. */
 export function taskBadgeKind(task: TaskToneLike): TaskBadgeKind {
   if (task.status === 'completed' || task.status === 'cancelled') return 'finished';
   if (isTaskDead(task)) return 'dead';
-  if (task.pausedAt) return 'paused';
+  if (task.pausedAt || isBudgetHeld(task)) return 'paused';
   if (task.slotWait) return 'slotWait';
   return 'status';
 }
@@ -47,8 +71,10 @@ export function taskMenuKeys(
   if (task.status === 'created') keys.push('start');
   if (task.status === 'failed' && !taskRepositoryDeleted(task)) keys.push('retry');
   if (open) {
-    if (task.pausedAt == null) keys.push('pause');
-    else if (!task.pauseLocked) keys.push('resume');
+    if (task.pausedAt != null) {
+      if (!task.pauseLocked) keys.push('resume');
+    } else if (isBudgetHeld(task)) keys.push('resume');
+    else keys.push('pause');
   }
   if (taskCanStop(task, opts)) keys.push('stop');
   if (open) keys.push('cancel');

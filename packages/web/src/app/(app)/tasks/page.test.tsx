@@ -90,6 +90,22 @@ const rowText = (view: Renderer, id: string): string => {
 };
 
 describe('tasks list: a task an urgent module deactivation stopped', () => {
+  it('shows a budget-held live task as paused, ignoring a terminal latch', async () => {
+    const view = await mount([
+      task('held', {
+        status: 'running',
+        errorMessage: null,
+        budgetParkedAt: '2026-10-15T09:00:00Z',
+      }),
+      task('finished', {
+        status: 'completed',
+        errorMessage: null,
+        budgetParkedAt: '2026-10-15T09:00:00Z',
+      }),
+    ]);
+    expect(rowText(view, 'held')).toContain('paused');
+    expect(rowText(view, 'finished')).not.toContain('paused');
+  });
   it('says why on its own row, beside the error text, and on no other row', async () => {
     const view = await mount([
       task('stopped', { stop: { reason: 'module_deactivated', moduleId: 'alpha' } }),

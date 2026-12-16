@@ -84,6 +84,7 @@ const net = vi.hoisted(() => ({
   unstubbed: [] as string[],
   patchError: null as string | null,
   actionError: null as string | null,
+  budgetRefusal: false,
   stopResult: { killed: 0, cancelled: 0, stopped: 0 } as {
     killed: number;
     cancelled: number;
@@ -104,6 +105,16 @@ async function fakeFetch(input: unknown, init?: { body?: string; method?: string
   if (path === '/tasks/t1/action') {
     const body = JSON.parse(init?.body ?? '{}') as Record<string, unknown>;
     net.actions.push(body);
+    if (net.budgetRefusal)
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({
+          error: 'arbitrary refusal',
+          code: 'task_budget_exceeded',
+          budget: { totalTokens: 110, tokenLimit: 100, costUsd: '3.5000', costLimitUsd: '3' },
+        }),
+      };
     if (net.actionError)
       return {
         ok: false,
@@ -201,6 +212,7 @@ beforeEach(() => {
   vi.clearAllTimers();
   net.patchError = null;
   net.actionError = null;
+  net.budgetRefusal = false;
   net.routeId = 't1';
   net.heldDetail = null;
   net.submits = [];
@@ -212,8 +224,12 @@ afterAll(() => {
   vi.unstubAllGlobals();
 });
 
-async function mount(task: Record<string, unknown>, steps: unknown[] = []): Promise<Renderer> {
-  net.detail = { task: taskRow(task), steps };
+async function mount(
+  task: Record<string, unknown>,
+  steps: unknown[] = [],
+  budget?: unknown,
+): Promise<Renderer> {
+  net.detail = { task: taskRow(task), steps, budget };
   net.unstubbed = [];
   const view = createRenderer(() => <TaskDetailPage />);
   for (let i = 0; i < 5; i += 1) await view.flush();
@@ -916,4 +932,43 @@ it('T594 C4: hides header and step recovery for a structurally deleted repositor
   expect(buttons(view.tree(), /^retry with ai$/i)).toHaveLength(0);
   expect(buttons(view.tree(), /^resume/i)).toHaveLength(0);
   expect(labels).toContain('Cancel');
+});
+
+describe('task page budget hold', () => {
+  it('shows the structural hold and current refusal figures on Resume', async () => {
+    const view = await mount({ pausedAt: null }, [], {
+      parkedAt: PAUSED_AT,
+      tokenLimit: 100,
+      costLimitUsd: '3',
+      totalTokens: 110,
+      costUsd: '3.5000',
+      tokenBand: 100,
+      costBand: 100,
+    });
+    expect(textOf(view.tree())).toContain('held at its budget');
+    expect(await menuLabels(view)).toContain('Resume');
+    net.budgetRefusal = true;
+    const resume = findAll(
+      view.tree(),
+      (h) => h.props.role === 'menuitem' && textOf(h).trim() === 'Resume',
+    )[0]!;
+    fire.click(resume);
+    await view.flush();
+    expect(textOf(view.tree())).toContain('110 / 100 tokens');
+    expect(textOf(view.tree())).toContain('$3.5000 / $3 USD');
+  });
+  it('shows no hold from stale exceeded copy without a park marker', async () => {
+    const view = await mount({ pausedAt: null, errorMessage: 'held at its budget' }, [], {
+      parkedAt: null,
+      tokenLimit: null,
+      costLimitUsd: null,
+    });
+    expect(await menuLabels(view)).not.toContain('Resume');
+    expect(
+      findAll(
+        view.tree(),
+        (h) => h.props.role === 'status' && textOf(h).includes('held at its budget'),
+      ),
+    ).toHaveLength(0);
+  });
 });

@@ -96,6 +96,7 @@ const savedRows: Record<string, unknown[]> = {};
 let savedFailure = 0;
 let savedDefault: string | null = null;
 const GETS: Record<string, unknown> = {
+  '/user-settings/task-budget': { tokenLimit: 500, costLimitUsd: '2.5000' },
   '/repos': {
     repositories: [
       repo('repo-a', 'Alpha'),
@@ -1571,4 +1572,21 @@ it('invalidates a Workflow preview when a failed reset changes the actual create
   expect(isDisabled(submit(view))).toBe(false);
   expect(page(view)).toContain('Reset diagnosis retained');
   Reflect.deleteProperty(globalThis, 'window');
+});
+
+describe('new task budget overrides', () => {
+  it('prefills defaults and sends both dimensions in the create body', async () => {
+    const view = await mount();
+    chooseType(view, 'repoless');
+    await view.flush();
+    expect(valueOf(controls(view.tree(), /^token limit$/)[0]!)).toBe('500');
+    expect(valueOf(controls(view.tree(), /^cost limit \(USD\)$/i)[0]!)).toBe('2.5000');
+    fire.type(controls(view.tree(), /^title$/)[0]!, 'Budget task');
+    fire.type(controls(view.tree(), /^token limit$/)[0]!, '750');
+    view.draw();
+    fire.type(controls(view.tree(), /^cost limit \(USD\)$/i)[0]!, '');
+    view.draw();
+    await submitForm(view);
+    expect(posted[0]).toMatchObject({ budget: { tokenLimit: 750, costLimitUsd: null } });
+  });
 });

@@ -95,6 +95,7 @@ import {
   type TaskStopRow,
 } from '@/lib/step-banners';
 import {
+  budgetResumeNotice,
   noStepsMessage,
   notStartedBanner,
   pausedByLabel,
@@ -108,6 +109,8 @@ import {
   stopResultNotice,
   sandboxKillNotice,
 } from '@/lib/task-state';
+import { TaskBudgetPanel } from '@/components/task-budget';
+import type { TaskBudget } from '@/lib/api-client';
 import { useGlobalPause } from '@/lib/use-global-pause';
 import {
   defaultRetryTimeoutMinutes,
@@ -635,6 +638,7 @@ interface LinkedTask {
 }
 
 interface TaskDetailResponse {
+  budget?: TaskBudget | null;
   warnings?: import('@/lib/derived-diagnostics').DerivedTaskWarning[];
   testChecks?: ReturnType<typeof import('@haive/shared/stats').summarizeTestChecks>;
   task: Task;
@@ -772,7 +776,7 @@ export default function TaskDetailPage() {
   if (taskReadScope.current.id !== id) taskReadScope.current = { id, applied: 0 };
   const taskReadSequence = useRef(0);
 
-  const [task, setTask] = useState<Task | null>(null);
+  const [task, setTask] = useState<(Task & { budget?: TaskBudget | null }) | null>(null);
   const [costDisplay, setCostDisplay] = useState<CostDisplay>(USD_DISPLAY);
   const [providerBreakdown, setProviderBreakdown] = useState<TaskProviderUsage[]>([]);
   const [derivedWarnings, setDerivedWarnings] = useState<TaskDetailResponse['warnings']>();
@@ -927,7 +931,7 @@ export default function TaskDetailPage() {
       if (!current()) return;
       scope.applied = request;
       setDerivedWarnings(data.warnings);
-      setTask(data.task);
+      setTask({ ...data.task, budget: data.budget ?? null });
       setTestChecks(data.testChecks);
       setSteps(data.steps);
       setDeadSteps(data.dead?.steps ?? []);
@@ -1438,7 +1442,9 @@ export default function TaskDetailPage() {
       }
       await reload();
     } catch (err) {
-      setActionError((err as Error).message ?? 'Action failed');
+      setActionError(
+        budgetResumeNotice(err as ApiError) ?? (err as Error).message ?? 'Action failed',
+      );
     }
   }
 
@@ -2266,6 +2272,14 @@ export default function TaskDetailPage() {
           held. {pausedResumeHint(task)}
         </div>
       )}
+
+      <TaskBudgetPanel
+        key={task.id}
+        taskId={task.id}
+        status={task.status}
+        budget={task.budget}
+        onSaved={() => void reload()}
+      />
 
       {task.prUrl && (
         <PrStatusPanel

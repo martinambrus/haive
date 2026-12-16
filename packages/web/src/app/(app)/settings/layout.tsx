@@ -6,6 +6,7 @@ import { useModules } from '@/lib/use-modules';
 
 const SETTINGS_TABS = [
   { label: 'Account', href: '/settings/account' },
+  { label: 'Task budget', href: '/settings/budget' },
   { label: 'Editor', href: '/settings/ide' },
   { label: 'Git Credentials', href: '/settings/credentials' },
   { label: 'Git Identity', href: '/settings/git-identity' },

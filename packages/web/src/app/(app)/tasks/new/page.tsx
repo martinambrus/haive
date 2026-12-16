@@ -27,6 +27,13 @@ import { taskProposal } from '@/components/plan/plan-chat-turn';
 import { attachmentUnavailableNote } from '@/lib/attachment-availability';
 import { stepCliProviderIds } from '@/lib/step-cli-providers';
 import { TaskIntegrationPicker } from '@/components/task-integration-picker';
+import {
+  TaskBudgetFields,
+  budgetDraft,
+  parseBudgetDraft,
+  type BudgetDraft,
+} from '@/components/task-budget';
+import type { TaskBudgetLimits } from '@/lib/api-client';
 import { HoursMinutesInput } from '@/components/hours-minutes-input';
 import { UploadFailureList } from '@/components/attachments/upload-failure-list';
 import { InlineMarkdown } from '@/components/markdown/inline-markdown';
@@ -247,6 +254,7 @@ export default function NewTaskPage() {
 
   // The draft wins over `?title=`: it is the richer of the two and only exists
   // when something deliberately handed this form a task to create.
+  const [taskBudget, setTaskBudget] = useState<BudgetDraft | null>(null);
   const [title, setTitle] = useState(searchParams.get('title') ?? '');
   const [description, setDescription] = useState('');
   /** Whether the person has edited these themselves. The plan fill below writes
@@ -374,15 +382,17 @@ export default function NewTaskPage() {
     let cancelled = false;
     async function load() {
       try {
-        const [repoRes, providerRes] = await Promise.all([
+        const [repoRes, providerRes, budgetDefaults] = await Promise.all([
           api.get<{ repositories: Repository[] }>('/repos'),
           api.get<{ providers: CliProvider[] }>('/cli-providers').catch(() => ({
             providers: [],
           })),
+          api.get<TaskBudgetLimits>('/user-settings/task-budget'),
         ]);
         if (cancelled) return;
         setRepos(repoRes.repositories);
         setProviders(providerRes.providers);
+        setTaskBudget(budgetDraft(budgetDefaults));
       } catch (err) {
         if (cancelled) return;
         setLoadError((err as Error).message ?? 'Failed to load repositories');
@@ -735,6 +745,10 @@ export default function NewTaskPage() {
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (!taskBudget) {
+      setError('Budget defaults have not loaded. Reload to try again.');
+      return;
+    }
     if (selectedType.disabled) {
       setError(`${selectedType.label} is unavailable: ${selectedType.reason}`);
       return;
@@ -810,6 +824,7 @@ export default function NewTaskPage() {
         parentTaskId,
       });
 
+      body.budget = parseBudgetDraft(taskBudget);
       if (integrationChoices.length > 0) body.integrationChoices = integrationChoices;
       const submittingIntegrationKey = integrationKey;
 
@@ -1236,6 +1251,17 @@ export default function NewTaskPage() {
           </>
         )}
 
+        <Card>
+          <CardHeader>
+            <CardTitle>Task budget (optional)</CardTitle>
+          </CardHeader>
+          {taskBudget ? (
+            <TaskBudgetFields value={taskBudget} onChange={setTaskBudget} />
+          ) : (
+            <InlineMarkdown body="Loading budget defaults…" className="text-sm text-neutral-400" />
+          )}
+        </Card>
+
         {fields.cliPickers && (
           <>
             <div className="flex flex-col gap-1.5">
@@ -1582,6 +1608,7 @@ export default function NewTaskPage() {
             type="submit"
             disabled={
               submitting ||
+              !taskBudget ||
               !integrationAdmitted ||
               selectedType.disabled ||
               (fields.onboardingGate && (!onboardingStatus || statusLoading)) ||
