@@ -166,6 +166,93 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
       await pg`DELETE FROM benchmark_schema_migrations WHERE version = '9999'`;
     }
   });
+  it.each(['unknown-target', 'unit-mismatch', 'duplicate-id', 'calibration-target'])(
+    'raw admission policy CHECK rejects %s without TypeScript validation',
+    async (variant) => {
+      const e = await create();
+      const p = policy([judgeSlot('candidate', 'candidate')]);
+      const slot = p.admission.judgeSlots[0]!;
+      if (variant === 'unknown-target') slot.targetSlotId = 'absent';
+      if (variant === 'unit-mismatch') slot.unitId = 'other';
+      if (variant === 'duplicate-id') p.admission.judgeSlots.push({ ...slot });
+      if (variant === 'calibration-target') {
+        slot.kind = 'calibration';
+        slot.controlId = 'ideal';
+      }
+      await expect(pg`INSERT INTO benchmark_experiments
+        SELECT (jsonb_populate_record(NULL::benchmark_experiments, to_jsonb(e) ||
+          ${pg.json({ id: randomUUID(), policy: p })})).*
+        FROM benchmark_experiments e WHERE id = ${e.id}`).rejects.toMatchObject({
+        code: '23514',
+        constraint_name: 'benchmark_admission_policy_check',
+      });
+    },
+  );
+  it('raw judge insert rejects undeclared slots in its own PB003 guard', async () => {
+    const e = await create();
+    const o = await reserve(e.id);
+    await expect(rawClone(o.id, { slot_id: 'undeclared' })).rejects.toMatchObject({
+      code: 'PB003',
+      where: expect.stringContaining('function benchmark_judge_insert()'),
+    });
+  });
+  it('raw judge insert rejects closed experiments in its own PB005 guard', async () => {
+    const e = await create();
+    const o = await reserve(e.id);
+    await store.finishExperiment(e.id, 'cancelled');
+    await expect(rawClone(o.id)).rejects.toMatchObject({
+      code: 'PB005',
+      where: expect.stringContaining('function benchmark_judge_insert()'),
+    });
+  });
+  it('raw judge dispatch rejects closed experiments in its PB005 transition guard', async () => {
+    const e = await create();
+    const o = await reserve(e.id);
+    await store.finishExperiment(e.id, 'cancelled');
+    await expect(pg`UPDATE benchmark_judge_observations SET dispatched_at = clock_timestamp()
+      WHERE id = ${o.id}`).rejects.toMatchObject({
+      code: 'PB005',
+      where: expect.stringContaining('function benchmark_judge_transition()'),
+    });
+  });
+  it.each(['undeclared-policy', 'closed-experiment'])(
+    'raw reservation rejects %s in its own admission guard',
+    async (variant) => {
+      const p = policy();
+      const { admission: _admission, ...legacy } = p;
+      const e = await store.createExperiment({
+        packId: pack.manifest.packId,
+        inputHash: pack.manifest.inputHash,
+        keyHash: pack.manifest.keyHash,
+        cohort: {},
+        policy: variant === 'undeclared-policy' ? legacy : p,
+      });
+      const r = await store.reserveRun(e.id, 'contestant-1');
+      if (variant === 'closed-experiment') await store.finishExperiment(e.id, 'cancelled');
+      await expect(pg`INSERT INTO benchmark_call_reservations
+        (id,experiment_id,family,run_id,reserved_tokens,reserved_usd)
+        VALUES (${r.id},${e.id},'contestant',${r.id},100,1)`).rejects.toMatchObject({
+        code: variant === 'undeclared-policy' ? 'PB003' : 'PB005',
+        where: expect.stringContaining('function benchmark_reservation_admit()'),
+      });
+    },
+  );
+  it.each(['judge', 'run'])(
+    'raw experiment completion refuses an unfinished %s slot',
+    async (unfinished) => {
+      const e = await create();
+      const run = await store.reserveRun(e.id, 'contestant-1');
+      const o = await reserve(e.id);
+      if (unfinished === 'judge') await store.finalizeRun(run.id, contestantResult);
+      else await judge().finalizeObservation(o.id, judgeResult('cancelled'));
+      await expect(pg`UPDATE benchmark_experiments SET status = 'completed',
+        ended_at = clock_timestamp() WHERE id = ${e.id}`).rejects.toMatchObject({
+        code: 'P0001',
+        message: 'unfinished benchmark slots',
+        where: expect.stringContaining('function benchmark_experiment_transition()'),
+      });
+    },
+  );
   it('admits one declared slot once and claims the pre-send CAS once under concurrency', async () => {
     const e = await create();
     const admissions = await Promise.allSettled([reserve(e.id), reserve(e.id)]);
