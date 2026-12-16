@@ -85,7 +85,7 @@ container uses the pinned image ID, no network, a read-only candidate mount, a
 read-only root, uid/gid 65534, no capabilities, no-new-privileges and bounded
 memory/CPU/PIDs and deadlines. Hidden files get a separate read-only mount only
 for grading invocations. Each invocation has a random name and `--rm`; cleanup
-uses only its own cidfile identity and verifies absence before scratch deletion. Each candidate is linted, including entry files.
+uses its own cidfile identity for removal and requires a successful empty Docker listing before scratch deletion (by owned ID, or the exact unique name if no cidfile remains). If Docker cannot answer, scratch is retained and its path is reported. Each candidate is linted, including entry files.
 
 Vitest checks structure and declared expectations only; the manual `php-controls.mjs`
 command above establishes PHP red/green behavior. Last recorded run: 18/18 suite

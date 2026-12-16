@@ -7,7 +7,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { selectContestantBundle } from '../../dist/contestant-bundle.js';
-import { phpControlArgs } from '../../dist/control-container.js';
+import {
+  phpContainerAbsent,
+  phpContainerListingArgs,
+  phpControlArgs,
+} from '../../dist/control-container.js';
 import { readPackDirectory, sha256, canonicalJson } from '../../dist/pack-codec.js';
 import { validateControlInputs, validateControlTree } from '../../dist/control-inputs.js';
 import { ensureDirNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
@@ -79,7 +83,10 @@ async function phpRun(caseId, command, grading = false) {
     try {
       id = (await readFile(cidFile, 'utf8')).trim();
     } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
+      if (error.code !== 'ENOENT') {
+        cleanupVerified = false;
+        throw error;
+      }
     }
     if (id) {
       if (!/^[0-9a-f]{64}$/.test(id)) {
@@ -87,14 +94,14 @@ async function phpRun(caseId, command, grading = false) {
         throw new Error('Invalid owned container ID; scratch retained');
       }
       spawnSync('docker', ['rm', '-f', id], { stdio: 'ignore', timeout: 15000 });
-      const check = spawnSync('docker', ['container', 'inspect', id], {
-        stdio: 'ignore',
-        timeout: 10000,
-      });
-      if (check.status !== 1) {
-        cleanupVerified = false;
-        throw new Error('PHP control container removal unverified; scratch retained');
-      }
+    }
+    const check = spawnSync('docker', phpContainerListingArgs(name, id), {
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    if (!phpContainerAbsent(check)) {
+      cleanupVerified = false;
+      throw new Error('PHP control container removal unverified; scratch retained');
     }
   }
 }
@@ -240,6 +247,7 @@ try {
   };
 } finally {
   if (cleanupVerified) await rm(scratch, { recursive: true, force: true });
+  else process.stderr.write(`PHP control scratch retained: ${scratch}\n`);
 }
 
 if (output) {

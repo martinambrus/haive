@@ -1,3 +1,28 @@
+/** A missing cidfile still requires an affirmative check of this run's unique name. */
+export function phpContainerListingArgs(name: string, id?: string): string[] {
+  if (!/^sb-s4-php-[a-z0-9-]+$/.test(name) || (id && !/^[0-9a-f]{64}$/.test(id)))
+    throw new Error('Invalid owned container identity');
+  return [
+    'ps',
+    '-a',
+    '--filter',
+    id ? `id=${id}` : `name=^/${name}$`,
+    '--no-trunc',
+    '--format',
+    '{{.ID}}',
+  ];
+}
+
+/** Only a successful, empty Docker listing proves absence; failures are unknown. */
+export function phpContainerAbsent(result: {
+  status: number | null;
+  stdout: string;
+  error?: unknown;
+  signal?: string | null;
+}): boolean {
+  return result.status === 0 && !result.error && !result.signal && result.stdout.trim() === '';
+}
+
 /** Docker argv for offline authored controls. Host paths are owned scratch paths. */
 export function phpControlArgs(options: {
   name: string;
