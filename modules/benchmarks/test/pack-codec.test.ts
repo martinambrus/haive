@@ -11,7 +11,7 @@ import {
   readPackDirectory,
   PACK_LIMITS,
 } from '../src/pack-codec.js';
-import { fixture, hash, secret } from '../../../packages/worker/test/support/benchmark-fixture.js';
+import { fixture, hash, secret } from './fixture.js';
 
 const pack = () => {
   const f = fixture();
