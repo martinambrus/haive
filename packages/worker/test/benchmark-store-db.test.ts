@@ -157,8 +157,9 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
     expect((await pg`SELECT * FROM benchmark_experiments`).length).toBe(0);
     experimentId = (await store.createExperiment(base)).id;
   });
-  it('accepts 4096 policy slots and reports the schema cap at 4097', async () => {
-    const slots = Array.from({ length: 4096 }, (_, runIndex) => ({
+  it('accepts 3 policy slots and reports the injected cap at 4', async () => {
+    const limitedStore = new BenchmarkStore(pg, { maxSlots: 3 });
+    const slots = Array.from({ length: 3 }, (_, runIndex) => ({
       id: `boundary-${runIndex}`,
       cellId: 'cell',
       phase: 'pilot',
@@ -169,11 +170,11 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
       inputHash: pack.manifest.inputHash,
       keyHash: pack.manifest.keyHash,
       cohort: {},
-      policy: { ...policy, slots, limits: { ...policy.limits, maxCalls: 4096 } },
+      policy: { ...policy, slots, limits: { ...policy.limits, maxCalls: 3 } },
     };
-    expect((await store.createExperiment(input)).policy.slots).toHaveLength(4096);
+    expect((await limitedStore.createExperiment(input)).policy.slots).toHaveLength(3);
     await expect(
-      store.createExperiment({
+      limitedStore.createExperiment({
         ...input,
         policy: {
           ...input.policy,
@@ -183,15 +184,15 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
     ).rejects.toMatchObject({
       name: 'ZodError',
       issues: expect.arrayContaining([
-        expect.objectContaining({ code: 'too_big', maximum: 4096, path: ['policy', 'slots'] }),
+        expect.objectContaining({ code: 'too_big', maximum: 3, path: ['policy', 'slots'] }),
       ]),
     });
     await expect(
-      store.createExperiment({
+      limitedStore.createExperiment({
         ...input,
         policy: {
           ...input.policy,
-          limits: { ...input.policy.limits, maxCalls: 4097 },
+          limits: { ...input.policy.limits, maxCalls: 4 },
         },
       }),
     ).rejects.toMatchObject({
@@ -199,13 +200,13 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
       issues: expect.arrayContaining([
         expect.objectContaining({
           code: 'too_big',
-          maximum: 4096,
+          maximum: 3,
           path: ['policy', 'limits', 'maxCalls'],
         }),
       ]),
     });
     await expect(
-      store.createExperiment({
+      limitedStore.createExperiment({
         ...input,
         policy: {
           ...input.policy,
@@ -219,7 +220,7 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
       }),
     ).rejects.toThrow(/JSON entry limit/);
     await expect(
-      store.createExperiment({ ...input, cohort: { values: Array(257).fill(0) } }),
+      limitedStore.createExperiment({ ...input, cohort: { values: Array(257).fill(0) } }),
     ).rejects.toThrow(/JSON entry limit/);
   });
   it('atomically reserves only declared slots once, including concurrent claims', async () => {

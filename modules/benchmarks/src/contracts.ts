@@ -142,42 +142,48 @@ export const snapshotSchema = z.strictObject({
   cliVersion: z.string().max(128).nullable(),
   imageIdentity: z.string().max(256).nullable(),
 });
-export const experimentPolicySchema = z
-  .strictObject({
-    cells: z
-      .array(z.strictObject({ id: idSchema, snapshot: snapshotSchema }))
-      .min(1)
-      .max(256),
-    slots: z
-      .array(
-        z.strictObject({
-          id: idSchema,
-          cellId: idSchema,
-          phase: idSchema,
-          runIndex: z.number().int().nonnegative().max(PG_INT4_MAX),
-        }),
+export const EXPERIMENT_SLOT_LIMIT = 4096;
+export function createExperimentPolicySchema(maxSlots = EXPERIMENT_SLOT_LIMIT) {
+  if (!Number.isSafeInteger(maxSlots) || maxSlots < 1 || maxSlots > EXPERIMENT_SLOT_LIMIT)
+    throw new Error('Invalid experiment slot limit');
+  return z
+    .strictObject({
+      cells: z
+        .array(z.strictObject({ id: idSchema, snapshot: snapshotSchema }))
+        .min(1)
+        .max(256),
+      slots: z
+        .array(
+          z.strictObject({
+            id: idSchema,
+            cellId: idSchema,
+            phase: idSchema,
+            runIndex: z.number().int().nonnegative().max(PG_INT4_MAX),
+          }),
+        )
+        .min(1)
+        .max(maxSlots),
+      limits: z.strictObject({
+        maxCalls: z.number().int().positive().max(maxSlots),
+        wallMs: z.number().int().positive().safe(),
+      }),
+      graderVersion: idSchema,
+    })
+    .superRefine((p, ctx) => {
+      const cells = new Set(p.cells.map((c) => c.id));
+      if (
+        cells.size !== p.cells.length ||
+        new Set(p.slots.map((s) => s.id)).size !== p.slots.length ||
+        p.slots.some((s) => !cells.has(s.cellId)) ||
+        p.slots.length > p.limits.maxCalls
       )
-      .min(1)
-      .max(4096),
-    limits: z.strictObject({
-      maxCalls: z.number().int().positive().max(4096),
-      wallMs: z.number().int().positive().safe(),
-    }),
-    graderVersion: idSchema,
-  })
-  .superRefine((p, ctx) => {
-    const cells = new Set(p.cells.map((c) => c.id));
-    if (
-      cells.size !== p.cells.length ||
-      new Set(p.slots.map((s) => s.id)).size !== p.slots.length ||
-      p.slots.some((s) => !cells.has(s.cellId)) ||
-      p.slots.length > p.limits.maxCalls
-    )
-      ctx.addIssue({
-        code: 'custom',
-        message: 'Invalid or duplicate experiment cells/slots/budget',
-      });
-  });
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Invalid or duplicate experiment cells/slots/budget',
+        });
+    });
+}
+export const experimentPolicySchema = createExperimentPolicySchema();
 export const experimentInputSchema = z.strictObject({
   packId: idSchema,
   inputHash: hashSchema,

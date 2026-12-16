@@ -8,11 +8,15 @@ import {
   runResultSchema,
   snapshotSchema,
 } from '../src/contracts.js';
+import * as contracts from '../src/contracts.js';
 import manifest from '../src/manifest.js';
 import { moduleManifestSchema } from '@haive/shared/modularity';
 import { hash } from './fixture.js';
 
 describe('public DTO contracts', () => {
+  it('pins the production experiment slot cap without allocating slots', () => {
+    expect(contracts.EXPERIMENT_SLOT_LIMIT).toBe(4096);
+  });
   it('declares an admin-only module without browser parts', () => {
     expect(moduleManifestSchema.parse(manifest)).toMatchObject({
       id: 'benchmarks',

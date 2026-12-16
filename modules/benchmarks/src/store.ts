@@ -7,6 +7,8 @@ import {
   PG_INT4_MAX,
   idSchema,
   experimentInputSchema,
+  createExperimentPolicySchema,
+  EXPERIMENT_SLOT_LIMIT,
   gradeInputSchema,
   runResultSchema,
   type Page,
@@ -166,7 +168,17 @@ const runColumns =
 /** Server-only writer contract. Callers must check module active/ready before starting work.
  * Artifacts must already have been published under the supplied opaque reference. */
 export class BenchmarkStore {
-  constructor(private readonly sql: postgres.Sql) {}
+  private readonly maxSlots: number;
+  private readonly experimentSchema: typeof experimentInputSchema;
+  constructor(
+    private readonly sql: postgres.Sql,
+    options: { maxSlots?: number } = {},
+  ) {
+    this.maxSlots = options.maxSlots ?? EXPERIMENT_SLOT_LIMIT;
+    this.experimentSchema = experimentInputSchema.extend({
+      policy: createExperimentPolicySchema(this.maxSlots),
+    });
+  }
   async insertPack(pack: Pack, artifactRef: string): Promise<void> {
     const valid = validatePack(pack);
     const m = valid.manifest;
@@ -176,12 +188,12 @@ export class BenchmarkStore {
       VALUES (${m.packId}, ${m.inputHash}, ${m.keyHash}, ${m.schemaVersion}, ${this.sql.json(JSON.parse(json(m)))}::jsonb, ${m.provenance}, ${artifactRef})`;
   }
   async createExperiment(value: unknown): Promise<ExperimentRow> {
-    const input = experimentInputSchema.parse(value);
-    assertSafeData(value, { '/policy/slots': 4096 });
+    const input = this.experimentSchema.parse(value);
+    assertSafeData(value, { '/policy/slots': this.maxSlots });
     const cohort = json(input.cohort);
     const rows = await this
       .sql`INSERT INTO benchmark_experiments (id, pack_id, input_hash, key_hash, cohort, cohort_hash, policy)
-      VALUES (${randomUUID()}, ${input.packId}, ${input.inputHash}, ${input.keyHash}, ${this.sql.json(JSON.parse(cohort))}::jsonb, ${sha256(cohort)}, ${this.sql.json(JSON.parse(json(input.policy, { '/slots': 4096 })))}::jsonb) RETURNING *`;
+      VALUES (${randomUUID()}, ${input.packId}, ${input.inputHash}, ${input.keyHash}, ${this.sql.json(JSON.parse(cohort))}::jsonb, ${sha256(cohort)}, ${this.sql.json(JSON.parse(json(input.policy, { '/slots': this.maxSlots })))}::jsonb) RETURNING *`;
     return mapped<ExperimentRow>(rows)[0]!;
   }
   async reserveRun(experimentId: string, slotId: string): Promise<RunRow> {
