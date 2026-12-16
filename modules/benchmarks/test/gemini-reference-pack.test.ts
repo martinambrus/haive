@@ -38,7 +38,7 @@ const PUBLIC_PROFILE: PackProfile = {
   ],
   falseCauseDiscrimination: /false-premise/,
   documentationMarker: 'extractFencedCommands',
-  causeEvidence: true,
+  causeEvidence: false,
   negativeMode: 'file-unchanged',
 };
 
