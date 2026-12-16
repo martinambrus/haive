@@ -1369,15 +1369,14 @@ Found by the ECC P1.1 reviews (PR #1456). All in `packages/worker/src/step-engin
 - `secret-sweeper` in `CREDENTIAL_REVIEWERS` is never an 08c reviewer id, so that branch is dead in 08c. PRE-EXISTING, harmless.
 - Refuter prompt size is bounded only by reviewer output (no `.max()` on the finding arrays, ~:145-208); a snippet shared by N findings now lists N claims. Low.
 
-### T847 · FNF[ECC-P1B]: test-quality lens leftovers (+5)
+### T847 · FNF[ECC-P1B]: test-quality lens leftovers (+4)
 
-Found by the ECC P1.2 reviews (test-quality lens, enterprise only; merged as #1457, 56394df8e). The original severity-conflict item was fixed in #1457 after the Greptile P2; its successor is the last item.
+Found by the ECC P1.2 reviews (test-quality lens, enterprise only; merged as #1457, 56394df8e). The original severity-conflict item was fixed in #1457 after the Greptile P2; its successor (the persona's positional "closing severity note" reference) was fixed in #1459 (f50c2b56a), which made the reference non-positional.
 
 - The CLI picker shows every 08c seat at every QA level, so a standard task lists a Test Quality Reviewer (and Performance, Simplicity) that never runs (`packages/api/src/routes/tasks/_helpers.ts` ~:489 `enrichStepsWithCliPreferences`, ~:1400 `buildUpcomingCliSteps`). PRE-EXISTING mechanism. Fix: level-aware seat filtering.
 - Onboarding discovery presets omit the simplicity and test-quality lenses (`06_5-agent-discovery.ts` ~:149). PRE-EXISTING. Fix: derive the presets from the lens registry.
 - `BEHAVIOUR_FIX_LINES` (`_fix-loop.ts` ~:735) tells the fixer to change a test expectation only where the spec proves it wrong; a "cannot fail" or "no-throw-only" finding needs exactly that. Unverified hesitation. Fix: a line allowing a test to be strengthened when a review finding asks for it.
 - `tamperReviewNotice` uses `Object.hasOwn(TAMPER_CLASSES, f.class)` (`_check-tamper.ts` ~:492), which coerces a non-string class; a corrupted stored flag `['coverage']` prints `coverage` instead of `unknown`. Display only. Fix: `typeof f.class === 'string' &&`.
-- The persona's "high" carve-out now names itself as the one exception to the closing severity note (#1457 fix 14764bfc9), but that reference is positional: it stays true only while `SEVERITY_GUIDANCE` is the last line `buildLensPrompt` emits (`08c-code-review.ts` ~:1025-1043), and no test pins the order. PRE-EXISTING ordering, low. Fix: a test asserting `SEVERITY_GUIDANCE` closes every lens prompt.
 
 ### T848 · FNF[ECC-P1C]: pre-report gate leftovers (+3)
 
@@ -1465,13 +1464,15 @@ status: open · kind: fnf · found: VL-P2 codex-1 and review 1 2026-12-13 · pri
 9. No control for `recordGate3Tree` when `readTree` fails or a cancel lands during the read (only the write failure is tested). Test gap.
 10. `worker/src/step-engine/steps/workflow/_verification-stamps.ts:33-40` `CHECKS` hand-duplicates the six wrapped check ids that `stampVerificationStep` already knows (`definition.metadata.id`, ~:239); a seventh wrapped check would have its stamps dropped silently by `parse` (~:133, returns null without a warning). REGRESSION (low, maintenance). Fix: derive the set from the wrapped definitions or warn on an unknown wrapped id; the step-role ratchet pins (`packages/shared/test/step-role-reader-pins.json`) change in the same commit. Found: #1434 CI-fix review.
 
-### T815 · Flaky tests: egress guard timing reads the wall clock (+1)
+### T815 · Flaky tests: egress guard timing reads the wall clock (+2)
 
 status: open · kind: test · found: CTC-1 fix-2 full shared suite 2026-12-13 · priority: P4
 
 `packages/shared/test/egress-guard.test.ts:1310` ("is cancelled once when the deadline falls, and the call fails as request-timeout") measured `elapsed = Date.now() - startedAt` as -265 ms and failed `toBeGreaterThanOrEqual(250)`: the wall clock stepped back (a WSL clock correction). It passed on origin/main and on an isolated rerun. The file has 10 `Date.now() - ` measurements. Fix: measure elapsed with `performance.now()` (monotonic) across the file.
 
 2. `packages/worker/test/cancel-sandbox-fence.test.ts:443` (gated, `CANCEL_FENCE_TEST_URL`): failed once in CTC-1 fix-3's green run (202/1/0) with the two fix-test records in reverse order (`records[0]` held the later pass's patch); the rerun passed 203/0/0. `loadFixTestRecords` (`_fix-test-store.ts`) orders by a value two quick inserts can tie on. PRE-EXISTING, unverified cause. Fix direction: order by a strict sequence (or the insert order the store already records) and assert on that, not on wall-clock ties.
+
+3. Worker real-git tests timed out on CI once (PR #1459, run 49726495673, "Unit tests (worker 2/2)"): `00a-sync-base.test.ts` "a task found working there on the round after a rewritten file halts it and puts the first round back (resolving)" and `12-worktree-cleanup.test.ts` "a claim lost during fetch leaves shared refs and FETCH_HEAD untouched" each hit the 20 s per-test timeout, and the next test in that file, "(d) origin not advanced → pushes directly, no base-sync round", then failed `expected [ 1, +0 ] to deeply equal [ +0 ]`, which suggests state left behind by the timed-out test. The PR touched neither file (prompt text only); both files passed 232/232 locally at the same head and the failed-job rerun passed. Fix direction: make a timed-out real-git test clean up its repository and claims (or give these tests their own fixture per test) so one slow git call cannot fail its neighbour; then size their timeout from measured runner latency.
 
 ### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+10)
 
