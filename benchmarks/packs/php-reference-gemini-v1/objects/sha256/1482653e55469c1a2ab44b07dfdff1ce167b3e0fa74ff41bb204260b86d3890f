@@ -1,0 +1,46 @@
+{
+  "name": "civic/water-ledger",
+  "description": "Municipal water meter reading and tiered billing ledger",
+  "type": "project",
+  "license": "MIT",
+  "require": {
+    "php": ">=8.3,<8.4",
+    "ext-pdo": "*",
+    "ext-pdo_sqlite": "*",
+    "psr/clock": "^1.0",
+    "psr/log": "^3.0"
+  },
+  "require-dev": {
+    "phpunit/phpunit": "^10.5"
+  },
+  "autoload": {
+    "psr-4": {
+      "WaterLedger\\": "src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "WaterLedger\\Tests\\": "tests/"
+    }
+  },
+  "config": {
+    "platform": {
+      "php": "8.3.36"
+    },
+    "sort-packages": true,
+    "optimize-autoloader": false,
+    "bin-compat": "full",
+    "allow-plugins": false
+  },
+  "extra": {
+    "water-ledger": {
+      "settings": {
+        "db_path": "data/municipal-meters.sqlite",
+        "tier1_limit_m3": 12,
+        "tier1_rate_cents": 225,
+        "tier2_rate_cents": 365,
+        "service_fee_cents": 700
+      }
+    }
+  }
+}

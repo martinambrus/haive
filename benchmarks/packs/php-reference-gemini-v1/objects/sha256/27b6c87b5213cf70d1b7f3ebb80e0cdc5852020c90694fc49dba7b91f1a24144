@@ -1,0 +1,21 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Domain;
+
+final readonly class Account
+{
+    public function __construct(
+        public int $id,
+        public string $accountCode,
+        public int $dialDigits,
+        public string $createdAt,
+    ) {
+    }
+
+    public function dialModulus(): int
+    {
+        return 10 ** $this->dialDigits;
+    }
+}

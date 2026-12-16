@@ -1,0 +1,16 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Domain;
+
+final readonly class TariffSchedule
+{
+    public function __construct(
+        public int $tier1LimitM3,
+        public int $tier1RateCents,
+        public int $tier2RateCents,
+        public int $serviceFeeCents,
+    ) {
+    }
+}

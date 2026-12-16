@@ -1,0 +1,114 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Service;
+
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
+use RuntimeException;
+use WaterLedger\Domain\BillingPeriod;
+use WaterLedger\Domain\BillingStatement;
+use WaterLedger\Domain\ConsumptionDelta;
+use WaterLedger\Domain\MeterReading;
+use WaterLedger\Domain\TariffCalculator;
+use WaterLedger\Domain\TariffSchedule;
+use WaterLedger\Reporting\UsageCache;
+use WaterLedger\Storage\AccountRepository;
+use WaterLedger\Storage\MeterReadingRepository;
+use WaterLedger\Storage\SqliteGateway;
+use WaterLedger\Storage\StatementRepository;
+
+final class LedgerService
+{
+    public function __construct(
+        private readonly SqliteGateway $gateway,
+        private readonly AccountRepository $accounts,
+        private readonly MeterReadingRepository $readings,
+        private readonly StatementRepository $statements,
+        private readonly UsageCache $usageCache,
+        private readonly TariffCalculator $calculator,
+        private readonly TariffSchedule $tariff,
+        private readonly LoggerInterface $logger = new NullLogger(),
+    ) {
+    }
+
+    public function recordReading(
+        string $accountCode,
+        int $meterValue,
+        ?string $recordedAt = null,
+        int $dialDigits = 4,
+    ): MeterReading {
+        return $this->gateway->write(function () use ($accountCode, $meterValue, $recordedAt, $dialDigits): MeterReading {
+            $account = $this->accounts->findOrCreate($accountCode, $dialDigits);
+            $previous = $this->readings->findLatest($account->id);
+            $deltaM3 = $previous === null
+                ? $meterValue
+                : ConsumptionDelta::computeDelta($previous->meterValue, $meterValue, $account->dialModulus());
+
+            $reading = $this->readings->record($account->id, $meterValue, $deltaM3, $recordedAt);
+            $this->usageCache->warm($account->id, $reading->id, $deltaM3, $reading->recordedAt);
+            $this->logger->info('Recorded water meter reading.', [
+                'account_code' => $accountCode,
+                'delta_m3' => $deltaM3,
+            ]);
+
+            return $reading;
+        });
+    }
+
+    public function issueStatement(string $accountCode, string $periodMonth): BillingStatement
+    {
+        $account = $this->accounts->findByCode($accountCode);
+        if ($account === null) {
+            throw new RuntimeException('Unknown account: ' . $accountCode);
+        }
+
+        $period = BillingPeriod::forMonth($periodMonth);
+        $readings = $this->readings->findBetween($account->id, $period->startIso, $period->endIso);
+        $volumeM3 = 0;
+        foreach ($readings as $reading) {
+            $volumeM3 += $reading->deltaM3;
+        }
+
+        $chargeCents = $this->calculator->calculateCharge($volumeM3, $this->tariff);
+        $totalCents = $this->calculator->calculateTotal($volumeM3, $this->tariff);
+
+        return $this->statements->save(
+            $account->id,
+            $period->month,
+            $volumeM3,
+            $chargeCents,
+            $this->tariff->serviceFeeCents,
+            $totalCents,
+        );
+    }
+
+    /** @return array<string, mixed> */
+    public function accountLedger(string $accountCode): array
+    {
+        $account = $this->accounts->findByCode($accountCode);
+        if ($account === null) {
+            throw new RuntimeException('Unknown account: ' . $accountCode);
+        }
+
+        $statements = $this->statements->findForAccount($account->id);
+
+        return [
+            'account_code' => $account->accountCode,
+            'audited_volume_m3' => $this->usageCache->totalForAccount($account->id),
+            'audit_entries' => $this->usageCache->entriesForAccount($account->id),
+            'statements' => array_map(
+                static fn (BillingStatement $s): array => [
+                    'id' => $s->id,
+                    'period_month' => $s->periodMonth,
+                    'volume_m3' => $s->volumeM3,
+                    'charge_cents' => $s->chargeCents,
+                    'service_fee_cents' => $s->serviceFeeCents,
+                    'total_cents' => $s->totalCents,
+                ],
+                $statements
+            ),
+        ];
+    }
+}

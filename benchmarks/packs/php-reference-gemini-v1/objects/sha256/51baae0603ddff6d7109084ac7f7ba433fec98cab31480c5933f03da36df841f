@@ -1,0 +1,5 @@
+# CLI Architecture Notes
+
+Earlier drafts structured subcommands around `WaterLedger\Cli\MeterCommand`
+with `record`, `bill`, `ledger`, and `config` handlers. Keep CLI output
+deterministic JSON so downstream batch jobs can parse statement totals.
