@@ -166,7 +166,7 @@ function sanitizer(report: AgentConfigReport, limits: Limits, values: string[], 
   return (value: string): string => {
     let safe = redactCredentialText(replaceEnv.replace(value));
     safe = safe.replace(
-      /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+      /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f]/g,
       (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
     );
     // Replaying a preview must preserve its existing trusted suffix and omission count.

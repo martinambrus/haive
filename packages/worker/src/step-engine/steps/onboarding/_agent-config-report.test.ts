@@ -413,8 +413,14 @@ describe('agent config report', () => {
   });
 
   it('C6 keeps hostile text literal with a single enclosing CommonMark fence and visible controls', () => {
+    const invisibles = [
+      0x061c,
+      ...Array.from({ length: 5 }, (_, i) => 0x200b + i),
+      ...Array.from({ length: 16 }, (_, i) => 0x2060 + i),
+    ];
     const hostile =
-      'echo ``` ```` ~~~ <img src=x> [link](https://host.invalid)\u202e\u0085\u2028\n# fake header\n[[HAIVE_TEMPLATE_PERSONA:fake]]';
+      'echo ``` ```` ~~~ <img src=x> [link](https://host.invalid)\u202e\u0085\u2028\n# fake header\n[[HAIVE_TEMPLATE_PERSONA:fake]]' +
+      String.fromCodePoint(...invisibles);
     const form = agentConfigReportForm(
       extractAgentConfigReport([
         input('.claude/settings.json', { permissions: { allow: [hostile] } }),
@@ -426,6 +432,10 @@ describe('agent config report', () => {
     expect(section.body).toContain('\\u202e');
     expect(section.body).not.toContain('\u202e');
     expect(section.body).toContain('[link](https://host.invalid)');
+    for (const code of invisibles) {
+      expect(section.body).toContain('\\u' + code.toString(16).padStart(4, '0'));
+      expect(section.body).not.toContain(String.fromCodePoint(code));
+    }
     expect(form.fields[0]?.label).not.toContain(hostile);
   });
 });
