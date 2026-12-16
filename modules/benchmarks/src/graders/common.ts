@@ -407,6 +407,8 @@ export type ResultOptions = {
   excerpts?: Record<string, string | SourceField[]>;
   answer?: unknown;
   credits?: Record<string, number>;
+  precision?: Grade['precision'];
+  neutralExtras?: number[];
   unmatchedClaims?: string[];
   touchedTests?: string[];
   multiplier?: number;
@@ -468,12 +470,13 @@ export function result(
     score: 0,
     checks: checks.slice(0, used.maxChecks),
     trapRecall: 0,
-    precision: { value: null, provisional: true },
+    precision: extra.precision ?? { value: null, provisional: true },
     unmatchedClaims: (extra.unmatchedClaims ?? [])
       .slice(0, used.maxUnmatchedClaims)
       .map((s) => s.slice(0, used.maxClaimChars)),
     touchedTests: (extra.touchedTests ?? []).slice(0, used.maxTouchedTests),
     coverage: {
+      neutralExtras: extra.neutralExtras ?? [],
       keyHash: key.keyHash,
       previousKeyHash: key.previousKeyHash,
       rubricVersion: key.version,

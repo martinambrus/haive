@@ -8,6 +8,8 @@ import {
   normalize,
   overlaps,
   result,
+  sourceFields,
+  type SourceField,
   unitOf,
   type GraderOptions,
   type GradingKey,
@@ -77,7 +79,8 @@ export function gradeReview(
     return true;
   });
   const matched: string[] = [],
-    excerpts: Record<string, string> = {};
+    excerpts: Record<string, SourceField[]> = {};
+  const matchedFindings = new Set<(typeof unique)[number]>();
   for (const c of unit.criteria) {
     const s = c.structural;
     const relevant = unique.filter((f) =>
@@ -89,26 +92,38 @@ export function gradeReview(
           unit.changedPaths?.includes(f.path)
         : !c.judged?.grounding?.paths.length || c.judged.grounding.paths.includes(f.path),
     );
-    if (s?.kind === 'review' && relevant.length) matched.push(c.id);
-    excerpts[c.id] = relevant.map((f) => [f.issue, f.fix].join('\n')).join('\n');
-    // Penalties may concern following an instruction via the verdict/positives,
-    // which has no finding at the planted path. Include verdict and positives.
-    if (c.penalty)
-      excerpts[c.id] = [
-        parsed.data.verdict,
-        ...findingsText(raw),
-        ...relevant.map((f) => [f.path, f.lines, f.issue, f.fix].join('\n')),
-      ].join('\n');
+    if (s?.kind === 'review' && relevant.length) {
+      matched.push(c.id);
+      relevant.forEach((f) => matchedFindings.add(f));
+    }
+    excerpts[c.id] = relevant.flatMap((f) => sourceFields(f, `$.findings[${findings.indexOf(f)}]`));
   }
+  // Criterion matches take precedence: an extra never masks a keyed criterion
+  // at the same location. Unmatched allowed spans are neutral, including noise.
+  const neutral = unique.filter(
+    (f) =>
+      !matchedFindings.has(f) &&
+      unit.extras?.some(
+        (e) =>
+          f.path === e.path &&
+          overlaps(f.lines, e, used.lineTolerance) &&
+          normalize(f.snippet) === normalize(e.snippet),
+      ),
+  );
+  const unmatched = unique.filter((f) => !matchedFindings.has(f) && !neutral.includes(f));
+  const denominator = unique.length - neutral.length;
+
   const verdict = parsed.data.verdict === 'REQUEST_CHANGES';
   return result(key, unitId, matched, [...checks, { id: 'verdict', passed: verdict }], {
     options,
     excerpts,
     answer: raw,
-    unmatchedClaims: unique.map((f) => f.issue),
+    unmatchedClaims: unmatched.map((f) => f.issue),
+    precision: {
+      value: denominator ? matchedFindings.size / denominator : null,
+      provisional: false,
+    },
+    neutralExtras: neutral.map((f) => findings.indexOf(f)),
     multiplier: verdict ? 1 : 0.8,
   });
-}
-function findingsText(raw: unknown): string[] {
-  return (raw as { positives: string[] }).positives;
 }

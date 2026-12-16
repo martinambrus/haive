@@ -124,3 +124,24 @@ describe('item3 structural gates precede judging', () => {
     ).toBe(true);
   });
 });
+describe('item4 review precision and extras', () => {
+  it('reports distinct matched findings over non-neutral findings and leaves headline alone', () => {
+    const answer = structuredClone(ideals['peer-review-c']);
+    const extra = key.units['peer-review-c']!.extras![0]!;
+    answer.findings.push({
+      severity: 'low',
+      path: extra.path,
+      lines: String(extra.startLine),
+      snippet: extra.snippet,
+      issue: extra.example,
+      fix: 'Allow omitted identity',
+    });
+    answer.findings.push({ ...answer.findings[0], path: 'noise.php', issue: 'Unmatched claim' });
+    answer.findings.push(answer.findings[0]);
+    const g = grade('peer-review-c', answer);
+    expect(g.precision).toEqual({ value: 4 / 5, provisional: false });
+    expect(g.unmatchedClaims).toEqual(['Unmatched claim']);
+    expect(withOracle(g).score).toBe(100);
+    expect(g.coverage?.neutralExtras).toEqual([4]);
+  });
+});
