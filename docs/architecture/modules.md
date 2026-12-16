@@ -145,7 +145,7 @@ the module loads again.
   than two seconds per dependent. Durable stop-settle requests retain sweep recovery for
   unknown or refused enqueues. A failed task Stop does not prevent other dependents being tried. The code stays loaded: its api routes and
   settings answer 404 (a non-administrator asking for admin settings, or for the api routes of a module whose manifest sets
-  `apiRequiresAdmin`, gets 403 first, whatever the module, before any database read), `GET /modules` leaves it out (nav, pages, dashboard widget; compiled module
+  `apiRequiresAdmin`, gets 403 first, whatever the module, before the activation read), `GET /modules` leaves it out (nav, pages, dashboard widget; compiled module
   pages and widgets render only for modules that list names) and the composer palette drops its steps.
   The worker neither ensures the schema of nor starts any job of a module that is deactivated when it
   boots (so a restart after Tear down leaves the dropped schema dropped; it reads the deactivated set

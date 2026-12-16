@@ -322,14 +322,18 @@ describe.skipIf(!url)('module deactivation on Postgres', () => {
       expect(await capture()).toEqual(before);
     });
 
-    it('answers a user for a deactivated admin-only module as it answers an unknown one', async () => {
+    it('refuses a user an admin-only module before hiding it, and hides it from an admin', async () => {
       h.role = 'user';
       expect((await read('/m/gamma/x')).status).toBe(403);
       await db
         .update(schema.modules)
         .set({ deactivatedAt: new Date() })
         .where(eq(schema.modules.moduleId, 'gamma'));
-      expect(await read('/m/gamma/x')).toEqual(await read('/m/ghost/x'));
+      expect((await read('/m/gamma/x')).status).toBe(403);
+      h.role = 'admin';
+      const unknown = await read('/m/ghost/x');
+      expect(unknown.status).toBe(404);
+      expect(await read('/m/gamma/x')).toEqual(unknown);
     });
 
     it('asks for a login before it reads the database', async () => {
