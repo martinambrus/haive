@@ -648,8 +648,9 @@ function outputContract(docsOnly: boolean, dimensions: readonly ReviewDimension[
     ...(docsOnly ? DOC_VERDICT_KEY : CODE_VERDICT_KEY),
     // Assignment contract, outside either validator protocol; shared by initial and repeat passes.
     preReportGate({
-      severity:
-        'Critical/high block and go to the fix agent; medium/low are advisory; reserve critical/high for behaviour-breaking, data-loss or security impact, or a spec requirement the code does not meet.',
+      severity: docsOnly
+        ? 'Critical/high block and go to the fix agent; medium/low are advisory; reserve critical/high for a claim a reader would act on that this tree does not support, as the verification step says.'
+        : 'Critical/high block and go to the fix agent; medium/low are advisory; reserve critical/high for behaviour-breaking, data-loss or security impact, or a spec requirement the code does not meet.',
       outOfScope:
         'Route an observation outside the change to the markdown report, as the report-only fence says, never as an in-scope issue.',
     }),

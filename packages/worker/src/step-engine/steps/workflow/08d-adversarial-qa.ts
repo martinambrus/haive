@@ -896,7 +896,7 @@ export function buildAdversaryPrompt(a: AdversaryDef, d: AdversarialDetect): str
     '{ "verdict": "PASS|NEEDS_FIXES|FAIL", "findings": [{ "severity": "critical|high|medium|low", "category": "<attack type>", "location": "file:line or URL", "poc": "<non-destructive proof>", "impact": "<what could happen>", "fix": "<recommendation>" }] }',
     preReportGate({
       severity:
-        'Critical/high block; medium/low are advisory; reserve critical/high for an attack that succeeds against the running app with a data, security or user-visible effect.',
+        'Critical/high block; medium/low are advisory; reserve critical/high for an attack that succeeds, shown against the running app where one is available, with a data, security or user-visible effect.',
     }),
     '',
     '=== Spec (the intended behavior) ===',

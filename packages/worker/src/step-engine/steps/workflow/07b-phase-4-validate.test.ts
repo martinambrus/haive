@@ -2423,12 +2423,16 @@ describe('phase4ValidateStep: the change each validator pass is given', () => {
 });
 
 describe('pre-report gate: 07b', () => {
-  const PRE_REPORT_GATE = preReportGate({
-    severity:
-      'Critical/high block and go to the fix agent; medium/low are advisory; reserve critical/high for behaviour-breaking, data-loss or security impact, or a spec requirement the code does not meet.',
-    outOfScope:
-      'Route an observation outside the change to the markdown report, as the report-only fence says, never as an in-scope issue.',
-  });
+  const CODE_SEVERITY =
+    'Critical/high block and go to the fix agent; medium/low are advisory; reserve critical/high for behaviour-breaking, data-loss or security impact, or a spec requirement the code does not meet.';
+  const DOCS_SEVERITY =
+    'Critical/high block and go to the fix agent; medium/low are advisory; reserve critical/high for a claim a reader would act on that this tree does not support, as the verification step says.';
+  const gateFor = (docsOnly: boolean) =>
+    preReportGate({
+      severity: docsOnly ? DOCS_SEVERITY : CODE_SEVERITY,
+      outOfScope:
+        'Route an observation outside the change to the markdown report, as the report-only fence says, never as an in-scope issue.',
+    });
 
   const detected = (docsOnly: boolean) => ({
     worktreePath: '/wt',
@@ -2460,15 +2464,15 @@ describe('pre-report gate: 07b', () => {
             previousIterations: [],
             formValues: {},
           } as never);
-    expect(prompt).toContain(
-      'Critical/high block and go to the fix agent; medium/low are advisory; reserve critical/high for behaviour-breaking, data-loss or security impact, or a spec requirement the code does not meet.',
-    );
+    expect(prompt).toContain(docsOnly ? DOCS_SEVERITY : CODE_SEVERITY);
+    expect(prompt).not.toContain(docsOnly ? CODE_SEVERITY : DOCS_SEVERITY);
     expect(prompt).toContain(
       'Route an observation outside the change to the markdown report, as the report-only fence says, never as an in-scope issue.',
     );
     expect(prompt.replace(/\s+/g, ' ')).toContain(
       'list every issue; critical/high issues go to the fix agent.',
     );
+    const PRE_REPORT_GATE = gateFor(docsOnly);
     expect(prompt).toContain(PRE_REPORT_GATE);
     const at = prompt.indexOf(PRE_REPORT_GATE);
     expect(prompt.split(PRE_REPORT_GATE)).toHaveLength(2);
@@ -2487,6 +2491,6 @@ describe('pre-report gate: 07b', () => {
       previousIterations: [],
       formValues: {},
     } as never);
-    expect(prompt).not.toContain(PRE_REPORT_GATE);
+    expect(prompt).not.toContain(gateFor(false));
   });
 });

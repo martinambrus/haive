@@ -1470,7 +1470,7 @@ describe('08d disproved-finding ledger entry', () => {
 describe('pre-report gate: 08d', () => {
   const PRE_REPORT_GATE = preReportGate({
     severity:
-      'Critical/high block; medium/low are advisory; reserve critical/high for an attack that succeeds against the running app with a data, security or user-visible effect.',
+      'Critical/high block; medium/low are advisory; reserve critical/high for an attack that succeeds, shown against the running app where one is available, with a data, security or user-visible effect.',
   });
 
   it.each(adversaryIdsForLevel('enterprise'))(
@@ -1491,7 +1491,7 @@ describe('pre-report gate: 08d', () => {
       expect(gate).not.toMatch(/out.of.scope|outside the change/i);
       expect(prompt).not.toMatch(/^Route an observation outside the change/m);
       expect(prompt).toContain(
-        'Critical/high block; medium/low are advisory; reserve critical/high for an attack that succeeds against the running app with a data, security or user-visible effect.',
+        'Critical/high block; medium/low are advisory; reserve critical/high for an attack that succeeds, shown against the running app where one is available, with a data, security or user-visible effect.',
       );
       expect(prompt).toContain(PRE_REPORT_GATE);
       const at = prompt.indexOf(PRE_REPORT_GATE);

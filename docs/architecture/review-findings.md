@@ -78,10 +78,11 @@ in full; no findings is valid.
 Each step supplies its own severity sentence: 08c defends severity against its
 existing guidance, including lens-specific rules; 07b sends critical/high to the fix
 agent and treats medium/low as advisory, reserving critical/high for behaviour,
-data-loss or security impact, or an unmet spec requirement; 08d blocks on
-critical/high and treats medium/low as advisory, reserving critical/high for an
-attack that succeeds against the running app with a data, security or user-visible
-effect. Verification still removes `not_reproduced` findings from 08d's blocking set;
+data-loss or security impact, or an unmet spec requirement (the documentation
+protocol instead reserves them for a claim a reader would act on that the tree does
+not support); 08d blocks on critical/high and treats medium/low as advisory,
+reserving critical/high for an attack that succeeds, shown against the running app
+where one is available, with a data, security or user-visible effect. Verification still removes `not_reproduced` findings from 08d's blocking set;
 untestable findings remain blocking.
 
 Out-of-scope routing is separate from the false-positive checks. 08c follows its
