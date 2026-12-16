@@ -332,3 +332,24 @@ become contestant judge observations. The authored reference passes this grader
 gate; capture readiness still fails. Runtime/capture/transport policy remain the
 runner's gates. Rich grade output is bounded before DTO parsing; arrays respect
 schema caps and used limits are retained in identity.
+
+## S5c C1 pure judge protocol
+
+`@haive/module-benchmarks/judge` supplies strict bounded request/reply and observation
+schemas, exact served-model family policy (`s5c-family-v1`, SHA-256 over canonical
+version/map), deterministic seeded fact ordering and blind prompts using the shared
+`REPO_IS_DATA_ANSWER_LINES` / `fencedAgentBlock` containment. Original S5a items and
+their labelled excerpt offsets/hashes remain controller evidence; only opaque local
+IDs, context, facts, grounding and excerpts reach delivery. Known hidden identity
+labels refuse as unblinded without rewriting originals; truncated/unavailable items
+refuse. Replies require the exact ID set and strict JSON, with optional rationale
+bounded to 1024 code points. Exactly two observations must match served model, family,
+map version/hash, CLI/adapter, prompt hash and S5a rubric; mixed transcript models
+refuse. Unanimity establishes/rejects a fact; disagreement or unclear stays neutral.
+Reduction returns only S5a `JudgeVerdict[]` for `combineVerdicts`; invalid/missing
+observations throw and leave the caller's pending grade unchanged. Eligibility checks
+separation from contestant and pack author; Ollama is transport, Amp requires OpenAI,
+and agy's family follows its served model. The map selects no judge and grants no live
+qualification: funded Ollama Cloud selection, requested/served binding, isolation,
+tools-off, calibration, immutable storage and replay remain later slices. This slice
+adds no migration, executor, worker integration or calls.
