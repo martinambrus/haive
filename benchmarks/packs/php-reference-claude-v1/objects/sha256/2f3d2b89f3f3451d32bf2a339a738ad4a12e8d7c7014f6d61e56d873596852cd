@@ -1,0 +1,18 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Pricing;
+
+final class RateTable
+{
+    public function centsPerDay(float $dailyRate): int
+    {
+        return (int) ($dailyRate * 100);
+    }
+
+    public function charge(float $dailyRate, int $days, int $capCents): int
+    {
+        return min($this->centsPerDay($dailyRate) * $days, $capCents);
+    }
+}

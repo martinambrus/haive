@@ -1,0 +1,31 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Tests;
+
+final class LoanReturnTest extends DeskTestCase
+{
+    public function testReturnWithinGraceCostsNothing(): void
+    {
+        $out = $this->run_('loan:return', ['loan' => '1', '--on' => '2026-02-27']);
+
+        self::assertStringContainsString('late fee 0.00', $out->getDisplay());
+    }
+
+    public function testLateFeeUsesDailyRate(): void
+    {
+        $out = $this->run_('loan:return', ['loan' => '1', '--on' => '2026-03-01']);
+
+        self::assertStringContainsString('late fee 0.50', $out->getDisplay());
+        self::assertSame(50, (int) $this->pdo->query('SELECT fee_cents FROM loans WHERE id = 1')->fetchColumn());
+    }
+
+    public function testSupporterPaysLess(): void
+    {
+        $this->pdo->exec("INSERT INTO loans (id, member_id, tool_id, picked_on, due_on) VALUES (9, 2, 2, '2026-02-01', '2026-02-06')");
+        $out = $this->run_('loan:return', ['loan' => '9', '--on' => '2026-02-16']);
+
+        self::assertStringContainsString('late fee 4.20', $out->getDisplay());
+    }
+}

@@ -1,0 +1,28 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Repo;
+
+final class MemberRepository
+{
+    public function __construct(private readonly \PDO $pdo)
+    {
+    }
+
+    public function find(int $id): array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM members WHERE id = :id');
+        $stmt->execute(['id' => $id]);
+
+        return $stmt->fetch(\PDO::FETCH_ASSOC);
+    }
+
+    public function byCard(string $card): ?array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM members WHERE card_no = :card');
+        $stmt->execute(['card' => $card]);
+
+        return $stmt->fetch(\PDO::FETCH_ASSOC) ?: null;
+    }
+}

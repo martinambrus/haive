@@ -1,0 +1,57 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Service;
+
+use Toolshed\Db;
+use Toolshed\Events\Dispatcher;
+use Toolshed\Events\LoanReturned;
+use Toolshed\OpenDays;
+use Toolshed\Pricing\RateTable;
+use Toolshed\Repo\LoanRepository;
+use Toolshed\Repo\MemberRepository;
+use Toolshed\Repo\ToolRepository;
+use Toolshed\Settings;
+
+final class LoanService
+{
+    public function __construct(
+        private readonly \PDO $pdo,
+        private readonly LoanRepository $loans,
+        private readonly MemberRepository $members,
+        private readonly ToolRepository $tools,
+        private readonly OpenDays $openDays,
+        private readonly Dispatcher $events,
+        private readonly Settings $settings,
+        private readonly RateTable $rates,
+    ) {
+    }
+
+    /** @return array{id: int, member: string, tool: string, due: string} */
+    public function lend(string $card, string $tag, \DateTimeImmutable $on, ?int $days): array
+    {
+        $member = $this->members->byCard($card) ?? throw new \InvalidArgumentException("Unknown card $card");
+        $tool = $this->tools->byTag($tag) ?? throw new \InvalidArgumentException("Unknown tool $tag");
+        $days = min($days ?? $this->settings->int('loan_days'), $this->settings->int('max_loan_days'));
+        $due = $this->openDays->onOrAfter($on->modify("+$days days"))->format('Y-m-d');
+        $id = Db::transactional($this->pdo, fn () => $this->loans->insert($member['id'], $tool['id'], $on->format('Y-m-d'), $due));
+
+        return ['id' => $id, 'member' => $member['name'], 'tool' => $tool['name'], 'due' => $due];
+    }
+
+    /** @return array{id: int, fee_cents: int} */
+    public function takeBack(int $id, \DateTimeImmutable $on): array
+    {
+        $loan = $this->loans->find($id) ?? throw new \InvalidArgumentException("Unknown loan $id");
+        if ($loan->returnedOn !== null) {
+            throw new \InvalidArgumentException("Loan $id is already back");
+        }
+        Db::transactional($this->pdo, function () use ($loan, $on): void {
+            $this->loans->markReturned($loan->id, $on->format('Y-m-d'));
+            $this->events->dispatch('loan.returned', new LoanReturned($loan, $on->format('Y-m-d')));
+        });
+
+        return ['id' => $id, 'fee_cents' => $this->loans->feeOf($id)];
+    }
+}

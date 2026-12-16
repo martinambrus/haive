@@ -1,0 +1,14 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Events;
+
+use Toolshed\Domain\Loan;
+
+final class LoanReturned
+{
+    public function __construct(public readonly Loan $loan, public readonly string $returnedOn)
+    {
+    }
+}

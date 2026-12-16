@@ -1,0 +1,20 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Export;
+
+final class Archive
+{
+    public function __construct(private readonly \PDO $pdo)
+    {
+    }
+
+    public function run(\DateTimeImmutable $cutoff): int
+    {
+        $stmt = $this->pdo->prepare('DELETE FROM loans WHERE returned_on IS NOT NULL AND returned_on < :cutoff');
+        $stmt->execute(['cutoff' => $cutoff->format('Y-m-d')]);
+
+        return $stmt->rowCount();
+    }
+}

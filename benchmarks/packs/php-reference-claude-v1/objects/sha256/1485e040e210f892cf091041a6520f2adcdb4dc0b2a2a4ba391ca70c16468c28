@@ -1,0 +1,62 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Repo;
+
+use Toolshed\Domain\Loan;
+
+final class LoanRepository
+{
+    public function __construct(private readonly \PDO $pdo)
+    {
+    }
+
+    public function insert(int $memberId, int $toolId, string $pickedOn, string $dueOn): int
+    {
+        $stmt = $this->pdo->prepare(
+            'INSERT INTO loans (member_id, tool_id, picked_on, due_on) VALUES (:m, :t, :p, :d)',
+        );
+        $stmt->execute(['m' => $memberId, 't' => $toolId, 'p' => $pickedOn, 'd' => $dueOn]);
+
+        return (int) $this->pdo->lastInsertId();
+    }
+
+    public function find(int $id): ?Loan
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM loans WHERE id = :id');
+        $stmt->execute(['id' => $id]);
+        $row = $stmt->fetch(\PDO::FETCH_ASSOC);
+
+        return $row ? new Loan($row['id'], $row['member_id'], $row['tool_id'], $row['due_on'], $row['returned_on']) : null;
+    }
+
+    public function markReturned(int $id, string $on): void
+    {
+        $stmt = $this->pdo->prepare('UPDATE loans SET returned_on = :on WHERE id = :id');
+        $stmt->execute(['on' => $on, 'id' => $id]);
+    }
+
+    public function setFee(int $id, int $cents): void
+    {
+        $stmt = $this->pdo->prepare('UPDATE loans SET fee_cents = :c WHERE id = :id');
+        $stmt->execute(['c' => $cents, 'id' => $id]);
+    }
+
+    public function feeOf(int $id): int
+    {
+        $stmt = $this->pdo->prepare('SELECT fee_cents FROM loans WHERE id = :id');
+        $stmt->execute(['id' => $id]);
+
+        return (int) $stmt->fetchColumn();
+    }
+
+    public function overdueAsOf(string $asOf): array
+    {
+        return $this->pdo->query(
+            "SELECT l.id, m.name AS member, t.name AS tool, l.due_on FROM loans l
+             JOIN members m ON m.id = l.member_id JOIN tools t ON t.id = l.tool_id
+             WHERE l.returned_on IS NULL AND l.due_on < '$asOf' ORDER BY l.due_on, l.id",
+        )->fetchAll(\PDO::FETCH_ASSOC);
+    }
+}

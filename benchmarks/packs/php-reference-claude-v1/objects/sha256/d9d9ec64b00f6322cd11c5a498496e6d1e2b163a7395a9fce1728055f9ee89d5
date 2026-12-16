@@ -1,0 +1,27 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Console;
+
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
+use Symfony\Component\Console\Output\OutputInterface;
+use Toolshed\Repo\LoanRepository;
+
+final class OverdueReportCommand extends BaseCommand
+{
+    public function __construct(private readonly LoanRepository $loans)
+    {
+        parent::__construct('report:overdue');
+        $this->addOption('as-of', null, InputOption::VALUE_REQUIRED);
+    }
+
+    protected function handle(InputInterface $input, OutputInterface $output): void
+    {
+        $asOf = $input->getOption('as-of') ?? date('Y-m-d');
+        foreach ($this->loans->overdueAsOf($asOf) as $row) {
+            $output->writeln(sprintf('#%d %s - %s (due %s)', $row['id'], $row['tool'], $row['member'], $row['due_on']));
+        }
+    }
+}
