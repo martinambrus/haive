@@ -1,27 +1,48 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Database } from '@haive/database';
+import { schema, type Database } from '@haive/database';
+import { DrizzleQueryError } from 'drizzle-orm/errors';
+
+const budgetLog = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('@haive/shared', async (original) => ({
+  ...(await original<object>()),
+  logger: { child: () => budgetLog },
+}));
 import { ConfigUnavailableError, configService } from '@haive/shared';
 import { pauseParkMessage, resolvePause } from './pause.js';
 
 /** A db whose task-row read answers `row`, or throws when `row` is an Error. */
 function fakeDb(
-  row: { pausedAt: Date | null; status?: string; budgetParkedAt?: Date | null } | Error,
+  row:
+    | {
+        pausedAt: Date | null;
+        status?: string;
+        budgetParkedAt?: Date | null;
+        budgetTokenLimit?: number;
+      }
+    | Error,
+  budgetError?: Error,
 ): Database {
   return {
     select: () => ({
-      from: () => ({
-        where: () => ({
-          limit: async () => {
-            if (row instanceof Error) throw row;
-            return [row];
-          },
-        }),
-      }),
+      from: (table: unknown) => {
+        if (table === schema.cliInvocations) throw budgetError;
+        return {
+          where: () => ({
+            limit: async () => {
+              if (row instanceof Error) throw row;
+              return [row];
+            },
+          }),
+        };
+      },
     }),
   } as unknown as Database;
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  budgetLog.warn.mockClear();
+});
 
 describe('resolvePause', () => {
   it('answers global when the switch is on', async () => {
@@ -81,4 +102,25 @@ it('holds a budget latch independently of manual pause', async () => {
       't',
     ),
   ).toBe('budget');
+});
+
+it.each([
+  [new Error('usage unavailable'), 'usage unavailable'],
+  [
+    new DrizzleQueryError('select $1', ['private-bound-value'], new Error('private-bound-value')),
+    'Database operation failed',
+  ],
+])('holds and names a task budget evaluation failure safely (%s)', async (error, message) => {
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+  const scope = await resolvePause(
+    fakeDb({ pausedAt: null, status: 'running', budgetTokenLimit: 10 }, error),
+    't',
+  );
+  expect(scope).toBe('budget_unreadable');
+  expect(pauseParkMessage(scope!)).toBe('Waiting: the task budget could not be evaluated');
+  expect(budgetLog.warn).toHaveBeenCalledWith(
+    { taskId: 't', error: message },
+    'task budget evaluation failed; holding',
+  );
+  expect(JSON.stringify(budgetLog.warn.mock.calls)).not.toContain('private-bound-value');
 });

@@ -2,6 +2,7 @@ import { and, eq, isNull, isNotNull, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { CONFIG_KEYS, ConfigUnavailableError, configService, logger } from '@haive/shared';
 import { reconcileTaskBudget } from '@haive/shared/stats-server';
+import { safeErrorMessage } from '@haive/shared/logger';
 
 const log = logger.child({ module: 'pause' });
 
@@ -13,9 +14,10 @@ export const PAUSE_POLL_MS = 30_000;
 
 /** Why a task is being held. `global` is the admin kill-switch, `task` is the per-task
  *  Pause button; `budget` is the independent spend latch. Reported so the park banner can name the one the user has to undo.
+ *  `budget_unreadable` holds a failed budget evaluation;
  *  `unreadable` is neither: the pause state could not be read (config store down, task read
  *  failed), so the task is held until a read answers. There is nothing for a user to undo. */
-export type PauseScope = 'global' | 'task' | 'budget' | 'unreadable';
+export type PauseScope = 'global' | 'task' | 'budget' | 'budget_unreadable' | 'unreadable';
 
 /** Is this task held right now, and by what?
  *
@@ -62,7 +64,13 @@ export async function resolvePause(
       .where(eq(schema.tasks.id, taskId))
       .limit(1);
     const task = rows[0];
-    const budget = task ? await reconcileTaskBudget(db, taskId, invocationId, task) : false;
+    let budget = false;
+    try {
+      budget = task ? await reconcileTaskBudget(db, taskId, invocationId, task) : false;
+    } catch (err) {
+      log.warn({ taskId, error: safeErrorMessage(err) }, 'task budget evaluation failed; holding');
+      return 'budget_unreadable';
+    }
     return task?.pausedAt ? 'task' : budget ? 'budget' : null;
   } catch (err) {
     log.warn({ err, taskId }, 'task pause read failed; holding');
@@ -77,6 +85,7 @@ export function pauseParkMessage(scope: PauseScope): string {
   if (scope === 'unreadable') {
     return 'Waiting for the configuration store — the pause setting cannot be read, so this step is held until it can';
   }
+  if (scope === 'budget_unreadable') return 'Waiting: the task budget could not be evaluated';
   if (scope === 'budget')
     return 'Task budget reached — raise or clear the limit, then press Resume';
   return scope === 'global'

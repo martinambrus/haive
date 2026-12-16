@@ -1835,7 +1835,8 @@ async function enforcePauseGate(
   const pause = await resolvePause(db, payload.taskId, payload.invocationId);
   if (!pause) return;
   // Budget deferral is strict: never use manual pause's failure-open fallback.
-  if (pause === 'budget') await deferBudgetInvocation({ job, token });
+  if (pause === 'budget' || pause === 'budget_unreadable')
+    await deferBudgetInvocation({ job, token });
   try {
     await deferJob(job, PAUSE_DEFER_MS, token);
   } catch (err) {
