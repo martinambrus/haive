@@ -14,7 +14,11 @@ afterEach(() => {
 
 describe('agent config report inventory failures', () => {
   it('B2 skips a structurally non-git directory without asking Git or parking', async () => {
-    const stat = vi.mocked(fsSafe.lstatNoFollow).mockResolvedValue(null);
+    const stat = vi
+      .mocked(fsSafe.lstatNoFollow)
+      .mockImplementation(async (_root, rel) =>
+        rel === '' ? ({ kind: 'directory' } as never) : null,
+      );
     const git = vi.spyOn(inventory, 'trackedPaths');
     const report = await scanAgentConfigReport('/unused');
     expect(stat).toHaveBeenCalledWith('/unused', '.git', { strict: true });
@@ -26,6 +30,21 @@ describe('agent config report inventory failures', () => {
       notes: [],
     });
     expect(agentConfigReportForm(report)).toBeNull();
+  });
+
+  it('L-c keeps a missing repository root partial and waiting for Continue', async () => {
+    const stat = vi.mocked(fsSafe.lstatNoFollow).mockResolvedValue(null);
+    const git = vi.spyOn(inventory, 'trackedPaths');
+    const report = await scanAgentConfigReport('/missing');
+    expect(report).toMatchObject({
+      state: 'repository',
+      partial: true,
+      entries: [],
+      notes: [{ source: '', reason: 'inventory-unavailable' }],
+    });
+    expect(stat).toHaveBeenCalledWith('/missing', '', { strict: true });
+    expect(git).not.toHaveBeenCalled();
+    expect(agentConfigReportForm(report)).not.toBeNull();
   });
 
   it('B2 keeps a failed structural check partial and waiting for Continue', async () => {

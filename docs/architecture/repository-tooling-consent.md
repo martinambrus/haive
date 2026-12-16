@@ -255,10 +255,11 @@ Scope matches the credential aid's `git ls-files` inventory, reused through `tra
 tracked **working-tree bytes**, including staged additions and local edits, rather than a
 pinned commit or history scan. Files are read with bounded fs-safe operations anchored at the
 repository root; settings links are refused. Rules and unsupported files are inventoried without
-reading their bodies. A missing root `.git` entry, checked structurally through fs-safe, yields
+reading their bodies. A missing root `.git` entry, checked structurally through fs-safe after
+confirming the root itself exists, yields
 state `not-a-repository`: nothing is committed, so the report is empty and returns no form.
 Repository inventories have state `repository`, with complete or partial coverage. A failed
-structural check or any other Git failure remains partial and waits for Continue; Git error
+structural check, missing repository root or any other Git failure remains partial and waits for Continue; Git error
 text never decides the state. Canonical Claude settings reuse PR3's `captureProjectTooling`. Other JSON
 sources use fs-safe; both families reuse the exported PR3 pure parsers unchanged, with only the
 settings buffer passed to Gemini so no dotenv is read. Additive report extraction preserves exact

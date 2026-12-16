@@ -452,6 +452,12 @@ export async function scanAgentConfigReport(
   const checkCancelled = options.checkCancelled ?? (() => {});
   checkCancelled();
   try {
+    if ((await lstatNoFollow(repoPath, '', { strict: true })) === null) {
+      checkCancelled();
+      const report = emptyReport();
+      note(report, 'inventory-unavailable');
+      return report;
+    }
     if ((await lstatNoFollow(repoPath, '.git', { strict: true })) === null) {
       checkCancelled();
       return { ...emptyReport(), state: 'not-a-repository' };
