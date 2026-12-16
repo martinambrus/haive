@@ -84,6 +84,16 @@ export function gradePlan(
     }
     return seen;
   };
+  // Follows recorded parents through the expansion root as well, so a move beneath a node's own
+  // descendant is refused wherever the patch itself proves that ancestry.
+  const descendsFrom = (r: string, target: string) => {
+    const seen = new Set<string>();
+    for (let c: string | null | undefined = r; c && !seen.has(c); c = parents.get(c)) {
+      if (c === target) return true;
+      seen.add(c);
+    }
+    return false;
+  };
   for (const op of ops) {
     if (op.op === 'upsert') {
       const existing = live(op.nodeRef);
@@ -117,7 +127,8 @@ export function gradePlan(
         if (
           !live(op.parentRef) ||
           op.parentRef === op.nodeRef ||
-          ancestry(op.parentRef).has(op.nodeRef)
+          ancestry(op.parentRef).has(op.nodeRef) ||
+          descendsFrom(op.parentRef, op.nodeRef)
         )
           valid = false;
         parents.set(op.nodeRef, op.parentRef);

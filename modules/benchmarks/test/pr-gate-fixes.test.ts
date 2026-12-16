@@ -106,6 +106,18 @@ describe('PR gate round 3: captured ancestry', () => {
     });
     expect(gradeCandidate(key, 'plan-expand-c', output).status).toBe('needs_judge');
   });
+  it('refuses moving the expansion root beneath its own created descendant', () => {
+    const output = structuredClone(ideals['plan-expand-c']);
+    const root = plan().parentRef;
+    const child = output.ops.find((o: any) => o.op === 'upsert' && o.title);
+    output.ops.push({
+      op: 'upsert',
+      nodeRef: root,
+      parentRef: child.nodeRef,
+      ...(plan().existing[root] === undefined ? {} : { expectedVersion: plan().existing[root] }),
+    });
+    expect(gradeCandidate(key, 'plan-expand-c', output).status).toBe('invalid_output');
+  });
   it('still refuses a null parent on a created node or after an in-patch move', () => {
     const created = structuredClone(ideals['plan-expand-c']);
     const first = created.ops.find((o: any) => o.op === 'upsert' && o.title);

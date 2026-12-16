@@ -99,6 +99,39 @@ describe('readiness and deterministic lineage', () => {
     });
     expect(checkPackGraderReadiness(broken).graderReady).toBe(false);
   });
+  it('accepts a report-only implementation ideal whose witnesses cite trusted file text', () => {
+    const next = { manifest: structuredClone(pack.manifest), objects: new Map(pack.objects) };
+    const tests: any = document(next, next.manifest.key.tests);
+    const allIdeals: any = structuredClone(ideals);
+    const cov = tests.controls.coverage['implement-b'];
+    const text = allIdeals['implement-b'].mutations['README.md'];
+    const result = { ...cov.ideal.result, changedFiles: [{ path: 'README.md', text }] };
+    const answer = { summary: 'Updated documentation', filesTouched: result.reportedFiles };
+    allIdeals['implement-b'] = answer;
+    cov.ideal.answer = answer;
+    cov.ideal.result = result;
+    for (const id of Object.keys(cov.judgeEvidence))
+      cov.judgeEvidence[id] = cov.judgeEvidence[id].map((w: { text: string }) => ({
+        field: '$trusted.changedFiles[0].text',
+        text: w.text,
+      }));
+    const replace = (ref: { sha256: string }, value: unknown) => {
+      const bytes = Buffer.from(canonicalJson(value));
+      next.objects.delete(ref.sha256);
+      next.objects.set(sha256(bytes), bytes);
+      return { sha256: sha256(bytes), bytes: bytes.length };
+    };
+    const testsRef = replace(next.manifest.key.tests, tests);
+    const idealsRef = replace(next.manifest.key.ideals, allIdeals);
+    next.manifest = sealManifest({
+      ...next.manifest,
+      key: { ...next.manifest.key, tests: testsRef, ideals: idealsRef },
+    });
+    const row = checkPackGraderReadiness(next).units.find((u) => u.unitId === 'implement-b')!;
+    expect(row.ideal).toBe(100);
+    expect(row.idealEvidenceValid).toBe(true);
+    expect(row.ready).toBe(true);
+  });
   it('refuses a pack when one ideal or intermediate control fails', () => {
     const broken = { manifest: structuredClone(pack.manifest), objects: new Map(pack.objects) };
     const controls: any = document(broken, broken.manifest.key.tests);

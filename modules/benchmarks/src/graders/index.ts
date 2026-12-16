@@ -89,7 +89,14 @@ export function checkPackGraderReadiness(pack: Pack, options: GraderOptions = {}
     const idealGrade = gradeCandidate(key, unitId, ideals[unitId], control.idealResult, options);
     const idealFinal = oracle(idealGrade);
     const ideal = idealFinal.score;
-    const source = new Map(sourceFields(ideals[unitId]).map((f) => [f.field, f.text]));
+    // Witnesses may cite the recorded result's trusted file text under the implementation
+    // grader's own labels.
+    const source = new Map(
+      [
+        ...sourceFields(ideals[unitId]),
+        ...sourceFields(control.idealResult?.changedFiles ?? [], '$trusted.changedFiles'),
+      ].map((f) => [f.field, f.text]),
+    );
     const evidence = control.coverage.judgeEvidence;
     // Witnesses are authored corpus evidence, never automatic semantic verdicts.
     // Verify full original fields as well as each fact's targeted fragment.
