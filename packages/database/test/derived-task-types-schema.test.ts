@@ -51,8 +51,9 @@ it('appends definition columns with their nullability, defaults, named checks an
 });
 
 it('appends the nullable task plan after every existing task column', () => {
-  const table = getTableConfig(schema.tasks);
-  expect(table.columns.slice(-5).map((column) => [column.name, column.notNull])).toEqual([
+  const columns = getTableConfig(schema.tasks).columns;
+  const start = columns.findIndex((column) => column.name === 'pr_remote_url');
+  expect(columns.slice(start, start + 5).map((column) => [column.name, column.notNull])).toEqual([
     ['pr_remote_url', false],
     ['derived_run_plan', false],
     ['auto_act_on_insights', true],
@@ -62,7 +63,8 @@ it('appends the nullable task plan after every existing task column', () => {
 });
 
 it('defaults insight auto-action off and keeps it after the derived run plan', () => {
-  const column = getTableConfig(schema.tasks).columns.at(-3)!;
+  const columns = getTableConfig(schema.tasks).columns;
+  const column = columns[columns.findIndex((c) => c.name === 'derived_run_plan') + 1]!;
   expect(column.name).toBe('auto_act_on_insights');
   expect(column.default).toBe(false);
   expect(column.getSQLType()).toBe('boolean');

@@ -9,7 +9,12 @@ it('preserves the nullable execution storage append chain without defaults or ba
       'execution_contract',
       ['data_role_bindings', 'selects_own_providers'],
     ],
-    [schema.tasks, 'data_edge_plan', 'execution_contract', []],
+    [
+      schema.tasks,
+      'data_edge_plan',
+      'execution_contract',
+      ['budget_token_limit', 'budget_cost_limit_usd', 'budget_parked_at'],
+    ],
     [schema.taskSteps, 'provider_wait_provider_id', 'guard_state', []],
   ] as const) {
     const columns = getTableConfig(table).columns;
