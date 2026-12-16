@@ -158,7 +158,12 @@ CREATE TABLE IF NOT EXISTS benchmark_judge_observations (
   CHECK ((outcome IS NULL AND result IS NULL AND ended_at IS NULL) OR
     (outcome IS NOT NULL AND result IS NOT NULL AND ended_at IS NOT NULL AND
      coalesce(result->>'outcome' = outcome, false) AND benchmark_judge_result_valid(result, request))),
-  CHECK (outcome IS NULL OR dispatched_at IS NOT NULL OR outcome = 'cancelled')
+  CHECK (outcome IS NULL OR dispatched_at IS NOT NULL OR outcome = 'cancelled'),
+  -- Only an unsent cancellation can establish that no usage occurred. A dispatch
+  -- stamp is possibly-sent evidence, even when the caller reports failure/timeout.
+  CONSTRAINT benchmark_judge_sent_usage_check CHECK (dispatched_at IS NULL OR
+    result->'admissionUsage'->'tokens' IS DISTINCT FROM '0'::jsonb OR
+    result->'admissionUsage'->'usd' IS DISTINCT FROM '0'::jsonb)
 );
 CREATE INDEX IF NOT EXISTS benchmark_judge_pending ON benchmark_judge_observations(experiment_id, slot_id) WHERE outcome IS NULL;
 

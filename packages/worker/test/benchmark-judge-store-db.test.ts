@@ -313,6 +313,40 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
     expect((await judge().getObservation(o.id))!.dispatchedAt).toBeNull();
   });
   it.each(['completed', 'failed', 'timed_out', 'cancelled', 'unknown'] as const)(
+    'refuses known-zero usage for a possibly-sent %s observation in SQL',
+    async (outcome) => {
+      const e = await create();
+      const o = await reserve(e.id);
+      await judge().markObservationDispatched(o.id);
+      const result = { ...judgeResult(outcome), admissionUsage: { tokens: 0, usd: 0 } };
+      await expect(pg`UPDATE benchmark_judge_observations SET outcome = ${outcome},
+        result = ${pg.json(result)}, ended_at = ${result.endedAt} WHERE id = ${o.id}`).rejects.toMatchObject(
+        { code: '23514', constraint_name: 'benchmark_judge_sent_usage_check' },
+      );
+      await expect(judge().finalizeObservation(o.id, result)).rejects.toMatchObject({
+        code: '23514',
+      });
+      expect((await judge().getObservation(o.id))!.outcome).toBeNull();
+      expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({
+        chargedTokens: 100,
+        chargedUsd: 1,
+      });
+    },
+  );
+  it('settles known-zero usage only for an unsent cancellation', async () => {
+    const e = await create();
+    const o = await reserve(e.id);
+    await judge().finalizeObservation(o.id, {
+      ...judgeResult('cancelled'),
+      admissionUsage: { tokens: 0, usd: 0 },
+    });
+    expect((await judge().getObservation(o.id))!.dispatchedAt).toBeNull();
+    expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({
+      chargedTokens: 0,
+      chargedUsd: 0,
+    });
+  });
+  it.each(['completed', 'failed', 'timed_out', 'cancelled', 'unknown'] as const)(
     'finalizes %s once, accepts identical redelivery and refuses SQL mutation or delete',
     async (outcome) => {
       const e = await create();
