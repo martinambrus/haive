@@ -253,7 +253,7 @@ migrations. There is no production capture switch to enable in this slice.
 `@haive/module-benchmarks/graders` exports `readGradingKey(pack)`, `gradeCandidate(key,
 unitId, parsedOutput, recordedResult?, limits?)`, the individual graders and
 `checkPackGraderReadiness(pack)`. They perform no execution, writes, network or model calls
-and import no worker. Results use the S1 `Grade` DTO. The rubric version is `s5a-v1`;
+and import no worker. Results use the S1 `Grade` DTO. The rubric version is `s5a-v2`;
 key-only corrections change the manifest key hash, retain the input hash and record the
 previous key hash with date/reason. Grades carry both key identities in coverage. Loaded
 rubrics are deeply frozen. Withdraw a bad version and grade retained artifacts under the
@@ -261,10 +261,15 @@ corrected key; S5a implements neither replay storage nor cohort regrading.
 
 The grading-only rubric object now contains `grading.units` (weights, difficulty tiers,
 literal grounded relation predicates, review spans/severity, plan links, required verifier
-observations), and `grading.controls`. Allowed review extras explicitly have weight zero:
+observations). Controls have one source in `tests.controls.coverage`; the authoring schema
+is documented in `benchmarks/packs/README.md` under Grading schema. Model-neutral code
+anchors or protected test outcomes establish credit first; English relation terms are
+secondary in the same clause and token window. One clause credits at most one criterion. Allowed review extras explicitly have weight zero:
 no credit and no penalty. Answer-key claims use `affirmed`, `negated` or `ambiguous` stance;
 text uncertainty/negation also refuses automatic credit. Unknown claims remain unmatched
-with provisional precision, never labelled hallucinations. Literal predicates deliberately
+with provisional precision, never labelled hallucinations. Precision is reported separately
+and never multiplies the headline; only affirmed keyed known negatives reduce it.
+Negation and uncertainty are scoped to clauses and carry neither credit nor penalty. Literal predicates deliberately
 understand only their declared relations; open-ended semantic/prose quality is unmeasured.
 No prompt asks contestants for trap ids.
 
@@ -286,7 +291,9 @@ Implementation consumes a trusted **recorded verifier result**, separate from ca
 output: named original-public/hidden test outcomes, restored harness flags, lint outcomes,
 forbidden outcomes, containment verification, touched tests and actual/reported paths.
 Missing, duplicated or skipped required tests cannot pass; unavailable infrastructure
-keeps score/recall null. Candidate-added tests are informational. Documentation B consumes
+keeps score/recall null unless a forbidden outcome already proves failure. Secondary
+documentation and containment credit require passing primary hidden tests; file-report
+discrepancies affect only their weighted criterion. Candidate-added tests are informational. Documentation B consumes
 semantic required-fact observations and documented-example/help behaviour, never README
 wording. S5b must produce those observations from the saved tree with a protected verifier,
 restored original tests/config/bootstrap/dependencies, execution limits and path checks;
@@ -295,7 +302,9 @@ may be an authored mutation control or a normal parsed `summary`/`filesTouched` 
 
 Readiness grades every ideal, empty output and a control omitting exactly the two hardest
 criteria (tier descending, then weight descending, then id). It also checks the actual
-coverage vector, not authored expected scores. Every ideal must score 100, empty zero and
+complete coverage vector and expected scores. A non-fix control can miss additional
+criteria through broken primary behavior or dependent secondary gates; both derived
+hardest criteria must still be absent. Every ideal must score 100, empty zero and
 the omission control strictly between. This replaces test-only `assertIdealEvidence` and
 coverage arithmetic. The authored reference now passes this grader gate; its capture gate
 still fails. Grader/capture readiness is not runtime or transport-policy admission: S5b
