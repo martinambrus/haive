@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  experimentPolicySchema,
   gradeSchema,
   resultEventSchema,
   cliOptionsSchema,
@@ -124,5 +125,36 @@ describe('public DTO contracts', () => {
       { ...options, experimentId: undefined },
     ])
       expect(cliOptionsSchema.safeParse(bad).success).toBe(false);
+  });
+});
+
+describe('experiment policy run index', () => {
+  const snapshot = {
+    stepId: '00-triage',
+    fixtureId: 'triage-a',
+    unitId: 'triage-a',
+    agentId: null,
+    seat: null,
+    build: 'commit:' + 'a'.repeat(40),
+    sourceHash: hash('step'),
+    sourcePromptHash: hash('source'),
+    finalPromptHash: hash('final'),
+    fixtureHash: hash('fixture'),
+    providerSnapshot: { cli: 'codex', authMode: 'subscription' },
+    requestedModel: 'test-model',
+    effort: 'none',
+    effortSource: 'step',
+    cliVersion: null,
+    imageIdentity: null,
+  };
+  const policy = (runIndex: number) => ({
+    cells: [{ id: 'cell', snapshot }],
+    slots: [{ id: 'slot-1', cellId: 'cell', phase: 'pilot', runIndex }],
+    limits: { maxCalls: 1, wallMs: 1000 },
+    graderVersion: 'test@1',
+  });
+  it('accepts the largest run index the integer column holds and refuses the next', () => {
+    expect(experimentPolicySchema.safeParse(policy(2147483647)).success).toBe(true);
+    expect(experimentPolicySchema.safeParse(policy(2147483648)).success).toBe(false);
   });
 });

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   artifactRefSchema,
   hashSchema,
+  PG_INT4_MAX,
   idSchema,
   experimentInputSchema,
   gradeInputSchema,
@@ -129,7 +130,7 @@ export function parsePageQuery(
   } else if (scope.startsWith('runs:')) {
     if (cursor.keys.length !== 2 || !/^(?:0|[1-9][0-9]*)$/.test(cursor.keys[0]!))
       throw new Error('Invalid cursor keys');
-    z.number().int().min(0).max(2147483647).parse(Number(cursor.keys[0]));
+    z.number().int().min(0).max(PG_INT4_MAX).parse(Number(cursor.keys[0]));
     idSchema.parse(cursor.keys[1]);
   } else throw new Error('Invalid cursor scope');
   return { ...q, after: cursor.keys };

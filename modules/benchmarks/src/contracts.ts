@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+/** Largest value of a PostgreSQL `integer` column (run_index). */
+export const PG_INT4_MAX = 2147483647;
 export const hashSchema = z.string().regex(/^[a-f0-9]{64}$/);
 export const idSchema = z
   .string()
@@ -152,7 +154,7 @@ export const experimentPolicySchema = z
           id: idSchema,
           cellId: idSchema,
           phase: idSchema,
-          runIndex: z.number().int().nonnegative().safe(),
+          runIndex: z.number().int().nonnegative().max(PG_INT4_MAX),
         }),
       )
       .min(1)
