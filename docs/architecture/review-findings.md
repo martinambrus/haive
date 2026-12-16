@@ -63,6 +63,27 @@ fingerprint, recurrence key or persisted shape changes.
 The canonical `findingFingerprint` implementation lives in
 `packages/shared/src/step/review.ts`, re-exported by the worker's `_review-findings.ts`.
 
+## Pre-report gate
+
+`PRE_REPORT_GATE` (`steps/_pre-report-gate.ts`) is one shared assignment contract for
+07b's initial and repeat validators (code and documentation), every 08c reviewer
+(peer, security and all four lenses), and every 08d finding-producing adversary.
+It requires file:line evidence, a concrete input/state-to-failure account, reading
+callers/readers before claiming a broken contract, and a severity defence against
+the prompt's guidance. Six false-positive checks cover impossible inputs, style or
+narration preferences, established patterns without demonstrated failure,
+speculative performance, scope (by reference to the existing fence), and unrequested
+features. Every finding that passes is still reported in full; no findings is valid.
+
+Placement is part of the contract: append the gate after the fallback persona,
+beside the assignment/reply shape and severity guidance. `agentDefinitionGuidance`
+gives a repository's own reviewer definition precedence over the embedded protocol;
+putting the gate inside that protocol loses it on onboarded repositories. 07b has no
+agent pointer and appends the gate in its shared output contract, after either inline
+protocol. 08d2 is a human decision form over existing findings, not a finding producer;
+08c refuters and 08d PoC verifiers return verdicts on existing findings.
+Finding shapes, severity coercion, blocking thresholds and refutation stay unchanged.
+
 ## Insight application journal
 
 `insight.batch` task events are required state, separate from review telemetry. Protocol

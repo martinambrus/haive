@@ -1,3 +1,4 @@
+import { PRE_REPORT_GATE } from '../_pre-report-gate.js';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -2418,5 +2419,58 @@ describe('phase4ValidateStep: the change each validator pass is given', () => {
     } as never);
     expect(prompt).toContain('You are the Implementation Validator');
     expect(prompt).not.toContain('Documentation Validator');
+  });
+});
+
+describe('pre-report gate: 07b', () => {
+  const detected = (docsOnly: boolean) => ({
+    worktreePath: '/wt',
+    sandboxWorktreePath: '/ws',
+    spec: 'spec',
+    implementationFiles: {
+      files: [docsOnly ? 'README.md' : 'src/a.ts'],
+      total: 1,
+      truncated: false,
+    },
+    debtBlock: '',
+    honoredBlock: '',
+    browserTesting: false,
+    docsOnly,
+  });
+  it.each([
+    { docsOnly: false, pass: 'initial' },
+    { docsOnly: false, pass: 'revalidation' },
+    { docsOnly: true, pass: 'initial' },
+    { docsOnly: true, pass: 'revalidation' },
+  ])('gates $pass (docsOnly=$docsOnly) outside the validator protocol', ({ docsOnly, pass }) => {
+    const d = detected(docsOnly);
+    const prompt =
+      pass === 'initial'
+        ? phase4ValidateStep.llm!.buildPrompt!({ detected: d } as never)
+        : phase4ValidateStep.loop!.buildIterationPrompt!({
+            detected: d,
+            iteration: 2,
+            previousIterations: [],
+            formValues: {},
+          } as never);
+    expect(prompt).toContain(PRE_REPORT_GATE);
+    const at = prompt.indexOf(PRE_REPORT_GATE);
+    expect(prompt.split(PRE_REPORT_GATE)).toHaveLength(2);
+    expect(at).toBeGreaterThan(prompt.indexOf('=== Your assignment'));
+    expect(at).toBeGreaterThan(prompt.indexOf('Then emit ONE JSON object'));
+    expect(prompt).not.toContain('[[HAIVE_AGENT_DEFINITION:');
+    expect(prompt).toContain(
+      'Report EVERY finding that passes this gate in full — never just counts.',
+    );
+  });
+
+  it('does not turn the fixer into a finding producer', () => {
+    const prompt = phase4ValidateStep.loop!.buildIterationPrompt!({
+      detected: detected(false),
+      iteration: 1,
+      previousIterations: [],
+      formValues: {},
+    } as never);
+    expect(prompt).not.toContain(PRE_REPORT_GATE);
   });
 });

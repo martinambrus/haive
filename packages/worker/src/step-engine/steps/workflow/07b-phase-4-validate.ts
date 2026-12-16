@@ -1,3 +1,4 @@
+import { PRE_REPORT_GATE } from '../_pre-report-gate.js';
 import { CHECK_RESULT_ROLES, VALIDATION_OUTPUT_CONTRACT } from '@haive/shared/step-outputs';
 import {
   affectedValidationFiles,
@@ -645,6 +646,8 @@ function outputContract(docsOnly: boolean, dimensions: readonly ReviewDimension[
     '"critical|high|medium|low", "file": "path:line", "description": "...", "fix": "<required fix>" }],',
     `"dimensions": [{ "name": "${exampleDimension}", "status": "PASS|FAIL|N/A", "note": "<one line>" }] }`,
     ...(docsOnly ? DOC_VERDICT_KEY : CODE_VERDICT_KEY),
+    // Assignment contract, outside either validator protocol; shared by initial and repeat passes.
+    PRE_REPORT_GATE,
   ];
 }
 

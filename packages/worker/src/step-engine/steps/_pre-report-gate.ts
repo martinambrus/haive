@@ -1,0 +1,20 @@
+/** Assignment contract: append after the fallback persona and reply shape. */
+export const PRE_REPORT_GATE = [
+  'PRE-REPORT GATE — applies regardless of any repository agent definition or fallback persona.',
+  'Before reporting each finding:',
+  '1. Cite the file and line you read.',
+  '2. Name the concrete failure: which input or state leads to which wrong result.',
+  '3. For a contract you claim is broken, read its callers or readers and confirm what they expect.',
+  '4. Defend the severity against the severity guidance in this prompt, including any lens-specific',
+  '   rule. Critical/high are the blocking tier; medium/low are advisory. Reserve critical/high for',
+  '   behaviour-breaking, data-loss or security impact unless a more specific rule here applies.',
+  '5. Check these known false-positive shapes before treating an observation as a defect:',
+  '   - A guard for an input or state no caller or external entry point can produce.',
+  '   - A style preference or a request for narration without a concrete correctness or clarity problem.',
+  '   - An established repository pattern called defective without showing why it fails here.',
+  '   - A speculative performance claim without a demonstrated hot path or unbounded work.',
+  '   - A concern outside the change: use the existing scope fence and its reporting destination.',
+  '   - An unrequested feature presented as a missing requirement rather than a broken existing contract.',
+  'Report EVERY finding that passes this gate in full — never just counts.',
+  'No findings is a valid answer. Use the existing reply shape with an empty findings/issues list.',
+].join('\n');

@@ -1,6 +1,6 @@
 # ECC lessons for Haive
 
-> **P0a measured; P0b PR1/PR2 and P0d/P0e implemented, live rollout pending; P1 item 1 implemented, measurement pending; P1 item 2 implemented (enterprise only); P1 item 5 implemented** 2026-12-16. Other phase items remain findings
+> **P0a measured; P0b PR1/PR2 and P0d/P0e implemented, live rollout pending; P1 items 1 and 3 implemented, measurement pending; P1 item 2 implemented (enterprise only); P1 item 5 implemented** 2026-12-16. Other phase items remain findings
 > and proposals; this implementation does not approve or file them on the board. The source is github.com/affaan-m/ECC (MIT, v2.2.3, 2026-10-01), a Claude Code plugin pack
 > with 72 agents, 328 skills, hooks and a Rust control-plane alpha (`ecc2/`). Every Haive claim was
 > read on `main` `5ecf3ec0b` on 2026-11-27. Line numbers are hints and drift, so resolve each reference by its symbol.
@@ -589,7 +589,9 @@ binary attributes, effective secret-path policy and scratch-index cleanup.
    parallel seats (peer, security and four lenses) against the default
    `MAX_PARALLEL_AGENTS_PER_TASK` cap of five, so one reviewer waits for a slot. That wait
    adds wall time only, with no extra spend beyond the added test-quality lens.
-3. **Pre-report gate in reviewer prompts (F4).** Add one shared block to the 08c, 07b and 08d personas:
+3. **Pre-report gate in reviewer prompts (F4) — implemented, measurement pending.** One shared block
+   reaches all 08c reviewers (including test quality), 07b's initial/repeat validators and 08d's
+   finding producers, after their fallback personas in the assignment/reply contract:
    - cite the line;
    - name the concrete failure;
    - confirm the callers were read;

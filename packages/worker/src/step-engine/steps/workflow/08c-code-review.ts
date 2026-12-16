@@ -1,3 +1,4 @@
+import { PRE_REPORT_GATE } from '../_pre-report-gate.js';
 import { TAMPER_CLASSES, tamperReviewNotice } from './_check-tamper.js';
 import { loadTamperHistory } from './_check-tamper-store.js';
 import { stampVerificationStep } from './_verification-stamps.js';
@@ -800,8 +801,9 @@ const PEER_PERSONA = [
   QA_LENS_NUMBERED,
   'Every finding needs a file + line, the offending code snippet, and a concrete fix (with a code',
   'example where it helps); mark critical issues critical (never soften to low). Report',
-  'EVERY finding in full — never just counts. Do NOT edit code and do NOT run git (it is',
-  'unavailable here — work from the changed-files list and read them directly).',
+  'EVERY finding that passes the pre-report gate in full — never just counts.',
+  'Do NOT edit code and do NOT run git (it is unavailable here — work from the changed-files list',
+  'and read them directly).',
   '',
   ...SCOPE_FENCE_INSIGHTS,
 ] as const;
@@ -811,9 +813,10 @@ const SECURITY_PERSONA = [
   'entry (param, header, cookie, body, upload) to every sink (database, output, file, shell) and',
   'verify sanitization at each step. Check injection (SQL/NoSQL/XSS/command/template),',
   'access-control on every privileged path, secret handling, and data exposure. Give every finding',
-  'a file:line, the offending code snippet, an attack scenario, and a fix. Report EVERY finding in',
-  'full — never just counts. Do NOT edit code and do NOT run git (it is unavailable here — work',
-  'from the changed-files list and read them directly).',
+  'a file:line, the offending code snippet, an attack scenario, and a fix.',
+  'Report EVERY finding that passes the pre-report gate in full — never just counts.',
+  'Do NOT edit code and do NOT run git (it is unavailable here — work from the changed-files list',
+  'and read them directly).',
   '',
   ...SCOPE_FENCE_IN_SCOPE_FLAG,
 ] as const;
@@ -837,9 +840,10 @@ const OPERATIONAL_PERSONA = [
   '  records.',
   'Do NOT review test coverage (the test-quality lens owns it at enterprise level) or security',
   '(a separate reviewer owns it).',
-  'Every finding needs a file + line, the offending snippet, and a concrete fix. Report EVERY finding',
-  'in full — never just counts. Do NOT edit code and do NOT run git (it is unavailable here — work',
-  'from the changed-files list and read them directly).',
+  'Every finding needs a file + line, the offending snippet, and a concrete fix.',
+  'Report EVERY finding that passes the pre-report gate in full — never just counts.',
+  'Do NOT edit code and do NOT run git (it is unavailable here — work from the changed-files list',
+  'and read them directly).',
   '',
   ...SCOPE_FENCE_INSIGHTS,
 ] as const;
@@ -858,9 +862,10 @@ const PERFORMANCE_PERSONA = [
   '  idempotency guard to stay correct under retries and concurrent requests.',
   '- Memory and payload: large payloads read fully into memory, unbounded buffers, and missing',
   '  streaming where the data set can be large.',
-  'Every finding needs a file + line, the offending snippet, and a concrete fix. Report EVERY finding',
-  'in full — never just counts. Do NOT edit code and do NOT run git (it is unavailable here — work',
-  'from the changed-files list and read them directly).',
+  'Every finding needs a file + line, the offending snippet, and a concrete fix.',
+  'Report EVERY finding that passes the pre-report gate in full — never just counts.',
+  'Do NOT edit code and do NOT run git (it is unavailable here — work from the changed-files list',
+  'and read them directly).',
   '',
   ...SCOPE_FENCE_INSIGHTS,
 ] as const;
@@ -882,8 +887,9 @@ const SIMPLICITY_PERSONA = [
   'over-engineering (a separate reviewer owns them). Do NOT re-report plain code duplication the peer',
   'reviewer already covers; focus on reuse-of-existing and unnecessary-new. Every finding needs a',
   'file + line, the offending snippet, and a concrete fix (name the simpler existing path). Report',
-  'EVERY finding in full — never just counts. Do NOT edit code and do NOT run git (it is unavailable',
-  'here — work from the changed-files list and read them directly).',
+  'EVERY finding that passes the pre-report gate in full — never just counts.',
+  'Do NOT edit code and do NOT run git (it is unavailable here — work from the changed-files list',
+  'and read them directly).',
   '',
   ...SCOPE_FENCE_INSIGHTS,
 ] as const;
@@ -908,9 +914,10 @@ const TEST_QUALITY_PERSONA = [
   `${Object.values(TAMPER_CLASSES).join('; ')}. A finding about a test the tamper`,
   'evidence flagged is allowed only for a different defect than the flagged marker.',
   'Do NOT review production-code quality, security or performance (other reviewers own them).',
-  'Every finding needs a file + line, the offending snippet, and a concrete fix. Report EVERY finding',
-  'in full — never just counts. Do NOT edit code and do NOT run git (it is unavailable here — work',
-  'from the changed-files list and read them directly).',
+  'Every finding needs a file + line, the offending snippet, and a concrete fix.',
+  'Report EVERY finding that passes the pre-report gate in full — never just counts.',
+  'Do NOT edit code and do NOT run git (it is unavailable here — work from the changed-files list',
+  'and read them directly).',
   '',
   ...SCOPE_FENCE_INSIGHTS,
 ] as const;
@@ -998,6 +1005,7 @@ function buildPeerPrompt(d: CodeReviewDetect): string {
     'When finished emit ONE JSON object inside a ```json fenced code block with EXACTLY this shape:',
     '{ "verdict": "APPROVE|REQUEST_CHANGES|DISCUSS", "findings": [{ "severity": "critical|high|medium|low", "path": "file", "lines": "start-end", "issue": "...", "snippet": "<offending code>", "fix": "..." }], "positives": ["..."] }',
     SEVERITY_GUIDANCE,
+    PRE_REPORT_GATE,
   ].join('\n');
 }
 
@@ -1019,6 +1027,7 @@ function buildSecurityPrompt(d: CodeReviewDetect): string {
     'When finished emit ONE JSON object inside a ```json fenced code block with EXACTLY this shape:',
     '{ "verdict": "SECURE|NEEDS_FIXES|VULNERABLE", "findings": [{ "severity": "critical|high|medium|low", "in_scope": "yes|no", "path": "file", "line": 0, "cwe": "id or n/a", "issue": "...", "snippet": "<vulnerable code>", "attack": "...", "fix": "..." }] }',
     SEVERITY_GUIDANCE,
+    PRE_REPORT_GATE,
   ].join('\n');
 }
 
@@ -1040,6 +1049,7 @@ function buildLensPrompt(lens: ReviewLensDef, d: CodeReviewDetect): string {
     'When finished emit ONE JSON object inside a ```json fenced code block with EXACTLY this shape:',
     '{ "verdict": "APPROVE|REQUEST_CHANGES|DISCUSS", "findings": [{ "severity": "critical|high|medium|low", "path": "file", "lines": "start-end", "issue": "...", "snippet": "<offending code>", "fix": "..." }] }',
     SEVERITY_GUIDANCE,
+    PRE_REPORT_GATE,
   ].join('\n');
 }
 

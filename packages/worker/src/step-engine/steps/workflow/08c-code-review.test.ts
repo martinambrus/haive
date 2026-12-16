@@ -1,3 +1,5 @@
+import { adaptPromptForCliCapabilities } from '../_retrieval-guidance.js';
+import { PRE_REPORT_GATE } from '../_pre-report-gate.js';
 vi.mock('./_check-tamper-store.js', () => ({ loadTamperHistory: vi.fn(async () => undefined) }));
 import { loadTamperHistory } from './_check-tamper-store.js';
 import { TAMPER_CLASSES } from './_check-tamper.js';
@@ -3300,5 +3302,47 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
       expect(out.peerInvocationId).toBe(PEER_INVOCATION);
       expect('changeFingerprint' in out).toBe(false);
     });
+  });
+});
+
+describe('pre-report gate: 08c', () => {
+  it.each([
+    'peer-reviewer',
+    'security-code-reviewer',
+    ...lensesForLevel('enterprise').map((lens) => lens.id),
+  ])('keeps %s gated outside its overridable persona', async (id) => {
+    const agents = await codeReviewStep.agentMining!.selectAgents({
+      ctx: fakeCtx,
+      detected: {
+        spec: 's',
+        implementationFiles: { files: ['src/a.ts'], total: 1, truncated: false },
+        debtBlock: '',
+        level: 'enterprise',
+      },
+    } as never);
+    const prompt = agents.find((agent) => agent.agentId === id)!.prompt;
+    expect(prompt).toContain(PRE_REPORT_GATE);
+    const at = prompt.indexOf(PRE_REPORT_GATE);
+    expect(prompt.split(PRE_REPORT_GATE)).toHaveLength(2);
+    expect(prompt.indexOf('[[HAIVE_AGENT_DEFINITION_END]]')).toBeGreaterThan(0);
+    expect(at).toBeGreaterThan(prompt.indexOf('[[HAIVE_AGENT_DEFINITION_END]]'));
+    expect(at).toBeGreaterThan(prompt.indexOf('When finished emit ONE JSON object'));
+    expect(at).toBeGreaterThan(prompt.indexOf('Severity decides what happens next:'));
+    expect(prompt).toContain(
+      'Report EVERY finding that passes this gate in full — never just counts.',
+    );
+    const adapted = adaptPromptForCliCapabilities(prompt, {
+      supportsLsp: true,
+      ragWired: false,
+      projectAgentsDir: '.claude/agents',
+      agentFileFormat: 'markdown',
+      assignedAgentIds: [id],
+      forkPointPersonas: { [id]: { body: 'REPOSITORY REVIEWER METHOD' } },
+    });
+    expect(adapted).toContain('REPOSITORY REVIEWER METHOD');
+    expect(adapted).toContain(PRE_REPORT_GATE);
+    expect(adapted.indexOf(PRE_REPORT_GATE)).toBeGreaterThan(
+      adapted.indexOf('REPOSITORY REVIEWER METHOD'),
+    );
   });
 });

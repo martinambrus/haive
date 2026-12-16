@@ -1,3 +1,5 @@
+import { adaptPromptForCliCapabilities } from '../_retrieval-guidance.js';
+import { PRE_REPORT_GATE } from '../_pre-report-gate.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { configService, logger, STEP_MINING_SEATS } from '@haive/shared';
 import {
@@ -1461,4 +1463,43 @@ describe('08d disproved-finding ledger entry', () => {
     await runTwoPasses(ctx, true);
     expect(ledger).toHaveLength(0);
   });
+});
+
+describe('pre-report gate: 08d', () => {
+  it.each(adversaryIdsForLevel('enterprise'))(
+    'keeps %s gated outside its overridable persona',
+    async (id) => {
+      const agents = await adversarialQaStep.agentMining!.selectAgents({
+        detected: {
+          level: 'enterprise',
+          spec: 's',
+          implementationFiles: { files: ['src/a.ts'], total: 1, truncated: false },
+          appUrl: null,
+        },
+      } as never);
+      const prompt = agents.find((agent) => agent.agentId === id)!.prompt;
+      expect(prompt).toContain(PRE_REPORT_GATE);
+      const at = prompt.indexOf(PRE_REPORT_GATE);
+      expect(prompt.split(PRE_REPORT_GATE)).toHaveLength(2);
+      expect(prompt.indexOf('[[HAIVE_AGENT_DEFINITION_END]]')).toBeGreaterThan(0);
+      expect(at).toBeGreaterThan(prompt.indexOf('[[HAIVE_AGENT_DEFINITION_END]]'));
+      expect(at).toBeGreaterThan(prompt.indexOf('When finished emit ONE JSON object'));
+      expect(prompt).toContain(
+        'Report EVERY finding that passes this gate in full — never just counts.',
+      );
+      const adapted = adaptPromptForCliCapabilities(prompt, {
+        supportsLsp: true,
+        ragWired: false,
+        projectAgentsDir: '.claude/agents',
+        agentFileFormat: 'markdown',
+        assignedAgentIds: [id],
+        forkPointPersonas: { [id]: { body: 'REPOSITORY REVIEWER METHOD' } },
+      });
+      expect(adapted).toContain('REPOSITORY REVIEWER METHOD');
+      expect(adapted).toContain(PRE_REPORT_GATE);
+      expect(adapted.indexOf(PRE_REPORT_GATE)).toBeGreaterThan(
+        adapted.indexOf('REPOSITORY REVIEWER METHOD'),
+      );
+    },
+  );
 });
