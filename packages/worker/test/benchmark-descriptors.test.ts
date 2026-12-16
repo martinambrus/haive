@@ -2,7 +2,12 @@ import { beforeAll, afterAll, beforeEach, afterEach, describe, expect, it } from
 import { mkdtemp, mkdir, writeFile, cp, rm, symlink, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { inspectTree, inspectSources } from '../src/benchmark/manifest-inputs.js';
+import {
+  assertAnchoredRows,
+  inspectTree,
+  inspectSources,
+  SOURCE_INVENTORY_MAX_NAMES,
+} from '../src/benchmark/manifest-inputs.js';
 
 describe('benchmark descriptor boundary', () => {
   let template: string;
@@ -31,6 +36,30 @@ describe('benchmark descriptor boundary', () => {
     expect(await inspectSources(copy, ['src/code.ts'])).toEqual({
       'src/code.ts': before.files[0]!.sha256,
     });
+  });
+  it('bounds the source inventory by an injectable name limit', async () => {
+    expect(SOURCE_INVENTORY_MAX_NAMES).toBe(256);
+    await writeFile(join(copy, 'b.ts'), 'b');
+    await expect(inspectSources(copy, ['src/code.ts', 'b.ts'], { maxNames: 1 })).rejects.toThrow(
+      'Missing/duplicate source inventory',
+    );
+    expect(
+      Object.keys(await inspectSources(copy, ['src/code.ts', 'b.ts'], { maxNames: 2 })),
+    ).toEqual(['src/code.ts', 'b.ts']);
+  });
+  it('refuses only host workspace fields that leave the anchor', () => {
+    const anchor = '/srv/repos/u/r';
+    const worktreeRow = {
+      output: { worktreePath: anchor, sandboxWorktreePath: '/haive/workdir/.haive/worktrees/t' },
+    };
+    expect(() => assertAnchoredRows([worktreeRow], anchor)).not.toThrow();
+    expect(() => assertAnchoredRows([{ output: { localPath: null } }], anchor)).not.toThrow();
+    expect(() =>
+      assertAnchoredRows([{ output: { nested: { worktreePath: '/elsewhere' } } }], anchor),
+    ).toThrow('external workspace');
+    expect(() => assertAnchoredRows([{ storagePath: '/other' }], anchor)).toThrow(
+      'external workspace',
+    );
   });
   it('refuses absent inputs, links and injectable bounds', async () => {
     await expect(inspectSources(copy, ['missing.ts'])).rejects.toThrow();

@@ -72,6 +72,19 @@ export const frozenReadSetSchema = z.strictObject({
 });
 export type FrozenReadSet = z.infer<typeof frozenReadSetSchema>;
 
+/** Host workspace fields a production reader resolves; sandbox paths such as
+ * `sandboxWorktreePath` are container-internal and never name a host workspace. */
+const HOST_PATH_KEYS = ['worktreePath', 'workspacePath', 'localPath', 'storagePath'];
+/** Refuses a frozen row whose host workspace field points anywhere but the anchor. */
+export function assertAnchoredRows(value: unknown, anchor: string | undefined): void {
+  if (!value || typeof value !== 'object') return;
+  for (const [key, nested] of Object.entries(value)) {
+    if (HOST_PATH_KEYS.includes(key) && nested !== null && nested !== anchor)
+      throw new Error('Frozen row references an external workspace');
+    assertAnchoredRows(nested, anchor);
+  }
+}
+
 /** A caught read failure still poisons preparation; optional production readers fail open. */
 export function frozenDatabase(reads: FrozenReadSet['database'], anchor?: string) {
   const missing: string[] = [];
@@ -95,25 +108,6 @@ export function frozenDatabase(reads: FrozenReadSet['database'], anchor?: string
         missing.push('history');
         throw new Error('Unsettled/nonempty test capture history is outside benchmark v1');
       }
-      const checkPaths = (value: unknown): void => {
-        if (typeof value === 'string' && value.startsWith('/') && value !== anchor) {
-          missing.push('external-path');
-          throw new Error('Frozen row references an external workspace');
-        }
-        if (value && typeof value === 'object') {
-          for (const [key, nested] of Object.entries(value)) {
-            if (
-              ['worktreePath', 'workspacePath', 'localPath', 'storagePath'].includes(key) &&
-              nested !== null &&
-              nested !== anchor
-            ) {
-              missing.push('external-path');
-              throw new Error('Frozen row references an external workspace');
-            }
-            checkPaths(nested);
-          }
-        }
-      };
       const selection = /^select (.*?) from /i.exec(sql)?.[1]?.split(',') ?? [];
       for (let column = 0; column < selection.length; column++) {
         if (!/"(?:worktree_path|storage_path|local_path)"/.test(selection[column]!)) continue;
@@ -122,7 +116,12 @@ export function frozenDatabase(reads: FrozenReadSet['database'], anchor?: string
           throw new Error('Frozen row references an external workspace');
         }
       }
-      checkPaths(rows);
+      try {
+        assertAnchoredRows(rows, anchor);
+      } catch (error) {
+        missing.push('external-path');
+        throw error;
+      }
       used.add(index);
       return { rows: structuredClone(reads[index]!.rows) };
     },
@@ -224,12 +223,14 @@ export async function readObject(anchor: string, rel: string, maxBytes = 512 * 1
     await file.close();
   }
 }
+export const SOURCE_INVENTORY_MAX_NAMES = 256;
 export async function inspectSources(
   anchor: string,
   names: readonly string[],
+  { maxNames = SOURCE_INVENTORY_MAX_NAMES }: { maxNames?: number } = {},
 ): Promise<SourceHashes> {
   const result: SourceHashes = {};
-  if (!names.length || names.length > 256 || new Set(names).size !== names.length)
+  if (!names.length || names.length > maxNames || new Set(names).size !== names.length)
     throw new Error('Missing/duplicate source inventory');
   for (const name of names)
     result[pathSchema.parse(name)] = sha256((await readObject(anchor, name)).data);
