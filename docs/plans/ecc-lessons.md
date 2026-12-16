@@ -1,6 +1,6 @@
 # ECC lessons for Haive
 
-> **P0a measured; P0b PR1/PR2 and P0d/P0e implemented, live rollout pending; P1 item 1 implemented, measurement pending; P1 item 2 implemented (enterprise only)** 2026-12-16. Other phase items remain findings
+> **P0a measured; P0b PR1/PR2 and P0d/P0e implemented, live rollout pending; P1 item 1 implemented, measurement pending; P1 item 2 implemented (enterprise only); P1 item 5 implemented** 2026-12-16. Other phase items remain findings
 > and proposals; this implementation does not approve or file them on the board. The source is github.com/affaan-m/ECC (MIT, v2.2.3, 2026-10-01), a Claude Code plugin pack
 > with 72 agents, 328 skills, hooks and a Rust control-plane alpha (`ecc2/`). Every Haive claim was
 > read on `main` `5ecf3ec0b` on 2026-11-27. Line numbers are hints and drift, so resolve each reference by its symbol.
@@ -603,8 +603,8 @@ binary attributes, effective secret-path policy and scratch-index cleanup.
    status: pass|finding|not-applicable, note }]` for every enabled dimension. A missing row marks
    the review incomplete through the existing `incompleteReviewIssue` path rather than as a pass.
    Update the parked form-schema back-fill if the gate renders it.
-5. **Criteria lines (F6).** Developer Experience gains "a comment's factual claim matches the code
-   it describes". Stability gains "no fallback that turns an error into a valid-looking empty value
+5. **Criteria lines (F6).** Implemented 2026-12-16. Developer Experience gains "a comment's
+   factual claim matches the code it describes". Stability gains "no fallback that turns an error into a valid-looking empty value
    (empty list, null, default object) unless the spec asks for it". Type invariants become an
    optional criterion under Maintainability, worded for typed languages and skipped otherwise.
    This is a `dimensions.ts` edit only; check whether any prompt hash or pinned text covers these
