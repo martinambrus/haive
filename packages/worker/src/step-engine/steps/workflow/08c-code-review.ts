@@ -401,23 +401,24 @@ function refuteLensesFor(lensCount: number): (RefuteLens | null)[] {
   return lensCount >= REFUTE_LENSES.length ? [...REFUTE_LENSES] : [null];
 }
 
-/** One blocking BUG, paired with the refuter that will try to disprove it.
- *
- *  One per bug, not one per (reviewer, bug): the peer and security reviewers looking at
- *  the same diff routinely name the same defect, and dispatching a refuter each spent two
- *  of the ten sandboxed invocations proving the same thing twice. */
-export interface RefutableFinding {
-  /** The reviewer that raised it first — for the refuter prompt's attribution line. */
+/** One distinct issue in a dispatch, deduped by the reviewer-agnostic issue key. */
+export interface RefutableClaim {
   reviewerId: string;
-  /** Every reviewer-namespaced fingerprint that collapsed onto this dispatch, so one
-   *  refutation dismisses the bug for each reviewer that raised it. */
-  fingerprints: string[];
-  agentId: string;
   severity: ReviewSeverity;
   path: string;
   lines: string;
   issue: string;
   fix: string;
+}
+
+/** One refuter dispatch. A shared snippet can represent several distinct defects, so
+ *  every merged claim must be shown before a panel can dismiss all its fingerprints. */
+export interface RefutableFinding extends RefutableClaim {
+  /** Every distinct merged issue, with its own attribution, location and worst severity. */
+  claims: RefutableClaim[];
+  /** Every reviewer-namespaced fingerprint that collapsed onto this dispatch. */
+  fingerprints: string[];
+  agentId: string;
 }
 
 // Below sixteen non-whitespace characters, common fragments like `return null;` are
@@ -454,7 +455,8 @@ export function lensAgentId(baseAgentId: string, lens: RefuteLens | null): strin
  *  terminals. Include the position (i/total), the severity, and the finding's location +
  *  issue so each terminal names the specific finding it is trying to disprove. */
 export function refuterTitle(
-  f: Pick<RefutableFinding, 'severity' | 'path' | 'lines' | 'issue'>,
+  f: Pick<RefutableFinding, 'severity' | 'path' | 'lines' | 'issue'> &
+    Partial<Pick<RefutableFinding, 'claims'>>,
   index: number,
   total: number,
   lens?: RefuteLens | null,
@@ -465,7 +467,8 @@ export function refuterTitle(
   // finding; without it they read as the same refuter dispatched three times.
   const which = lens ? ` [${lens.title}]` : '';
   const head = `Refuter ${index + 1}/${total}${which} — ${f.severity}${loc ? ` ${loc}` : ''}`;
-  return issue ? `${head} · ${issue.slice(0, 80)}` : head;
+  const more = f.claims && f.claims.length > 1 ? ` (+${f.claims.length - 1} more)` : '';
+  return issue ? `${head} · ${issue.slice(0, 80)}${more}` : head;
 }
 
 /** Every critical/high finding across all reviewers — exactly the ones that cost a fix
@@ -509,11 +512,31 @@ function collectRefutableByKey(
     const path = f.path ?? '';
     const key = keyFor(reviewerId, path, f);
     const fingerprint = findingFingerprint(reviewerId, path, f.issue);
+    const lines = 'lines' in f ? (f.lines ?? '') : String((f as SecurityFinding).line ?? '');
+    const claim: RefutableClaim = {
+      reviewerId,
+      severity: f.severity,
+      path,
+      lines,
+      issue: f.issue,
+      fix: f.fix ?? '',
+    };
     const existing = byBug.get(key);
     if (existing) {
-      // Same bug, another reviewer (or the same one twice). Keep one dispatch, but
-      // remember every fingerprint so the refutation reaches all of them, and keep the
-      // worst severity — the fan-out is spent most-severe first.
+      // The snippet may name different defects or locations. Preserve every distinct
+      // issue for the prompt, while keeping one panel and every durable fingerprint.
+      const issueKey = findingFingerprint('', path, f.issue);
+      const sameClaim = existing.claims.find(
+        (c) => findingFingerprint('', c.path, c.issue) === issueKey,
+      );
+      if (sameClaim) {
+        if (severityRank(f.severity) < severityRank(sameClaim.severity)) {
+          sameClaim.severity = f.severity;
+        }
+        if (!sameClaim.fix && f.fix) sameClaim.fix = f.fix;
+      } else {
+        existing.claims.push(claim);
+      }
       if (!existing.fingerprints.includes(fingerprint)) existing.fingerprints.push(fingerprint);
       if (severityRank(f.severity) < severityRank(existing.severity)) {
         existing.severity = f.severity;
@@ -521,16 +544,11 @@ function collectRefutableByKey(
       if (!existing.fix && f.fix) existing.fix = f.fix;
       continue;
     }
-    const lines = 'lines' in f ? (f.lines ?? '') : String((f as SecurityFinding).line ?? '');
     byBug.set(key, {
-      reviewerId,
+      ...claim,
+      claims: [claim],
       fingerprints: [fingerprint],
       agentId: refuterAgentId(key),
-      severity: f.severity,
-      path,
-      lines,
-      issue: f.issue,
-      fix: f.fix ?? '',
     });
   }
   return [...byBug.values()];
@@ -564,6 +582,26 @@ export function buildRefutePrompt(
   f: RefutableFinding,
   lens: RefuteLens | null,
 ): string {
+  const multiple = f.claims && f.claims.length > 1;
+  const findingLines = multiple
+    ? [
+        `Findings (severity ${f.severity}):`,
+        'refuted: true only if EVERY listed claim is not a real defect; if any one stands, answer refuted: false',
+        ...f.claims.flatMap((c, i) => [
+          `${i + 1}. Finding (from ${c.reviewerId}, severity ${c.severity}):`,
+          `  location: ${c.path || '(unspecified)'}${c.lines ? `:${c.lines}` : ''}`,
+          `  issue: ${c.issue}`,
+          c.fix ? `  proposed fix: ${c.fix}` : '',
+          '',
+        ]),
+      ]
+    : [
+        `Finding (from ${f.reviewerId}, severity ${f.severity}):`,
+        `  location: ${f.path || '(unspecified)'}${f.lines ? `:${f.lines}` : ''}`,
+        `  issue: ${f.issue}`,
+        f.fix ? `  proposed fix: ${f.fix}` : '',
+        '',
+      ];
   return [
     'You are a REFUTER. A code reviewer raised the finding below against a change, and',
     'acting on it will send the whole change back to be reimplemented. Your job is to try',
@@ -583,13 +621,7 @@ export function buildRefutePrompt(
       ? 'The lens says where to spend your effort. It does NOT lower the bar: a refutation still needs a cited file:line either way.'
       : '',
     '',
-    ...[
-      `Finding (from ${f.reviewerId}, severity ${f.severity}):`,
-      `  location: ${f.path || '(unspecified)'}${f.lines ? `:${f.lines}` : ''}`,
-      `  issue: ${f.issue}`,
-      f.fix ? `  proposed fix: ${f.fix}` : '',
-      '',
-    ].map(neutralisePersonaMarkers),
+    ...findingLines.map(neutralisePersonaMarkers),
     'Do NOT edit code and do NOT run git.',
     '',
     ...REPO_CLAIMS_ARE_NOT_EVIDENCE_LINES,

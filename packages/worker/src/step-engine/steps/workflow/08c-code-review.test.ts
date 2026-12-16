@@ -992,6 +992,108 @@ describe('snippet dispatch identity', () => {
     expect(title).not.toContain(rows[0]!.agentId.slice('refute-'.length));
   });
 
+  it('shows every distinct merged claim with its severity, location and proposed fix', () => {
+    const rows = collectRefutable(
+      { findings: [{ ...bug, snippet, lines: '10', fix: 'Handle query failure' }] },
+      {
+        findings: [
+          {
+            ...bug,
+            snippet,
+            severity: 'critical',
+            line: 80,
+            issue: 'Input reaches the database',
+            fix: 'Bind query parameters',
+          },
+        ],
+      },
+      [],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.claims).toEqual([
+      {
+        reviewerId: 'peer-reviewer',
+        severity: 'high',
+        path: bug.path,
+        lines: '10',
+        issue: bug.issue,
+        fix: 'Handle query failure',
+      },
+      {
+        reviewerId: 'security-code-reviewer',
+        severity: 'critical',
+        path: bug.path,
+        lines: '80',
+        issue: 'Input reaches the database',
+        fix: 'Bind query parameters',
+      },
+    ]);
+    const prompt = buildRefutePrompt({ spec: 'Generated spec' } as never, rows[0]!, null);
+    expect(prompt).toContain('Findings (severity critical):');
+    expect(prompt).toContain('1. Finding (from peer-reviewer, severity high):');
+    expect(prompt).toContain('2. Finding (from security-code-reviewer, severity critical):');
+    for (const text of [
+      bug.issue,
+      'Input reaches the database',
+      'src/query.ts:10',
+      'src/query.ts:80',
+      'Handle query failure',
+      'Bind query parameters',
+    ]) {
+      expect(prompt).toContain(text);
+    }
+    expect(prompt).toContain(
+      'refuted: true only if EVERY listed claim is not a real defect; if any one stands, answer refuted: false',
+    );
+    expect(prompt).not.toContain(snippet);
+    expect(refuterTitle(rows[0]!, 0, 1)).toContain('critical');
+    expect(refuterTitle(rows[0]!, 0, 1)).toContain('(+1 more)');
+  });
+
+  it('lists identical wording from two reviewers once and keeps its worst severity', () => {
+    const rows = collectRefutable(
+      { findings: [{ ...bug, snippet, lines: '10', fix: 'Handle query failure' }] },
+      {
+        findings: [{ ...bug, snippet, severity: 'critical', line: 10, issue: 'UNCHECKED   QUERY' }],
+      },
+      [],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.fingerprints).toHaveLength(2);
+    expect(rows[0]!.claims).toEqual([
+      {
+        reviewerId: 'peer-reviewer',
+        severity: 'critical',
+        path: bug.path,
+        lines: '10',
+        issue: bug.issue,
+        fix: 'Handle query failure',
+      },
+    ]);
+    const prompt = buildRefutePrompt({ spec: 'Generated spec' } as never, rows[0]!, null);
+    expect(prompt.match(/issue: Unchecked query/g)).toHaveLength(1);
+    expect(prompt).not.toContain('listed claim');
+  });
+
+  it('shows both locations when the same snippet is copied within one file', () => {
+    const rows = collectRefutable(
+      {
+        findings: [
+          { ...bug, snippet, lines: '10', issue: 'Unchecked query in getUser' },
+          { ...bug, snippet, lines: '80', issue: 'Unchecked query in deleteUser' },
+        ],
+      },
+      { findings: [] },
+      [],
+    );
+    expect(rows).toHaveLength(1);
+    const prompt = buildRefutePrompt({ spec: 'Generated spec' } as never, rows[0]!, null);
+    expect(prompt).toContain('src/query.ts:10');
+    expect(prompt).toContain('src/query.ts:80');
+    expect(prompt).toContain('Unchecked query in getUser');
+    expect(prompt).toContain('Unchecked query in deleteUser');
+  });
+
   it.each([
     ['different code', 'return database.execute(input);'],
     ['case', 'return Database.query(input);'],
@@ -1319,6 +1421,11 @@ describe('codeReviewStep refutation pass', () => {
     expect(err).toBeInstanceOf(MiningWaveError);
     const dispatches = (err as MiningWaveError).dispatches;
     expect(dispatches).toHaveLength(3);
+    for (const dispatch of dispatches) {
+      expect(dispatch.prompt).toContain(snippetBug.issue);
+      expect(dispatch.prompt).toContain('Input reaches the database');
+      expect(dispatch.prompt).toContain('refuted: true only if EVERY listed claim');
+    }
     const out = await firstPass([
       ...snippetReviews(true),
       ...dispatches.map((d) =>
@@ -1327,6 +1434,30 @@ describe('codeReviewStep refutation pass', () => {
     ]);
     expect(out.refutedCount).toBe(2);
     expect(out.blocking).toBe(false);
+  });
+
+  it('keeps all merged claims when one panel voter says any claim stands', async () => {
+    const err = await firstPass(snippetReviews(true)).catch((e: unknown) => e);
+    const dispatches = (err as MiningWaveError).dispatches;
+    expect(dispatches).toHaveLength(3);
+    const out = await firstPass([
+      ...snippetReviews(true),
+      ...dispatches.map((d, i) =>
+        mining(
+          d.agentId,
+          JSON.stringify({
+            refuted: i !== 0,
+            reason: i === 0 ? 'Input reaches the database still stands' : 'All claims disproved',
+            evidence: 'src/query.ts:4',
+          }),
+        ),
+      ),
+    ]);
+    expect(out.refutedCount).toBe(0);
+    expect(out.peer.findings[0]!.refuted).not.toBe(true);
+    expect(out.security.findings[0]!.refuted).not.toBe(true);
+    expect(out.security.verdict).toBe('VULNERABLE');
+    expect(out.blocking).toBe(true);
   });
 
   it('dismisses only the refuted snippet when issue fingerprints are identical', async () => {
