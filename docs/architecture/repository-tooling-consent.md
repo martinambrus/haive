@@ -277,9 +277,10 @@ truncations have counts; interrupted or bounded path inventories state that furt
 counts are unknown. Malformed, unreadable and oversized sources are partial, never clean.
 
 Env values remain transient and never enter report output. Commands, args and permission entries
-pass through `redactCredentialText` before truncation; a preview containing any nonempty captured
-env value from that source is withheld. Command and args are checked together so private keys
-split across arguments are also withheld. Each neighboring command is independent. Paths,
+first replace each occurrence of captured env values of at least eight characters with
+`[env value]`, longest values first, then pass through `redactCredentialText` before truncation.
+Shorter env values are not treated as secrets; entries stay visible around replacements.
+Command and args are checked together so private keys split across arguments are withheld. Each neighboring command is independent. Paths,
 matchers, names and env keys receive the same sanitizer. **Redaction is not a guarantee:** an
 unknown opaque or encoded credential can evade recognition. There is no reveal or secret hash.
 Repository strings are control/bidi-escaped and rendered only as literal, content-sized fences

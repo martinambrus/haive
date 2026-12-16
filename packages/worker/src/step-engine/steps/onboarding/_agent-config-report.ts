@@ -125,17 +125,46 @@ function envValues(raw: Record<string, unknown>): string[] {
     if (!object(value) && !Array.isArray(value)) continue;
     if (object(value) && object(value.env))
       for (const item of Object.values(value.env))
-        if (typeof item === 'string' && item.length) values.add(item);
+        if (typeof item === 'string' && item.length >= 8) values.add(item);
     for (const child of Object.values(value)) stack.push(child);
   }
-  return [...values];
+  return [...values].sort((a, b) => b.length - a.length);
 }
-/** Redact each original string BEFORE JSON quoting or truncation. */
+function envReplacer(values: string[]) {
+  // Match once against the original text so inserted markers cannot become later matches.
+  const pattern = values.length
+    ? new RegExp(values.map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g')
+    : null;
+  const replace = (value: string) => (pattern ? value.replace(pattern, '[env value]') : value);
+  return {
+    replace,
+    // Preserve field boundaries even when a multiline value crosses command + args.
+    parts(parts: string[]): string[] {
+      if (!pattern) return parts;
+      const joined = parts.join('\n');
+      const matches = [...joined.matchAll(pattern)];
+      let offset = 0;
+      return parts.map((part) => {
+        let cursor = 0;
+        let out = '';
+        for (const match of matches) {
+          const start = Math.max(0, match.index - offset);
+          const end = Math.min(part.length, match.index + match[0].length - offset);
+          if (start >= end) continue;
+          out += part.slice(cursor, start) + '[env value]';
+          cursor = end;
+        }
+        offset += part.length + 1;
+        return out + part.slice(cursor);
+      });
+    },
+  };
+}
+/** Replace env copies and redact each original string BEFORE JSON quoting or truncation. */
 function sanitizer(report: AgentConfigReport, limits: Limits, values: string[], replay = false) {
+  const replaceEnv = envReplacer(values);
   return (value: string): string => {
-    let safe = values.some((secret) => value.includes(secret))
-      ? WITHHELD
-      : redactCredentialText(value);
+    let safe = redactCredentialText(replaceEnv.replace(value));
     safe = safe.replace(
       /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
       (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
@@ -244,6 +273,7 @@ export function extractAgentConfigReport(
     }
     const values = envValues(raw);
     const safe = sanitizer(report, limits, values);
+    const replaceEnv = envReplacer(values);
     const source = safe(input.path);
     const add = (entryKind: Kind, detail: Record<string, string | number>) => {
       if (report.entries.length >= limits.maxEntries) {
@@ -251,10 +281,7 @@ export function extractAgentConfigReport(
         report.partial = true;
         return;
       }
-      const sanitized = Object.fromEntries(
-        Object.entries(detail).map(([k, v]) => [k, typeof v === 'string' ? safe(v) : v]),
-      );
-      report.entries.push({ kind: entryKind, source, detail: JSON.stringify(sanitized) });
+      report.entries.push({ kind: entryKind, source, detail: JSON.stringify(detail) });
     };
     const unsupported = () => note(report, 'unsupported-shape', source);
     const env = (value: unknown, scope: Record<string, string | number>) => {
@@ -264,7 +291,7 @@ export function extractAgentConfigReport(
         return;
       }
       for (const [key, val] of Object.entries(value)) {
-        add('env', { ...scope, key });
+        add('env', { ...scope, key: safe(key) });
         if (typeof val !== 'string') unsupported();
       }
     };
@@ -286,21 +313,28 @@ export function extractAgentConfigReport(
               unsupported();
               continue;
             }
+            const safeEvent = safe(event);
             groups.forEach((group: unknown, groupIndex) => {
               if (!object(group) || !Array.isArray(group.hooks)) {
                 unsupported();
                 return;
               }
-              const matcher = typeof group.matcher === 'string' ? group.matcher : '';
+              const matcher = typeof group.matcher === 'string' ? safe(group.matcher) : '';
               group.hooks.forEach((hook: unknown, index: number) => {
                 if (!object(hook)) {
                   unsupported();
                   return;
                 }
                 if (typeof hook.command === 'string')
-                  add('hooks', { event, matcher, group: groupIndex, index, command: hook.command });
+                  add('hooks', {
+                    event: safeEvent,
+                    matcher,
+                    group: groupIndex,
+                    index,
+                    command: safe(hook.command),
+                  });
                 else if (hook.type !== 'prompt' && hook.type !== 'agent') unsupported();
-                env(hook.env, { scope: 'hook', event, group: groupIndex, index });
+                env(hook.env, { scope: 'hook', event: safeEvent, group: groupIndex, index });
               });
             });
           }
@@ -317,7 +351,7 @@ export function extractAgentConfigReport(
           return;
         }
         container[key].forEach((value: unknown, index: number) => {
-          if (typeof value === 'string') add('permissions', { scope, index, allow: value });
+          if (typeof value === 'string') add('permissions', { scope, index, allow: safe(value) });
           else unsupported();
         });
       };
@@ -336,32 +370,46 @@ export function extractAgentConfigReport(
             report.held++;
             continue;
           }
-          const detail: Record<string, string | number> = { name };
+          const detail: Record<string, string | number> = { name: safe(name) };
           for (const field of ['command', 'url', 'type', 'transport', 'cwd']) {
             if (typeof definition[field] === 'string')
               detail[field] =
                 field === 'url' ? endpointPreview(definition[field]) : definition[field];
             else if (definition[field] !== undefined) unsupported();
           }
-          // Treat command+args as one logical preview when a copied env value occurs in either.
+          // Check command+args together for credentials split across arguments.
           const args = definition.args;
+          let executionReplaced = false;
           if (
             args !== undefined &&
             (!Array.isArray(args) || args.some((a) => typeof a !== 'string'))
           )
             unsupported();
           else if (Array.isArray(args)) {
-            const execution = [detail.command ?? '', ...args].join('\n');
-            if (
-              values.some((v) => execution.includes(v)) ||
-              redactCredentialText(execution) !== execution
-            ) {
+            const execution = replaceEnv.replace([detail.command ?? '', ...args].join('\n'));
+            if (redactCredentialText(execution) !== execution) {
               detail.command = WITHHELD;
               detail.args = WITHHELD;
-            } else detail.args = args.join('\n');
+            } else {
+              const [command, argumentsPreview] = replaceEnv.parts([
+                String(detail.command ?? ''),
+                args.join('\n'),
+              ]);
+              if (detail.command !== undefined) detail.command = command!;
+              detail.args = argumentsPreview!;
+              executionReplaced = true;
+            }
           }
+          for (const field of ['command', 'url', 'type', 'transport', 'cwd', 'args'])
+            if (typeof detail[field] === 'string') {
+              const previewSafe =
+                executionReplaced && (field === 'command' || field === 'args')
+                  ? fallbackSafe
+                  : safe;
+              detail[field] = previewSafe(detail[field]);
+            }
           add('mcp', detail);
-          env(definition.env, { scope: 'mcp', name });
+          env(definition.env, { scope: 'mcp', name: detail.name! });
         }
     }
   }
@@ -526,7 +574,14 @@ export function sanitizeAgentConfigReport(
         ]);
         for (const [key, value] of Object.entries(parsed)) {
           if (!allowed.has(key)) continue;
-          if (typeof value === 'string')
+          if (key === 'scope') {
+            if (
+              typeof value === 'string' &&
+              ['settings', 'hook', 'mcp', 'permissions.allow', 'tools.allowed'].includes(value)
+            )
+              fields[key] = value;
+            else note(out, 'unsupported-shape');
+          } else if (typeof value === 'string')
             fields[key] = safe(key === 'url' ? endpointPreview(value) : value);
           else if (typeof value === 'number' && Number.isSafeInteger(value)) fields[key] = value;
         }
