@@ -1,5 +1,6 @@
 vi.mock('./_check-tamper-store.js', () => ({ loadTamperHistory: vi.fn(async () => undefined) }));
 import { loadTamperHistory } from './_check-tamper-store.js';
+import { TAMPER_CLASSES } from './_check-tamper.js';
 import { CODE_REVIEW_OUTPUT_CONTRACT, safeParseStepOutput } from '@haive/shared/step-outputs';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -459,12 +460,6 @@ describe('test-quality-reviewer', () => {
       'network or filesystem timing',
       'Missing error-path tests',
       "Do NOT report the classes the host's check-tamper evidence already lists mechanically",
-      'added skip/focus markers',
-      'added fixed waits',
-      'added or raised retries',
-      'deleted or renamed-away tests',
-      'lowered coverage thresholds',
-      'edits to check-defining files',
       'only for a different defect than the flagged marker',
       'Do NOT review production-code quality, security or performance',
       'file + line, the offending snippet, and a concrete fix',
@@ -473,6 +468,8 @@ describe('test-quality-reviewer', () => {
       'Do NOT edit code and do NOT run git',
     ])
       expect(text, phrase).toContain(phrase);
+    for (const [kind, description] of Object.entries(TAMPER_CLASSES))
+      expect(text, kind).toContain(description);
     expect(persona!.slice(-SCOPE_FENCE_INSIGHTS.length)).toEqual(SCOPE_FENCE_INSIGHTS);
   });
 

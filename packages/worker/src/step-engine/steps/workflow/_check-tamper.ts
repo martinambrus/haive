@@ -11,14 +11,16 @@ export const TAMPER_OBSERVE_ENABLED = true;
 export const TAMPER_PASS_FLAGS = 100;
 export const TAMPER_TASK_PASSES = 30;
 export const TAMPER_TASK_KEYS = TAMPER_TASK_PASSES * TAMPER_PASS_FLAGS;
-export type TamperClass =
-  | 'skip-focus'
-  | 'fixed-wait'
-  | 'retries'
-  | 'deleted-test'
-  | 'test-count-drop'
-  | 'coverage'
-  | 'check-definition';
+export const TAMPER_CLASSES = {
+  'skip-focus': 'added skip/focus markers',
+  'fixed-wait': 'added fixed waits',
+  retries: 'added or raised retries',
+  'deleted-test': 'deleted or renamed-away tests',
+  'test-count-drop': 'a static net drop in test declarations',
+  coverage: 'lowered coverage thresholds',
+  'check-definition': 'edits to check-defining files',
+} as const;
+export type TamperClass = keyof typeof TAMPER_CLASSES;
 export interface TamperFlag {
   file: string;
   line: number;
@@ -487,7 +489,7 @@ export function tamperReviewNotice(history?: TamperHistory): string {
       .filter((f) => safeFile(f.file))
       .map(
         (f) =>
-          `- ${f.file}:${Number.isSafeInteger(f.line) ? f.line : 1} — ${['skip-focus', 'fixed-wait', 'retries', 'deleted-test', 'test-count-drop', 'coverage', 'check-definition'].includes(f.class) ? f.class : 'unknown'}; round ${Number.isSafeInteger(r.round) ? r.round : 0}, pass ${Number.isSafeInteger(r.pass) ? r.pass : 0}`,
+          `- ${f.file}:${Number.isSafeInteger(f.line) ? f.line : 1} — ${Object.hasOwn(TAMPER_CLASSES, f.class) ? f.class : 'unknown'}; round ${Number.isSafeInteger(r.round) ? r.round : 0}, pass ${Number.isSafeInteger(r.pass) ? r.pass : 0}`,
       ),
   );
   const unknown = history.records.reduce(

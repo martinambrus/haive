@@ -580,9 +580,10 @@ binary attributes, effective secret-path policy and scratch-index cleanup.
 
    Findings use the existing refuter panel, `review_findings`, gate 2 and fix-loop diagnosis.
    08b is unchanged and never grades itself. The lens is independent of review-dimension policy
-   and uses a fork-point persona like the other judging seats. It explicitly excludes the
-   mechanical classes owned by `verification-lessons.md` P1: added skip/focus markers, added
-   fixed waits, added or raised retries, deleted or renamed-away tests, lowered coverage
+   and uses a fork-point persona like the other judging seats. It excludes every check-tamper
+   class owned by `verification-lessons.md` P1, deriving the list from `TAMPER_CLASSES` in
+   `_check-tamper.ts`: added skip/focus markers, added fixed waits, added or raised retries,
+   deleted or renamed-away tests, a static net drop in test declarations, lowered coverage
    thresholds and edits to check-defining files. A test named by that evidence may be reported
    only for a different defect. Standard's cost is unchanged.
 3. **Pre-report gate in reviewer prompts (F4).** Add one shared block to the 08c, 07b and 08d personas:

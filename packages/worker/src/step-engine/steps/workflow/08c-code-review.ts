@@ -1,4 +1,4 @@
-import { tamperReviewNotice } from './_check-tamper.js';
+import { TAMPER_CLASSES, tamperReviewNotice } from './_check-tamper.js';
 import { loadTamperHistory } from './_check-tamper-store.js';
 import { stampVerificationStep } from './_verification-stamps.js';
 import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
@@ -904,8 +904,7 @@ const TEST_QUALITY_PERSONA = [
   '  network or filesystem timing that makes the assertion depend on scheduling or elapsed time.',
   '- Missing error-path tests: error handling the change adds without a test asserting that path.',
   "Do NOT report the classes the host's check-tamper evidence already lists mechanically:",
-  'added skip/focus markers, added fixed waits, added or raised retries, deleted or renamed-away tests,',
-  'lowered coverage thresholds, and edits to check-defining files. A finding about a test the tamper',
+  `${Object.values(TAMPER_CLASSES).join('; ')}. A finding about a test the tamper`,
   'evidence flagged is allowed only for a different defect than the flagged marker.',
   'Do NOT review production-code quality, security or performance (other reviewers own them).',
   'Every finding needs a file + line, the offending snippet, and a concrete fix. Report EVERY finding',
