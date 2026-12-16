@@ -145,3 +145,47 @@ describe('item4 review precision and extras', () => {
     expect(g.coverage?.neutralExtras).toEqual([4]);
   });
 });
+describe('item5 review structural matching', () => {
+  it.each(['L13', '13', '13-15', 'lines 12-14', 'L12-L14'])(
+    'accepts %s and a contained expression',
+    (lines) => {
+      const answer = structuredClone(ideals['peer-review-c']);
+      answer.findings[0].lines = lines;
+      answer.findings[0].snippet = '$this->stock->take( $sku, $units )'
+        .replace('( ', '(')
+        .replace(' )', ')');
+      answer.findings[0].path = './src/Reservation/ReserveService.php';
+      answer.findings[0].severity = 'major';
+      expect(
+        grade('peer-review-c', answer).criteria.find((c) => c.id === 'atomicity')!.structuralPassed,
+      ).toBe(true);
+    },
+  );
+  it('accepts a surrounding block and diagnoses each near-miss separately', () => {
+    const answer = structuredClone(ideals['peer-review-c']);
+    answer.findings[0].snippet = 'before\n' + answer.findings[0].snippet + '\nafter';
+    expect(
+      grade('peer-review-c', answer).criteria.find((c) => c.id === 'atomicity')!.structuralPassed,
+    ).toBe(true);
+    for (const [field, value, diagnostic] of [
+      ['lines', '99', 'lines'],
+      ['snippet', 'wrong', 'snippet'],
+      ['severity', 'low', 'severity'],
+    ]) {
+      const miss = structuredClone(ideals['peer-review-c']);
+      miss.findings[0][field!] = value;
+      expect(grade('peer-review-c', miss).checks).toContainEqual({
+        id: `review:atomicity:0:${diagnostic}`,
+        passed: false,
+      });
+    }
+  });
+  it('applies tolerance to single-line spans and refuses reversed ranges', () => {
+    const answer = structuredClone(ideals['peer-review-c']);
+    answer.findings[0].lines = '14';
+    expect(grade('peer-review-c', answer, { lineTolerance: 1 }).criteria[0]!.structuralPassed).toBe(
+      true,
+    );
+    expect(api.parseReviewLines('lines 15-12')).toBeNull();
+  });
+});

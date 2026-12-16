@@ -9,6 +9,8 @@ import {
   overlaps,
   result,
   sourceFields,
+  snippetMatches,
+  reviewPath,
   type SourceField,
   unitOf,
   type GraderOptions,
@@ -83,15 +85,20 @@ export function gradeReview(
   const matchedFindings = new Set<(typeof unique)[number]>();
   for (const c of unit.criteria) {
     const s = c.structural;
-    const relevant = unique.filter((f) =>
-      s?.kind === 'review'
-        ? f.path === s.span.path &&
-          overlaps(f.lines, s.span, used.lineTolerance) &&
-          normalize(f.snippet) === normalize(s.span.snippet) &&
-          coerceReviewSeverity(f.severity, 'low') === s.severity &&
-          unit.changedPaths?.includes(f.path)
-        : !c.judged?.grounding?.paths.length || c.judged.grounding.paths.includes(f.path),
-    );
+    const relevant = unique.filter((f) => {
+      if (s?.kind !== 'review') return true;
+      const path = reviewPath(f.path);
+      if (path !== s.span.path) return false;
+      const predicates = {
+        lines: overlaps(f.lines, s.span, used.lineTolerance),
+        snippet: snippetMatches(f.snippet, s.span.snippet),
+        severity:
+          coerceReviewSeverity(f.severity, 'low') === coerceReviewSeverity(s.severity, 'low'),
+      };
+      for (const [name, passed] of Object.entries(predicates))
+        checks.push({ id: `review:${c.id}:${findings.indexOf(f)}:${name}`, passed });
+      return Object.values(predicates).every(Boolean) && !!unit.changedPaths?.includes(path);
+    });
     if (s?.kind === 'review' && relevant.length) {
       matched.push(c.id);
       relevant.forEach((f) => matchedFindings.add(f));
@@ -105,9 +112,9 @@ export function gradeReview(
       !matchedFindings.has(f) &&
       unit.extras?.some(
         (e) =>
-          f.path === e.path &&
+          reviewPath(f.path) === e.path &&
           overlaps(f.lines, e, used.lineTolerance) &&
-          normalize(f.snippet) === normalize(e.snippet),
+          snippetMatches(f.snippet, e.snippet),
       ),
   );
   const unmatched = unique.filter((f) => !matchedFindings.has(f) && !neutral.includes(f));

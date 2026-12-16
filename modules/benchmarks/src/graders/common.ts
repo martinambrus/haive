@@ -294,9 +294,9 @@ export function limits(options: GraderOptions = {}): GraderLimits {
 }
 export const normalize = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 /** Review's native object parser preserves its lines string unchanged. No
- * importable worker line parser exists; accept its L13/13/13-15 citations here. */
+ * importable worker line parser exists; accept line numbers, L-prefixed ranges and the reviewers’ "lines" prefix. */
 export function parseReviewLines(value: string): { start: number; end: number } | null {
-  const m = /^\s*L?(\d+)(?:\s*[-–:]\s*L?(\d+))?\s*$/i.exec(value);
+  const m = /^\s*(?:lines?\s+)?L?(\d+)(?:\s*[-–:]\s*L?(\d+))?\s*$/i.exec(value);
   if (!m) return null;
   const start = Number(m[1]),
     end = Number(m[2] ?? m[1]);
@@ -310,11 +310,21 @@ export function overlaps(
   tolerance: number,
 ): boolean {
   const range = parseReviewLines(lines);
+  tolerance = span.startLine === span.endLine ? tolerance : 0;
   return (
     range !== null &&
     range.start <= span.endLine + tolerance &&
     range.end >= span.startLine - tolerance
   );
+}
+/** Compare quoted expressions or surrounding blocks against a keyed source span. */
+export function snippetMatches(candidate: string, keyed: string): boolean {
+  const a = normalize(candidate),
+    b = normalize(keyed);
+  return !!a && !!b && (a.includes(b) || b.includes(a));
+}
+export function reviewPath(path: string): string {
+  return path.replace(/^(?:\.\/)+/, '').replace(/^[ab]\//, '');
 }
 export function anchorEvidence(raw: string, paths: string[], identifiers: string[]): boolean {
   return (
