@@ -4,6 +4,7 @@ import { Writable } from 'node:stream';
 import { resolveDispatch } from '../src/orchestrator/dispatcher.js';
 import { instructionsNameAgentPath } from '../src/orchestrator/agent-isolation.js';
 import { WORKTREE_GIT_BOUNDARY_MARKER } from '../src/repo/worktree-git-boundary.js';
+import { sandboxToolchainBlock } from '../src/sandbox/toolchain-prompt.js';
 import { cliAdapterRegistry } from '../src/cli-adapters/registry.js';
 import { createCodexAppServerSession } from '../src/cli-executor/codex-app-server.js';
 import { appendTerseness } from '../src/step-engine/terseness-context.js';
@@ -161,7 +162,7 @@ const environment = {
   architecture: process.arch as 'x64',
   build: 'test-build',
   cliVersion: provider.cliVersion,
-  imageIdentity: 'sha256:fixture-image',
+  imageIdentity: `sha256:${sha256('fixture-image')}`,
 };
 
 async function example(
@@ -204,6 +205,7 @@ async function example(
       customMcp: [],
       lsp: false,
       worktreeGitBoundary: !['00-triage', '01-plan-build'].includes(stepId),
+      toolchain: null,
     },
     seeds: { clock: '2026-12-16T00:00:00.000Z', seed: 'fixture' },
   };
@@ -506,6 +508,24 @@ describe('benchmark frozen reads', () => {
       expect(result.sourcePrompt.includes('exact verification commands')).toBe(enabled);
       if (enabled) expect(result.sourcePrompt).toContain('npm run test');
     });
+  it('replays the frozen sandbox toolchain fact for the frozen image only', async () => {
+    const { ref, reads } = await example('07-phase-2-implement');
+    expect(
+      sandboxToolchainBlock(
+        (await prepareBenchmarkUnit(ref, prepareCtx())).dispatchPlan.effectivePrompt!,
+      ),
+    ).toBeNull();
+    reads.runtime.toolchain = { imageId: reads.runtime.image, php: 'found', version: '8.3.0' };
+    replaceReads(ref, reads);
+    const result = await prepareBenchmarkUnit(ref, prepareCtx());
+    expect(sandboxToolchainBlock(result.dispatchPlan.effectivePrompt!)).toContain('8.3.0');
+    expect(result.phaseArgs.request.sandboxToolchain).toEqual({
+      [provider.id]: reads.runtime.toolchain,
+    });
+    reads.runtime.toolchain = { imageId: `sha256:${sha256('other')}`, php: 'absent' };
+    replaceReads(ref, reads);
+    await expect(prepareBenchmarkUnit(ref, prepareCtx())).rejects.toThrow('Mixed runtime image');
+  });
   it('refuses a missing T853 read despite production fail-open', async () => {
     const { ref, reads } = await example('07-phase-2-implement');
     reads.database = [];

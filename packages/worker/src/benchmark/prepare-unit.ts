@@ -110,6 +110,8 @@ export async function prepareBenchmarkUnit(
   // The lexical corpus is an explicit frozen object, even when empty.
   getObject(ref.objects, reads.retrieval.corpus);
   if (reads.runtime.image !== environment.imageIdentity) throw new Error('Mixed runtime image');
+  if (reads.runtime.toolchain && reads.runtime.toolchain.imageId !== reads.runtime.image)
+    throw new Error('Mixed runtime image');
   if (identity.stepId === STEP_ROLES.codeReview) {
     // The exported selector is decorated with a verification observer. A frozen first-wave
     // read stamp prevents it from measuring git or attempting an observation transaction.
@@ -284,7 +286,7 @@ export async function prepareBenchmarkUnit(
       rag: { enabled: true, apiUrl: '', token: '' },
     },
     appReach: null,
-    sandboxToolchain: {},
+    sandboxToolchain: reads.runtime.toolchain ? { [provider.id]: reads.runtime.toolchain } : {},
     globalKbDigest: { entries: [], omitted: 0, scanSaturated: false },
   };
   if (agentIsolationApplies(request)) {

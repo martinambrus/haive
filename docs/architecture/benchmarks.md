@@ -200,9 +200,10 @@ The preparation payload is a strict, versioned frozen-read set. Every optional g
 explicit: absent is an error, while an empty array records known absence. V1 supports
 known-empty attachments, ledger, learned guidance and global KB; lexical retrieval has an
 explicit corpus object and settings. Browser, DDEV, integrations, custom MCP, LSP, DAG and
-fix passes refuse. Rules, approvals, skills/personas, runtime image, seeds and the production
+fix passes refuse. Rules, approvals, skills/personas, runtime image, seeds, the production
 worktree-boundary decision (false for a repository-root dispatch such as triage before
-01-worktree-setup) remain frozen input data. Capture uses the production instruction-chain scanner and freezes its boolean
+01-worktree-setup) and the sandbox toolchain fact for the frozen image (null when production
+resolved none) remain frozen input data. Capture uses the production instruction-chain scanner and freezes its boolean
 verdict and rules-file identity for each registered adapter, without retaining instruction
 bodies. Preparation verifies the selected adapter's verdict before passing it to isolation;
 a missing, duplicate or changed verdict refuses, including imports into excluded git metadata.

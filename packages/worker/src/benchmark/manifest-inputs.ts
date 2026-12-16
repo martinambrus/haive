@@ -15,6 +15,7 @@ import {
   type ObjectRef,
 } from '@haive/module-benchmarks/contracts';
 import { openFileNoFollow, readdirNoFollow } from '@haive/shared/fs-safe';
+import { IMMUTABLE_IMAGE_ID } from '../sandbox/toolchain-probe.js';
 
 const document = z.record(z.string(), z.json());
 export const frozenReadSetSchema = z.strictObject({
@@ -70,6 +71,17 @@ export const frozenReadSetSchema = z.strictObject({
     // The production boundary decision (resolveInvocationUsesWorktreeGitBoundary) at capture:
     // false for a repository-root dispatch such as triage before 01-worktree-setup.
     worktreeGitBoundary: z.boolean(),
+    // The production sandbox toolchain fact (resolveDispatchSandboxToolchain) for the frozen
+    // image; null when production resolved none (not a PHP repository, or no probe result).
+    toolchain: z.union([
+      z.null(),
+      z.strictObject({ imageId: z.string().regex(IMMUTABLE_IMAGE_ID), php: z.literal('absent') }),
+      z.strictObject({
+        imageId: z.string().regex(IMMUTABLE_IMAGE_ID),
+        php: z.literal('found'),
+        version: z.string().min(1).optional(),
+      }),
+    ]),
   }),
   seeds: z.strictObject({ clock: z.string().datetime(), seed: z.string() }),
 });
