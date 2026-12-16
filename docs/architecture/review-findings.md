@@ -39,11 +39,12 @@ use the issue fallback. A peer or lens finding with no CWE is keyed on its snipp
 when that snippet meets the length threshold; classification does not inspect its text.
 The dispatch key never enters prompts, logs, events or titles; only its hash prefix
 addresses the agent. A snippet panel lists every merged distinct claim, deduped by
-`findingFingerprint('', path, issue)`, with its reviewer, worst severity, location,
-issue and proposed fix. Its header and title use the entry's worst severity. Refutation
-is all-or-nothing: `refuted: true` is allowed only if EVERY listed claim is not a real
-defect; if any one stands, the panel must answer `refuted: false`. A single claim retains
-the existing prompt. Snippets never enter the prompt.
+`findingFingerprint('', path, issue)`, with its reviewer, worst severity, every distinct
+location of the claim (in first-seen order), issue and proposed fix. Its header and
+title use the entry's worst severity. Refutation is all-or-nothing: `refuted: true`
+is allowed only if EVERY listed claim is not a real defect; if any one stands, the
+panel must answer `refuted: false`. A single claim at one location retains the
+existing prompt. Snippets never enter the prompt.
 One panel's unanimous cited verdict applies to every eligible row with that dispatch key,
 not every row with its durable fingerprint: identical issue prose can name different snippets.
 On deploy-straddling reads, any current-panel result takes precedence. With none,

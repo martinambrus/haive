@@ -407,6 +407,8 @@ export interface RefutableClaim {
   severity: ReviewSeverity;
   path: string;
   lines: string;
+  /** Distinct path/lines pairs in first-seen order, including the first location above. */
+  locations: { path: string; lines: string }[];
   issue: string;
   fix: string;
 }
@@ -414,7 +416,7 @@ export interface RefutableClaim {
 /** One refuter dispatch. A shared snippet can represent several distinct defects, so
  *  every merged claim must be shown before a panel can dismiss all its fingerprints. */
 export interface RefutableFinding extends RefutableClaim {
-  /** Every distinct merged issue, with its own attribution, location and worst severity. */
+  /** Every distinct merged issue, with its own attribution, locations and worst severity. */
   claims: RefutableClaim[];
   /** Every reviewer-namespaced fingerprint that collapsed onto this dispatch. */
   fingerprints: string[];
@@ -518,6 +520,7 @@ function collectRefutableByKey(
       severity: f.severity,
       path,
       lines,
+      locations: [{ path, lines }],
       issue: f.issue,
       fix: f.fix ?? '',
     };
@@ -530,6 +533,13 @@ function collectRefutableByKey(
         (c) => findingFingerprint('', c.path, c.issue) === issueKey,
       );
       if (sameClaim) {
+        if (
+          !sameClaim.locations.some(
+            (location) => location.path === path && location.lines === lines,
+          )
+        ) {
+          sameClaim.locations.push({ path, lines });
+        }
         if (severityRank(f.severity) < severityRank(sameClaim.severity)) {
           sameClaim.severity = f.severity;
         }
@@ -574,6 +584,12 @@ export function isRefuted(raw: unknown): boolean {
   return hasFileLineEvidence(parsed.evidence);
 }
 
+function claimLocations(claim: RefutableClaim): string {
+  return (claim.locations ?? [claim])
+    .map(({ path, lines }) => `${path || '(unspecified)'}${lines ? `:${lines}` : ''}`)
+    .join(', ');
+}
+
 /** Exported for `prompt-agent-paths.test.ts`: this prompt is dispatched as a SECOND mining wave
  *  (`MiningWaveError`), so the isolation rule scans it exactly like a first-wave one, and a wave
  *  prompt is otherwise unreachable from a unit test without running `apply()`. */
@@ -589,7 +605,7 @@ export function buildRefutePrompt(
         'refuted: true only if EVERY listed claim is not a real defect; if any one stands, answer refuted: false',
         ...f.claims.flatMap((c, i) => [
           `${i + 1}. Finding (from ${c.reviewerId}, severity ${c.severity}):`,
-          `  location: ${c.path || '(unspecified)'}${c.lines ? `:${c.lines}` : ''}`,
+          `  location: ${claimLocations(c)}`,
           `  issue: ${c.issue}`,
           c.fix ? `  proposed fix: ${c.fix}` : '',
           '',
@@ -597,7 +613,7 @@ export function buildRefutePrompt(
       ]
     : [
         `Finding (from ${f.reviewerId}, severity ${f.severity}):`,
-        `  location: ${f.path || '(unspecified)'}${f.lines ? `:${f.lines}` : ''}`,
+        `  location: ${claimLocations(f)}`,
         `  issue: ${f.issue}`,
         f.fix ? `  proposed fix: ${f.fix}` : '',
         '',

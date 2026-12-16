@@ -2,6 +2,7 @@ vi.mock('./_check-tamper-store.js', () => ({ loadTamperHistory: vi.fn(async () =
 import { loadTamperHistory } from './_check-tamper-store.js';
 import { CODE_REVIEW_OUTPUT_CONTRACT, safeParseStepOutput } from '@haive/shared/step-outputs';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -45,6 +46,7 @@ import {
   refuterTitle,
   codeReviewStep,
   buildRefutePrompt,
+  REFUTE_LENSES,
 } from './08c-code-review.js';
 import { ALL_REVIEW_DIMENSION_IDS } from '@haive/shared/review';
 import { buildRecurringNote } from './08c-code-review.js';
@@ -1016,6 +1018,7 @@ describe('snippet dispatch identity', () => {
         severity: 'high',
         path: bug.path,
         lines: '10',
+        locations: [{ path: bug.path, lines: '10' }],
         issue: bug.issue,
         fix: 'Handle query failure',
       },
@@ -1024,6 +1027,7 @@ describe('snippet dispatch identity', () => {
         severity: 'critical',
         path: bug.path,
         lines: '80',
+        locations: [{ path: bug.path, lines: '80' }],
         issue: 'Input reaches the database',
         fix: 'Bind query parameters',
       },
@@ -1066,6 +1070,7 @@ describe('snippet dispatch identity', () => {
         severity: 'critical',
         path: bug.path,
         lines: '10',
+        locations: [{ path: bug.path, lines: '10' }],
         issue: bug.issue,
         fix: 'Handle query failure',
       },
@@ -1092,6 +1097,77 @@ describe('snippet dispatch identity', () => {
     expect(prompt).toContain('src/query.ts:80');
     expect(prompt).toContain('Unchecked query in getUser');
     expect(prompt).toContain('Unchecked query in deleteUser');
+  });
+
+  it.each([
+    ['identical wording', 'Unchecked query', 'Unchecked query'],
+    ['digits-only wording', 'Unchecked query at line 10', 'Unchecked query at line 80'],
+  ])('lists every location of one claim with %s', (_label, firstIssue, secondIssue) => {
+    const peer = {
+      findings: [
+        { ...bug, snippet, lines: '10', issue: firstIssue },
+        { ...bug, snippet, lines: '80', issue: secondIssue },
+        { ...bug, snippet, lines: '10', issue: firstIssue },
+      ],
+    };
+    const security = { findings: [{ ...bug, snippet, line: 80, issue: secondIssue }] };
+    const rows = collectRefutable(peer, security, []);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.claims).toHaveLength(1);
+    for (const lens of [null, ...REFUTE_LENSES]) {
+      const prompt = buildRefutePrompt({ spec: 'Generated spec' } as never, rows[0]!, lens);
+      expect(prompt).toContain('  location: src/query.ts:10, src/query.ts:80');
+      expect(prompt.match(/src\/query\.ts:10/g)).toHaveLength(1);
+      expect(prompt.match(/src\/query\.ts:80/g)).toHaveLength(1);
+    }
+    expect(rows[0]!.claims[0]!.locations).toEqual([
+      { path: bug.path, lines: '10' },
+      { path: bug.path, lines: '80' },
+    ]);
+    expect(collectRefutable(peer, security, [])).toEqual(rows);
+  });
+
+  it('keeps single-location prompt bytes equal to origin/main for every lens', () => {
+    const row = collectRefutable(
+      { findings: [{ ...bug, snippet, lines: '10', fix: 'Handle query failure' }] },
+      { findings: [] },
+      [],
+    )[0]!;
+    // Golden SHA-256 values measured from origin/main's buildRefutePrompt with this input.
+    const hashes = [null, ...REFUTE_LENSES].map((lens) =>
+      createHash('sha256')
+        .update(buildRefutePrompt({ spec: 'Generated spec' } as never, row, lens))
+        .digest('hex'),
+    );
+    expect(hashes).toEqual([
+      '26e80871ed2ac9e54d1abf0511f62053f8f8ba797bd32103c7a31cfff4d96d5d',
+      'e0f7d0d79cc25aa368cd8e5570623937951b28a1efd6ace66a3930d7b52aae88',
+      'bf9dab4aa6b994b5e732924247e9a8e7bb0760155d2923ce5c2955a6c946a3d6',
+      '8833dfec1d000c46ae4e699deb69a52caaf9dc02d5f4ed4dfa9ee8d6ae23287c',
+    ]);
+  });
+
+  it('preserves first-seen location order within each of several claims', () => {
+    const rows = collectRefutable(
+      {
+        findings: [
+          { ...bug, snippet, lines: '10' },
+          { ...bug, snippet, lines: '50', issue: 'Input reaches the database' },
+          { ...bug, snippet, lines: '80' },
+          { ...bug, snippet, lines: '5', issue: 'Input reaches the database' },
+          { ...bug, snippet, lines: '10' },
+        ],
+      },
+      { findings: [] },
+      [],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.claims).toHaveLength(2);
+    for (const lens of [null, ...REFUTE_LENSES]) {
+      const prompt = buildRefutePrompt({ spec: 'Generated spec' } as never, rows[0]!, lens);
+      expect(prompt).toContain('  location: src/query.ts:10, src/query.ts:80');
+      expect(prompt).toContain('  location: src/query.ts:50, src/query.ts:5');
+    }
   });
 
   it.each([
