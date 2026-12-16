@@ -28,6 +28,8 @@ export const GRADER_LIMITS = Object.freeze({
   maxUnmatchedClaims: 256,
   maxTouchedTests: 256,
   maxGradeBytes: 512 * 1024,
+  maxChangedFiles: 40,
+  maxChangedFileChars: 128 * 1024,
 });
 export type GraderOptions = LimitOverrides & { [K in keyof typeof GRADER_LIMITS]?: number };
 export type GraderLimits = { [K in keyof typeof PACK_LIMITS]: number } & {
@@ -97,6 +99,15 @@ export const recordedResultSchema = z.strictObject({
   tests: z.array(outcome),
   lint: z.array(outcome),
   commands: z.array(outcome),
+  changedFiles: z
+    .array(
+      z.strictObject({
+        path: pathSchema,
+        text: z.string(),
+        truncated: z.boolean().optional(),
+      }),
+    )
+    .optional(),
   actualFiles: z.array(pathSchema),
   reportedFiles: z.array(pathSchema),
   touchedTests: z.array(pathSchema),
@@ -192,6 +203,7 @@ export type JudgeItem = {
   originalChars: number;
   sourceSha256: string;
   fields: ExcerptField[];
+  unavailableReason?: string;
 };
 export type SourceField = { field: string; text: string };
 export type ExcerptField = {
@@ -429,6 +441,9 @@ export type ResultOptions = {
   options?: GraderOptions;
   excerpts?: Record<string, string | SourceField[]>;
   answer?: unknown;
+  answerFields?: SourceField[];
+  sourceTruncated?: boolean;
+  unavailableReasons?: Record<string, string>;
   credits?: Record<string, number>;
   precision?: Grade['precision'];
   neutralExtras?: number[];
@@ -478,12 +493,16 @@ export function result(
             grounding: c.judged!.grounding ?? null,
             ...excerptEvidence(
               c.penalty && extra.answer !== undefined
-                ? sourceFields(extra.answer)
+                ? (extra.answerFields ?? sourceFields(extra.answer))
                 : typeof extra.excerpts?.[c.id] === 'string'
                   ? sourceFields(extra.excerpts[c.id], '$.excerpt')
                   : ((extra.excerpts?.[c.id] as SourceField[] | undefined) ?? []),
               used.maxExcerptChars,
             ),
+            ...(extra.sourceTruncated ? { truncated: true } : {}),
+            ...(extra.unavailableReasons?.[c.id]
+              ? { unavailableReason: extra.unavailableReasons[c.id] }
+              : {}),
           }))
       : [];
   const grade: CandidateGrade = {
@@ -526,21 +545,25 @@ function finish(grade: CandidateGrade): CandidateGrade {
   const positives = grade.criteria.filter((c) => !c.penalty);
   const total = positives.reduce((n, c) => n + c.weight, 0);
   const verdicts = new Map(grade.verdicts.map((v) => [v.criterionId, v.verdict]));
-  const truncated = new Set(grade.judgeItems.filter((i) => i.truncated).map((i) => i.criterionId));
+  const incomplete = new Set(
+    grade.judgeItems.filter((i) => i.truncated || i.unavailableReason).map((i) => i.criterionId),
+  );
   for (const c of grade.criteria) {
     c.measured =
       active &&
-      !truncated.has(c.id) &&
+      !incomplete.has(c.id) &&
       (c.structuralPassed === false || !c.judged || verdicts.has(c.id));
     c.passed =
       active &&
-      !truncated.has(c.id) &&
+      !incomplete.has(c.id) &&
       c.structuralPassed !== false &&
       (!c.judged || verdicts.get(c.id) === 'established') &&
       c.structuralCredit === 1;
   }
   if (active) {
-    grade.status = grade.judgeItems.some((i) => i.truncated || !verdicts.has(i.criterionId))
+    grade.status = grade.judgeItems.some(
+      (i) => i.truncated || i.unavailableReason || !verdicts.has(i.criterionId),
+    )
       ? 'needs_judge'
       : 'graded';
     const earned = positives.reduce(
@@ -581,15 +604,17 @@ function finish(grade: CandidateGrade): CandidateGrade {
   grade.coverage = {
     ...grade.coverage,
     unresolved: grade.judgeItems.flatMap((i) =>
-      i.truncated || !verdicts.has(i.criterionId) || verdicts.get(i.criterionId) === 'unclear'
+      i.truncated ||
+      i.unavailableReason ||
+      !verdicts.has(i.criterionId) ||
+      verdicts.get(i.criterionId) === 'unclear'
         ? [
             {
               criterionId: i.criterionId,
               reason: i.truncated
                 ? 'truncated_excerpt'
-                : !verdicts.has(i.criterionId)
-                  ? 'missing_verdict'
-                  : 'unclear_verdict',
+                : (i.unavailableReason ??
+                  (!verdicts.has(i.criterionId) ? 'missing_verdict' : 'unclear_verdict')),
             },
           ]
         : [],

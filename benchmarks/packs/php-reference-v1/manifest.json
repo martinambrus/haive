@@ -1,9 +1,5 @@
 {
-  "generator": {
-    "family": "openai",
-    "kind": "model",
-    "model": "codex-model-unknown"
-  },
+  "generator": { "family": "openai", "kind": "model", "model": "codex-model-unknown" },
   "inputHash": "dde8ad31409049e40f1e73cf2d425a1334e3319d84bb3e06aabd94217cd5638e",
   "inputs": {
     "files": [
@@ -482,35 +478,32 @@
         "bytes": 828,
         "sha256": "0eaa6806bf2e0e31109a5ed71a230c1da2c732b991c804eb83d176bced994b29"
       },
-      {
-        "bytes": 177,
-        "sha256": "7137ee92da262b773943655b62276ebb838cf25acd6d8d62ec5454cc8d715756"
-      }
+      { "bytes": 177, "sha256": "7137ee92da262b773943655b62276ebb838cf25acd6d8d62ec5454cc8d715756" }
     ]
   },
   "key": {
     "correctionLog": {
-      "sha256": "c439d39e449f619bfb485bd7c797fe37dc795dfae04e1ba6d21734b310ecb432",
-      "bytes": 2976
+      "bytes": 3330,
+      "sha256": "b73492d86064b562f8a3b445a75155f1ac0585c086207b1eeeb053aa53b79f63"
     },
     "facts": {
       "bytes": 42450,
       "sha256": "7da87ea3518d34f05983aba1a262ade4a82065dd6011fb6a47f4ecb128e7b39a"
     },
     "ideals": {
-      "sha256": "70b8f60d636ef0406732d62d825f1e980795b94a182952d315d10dd9fbd80c89",
-      "bytes": 16998
+      "bytes": 16998,
+      "sha256": "70b8f60d636ef0406732d62d825f1e980795b94a182952d315d10dd9fbd80c89"
     },
     "rubric": {
-      "sha256": "08675b66b6ffecfad23f8832be9ccd2c4564c2e0895cbd66f407412f47deb541",
-      "bytes": 106523
+      "bytes": 106523,
+      "sha256": "08675b66b6ffecfad23f8832be9ccd2c4564c2e0895cbd66f407412f47deb541"
     },
     "tests": {
-      "sha256": "20d33ccc042cf09d0adb11ee313bde3d233281e0377569e8169f9f4bede867f5",
-      "bytes": 75163
+      "bytes": 80473,
+      "sha256": "a8c6296b6948c346e82dd58cf338b8aae6aa13a415ceb7d7189f543945fb574d"
     }
   },
-  "keyHash": "1979ed5f995374ab205c9d5ff7c8a389f132ef9c9412f3db1eea1f4d4bbf47b8",
+  "keyHash": "a7d8ee1af866c4d47814e4319def4abf8ae0a57fa5c1cdb4084fa121bdcc8566",
   "packId": "php-reference-v1",
   "provenance": "public-authored",
   "repository": {

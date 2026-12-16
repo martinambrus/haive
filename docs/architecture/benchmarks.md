@@ -310,8 +310,13 @@ and touched-test flags. Required tests cannot be missing, duplicated or skipped.
 Unavailable infrastructure leaves score/recall null unless a forbidden effect
 already establishes failure. Secondary credit can require primary hidden tests;
 file-report discrepancies deduct within their criterion. Language lint suffixes
-are pack data. Document facts use candidate raw text plus explicit judge verdicts;
-the recorded result no longer accepts semantic `facts` or stance-bearing claims.
+are pack data. Document facts and penalties receive candidate raw text plus trusted
+recorded `changedFiles: [{ path, text, truncated? }]`, labelled separately with the
+same verbatim offsets and excerpt integrity checks. Paths must be unique members
+of `actualFiles`; injectable defaults cap files at 40 and each text at 131072 code
+points. Missing nonblank trusted text leaves positive implementation facts unmeasured,
+even with verdicts; a verifier's truncated prefix keeps all its judge items
+unmeasured. The recorded result accepts no semantic `facts` or stance-bearing claims.
 S5b owns protected verification with restored tests/config/bootstrap/dependencies,
 execution limits and write-path checks. Synthetic controls are not PHP execution.
 

@@ -288,8 +288,27 @@ unique; restored harness, public tests and lint gate grading. Added or edited
 candidate tests cannot replace the protected originals. Touched tests are recorded
 as structural information. Missing infrastructure gives an unavailable null score,
 except an already-observed forbidden effect still gives zero. Semantic document
-facts are judged from raw output; verifier `facts` and claim-stance fields are gone.
-The runner must independently supply observations from protected execution.
+facts receive the candidate's raw output alongside optional `changedFiles` entries
+`{ path, text, truncated? }` in this trusted recorded result, never in the candidate
+report. S5b must read these file bodies from the verified changed tree and supply
+them even when the candidate returns only `summary` and `filesTouched`. Paths must
+be unique and belong to `actualFiles`. All supplied files reach every judged fact,
+including penalties, regardless of grounding paths. Fields are labelled
+`$trusted.changedFiles[i].path` / `.text` (and `.truncated` when supplied); candidate
+fields retain their `$` labels. Text is verbatim, with the same hashes, UTF-8 byte
+offsets, code-point-safe excerpt cap and explicit truncation as candidate fields.
+The original lengths describe the supplied text; `truncated: true` also declares
+that the verifier supplied only a prefix, whose full original length is unknown.
+Any truncated file makes every implementation judge item truncated, so verdicts
+cannot credit facts or clear penalties using incomplete file evidence.
+
+Without nonblank trusted file text, excerpts say `No trusted file text was supplied`;
+positive implementation facts stay unmeasured with
+`unavailableReason: 'missing_trusted_file_text'`, even with an established verdict.
+Candidate mutation bodies and summaries remain visible but cannot substitute for
+trusted file observations. Penalties still see every supplied candidate field.
+Verifier `facts` and claim-stance fields are gone. The runner must independently
+supply observations from protected execution.
 
 ### Judge-verdict interface
 
@@ -401,7 +420,10 @@ readiness; runtime admission remains the runner's responsibility.
 
 Runtime defaults are `maxClaims: 128`, `maxNodes: 32`, `maxDepth: 8`,
 `maxClaimChars: 4096`, `maxExcerptChars: 16384`, `lineTolerance: 0`, `maxChecks: 256`,
-`maxUnmatchedClaims: 256`, `maxTouchedTests: 256`, `maxGradeBytes: 524288`.
+`maxUnmatchedClaims: 256`, `maxTouchedTests: 256`, `maxGradeBytes: 524288`,
+`maxChangedFiles: 40`, `maxChangedFileChars: 131072`. Changed-file text limits
+count code points per file; oversized files/arrays produce an invalid grade rather
+than an implicit cut. S5b must preserve `truncated: true` when it cuts upstream.
 Codec defaults for bytes, entries and depth are also recorded. All limits are
 injectable nonnegative safe integers; DTO array/text caps cannot be raised.
 Oversized candidate arrays return an invalid grade. Output arrays are capped before

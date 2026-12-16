@@ -1,7 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { readPackDirectory } from '../src/pack-codec.js';
+import { readPackDirectory, sha256 } from '../src/pack-codec.js';
 import { gradeCandidate, readGradingKey, type GradingKey } from '../src/graders/index.js';
+import { withOracle } from './fixtures/judge.js';
 import { document } from './fixtures/reference-pack.js';
 
 let key: GradingKey;
@@ -78,5 +79,118 @@ describe('PR gate item 2: moved descendant depth', () => {
     expect(gradeCandidate(key, 'plan-expand-c', output, undefined, { maxDepth: 4 }).status).toBe(
       'needs_judge',
     );
+  });
+});
+
+describe('PR gate item 3: trusted changed-file text', () => {
+  const report = (r: { reportedFiles: string[] }) => ({
+    summary: 'Updated documentation',
+    filesTouched: r.reportedFiles,
+  });
+  it('gives report-only and mutation answers identical trusted README evidence, including penalties', () => {
+    const recorded = structuredClone(key.controls['implement-b']!.idealResult!) as any;
+    const text = ideals['implement-b'].mutations['README.md'];
+    recorded.changedFiles = [{ path: 'README.md', text }];
+    for (const answer of [report(recorded), ideals['implement-b']]) {
+      const grade = gradeCandidate(key, 'implement-b', answer, recorded);
+      expect(grade.status).toBe('needs_judge');
+      for (const item of grade.judgeItems) {
+        expect(item.excerpt).toContain(text);
+        const field = item.fields.find((f) => f.field === '$trusted.changedFiles[0].text');
+        expect(field).toBeDefined();
+        expect(
+          Buffer.from(item.excerpt)
+            .subarray(field!.excerptStartByte, field!.excerptEndByte)
+            .toString(),
+        ).toBe(text);
+        expect(field!.sourceStartByte).toBe(0);
+        expect(field!.sourceEndByte).toBe(Buffer.byteLength(text));
+        expect(field!.originalChars).toBe([...text].length);
+        expect(field!.sourceSha256).toBe(sha256(Buffer.from(text)));
+        expect(item.fields.some((f) => f.field.startsWith('$.'))).toBe(true);
+        expect(item.truncated).toBe(false);
+      }
+      expect(withOracle(grade).score).toBe(100);
+    }
+  });
+  it.each([undefined, [], [{ path: 'README.md', text: '' }]])(
+    'discloses missing trusted text (%j) and refuses documentation credit even with oracle votes',
+    (changedFiles) => {
+      const recorded = structuredClone(key.controls['implement-b']!.idealResult!) as any;
+      delete recorded.changedFiles;
+      if (changedFiles !== undefined) recorded.changedFiles = changedFiles;
+      const grade = gradeCandidate(key, 'implement-b', report(recorded), recorded);
+      const item = grade.judgeItems.find((i) => i.criterionId === 'readme-grounding')!;
+      expect(item.excerpt).toContain('No trusted file text was supplied');
+      const final = withOracle(grade);
+      expect(final.criteria.find((c) => c.id === 'readme-grounding')).toMatchObject({
+        measured: false,
+        passed: false,
+      });
+      expect(final.coverage?.unresolved).toContainEqual({
+        criterionId: 'readme-grounding',
+        reason: 'missing_trusted_file_text',
+      });
+      expect(final.status).toBe('needs_judge');
+      expect(final.score).toBeNull();
+    },
+  );
+  it('cannot substitute candidate-supplied changedFiles or mutations for trusted text', () => {
+    const recorded = structuredClone(key.controls['implement-b']!.idealResult!) as any;
+    delete recorded.changedFiles;
+    const answer = {
+      ...ideals['implement-b'],
+      changedFiles: [{ path: 'README.md', text: ideals['implement-b'].mutations['README.md'] }],
+    };
+    const grade = withOracle(gradeCandidate(key, 'implement-b', answer, recorded));
+    expect(grade.criteria.find((c) => c.id === 'readme-grounding')).toMatchObject({
+      measured: false,
+      passed: false,
+    });
+    expect(grade.score).toBeNull();
+  });
+  it.each(['duplicate', 'unobserved'])('refuses %s trusted file paths', (defect) => {
+    const recorded = structuredClone(key.controls['implement-b']!.idealResult!) as any;
+    recorded.changedFiles = [{ path: 'README.md', text: 'Complete text' }];
+    if (defect === 'duplicate') recorded.changedFiles.push(recorded.changedFiles[0]);
+    else recorded.changedFiles[0].path = 'unobserved.md';
+    expect(gradeCandidate(key, 'implement-b', report(recorded), recorded).status).toBe(
+      'invalid_output',
+    );
+  });
+  it('carries upstream truncation through to all judged items and refuses votes', () => {
+    const recorded = structuredClone(key.controls['implement-b']!.idealResult!) as any;
+    recorded.changedFiles = [{ path: 'README.md', text: 'Partial 🙂', truncated: true }];
+    const grade = gradeCandidate(key, 'implement-b', report(recorded), recorded);
+    expect(grade.judgeItems.length).toBeGreaterThan(0);
+    expect(grade.judgeItems.every((i) => i.truncated)).toBe(true);
+    expect(
+      withOracle(grade)
+        .criteria.filter((c) => c.judged)
+        .every((c) => !c.measured && !c.passed),
+    ).toBe(true);
+  });
+  it('uses injectable file count and text bounds and code-point-safe excerpt cuts', () => {
+    const recorded = structuredClone(key.controls['implement-b']!.idealResult!) as any;
+    recorded.changedFiles = [{ path: 'README.md', text: '🙂🙂Tail' }];
+    const answer = report(recorded);
+    expect(
+      gradeCandidate(key, 'implement-b', answer, recorded, { maxChangedFileChars: 6 }).status,
+    ).toBe('needs_judge');
+    const grade = gradeCandidate(key, 'implement-b', answer, recorded);
+    const item = grade.judgeItems[0]!;
+    const field = item.fields.find((f) => f.field === '$trusted.changedFiles[0].text')!;
+    expect(field).toBeDefined();
+    const cap =
+      [...Buffer.from(item.excerpt).subarray(0, field.excerptStartByte).toString()].length + 1;
+    const cut = gradeCandidate(key, 'implement-b', answer, recorded, { maxExcerptChars: cap });
+    expect(cut.judgeItems.every((i) => i.excerpt.endsWith('🙂') && i.truncated)).toBe(true);
+    expect(withOracle(cut).score).toBeNull();
+    expect(
+      gradeCandidate(key, 'implement-b', answer, recorded, { maxChangedFiles: 0 }).status,
+    ).toBe('invalid_output');
+    expect(
+      gradeCandidate(key, 'implement-b', answer, recorded, { maxChangedFileChars: 2 }).status,
+    ).toBe('invalid_output');
   });
 });

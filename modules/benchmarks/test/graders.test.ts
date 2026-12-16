@@ -49,7 +49,7 @@ describe('readiness and deterministic lineage', () => {
       expect(ideal(unit).graderVersion).toBe(GRADER_VERSION);
       expect(ideal(unit).coverage?.keyHash).toBe(pack.manifest.keyHash);
       expect(ideal(unit).coverage?.previousKeyHash).toBe(
-        'fb594eca12c54c70db11c58c6d199925febaac4e447ac41a39b38b6c1bc539af',
+        '1979ed5f995374ab205c9d5ff7c8a389f132ef9c9412f3db1eea1f4d4bbf47b8',
       );
     }
 
@@ -146,6 +146,8 @@ describe('grader input bounds', () => {
       maxUnmatchedClaims: 256,
       maxTouchedTests: 256,
       maxGradeBytes: 512 * 1024,
+      maxChangedFiles: 40,
+      maxChangedFileChars: 128 * 1024,
     });
     expect(Object.isFrozen(key.units['triage-a']!.criteria[0])).toBe(true);
     for (const options of [{ maxClaimChars: 8 }, { jsonBytes: 16 }])
