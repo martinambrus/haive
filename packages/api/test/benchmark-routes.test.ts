@@ -199,6 +199,55 @@ describe('benchmark read routes through module loader', () => {
       );
     expect(h.opens).toBe(1);
   });
+  it.each([
+    { keys: ['2147483648', 'slot-1'] },
+    { keys: ['99999999999', 'slot-1'] },
+    { keys: ['9007199254740991', 'slot-1'] },
+    { keys: ['-1', 'slot-1'] },
+    { keys: ['0.5', 'slot-1'] },
+    { keys: ['1e2', 'slot-1'] },
+    { keys: ['01', 'slot-1'] },
+    { keys: [0, 'slot-1'] },
+    { keys: ['0', ''] },
+    { keys: ['0', '../slot'] },
+    { keys: ['0', 's'.repeat(129)] },
+    { keys: ['0', null] },
+    { keys: ['0', 'slot-1', 'extra'] },
+    { v: 2 },
+    { scope: 'packs' },
+    { extra: 'unexpected' },
+  ])('refuses forged runs cursor fields before opening SQL: %j', async (patch) => {
+    const id = randomUUID();
+    const cursor = Buffer.from(
+      JSON.stringify({
+        v: 1,
+        scope: 'runs:' + id,
+        keys: ['0', 'slot-1'],
+        ...patch,
+      }),
+    ).toString('base64url');
+    const res = await (
+      await app()
+    ).request(`/m/benchmarks/runs?experimentId=${id}&cursor=${cursor}`);
+    expect(res.status).toBe(400);
+    expect(h.opens).toBe(0);
+    expect(h.reads).toEqual([]);
+  });
+  it.each(['0', '2147483647'])('accepts a runs cursor at integer bound %s', async (index) => {
+    const id = randomUUID();
+    const cursor = Buffer.from(
+      JSON.stringify({
+        v: 1,
+        scope: 'runs:' + id,
+        keys: [index, 'slot-1'],
+      }),
+    ).toString('base64url');
+    expect(
+      (await (await app()).request(`/m/benchmarks/runs?experimentId=${id}&cursor=${cursor}`))
+        .status,
+    ).toBe(200);
+    expect(h.opens).toBe(1);
+  });
   it('closes on query failure', async () => {
     h.fail = true;
     expect((await (await app()).request('/m/benchmarks/packs')).status).toBe(500);
