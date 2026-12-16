@@ -1388,6 +1388,16 @@ Found by the ECC P1.3 reviews (pre-report gate in the 07b, 08c and 08d reviewer 
 - The 08c out-of-scope routing sentence carries the security reviewer's `in_scope: "no"` clause into all six reviewers (`08c-code-review.ts` ~:771). True and harmless, cosmetic noise. Fix: pass the security clause only from `buildSecurityPrompt`.
 - The 07b documentation validator's severity sentence covers only the protocol's explicit rule (a claim a reader would act on); the protocol also files an undisclosed security risk (Step 4) and omissions as issues with no severity rule of their own (`07b-phase-4-validate.ts` ~:512-530, ~:650). PRE-EXISTING gap in the doc protocol. Fix: give those two issue kinds a severity rule in the protocol, then mirror it in the gate sentence.
 
+### T849 · FNF[ECC-P1D]: peer dimension-check leftovers (+3)
+
+status: open · kind: fix · found: ECC P1.4 reviews (PR #1460, 2026-12-16) · priority: P4
+
+Found by the ECC P1.4 reviews (one check row per enabled dimension in the 08c peer reply; merged as #1460, feaa0b642; deploy held until HC-P0 ends).
+
+- After deploy, measure the missing-dimension rate per peer pass (`peer.checks` in the 08c output against the enabled set). It decides two things: whether gate 2 should keep defaulting to reject for an incomplete review whose only gap is missing rows (`09-gate-2-verify-approval.ts` INCOMPLETE status), and whether the item below is needed. Measurement, not code.
+- The synthetic "omitted dimension checks" finding is counted like a real peer finding by three readers: the step 11 learning digest (`_task-history-digest.ts` ~:96 `findingCount`, tier at ~:288-291), `review_findings` rows (`recordReviewFindings`, later accepted by `acceptRemainingReviewFindings` in `task-queue.ts` ~:3457, so it reaches `modules/statistics/src/routes.ts` ~:1793-1812), and the gate-2 `recurrenceTag` on a pathless finding. PRE-EXISTING mechanism (the unreadable-reviewer finding already does this), made more frequent by #1460. Fix if the rate is high: mark synthetic findings (a `synthetic: true` raw flag) and skip them in the digest, statistics and recurrence.
+- A status with a run of spaces (`not  applicable`) normalises to `not--applicable` and counts as missing (`08c-code-review.ts` ~:149, `/[_ ]/g` replaces each character, not a run). Harmless false "incomplete", unlikely. Fix: `/[_\s]+/g`.
+
 ### T839 · ci · translator module: `schema` job runs at its 60-minute cap
 
 status: open · kind: ci · repo: haive-module-translator · found: PR #41 timeout (2026-12-15) · priority: P4
