@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   role: 'admin',
   anonymous: false,
   inactive: false,
+  activationChecks: 0,
   opens: 0,
   closes: 0,
   reads: [] as unknown[],
@@ -27,7 +28,12 @@ vi.mock('../src/middleware/auth.js', async (original) => ({
     await next();
   },
 }));
-vi.mock('../src/modules/activation.js', () => ({ isModuleDeactivated: async () => h.inactive }));
+vi.mock('../src/modules/activation.js', () => ({
+  isModuleDeactivated: async () => {
+    h.activationChecks++;
+    return h.inactive;
+  },
+}));
 vi.mock('@haive/shared/module-db', () => ({
   openModuleDatabase: async (_db: unknown, id: string, options: unknown) => {
     if (
@@ -93,6 +99,7 @@ describe('benchmark read routes through module loader', () => {
       role: 'admin',
       anonymous: false,
       inactive: false,
+      activationChecks: 0,
       opens: 0,
       closes: 0,
       reads: [],
@@ -104,16 +111,23 @@ describe('benchmark read routes through module loader', () => {
     h.anonymous = true;
     expect((await (await app()).request('/m/benchmarks/packs')).status).toBe(401);
     expect(h.opens).toBe(0);
+    expect(h.activationChecks).toBe(0);
   });
-  it('refuses non-admin access', async () => {
-    h.role = 'user';
-    expect((await (await app()).request('/m/benchmarks/packs')).status).toBe(403);
-    expect(h.opens).toBe(0);
-  });
+  it.each([false, true])(
+    'refuses non-admin access before activation reads (inactive=%s)',
+    async (inactive) => {
+      h.role = 'user';
+      h.inactive = inactive;
+      expect((await (await app()).request('/m/benchmarks/packs')).status).toBe(403);
+      expect(h.opens).toBe(0);
+      expect(h.activationChecks).toBe(0);
+    },
+  );
   it('refuses deactivated modules', async () => {
     h.inactive = true;
     expect((await (await app()).request('/m/benchmarks/packs')).status).toBe(404);
     expect(h.opens).toBe(0);
+    expect(h.activationChecks).toBe(1);
   });
   it.each([
     'limit=0',

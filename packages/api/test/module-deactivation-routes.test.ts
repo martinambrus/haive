@@ -177,7 +177,7 @@ beforeEach(() => {
 
 describe('/m/<id> for a deactivated module', () => {
   it.each(['admin', 'user'])(
-    'role %s: answers it exactly as it answers a module that does not exist',
+    'role %s: checks admin authorization before hiding a deactivated module',
     async (role) => {
       const app = await buildApp();
       h.role = role;
@@ -185,9 +185,12 @@ describe('/m/<id> for a deactivated module', () => {
       for (const init of [undefined, { method: 'POST' }]) {
         const unknown = await read(app, '/m/ghost/x', init);
         expect(unknown.status).toBe(404);
-        for (const path of ['/m/alpha', '/m/alpha/x', '/m/alpha/deep/er', '/m/gamma/x']) {
+        for (const path of ['/m/alpha', '/m/alpha/x', '/m/alpha/deep/er']) {
           expect(await read(app, path, init)).toEqual(unknown);
         }
+        const adminModule = await read(app, '/m/gamma/x', init);
+        if (role === 'admin') expect(adminModule).toEqual(unknown);
+        else expect(adminModule.status).toBe(403);
       }
     },
   );
@@ -202,7 +205,7 @@ describe('/m/<id> for a deactivated module', () => {
     h.role = 'user';
     expect((await read(app, '/m/gamma/x')).status).toBe(403);
     h.deactivated = new Set(['alpha', 'gamma']);
-    expect((await read(app, '/m/gamma/x')).status).toBe(404);
+    expect((await read(app, '/m/gamma/x')).status).toBe(403);
   });
 
   it('asks for a login first and reads nothing for a request with no session', async () => {
