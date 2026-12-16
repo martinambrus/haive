@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { basename, dirname, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -209,6 +210,23 @@ describe('Claude-generated pack: grading data and readiness', () => {
       '63be73fb0f469f86004ad74d2f49ba629f950d3e9433e2981d49f7970e6ba842',
     );
   });
+
+  own(
+    'documents the rubric shape it has: controls live in tests.controls, not in the rubric',
+    () => {
+      const rubric = document<Record<string, unknown>>(pack, pack.manifest.key.rubric);
+      expect(rubric).not.toHaveProperty('controls');
+      expect(tests.controls.coverage).toBeDefined();
+      const readme = readFileSync(
+        resolve(fileURLToPath(new URL('../../../', import.meta.url)), 'benchmarks/packs/README.md'),
+        'utf8',
+      );
+      const section = readme.slice(readme.indexOf('Its key objects declare their'));
+      // The first pack's rubric was not read while this pack was written, so no parity is claimed.
+      expect(section.slice(0, 2500)).not.toMatch(/same shape as the first pack/i);
+      expect(section.slice(0, 2500)).toContain('tests.controls.coverage');
+    },
+  );
 
   it('leaves judged credit pending until a verdict arrives, then scores each ideal 100', () => {
     for (const unit of UNITS) {
