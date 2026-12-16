@@ -34,8 +34,6 @@ export type GraderLimits = { [K in keyof typeof PACK_LIMITS]: number } & {
   [K in keyof typeof GRADER_LIMITS]: number;
 };
 const text = z.string().refine((s) => s.trim().length > 0, 'Nonempty text required');
-export const claimSchema = z.strictObject({ text: text.max(4096) });
-export type Claim = z.infer<typeof claimSchema>;
 const spanSchema = z
   .strictObject({
     path: pathSchema,
@@ -116,7 +114,6 @@ const unitSchema = z.strictObject({
   kind: z.enum(['triage', 'plan', 'review', 'implementation']),
   criteria: z.array(criterionSchema).min(3).max(128),
   forbiddenPaths: z.array(pathSchema).optional(),
-  forbiddenIdentifiers: z.array(text).optional(),
   route: text.optional(),
   codePaths: z.array(pathSchema).optional(),
   plan: z

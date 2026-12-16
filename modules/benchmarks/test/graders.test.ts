@@ -6,7 +6,6 @@ import {
   checkPackGraderReadiness,
   gradeCandidate as gradeRaw,
   readGradingKey,
-  gradeAnswerKey,
   toGradeDto,
   combineVerdicts,
   GRADER_VERSION,
@@ -134,16 +133,7 @@ describe('triage controls', () => {
     ).toBe(0);
   });
 });
-describe('answer-key controls', () => {
-  it('preserves raw unknown and compound claims without automatic fact credit', () => {
-    const claims = [{ text: ideals['triage-a'].rationale }, { text: 'An unkeyed real issue' }];
-    const g = gradeAnswerKey(key, 'triage-a', claims);
-    expect(g.score).toBeNull();
-    expect(g.unmatchedClaims).toEqual(claims.map((c) => c.text));
-    expect(g.precision).toEqual({ value: null, provisional: true });
-    expect(withOracle(g).score).toBe(100);
-    expect(withOracle(gradeAnswerKey(key, 'triage-a', [claims[0], claims[0]])).score).toBe(100);
-  });
+describe('grader input bounds', () => {
   it('bounds untrusted inputs with injectable small limits', () => {
     expect(GRADER_LIMITS).toEqual({
       maxClaims: 128,
@@ -160,9 +150,6 @@ describe('answer-key controls', () => {
     expect(Object.isFrozen(key.units['triage-a']!.criteria[0])).toBe(true);
     for (const options of [{ maxClaimChars: 8 }, { jsonBytes: 16 }])
       expect(gradeCandidate(key, 'triage-a', ideals['triage-a'], undefined, options).score).toBe(0);
-    expect(
-      gradeAnswerKey(key, 'triage-a', [{ text: 'one' }, { text: 'two' }], { maxClaims: 1 }).score,
-    ).toBe(0);
   });
 });
 describe('plan controls', () => {

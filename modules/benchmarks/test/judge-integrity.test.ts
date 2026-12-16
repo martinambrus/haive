@@ -289,3 +289,8 @@ describe('item8 readiness checks real excerpts', () => {
     expect(api.checkPackGraderReadiness(changed).graderReady).toBe(false);
   });
 });
+describe('item10 public grader surface', () => {
+  it('exports only reachable unit graders', () => {
+    expect(Object.hasOwn(api, 'gradeAnswerKey')).toBe(false);
+  });
+});

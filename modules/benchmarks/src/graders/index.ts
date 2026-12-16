@@ -17,7 +17,6 @@ import { gradePlan } from './plan.js';
 import { gradeReview } from './review.js';
 import { gradeImplementation } from './implementation.js';
 export * from './common.js';
-export * from './answer-key.js';
 export * from './triage.js';
 export * from './plan.js';
 export * from './review.js';

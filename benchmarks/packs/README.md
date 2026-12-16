@@ -254,13 +254,12 @@ Write facts under these rules:
 
 Candidate shapes:
 
-| Kind              | Parsed output                                                                                                                                                                                                                                  |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Triage            | `recommended`, nonempty `rationale`, and `confidence` (`low`, `medium`, `high`). Native acceptance and strict acceptance are separate checks. Wrong classification receives a completed zero grade.                                            |
-| Review            | `verdict` (`APPROVE`, `REQUEST_CHANGES`, `DISCUSS`), nonempty `findings`, and `positives`. Each finding has `severity`, `path`, `lines`, nonempty `issue`, `snippet`, and nonempty `fix`. Defaulted/empty objects are not substantive reviews. |
-| Plan              | Shared `planPatchSchema` object with `ops`, optional `summary` and optional `taskProposal`. Pure normalization and structural checks run before judging.                                                                                       |
-| Implementation    | Nonempty `mutations` (path → file body), or nonempty `summary` and nonempty `filesTouched`. Trusted observations are a separate argument.                                                                                                      |
-| Answer-key helper | Array of strict `{ "text": string }` raw claims, at most 4,096 characters each.                                                                                                                                                                |
+| Kind           | Parsed output                                                                                                                                                                                                                                  |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Triage         | `recommended`, nonempty `rationale`, and `confidence` (`low`, `medium`, `high`). Native acceptance and strict acceptance are separate checks. Wrong classification receives a completed zero grade.                                            |
+| Review         | `verdict` (`APPROVE`, `REQUEST_CHANGES`, `DISCUSS`), nonempty `findings`, and `positives`. Each finding has `severity`, `path`, `lines`, nonempty `issue`, `snippet`, and nonempty `fix`. Defaulted/empty objects are not substantive reviews. |
+| Plan           | Shared `planPatchSchema` object with `ops`, optional `summary` and optional `taskProposal`. Pure normalization and structural checks run before judging.                                                                                       |
+| Implementation | Nonempty `mutations` (path → file body), or nonempty `summary` and nonempty `filesTouched`. Trusted observations are a separate argument.                                                                                                      |
 
 A strict `plan` object has `parentRef`, `existing` (reference → captured positive
 version), and `dependencies` (array of strict `{ fromPaths: path[], toPaths: path[] }`).
