@@ -1916,6 +1916,57 @@ describe('gate-2 verification results read from 08', () => {
     m.changeFingerprint.mockReset().mockResolvedValue(null);
   });
 
+  it('renders omitted dimension checks from stored 08c output as incomplete with neutral copy', async () => {
+    const issue =
+      'Peer review omitted checks for enabled dimensions: Data Integrity (data-integrity) — review did not complete; re-run code review.';
+    m.loadPreviousStepOutput.mockImplementation(
+      async (_db: unknown, _task: unknown, id: StepSelector) => {
+        if (selectorId(id) === '08-phase-5-verify') {
+          return {
+            output: {
+              test: passedRun,
+              lint: passedRun,
+              typecheck: passedRun,
+              passed: true,
+              runtimeSmoke: null,
+            },
+          };
+        }
+        if (selectorId(id) === '08c-code-review') {
+          return {
+            output: {
+              reviewed: true,
+              blocking: false,
+              reviewIncomplete: true,
+              peer: {
+                verdict: 'DISCUSS',
+                findings: [{ severity: 'medium', issue }],
+                positives: [],
+                checks: [{ dimension: 'security', status: 'pass', note: 'Checked' }],
+              },
+              security: { verdict: 'SECURE', findings: [] },
+              extraLenses: [],
+            },
+          };
+        }
+        return null;
+      },
+    );
+    const detected = await gate2VerifyApprovalStep.detect!(ctx);
+    expect(detected.codeReview?.reviewIncomplete).toBe(true);
+    const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
+    const row = form.statusSummary?.find((r) => r.label === 'Code review');
+    expect(row).toMatchObject({
+      status: 'warn',
+      statusLabel: 'INCOMPLETE',
+      defaultOpen: true,
+      detail:
+        "a review did not complete — a reviewer's output was unreadable or omitted required dimension checks; read the findings (peer DISCUSS, security SECURE)",
+    });
+    expect(row?.body).toContain(issue);
+    expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({ default: 'reject' });
+  });
+
   it('detects and renders sensitive paths through the real attention loader', async () => {
     const actual =
       await vi.importActual<typeof import('./_gate-attention.js')>('./_gate-attention.js');
@@ -2119,7 +2170,7 @@ describe('gate-2 verification results read from 08', () => {
         'reject',
       );
       expect(JSON.stringify(form.statusSummary)).toContain(
-        role === '08c-code-review' ? 'unreviewed' : 'INCOMPLETE',
+        role === '08c-code-review' ? 'a review did not complete' : 'INCOMPLETE',
       );
     },
   );

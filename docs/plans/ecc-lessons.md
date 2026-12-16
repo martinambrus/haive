@@ -1,6 +1,6 @@
 # ECC lessons for Haive
 
-> **P0a measured; P0b PR1/PR2 and P0d/P0e implemented, live rollout pending; P1 items 1 and 3 implemented, measurement pending; P1 item 2 implemented (enterprise only); P1 item 5 implemented** 2026-12-16. Other phase items remain findings
+> **P0a measured; P0b PR1/PR2 and P0d/P0e implemented, live rollout pending; P1 items 1, 3 and 4 implemented, measurement pending; P1 item 2 implemented (enterprise only); P1 item 5 implemented** 2026-12-16. Other phase items remain findings
 > and proposals; this implementation does not approve or file them on the board. The source is github.com/affaan-m/ECC (MIT, v2.2.3, 2026-10-01), a Claude Code plugin pack
 > with 72 agents, 328 skills, hooks and a Rust control-plane alpha (`ecc2/`). Every Haive claim was
 > read on `main` `5ecf3ec0b` on 2026-11-27. Line numbers are hints and drift, so resolve each reference by its symbol.
@@ -601,10 +601,16 @@ binary attributes, effective secret-path policy and scratch-index cleanup.
 
    Keep "Report EVERY finding" for findings that pass the gate. **Measure:** refuted-finding rate and refuter
    dispatches over the next N review passes against the prior N.
-4. **One row per enabled dimension (F5).** The reviewer reply carries `checks: [{ dimension,
-   status: pass|finding|not-applicable, note }]` for every enabled dimension. A missing row marks
-   the review incomplete through the existing `incompleteReviewIssue` path rather than as a pass.
-   Update the parked form-schema back-fill if the gate renders it.
+4. **One row per enabled dimension (F5) — implemented 2026-12-16, measurement pending.**
+   Only 08c's peer reviewer carries `checks: [{ dimension,
+   status: pass|finding|not-applicable, note }]` for the task-resolved enabled dimensions.
+   Missing rows use the existing incomplete-review path: a medium synthetic finding names them,
+   APPROVE becomes DISCUSS, and `reviewIncomplete` is set without re-roll, refutation or repair.
+   Real findings remain; id/label matching ignores case and extra disabled rows. Parsed enabled
+   rows persist in `peer.checks`. The contract follows the repository persona, so legacy persona
+   reply shapes cannot bypass it. Gate 2 renders the incomplete finding only, so its form schema
+   and parked forms need no back-fill. **Measure:** missing dimensions per peer pass from stored
+   outputs over the next review passes.
 5. **Criteria lines (F6).** Implemented 2026-12-16. Developer Experience gains "a comment's
    factual claim matches the code it describes". Stability gains "no fallback that turns an error into a valid-looking empty value
    (empty list, null, default object) unless the spec asks for it". Type invariants become an

@@ -86,3 +86,23 @@ field and a submitted-but-empty one to the policy. That multi-select is delibera
 while an explicitly empty array counts as present and skips the check, so the flag failed the
 good input and guarded nothing. No global `CONFIG_KEYS` kill-switch, deliberately — the default
 is already "all on", so a switch would gate nothing.
+
+## Peer review coverage rows
+
+ECC P1.4: 08c's peer reviewer returns `checks: [{ dimension, status, note }]` for every
+resolved enabled dimension (`task ?? repository ?? all`). The reply contract and enabled ids
+are appended after the repository persona clause, so pasted and path-pointed definitions
+both receive them. Security and the QA lenses keep their existing contracts.
+
+Ids and labels match without case. Disabled/unknown dimensions are ignored; unknown statuses
+and absent/non-array checks leave dimensions missing. The reply still parses and retains real
+findings, positives and a non-approving verdict; an otherwise APPROVE becomes DISCUSS. Missing
+rows add one medium synthetic incomplete-review finding naming the missing dimensions and set
+`reviewIncomplete`, without a re-roll, refutation or implementer assignment. Refuting real
+findings cannot clear the incomplete verdict. Parsed enabled rows, with canonical ids, persist
+as `peer.checks` (optional for old stored outputs).
+
+Check statuses trim whitespace, lowercase and map underscores/spaces to hyphens before validation.
+
+Gate 2 keeps its existing form: it projects the incomplete flag and finding text, does not render
+a checks table, and holds its approve default. No parked form-schema back-fill is needed.

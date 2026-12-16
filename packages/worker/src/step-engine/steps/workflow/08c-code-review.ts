@@ -75,6 +75,7 @@ import {
   isBlockingSeverity,
   normalizeCweId,
   severityRank,
+  resolveReviewDimensions,
 } from '@haive/shared/review';
 import type { ReviewSeverity } from '@haive/shared/review';
 import {
@@ -134,14 +135,37 @@ interface CodeReviewDetect {
 }
 
 type PeerFinding = CodeReviewOutput['peer']['findings'][number];
+type PeerCheck = NonNullable<CodeReviewOutput['peer']['checks']>[number];
 type SecurityFinding = CodeReviewOutput['security']['findings'][number];
 type ReviewLensResult = CodeReviewOutput['extraLenses'][number];
 type CodeReviewApply = CodeReviewOutput;
+
+const peerCheckSchema = z.object({
+  dimension: z.string(),
+  status: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .transform((value) => value.replace(/[_ ]/g, '-'))
+    .pipe(z.enum(['pass', 'finding', 'not-applicable'])),
+  note: z.string().default(''),
+});
+
+// A bad or legacy checks field must never discard real findings or buy a re-roll.
+// Validate rows separately: an unknown status leaves that dimension uncovered.
+function parsePeerChecks(raw: unknown): PeerCheck[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((row) => {
+    const parsed = peerCheckSchema.safeParse(row);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
 
 // Severity is coerced, not enum-validated: a repo's checked-in reviewer persona may
 // still specify a pre-ladder vocabulary, and a strict enum would fail the whole
 // finding rather than the one field. Unknown values land on the fallback.
 const peerSchema = z.object({
+  checks: z.unknown().optional().transform(parsePeerChecks),
   verdict: z.enum(['APPROVE', 'REQUEST_CHANGES', 'DISCUSS']).optional(),
   findings: z
     .array(
@@ -218,6 +242,7 @@ export function parsePeerReview(raw: unknown): {
   verdict: string;
   findings: PeerFinding[];
   positives: string[];
+  checks: PeerCheck[];
   ruleConflicts: RuleConflict[];
 } | null {
   return parseReviewJson(raw, (candidate) => {
@@ -227,6 +252,7 @@ export function parsePeerReview(raw: unknown): {
       verdict: parsed.data.verdict ?? 'DISCUSS',
       findings: parsed.data.findings,
       positives: parsed.data.positives,
+      checks: parsed.data.checks,
       ruleConflicts: parsed.data.rule_conflicts,
     };
   });
@@ -991,6 +1017,7 @@ function peerScopeLines(d: CodeReviewDetect): string[] {
 }
 
 function buildPeerPrompt(d: CodeReviewDetect): string {
+  const enabled = resolveReviewDimensions(d.reviewDimensionIds).enabled;
   return [
     agentDefinitionGuidance(
       'peer-reviewer',
@@ -1010,7 +1037,11 @@ function buildPeerPrompt(d: CodeReviewDetect): string {
     reviewAssignment(d),
     '',
     'When finished emit ONE JSON object inside a ```json fenced code block with EXACTLY this shape:',
-    '{ "verdict": "APPROVE|REQUEST_CHANGES|DISCUSS", "findings": [{ "severity": "critical|high|medium|low", "path": "file", "lines": "start-end", "issue": "...", "snippet": "<offending code>", "fix": "..." }], "positives": ["..."] }',
+    `{ "verdict": "APPROVE|REQUEST_CHANGES|DISCUSS", "findings": [{ "severity": "critical|high|medium|low", "path": "file", "lines": "start-end", "issue": "...", "snippet": "<offending code>", "fix": "..." }], "positives": ["..."], "checks": [{ "dimension": "${enabled.map((dimension) => dimension.id).join('|')}", "status": "pass|finding|not-applicable", "note": "..." }] }`,
+    `Include one checks row for EVERY enabled dimension: ${enabled.map((dimension) => dimension.id).join(', ') || '(none)'}.`,
+    'Use the dimension id or label, status pass|finding|not-applicable, and a short note explaining the assessment.',
+    'This reply contract applies regardless of any repository agent definition. Do not omit a dimension because it passed or is not applicable.',
+    'A missing row or unknown status marks the review incomplete; extra rows for disabled dimensions are ignored.',
     SEVERITY_GUIDANCE,
     PRE_REPORT_GATE,
   ].join('\n');
@@ -1081,6 +1112,14 @@ function incompleteReviewIssue(
 ): string {
   if (outcome.kind === 'failed') return didNotCompleteIssue(what, outcome.errorMessage);
   return `${what} output was unparseable — review did not complete; re-run code review.`;
+}
+
+/** Same incomplete-review consequence as an unreadable reply, with the missing coverage named. */
+function incompleteDimensionIssue(
+  missing: readonly { id: string; label: string }[],
+): string | null {
+  if (missing.length === 0) return null;
+  return `Peer review omitted checks for enabled dimensions: ${missing.map((dimension) => `${dimension.label} (${dimension.id})`).join(', ')} — review did not complete; re-run code review.`;
 }
 
 // Preamble to the fix-loop diagnosis. Every other finding path in the workflow hands
@@ -1385,6 +1424,20 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
     const securityRaw = securityOutcome.kind === 'done' ? securityOutcome.raw : null;
     const peer = parsePeerReview(peerRaw);
     const security = parseSecurityReview(securityRaw);
+    const enabled = resolveReviewDimensions(args.detected.reviewDimensionIds).enabled;
+    // Canonical ids on output; match either id or label without case, and ignore
+    // disabled/unknown dimensions. The prompt and coverage use this same selection.
+    const checks = (peer?.checks ?? []).flatMap((check) => {
+      const name = check.dimension.trim().toLowerCase();
+      const dimension = enabled.find(
+        (d) => d.id.toLowerCase() === name || d.label.toLowerCase() === name,
+      );
+      return dimension ? [{ ...check, dimension: dimension.id }] : [];
+    });
+    const covered = new Set(checks.map((check) => check.dimension));
+    const checksIssue = peer
+      ? incompleteDimensionIssue(enabled.filter((d) => !covered.has(d.id)))
+      : null;
 
     if (peerOutcome.kind === 'absent' && securityOutcome.kind === 'absent') {
       // No reviewer was ever DISPATCHED (test bypass, or selectAgents returned nothing).
@@ -1398,7 +1451,7 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
       ctx.logger.info('code review dispatched no agents (bypass or no-op)');
       return {
         reviewed: false,
-        peer: { verdict: 'APPROVE', findings: [], positives: [] },
+        peer: { verdict: 'APPROVE', findings: [], positives: [], checks: [] },
         security: { verdict: 'SECURE', findings: [] },
         extraLenses: [],
         blocking: false,
@@ -1426,9 +1479,9 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
       securityOutcome.kind === 'absent' || security != null
         ? null
         : incompleteReviewIssue('Security review', securityOutcome);
-    if (peerIssue || securityIssue) {
+    if (peerIssue || checksIssue || securityIssue) {
       ctx.logger.warn(
-        { peer: peerIssue, security: securityIssue },
+        { peer: peerIssue ?? checksIssue, security: securityIssue },
         'code review incomplete — surfacing as non-approving, not silently approving',
       );
     }
@@ -1437,12 +1490,21 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
     // purpose: a reviewer that failed to emit JSON is not evidence the CODE is
     // wrong, so it must not route the change back to the implementer. It is
     // non-approving, and the developer decides at gate 2.
-    const peerOut: { verdict: string; findings: PeerFinding[]; positives: string[] } = peer
-      ? { verdict: peer.verdict, findings: peer.findings, positives: peer.positives }
+    const peerOut: CodeReviewOutput['peer'] = peer
+      ? {
+          verdict: checksIssue && peer.verdict === 'APPROVE' ? 'DISCUSS' : peer.verdict,
+          findings: [
+            ...peer.findings,
+            ...(checksIssue ? [{ severity: 'medium' as const, issue: checksIssue }] : []),
+          ],
+          positives: peer.positives,
+          checks,
+        }
       : {
           verdict: peerIssue ? 'DISCUSS' : 'APPROVE',
           findings: peerIssue ? [{ severity: 'medium', issue: peerIssue }] : [],
           positives: [],
+          checks: [],
         };
     const securityOut: { verdict: string; findings: SecurityFinding[] } = security ?? {
       verdict: securityIssue ? 'NEEDS_FIXES' : 'SECURE',
@@ -1504,7 +1566,8 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
     // blocking — the reviewer failed, not the code, and routing the change back to the
     // implementer for that would burn a fix round on nothing. It must still not read as
     // OK at gate 2, which is what reviewIncomplete carries.
-    const reviewIncomplete = unreadable.length > 0;
+    // A readable reply with missing rows is incomplete, but never re-dispatched.
+    const reviewIncomplete = unreadable.length > 0 || checksIssue !== null;
 
     // A violation of a rule the peer reviewer was given blocks, whatever severity it gave it.
     const peerInvocationId = miningInvocationId(results, 'peer-reviewer');
