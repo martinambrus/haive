@@ -271,6 +271,26 @@ describe('agent config report', () => {
         expect(command).not.toContain(value.slice(i, i + 8));
   });
 
+  it('L-b treats every regex metacharacter in an env value literally', () => {
+    const value = '.*+?^${}()|[]\\' + randomBytes(12).toString('hex');
+    const extract = () =>
+      extractAgentConfigReport([
+        input('.claude/settings.json', {
+          env: { COPY: value },
+          hooks: {
+            Stop: [{ hooks: [{ type: 'command', command: `echo before ${value} after` }] }],
+          },
+        }),
+      ]);
+    expect(extract).not.toThrow();
+    const report = extract();
+    expect(JSON.parse(entries(report, 'hooks')[0]!.detail).command).toBe(
+      'echo before [env value] after',
+    );
+    for (const sink of [report, agentConfigReportForm(report)])
+      expect(JSON.stringify(sink)).not.toContain(value.slice(-24));
+  });
+
   it('S2 replaces long env values in place and preserves trusted scope', () => {
     const secret = randomBytes(16).toString('hex');
     const longer = secret + randomBytes(8).toString('hex');
