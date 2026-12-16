@@ -7,9 +7,14 @@ import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { schema } from '@haive/database';
 import * as shared from '@haive/shared';
+import * as fsSafe from '@haive/shared/fs-safe';
+import * as tooling from '@haive/shared/project-tooling';
 import * as mcpConfig from '../src/sandbox/mcp-config.js';
 import * as mcpSurface from '../src/sandbox/mcp-surface.js';
-import { scanAgentConfigReport } from '../src/step-engine/steps/onboarding/_agent-config-report.js';
+import {
+  scanAgentConfigReport,
+  agentConfigReportForm,
+} from '../src/step-engine/steps/onboarding/_agent-config-report.js';
 import { agentConfigReportStep } from '../src/step-engine/steps/onboarding/03_5-agent-config-report.js';
 
 // Keep SQL construction real; model only the owner-qualified row lookup.
@@ -106,6 +111,49 @@ afterAll(async () => {
 });
 
 describe('tracked agent config inventory', () => {
+  it.each(['file', 'symlink'] as const)(
+    'L-d keeps an unusable .git %s partial without reading outside-root settings',
+    async (kind) => {
+      const fixture = await mkdtemp(join(tmpdir(), 'haive-agent-git-entry-'));
+      const repo = join(fixture, 'repo');
+      const outside = join(fixture, 'outside');
+      try {
+        await mkdir(repo);
+        await mkdir(join(outside, '.claude'), { recursive: true });
+        await writeFile(
+          join(outside, '.claude/settings.json'),
+          JSON.stringify({ env: { OUTSIDE_ROOT_SENTINEL: 'public' } }),
+        );
+        // An external directory that is not a gitdir: Git cannot list tracked files.
+        if (kind === 'file') await writeFile(join(repo, '.git'), `gitdir: ${outside}\n`);
+        else await symlink(outside, join(repo, '.git'));
+        expect((await fsSafe.lstatNoFollow(repo, '.git', { strict: true }))?.kind).toBe(kind);
+        const stat = vi.spyOn(fsSafe, 'lstatNoFollow');
+        const read = vi.spyOn(fsSafe, 'readFileNoFollow');
+        const capture = vi.spyOn(tooling, 'captureProjectTooling');
+        const report = await scanAgentConfigReport(repo);
+        expect(report).toMatchObject({
+          state: 'repository',
+          partial: true,
+          entries: [],
+          files: 0,
+          notes: [{ source: '', reason: 'inventory-unavailable' }],
+        });
+        expect(agentConfigReportForm(report)).not.toBeNull();
+        expect(stat.mock.calls).toEqual([
+          [repo, '', { strict: true }],
+          [repo, '.git', { strict: true }],
+        ]);
+        expect(read).not.toHaveBeenCalled();
+        expect(capture).not.toHaveBeenCalled();
+        expect(JSON.stringify(report)).not.toContain('OUTSIDE_ROOT_SENTINEL');
+      } finally {
+        vi.restoreAllMocks();
+        await rm(fixture, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('C2 inventories tracked settings/MCP/rules and unsupported formats without reading ordinary or untracked files', async () => {
     const report = await scanAgentConfigReport(root);
     expect(report.partial).toBe(false);
