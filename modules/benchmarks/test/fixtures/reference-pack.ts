@@ -4,6 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect } from 'vitest';
 import { visitCredentials } from '@haive/shared/credential-scan';
+import {
+  checkPackCaptureReadiness,
+  UNCAPTURED_OBJECT_REF,
+  UNCAPTURED_SOURCE_HASH,
+} from '../../src/pack-admission.js';
 import { selectContestantBundle } from '../../src/contestant-bundle.js';
 import type { ObjectRef, Pack } from '../../src/contracts.js';
 import {
@@ -202,8 +207,11 @@ export function assertAuthoredPack(pack: Pack): void {
     expect(control.hardTrapMiss.expectedScore).toBeGreaterThan(0);
     expect(control.hardTrapMiss.expectedScore).toBeLessThan(100);
   }
-  // S4b placeholders must remain distinguishable from captured runtime state.
+  // S4b placeholders remain valid transport bytes but cannot pass capture admission.
+  expect(checkPackCaptureReadiness(pack).runnable).toBe(false);
+  expect(m.inputs.retrieval).toEqual(UNCAPTURED_OBJECT_REF);
   for (const f of m.inputs.fixtures) {
+    expect(f.stepSourceHash).toBe(UNCAPTURED_SOURCE_HASH);
     for (const ref of [
       f.detect,
       f.form,
@@ -213,10 +221,8 @@ export function assertAuthoredPack(pack: Pack): void {
       f.finalPrompt,
       f.environment,
     ]) {
-      expect(document<{ status: string; runnable: boolean }>(pack, ref)).toMatchObject({
-        status: 'TODO_S4b',
-        runnable: false,
-      });
+      expect(ref).toEqual(UNCAPTURED_OBJECT_REF);
+      expect(payload(pack, ref)).toHaveLength(0);
     }
   }
 }

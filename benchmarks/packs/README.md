@@ -112,7 +112,15 @@ an opaque key hash; no private names, statements, trees, findings or vendor byte
 ## S4b and S5 admission TODOs
 
 This pack is **not runnable**. S1 codec validity is not execution permission.
-S4b must replace each shared TODO payload with real S2-captured detect/form/upstream/
+The exported `checkPackCaptureReadiness` from `@haive/module-benchmarks/pack-admission`
+refuses zero source hashes, zero/empty-object fixture refs, missing objects and
+structured `TODO_S4b` state. S2/S5 ingest must call this gate alongside codec and
+runtime/grader checks. Source hashes use the all-zero 64-hex sentinel. Every
+uncaptured fixture/retrieval ref uses `bytes: 0` and SHA-256 of empty bytes
+(`e3b0c442…b855`), the content-addressable sentinel exported as
+`UNCAPTURED_OBJECT_REF`. An all-zero object digest would violate S1 integrity,
+so no codec or store exception was added.
+S4b must replace each empty capture sentinel with real S2-captured detect/form/upstream/
 preparation/source+final prompt/environment data, the actual step source hash,
 spec/KB/index, approved summary/plan/form/row projections, known-empty auxiliary
 state, retrieval corpus/recipe and pinned tool policy. The authored plan's logical

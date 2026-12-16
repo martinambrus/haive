@@ -145,7 +145,11 @@ sibling stays outside the repository; only its opaque key hash is in the referen
 rubric. Tests may validate an explicitly selected local authored pack with
 `BENCHMARK_AUTHORED_PACK`; private output must stay in its private directory.
 
-Every capture slot is explicitly `TODO_S4b` and non-runnable. No real detect/form,
+Every capture slot is non-runnable: source hashes use all zeros, while refs use
+zero bytes and the standard empty-byte digest so S1 hash integrity still holds.
+`checkPackCaptureReadiness` (`@haive/module-benchmarks/pack-admission`) is the pure
+S2/S5 admission gate for these sentinels, missing payloads and `TODO_S4b` state; it
+does not change S1 storage or replace later runtime/grader admission. No real detect/form,
 upstream, preparation, prompt, source hash, spec/KB/plan/form rows or retrieval
 snapshot has been fabricated. S1 validity is transport validity only. S4b supplies
 real S2 captures; S5 supplies actual graders and proves semantic 100/0/intermediate

@@ -1,6 +1,6 @@
 {
   "generator": { "family": "openai", "kind": "model", "model": "codex-model-unknown" },
-  "inputHash": "3e093b053302e7b74388bcf6aed2bd40615fc3150ccaa7e585b88580f696c032",
+  "inputHash": "dde8ad31409049e40f1e73cf2d425a1334e3319d84bb3e06aabd94217cd5638e",
   "inputs": {
     "files": [
       {
@@ -201,265 +201,265 @@
         "agentId": null,
         "applyMode": "none",
         "detect": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "environment": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "finalPrompt": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "form": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "preparation": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "seat": null,
         "shape": "llm",
         "sourcePrompt": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "stepId": "00-triage",
-        "stepSourceHash": "c6622a0c9b77830bed2861bce780850947e384e8b540ea7db80fe847a7d8e229",
+        "stepSourceHash": "0000000000000000000000000000000000000000000000000000000000000000",
         "unitId": "triage-a",
         "upstream": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         }
       },
       {
         "agentId": null,
         "applyMode": "none",
         "detect": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "environment": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "finalPrompt": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "form": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "preparation": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "seat": null,
         "shape": "llm",
         "sourcePrompt": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "stepId": "00-triage",
-        "stepSourceHash": "c6622a0c9b77830bed2861bce780850947e384e8b540ea7db80fe847a7d8e229",
+        "stepSourceHash": "0000000000000000000000000000000000000000000000000000000000000000",
         "unitId": "triage-b",
         "upstream": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         }
       },
       {
         "agentId": null,
         "applyMode": "none",
         "detect": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "environment": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "finalPrompt": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "form": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "preparation": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "seat": null,
         "shape": "llm",
         "sourcePrompt": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "stepId": "00-triage",
-        "stepSourceHash": "c6622a0c9b77830bed2861bce780850947e384e8b540ea7db80fe847a7d8e229",
+        "stepSourceHash": "0000000000000000000000000000000000000000000000000000000000000000",
         "unitId": "triage-c",
         "upstream": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         }
       },
       {
         "agentId": null,
         "applyMode": "isolated-once",
         "detect": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "environment": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "finalPrompt": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "form": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "preparation": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "seat": null,
         "shape": "llm",
         "sourcePrompt": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "stepId": "07-phase-2-implement",
-        "stepSourceHash": "c6622a0c9b77830bed2861bce780850947e384e8b540ea7db80fe847a7d8e229",
+        "stepSourceHash": "0000000000000000000000000000000000000000000000000000000000000000",
         "unitId": "implement-a",
         "upstream": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         }
       },
       {
         "agentId": null,
         "applyMode": "isolated-once",
         "detect": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "environment": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "finalPrompt": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "form": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "preparation": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "seat": null,
         "shape": "llm",
         "sourcePrompt": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "stepId": "07-phase-2-implement",
-        "stepSourceHash": "c6622a0c9b77830bed2861bce780850947e384e8b540ea7db80fe847a7d8e229",
+        "stepSourceHash": "0000000000000000000000000000000000000000000000000000000000000000",
         "unitId": "implement-b",
         "upstream": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         }
       },
       {
         "agentId": null,
         "applyMode": "none",
         "detect": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "environment": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "finalPrompt": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "form": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "preparation": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "seat": null,
         "shape": "llm",
         "sourcePrompt": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "stepId": "01-plan-build",
-        "stepSourceHash": "c6622a0c9b77830bed2861bce780850947e384e8b540ea7db80fe847a7d8e229",
+        "stepSourceHash": "0000000000000000000000000000000000000000000000000000000000000000",
         "unitId": "plan-expand-c",
         "upstream": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         }
       },
       {
         "agentId": "peer-reviewer",
         "applyMode": "none",
         "detect": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "environment": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "finalPrompt": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "form": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "preparation": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "seat": "peer",
         "shape": "mining",
         "sourcePrompt": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "stepId": "08c-code-review",
-        "stepSourceHash": "c6622a0c9b77830bed2861bce780850947e384e8b540ea7db80fe847a7d8e229",
+        "stepSourceHash": "0000000000000000000000000000000000000000000000000000000000000000",
         "unitId": "peer-review-c",
         "upstream": {
-          "bytes": 376,
-          "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         }
       }
     ],
     "retrieval": {
-      "bytes": 376,
-      "sha256": "ee6dac2a553fd3a0881e2cc6d67d312724ea3c8f634ae7809d80c417310c9218"
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     "runtime": {
       "bytes": 10024,
