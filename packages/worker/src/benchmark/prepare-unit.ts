@@ -1,5 +1,4 @@
 import { STEP_ROLES } from '@haive/shared/step-outputs';
-import { FIX_LOOP_TARGET_STEP_ID } from '@haive/shared/modularity';
 import { getCliProviderMetadata, logger, type FormValues } from '@haive/shared';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { VERIFICATION_TREE_EVENT } from '../step-engine/steps/workflow/_verification-stamps.js';
@@ -34,7 +33,7 @@ import {
   type PreparedDispatchObserver,
 } from '../step-engine/dispatch-preparation.js';
 import { appendTerseness } from '../step-engine/terseness-context.js';
-import { assertBenchmarkUnit } from './capabilities.js';
+import { assertBenchmarkUnit, IMPLEMENTATION_UNIT_STEP_ID } from './capabilities.js';
 import { frozenDatabase, getObject } from './manifest-inputs.js';
 import {
   assertUnchanged,
@@ -182,7 +181,7 @@ export async function prepareBenchmarkUnit(
     );
     if (peers.length !== 1) throw new Error('Peer selector did not offer exactly one peer');
     offer = peers[0]!;
-  } else if (identity.stepId === FIX_LOOP_TARGET_STEP_ID) {
+  } else if (identity.stepId === IMPLEMENTATION_UNIT_STEP_ID) {
     step = phase2ImplementStep;
     const prepared = await step.llm!.prepare!({ ctx: stepCtx, detected, formValues });
     if (prepared === false) throw new Error('Implementation preparation refused');

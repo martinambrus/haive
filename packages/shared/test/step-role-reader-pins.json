@@ -4897,6 +4897,14 @@
   },
   {
     "file": "packages/worker/src/benchmark/capabilities.ts",
+    "symbol": "IMPLEMENTATION_UNIT_STEP_ID",
+    "context": "AsExpression",
+    "value": "07-phase-2-implement",
+    "count": 1,
+    "reason": "Benchmark-local identity of the physical implementation unit it measures; not the fix-loop routing default and no task output read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/capabilities.ts",
     "symbol": "benchmarkStepSchema",
     "context": "z.enum",
     "value": "@roles",

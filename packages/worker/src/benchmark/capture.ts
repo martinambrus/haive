@@ -1,4 +1,3 @@
-import { FIX_LOOP_TARGET_STEP_ID } from '@haive/shared/modularity';
 import { z } from 'zod';
 import {
   assertSafeData,
@@ -15,7 +14,7 @@ import {
   type Pack,
   type PackManifest,
 } from '@haive/module-benchmarks/contracts';
-import { assertBenchmarkUnit } from './capabilities.js';
+import { assertBenchmarkUnit, IMPLEMENTATION_UNIT_STEP_ID } from './capabilities.js';
 import { instructionsNameAgentPath } from '../orchestrator/agent-isolation.js';
 import { cliAdapterRegistry } from '../cli-adapters/registry.js';
 import {
@@ -162,7 +161,7 @@ export async function capturePreparedDispatch(
     finalPrompt: promptObject(objects, args.adaptedPrompt),
     stepSourceHash: sha256(canonicalJson(sourceHashes)),
     environment: putObject(objects, environment),
-    applyMode: args.stepId === FIX_LOOP_TARGET_STEP_ID ? 'isolated-once' : 'none',
+    applyMode: args.stepId === IMPLEMENTATION_UNIT_STEP_ID ? 'isolated-once' : 'none',
   };
   if (!objects.has(reads.retrieval.corpus.sha256)) {
     const inputs = ctx.frozenObjects ?? new Map<string, Buffer>();
@@ -197,7 +196,7 @@ export function readPreparation(ref: FixtureRef) {
   fixtureSchema.parse(ref.fixture);
   if (
     ref.fixture.applyMode !==
-    (ref.fixture.stepId === FIX_LOOP_TARGET_STEP_ID ? 'isolated-once' : 'none')
+    (ref.fixture.stepId === IMPLEMENTATION_UNIT_STEP_ID ? 'isolated-once' : 'none')
   )
     throw new Error('Mixed fixture apply mode');
   promptBytes(ref, ref.fixture.sourcePrompt);

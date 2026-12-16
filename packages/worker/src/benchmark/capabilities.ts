@@ -1,12 +1,14 @@
 import { z } from 'zod';
-import { FIX_LOOP_TARGET_STEP_ID } from '@haive/shared/modularity';
 import { STEP_ROLES } from '@haive/shared/step-outputs';
+
+/** The physical host implementation step a benchmark unit measures; never the fix-loop routing default. */
+export const IMPLEMENTATION_UNIT_STEP_ID = '07-phase-2-implement' as const;
 
 export const benchmarkStepSchema = z.enum([
   '00-triage',
   '01-plan-build',
   STEP_ROLES.codeReview,
-  FIX_LOOP_TARGET_STEP_ID,
+  IMPLEMENTATION_UNIT_STEP_ID,
 ]);
 export type BenchmarkStep = z.infer<typeof benchmarkStepSchema>;
 
@@ -28,7 +30,7 @@ const detectionSchemas = {
     brief: z.string(),
     repoName: z.string(),
   }),
-  [FIX_LOOP_TARGET_STEP_ID]: z.object({
+  [IMPLEMENTATION_UNIT_STEP_ID]: z.object({
     specSummary: z.string(),
     spec: z.string(),
     specView: z.string(),
