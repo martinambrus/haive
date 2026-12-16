@@ -238,8 +238,9 @@ registered between detection confirmation and tooling infrastructure. It runs be
 the repository brought. Every onboarding run scans again: re-onboarding also shows Haive's
 previously generated tracked files. There is no lifetime marker or special treatment of those
 files. The report authorises nothing, has no CLI/LLM phase, and never edits source, changes
-consent, or launches hooks or MCP servers. The optional, initially unchecked acknowledgment
-never blocks continuation.
+consent, or launches hooks or MCP servers. The initially unchecked acknowledgment checkbox is
+optional. A non-empty inventory or partial coverage still waits for Continue, as steps 02, 04
+and 04_5 do; leaving the checkbox unchecked does not prevent submission.
 
 | Source (tracked paths only)                                                                                   | Report coverage                                                                                                                                                               |
 | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -254,7 +255,11 @@ Scope matches the credential aid's `git ls-files` inventory, reused through `tra
 tracked **working-tree bytes**, including staged additions and local edits, rather than a
 pinned commit or history scan. Files are read with bounded fs-safe operations anchored at the
 repository root; settings links are refused. Rules and unsupported files are inventoried without
-reading their bodies. Canonical Claude settings reuse PR3's `captureProjectTooling`. Other JSON
+reading their bodies. A missing root `.git` entry, checked structurally through fs-safe, yields
+state `not-a-repository`: nothing is committed, so the report is empty and returns no form.
+Repository inventories have state `repository`, with complete or partial coverage. A failed
+structural check or any other Git failure remains partial and waits for Continue; Git error
+text never decides the state. Canonical Claude settings reuse PR3's `captureProjectTooling`. Other JSON
 sources use fs-safe; both families reuse the exported PR3 pure parsers unchanged, with only the
 settings buffer passed to Gemini so no dotenv is read. Additive report extraction preserves exact
 RTK hooks and recognizable commands that launch projection omits. Unsupported shapes are explicit
@@ -276,7 +281,7 @@ redacted before truncation and get a trusted truncation marker. File/entry omiss
 truncations have counts; interrupted or bounded path inventories state that further omitted
 counts are unknown. Malformed, unreadable and oversized sources are partial, never clean.
 
-Env values remain transient and never enter report output. Commands, args and permission entries
+Env values stay transient and are never inventoried as values. Commands, args and permission entries
 first replace each occurrence of captured env values of at least eight characters with
 `[env value]`, longest values first, then pass through `redactCredentialText` before truncation.
 Shorter env values are not treated as secrets; entries stay visible around replacements.
