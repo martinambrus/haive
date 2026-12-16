@@ -480,7 +480,7 @@ describe('test-quality-reviewer', () => {
   it('calibrates missing or weak tests to medium, reserves high for untested effects, and never uses critical', () => {
     const persona = lensesForLevel('enterprise').find((l) => l.id === id)!.persona;
     expect(persona).toContain(
-      'Severity: a missing or weak test is medium unless a changed behaviour with a data or user-visible effect has no asserting test at all (then high); never critical.',
+      'Severity: a missing or weak test is medium; never critical. One exception overrides the closing severity note: a changed behaviour with a data or user-visible effect that has no asserting test at all is high.',
     );
   });
 

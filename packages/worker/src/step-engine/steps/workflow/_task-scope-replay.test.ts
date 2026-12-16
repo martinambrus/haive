@@ -4,7 +4,7 @@ import { resolveSpecWarningsStep } from './05a-resolve-spec-warnings.js';
 import { sprintPlanningStep } from './06b-sprint-planning.js';
 import { phase2ImplementStep } from './07-phase-2-implement.js';
 import { phase4ValidateStep } from './07b-phase-4-validate.js';
-import { codeReviewStep } from './08c-code-review.js';
+import { codeReviewStep, lensesForLevel } from './08c-code-review.js';
 import { hydrateTaskBrief } from './_spec-artifact.js';
 import type { StepContext } from '../../step-definition.js';
 
@@ -85,7 +85,8 @@ describe('task scope on replay before dispatch', () => {
       llmOutput: null,
     });
     expect(findFirst).toHaveBeenCalledOnce();
-    expect(agents).toHaveLength(5);
+    // Peer and security reviewers, then one seat per enterprise lens.
+    expect(agents).toHaveLength(2 + lensesForLevel('enterprise').length);
     for (const agent of agents) expect(agent.prompt).toContain(REQUEST);
   });
 
