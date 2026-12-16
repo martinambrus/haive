@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type postgres from 'postgres';
+import postgres from 'postgres';
 import { z } from 'zod';
 import {
   artifactRefSchema,
@@ -16,6 +16,23 @@ import {
   type RunResult,
 } from './contracts.js';
 import { assertSafeData, canonicalJson, validatePack, sha256 } from './pack-codec.js';
+
+export type BenchmarkStoreErrorCode =
+  | 'experiment_missing'
+  | 'experiment_not_open'
+  | 'experiment_unfinished_slots'
+  | 'slot_undeclared'
+  | 'slot_taken'
+  | 'run_missing'
+  | 'run_already_finalized'
+  | 'grade_on_unfinalized_run';
+/** Codes are the caller contract; messages are display copy only. */
+export class BenchmarkStoreError extends Error {
+  override readonly name = 'BenchmarkStoreError';
+  constructor(readonly code: BenchmarkStoreErrorCode) {
+    super(code);
+  }
+}
 
 export type PackRow = {
   packId: string;
@@ -159,19 +176,26 @@ export class BenchmarkStore {
   async reserveRun(experimentId: string, slotId: string): Promise<RunRow> {
     uuid(experimentId);
     z.string().min(1).max(128).parse(slotId);
-    return this.sql.begin(async (tx) => {
-      const exp = mapped<ExperimentRow>(
-        await tx`SELECT * FROM benchmark_experiments WHERE id = ${experimentId} FOR UPDATE`,
-      )[0];
-      if (!exp || exp.status !== 'open') throw new Error('Experiment is not open');
-      const slot = exp.policy.slots.find((s) => s.id === slotId);
-      const cell = exp.policy.cells.find((c) => c.id === slot?.cellId);
-      if (!slot || !cell) throw new Error('Undeclared benchmark run slot');
-      const rows =
-        await tx`INSERT INTO benchmark_runs (id, experiment_id, slot_id, phase, run_index, pack_id, input_hash, key_hash, cohort_hash, snapshot)
+    return this.sql
+      .begin(async (tx) => {
+        const exp = mapped<ExperimentRow>(
+          await tx`SELECT * FROM benchmark_experiments WHERE id = ${experimentId} FOR UPDATE`,
+        )[0];
+        if (!exp) throw new BenchmarkStoreError('experiment_missing');
+        if (exp.status !== 'open') throw new BenchmarkStoreError('experiment_not_open');
+        const slot = exp.policy.slots.find((s) => s.id === slotId);
+        const cell = exp.policy.cells.find((c) => c.id === slot?.cellId);
+        if (!slot || !cell) throw new BenchmarkStoreError('slot_undeclared');
+        const rows =
+          await tx`INSERT INTO benchmark_runs (id, experiment_id, slot_id, phase, run_index, pack_id, input_hash, key_hash, cohort_hash, snapshot)
         VALUES (${randomUUID()}, ${exp.id}, ${slot.id}, ${slot.phase}, ${slot.runIndex}, ${exp.packId}, ${exp.inputHash}, ${exp.keyHash}, ${exp.cohortHash}, ${this.sql.json(JSON.parse(json(cell.snapshot)))}::jsonb) RETURNING *`;
-      return mapped<RunRow>(rows)[0]!;
-    }) as Promise<RunRow>;
+        return mapped<RunRow>(rows)[0]!;
+      })
+      .catch((error: unknown) => {
+        if (error instanceof postgres.PostgresError && error.code === '23505')
+          throw new BenchmarkStoreError('slot_taken');
+        throw error;
+      }) as Promise<RunRow>;
   }
   async finalizeRun(id: string, value: unknown): Promise<RunRow> {
     uuid(id);
@@ -180,7 +204,10 @@ export class BenchmarkStore {
     const rows = await this
       .sql`UPDATE benchmark_runs SET outcome = ${result.outcome}, result = ${this.sql.json(JSON.parse(json(result)))}::jsonb, ended_at = ${result.endedAt}
       WHERE id = ${id} AND outcome IS NULL RETURNING *`;
-    if (!rows.length) throw new Error('Run missing or already finalized');
+    if (!rows.length) {
+      const existing = await this.getRun(id);
+      throw new BenchmarkStoreError(existing ? 'run_already_finalized' : 'run_missing');
+    }
     return mapped<RunRow>(rows)[0]!;
   }
   async appendGrade(value: unknown): Promise<void> {
@@ -190,7 +217,8 @@ export class BenchmarkStore {
       const run = mapped<RunRow>(
         await tx`SELECT * FROM benchmark_runs WHERE id = ${g.runId} FOR SHARE`,
       )[0];
-      if (!run || run.outcome === null) throw new Error('Run missing or not finalized');
+      if (!run) throw new BenchmarkStoreError('run_missing');
+      if (run.outcome === null) throw new BenchmarkStoreError('grade_on_unfinalized_run');
       await tx`INSERT INTO benchmark_grades (run_id, grader_version, key_hash, replay_identity, pack_id, input_hash, status, score, breakdown, apply_build, grader_build, superseded_grader_version, superseded_key_hash, superseded_replay_identity, artifact_ref)
         VALUES (${g.runId}, ${g.graderVersion}, ${g.keyHash}, ${g.replayIdentity}, ${run.packId}, ${run.inputHash}, ${g.grade.status}, ${g.grade.score}, ${this.sql.json(JSON.parse(json(g.grade)))}::jsonb, ${g.applyBuild}, ${g.graderBuild}, ${g.supersedes?.graderVersion ?? null}, ${g.supersedes?.keyHash ?? null}, ${g.supersedes?.replayIdentity ?? null}, ${g.artifactRef})`;
     });
@@ -202,12 +230,13 @@ export class BenchmarkStore {
       const exp = mapped<ExperimentRow>(
         await tx`SELECT * FROM benchmark_experiments WHERE id = ${id} FOR UPDATE`,
       )[0];
-      if (!exp || exp.status !== 'open') throw new Error('Experiment is not open');
+      if (!exp) throw new BenchmarkStoreError('experiment_missing');
+      if (exp.status !== 'open') throw new BenchmarkStoreError('experiment_not_open');
       if (status === 'completed') {
         const [count] =
           await tx`SELECT count(*)::int AS n FROM benchmark_runs WHERE experiment_id = ${id} AND outcome IS NOT NULL`;
         if (count?.n !== exp.policy.slots.length)
-          throw new Error('Experiment has unfinished slots');
+          throw new BenchmarkStoreError('experiment_unfinished_slots');
       }
       await tx`UPDATE benchmark_experiments SET status = ${status}, ended_at = clock_timestamp() WHERE id = ${id}`;
     });

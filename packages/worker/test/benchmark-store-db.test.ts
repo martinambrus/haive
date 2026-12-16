@@ -211,11 +211,19 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
       store.reserveRun(experimentId, 'slot-1'),
     ]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(
+      (results.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason,
+    ).toMatchObject({ code: 'slot_taken' });
     runId = (
       results.find((r) => r.status === 'fulfilled') as PromiseFulfilledResult<{ id: string }>
     ).value.id;
-    await expect(store.reserveRun(experimentId, 'extra-paid-slot')).rejects.toThrow();
-    await expect(store.reserveRun(randomUUID(), 'slot-1')).rejects.toThrow();
+    await expect(store.reserveRun(experimentId, 'extra-paid-slot')).rejects.toMatchObject({
+      name: 'BenchmarkStoreError',
+      code: 'slot_undeclared',
+    });
+    await expect(store.reserveRun(randomUUID(), 'slot-1')).rejects.toMatchObject({
+      code: 'experiment_missing',
+    });
     expect((await pg`SELECT * FROM benchmark_runs`).length).toBe(1);
     expect(await store.getRun(runId)).toMatchObject({
       outcome: null,
@@ -242,7 +250,12 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
     await expect(store.finalizeRun(runId, { ...result, durationMs: -1 })).rejects.toThrow();
     expect((await store.getRun(runId))!.outcome).toBeNull();
     await store.finalizeRun(runId, result);
-    await expect(store.finalizeRun(runId, result)).rejects.toThrow();
+    await expect(store.finalizeRun(runId, result)).rejects.toMatchObject({
+      code: 'run_already_finalized',
+    });
+    await expect(store.finalizeRun(randomUUID(), result)).rejects.toMatchObject({
+      code: 'run_missing',
+    });
     expect(await store.getRun(runId)).toMatchObject({
       outcome: 'unknown',
       result: { usage: null, cost: null, servedModel: null },
@@ -274,7 +287,9 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
       }),
     ).rejects.toThrow();
     await expect(store.appendGrade(input)).rejects.toThrow();
-    await expect(store.appendGrade({ ...input, runId: randomUUID() })).rejects.toThrow();
+    await expect(store.appendGrade({ ...input, runId: randomUUID() })).rejects.toMatchObject({
+      code: 'run_missing',
+    });
     await expect(
       store.appendGrade({ ...input, replayIdentity: hash('bad'), grade: { ...grade, score: 101 } }),
     ).rejects.toThrow();
@@ -355,9 +370,16 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
         supersedes: null,
         artifactRef: null,
       }),
-    ).rejects.toThrow();
-    await expect(store.finishExperiment(experimentId, 'completed')).rejects.toThrow();
+    ).rejects.toMatchObject({ code: 'grade_on_unfinalized_run' });
+    await expect(store.finishExperiment(experimentId, 'completed')).rejects.toMatchObject({
+      code: 'experiment_unfinished_slots',
+    });
     await store.finishExperiment(experimentId, 'cancelled');
-    await expect(store.reserveRun(experimentId, 'slot-2')).rejects.toThrow();
+    await expect(store.reserveRun(experimentId, 'slot-2')).rejects.toMatchObject({
+      code: 'experiment_not_open',
+    });
+    await expect(store.finishExperiment(experimentId, 'cancelled')).rejects.toMatchObject({
+      code: 'experiment_not_open',
+    });
   });
 });
