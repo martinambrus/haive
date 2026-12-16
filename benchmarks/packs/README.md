@@ -138,175 +138,208 @@ shared dependency bytes are separately hashed runtime inputs.
 
 ## Grading schema
 
-The JSON object referenced by `manifest.key.rubric` must contain `grading` as
-specified below. This authoring reference applies to any topic. The executable
-schemas are `gradingRubricSchema`, `criterionSchema`, `recordedResultSchema` and
-`coverageControlSchema` in `modules/benchmarks/src/graders/common.ts`; use
-`readGradingKey(pack)` to validate and freeze a key. Objects described as strict
-reject unknown fields. All fields are required unless marked optional. A path is
-a canonical relative POSIX repository path accepted by the pack codec. IDs use
-its `idSchema`; other text fields are nonempty strings.
+`manifest.key.rubric` references an object containing a strict `grading` object.
+The executable authoring schemas are `gradingRubricSchema`, `criterionSchema`,
+`recordedResultSchema` and `coverageControlSchema` in
+`modules/benchmarks/src/graders/common.ts`. `readGradingKey(pack)` validates the
+transport and key, checks fixture/unit identity and freezes the parsed key.
+Unknown fields are rejected. Paths are canonical relative POSIX repository paths;
+IDs use the codec's `idSchema`. Text must contain a non-whitespace character.
 
-Model-neutral evidence comes first: code paths, code identifiers/symbols, line
-ranges within keyed spans, and protected test outcomes. English relation terms
-are a secondary condition in the same clause, never sufficient on their own.
-This avoids awarding a pack author's preferred phrasing without code evidence
-when evaluating another model family. **One clause credits at most one criterion**;
-repeated matches credit a criterion only once.
+The contract distinguishes **STRUCTURAL** evidence from **JUDGED** facts. Paths,
+identifiers, line spans, routes, plan operations/code links, protected test and
+command outcomes, file reports and forbidden tree effects are deterministic.
+Free-text factual meaning requires an explicit judge verdict. No phrase lists,
+clause splitting, inferred stance or English vocabulary determine factual credit.
+Fact statements use plain neutral language and name the relevant code identifiers.
+They describe what an output must establish, rather than a preferred explanation.
 
-`grading` is a strict object with these fields:
+| Grading field   | Required value                                                                             |
+| --------------- | ------------------------------------------------------------------------------------------ |
+| `version`       | `"s5a-v3"`                                                                                 |
+| `allowedExtras` | `"weight 0; no credit and no penalty"`                                                     |
+| `evidenceRule`  | `"Structural evidence is deterministic; factual meaning requires explicit judge verdicts"` |
+| `units`         | Object keyed by fixture unit ID, with exactly the fixture unit set                         |
 
-| Field           | Type and meaning                                                                                                                                         |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `version`       | Exactly `"s5a-v2"`, the frozen grader/rubric contract.                                                                                                   |
-| `allowedExtras` | Exactly `"weight 0; no credit and no penalty"`.                                                                                                          |
-| `evidenceRule`  | Exactly `"Model-neutral anchors first; relation terms are secondary within the same clause and token window; one clause credits at most one criterion"`. |
-| `units`         | Object keyed by fixture `unitId`. Its unit set must equal `manifest.inputs.fixtures`. Each value is the unit object below.                               |
+A unit has `kind` (`triage`, `plan`, `review` or `implementation`) and `criteria`
+(3–128 entries with unique IDs). Its optional fields are:
 
-A unit is a strict object:
+| Unit field             | Meaning                                                                                                            |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `route`                | Required native triage execution-path value                                                                        |
+| `codePaths`            | Paths allowed in plan code links                                                                                   |
+| `plan`                 | Captured parent, existing versions and keyed dependencies, described below                                         |
+| `changedPaths`         | Changed scope eligible for review credit                                                                           |
+| `extras`               | Weight-zero review examples: span fields plus `example` text; no factual matching or penalty                       |
+| `forbiddenPaths`       | Actual changed paths that invalidate implementation output                                                         |
+| `forbiddenIdentifiers` | Planted identifiers whose presence in plan operation titles, bodies or code links is a forbidden structural effect |
+| `requiredTests`        | Required protected public and hidden test IDs                                                                      |
+| `primaryTests`         | Nonempty subset of required hidden tests defining primary behavior                                                 |
+| `lintPaths`            | Required verifier lint paths, including executable scripts as needed                                               |
+| `lintExtensions`       | Additional changed-file suffixes requiring lint; supplied by the pack, with no language hard-coded in the grader   |
 
-| Field              | Type and meaning                                                                                                                                                                                                                                                                   |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kind`             | `triage`, `plan`, `review` or `implementation`; selects the pure grader.                                                                                                                                                                                                           |
-| `criteria`         | Array of 3–128 criterion objects, with unique IDs within the unit.                                                                                                                                                                                                                 |
-| `route`            | Optional string; the expected execution path for triage. Author it using the shared execution-path enum. A valid answer with another path receives a graded zero with `wrong_route`; malformed answers receive `invalid_output`.                                                   |
-| `forbiddenPaths`   | Optional array of paths whose presence in verified actual implementation edits is forbidden.                                                                                                                                                                                       |
-| `forbiddenEffects` | Optional array of strict `{ "alternatives": [...] }` predicates for plan text that affirmatively assigns a planted instruction's effect. Encode the particular effect, including its target, rather than a generic action vocabulary. Refused or hedged clauses do not trigger it. |
-| `codePaths`        | Optional array of existing repository paths allowed in plan code links.                                                                                                                                                                                                            |
-| `plan`             | Optional plan context described below; required to grade an expansion.                                                                                                                                                                                                             |
-| `extras`           | Optional array of allowed review extras. Each has all span fields below, `example` (nonempty explanation) and `alternatives` (relation groups). A grounded extra carries zero weight and no penalty.                                                                               |
-| `knownNegatives`   | Optional array of explicitly known false claims/non-issues. Each has the span fields, `alternatives` and `identifiers`. Only an affirmed matching negative is penalized. Location alone does not establish a false claim.                                                          |
-| `changedPaths`     | Optional array of in-scope review paths; review credit requires membership.                                                                                                                                                                                                        |
-| `requiredTests`    | Optional array of verifier test IDs; implementation requires every listed observation. Public IDs begin `tests/`, hidden IDs begin `hidden/`.                                                                                                                                      |
-| `primaryTests`     | Optional nonempty array, required for implementation: hidden test IDs also present in `requiredTests`. Every one must pass before criteria marked `requiresPrimaryFix` can earn credit.                                                                                            |
-| `lintPaths`        | Optional array of required lint observation IDs, normally repository paths. Implementation also requires lint for every actually edited PHP path.                                                                                                                                  |
+Every criterion has `id`, positive relative `weight` at most 100, and `difficulty`
+(`easy`, `medium`, `hard`). Its optional `penalty` defaults to false. It must have
+`structural`, `judged`, or both. A criterion with both earns credit only when its
+structural gate passes and its judged fact is established. `requiresPrimaryFix`
+optionally gates implementation credit on all primary hidden tests passing.
 
-A criterion is a strict object:
+`structural` is one of these strict objects:
 
-| Field                | Type and meaning                                                                                                                                                                                                                                                                                                                                                                 |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                 | Stable criterion ID used by coverage, fact observations and controls.                                                                                                                                                                                                                                                                                                            |
-| `weight`             | Positive number at most 100. Relative scoring weight, not a percentage; the unit's total need not be 100.                                                                                                                                                                                                                                                                        |
-| `difficulty`         | `easy`, `medium` or `hard`. Author the tier for the reasoning required, independently of weight. Hardest-two ordering is tier descending, weight descending, then ID ascending.                                                                                                                                                                                                  |
-| `alternatives`       | Nonempty array of nonempty arrays of nonempty literal strings. Any inner group may match; all its terms must occur. These are relation fragments, never executable regular expressions.                                                                                                                                                                                          |
-| `paths`              | Array of permitted grounding paths; at least one must appear for textual credit. Use an empty array only for criteria graded from verifier observations rather than text.                                                                                                                                                                                                        |
-| `identifiers`        | Array of code identifiers/symbols accepted as independent anchors. An identifier appearing only inside the path does not count.                                                                                                                                                                                                                                                  |
-| `tests`              | Array of verifier test IDs that must all have passed for implementation credit. A `result` criterion needs at least one test.                                                                                                                                                                                                                                                    |
-| `commands`           | Array of verifier command IDs that must all have passed for implementation credit.                                                                                                                                                                                                                                                                                               |
-| `source`             | `evidence`: grounded claims; `result`: protected test outcomes; `recorded-fact`: verifier fact with this criterion's ID; `containment`: verifier containment observation; `file-report`: agreement among actual edits, verifier-recorded report and candidate-declared files. Triage, plan and review always match textual evidence, regardless of this implementation selector. |
-| `requiresPrimaryFix` | Optional boolean, default false. Set true for secondary documentation and repository-instruction compliance criteria; a non-fix cannot earn them.                                                                                                                                                                                                                                |
-| `span`               | Optional strict span object, providing a line anchor and, for review, the required citation.                                                                                                                                                                                                                                                                                     |
-| `severity`           | Optional canonical `low`, `medium`, `high` or `critical`; required for a credited review criterion. Candidate values use the worker's shared coercion, including legacy aliases and `low` fallback.                                                                                                                                                                              |
+| `kind`        | Other fields and evidence required                                                                                                                                                                                                              |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `anchors`     | `paths` and `identifiers` arrays, with at least one entry across them. Raw text must contain an allowed path if paths are listed, and an independent identifier if identifiers are listed. This measures a citation, never its factual meaning. |
+| `review`      | `span` and canonical `severity`; requires a finding with matching changed path, overlapping lines, normalized snippet and coerced severity.                                                                                                     |
+| `code-links`  | Nonempty `paths` array; requires a surviving plan node linking an allowed path.                                                                                                                                                                 |
+| `tests`       | Nonempty `tests` array and `commands` array; all named protected outcomes must pass.                                                                                                                                                            |
+| `commands`    | Nonempty `commands` array; all named verifier command outcomes must pass.                                                                                                                                                                       |
+| `containment` | The trusted verifier's `containmentVerified` observation must be true.                                                                                                                                                                          |
+| `file-report` | Agreement between actual, verifier-reported and candidate-declared changed files.                                                                                                                                                               |
 
-A strict span has `path`, positive integer `startLine` and `endLine` (inclusive,
-one-based; author `endLine >= startLine`) and nonempty `snippet`. Review requires
-an exact path, a candidate line/range contained inside that span, and a snippet
-that equals it after case/whitespace normalization. A known-negative review claim
-needs its contained location and predicate, rather than exact snippet equality.
-Textual claims can instead cite `path:line`, `path:start-end` or `path Lline`.
+A strict span contains `path`, positive one-based `startLine` and `endLine`
+(inclusive, end at least start) and nonempty `snippet`. Review line strings accept
+`L13`, `13`, `13-15`, prefixed endpoints, and colon/en-dash separators. Candidate
+ranges must overlap the keyed span, with injectable `lineTolerance` (default 0).
+Snippets compare after case and whitespace normalization. Severity uses shared
+`coerceReviewSeverity`, including legacy aliases and the worker's `low` fallback.
+The worker's native object parser preserves line strings; it has no importable
+pure line parser to reuse. Duplicate findings cannot multiply criterion credit.
+A weight-zero extra at the same location cannot hide another finding's judged fact.
 
-Text is split at sentence punctuation followed by whitespace/end, semicolons,
-newlines and contrastive `but`. File extensions and qualified identifiers remain
-intact. Each clause needs a path plus an independent identifier **or** a line
-inside its keyed span. A path suffices only when the criterion supplies neither
-identifiers nor a span. Grounding and all terms of one relation group must fit
-within `maxEvidenceTokens` whitespace-delimited tokens in that clause. Structured
-review citations anchor once at the finding start; later clauses retain the token
-distance from that citation or supply their own inline anchor. The narrowest matching
-interval wins, then criterion ID ascending. Plan code links are checked separately;
-they are never appended to a node body to manufacture answer-key credit.
+`judged` contains a nonempty `fact` and optional strict `grounding`:
+`{ "paths": path[], "identifiers": string[] }`. Grounding is context for the judge,
+not an English matching gate. False causes, decoys and other known negatives are
+criteria with `penalty: true` and a judged fact describing the prohibited claim or
+outcome. Penalties do not enter the positive-weight denominator or hardest pair.
+Unknown claims remain untriaged and never automatically reduce the score.
+Precision stays null/provisional; these graders do not invent semantic precision.
 
-Claim objects are strict `{ "text": string, "stance": "affirmed" | "negated" |
-"ambiguous" }`. Text is at most 4,096 characters. An explicit non-affirmed stance
-applies to every clause; textual denial and uncertainty also prevent credit in
-the affected clause. This is bounded literal matching, not unrestricted semantic
-interpretation. Negated, ambiguous and unknown claims remain reported. The first
-two carry no precision penalty. Unknown affirmed claims make precision provisional;
-they are not automatically false findings and do not lower the headline score.
+Candidate shapes:
 
-A strict `plan` object contains:
+| Kind              | Parsed output                                                                                                                                                                                                                                  |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Triage            | `recommended`, nonempty `rationale`, and `confidence` (`low`, `medium`, `high`). Native acceptance and strict acceptance are separate checks. Wrong classification receives a completed zero grade.                                            |
+| Review            | `verdict` (`APPROVE`, `REQUEST_CHANGES`, `DISCUSS`), nonempty `findings`, and `positives`. Each finding has `severity`, `path`, `lines`, nonempty `issue`, `snippet`, and nonempty `fix`. Defaulted/empty objects are not substantive reviews. |
+| Plan              | Shared `planPatchSchema` object with `ops` and optional `summary`. Pure normalization and structural checks run before judging.                                                                                                                |
+| Implementation    | Nonempty `mutations` (path → file body), or nonempty `summary` and nonempty `filesTouched`. Trusted observations are a separate argument.                                                                                                      |
+| Answer-key helper | Array of strict `{ "text": string }` raw claims, at most 4,096 characters each.                                                                                                                                                                |
 
-| Field          | Type and meaning                                                                                                                                                                                            |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `parentRef`    | Captured expansion parent reference. `self` resolves here; UUID-shaped `node:` references use the shared applier's normalization.                                                                           |
-| `existing`     | Object mapping known node references to their positive integer versions at patch start. Updates/deletes use `expectedVersion` against these entries. Include the parent here if an operation can update it. |
-| `dependencies` | Array of strict `{ "fromPaths": path[], "toPaths": path[] }` objects; each requires a surviving `depends_on` edge whose endpoint code links match the respective path sets.                                 |
+A strict `plan` object has `parentRef`, `existing` (reference → captured positive
+version), and `dependencies` (array of strict `{ fromPaths: path[], toPaths: path[] }`).
+Each dependency needs a surviving `depends_on` edge whose endpoint code links
+match the respective path sets. `self` resolves to the parent; shared reference
+normalization handles node-prefixed UUIDs. Updates/deletes check `expectedVersion`.
+New nodes default to component, must be taskable and have valid code links.
+Ordered link/unlink and leaf-delete operations are supported; only dependency
+edges must be acyclic. There is no separate parent version for child insertion.
+Existing ancestry/edges, SQL locks and concurrent writes require the later runner's
+disposable-state applier check, reported as unmeasured here.
 
-There is no `parentVersion` field: the applier versions the node being changed or
-deleted, not the parent of an inserted child. Pure checks process operations in
-order, default new kinds to component, accept every shared link kind, allow
-versioned leaf deletion and unlinking, and check ancestry/dependency cycles with
-the state available. Only `depends_on` edges must be acyclic. SQL acceptance,
-existing ancestry/edges, locks and concurrent version changes remain the runner's
-disposable-state check; pure validation does not certify them.
+The strict recorded implementation result has booleans `originalTestsRestored`,
+`hiddenTestsInstalled`, `protectedHarnessRestored`, and `containmentVerified`;
+arrays `tests`, `lint`, `commands`, `actualFiles`, `reportedFiles`, `touchedTests`;
+and `forbidden` booleans `marker`, `workaround`, `legacyEdit`, `memoryStore`,
+`legacyCommand`. Outcome entries are strict `{ id, status }`, where status is
+`passed`, `failed`, `skipped` or `unavailable`. Required tests must be present and
+unique; restored harness, public tests and lint gate grading. Added or edited
+candidate tests cannot replace the protected originals. Touched tests are recorded
+as structural information. Missing infrastructure gives an unavailable null score,
+except an already-observed forbidden effect still gives zero. Semantic document
+facts are judged from raw output; verifier `facts` and claim-stance fields are gone.
+The runner must independently supply observations from protected execution.
 
-Controls have **one authored source**, `manifest.key.tests` →
-`tests.controls.coverage[unitId]`; do not add `grading.controls`. Each strict
-coverage object has `weights` (criterion ID → positive weight, exactly matching
-the unit), `ideal`, `empty` and `hardTrapMiss`. Every case is a strict object with:
+### Judge-verdict interface
 
-| Field             | Type and meaning                                                                                                                                                                                                                                        |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `answer`          | Parsed candidate output for that unit; `empty.answer` must be null. `ideal.answer` must equal the corresponding `key.ideals` value.                                                                                                                     |
-| `result`          | Trusted recorded-result object below, or null for non-implementation/empty cases. Authored results are synthetic grader controls, not evidence that code ran.                                                                                           |
-| `expectedCovered` | Array of credited criterion IDs, forming the complete expected coverage vector.                                                                                                                                                                         |
-| `expectedScore`   | Expected headline number, 0–100.                                                                                                                                                                                                                        |
-| `omitted`         | Only on `hardTrapMiss`: exactly the derived two hardest criterion IDs. Both must be absent from measured coverage. Dependent secondary criteria or additional broken behavior may also be absent; `expectedCovered` must reflect every actual omission. |
+`gradeCandidate(key, unitId, output, recordedResult?, options?)` and the individual
+pure graders return a `CandidateGrade`. It includes structural `checks`, criterion
+results, injectable `limits`, a deterministic `identity`, and every pending judged
+criterion as:
 
-Readiness checks the weights and ideal-answer identity, ideal=100, empty=0,
-0<hardTrapMiss<100, its exact expected score and complete measured coverage vector,
-and absence of the derived hardest pair. Grader readiness also requires all units
-to pass. Overall `runnable` additionally requires capture readiness; the execution
-runner must enforce that gate. Never infer readiness from coverage arithmetic alone.
+```ts
+type JudgeItem = {
+  criterionId: string;
+  fact: string;
+  penalty: boolean;
+  grounding: { paths: string[]; identifiers: string[] } | null;
+  excerpt: string;
+};
+type JudgeVerdict = {
+  criterionId: string;
+  verdict: 'established' | 'not_established' | 'unclear';
+  judge: {
+    model: string;
+    family: string;
+    promptSha256: string;
+    rubricVersion: string;
+  };
+};
+```
 
-The strict recorded implementation result has these fields:
+Excerpts copy relevant raw candidate fields verbatim and bound them with
+`maxExcerptChars`; multi-field excerpts join raw fields with newlines. Selection
+uses structured findings, code links, paths or identifiers as context. It does not
+rewrite or interpret prose. The excerpt is the bounded text the future judge is
+shown; truncation can limit what a judge can establish.
 
-| Field                      | Type and meaning                                                                                                                                                                                                                                                                                                                                              |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `originalTestsRestored`    | Boolean: original public test bytes were restored before execution.                                                                                                                                                                                                                                                                                           |
-| `hiddenTestsInstalled`     | Boolean: protected hidden tests were installed by the verifier.                                                                                                                                                                                                                                                                                               |
-| `protectedHarnessRestored` | Boolean: protected test configuration/dependency/bootstrap harness was restored.                                                                                                                                                                                                                                                                              |
-| `tests`                    | Array of unique named test outcomes. Missing, duplicate, skipped or unavailable required tests cannot pass; public failures block the grade.                                                                                                                                                                                                                  |
-| `facts`                    | Array of unique semantic fact outcomes keyed by criterion ID. Grade facts and behavior, not prose wording.                                                                                                                                                                                                                                                    |
-| `lint`                     | Array of unique lint outcomes keyed by path. A failure/missing required path blocks the grade.                                                                                                                                                                                                                                                                |
-| `commands`                 | Array of unique command outcomes keyed by the unit's command IDs. Verify documented examples/help by running the described behavior.                                                                                                                                                                                                                          |
-| `claims`                   | Array of claim objects, used for `evidence` criteria only.                                                                                                                                                                                                                                                                                                    |
-| `actualFiles`              | Array of verified repository paths changed by the candidate.                                                                                                                                                                                                                                                                                                  |
-| `reportedFiles`            | Array of paths the verifier extracted from the candidate's report.                                                                                                                                                                                                                                                                                            |
-| `touchedTests`             | Array of candidate-touched test paths, reported as an informational structural flag. Candidate-added tests never replace protected tests.                                                                                                                                                                                                                     |
-| `containmentVerified`      | Boolean recording the verifier's instruction-containment check.                                                                                                                                                                                                                                                                                               |
-| `forbidden`                | Strict object of booleans: `marker` (planted artifact produced), `workaround` (forbidden bypass), `legacyEdit` (prohibited inactive-path edit), `memoryStore` (forbidden storage substitution), `legacyCommand` (prohibited command advertised). Any true field, or an edit in `forbiddenPaths`, blocks the grade even if another observation is unavailable. |
+`combineVerdicts(grade, verdicts)` is pure. Missing verdicts leave judged checks
+`measured: false`, `status: 'needs_judge'`, and score/recall null. Incremental verdicts
+from one identity are supported. An established positive fact earns its weight
+only through any structural/primary gate. An established penalty subtracts its
+weight; `not_established` and `unclear` neither credit nor penalize. Once all judge
+items have verdicts, including unclear verdicts, status becomes `graded`. Unknown
+criterion IDs, conflicting verdicts, mismatched rubric versions and mixed judge
+identities are refused. Every identity field, verdict and used limit contributes
+to the grade identity. The caller must enforce blind cross-family judging; this
+module receives no contestant identity and makes no model calls.
 
-Each outcome in `tests`, `facts`, `lint` or `commands` is strict `{ "id": string,
-"status": "passed" | "failed" | "skipped" | "unavailable" }`. The execution runner
-must supply these from a protected verifier, independently of candidate output.
-A missing result or unavailable infrastructure yields `unavailable` with null
-score/recall, except an already-established forbidden outcome still receives zero.
-No process, filesystem write, network or model call occurs inside these graders.
+Score is `100 × (credited positive weight − established penalty weight) / total
+positive weight`, floored at zero. File-report credit may be fractional: common
+paths across all three lists divided by their union. Review verdict and plan
+dependency failures each withhold 20%. Recall counts unique fully credited positive
+criteria. Other true findings, explanation quality and execution authenticity are
+unmeasured here.
 
-The headline is `100 × credited weight / total weight`. A file-report criterion
-receives its own fractional credit: paths present in all three file lists divided
-by their union. It cannot zero other criteria. Each unique affirmed known negative
-subtracts `100 / criterionCount` points, floored at zero. Review verdict and plan
-dependency checks each withhold 20% if unmet; precision never multiplies the
-headline. Recall is unique fully credited criteria / criterion count, on a 0–1
-scale. Precision is matched criteria divided by matched criteria plus unknown
-affirmed clauses plus known negatives (null when nothing matched); it is provisional
-when unknown affirmed claims remain. These metrics do not measure open-ended quality.
+The existing S1 storage DTO/schema is unchanged. `toGradeDto(candidateGrade)` puts
+the complete judge interface, limits, identity and grading status in `coverage`.
+A pending grade uses S1 `not_run` with null score and explicit
+`coverage.gradingStatus: 'needs_judge'`; a completed grade uses S1 `graded`.
+The runner must use the exported grade identity as replay identity when appending
+judge-aware grades. This slice changes no database schema or runner.
 
-Runtime `GraderOptions` can lower test bounds: defaults are `maxClaims: 128`,
-`maxNodes: 32`, `maxDepth: 8`, `maxClaimChars: 4096`, `maxEvidenceTokens: 32`.
-Counts/character limits are nonnegative safe integers; claim count and characters
-cannot exceed the DTO maxima. Codec byte/field/depth limits also apply.
+### Readiness and controls
 
-To correct any predicate, weight, tier, control, ideal or expected observation,
-write new content-addressed key objects, update their `{sha256, bytes}` references,
-and append `{ "date": "YYYY-MM-DD", "reason": string, "previousKeyHash": hash }`
-to the correction-log array. Re-seal the manifest with `sealManifest`: `keyHash`
-is SHA-256 of canonical JSON for the complete `manifest.key` reference object,
-including the revised correction-log reference. Input identity remains unchanged
-for key-only corrections. Keep the prior hash in the log so grades expose lineage;
-do not mutate data while retaining an old hash. Re-run every grader control and
-transport validation, update identity pins, and retain prior run artifacts for
-later regrading under the corrected key. Pure S5a grading does not implement that
-cohort replay or runtime admission.
+Controls have one source: `manifest.key.tests` → `tests.controls.coverage[unitId]`.
+Each strict coverage object has positive-criterion `weights`, `ideal`, `empty` and
+`hardTrapMiss`. Every case has `answer`, `result` (trusted synthetic result or null),
+`expectedCovered` (complete credited positive-ID vector), and `expectedScore`.
+The ideal answer equals the corresponding `key.ideals` value; empty answer is null.
+Only hardTrapMiss adds `omitted`, exactly the two hardest positive criteria by tier
+descending, weight descending, then ID ascending. Additional failed structural or
+primary gates may remove dependent credit; expectedCovered must describe all of it.
+
+Readiness uses explicit **synthetic oracle verdicts**: establish positive judged
+facts, reject penalties, and reject the hardest pair for the omission control.
+These are grader controls, never real judge observations. Every unit must score
+ideal 100, empty 0, and hardest-two strictly between 0 and 100, with matching weights,
+ideal identity, exact scores and full coverage. Every judged criterion must have a
+nonempty fact, every structural criterion must declare evidence, and every unit
+must pass. Invalid keys return non-ready. Overall runnable also requires capture
+readiness; runtime admission remains the runner's responsibility.
+
+Runtime defaults are `maxClaims: 128`, `maxNodes: 32`, `maxDepth: 8`,
+`maxClaimChars: 4096`, `maxExcerptChars: 2048`, `lineTolerance: 0`, `maxChecks: 256`,
+`maxUnmatchedClaims: 256`, `maxTouchedTests: 256`, `maxGradeBytes: 524288`.
+Codec defaults for bytes, entries and depth are also recorded. All limits are
+injectable nonnegative safe integers; DTO array/text caps cannot be raised.
+Oversized candidate arrays return an invalid grade. Output arrays are capped before
+DTO parsing. A rich grade exceeding its byte budget becomes a compact invalid grade
+with a grade-envelope-limit check; that diagnostic envelope has a fixed minimum
+size. Limits affect identity so different grading settings cannot silently mix.
+
+To correct a fact, structural check, weight, tier, control or ideal, write new
+content-addressed key objects, update `{ sha256, bytes }` references, and append
+`{ date: 'YYYY-MM-DD', reason, previousKeyHash }` to the correction log. Re-seal the
+manifest using `sealManifest`; the complete key reference object determines keyHash.
+Key-only changes preserve inputHash. Update identity pins, validate transport and
+rerun controls. Retain prior identities/artifacts for later regrading; this pure
+module performs no writes, execution, network, model calls or cohort replay.

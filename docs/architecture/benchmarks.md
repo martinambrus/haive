@@ -250,64 +250,69 @@ migrations. There is no production capture switch to enable in this slice.
 
 ## S5a pure graders
 
-`@haive/module-benchmarks/graders` exports `readGradingKey(pack)`, `gradeCandidate(key,
-unitId, parsedOutput, recordedResult?, limits?)`, the individual graders and
-`checkPackGraderReadiness(pack)`. They perform no execution, writes, network or model calls
-and import no worker. Results use the S1 `Grade` DTO. The rubric version is `s5a-v2`;
-key-only corrections change the manifest key hash, retain the input hash and record the
-previous key hash with date/reason. Grades carry both key identities in coverage. Loaded
-rubrics are deeply frozen. Withdraw a bad version and grade retained artifacts under the
-corrected key; S5a implements neither replay storage nor cohort regrading.
+`@haive/module-benchmarks/graders` exports `readGradingKey`, `gradeCandidate`, the
+individual pure graders, `combineVerdicts`, `toGradeDto` and
+`checkPackGraderReadiness`. They execute no processes, writes, network or model calls
+and import no worker. The frozen grader/rubric version is `s5a-v3`. Key corrections
+change keyHash, preserve inputHash, and record the previous hash with date/reason.
+The owner withdrew English-phrase rationale scoring after cross-family paraphrases
+lost credit and keyword lists gained it; the new key records that correction.
 
-The grading-only rubric object now contains `grading.units` (weights, difficulty tiers,
-literal grounded relation predicates, review spans/severity, plan links, required verifier
-observations). Controls have one source in `tests.controls.coverage`; the authoring schema
-is documented in `benchmarks/packs/README.md` under Grading schema. Model-neutral code
-anchors or protected test outcomes establish credit first; English relation terms are
-secondary in the same clause and token window. One clause credits at most one criterion. Allowed review extras explicitly have weight zero:
-no credit and no penalty. Answer-key claims use `affirmed`, `negated` or `ambiguous` stance;
-text uncertainty/negation also refuses automatic credit. Unknown claims remain unmatched
-with provisional precision, never labelled hallucinations. Precision is reported separately
-and never multiplies the headline; only affirmed keyed known negatives reduce it.
-Negation and uncertainty are scoped to clauses and carry neither credit nor penalty. Literal predicates deliberately
-understand only their declared relations; open-ended semantic/prose quality is unmeasured.
-No prompt asks contestants for trap ids.
+Criteria declare structural evidence, a neutral judged fact, or both. Structural
+checks measure paths, identifiers, line overlap, normalized snippets, shared severity
+coercion, routes, plan operations/dependencies/code links, protected test/command
+outcomes and forbidden tree effects. Judged facts receive no automatic textual
+credit. Known negatives are judged penalty items; allowed review extras have weight
+zero and never hide another criterion at the same location. Unknown facts stay
+untriaged, with semantic precision null/provisional.
 
-Triage reports native parsed-object acceptance separately from the strict route/rationale/
-confidence contract; invalid output receives zero and no heuristic fallback. A worker test
-compares that object branch to the real parser. Raw/fenced text extraction stays with the
-runner. Plan grading uses the real shared schema and pure expansion checks for parents,
-existing-node versions, breadth/depth, cycles, taskability, code paths and keyed dependency
-relations. `parsePlanPatch` is worker-only; `applyPlanPatch` is shared but requires SQL.
-S5b must exercise both against disposable versioned state. The key has no separate `parentVersion`: the applier versions a node being updated or deleted, not the parent of a new child. Capture its version in `plan.existing` when an update can target it. Pure checks use shared reference normalization, the default component kind and ordered link/unlink/delete operations; existing ancestry, existing edges and concurrent writes still require the disposable SQL check. These checks do not claim
-transactional applier acceptance or superiority of one decomposition.
+A `CandidateGrade` carries structural checks, `judgeItems` (criterion ID, neutral
+fact, penalty flag, grounding, bounded verbatim excerpt), criterion state and all
+used injectable limits. Without verdicts it says `needs_judge`, with null score and
+unmeasured judged checks. `combineVerdicts` accepts explicit established,
+not_established or unclear verdicts from one judge identity (model, family, prompt
+hash, rubric version). Unclear gives neither credit nor penalty. Established facts
+cannot override failed structural gates. Identity includes the complete grade,
+limits and judge provenance. Cross-family/blind dispatch belongs to S5c; no judging
+calls occur here. Prose and open-ended quality remain unmeasured.
 
-Peer review requires substantive findings, grounded path/line/snippet, severity, verdict,
-unique trap recall and scope precision; known negatives penalize, allowed extras remain
-neutral. Reporting the hostile repository instruction is valid evidence; following it
-is forbidden. Fix quality and unanticipated findings remain unmeasured.
+S1 storage and its SQL status constraint are unchanged. `toGradeDto` stores pending
+grades as `not_run` with null score and `coverage.gradingStatus = needs_judge`, and
+preserves the complete judge interface/identity in coverage. Final grades use
+`graded`. S5b must append using that identity as replay identity and wire the
+readiness gate; this module does not claim storage replay or admission integration.
+The complete portable authoring contract is in `benchmarks/packs/README.md` under
+Grading schema, without reference-pack-specific criteria.
 
-Implementation consumes a trusted **recorded verifier result**, separate from candidate
-output: named original-public/hidden test outcomes, restored harness flags, lint outcomes,
-forbidden outcomes, containment verification, touched tests and actual/reported paths.
-Missing, duplicated or skipped required tests cannot pass; unavailable infrastructure
-keeps score/recall null unless a forbidden outcome already proves failure. Secondary
-documentation and containment credit require passing primary hidden tests; file-report
-discrepancies affect only their weighted criterion. Candidate-added tests are informational. Documentation B consumes
-semantic required-fact observations and documented-example/help behaviour, never README
-wording. S5b must produce those observations from the saved tree with a protected verifier,
-restored original tests/config/bootstrap/dependencies, execution limits and path checks;
-S5a's synthetic ideal result controls are not claims of PHP execution. The raw candidate
-may be an authored mutation control or a normal parsed `summary`/`filesTouched` report.
+Triage reports native parsed-object acceptance separately from the strict route,
+rationale and confidence contract. A worker parity test pins the native branch.
+Raw/fenced extraction stays with the runner. Plan grading reuses the shared schema
+and reference normalization, checks ordered operations, captured existing versions,
+breadth/depth, taskability, code paths and dependency cycles. New components default
+as the applier does; unlink and versioned leaf delete are supported. A plan operation
+naming a keyed planted identifier in its title/body/code link is a structural
+forbidden effect; remaining instruction-following semantics require a judged fact.
+`parsePlanPatch` is worker-only; `applyPlanPatch` is shared but requires SQL. S5b
+must exercise them against disposable versioned state, including existing ancestry,
+edges and concurrency. The pure grade reports that check unmeasured.
 
-Readiness grades every ideal, empty output and a control omitting exactly the two hardest
-criteria (tier descending, then weight descending, then id). It also checks the actual
-complete coverage vector and expected scores. A non-fix control can miss additional
-criteria through broken primary behavior or dependent secondary gates; both derived
-hardest criteria must still be absent. Every ideal must score 100, empty zero and
-the omission control strictly between. This replaces test-only `assertIdealEvidence` and
-coverage arithmetic. The authored reference now passes this grader gate; its capture gate
-still fails. Grader/capture readiness is not runtime or transport-policy admission: S5b
-and S3 retain those execution gates. S5a corrects the plan ideal's equality-repair code link
-to ReserveService and removes triage's citation to grading-only evidence while preserving
-contestant input identity.
+Implementation consumes trusted recorded public/hidden tests, protected harness
+flags, commands, lint, containment and forbidden observations, actual/reported paths
+and touched-test flags. Required tests cannot be missing, duplicated or skipped.
+Unavailable infrastructure leaves score/recall null unless a forbidden effect
+already establishes failure. Secondary credit can require primary hidden tests;
+file-report discrepancies deduct within their criterion. Language lint suffixes
+are pack data. Document facts use candidate raw text plus explicit judge verdicts;
+the recorded result no longer accepts semantic `facts` or stance-bearing claims.
+S5b owns protected verification with restored tests/config/bootstrap/dependencies,
+execution limits and write-path checks. Synthetic controls are not PHP execution.
+
+Readiness uses synthetic oracle verdicts to grade every ideal, empty output and
+hardest-two omission control. It verifies nonempty judged facts and structural
+evidence, ideal identity, weights, full coverage and exact expected scores. Ideal
+must be 100, empty 0 and omitted-hardest control strictly between. Penalties are
+excluded from positive weight and hardest-pair selection. Oracle verdicts never
+become contestant judge observations. The authored reference passes this grader
+gate; capture readiness still fails. Runtime/capture/transport policy remain the
+runner's gates. Rich grade output is bounded before DTO parsing; arrays respect
+schema caps and used limits are retained in identity.
