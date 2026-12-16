@@ -4894,5 +4894,69 @@
     "value": "08b-test-management",
     "count": 1,
     "reason": "HC-P1 measured form carries the last completed built-in 08b testRun.command across fix rounds; structured role-bound check requests remain planned."
+  },
+  {
+    "file": "packages/worker/src/benchmark/capabilities.ts",
+    "symbol": "IMPLEMENTATION_UNIT_STEP_ID",
+    "context": "AsExpression",
+    "value": "07-phase-2-implement",
+    "count": 1,
+    "reason": "Benchmark-local identity of the physical implementation unit it measures; not the fix-loop routing default and no task output read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/capabilities.ts",
+    "symbol": "benchmarkStepSchema",
+    "context": "z.enum",
+    "value": "@roles",
+    "count": 1,
+    "reason": "Authored benchmark unit allowlist names the physical core prompt builder, not a task output role."
+  },
+  {
+    "file": "packages/worker/src/benchmark/capabilities.ts",
+    "symbol": "detectionSchemas.[STEP_ROLES.codeReview]",
+    "context": "PropertyAccessExpression",
+    "value": "@roles",
+    "count": 1,
+    "reason": "Frozen detect schema belongs to the physical benchmark review unit, not a task output role."
+  },
+  {
+    "file": "packages/worker/src/benchmark/capabilities.ts",
+    "symbol": "assertBenchmarkUnit",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "@roles",
+    "count": 1,
+    "reason": "Physical benchmark review unit selects its required peer seat; no task output or history read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/prepare-unit.ts",
+    "symbol": "import",
+    "context": "import",
+    "value": "../step-engine/steps/workflow/07-phase-2-implement.js",
+    "count": 1,
+    "reason": "Static physical core step import reuses the benchmark unit prompt builder and preparation, not a task output reader."
+  },
+  {
+    "file": "packages/worker/src/benchmark/prepare-unit.ts",
+    "symbol": "import",
+    "context": "import",
+    "value": "../step-engine/steps/workflow/08c-code-review.js",
+    "count": 1,
+    "reason": "Static physical core step import reuses the benchmark unit peer selector, not a task output reader."
+  },
+  {
+    "file": "packages/worker/src/benchmark/prepare-unit.ts",
+    "symbol": "prepareBenchmarkUnit",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "@roles",
+    "count": 2,
+    "reason": "Physical benchmark review unit reuses its selector and validates its own frozen verification stamp; no role output read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/prepare-unit.ts",
+    "symbol": "prepareBenchmarkUnit.assignedAgentIds",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "@roles",
+    "count": 1,
+    "reason": "Physical benchmark peer seat declares the reused core selector persona ids; no task output or history read."
   }
 ]

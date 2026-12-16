@@ -160,3 +160,90 @@ Last recorded run: 18/18 suite expectations matched, plus the partial repair sta
 red (four boundary failures). The ideal A supplies executable equality/durable-read/restart evidence, and all seven ideals ground their declared coverage; this does not establish model-output grades.
 The standalone PHP control helper takes preinstalled,
 hashed dependency bytes and uses only its owned, bounded, offline throwaway container.
+
+## S2: authored single-unit preparation
+
+Worker `benchmark/{capabilities,capture,manifest-inputs,prepare-unit}.ts` supplies the
+capture/preparation seam. There is no runner, model call, queue, module-database writer,
+CLI command or reference pack in S2. `AdvanceStepParams.capturePreparedDispatch` is an
+optional harness observer at both dispatch boundaries. No production caller installs it;
+absence adds no reads, writes or events. Singleton reservation and `prepareWorkspace`
+remain in their existing order. A singleton observer failure releases its unqueued
+reservation; mining uses its existing unsent-row cleanup.
+
+`capturePreparedDispatch(args, inspectionContext)` returns a `FixtureRef` containing S1
+fixture metadata and content-addressed objects. It stores exact raw builder/final prompt
+bytes and canonical detect/form/upstream/preparation/environment objects. Only
+`public-authored` and `private-authored` repositories are admitted. `createCapturedPack`
+assembles the first fixture; `appendCapturedFixture` extends an existing validated pack.
+Both use S1's codec, retain the independent key hash and require the pack's file manifest
+and retrieval reference to match the captured checkout and corpus. Capture reads only that
+corpus from `inspectionContext.frozenObjects`, refusing an absent/corrupt object; it never
+copies grading objects from that map. Nothing publishes files automatically.
+
+`prepareBenchmarkUnit(fixtureRef, context)` returns `{ sourcePrompt, dispatchPlan,
+phaseArgs, fingerprint }`. It never calls general task advance, apply or an executor.
+It invokes the real triage builder, exported `buildPlanExpansionOffer`, peer `selectAgents`
+(choosing only `peer-reviewer`) or implementation prepare/builder, then shared augmentation
+and the normal pure `resolveDispatch`/adapter path. The context supplies a strict,
+credential-free provider projection; wrappers, environment variables, extra arguments and
+credential objects are excluded. The fingerprint includes the provider, requested effort
+and transport in addition to the frozen inputs. Unsupported/dropped effort refuses.
+
+The exact captured Node version is always retained in the environment object and input
+fingerprint. Preparation does not require that historical version to equal the host's:
+S3 owns refusing mixed comparison cohorts using source/dependency/build/runtime identity.
+S2 still refuses changed sources/trees, incompatible platform/architecture, mixed provider
+CLI versions/rules and runtime image identity.
+
+The preparation payload is a strict, versioned frozen-read set. Every optional group is
+explicit: absent is an error, while an empty array records known absence. V1 supports
+known-empty attachments, ledger, learned guidance and global KB; lexical retrieval has an
+explicit corpus object and settings. Browser, DDEV, integrations, custom MCP, LSP, DAG and
+fix passes refuse. Rules, approvals, skills/personas, runtime image, seeds, the production
+worktree-boundary decision (false for a repository-root dispatch such as triage before
+01-worktree-setup) and the sandbox toolchain fact for the frozen image (null when production
+resolved none) remain frozen input data. Capture uses the production instruction-chain scanner and freezes its boolean
+verdict and rules-file identity for each registered adapter, without retaining instruction
+bodies. Preparation verifies the selected adapter's verdict before passing it to isolation;
+a missing, duplicate or changed verdict refuses, including imports into excluded git metadata.
+The pure dispatcher receives the declared lexical-only MCP surface; S3 still
+has to materialize and enforce that surface before any execution is possible.
+
+The database is an in-memory Drizzle pg-proxy reader keyed by exact SQL, parameters and
+wire projection. It has no connection string or live fallback. A missing read or attempted
+write poisons preparation even when a best-effort production reader catches the exception;
+unused recorded reads refuse too. T853's repository setting and resolved task/config rows
+are replayed through the real `implementationChecks`, including `resolveSlots` over the
+verified authored tree. The setting and resulting inclusion decision must agree.
+
+The exported peer selector is decorated by `stampVerificationStep`. Freeze its matching
+first-wave `verification.tree` read stamp (same logical task/step, generation and clock,
+retaining its original changed-file fingerprint rather than substituting the manifest
+tree hash), so the real selector does not measure live git or attempt an
+observation write. Freeze tamper-history rows normally. The existing persona adapter requires an LSP-capable
+surface before it pastes fork-point judging personas; the no-LSP v1 cohort retains the
+embedded protocol fallback even when persona bodies are frozen. S2 preserves that gate. Nonempty `fix_tests.before` history
+is refused in v1: its settlement and manifest reader would introduce filesystem/config
+reads beyond this cohort. No production observer or history logic is changed.
+
+The inspection context names repository/source anchors. `inspectTree` hashes all authored
+files, executable modes and directories, including untracked state; only a root `.git`
+directory is excluded. It refuses links, special files and bounded-size violations,
+using held descriptors. The shared `pathSchema` refuses any other path with a component
+matching `.git`, `.env`, `.env.*` or `.npmrc` (case-insensitive), as well as unsafe relative
+POSIX names. It does not recognize every credential filename or scan file contents for
+secrets: inspection hashes bytes. Content candidate scanning runs during S1 pack assembly
+through the codec; it is not proof that arbitrary content is secret-free. `inspectSources` hashes the caller's explicit source
+inventory. Capture compares the supplied before-image with a fresh inspection; preparation
+compares before and after building. Changed inputs refuse before the observer is invoked.
+S3 must supply the complete loaded-code/build inventory and actual CLI/image verification;
+S2 does not attest that an arbitrary inventory proves an entire installed runtime.
+
+Controls compare augmentation from baseline `b433c88a4` (frozen unchanged control code
+in `test/support/dispatch-baseline.ts`, without copied prompts) with all four real builders, final Codex argv/stdin and app-server JSON-RPC bytes.
+Tests cover T853 on/off, optional builder branches, peer persona/history, missing frozen
+reads, moving trees, plan-node/seat/provider-version mismatches, key separation, codec assembly and a
+single descriptor-tree fixture built once and copied for each filesystem control.
+Rollback removes harness consumers before shared exports; retain fixtures and applied S1
+migrations. There is no production capture switch to enable in this slice.

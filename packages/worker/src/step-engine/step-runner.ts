@@ -1,3 +1,8 @@
+import {
+  augmentSingletonPrompt,
+  augmentMiningPrompt,
+  type PreparedDispatchObserver,
+} from './dispatch-preparation.js';
 import { finishObservedTestCapture } from './steps/workflow/_fix-test-settlement.js';
 import { tamperReviewNotice, TAMPER_OBSERVE_ENABLED } from './steps/workflow/_check-tamper.js';
 import { loadTamperHistory } from './steps/workflow/_check-tamper-store.js';
@@ -113,7 +118,6 @@ import { resolveFixRoundCli } from './steps/workflow/_fix-round-cli.js';
 import { houseRulesFor, houseRulesOptOut } from '../orchestrator/house-rules.js';
 import type { IntegrationBinding } from '@haive/shared/integrations';
 import {
-  TEMPLATE_PERSONA_MARKER_PATTERN,
   describeInvalidTools,
   parseStepId,
   type IntegrationRequirement,
@@ -223,27 +227,7 @@ import { writeStepContextUsage } from './step-context-usage.js';
 const isPromptStep = (stepDef: StepDefinition): boolean =>
   parseStepId(stepDef.metadata.id)?.kind === 'custom';
 
-const breakTemplatePersonaMarkers = (text: string): string =>
-  text.replaceAll(TEMPLATE_PERSONA_MARKER_PATTERN, (marker) => marker.replace('[[', '[[ '));
-
-/** What an augmentation put around the rendered template, with its template persona markers broken
- *  so only the template's own resolve. Attachments and the ledger go in front of the template, the
- *  learned guidance and the terseness directive behind it; the template stays verbatim. A result
- *  that does not hold the template where its side says is broken whole, never left intact. */
-export function breakAugmentationMarkers(
-  template: string,
-  augmented: string,
-  side: 'before' | 'after',
-): string {
-  if (side === 'before' && augmented.endsWith(template)) {
-    const at = augmented.length - template.length;
-    return breakTemplatePersonaMarkers(augmented.slice(0, at)) + template;
-  }
-  if (side === 'after' && augmented.startsWith(template)) {
-    return template + breakTemplatePersonaMarkers(augmented.slice(template.length));
-  }
-  return breakTemplatePersonaMarkers(augmented);
-}
+export { breakAugmentationMarkers } from './dispatch-preparation.js';
 
 const log = logger.child({ module: 'step-runner' });
 
@@ -422,6 +406,8 @@ export interface WorkerDeps {
 }
 
 export interface AdvanceStepParams {
+  /** Harness-only observer. No production caller installs a sink. */
+  capturePreparedDispatch?: PreparedDispatchObserver;
   /** Bound automatic unknown admission failures; Retry starts a fresh allowance. */
   authProbeUnknownLimit?: number;
   db: Database;
@@ -1209,46 +1195,23 @@ async function resolveLlmPhase(
   // Read before anything is appended: a marker in an attachment name, a ledger entry or learned
   // guidance is quoted text, not a persona the prompt step's author chose.
   const promptStepPersonaIds = isPromptStep(stepDef) ? templatePersonaIds(prompt) : undefined;
-  const augmentWithin = async (
-    template: string,
-    side: 'before' | 'after',
-    augment: (template: string) => Promise<string>,
-  ): Promise<string> => {
-    const augmented = await augment(template);
-    return promptStepPersonaIds ? breakAugmentationMarkers(template, augmented, side) : augmented;
-  };
-  // An uploaded archive becomes the tree it contains before anything describes
-  // the attachments — otherwise the notice below names a `.zip` no agent can
-  // open. Idempotent, never throws, and three indexed queries plus one directory
-  // read when the task has no attachments, which is the usual case.
-  if (stepDef.attachmentContext !== 'none') {
-    await ensureArchivesExpanded(db, params.taskId);
-    // Make every CLI adapter aware of user-attached task files (the prompt flows
-    // through the dispatcher unchanged). No-op when the task has no attachments.
-    prompt = await augmentWithin(prompt, 'before', (p) =>
-      augmentPromptWithAttachments(db, params.taskId, p),
-    );
-  }
-  // Carry what earlier steps established (sandbox/tooling/runtime facts) into this
-  // agent's fresh CLI process. No-op (byte-identical prompt) while the ledger is empty,
-  // so every pre-implementation step pays nothing.
-  prompt = await augmentWithin(prompt, 'before', (p) =>
-    augmentPromptWithLedger(db, params.taskId, p),
+  prompt = await augmentSingletonPrompt(
+    prompt,
+    {
+      attachments: stepDef.attachmentContext !== 'none',
+      expand: () => ensureArchivesExpanded(db, params.taskId),
+      attach: (p) => augmentPromptWithAttachments(db, params.taskId, p),
+      ledger: (p) => augmentPromptWithLedger(db, params.taskId, p),
+      guidance: (p) =>
+        augmentPromptWithLearnedGuidance(db, params.taskId, stepDef.metadata.id, p, {
+          taskStepId: current.id,
+          round: current.round,
+          rerunGeneration: current.rerunGeneration ?? 0,
+        }),
+      terseness: (p) => augmentPromptWithTerseness(p),
+    },
+    promptStepPersonaIds,
   );
-  // Append human-approved guidance learned from earlier runs of THIS step. Append
-  // only — a stored row never replaces the built prompt, so the result still flows
-  // through resolveTaskDispatch and its per-CLI capability adaptation below. No-op
-  // (byte-identical prompt) when the feature is off or nothing matches.
-  prompt = await augmentWithin(prompt, 'after', (p) =>
-    augmentPromptWithLearnedGuidance(db, params.taskId, stepDef.metadata.id, p, {
-      taskStepId: current.id,
-      round: current.round,
-      rerunGeneration: current.rerunGeneration ?? 0,
-    }),
-  );
-  // Append the global, admin-configured terseness directive (prose only; structured
-  // output and reasoning are carved out / untouched). Default level is 'full'.
-  prompt = await augmentWithin(prompt, 'after', (p) => augmentPromptWithTerseness(p));
   if (trailingTruncations > 0) prompt = `${prompt}\n\n${TRUNCATION_RETRY_NOTICE}`;
   // Multi-CLI loop steps pick a role per iteration (e.g. reviewer vs corrector);
   // the resolved provider differs per role. Non-loop steps resolve 'default'.
@@ -1454,6 +1417,15 @@ async function resolveLlmPhase(
   try {
     if (llmSpec.prepareWorkspace)
       await llmSpec.prepareWorkspace({ ctx, detected, formValues: formValues ?? {} });
+    if (params.capturePreparedDispatch)
+      await params.capturePreparedDispatch({
+        stepId: stepDef.metadata.id,
+        shape: 'llm',
+        agentId: null,
+        seat: null,
+        sourcePrompt: basePrompt,
+        adaptedPrompt: plan.effectivePrompt ?? prompt,
+      });
     inPrepareWorkspace = false;
     // First authors and repairs share the same durable pass boundary. The capability
     // marker also covers pinned module fix consumers; read-only steps stay out.
@@ -3183,11 +3155,12 @@ async function dispatchMiningAgents(
       // would each re-derive what 07/07b/08/08a already established, and could not see what the
       // user attached. Agent-backed mining also carries its agent-file RESPONSE_STYLE_BLOCK; the
       // runtime directive is appended last and governs at prompt scope.
-      const augmented = dispatch.replayVerbatim
-        ? dispatch.prompt
-        : await augmentPromptWithTerseness(
-            await augmentPromptWithLedger(db, params.taskId, attachmentsNotice + dispatch.prompt),
-          );
+      const augmented = await augmentMiningPrompt(
+        dispatch,
+        attachmentsNotice,
+        (p) => augmentPromptWithLedger(db, params.taskId, p),
+        (p) => augmentPromptWithTerseness(p),
+      );
       const replaysNotice = dispatch.replayVerbatim === true && target.noticed === true;
       const appendNotice = target.truncated === true && !replaysNotice;
       const prompt = appendNotice ? `${augmented}\n\n${TRUNCATION_RETRY_NOTICE}` : augmented;
@@ -3395,6 +3368,15 @@ async function dispatchMiningAgents(
         await recordInsightInvocation(ctx, dispatch.agentId, target.id, invRow.id);
       }
       ctx.throwIfCancelled();
+      if (params.capturePreparedDispatch)
+        await params.capturePreparedDispatch({
+          stepId: stepDef.metadata.id,
+          shape: 'mining',
+          agentId: dispatch.agentId,
+          seat: dispatch.roleKey ?? 'default',
+          sourcePrompt: dispatch.prompt,
+          adaptedPrompt: plan.effectivePrompt ?? prompt,
+        });
       await params.deps!.enqueueCliInvocation({
         invocationId: invRow.id,
         taskId: params.taskId,

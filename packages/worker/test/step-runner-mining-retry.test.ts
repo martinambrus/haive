@@ -685,8 +685,10 @@ function run(
   stepDef: StepDefinition,
   enqueued: CliExecJobPayload[],
   providers: CliProviderRecord[] = [makeProvider()],
+  capturePreparedDispatch?: import('../src/step-engine/dispatch-preparation.js').PreparedDispatchObserver,
 ) {
   return advanceStep({
+    capturePreparedDispatch,
     db,
     taskId: 'task-1',
     userId: 'user-1',
@@ -993,6 +995,28 @@ describe('advanceStep saved mining replies after apply failure', () => {
     expect(calls[0]!.agentMiningResults?.map((r) => r.rawOutput)).toEqual([
       'prose, no json',
       'prose, no json',
+    ]);
+  });
+
+  it('observes the selected mining offer once before its enqueue', async () => {
+    const state = freshState([]);
+    state.taskStepRow.status = 'running';
+    const enqueued: CliExecJobPayload[] = [];
+    const capture = vi.fn(async () => {
+      expect(enqueued).toHaveLength(0);
+    });
+    const step = waveStep([], []);
+    expect((await run(makeMockDb(state), step, enqueued, [makeProvider()], capture)).status).toBe(
+      'waiting_cli',
+    );
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(enqueued).toHaveLength(1);
+    expect(capture.mock.calls[0]).toEqual([
+      expect.objectContaining({
+        shape: 'mining',
+        agentId: 'peer-reviewer',
+        sourcePrompt: 'review',
+      }),
     ]);
   });
 

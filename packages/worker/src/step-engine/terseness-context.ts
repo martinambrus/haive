@@ -40,15 +40,20 @@ const DIRECTIVES: Record<TersenessLevel, string> = {
 export async function augmentPromptWithTerseness(prompt: string): Promise<string> {
   try {
     const raw = await configService.get(CONFIG_KEYS.TERSENESS_LEVEL);
-    // Validate against the exported level list, not a hand-written literal set —
-    // a new level would otherwise silently fall back to 'full' here.
-    const level: TersenessLevel = (TERSENESS_LEVELS as readonly string[]).includes(raw ?? '')
-      ? (raw as TersenessLevel)
-      : 'full';
-    return prompt + DIRECTIVES[level];
+    return appendTerseness(prompt, raw);
   } catch {
     // Best-effort: a config-read failure (uninitialised configService in a unit test,
     // or a transient backend blip) must never fail the step. Skip the directive.
     return prompt;
   }
+}
+
+/** Pure rendering shared with frozen benchmark configuration. */
+export function appendTerseness(prompt: string, raw: string | null): string {
+  // Validate against the exported level list, not a hand-written literal set —
+  // a new level would otherwise silently fall back to 'full' here.
+  const level: TersenessLevel = (TERSENESS_LEVELS as readonly string[]).includes(raw ?? '')
+    ? (raw as TersenessLevel)
+    : 'full';
+  return prompt + DIRECTIVES[level];
 }
