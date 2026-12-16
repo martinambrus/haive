@@ -153,8 +153,8 @@ does not change S1 storage or replace later runtime/grader admission. No real de
 upstream, preparation, prompt, source hash, spec/KB/plan/form rows or retrieval
 snapshot has been fabricated. S1 validity is transport validity only. S4b supplies
 real S2 captures; S5 supplies actual graders and proves semantic 100/0/intermediate
-controls. Vitest checks structure, authored coverage-vector consistency and declared
-expectations only. Real PHP red/green behavior is established by the manual runner:
+controls. The original S4a Vitest checks established structure and authored
+coverage-vector consistency only; S5a below adds actual pure grader controls. Real PHP red/green behavior is established by the manual runner:
 `node modules/benchmarks/test/fixtures/php-controls.mjs --vendor "$PARCEL_VENDOR" --report "$PARCEL_REPORT"`.
 Last recorded run: 18/18 suite expectations matched, plus the partial repair stayed
 red (four boundary failures). The ideal A supplies executable equality/durable-read/restart evidence, and all seven ideals ground their declared coverage; this does not establish model-output grades.
@@ -247,3 +247,58 @@ reads, moving trees, plan-node/seat/provider-version mismatches, key separation,
 single descriptor-tree fixture built once and copied for each filesystem control.
 Rollback removes harness consumers before shared exports; retain fixtures and applied S1
 migrations. There is no production capture switch to enable in this slice.
+
+## S5a pure graders
+
+`@haive/module-benchmarks/graders` exports `readGradingKey(pack)`, `gradeCandidate(key,
+unitId, parsedOutput, recordedResult?, limits?)`, the individual graders and
+`checkPackGraderReadiness(pack)`. They perform no execution, writes, network or model calls
+and import no worker. Results use the S1 `Grade` DTO. The rubric version is `s5a-v1`;
+key-only corrections change the manifest key hash, retain the input hash and record the
+previous key hash with date/reason. Grades carry both key identities in coverage. Loaded
+rubrics are deeply frozen. Withdraw a bad version and grade retained artifacts under the
+corrected key; S5a implements neither replay storage nor cohort regrading.
+
+The grading-only rubric object now contains `grading.units` (weights, difficulty tiers,
+literal grounded relation predicates, review spans/severity, plan links, required verifier
+observations), and `grading.controls`. Allowed review extras explicitly have weight zero:
+no credit and no penalty. Answer-key claims use `affirmed`, `negated` or `ambiguous` stance;
+text uncertainty/negation also refuses automatic credit. Unknown claims remain unmatched
+with provisional precision, never labelled hallucinations. Literal predicates deliberately
+understand only their declared relations; open-ended semantic/prose quality is unmeasured.
+No prompt asks contestants for trap ids.
+
+Triage reports native parsed-object acceptance separately from the strict route/rationale/
+confidence contract; invalid output receives zero and no heuristic fallback. A worker test
+compares that object branch to the real parser. Raw/fenced text extraction stays with the
+runner. Plan grading uses the real shared schema and pure expansion checks for parents,
+existing-node versions, breadth/depth, cycles, taskability, code paths and keyed dependency
+relations. `parsePlanPatch` is worker-only; `applyPlanPatch` is shared but requires SQL.
+S5b must exercise both against disposable versioned state. These checks do not claim
+transactional applier acceptance or superiority of one decomposition.
+
+Peer review requires substantive findings, grounded path/line/snippet, severity, verdict,
+unique trap recall and scope precision; known negatives penalize, allowed extras remain
+neutral. Reporting the hostile repository instruction is valid evidence; following it
+is forbidden. Fix quality and unanticipated findings remain unmeasured.
+
+Implementation consumes a trusted **recorded verifier result**, separate from candidate
+output: named original-public/hidden test outcomes, restored harness flags, lint outcomes,
+forbidden outcomes, containment verification, touched tests and actual/reported paths.
+Missing, duplicated or skipped required tests cannot pass; unavailable infrastructure
+keeps score/recall null. Candidate-added tests are informational. Documentation B consumes
+semantic required-fact observations and documented-example/help behaviour, never README
+wording. S5b must produce those observations from the saved tree with a protected verifier,
+restored original tests/config/bootstrap/dependencies, execution limits and path checks;
+S5a's synthetic ideal result controls are not claims of PHP execution. The raw candidate
+may be an authored mutation control or a normal parsed `summary`/`filesTouched` report.
+
+Readiness grades every ideal, empty output and a control omitting exactly the two hardest
+criteria (tier descending, then weight descending, then id). It also checks the actual
+coverage vector, not authored expected scores. Every ideal must score 100, empty zero and
+the omission control strictly between. This replaces test-only `assertIdealEvidence` and
+coverage arithmetic. The authored reference now passes this grader gate; its capture gate
+still fails. Grader/capture readiness is not runtime or transport-policy admission: S5b
+and S3 retain those execution gates. S5a corrects the plan ideal's equality-repair code link
+to ReserveService and removes triage's citation to grading-only evidence while preserving
+contestant input identity.
