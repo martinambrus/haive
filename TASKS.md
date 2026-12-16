@@ -1428,6 +1428,18 @@ status: open · kind: fix · found: Greptile on PR #1462 + ECC P2.1b build (2026
 
 A step-summary invocation (`task_step_id` null) whose BullMQ job exhausts its attempts before it starts is never re-dispatched: the stalled sweep recovers only step-linked orphans (`packages/worker/src/queues/stalled-redrive.ts` ~:183), and boot repair ends the row as a failed summary, so the "What the agent did" text is lost. Triggers: ordinary summary-job failures (PRE-EXISTING), and since #1462 a budget defer whose `moveToDelayed` fails on both attempts (Redis or job-lock failure). Unended rows also keep scratch (`scratch-workspace.ts` ~:163) until boot repair. Fix direction: a database-driven sweep that re-enqueues unstarted, unended, unsuperseded summary invocations with no live job (idempotent job id), or restores held summaries when a budget hold ends.
 
+### T853 · feature · Harness cadence P1, measured form: checks inside implementation per repository
+
+status: in progress (Codex build, 2026-12-16) · kind: feature · found: HC-P0 results (#1465) · priority: P2
+
+Owner decision 2026-12-16 (Q&A): ship exactly what HC-P0 measured, in parallel with the step benchmark prerequisites. A per-repository Tooling switch "Run checks during implementation" (`repositories.checks_in_implementation`, migration 0263, default off). When on, 07 (initial and fix passes) receives 08's exact lint, typecheck and test commands through 08's own resolver, plus the last test command on a fix pass, fenced as data. Excluded: DDEV runs (the sandbox has no `ddev exec`) and DAG coders (per-issue worktrees). Prompt byte-identical when off. 07's step output records inclusion for the next measurement. The request path (D3/D5: Haive runs requested checks, DDEV, its own classification) stays planned in `docs/plans/harness-cadence-by-model.md`. Ledger `.claude/tmp/codex-run/HC-P1/`.
+
+### T854 · feature · ECC P2.2 triage-derived model defaults (waits for T836)
+
+status: blocked on T836 results · kind: feature · found: ECC plan P2 item 2 · priority: P3
+
+The `00-triage` result picks a default model and effort per step from a table; the user's per-step choice still overrides. Owner decision 2026-12-16: build it once the step benchmark matrix (T836) gives per-step results, not as empty wiring with today's defaults; HC-P0 measured check cadence, not per-step cheap-model tolerance. Files: `00-triage.ts`, `shared/src/schemas/tasks.ts` (`docs/plans/ecc-lessons.md` P2.2).
+
 ### T839 · ci · translator module: `schema` job runs at its 60-minute cap
 
 status: open · kind: ci · repo: haive-module-translator · found: PR #41 timeout (2026-12-15) · priority: P4
