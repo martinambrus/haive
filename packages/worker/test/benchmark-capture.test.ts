@@ -16,11 +16,14 @@ import {
   createCapturedPack,
   appendCapturedFixture,
   promptBytes,
+  readPreparation,
   type FixtureRef,
 } from '../src/benchmark/capture.js';
 import { prepareBenchmarkUnit, type BenchmarkProvider } from '../src/benchmark/prepare-unit.js';
 import {
   frozenDatabase,
+  inspectSources,
+  inspectTree,
   putObject,
   type FrozenReadSet,
   type TreeSnapshot,
@@ -87,6 +90,33 @@ function appServerBytes(options: CliCommandSpec['codexAppServer']) {
 const files = vi.hoisted(() => ({ value: {} as Record<string, string> }));
 vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<object>()),
+  openFileNoFollow: vi.fn(async (_anchor: string, rel: string) => {
+    const value = files.value[rel];
+    if (value === undefined) return null;
+    const data = Buffer.from(value);
+    return {
+      stat: async () => ({ nlink: 1, size: data.length, mode: 0o644, mtimeMs: 0, ctimeMs: 0 }),
+      read: async (buffer: Buffer, offset: number, length: number, position: number) => ({
+        bytesRead: data.copy(buffer, offset, position, position + length),
+      }),
+      close: async () => {},
+    };
+  }),
+  readdirNoFollow: vi.fn(async (_anchor: string, rel: string) => {
+    const prefix = rel ? `${rel}/` : '';
+    const names = new Map<string, boolean>();
+    for (const path of Object.keys(files.value)) {
+      if (!path.startsWith(prefix)) continue;
+      const tail = path.slice(prefix.length);
+      const name = tail.split('/')[0]!;
+      names.set(name, tail.includes('/'));
+    }
+    return [...names].map(([name, directory]) => ({
+      name,
+      isDirectory: () => directory,
+      isFile: () => !directory,
+    }));
+  }),
   readTextNoFollow: vi.fn(async (_anchor: string, rel: string) => files.value[rel] ?? null),
   lstatNoFollow: vi.fn(async (_anchor: string, rel: string) =>
     Object.hasOwn(files.value, rel) ? { kind: 'file' } : null,
@@ -512,15 +542,49 @@ describe('benchmark frozen reads', () => {
       'initial pass',
     );
   });
-  it('keeps grading-only canaries outside captured fixture bytes and prompts', async () => {
-    const gradingOnly = randomUUID();
-    const { ref } = await example();
-    const pack = { key: { privateNote: gradingOnly }, ref };
-    const result = await prepareBenchmarkUnit(pack.ref, prepareCtx());
-    expect(result.sourcePrompt).not.toContain(gradingOnly);
-    expect([...ref.objects.values()].every((b) => !b.includes(gradingOnly))).toBe(true);
-    expect(promptBytes(ref, ref.fixture.sourcePrompt)).toBe(result.sourcePrompt);
-  });
+  it.each(['00-triage', '01-plan-build', '08c-code-review', '07-phase-2-implement'])(
+    'keeps grading-only canaries out of %s captured prompts, objects and frozen inputs',
+    async (stepId) => {
+      const gradingOnly = randomUUID();
+      const { args } = await example(stepId);
+      // Exercise the real descriptor inspectors over fake bytes, including key material
+      // beside source inputs and in excluded git metadata. Neither reader may copy bodies.
+      files.value = {
+        'worker.ts': `// grading-only test material: ${gradingOnly}`,
+        '.git/grading-key.json': JSON.stringify({ answer: gradingOnly }),
+      };
+      const sources = await inspectSources(anchor, ['worker.ts']);
+      const snapshot = await inspectTree(anchor);
+      const objects = new Map<string, Buffer>([[sha256('{}'), Buffer.from('{}')]]);
+      const key = putObject(objects, { answer: gradingOnly });
+      const context = {
+        ...prepareCtx(),
+        inspect: undefined,
+        frozenObjects: objects,
+      };
+      const captureArgs = { ...args, sourceHashes: sources, treeBefore: snapshot };
+      const ref = await capturePreparedDispatch(captureArgs, context);
+      const observed = vi.fn();
+      const result = await prepareBenchmarkUnit(ref, { ...context, captureSink: observed });
+      expect(observed).toHaveBeenCalledTimes(1);
+      expect(ref.objects.has(key.sha256)).toBe(false);
+      for (const prompt of [ref.fixture.sourcePrompt, ref.fixture.finalPrompt])
+        expect(promptBytes(ref, prompt)).not.toContain(gradingOnly);
+      expect([...ref.objects.values()].every((b) => !b.includes(gradingOnly))).toBe(true);
+      expect(canonicalJson(readPreparation(ref))).not.toContain(gradingOnly);
+      expect(canonicalJson(ref.fixture)).not.toContain(gradingOnly);
+      expect(JSON.stringify(result)).not.toContain(gradingOnly);
+      expect(JSON.stringify(observed.mock.calls)).not.toContain(gradingOnly);
+      // The read set is entirely contestant-visible. A key smuggled beside its
+      // allowlisted projections must be refused rather than silently retained.
+      await expect(
+        capturePreparedDispatch(
+          { ...captureArgs, readSet: { ...args.readSet, gradingKey: gradingOnly } } as never,
+          context,
+        ),
+      ).rejects.toThrow();
+    },
+  );
   it('refuses mixed node and provider versions', async () => {
     const { ref } = await example();
     await expect(
