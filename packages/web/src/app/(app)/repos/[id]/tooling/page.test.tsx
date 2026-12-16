@@ -1279,3 +1279,28 @@ it('loads and saves repository claim hotspots through the tooling settings', asy
   await view.press('Save tooling');
   expect(lastBody()).toMatchObject({ claimHotspots: ['src/generated.ts', 'index.ts'] });
 });
+
+describe('implementation checks switch', () => {
+  it('defaults off and describes its exclusions beside verify commands', async () => {
+    const view = await mount();
+    expect(view.field('checksInImplementation').props.checked).toBe(false);
+    expect(view.text()).toContain('Run checks during implementation');
+    expect(view.text()).toContain('DDEV');
+    expect(view.text()).toContain('DAG coders');
+    expect(view.text()).toContain('Off by default');
+  });
+
+  it.each([true, false])('reflects stored %s and saves the opposite value', async (value) => {
+    const view = await mount({ checksInImplementation: value });
+    expect(view.field('checksInImplementation').props.checked).toBe(value);
+    view.tick('checksInImplementation', !value);
+    await view.press('Save tooling');
+    expect(api.patch.mock.calls.at(-1)?.[0]).toBe(TOOLING_PATH);
+    expect(lastBody()).toMatchObject({ checksInImplementation: !value });
+    expect(view.field('checksInImplementation').props.checked).toBe(!value);
+    expect(
+      (await mount({ checksInImplementation: !value })).field('checksInImplementation').props
+        .checked,
+    ).toBe(!value);
+  });
+});
