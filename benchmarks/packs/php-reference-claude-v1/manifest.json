@@ -501,8 +501,8 @@
   },
   "key": {
     "correctionLog": {
-      "bytes": 583,
-      "sha256": "e51ae3e8e4cef06f3e7e2228fee126f12eb52b152a5bb5510014969b9a4bedd4"
+      "bytes": 1367,
+      "sha256": "c2d3233595b489398faba62acc0cdade402d2d9b3bc1108d177bf02a887d8ab2"
     },
     "facts": {
       "bytes": 48926,
@@ -521,7 +521,7 @@
       "sha256": "0ba9f6a8bc0815c121119cce12d850b75c2bb38c7ea9e9f853ed98884b83477d"
     }
   },
-  "keyHash": "f5fedd246ad30ef8709399c256214206fc0d032994bd681be9c1495e3ece0e4d",
+  "keyHash": "31ab91cad9499b47648a0436ec9d21fb71c75d58a2f86707e45cc74b8a171321",
   "packId": "php-reference-claude-v1",
   "provenance": "public-authored",
   "repository": {

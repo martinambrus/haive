@@ -194,12 +194,16 @@ describe('Claude-generated pack: grading data and readiness', () => {
       pack,
       pack.manifest.key.correctionLog,
     );
-    expect(log).toHaveLength(1);
-    expect(log[0]!.previousKeyHash).toBe(
+    // One entry per key that was ever committed, chained by previousKeyHash.
+    expect(log.map((e) => e.previousKeyHash)).toEqual([
       'f7470b3d443999833296ec32b0a139dc79b2e5ae658efff54f8cdb06d4c87d2b',
-    );
-    expect(log[0]!.previousKeyHash).not.toBe(pack.manifest.keyHash);
-    expect(key.previousKeyHash).toBe(log[0]!.previousKeyHash);
+      '5bcccabcbd74490f371a40f09bc0f5d1ab8ad1b5393e6466ea3c5038e5d0f1ad',
+    ]);
+    expect(log.map((e) => e.previousKeyHash)).not.toContain(pack.manifest.keyHash);
+    expect(key.previousKeyHash).toBe(log.at(-1)!.previousKeyHash);
+    // Moving the private holdout's key hash moves this key's hash, so every move is on the record.
+    expect(log[0]!.reason).toContain('holdoutReference 67dde821 to 555fc430');
+    expect(log[1]!.reason).toContain('holdoutReference 555fc430 to');
     // The input hash is the one S4c published: key-only corrections never move it.
     expect(pack.manifest.inputHash).toBe(
       '63be73fb0f469f86004ad74d2f49ba629f950d3e9433e2981d49f7970e6ba842',
