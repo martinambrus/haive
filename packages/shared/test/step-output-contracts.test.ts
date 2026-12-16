@@ -93,6 +93,35 @@ describe('host output contracts', () => {
     ).toBe(false);
     expect(safeParseStepOutput(audit, { audited: true }).success).toBe(false);
   });
+  it('preserves extension fields on stored peer check rows', () => {
+    const value = {
+      reviewed: true,
+      peer: {
+        verdict: 'APPROVE',
+        findings: [],
+        positives: [],
+        checks: [{ dimension: 'security', status: 'pass', note: '', extension: { a: 1 } }],
+      },
+      security: { verdict: 'SECURE', findings: [] },
+      extraLenses: [],
+      blocking: false,
+      reviewIncomplete: false,
+      advisoryVerdict: false,
+      coverage: null,
+      refutedCount: 0,
+      counts: { peer: 0, securityCriticalHigh: 0 },
+      recurringNote: '',
+    };
+    expect(safeParseStepOutput(review, value)).toEqual({ success: true, data: value });
+    const { checks: _omitted, ...legacyPeer } = value.peer;
+    expect(safeParseStepOutput(review, { ...value, peer: legacyPeer }).success).toBe(true);
+    expect(
+      safeParseStepOutput(review, {
+        ...value,
+        peer: { ...value.peer, checks: [{ dimension: 'security', status: 'PASS', note: '' }] },
+      }).success,
+    ).toBe(false);
+  });
   it('reports bounded paths without exposing values', () => {
     const result = safeParseStepOutput(audit, {
       audited: 'PRIVATE',

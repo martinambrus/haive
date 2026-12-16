@@ -306,11 +306,13 @@ const codeReviewOutputSchema = z
         // Optional for persisted reviews written before dimension coverage was recorded.
         checks: z
           .array(
-            z.object({
-              dimension: z.string(),
-              status: z.enum(['pass', 'finding', 'not-applicable']),
-              note: z.string(),
-            }),
+            z
+              .object({
+                dimension: z.string(),
+                status: z.enum(['pass', 'finding', 'not-applicable']),
+                note: z.string(),
+              })
+              .passthrough(),
           )
           .optional(),
       })
