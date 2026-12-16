@@ -337,7 +337,7 @@ schema caps and used limits are retained in identity.
 
 `@haive/module-benchmarks/judge` supplies strict bounded request/reply and observation
 schemas, exact served-model family policy (`s5c-family-v1`, SHA-256 over canonical
-version/map), deterministic seeded fact ordering and blind prompts using the shared
+version/map, currently `421edabc7df5df8fda4a0d315a6be3ce89f74eeb3fcc8e03d35323ca0246aa64`), deterministic seeded fact ordering and blind prompts using the shared
 `REPO_IS_DATA_ANSWER_LINES` / `fencedAgentBlock` containment. Original S5a items and
 their labelled excerpt offsets/hashes remain controller evidence; only opaque local
 IDs, context, facts, grounding and excerpts reach delivery. Known hidden identity
@@ -349,7 +349,11 @@ refuse. Unanimity establishes/rejects a fact; disagreement or unclear stays neut
 Reduction returns only S5a `JudgeVerdict[]` for `combineVerdicts`; invalid/missing
 observations throw and leave the caller's pending grade unchanged. Eligibility checks
 separation from contestant and pack author; Ollama is transport, Amp requires OpenAI,
-and agy's family follows its served model. The map selects no judge and grants no live
-qualification: funded Ollama Cloud selection, requested/served binding, isolation,
+and agy's family follows its served model. The injectable map defaults to v1's 30 verified identity strings: install-observed
+served/requested ids and current Anthropic ids recorded in the retained S1 evidence,
+plus every agy catalog id mapped by prefix. Each entry records its source in policy.ts.
+Unverified guessed tags are excluded; judge-candidate Ollama Cloud tags join a later
+map revision at calibration. C3 must bind requested to served for CLIs such as Codex
+that report no served model. The map selects no judge and grants no live qualification: funded Ollama Cloud selection, requested/served binding, isolation,
 tools-off, calibration, immutable storage and replay remain later slices. This slice
 adds no migration, executor, worker integration or calls.

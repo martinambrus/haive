@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { UNTRUSTED_OPEN, UNTRUSTED_CLOSE } from '@haive/shared/step/prompts';
 import {
-  assertJudgeEligible,
+  assertJudgeEligible as assertEligible,
   buildJudgePrompt,
   familyOf,
   FAMILY_MAP,
@@ -10,7 +10,7 @@ import {
   judgeRequestSchema,
   observationIdentitySchema,
   parseJudgeReply,
-  reduceObservations,
+  reduceObservations as reduceWithMap,
 } from '../src/judge/index.js';
 import {
   combineVerdicts,
@@ -20,6 +20,36 @@ import {
   type JudgeItem,
 } from '../src/graders/index.js';
 import { canonicalJson, readPackDirectory, sha256 } from '../src/pack-codec.js';
+
+// Synthetic taxonomy only: these tags do not establish production serving evidence.
+const fixtureModels = Object.freeze({
+  'gpt-5.6-sol': 'openai',
+  'gpt-oss:120b-cloud': 'openai',
+  'claude-opus-4-6': 'anthropic',
+  'gemini-2.5-pro': 'google',
+  'gemma3:27b': 'google',
+  'glm-4.6': 'zai',
+  'glm-4.6:cloud': 'zai',
+  'kimi-k2:1t-cloud': 'moonshot',
+  'qwen3-coder:480b-cloud': 'alibaba',
+  'deepseek-v3.1:671b-cloud': 'deepseek',
+  'fixture-glm': 'zai',
+  'fixture-kimi': 'moonshot',
+  'fixture-qwen': 'alibaba',
+  'fixture-deepseek': 'deepseek',
+} as const);
+const fixtureVersion = 'test-family-map';
+const FIXTURE_MAP = Object.freeze({
+  version: fixtureVersion,
+  models: fixtureModels,
+  sha256: sha256(canonicalJson({ version: fixtureVersion, models: fixtureModels })),
+});
+const assertJudgeEligible = (raw: unknown) => assertEligible(raw, FIXTURE_MAP);
+const reduceObservations = (
+  ...args: Parameters<typeof reduceWithMap> extends [infer A, infer B, infer C, ...unknown[]]
+    ? [A, B, C]
+    : never
+) => reduceWithMap(...args, FIXTURE_MAP);
 
 const item = (criterionId = 'private-criterion', text = 'The cache is bypassed.'): JudgeItem => {
   const label = '[$.rationale]\n';
@@ -84,8 +114,8 @@ const admission = () => ({
 const identity = (repeatIndex: number, promptSha256 = 'a'.repeat(64)) => ({
   servedModel: 'glm-4.6:cloud',
   family: 'zai',
-  familyMapVersion: String(FAMILY_MAP.version),
-  familyMapSha256: FAMILY_MAP.sha256,
+  familyMapVersion: String(FIXTURE_MAP.version),
+  familyMapSha256: FIXTURE_MAP.sha256,
   cli: 'ollama',
   adapter: 'ollama@pinned',
   promptSha256,
@@ -200,7 +230,9 @@ describe('reviewed family policy', () => {
     ['kimi-k2:1t-cloud', 'moonshot'],
     ['qwen3-coder:480b-cloud', 'alibaba'],
     ['deepseek-v3.1:671b-cloud', 'deepseek'],
-  ])('maps exact served %s to %s', (model, family) => expect(familyOf(model)).toBe(family));
+  ])('maps exact served %s to %s', (model, family) =>
+    expect(familyOf(model, FIXTURE_MAP)).toBe(family),
+  );
   it.each(['gemma3:27b', 'gpt-oss:120b-cloud', 'claude-opus-4-6', 'gemini-2.5-pro'])(
     'F3 refuses separated but forbidden judge %s',
     (model) => {
@@ -213,6 +245,63 @@ describe('reviewed family policy', () => {
       ).toThrow(/allowed judge family/i);
     },
   );
+  it.each([
+    ['claude-opus-5-5', 'anthropic'],
+    ['claude-haiku-5-5', 'anthropic'],
+    ['claude-opus-5', 'anthropic'],
+    ['claude-opus-4-6', 'anthropic'],
+    ['qwen3.5:0.8b', 'alibaba'],
+    ['gpt-5.6-sol', 'openai'],
+    ['gpt-6-astra', 'openai'],
+    ['gpt-5.5', 'openai'],
+    ['claude-sonnet-5-5', 'anthropic'],
+    ['claude-fable-5-2', 'anthropic'],
+    ['gemini-4-neon-high', 'google'],
+    ['gemini-4-neon-xhigh', 'google'],
+    ['gemini-4-neon-medium', 'google'],
+    ['gemini-4-neon-low', 'google'],
+    ['gemini-4-carbon-medium', 'google'],
+    ['gemini-4-carbon-high', 'google'],
+    ['gemini-4-carbon-low', 'google'],
+    ['gemini-4-hydrogen-high', 'google'],
+    ['gemini-4-hydrogen-xhigh', 'google'],
+    ['gemini-4-hydrogen-medium', 'google'],
+    ['gemini-4-hydrogen-low', 'google'],
+    ['gemini-pro-orchestrator-neon', 'google'],
+    ['gemini-pro-orchestrator', 'google'],
+    ['gemini-pro-orchestrator-argon', 'google'],
+    ['claude-opus-5-5-low', 'anthropic'],
+    ['claude-opus-5-5-medium', 'anthropic'],
+    ['claude-opus-5-5-high', 'anthropic'],
+    ['claude-sonnet-5-5-low', 'anthropic'],
+    ['claude-sonnet-5-5-medium', 'anthropic'],
+    ['claude-sonnet-5-5-high', 'anthropic'],
+  ])('F4/S1 maps verified identity %s', (model, family) => {
+    expect(familyOf(model)).toBe(family);
+  });
+  it.each([
+    'gpt-oss:120b-cloud',
+    'gemma3:27b',
+    'gemini-2.5-pro',
+    'glm-4.6',
+    'glm-4.6:cloud',
+    'kimi-k2:1t-cloud',
+    'qwen3-coder:480b-cloud',
+    'deepseek-v3.1:671b-cloud',
+  ])('F4/S1 drops unverified identity %s', (model) => {
+    expect(() => familyOf(model)).toThrow(/unknown served model/i);
+  });
+  it.each([
+    ['fixture-glm', 'zai'],
+    ['fixture-kimi', 'moonshot'],
+    ['fixture-qwen', 'alibaba'],
+    ['fixture-deepseek', 'deepseek'],
+  ])('F4/S1 injects eligible family %s', (model, family) => {
+    expect(assertEligible({ ...admission(), judge: route(model) }, FIXTURE_MAP)).toBe(family);
+  });
+  it('F4/S1 binds reduction to the injected map', () => {
+    expect(reduce()).toHaveLength(1);
+  });
   it('hashes the immutable version and complete exact map', () => {
     expect(FAMILY_MAP.version).toBe('s5c-family-v1');
     expect(FAMILY_MAP.sha256).toBe(
@@ -238,8 +327,8 @@ describe('reviewed family policy', () => {
   it.each(['ollama', 'amp', 'agy', 'gpt-oss:latest', 'GLM-4.6:cloud', '__proto__'])(
     'refuses unknown exact model %s',
     (model) => {
-      expect(familyOf('glm-4.6:cloud')).toBe('zai');
-      expect(() => familyOf(model)).toThrow();
+      expect(familyOf('glm-4.6:cloud', FIXTURE_MAP)).toBe('zai');
+      expect(() => familyOf(model, FIXTURE_MAP)).toThrow();
     },
   );
   it('refuses either excluded family, unknown author and mixed/absent transcript evidence', () => {

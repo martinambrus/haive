@@ -15,6 +15,7 @@ import {
   assertJudgeEligible,
   familyFromEvidence,
   FAMILY_MAP,
+  type FamilyMap,
   judgeEligibilitySchema,
 } from './policy.js';
 import { renderJudgeRequest, type BuiltJudgePrompt } from './prompt.js';
@@ -37,6 +38,7 @@ export function reduceObservations(
   built: BuiltJudgePrompt,
   raw: readonly unknown[],
   rawEligibility: unknown,
+  map: FamilyMap = FAMILY_MAP,
 ): JudgeVerdict[] {
   const eligibility = judgeEligibilitySchema.parse(rawEligibility);
   const limits = judgeLimits(built.limits);
@@ -59,25 +61,28 @@ export function reduceObservations(
   )
     throw new Error('Changed judge criterion mapping');
   if (raw.length !== 2) throw new Error('Exactly two judge observations required');
-  const family = assertJudgeEligible(eligibility);
+  const family = assertJudgeEligible(eligibility, map);
   const observations = raw.map((value) => {
     const envelope = envelopeSchema.parse(value);
     canonicalJson(envelope.reply, { jsonBytes: limits.maxResponseBytes });
     const reply = makeJudgeReplySchema(ids, limits).parse(envelope.reply);
     const i = envelope.identity;
     if (
-      i.familyMapVersion !== FAMILY_MAP.version ||
-      i.familyMapSha256 !== FAMILY_MAP.sha256 ||
+      i.familyMapVersion !== map.version ||
+      i.familyMapSha256 !== map.sha256 ||
       i.family !== family ||
       i.servedModel !== eligibility.judge.servedModel ||
       i.cli !== eligibility.judge.cli ||
       i.promptSha256 !== built.promptSha256 ||
       i.rubricVersion !== GRADER_VERSION ||
-      familyFromEvidence({
-        servedModel: i.servedModel,
-        cli: i.cli,
-        observedModels: envelope.observedModels,
-      }) !== i.family
+      familyFromEvidence(
+        {
+          servedModel: i.servedModel,
+          cli: i.cli,
+          observedModels: envelope.observedModels,
+        },
+        map,
+      ) !== i.family
     )
       throw new Error('Unqualified judge identity');
     return { ...envelope, reply };
