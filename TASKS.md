@@ -1390,6 +1390,21 @@ Found by the ECC P1.4 reviews (one check row per enabled dimension in the 08c pe
 - The synthetic "omitted dimension checks" finding is counted like a real peer finding by three readers: the step 11 learning digest (`_task-history-digest.ts` ~:96 `findingCount`, tier at ~:288-291), `review_findings` rows (`recordReviewFindings`, later accepted by `acceptRemainingReviewFindings` in `task-queue.ts` ~:3457, so it reaches `modules/statistics/src/routes.ts` ~:1793-1812), and the gate-2 `recurrenceTag` on a pathless finding. PRE-EXISTING mechanism (the unreadable-reviewer finding already does this), made more frequent by #1460. Fix if the rate is high: mark synthetic findings (a `synthetic: true` raw flag) and skip them in the digest, statistics and recurrence.
 - A status with a run of spaces (`not  applicable`) normalises to `not--applicable` and counts as missing (`08c-code-review.ts` ~:149, `/[_ ]/g` replaces each character, not a run). Harmless false "incomplete", unlikely. Fix: `/[_\s]+/g`.
 
+### T850 · FNF[ECC-P2A]: task budget leftovers after P2.1a (+2)
+
+status: open · kind: fix · found: ECC P2.1a review (2026-12-16) · priority: P4
+
+From the ECC P2.1a review (task budget storage, accounting and API; branch feat/ecc-p2-budget-storage).
+
+1. `packages/api/test/task-budget-snapshots.test.ts` checks a fixed list of five creation files, so a sixth production insert into `tasks` would skip the user's budget defaults and still pass. REGRESSION-adjacent (new test's coverage gap). Fix: derive the list from a scan of production sources, or assert through each creation route.
+2. The task detail GET (polled every 2 s) gains a third sequential aggregate over the task's invocations (`packages/api/src/routes/tasks/index.ts` ~:1275). Unmeasured. After deploy, measure it with EXPLAIN ANALYZE on the largest task (A1, 177 invocations) and fold it into an existing aggregate if it costs more than a few ms.
+
+### T851 · docs · AGENTS.md is 27 bytes under its 32 KiB limit
+
+status: open · kind: docs · found: ECC P2.1a review (2026-12-16) · priority: P4
+
+`AGENTS.md` on main is 32,741 bytes; the file says to stay under 32 KiB because Codex CLI reads no more. A new topic file cannot get an index entry without trimming something else (P2.1a put its docs into `model-pricing.md` instead). Fix: a trim pass that moves detail already covered by a topic file out of the top-level sections, leaving at least 1 KiB of headroom.
+
 ### T839 · ci · translator module: `schema` job runs at its 60-minute cap
 
 status: open · kind: ci · repo: haive-module-translator · found: PR #41 timeout (2026-12-15) · priority: P4
@@ -1613,7 +1628,7 @@ status: done 2026-11-28 items 2-5, #1418 (3665e8110, worker and api hot reload, 
 5. Test gaps named by the fix-10 review (`.claude/tmp/codex-run/T543-S/review-fix10.md`).
 6. Earlier rounds: safe over-refusals (a failed summary row with no provider, a provider row created after the task) and a pre-existing sign-out generation gap.
 
-### T799 · FNF[T665] · token usage gaps left after the killed-run output fix
+### T799 · FNF[T665] · token usage gaps left after the killed-run output fix (+3)
 
 status: open · kind: fix · found: T665 driver and its xhigh review 2026-11-28 · priority: P3
 
@@ -1626,6 +1641,10 @@ status: open · kind: fix · found: T665 driver and its xhigh review 2026-11-28 
 7. The statistics module's SQL wiring is tested only against a mocked db (the fragments are DB-tested through the api); no render test of the task page's `StepTokens` and `TaskTotalTime` null branches (checked live 2026-11-28 with a client-side fixture on a test-repo task: 10 of 10 step badges `≥`, total `≥ 1.1M`, provider row `out —`, no crash or console error; the statistics page marks too).
 8. `sum(numeric)::int` aggregates overflow past about 2.1B tokens. PRE-EXISTING, not worsened.
 9. Dead: `files-read-rollup.ts` ~:131 `share_output_tokens` is carried and never used; `tiered-cost.ts` ~:41's guard is unreachable from the top level.
+
+10. (ECC P2.1a review, 2026-12-16) The normalized token total leaves out Gemini tool tokens (`packages/shared/src/stats/tokens.ts` ~:94), so statistics and the new task budget undercount Gemini runs. PRE-EXISTING. Fix: include them in the normalization, with a fixture.
+11. (ECC P2.1a build) Provider cards omit invocations whose provider row was deleted (`packages/shared/src/stats-server/cost.ts` ~:321), so their stored costs vanish from the cards. PRE-EXISTING. Fix: keep them under an unknown-provider label.
+12. (ECC P2.1a build) The statistics unpriced count checks only `source = 'none'` (`cost.ts` ~:307) and misses legacy rows with no usable price. PRE-EXISTING. Fix: reuse `pricedCostRowSql`, as the task budget does.
 
 ### T800 · FNF[T144] · RAG ranking ties order nondeterministically; the eval fixture cannot measure duplication
 
