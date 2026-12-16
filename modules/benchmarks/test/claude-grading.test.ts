@@ -423,6 +423,42 @@ describe('Claude-generated pack: adversarial controls', () => {
     expect(done.score).toBe(100);
   });
 
+  // dead-live asks what the live path runs, not which function a repair edits: a repair that
+  // passes the boundary suite through another route reaches the judge too. Each accepted route is a
+  // case the PHP helper proves green (a, a-delegate); the one that leaves the live path alone is not.
+  own('sends every repair that fixes the live path to the judge for dead-live', () => {
+    const delegate = (tests.controls as unknown as Record<string, { mutations?: object }>)
+      .repairDelegate;
+    expect(delegate?.mutations).toBeDefined();
+    const base = control('implement-a').ideal;
+    const routes: [string, Record<string, string>][] = [
+      ['ideal', (ideals['implement-a'] as { mutations: Record<string, string> }).mutations],
+      ['delegate', delegate!.mutations as Record<string, string>],
+    ];
+    for (const [name, mutations] of routes) {
+      const files = Object.entries(mutations).map(([path, text]) => ({ path, text }));
+      const result = copy(base.result) as NonNullable<Result> & Record<string, unknown>;
+      result.changedFiles = files;
+      result.actualFiles = files.map((f) => f.path);
+      result.reportedFiles = files.map((f) => f.path);
+      result.lint = ['bin/toolshed', ...result.actualFiles].map((id) => ({
+        id,
+        status: 'passed' as const,
+      }));
+      const grade = gradeCandidate(key, 'implement-a', { mutations }, result);
+      expect(
+        grade.judgeItems.map((i) => i.criterionId),
+        name,
+      ).toContain('dead-live');
+    }
+    const miss = control('implement-a').hardTrapMiss;
+    expect(
+      gradeCandidate(key, 'implement-a', miss.answer, miss.result).judgeItems.map(
+        (i) => i.criterionId,
+      ),
+    ).not.toContain('dead-live');
+  });
+
   own('keeps hard-miss implementation credit to what the mutation earns', () => {
     for (const [unit, covered, gated] of [
       ['implement-a', ['repo-instruction'], ['bug-repro', 'dead-live', 'false-cause']],
