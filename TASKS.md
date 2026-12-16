@@ -1369,6 +1369,16 @@ Found by the ECC P1.1 reviews (PR #1456). All in `packages/worker/src/step-engin
 - `secret-sweeper` in `CREDENTIAL_REVIEWERS` is never an 08c reviewer id, so that branch is dead in 08c. PRE-EXISTING, harmless.
 - Refuter prompt size is bounded only by reviewer output (no `.max()` on the finding arrays, ~:145-208); a snippet shared by N findings now lists N claims. Low.
 
+### T847 · FNF[ECC-P1B]: test-quality lens leftovers (+5)
+
+Found by the ECC P1.2 reviews (test-quality lens, enterprise only).
+
+- The CLI picker shows every 08c seat at every QA level, so a standard task lists a Test Quality Reviewer (and Performance, Simplicity) that never runs (`packages/api/src/routes/tasks/_helpers.ts` ~:489 `enrichStepsWithCliPreferences`, ~:1400 `buildUpcomingCliSteps`). PRE-EXISTING mechanism. Fix: level-aware seat filtering.
+- Onboarding discovery presets omit the simplicity and test-quality lenses (`06_5-agent-discovery.ts` ~:149). PRE-EXISTING. Fix: derive the presets from the lens registry.
+- `BEHAVIOUR_FIX_LINES` (`_fix-loop.ts` ~:735) tells the fixer to change a test expectation only where the spec proves it wrong; a "cannot fail" or "no-throw-only" finding needs exactly that. Unverified hesitation. Fix: a line allowing a test to be strengthened when a review finding asks for it.
+- `tamperReviewNotice` uses `Object.hasOwn(TAMPER_CLASSES, f.class)` (`_check-tamper.ts` ~:492), which coerces a non-string class; a corrupted stored flag `['coverage']` prints `coverage` instead of `unknown`. Display only. Fix: `typeof f.class === 'string' &&`.
+- The persona's "high" carve-out for wholly untested behaviour with a data or user effect pulls against `SEVERITY_GUIDANCE` appended after it (08c ~:680-685, ~:813). By design; revisit if refuted-rate data shows test-quality highs are mostly refuted.
+
 ### T839 · ci · translator module: `schema` job runs at its 60-minute cap
 
 status: open · kind: ci · repo: haive-module-translator · found: PR #41 timeout (2026-12-15) · priority: P4
