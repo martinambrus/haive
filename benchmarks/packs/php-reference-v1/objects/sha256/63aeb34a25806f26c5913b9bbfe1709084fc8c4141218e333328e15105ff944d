@@ -1,0 +1,2 @@
+<?php
+return ['channel' => 'desk', 'rounding' => 6, 'sqlite_path' => ':memory:'];

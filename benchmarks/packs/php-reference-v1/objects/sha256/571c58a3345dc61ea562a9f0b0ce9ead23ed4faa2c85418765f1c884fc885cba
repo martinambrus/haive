@@ -1,0 +1,17 @@
+<?php
+namespace Parcel\Storage;
+use PDO;
+final class Connection
+{
+    public static function prefix(array $settings): string
+    {
+        return $settings['table_prefix'] . '_live';
+    }
+    public static function open(array $settings): PDO
+    {
+        $db = new PDO('sqlite:' . $settings['sqlite_path']);
+        $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $db->exec('PRAGMA busy_timeout = 2000');
+        return $db;
+    }
+}

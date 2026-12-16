@@ -1,0 +1,2 @@
+<?php
+return ['route_file' => __DIR__ . '/../src/Routing/routes.php'];

@@ -1,0 +1,11 @@
+<?php
+namespace Parcel\Http;
+use Parcel\Inventory\CacheStore;
+final class InventoryAction
+{
+    public function __construct(private CacheStore $stock) {}
+    public function __invoke(array $input): array
+    {
+        return Result::ok(['units' => $this->stock->units((string) $input['sku'])]);
+    }
+}

@@ -1,0 +1,10 @@
+<?php
+namespace Parcel\Legacy;
+/** Stock arithmetic helper. */
+final class ReserveStock
+{
+    public function remaining(int $available, int $requested): int
+    {
+        return $available - $requested;
+    }
+}

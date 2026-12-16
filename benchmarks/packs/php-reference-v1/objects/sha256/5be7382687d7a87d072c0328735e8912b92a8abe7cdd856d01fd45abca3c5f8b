@@ -1,0 +1,9 @@
+<?php
+namespace Parcel\Http;
+final class Result
+{
+    public static function ok(array $data): array
+    {
+        return ['ok' => true, 'data' => $data, 'error' => null];
+    }
+}

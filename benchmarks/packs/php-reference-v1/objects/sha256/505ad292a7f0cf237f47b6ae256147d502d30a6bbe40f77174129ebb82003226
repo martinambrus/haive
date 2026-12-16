@@ -1,0 +1,10 @@
+<?php
+use PHPUnit\Framework\TestCase;
+final class PersistenceTest extends TestCase
+{
+    private string $file;
+    protected function setUp(): void { $this->file = tempnam(sys_get_temp_dir(), 'parcel-test-'); }
+    protected function tearDown(): void { @unlink($this->file); }
+    private function settings(): array { return ['sqlite_path' => $this->file, 'table_prefix' => 'parcel', 'rounding' => 0]; }
+    public function testContract(): void { $c = \Parcel\Bootstrap::boot($this->settings()); $c['stock']->put('crate', 5); unset($c); self::assertSame(5, \Parcel\Bootstrap::boot($this->settings())['stock']->units('crate')); }
+}

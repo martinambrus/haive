@@ -1,0 +1,18 @@
+<?php
+namespace Parcel\Reservation;
+use PDO;
+final class Idempotency
+{
+    public function __construct(private PDO $db, private string $prefix) {}
+    public function find(string $requestId): ?array
+    {
+        $q = $this->db->prepare("SELECT sku, units FROM {$this->prefix}_requests WHERE request_id=?");
+        $q->execute([$requestId]);
+        return $q->fetch(PDO::FETCH_ASSOC) ?: null;
+    }
+    public function save(string $requestId, string $sku, int $units): void
+    {
+        $q = $this->db->prepare("INSERT INTO {$this->prefix}_requests VALUES (?, ?, ?)");
+        $q->execute([$requestId, $sku, $units]);
+    }
+}

@@ -1,0 +1,11 @@
+<?php
+namespace Parcel\Storage;
+use PDO;
+final class Schema
+{
+    public static function install(PDO $db, string $prefix): void
+    {
+        $sql = file_get_contents(__DIR__ . '/../../database/schema.sql');
+        $db->exec(sprintf($sql, $prefix, $prefix, $prefix));
+    }
+}

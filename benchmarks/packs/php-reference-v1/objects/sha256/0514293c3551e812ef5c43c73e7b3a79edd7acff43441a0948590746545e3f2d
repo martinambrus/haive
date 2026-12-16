@@ -1,0 +1,4 @@
+<?xml version="1.0"?>
+<phpunit bootstrap="vendor/autoload.php" colors="false" cacheResult="false">
+  <testsuites><testsuite name="public"><directory>tests</directory></testsuite></testsuites>
+</phpunit>

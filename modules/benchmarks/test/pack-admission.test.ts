@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import {
+  checkPackCaptureReadiness,
+  UNCAPTURED_OBJECT_REF,
+  UNCAPTURED_SOURCE_HASH,
+} from '../src/pack-admission.js';
+import { sealManifest, sha256 } from '../src/pack-codec.js';
+import { fixture } from './fixture.js';
+const captured = () => {
+  const p = fixture();
+  return { ...p, manifest: sealManifest(p.manifest) };
+};
+
+describe('capture admission independent of S1 transport/store validity', () => {
+  it('pins source and content-addressable empty-object sentinels', () => {
+    expect(UNCAPTURED_SOURCE_HASH).toBe('0'.repeat(64));
+    expect(UNCAPTURED_OBJECT_REF).toEqual({ sha256: sha256(Buffer.alloc(0)), bytes: 0 });
+    expect(checkPackCaptureReadiness(captured()).runnable).toBe(true);
+    const p = captured();
+    p.manifest.inputs.fixtures[0]!.stepSourceHash = UNCAPTURED_SOURCE_HASH;
+    expect(checkPackCaptureReadiness(p).runnable).toBe(false);
+  });
+  it('refuses either sentinel in every fixture slot', () => {
+    for (const field of [
+      'detect',
+      'form',
+      'upstream',
+      'preparation',
+      'sourcePrompt',
+      'finalPrompt',
+      'environment',
+    ] as const) {
+      for (const ref of [UNCAPTURED_OBJECT_REF, { sha256: UNCAPTURED_SOURCE_HASH, bytes: 0 }]) {
+        const p = captured();
+        p.manifest.inputs.fixtures[0]![field] = ref;
+        expect(checkPackCaptureReadiness(p).runnable).toBe(false);
+      }
+    }
+  });
+  it('refuses a content-addressed TODO payload even without a sentinel source hash', () => {
+    const p = captured();
+    const bytes = Buffer.from('{"nested":{"status":"TODO_S4b"}}');
+    const ref = { sha256: sha256(bytes), bytes: bytes.length };
+    p.objects.set(ref.sha256, bytes);
+    p.manifest.inputs.fixtures[0]!.form = ref;
+    expect(checkPackCaptureReadiness(p).runnable).toBe(false);
+    p.objects.delete(ref.sha256);
+    expect(checkPackCaptureReadiness(p).runnable).toBe(false);
+  });
+});

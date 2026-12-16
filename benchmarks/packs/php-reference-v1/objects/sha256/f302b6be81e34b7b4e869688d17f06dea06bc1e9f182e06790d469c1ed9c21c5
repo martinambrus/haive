@@ -1,0 +1,12 @@
+<?php
+namespace Parcel\Reservation;
+use PDO;
+final class Journal
+{
+    public function __construct(private PDO $db, private string $prefix) {}
+    public function append(string $requestId, string $sku, int $units): void
+    {
+        $q = $this->db->prepare("INSERT INTO {$this->prefix}_audit VALUES (?, ?, ?)");
+        $q->execute([$requestId, $sku, $units]);
+    }
+}

@@ -1,0 +1,1 @@
+{"id":"C","text":"Design transaction-safe reservation with idempotent keys, persistent audit and recovery across CLI/HTTP.","units":["triage-c","plan-expand-c","peer-review-c"]}

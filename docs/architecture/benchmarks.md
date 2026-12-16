@@ -125,3 +125,38 @@ deactivate and run its explicit teardown while installed, then remove/rebuild; t
 owns database handle closure. Removing the package alone keeps data. Never edit/delete
 an applied migration: shipped schema reversal requires a later numbered roll-forward
 migration. There are zero core migrations in S1.
+
+## S4a authored PHP assets
+
+`benchmarks/packs/php-reference-v1/` now supplies the bounded synthetic Parcel Ledger
+repository as separate initial-only and review single-ref offline bundles in codec v1
+objects. `repository.bundleObject` carries only initial history; the review bundle
+is embedded in the grading-only facts object. S4b uses `selectContestantBundle`
+(`@haive/module-benchmarks/contestant-bundle`) to select by unit before restoration. The initial tree
+has 32 files; the separate authored review tree plants atomicity, payload-bound
+idempotency, result-envelope and containment defects. Answer keys, hidden PHP tests,
+ideals and mutations remain grading objects. `benchmarks/packs/README.md` documents
+references, pinned dependency runtime inputs and the acceptance commands.
+
+The manifest truthfully records model generation (OpenAI, exact Codex model unknown),
+so default future comparisons must exclude that family until an appropriate protocol
+handles generator exposure. It is not a hand-written human reference. The private
+sibling stays outside the repository; only its opaque key hash is in the reference
+rubric. Tests may validate an explicitly selected local authored pack with
+`BENCHMARK_AUTHORED_PACK`; private output must stay in its private directory.
+
+Every capture slot is non-runnable: source hashes use all zeros, while refs use
+zero bytes and the standard empty-byte digest so S1 hash integrity still holds.
+`checkPackCaptureReadiness` (`@haive/module-benchmarks/pack-admission`) is the pure
+S2/S5 admission gate for these sentinels, missing payloads and `TODO_S4b` state; it
+does not change S1 storage or replace later runtime/grader admission. No real detect/form,
+upstream, preparation, prompt, source hash, spec/KB/plan/form rows or retrieval
+snapshot has been fabricated. S1 validity is transport validity only. S4b supplies
+real S2 captures; S5 supplies actual graders and proves semantic 100/0/intermediate
+controls. Vitest checks structure, authored coverage-vector consistency and declared
+expectations only. Real PHP red/green behavior is established by the manual runner:
+`node modules/benchmarks/test/fixtures/php-controls.mjs --vendor "$PARCEL_VENDOR" --report "$PARCEL_REPORT"`.
+Last recorded run: 18/18 suite expectations matched, plus the partial repair stayed
+red (four boundary failures). The ideal A supplies executable equality/durable-read/restart evidence, and all seven ideals ground their declared coverage; this does not establish model-output grades.
+The standalone PHP control helper takes preinstalled,
+hashed dependency bytes and uses only its owned, bounded, offline throwaway container.

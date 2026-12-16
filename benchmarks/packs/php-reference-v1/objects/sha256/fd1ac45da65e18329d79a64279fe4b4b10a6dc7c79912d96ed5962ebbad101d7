@@ -1,0 +1,6 @@
+<?php
+return [
+    'sqlite_path' => getenv('LEDGER_DB') ?: sys_get_temp_dir() . '/parcel-ledger.sqlite',
+    'table_prefix' => 'parcel',
+    'rounding' => 0,
+];
