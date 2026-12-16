@@ -254,7 +254,10 @@ export default function NewTaskPage() {
 
   // The draft wins over `?title=`: it is the richer of the two and only exists
   // when something deliberately handed this form a task to create.
-  const [taskBudget, setTaskBudget] = useState<BudgetDraft | null>(null);
+  const [taskBudget, setTaskBudget] = useState<BudgetDraft>({ tokenLimit: '', costLimitUsd: '' });
+  const budgetPrefill = useRef<BudgetDraft>({ tokenLimit: '', costLimitUsd: '' });
+  const budgetEdited = useRef(false);
+  const [budgetLoadError, setBudgetLoadError] = useState(false);
   const [title, setTitle] = useState(searchParams.get('title') ?? '');
   const [description, setDescription] = useState('');
   /** Whether the person has edited these themselves. The plan fill below writes
@@ -382,23 +385,32 @@ export default function NewTaskPage() {
     let cancelled = false;
     async function load() {
       try {
-        const [repoRes, providerRes, budgetDefaults] = await Promise.all([
+        const [repoRes, providerRes] = await Promise.all([
           api.get<{ repositories: Repository[] }>('/repos'),
           api.get<{ providers: CliProvider[] }>('/cli-providers').catch(() => ({
             providers: [],
           })),
-          api.get<TaskBudgetLimits>('/user-settings/task-budget'),
         ]);
         if (cancelled) return;
         setRepos(repoRes.repositories);
         setProviders(providerRes.providers);
-        setTaskBudget(budgetDraft(budgetDefaults));
       } catch (err) {
         if (cancelled) return;
         setLoadError((err as Error).message ?? 'Failed to load repositories');
       }
     }
     void load();
+    void api
+      .get<TaskBudgetLimits>('/user-settings/task-budget')
+      .then((limits) => {
+        if (cancelled || budgetEdited.current) return;
+        const prefill = budgetDraft(limits);
+        budgetPrefill.current = prefill;
+        setTaskBudget(prefill);
+      })
+      .catch(() => {
+        if (!cancelled) setBudgetLoadError(true);
+      });
     void listTaskTypes()
       .then((res) => {
         if (!cancelled) setTaskTypeRows(res.taskTypes);
@@ -745,10 +757,6 @@ export default function NewTaskPage() {
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!taskBudget) {
-      setError('Budget defaults have not loaded. Reload to try again.');
-      return;
-    }
     if (selectedType.disabled) {
       setError(`${selectedType.label} is unavailable: ${selectedType.reason}`);
       return;
@@ -824,7 +832,11 @@ export default function NewTaskPage() {
         parentTaskId,
       });
 
-      body.budget = parseBudgetDraft(taskBudget);
+      if (
+        taskBudget.tokenLimit !== budgetPrefill.current.tokenLimit ||
+        taskBudget.costLimitUsd !== budgetPrefill.current.costLimitUsd
+      )
+        body.budget = parseBudgetDraft(taskBudget);
       if (integrationChoices.length > 0) body.integrationChoices = integrationChoices;
       const submittingIntegrationKey = integrationKey;
 
@@ -1255,10 +1267,18 @@ export default function NewTaskPage() {
           <CardHeader>
             <CardTitle>Task budget (optional)</CardTitle>
           </CardHeader>
-          {taskBudget ? (
-            <TaskBudgetFields value={taskBudget} onChange={setTaskBudget} />
-          ) : (
-            <InlineMarkdown body="Loading budget defaults…" className="text-sm text-neutral-400" />
+          <TaskBudgetFields
+            value={taskBudget}
+            onChange={(value) => {
+              budgetEdited.current = true;
+              setTaskBudget(value);
+            }}
+          />
+          {budgetLoadError && (
+            <InlineMarkdown
+              body="Budget defaults could not be loaded. You can still create the task or set limits here."
+              className="mt-2 text-xs text-neutral-400"
+            />
           )}
         </Card>
 
@@ -1608,7 +1628,6 @@ export default function NewTaskPage() {
             type="submit"
             disabled={
               submitting ||
-              !taskBudget ||
               !integrationAdmitted ||
               selectedType.disabled ||
               (fields.onboardingGate && (!onboardingStatus || statusLoading)) ||

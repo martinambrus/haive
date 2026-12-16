@@ -137,6 +137,8 @@ const PARENTS: Record<string, unknown[]> = {
 const held = new Map<string, (code: number, body: unknown) => void>();
 const sent: string[] = [];
 const posted: Record<string, unknown>[] = [];
+let budgetDefaultsFailure = false;
+let holdBudgetDefaults = false;
 let integrationCreateFailure = false;
 let holdIntegrationPreview = false;
 let integrationPreview: Record<string, unknown> = {
@@ -170,6 +172,7 @@ async function fakeFetch(input: unknown, init?: { method?: string; body?: string
   const key = `${call}${url.search}`;
   sent.push(key);
   if (
+    (holdBudgetDefaults && path === '/user-settings/task-budget') ||
     (holdIntegrationPreview && path === '/tasks/integration-preview') ||
     HELD.test(call) ||
     (holdLastCli && path === '/tasks/last-cli') ||
@@ -180,6 +183,8 @@ async function fakeFetch(input: unknown, init?: { method?: string; body?: string
       held.set(key, (code, body) => resolve(reply(code, body)));
     });
   }
+  if (budgetDefaultsFailure && path === '/user-settings/task-budget')
+    return reply(500, { error: 'Defaults unavailable' });
   if (path === '/tasks/integration-preview') return reply(200, integrationPreview);
   if (path === '/tasks/last-cli') return reply(200, last);
   if (call === 'GET /tasks') {
@@ -236,6 +241,8 @@ beforeEach(() => {
   savedDefault = null;
   sent.length = 0;
   posted.length = 0;
+  budgetDefaultsFailure = false;
+  holdBudgetDefaults = false;
   integrationCreateFailure = false;
   holdIntegrationPreview = false;
   integrationPreview = { admitted: true, scope: 'static', categories: [], issues: [] };
@@ -1586,6 +1593,63 @@ describe('new task budget overrides', () => {
     view.draw();
     fire.type(controls(view.tree(), /^cost limit \(USD\)$/i)[0]!, '');
     view.draw();
+    await submitForm(view);
+    expect(posted[0]).toMatchObject({ budget: { tokenLimit: 750, costLimitUsd: null } });
+  });
+});
+
+describe('budget defaults are optional for task creation', () => {
+  async function ready() {
+    const view = await mount();
+    chooseType(view, 'repoless');
+    fire.type(controls(view.tree(), /^title$/)[0]!, 'Current defaults task');
+    await view.flush();
+    return view;
+  }
+  it('keeps empty fields and creates with a non-blocking note if defaults fail', async () => {
+    budgetDefaultsFailure = true;
+    const view = await ready();
+    expect(page(view)).toContain('Budget defaults could not be loaded');
+    expect(valueOf(controls(view.tree(), /^token limit$/)[0]!)).toBe('');
+    expect(valueOf(controls(view.tree(), /^cost limit \(USD\)$/i)[0]!)).toBe('');
+    expect(isDisabled(submit(view))).toBe(false);
+    await submitForm(view);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).not.toHaveProperty('budget');
+  });
+  it('creates while the defaults request is still pending', async () => {
+    holdBudgetDefaults = true;
+    const view = await ready();
+    expect(isDisabled(submit(view))).toBe(false);
+    await submitForm(view);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).not.toHaveProperty('budget');
+  });
+  it.each([false, true])(
+    'omits unchanged prefilled limits (edited then restored=%s)',
+    async (restore) => {
+      const view = await ready();
+      if (restore) {
+        fire.type(controls(view.tree(), /^token limit$/)[0]!, '750');
+        view.draw();
+        fire.type(controls(view.tree(), /^token limit$/)[0]!, '500');
+        view.draw();
+      }
+      await submitForm(view);
+      expect(posted).toHaveLength(1);
+      expect(posted[0]).not.toHaveProperty('budget');
+    },
+  );
+  it('keeps an explicit edit when the defaults arrive later', async () => {
+    holdBudgetDefaults = true;
+    const view = await ready();
+    fire.type(controls(view.tree(), /^token limit$/)[0]!, '750');
+    view.draw();
+    await release(view, 'GET /user-settings/task-budget', 200, {
+      tokenLimit: 500,
+      costLimitUsd: '2.5000',
+    });
+    expect(valueOf(controls(view.tree(), /^token limit$/)[0]!)).toBe('750');
     await submitForm(view);
     expect(posted[0]).toMatchObject({ budget: { tokenLimit: 750, costLimitUsd: null } });
   });
