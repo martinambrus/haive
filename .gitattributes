@@ -1,1 +1,3 @@
-benchmarks/packs/*/objects/** binary
+# Pack objects are content-addressed and may be binary (git bundles): never convert their line endings.
+# Diffs stay on, so a pack correction remains reviewable; git detects the bundles as binary by their NUL bytes.
+benchmarks/packs/*/objects/** -text

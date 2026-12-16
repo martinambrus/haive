@@ -10,14 +10,15 @@ const BINARY_EXTENSIONS = new Set(['.ico', '.png']);
 
 function nulOffenders(root: string): string[] {
   const listing = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' });
-  const attributes = execFileSync('git', ['check-attr', '-z', '--stdin', 'binary'], {
+  const attributes = execFileSync('git', ['check-attr', '-z', '--stdin', 'text'], {
     cwd: root,
     input: listing,
     encoding: 'utf8',
   }).split('\0');
   const binary = new Set<string>();
   for (let i = 0; i + 2 < attributes.length; i += 3) {
-    if (attributes[i + 2] === 'set') binary.add(attributes[i]!);
+    // `-text` and the `binary` macro both leave the text attribute unset.
+    if (attributes[i + 2] === 'unset') binary.add(attributes[i]!);
   }
   const offenders: string[] = [];
   for (const rel of listing.split('\0')) {
@@ -39,7 +40,7 @@ describe('tracked text files', () => {
     expect(nulOffenders(REPO_ROOT)).toEqual([]);
   }, 20_000);
 
-  it('uses the binary attribute while still flagging text outside its glob', () => {
+  it('skips files with the text attribute unset while still flagging text outside the glob', () => {
     const root = mkdtempSync(path.join(tmpdir(), 'text-files-'));
     try {
       execFileSync('git', ['init', '-q', root]);
@@ -59,9 +60,10 @@ describe('tracked text files', () => {
         ['check-attr', 'binary', 'diff', 'merge', 'text', '--', `${pack}/objects/sha256/payload`],
         { cwd: root, encoding: 'utf8' },
       );
-      expect(attrs).toContain(': binary: set');
-      for (const attribute of ['diff', 'merge', 'text'])
-        expect(attrs).toContain(`: ${attribute}: unset`);
+      // No line-ending conversion, but diffs stay on so pack corrections remain reviewable.
+      expect(attrs).toContain(': text: unset');
+      expect(attrs).toContain(': diff: unspecified');
+      expect(attrs).toContain(': merge: unspecified');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
