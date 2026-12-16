@@ -46,7 +46,10 @@ keys exist. Key corrections insert pack versions and append grades without anoth
 The `BenchmarkStore` server export provides insertPack, createExperiment, reserveRun,
 finalizeRun, appendGrade and finishExperiment plus bounded reads. Recovery uses
 getRunBySlot and listUnfinalizedRuns; run lists sort by `(run_index, slot_id)`.
-markRunDispatched stamps `dispatched_at` once before sending and refuses a finalized run.
+markRunDispatched claims `dispatched_at` with one conditional update while the experiment
+is open and the run is unfinalized. Only the winner receives the row and may send the paid
+call; repeats/concurrent losers get `run_already_dispatched`. Finalized runs and closed
+experiments are refused with their own lifecycle codes.
 A null stamp means reserved but never sent; a stamp without a result requires conservative
 recovery. Store lifecycle refusals carry a stable `BenchmarkStoreError.code`. Callers must check
 module active/ready before starting work. They must publish bounded artifacts before

@@ -25,6 +25,7 @@ export type BenchmarkStoreErrorCode =
   | 'slot_taken'
   | 'run_missing'
   | 'run_already_finalized'
+  | 'run_already_dispatched'
   | 'grade_on_unfinalized_run';
 /** Codes are the caller contract; messages are display copy only. */
 export class BenchmarkStoreError extends Error {
@@ -205,20 +206,24 @@ export class BenchmarkStore {
         throw error;
       }) as Promise<RunRow>;
   }
-  /** Stamp before sending. Repeated recovery marks retain the first dispatch time. */
+  /** Only the caller that wins this claim may send the paid call. */
   async markRunDispatched(id: string): Promise<RunRow> {
     uuid(id);
-    return this.sql.begin(async (tx) => {
-      const run = mapped<RunRow>(
-        await tx`SELECT * FROM benchmark_runs WHERE id = ${id} FOR UPDATE`,
-      )[0];
-      if (!run) throw new BenchmarkStoreError('run_missing');
-      if (run.outcome !== null) throw new BenchmarkStoreError('run_already_finalized');
-      if (run.dispatchedAt !== null) return run;
-      return mapped<RunRow>(
-        await tx`UPDATE benchmark_runs SET dispatched_at = clock_timestamp() WHERE id = ${id} RETURNING *`,
-      )[0]!;
-    }) as Promise<RunRow>;
+    // Hold the experiment open through the update, serializing with cancellation.
+    const rows = await this.sql`UPDATE benchmark_runs SET dispatched_at = clock_timestamp()
+      WHERE id = ${id} AND dispatched_at IS NULL AND outcome IS NULL
+        AND result IS NULL AND ended_at IS NULL
+        AND EXISTS (SELECT 1 FROM benchmark_experiments
+          WHERE id = benchmark_runs.experiment_id AND status = 'open' FOR SHARE)
+      RETURNING *`;
+    if (rows.length) return mapped<RunRow>(rows)[0]!;
+    const [existing] = await this.sql`SELECT r.outcome, r.dispatched_at, e.status
+      FROM benchmark_runs r JOIN benchmark_experiments e ON e.id = r.experiment_id
+      WHERE r.id = ${id}`;
+    if (!existing) throw new BenchmarkStoreError('run_missing');
+    if (existing.outcome !== null) throw new BenchmarkStoreError('run_already_finalized');
+    if (existing.status !== 'open') throw new BenchmarkStoreError('experiment_not_open');
+    throw new BenchmarkStoreError('run_already_dispatched');
   }
   async getRunBySlot(experimentId: string, slotId: string): Promise<RunRow | null> {
     uuid(experimentId);

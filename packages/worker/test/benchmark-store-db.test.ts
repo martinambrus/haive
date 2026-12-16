@@ -409,14 +409,25 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
     expect(await store.listUnfinalizedRuns(exp.id)).toMatchObject([
       { id: run.id, dispatchedAt: null },
     ]);
-    const marks = await Promise.all([
+    const marks = await Promise.allSettled([
       store.markRunDispatched(run.id),
       store.markRunDispatched(run.id),
     ]);
-    expect(marks[0]!.dispatchedAt).toEqual(expect.any(String));
-    expect(marks[1]!.dispatchedAt).toBe(marks[0]!.dispatchedAt);
+    expect(marks.filter((mark) => mark.status === 'fulfilled')).toHaveLength(1);
+    expect(
+      (marks.find((mark) => mark.status === 'rejected') as PromiseRejectedResult).reason,
+    ).toMatchObject({ name: 'BenchmarkStoreError', code: 'run_already_dispatched' });
+    const winner = (
+      marks.find((mark) => mark.status === 'fulfilled') as PromiseFulfilledResult<{
+        dispatchedAt: string;
+      }>
+    ).value;
+    expect(winner.dispatchedAt).toEqual(expect.any(String));
+    await expect(store.markRunDispatched(run.id)).rejects.toMatchObject({
+      code: 'run_already_dispatched',
+    });
     expect(await store.listUnfinalizedRuns(exp.id)).toMatchObject([
-      { id: run.id, dispatchedAt: marks[0]!.dispatchedAt },
+      { id: run.id, dispatchedAt: winner.dispatchedAt },
     ]);
     await store.finalizeRun(run.id, {
       outcome: 'unknown',
@@ -441,7 +452,7 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
     await expect(store.markRunDispatched(randomUUID())).rejects.toMatchObject({
       code: 'run_missing',
     });
-    expect((await store.getRun(run.id))!.dispatchedAt).toBe(marks[0]!.dispatchedAt);
+    expect((await store.getRun(run.id))!.dispatchedAt).toBe(winner.dispatchedAt);
   });
   it('pages runs and lists pending runs in run-index/slot order', async () => {
     const slots = [
@@ -542,6 +553,14 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
       code: 'experiment_unfinished_slots',
     });
     await store.finishExperiment(experimentId, 'cancelled');
+    await expect(store.markRunDispatched(run.id)).rejects.toMatchObject({
+      code: 'experiment_not_open',
+    });
+    expect((await store.getRun(run.id))!.dispatchedAt).toBeNull();
+    await store.finalizeRun(run.id, {
+      ...(await store.getRun(runId))!.result!,
+      outcome: 'cancelled',
+    });
     await expect(store.reserveRun(experimentId, 'slot-2')).rejects.toMatchObject({
       code: 'experiment_not_open',
     });
