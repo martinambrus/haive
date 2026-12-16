@@ -53,3 +53,30 @@ describe('PR gate item 1: repeated captured-node updates', () => {
     expect(gradeCandidate(key, 'plan-expand-c', output).status).toBe('invalid_output');
   });
 });
+
+describe('PR gate item 2: moved descendant depth', () => {
+  it('refuses a move that pushes a surviving descendant past maxDepth', () => {
+    const output = structuredClone(ideals['plan-expand-c']);
+    const root = key.units['plan-expand-c']!.plan!.parentRef;
+    const node = (nodeRef: string, parentRef: string) => ({
+      op: 'upsert',
+      nodeRef,
+      parentRef,
+      title: nodeRef,
+      body: 'Bounded work',
+      taskable: true,
+      codeLinks: [output.ops[0].codeLinks[0]],
+    });
+    output.ops.push(node('A', root), node('B', 'A'), node('C', root), node('D', 'C'));
+    expect(gradeCandidate(key, 'plan-expand-c', output, undefined, { maxDepth: 3 }).status).toBe(
+      'needs_judge',
+    );
+    output.ops.push({ op: 'upsert', nodeRef: 'A', parentRef: 'D' });
+    expect(gradeCandidate(key, 'plan-expand-c', output, undefined, { maxDepth: 3 }).status).toBe(
+      'invalid_output',
+    );
+    expect(gradeCandidate(key, 'plan-expand-c', output, undefined, { maxDepth: 4 }).status).toBe(
+      'needs_judge',
+    );
+  });
+});

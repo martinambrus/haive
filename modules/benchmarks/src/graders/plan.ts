@@ -156,6 +156,8 @@ export function gradePlan(
       edges.set(edgeId(op), op);
     }
   }
+  // A move changes every descendant's depth, including nodes not updated again.
+  for (const ref of new Set([...known, ...refs.keys()])) if (live(ref)) ancestry(ref);
   const nodes = [...refs.values()];
   if (!nodes.length || nodes.length > maxNodes) valid = false;
   const links = [...edges.values()].filter((e) => e.kind === 'depends_on');
