@@ -165,6 +165,11 @@ const gradeColumns =
 const runColumns =
   'id, experiment_id, slot_id, phase, run_index, pack_id, input_hash, key_hash, cohort_hash, outcome, dispatched_at, created_at, ended_at';
 
+// Built once for the production cap; a store with an injected cap builds its own.
+const defaultExperimentSchema = experimentInputSchema.extend({
+  policy: createExperimentPolicySchema(),
+});
+
 /** Server-only writer contract. Callers must check module active/ready before starting work.
  * Artifacts must already have been published under the supplied opaque reference. */
 export class BenchmarkStore {
@@ -175,9 +180,10 @@ export class BenchmarkStore {
     options: { maxSlots?: number } = {},
   ) {
     this.maxSlots = options.maxSlots ?? EXPERIMENT_SLOT_LIMIT;
-    this.experimentSchema = experimentInputSchema.extend({
-      policy: createExperimentPolicySchema(this.maxSlots),
-    });
+    this.experimentSchema =
+      this.maxSlots === EXPERIMENT_SLOT_LIMIT
+        ? defaultExperimentSchema
+        : experimentInputSchema.extend({ policy: createExperimentPolicySchema(this.maxSlots) });
   }
   async insertPack(pack: Pack, artifactRef: string): Promise<void> {
     const valid = validatePack(pack);

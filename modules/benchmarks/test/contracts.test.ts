@@ -10,12 +10,25 @@ import {
 } from '../src/contracts.js';
 import * as contracts from '../src/contracts.js';
 import manifest from '../src/manifest.js';
+import { BenchmarkStore } from '../src/store.js';
 import { moduleManifestSchema } from '@haive/shared/modularity';
 import { hash } from './fixture.js';
 
 describe('public DTO contracts', () => {
   it('pins the production experiment slot cap without allocating slots', () => {
     expect(contracts.EXPERIMENT_SLOT_LIMIT).toBe(4096);
+  });
+  it('refuses an injected slot cap outside 1..production, and defaults the store to production', () => {
+    for (const cap of [0, -1, 1.5, contracts.EXPERIMENT_SLOT_LIMIT + 1]) {
+      expect(() => contracts.createExperimentPolicySchema(cap)).toThrow(
+        'Invalid experiment slot limit',
+      );
+      expect(() => new BenchmarkStore({} as never, { maxSlots: cap })).toThrow(
+        'Invalid experiment slot limit',
+      );
+    }
+    const store = new BenchmarkStore({} as never) as unknown as { maxSlots: number };
+    expect(store.maxSlots).toBe(contracts.EXPERIMENT_SLOT_LIMIT);
   });
   it('declares an admin-only module without browser parts', () => {
     expect(moduleManifestSchema.parse(manifest)).toMatchObject({
