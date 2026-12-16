@@ -1,3 +1,4 @@
+// Kept in step with modules/benchmarks/test/fixture.ts; the module must not import worker files.
 import { createHash, randomBytes } from 'node:crypto';
 export const hash = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 export function fixture() {
