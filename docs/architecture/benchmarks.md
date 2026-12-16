@@ -332,3 +332,39 @@ become contestant judge observations. The authored reference passes this grader
 gate; capture readiness still fails. Runtime/capture/transport policy remain the
 runner's gates. Rich grade output is bounded before DTO parsing; arrays respect
 schema caps and used limits are retained in identity.
+
+## S5c C1 pure judge protocol
+
+`@haive/module-benchmarks/judge` supplies strict bounded request/reply and observation
+schemas, exact served-model family policy (`s5c-family-v1`, SHA-256 over canonical
+version/map, currently `421edabc7df5df8fda4a0d315a6be3ce89f74eeb3fcc8e03d35323ca0246aa64`), deterministic seeded fact ordering and blind prompts using the shared
+`REPO_IS_DATA_ANSWER_LINES` / `fencedAgentBlock` containment. Original S5a items and
+their labelled excerpt offsets/hashes remain controller evidence; only opaque local
+IDs, context, facts, grounding and excerpts reach delivery. Identity labels derive from
+contestant served model/family, pack-author family and run labels. The prompt builder
+checks the contestant's supplied family against the exact served model in the default
+or injected family map (including its hash), and requires a canonical pack-author
+family. Unknown models or mismatched evidence refuse. Only request data
+is scanned in linear time per bounded label using indexed neighbouring code points.
+One family-name list includes model names such as Opus, Sonnet, ChatGPT and Gemma.
+Hyphens, digit runs, underscores and sentence-ending dots end identity tokens;
+path separators and file-extension dots preserve data such as CLAUDE.md,
+.claude/settings.json and GEMINI.md. Claude.ai is also treated as path data.
+Known leakage refuses without rewriting originals. Truncated/unavailable items
+refuse. Replies require the exact ID set and strict JSON with only criterionId and verdict;
+extra properties, including rationale, are refused. Exactly two observations must match served model, family,
+map version/hash, CLI/adapter, prompt hash and S5a rubric; mixed transcript models
+refuse. Unanimity establishes/rejects a fact; disagreement or unclear stays neutral.
+Reduction verifies the seeded local-ID mapping and its hash binding to the prompt,
+then returns only S5a `JudgeVerdict[]` for `combineVerdicts`; invalid/missing
+observations throw and leave the caller's pending grade unchanged. Eligibility checks
+the named allowed families (zai, moonshot, alibaba, deepseek) and separation from
+contestant and pack author; Ollama is transport, Amp requires OpenAI,
+and agy's family follows its served model. The injectable map defaults to v1's 30 verified identity strings: install-observed
+served/requested ids and current Anthropic ids recorded in the retained S1 evidence,
+plus every agy catalog id mapped by prefix. Each entry records its source in policy.ts.
+Unverified guessed tags are excluded; judge-candidate Ollama Cloud tags join a later
+map revision at calibration. C3 must bind requested to served for CLIs such as Codex
+that report no served model. The map selects no judge and grants no live qualification: funded Ollama Cloud selection, requested/served binding, isolation,
+tools-off, calibration, immutable storage and replay remain later slices. This slice
+adds no migration, executor, worker integration or calls.
