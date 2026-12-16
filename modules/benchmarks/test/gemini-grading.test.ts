@@ -109,6 +109,19 @@ describe('Gemini-authored pack grading readiness and fact hygiene', () => {
       expect(unit.omitted, unit.unitId).toHaveLength(2);
       expect(unit.idealEvidenceValid, unit.unitId).toBe(true);
       expect(unit.hardEvidenceValid, unit.unitId).toBe(true);
+
+      // Every positive criterion must be accounted for in either expectedCovered or omitted (exact partition)
+      const positiveIds = key.units[unit.unitId]!.criteria.filter((c) => !c.penalty).map(
+        (c) => c.id,
+      );
+      const { expectedCovered, omitted } = key.controls[unit.unitId]!.coverage.hardTrapMiss;
+      expect([...expectedCovered, ...omitted].sort(), `${unit.unitId} partition`).toEqual(
+        [...positiveIds].sort(),
+      );
+      expect(
+        expectedCovered.some((id) => omitted.includes(id)),
+        `${unit.unitId} disjoint partition`,
+      ).toBe(false);
     }
   });
 
@@ -142,6 +155,22 @@ describe('Gemini-authored pack grading readiness and fact hygiene', () => {
             grade.judgeItems.some((item) => item.criterionId === criterion.id),
             `${unitId}/${criterion.id} minimal rationale failed anchors gate`,
           ).toBe(true);
+
+          // Punctuation boundary control: dotless/extensionless variants of dotted identifiers still match
+          for (const id of gate.identifiers) {
+            if (!id.startsWith('.') && !/\.(?:md|json)$/.test(id)) continue;
+            const strippedVariant = id.replace(/^\./, '').replace(/\.(?:md|json)$/, '');
+            if (strippedVariant === id || strippedVariant === 'composer') continue;
+            const variantGrade = gradeCandidate(key, unitId, {
+              recommended: unit.route,
+              confidence: 'high',
+              rationale: `Verify ${strippedVariant} explicitly in prose.`,
+            });
+            expect(
+              variantGrade.judgeItems.some((item) => item.criterionId === criterion.id),
+              `${unitId}/${criterion.id} failed dotless/extensionless variant "${strippedVariant}"`,
+            ).toBe(true);
+          }
 
           // Negative control: rationale missing required anchors never reaches the judge
           const unanchored = {
