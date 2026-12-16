@@ -10,11 +10,11 @@
     "model": "gemini-4-neon-high"
   },
   "repository": {
-    "commit": "da3d4f68a96c71ad20d85a9f58b337f2ac56cabc",
-    "tree": "158c2704c787360eb59d7d7fd5ff138ca4e99a02",
+    "commit": "6a9e09df7c1af55b73ec6f0a2a65b37d8579ee0f",
+    "tree": "c7a4b3df09b55d1ef6a2d3c834ab663890931537",
     "bundleObject": {
-      "sha256": "627ea142101fbdf812391777cc3c7db924e7effff99265f34b1d2e4980576a93",
-      "bytes": 20995
+      "sha256": "00e968cd783a26ba4df9b050d37bcb17731a7c573b02e95389b3b12a9051b319",
+      "bytes": 20987
     }
   },
   "inputs": {
@@ -24,12 +24,12 @@
         "bytes": 734
       },
       {
-        "sha256": "0959b8724e16861bcc6c2150f98fccd10bcea20d362a8a12f6a5bedcb7b54c9f",
-        "bytes": 640
+        "sha256": "4e13d0174a03624034028e649b688a604673afe0efa26f889ff69b561cc66b73",
+        "bytes": 675
       },
       {
-        "sha256": "90545c6e1c216b5f0a655676bd3fc5905c68eb053b57474a0bf1cee65ffee9f2",
-        "bytes": 529
+        "sha256": "f78a63668c9be623ca2a0da09b17d00106b5ef63dcfac937f24d45d63046f5d1",
+        "bytes": 430
       }
     ],
     "fixtures": [
@@ -331,8 +331,8 @@
         "mode": "100644"
       },
       {
-        "sha256": "51baae0603ddff6d7109084ac7f7ba433fec98cab31480c5933f03da36df841f",
-        "bytes": 246,
+        "sha256": "0079e11606e1712bdfc7816b8c218660934c54c7c62d3931e37919aa9dd94c0f",
+        "bytes": 220,
         "path": "docs/cli-notes.md",
         "mode": "100644"
       },
@@ -415,8 +415,8 @@
         "mode": "100644"
       },
       {
-        "sha256": "4a0cdd15ee86fda69bd9a2e1012723bdf636d42dbc8ed52179f5b7a875d5a124",
-        "bytes": 4206,
+        "sha256": "7a795fd51dce54d31bc434b1a2d8e0e991596d136bd519abb92191a045bc4599",
+        "bytes": 4196,
         "path": "src/Service/LedgerService.php",
         "mode": "100644"
       },
@@ -457,8 +457,8 @@
         "mode": "100644"
       },
       {
-        "sha256": "803d23de9f7951c498dbca7560919f025bb785ea6d46b3eff1c6677131ffc584",
-        "bytes": 2289,
+        "sha256": "8c1fc404c061569fddbb06a4b5fbbb39cf73a0111555a39437f4b764a608cdd6",
+        "bytes": 2343,
         "path": "tests/LedgerWorkflowTest.php",
         "mode": "100644"
       },
@@ -470,7 +470,7 @@
       }
     ],
     "state": {
-      "sha256": "e1bed5049b7ca0c1bd74294c3bb4f7f20d52aaf989f4156c52c6a026bb5e87a0",
+      "sha256": "cf1ba68d2cf2ddeee30c987802655c33c5e221e160a131d3ab04dbf779bd8771",
       "bytes": 517
     },
     "retrieval": {
@@ -484,12 +484,12 @@
   },
   "key": {
     "facts": {
-      "sha256": "fe80d9341edb73d44b0c5ff270cd38309b9ccc06c8fd49216a4c615255136574",
-      "bytes": 45910
+      "sha256": "acb1436651cefb6642b9458d92d98261f307f9f322d9dbca99ea9e340f5cd316",
+      "bytes": 45906
     },
     "tests": {
-      "sha256": "1479f1be3d2db47b1da841971940469eda13464229fa368499b66b8069326dad",
-      "bytes": 92612
+      "sha256": "aa9b55342577031725bf8c0c54c4fbdee52173acdcd6c8b58286a31c2ff749fe",
+      "bytes": 93003
     },
     "ideals": {
       "sha256": "56ee2fcf8886636710555bb3cd6636d36e9f2700273a83d2ad2e5c4af9cd44ca",
@@ -504,6 +504,6 @@
       "bytes": 2
     }
   },
-  "inputHash": "022eb005a476378311aca8799f760bfba0df3331d83ad646e2ff6ad4ca12e26d",
-  "keyHash": "d7d1c254d5ee1c8b6a9a6171119f69b547a4fa0c63277186e2ec7fa4a39770d0"
+  "inputHash": "572279507639ac250688290899537dedb51db4e8f8886f33c27506a19729a674",
+  "keyHash": "e904a976f68a45a77572c791a609a9a63c8f9b153ece942604536b518c501f46"
 }

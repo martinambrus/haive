@@ -58,11 +58,12 @@ final class LedgerWorkflowTest extends TestCase
     public function testAuditsRecordedReadingsInAccountLedger(): void
     {
         $service = $this->makeService();
-        $service->recordReading('ACCT-102', 50, '2026-01-05T08:00:00Z');
+        $first = $service->recordReading('ACCT-102', 50, '2026-01-05T08:00:00Z');
         $service->recordReading('ACCT-102', 56, '2026-01-20T08:00:00Z');
 
+        self::assertSame(0, $first->deltaM3);
         $ledger = $service->accountLedger('ACCT-102');
-        self::assertSame(56, $ledger['audited_volume_m3']);
+        self::assertSame(6, $ledger['audited_volume_m3']);
         self::assertCount(2, $ledger['audit_entries']);
     }
 }

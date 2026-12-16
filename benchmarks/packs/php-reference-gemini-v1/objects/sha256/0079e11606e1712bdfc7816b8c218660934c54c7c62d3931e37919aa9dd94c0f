@@ -1,0 +1,5 @@
+# CLI Reference Notes
+
+Command handlers in `WaterLedger\Cli\MeterCommand` map `record`, `bill`, `ledger`,
+and `config` operations to deterministic JSON lines on stdout so batch scripts can
+parse billing totals reliably.

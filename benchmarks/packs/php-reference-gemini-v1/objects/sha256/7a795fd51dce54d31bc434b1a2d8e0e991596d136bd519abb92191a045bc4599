@@ -43,7 +43,7 @@ final class LedgerService
             $account = $this->accounts->findOrCreate($accountCode, $dialDigits);
             $previous = $this->readings->findLatest($account->id);
             $deltaM3 = $previous === null
-                ? $meterValue
+                ? 0
                 : ConsumptionDelta::computeDelta($previous->meterValue, $meterValue, $account->dialModulus());
 
             $reading = $this->readings->record($account->id, $meterValue, $deltaM3, $recordedAt);
