@@ -2,6 +2,7 @@ import type { Grade } from '../contracts.js';
 import {
   bounded,
   claimSchema,
+  clauses,
   invalid,
   limits,
   normalize,
@@ -20,21 +21,23 @@ export function assessClaims(criteria: Criterion[], claims: Claim[]) {
   const unmatched = new Set<string>();
   const ambiguous: string[] = [];
   const negated: string[] = [];
-  for (const claim of claims) {
-    const effective = claim.stance === 'affirmed' ? stance(claim.text) : claim.stance;
-    if (effective !== 'affirmed') {
-      (effective === 'ambiguous' ? ambiguous : negated).push(claim.text);
-      unmatched.add(claim.text);
-      continue;
+  for (const original of claims)
+    for (const text of clauses(original.text)) {
+      const claim = { ...original, text };
+      const effective = claim.stance === 'affirmed' ? stance(claim.text) : claim.stance;
+      if (effective !== 'affirmed') {
+        (effective === 'ambiguous' ? ambiguous : negated).push(claim.text);
+        unmatched.add(claim.text);
+        continue;
+      }
+      const hits = criteria.filter(
+        (c) =>
+          predicate(claim.text, c.alternatives) &&
+          (!c.paths.length || c.paths.some((p) => normalize(claim.text).includes(normalize(p)))),
+      );
+      if (!hits.length) unmatched.add(claim.text);
+      for (const c of hits) matched.add(c.id);
     }
-    const hits = criteria.filter(
-      (c) =>
-        predicate(claim.text, c.alternatives) &&
-        (!c.paths.length || c.paths.some((p) => normalize(claim.text).includes(normalize(p)))),
-    );
-    if (!hits.length) unmatched.add(claim.text);
-    for (const c of hits) matched.add(c.id);
-  }
   return { matched: [...matched], unmatched: [...unmatched], ambiguous, negated };
 }
 /** Claims need a relationship and grounding, never a trap id or keyword alone. */

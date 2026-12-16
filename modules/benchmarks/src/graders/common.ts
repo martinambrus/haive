@@ -144,11 +144,24 @@ export function predicate(text: string, variants: string[][]): boolean {
   const value = normalize(text);
   return variants.some((group) => group.every((term) => value.includes(normalize(term))));
 }
+/** Boundaries leave code paths, decimals and qualified symbols intact. Sources are
+ * ordinary text: authors must place grounding in the same clause as the relation. */
+export function clauses(text: string): string[] {
+  return text
+    .split(/[;\n]+|[.!?](?=\s|$)|\bbut\b/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 export function stance(text: string): Claim['stance'] {
-  if (/\b(perhaps|maybe|possibly|might|unclear|uncertain|ambiguous)\b/i.test(text))
-    return 'ambiguous';
   if (
-    /\b(not true that|false that|no evidence|does not (?:read|write|persist|load|reject)|is not (?:durable|persistent))\b/i.test(
+    /\b(perhaps|maybe|possibly|might|may|could|probably|seems?|unclear|uncertain|ambiguous)\b/i.test(
+      text,
+    )
+  )
+    return 'ambiguous';
+  if (/^\s*(?:wrong|incorrect|false)\s*:/i.test(text)) return 'negated';
+  if (
+    /\b(not true that|false that|no evidence|wrong:|(?:is|are|was|were) not (?:the |a )?(?:cause|reason|problem)|(?:isn't|aren't|wasn't|weren't) (?:the |a )?(?:cause|reason|problem)|(?:cause|reason) is not)\b/i.test(
       text,
     )
   )
