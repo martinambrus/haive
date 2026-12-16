@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import postgres from 'postgres';
-import { beforeAll, afterAll, describe, expect, it } from 'vitest';
+import { beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
 import ensureSchema, {
   applyMigrations,
   loadMigrations,
@@ -9,7 +9,12 @@ import teardown from '@haive/module-benchmarks/teardown';
 import { BenchmarkStore } from '@haive/module-benchmarks/store';
 import { sealManifest } from '@haive/module-benchmarks/pack-codec';
 import { fixture, hash } from './support/benchmark-fixture.js';
-import type { ModuleSchemaContext } from '@haive/shared/module-db';
+import {
+  openModuleDatabase,
+  moduleDatabaseName,
+  type ModuleSchemaContext,
+} from '@haive/shared/module-db';
+import type { Database } from '@haive/database';
 
 const url = process.env.BENCHMARK_STORE_TEST_URL;
 if (url && new URL(url).pathname !== '/benchmark_store_test')
@@ -441,6 +446,59 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
       'later',
     ]);
   });
+  it.each(['second finalization', 'un-finalization'])('refuses raw SQL %s', async (transition) => {
+    const update =
+      transition === 'second finalization'
+        ? pg`UPDATE benchmark_runs SET result = result WHERE id = ${runId}`
+        : pg`UPDATE benchmark_runs SET outcome = NULL, result = NULL, ended_at = NULL WHERE id = ${runId}`;
+    await expect(update).rejects.toMatchObject({ code: 'P0001' });
+  });
+  it('refuses inconsistent finalization through a DB constraint, atomically', async () => {
+    const pending = (await store.listUnfinalizedRuns(experimentId))[0]!;
+    await expect(pg`UPDATE benchmark_runs SET outcome = 'unknown', result = '{"outcome":"failed"}'::jsonb,
+      ended_at = clock_timestamp() WHERE id = ${pending.id}`).rejects.toMatchObject({
+      code: '23514',
+    });
+    expect((await store.getRun(pending.id))!.outcome).toBeNull();
+  });
+  it('refuses a raw SQL grade on an unfinalized run', async () => {
+    const pending = (await store.listUnfinalizedRuns(experimentId))[0]!;
+    await expect(pg`INSERT INTO benchmark_grades
+      (run_id,grader_version,key_hash,replay_identity,pack_id,input_hash,status,score,breakdown,grader_build)
+      SELECT ${pending.id},grader_version,key_hash,${hash('sql-unfinalized')},pack_id,input_hash,status,score,breakdown,grader_build
+      FROM benchmark_grades WHERE run_id = ${runId} LIMIT 1`).rejects.toMatchObject({
+      code: 'P0001',
+    });
+  });
+  it('serializes concurrent ensures through real openModuleDatabase locks', async () => {
+    // Same throwaway server as the guarded URL; the extra database belongs only to this test.
+    vi.stubEnv('DATABASE_URL', url!);
+    vi.stubEnv(
+      'HAIVE_INSTALL_ID',
+      'benchmark_test_' + randomUUID().replaceAll('-', '').slice(0, 12),
+    );
+    const name = moduleDatabaseName('benchmarks');
+    const handles: Awaited<ReturnType<typeof openModuleDatabase>>[] = [];
+    try {
+      await pg.unsafe(`CREATE DATABASE "${name}"`);
+      // createIfMissing:false ensures even a broken test cannot use an ambient core handle.
+      for (let i = 0; i < 2; i++)
+        handles.push(
+          await openModuleDatabase({} as Database, 'benchmarks', { createIfMissing: false }),
+        );
+      await Promise.all(handles.map((db) => ensureSchema({ moduleId: 'benchmarks', ...db })));
+      const rows = await handles[0]!.sql`SELECT version, sha256 FROM benchmark_schema_migrations`;
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        version: '0001',
+        sha256: hash((await loadMigrations())[0]!.sql),
+      });
+    } finally {
+      await Promise.all(handles.map((db) => db.close()));
+      await pg.unsafe(`DROP DATABASE IF EXISTS "${name}"`);
+      vi.unstubAllEnvs();
+    }
+  });
   it('refuses grades on unfinished runs and invalid lifecycle transitions', async () => {
     const run = (await store.listRuns(experimentId, { limit: 10 })).items.find(
       (r) => r.outcome === null,
@@ -468,5 +526,21 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
     await expect(store.finishExperiment(experimentId, 'cancelled')).rejects.toMatchObject({
       code: 'experiment_not_open',
     });
+  });
+  it('tears down a populated database without leaving module tables or functions', async () => {
+    expect((await pg`SELECT count(*)::int AS n FROM benchmark_runs`)[0]!.n).toBeGreaterThan(0);
+    const teardownCtx = {
+      moduleId: 'benchmarks',
+      logger: {} as never,
+      openDatabase: async () => ({ ...ctx, close: async () => {} }),
+    };
+    await teardown(teardownCtx);
+    expect(
+      await pg`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'benchmark_%'`,
+    ).toHaveLength(0);
+    expect(
+      await pg`SELECT proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND proname LIKE 'benchmark_%'`,
+    ).toHaveLength(0);
+    await teardown(teardownCtx);
   });
 });
