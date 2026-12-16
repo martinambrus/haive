@@ -277,15 +277,34 @@ separate declaration surface; this difference is a report-time snapshot, not an 
 
 `AGENT_CONFIG_REPORT_LIMITS` supplies injectable limits: PR3's 256 KiB/file, 1 MiB total JSON
 bytes, depth 64 and 512 retained entries, plus 256 source files, 2,048 characters per preview,
-32 MiB of tracked path bytes and a 120-second inventory deadline. Individual previews are
+32 MiB of tracked path bytes, a 120-second inventory deadline and 20,000,000 env-replacement
+character operations per report (`maxEnvReplacementWork`). Individual previews are
 redacted before truncation and get a trusted truncation marker. File/entry omissions and preview
 truncations have counts; interrupted or bounded path inventories state that further omitted
 counts are unknown. Malformed, unreadable and oversized sources are partial, never clean.
+
+| Partial reason           | Meaning                                                                                                                                        |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `malformed`              | Invalid JSON or UTF-8; source not parsed.                                                                                                      |
+| `oversized`              | File or aggregate byte limit exceeded; source not parsed.                                                                                      |
+| `unreadable`             | Source could not be read safely.                                                                                                               |
+| `unsupported-shape`      | Unsupported settings shapes; recognizable siblings retained.                                                                                   |
+| `depth`                  | JSON depth limit exceeded; source not parsed.                                                                                                  |
+| `hold-unavailable`       | Imported-MCP comparison unavailable; all declarations shown.                                                                                   |
+| `inventory-unavailable`  | Tracked-file inventory unavailable.                                                                                                            |
+| `inventory-limited`      | Inventory interrupted or bounded; further omissions unknown.                                                                                   |
+| `env-replacement-budget` | Shared env-replacement work budget exhausted; unfinished previews from sources with captured env values of at least eight characters withheld. |
 
 Env values stay transient and are never inventoried as values. Commands, args and permission entries
 first merge overlapping or adjacent occurrences of captured env values of at least eight
 characters in the raw text and replace each merged interval with `[env value]`, then pass
 through `redactCredentialText` before truncation.
+Each `indexOf` hit charges `found - from + value.length`; each final miss charges
+`text.length - from`. Checks around every search bound work to the report budget plus one
+value's scan. Exhaustion discards unfinished replacement results and uses `[withheld]`,
+including for later previews from other sources with eligible env values. Finished previews
+and sources without eligible values are unaffected. The partial reason survives stored-report
+replay and appears in the form's partial notes.
 Shorter env values are not treated as secrets; entries stay visible around replacements.
 Command and args are checked together so private keys split across arguments are withheld. Each neighboring command is independent. Paths,
 matchers, names and env keys receive the same sanitizer. **Redaction is not a guarantee:** an

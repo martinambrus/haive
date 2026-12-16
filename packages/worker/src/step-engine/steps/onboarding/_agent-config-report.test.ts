@@ -130,6 +130,7 @@ describe('agent config report', () => {
       maxFiles: 256,
       totalBytes: 1048576,
       fileBytes: 262144,
+      maxEnvReplacementWork: 20_000_000,
     });
   });
 
@@ -264,6 +265,119 @@ describe('agent config report', () => {
       }
     },
   );
+
+  it.each(['repeated hits', 'near misses'])('F1 bounds env-replacement work for %s', (shape) => {
+    const values = Array.from(
+      { length: 300 },
+      (_, i) => 'a'.repeat(i + 8) + (shape === 'near misses' ? 'b' : ''),
+    );
+    const command = 'a'.repeat(150_000);
+    const budget = 500_000;
+    const needles = new Set(values);
+    let work = 0;
+    let commandScans = 0;
+    const indexOf = String.prototype.indexOf;
+    String.prototype.indexOf = function (this: string, value: string, from = 0) {
+      const found = indexOf.call(this, value, from);
+      if (needles.has(value)) {
+        work += found === -1 ? this.length - from : found - from + value.length;
+        if (this === command) commandScans++;
+      }
+      return found;
+    };
+    let report: ReturnType<typeof extractAgentConfigReport>;
+    try {
+      report = extractAgentConfigReport(
+        [
+          input('.claude/settings.json', {
+            env: Object.fromEntries(values.map((value, i) => [String(i), value])),
+            hooks: {
+              Stop: [
+                {
+                  hooks: [
+                    { type: 'command', command: 'echo finished' },
+                    { type: 'command', command },
+                    { type: 'command', command: 'echo unfinished' },
+                  ],
+                },
+              ],
+            },
+          }),
+          input('.gemini/settings.json', {
+            env: { COPY: values[0] },
+            hooks: { BeforeTool: [{ hooks: [{ type: 'command', command: 'echo later' }] }] },
+          }),
+          input('.mcp.json', {
+            mcpServers: { demo: { command: 'echo', args: ['later'], env: { COPY: values[0] } } },
+          }),
+          input('.claude/settings.local.json', {
+            permissions: { allow: ['Bash(echo unaffected)'] },
+          }),
+        ],
+        undefined,
+        { maxEnvReplacementWork: budget },
+      );
+    } finally {
+      String.prototype.indexOf = indexOf;
+    }
+    expect(commandScans).toBeGreaterThan(0);
+    expect(work).toBeGreaterThanOrEqual(budget);
+    expect(work).toBeLessThanOrEqual(budget + command.length);
+    expect(entries(report, 'hooks').map((e) => JSON.parse(e.detail).command)).toEqual([
+      'echo finished',
+      '[withheld]',
+      '[withheld]',
+      '[withheld]',
+    ]);
+    expect(JSON.parse(entries(report, 'mcp')[0]!.detail)).toMatchObject({
+      command: '[withheld]',
+      args: '[withheld]',
+    });
+    expect(JSON.parse(entries(report, 'permissions')[0]!.detail).allow).toBe(
+      'Bash(echo unaffected)',
+    );
+    expect(report.partial).toBe(true);
+    expect(report.notes).toContainEqual(
+      expect.objectContaining({ reason: 'env-replacement-budget' }),
+    );
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+    expect(
+      agentConfigReportForm(report)!.infoSections!.find((s) => s.title === 'Partial coverage')!
+        .body,
+    ).toContain('Environment-value replacement work limit');
+  });
+
+  it('F1 fails closed at zero work, retaining sources without eligible env values', () => {
+    const report = extractAgentConfigReport(
+      [
+        input('.claude/settings.json', {
+          env: { COPY: randomBytes(16).toString('hex') },
+          hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo unfinished' }] }] },
+        }),
+        input('.gemini/settings.json', {
+          env: { SHORT: 'a'.repeat(7) },
+          tools: { allowed: ['echo'] },
+        }),
+      ],
+      undefined,
+      { maxEnvReplacementWork: 0, maxPreviewChars: 4 },
+    );
+    expect(JSON.parse(entries(report, 'hooks')[0]!.detail).command).toBe('[withheld]');
+    expect(JSON.parse(entries(report, 'permissions')[0]!.detail).allow).toBe('echo');
+    expect(entries(report, 'hooks')[0]!.source).toBe('[withheld]');
+    expect(sanitizeAgentConfigReport(report, { maxPreviewChars: 4 })).toEqual(report);
+    const complete = extractAgentConfigReport(
+      [
+        input('.gemini/settings.json', {
+          env: { SHORT: 'a'.repeat(7) },
+          tools: { allowed: ['echo'] },
+        }),
+      ],
+      undefined,
+      { maxEnvReplacementWork: 0 },
+    );
+    expect(complete.partial).toBe(false);
+  });
 
   it('L-a replaces the union of overlapping and adjacent env-value occurrences', () => {
     const head = randomBytes(12).toString('hex');

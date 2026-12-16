@@ -24,6 +24,7 @@ export const AGENT_CONFIG_REPORT_LIMITS = {
   maxFiles: 256,
   maxPathBytes: 32 * 1024 * 1024,
   timeoutMs: 120_000,
+  maxEnvReplacementWork: 20_000_000,
 };
 type Limits = typeof AGENT_CONFIG_REPORT_LIMITS;
 export const MCP_HOLD_UNAVAILABLE = Symbol('MCP hold unavailable');
@@ -40,6 +41,7 @@ const REASONS = [
   'hold-unavailable',
   'inventory-unavailable',
   'inventory-limited',
+  'env-replacement-budget',
 ] as const;
 type Reason = (typeof REASONS)[number];
 export interface AgentConfigReport {
@@ -128,19 +130,38 @@ function envValues(raw: Record<string, unknown>): string[] {
         if (typeof item === 'string' && item.length >= 8) values.add(item);
     for (const child of Object.values(value)) stack.push(child);
   }
-  return [...values].sort((a, b) => b.length - a.length);
+  return [...values];
 }
-function envReplacer(values: string[]) {
-  function intervals(text: string): Array<[number, number]> {
-    if (!values.length || !text.length) return [];
+interface EnvReplacementBudget {
+  remaining: number;
+  exhausted: () => void;
+}
+function envReplacer(values: string[], budget?: EnvReplacementBudget) {
+  function exhausted() {
+    if (!budget || budget.remaining > 0) return false;
+    budget.exhausted();
+    return true;
+  }
+  function intervals(text: string): Array<[number, number]> | null {
+    if (!values.length) return [];
+    if (exhausted()) return null;
+    if (!text.length) return [];
     // Both text and values come from bounded source bytes. Keep memory linear in text
     // length even when many values match at the same positions. Search raw text only.
     const ends = new Uint32Array(text.length);
     for (const value of values) {
-      let start = text.indexOf(value);
-      while (start !== -1) {
+      let from = 0;
+      while (true) {
+        if (exhausted()) return null;
+        const start = text.indexOf(value, from);
+        // Charge hits and final misses. A single native search can overrun the
+        // shared report budget; never start another search or expose a partial result.
+        if (budget)
+          budget.remaining -= start === -1 ? text.length - from : start - from + value.length;
+        if (exhausted()) return null;
+        if (start === -1) break;
         ends[start] = Math.max(ends[start]!, start + value.length);
-        start = text.indexOf(value, start + 1); // Include overlapping occurrences.
+        from = start + 1; // Include overlapping occurrences.
       }
     }
     const merged: Array<[number, number]> = [];
@@ -153,9 +174,11 @@ function envReplacer(values: string[]) {
     return merged;
   }
   function replace(value: string) {
+    const matches = intervals(value);
+    if (matches === null) return WITHHELD;
     let cursor = 0;
     let out = '';
-    for (const [start, end] of intervals(value)) {
+    for (const [start, end] of matches) {
       out += value.slice(cursor, start) + '[env value]';
       cursor = end;
     }
@@ -167,6 +190,7 @@ function envReplacer(values: string[]) {
     parts(parts: string[]): string[] {
       if (!values.length) return parts;
       const matches = intervals(parts.join('\n'));
+      if (matches === null) return parts.map(() => WITHHELD);
       let offset = 0;
       return parts.map((part) => {
         let cursor = 0;
@@ -185,10 +209,18 @@ function envReplacer(values: string[]) {
   };
 }
 /** Replace env copies and redact each original string BEFORE JSON quoting or truncation. */
-function sanitizer(report: AgentConfigReport, limits: Limits, values: string[], replay = false) {
-  const replaceEnv = envReplacer(values);
+function sanitizer(
+  report: AgentConfigReport,
+  limits: Limits,
+  values: string[],
+  replay = false,
+  budget?: EnvReplacementBudget,
+) {
+  const replaceEnv = envReplacer(values, budget);
   return (value: string): string => {
-    let safe = redactCredentialText(replaceEnv.replace(value));
+    const replaced = replaceEnv.replace(value);
+    if (replaced === WITHHELD) return WITHHELD;
+    let safe = redactCredentialText(replaced);
     safe = safe.replace(
       /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f]/g,
       (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
@@ -254,6 +286,10 @@ export function extractAgentConfigReport(
 ): AgentConfigReport {
   const limits = limitsWith(overrides);
   const report = emptyReport();
+  const envBudget: EnvReplacementBudget = {
+    remaining: limits.maxEnvReplacementWork,
+    exhausted: () => note(report, 'env-replacement-budget'),
+  };
   const held = pendingDefinitions(mirror, limits);
   if (held === null) note(report, 'hold-unavailable');
   let totalBytes = 0;
@@ -298,8 +334,8 @@ export function extractAgentConfigReport(
       continue;
     }
     const values = envValues(raw);
-    const safe = sanitizer(report, limits, values);
-    const replaceEnv = envReplacer(values);
+    const safe = sanitizer(report, limits, values, false, envBudget);
+    const replaceEnv = envReplacer(values, envBudget);
     const source = safe(input.path);
     const add = (entryKind: Kind, detail: Record<string, string | number>) => {
       if (report.entries.length >= limits.maxEntries) {
@@ -645,6 +681,8 @@ const NOTE_TEXT: Record<Reason, string> = {
   'hold-unavailable': 'Imported-MCP hold comparison was unavailable; all declarations are shown.',
   'inventory-unavailable': 'Tracked-file inventory was unavailable; coverage is partial.',
   'inventory-limited': 'Tracked-file inventory was limited; further omitted file count is unknown.',
+  'env-replacement-budget':
+    'Environment-value replacement work limit reached; unfinished previews from sources with captured env values are withheld.',
 };
 export function agentConfigReportForm(detected: AgentConfigReport): FormSchema | null {
   const report = sanitizeAgentConfigReport(detected);
