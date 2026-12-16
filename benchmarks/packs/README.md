@@ -72,6 +72,10 @@ container uses the pinned image ID, no network, one read-only scratch mount, a
 read-only root, bounded memory/CPU/PIDs and deadlines. It is removed and absence is
 verified before scratch deletion. Each candidate is linted, including entry files.
 
+Vitest checks structure and declared expectations only; the manual `php-controls.mjs`
+command above establishes PHP red/green behavior. Last recorded run: 14/14 suite
+expectations matched, plus the partial A control retained four boundary failures.
+
 Expected behavior: initial boundary 4/7 failures, A 0/7; initial documentation 2/2,
 B 0/2; flawed review transaction 4/6, repaired review 0/6; flawed status envelope
 1/1, repaired 0/1. All five public cases pass on every tree. The partial A mutation
