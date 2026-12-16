@@ -1314,7 +1314,7 @@ status: open (VL-P1 landed #1441 2026-12-15) · kind: fnf · found: VL-P1 review
 
 ### T836 · run · Step benchmark P4: contestant matrix
 
-status: open, owner approved the contestant runs 2026-12-15; prerequisites first (owner 2026-12-16): the plan's P6 results store, P1 capture runner, P2 reference pack and P3 graders, built after ECC P2.1, then the matrix on an idle machine. Progress 2026-12-16: S1 store and codec merged and deployed (#1464); S4a reference pack (Codex-authored, `model/openai`) merged (#1468); S2 capture and frozen preparation merged and deployed (#1470); S5a graders (structural plus judged facts, owner chose a blind cross-family judge) merged (#1472); S4c Claude-authored pack with its grading data merged (#1471, `84876a161`); S5c judge protocol slice C1 in its last CI job (#1474); pack 3 shared, Gemini-authored via agy on the host, next; then S5c C2, S4b, S3, S5b.
+status: open, owner approved the contestant runs 2026-12-15; prerequisites first (owner 2026-12-16): the plan's P6 results store, P1 capture runner, P2 reference pack and P3 graders, built after ECC P2.1, then the matrix on an idle machine. Progress 2026-12-16: S1 store and codec merged and deployed (#1464); S4a reference pack (Codex-authored, `model/openai`) merged (#1468); S2 capture and frozen preparation merged and deployed (#1470); S5a graders (structural plus judged facts, owner chose a blind cross-family judge) merged (#1472); S4c Claude-authored pack with its grading data merged (#1471, `84876a161`); S5c judge protocol slice C1 merged (#1474, `047fc11fd`); pack 3 (shared, Gemini-authored via agy on the host) in authoring; then S5c C2, S4b, S3, S5b.
 
 Owner approved the contestant matrix on the P0 estimate (about 143M tokens, an incomplete historical figure); price trial runs, judges, failures and per-unit scaling as it goes and report them. The 2026-11-28 rule holds: runs only on an idle machine, after the owner confirms nothing else is going on.
 
@@ -3969,6 +3969,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+Step benchmark S5c C1 (T836 prerequisite) — blind cross-family judge protocol and policy (`@haive/module-benchmarks/judge`): strict request/reply schemas, a versioned and sourced model-to-family map, the third-family eligibility check, a deterministic blind prompt with a linear identity-leakage scan, and two-repeat verdict reduction; no model calls yet — PR #1474 (`047fc11fd`), 2026-12-16.
 
 Step benchmark S4c (T836 prerequisite) — second, independently Claude-authored PHP reference pack (`benchmarks/packs/php-reference-claude-v1/`, generator `anthropic/claude-sonnet-5-5`) with S5a grading data: 39 atomic judged facts, structural gates that accept exactly what each fact names, review spans and weight-0 extras, a chained correction log, readiness 100/0/between on all seven units for the pack and its private holdout; pack-parametric helpers, the PHP helper refuses crafted control names before any write — PR #1471 (`84876a161`), 2026-12-16.
 
