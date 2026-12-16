@@ -1,4 +1,8 @@
-import { augmentSingletonPrompt, augmentMiningPrompt } from './dispatch-preparation.js';
+import {
+  augmentSingletonPrompt,
+  augmentMiningPrompt,
+  type PreparedDispatchObserver,
+} from './dispatch-preparation.js';
 import { finishObservedTestCapture } from './steps/workflow/_fix-test-settlement.js';
 import { tamperReviewNotice, TAMPER_OBSERVE_ENABLED } from './steps/workflow/_check-tamper.js';
 import { loadTamperHistory } from './steps/workflow/_check-tamper-store.js';
@@ -402,6 +406,8 @@ export interface WorkerDeps {
 }
 
 export interface AdvanceStepParams {
+  /** Harness-only observer. No production caller installs a sink. */
+  capturePreparedDispatch?: PreparedDispatchObserver;
   /** Bound automatic unknown admission failures; Retry starts a fresh allowance. */
   authProbeUnknownLimit?: number;
   db: Database;
@@ -1411,6 +1417,15 @@ async function resolveLlmPhase(
   try {
     if (llmSpec.prepareWorkspace)
       await llmSpec.prepareWorkspace({ ctx, detected, formValues: formValues ?? {} });
+    if (params.capturePreparedDispatch)
+      await params.capturePreparedDispatch({
+        stepId: stepDef.metadata.id,
+        shape: 'llm',
+        agentId: null,
+        seat: null,
+        sourcePrompt: basePrompt,
+        adaptedPrompt: plan.effectivePrompt ?? prompt,
+      });
     inPrepareWorkspace = false;
     // First authors and repairs share the same durable pass boundary. The capability
     // marker also covers pinned module fix consumers; read-only steps stay out.
@@ -3353,6 +3368,15 @@ async function dispatchMiningAgents(
         await recordInsightInvocation(ctx, dispatch.agentId, target.id, invRow.id);
       }
       ctx.throwIfCancelled();
+      if (params.capturePreparedDispatch)
+        await params.capturePreparedDispatch({
+          stepId: stepDef.metadata.id,
+          shape: 'mining',
+          agentId: dispatch.agentId,
+          seat: dispatch.roleKey ?? 'default',
+          sourcePrompt: dispatch.prompt,
+          adaptedPrompt: plan.effectivePrompt ?? prompt,
+        });
       await params.deps!.enqueueCliInvocation({
         invocationId: invRow.id,
         taskId: params.taskId,

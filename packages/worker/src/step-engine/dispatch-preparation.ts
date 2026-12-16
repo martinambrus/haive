@@ -81,3 +81,13 @@ export async function augmentMiningPrompt(
     ? dispatch.prompt
     : await terseness(await ledger(attachmentsNotice + dispatch.prompt));
 }
+
+export interface PreparedDispatchObservation {
+  stepId: string;
+  shape: 'llm' | 'mining';
+  agentId: string | null;
+  seat: string | null;
+  sourcePrompt: string;
+  adaptedPrompt: string;
+}
+export type PreparedDispatchObserver = (dispatch: PreparedDispatchObservation) => Promise<void>;

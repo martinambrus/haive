@@ -1,0 +1,96 @@
+import { z } from 'zod';
+
+export const benchmarkStepSchema = z.enum([
+  '00-triage',
+  '01-plan-build',
+  '08c-code-review',
+  '07-phase-2-implement',
+]);
+export type BenchmarkStep = z.infer<typeof benchmarkStepSchema>;
+
+const detectionSchemas = {
+  '00-triage': z.object({
+    title: z.string(),
+    description: z.string(),
+    heuristicPath: z.enum(['full_workflow', 'quick_bugfix', 'plan_tasklist']),
+    heuristicReason: z.string(),
+    repositoryId: z.string().nullable(),
+    fromPlanChat: z.boolean(),
+  }),
+  '01-plan-build': z.object({
+    mode: z.enum(['from_repo', 'from_md', 'greenfield']),
+    repositoryId: z.string().nullable(),
+    existingNodeCount: z.number().int().nonnegative(),
+    hasRoot: z.boolean(),
+    kbFiles: z.array(z.string()),
+    brief: z.string(),
+    repoName: z.string(),
+  }),
+  '07-phase-2-implement': z.object({
+    specSummary: z.string(),
+    spec: z.string(),
+    specView: z.string(),
+    sandboxWorkspacePath: z.string(),
+    gateFeedback: z.string(),
+    fixContext: z.null(),
+    fixIsHuman: z.boolean(),
+    fixMarked: z.boolean(),
+    fixGuidance: z.string(),
+    sameCheckRepeat: z.null(),
+    priorFixContext: z.string(),
+    round: z.literal(0),
+    planImpact: z.string(),
+    browserTesting: z.literal(false),
+  }),
+  '08c-code-review': z.object({
+    spec: z.string(),
+    implementationFiles: z.object({
+      files: z.array(z.string()),
+      total: z.number().int().nonnegative(),
+      truncated: z.boolean(),
+    }),
+    debtBlock: z.string(),
+    level: z.enum(['none', 'poc', 'standard', 'enterprise']),
+    promptDefectCapture: z.boolean(),
+    reviewDimensionIds: z.array(z.string()),
+  }),
+};
+
+/** One authored unit, never a workflow, a retry, or an entire mining wave. */
+export function assertBenchmarkUnit(
+  unit: {
+    stepId: string;
+    shape: string;
+    agentId: string | null;
+    seat: string | null;
+  },
+  detected: Record<string, unknown>,
+  round = 0,
+): asserts unit is typeof unit & { stepId: BenchmarkStep } {
+  const stepId = benchmarkStepSchema.parse(unit.stepId);
+  if (
+    round !== 0 ||
+    (detected.round !== undefined && detected.round !== 0) ||
+    detected.fixContext ||
+    detected.browserTesting === true
+  )
+    throw new Error('Benchmark v1 requires an initial pass without runtime/browser');
+  detectionSchemas[stepId].parse(detected);
+  if (unit.stepId === '01-plan-build') {
+    if (
+      unit.shape !== 'mining' ||
+      unit.seat !== 'expand' ||
+      !/^plan-expand-[a-f0-9-]{36}-p1$/.test(unit.agentId ?? '')
+    )
+      throw new Error('Benchmark requires the named first expansion seat');
+  } else if (unit.stepId === '08c-code-review') {
+    if (
+      unit.shape !== 'mining' ||
+      unit.agentId !== 'peer-reviewer' ||
+      unit.seat !== 'peer-reviewer'
+    )
+      throw new Error('Benchmark requires only the peer reviewer');
+  } else if (unit.shape !== 'llm' || unit.agentId !== null || unit.seat !== null) {
+    throw new Error('Benchmark singleton cannot select an agent or seat');
+  }
+}

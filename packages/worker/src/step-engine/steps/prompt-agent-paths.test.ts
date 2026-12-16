@@ -1066,6 +1066,13 @@ const SCANNED_PROMPT_EXPORTS = [
  * waves, then dag-executor's direct dispatches were each found one review at a time.
  */
 const NOT_A_DISPATCHED_PROMPT: Record<string, string> = {
+  'benchmark/capture.ts#promptBytes':
+    'decodes a hash-checked captured prompt object; builds no prompt and performs no dispatch',
+  'step-engine/dispatch-preparation.ts#augmentSingletonPrompt':
+    'orders injected augmentation readers around the registered step builder; byte parity is covered by dispatch-preparation and benchmark-capture tests',
+  'step-engine/dispatch-preparation.ts#augmentMiningPrompt':
+    'orders injected ledger and terseness readers around the selected mining offer; introduces no persona or prompt of its own',
+
   'step-engine/steps/workflow/_fix-attempts.ts#attemptsPrompt':
     'Fenced history fragment appended to 07 and DAG fix-coder prompts; containment and budgeting are pinned in _fix-attempts.test.ts, dispatch wiring in dag-executor.test.ts.',
   'step-engine/prompt-role-input.ts#loadPromptRoleInputs':

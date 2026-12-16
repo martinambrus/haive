@@ -451,6 +451,7 @@ describe('step run titles through the real runner', () => {
   async function dispatch(
     mode: string,
     runTitle?: (args: import('@haive/shared/step').LlmBuildArgs) => string | null,
+    capturePreparedDispatch?: import('../src/step-engine/dispatch-preparation.js').PreparedDispatchObserver,
   ) {
     const state = freshState();
     const step = baseStep();
@@ -518,6 +519,7 @@ describe('step run titles through the real runner', () => {
         learnedAt: new Date().toISOString(),
       };
     const params = {
+      capturePreparedDispatch,
       db: makeMockDb(state),
       taskId: 'task-1',
       userId: 'user-1',
@@ -531,6 +533,24 @@ describe('step run titles through the real runner', () => {
     const result = await advanceStep(params);
     return { state, result, prompt, enqueue, params };
   }
+
+  it('observes prepared source and adapted bytes once before singleton enqueue', async () => {
+    const capture = vi.fn(async () => {});
+    const { result, enqueue, state, prompt } = await dispatch('prepared', undefined, capture);
+    expect(result.status).toBe('waiting_cli');
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(capture.mock.invocationCallOrder[0]).toBeLessThan(enqueue.mock.invocationCallOrder[0]!);
+    expect(capture.mock.calls[0]).toEqual([
+      expect.objectContaining({
+        shape: 'llm',
+        agentId: null,
+        seat: null,
+        sourcePrompt: prompt.mock.results[0]!.value,
+        adaptedPrompt: state.cliInvocationRow?.prompt,
+      }),
+    ]);
+  });
 
   it.each([
     'ordinary',
