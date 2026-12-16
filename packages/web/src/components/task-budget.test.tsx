@@ -163,6 +163,50 @@ describe('edit limits', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit limits' }));
     expect(screen.getByRole('dialog')).toBeTruthy();
   });
+  it.each(['completed', 'cancelled', 'failed'])(
+    'renders nothing for a %s task without limits',
+    (status) => {
+      const view = render(
+        <TaskBudgetPanel
+          taskId="t1"
+          status={status}
+          budget={budget({ tokenLimit: null, costLimitUsd: null })}
+          onSaved={vi.fn()}
+        />,
+      );
+      expect(view.container.innerHTML).toBe('');
+    },
+  );
+  it('renders nothing for a dead task without limits', () => {
+    const view = render(
+      <TaskBudgetPanel
+        taskId="t1"
+        status="running"
+        deadAt="2026-12-16T00:00:00Z"
+        budget={budget({ tokenLimit: null, costLimitUsd: null })}
+        onSaved={vi.fn()}
+      />,
+    );
+    expect(view.container.innerHTML).toBe('');
+  });
+  it('keeps the hold banner and Edit limits on a held task without limits', () => {
+    render(
+      <TaskBudgetPanel
+        taskId="t1"
+        status="running"
+        budgetParkedAt="2026-12-16T00:00:00Z"
+        budget={budget({ tokenLimit: null, costLimitUsd: null })}
+        onSaved={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('status').textContent).toContain('held at its budget');
+    expect(screen.getByRole('button', { name: 'Edit limits' })).toBeTruthy();
+  });
+  it('keeps the meter on a finished task with limits', () => {
+    render(<TaskBudgetPanel taskId="t1" status="completed" budget={budget()} onSaved={vi.fn()} />);
+    expect(screen.getByRole('region', { name: 'Task budget' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Edit limits' })).toBeNull();
+  });
   it('closes on Escape without saving', () => {
     panel(budget());
     fireEvent.click(screen.getByRole('button', { name: 'Edit limits' }));

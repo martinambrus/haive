@@ -163,6 +163,8 @@ export function TaskBudgetPanel({
   const held = isBudgetHeld({ status, budgetParkedAt, deadAt });
   if (!budget) return held ? <BudgetHoldBanner /> : null;
   const enabled = budget.tokenLimit !== null || budget.costLimitUsd !== null;
+  // A finished task with no limits has nothing to show or edit: no empty card.
+  if (!enabled && !editable && !held) return null;
   async function save(e: React.FormEvent) {
     e.preventDefault();
     setError(null);

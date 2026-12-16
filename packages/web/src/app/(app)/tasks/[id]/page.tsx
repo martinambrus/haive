@@ -2274,7 +2274,7 @@ export default function TaskDetailPage() {
       )}
 
       <TaskBudgetPanel
-        key={task.id}
+        key={`budget:${task.id}`}
         taskId={task.id}
         status={task.status}
         budgetParkedAt={task.budgetParkedAt}
