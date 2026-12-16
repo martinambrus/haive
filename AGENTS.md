@@ -1,6 +1,6 @@
 # Haive
 
-Deterministic multi-CLI workflow orchestration. Ports the legacy markdown-driven Claude Code workflow, autonomous `/workflow` loop and sandboxed environment replication to TypeScript steps and web forms. CLI agents handle only reasoning.
+Deterministic multi-CLI orchestration. TypeScript steps and web forms port legacy workflows and sandbox replication. CLI agents only reason.
 
 Ported legacy steps live in `packages/worker/src/step-engine/steps/`; their source archive is no longer vendored.
 
@@ -379,6 +379,8 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
   `release.json`. `release.yml`.
 
 ### Modularity
+
+- [Benchmarks](docs/architecture/benchmarks.md): module store, pack codec and invariants. `modules/benchmarks/`.
 
 - [Modules](docs/architecture/modules.md): the four states, `pnpm module add|remove`, channel builds. `gen-modules.mjs`, `module.mjs`, `build-channel.mjs`, `channel-boot-check.mjs`, `publish-channel.mjs`.
 - [Integrations](docs/architecture/integrations.md): accounts, write switch, resolution, forge calls, uuid spelling in advisory keys, lock keys and job ids. `resolver.ts`, `canonicalUuid`.

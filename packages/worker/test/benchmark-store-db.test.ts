@@ -1,0 +1,286 @@
+import { randomUUID } from 'node:crypto';
+import postgres from 'postgres';
+import { beforeAll, afterAll, describe, expect, it } from 'vitest';
+import ensureSchema, {
+  applyMigrations,
+  loadMigrations,
+} from '@haive/module-benchmarks/ensure-schema';
+import teardown from '@haive/module-benchmarks/teardown';
+import { BenchmarkStore } from '@haive/module-benchmarks/store';
+import { sealManifest } from '@haive/module-benchmarks/pack-codec';
+import { fixture, hash } from './support/benchmark-fixture.js';
+import type { ModuleSchemaContext } from '@haive/shared/module-db';
+
+const url = process.env.BENCHMARK_STORE_TEST_URL;
+if (url && new URL(url).pathname !== '/benchmark_store_test')
+  throw new Error('scratch database required: benchmark_store_test');
+describe.skipIf(!url)('benchmark store SQL invariants', () => {
+  let pg: postgres.Sql;
+  let ctx: ModuleSchemaContext;
+  let store: BenchmarkStore;
+  const f = fixture();
+  const pack = { ...f, manifest: sealManifest(f.manifest) };
+  let experimentId: string;
+  let runId: string;
+  let revisedKeyHash: string;
+  const snapshot = {
+    stepId: '00-triage',
+    fixtureId: 'triage-a',
+    unitId: 'triage-a',
+    agentId: null,
+    seat: null,
+    build: 'commit:' + 'a'.repeat(40),
+    sourceHash: hash('step'),
+    sourcePromptHash: hash('source'),
+    finalPromptHash: hash('final'),
+    fixtureHash: hash('fixture'),
+    providerSnapshot: { cli: 'codex', authMode: 'subscription' },
+    requestedModel: 'test-model',
+    effort: 'none',
+    effortSource: 'step',
+    cliVersion: null,
+    imageIdentity: null,
+  };
+  const policy = {
+    cells: [{ id: 'cell', snapshot }],
+    slots: [
+      { id: 'slot-1', cellId: 'cell', phase: 'pilot', runIndex: 0 },
+      { id: 'slot-2', cellId: 'cell', phase: 'pilot', runIndex: 1 },
+    ],
+    limits: { maxCalls: 2, wallMs: 1000 },
+    graderVersion: 'test@1',
+  };
+  const grade = {
+    schemaVersion: 1,
+    graderVersion: 'test@1',
+    status: 'unavailable',
+    score: null,
+    checks: [],
+    trapRecall: null,
+    precision: { value: null, provisional: true },
+    unmatchedClaims: [],
+    coverage: null,
+    touchedTests: [],
+  };
+  beforeAll(async () => {
+    pg = postgres(url!, { max: 3, onnotice: () => {} });
+    ctx = {
+      moduleId: 'benchmarks',
+      sql: pg,
+      withSchemaLock: <T>(run: (tx: postgres.TransactionSql) => Promise<T>) =>
+        pg.begin(async (tx) => {
+          await tx`SELECT pg_advisory_xact_lock(hashtext('benchmarks-test'))`;
+          return run(tx);
+        }) as Promise<T>,
+    };
+    await teardown({
+      moduleId: 'benchmarks',
+      logger: {} as never,
+      openDatabase: async () => ({ ...ctx, close: async () => {} }),
+    });
+    await ensureSchema(ctx);
+    store = new BenchmarkStore(pg);
+  });
+  afterAll(async () => {
+    if (pg) await pg.end({ timeout: 5 });
+  });
+  it('ensures twice and refuses an edited checksum atomically', async () => {
+    await ensureSchema(ctx);
+    expect((await pg`SELECT * FROM benchmark_schema_migrations`).length).toBe(1);
+    const migrations = await loadMigrations();
+    await expect(
+      applyMigrations(ctx, [{ ...migrations[0]!, sql: migrations[0]!.sql + '\n-- edit' }]),
+    ).rejects.toThrow(/checksum/i);
+    expect((await pg`SELECT * FROM benchmark_schema_migrations`).length).toBe(1);
+  });
+  it('rolls failed DDL and its journal entry back together', async () => {
+    const migrations = await loadMigrations();
+    await expect(
+      applyMigrations(ctx, [
+        ...migrations,
+        { version: '0002', sql: 'CREATE TABLE benchmark_atomic_probe (id integer); SELECT 1 / 0;' },
+      ]),
+    ).rejects.toThrow();
+    expect((await pg`SELECT to_regclass('benchmark_atomic_probe') AS name`)[0]!.name).toBeNull();
+    expect((await pg`SELECT * FROM benchmark_schema_migrations`).length).toBe(1);
+  });
+  it('inserts immutable pack versions, and rejects duplicate versions', async () => {
+    await store.insertPack(pack, 'artifact:pack-1');
+    await expect(store.insertPack(pack, 'artifact:pack-1')).rejects.toThrow();
+    const revised = fixture();
+    revised.manifest.key.rubric = revised.manifest.inputs.state;
+    revisedKeyHash = sealManifest(revised.manifest).keyHash;
+    await store.insertPack(
+      { ...revised, manifest: sealManifest(revised.manifest) },
+      'artifact:pack-2',
+    );
+    expect((await store.listPacks({ limit: 10 })).items.length).toBe(2);
+  });
+  it('refuses experiments with missing packs, invalid slot budgets and duplicate slots without writes', async () => {
+    const base = {
+      packId: pack.manifest.packId,
+      inputHash: pack.manifest.inputHash,
+      keyHash: pack.manifest.keyHash,
+      cohort: { toolPolicy: 'offline' },
+      policy,
+    };
+    await expect(store.createExperiment({ ...base, packId: 'missing' })).rejects.toThrow();
+    await expect(
+      store.createExperiment({
+        ...base,
+        policy: { ...policy, limits: { ...policy.limits, maxCalls: 1 } },
+      }),
+    ).rejects.toThrow();
+    await expect(
+      store.createExperiment({
+        ...base,
+        policy: { ...policy, slots: [policy.slots[0], policy.slots[0]] },
+      }),
+    ).rejects.toThrow();
+    expect((await pg`SELECT * FROM benchmark_experiments`).length).toBe(0);
+    experimentId = (await store.createExperiment(base)).id;
+  });
+  it('atomically reserves only declared slots once, including concurrent claims', async () => {
+    const results = await Promise.allSettled([
+      store.reserveRun(experimentId, 'slot-1'),
+      store.reserveRun(experimentId, 'slot-1'),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    runId = (
+      results.find((r) => r.status === 'fulfilled') as PromiseFulfilledResult<{ id: string }>
+    ).value.id;
+    await expect(store.reserveRun(experimentId, 'extra-paid-slot')).rejects.toThrow();
+    await expect(store.reserveRun(randomUUID(), 'slot-1')).rejects.toThrow();
+    expect((await pg`SELECT * FROM benchmark_runs`).length).toBe(1);
+    expect(await store.getRun(runId)).toMatchObject({
+      outcome: null,
+      snapshot: { cliVersion: null, effortSource: 'step' },
+    });
+  });
+  it('refuses finalization atomically then preserves unknowns and refuses overwrite', async () => {
+    const result = {
+      outcome: 'unknown',
+      exclusions: ['transport_unknown'],
+      startedAt: null,
+      endedAt: new Date().toISOString(),
+      durationMs: null,
+      servedModel: null,
+      effortDecision: null,
+      usage: null,
+      cost: null,
+      tools: null,
+      touchedTests: [],
+      artifactRef: null,
+      preApplyHash: null,
+      postApplyHash: null,
+    };
+    await expect(store.finalizeRun(runId, { ...result, durationMs: -1 })).rejects.toThrow();
+    expect((await store.getRun(runId))!.outcome).toBeNull();
+    await store.finalizeRun(runId, result);
+    await expect(store.finalizeRun(runId, result)).rejects.toThrow();
+    expect(await store.getRun(runId)).toMatchObject({
+      outcome: 'unknown',
+      result: { usage: null, cost: null, servedModel: null },
+    });
+  });
+  it('appends grades with key lineage; never overwrites a model observation', async () => {
+    const input = {
+      runId,
+      graderVersion: 'test@1',
+      keyHash: pack.manifest.keyHash,
+      replayIdentity: hash('replay'),
+      grade,
+      applyBuild: null,
+      graderBuild: 'commit:test',
+      supersedes: null,
+      artifactRef: null,
+    };
+    await store.appendGrade(input);
+    await expect(store.appendGrade(input)).rejects.toThrow();
+    await expect(store.appendGrade({ ...input, runId: randomUUID() })).rejects.toThrow();
+    await expect(
+      store.appendGrade({ ...input, replayIdentity: hash('bad'), grade: { ...grade, score: 101 } }),
+    ).rejects.toThrow();
+    await expect(
+      store.appendGrade({
+        ...input,
+        replayIdentity: hash('missing-key'),
+        keyHash: hash('missing'),
+      }),
+    ).rejects.toThrow();
+    const first = (await store.listGrades(runId, { limit: 10 })).items[0]!;
+    await store.appendGrade({
+      ...input,
+      replayIdentity: hash('regrade'),
+      supersedes: {
+        runId,
+        graderVersion: 'test@1',
+        keyHash: input.keyHash,
+        replayIdentity: input.replayIdentity,
+      },
+    });
+    expect((await store.listGrades(runId, { limit: 10 })).items).toHaveLength(2);
+    expect((await store.listGrades(runId, { limit: 10 })).items).toContainEqual(first);
+    await expect(
+      pg`UPDATE benchmark_grades SET score = 50 WHERE run_id = ${runId}`,
+    ).rejects.toThrow();
+    await expect(pg`DELETE FROM benchmark_grades WHERE run_id = ${runId}`).rejects.toThrow();
+    await store.appendGrade({
+      ...input,
+      keyHash: revisedKeyHash,
+      replayIdentity: hash('key-correction'),
+      supersedes: {
+        runId,
+        graderVersion: input.graderVersion,
+        keyHash: input.keyHash,
+        replayIdentity: input.replayIdentity,
+      },
+    });
+    expect((await store.listGrades(runId, { limit: 10 })).items).toHaveLength(3);
+    expect((await pg`SELECT * FROM benchmark_runs`).length).toBe(1);
+  });
+  it('pins pack and cohort identities with foreign keys and immutable experiment policy', async () => {
+    await expect(
+      pg`UPDATE benchmark_experiments SET policy = '{}'::jsonb WHERE id = ${experimentId}`,
+    ).rejects.toThrow();
+    await expect(
+      pg`UPDATE benchmark_runs SET cohort_hash = ${hash('other')} WHERE id = ${runId}`,
+    ).rejects.toThrow();
+    await expect(pg`DELETE FROM benchmark_packs`).rejects.toThrow();
+  });
+  it('returns stable bounded pages and null on missing identities', async () => {
+    await store.reserveRun(experimentId, 'slot-2');
+    const page = await store.listRuns(experimentId, { limit: 1 });
+    expect(page.items).toHaveLength(1);
+    expect(page.nextCursor).not.toBeNull();
+    const next = await store.listRuns(experimentId, { limit: 1, cursor: page.nextCursor! });
+    expect(next.items).toHaveLength(1);
+    expect(next.items[0]!.id).not.toBe(page.items[0]!.id);
+    expect(next.nextCursor).toBeNull();
+    expect(await store.getExperiment(randomUUID())).toBeNull();
+    expect(await store.getRun(randomUUID())).toBeNull();
+    await expect(store.listPacks({ limit: 101 })).rejects.toThrow();
+    await expect(store.listPacks({ limit: 1, cursor: 'bad' })).rejects.toThrow();
+  });
+  it('refuses grades on unfinished runs and invalid lifecycle transitions', async () => {
+    const run = (await store.listRuns(experimentId, { limit: 10 })).items.find(
+      (r) => r.outcome === null,
+    )!;
+    await expect(
+      store.appendGrade({
+        runId: run.id,
+        graderVersion: 'test@1',
+        keyHash: pack.manifest.keyHash,
+        replayIdentity: hash('unfinished'),
+        grade,
+        applyBuild: null,
+        graderBuild: 'commit:test',
+        supersedes: null,
+        artifactRef: null,
+      }),
+    ).rejects.toThrow();
+    await expect(store.finishExperiment(experimentId, 'completed')).rejects.toThrow();
+    await store.finishExperiment(experimentId, 'cancelled');
+    await expect(store.reserveRun(experimentId, 'slot-2')).rejects.toThrow();
+  });
+});
