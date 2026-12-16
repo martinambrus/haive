@@ -191,23 +191,28 @@ function assertSafeBytes(data: Buffer): void {
   });
   if (secret) throw new Error('Secret-looking material refused');
 }
+// A parent directory may be shared only with exactly the same spelling. Comparing
+// every prefix also catches aliases whose leaves differ and file/directory conflicts.
+function assertDistinctPaths(files: PackManifest['inputs']['files']): void {
+  const nodes = new Map<string, { spelling: string; directory: boolean }>();
+  for (const file of files) {
+    const parts = file.path.split('/');
+    for (let i = 1; i <= parts.length; i++) {
+      const spelling = parts.slice(0, i).join('/');
+      const folded = spelling.normalize('NFC').toLowerCase();
+      const directory = i < parts.length;
+      const prior = nodes.get(folded);
+      if (prior && (!prior.directory || !directory || prior.spelling !== spelling))
+        throw new Error('Duplicate/colliding paths');
+      nodes.set(folded, { spelling, directory });
+    }
+  }
+}
 function validateManifest(value: unknown, overrides: LimitOverrides): PackManifest {
   const limits = limitsOf(overrides);
   canonicalJson(value, limits);
   const manifest = packManifestSchema.parse(value);
-  const paths = new Set<string>();
-  for (const file of manifest.inputs.files) {
-    if (paths.has(file.path)) throw new Error('Duplicate file path');
-    paths.add(file.path);
-  }
-  for (const path of paths) {
-    const parts = path.split('/');
-    parts.pop();
-    while (parts.length) {
-      if (paths.has(parts.join('/'))) throw new Error('File/directory collision');
-      parts.pop();
-    }
-  }
+  assertDistinctPaths(manifest.inputs.files);
   if (
     new Set(manifest.inputs.fixtures.map((f) => f.unitId)).size !== manifest.inputs.fixtures.length
   )
@@ -233,12 +238,7 @@ export function sealManifest(value: unknown, overrides: LimitOverrides = {}): Pa
     throw new Error('Manifest expected');
   const { inputHash: _input, keyHash: _key, ...body } = value as Record<string, unknown>;
   const parsed = manifestBodySchema.parse(body);
-  const paths = parsed.inputs.files.map((f) => f.path);
-  if (
-    new Set(paths).size !== paths.length ||
-    paths.some((p) => paths.some((other) => p.startsWith(other + '/')))
-  )
-    throw new Error('Duplicate/colliding paths');
+  assertDistinctPaths(parsed.inputs.files);
   const { key, ...inputs } = parsed;
   return {
     ...parsed,

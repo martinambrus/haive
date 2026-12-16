@@ -102,6 +102,34 @@ describe('pack codec v1', () => {
     p.manifest.inputs.files[1] = { ...p.manifest.inputs.files[0]!, path: 'src/main.php/child' };
     expect(() => sealManifest(p.manifest)).toThrow();
   });
+  it.each([
+    ['src/Main.php', 'src/main.php'],
+    ['Src/a.php', 'src/a.php'],
+    ['Src/a.php', 'src/b.php'],
+    ['src/é.php', 'src/e\u0301.php'],
+    ['é/a.php', 'e\u0301/b.php'],
+    ['src/İ.php', 'src/i\u0307.php'],
+    ['SRC', 'src/child.php'],
+    ['src/child.php', 'SRC'],
+  ])('refuses folded path/parent collisions: %s + %s', (left, right) => {
+    const p = pack();
+    const file = p.manifest.inputs.files[0]!;
+    p.manifest.inputs.files = [
+      { ...file, path: left },
+      { ...file, path: right },
+    ];
+    // Hash independently so validation cannot pass by merely detecting stale hashes.
+    const { inputHash: _i, keyHash: _k, key, ...body } = p.manifest;
+    p.manifest.inputHash = hash(canonicalJson(body));
+    p.manifest.keyHash = hash(canonicalJson(key));
+    expect(() => sealManifest(p.manifest)).toThrow(/colli/i);
+    expect(() => validatePack(p)).toThrow(/colli/i);
+  });
+  it('allows ordinary siblings with shared parent spelling', () => {
+    const p = pack();
+    p.manifest.inputs.files.push({ ...p.manifest.inputs.files[0]!, path: 'src/other.php' });
+    expect(() => sealManifest(p.manifest)).not.toThrow();
+  });
   it.each(['120000', '160000', '010644'])('refuses links and special modes %s', (mode) => {
     const p = pack();
     p.manifest.inputs.files[0]!.mode = mode as never;
