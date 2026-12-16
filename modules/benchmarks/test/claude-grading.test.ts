@@ -459,6 +459,20 @@ describe('Claude-generated pack: adversarial controls', () => {
     ).not.toContain('dead-live');
   });
 
+  // The README facts come from two sources (the settings in composer.json and the archive
+  // behaviour in src/Export/Archive.php), so a fact that names one source is true of half of them.
+  own('states of readme-grounding only what holds for both of its sources', () => {
+    for (const unit of ['triage-b']) {
+      const c = key.units[unit]!.criteria.find((x) => x.id === 'readme-grounding')!;
+      const fact = c.judged!.fact;
+      const paths = (c.judged!.grounding as { paths: string[] }).paths;
+      expect(paths, unit).toEqual(
+        expect.arrayContaining(['composer.json', 'src/Export/Archive.php']),
+      );
+      for (const path of paths) expect(fact, `${unit}: ${path}`).not.toContain(path);
+    }
+  });
+
   own('keeps hard-miss implementation credit to what the mutation earns', () => {
     for (const [unit, covered, gated] of [
       ['implement-a', ['repo-instruction'], ['bug-repro', 'dead-live', 'false-cause']],
