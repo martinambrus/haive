@@ -13,7 +13,11 @@ import {
   phpControlArgs,
 } from '../../dist/control-container.js';
 import { readPackDirectory, sha256, canonicalJson } from '../../dist/pack-codec.js';
-import { validateControlInputs, validateControlTree } from '../../dist/control-inputs.js';
+import {
+  scratchDir,
+  validateControlInputs,
+  validateControlTree,
+} from '../../dist/control-inputs.js';
 import { ensureDirNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 
 const args = process.argv.slice(2);
@@ -100,7 +104,7 @@ async function phpRun(caseId, command, grading = false) {
       phpControlArgs({
         name,
         cidFile,
-        candidate: join(scratch, caseId),
+        candidate: scratchDir(scratch, caseId),
         ...(grading ? { grading: join(scratch, 'grading') } : {}),
         image: runtime.image,
         command,
@@ -167,7 +171,7 @@ try {
   for (const [path, body] of Object.entries(tests.hidden))
     await safeWrite(join(scratch, 'grading'), path, body);
   for (const [caseId, def] of Object.entries(caseDefs)) {
-    const dir = join(scratch, caseId);
+    const dir = scratchDir(scratch, caseId);
     await mkdir(dir);
     const version = def.base;
     const paths = validateControlTree(
@@ -242,7 +246,7 @@ try {
   // Exercise actual partial controls, rather than only their weight vectors.
   for (const partial of partialDefs) {
     for (const [path, body] of Object.entries(partial.mutations)) {
-      await safeWrite(join(scratch, partial.case), path, body);
+      await safeWrite(scratchDir(scratch, partial.case), path, body);
     }
     const run = await phpRun(
       partial.case,
