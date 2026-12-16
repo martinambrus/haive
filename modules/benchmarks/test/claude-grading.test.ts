@@ -305,6 +305,7 @@ describe('Claude-generated pack: grading data and readiness', () => {
       'f7470b3d443999833296ec32b0a139dc79b2e5ae658efff54f8cdb06d4c87d2b',
       '5bcccabcbd74490f371a40f09bc0f5d1ab8ad1b5393e6466ea3c5038e5d0f1ad',
       '525d2b53459dfa1ad264c26ba668efe352bb0ed1321934959d5105114d272757',
+      '641475c17c750a8fa57cb5a542e2e0aedf63c1f385c6a2e1ae8df650f573fb00',
     ]);
     expect(log.map((e) => e.previousKeyHash)).not.toContain(pack.manifest.keyHash);
     expect(key.previousKeyHash).toBe(log.at(-1)!.previousKeyHash);
@@ -314,6 +315,10 @@ describe('Claude-generated pack: grading data and readiness', () => {
     expect(log[2]!.reason).toContain('holdoutReference 389608b1 to');
     // The round that narrowed the facts also dropped the anchors those facts no longer name.
     expect(log[2]!.reason).toContain('UTC identifier');
+    // Round 3 names the identifiers and plan paths it added, and the holdout move it caused.
+    for (const word of ['lateFee', 'README', 'Clock', 'composer.json', 'LoanReturnCommand'])
+      expect(log[3]!.reason, word).toContain(word);
+    expect(log[3]!.reason).toContain('holdoutReference e40d01d8 to 36a99b33');
     // The input hash is the one S4c published: key-only corrections never move it.
     expect(pack.manifest.inputHash).toBe(
       '63be73fb0f469f86004ad74d2f49ba629f950d3e9433e2981d49f7970e6ba842',
