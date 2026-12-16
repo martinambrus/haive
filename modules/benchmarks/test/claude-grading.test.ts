@@ -274,6 +274,8 @@ describe('Claude-generated pack: adversarial controls', () => {
           'src/Service/LoanService.php',
         ].sort(),
       );
+      // Only --on reaches a plain Exception: --days is an (int) cast and raises nothing.
+      for (const extra of extras) expect(extra.example, extra.example).not.toContain('--days');
       const ideal = ideals['peer-review-c'] as { findings: unknown[] };
       for (const extra of extras) {
         const finding = {
