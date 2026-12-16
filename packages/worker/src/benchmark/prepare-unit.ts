@@ -1,4 +1,4 @@
-import { logger, type FormValues } from '@haive/shared';
+import { getCliProviderMetadata, logger, type FormValues } from '@haive/shared';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { triageStep } from '../step-engine/steps/workflow/00-triage.js';
 import { phase2ImplementStep } from '../step-engine/steps/workflow/07-phase-2-implement.js';
@@ -15,6 +15,8 @@ import {
 } from '../orchestrator/dispatcher.js';
 import { disabledSelection, houseRulesFor } from '../orchestrator/house-rules.js';
 import { emptyMcpSurface } from '../sandbox/mcp-surface.js';
+import { cliAdapterRegistry } from '../cli-adapters/registry.js';
+import { declaredForkPointPersonaIds } from '../step-engine/steps/_retrieval-guidance.js';
 import type { CliProviderRecord } from '../cli-adapters/types.js';
 import type {
   StepContext,
@@ -225,6 +227,17 @@ export async function prepareBenchmarkUnit(
     (offer && identity.stepId === '08c-code-review'
       ? codeReviewStep.agentMining!.personaIds?.(offer.agentId)
       : undefined);
+  // Match resolveForkPointPersonas: only declared judging seats on an LSP-ready,
+  // markdown-agent provider can carry bodies that production would actually paste.
+  const metadata = getCliProviderMetadata(provider.name);
+  const forkPointPersonas =
+    declaredForkPointPersonaIds(assignedAgentIds).length > 0 &&
+    metadata.projectAgentsDir &&
+    metadata.agentFileFormat === 'markdown' &&
+    cliAdapterRegistry.get(provider.name).supportsLsp &&
+    reads.runtime.lsp
+      ? reads.personas
+      : undefined;
   const request: DispatchRequest = {
     providers: [provider],
     preferredProviderId: provider.id,
@@ -235,14 +248,14 @@ export async function prepareBenchmarkUnit(
     toolProfile: offer ? 'rag_only' : undefined,
     preferVision: offer?.preferVision,
     assignedAgentIds,
-    forkPointPersonas: reads.personas,
+    forkPointPersonas,
     agentIsolation: reads.rules.isolation,
     agentRulesInjection: reads.rules.injection,
     houseRules: houseRulesFor(identity.stepId, identity.seat ?? 'default'),
     houseRuleSelection: disabledSelection(),
     hasRepo: true,
     worktreeGitBoundary: true,
-    lspConfigured: false,
+    lspConfigured: reads.runtime.lsp,
     mcpSurface: {
       ...emptyMcpSurface(),
       hasGitDirectory: true,

@@ -559,10 +559,13 @@ describe('benchmark frozen reads', () => {
     expect(appended.manifest.inputHash).not.toBe(pack.manifest.inputHash);
     expect(() => appendCapturedFixture(pack, ref)).toThrow('Duplicate fixture');
   });
-  it('freezes peer tamper history and fork-point personas into the actual prompt', async () => {
+  it('keeps peer tamper history but omits unpasted no-LSP personas from prompt and dispatch', async () => {
     const { ref, reads } = await example('08c-code-review', false, {}, true);
     reads.personas = {
-      'peer-reviewer': { body: 'FROZEN_REVIEW_PERSONA', rel: '.claude/agents/peer-reviewer.md' },
+      'peer-reviewer': {
+        body: 'FROZEN_REVIEW_PERSONA reads .claude/agents/other.md',
+        rel: '.claude/agents/peer-reviewer.md',
+      },
     };
     reads.rules.isolation = true;
     replaceReads(ref, reads);
@@ -570,6 +573,14 @@ describe('benchmark frozen reads', () => {
     expect(result.sourcePrompt).toContain('tests/boundary.php:2');
     expect(result.dispatchPlan.effectivePrompt).not.toContain('FROZEN_REVIEW_PERSONA');
     expect(result.dispatchPlan.effectivePrompt).toContain('Follow the embedded protocol below.');
+    expect(cliSpec(result.dispatchPlan).pastedPersonaPaths).toBeUndefined();
+    reads.personas = {};
+    replaceReads(ref, reads);
+    const withoutPersonas = await prepareBenchmarkUnit(ref, prepareCtx());
+    expect(cliSpec(result.dispatchPlan).maskAgentDefinitions).toBe(
+      cliSpec(withoutPersonas.dispatchPlan).maskAgentDefinitions,
+    );
+    expect(cliSpec(result.dispatchPlan).maskAgentDefinitions).toBe(true);
     const history = reads.database.find((r) => r.params.includes('verification.check_tamper'))!;
     reads.database = reads.database.filter((r) => r !== history);
     replaceReads(ref, reads);
