@@ -61,6 +61,7 @@
   },
   "dependencies": {
     "@haive/database": "workspace:*",
+    "@haive/module-benchmarks": "workspace:*",
     "@haive/module-statistics": "workspace:*",
     "@haive/shared": "workspace:*",
     "bullmq": "^6.7.12",

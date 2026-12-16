@@ -1,0 +1,224 @@
+import { mkdtemp, mkdir, writeFile, rm, symlink, link } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  canonicalJson,
+  parseStrictJson,
+  validatePack,
+  sealManifest,
+  encodePack,
+  decodePack,
+  readPackDirectory,
+  PACK_LIMITS,
+} from '../src/pack-codec.js';
+import { fixture, hash, secret } from './fixture.js';
+
+const pack = () => {
+  const f = fixture();
+  return { ...f, manifest: sealManifest(f.manifest) };
+};
+describe('pack codec v1', () => {
+  it('round-trips byte-stably with canonical object ordering and meaningful arrays', () => {
+    const p = pack();
+    const bytes = encodePack(p);
+    const decoded = decodePack(bytes);
+    expect(encodePack(decoded)).toEqual(bytes);
+    expect(decoded.manifest).toEqual(p.manifest);
+    expect(canonicalJson({ z: 1, a: { y: 1, x: 2 } })).toBe('{"a":{"x":2,"y":1},"z":1}');
+    expect(canonicalJson({ '\u{10000}': 1, '\ue000': 2 })).toBe('{"\ue000":2,"\u{10000}":1}');
+    expect(canonicalJson([2, 1])).toBe('[2,1]');
+  });
+  it('validates raw directory bytes independently of optional envelope encoding overhead', () => {
+    const p = pack();
+    const rawBytes =
+      Buffer.byteLength(canonicalJson(p.manifest)) +
+      [...p.objects.values()].reduce((sum, data) => sum + data.length, 0);
+    expect(validatePack(p, { packBytes: rawBytes }).manifest).toEqual(p.manifest);
+    expect(() => validatePack(p, { packBytes: rawBytes - 1 })).toThrow();
+    expect(() => encodePack(p, { packBytes: rawBytes })).toThrow();
+  });
+  it('changes only input identity for contestant input edits', () => {
+    const f = fixture();
+    const old = sealManifest(f.manifest);
+    f.manifest.inputs.fixtures[0]!.seat = 'peer' as never;
+    const changed = sealManifest(f.manifest);
+    expect(changed.inputHash).not.toBe(old.inputHash);
+    expect(changed.keyHash).toBe(old.keyHash);
+  });
+  it('changes only key identity for answer corrections', () => {
+    const f = fixture();
+    const old = sealManifest(f.manifest);
+    f.manifest.key.rubric = { sha256: hash('correction'), bytes: 10 };
+    const changed = sealManifest(f.manifest);
+    expect(changed.inputHash).toBe(old.inputHash);
+    expect(changed.keyHash).not.toBe(old.keyHash);
+  });
+  it.each([NaN, Infinity, undefined, new Date(), () => 1])('refuses non-JSON values %s', (v) =>
+    expect(() => canonicalJson({ v })).toThrow(),
+  );
+  it('refuses sparse/accessor arrays without invoking accessors, and respects exact JSON byte limits', () => {
+    const sparse = Array(1);
+    (sparse as unknown as Record<string, unknown>).extra = 1;
+    expect(() => canonicalJson(sparse)).toThrow();
+    let called = false;
+    const accessor = [1];
+    Object.defineProperty(accessor, '0', {
+      get() {
+        called = true;
+        return 1;
+      },
+    });
+    expect(() => canonicalJson(accessor)).toThrow();
+    expect(called).toBe(false);
+    expect(canonicalJson({ a: 1 }, { jsonBytes: 7 })).toBe('{"a":1}');
+    expect(() => canonicalJson({ a: 1 }, { jsonBytes: 6 })).toThrow();
+  });
+  it.each(['{"a":1,"a":2}', '{"a":1,"\\u0061":2}', '\ufeff{}', '{"n":1e999}', '{', '{} trailing'])(
+    'refuses malformed/ambiguous JSON %s',
+    (raw) => expect(() => parseStrictJson(Buffer.from(raw))).toThrow(),
+  );
+  it.each([
+    '../escape',
+    '/absolute',
+    'x/../y',
+    './x',
+    'x//y',
+    'x\\y',
+    'x/',
+    'C:/x',
+    '.git/config',
+    '.env',
+  ])('refuses unsafe file path %s', (path) => {
+    const p = pack();
+    p.manifest.inputs.files[0]!.path = path;
+    expect(() => sealManifest(p.manifest)).toThrow();
+  });
+  it('refuses duplicate and colliding file entries', () => {
+    const p = pack();
+    p.manifest.inputs.files.push(p.manifest.inputs.files[0]!);
+    expect(() => sealManifest(p.manifest)).toThrow();
+    p.manifest.inputs.files[1] = { ...p.manifest.inputs.files[0]!, path: 'src/main.php/child' };
+    expect(() => sealManifest(p.manifest)).toThrow();
+  });
+  it.each(['120000', '160000', '010644'])('refuses links and special modes %s', (mode) => {
+    const p = pack();
+    p.manifest.inputs.files[0]!.mode = mode as never;
+    expect(() => sealManifest(p.manifest)).toThrow();
+  });
+  it('refuses unknown fields, versions, incomplete fixtures, and missing reads', () => {
+    const p = pack();
+    for (const manifest of [
+      { ...p.manifest, schemaVersion: 2 },
+      { ...p.manifest, repository: { ...p.manifest.repository, commit: 'a'.repeat(41) } },
+      { ...p.manifest, repository: { ...p.manifest.repository, tree: 'b'.repeat(63) } },
+      { ...p.manifest, plugin: 'code' },
+      { ...p.manifest, inputs: { ...p.manifest.inputs, state: null } },
+      { ...p.manifest, inputs: { ...p.manifest.inputs, fixtures: [{}] } },
+    ])
+      expect(() => sealManifest(manifest)).toThrow();
+  });
+  it('refuses missing, unreferenced, wrong-size and wrong-hash objects and manifest tampering', () => {
+    const p = pack();
+    const first = [...p.objects.keys()][0]!;
+    const cases = [
+      new Map(),
+      new Map([...p.objects, [hash('extra'), Buffer.from('extra')]]),
+      new Map([...p.objects, [first, Buffer.from('different')]]),
+    ];
+    for (const objects of cases) expect(() => encodePack({ ...p, objects })).toThrow();
+    p.manifest.inputs.tasks[0]!.bytes++;
+    expect(() => encodePack(p)).toThrow();
+  });
+  it('refuses duplicate transport objects and noncanonical base64', () => {
+    const p = pack();
+    const raw = JSON.parse(encodePack(p).toString());
+    raw.objects.push(raw.objects[0]);
+    expect(() => decodePack(Buffer.from(JSON.stringify(raw)))).toThrow();
+    raw.objects.pop();
+    raw.objects[0].data += '\n';
+    expect(() => decodePack(Buffer.from(JSON.stringify(raw)))).toThrow();
+  });
+  it('enforces injectable total, JSON, depth, entry, source-byte and file-count bounds', () => {
+    const p = pack();
+    expect(PACK_LIMITS).toMatchObject({
+      packBytes: 2 * 1024 * 1024,
+      sourceBytes: 128 * 1024,
+      sourceFiles: 40,
+      entries: 256,
+      depth: 16,
+      jsonBytes: 512 * 1024,
+    });
+    for (const limits of [
+      { packBytes: 4 },
+      { jsonBytes: 4 },
+      { depth: 2 },
+      { entries: 1 },
+      { sourceBytes: 1 },
+      { sourceFiles: 0 },
+    ])
+      expect(() => encodePack(p, limits)).toThrow();
+  });
+  it.each(['assignment', 'provider', 'private-key', 'url', 'nul'])(
+    'refuses secret-looking %s material without reflecting it',
+    (kind) => {
+      const f = fixture();
+      const value = secret();
+      const text = {
+        assignment: `api_key = "${value}"`,
+        provider: `sk-proj-${value}`,
+        'private-key': '-----BEGIN PRIVATE KEY-----',
+        url: `https://user:${value}@example.invalid`,
+        nul: `\0password="${value}"`,
+      }[kind]!;
+      const data = Buffer.from(text);
+      const ref = { sha256: hash(data), bytes: data.length };
+      f.manifest.key.facts = ref;
+      f.objects.set(ref.sha256, data);
+      const p = { manifest: sealManifest(f.manifest), objects: f.objects };
+      expect(() => encodePack(p)).toThrow(/secret/i);
+      try {
+        encodePack(p);
+      } catch (e) {
+        expect(String(e)).not.toContain(value);
+      }
+    },
+  );
+  it('reads directory transport and refuses symlinks, extra files, directories and FIFOs', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'bench-codec-'));
+    try {
+      const p = pack();
+      await mkdir(join(root, 'pack/objects/sha256'), { recursive: true });
+      await writeFile(join(root, 'pack/manifest.json'), canonicalJson(p.manifest));
+      for (const [sha, data] of p.objects)
+        await writeFile(join(root, 'pack/objects/sha256', sha), data);
+      expect((await readPackDirectory(root, 'pack')).manifest).toEqual(p.manifest);
+      const extra = join(root, 'pack/extra');
+      await symlink('/etc/passwd', extra);
+      await expect(readPackDirectory(root, 'pack')).rejects.toThrow();
+      await rm(extra);
+      await writeFile(extra, 'extra');
+      await expect(readPackDirectory(root, 'pack')).rejects.toThrow();
+      await rm(extra);
+      await mkdir(extra);
+      await expect(readPackDirectory(root, 'pack')).rejects.toThrow();
+      await rm(extra, { recursive: true });
+      execFileSync('mkfifo', [extra]);
+      await expect(readPackDirectory(root, 'pack')).rejects.toThrow();
+      await rm(extra);
+      const sha = [...p.objects.keys()][0]!;
+      const file = join(root, 'pack/objects/sha256', sha);
+      const original = join(root, 'original');
+      await writeFile(original, p.objects.get(sha)!);
+      await rm(file);
+      await link(original, file);
+      await expect(readPackDirectory(root, 'pack')).rejects.toThrow();
+      await rm(file);
+      await symlink('/etc/passwd', file);
+      await expect(readPackDirectory(root, 'pack')).rejects.toThrow();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});

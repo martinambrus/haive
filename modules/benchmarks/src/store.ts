@@ -1,0 +1,269 @@
+import { randomUUID } from 'node:crypto';
+import type postgres from 'postgres';
+import { z } from 'zod';
+import {
+  artifactRefSchema,
+  hashSchema,
+  idSchema,
+  experimentInputSchema,
+  gradeInputSchema,
+  runResultSchema,
+  type Page,
+  type PageQuery,
+  type Pack,
+  type PackManifest,
+  type Grade,
+  type RunResult,
+} from './contracts.js';
+import { assertSafeData, canonicalJson, validatePack, sha256 } from './pack-codec.js';
+
+export type PackRow = {
+  packId: string;
+  inputHash: string;
+  keyHash: string;
+  manifest: PackManifest;
+  provenance: string;
+  origin: 'local';
+  artifactRef: string;
+  createdAt: string;
+};
+export type ExperimentRow = {
+  id: string;
+  packId: string;
+  inputHash: string;
+  keyHash: string;
+  cohort: Record<string, unknown>;
+  cohortHash: string;
+  policy: z.infer<typeof experimentInputSchema>['policy'];
+  status: 'open' | 'completed' | 'cancelled';
+  createdAt: string;
+  endedAt: string | null;
+};
+export type RunRow = {
+  id: string;
+  experimentId: string;
+  slotId: string;
+  phase: string;
+  runIndex: number;
+  packId: string;
+  inputHash: string;
+  keyHash: string;
+  cohortHash: string;
+  snapshot: ExperimentRow['policy']['cells'][number]['snapshot'];
+  outcome: RunResult['outcome'] | null;
+  result: RunResult | null;
+  createdAt: string;
+  endedAt: string | null;
+};
+export type GradeRow = {
+  runId: string;
+  graderVersion: string;
+  keyHash: string;
+  replayIdentity: string;
+  status: Grade['status'];
+  score: number | null;
+  breakdown: Grade;
+  applyBuild: string | null;
+  graderBuild: string;
+  supersededGraderVersion: string | null;
+  supersededKeyHash: string | null;
+  supersededReplayIdentity: string | null;
+  artifactRef: string | null;
+  createdAt: string;
+};
+const uuid = (id: string) => z.uuid().parse(id);
+const json = (value: unknown) => {
+  assertSafeData(value);
+  return canonicalJson(value);
+};
+
+// Cursors contain only the last unique key, bound to an endpoint/filter. No SQL or paths.
+export function parsePageQuery(
+  value: unknown,
+  scope: string,
+): PageQuery & { after: string[] | null } {
+  const q = z
+    .strictObject({
+      limit: z.number().int().min(1).max(100),
+      cursor: z.string().min(1).max(2048).optional(),
+    })
+    .parse(value);
+  if (!q.cursor) return { ...q, after: null };
+  const decoded = Buffer.from(q.cursor, 'base64url');
+  if (decoded.toString('base64url') !== q.cursor) throw new Error('Invalid cursor');
+  const cursor = z
+    .strictObject({
+      v: z.literal(1),
+      scope: z.literal(scope),
+      keys: z.array(z.string().max(256)).min(1).max(4),
+    })
+    .parse(JSON.parse(decoded.toString('utf8')));
+  if (scope === 'packs' || scope.startsWith('grades:')) {
+    if (cursor.keys.length !== 3) throw new Error('Invalid cursor keys');
+    idSchema.parse(cursor.keys[0]);
+    hashSchema.parse(cursor.keys[1]);
+    hashSchema.parse(cursor.keys[2]);
+  } else if (scope.startsWith('runs:')) {
+    if (cursor.keys.length !== 1) throw new Error('Invalid cursor keys');
+    uuid(cursor.keys[0]!);
+  } else throw new Error('Invalid cursor scope');
+  return { ...q, after: cursor.keys };
+}
+function page<T>(rows: T[], query: PageQuery, scope: string, key: (row: T) => string[]): Page<T> {
+  const items = rows.slice(0, query.limit);
+  const last = items.at(-1);
+  return {
+    items,
+    nextCursor:
+      rows.length > query.limit && last
+        ? Buffer.from(canonicalJson({ v: 1, scope, keys: key(last) })).toString('base64url')
+        : null,
+  };
+}
+function mapped<T>(rows: Record<string, unknown>[]): T[] {
+  return rows.map((row) =>
+    Object.fromEntries(
+      Object.entries(row).map(([key, val]) => [
+        key.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase()),
+        val instanceof Date ? val.toISOString() : val,
+      ]),
+    ),
+  ) as T[];
+}
+const packColumns =
+  'pack_id, input_hash, key_hash, manifest, provenance, origin, artifact_ref, created_at';
+const gradeColumns =
+  'run_id, grader_version, key_hash, replay_identity, status, score, breakdown, apply_build, grader_build, superseded_grader_version, superseded_key_hash, superseded_replay_identity, artifact_ref, created_at';
+
+/** Server-only writer contract. Callers must check module active/ready before starting work.
+ * Artifacts must already have been published under the supplied opaque reference. */
+export class BenchmarkStore {
+  constructor(private readonly sql: postgres.Sql) {}
+  async insertPack(pack: Pack, artifactRef: string): Promise<void> {
+    const valid = validatePack(pack);
+    const m = valid.manifest;
+    artifactRefSchema.parse(artifactRef);
+    await this
+      .sql`INSERT INTO benchmark_packs (pack_id, input_hash, key_hash, schema_version, manifest, provenance, artifact_ref)
+      VALUES (${m.packId}, ${m.inputHash}, ${m.keyHash}, ${m.schemaVersion}, ${this.sql.json(JSON.parse(json(m)))}::jsonb, ${m.provenance}, ${artifactRef})`;
+  }
+  async createExperiment(value: unknown): Promise<ExperimentRow> {
+    assertSafeData(value);
+    const input = experimentInputSchema.parse(value);
+    const cohort = json(input.cohort);
+    const rows = await this
+      .sql`INSERT INTO benchmark_experiments (id, pack_id, input_hash, key_hash, cohort, cohort_hash, policy)
+      VALUES (${randomUUID()}, ${input.packId}, ${input.inputHash}, ${input.keyHash}, ${this.sql.json(JSON.parse(cohort))}::jsonb, ${sha256(cohort)}, ${this.sql.json(JSON.parse(json(input.policy)))}::jsonb) RETURNING *`;
+    return mapped<ExperimentRow>(rows)[0]!;
+  }
+  async reserveRun(experimentId: string, slotId: string): Promise<RunRow> {
+    uuid(experimentId);
+    z.string().min(1).max(128).parse(slotId);
+    return this.sql.begin(async (tx) => {
+      const exp = mapped<ExperimentRow>(
+        await tx`SELECT * FROM benchmark_experiments WHERE id = ${experimentId} FOR UPDATE`,
+      )[0];
+      if (!exp || exp.status !== 'open') throw new Error('Experiment is not open');
+      const slot = exp.policy.slots.find((s) => s.id === slotId);
+      const cell = exp.policy.cells.find((c) => c.id === slot?.cellId);
+      if (!slot || !cell) throw new Error('Undeclared benchmark run slot');
+      const rows =
+        await tx`INSERT INTO benchmark_runs (id, experiment_id, slot_id, phase, run_index, pack_id, input_hash, key_hash, cohort_hash, snapshot)
+        VALUES (${randomUUID()}, ${exp.id}, ${slot.id}, ${slot.phase}, ${slot.runIndex}, ${exp.packId}, ${exp.inputHash}, ${exp.keyHash}, ${exp.cohortHash}, ${this.sql.json(JSON.parse(json(cell.snapshot)))}::jsonb) RETURNING *`;
+      return mapped<RunRow>(rows)[0]!;
+    }) as Promise<RunRow>;
+  }
+  async finalizeRun(id: string, value: unknown): Promise<RunRow> {
+    uuid(id);
+    assertSafeData(value);
+    const result = runResultSchema.parse(value);
+    const rows = await this
+      .sql`UPDATE benchmark_runs SET outcome = ${result.outcome}, result = ${this.sql.json(JSON.parse(json(result)))}::jsonb, ended_at = ${result.endedAt}
+      WHERE id = ${id} AND outcome IS NULL RETURNING *`;
+    if (!rows.length) throw new Error('Run missing or already finalized');
+    return mapped<RunRow>(rows)[0]!;
+  }
+  async appendGrade(value: unknown): Promise<void> {
+    assertSafeData(value);
+    const g = gradeInputSchema.parse(value);
+    await this.sql.begin(async (tx) => {
+      const run = mapped<RunRow>(
+        await tx`SELECT * FROM benchmark_runs WHERE id = ${g.runId} FOR SHARE`,
+      )[0];
+      if (!run || run.outcome === null) throw new Error('Run missing or not finalized');
+      await tx`INSERT INTO benchmark_grades (run_id, grader_version, key_hash, replay_identity, pack_id, input_hash, status, score, breakdown, apply_build, grader_build, superseded_grader_version, superseded_key_hash, superseded_replay_identity, artifact_ref)
+        VALUES (${g.runId}, ${g.graderVersion}, ${g.keyHash}, ${g.replayIdentity}, ${run.packId}, ${run.inputHash}, ${g.grade.status}, ${g.grade.score}, ${this.sql.json(JSON.parse(json(g.grade)))}::jsonb, ${g.applyBuild}, ${g.graderBuild}, ${g.supersedes?.graderVersion ?? null}, ${g.supersedes?.keyHash ?? null}, ${g.supersedes?.replayIdentity ?? null}, ${g.artifactRef})`;
+    });
+  }
+  async finishExperiment(id: string, status: 'completed' | 'cancelled'): Promise<void> {
+    uuid(id);
+    z.enum(['completed', 'cancelled']).parse(status);
+    await this.sql.begin(async (tx) => {
+      const exp = mapped<ExperimentRow>(
+        await tx`SELECT * FROM benchmark_experiments WHERE id = ${id} FOR UPDATE`,
+      )[0];
+      if (!exp || exp.status !== 'open') throw new Error('Experiment is not open');
+      if (status === 'completed') {
+        const [count] =
+          await tx`SELECT count(*)::int AS n FROM benchmark_runs WHERE experiment_id = ${id} AND outcome IS NOT NULL`;
+        if (count?.n !== exp.policy.slots.length)
+          throw new Error('Experiment has unfinished slots');
+      }
+      await tx`UPDATE benchmark_experiments SET status = ${status}, ended_at = clock_timestamp() WHERE id = ${id}`;
+    });
+  }
+  async getExperiment(id: string): Promise<ExperimentRow | null> {
+    uuid(id);
+    return (
+      mapped<ExperimentRow>(
+        await this.sql`SELECT * FROM benchmark_experiments WHERE id = ${id}`,
+      )[0] ?? null
+    );
+  }
+  async getRun(id: string): Promise<RunRow | null> {
+    uuid(id);
+    return mapped<RunRow>(await this.sql`SELECT * FROM benchmark_runs WHERE id = ${id}`)[0] ?? null;
+  }
+  async listPacks(query: PageQuery): Promise<Page<PackRow>> {
+    const q = parsePageQuery(query, 'packs');
+    const keys = q.after;
+    if (keys && (keys.length !== 3 || keys.some((k) => !/^[a-zA-Z0-9_.:@-]+$/.test(k))))
+      throw new Error('Invalid cursor keys');
+    const rows = keys
+      ? await this
+          .sql`SELECT ${this.sql.unsafe(packColumns)} FROM benchmark_packs WHERE (pack_id,input_hash,key_hash) > (${keys[0]!},${keys[1]!},${keys[2]!}) ORDER BY pack_id,input_hash,key_hash LIMIT ${q.limit + 1}`
+      : await this
+          .sql`SELECT ${this.sql.unsafe(packColumns)} FROM benchmark_packs ORDER BY pack_id,input_hash,key_hash LIMIT ${q.limit + 1}`;
+    return page(mapped<PackRow>(rows), q, 'packs', (r) => [r.packId, r.inputHash, r.keyHash]);
+  }
+  async listRuns(experimentId: string, query: PageQuery): Promise<Page<RunRow>> {
+    uuid(experimentId);
+    const scope = `runs:${experimentId}`;
+    const q = parsePageQuery(query, scope);
+    if (q.after && q.after.length !== 1) throw new Error('Invalid cursor keys');
+    const after = q.after ? uuid(q.after[0]!) : null;
+    const rows = after
+      ? await this
+          .sql`SELECT * FROM benchmark_runs WHERE experiment_id = ${experimentId} AND id > ${after} ORDER BY id LIMIT ${q.limit + 1}`
+      : await this
+          .sql`SELECT * FROM benchmark_runs WHERE experiment_id = ${experimentId} ORDER BY id LIMIT ${q.limit + 1}`;
+    return page(mapped<RunRow>(rows), q, scope, (r) => [r.id]);
+  }
+  async listGrades(runId: string, query: PageQuery): Promise<Page<GradeRow>> {
+    uuid(runId);
+    const scope = `grades:${runId}`;
+    const q = parsePageQuery(query, scope);
+    const keys = q.after;
+    if (keys && keys.length !== 3) throw new Error('Invalid cursor keys');
+    const rows = keys
+      ? await this
+          .sql`SELECT ${this.sql.unsafe(gradeColumns)} FROM benchmark_grades WHERE run_id = ${runId} AND (grader_version,key_hash,replay_identity) > (${keys[0]!},${keys[1]!},${keys[2]!}) ORDER BY grader_version,key_hash,replay_identity LIMIT ${q.limit + 1}`
+      : await this
+          .sql`SELECT ${this.sql.unsafe(gradeColumns)} FROM benchmark_grades WHERE run_id = ${runId} ORDER BY grader_version,key_hash,replay_identity LIMIT ${q.limit + 1}`;
+    return page(mapped<GradeRow>(rows), q, scope, (r) => [
+      r.graderVersion,
+      r.keyHash,
+      r.replayIdentity,
+    ]);
+  }
+}
