@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { UNTRUSTED_OPEN, UNTRUSTED_CLOSE } from '@haive/shared/step/prompts';
 import {
   assertJudgeEligible as assertEligible,
@@ -366,6 +366,50 @@ describe('reviewed family policy', () => {
 });
 
 describe('deterministic blind prompt', () => {
+  it('R1 bounds copied text for label-dense evidence at the request cap', () => {
+    const items = Array.from({ length: 32 }, (_, i) => item(`dense-${i}`, 'x'));
+    const value = input(items);
+    const request = () => ({
+      context: value.context,
+      items: items.map(({ fact, grounding, excerpt }, i) => ({
+        criterionId: `q${String(i + 1).padStart(4, '0')}`,
+        fact,
+        grounding,
+        excerpt,
+      })),
+    });
+    let remaining = JUDGE_LIMITS.maxRequestBytes - Buffer.byteLength(canonicalJson(request()));
+    for (const candidate of items) {
+      const room = Math.min(remaining, JUDGE_LIMITS.maxExcerptChars - candidate.excerpt.length);
+      // Every label has a letter immediately before it, so the scan must finish.
+      candidate.excerpt += 'xclaude'.repeat(Math.floor(room / 7)) + 'x'.repeat(room % 7);
+      remaining -= room;
+    }
+    expect(remaining).toBe(0);
+    expect(Buffer.byteLength(canonicalJson(request()))).toBe(JUDGE_LIMITS.maxRequestBytes);
+    // Count copied UTF-16 units, not elapsed time. Stop the old quadratic scan
+    // after a few occurrences rather than letting it stall at the production cap.
+    const slice = String.prototype.slice;
+    const budget = 8 * JUDGE_LIMITS.maxRequestBytes;
+    let copied = 0;
+    const spy = vi.spyOn(String.prototype, 'slice').mockImplementation(function (
+      this: string,
+      start,
+      end,
+    ) {
+      const result = slice.call(this, start, end);
+      copied += result.length;
+      if (copied > budget) throw new Error('Identity scan copy-work budget exceeded');
+      return result;
+    });
+    try {
+      const built = buildJudgePrompt(value);
+      expect(Buffer.byteLength(canonicalJson(built.request))).toBe(JUDGE_LIMITS.maxRequestBytes);
+      expect(copied).toBeLessThanOrEqual(budget);
+    } finally {
+      spy.mockRestore();
+    }
+  });
   it('projects only neutral fields and opaque IDs, keeping originals outside delivery', () => {
     const built = build();
     // Polarity is withheld; the combiner applies it after the same entailment task.

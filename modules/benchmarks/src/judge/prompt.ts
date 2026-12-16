@@ -63,6 +63,14 @@ function derivedIdentityLabels(input: JudgePromptInput): string[] {
   if (!labels.length) throw new Error('Empty derived identity labels');
   return [...new Set(labels.map((label) => label.toLowerCase()))];
 }
+function pointAt(text: string, index: number): string {
+  const point = text.codePointAt(index);
+  return point === undefined ? '' : String.fromCodePoint(point);
+}
+function pointBefore(text: string, index: number): string {
+  const unit = text.charCodeAt(index - 1);
+  return pointAt(text, index - (unit >= 0xdc00 && unit <= 0xdfff ? 2 : 1));
+}
 /** A whole identity token, not a component of a repository path or identifier.
  * Dots/slashes and hyphens bind path/model tokens, so CLAUDE.md and .claude/ stay data.
  */
@@ -70,13 +78,16 @@ function containsIdentity(text: string, label: string): boolean {
   const tokenChar = /[\p{L}\p{N}_./\\-]/u;
   let start = text.indexOf(label);
   while (start !== -1) {
-    const before = [...text.slice(0, start)].at(-1);
-    const after = [...text.slice(start + label.length)][0];
+    // Each match reads only its neighbours, including supplementary code points.
+    // Searching forward is linear per bounded label; no prefix/suffix is copied.
+    const before = pointBefore(text, start);
+    const end = start + label.length;
+    const after = pointAt(text, end);
     // Sentence-ending punctuation is a boundary; a dot followed by a path token is not.
     const ends =
       !after ||
       !tokenChar.test(after) ||
-      (after === '.' && !tokenChar.test([...text.slice(start + label.length + 1)][0] ?? ''));
+      (after === '.' && !tokenChar.test(pointAt(text, end + 1)));
     if ((!before || !tokenChar.test(before)) && ends) return true;
     start = text.indexOf(label, start + 1);
   }
