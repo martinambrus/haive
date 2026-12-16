@@ -159,6 +159,25 @@ describe('staged scan resource and data boundaries', () => {
     expect(data.hits).toEqual([]);
   });
 
+  it('does not charge forced-text deletions to the file or patch-byte limits', async () => {
+    const value = secret();
+    const patch = `@@ -0,0 +1 @@\n+password = "${value}"\n`;
+    const run = vi.fn<typeof gitRun>(async (_cwd, args) => {
+      if (args.includes('--numstat'))
+        return ok('-\t-\ta_deleted.txt\0-\t-\tb_deleted.txt\0' + '1\t0\tz.txt\0');
+      if (args.at(-1)?.endsWith('deleted.txt')) return ok('@@ -1,2 +0,0 @@\n-safe\n-safe\n');
+      return ok(patch);
+    });
+    const data = await scanStagedCredentials('/task', {
+      run,
+      limits: { maxFiles: 1, totalBytes: patch.length, perFileBytes: patch.length },
+    });
+    expect(data.hits).toEqual([{ file: 'z.txt', line: 1, kind: 'credential assignment' }]);
+    expect(data.incomplete).toEqual([]);
+    expect(data.files).toBe(1);
+    expect(JSON.stringify(data)).not.toContain(value);
+  });
+
   it('lets both index listings exceed an injected change-listing limit', async () => {
     const budgets: number[] = [];
     const run = vi.fn<typeof gitRun>(async (_cwd, args, _env, io) => {
@@ -348,17 +367,21 @@ describe('staged preview Git semantics', () => {
     await rm(repo, { recursive: true, force: true });
   });
 
-  it('still finds a text secret after twenty 600 KiB binaries', async () => {
+  it('still finds a text secret after binaries larger than the injected text budget', async () => {
     const value = secret();
     const base = await git(['rev-parse', 'HEAD']);
     const files = Array.from({ length: 20 }, (_, i) => `a_binary_${i}.bin`);
-    const payload = randomBytes(600 * 1024);
+    const payload = randomBytes(6 * 1024);
     payload[0] = 0;
     for (const file of files) await writeFileNoFollow(repo, file, payload);
     await writeFileNoFollow(repo, 'z_secret.ts', `password = "${value}"\n`);
     try {
       await git(['add', '-A']);
-      const scan = await scanStagedCredentials(repo, { base });
+      // 20 probes of 6 KiB each would overrun a 16 KiB text budget if they were charged.
+      const scan = await scanStagedCredentials(repo, {
+        base,
+        limits: { perFileBytes: 4 * 1024, totalBytes: 16 * 1024 },
+      });
       expect(scan.hits).toEqual([{ file: 'z_secret.ts', line: 1, kind: 'credential assignment' }]);
       expect(scan.incomplete).toEqual(['binary']);
       expect(scan.files).toBe(1);

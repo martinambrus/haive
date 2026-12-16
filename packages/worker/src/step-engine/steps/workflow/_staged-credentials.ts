@@ -64,6 +64,12 @@ const diffArgs = [
 ];
 const decode = (text: string): string =>
   new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(text, 'latin1'));
+// True when any hunk header of a unified patch declares at least one new-side line.
+const addsLines = (patch: string): boolean =>
+  patch.split('\n').some((source) => {
+    const hunk = /^@@ -\d+(?:,\d+)? \+\d+(?:,(\d+))? @@/.exec(source);
+    return hunk !== null && Number(hunk[1] ?? 1) > 0;
+  });
 
 function checkCancelled(signal?: AbortSignal): void {
   if (!signal?.aborted) return;
@@ -171,6 +177,8 @@ export async function scanStagedCredentials(
           reason('binary');
           continue;
         }
+        // A forced-text deletion under -diff/binary attributes adds no lines: clean, and free.
+        if (binaryStat && patch.code === 0 && !addsLines(patch.stdout)) continue;
         if (candidates >= limits.maxFiles) {
           reason('file limit');
           break;
