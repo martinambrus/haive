@@ -42,7 +42,8 @@ A null stamp means reserved but never sent; a stamp without a result requires co
 recovery. Store lifecycle refusals carry a stable `BenchmarkStoreError.code`. Callers must check
 module active/ready before starting work. They must publish bounded artifacts before
 inserting opaque `artifact:` references; S1 does not publish artifacts or resolve paths.
-Secret-looking data is refused before SQL writes. JSONB uses postgres's explicit JSON
+Secret-looking data is refused before SQL writes. A result refused by the secret scan
+leaves its run unfinalized; the runner must finalize with an exclusion code. JSONB uses postgres's explicit JSON
 parameter wrapper; passing a canonical JSON string to a JSONB parameter double-encodes it.
 
 ## Read API
