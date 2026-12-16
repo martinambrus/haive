@@ -96,6 +96,7 @@ const savedRows: Record<string, unknown[]> = {};
 let savedFailure = 0;
 let savedDefault: string | null = null;
 const GETS: Record<string, unknown> = {
+  '/user-settings/task-budget': { tokenLimit: 500, costLimitUsd: '2.5000' },
   '/repos': {
     repositories: [
       repo('repo-a', 'Alpha'),
@@ -136,6 +137,8 @@ const PARENTS: Record<string, unknown[]> = {
 const held = new Map<string, (code: number, body: unknown) => void>();
 const sent: string[] = [];
 const posted: Record<string, unknown>[] = [];
+let budgetDefaultsFailure = false;
+let holdBudgetDefaults = false;
 let integrationCreateFailure = false;
 let holdIntegrationPreview = false;
 let integrationPreview: Record<string, unknown> = {
@@ -169,6 +172,7 @@ async function fakeFetch(input: unknown, init?: { method?: string; body?: string
   const key = `${call}${url.search}`;
   sent.push(key);
   if (
+    (holdBudgetDefaults && path === '/user-settings/task-budget') ||
     (holdIntegrationPreview && path === '/tasks/integration-preview') ||
     HELD.test(call) ||
     (holdLastCli && path === '/tasks/last-cli') ||
@@ -179,6 +183,8 @@ async function fakeFetch(input: unknown, init?: { method?: string; body?: string
       held.set(key, (code, body) => resolve(reply(code, body)));
     });
   }
+  if (budgetDefaultsFailure && path === '/user-settings/task-budget')
+    return reply(500, { error: 'Defaults unavailable' });
   if (path === '/tasks/integration-preview') return reply(200, integrationPreview);
   if (path === '/tasks/last-cli') return reply(200, last);
   if (call === 'GET /tasks') {
@@ -235,6 +241,8 @@ beforeEach(() => {
   savedDefault = null;
   sent.length = 0;
   posted.length = 0;
+  budgetDefaultsFailure = false;
+  holdBudgetDefaults = false;
   integrationCreateFailure = false;
   holdIntegrationPreview = false;
   integrationPreview = { admitted: true, scope: 'static', categories: [], issues: [] };
@@ -1571,4 +1579,163 @@ it('invalidates a Workflow preview when a failed reset changes the actual create
   expect(isDisabled(submit(view))).toBe(false);
   expect(page(view)).toContain('Reset diagnosis retained');
   Reflect.deleteProperty(globalThis, 'window');
+});
+
+describe('new task budget overrides', () => {
+  it.each(['-', '1e'])(
+    'keeps unparsable token input %s available for inline validation',
+    async (value) => {
+      const view = await mount();
+      chooseType(view, 'repoless');
+      fire.type(controls(view.tree(), /^title$/)[0]!, 'Invalid budget task');
+      await view.flush();
+      const input = controls(view.tree(), /^token limit$/)[0]!;
+      expect(input.props.type).toBe('text');
+      expect(input.props.inputMode).toBe('numeric');
+      fire.type(input, value);
+      view.draw();
+      await submitForm(view);
+      expect(page(view)).toContain('Use a positive whole token limit');
+      expect(posted).toHaveLength(0);
+    },
+  );
+  it('prefills defaults and sends both dimensions in the create body', async () => {
+    const view = await mount();
+    chooseType(view, 'repoless');
+    await view.flush();
+    expect(valueOf(controls(view.tree(), /^token limit$/)[0]!)).toBe('500');
+    expect(valueOf(controls(view.tree(), /^cost limit \(USD\)$/i)[0]!)).toBe('2.5000');
+    fire.type(controls(view.tree(), /^title$/)[0]!, 'Budget task');
+    fire.type(controls(view.tree(), /^token limit$/)[0]!, '750');
+    view.draw();
+    fire.type(controls(view.tree(), /^cost limit \(USD\)$/i)[0]!, '');
+    view.draw();
+    await submitForm(view);
+    expect(posted[0]).toMatchObject({ budget: { tokenLimit: 750, costLimitUsd: null } });
+  });
+});
+
+describe('budget defaults are optional for task creation', () => {
+  async function ready() {
+    const view = await mount();
+    chooseType(view, 'repoless');
+    fire.type(controls(view.tree(), /^title$/)[0]!, 'Current defaults task');
+    await view.flush();
+    return view;
+  }
+  it('keeps empty fields and creates with a non-blocking note if defaults fail', async () => {
+    budgetDefaultsFailure = true;
+    const view = await ready();
+    expect(page(view)).toContain('Budget defaults could not be loaded');
+    expect(valueOf(controls(view.tree(), /^token limit$/)[0]!)).toBe('');
+    expect(valueOf(controls(view.tree(), /^cost limit \(USD\)$/i)[0]!)).toBe('');
+    expect(isDisabled(submit(view))).toBe(false);
+    await submitForm(view);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).not.toHaveProperty('budget');
+  });
+  it('creates while the defaults request is still pending', async () => {
+    holdBudgetDefaults = true;
+    const view = await ready();
+    expect(isDisabled(submit(view))).toBe(false);
+    await submitForm(view);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).not.toHaveProperty('budget');
+  });
+  it.each([false, true])(
+    'omits unchanged prefilled limits (edited then restored=%s)',
+    async (restore) => {
+      const view = await ready();
+      if (restore) {
+        fire.type(controls(view.tree(), /^token limit$/)[0]!, '750');
+        view.draw();
+        fire.type(controls(view.tree(), /^token limit$/)[0]!, '500');
+        view.draw();
+      }
+      await submitForm(view);
+      expect(posted).toHaveLength(1);
+      expect(posted[0]).not.toHaveProperty('budget');
+    },
+  );
+  it('keeps an explicit edit when the defaults arrive later', async () => {
+    holdBudgetDefaults = true;
+    const view = await ready();
+    fire.type(controls(view.tree(), /^token limit$/)[0]!, '750');
+    view.draw();
+    await release(view, 'GET /user-settings/task-budget', 200, {
+      tokenLimit: 500,
+      costLimitUsd: '2.5000',
+    });
+    expect(valueOf(controls(view.tree(), /^token limit$/)[0]!)).toBe('750');
+    expect(valueOf(controls(view.tree(), /^cost limit \(USD\)$/i)[0]!)).toBe('2.5000');
+    await submitForm(view);
+    expect(posted[0]).toMatchObject({ budget: { tokenLimit: 750, costLimitUsd: '2.5000' } });
+  });
+  it('fills untouched tokens while preserving a cost edit made before defaults', async () => {
+    holdBudgetDefaults = true;
+    const view = await ready();
+    fire.type(controls(view.tree(), /^cost limit \(USD\)$/i)[0]!, '3.2500');
+    view.draw();
+    await release(view, 'GET /user-settings/task-budget', 200, {
+      tokenLimit: 500,
+      costLimitUsd: '2.5000',
+    });
+    expect(valueOf(controls(view.tree(), /^token limit$/)[0]!)).toBe('500');
+    expect(valueOf(controls(view.tree(), /^cost limit \(USD\)$/i)[0]!)).toBe('3.2500');
+    await submitForm(view);
+    expect(posted[0]).toMatchObject({ budget: { tokenLimit: 500, costLimitUsd: '3.2500' } });
+  });
+  it.each(['', '500'])(
+    'records the late prefill while retaining a token edit to %j',
+    async (value) => {
+      holdBudgetDefaults = true;
+      const view = await ready();
+      fire.type(controls(view.tree(), /^token limit$/)[0]!, '750');
+      view.draw();
+      fire.type(controls(view.tree(), /^token limit$/)[0]!, value);
+      view.draw();
+      await release(view, 'GET /user-settings/task-budget', 200, {
+        tokenLimit: 500,
+        costLimitUsd: '2.5000',
+      });
+      expect(valueOf(controls(view.tree(), /^token limit$/)[0]!)).toBe(value);
+      expect(valueOf(controls(view.tree(), /^cost limit \(USD\)$/i)[0]!)).toBe('2.5000');
+      await submitForm(view);
+      if (value === '')
+        expect(posted[0]).toMatchObject({ budget: { tokenLimit: null, costLimitUsd: '2.5000' } });
+      else expect(posted[0]).not.toHaveProperty('budget');
+    },
+  );
+  describe.each(['failed', 'pending'] as const)('when defaults are %s', (state) => {
+    async function withoutDefaults() {
+      budgetDefaultsFailure = state === 'failed';
+      holdBudgetDefaults = state === 'pending';
+      return ready();
+    }
+    it.each([
+      [/^token limit$/, '750'],
+      [/^cost limit \(USD\)$/i, '3.2500'],
+    ] as const)('never clears an untouched dimension after editing %s', async (label, value) => {
+      const view = await withoutDefaults();
+      fire.type(controls(view.tree(), label)[0]!, value);
+      view.draw();
+      await submitForm(view);
+      expect(posted).toHaveLength(0);
+      expect(page(view)).toContain('Set or clear both budget fields');
+    });
+    it.each(['3.2500', ''])(
+      'allows both dimensions explicitly set or cleared (cost=%j)',
+      async (cost) => {
+        const view = await withoutDefaults();
+        fire.type(controls(view.tree(), /^token limit$/)[0]!, '750');
+        view.draw();
+        fire.type(controls(view.tree(), /^cost limit \(USD\)$/i)[0]!, cost);
+        view.draw();
+        await submitForm(view);
+        expect(posted[0]).toMatchObject({
+          budget: { tokenLimit: 750, costLimitUsd: cost || null },
+        });
+      },
+    );
+  });
 });

@@ -27,6 +27,13 @@ import { taskProposal } from '@/components/plan/plan-chat-turn';
 import { attachmentUnavailableNote } from '@/lib/attachment-availability';
 import { stepCliProviderIds } from '@/lib/step-cli-providers';
 import { TaskIntegrationPicker } from '@/components/task-integration-picker';
+import {
+  TaskBudgetFields,
+  budgetDraft,
+  parseBudgetDraft,
+  type BudgetDraft,
+} from '@/components/task-budget';
+import type { TaskBudgetLimits } from '@/lib/api-client';
 import { HoursMinutesInput } from '@/components/hours-minutes-input';
 import { UploadFailureList } from '@/components/attachments/upload-failure-list';
 import { InlineMarkdown } from '@/components/markdown/inline-markdown';
@@ -247,6 +254,11 @@ export default function NewTaskPage() {
 
   // The draft wins over `?title=`: it is the richer of the two and only exists
   // when something deliberately handed this form a task to create.
+  const [taskBudget, setTaskBudget] = useState<BudgetDraft>({ tokenLimit: '', costLimitUsd: '' });
+  const budgetPrefill = useRef<BudgetDraft>({ tokenLimit: '', costLimitUsd: '' });
+  const budgetEdited = useRef({ tokenLimit: false, costLimitUsd: false });
+  const budgetDefaultsLoaded = useRef(false);
+  const [budgetLoadError, setBudgetLoadError] = useState(false);
   const [title, setTitle] = useState(searchParams.get('title') ?? '');
   const [description, setDescription] = useState('');
   /** Whether the person has edited these themselves. The plan fill below writes
@@ -389,6 +401,23 @@ export default function NewTaskPage() {
       }
     }
     void load();
+    void api
+      .get<TaskBudgetLimits>('/user-settings/task-budget')
+      .then((limits) => {
+        if (cancelled) return;
+        const prefill = budgetDraft(limits);
+        budgetPrefill.current = prefill;
+        budgetDefaultsLoaded.current = true;
+        setTaskBudget((current) => ({
+          tokenLimit: budgetEdited.current.tokenLimit ? current.tokenLimit : prefill.tokenLimit,
+          costLimitUsd: budgetEdited.current.costLimitUsd
+            ? current.costLimitUsd
+            : prefill.costLimitUsd,
+        }));
+      })
+      .catch(() => {
+        if (!cancelled) setBudgetLoadError(true);
+      });
     void listTaskTypes()
       .then((res) => {
         if (!cancelled) setTaskTypeRows(res.taskTypes);
@@ -810,6 +839,22 @@ export default function NewTaskPage() {
         parentTaskId,
       });
 
+      const budgetChanged = (Object.keys(taskBudget) as (keyof BudgetDraft)[]).some(
+        (field) =>
+          budgetEdited.current[field] &&
+          (!budgetDefaultsLoaded.current || taskBudget[field] !== budgetPrefill.current[field]),
+      );
+      if (budgetChanged) {
+        // Create overrides replace both dimensions; the API does not accept a partial budget.
+        if (
+          !budgetDefaultsLoaded.current &&
+          (!budgetEdited.current.tokenLimit || !budgetEdited.current.costLimitUsd)
+        )
+          throw new Error(
+            'Budget defaults are unavailable. Set or clear both budget fields before creating a task with an override.',
+          );
+        body.budget = parseBudgetDraft(taskBudget);
+      }
       if (integrationChoices.length > 0) body.integrationChoices = integrationChoices;
       const submittingIntegrationKey = integrationKey;
 
@@ -1235,6 +1280,25 @@ export default function NewTaskPage() {
             </div>
           </>
         )}
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Task budget (optional)</CardTitle>
+          </CardHeader>
+          <TaskBudgetFields
+            value={taskBudget}
+            onChange={(value, field) => {
+              budgetEdited.current[field] = true;
+              setTaskBudget(value);
+            }}
+          />
+          {budgetLoadError && (
+            <InlineMarkdown
+              body="Budget defaults could not be loaded. You can still create the task or set limits here."
+              className="mt-2 text-xs text-neutral-400"
+            />
+          )}
+        </Card>
 
         {fields.cliPickers && (
           <>

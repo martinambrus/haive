@@ -62,6 +62,29 @@ export function apiWebSocketUrl(path: string): string {
 
 export type { ApiError };
 
+/** USD is exact decimal text. Null limits disable their dimension. */
+export interface TaskBudgetLimits {
+  tokenLimit: number | null;
+  costLimitUsd: string | null;
+}
+export type TaskBudgetBand = 0 | 50 | 75 | 90 | 100;
+export interface TaskBudget extends TaskBudgetLimits {
+  totalTokens: number | null;
+  realCostUsd: string;
+  notionalCostUsd: string;
+  costUsd: string;
+  tokenBand: TaskBudgetBand | null;
+  costBand: TaskBudgetBand | null;
+  exceeded: boolean;
+  partial: boolean;
+  usageMissing: number;
+  unpriced: number;
+  inFlightCount: number;
+  outputUnknownCount: number;
+  unknownProviderCount: number;
+  parkedAt: string | null;
+}
+
 let refreshing: Promise<boolean> | null = null;
 // Set once this page has confirmed its session is over, so no later 401 asks the api again.
 let sessionEnded = false;
@@ -886,6 +909,8 @@ export interface Task {
    *  derived here for the badge and the ?status=paused filter — same shape as slotWait, which
    *  is suppressed while this is set. */
   pausedAt?: string | null;
+  /** Raw hold marker returned by the listing endpoint. */
+  budgetParkedAt?: string | null;
   /** The pause in force is an administrator's, not the owner's own; absent on an older api. */
   pausedByAdmin?: boolean;
   /** The pause in force is an administrator's and the viewer is not one; absent on an older api. */

@@ -23,6 +23,9 @@ const activeTab = (pathname: string) => {
 };
 
 describe('the settings tabs', () => {
+  it('links and activates Task budget', () => {
+    expect(activeTab('/settings/budget')).toBe('/settings/budget');
+  });
   it.each([
     '/settings/integrations',
     '/settings/integrations/preferred',

@@ -12,6 +12,7 @@
  */
 
 import { isTaskDead } from './step-banners';
+import { isBudgetHeld } from './task-state';
 
 export type TaskTone = 'failed' | 'waiting' | 'running' | 'idle';
 
@@ -20,12 +21,14 @@ export interface TaskToneLike {
   status: string;
   deadAt?: string | null;
   pausedAt?: string | null;
+  budgetParkedAt?: string | null;
+  budget?: { parkedAt: string | null } | null;
   slotWait?: { kind: string } | null;
 }
 
 export function taskTone(task: TaskToneLike): TaskTone {
   if (task.status === 'failed' || isTaskDead(task)) return 'failed';
-  if (task.pausedAt) return 'waiting';
+  if (task.pausedAt || isBudgetHeld(task)) return 'waiting';
   if (task.slotWait) return 'waiting';
   if (task.status === 'waiting_user' || task.status === 'waiting_pr') return 'waiting';
   if (task.status === 'running') return 'running';

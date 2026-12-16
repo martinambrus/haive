@@ -626,7 +626,14 @@ binary attributes, effective secret-path policy and scratch-index cleanup.
    Three PRs: **P2.1a implemented 2026-12-16**, storage, all-task-invocation accounting and owner API
    only; **P2.1b implemented 2026-12-16**, stop-admitting enforcement and recovery integrated
    with step ownership
-   (`worker-restarts.md`); **P2.1c pending**, settings, overrides and 50/75/90% task-page alerts.
+   (`worker-restarts.md`); **P2.1c implemented 2026-12-16**, settings, creation overrides,
+   task meters with actual usage percentages and server-evaluated warning bands, limit editing
+   and budget-hold Resume. Fix round 1 keeps defaults loading non-blocking, preserves atomic
+   default snapshots, uses the task-row hold latch when usage is unavailable, resets stale
+   dialogs and covers invalid inputs and combined manual/budget pauses.
+   Fix round 2 preserves incomplete token input for inline validation and merges
+   late defaults per field without clearing an untouched limit, and floors percentage
+   text so usage below a limit never rounds up to 100%.
    P2.1a supplied storage/accounting; P2.1b parks at 100%, lets admitted calls finish and
    requires a raise/clear plus Resume. Its accounting includes sub-agents, fan-out mining,
    refuters, summaries, superseded attempts and retries. Unknown usage or prices stay partial.

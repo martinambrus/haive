@@ -389,7 +389,7 @@ P2.1b enforces a **stop-admitting budget** at 100% (owner decision, 2026-12-16).
 A recorded token or real-plus-notional USD total at or above either enabled limit
 holds fresh steps and unstarted invocations. Already-admitted calls finish and record
 their usage normally: several calls admitted below the limit can overshoot it together.
-This is not a hard invoice cap. P2.1c adds web controls and alerts.
+This is not a hard invoice cap. P2.1c supplies web controls and alerts.
 
 Migration `0262_task_budgets.sql` adds owner-keyed `user_task_budget_settings`
 and appends nullable `tasks.budget_token_limit`, `budget_cost_limit_usd` and
@@ -484,6 +484,30 @@ use the authenticated user id; task routes require task ownership.
   strings, not formatted display values. If budget loading or evaluation fails,
   the route logs a sanitized warning and returns `budget: null` with HTTP 200;
   the rest of the task detail remains available.
+
+### Web UI
+
+Settings → Task budget edits both per-user defaults; empty fields disable their
+dimension. The new-task form loads defaults independently of repositories; a
+failure leaves empty editable fields and a non-blocking note. It sends both limits
+together as a `budget` override only when a field differs from its prefill; otherwise
+the server snapshots current defaults at creation. Late defaults never overwrite an
+explicit edit; they fill untouched fields and record the full prefill. The create
+schema requires both dimensions, so an override while defaults are unavailable
+requires both fields to be explicitly set or cleared; an untouched form omits
+the override. Task detail shows exact observed tokens/USD and display-only usage
+percentages (bars clamped to 0–100%, text floored to two decimals and uncapped);
+warning tones still use the
+server-evaluated bands. A null budget renders no meter. Live-cost coverage copy uses
+`inFlightCount > 0`; `partial` separately describes unknown usage or prices. The
+shared Escape-dismissible Dialog PATCHes both dimensions in one request and resets
+when figures become unavailable or the task becomes terminal. Dialog and settings
+forms show shared-schema errors inline, including native-invalid token inputs. A live
+task row's `budgetParkedAt` shows the hold and enables Resume even with a null budget,
+respecting locked administrator pauses; Pause is absent while held. A 409
+`task_budget_exceeded` displays its current figures inline. List
+badges and sidebar tones treat the raw `budgetParkedAt` marker as paused on live
+tasks. List filtering still uses the API's existing pause predicates.
 
 ### Enforcement and recovery
 
