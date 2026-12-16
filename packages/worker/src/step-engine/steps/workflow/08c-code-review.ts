@@ -242,7 +242,7 @@ export function parseSecurityReview(
   });
 }
 
-/** Parse one extra review-lens (operational/performance) JSON; null when unparseable. */
+/** Parse one extra review-lens JSON; null when unparseable. */
 export function parseReviewLens(raw: unknown): { verdict: string; findings: PeerFinding[] } | null {
   return parseReviewJson(raw, (candidate) => {
     const parsed = reviewLensSchema.safeParse(candidate);

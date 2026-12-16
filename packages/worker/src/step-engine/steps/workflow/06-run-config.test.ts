@@ -38,6 +38,16 @@ describe('06-run-config path-aware fields', () => {
     expect(fieldIds(d)).toContain('adversarialQaLevel'); // 08c still consumes it — must not vanish
     expect(field(d, 'adversarialQaLevel')?.label).toBe('Code review depth');
   });
+
+  it('names all four enterprise lenses when 08c is the QA-level consumer', () => {
+    const d = detect({ runsBrowserVerify: false, runsAdversarialQa: false });
+    const qa = field(d, 'adversarialQaLevel');
+    expect(qa?.type).toBe('select');
+    if (qa?.type !== 'select') throw new Error('Expected the QA-level select');
+    expect(qa.options.find((option) => option.value === 'enterprise')?.label).toBe(
+      'Enterprise — adds operational, performance, simplicity and test-quality lenses',
+    );
+  });
 });
 
 describe('06-run-config declared verify commands', () => {
