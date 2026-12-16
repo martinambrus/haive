@@ -44,6 +44,23 @@ const UNITS = [
   'triage-b',
   'triage-c',
 ];
+// A judged fact is one assertion: no contrast, reason, alternative or second predicate. Noun lists
+// that name one object (two weekdays, the keys of one block) are the only "and" that may remain.
+const NOUN_LISTS = [/\b(?:Sunday and Tuesday|Wednesday and Sunday)\b/g, /\bkeys [\w, ]+ and \w+/g];
+const BUNDLES: [string, RegExp][] = [
+  [
+    'contrast or reason clause',
+    /\b(?:rather than|instead of|unlike|whereas|but|because|so|which|while|despite)\b/i,
+  ],
+  ['negated tail', /\b(?:and|but) (?:not|no|never)\b/i],
+  ['alternative', /\bor\b/i],
+  ['second predicate', /\band\b/i],
+];
+const bundledClaims = (fact: string): string[] => {
+  const text = NOUN_LISTS.reduce((t, list) => t.replace(list, ' '), fact);
+  return BUNDLES.filter(([, re]) => re.test(text)).map(([name]) => name);
+};
+
 const judge = {
   model: 'test-oracle',
   family: 'synthetic-control',
@@ -134,6 +151,31 @@ describe('Claude-generated pack: grading data and readiness', () => {
         expect(c.structural || c.judged).toBeTruthy();
       }
     }
+  });
+
+  it('keeps every judged fact to one atomic assertion', () => {
+    const bundled: string[] = [];
+    for (const unit of UNITS)
+      for (const c of key.units[unit]!.criteria.filter((x) => x.judged))
+        for (const why of bundledClaims(c.judged!.fact)) bundled.push(`${unit}/${c.id}: ${why}`);
+    expect(bundled).toEqual([]);
+  });
+
+  it('refuses a fact that bundles a contrast, a reason, an alternative or a second claim', () => {
+    for (const fact of [
+      'The rationale identifies lateFee as the live handler, and not RateTable.',
+      'The finding states that lateFee takes today from date() rather than the injected Clock.',
+      'The rationale rejects the clock change because lateFee counts calendar dates in UTC.',
+      'The plan has the code call date() or build a DateTimeImmutable for today.',
+      'The README names composer.json and states that archive deletes loans.',
+      'The change corrects lateFee, instead of RateTable.',
+    ])
+      expect(bundledClaims(fact), fact).not.toEqual([]);
+    for (const fact of [
+      'The README lists Sunday and Tuesday as closed_weekdays in its Facts block.',
+      'The finding states that RenewalService::renew performs its two writes without a shared transaction.',
+    ])
+      expect(bundledClaims(fact), fact).toEqual([]);
   });
 
   own('carries the shared rubric shape and the correction lineage', () => {
