@@ -332,8 +332,8 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
       });
       expect((await judge().getObservation(o.id))!.outcome).toBeNull();
       expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({
-        chargedTokens: 100,
-        chargedUsd: 1,
+        chargedTokens: '100',
+        chargedUsd: '1',
       });
     },
   );
@@ -346,8 +346,8 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
     });
     expect((await judge().getObservation(o.id))!.dispatchedAt).toBeNull();
     expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({
-      chargedTokens: 0,
-      chargedUsd: 0,
+      chargedTokens: '0',
+      chargedUsd: '0',
     });
   });
   it.each(['completed', 'failed', 'timed_out', 'cancelled', 'unknown'] as const)(
@@ -633,7 +633,7 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
           admissionUsage: { tokens: 1, usd: uncertain === 'unknown' ? 0 : null },
         });
       }
-      expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({ chargedUsd: 1 });
+      expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({ chargedUsd: '1' });
       await expect(reserve(e.id, 'b')).rejects.toMatchObject({ code: 'admission_budget_exceeded' });
     }
     const p = policy([judgeSlot('a'), judgeSlot('b')]);
@@ -646,11 +646,27 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
       admissionUsage: { tokens: 20, usd: 0.25 },
     });
     expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({
-      chargedTokens: 20,
-      chargedUsd: 0.25,
+      chargedTokens: '20',
+      chargedUsd: '0.25',
     });
     await reserve(e.id, 'b');
     expect(await judge().getAdmissionLedger(e.id)).toHaveLength(2);
+  });
+  it('reads PostgreSQL money as exact decimal strings, including sub-Number precision', async () => {
+    const e = await create();
+    const o = await reserve(e.id);
+    await judge().markObservationDispatched(o.id);
+    const result = judgeResult();
+    await pg`UPDATE benchmark_judge_observations SET outcome = 'completed',
+      result = ${pg.json(result)}::jsonb || jsonb_build_object('admissionUsage',
+        '{"tokens":20,"usd":0.123456789012345678901}'::jsonb),
+      ended_at = ${result.endedAt} WHERE id = ${o.id}`;
+    expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({
+      reservedTokens: '100',
+      reservedUsd: '1',
+      chargedTokens: '20',
+      chargedUsd: '0.123456789012345678901',
+    });
   });
   it.each(['completed', 'unknown'] as const)(
     'retains measured overage for %s without dropping a paid result',
@@ -665,8 +681,8 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
         admissionUsage: { tokens: 200, usd: 2 },
       });
       expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({
-        chargedTokens: 200,
-        chargedUsd: 2,
+        chargedTokens: '200',
+        chargedUsd: '2',
       });
       await expect(reserve(e.id, 'b')).rejects.toMatchObject({ code: 'admission_budget_exceeded' });
     },

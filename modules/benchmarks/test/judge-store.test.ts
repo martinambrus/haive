@@ -103,6 +103,23 @@ describe('judge storage contracts', () => {
       }).success,
     ).toBe(false);
   });
+  it('returns exact ledger decimals without converting money to Number', async () => {
+    const sql = vi.fn().mockResolvedValue([
+      {
+        reserved_tokens: '100',
+        reserved_usd: '1.000000000000000001',
+        charged_tokens: '20',
+        charged_usd: '0.123456789012345678901',
+      },
+    ]);
+    const ledger = await new stores.JudgeStore(sql as never).getAdmissionLedger(randomUUID());
+    expect(ledger[0]).toMatchObject({
+      reservedTokens: '100',
+      reservedUsd: '1.000000000000000001',
+      chargedTokens: '20',
+      chargedUsd: '0.123456789012345678901',
+    });
+  });
   it('rejects secrets before SQL and invalid ids before pool access', async () => {
     const sql = vi.fn();
     const store = new stores.JudgeStore(sql as never);

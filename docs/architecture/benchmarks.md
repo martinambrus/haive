@@ -411,8 +411,9 @@ judge-slot envelopes. **S1 `limits.maxCalls` remains contestant-only.** For opte
 experiments, both contestant and judge admission also check the shared aggregate
 calls/tokens/USD caps; judge admission checks its subcaps as well. Legacy
 experiments retain S1 behavior and cannot acquire judge slots. Calls are always
-known and capped; null token/USD caps mean unknown ceilings, not zero. A finite
-cap refuses a null matching envelope. Reviewed enforceable bounds/rate envelopes
+known and capped; a null token/USD cap means **no enforced ceiling** in that
+dimension. C6's dry plan must refuse any null ceiling it did not explicitly intend.
+A finite cap refuses a null matching envelope. Reviewed enforceable bounds/rate envelopes
 must be supplied by the future controller; C2 does not establish them.
 
 `benchmark_call_reservations` is an append-only ledger of per-call envelopes. SQL
@@ -428,6 +429,8 @@ KEY SHARE lock; legacy experiments skip admission locks and ledger writes.
 Store finalizers lock the experiment before the source row. Direct SQL finalizers
 must follow that order in one transaction too: an UPDATE row trigger acquires the
 source tuple before its body runs, so it cannot establish that order by itself.
+Ledger reads return PostgreSQL numeric columns as exact decimal strings (including
+token totals), preserving null unknowns; money must not pass through `Number()`.
 
 Optional contestant `result.admissionUsage` and required judge `admissionUsage`
 carry normalized measured total tokens and billable USD. Native usage and distinct

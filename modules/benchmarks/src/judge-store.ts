@@ -41,10 +41,11 @@ export type AdmissionLedgerRow = {
   family: 'contestant' | 'judge';
   runId: string | null;
   observationId: string | null;
-  reservedTokens: number | null;
-  reservedUsd: number | null;
-  chargedTokens: number | null;
-  chargedUsd: number | null;
+  // PostgreSQL numeric values remain exact decimal strings, including token totals.
+  reservedTokens: string | null;
+  reservedUsd: string | null;
+  chargedTokens: string | null;
+  chargedUsd: string | null;
   outcome: string | null;
   createdAt: string;
 };
@@ -183,17 +184,9 @@ export class JudgeStore {
   }
   async getAdmissionLedger(experimentId: string): Promise<AdmissionLedgerRow[]> {
     z.uuid().parse(experimentId);
-    const rows = mapped<AdmissionLedgerRow>(
+    return mapped<AdmissionLedgerRow>(
       await this
         .sql`SELECT * FROM benchmark_admission_ledger WHERE experiment_id = ${experimentId} ORDER BY created_at,id LIMIT ${EXPERIMENT_SLOT_LIMIT * 2}`,
     );
-    // postgres numeric values are strings; preserve SQL decimal comparison and null unknowns.
-    return rows.map((r) => ({
-      ...r,
-      reservedTokens: r.reservedTokens === null ? null : Number(r.reservedTokens),
-      reservedUsd: r.reservedUsd === null ? null : Number(r.reservedUsd),
-      chargedTokens: r.chargedTokens === null ? null : Number(r.chargedTokens),
-      chargedUsd: r.chargedUsd === null ? null : Number(r.chargedUsd),
-    }));
   }
 }

@@ -143,11 +143,12 @@ export const snapshotSchema = z.strictObject({
   imageIdentity: z.string().max(256).nullable(),
 });
 export const EXPERIMENT_SLOT_LIMIT = 4096;
-/** Null is unmeasured/unknown. A finite cap requires a known reservation envelope. */
+/** Null usage/envelopes are unknown. A finite cap requires a known reservation envelope. */
 export const admissionUsageSchema = z.strictObject({
   tokens: z.number().int().nonnegative().safe().nullable(),
   usd: z.number().finite().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
 });
+/** Null token/USD caps impose no ceiling; C6 must require intentional unboundedness. */
 export const admissionCapsSchema = admissionUsageSchema.extend({
   calls: z.number().int().nonnegative().safe(),
 });
