@@ -1449,14 +1449,29 @@ taskRoutes.get('/:id', async (c) => {
 
 taskRoutes.patch('/:id/budget', async (c) => {
   const patch = taskBudgetPatchSchema.parse(await c.req.json());
-  const rows = await getDb()
+  const db = getDb();
+  const where = and(
+    eq(schema.tasks.id, c.req.param('id')),
+    eq(schema.tasks.userId, c.get('userId')),
+  );
+  const current = await db.query.tasks.findFirst({
+    where,
+    columns: { budgetTokenLimit: true, budgetCostLimitUsd: true },
+  });
+  if (!current) throw new HttpError(404, 'Task not found');
+  // A literal set (no spreads) so the revive-write ratchet can see that no status is written; an
+  // omitted dimension keeps its current value. Two concurrent edits by the owner may race (last
+  // write wins per row), which a single-owner settings edit tolerates.
+  const rows = await db
     .update(schema.tasks)
     .set({
-      ...(patch.tokenLimit === undefined ? {} : { budgetTokenLimit: patch.tokenLimit }),
-      ...(patch.costLimitUsd === undefined ? {} : { budgetCostLimitUsd: patch.costLimitUsd }),
+      budgetTokenLimit:
+        patch.tokenLimit === undefined ? current.budgetTokenLimit : patch.tokenLimit,
+      budgetCostLimitUsd:
+        patch.costLimitUsd === undefined ? current.budgetCostLimitUsd : patch.costLimitUsd,
       updatedAt: new Date(),
     })
-    .where(and(eq(schema.tasks.id, c.req.param('id')), eq(schema.tasks.userId, c.get('userId'))))
+    .where(where)
     .returning({
       tokenLimit: schema.tasks.budgetTokenLimit,
       costLimitUsd: schema.tasks.budgetCostLimitUsd,
