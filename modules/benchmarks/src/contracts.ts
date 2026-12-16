@@ -143,6 +143,34 @@ export const snapshotSchema = z.strictObject({
   imageIdentity: z.string().max(256).nullable(),
 });
 export const EXPERIMENT_SLOT_LIMIT = 4096;
+/** Null is unmeasured/unknown. A finite cap requires a known reservation envelope. */
+export const admissionUsageSchema = z.strictObject({
+  tokens: z.number().int().nonnegative().safe().nullable(),
+  usd: z.number().finite().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
+});
+export const admissionCapsSchema = admissionUsageSchema.extend({
+  calls: z.number().int().nonnegative().safe(),
+});
+export const judgeSlotSchema = z
+  .strictObject({
+    id: idSchema,
+    kind: z.enum(['calibration', 'candidate']),
+    unitId: idSchema,
+    targetSlotId: idSchema.nullable(),
+    controlId: idSchema.nullable(),
+    repeatIndex: z.union([z.literal(0), z.literal(1)]),
+    order: z.enum(['seeded', 'reversed']),
+    judgePolicyHash: hashSchema,
+    calibrationIdentity: hashSchema,
+    envelope: admissionUsageSchema,
+  })
+  .refine(
+    (s) =>
+      s.kind === 'candidate'
+        ? s.targetSlotId !== null && s.controlId === null
+        : s.targetSlotId === null && s.controlId !== null,
+    'Judge slot kind/binding mismatch',
+  );
 export function createExperimentPolicySchema(maxSlots = EXPERIMENT_SLOT_LIMIT) {
   if (!Number.isSafeInteger(maxSlots) || maxSlots < 1 || maxSlots > EXPERIMENT_SLOT_LIMIT)
     throw new Error('Invalid experiment slot limit');
@@ -168,6 +196,16 @@ export function createExperimentPolicySchema(maxSlots = EXPERIMENT_SLOT_LIMIT) {
         wallMs: z.number().int().positive().safe(),
       }),
       graderVersion: idSchema,
+      admission: z
+        .strictObject({
+          schemaVersion: z.literal(1),
+          planHash: hashSchema,
+          aggregate: admissionCapsSchema,
+          judge: admissionCapsSchema,
+          contestantEnvelope: admissionUsageSchema,
+          judgeSlots: z.array(judgeSlotSchema).max(maxSlots),
+        })
+        .optional(),
     })
     .superRefine((p, ctx) => {
       const cells = new Set(p.cells.map((c) => c.id));
@@ -181,6 +219,18 @@ export function createExperimentPolicySchema(maxSlots = EXPERIMENT_SLOT_LIMIT) {
           code: 'custom',
           message: 'Invalid or duplicate experiment cells/slots/budget',
         });
+      const judgeSlots = p.admission?.judgeSlots ?? [];
+      if (
+        new Set(judgeSlots.map((s) => s.id)).size !== judgeSlots.length ||
+        judgeSlots.some((s) => {
+          if (s.kind !== 'candidate') return false;
+          const target = p.slots.find((t) => t.id === s.targetSlotId);
+          return (
+            !target || p.cells.find((c) => c.id === target.cellId)?.snapshot.unitId !== s.unitId
+          );
+        })
+      )
+        ctx.addIssue({ code: 'custom', message: 'Invalid or duplicate judge slot binding' });
     });
 }
 export const experimentPolicySchema = createExperimentPolicySchema();
@@ -210,6 +260,7 @@ export const runResultSchema = z
     artifactRef: artifactRefSchema.nullable(),
     preApplyHash: hashSchema.nullable(),
     postApplyHash: hashSchema.nullable(),
+    admissionUsage: admissionUsageSchema.optional(),
   })
   .refine(
     (r) => r.startedAt === null || Date.parse(r.startedAt) <= Date.parse(r.endedAt),

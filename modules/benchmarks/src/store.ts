@@ -20,24 +20,9 @@ import {
 } from './contracts.js';
 import { assertSafeData, canonicalJson, validatePack, sha256 } from './pack-codec.js';
 
-export type BenchmarkStoreErrorCode =
-  | 'experiment_missing'
-  | 'experiment_not_open'
-  | 'experiment_unfinished_slots'
-  | 'slot_undeclared'
-  | 'slot_taken'
-  | 'run_missing'
-  | 'run_already_finalized'
-  | 'run_already_dispatched'
-  | 'grade_on_unfinalized_run'
-  | 'grade_exists';
-/** Codes are the caller contract; messages are display copy only. */
-export class BenchmarkStoreError extends Error {
-  override readonly name = 'BenchmarkStoreError';
-  constructor(readonly code: BenchmarkStoreErrorCode) {
-    super(code);
-  }
-}
+import { BenchmarkStoreError, rethrowAdmissionError } from './store-errors.js';
+export { BenchmarkStoreError, type BenchmarkStoreErrorCode } from './store-errors.js';
+export { JudgeStore, type JudgeObservationRow, type AdmissionLedgerRow } from './judge-store.js';
 
 export type PackRow = {
   packId: string;
@@ -195,11 +180,14 @@ export class BenchmarkStore {
   }
   async createExperiment(value: unknown): Promise<ExperimentRow> {
     const input = this.experimentSchema.parse(value);
-    assertSafeData(value, { '/policy/slots': this.maxSlots });
+    assertSafeData(value, {
+      '/policy/slots': this.maxSlots,
+      '/policy/admission/judgeSlots': this.maxSlots,
+    });
     const cohort = json(input.cohort);
     const rows = await this
       .sql`INSERT INTO benchmark_experiments (id, pack_id, input_hash, key_hash, cohort, cohort_hash, policy)
-      VALUES (${randomUUID()}, ${input.packId}, ${input.inputHash}, ${input.keyHash}, ${this.sql.json(JSON.parse(cohort))}::jsonb, ${sha256(cohort)}, ${this.sql.json(JSON.parse(json(input.policy, { '/slots': this.maxSlots })))}::jsonb) RETURNING *`;
+      VALUES (${randomUUID()}, ${input.packId}, ${input.inputHash}, ${input.keyHash}, ${this.sql.json(JSON.parse(cohort))}::jsonb, ${sha256(cohort)}, ${this.sql.json(JSON.parse(json(input.policy, { '/slots': this.maxSlots, '/admission/judgeSlots': this.maxSlots })))}::jsonb) RETURNING *`;
     return mapped<ExperimentRow>(rows)[0]!;
   }
   async reserveRun(experimentId: string, slotId: string): Promise<RunRow> {
@@ -227,7 +215,7 @@ export class BenchmarkStore {
           error.constraint_name === 'benchmark_runs_experiment_id_slot_id_key'
         )
           throw new BenchmarkStoreError('slot_taken');
-        throw error;
+        rethrowAdmissionError(error);
       }) as Promise<RunRow>;
   }
   /** Only the caller that wins this claim may send the paid call. */
@@ -314,7 +302,12 @@ export class BenchmarkStore {
       if (status === 'completed') {
         const [count] =
           await tx`SELECT count(*)::int AS n FROM benchmark_runs WHERE experiment_id = ${id} AND outcome IS NOT NULL`;
-        if (count?.n !== exp.policy.slots.length)
+        const [judges] =
+          await tx`SELECT count(*)::int AS n FROM benchmark_judge_observations WHERE experiment_id = ${id} AND outcome IS NOT NULL`;
+        if (
+          count?.n !== exp.policy.slots.length ||
+          judges?.n !== (exp.policy.admission?.judgeSlots.length ?? 0)
+        )
           throw new BenchmarkStoreError('experiment_unfinished_slots');
       }
       await tx`UPDATE benchmark_experiments SET status = ${status}, ended_at = clock_timestamp() WHERE id = ${id}`;
