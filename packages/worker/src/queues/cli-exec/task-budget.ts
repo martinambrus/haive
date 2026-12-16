@@ -20,13 +20,18 @@ export class TaskBudgetAdmissionError extends Error {
   }
 }
 
-export async function deferBudgetInvocation(queue?: BudgetJob): Promise<never> {
+export async function deferBudgetInvocation(
+  taskId: string,
+  invocationId: string,
+  queue?: BudgetJob,
+): Promise<never> {
   if (!queue?.token) throw new TaskBudgetAdmissionError();
   try {
     await deferJob(queue.job, PAUSE_POLL_MS, queue.token);
   } catch (cause) {
     throw new TaskBudgetAdmissionError({ cause });
   }
+  log.debug({ taskId, invocationId }, 'task budget: deferred invocation');
   throw new DelayedError();
 }
 
@@ -37,7 +42,8 @@ export async function enforceTaskBudgetGate(
   task: BudgetTask,
   queue?: BudgetJob,
 ): Promise<void> {
-  if (await reconcileTaskBudget(db, taskId, invocationId, task)) await deferBudgetInvocation(queue);
+  if (await reconcileTaskBudget(db, taskId, invocationId, task))
+    await deferBudgetInvocation(taskId, invocationId, queue);
 }
 
 /** Usage is already committed. Neither failure branch nor a summary may lose its

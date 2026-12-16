@@ -169,6 +169,7 @@ import {
   resolveCostDisplay,
   loadTaskBudgetUsage,
   taskBudgetIsLive,
+  TASK_BUDGET_TERMINAL_STATUSES,
 } from '@haive/shared/stats-server';
 import { evaluateTaskBudget, taskBudgetPatchSchema } from '@haive/shared';
 import { taskBudgetSnapshot } from '../../lib/task-budget.js';
@@ -1839,7 +1840,7 @@ taskRoutes.post('/:id/action', async (c) => {
                 and(
                   eq(schema.tasks.id, id),
                   isNotNull(schema.tasks.budgetParkedAt),
-                  notInArray(schema.tasks.status, ['completed', 'cancelled', 'failed']),
+                  notInArray(schema.tasks.status, [...TASK_BUDGET_TERMINAL_STATUSES]),
                 ),
               )
               .returning()

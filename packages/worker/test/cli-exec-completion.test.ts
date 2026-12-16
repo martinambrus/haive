@@ -898,3 +898,27 @@ it.each([
     }
   },
 );
+
+it('logs a successful task budget defer with only task and invocation ids', async () => {
+  const { db } = fakeDb({
+    task: { status: 'running', deadAt: null, budgetParkedAt: new Date() },
+  });
+  const debug = vi.spyOn(log, 'debug');
+  const moveToDelayed = vi.fn(async () => {});
+  try {
+    await expect(
+      handleCliExecJob(db, base, undefined, {
+        job: { id: 'budget-defer', moveToDelayed },
+        token: 'tok',
+      }),
+    ).rejects.toMatchObject({ name: 'DelayedError' });
+    expect(moveToDelayed).toHaveBeenCalledOnce();
+    expect(debug).toHaveBeenCalledWith(
+      { taskId: base.taskId, invocationId: base.invocationId },
+      'task budget: deferred invocation',
+    );
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+  } finally {
+    debug.mockRestore();
+  }
+});
