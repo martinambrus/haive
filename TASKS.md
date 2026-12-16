@@ -1352,6 +1352,12 @@ status: open · kind: fix · found: HC-P0 A1 (2026-12-16) · priority: P4
 
 PRE-EXISTING. The 01g RAG source form defaults (and the onboarding 11b1 equivalent) pre-tick `.haive-data/.state-writes/<uuid>` and `.haive-data/state/*`, Haive-managed directories that are not knowledge, because `collectDefaults` filters only by the saved repoRaw scope and `agentToolingDirsInTree` is not unioned onto repoRaw (`onboarding/09_7-rag-source-selection.ts` ~:96-125, `_scope.ts` ~:240). Accepting the defaults widens RAG scope with Haive's own state files. Fix direction: always exclude Haive-managed non-knowledge directories from candidates and defaults; control with a tree carrying both. (HC-P0 answered 01g with the onboarding 09_7 selection verbatim.)
 
+### T845 · Serena lock: filelock and Werkzeug security bump (Dependabot #1453 fails the pins)
+
+status: open · kind: deps · found: Dependabot alerts 2026-12-15 (38 open: 1 high, 12 medium, 25 low) · priority: P3
+
+37 of the 38 open alerts are in `packages/worker/sandbox-image/serena-mcp-requirements.txt` from T835 (#1452): `filelock==3.25.2` (36 advisories; the high, #143, is a symlink/journal planting in `ReadWriteLock`, patched in 4.2.1) and `werkzeug==3.1.7` (#142, patched 3.1.9). Dependabot PR #1453 bumps them to filelock 4.3.0 and werkzeug 3.1.9 but fails by design: its regeneration dropped the lock's trailing source-commit comment and source-verified wheel pin, so `test/serena-mcp-baked.test.ts` (expects commit `5e4f5cd...`) and the installer (exit 2 on all arm64 adapters) refuse it. Fix: follow `docs/architecture/sandbox.md` ~:1556 (uv 0.12.5, CPython 3.13.15, constraints update for the intentional transitive bumps, preserve header and trailer), update `serena-mcp-pin.ts` if its digests change, check Serena 2.1.0 works with filelock 4.x (major), build the generated Dockerfile on a throwaway tag and run the documented probes, then close #1453 as superseded. The remaining alert (#179, `semver` < 7.8.6 in `pnpm-lock.yaml`, ReDoS, medium) rides along if a lockfile override is cheap, else stays for Dependabot.
+
 ### T839 · ci · translator module: `schema` job runs at its 60-minute cap
 
 status: open · kind: ci · repo: haive-module-translator · found: PR #41 timeout (2026-12-15) · priority: P4
