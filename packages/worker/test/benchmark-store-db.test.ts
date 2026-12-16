@@ -331,6 +331,17 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
     expect((await store.listGrades(runId, { limit: 10 })).items).toHaveLength(3);
     expect((await pg`SELECT * FROM benchmark_runs`).length).toBe(1);
   });
+  it('refuses self-superseding grades in SQL', async () => {
+    await expect(pg`INSERT INTO benchmark_grades
+      (run_id,grader_version,key_hash,replay_identity,pack_id,input_hash,status,score,breakdown,grader_build,
+       superseded_grader_version,superseded_key_hash,superseded_replay_identity)
+      SELECT run_id,grader_version,key_hash,${hash('sql-self')},pack_id,input_hash,status,score,breakdown,grader_build,
+        grader_version,key_hash,${hash('sql-self')}
+      FROM benchmark_grades WHERE run_id = ${runId} LIMIT 1`).rejects.toMatchObject({
+      code: '23514',
+      constraint_name: 'benchmark_grade_not_self_superseding',
+    });
+  });
   it('pins pack and cohort identities with foreign keys and immutable experiment policy', async () => {
     await expect(
       pg`UPDATE benchmark_experiments SET policy = '{}'::jsonb WHERE id = ${experimentId}`,

@@ -26,6 +26,8 @@ Grades append under `(run_id, grader_version, key_hash, replay_identity)`. Their
 keys require a finalized run and a registered key version of the same pack/input. A
 superseded-grade reference stays on the same run. Database triggers prevent grade edits
 and deletes, pack edits/deletes, identity changes and repeat lifecycle transitions.
+SQL also refuses a grade superseding its own identity. Row triggers do not block TRUNCATE;
+module writers must not use it to erase history.
 Grades keep status, nullable bounded score and the complete check/coverage vector.
 Unknown cost, usage, served identity, actual effort decision and timing stay null.
 Effort sources retain the adapters' `step`, `provider`, `scale_max`, `dropped` and `none`

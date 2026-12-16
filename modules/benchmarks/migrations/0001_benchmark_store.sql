@@ -73,6 +73,10 @@ CREATE TABLE IF NOT EXISTS benchmark_grades (
     REFERENCES benchmark_grades (run_id, grader_version, key_hash, replay_identity),
   CHECK ((superseded_grader_version IS NULL AND superseded_key_hash IS NULL AND superseded_replay_identity IS NULL) OR
     (superseded_grader_version IS NOT NULL AND superseded_key_hash IS NOT NULL AND superseded_replay_identity IS NOT NULL)),
+  CONSTRAINT benchmark_grade_not_self_superseding CHECK (
+    superseded_grader_version IS NULL OR
+    (superseded_grader_version, superseded_key_hash, superseded_replay_identity) <>
+      (grader_version, key_hash, replay_identity)),
   CHECK ((status = 'graded' AND score IS NOT NULL) OR (status = 'invalid_output' AND score = 0 AND score IS NOT NULL) OR
     (status IN ('not_run', 'unavailable') AND score IS NULL)),
   CHECK (breakdown->>'status' IS NOT NULL AND breakdown->>'status' = status)
