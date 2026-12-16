@@ -18,7 +18,7 @@ import {
 } from '@haive/shared/plan';
 import { readdirNoFollow } from '@haive/shared/fs-safe';
 
-import type { StepContext, StepDefinition } from '../../step-definition.js';
+import type { AgentMiningDispatch, StepContext, StepDefinition } from '../../step-definition.js';
 import { MiningRetryError, MiningWaveError } from '../../step-definition.js';
 import { shouldRetryMiningTerminalFailure } from '../../mining-failure.js';
 import { writePlanMirror } from '../../../plan/mirror.js';
@@ -561,6 +561,24 @@ export function buildExpandPrompt(
     .join('\n');
 }
 
+/** The production expansion offer, shared with single-unit benchmark preparation. */
+export function buildPlanExpansionOffer(
+  live: PlanBuildDetect,
+  formValues: FormValues,
+  nodes: Parameters<typeof buildPlanExpansionContext>[0],
+  node: Parameters<typeof buildExpandPrompt>[2],
+  wave: number,
+): AgentMiningDispatch {
+  return {
+    agentId: `plan-expand-${node.id}-p${wave}`,
+    agentTitle: `Expand: ${node.title}`,
+    roleKey: 'expand',
+    capabilities: planAgentCapabilities(live),
+    preferVision: live.hasPdfInputs === true,
+    prompt: buildExpandPrompt(live, formValues, node, buildPlanExpansionContext(nodes, node)),
+  };
+}
+
 export interface PlanBuilderOptions {
   id: string;
   workflowType: string;
@@ -979,19 +997,9 @@ export function createPlanBuildStep(
         // index is compacted before provider selection, so this contract is the
         // same for every supported CLI.
         const live = await withLiveInputs(ctx, d);
-        const dispatches = slice.map((node) => ({
-          agentId: `plan-expand-${node.id}-p${nextWave}`,
-          agentTitle: `Expand: ${node.title}`,
-          roleKey: 'expand',
-          capabilities: planAgentCapabilities(live),
-          preferVision: live.hasPdfInputs === true,
-          prompt: buildExpandPrompt(
-            live,
-            args.formValues,
-            node,
-            buildPlanExpansionContext(nodes, node),
-          ),
-        }));
+        const dispatches = slice.map((node) =>
+          buildPlanExpansionOffer(live, args.formValues, nodes, node, nextWave),
+        );
         throw new MiningWaveError(
           dispatches,
           `next plan level: ${dispatches.length} node(s) to expand`,
