@@ -154,6 +154,54 @@ it('DAG per-issue coder preserves every prompt byte', () => {
   expect(hash(prompt)).toBe('4c2158864f76aad657476a9409891f85320431a4c464f4e47b15fa1062c97654');
 });
 
+describe('optional implementation-check failures', () => {
+  it.each([false, true])(
+    'keeps the prompt and run unchanged when eligibility lookup fails (enabled=%s)',
+    async (enabled) => {
+      const f = setup(enabled);
+      const warn = vi.fn();
+      f.ctx.logger = logger.child({});
+      f.ctx.logger.warn = warn;
+      const err = new Error('eligibility read unavailable');
+      f.ctx.db.query.tasks.findFirst = vi.fn().mockRejectedValue(err);
+      const prompt = await f.prepare();
+      expect(prompt).toBe(
+        step.llm!.buildPrompt({
+          detected: { ...f.detected, implCheckLines: undefined },
+          formValues: {},
+        }),
+      );
+      expect(f.detected.implCheckLines).toEqual([]);
+      expect(await f.apply()).toMatchObject({ implChecks: { included: false, slots: 0 } });
+      expect(warn).toHaveBeenCalledWith({ err }, expect.any(String));
+    },
+  );
+  it('continues without the block when an opted-in block-building read fails', async () => {
+    const f = setup();
+    const warn = vi.fn();
+    f.ctx.logger = logger.child({});
+    f.ctx.logger.warn = warn;
+    const err = new Error('worktree output unavailable');
+    f.ctx.db.query.taskSteps.findFirst = vi.fn().mockRejectedValue(err);
+    const prompt = await f.prepare();
+    expect(prompt).toBe(
+      step.llm!.buildPrompt({
+        detected: { ...f.detected, implCheckLines: undefined },
+        formValues: {},
+      }),
+    );
+    expect(f.detected.implCheckLines).toEqual([]);
+    expect(await f.apply()).toMatchObject({ implChecks: { included: false, slots: 0 } });
+    expect(warn).toHaveBeenCalledWith({ err }, expect.any(String));
+  });
+  it('excludes a deleted repository', async () => {
+    const f = setup();
+    f.ctx.db.query.repositories.findFirst = vi.fn().mockResolvedValue(undefined);
+    expect(await f.prepare()).not.toContain('exact verification commands');
+    expect(await f.apply()).toMatchObject({ implChecks: { included: false, slots: 0 } });
+  });
+});
+
 describe('enabled integration-worktree checks', () => {
   it('uses the exact auto-resolved 08 commands in the measured text', async () => {
     const f = setup();
