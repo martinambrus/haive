@@ -165,7 +165,11 @@ import {
   sumTaskProviderBreakdown,
   TASK_REPOSITORY_COLUMNS,
 } from './_helpers.js';
-import { resolveCostDisplay, loadTaskBudgetUsage } from '@haive/shared/stats-server';
+import {
+  resolveCostDisplay,
+  loadTaskBudgetUsage,
+  taskBudgetIsLive,
+} from '@haive/shared/stats-server';
 import { evaluateTaskBudget, taskBudgetPatchSchema } from '@haive/shared';
 import { taskBudgetSnapshot } from '../../lib/task-budget.js';
 import { TaskBudgetExceededError } from '../../lib/task-budget-exceeded.js';
@@ -1819,25 +1823,28 @@ taskRoutes.post('/:id/action', async (c) => {
       return c.json({ ok: true, pausedAt: pausedAt.toISOString() });
     }
     case 'resume': {
-      if (!task.pausedAt && !task.budgetParkedAt) return c.json({ ok: true, pausedAt: null });
+      if (!task.pausedAt && (!task.budgetParkedAt || !taskBudgetIsLive(task)))
+        return c.json({ ok: true, pausedAt: null });
       assertExecutionContractUsable(task.executionContract);
       const resumed = await db.transaction(async (tx) => {
         await assertTaskRootMergeIdle(tx, id);
         // An UPDATE takes the same row ownership as manual Resume, without taking
         // any invocation/step locks. Recompute from the returned current limits;
         // a refusal rolls the clear and its event back with the manual pause.
-        const [budgetTask] = await tx
-          .update(schema.tasks)
-          .set({ budgetParkedAt: null, updatedAt: new Date() })
-          .where(
-            and(
-              eq(schema.tasks.id, id),
-              isNotNull(schema.tasks.budgetParkedAt),
-              notInArray(schema.tasks.status, ['completed', 'cancelled', 'failed']),
-            ),
-          )
-          .returning();
-        if (budgetTask && !['completed', 'cancelled', 'failed'].includes(budgetTask.status)) {
+        const [budgetTask] = taskBudgetIsLive(task)
+          ? await tx
+              .update(schema.tasks)
+              .set({ budgetParkedAt: null, updatedAt: new Date() })
+              .where(
+                and(
+                  eq(schema.tasks.id, id),
+                  isNotNull(schema.tasks.budgetParkedAt),
+                  notInArray(schema.tasks.status, ['completed', 'cancelled', 'failed']),
+                ),
+              )
+              .returning()
+          : [];
+        if (budgetTask && taskBudgetIsLive(budgetTask)) {
           const limits = {
             tokenLimit: budgetTask.budgetTokenLimit,
             costLimitUsd: budgetTask.budgetCostLimitUsd,

@@ -660,3 +660,30 @@ it.each(['completed', 'cancelled', 'failed'])(
     ).toHaveLength(0);
   },
 );
+
+describe.each(['completed', 'cancelled', 'failed'])('terminal %s budget Resume', (status) => {
+  it.each(['unusable contract', 'merge busy'])(
+    'skips budget admission with %s',
+    async (obstacle) => {
+      const fake = setup({
+        status,
+        budgetParkedAt: new Date(),
+        budgetTokenLimit: 10,
+        ...(obstacle === 'unusable contract' ? { executionContract: { version: 999 } } : {}),
+      });
+      const before = fake.rows(schema.tasks)[0];
+      const usageCalls = h.budgetUsage.mock.calls.length;
+      fake.hooks.beforeLock = async (key) => {
+        if (obstacle === 'merge busy' && key === `onboarding-upgrade:${TASK}`)
+          throw new Error('terminal Resume must not inspect root merge state');
+      };
+      const result = await resumeBy(OWNER);
+      expect(result.status).toBe(200);
+      expect(await result.json()).toEqual({ ok: true, pausedAt: null });
+      expect(fake.rows(schema.tasks)[0]).toEqual(before);
+      expect(h.budgetUsage.mock.calls).toHaveLength(usageCalls);
+      expect(fake.rows(schema.taskEvents)).toEqual([]);
+      expect(h.add).not.toHaveBeenCalled();
+    },
+  );
+});
