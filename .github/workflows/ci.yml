@@ -649,6 +649,7 @@ jobs:
             ' || failed=1
             echo "::endgroup::"
           done <<'GATED'
+          worker test/benchmark-store-db.test.ts BENCHMARK_STORE_TEST_URL benchmark_store_test pg
           api test/tiered-pricing-sql-db.test.ts TIERED_PRICING_SQL_TEST_URL tiered_pricing_sql_test pg
           database test/mining-snapshot.test.ts MINING_SNAPSHOT_TEST_URL mining_snapshot_test pg
           database test/pg-transaction-fence.test.ts PG_TX_FENCE_TEST_URL pg_tx_fence_test pg

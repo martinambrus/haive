@@ -29,22 +29,25 @@ export type ModuleTeardownContext = {
 export const moduleDatabaseName = (moduleId: string): string =>
   databaseName('module', moduleId.replaceAll('-', '_'));
 
-/** Opens the module's own database on the main server, creating it when absent. */
+/** Opens the module database; GET handlers opt out of creation with createIfMissing: false. */
 export async function openModuleDatabase(
   haiveDb: Database,
   moduleId: string,
+  options: { createIfMissing?: boolean } = {},
 ): Promise<ModuleDatabase> {
   const dbName = moduleDatabaseName(moduleId);
-  try {
-    const rows = (await haiveDb.execute(
-      sql`SELECT 1 FROM pg_database WHERE datname = ${dbName}`,
-    )) as unknown[];
-    if (!Array.isArray(rows) || rows.length === 0) {
-      await haiveDb.execute(sql.raw(`CREATE DATABASE "${dbName}"`));
-      log.info({ dbName, moduleId }, 'created module database');
+  if (options.createIfMissing !== false) {
+    try {
+      const rows = (await haiveDb.execute(
+        sql`SELECT 1 FROM pg_database WHERE datname = ${dbName}`,
+      )) as unknown[];
+      if (!Array.isArray(rows) || rows.length === 0) {
+        await haiveDb.execute(sql.raw(`CREATE DATABASE "${dbName}"`));
+        log.info({ dbName, moduleId }, 'created module database');
+      }
+    } catch (err) {
+      if (!isDuplicateDatabase(err)) throw err;
     }
-  } catch (err) {
-    if (!isDuplicateDatabase(err)) throw err;
   }
 
   const haiveUrl = process.env.DATABASE_URL;

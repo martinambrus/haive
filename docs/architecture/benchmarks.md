@@ -1,0 +1,127 @@
+# Benchmarks
+
+`@haive/module-benchmarks` is an admin-only server module. S1 provides storage and pack
+codec v1; it starts no jobs, invokes no models, imports no worker code and has no web part.
+`public-modules.json` lists it; api and worker depend on it through `pnpm module add`.
+
+## Deploy
+
+Listing in `public-modules.json` is mandatory (`check-public-modules`); the module is
+installed and active by default. While active, every worker boot runs its ensure-schema.
+The first boot creates `haive_module_benchmarks`. Stock compose Postgres uses a superuser,
+so this works; a database role without CREATEDB stops the worker at boot if the database
+has not been provisioned. Removing the module leaves its database as Missing data.
+Schema rollback is roll-forward only; retain applied migrations.
+
+## Store
+
+The worker's `./ensure-schema` hook receives the module database context opened by
+`openModuleDatabase`: `moduleDatabaseName('benchmarks')` selects its own database, never
+core tables. The hook applies packaged SQL under `withSchemaLock`. Its
+`benchmark_schema_migrations` journal records version, SHA-256 and application time in
+the same transaction as DDL. It validates every known checksum before applying anything,
+refuses forks and out-of-order upgrades, and tolerates an already-applied version.
+SQL migration assets must be named `NNNN_name.sql`, with unique, contiguous numbers
+`0001` through `N`; malformed SQL filenames, duplicate numbers and gaps refuse startup.
+
+`benchmark_packs` identifies immutable versions by `(pack_id, input_hash, key_hash)`.
+Experiments reference that tuple, freeze a cohort/hash and a policy containing cells,
+slots and limits. Runs reserve one declared experiment/slot under the experiment row
+lock; a uniqueness constraint resolves concurrent reservations without another attempt.
+A composite foreign key pins the experiment's pack and cohort identities. A reservation
+has a null outcome until one finalization records succeeded, failed, timed_out, cancelled
+or unknown. Finalization cannot overwrite an observation. Cancellation preserves reservations;
+completion requires every declared slot to have a final outcome.
+
+Grades append under `(run_id, grader_version, key_hash, replay_identity)`. Their foreign
+keys require a finalized run and a registered key version of the same pack/input. A
+superseded-grade reference stays on the same run. Database triggers prevent grade edits
+and deletes, pack edits/deletes, identity changes and repeat lifecycle transitions.
+SQL also refuses a grade superseding its own identity. Row triggers do not block TRUNCATE;
+module writers must not use it to erase history.
+Grades keep status, nullable bounded score and the complete check/coverage vector.
+Unknown cost, usage, served identity, actual effort decision and timing stay null.
+Effort sources retain the adapters' `step`, `provider`, `scale_max`, `dropped` and `none`
+vocabulary; `minimal` is excluded by the current catalog and `ultra` is supported. No live task/provider foreign
+keys exist. Key corrections insert pack versions and append grades without another run.
+
+The `BenchmarkStore` server export provides insertPack, createExperiment, reserveRun,
+finalizeRun, appendGrade and finishExperiment plus bounded reads. Recovery uses
+getRunBySlot and listUnfinalizedRuns; run lists sort by `(run_index, slot_id)`.
+markRunDispatched claims `dispatched_at` with one conditional update while the experiment
+is open and the run is unfinalized. Only the winner receives the row and may send the paid
+call; repeats/concurrent losers get `run_already_dispatched`. Finalized runs and closed
+experiments are refused with their own lifecycle codes.
+A null stamp means reserved but never sent; a stamp without a result requires conservative
+recovery. Store lifecycle refusals carry a stable `BenchmarkStoreError.code`. Callers must check
+module active/ready before starting work. They must publish bounded artifacts before
+inserting opaque `artifact:` references; S1 does not publish artifacts or resolve paths.
+Secret-looking data is refused before SQL writes. A result refused by the secret scan
+leaves its run unfinalized; the runner must finalize with an exclusion code. JSONB uses postgres's explicit JSON
+parameter wrapper; passing a canonical JSON string to a JSONB parameter double-encodes it.
+
+## Read API
+
+The loader supplies session, deactivation and admin gates. Routes accept UUID query
+identities, never filesystem paths. Each request opens and closes its module pool even
+on query failure, so an idle API pool cannot obstruct teardown. GETs pass
+`createIfMissing: false` to `openModuleDatabase`, so they never create a database. Only the worker ensures
+schema; an active module still starting may return a database error until it is ready.
+
+- `GET /m/benchmarks/packs?limit=50&cursor=…`
+- `GET /m/benchmarks/experiment?id=<uuid>`
+- `GET /m/benchmarks/runs?experimentId=<uuid>&limit=50&cursor=…`
+- `GET /m/benchmarks/run?id=<uuid>`
+- `GET /m/benchmarks/grades?runId=<uuid>&limit=50&cursor=…`
+
+Lists return summaries without manifest, snapshot, result or breakdown bodies; detail
+endpoints retain those bodies. Pack detail is `GET /m/benchmarks/pack?packId=…&inputHash=…&keyHash=…`;
+grade detail is `GET /m/benchmarks/grade?runId=…&graderVersion=…&keyHash=…&replayIdentity=…`.
+Lists use unique-key cursors bound to their endpoint/filter, with a default of 50 and a
+maximum of 100. Missing single records return 404. Unknown/duplicate query fields and
+malformed bounds/cursors return 400 before opening the pool. GETs only read observations;
+there are no execution or ingest HTTP routes. Private pack data remains admin-only.
+
+## Pack codec v1
+
+Directory transport is `manifest.json` plus raw `objects/sha256/<hash>` files. There is
+no second envelope transport; S4's offline git bundle is a referenced raw byte object.
+The codec validates complete contents before returning bytes for later materialization;
+it executes nothing.
+Filesystem reads take a repository anchor and relative pack directory through fs-safe.
+The migration reader uses a trusted installed-package asset anchor, not repository data.
+
+Strict schemas reject unknown fields/versions. Tasks, fixture detect/form/upstream/
+preparation/prompts/environment, state/retrieval/runtime and key documents use byte/hash
+references. Fixtures also pin step source, unit/agent/seat, shape and apply mode. Referenced
+payloads are opaque bytes here; the later capture/runner owns allowlisted state projections,
+repository bundle verification and runnable-pack admission. A valid codec pack alone grants
+no execution authority. No reference pack or remote import is supplied by S1.
+
+Canonical JSON sorts object keys by Unicode code point, preserves array order and rejects
+duplicate keys, malformed UTF-8, BOM, invalid Unicode and non-finite/non-JSON values.
+The input hash covers identity, provenance, repository and contestant inputs; the independent
+key hash covers facts, tests, ideals, rubric and correction log. Neither hashes itself.
+Key-only changes preserve input identity. Files use canonical relative POSIX paths and
+100644/100755 modes. Duplicate/colliding paths (NFC, then Unicode uppercase/lowercase, then NFC again, including each parent directory
+and file/directory conflicts), links/special entries, missing/unreferenced
+objects and byte/hash mismatches refuse. Credential candidates use the shared scanner,
+including binary bytes with NUL removed for scanning. This is a conservative candidate
+filter, not proof that arbitrary opaque/compressed objects contain no secrets.
+
+Injectable defaults: 2 MiB pack, 128 KiB/40 source files, 256 entries/fields, depth 16 and
+512 KiB manifest JSON. Directory listing and reads are bounded before allocation. JSON,
+transport overhead and every raw object count toward their respective byte limits.
+
+## Validation and rollback
+
+Module tests cover codec and DTO controls. API tests exercise the actual module loader;
+worker `benchmark-store-db.test.ts` is gated by `BENCHMARK_STORE_TEST_URL` and refuses any
+database except `benchmark_store_test`. CI lists it in GATED. It proves real SQL locking,
+checksums, foreign keys, atomic refusal and append-only history on a scratch database.
+
+Stop writers and retain artifacts/history for rollback. To destroy module-owned SQL data,
+deactivate and run its explicit teardown while installed, then remove/rebuild; the host
+owns database handle closure. Removing the package alone keeps data. Never edit/delete
+an applied migration: shipped schema reversal requires a later numbered roll-forward
+migration. There are zero core migrations in S1.

@@ -144,7 +144,8 @@ the module loads again.
   their existing two-second queue deadlines overlap, so a Redis outage adds one wait rather
   than two seconds per dependent. Durable stop-settle requests retain sweep recovery for
   unknown or refused enqueues. A failed task Stop does not prevent other dependents being tried. The code stays loaded: its api routes and
-  settings answer 404 (a non-administrator asking for admin settings gets 403 first, whatever the module), `GET /modules` leaves it out (nav, pages, dashboard widget; compiled module
+  settings answer 404 (a non-administrator asking for admin settings, or for the api routes of a module whose manifest sets
+  `apiRequiresAdmin`, gets 403 first, whatever the module, before the activation read), `GET /modules` leaves it out (nav, pages, dashboard widget; compiled module
   pages and widgets render only for modules that list names) and the composer palette drops its steps.
   The worker neither ensures the schema of nor starts any job of a module that is deactivated when it
   boots (so a restart after Tear down leaves the dropped schema dropped; it reads the deactivated set
@@ -431,6 +432,8 @@ it includes public module folders. Release CI builds from its clean checkout; ch
 release tag's archive plus explicit registry entitlements, never local clones, and print that policy.
 Registry installs still use exact-version tracked dependency edits for disposable vendor builds;
 the public-reference CI check prevents committing private registry dependencies to haive.
+
+See [Benchmarks](benchmarks.md) for the in-tree benchmark store, pack codec and deployment requirements.
 
 The existing CI Module scripts step runs the public-reference check. `public-modules.json` is the
 single declared list of public module ids; adding a public first-party module requires updating it.
@@ -932,7 +935,9 @@ and coordinate concurrent read/merge/write operations so unrelated answers survi
 Modules add **no tables or columns to the core database**. Put module-owned schema in the
 module's own database through `./ensure-schema` and its `withSchemaLock` transaction
 (`packages/worker/src/modules/loader.ts`, `packages/shared/src/module-db/index.ts`). Required
-core schema changes belong to core migrations. The module database has a separate connection:
+core schema changes belong to core migrations. A read-only route opens the existing database with
+`openModuleDatabase(db, id, { createIfMissing: false })`, which skips the database probe and creation;
+worker bootstrap keeps the default create-if-missing behavior. The module database has a separate connection:
 a core transaction cannot atomically commit its writes too. Use idempotent intents and
 reconciliation for cross-database writes, with replay safe after either side fails.
 

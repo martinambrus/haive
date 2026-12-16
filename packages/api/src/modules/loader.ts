@@ -209,11 +209,11 @@ export async function mountModules(
     if (entry.routes) {
       const sub = new Hono<AppEnv>();
       sub.use('*', requireAuth);
+      if (manifest.apiRequiresAdmin === true) sub.use('*', requireAdmin);
       sub.use('*', async (c, next) => {
         if (await isModuleDeactivated(ctx.db, manifest.id)) return c.notFound();
         await next();
       });
-      if (manifest.apiRequiresAdmin === true) sub.use('*', requireAdmin);
       sub.route('/', entry.routes(ctx));
       app.route(`/m/${manifest.id}`, sub);
     }

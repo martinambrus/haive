@@ -1,0 +1,55 @@
+{
+  "name": "@haive/module-benchmarks",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./manifest": {
+      "types": "./dist/manifest.d.ts",
+      "import": "./dist/manifest.js"
+    },
+    "./routes": {
+      "types": "./dist/routes.d.ts",
+      "import": "./dist/routes.js"
+    },
+    "./ensure-schema": {
+      "types": "./dist/ensure-schema.d.ts",
+      "import": "./dist/ensure-schema.js"
+    },
+    "./teardown": {
+      "types": "./dist/teardown.d.ts",
+      "import": "./dist/teardown.js"
+    },
+    "./store": {
+      "types": "./dist/store.d.ts",
+      "import": "./dist/store.js"
+    },
+    "./contracts": {
+      "types": "./dist/contracts.d.ts",
+      "import": "./dist/contracts.js"
+    },
+    "./pack-codec": {
+      "types": "./dist/pack-codec.d.ts",
+      "import": "./dist/pack-codec.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && mkdir -p dist/migrations && cp migrations/*.sql dist/migrations/",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.typecheck.json",
+    "clean": "rm -rf dist *.tsbuildinfo"
+  },
+  "dependencies": {
+    "@haive/shared": "workspace:*",
+    "hono": "^4.13.23",
+    "postgres": "^4.2.0",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vitest": "^5.1.2"
+  }
+}
