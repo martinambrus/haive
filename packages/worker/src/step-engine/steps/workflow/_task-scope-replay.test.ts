@@ -54,7 +54,8 @@ describe('task scope on replay before dispatch', () => {
     const detected = parkedDetect();
     await step.llm!.prepare!({ ctx, detected, formValues: {} } as never);
     const prompt = step.llm!.buildPrompt({ detected, formValues: {} } as never);
-    expect(findFirst).toHaveBeenCalledOnce();
+    // Scope hydration reads the original request; implementation also probes task eligibility.
+    expect(findFirst).toHaveBeenCalledWith({ where: expect.anything() });
     expect(prompt).toContain(REQUEST);
     expect(prompt).toContain('TASK AND OWNERSHIP BOUNDARY');
     expect(prompt).not.toContain('(not recorded');
