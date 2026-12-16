@@ -1314,7 +1314,7 @@ status: open (VL-P1 landed #1441 2026-12-15) · kind: fnf · found: VL-P1 review
 
 ### T836 · run · Step benchmark P4: contestant matrix
 
-status: open, owner approved the contestant runs 2026-12-15; prerequisites first (owner 2026-12-16): the plan's P6 results store, P1 capture runner, P2 reference pack and P3 graders, built after ECC P2.1, then the matrix on an idle machine. Progress 2026-12-16: S1 store and codec merged and deployed (#1464); S4a reference pack (Codex-authored, `model/openai`) merged (#1468); S2 capture and frozen preparation merged and deployed (#1470); S5a graders (structural plus judged facts, owner chose a blind cross-family judge) passed review and opens next; S4c Claude-authored pack (#1471) waits for S5a; pack 3 shared, Gemini-authored via agy on the host; S5c judge runtime designed; then S4b, S3, S5b.
+status: open, owner approved the contestant runs 2026-12-15; prerequisites first (owner 2026-12-16): the plan's P6 results store, P1 capture runner, P2 reference pack and P3 graders, built after ECC P2.1, then the matrix on an idle machine. Progress 2026-12-16: S1 store and codec merged and deployed (#1464); S4a reference pack (Codex-authored, `model/openai`) merged (#1468); S2 capture and frozen preparation merged and deployed (#1470); S5a graders (structural plus judged facts, owner chose a blind cross-family judge) merged (#1472); S4c Claude-authored pack (#1471) rebases onto S5a and gets its grading round next; pack 3 shared, Gemini-authored via agy on the host; S5c judge runtime designed; then S4b, S3, S5b.
 
 Owner approved the contestant matrix on the P0 estimate (about 143M tokens, an incomplete historical figure); price trial runs, judges, failures and per-unit scaling as it goes and report them. The 2026-11-28 rule holds: runs only on an idle machine, after the owner confirms nothing else is going on.
 
@@ -3969,6 +3969,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+Step benchmark S5a (T836 prerequisite) — pure keyed graders for triage, plan, review and implementation units, a blind judge interface with bounded verbatim excerpts (trusted changed-file text for documentation and penalty facts), oracle-free readiness controls and the pack-1 key revision with recorded lineage; plan checks follow the shared applier (partial updates, additive code links, depth and cycles, captured ancestry deferred to S5b's disposable applier) — PR #1472 (f3745ba96), 2026-12-16. Pulled into the main checkout; module-only, no restart.
 
 Step benchmark S2 (T836 prerequisite) — capture of one prepared benchmark dispatch and its replay from a strict frozen read set (production pg-proxy rows, instruction-scan verdicts, worktree-boundary decision, sandbox toolchain fact), refusing writes, missing reads, external workspaces and moving sources (#1470 `b681c69b4`, deployed 2026-12-16).
 
