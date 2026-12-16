@@ -33,6 +33,24 @@ const panel = (value: TaskBudget | null) =>
   render(<TaskBudgetPanel taskId="t1" status="running" budget={value} onSaved={vi.fn()} />);
 
 describe('task budget meter', () => {
+  it.each([
+    [24999, 25000, '99.99%'],
+    [25000, 25000, '100%'],
+    [25001, 25000, '100%'],
+  ] as const)('floors token percentage text for %s / %s', (used, limit, expected) => {
+    panel(budget({ totalTokens: used, tokenLimit: limit, costLimitUsd: null }));
+    expect(screen.getByRole('meter').getAttribute('aria-valuetext')).toBe(expected);
+    expect(screen.getByText(expected)).toBeTruthy();
+  });
+  it.each([
+    ['9.9996', '99.99%'],
+    ['10.0000', '100%'],
+    ['12.5000', '125%'],
+  ])('floors USD percentage text for %s against a ten-dollar limit', (used, expected) => {
+    panel(budget({ tokenLimit: null, costUsd: used, costLimitUsd: '10' }));
+    expect(screen.getByRole('meter').getAttribute('aria-valuetext')).toBe(expected);
+    expect(screen.getByText(expected)).toBeTruthy();
+  });
   it.each([null, budget({ tokenLimit: null, costLimitUsd: null })])(
     'hides unknown or disabled budget %j',
     (value) => {

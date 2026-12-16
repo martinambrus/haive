@@ -496,7 +496,8 @@ explicit edit; they fill untouched fields and record the full prefill. The creat
 schema requires both dimensions, so an override while defaults are unavailable
 requires both fields to be explicitly set or cleared; an untouched form omits
 the override. Task detail shows exact observed tokens/USD and display-only usage
-percentages (bars clamped to 0–100%, text uncapped); warning tones still use the
+percentages (bars clamped to 0–100%, text floored to two decimals and uncapped);
+warning tones still use the
 server-evaluated bands. A null budget renders no meter. Live-cost coverage copy uses
 `inFlightCount > 0`; `partial` separately describes unknown usage or prices. The
 shared Escape-dismissible Dialog PATCHes both dimensions in one request and resets

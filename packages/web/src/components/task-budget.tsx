@@ -97,7 +97,8 @@ function BudgetMeter({
   const ratio = usedValue === null ? NaN : (usedValue / limit) * 100;
   const percentage = Number.isFinite(ratio) ? ratio : null;
   const barPercent = percentage === null ? undefined : Math.max(0, Math.min(100, percentage));
-  const percent = percentage === null ? 'Percentage unknown' : `${Number(percentage.toFixed(2))}%`;
+  const percent =
+    percentage === null ? 'Percentage unknown' : `${Math.floor(percentage * 100) / 100}%`;
   return (
     <div
       role="meter"
