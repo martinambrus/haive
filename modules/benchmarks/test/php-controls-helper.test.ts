@@ -105,15 +105,18 @@ describe('the dist the helper imports is rebuilt when it is stale', () => {
 });
 
 describe('PHP control helper refuses crafted packs before writing anything', () => {
-  // A climbing or absolute case name lands at <work>/planted: scratch sits two levels below work.
-  const planted = () => existsSync(join(work, 'planted'));
-  it('detects a directory planted where a climbing case name would put it (the check can fire)', async () => {
-    expect(planted()).toBe(false);
-    await mkdir(join(scratchParent, '../../planted'));
-    expect(planted()).toBe(true);
-    await rm(join(work, 'planted'), { recursive: true });
-    expect(planted()).toBe(false);
-  });
+  // A climbing name resolves against the helper's own scratch directory (<scratch-parent>/s4-php-*/),
+  // so it lands beside or above scratch-parent; an absolute one lands where it points. Instead of a
+  // guessed landing spot, list everything under work (the crafted packs aside) before and after.
+  const tree = async (dir: string, rel = ''): Promise<string[]> => {
+    const out: string[] = [];
+    for (const e of await readdir(dir, { withFileTypes: true })) {
+      if (!rel && /^(?:case|link|ok|stale)-/.test(e.name)) continue;
+      out.push(`${rel}${e.name}`);
+      if (e.isDirectory()) out.push(...(await tree(join(dir, e.name), `${rel}${e.name}/`)));
+    }
+    return out.sort();
+  };
   const cases: [string, (t: Tests) => void, RegExp][] = [
     [
       'a case name that climbs out of scratch',
@@ -161,12 +164,13 @@ describe('PHP control helper refuses crafted packs before writing anything', () 
   it.each(cases)('refuses %s', async (_name, edit, message) => {
     const dir = await mkdtemp(join(work, 'case-'));
     const pack = await craft(dir, edit);
+    const before = await tree(work);
     const result = run(pack);
     expect(result.status, result.stderr).not.toBe(0);
     expect(result.stderr).toMatch(message);
     // Validation precedes the vendor pin and mkdtemp: no scratch directory exists, nothing escaped.
     expect(await readdir(scratchParent)).toEqual([]);
-    expect(planted()).toBe(false);
+    expect(await tree(work)).toEqual(before);
     expect(result.stderr).not.toMatch(/Docker|docker run/i);
   });
 
@@ -177,11 +181,12 @@ describe('PHP control helper refuses crafted packs before writing anything', () 
     const victim = (await readdir(objects))[0]!;
     await rm(join(objects, victim));
     await symlink('/etc/hostname', join(objects, victim));
+    const before = await tree(work);
     const result = run(pack);
     expect(result.status, result.stderr).not.toBe(0);
     expect(result.stderr).toMatch(/symlink|link|Unsafe|Missing|Unsupported/i);
     expect(await readdir(scratchParent)).toEqual([]);
-    expect(planted()).toBe(false);
+    expect(await tree(work)).toEqual(before);
   });
 
   it('accepts the same pack unmodified up to the vendor pin (control)', async () => {
