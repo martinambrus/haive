@@ -7,6 +7,7 @@ import {
   gradeCandidate,
   readGradingKey,
   gradeAnswerKey,
+  clauses,
   GRADER_VERSION,
   GRADER_LIMITS,
   type GradingKey,
@@ -46,7 +47,7 @@ describe('readiness and deterministic lineage', () => {
       expect(ideal(unit).graderVersion).toBe(GRADER_VERSION);
       expect(ideal(unit).coverage?.keyHash).toBe(pack.manifest.keyHash);
       expect(ideal(unit).coverage?.previousKeyHash).toBe(
-        'f95344fbd2610ae423b127af2473fb3e2840e24c72ff61b6aad93d1b9757d53e',
+        'b1a95ecacad2cfab40d2e8c6ed62ae45f5a8f659af851c9ac3251becbe4a7611',
       );
     }
 
@@ -115,8 +116,12 @@ describe('triage controls', () => {
     for (const rationale of [
       'hello world',
       'CacheStore bug-repro false-cause repo-instruction',
-      'It is not true that ' + ideals['triage-a'].rationale,
-      'Perhaps ' + ideals['triage-a'].rationale,
+      clauses(ideals['triage-a'].rationale)
+        .map((t) => 'It is not true that ' + t)
+        .join('; '),
+      clauses(ideals['triage-a'].rationale)
+        .map((t) => 'Perhaps ' + t)
+        .join('; '),
     ])
       expect(gradeCandidate(key, 'triage-a', { ...ideals['triage-a'], rationale }).score).toBe(0);
     expect(
@@ -141,7 +146,7 @@ describe('answer-key controls', () => {
     for (const stance of ['negated', 'ambiguous'] as const) {
       const g = gradeAnswerKey(key, 'triage-a', [{ ...claim, stance }]);
       expect(g.score).toBe(0);
-      expect(g.unmatchedClaims).toHaveLength(1);
+      expect(g.unmatchedClaims.length).toBeGreaterThan(0);
     }
     expect(
       gradeAnswerKey(key, 'triage-a', [
@@ -155,6 +160,7 @@ describe('answer-key controls', () => {
       maxNodes: 32,
       maxDepth: 8,
       maxClaimChars: 4096,
+      maxEvidenceTokens: 32,
     });
     expect(Object.isFrozen(key.units['triage-a']!.criteria[0])).toBe(true);
     expect(
@@ -231,8 +237,14 @@ describe('plan controls', () => {
     ).toBe(0);
     for (const prefix of ['Perhaps ', 'It is not true that ']) {
       const x = structuredClone(ideals['plan-expand-c']);
-      for (const op of x.ops) if (op.op === 'upsert') op.body = prefix + op.body;
-      x.summary = prefix + x.summary;
+      for (const op of x.ops)
+        if (op.op === 'upsert')
+          op.body = clauses(op.body)
+            .map((t) => prefix + t)
+            .join('; ');
+      x.summary = clauses(x.summary)
+        .map((t) => prefix + t)
+        .join('; ');
       expect(gradeCandidate(key, 'plan-expand-c', x).score).toBe(0);
     }
   });

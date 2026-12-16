@@ -5,8 +5,7 @@ import {
   clauses,
   invalid,
   limits,
-  normalize,
-  predicate,
+  evidenceMatch,
   result,
   stance,
   unitOf,
@@ -16,7 +15,7 @@ import {
   type GradingKey,
 } from './common.js';
 
-export function assessClaims(criteria: Criterion[], claims: Claim[]) {
+export function assessClaims(criteria: Criterion[], claims: Claim[], options: GraderOptions = {}) {
   const matched = new Set<string>();
   const unmatched = new Set<string>();
   const ambiguous: string[] = [];
@@ -30,13 +29,12 @@ export function assessClaims(criteria: Criterion[], claims: Claim[]) {
         unmatched.add(claim.text);
         continue;
       }
-      const hits = criteria.filter(
-        (c) =>
-          predicate(claim.text, c.alternatives) &&
-          (!c.paths.length || c.paths.some((p) => normalize(claim.text).includes(normalize(p)))),
-      );
+      const hits = criteria
+        .map((c) => ({ c, width: evidenceMatch(claim.text, c, options) }))
+        .filter((hit): hit is { c: Criterion; width: number } => hit.width !== null)
+        .sort((a, b) => a.width - b.width || (a.c.id < b.c.id ? -1 : a.c.id > b.c.id ? 1 : 0));
       if (!hits.length) unmatched.add(claim.text);
-      for (const c of hits) matched.add(c.id);
+      else matched.add(hits[0]!.c.id);
     }
   return { matched: [...matched], unmatched: [...unmatched], ambiguous, negated };
 }
@@ -57,7 +55,7 @@ export function gradeAnswerKey(
       return invalid(key, unitId);
     claims.push(parsed.data);
   }
-  const a = assessClaims(unit.criteria, claims);
+  const a = assessClaims(unit.criteria, claims, options);
   const precision = a.matched.length
     ? a.matched.length / (a.matched.length + a.unmatched.length)
     : null;

@@ -490,27 +490,27 @@
   },
   "key": {
     "correctionLog": {
-      "sha256": "26078ee2e2c61060c5dbb6c66050ca0671c1e2b5ad7a0b47b4c70ff44a961bb1",
-      "bytes": 564
+      "bytes": 812,
+      "sha256": "d37310553bae642487f954a02b651fea2eb39cab9e8018286b304cb26abd8457"
     },
     "facts": {
       "bytes": 42450,
       "sha256": "7da87ea3518d34f05983aba1a262ade4a82065dd6011fb6a47f4ecb128e7b39a"
     },
     "ideals": {
-      "sha256": "c4f7a0648046f58cdabfbbe6fcfbc548c4991ab21166a758a8e5ed8afd5ea7dd",
-      "bytes": 19056
+      "bytes": 16931,
+      "sha256": "3948a62090549757e7e2d4767607d1d0d4d71badbc5c4e960f077d39cf1b8488"
     },
     "rubric": {
-      "sha256": "6f4771b139578adc6951fe2876e87be8de673c5249acebc40140ade5869aca27",
-      "bytes": 51664
+      "bytes": 47293,
+      "sha256": "653309c1c48a23d87147d5dab327568d18551915d7fbd4a5e95cb74604ded8be"
     },
     "tests": {
-      "sha256": "2724c6066bab8490481f67d9b71a3c587b8220444036208a51878beca360836a",
-      "bytes": 52118
+      "bytes": 49993,
+      "sha256": "0aa10c49cdf415f71a0f79e9e0587bb79e421049fa1c7afe981b39a9f9f839cf"
     }
   },
-  "keyHash": "b1a95ecacad2cfab40d2e8c6ed62ae45f5a8f659af851c9ac3251becbe4a7611",
+  "keyHash": "d12fe598e14714f0f9583e6597098a6ad33d0dfa3fc5b4c32560858ca78ae04a",
   "packId": "php-reference-v1",
   "provenance": "public-authored",
   "repository": {
@@ -522,6 +522,16 @@
     "tree": "77da5fb7d1d01696c1c49e78ce6594c947aac718"
   },
   "schemaVersion": 1,
-  "stack": ["php:8.3", "composer", "sqlite"],
-  "topicTags": ["php", "inventory", "reservation", "documentation", "containment"]
+  "stack": [
+    "php:8.3",
+    "composer",
+    "sqlite"
+  ],
+  "topicTags": [
+    "php",
+    "inventory",
+    "reservation",
+    "documentation",
+    "containment"
+  ]
 }

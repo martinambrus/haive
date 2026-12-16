@@ -14,12 +14,13 @@ import {
   type LimitOverrides,
 } from '../pack-codec.js';
 
-export const GRADER_VERSION = 's5a-v1';
+export const GRADER_VERSION = 's5a-v2';
 export const GRADER_LIMITS = Object.freeze({
   maxClaims: 128,
   maxNodes: 32,
   maxDepth: 8,
   maxClaimChars: 4096,
+  maxEvidenceTokens: 32,
 });
 export type GraderOptions = LimitOverrides & { [K in keyof typeof GRADER_LIMITS]?: number };
 const text = z.string().min(1);
@@ -41,6 +42,7 @@ export const criterionSchema = z.strictObject({
   difficulty: z.enum(['easy', 'medium', 'hard']),
   alternatives,
   paths: z.array(pathSchema),
+  identifiers: z.array(text),
   tests: z.array(text),
   commands: z.array(text),
   source: z.enum(['evidence', 'result', 'recorded-fact', 'containment']),
@@ -100,6 +102,9 @@ const unitSchema = z.strictObject({
 export const gradingRubricSchema = z.strictObject({
   version: z.literal(GRADER_VERSION),
   allowedExtras: z.literal('weight 0; no credit and no penalty'),
+  evidenceRule: z.literal(
+    'Model-neutral anchors first; relation terms are secondary within the same clause and token window; one clause credits at most one criterion',
+  ),
   units: z.record(text, unitSchema),
   controls: z.record(
     text,
@@ -129,9 +134,13 @@ export function bounded(value: unknown, options: GraderOptions = {}): boolean {
 export function limits(options: GraderOptions = {}) {
   const result = { ...GRADER_LIMITS, ...options };
   if (
-    [result.maxClaims, result.maxNodes, result.maxDepth, result.maxClaimChars].some(
-      (n) => !Number.isSafeInteger(n) || n < 0,
-    )
+    [
+      result.maxClaims,
+      result.maxNodes,
+      result.maxDepth,
+      result.maxClaimChars,
+      result.maxEvidenceTokens,
+    ].some((n) => !Number.isSafeInteger(n) || n < 0)
   )
     throw new Error('Invalid grader limits');
   if (result.maxClaimChars > 4096) throw new Error('Claim text exceeds grade DTO budget');
@@ -151,6 +160,80 @@ export function clauses(text: string): string[] {
     .split(/[;\n]+|[.!?](?=\s|$)|\bbut\b/i)
     .map((s) => s.trim())
     .filter(Boolean);
+}
+/** Return the narrowest token interval joining grounding and one relation group.
+ * Identifiers inside path strings do not count as independent code evidence. */
+export function evidenceMatch(
+  clause: string,
+  c: Criterion,
+  options: GraderOptions = {},
+  citedSpan = false,
+): number | null {
+  const value = normalize(clause);
+  const tokens = [...value.matchAll(/\S+/g)];
+  const at = (offset: number) => tokens.findIndex((t) => t.index! + t[0].length > offset);
+  const occurrences = (term: string, identifiers = false): number[] => {
+    const needle = normalize(term);
+    const out: number[] = [];
+    for (let i = value.indexOf(needle); i >= 0; i = value.indexOf(needle, i + 1)) {
+      if (
+        identifiers &&
+        ((/[\w$]/.test(needle[0]!) && /[\w$]/.test(value[i - 1] ?? '')) ||
+          (/\w/.test(needle.at(-1)!) && /\w/.test(value[i + needle.length] ?? '')))
+      )
+        continue;
+      if (
+        identifiers &&
+        c.paths.some((p) => {
+          const path = normalize(p);
+          let pos = value.indexOf(path);
+          while (pos >= 0) {
+            if (i >= pos && i < pos + path.length) return true;
+            pos = value.indexOf(path, pos + 1);
+          }
+          return false;
+        })
+      )
+        continue;
+      out.push(i);
+    }
+    return out;
+  };
+  const pathOffsets = c.paths.flatMap((p) => occurrences(p));
+  const anchors = c.identifiers.flatMap((i) => occurrences(i, true));
+  if (c.span) {
+    const escaped = c.span.path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(escaped + '(?::|\\s+(?:L|lines?\\s*)?)([0-9]+)(?:[-–:]([0-9]+))?', 'gi');
+    for (const m of value.matchAll(re)) {
+      const a = Number(m[1]),
+        b = Number(m[2] ?? m[1]);
+      if (a >= c.span.startLine && b <= c.span.endLine && a <= b) anchors.push(m.index!);
+    }
+  }
+  // Structured review path/line/snippet fields ground each issue clause at its start.
+  if (citedSpan) {
+    pathOffsets.push(0);
+    anchors.push(0);
+  }
+  if (!pathOffsets.length) return null;
+  if (!c.identifiers.length && !c.span) anchors.push(...pathOffsets);
+  if (!anchors.length) return null;
+  let best = Infinity;
+  for (const group of c.alternatives) {
+    const positions = [pathOffsets, anchors, ...group.map((t) => occurrences(t))].map((p) =>
+      [...p].sort((a, b) => a - b),
+    );
+    if (positions.some((p) => !p.length)) continue;
+    const starts = [...new Set(positions.flat())].sort((a, b) => a - b);
+    for (const start of starts) {
+      const chosen = positions.map((p) => p.find((i) => i >= start));
+      if (chosen.some((i) => i === undefined)) continue;
+      const ends = chosen.map((i, j) => i! + (j < 2 ? 1 : normalize(group[j - 2]!).length));
+      const width = at(Math.max(...ends) - 1) - at(start) + 1;
+      if (width <= limits(options).maxEvidenceTokens) best = Math.min(best, width);
+    }
+  }
+  return Number.isFinite(best) ? best : null;
 }
 export function stance(text: string): Claim['stance'] {
   if (

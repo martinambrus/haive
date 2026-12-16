@@ -112,7 +112,7 @@ export function gradePlan(
     }),
   );
   const claims = nodes.map((n) => ({
-    text: `${n.body} Sources: ${n.codeLinks?.map((l) => l.repoPath).join(', ')}`,
+    text: n.body ?? '',
     stance: 'affirmed' as const,
   }));
   claims.push({ text: parsed.data.summary ?? '', stance: 'affirmed' });

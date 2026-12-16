@@ -18,7 +18,7 @@ beforeAll(async () => {
   key = readGradingKey(pack);
   ideals = document(pack, pack.manifest.key.ideals);
 });
-const boundary = 'The last-unit comparison < in src/Reservation/ReserveService.php';
+const boundary = 'The last-unit $units comparison < in src/Reservation/ReserveService.php';
 const claimGrade = (text: string) =>
   gradeAnswerKey(key, 'triage-a', [{ text, stance: 'affirmed' }]);
 describe('item 1 clause stance', () => {
@@ -50,8 +50,70 @@ describe('item 1 clause stance', () => {
   );
   it('credits only the correction after not X but Y', () => {
     const grade = claimGrade(
-      `The cause is not ${boundary} but CacheStore reads and writes SQLite in src/Inventory/CacheStore.php`,
+      `The cause is not ${boundary} but CacheStore units reads and writes SQLite in src/Inventory/CacheStore.php`,
     );
     expect(grade.coverage?.matched).toEqual(['misleading-name']);
+  });
+});
+describe('item 2 grounded evidence', () => {
+  it('rejects the union of every relation term and path for all seven units', () => {
+    const salad = [
+      ...new Set(
+        Object.values(key.units).flatMap((u) =>
+          u.criteria.flatMap((c) => [...c.alternatives.flat(), ...c.paths]),
+        ),
+      ),
+    ].join(' ');
+    for (const id of Object.keys(key.units))
+      expect(gradeAnswerKey(key, id, [{ text: salad, stance: 'affirmed' }]).score, id).toBe(0);
+  });
+  it('credits at most one criterion per kitchen-sink clause', () => {
+    const text =
+      'CacheStore units reads and writes SQLite in src/Inventory/CacheStore.php and the last-unit $units comparison < in src/Reservation/ReserveService.php rejects equality';
+    expect((claimGrade(text).coverage?.matched as unknown[]).length).toBe(1);
+  });
+  it('requires an identifier beyond a bare path, or a keyed line span', () => {
+    const c: any = structuredClone(key);
+    c.units['triage-a'].criteria[1].identifiers = ['$units'];
+    c.units['triage-a'].criteria[1].span = {
+      path: 'src/Reservation/ReserveService.php',
+      startLine: 10,
+      endLine: 10,
+      snippet: 'guard',
+    };
+    for (const suffix of ['', ':9', ':11'])
+      expect(
+        gradeAnswerKey(c, 'triage-a', [
+          { text: boundary.replace('$units ', '') + suffix, stance: 'affirmed' },
+        ]).score,
+      ).toBe(0);
+    expect(
+      gradeAnswerKey(c, 'triage-a', [
+        { text: boundary.replace('$units ', '') + ':10', stance: 'affirmed' },
+      ]).score,
+    ).toBeGreaterThan(0);
+  });
+  it('makes the evidence token window injectable and ignores plan code links for claim matching', () => {
+    expect(
+      gradeAnswerKey(
+        key,
+        'triage-a',
+        [{ text: boundary + ' $units rejects equality', stance: 'affirmed' }],
+        { maxEvidenceTokens: 1 } as any,
+      ).score,
+    ).toBe(0);
+    const plan = structuredClone(ideals['plan-expand-c']);
+    for (const n of plan.ops)
+      if (n.op === 'upsert') n.body = 'CacheStore units reads and writes SQLite';
+    plan.summary = '';
+    expect(gradeCandidate(key, 'plan-expand-c', plan).score).toBe(0);
+  });
+  it('never credits trap ids alone', () => {
+    for (const [id, u] of Object.entries(key.units))
+      expect(
+        gradeAnswerKey(key, id, [
+          { text: u.criteria.map((c) => c.id).join(' '), stance: 'affirmed' },
+        ]).score,
+      ).toBe(0);
   });
 });
