@@ -37,6 +37,10 @@ describe('task budget meter', () => {
     [24999, 25000, '99.99%'],
     [25000, 25000, '100%'],
     [25001, 25000, '100%'],
+    [29, 100, '29%'],
+    [57, 100, '57%'],
+    [113, 100, '113%'],
+    [9, 1000, '0.9%'],
   ] as const)('floors token percentage text for %s / %s', (used, limit, expected) => {
     panel(budget({ totalTokens: used, tokenLimit: limit, costLimitUsd: null }));
     expect(screen.getByRole('meter').getAttribute('aria-valuetext')).toBe(expected);
@@ -46,6 +50,7 @@ describe('task budget meter', () => {
     ['9.9996', '99.99%'],
     ['10.0000', '100%'],
     ['12.5000', '125%'],
+    ['2.9', '29%'],
   ])('floors USD percentage text for %s against a ten-dollar limit', (used, expected) => {
     panel(budget({ tokenLimit: null, costUsd: used, costLimitUsd: '10' }));
     expect(screen.getByRole('meter').getAttribute('aria-valuetext')).toBe(expected);
