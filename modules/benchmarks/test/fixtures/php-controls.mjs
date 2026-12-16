@@ -1,6 +1,6 @@
 // Offline PHP acceptance for authored packs. Requires a preinstalled, hashed vendor tree.
 // This is test tooling: all writes are into a newly created scratch directory.
-import { mkdtemp, mkdir, writeFile, readFile, cp, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, cp, rm, stat } from 'node:fs/promises';
 import { join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -243,40 +243,85 @@ try {
       summary.push({ caseId, suite, tests: count, failures, expected: true });
     }
   }
-  // Exercise actual partial controls, rather than only their weight vectors.
-  for (const partial of partialDefs) {
-    for (const [path, body] of Object.entries(partial.mutations)) {
-      await safeWrite(scratchDir(scratch, partial.case), path, body);
-    }
-    const run = await phpRun(
-      partial.case,
-      [
-        'php',
-        'vendor/bin/phpunit',
-        '--no-configuration',
-        '--do-not-cache-result',
-        '--bootstrap',
-        'vendor/autoload.php',
-        suiteDefs[partial.suite].target,
-      ],
-      true,
+  // Exercise actual partial controls, rather than only their weight vectors. Each runs on its
+  // case as the case was built: what a partial wrote is put back afterwards, and the paths any
+  // partial touches are checked against their pre-partial bytes, so none inherits another's edits.
+  const touched = [...new Set(partialDefs.flatMap((p) => Object.keys(p.mutations)))];
+  const snapshot = async (dir) =>
+    Object.fromEntries(
+      await Promise.all(
+        touched.map(async (path) => [
+          path,
+          await readFile(join(dir, path)).then(
+            (bytes) => sha256(bytes),
+            (error) => {
+              if (error.code === 'ENOENT') return null;
+              throw error;
+            },
+          ),
+        ]),
+      ),
     );
-    const text = run.stdout + run.stderr;
-    const count = Number(/(?:Tests: (\d+),|OK \((\d+) tests?,)/.exec(text)?.slice(1).find(Boolean));
-    const failures = Number(/Failures: (\d+)/.exec(text)?.[1] ?? 0);
-    if (
-      run.status !== 1 ||
-      failures !== partial.failures ||
-      (partial.tests !== undefined && count !== partial.tests)
-    )
-      throw new Error(`Partial control ${partial.id} unexpectedly changed its red count`);
-    summary.push({
-      caseId: partial.case,
-      suite: partial.id,
-      tests: count,
-      failures,
-      expected: true,
-    });
+  const baseline = new Map();
+  for (const partial of partialDefs) {
+    const dir = scratchDir(scratch, partial.case);
+    if (!baseline.has(partial.case)) baseline.set(partial.case, await snapshot(dir));
+    if (canonicalJson(await snapshot(dir)) !== canonicalJson(baseline.get(partial.case)))
+      throw new Error(`Partial control ${partial.id} would inherit an earlier partial's edits`);
+    const restore = [];
+    try {
+      for (const [path, body] of Object.entries(partial.mutations)) {
+        const file = join(dir, path);
+        restore.push({
+          path,
+          previous: await readFile(file).catch((error) => {
+            if (error.code === 'ENOENT') return null;
+            throw error;
+          }),
+          mode: await stat(file).then(
+            (info) => info.mode & 0o777,
+            () => 0o644,
+          ),
+        });
+        await safeWrite(dir, path, body);
+      }
+      const run = await phpRun(
+        partial.case,
+        [
+          'php',
+          'vendor/bin/phpunit',
+          '--no-configuration',
+          '--do-not-cache-result',
+          '--bootstrap',
+          'vendor/autoload.php',
+          suiteDefs[partial.suite].target,
+        ],
+        true,
+      );
+      const text = run.stdout + run.stderr;
+      const count = Number(
+        /(?:Tests: (\d+),|OK \((\d+) tests?,)/.exec(text)?.slice(1).find(Boolean),
+      );
+      const failures = Number(/Failures: (\d+)/.exec(text)?.[1] ?? 0);
+      if (
+        run.status !== 1 ||
+        failures !== partial.failures ||
+        (partial.tests !== undefined && count !== partial.tests)
+      )
+        throw new Error(`Partial control ${partial.id} unexpectedly changed its red count`);
+      summary.push({
+        caseId: partial.case,
+        suite: partial.id,
+        tests: count,
+        failures,
+        expected: true,
+      });
+    } finally {
+      for (const { path, previous, mode } of restore.reverse()) {
+        if (previous === null) await rm(join(dir, path), { force: true });
+        else await safeWrite(dir, path, previous, mode);
+      }
+    }
   }
   output = {
     passed: true,

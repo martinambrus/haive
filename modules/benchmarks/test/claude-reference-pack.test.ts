@@ -141,6 +141,16 @@ describe('authored PHP reference pack, Claude-generated (no S4b capture or S5 gr
     expect(behavior['b-alt']!.documentation!.failures).toBe(0);
     expect(behavior.review!.review!.failures).toBe(behavior.review!.review!.tests);
     expect(behavior.c!.review!.failures).toBe(0);
+    // The hidden documentation test reads tilde and indented fences and requires the four
+    // commands by name, so a fourth unrelated command does not stand in for one of them.
+    expect(behavior['b-tilde']!.documentation).toEqual({ tests: 2, failures: 0 });
+    expect(behavior['b-missing']!.documentation!.failures).toBeGreaterThan(0);
+    expect(behavior['b-missing']!.documentation!.failures).toBeLessThan(
+      behavior['b-missing']!.documentation!.tests,
+    );
+    // The review test counts writes made through exec as well as prepare: a correct repair that
+    // writes with exec passes it.
+    expect(behavior['c-exec']!.review!.failures).toBe(0);
     // The README fixtures differ in wording: two distinct correct bodies.
     const ideals = document<Record<string, { mutations: Record<string, string> }>>(
       pack,
