@@ -1314,7 +1314,7 @@ status: open (VL-P1 landed #1441 2026-12-15) · kind: fnf · found: VL-P1 review
 
 ### T836 · run · Step benchmark P4: contestant matrix
 
-status: open, owner approved the contestant runs 2026-12-15; prerequisites first (owner 2026-12-16): the plan's P6 results store, P1 capture runner, P2 reference pack and P3 graders, built after ECC P2.1, then the matrix on an idle machine. Progress 2026-12-16: S1 store and codec merged and deployed (#1464); S4a reference pack authored by Codex (generator recorded `model/openai`), in review; owner 2026-12-16 afternoon: add a second, independently Claude-authored pack with its own private holdout (S4c), so OpenAI models are graded on the Claude pack, Claude models on the OpenAI pack and other families on both; S2 capture after T853 (both touch 07's prompt preparation); S4b capture of the frozen state after S2; then S3 runner (carry list `.claude/tmp/codex-run/SB-PREQ/carry.md`) and S5 graders · kind: run · plan: `docs/plans/step-benchmark-suite.md` (P4) · priority: P3
+status: open, owner approved the contestant runs 2026-12-15; prerequisites first (owner 2026-12-16): the plan's P6 results store, P1 capture runner, P2 reference pack and P3 graders, built after ECC P2.1, then the matrix on an idle machine. Progress 2026-12-16: S1 store and codec merged and deployed (#1464); S4a reference pack authored by Codex (generator recorded `model/openai`), in review; owner 2026-12-16 afternoon: add a second, independently Claude-authored pack with its own private holdout (S4c), so OpenAI models are graded on the Claude pack, Claude models on the OpenAI pack and other families on both; S2 capture building (Codex, from b433c88a4 after T853 merged); S4a PR #1468 in gates (both touch 07's prompt preparation); S4b capture of the frozen state after S2; then S3 runner (carry list `.claude/tmp/codex-run/SB-PREQ/carry.md`) and S5 graders · kind: run · plan: `docs/plans/step-benchmark-suite.md` (P4) · priority: P3
 
 Owner approved the contestant matrix on the P0 estimate (about 143M tokens, an incomplete historical figure); price trial runs, judges, failures and per-unit scaling as it goes and report them. The 2026-11-28 rule holds: runs only on an idle machine, after the owner confirms nothing else is going on.
 
@@ -1428,12 +1428,6 @@ status: open · kind: fix · found: Greptile on PR #1462 + ECC P2.1b build (2026
 
 A step-summary invocation (`task_step_id` null) whose BullMQ job exhausts its attempts before it starts is never re-dispatched: the stalled sweep recovers only step-linked orphans (`packages/worker/src/queues/stalled-redrive.ts` ~:183), and boot repair ends the row as a failed summary, so the "What the agent did" text is lost. Triggers: ordinary summary-job failures (PRE-EXISTING), and since #1462 a budget defer whose `moveToDelayed` fails on both attempts (Redis or job-lock failure). Unended rows also keep scratch (`scratch-workspace.ts` ~:163) until boot repair. Fix direction: a database-driven sweep that re-enqueues unstarted, unended, unsuperseded summary invocations with no live job (idempotent job id), or restores held summaries when a budget hold ends.
 
-### T853 · feature · Harness cadence P1, measured form: checks inside implementation per repository
-
-status: in progress (Codex build, 2026-12-16) · kind: feature · found: HC-P0 results (#1465) · priority: P2
-
-Owner decision 2026-12-16 (Q&A): ship exactly what HC-P0 measured, in parallel with the step benchmark prerequisites. A per-repository Tooling switch "Run checks during implementation" (`repositories.checks_in_implementation`, migration 0263, default off). When on, 07 (initial and fix passes) receives 08's exact lint, typecheck and test commands through 08's own resolver, plus the last test command on a fix pass, fenced as data. Excluded: DDEV runs (the sandbox has no `ddev exec`) and DAG coders (per-issue worktrees). Prompt byte-identical when off. 07's step output records inclusion for the next measurement. The request path (D3/D5: Haive runs requested checks, DDEV, its own classification) stays planned in `docs/plans/harness-cadence-by-model.md`. Ledger `.claude/tmp/codex-run/HC-P1/`.
-
 ### T854 · feature · ECC P2.2 triage-derived model defaults (waits for T836)
 
 status: blocked on T836 results · kind: feature · found: ECC plan P2 item 2 · priority: P3
@@ -1442,7 +1436,7 @@ The `00-triage` result picks a default model and effort per step from a table; t
 
 ### T855 · FNF[hc-p1-followups] · implementation checks follow-ups: DDEV predicate, Tooling contrast, control gaps (+5)
 
-status: open, after T853 merges · kind: fix · from: T853 reviews (PR #1467) · one small PR, one commit per item
+status: open (T853 merged) · kind: fix · from: T853 reviews (PR #1467) · one small PR, one commit per item
 
 1. Related first-party, PRE-EXISTING: the DDEV check (`resolveDdevWorkspace` plus `hasWorkspaceEntry(ws.workspace, '.ddev/config.yaml')`) is copied inline in eight places (`_impl-checks.ts`, `08-phase-5-verify.ts` ~:994, `08a` ~:569, `09` ~:808, `01d` ~:48, `06a` ~:131, `06-run-config` ~:222, `98-choose-view` ~:62). Fix: one `isDdevTask(ctx)` helper beside `resolveDdevWorkspace`, every copy converted, behaviour unchanged.
 2. Related first-party, PRE-EXISTING: `text-neutral-600` copy on the repository Tooling page (`packages/web/src/app/(app)/repos/[id]/tooling/page.tsx` ~:650, 726, 743, 947, 1062, 1294) fails the dark-UI contrast rule. Fix: neutral-400.
@@ -3981,6 +3975,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T853 — Harness cadence P1, measured form: `repositories.checks_in_implementation` (migration 0263, default off, audited, own section on the Tooling page); when on, non-DDEV, not a per-issue DAG coder, 07's prompt lists the exact verification commands 08 would run (08's `resolveSlots`), NOT RUN rows and the last selective test command on a fix pass, fenced as data; off/DDEV/coder prompt unchanged; errors fail open — PR #1467 (b433c88a4), 2026-12-16. Deployed (pull + `pnpm docker libs`): 0263 applied by the runner, 88 repositories off, the tooling-config route serves the field, Tooling page renders the switch unchecked with no console errors (nothing saved). Follow-ups in T855; request path (D3/D5) stays planned.
 
 Step benchmark S1 (T836 prerequisite) — results store and pack codec as the first-party `benchmarks` module with its own database (`haive_module_benchmarks`), zero core migrations; admin-only module routes now answer 403 before the activation read — PR #1464 (cc7345071), 2026-12-16. Deployed (pull + `pnpm docker libs` + `pnpm docker rebuild api worker`, lockfile adds workspace links only): the worker created the database and its 5 tables, admin GET /m/benchmarks/packs 200, anonymous 401, no error logs. Non-admin 403 not live-checked (no active non-admin account; gated and unit tests cover it). Leftovers for S3 in `.claude/tmp/codex-run/SB-PREQ/carry.md`; T843 and T734 got the earlier review items.
 
