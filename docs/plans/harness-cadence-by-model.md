@@ -1,7 +1,7 @@
 # When Haive's checks run: harness cadence by model
 
 > Implementation review: 2026-11-12 against `3426c8c34`; corrections are folded into the relevant sections.
-> **Not started** (2026-10-13). One source is reviewed: Naresh Jain, "Are Harnesses Worth the
+> **P0 measured** (2026-12-16; results under P0: arm B qualified by the preregistered rule). P1 not started, awaiting the owner's decision. Created 2026-10-13. One source is reviewed: Naresh Jain, "Are Harnesses Worth the
 > Cost?", martinfowler.com, 13 October 2026. Nothing here is approved. P0 is a measurement and gates
 > P1; P2 is parked. The test-edit half of the article is already planned as `aide2-harness-lessons`
 > P6 and is not repeated here. Keep this file current by editing the section a change belongs to.
@@ -124,6 +124,58 @@ not alone ground truth: run the same independent acceptance checks on both arms.
 arm are a pilot; equal rates there do not establish statistical non-inferiority. Record uncertainty
 and keep P1 conditional on a repeatable benefit. Restore only the local settings this experiment
 changed, using compare-and-swap so a concurrent user edit is not overwritten.
+
+#### P0 results (2026-12-16)
+
+Owner-approved run, 2026-12-15 to 2026-12-16. Ledger and raw measures, untracked:
+`.claude/tmp/codex-run/HC-P0/` (`ledger.md`, `protocol.md`, `session/measures/<run>.txt`).
+
+**Setup.**
+
+- **Fixture:** a synthetic TypeScript library, a weighted cache, pinned at commit `93c20f0`, onboarded once. One fixed task, "Add coalesced asynchronous loading to the weighted cache", with a fixed spec. Full workflow.
+- **Acceptance:** a hidden suite of 35 tests run on the gate-2 candidate and on the final tree, never shown to any agent or used to answer a form. Every gate answer came from the spec alone.
+- **Cheap pair:** Codex `gpt-5.6-sol` at medium effort on every step.
+- **Frontier pair:** the same, except implementation (07, initial and fix passes) ran on `gpt-6-astra` at low effort, pinned per task.
+- **Arm A:** today's flow.
+- **Arm B:** a local patch. 07's prompt carried the exact test, typecheck and lint commands 08 runs (resolved by 08's own resolver), with an instruction to run them before finishing. A fix pass also carried the last test command. The patch was enabled per task through an allowlist holding only the running arm-B task.
+- **Order:** A1, B1, A2, B2, A3, B3, then FA, FB.
+- **Spend:** notional USD, priced at list prices, since the accounts are subscriptions. No run had unpriced calls or missing usage.
+
+| Run | Accepted | Fix requests | Calls | Tokens | Whole-task spend | 07 calls / spend | Wall time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A1 | 35/35 | 6 | 177 | 56.2M | $82.12 | 6 / $4.11 | 232 min (includes operator waits) |
+| B1 | 35/35 | 0 | 37 | 8.1M | $12.58 | 1 / $1.24 | 42 min |
+| A2 | 35/35 | 2 | 57 | 19.8M | $25.74 | 3 / $3.10 | 72 min |
+| B2 | 35/35 | 0 | 37 | 9.9M | $14.32 | 1 / $1.65 | 43 min |
+| A3 | 35/35 | 2 | 55 | 17.6M | $24.84 | 3 / $2.94 | 73 min |
+| B3 | 35/35 | 0 | 37 | 9.7M | $14.04 | 1 / $1.08 | 42 min |
+| FA | 35/35 | 6 | 106 | 30.9M | $47.07 | 6 / $3.33 | 110 min |
+| FB | 35/35 | 2 | 53 | 13.5M | $20.83 | 3 / $1.42 | 65 min |
+
+**Decision rule, applied.**
+
+- **Cheap pair:** acceptance was equal (3/3 each). No run was rejected, unfinished or ended early by an unrecovered failure.
+  - Spend per accepted outcome: A $132.70 / 3 = **$44.23**; B $40.94 / 3 = **$13.65** (0.31x).
+  - This is not the preregistered ceiling, since A needed 6, 2 and 2 fix rounds.
+  - **B qualifies.**
+- **Frontier pair:** acceptance was equal (1/1). A $47.07, B $20.83 (0.44x); 6 against 2 fix requests. Not the ceiling. One pair is indicative only.
+- **07 alone:** B's 07 never cost more than A's in the same pair. B needed one 07 call where A needed three to six, because A's fix rounds re-enter 07. The extra check instructions did not visibly inflate B's single call: 0.8M to 1.6M tokens, against 2.8M to 3.1M across A's three or more calls. The article's 3-4x implementation overhead did not appear on this fixture.
+
+**Limits of the evidence.**
+
+- **Sample size:** three runs per arm is a pilot, and one frontier pair is a single observation. Equal acceptance is not statistical non-inferiority.
+- **One fixture:** a small TypeScript library, with no DDEV, PHP or database work.
+- **Shared stack:** the runs used the shared dev stack with a per-task allowlist, not the isolated scratch task state and queues this plan asked for.
+  - No other task ran during any run, and the owner's tasks were untouched.
+  - Stores grew from run to run. Measured from A3 on: stored review findings 113 to 161, RAG query log 577 to 1,034, project RAG corpus up one entry per run (that run's brief). Later runs could therefore retrieve more prior material.
+  - Alternating the arms spreads this, but does not remove it. Knowledge base, learning and global stores were unchanged.
+- **Extra spec rounds:** the gate-1 scope questions are model-generated per run. A1, A3 and FB were offered only "reject" with a question about thenable values, answered from the spec with the same text each time, so each had one extra spec round. These are spec rounds, not repair rounds.
+- **Served model:** Codex reports only the requested model, never the served one.
+- **A1's wall time** includes operator waits, so time is a secondary measure.
+
+**Rollback done.** The local patch was reverted at idle on 2026-12-16 12:10 UTC, after a hash check. The per-task pins were removed by compare-and-swap, and the allowlist was deleted.
+
+**What it means for P1 and D1.** By the rule written before the run, P1 is worth building for the cheap model. The frontier pair pointed the same way. That favours D1's broader option, but one pair cannot decide a default. P1 stays unapproved until the owner decides.
 
 ### P1. Checks inside implementation, as an explicit per-step setting (conditional on P0)
 
