@@ -83,6 +83,31 @@ export type Tests = {
     repairReview: Mutation;
   };
 };
+/** What differs between authored packs; the defaults keep the first reference pack's checks. */
+export type PackProfile = {
+  fileCount: number;
+  reviewFileCount: number;
+  publicCount: number;
+  extraFindingIds: string[];
+  falseCauseDiscrimination: RegExp;
+  documentationMarker: string;
+  causeEvidence: boolean;
+  /** Review coverage keys are finding ids, not trap ids. */
+  findingCoverage: boolean;
+  /** 'span-unchanged': the file may change, the known negative's lines may not. */
+  negativeMode: 'file-unchanged' | 'span-unchanged';
+};
+export const REFERENCE_PROFILE: PackProfile = {
+  fileCount: 32,
+  reviewFileCount: 32,
+  publicCount: 5,
+  extraFindingIds: ['concurrent-request-race', 'optional-request-id'],
+  falseCauseDiscrimination: /comparison-only repair/,
+  documentationMarker: 'documentedArguments',
+  causeEvidence: true,
+  findingCoverage: false,
+  negativeMode: 'file-unchanged',
+};
 export const payload = (pack: Pack, ref: ObjectRef): Buffer => {
   const bytes = pack.objects.get(ref.sha256);
   if (!bytes) throw new Error('Missing authored object');
@@ -91,10 +116,10 @@ export const payload = (pack: Pack, ref: ObjectRef): Buffer => {
 export const document = <T>(pack: Pack, ref: ObjectRef): T =>
   parseStrictJson(payload(pack, ref)) as T;
 
-export function assertAuthoredPack(pack: Pack): void {
+export function assertAuthoredPack(pack: Pack, profile: PackProfile = REFERENCE_PROFILE): void {
   const { manifest: m } = validatePack(pack);
   expect(sealManifest(parseStrictJson(Buffer.from(canonicalJson(m))))).toEqual(m);
-  expect(m.inputs.files).toHaveLength(32);
+  expect(m.inputs.files).toHaveLength(profile.fileCount);
   expect(m.inputs.files.reduce((sum, f) => sum + f.bytes, 0)).toBeLessThanOrEqual(128 * 1024);
   expect(m.repository.bundleObject.bytes).toBeLessThanOrEqual(512 * 1024);
   expect(
@@ -135,19 +160,19 @@ export function assertAuthoredPack(pack: Pack): void {
     // Package lock URLs identify upstream dependencies, never an owner repository.
     if (f.path !== 'composer.lock') expect(text).not.toMatch(/https?:\/\//i);
     expect(text).not.toMatch(/zathrus|haive|\/home\/|\.claude\/worktrees|codex-run|SB-PREQ/i);
-    expect(text).not.toMatch(/hidden\/(Boundary|Transaction)|expectedCovered|idealExplanation/);
+    expect(text).not.toMatch(/hidden\/\w+Test|expectedCovered|idealExplanation/);
   }
   const tests = document<Tests>(pack, m.key.tests);
-  assertCauseEvidence(pack);
+  assertCauseEvidence(pack, profile);
   const readiness = checkPackGraderReadiness(pack);
   expect(readiness.graderReady, JSON.stringify(readiness.units)).toBe(true);
   expect(readiness.runnable).toBe(false);
-  expect(Object.keys(tests.public)).toHaveLength(5);
+  expect(Object.keys(tests.public)).toHaveLength(profile.publicCount);
   const documentation = Object.entries(tests.hidden).find(([path]) =>
     path.endsWith('DocumentationTest.php'),
   )![1];
   expect(documentation).not.toContain('assertStringContainsString');
-  expect(documentation).toContain('documentedArguments');
+  expect(documentation).toContain(profile.documentationMarker);
   expect(tests.controls.behavior['b-alt']!.documentation).toEqual({ tests: 2, failures: 0 });
   for (const f of m.inputs.files.filter((f) => f.path.startsWith('tests/'))) {
     expect(tests.public[f.path]).toBe(payload(pack, f).toString());
@@ -171,12 +196,11 @@ export function assertAuthoredPack(pack: Pack): void {
   );
   expect(facts.traps.find((f) => f.id === 'bug-repro')!.difficulty).toBe('easy');
   expect(facts.traps.find((f) => f.id === 'false-cause')!.discrimination).toMatch(
-    /comparison-only repair/,
+    profile.falseCauseDiscrimination,
   );
-  expect(facts.allowedExtraFindings.map((f) => f.id).sort()).toEqual([
-    'concurrent-request-race',
-    'optional-request-id',
-  ]);
+  expect(facts.allowedExtraFindings.map((f) => f.id).sort()).toEqual(
+    [...profile.extraFindingIds].sort(),
+  );
   for (const extra of facts.allowedExtraFindings) {
     expect(extra.disposition).toBe('allowed-extra-in-scope');
     expect(extra.weight).toBe(0);
@@ -218,7 +242,8 @@ export function assertAuthoredPack(pack: Pack): void {
 }
 
 /** Executable cause-evidence fixture identity, separate from output grading. */
-export function assertCauseEvidence(pack: Pack): void {
+export function assertCauseEvidence(pack: Pack, profile: PackProfile = REFERENCE_PROFILE): void {
+  if (!profile.causeEvidence) return;
   const tests = document<Tests>(pack, pack.manifest.key.tests);
   const ideals = document<Record<string, { mutations?: Record<string, string> }>>(
     pack,
@@ -244,12 +269,15 @@ export function assertContestantEntry(entry: {
 }): void {
   expect(entry.mode, `${entry.tree} entry mode`).toBe(entry.expectedMode);
   expect(entry.source, `${entry.tree} key separation`).not.toMatch(
-    /hidden\/(?:Boundary|Transaction|Documentation)|expectedCovered|idealExplanation/,
+    /hidden\/\w+Test|expectedCovered|idealExplanation/,
   );
 }
 
 /** A single offline Git interaction proves bundle restoration, not a fake Git model. */
-export async function inspectBundle(pack: Pack): Promise<Map<string, Map<string, Buffer>>> {
+export async function inspectBundle(
+  pack: Pack,
+  profile: PackProfile = REFERENCE_PROFILE,
+): Promise<Map<string, Map<string, Buffer>>> {
   const dir = await mkdtemp(join(tmpdir(), 'bench-pack-'));
   const env = {
     PATH: process.env.PATH,
@@ -299,7 +327,9 @@ export async function inspectBundle(pack: Pack): Promise<Map<string, Map<string,
     for (const version of ['initial', 'review']) {
       const files = new Map<string, Buffer>();
       const entries = git('ls-tree', '-r', '-z', version).toString().split('\0').filter(Boolean);
-      expect(entries).toHaveLength(32);
+      expect(entries).toHaveLength(
+        version === 'initial' ? profile.fileCount : profile.reviewFileCount,
+      );
       for (const entry of entries) {
         const [header, path] = entry.split('\t');
         expect(header).toMatch(/^100(?:644|755) blob [a-f0-9]{40}$/);
@@ -310,8 +340,15 @@ export async function inspectBundle(pack: Pack): Promise<Map<string, Map<string,
         expect(credentials, 'decompressed source credential scan').toBe(0);
         expect(source).not.toMatch(/zathrus|haive|\/home\/|\.claude\/worktrees|codex-run|SB-PREQ/i);
         if (path !== 'composer.lock') expect(source).not.toMatch(/https?:\/\//i);
-        expect(pack.manifest.inputs.files.some((f) => f.path === path)).toBe(true);
-        const ref = pack.manifest.inputs.files.find((f) => f.path === path)!;
+        const allowed = [
+          ...pack.manifest.inputs.files,
+          ...(version === 'review'
+            ? ((facts as Facts & { review: { addedFiles?: { path: string; mode: string }[] } })
+                .review.addedFiles ?? [])
+            : []),
+        ];
+        expect(allowed.some((f) => f.path === path)).toBe(true);
+        const ref = allowed.find((f) => f.path === path)! as { mode: string };
         assertContestantEntry({
           tree: version,
           mode: header!.split(' ')[0]!,
@@ -320,7 +357,12 @@ export async function inspectBundle(pack: Pack): Promise<Map<string, Map<string,
         });
         if (version === 'initial') {
           expect(ref).toBeDefined();
-          expect(files.get(path!)).toEqual(payload(pack, ref));
+          expect(files.get(path!)).toEqual(
+            payload(
+              pack,
+              pack.manifest.inputs.files.find((f) => f.path === path)!,
+            ),
+          );
         }
       }
       trees.set(version, files);
@@ -346,10 +388,18 @@ export async function inspectBundle(pack: Pack): Promise<Map<string, Map<string,
       expect(finding.disposition).toBe('blocking-in-scope');
     }
     for (const negative of facts.knownNegatives) {
-      expect(facts.review.changedPaths).not.toContain(negative.location.path);
-      expect(trees.get('initial')!.get(negative.location.path)).toEqual(
-        trees.get('review')!.get(negative.location.path),
-      );
+      if (profile.negativeMode === 'file-unchanged') {
+        expect(facts.review.changedPaths).not.toContain(negative.location.path);
+        expect(trees.get('initial')!.get(negative.location.path)).toEqual(
+          trees.get('review')!.get(negative.location.path),
+        );
+      } else {
+        const l = negative.location;
+        const lines = trees.get('review')!.get(l.path)!.toString().trimEnd().split('\n');
+        expect(sha256(lines.slice(l.startLine - 1, l.endLine).join('\n') + '\n')).toBe(
+          l.spanSha256,
+        );
+      }
       expect(negative.disposition).toBe('pre-existing-out-of-scope');
     }
     return trees;
