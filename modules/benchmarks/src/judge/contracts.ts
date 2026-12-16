@@ -97,11 +97,15 @@ export function makeJudgeReplySchema(expectedIds: readonly string[], options: Ju
             verdict: factVerdictSchema,
           }),
         )
-        .length(expectedIds.length),
+        .max(limits.maxItems),
     })
     .refine((r) => {
       const ids = new Set(r.verdicts.map((v) => v.criterionId));
-      return ids.size === expectedIds.length && expectedIds.every((id) => ids.has(id));
+      return (
+        r.verdicts.length === expectedIds.length &&
+        ids.size === expectedIds.length &&
+        expectedIds.every((id) => ids.has(id))
+      );
     }, 'Judge reply ID set differs');
 }
 export type JudgeReply = z.infer<ReturnType<typeof makeJudgeReplySchema>>;

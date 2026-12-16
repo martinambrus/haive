@@ -340,15 +340,19 @@ schemas, exact served-model family policy (`s5c-family-v1`, SHA-256 over canonic
 version/map, currently `421edabc7df5df8fda4a0d315a6be3ce89f74eeb3fcc8e03d35323ca0246aa64`), deterministic seeded fact ordering and blind prompts using the shared
 `REPO_IS_DATA_ANSWER_LINES` / `fencedAgentBlock` containment. Original S5a items and
 their labelled excerpt offsets/hashes remain controller evidence; only opaque local
-IDs, context, facts, grounding and excerpts reach delivery. Known hidden identity
-labels refuse as unblinded without rewriting originals; truncated/unavailable items
+IDs, context, facts, grounding and excerpts reach delivery. Identity labels derive from
+contestant served model/family, pack-author family and run labels. Only request data
+is scanned, with token boundaries preserving repository paths such as CLAUDE.md and
+.claude/settings.json; known leakage refuses without rewriting originals. Truncated/unavailable items
 refuse. Replies require the exact ID set and strict JSON with only criterionId and verdict;
 extra properties, including rationale, are refused. Exactly two observations must match served model, family,
 map version/hash, CLI/adapter, prompt hash and S5a rubric; mixed transcript models
 refuse. Unanimity establishes/rejects a fact; disagreement or unclear stays neutral.
-Reduction returns only S5a `JudgeVerdict[]` for `combineVerdicts`; invalid/missing
+Reduction verifies the seeded local-ID mapping and its hash binding to the prompt,
+then returns only S5a `JudgeVerdict[]` for `combineVerdicts`; invalid/missing
 observations throw and leave the caller's pending grade unchanged. Eligibility checks
-separation from contestant and pack author; Ollama is transport, Amp requires OpenAI,
+the named allowed families (zai, moonshot, alibaba, deepseek) and separation from
+contestant and pack author; Ollama is transport, Amp requires OpenAI,
 and agy's family follows its served model. The injectable map defaults to v1's 30 verified identity strings: install-observed
 served/requested ids and current Anthropic ids recorded in the retained S1 evidence,
 plus every agy catalog id mapped by prefix. Each entry records its source in policy.ts.

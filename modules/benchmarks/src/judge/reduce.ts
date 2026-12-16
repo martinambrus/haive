@@ -74,6 +74,14 @@ export function reduceObservations(
     const envelope = envelopeSchema.parse(value);
     canonicalJson(envelope.reply, { jsonBytes: limits.maxResponseBytes });
     const reply = makeJudgeReplySchema(ids, limits).parse(envelope.reply);
+    return { ...envelope, reply };
+  });
+  const [a, b] = observations as [(typeof observations)[number], (typeof observations)[number]];
+  const { repeatIndex: ai, ...left } = a.identity;
+  const { repeatIndex: bi, ...right } = b.identity;
+  if (ai === bi || canonicalJson(left) !== canonicalJson(right))
+    throw new Error('Mixed judge repeat identity');
+  for (const envelope of observations) {
     const i = envelope.identity;
     if (
       i.familyMapVersion !== map.version ||
@@ -93,13 +101,7 @@ export function reduceObservations(
       ) !== i.family
     )
       throw new Error('Unqualified judge identity');
-    return { ...envelope, reply };
-  });
-  const [a, b] = observations as [(typeof observations)[number], (typeof observations)[number]];
-  const { repeatIndex: ai, ...left } = a.identity;
-  const { repeatIndex: bi, ...right } = b.identity;
-  if (ai === bi || canonicalJson(left) !== canonicalJson(right))
-    throw new Error('Mixed judge repeat identity');
+  }
   const rightVotes = new Map(b.reply.verdicts.map((v) => [v.criterionId, v.verdict]));
   const leftVotes = new Map(a.reply.verdicts.map((v) => [v.criterionId, v.verdict]));
   const judge = {
