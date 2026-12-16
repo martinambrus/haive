@@ -101,7 +101,7 @@ duplicate keys, malformed UTF-8, BOM, invalid Unicode and non-finite/non-JSON va
 The input hash covers identity, provenance, repository and contestant inputs; the independent
 key hash covers facts, tests, ideals, rubric and correction log. Neither hashes itself.
 Key-only changes preserve input identity. Files use canonical relative POSIX paths and
-100644/100755 modes. Duplicate/colliding paths (NFC then Unicode lowercase, including each parent directory
+100644/100755 modes. Duplicate/colliding paths (NFC, then Unicode uppercase/lowercase, then NFC again, including each parent directory
 and file/directory conflicts), links/special entries, missing/unreferenced
 objects and byte/hash mismatches refuse. Credential candidates use the shared scanner,
 including binary bytes with NUL removed for scanning. This is a conservative candidate

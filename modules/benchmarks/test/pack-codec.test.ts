@@ -109,6 +109,10 @@ describe('pack codec v1', () => {
     ['src/é.php', 'src/e\u0301.php'],
     ['é/a.php', 'e\u0301/b.php'],
     ['src/İ.php', 'src/i\u0307.php'],
+    ['src/straße.php', 'src/STRASSE.php'],
+    ['src/ſ.php', 'src/s.php'],
+    ['src/ΑΣ', 'src/ασ'],
+    ['straße/a.php', 'STRASSE/b.php'],
     ['SRC', 'src/child.php'],
     ['src/child.php', 'SRC'],
   ])('refuses folded path/parent collisions: %s + %s', (left, right) => {
@@ -129,6 +133,18 @@ describe('pack codec v1', () => {
     const p = pack();
     p.manifest.inputs.files.push({ ...p.manifest.inputs.files[0]!, path: 'src/other.php' });
     expect(() => sealManifest(p.manifest)).not.toThrow();
+  });
+  it('keeps distinct Unicode paths after case folding', () => {
+    const p = pack();
+    const file = p.manifest.inputs.files[0]!;
+    p.manifest.inputs.files = [
+      { ...file, path: 'src/straße.php' },
+      { ...file, path: 'src/strase.php' },
+      { ...file, path: 'src/ά.php' },
+      { ...file, path: 'src/α.php' },
+    ];
+    p.manifest = sealManifest(p.manifest);
+    expect(() => validatePack(p)).not.toThrow();
   });
   it.each(['120000', '160000', '010644'])('refuses links and special modes %s', (mode) => {
     const p = pack();

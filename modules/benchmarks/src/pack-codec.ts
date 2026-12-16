@@ -216,7 +216,7 @@ function assertDistinctPaths(files: PackManifest['inputs']['files']): void {
     const parts = file.path.split('/');
     for (let i = 1; i <= parts.length; i++) {
       const spelling = parts.slice(0, i).join('/');
-      const folded = spelling.normalize('NFC').toLowerCase();
+      const folded = spelling.normalize('NFC').toUpperCase().toLowerCase().normalize('NFC');
       const directory = i < parts.length;
       const prior = nodes.get(folded);
       if (prior && (!prior.directory || !directory || prior.spelling !== spelling))
