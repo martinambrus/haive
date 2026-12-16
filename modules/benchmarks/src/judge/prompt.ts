@@ -42,9 +42,9 @@ const identityEvidenceSchema = z.strictObject({
   packAuthorFamily: canonicalFamilySchema,
   runLabels: z.array(identityLabel),
 });
-const familyLabels: Record<CanonicalFamily, readonly string[]> = {
-  openai: ['openai', 'codex', 'gpt'],
-  anthropic: ['anthropic', 'claude'],
+const FAMILY_IDENTITY_LABELS: Record<CanonicalFamily, readonly string[]> = {
+  openai: ['gpt', 'chatgpt', 'openai', 'codex'],
+  anthropic: ['claude', 'opus', 'sonnet', 'haiku', 'fable', 'anthropic'],
   google: ['google', 'gemini', 'gemma'],
   zai: ['zai', 'z.ai', 'glm'],
   moonshot: ['moonshot', 'kimi'],
@@ -55,8 +55,8 @@ function derivedIdentityLabels(input: JudgePromptInput): string[] {
   const evidence = identityEvidenceSchema.parse(input.identityEvidence);
   const labels = [
     evidence.contestant.servedModel,
-    ...familyLabels[evidence.contestant.family],
-    ...familyLabels[evidence.packAuthorFamily],
+    ...FAMILY_IDENTITY_LABELS[evidence.contestant.family],
+    ...FAMILY_IDENTITY_LABELS[evidence.packAuthorFamily],
     ...evidence.runLabels,
     ...(input.hiddenLabels ?? []).map((label) => identityLabel.parse(label)),
   ];
@@ -71,11 +71,14 @@ function pointBefore(text: string, index: number): string {
   const unit = text.charCodeAt(index - 1);
   return pointAt(text, index - (unit >= 0xdc00 && unit <= 0xdfff ? 2 : 1));
 }
-/** A whole identity token, not a component of a repository path or identifier.
- * Dots/slashes and hyphens bind path/model tokens, so CLAUDE.md and .claude/ stay data.
+/** Letters/marks bind identifiers; separators and extension dots bind paths.
+ * Versions (hyphens/digits), underscores and sentence-ending dots end a token.
+ * Claude.ai is treated as path data, consistently with CLAUDE.md.
  */
 function containsIdentity(text: string, label: string): boolean {
-  const tokenChar = /[\p{L}\p{N}_./\\-]/u;
+  const startsPathOrIdentifier = /[\p{L}\p{M}./\\]/u;
+  const continuesPathOrIdentifier = /[\p{L}\p{M}/\\]/u;
+  const extensionStart = /[\p{L}_]/u;
   let start = text.indexOf(label);
   while (start !== -1) {
     // Each match reads only its neighbours, including supplementary code points.
@@ -83,12 +86,10 @@ function containsIdentity(text: string, label: string): boolean {
     const before = pointBefore(text, start);
     const end = start + label.length;
     const after = pointAt(text, end);
-    // Sentence-ending punctuation is a boundary; a dot followed by a path token is not.
-    const ends =
-      !after ||
-      !tokenChar.test(after) ||
-      (after === '.' && !tokenChar.test(pointAt(text, end + 1)));
-    if ((!before || !tokenChar.test(before)) && ends) return true;
+    const continues =
+      continuesPathOrIdentifier.test(after) ||
+      (after === '.' && extensionStart.test(pointAt(text, end + 1)));
+    if (!startsPathOrIdentifier.test(before) && !continues) return true;
     start = text.indexOf(label, start + 1);
   }
   return false;

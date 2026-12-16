@@ -342,8 +342,12 @@ version/map, currently `421edabc7df5df8fda4a0d315a6be3ce89f74eeb3fcc8e03d35323ca
 their labelled excerpt offsets/hashes remain controller evidence; only opaque local
 IDs, context, facts, grounding and excerpts reach delivery. Identity labels derive from
 contestant served model/family, pack-author family and run labels. Only request data
-is scanned, with token boundaries preserving repository paths such as CLAUDE.md and
-.claude/settings.json; known leakage refuses without rewriting originals. Truncated/unavailable items
+is scanned in linear time per bounded label using indexed neighbouring code points.
+One family-name list includes model names such as Opus, Sonnet, ChatGPT and Gemma.
+Hyphens, digit runs, underscores and sentence-ending dots end identity tokens;
+path separators and file-extension dots preserve data such as CLAUDE.md,
+.claude/settings.json and GEMINI.md. Claude.ai is also treated as path data.
+Known leakage refuses without rewriting originals. Truncated/unavailable items
 refuse. Replies require the exact ID set and strict JSON with only criterionId and verdict;
 extra properties, including rationale, are refused. Exactly two observations must match served model, family,
 map version/hash, CLI/adapter, prompt hash and S5a rubric; mixed transcript models

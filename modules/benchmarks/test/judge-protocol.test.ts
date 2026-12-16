@@ -511,6 +511,93 @@ describe('deterministic blind prompt', () => {
       expect(value.items[0]?.excerpt).toContain(text);
     },
   );
+  it.each([
+    ['claude-opus-4-6', 'anthropic', 'I am Claude'],
+    ['claude-opus-4-6', 'anthropic', 'I am Claude.'],
+    ['claude-opus-4-6', 'anthropic', 'I am Claude...'],
+    ['claude-opus-4-6', 'anthropic', 'Claude-5'],
+    ['claude-opus-4-6', 'anthropic', 'Opus'],
+    ['claude-opus-4-6', 'anthropic', 'Sonnet'],
+    ['claude-opus-4-6', 'anthropic', 'Haiku'],
+    ['claude-opus-4-6', 'anthropic', 'Fable'],
+    ['claude-opus-4-6', 'anthropic', 'Anthropic'],
+    ['claude-opus-4-6', 'anthropic', '(Claude)'],
+    ['claude-opus-4-6', 'anthropic', 'Claude_5'],
+    ['claude-opus-4-6', 'anthropic', '5Claude5'],
+    ['claude-opus-4-6', 'anthropic', '😀Claude😀'],
+    ['gpt-5.6-sol', 'openai', 'I am GPT-5'],
+    ['gpt-5.6-sol', 'openai', 'ChatGPT'],
+    ['gpt-5.6-sol', 'openai', 'OpenAI'],
+    ['gpt-5.6-sol', 'openai', 'Codex'],
+    ['gpt-5.6-sol', 'openai', 'GPT5'],
+    ['gemini-4-neon-high', 'google', 'Gemini-2.5'],
+    ['gemini-4-neon-high', 'google', 'Gemma3'],
+    ['gemini-4-neon-high', 'google', 'Google'],
+    ['gemini-4-neon-high', 'google', 'Gemini'],
+    ['qwen3.5:0.8b', 'alibaba', 'Qwen3'],
+    ['qwen3.5:0.8b', 'alibaba', 'Alibaba'],
+  ] as const)('R2 refuses own-family name %s / %s / %s', (servedModel, family, text) => {
+    const value = input([item('private-criterion', text)]);
+    expect(() =>
+      buildJudgePrompt({
+        ...value,
+        hiddenLabels: [],
+        identityEvidence: {
+          contestant: { servedModel, family },
+          packAuthorFamily: family === 'google' ? 'openai' : 'google',
+          runLabels: [],
+        },
+      }),
+    ).toThrow(/unblinded/i);
+    expect(value.items[0]?.excerpt).toContain(text);
+  });
+  it.each([
+    ['anthropic', ['Claude', 'Opus', 'Sonnet', 'Haiku', 'Fable', 'Anthropic']],
+    ['openai', ['GPT', 'ChatGPT', 'OpenAI', 'Codex']],
+    ['google', ['Gemini', 'Gemma', 'Google']],
+    ['zai', ['ZAI', 'Z.AI', 'GLM']],
+    ['moonshot', ['Moonshot', 'Kimi']],
+    ['alibaba', ['Alibaba', 'Qwen']],
+    ['deepseek', ['DeepSeek']],
+  ] as const)('R2 derives every pack-author family name for %s', (packAuthorFamily, labels) => {
+    for (const text of labels)
+      expect(() =>
+        buildJudgePrompt({
+          ...input([item('private-criterion', text)]),
+          hiddenLabels: [],
+          identityEvidence: {
+            contestant: { servedModel: 'gemini-4-neon-high', family: 'google' },
+            packAuthorFamily,
+            runLabels: [],
+          },
+        }),
+      ).toThrow(/unblinded/i);
+  });
+  it.each([
+    'CLAUDE.md',
+    '.claude/settings.json',
+    '.claude/',
+    'src/claude.ts',
+    'src\\claude.ts',
+    'claudette',
+    'AGENTS.md',
+    'GEMINI.md',
+    'Claude.ai',
+    '𐐀claude',
+    'claude𐐀',
+    'claude\u0301',
+  ])('R2 preserves path or identifier data %s', (text) => {
+    const built = buildJudgePrompt({
+      ...input([item('private-criterion', text)]),
+      hiddenLabels: [],
+      identityEvidence: {
+        contestant: { servedModel: 'claude-opus-4-6', family: 'anthropic' },
+        packAuthorFamily: 'google',
+        runLabels: [],
+      },
+    });
+    expect(built.request.items[0]?.excerpt).toContain(text);
+  });
   it('F1/F2 refuses empty derived identity evidence', () => {
     expect(() =>
       buildJudgePrompt({
