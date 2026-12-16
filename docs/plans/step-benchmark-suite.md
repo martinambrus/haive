@@ -142,7 +142,7 @@ differently), not a stable tokens-to-weeks conversion. Record the measurement wi
 usage, and report a range. No token-history machine or scratch transcript is required for a reader
 to implement P1: persist the chosen pilot table here before running the matrix.
 
-**Build order.** P0 → minimal P6 schema/module and pack codec (S1) → P1 capture/isolated runner
+**Build order** (S-labels are the T836 prerequisite slices on the board). P0 → minimal P6 schema/module and pack codec (S1) → P1 capture/isolated runner
 (S2/S3) → P2 packs (S4) → P3 structural graders/oracle readiness and protected execution (S5a/S5b)
 and calibrated cross-family fact judge (S5c) → P4 pilot/matrix → P1b prompt A/Bs (they need P4's floors) →
 P5/P6 views → P7 sharing. P1 writes P6's
@@ -637,8 +637,8 @@ an effort comparison.
   one chosen result row (that row's id is the key), then runs `apply` exactly once and the grader
   on that row's raw output. Capture pre-apply and post-apply tree hashes separately; applying
   the final diff and then calling `apply` would perform file mutations twice. Preserve modes,
-  deletes, renames, binary files and untracked files; a text-only patch is insufficient. Grader and `apply` changes, and
-  compatible answer-key corrections (P3), then re-run using immutable stored qualified verdicts
+  deletes, renames, binary files and untracked files; a text-only patch is insufficient. Grader and `apply` changes that keep the
+  semantic rubric identity, and compatible answer-key corrections (P3), then re-run using immutable stored qualified verdicts
   without any model call. A semantic correction invalidates affected votes and returns
   `needs_judge` until a separately approved live rejudge; replay never fills missing evidence.
   Model and effort comparisons always run live.
@@ -755,7 +755,7 @@ not a model family.
 **Reference packs.** Owner decision, 2026-12-16: pack 1 is OpenAI-authored
 (`php-reference-v1`); pack 2 is Anthropic-authored (`php-reference-claude-v1`). OpenAI contestants
 use pack 2 and Anthropic contestants use pack 1; neither is graded on its own family's pack.
-Amp counts as OpenAI family. These crossed packs alone cannot directly rank OpenAI against
+Amp and gpt-oss count as OpenAI family; Gemma counts as Google. These crossed packs alone cannot directly rank OpenAI against
 Anthropic. Add a shared third pack authored by Google Gemini through the Antigravity CLI, so
 OpenAI and Anthropic contestants can be compared on the same input; Google models are left out
 of that pack's report and graded runs. Pin its reviewed author/served-model provenance too.
@@ -1033,8 +1033,9 @@ tables for packs, contestant result rows, grades and separate judge observations
 **Judge observation history.** Extend S1 through the next contiguous module migration, never by
 editing an applied migration or adding module data to core. Add `benchmark_judge_observations`:
 one row per batch/call with per-criterion votes in JSONB, not fabricated contestant runs for
-calibration or mutable invocation state in grades. Extend grade CHECKs/DTO/result-event statuses
-together for `needs_judge`, preserving old rows/statuses. Observation records retain:
+calibration or mutable invocation state in grades. If S5a's storage-compatible mapping (`needs_judge` stored as `not_run` with
+`coverage.gradingStatus`) is not kept, extend grade CHECKs/DTO/result-event statuses together
+for `needs_judge`, preserving old rows/statuses; the S5c storage slice makes that choice. Observation records retain:
 
 - Experiment, unique declared judge-slot id and UUID, calibration/candidate kind, candidate run
   FK where applicable, unit/pack/input/key identities, control id, repeat/order and policy/
@@ -1176,7 +1177,7 @@ and costed observation, never replay behavior.
 
 - 2026-12-16: rationale facts are graded by a blind LLM judge brought forward from P3; its
   calibrated verdicts count in grades. Phrase matching is withdrawn. Structural evidence
-  (paths, spans, commands, tests) stays deterministic. T836's graded matrix requires S5a
+  (paths, spans, commands, tests) stays deterministic. So T836's graded matrix requires S5a
   structural/oracle readiness, S5b protected execution, S3 isolation and S5c calibrated
   cross-family fact verdicts; zero-call structural diagnostics may proceed beforehand.
 - 2026-12-16: the judge's model family must differ from both the contestant's family and the
@@ -1184,14 +1185,14 @@ and costed observation, never replay behavior.
   (`php-reference-claude-v1`); a model is not graded on a pack its own family authored. Add a
   shared third pack authored by Google Gemini through the Antigravity CLI, so OpenAI and
   Anthropic models can be compared directly on the same pack; Google models are left out of
-  that pack's report. Amp counts as OpenAI family.
+  that pack's report. Amp and gpt-oss count as OpenAI family; Gemma counts as Google.
 - 2026-12-16: the judge comes from a fourth family served through Ollama Cloud (GLM, Kimi,
   Qwen or DeepSeek), chosen by the calibration gate; never Gemma (Google) or gpt-oss (OpenAI).
   Funded accounts are Ollama Cloud and Antigravity; no purchases now. Accounts, exact model/
   effort, aggregate/judge ceilings and approval of the immutable dry-plan hash are decided at
-  matrix time before paid dispatch. Include two judge repeats, exact live calibration and
-  failed/unknown attempts in shared spend admission; this documentation authorizes no spend.
-  Optional pairwise prose preferences and their UI remain deferred and outside grades.
+  matrix time before paid dispatch. This documentation authorizes no spend. (The S5c design,
+  not the owner, sets two judge repeats, exact live calibration and failed/unknown attempts in
+  shared spend admission; see P3 and P4.)
 
 - 2026-12-15: P0 items 1–3 and 6 measured; see [P0 results](#p0-results-2026-12-15) for the
   persisted per-step/cell tables. Illustrative identifiable matrix: 31,154,367.6 tokens; proposed
