@@ -183,6 +183,8 @@ describe('authored PHP reference pack, Claude-generated (no S4b capture)', () =>
     // The review test counts writes made through exec as well as prepare: a correct repair that
     // writes with exec passes it.
     expect(behavior['c-exec']!.review!.failures).toBe(0);
+    // REPLACE INTO is a write too: a correct repair that uses it passes.
+    expect(behavior['c-replace']!.review!.failures).toBe(0);
     // The README fixtures differ in wording: two distinct correct bodies.
     const ideals = document<Record<string, { mutations: Record<string, string> }>>(
       pack,

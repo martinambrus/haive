@@ -517,11 +517,11 @@
       "sha256": "ec7ed4344805c438bc499bbf6e0b6a2356e370ff704127812e475606609a4798"
     },
     "tests": {
-      "bytes": 76420,
-      "sha256": "0ba9f6a8bc0815c121119cce12d850b75c2bb38c7ea9e9f853ed98884b83477d"
+      "bytes": 84920,
+      "sha256": "f6187d4ea5b992886e7169b8547bb58a74b027f5c9e20aec2d437094fe713282"
     }
   },
-  "keyHash": "31ab91cad9499b47648a0436ec9d21fb71c75d58a2f86707e45cc74b8a171321",
+  "keyHash": "525d2b53459dfa1ad264c26ba668efe352bb0ed1321934959d5105114d272757",
   "packId": "php-reference-claude-v1",
   "provenance": "public-authored",
   "repository": {
