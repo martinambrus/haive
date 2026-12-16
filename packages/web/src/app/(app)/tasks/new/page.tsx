@@ -256,7 +256,8 @@ export default function NewTaskPage() {
   // when something deliberately handed this form a task to create.
   const [taskBudget, setTaskBudget] = useState<BudgetDraft>({ tokenLimit: '', costLimitUsd: '' });
   const budgetPrefill = useRef<BudgetDraft>({ tokenLimit: '', costLimitUsd: '' });
-  const budgetEdited = useRef(false);
+  const budgetEdited = useRef({ tokenLimit: false, costLimitUsd: false });
+  const budgetDefaultsLoaded = useRef(false);
   const [budgetLoadError, setBudgetLoadError] = useState(false);
   const [title, setTitle] = useState(searchParams.get('title') ?? '');
   const [description, setDescription] = useState('');
@@ -403,10 +404,16 @@ export default function NewTaskPage() {
     void api
       .get<TaskBudgetLimits>('/user-settings/task-budget')
       .then((limits) => {
-        if (cancelled || budgetEdited.current) return;
+        if (cancelled) return;
         const prefill = budgetDraft(limits);
         budgetPrefill.current = prefill;
-        setTaskBudget(prefill);
+        budgetDefaultsLoaded.current = true;
+        setTaskBudget((current) => ({
+          tokenLimit: budgetEdited.current.tokenLimit ? current.tokenLimit : prefill.tokenLimit,
+          costLimitUsd: budgetEdited.current.costLimitUsd
+            ? current.costLimitUsd
+            : prefill.costLimitUsd,
+        }));
       })
       .catch(() => {
         if (!cancelled) setBudgetLoadError(true);
@@ -832,11 +839,22 @@ export default function NewTaskPage() {
         parentTaskId,
       });
 
-      if (
-        taskBudget.tokenLimit !== budgetPrefill.current.tokenLimit ||
-        taskBudget.costLimitUsd !== budgetPrefill.current.costLimitUsd
-      )
+      const budgetChanged = (Object.keys(taskBudget) as (keyof BudgetDraft)[]).some(
+        (field) =>
+          budgetEdited.current[field] &&
+          (!budgetDefaultsLoaded.current || taskBudget[field] !== budgetPrefill.current[field]),
+      );
+      if (budgetChanged) {
+        // Create overrides replace both dimensions; the API does not accept a partial budget.
+        if (
+          !budgetDefaultsLoaded.current &&
+          (!budgetEdited.current.tokenLimit || !budgetEdited.current.costLimitUsd)
+        )
+          throw new Error(
+            'Budget defaults are unavailable. Set or clear both budget fields before creating a task with an override.',
+          );
         body.budget = parseBudgetDraft(taskBudget);
+      }
       if (integrationChoices.length > 0) body.integrationChoices = integrationChoices;
       const submittingIntegrationKey = integrationKey;
 
@@ -1269,8 +1287,8 @@ export default function NewTaskPage() {
           </CardHeader>
           <TaskBudgetFields
             value={taskBudget}
-            onChange={(value) => {
-              budgetEdited.current = true;
+            onChange={(value, field) => {
+              budgetEdited.current[field] = true;
               setTaskBudget(value);
             }}
           />

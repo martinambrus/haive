@@ -33,7 +33,7 @@ export function TaskBudgetFields({
   disabled = false,
 }: {
   value: BudgetDraft;
-  onChange: (value: BudgetDraft) => void;
+  onChange: (value: BudgetDraft, field: keyof BudgetDraft) => void;
   disabled?: boolean;
 }) {
   const id = useId();
@@ -50,7 +50,7 @@ export function TaskBudgetFields({
             inputMode="numeric"
             value={value.tokenLimit}
             disabled={disabled}
-            onChange={(e) => onChange({ ...value, tokenLimit: e.target.value })}
+            onChange={(e) => onChange({ ...value, tokenLimit: e.target.value }, 'tokenLimit')}
             placeholder="Off"
           />
         </div>
@@ -61,7 +61,7 @@ export function TaskBudgetFields({
             inputMode="decimal"
             value={value.costLimitUsd}
             disabled={disabled}
-            onChange={(e) => onChange({ ...value, costLimitUsd: e.target.value })}
+            onChange={(e) => onChange({ ...value, costLimitUsd: e.target.value }, 'costLimitUsd')}
             placeholder="Off"
           />
         </div>

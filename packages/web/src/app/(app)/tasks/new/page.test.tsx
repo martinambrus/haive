@@ -1667,7 +1667,75 @@ describe('budget defaults are optional for task creation', () => {
       costLimitUsd: '2.5000',
     });
     expect(valueOf(controls(view.tree(), /^token limit$/)[0]!)).toBe('750');
+    expect(valueOf(controls(view.tree(), /^cost limit \(USD\)$/i)[0]!)).toBe('2.5000');
     await submitForm(view);
-    expect(posted[0]).toMatchObject({ budget: { tokenLimit: 750, costLimitUsd: null } });
+    expect(posted[0]).toMatchObject({ budget: { tokenLimit: 750, costLimitUsd: '2.5000' } });
+  });
+  it('fills untouched tokens while preserving a cost edit made before defaults', async () => {
+    holdBudgetDefaults = true;
+    const view = await ready();
+    fire.type(controls(view.tree(), /^cost limit \(USD\)$/i)[0]!, '3.2500');
+    view.draw();
+    await release(view, 'GET /user-settings/task-budget', 200, {
+      tokenLimit: 500,
+      costLimitUsd: '2.5000',
+    });
+    expect(valueOf(controls(view.tree(), /^token limit$/)[0]!)).toBe('500');
+    expect(valueOf(controls(view.tree(), /^cost limit \(USD\)$/i)[0]!)).toBe('3.2500');
+    await submitForm(view);
+    expect(posted[0]).toMatchObject({ budget: { tokenLimit: 500, costLimitUsd: '3.2500' } });
+  });
+  it.each(['', '500'])(
+    'records the late prefill while retaining a token edit to %j',
+    async (value) => {
+      holdBudgetDefaults = true;
+      const view = await ready();
+      fire.type(controls(view.tree(), /^token limit$/)[0]!, '750');
+      view.draw();
+      fire.type(controls(view.tree(), /^token limit$/)[0]!, value);
+      view.draw();
+      await release(view, 'GET /user-settings/task-budget', 200, {
+        tokenLimit: 500,
+        costLimitUsd: '2.5000',
+      });
+      expect(valueOf(controls(view.tree(), /^token limit$/)[0]!)).toBe(value);
+      expect(valueOf(controls(view.tree(), /^cost limit \(USD\)$/i)[0]!)).toBe('2.5000');
+      await submitForm(view);
+      if (value === '')
+        expect(posted[0]).toMatchObject({ budget: { tokenLimit: null, costLimitUsd: '2.5000' } });
+      else expect(posted[0]).not.toHaveProperty('budget');
+    },
+  );
+  describe.each(['failed', 'pending'] as const)('when defaults are %s', (state) => {
+    async function withoutDefaults() {
+      budgetDefaultsFailure = state === 'failed';
+      holdBudgetDefaults = state === 'pending';
+      return ready();
+    }
+    it.each([
+      [/^token limit$/, '750'],
+      [/^cost limit \(USD\)$/i, '3.2500'],
+    ] as const)('never clears an untouched dimension after editing %s', async (label, value) => {
+      const view = await withoutDefaults();
+      fire.type(controls(view.tree(), label)[0]!, value);
+      view.draw();
+      await submitForm(view);
+      expect(posted).toHaveLength(0);
+      expect(page(view)).toContain('Set or clear both budget fields');
+    });
+    it.each(['3.2500', ''])(
+      'allows both dimensions explicitly set or cleared (cost=%j)',
+      async (cost) => {
+        const view = await withoutDefaults();
+        fire.type(controls(view.tree(), /^token limit$/)[0]!, '750');
+        view.draw();
+        fire.type(controls(view.tree(), /^cost limit \(USD\)$/i)[0]!, cost);
+        view.draw();
+        await submitForm(view);
+        expect(posted[0]).toMatchObject({
+          budget: { tokenLimit: 750, costLimitUsd: cost || null },
+        });
+      },
+    );
   });
 });
