@@ -932,7 +932,9 @@ and coordinate concurrent read/merge/write operations so unrelated answers survi
 Modules add **no tables or columns to the core database**. Put module-owned schema in the
 module's own database through `./ensure-schema` and its `withSchemaLock` transaction
 (`packages/worker/src/modules/loader.ts`, `packages/shared/src/module-db/index.ts`). Required
-core schema changes belong to core migrations. The module database has a separate connection:
+core schema changes belong to core migrations. A read-only route opens the existing database with
+`openModuleDatabase(db, id, { createIfMissing: false })`, which skips the database probe and creation;
+worker bootstrap keeps the default create-if-missing behavior. The module database has a separate connection:
 a core transaction cannot atomically commit its writes too. Use idempotent intents and
 reconciliation for cross-database writes, with replay safe after either side fails.
 
