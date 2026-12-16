@@ -42,8 +42,15 @@ const validString = (s: string) => {
   if (!s.isWellFormed()) throw new Error('Invalid Unicode');
   return s;
 };
-export function canonicalJson(value: unknown, overrides: LimitOverrides = {}): string {
+/** Optional JSON-pointer array caps apply only to the named fields, never their children. */
+export function canonicalJson(
+  value: unknown,
+  overrides: LimitOverrides = {},
+  arrayEntries: Readonly<Record<string, number>> = {},
+): string {
   const limits = limitsOf(overrides);
+  if (Object.values(arrayEntries).some((n) => !Number.isSafeInteger(n) || n < 0))
+    throw new Error('Invalid JSON array limits');
   const seen = new Set<object>();
   let usedBytes = 0;
   const charge = (token: string): string => {
@@ -57,7 +64,7 @@ export function canonicalJson(value: unknown, overrides: LimitOverrides = {}): s
       throw new Error('JSON byte limit');
     return charge(JSON.stringify(text));
   };
-  const encode = (v: unknown, depth: number): string => {
+  const encode = (v: unknown, depth: number, path: string): string => {
     if (depth > limits.depth) throw new Error('JSON depth limit');
     if (v === null) return charge('null');
     if (typeof v === 'string') return quote(v);
@@ -67,14 +74,17 @@ export function canonicalJson(value: unknown, overrides: LimitOverrides = {}): s
     seen.add(v);
     try {
       if (Array.isArray(v)) {
-        if (v.length > limits.entries || Reflect.ownKeys(v).length !== v.length + 1)
+        if (
+          v.length > (Object.hasOwn(arrayEntries, path) ? arrayEntries[path]! : limits.entries) ||
+          Reflect.ownKeys(v).length !== v.length + 1
+        )
           throw new Error('JSON entry limit or sparse array');
         const parts = [charge('[')];
         for (let i = 0; i < v.length; i++) {
           const descriptor = Object.getOwnPropertyDescriptor(v, String(i));
           if (!descriptor || !('value' in descriptor)) throw new Error('Non-JSON array');
           if (i > 0) parts.push(charge(','));
-          parts.push(encode(descriptor.value, depth + 1));
+          parts.push(encode(descriptor.value, depth + 1, path + '/' + i));
         }
         parts.push(charge(']'));
         return parts.join('');
@@ -94,7 +104,11 @@ export function canonicalJson(value: unknown, overrides: LimitOverrides = {}): s
               (index > 0 ? charge(',') : '') +
               quote(k) +
               charge(':') +
-              encode(descriptor.value, depth + 1)
+              encode(
+                descriptor.value,
+                depth + 1,
+                path + '/' + k.replaceAll('~', '~0').replaceAll('/', '~1'),
+              )
             );
           })
           .join('') +
@@ -104,7 +118,7 @@ export function canonicalJson(value: unknown, overrides: LimitOverrides = {}): s
       seen.delete(v);
     }
   };
-  const result = encode(value, 0);
+  const result = encode(value, 0, '');
   if (Buffer.byteLength(result) > limits.jsonBytes) throw new Error('JSON byte limit');
   return result;
 }
@@ -180,8 +194,11 @@ export function parseStrictJson(bytes: Buffer, overrides: LimitOverrides = {}): 
   if (pos !== text.length) throw new Error('Trailing JSON bytes');
   return result;
 }
-export function assertSafeData(value: unknown): void {
-  assertSafeBytes(Buffer.from(canonicalJson(value)));
+export function assertSafeData(
+  value: unknown,
+  arrayEntries: Readonly<Record<string, number>> = {},
+): void {
+  assertSafeBytes(Buffer.from(canonicalJson(value, {}, arrayEntries)));
 }
 function assertSafeBytes(data: Buffer): void {
   // Binary bundles are scanned too; NUL must not bypass the shared text scanner.

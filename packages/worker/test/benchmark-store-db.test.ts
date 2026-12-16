@@ -140,6 +140,71 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
     expect((await pg`SELECT * FROM benchmark_experiments`).length).toBe(0);
     experimentId = (await store.createExperiment(base)).id;
   });
+  it('accepts 4096 policy slots and reports the schema cap at 4097', async () => {
+    const slots = Array.from({ length: 4096 }, (_, runIndex) => ({
+      id: `boundary-${runIndex}`,
+      cellId: 'cell',
+      phase: 'pilot',
+      runIndex,
+    }));
+    const input = {
+      packId: pack.manifest.packId,
+      inputHash: pack.manifest.inputHash,
+      keyHash: pack.manifest.keyHash,
+      cohort: {},
+      policy: { ...policy, slots, limits: { ...policy.limits, maxCalls: 4096 } },
+    };
+    expect((await store.createExperiment(input)).policy.slots).toHaveLength(4096);
+    await expect(
+      store.createExperiment({
+        ...input,
+        policy: {
+          ...input.policy,
+          slots: [...slots, { ...slots[0], id: 'one-too-many' }],
+        },
+      }),
+    ).rejects.toMatchObject({
+      name: 'ZodError',
+      issues: expect.arrayContaining([
+        expect.objectContaining({ code: 'too_big', maximum: 4096, path: ['policy', 'slots'] }),
+      ]),
+    });
+    await expect(
+      store.createExperiment({
+        ...input,
+        policy: {
+          ...input.policy,
+          limits: { ...input.policy.limits, maxCalls: 4097 },
+        },
+      }),
+    ).rejects.toMatchObject({
+      name: 'ZodError',
+      issues: expect.arrayContaining([
+        expect.objectContaining({
+          code: 'too_big',
+          maximum: 4096,
+          path: ['policy', 'limits', 'maxCalls'],
+        }),
+      ]),
+    });
+    await expect(
+      store.createExperiment({
+        ...input,
+        policy: {
+          ...input.policy,
+          cells: [
+            {
+              id: 'cell',
+              snapshot: { ...snapshot, providerSnapshot: { values: Array(257).fill(0) } },
+            },
+          ],
+        },
+      }),
+    ).rejects.toThrow(/JSON entry limit/);
+    await expect(
+      store.createExperiment({ ...input, cohort: { values: Array(257).fill(0) } }),
+    ).rejects.toThrow(/JSON entry limit/);
+  });
   it('atomically reserves only declared slots once, including concurrent claims', async () => {
     const results = await Promise.allSettled([
       store.reserveRun(experimentId, 'slot-1'),

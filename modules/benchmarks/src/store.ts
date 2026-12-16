@@ -72,9 +72,9 @@ export type GradeRow = {
   createdAt: string;
 };
 const uuid = (id: string) => z.uuid().parse(id);
-const json = (value: unknown) => {
-  assertSafeData(value);
-  return canonicalJson(value);
+const json = (value: unknown, arrayEntries: Readonly<Record<string, number>> = {}) => {
+  assertSafeData(value, arrayEntries);
+  return canonicalJson(value, {}, arrayEntries);
 };
 
 // Cursors contain only the last unique key, bound to an endpoint/filter. No SQL or paths.
@@ -148,12 +148,12 @@ export class BenchmarkStore {
       VALUES (${m.packId}, ${m.inputHash}, ${m.keyHash}, ${m.schemaVersion}, ${this.sql.json(JSON.parse(json(m)))}::jsonb, ${m.provenance}, ${artifactRef})`;
   }
   async createExperiment(value: unknown): Promise<ExperimentRow> {
-    assertSafeData(value);
     const input = experimentInputSchema.parse(value);
+    assertSafeData(value, { '/policy/slots': 4096 });
     const cohort = json(input.cohort);
     const rows = await this
       .sql`INSERT INTO benchmark_experiments (id, pack_id, input_hash, key_hash, cohort, cohort_hash, policy)
-      VALUES (${randomUUID()}, ${input.packId}, ${input.inputHash}, ${input.keyHash}, ${this.sql.json(JSON.parse(cohort))}::jsonb, ${sha256(cohort)}, ${this.sql.json(JSON.parse(json(input.policy)))}::jsonb) RETURNING *`;
+      VALUES (${randomUUID()}, ${input.packId}, ${input.inputHash}, ${input.keyHash}, ${this.sql.json(JSON.parse(cohort))}::jsonb, ${sha256(cohort)}, ${this.sql.json(JSON.parse(json(input.policy, { '/slots': 4096 })))}::jsonb) RETURNING *`;
     return mapped<ExperimentRow>(rows)[0]!;
   }
   async reserveRun(experimentId: string, slotId: string): Promise<RunRow> {
