@@ -1314,7 +1314,7 @@ status: open (VL-P1 landed #1441 2026-12-15) · kind: fnf · found: VL-P1 review
 
 ### T836 · run · Step benchmark P4: contestant matrix
 
-status: open, owner approved the contestant runs 2026-12-15; prerequisites first (owner 2026-12-16): the plan's P6 results store, P1 capture runner, P2 reference pack and P3 graders, built after ECC P2.1, then the matrix on an idle machine. Progress 2026-12-16: S1 store and codec merged and deployed (#1464); S4a reference pack authored by Codex (generator recorded `model/openai`) merged (#1468); owner 2026-12-16 afternoon: add a second, independently Claude-authored pack with its own private holdout (S4c), so OpenAI models are graded on the Claude pack, Claude models on the OpenAI pack and other families on both; S2 capture built (full worker suite and all 16 affected gated rows green), in xhigh review; S4c Claude-authored pack being authored (Sonnet) (both touch 07's prompt preparation); S4b capture of the frozen state after S2; then S3 runner (carry list `.claude/tmp/codex-run/SB-PREQ/carry.md`) and S5 graders · kind: run · plan: `docs/plans/step-benchmark-suite.md` (P4) · priority: P3
+status: open, owner approved the contestant runs 2026-12-15; prerequisites first (owner 2026-12-16): the plan's P6 results store, P1 capture runner, P2 reference pack and P3 graders, built after ECC P2.1, then the matrix on an idle machine. Progress 2026-12-16: S1 store and codec merged and deployed (#1464); S4a reference pack authored by Codex (generator recorded `model/openai`) merged (#1468); owner 2026-12-16 afternoon: add a second, independently Claude-authored pack with its own private holdout (S4c), so OpenAI models are graded on the Claude pack, Claude models on the OpenAI pack and other families on both; S2 capture PR #1470 in gates (reviews xhigh FIX, fix round, high SHIP); S4c Claude-authored pack PR #1471 in gates (review SHIP; its grading section and key lows follow as S4c2 after S5a); S5a pure graders in fix round 1 (review found gameable scoring) (both touch 07's prompt preparation); S4b capture of the frozen state after S2; then S3 runner (carry list `.claude/tmp/codex-run/SB-PREQ/carry.md`) and S5 graders · kind: run · plan: `docs/plans/step-benchmark-suite.md` (P4) · priority: P3
 
 Owner approved the contestant matrix on the P0 estimate (about 143M tokens, an incomplete historical figure); price trial runs, judges, failures and per-unit scaling as it goes and report them. The 2026-11-28 rule holds: runs only on an idle machine, after the owner confirms nothing else is going on.
 
@@ -1433,6 +1433,12 @@ A step-summary invocation (`task_step_id` null) whose BullMQ job exhausts its at
 status: blocked on T836 results · kind: feature · found: ECC plan P2 item 2 · priority: P3
 
 The `00-triage` result picks a default model and effort per step from a table; the user's per-step choice still overrides. Owner decision 2026-12-16: build it once the step benchmark matrix (T836) gives per-step results, not as empty wiring with today's defaults; HC-P0 measured check cadence, not per-step cheap-model tolerance. Files: `00-triage.ts`, `shared/src/schemas/tasks.ts` (`docs/plans/ecc-lessons.md` P2.2).
+
+### T856 · docs · AGENTS.md at its 32 KiB cap; benchmarks topic missing from the index
+
+status: open · priority: P3
+
+`AGENTS.md` is 32,741 bytes against the 32,768-byte limit Codex CLI reads ("keep this file under 32 KiB"), so no topic line can be added. `docs/architecture/benchmarks.md` (added by #1468, extended by S2 #1470) is not in the topic index, against the rule "Put new material in its topic, or in a new file listed here". Fix: move one long inline rule block (for example the host-build or postgres.js paragraphs under Build commands/Conventions) into its topic file with a one-line pointer, then add a "Benchmarks" topic entry. Found by the S2 follow-up review, 2026-12-16.
 
 ### T839 · ci · translator module: `schema` job runs at its 60-minute cap
 
