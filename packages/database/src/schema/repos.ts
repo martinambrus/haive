@@ -320,6 +320,8 @@ export const repositories = pgTable(
     claimHotspots: jsonb('claim_hotspots').$type<string[]>().notNull().default([]),
     /** Installation-local tooling grants; never exported to a repository mirror. LAST for parity. */
     projectToolingConsent: jsonb('project_tooling_consent'),
+    /** Opt-in checks in 07's non-DDEV integration workspace. LAST for migration parity. */
+    checksInImplementation: boolean('checks_in_implementation').notNull().default(false),
   },
   (table) => [
     index('repositories_user_id_idx').on(table.userId),

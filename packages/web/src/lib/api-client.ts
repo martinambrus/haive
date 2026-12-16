@@ -1,3 +1,4 @@
+export type { ImplementationChecksSettings } from '@haive/shared';
 import { REDIS_UNAVAILABLE_CODE } from '@haive/shared/constants';
 import type { LegacyStepRoleId as StepRoleId } from '@haive/shared/step-outputs';
 import type {

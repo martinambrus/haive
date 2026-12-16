@@ -44,17 +44,18 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe('task scope on replay before dispatch', () => {
   it.each([
-    ['spec quality', phase0b5SpecQualityStep],
-    ['spec correction', resolveSpecWarningsStep],
-    ['sprint planning', sprintPlanningStep],
-    ['implementation', phase2ImplementStep],
-    ['validation', phase4ValidateStep],
-  ] as const)('reloads the original brief for parked %s payloads', async (_name, step) => {
+    ['spec quality', phase0b5SpecQualityStep, 1],
+    ['spec correction', resolveSpecWarningsStep, 1],
+    ['sprint planning', sprintPlanningStep, 1],
+    ['implementation', phase2ImplementStep, 2],
+    ['validation', phase4ValidateStep, 1],
+  ] as const)('reloads the original brief for parked %s payloads', async (_name, step, reads) => {
     const { ctx, findFirst } = context();
     const detected = parkedDetect();
     await step.llm!.prepare!({ ctx, detected, formValues: {} } as never);
     const prompt = step.llm!.buildPrompt({ detected, formValues: {} } as never);
-    expect(findFirst).toHaveBeenCalledOnce();
+    // Scope hydration reads the original request; implementation also probes task eligibility.
+    expect(findFirst).toHaveBeenCalledTimes(reads);
     expect(prompt).toContain(REQUEST);
     expect(prompt).toContain('TASK AND OWNERSHIP BOUNDARY');
     expect(prompt).not.toContain('(not recorded');

@@ -418,7 +418,7 @@ const PHPSTAN_CONFIGS = ['phpstan.neon', 'phpstan.neon.dist', 'phpstan.dist.neon
 
 /** Resolve the three verify-slot commands across JS / composer / PHP / Python.
  *  Precedence per slot: JS package script → composer script → framework binary. */
-async function resolveSlots(
+export async function resolveSlots(
   workspace: string,
   ddevMode: boolean,
 ): Promise<{

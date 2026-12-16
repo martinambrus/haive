@@ -113,3 +113,39 @@ describe('declared verify commands', () => {
     expect(stored(fake)).toEqual({ test: 'x' });
   });
 });
+
+describe('implementation checks opt-in', () => {
+  it.each([true, false])('GET returns the stored setting %s', async (value) => {
+    const fake = setup();
+    fake.patch(schema.repositories, REPO, { checksInImplementation: value });
+    const response = await app.request(`/${REPO}/tooling-config`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ checksInImplementation: value });
+  });
+
+  it.each([true, false])('PATCH stores and audits %s', async (value) => {
+    const fake = setup();
+    fake.patch(schema.repositories, REPO, { checksInImplementation: !value });
+    expect((await patch({ checksInImplementation: value })).status).toBe(200);
+    expect(fake.rows(schema.repositories)[0]).toMatchObject({ checksInImplementation: value });
+    expect(fake.rows(schema.auditEvents)).toMatchObject([
+      { action: 'repository.security.update', metadata: { fields: ['checksInImplementation'] } },
+    ]);
+  });
+
+  it.each(['true', 1, null, [], {}])('refuses non-boolean %j before writing', async (value) => {
+    const fake = setup();
+    fake.patch(schema.repositories, REPO, { checksInImplementation: true });
+    expect((await patch({ checksInImplementation: value })).status).toBe(400);
+    expect(fake.rows(schema.repositories)[0]).toMatchObject({ checksInImplementation: true });
+    expect(fake.rows(schema.auditEvents)).toEqual([]);
+  });
+
+  it('omission preserves the setting and emits no change audit', async () => {
+    const fake = setup();
+    fake.patch(schema.repositories, REPO, { checksInImplementation: true });
+    expect((await patch({})).status).toBe(200);
+    expect(fake.rows(schema.repositories)[0]).toMatchObject({ checksInImplementation: true });
+    expect(fake.rows(schema.auditEvents)).toEqual([]);
+  });
+});

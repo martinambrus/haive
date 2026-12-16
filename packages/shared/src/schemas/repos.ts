@@ -198,3 +198,8 @@ export const verifyCommandsSchema = z
   .strict();
 
 export type VerifyCommands = z.infer<typeof verifyCommandsSchema>;
+
+/** Repository opt-in for the measured implementation prompt check block. */
+export interface ImplementationChecksSettings {
+  checksInImplementation: boolean;
+}

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { DEFAULT_AGENT_RULES } from '@haive/shared/constants';
 import { Dialog } from '@/components/dialog';
-import { Button, FormError } from '@/components/ui';
+import { Button, Card, FormError } from '@/components/ui';
 import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { MarkdownEditor } from '@/components/markdown/markdown-editor';
 import { MarkdownView } from '@/components/markdown/markdown-view';
@@ -1278,4 +1278,47 @@ it('loads and saves repository claim hotspots through the tooling settings', asy
   view.enter('claimHotspots', 'src/generated.ts\nindex.ts');
   await view.press('Save tooling');
   expect(lastBody()).toMatchObject({ claimHotspots: ['src/generated.ts', 'index.ts'] });
+});
+
+describe('implementation checks switch', () => {
+  it('defaults off and describes its exclusions beside verify commands', async () => {
+    const view = await mount();
+    expect(view.field('checksInImplementation').props.checked).toBe(false);
+    expect(view.text()).toContain('Run checks during implementation');
+    expect(view.text()).toContain('DDEV');
+    expect(view.text()).toContain('DAG coders');
+    expect(view.text()).toContain('Off by default');
+  });
+
+  it('keeps implementation checks outside the verify-only save and persists with Save tooling', async () => {
+    const view = await mount();
+    const card = view
+      .all()
+      .find(
+        (el) =>
+          el.type === Card &&
+          flatten(el).some((child) => child.props.id === 'checksInImplementation'),
+      )!;
+    expect(textOf(card)).not.toContain('Save verify commands');
+    expect(textOf(card)).toContain('Save tooling');
+    view.tick('checksInImplementation', true);
+    await view.press('Save verify commands');
+    expect(lastBody()).not.toHaveProperty('checksInImplementation');
+    await view.press('Save tooling');
+    expect(lastBody()).toMatchObject({ checksInImplementation: true });
+  });
+
+  it.each([true, false])('reflects stored %s and saves the opposite value', async (value) => {
+    const view = await mount({ checksInImplementation: value });
+    expect(view.field('checksInImplementation').props.checked).toBe(value);
+    view.tick('checksInImplementation', !value);
+    await view.press('Save tooling');
+    expect(api.patch.mock.calls.at(-1)?.[0]).toBe(TOOLING_PATH);
+    expect(lastBody()).toMatchObject({ checksInImplementation: !value });
+    expect(view.field('checksInImplementation').props.checked).toBe(!value);
+    expect(
+      (await mount({ checksInImplementation: !value })).field('checksInImplementation').props
+        .checked,
+    ).toBe(!value);
+  });
 });

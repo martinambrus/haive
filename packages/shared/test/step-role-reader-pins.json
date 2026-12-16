@@ -4878,5 +4878,21 @@
     "value": "07b-phase-4-validate",
     "count": 1,
     "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_impl-checks.ts",
+    "symbol": "implementationChecks.{ applyDeclaredCommands, resolveSlots }",
+    "context": "import",
+    "value": "./08-phase-5-verify.js",
+    "count": 1,
+    "reason": "HC-P1 shares the built-in verify command resolver, not a step-output read."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_impl-checks.ts",
+    "symbol": "implementationChecks.prior.where",
+    "context": "eq",
+    "value": "08b-test-management",
+    "count": 1,
+    "reason": "HC-P1 measured form carries the last completed built-in 08b testRun.command across fix rounds; structured role-bound check requests remain planned."
   }
 ]
