@@ -3346,6 +3346,8 @@ describe('pre-report gate: 08c', () => {
         .join('\n'),
     ).not.toContain('A concern outside the change');
     expect(prompt).toContain(PRE_REPORT_GATE);
+    expect(prompt).toContain('1. Cite the file and line you read.\n');
+    expect(prompt).not.toContain('the URL you tested');
     const at = prompt.indexOf(PRE_REPORT_GATE);
     expect(prompt.split(PRE_REPORT_GATE)).toHaveLength(2);
     expect(prompt.indexOf('[[HAIVE_AGENT_DEFINITION_END]]')).toBeGreaterThan(0);

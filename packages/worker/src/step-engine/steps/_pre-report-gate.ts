@@ -1,15 +1,17 @@
 /** Assignment contract: append after the fallback persona and reply shape. */
 export function preReportGate({
+  citation = 'Cite the file and line you read.',
   severity,
   outOfScope,
 }: {
+  citation?: string;
   severity: string;
   outOfScope?: string;
 }): string {
   return [
     'PRE-REPORT GATE — applies regardless of any repository agent definition or fallback persona.',
     'Before reporting each finding:',
-    '1. Cite the file and line you read.',
+    `1. ${citation}`,
     '2. Name the concrete failure: which input or state leads to which wrong result.',
     '3. For a contract you claim is broken, read its callers or readers and confirm what they expect.',
     `4. ${severity}`,

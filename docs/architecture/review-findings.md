@@ -68,7 +68,8 @@ The canonical `findingFingerprint` implementation lives in
 `preReportGate({ severity, outOfScope })` (`steps/_pre-report-gate.ts`) builds one
 shared assignment contract for 07b's initial and repeat validators (code and
 documentation), every 08c reviewer (peer, security and all four lenses), and every
-08d finding-producing adversary. It requires file:line evidence, a concrete
+08d finding-producing adversary. It requires file:line evidence (08d may instead cite
+the URL it tested and the response it observed, as its reply shape allows), a concrete
 input/state-to-failure account, and reading callers/readers before claiming a broken
 contract. Five false-positive checks cover impossible inputs, style or narration
 preferences, established patterns without demonstrated failure, speculative

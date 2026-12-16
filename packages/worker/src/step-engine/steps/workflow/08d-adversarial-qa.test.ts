@@ -1468,7 +1468,10 @@ describe('08d disproved-finding ledger entry', () => {
 });
 
 describe('pre-report gate: 08d', () => {
+  const URL_CITATION =
+    'Cite the file and line you read, or, for a finding shown against the running app, the URL you tested and the response you observed.';
   const PRE_REPORT_GATE = preReportGate({
+    citation: URL_CITATION,
     severity:
       'Critical/high block; medium/low are advisory; reserve critical/high for an attack that succeeds, shown against the running app where one is available, with a data, security or user-visible effect.',
   });
@@ -1490,6 +1493,10 @@ describe('pre-report gate: 08d', () => {
       const gate = prompt.slice(prompt.indexOf('PRE-REPORT GATE'), prompt.indexOf('=== Spec'));
       expect(gate).not.toMatch(/out.of.scope|outside the change/i);
       expect(prompt).not.toMatch(/^Route an observation outside the change/m);
+      // The reply shape allows "file:line or URL": a runtime proof must not be dropped
+      // for lack of a source line.
+      expect(gate).toContain(`1. ${URL_CITATION}`);
+      expect(gate).not.toContain('1. Cite the file and line you read.\n');
       expect(prompt).toContain(
         'Critical/high block; medium/low are advisory; reserve critical/high for an attack that succeeds, shown against the running app where one is available, with a data, security or user-visible effect.',
       );

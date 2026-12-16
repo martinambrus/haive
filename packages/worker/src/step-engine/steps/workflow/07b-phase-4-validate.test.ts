@@ -2474,6 +2474,8 @@ describe('pre-report gate: 07b', () => {
     );
     const PRE_REPORT_GATE = gateFor(docsOnly);
     expect(prompt).toContain(PRE_REPORT_GATE);
+    expect(prompt).toContain('1. Cite the file and line you read.\n');
+    expect(prompt).not.toContain('the URL you tested');
     const at = prompt.indexOf(PRE_REPORT_GATE);
     expect(prompt.split(PRE_REPORT_GATE)).toHaveLength(2);
     expect(at).toBeGreaterThan(prompt.indexOf('=== Your assignment'));
