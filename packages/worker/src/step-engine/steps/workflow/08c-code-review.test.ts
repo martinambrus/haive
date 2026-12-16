@@ -2,7 +2,7 @@ vi.mock('./_check-tamper-store.js', () => ({ loadTamperHistory: vi.fn(async () =
 import { loadTamperHistory } from './_check-tamper-store.js';
 import { CODE_REVIEW_OUTPUT_CONTRACT, safeParseStepOutput } from '@haive/shared/step-outputs';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -51,7 +51,8 @@ import {
 import { ALL_REVIEW_DIMENSION_IDS } from '@haive/shared/review';
 import { buildRecurringNote } from './08c-code-review.js';
 import { findingFingerprint, recurrenceKey } from './_review-findings.js';
-import { isOutOfScope } from '../_scope-fence.js';
+import { isOutOfScope, SCOPE_FENCE_INSIGHTS } from '../_scope-fence.js';
+import { declaredForkPointPersonaIds } from '../_retrieval-guidance.js';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../_untrusted-repo.js';
 import { MiningRetryError, MiningWaveError } from '../../step-definition.js';
 import type { AgentMiningResult, StepContext } from '../../step-definition.js';
@@ -121,7 +122,7 @@ it('tells every review seat the host-derived test paths, without relaying the ev
       level: 'enterprise',
     },
   } as never);
-  expect(agents).toHaveLength(5);
+  expect(agents).toHaveLength(6);
   for (const agent of agents) {
     expect(agent.prompt).toContain('tests/changed.test.ts');
     expect(agent.prompt).not.toContain('../escape');
@@ -408,13 +409,170 @@ describe('lensesForLevel', () => {
     expect(lensesForLevel('standard').map((l) => l.id)).toEqual(['operational-reviewer']);
   });
 
-  it('adds operational + performance + simplicity at enterprise', () => {
+  it('adds operational + performance + simplicity + test quality at enterprise', () => {
     expect(lensesForLevel('enterprise').map((l) => l.id)).toEqual([
       'operational-reviewer',
       'performance-reviewer',
       'simplicity-reviewer',
+      'test-quality-reviewer',
     ]);
   });
+});
+
+describe('test-quality-reviewer', () => {
+  const id = 'test-quality-reviewer';
+  const title = 'Test Quality Reviewer';
+  const finding = {
+    severity: 'high' as const,
+    path: 'src/parse.ts',
+    lines: '12',
+    issue: 'The new rejection branch has no asserting test',
+    fix: 'Add a rejection assertion in tests/parse.test.ts',
+  };
+  const lens = { id, title, verdict: 'REQUEST_CHANGES', findings: [finding] };
+  const results = () => [
+    mining('peer-reviewer', JSON.stringify({ verdict: 'APPROVE', findings: [], positives: [] })),
+    mining('security-code-reviewer', JSON.stringify({ verdict: 'SECURE', findings: [] })),
+    mining(id, JSON.stringify(lens)),
+  ];
+
+  it('maps changed behaviours to assertions and spells out defects, exclusions and the scope fence', () => {
+    const persona = lensesForLevel('enterprise').find((l) => l.id === id)?.persona;
+    expect(persona).toBeDefined();
+    const text = persona!.join('\n');
+    for (const phrase of [
+      'Review the change AS WRITTEN',
+      'NEVER rewrite the code',
+      'each behaviour the change adds or alters',
+      'changed test files first',
+      "repository's existing tests for those modules",
+      'no asserting test',
+      'where its test belongs',
+      'No-throw-only assertions',
+      'Tests that cannot fail',
+      "mock's or stub's own configured return",
+      'a value the test itself just set',
+      'Timing-dependent tests',
+      'wall-clock reads',
+      'real timers',
+      'ordering of concurrent work',
+      'network or filesystem timing',
+      'Missing error-path tests',
+      "Do NOT report the classes the host's check-tamper evidence already lists mechanically",
+      'added skip/focus markers',
+      'added fixed waits',
+      'added or raised retries',
+      'deleted or renamed-away tests',
+      'lowered coverage thresholds',
+      'edits to check-defining files',
+      'only for a different defect than the flagged marker',
+      'Do NOT review production-code quality, security or performance',
+      'file + line, the offending snippet, and a concrete fix',
+      'Report EVERY finding',
+      'in full — never just counts',
+      'Do NOT edit code and do NOT run git',
+    ])
+      expect(text, phrase).toContain(phrase);
+    expect(persona!.slice(-SCOPE_FENCE_INSIGHTS.length)).toEqual(SCOPE_FENCE_INSIGHTS);
+  });
+
+  it('registers a configurable seat', () => {
+    expect(STEP_MINING_SEATS['08c-code-review']).toContainEqual({ id, label: title });
+  });
+
+  it('declares its persona from the fork point on dispatch and resume', () => {
+    expect(declaredForkPointPersonaIds([id])).toEqual([id]);
+    expect(codeReviewStep.agentMining!.personaIds!(id)).toEqual([id]);
+  });
+
+  it('dispatches the enterprise seat with its own persona even when dimensions are narrowed', async () => {
+    const agents = await codeReviewStep.agentMining!.selectAgents({
+      ctx: fakeCtx,
+      detected: {
+        spec: 's',
+        taskBrief: 'Add a parser',
+        implementationFiles: { files: ['src/parse.ts'], total: 1, truncated: false },
+        debtBlock: '',
+        level: 'enterprise',
+        reviewDimensionIds: ['security'],
+      },
+    } as never);
+    const agent = agents.find((a) => a.agentId === id);
+    expect(agent).toMatchObject({ agentId: id, agentTitle: title, roleKey: id, personaIds: [id] });
+    expect(agent!.prompt).toContain(`[[HAIVE_AGENT_DEFINITION:${id}]]`);
+    expect(agent!.prompt).toContain('No-throw-only assertions');
+    expect(agent!.prompt).not.toContain('DIMENSION SCOPE FOR THIS RUN');
+  });
+
+  it('collects a blocking test-quality finding and dispatches the existing three-voter panel', async () => {
+    const refutable = collectRefutable({ findings: [] }, { findings: [] }, [lens]);
+    expect(refutable).toHaveLength(1);
+    expect(refutable[0]).toMatchObject({ reviewerId: id, ...finding });
+    const err = await codeReviewStep
+      .apply(fakeCtx, {
+        detected: { spec: 's', taskBrief: 'Add a parser', refuteEnabled: true, refuteLensCount: 3 },
+        agentMiningResults: results(),
+      } as never)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(MiningWaveError);
+    const dispatches = (err as MiningWaveError).dispatches;
+    expect(dispatches.map((d) => d.roleKey)).toEqual([
+      'refuter:reach',
+      'refuter:impact',
+      'refuter:defense',
+    ]);
+    for (const dispatch of dispatches) {
+      expect(dispatch.prompt).toContain(`Finding (from ${id}, severity high)`);
+      expect(dispatch.prompt).toContain(finding.issue);
+    }
+  });
+
+  it.each([false, true])(
+    'records the lens disposition and routes only live findings to repair (refuted=%s)',
+    async (refuted) => {
+      const fake = createFakeDb({ reviewFindings: schema.reviewFindings });
+      const baseId = collectRefutable({ findings: [] }, { findings: [] }, [lens])[0]!.agentId;
+      const panel = refuted
+        ? ['reach', 'impact', 'defense'].map((seat) =>
+            mining(
+              `${baseId}-${seat}`,
+              JSON.stringify({ refuted: true, evidence: 'tests/parse.test.ts:24' }),
+            ),
+          )
+        : [];
+      const out = await codeReviewStep.apply(
+        {
+          ...fakeCtx,
+          taskId: randomUUID(),
+          taskStepId: randomUUID(),
+          db: fake.db,
+        } as unknown as StepContext,
+        {
+          detected: { spec: 's', refuteLensCount: 3 },
+          agentMiningResults: [...results(), ...panel],
+          miningWaveExhausted: true,
+        } as never,
+      );
+      expect(out.extraLenses[0]).toMatchObject({ id, title, findings: [finding] });
+      expect(out.blocking).toBe(!refuted);
+      expect(fake.rows(schema.reviewFindings)).toEqual([
+        expect.objectContaining({
+          reviewerId: id,
+          issue: finding.issue,
+          blocking: !refuted,
+          disposition: refuted ? 'dismissed_refuted' : 'open',
+          dispositionSource: refuted ? 'refuter' : null,
+        }),
+      ]);
+      const repair = codeReviewStep.fixLoop!.evaluate(out);
+      if (refuted) expect(repair).toBeNull();
+      else {
+        expect(repair!.diagnosis).toContain(`### ${title}`);
+        expect(repair!.diagnosis).toContain(finding.issue);
+        expect(repair!.diagnosis).toContain(finding.fix);
+      }
+    },
+  );
 });
 
 describe('computeBlocking', () => {
@@ -1370,7 +1528,7 @@ describe('scope fence', () => {
 
   it('reaches EVERY dispatched reviewer prompt, not just the security one', async () => {
     // The fence is prompt text, so a persona that never receives it is a reviewer with the
-    // old licence. Enterprise selects the full roster (peer, security + three lenses).
+    // old licence. Enterprise selects the full roster (peer, security + four lenses).
     const agents = await codeReviewStep.agentMining!.selectAgents({
       ctx: fakeCtx,
       detected: {
@@ -1381,7 +1539,7 @@ describe('scope fence', () => {
         level: 'enterprise',
       },
     } as never);
-    expect(agents).toHaveLength(5);
+    expect(agents).toHaveLength(6);
     for (const a of agents) expect(a.prompt, a.agentId).toContain('SCOPE FENCE. IN SCOPE =');
     const security = agents.find((a) => a.agentId === 'security-code-reviewer')!.prompt;
     // The licence this whole plan traced the off-scope reviews back to is gone...

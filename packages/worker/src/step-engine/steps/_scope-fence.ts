@@ -22,7 +22,7 @@ import { TASK_SCOPE_RULES } from '@haive/shared';
 // What changes is what a finding outside the change costs.
 
 /** Disposition A — a reviewer with a `findings` list and a `## INSIGHTS` sink.
- *  Used by peer / operational / performance / simplicity. Mirrors what
+ *  Used by peer and the level-gated review lenses. Mirrors what
  *  08c2-code-audit already tells its auditor, so the two reviews agree on the word
  *  "finding". The sink is real: 08e scans every agent's raw output for the block and
  *  offers the insights to the developer as opt-in work. */

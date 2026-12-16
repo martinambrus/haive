@@ -225,7 +225,7 @@ interface VerifyGateDetect {
     coverage: FileCoverage | null;
     peerFindings: string[];
     securityFindings: string[];
-    /** Findings from the level-gated extra review lenses (operational/performance). */
+    /** Findings from the level-gated extra review lenses. */
     lensFindings: string[];
     positives: string[];
   } | null;
@@ -1280,7 +1280,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         for (const f of cr.peerFindings) lines.push(`- ${f}`);
       }
       if (cr.lensFindings.length > 0) {
-        lines.push('', '## Operational / performance review');
+        lines.push('', '## Additional review lenses');
         for (const f of cr.lensFindings) lines.push(`- ${f}`);
       }
       if (cr.positives.length > 0) {
@@ -1312,7 +1312,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
             ? 'upstream observations require a user decision — no upstream repair was assigned'
             : cr.advisoryVerdict
               ? `a reviewer requested changes but raised no critical/high finding, so nothing was sent back — read the findings and decide (peer ${cr.peerVerdict}, security ${cr.securityVerdict})`
-              : `peer ${cr.peerVerdict}, security ${cr.securityVerdict}${cr.lensFindings.length ? `, +${cr.lensFindings.length} ops/perf` : ''}`;
+              : `peer ${cr.peerVerdict}, security ${cr.securityVerdict}${cr.lensFindings.length ? `, +${cr.lensFindings.length} lens findings` : ''}`;
       const detail = crCoverage ? `${base}; ${crCoverage}` : base;
       const crPartial = partialCoverage(cr.coverage);
       rows.push({

@@ -216,7 +216,7 @@ const FORK_POINT_FRAMING =
 /** The line a marker becomes when no persona body can be pasted for it. */
 const EMBEDDED_PROTOCOL_LINE = 'Follow the embedded protocol below.';
 
-/** The seats that JUDGE a change rather than write it: 08c's five reviewers, 08d's six adversaries
+/** The seats that JUDGE a change rather than write it: 08c's six reviewers, 08d's six adversaries
  *  and 08a's browser tester. Their persona is read from the commit the task branched from, never
  *  from the worktree the change is written in: an implementer that can rewrite `peer-reviewer.md`
  *  would steer the review of its own diff. A seat that writes (08b's test-writer, the learning
@@ -235,6 +235,7 @@ export const FORK_POINT_PERSONA_IDS: readonly string[] = [
   'performance-reviewer',
   'security-code-reviewer',
   'simplicity-reviewer',
+  'test-quality-reviewer',
   'workflow-disruptor',
 ];
 

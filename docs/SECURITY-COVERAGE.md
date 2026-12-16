@@ -29,6 +29,7 @@ Reviewers run in parallel over the files the task changed.
 | `operational-reviewer`   | Observability, timeouts and retries, migration safety, backward compatibility, rollback                                                                                   | QA level `standard`+  |
 | `performance-reviewer`   | Performance characteristics of the change                                                                                                                                 | QA level `enterprise` |
 | `simplicity-reviewer`    | Unnecessary complexity in the change                                                                                                                                      | QA level `enterprise` |
+| `test-quality-reviewer`  | Changed behaviours without asserting tests, weak assertions, timing dependence and missing error-path tests                                                               | QA level `enterprise` |
 
 A `critical` or `high` finding blocks and routes the change back through implementation. Before it
 does, a **three-lens refuter panel** (reachability, impact, defenses) tries to disprove it; the

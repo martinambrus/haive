@@ -1671,7 +1671,10 @@ describe('gate-2 coverage rows: a scan that failed behind the list', () => {
   });
 
   /** The gate over a green verification and the four stored outputs, each given the coverage named for it. */
-  async function gate(coverage: Partial<Record<Step, Record<string, unknown>>>) {
+  async function gate(
+    coverage: Partial<Record<Step, Record<string, unknown>>>,
+    extraLenses: unknown[] = [],
+  ) {
     const given = (step: Step, key: string) =>
       coverage[step] === undefined ? {} : { [key]: coverage[step] };
     m.loadPreviousStepOutput.mockImplementation(
@@ -1711,7 +1714,7 @@ describe('gate-2 coverage rows: a scan that failed behind the list', () => {
                 blocking: false,
                 peer: { verdict: 'APPROVE', findings: [], positives: [] },
                 security: { verdict: 'SECURE', findings: [] },
-                extraLenses: [],
+                extraLenses,
                 ...given('review', 'coverage'),
               },
             };
@@ -1741,6 +1744,31 @@ describe('gate-2 coverage rows: a scan that failed behind the list', () => {
       decision: (schema.fields.find((f) => f.id === 'decision') as { default?: string }).default,
     };
   }
+
+  it('carries test-quality findings through detect and form under the additional-lenses label', async () => {
+    const { rows } = await gate({}, [
+      {
+        id: 'test-quality-reviewer',
+        title: 'Test Quality Reviewer',
+        verdict: 'DISCUSS',
+        findings: [
+          {
+            severity: 'high',
+            path: 'src/parse.ts',
+            lines: '12',
+            issue: 'Missing rejection test',
+            refuted: true,
+          },
+        ],
+      },
+    ]);
+    const review = rows.find((r) => r.label === 'Code review');
+    expect(review?.body).toContain('## Additional review lenses');
+    expect(review?.body).toContain(
+      '[refuted] [Test Quality Reviewer] [high] src/parse.ts:12 Missing rejection test',
+    );
+    expect(review?.detail).toContain('+1 lens findings');
+  });
 
   it('reads each of the four rows as PARTIAL, and names the failed scan', async () => {
     const { rows, decision } = await gate({
