@@ -67,6 +67,9 @@ export const frozenReadSetSchema = z.strictObject({
     integrations: z.tuple([]),
     customMcp: z.tuple([]),
     lsp: z.literal(false),
+    // The production boundary decision (resolveInvocationUsesWorktreeGitBoundary) at capture:
+    // false for a repository-root dispatch such as triage before 01-worktree-setup.
+    worktreeGitBoundary: z.boolean(),
   }),
   seeds: z.strictObject({ clock: z.string().datetime(), seed: z.string() }),
 });

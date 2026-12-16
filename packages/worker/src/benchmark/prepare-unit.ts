@@ -275,7 +275,7 @@ export async function prepareBenchmarkUnit(
     houseRules: houseRulesFor(identity.stepId, identity.seat ?? 'default'),
     houseRuleSelection: disabledSelection(),
     hasRepo: true,
-    worktreeGitBoundary: true,
+    worktreeGitBoundary: reads.runtime.worktreeGitBoundary,
     lspConfigured: reads.runtime.lsp,
     mcpSurface: {
       ...emptyMcpSurface(),

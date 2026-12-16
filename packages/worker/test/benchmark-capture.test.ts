@@ -3,6 +3,7 @@ import type { DispatchPlan } from '../src/orchestrator/dispatcher.js';
 import { Writable } from 'node:stream';
 import { resolveDispatch } from '../src/orchestrator/dispatcher.js';
 import { instructionsNameAgentPath } from '../src/orchestrator/agent-isolation.js';
+import { WORKTREE_GIT_BOUNDARY_MARKER } from '../src/repo/worktree-git-boundary.js';
 import { cliAdapterRegistry } from '../src/cli-adapters/registry.js';
 import { createCodexAppServerSession } from '../src/cli-executor/codex-app-server.js';
 import { appendTerseness } from '../src/step-engine/terseness-context.js';
@@ -202,6 +203,7 @@ async function example(
       integrations: [],
       customMcp: [],
       lsp: false,
+      worktreeGitBoundary: !['00-triage', '01-plan-build'].includes(stepId),
     },
     seeds: { clock: '2026-12-16T00:00:00.000Z', seed: 'fixture' },
   };
@@ -479,6 +481,12 @@ describe('benchmark frozen reads', () => {
           result.dispatchPlan.effectivePrompt,
         );
         expect(result.sourcePrompt).toBe(prompt);
+        expect(result.dispatchPlan.effectivePrompt?.includes(WORKTREE_GIT_BOUNDARY_MARKER)).toBe(
+          reads.runtime.worktreeGitBoundary,
+        );
+        expect(result.phaseArgs.request.worktreeGitBoundary).toBe(
+          reads.runtime.worktreeGitBoundary,
+        );
         expect(recorder).toHaveBeenCalledTimes(1);
         const spec = cliSpec(result.dispatchPlan);
         expect(spec.command).toBe('codex');
