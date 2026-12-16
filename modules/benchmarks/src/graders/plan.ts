@@ -46,6 +46,7 @@ export function gradePlan(
   const refs = new Map<string, Upsert>();
   const known = new Set([root, ...Object.keys(unit.plan.existing)]);
   const dead = new Set<string>();
+  const created = new Set<string>();
   const parents = new Map<string, string | null | undefined>();
   const edges = new Map<string, Extract<PlanPatchOp, { op: 'link' }>>();
   const edgeId = (e: { fromRef: string; toRef: string; kind: string }) =>
@@ -74,7 +75,10 @@ export function gradePlan(
         valid = false;
         continue;
       }
-      if (!existing && isPlanNodeId(op.nodeRef)) valid = false;
+      if (!existing) {
+        created.add(op.nodeRef);
+        if (isPlanNodeId(op.nodeRef)) valid = false;
+      }
       if (
         existing &&
         known.has(op.nodeRef) &&
@@ -94,7 +98,7 @@ export function gradePlan(
           valid = false;
         parents.set(op.nodeRef, op.parentRef);
       }
-      if (!existing || previous) {
+      if (created.has(op.nodeRef)) {
         if (
           !node.title ||
           !node.body ||
