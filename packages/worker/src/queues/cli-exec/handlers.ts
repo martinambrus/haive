@@ -5,6 +5,7 @@ import {
 } from '@haive/shared';
 import { taskBudgetColumns } from '@haive/shared/stats-server';
 import {
+  TaskBudgetAdmissionError,
   deferBudgetInvocation,
   enforceTaskBudgetGate,
   reconcileCompletedTaskBudget,
@@ -383,6 +384,14 @@ async function runCliExecJob(
     });
     if (task)
       await enforceTaskBudgetGate(db, payload.taskId, payload.invocationId, task, budgetJob);
+    const invocation = await db.query.cliInvocations.findFirst({
+      where: eq(schema.cliInvocations.id, row.id),
+      columns: { endedAt: true, supersededAt: true },
+    });
+    // Resume may have cleared the latch since the CAS refused. A live row still
+    // needs its job: retry admission rather than completing an unstarted summary.
+    if (invocation && !invocation.endedAt && !invocation.supersededAt)
+      throw new TaskBudgetAdmissionError();
     log.info({ invocationId: payload.invocationId }, 'cli invocation superseded before it started');
     return;
   }

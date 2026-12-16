@@ -112,6 +112,8 @@ function fakeDb(opts: {
   summaryLands?: { stepId: string; round: number };
   /** A Retry or a Stop superseded the run between the job's read and its start. */
   supersededBeforeStart?: boolean;
+  /** Budget latch refuses the first CAS, then Resume clears it before the task re-read. */
+  budgetRefusedBeforeStart?: boolean;
   finalized?: boolean;
   /** The task the job's one read of the run returns with it. */
   task?: { status: string; deadAt: Date | null; budgetParkedAt?: Date | null };
@@ -123,6 +125,8 @@ function fakeDb(opts: {
 }) {
   const writes: Write[] = [];
   let txSeq = 0;
+  let invocationReads = 0;
+  let budgetRefused = false;
   const handle = (tx: number | null): unknown => ({
     query: {
       cliInvocations: {
@@ -131,7 +135,7 @@ function fakeDb(opts: {
           endedAt: opts.finalized ? new Date() : null,
           ...ok,
           tokenUsage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
-          supersededAt: null,
+          supersededAt: ++invocationReads > 1 && opts.supersededBeforeStart ? new Date() : null,
           task: opts.task ?? { status: 'running', deadAt: null },
         }),
       },
@@ -144,8 +148,10 @@ function fakeDb(opts: {
           if ('errorHint' in set && opts.hintError) throw opts.hintError;
           writes.push({ tx, table: tableNameOf(table), set, where });
           const start = 'startedAt' in set && tableNameOf(table) === 'cli_invocations';
+          const budgetRefusal = start && opts.budgetRefusedBeforeStart && !budgetRefused;
+          if (budgetRefusal) budgetRefused = true;
           const landed = start
-            ? opts.supersededBeforeStart
+            ? opts.supersededBeforeStart || budgetRefusal
               ? []
               : [{ id: RUN }]
             : tableNameOf(table) === 'task_steps' && opts.stepOwned
@@ -864,3 +870,31 @@ it('a refused budget defer never starts or records an invocation failure', async
     vi.useRealTimers();
   }
 });
+
+it.each([
+  ['linked', base],
+  ['summary', recap],
+] as const)(
+  'retries a live %s invocation when Resume clears the latch after a refused CAS',
+  async (_name, job) => {
+    const { db, writes } = fakeDb({ budgetRefusedBeforeStart: true });
+    const info = vi.spyOn(log, 'info');
+    try {
+      await expect(handleCliExecJob(db, job)).rejects.toMatchObject({
+        name: 'TaskBudgetAdmissionError',
+      });
+      expect(stubs.executeByKind).not.toHaveBeenCalled();
+      expect(runWrites(writes).some((w) => 'endedAt' in w.set || 'supersededAt' in w.set)).toBe(
+        false,
+      );
+      expect(
+        info.mock.calls.some((call) => call[1] === 'cli invocation superseded before it started'),
+      ).toBe(false);
+      stubs.executeByKind.mockResolvedValue(ok);
+      await handleCliExecJob(db, job);
+      expect(stubs.executeByKind).toHaveBeenCalledOnce();
+    } finally {
+      info.mockRestore();
+    }
+  },
+);
