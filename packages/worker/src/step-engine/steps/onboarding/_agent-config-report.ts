@@ -333,7 +333,9 @@ export function extractAgentConfigReport(
                     index,
                     command: safe(hook.command),
                   });
-                else if (hook.type !== 'prompt' && hook.type !== 'agent') unsupported();
+                else if (hook.type === 'prompt' || hook.type === 'agent')
+                  add('hooks', { event: safeEvent, matcher, type: hook.type });
+                else unsupported();
                 env(hook.env, { scope: 'hook', event: safeEvent, group: groupIndex, index });
               });
             });

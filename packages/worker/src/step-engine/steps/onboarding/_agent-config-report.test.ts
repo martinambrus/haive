@@ -79,6 +79,24 @@ describe('agent config report', () => {
     expect(JSON.stringify(report)).not.toMatch(/ask-only|deny-only/);
   });
 
+  it.each(['prompt', 'agent'])('S3 inventories a %s Stop hook without its prompt text', (type) => {
+    const prompt = randomBytes(16).toString('hex');
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', {
+        hooks: { Stop: [{ matcher: 'Bash', hooks: [{ type, prompt }] }] },
+      }),
+    ]);
+    expect(entries(report, 'hooks')).toHaveLength(1);
+    expect(JSON.parse(entries(report, 'hooks')[0]!.detail)).toEqual({
+      event: 'Stop',
+      matcher: 'Bash',
+      type,
+    });
+    expect(agentConfigReportForm(report)).not.toBeNull();
+    expect(JSON.stringify(report)).not.toContain(prompt);
+    expect(JSON.stringify(agentConfigReportForm(report))).not.toContain(prompt);
+  });
+
   it('C3 marks malformed/depth/entry/preview limits partial without losing healthy siblings', () => {
     const report = extractAgentConfigReport(
       [
