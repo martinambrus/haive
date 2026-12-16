@@ -178,6 +178,16 @@ directory 08b never looked in; browser provisioning still follows 08b's detectio
 as off, never as a missing runner, so it raises no "Tooling below the root" row, and every
 root-only notice ends by pointing at the Tooling page. `06-run-config` shows the declared commands.
 
+`repositories.checks_in_implementation` is a per-repository opt-in, default off (HC-P1 measured
+form). At fresh dispatch, 07's initial and fix prompts include 08's resolved commands only for
+non-DDEV integration-worktree invocations; 06c's per-issue DAG coder prompts stay unchanged.
+Off or DDEV preserves 07's prior prompt bytes. `_impl-checks.ts` uses 08's `resolveSlots` and
+`applyDeclaredCommands`, honours the task's verify switches, lists unavailable slots as NOT RUN,
+and fences repository command data. A fix pass also names the last completed earlier 08b test
+command. 07 output records `implChecks: { included: boolean, slots: number }`; slots counts runnable
+verify commands (supplemental PHP lint included), not the last selective test. These are instructions
+for agent-run checks, not Haive-classified results; the independent final checks still run.
+
 **Each fix pass is a fresh CLI process, so what earlier passes concluded has to be carried
 explicitly.** `priorPassNotes` (08b) does it inside one step's loop and `loadPriorFixContext`
 (`_fix-loop.ts`) does it across rounds; both dedupe with the ledger's `contentFingerprint` and

@@ -639,9 +639,9 @@ binary attributes, effective secret-path policy and scratch-index cleanup.
    refuters, summaries, superseded attempts and retries. Unknown usage or prices stay partial.
    See [Task budget](../architecture/model-pricing.md#task-budget).
 2. **Triage-derived model defaults (F8).** The `00-triage` result picks a default model and effort
-   per step from a table, and the user's per-step choice still overrides it. Gated on
-   `harness-cadence-by-model.md` P0's measurement for which seats tolerate a cheaper model; without
-   that data, this ships only the wiring with today's defaults in every row.
+   per step from a table, and the user's per-step choice still overrides it. **Owner, 2026-12-16:**
+   build after the step benchmark matrix (T836) supplies per-step results. HC-P0 measured cadence,
+   not per-seat tolerance; its result does not authorize model defaults for individual seats.
 
 ### P3. Triggered or later
 

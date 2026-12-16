@@ -1,9 +1,11 @@
 # When Haive's checks run: harness cadence by model
 
 > Implementation review: 2026-11-12 against `3426c8c34`; corrections are folded into the relevant sections.
-> **P0 measured** (2026-12-16; results under P0: arm B qualified by the preregistered rule). P1 not started, awaiting the owner's decision. Created 2026-10-13. One source is reviewed: Naresh Jain, "Are Harnesses Worth the
-> Cost?", martinfowler.com, 13 October 2026. Nothing here is approved. P0 is a measurement and gates
-> P1; P2 is parked. The test-edit half of the article is already planned as `aide2-harness-lessons`
+> **P0 measured; P1 measured form shipped** (2026-12-16): per-repository, default off, non-DDEV,
+> DAG coders excluded. The request path (D3, D5, DDEV and Haive-run classification) remains planned;
+> P2 is parked. Created 2026-10-13. One source is reviewed: Naresh Jain, "Are Harnesses Worth the
+> Cost?", martinfowler.com, 13 October 2026. The owner approved shipping the measured form first.
+> The test-edit half of the article is already planned as `aide2-harness-lessons`
 > P6 and is not repeated here. Keep this file current by editing the section a change belongs to.
 
 ## Context
@@ -42,6 +44,8 @@ run continuously during implementation. Both models ran at low reasoning effort.
   harness; guides and sensors were added together, so their shares are unknown.
 
 ## Findings in Haive
+
+These findings describe the baseline before P1 shipped.
 
 - **F1. Haive's sensors run only as a final gate, for every model.** 07 (`07-phase-2-implement.ts`)
   is given no verify or test command: its prompt names a command only for the browser re-check on a
@@ -177,18 +181,44 @@ Owner-approved run, 2026-12-15 to 2026-12-16. Ledger and raw measures, untracked
 
 **What it means for P1 and D1.** By the rule written before the run, P1 is worth building for the cheap model. The frontier pair pointed the same way. That favours D1's broader option, but one pair cannot decide a default. P1 stays unapproved until the owner decides.
 
-### P1. Checks inside implementation, as an explicit per-step setting (conditional on P0)
+### P1. Shipped: measured checks inside implementation, per-repository and default off
 
-A per-repository setting on the Tooling page, beside the declared commands: "Run checks during
-implementation", default off. When on, 07 (initial and fix passes) can ask Haive to run a check by
+Owner decision, 2026-12-16: ship HC-P0 arm B's measured form first. The Tooling page exposes
+"Run checks during implementation", backed by `repositories.checks_in_implementation`, default
+false for existing and new repositories. There is no model-tier lookup or automatic opt-in.
+
+When enabled, 07's initial and fix prompts carry the exact test, typecheck and lint commands
+resolved by 08's own `resolveSlots` plus `applyDeclaredCommands`, respecting the task's verify
+switches. A fix pass also carries the last completed earlier `08b-test-management` test command.
+Disabled or unavailable slots are listed as `NOT RUN (off or unavailable)`; command data is
+wrapped by `fencedAgentBlock`. The measured instruction text is retained, with a production
+heading and a supplemental `phpLint` row when 08 resolves both JS and PHP lint.
+
+This ships only for non-DDEV 07 invocations in the integration worktree. DDEV is excluded because
+08 runs its slots host-side through `ddevExec`, unavailable in the CLI sandbox. DAG per-issue
+coders keep their existing prompts and final gate (D4); a downstream 07 fix in the integration
+worktree is still eligible. Setting off and DDEV leave 07's prompt byte-identical to the baseline.
+07's step output records `implChecks: { included, slots }`, counting runnable verify slots,
+including supplemental PHP lint, and excluding the last selective test command.
+
+The agent runs these commands in its existing CLI sandbox, as in P0. Results are agent-reported;
+this form adds no Haive-run classification or credential-free check container. Runtime failures
+cannot be classified before a command runs. 08, 08b and the independent review gates still run.
+The root-relative display string for the last selective test retains P0's limitation for a
+framework below the root; the request path below needs a structured command and cwd to remove it.
+Rollback: switch the setting off. The additive column and stored attribution can remain.
+
+#### Planned: request path, D3/D5, DDEV and Haive-run classification
+
+The planned request path would let 07 (initial and fix passes) ask Haive to run a check by
 slot (lint, typecheck, tests, and on a fix round the last selective test run; a lint request runs
 every lint 08 would, including the separate `phpLint` 08 resolves beside a package.json lint
 script, each with its own verdict, per `docs/architecture/fix-loop.md`) and get its classified
 result back. 07 works in `01-worktree-setup`'s integration worktree, the tree 08 checks, so both
 read the same files. A DAG coder does not: it edits its own per-issue worktree until the level
 merges (`docs/architecture/review-scope.md`), and a check run on 08's path would not see its edits.
-DAG coders are therefore out of P1 (D4). The agent never receives a raw command to run itself, for
-two structural reasons:
+DAG coders stay excluded under D4; any later extension would need an issue-bound runtime.
+In this planned path the agent requests a slot instead of receiving a raw command, for two reasons:
 
 - **DDEV.** 08's DDEV slots run host-side through `ddevExec`; the sandbox has no `ddev exec`
   (F1), so a handed-over command cannot run there.
@@ -202,7 +232,7 @@ or classifier (where it executes is D5): lint, typecheck and the full test
 command as 08's `execSlot` resolves and classifies them, and the
 selective test run as 08b's `runTestCommand` builds it, from a structured `TestCommand` (kind,
 args, and a `cwd` for a framework below the root). 08b persists only the flattened display string
-(`testRun.command`) today, which cannot rebuild that `cwd`, so P1 has 08b also persist the
+(`testRun.command`) today, which cannot rebuild that `cwd`, so the request path needs 08b to persist the
 structured command it ran. Two inputs those runners take from earlier steps do not exist yet on
 07's initial pass, and the request path supplies them itself:
 
@@ -231,7 +261,7 @@ structured command it ran. Two inputs those runners take from earlier steps do n
   cannot be admitted (always at `MAX_PARALLEL_AGENTS=1`, where 07 takes the only slot), 07 is
   admitted alone as today and every check request returns NOT RUN at once, naming the capacity
   reason; the final gate still runs those checks. Nothing waits, and the cap is never exceeded.
-  Whether admission can carry the combined weight is what D5 settles before P1 is built.
+  Whether admission can carry the combined weight is what D5 must settle before the request path is built.
 - **The test framework.** 08 reads it from 08b's persisted detect (`08-phase-5-verify.ts`), which
   does not exist before 08b runs. Without it a Playwright slot gets no browser provisioning and
   `classifyTestEnvFailure` runs with `null`, so a missing browser would come back failed rather
@@ -260,10 +290,10 @@ task's existing surface, or a file-based request the step polls) is D3. Rules th
 - 08, 08b and the reviewers still run as today: the final gate stays independent of what the
   implementer ran and reported.
 
-Why a setting and not a tier lookup: F3. Whether the default should flip, or the setting should
-follow the step's chosen CLI and model, is D1.
+Why a setting and not a tier lookup: F3. D1 is settled: off for everyone. Model-based defaults
+need separate per-step evidence; P0 measured cadence, not per-seat tolerance.
 
-Verification: prompt tests for both setting values; a selective test request for a framework below
+Planned request-path verification: prompt tests for both setting values; a selective test request for a framework below
 the root runs from that framework's directory, as 08b ran it; a check request on a fixture repository runs
 exactly the command 08 runs for that slot; a missing program and a test-environment failure each
 come back NOT RUN, not failed; a check requested at `MAX_PARALLEL_AGENTS=1` returns NOT RUN at
@@ -294,16 +324,11 @@ for it must not rely on the framework's error wording.
 
 ## Open decisions
 
-- **D1.** P1's default and scope: off for everyone, or on when the step's CLI preference is a model
-  the user marked as cost-optimised. Decided by P0's numbers.
 - **D2.** Whether P1's check requests are also open to 08b's tester passes, or stay with the
   implementer only.
 - **D3.** How the agent asks Haive to run a check in P1: an MCP tool on the task's existing MCP
   surface (`mcp-surface.ts`), or a request file the step watches. Either way the run goes through
   the owning step's runner, and every CLI 07 can run on must be able to make the request.
-- **D4.** DAG coders: leave them to the final gate, or run their checks against the requesting
-  issue's own worktree, which needs that worktree's path (and, for DDEV, a runtime bound to it)
-  carried into the request.
 - **D5.** Where a non-DDEV requested check executes. It must meet P1's four constraints (no
   self-deadlock, no uncounted workload, no credentials, killable). The candidate is a disposable
   credential-free container whose capacity 07 reserves at admission, with an immediate NOT RUN
@@ -314,7 +339,10 @@ for it must not rely on the framework's error wording.
 
 ## Decided
 
-Nothing yet.
+- **Owner, 2026-12-16 — D1:** default off for everyone.
+- **Owner, 2026-12-16 — D4:** DAG coders are left to the final gate for now.
+- **Owner, 2026-12-16:** ship the measured form first; D3, D5, DDEV support and Haive-run
+  classification remain planned.
 
 ## Relation to other plans
 
