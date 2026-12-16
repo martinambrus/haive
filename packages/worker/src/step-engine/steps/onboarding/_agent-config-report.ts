@@ -206,11 +206,13 @@ function sanitizer(report: AgentConfigReport, limits: Limits, values: string[], 
     return safe;
   };
 }
-/** URL previews disclose only location, never credentials, query or fragment. */
+/** Match Gemini endpoint disclosure: HTTP(S) origin only, never URL suffixes. */
 function endpointPreview(value: string): string {
   try {
     const url = new URL(value);
-    return url.origin === 'null' ? WITHHELD : url.origin + url.pathname;
+    return ['http:', 'https:'].includes(url.protocol) && url.origin !== 'null'
+      ? url.origin
+      : WITHHELD;
   } catch {
     return WITHHELD;
   }

@@ -227,29 +227,43 @@ describe('agent config report', () => {
     expect(JSON.stringify(detected)).toContain('withheld');
   });
 
-  it('S1 shows MCP URL origin and pathname only at extraction and replay boundaries', () => {
-    const user = randomBytes(16).toString('hex');
-    const token = randomBytes(16).toString('hex');
-    for (const url of [
-      `https://${user}@host.invalid/mcp?token=${token}#private`,
-      `https://host.invalid/mcp?access_token=${token}#private`,
-      `invalid ${token}`,
-    ]) {
-      const report = extractAgentConfigReport([
-        input('.mcp.json', { mcpServers: { demo: { url } } }),
-      ]);
-      const expected = url.startsWith('https:') ? 'https://host.invalid/mcp' : '[withheld]';
-      expect(JSON.parse(entries(report, 'mcp')[0]!.detail).url).toBe(expected);
-      // A stored detect record can predate the sanitizer change.
-      report.entries[0]!.detail = JSON.stringify({ name: 'demo', url });
-      const replayed = sanitizeAgentConfigReport(report);
-      expect(JSON.parse(entries(replayed, 'mcp')[0]!.detail).url).toBe(expected);
-      for (const sink of [replayed, agentConfigReportForm(report)]) {
-        expect(JSON.stringify(sink)).not.toContain(user);
-        expect(JSON.stringify(sink)).not.toContain(token);
+  it.each(['extraction', 'stored-report replay'] as const)(
+    'S1 shows only the HTTP(S) MCP URL origin at %s',
+    (boundary) => {
+      const user = randomBytes(16).toString('hex');
+      const token = randomBytes(16).toString('hex');
+      const pathToken = randomBytes(16).toString('hex');
+      for (const [url, expected] of [
+        [
+          `https://${user}@host.invalid/mcp/${pathToken}?token=${token}#private`,
+          'https://host.invalid',
+        ],
+        [`https://host.invalid/mcp/${pathToken}`, 'https://host.invalid'],
+        [`http://host.invalid:8080/${pathToken}?access_token=${token}`, 'http://host.invalid:8080'],
+        [`file:///mcp/${pathToken}`, '[withheld]'],
+        [`mailto:${token}@host.invalid`, '[withheld]'],
+        [`ftp://host.invalid/${pathToken}`, '[withheld]'],
+        [`blob:https://host.invalid/${pathToken}`, '[withheld]'],
+        [`//host.invalid/${pathToken}`, '[withheld]'],
+        [`invalid ${token}`, '[withheld]'],
+      ]) {
+        const report = extractAgentConfigReport([
+          input('.mcp.json', { mcpServers: { demo: { url } } }),
+        ]);
+        // A stored detect record can contain a raw URL or the former origin + pathname preview.
+        if (boundary === 'stored-report replay')
+          report.entries[0]!.detail = JSON.stringify({ name: 'demo', url });
+        const shown = boundary === 'extraction' ? report : sanitizeAgentConfigReport(report);
+        expect(JSON.parse(entries(shown, 'mcp')[0]!.detail).url).toBe(expected);
+        expect(sanitizeAgentConfigReport(shown)).toEqual(shown);
+        for (const sink of [shown, agentConfigReportForm(report)]) {
+          expect(JSON.stringify(sink)).not.toContain(user);
+          expect(JSON.stringify(sink)).not.toContain(token);
+          expect(JSON.stringify(sink)).not.toContain(pathToken);
+        }
       }
-    }
-  });
+    },
+  );
 
   it('L-a replaces the union of overlapping and adjacent env-value occurrences', () => {
     const head = randomBytes(12).toString('hex');
