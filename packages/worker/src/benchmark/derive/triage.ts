@@ -9,7 +9,7 @@ export const deriveTriage: UnitDerivation = async (input) => {
   const detected = await triageStep.detect!(
     detectContext(input.seeds, input.repositoryAnchor, reader.db),
   );
-  reader.assertComplete();
+  reader.assertComplete(['triage-task']);
   const detect = JSON.parse(
     canonicalJson(Object.fromEntries(Object.entries(detected).filter(([, v]) => v !== undefined))),
   ) as Record<string, unknown>;

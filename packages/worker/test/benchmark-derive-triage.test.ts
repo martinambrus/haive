@@ -85,6 +85,17 @@ describe('triage derivation', () => {
     expect(ctx.taskId).toBe(i.seeds.identity.taskId);
     expect(ctx.signal.aborted).toBe(false);
   });
+  it('refuses a derivation when detect never issued the registered task read', async () => {
+    const { detect } = await deriveTriage(input());
+    const spy = vi.spyOn(triageStep, 'detect').mockResolvedValue(detect as never);
+    try {
+      await expect(deriveTriage(input())).rejects.toThrow(
+        'Missing required production projections',
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
   it('refuses a derivation whose production code swallowed an unknown query', async () => {
     const real = triageStep.detect!.bind(triageStep);
     const spy = vi.spyOn(triageStep, 'detect').mockImplementation(async (ctx) => {
