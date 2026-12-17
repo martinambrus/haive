@@ -436,9 +436,11 @@ Optional contestant `result.admissionUsage` and required judge `admissionUsage`
 carry normalized measured total tokens and billable USD. Native usage and distinct
 billable/notional cost snapshots stay intact in `usage`/`cost`; no per-fact split
 is a measured cost. Missing measurements retain the corresponding envelope.
-SQL refuses known-zero tokens and USD together on any dispatched observation or
-contestant run, including a failed, timed-out or cancelled call. Only an unsent cancellation may
-settle both to zero; uncertain post-send recovery must retain unknown measurements.
+SQL refuses a known zero in either tokens or USD on any dispatched observation or
+contestant run, including a failed, timed-out or cancelled call, even when the other
+dimension is null or positive. JSONB numeric comparison treats `0`, `0.0`, `0e0`
+and `-0.0` as the same zero. Only an unsent cancellation may settle to zero;
+uncertain post-send recovery must retain unknown measurements.
 Unknown outcomes retain at least the envelope even with a smaller reported cost;
 an unknown envelope remains null. Known settlements release exposure to measured
 values; values above the envelope are retained and stop further admission when

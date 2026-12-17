@@ -65,8 +65,8 @@ DO $$ BEGIN
     -- without a dispatch stamp proves that a normalized zero cost is safe.
     ALTER TABLE benchmark_runs ADD CONSTRAINT benchmark_run_sent_usage_check CHECK (
       (dispatched_at IS NULL AND outcome = 'cancelled') OR
-      result->'admissionUsage'->'tokens' IS DISTINCT FROM '0'::jsonb OR
-      result->'admissionUsage'->'usd' IS DISTINCT FROM '0'::jsonb);
+      (result->'admissionUsage'->'tokens' IS DISTINCT FROM '0'::jsonb AND
+       result->'admissionUsage'->'usd' IS DISTINCT FROM '0'::jsonb));
   END IF;
 END $$;
 
@@ -184,9 +184,11 @@ CREATE TABLE IF NOT EXISTS benchmark_judge_observations (
   CHECK (outcome IS NULL OR dispatched_at IS NOT NULL OR outcome = 'cancelled'),
   -- Only an unsent cancellation can establish that no usage occurred. A dispatch
   -- stamp is possibly-sent evidence, even when the caller reports failure/timeout.
+  -- JSONB compares numbers numerically: 0, 0.0, 0e0 and -0.0 are the same zero.
+  -- Refuse either zero dimension, even when the other is unknown or positive.
   CONSTRAINT benchmark_judge_sent_usage_check CHECK (dispatched_at IS NULL OR
-    result->'admissionUsage'->'tokens' IS DISTINCT FROM '0'::jsonb OR
-    result->'admissionUsage'->'usd' IS DISTINCT FROM '0'::jsonb)
+    (result->'admissionUsage'->'tokens' IS DISTINCT FROM '0'::jsonb AND
+     result->'admissionUsage'->'usd' IS DISTINCT FROM '0'::jsonb))
 );
 CREATE INDEX IF NOT EXISTS benchmark_judge_pending ON benchmark_judge_observations(experiment_id, slot_id) WHERE outcome IS NULL;
 

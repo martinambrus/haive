@@ -398,6 +398,48 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
       expect(await judge().getAdmissionLedger(e.id)).toEqual([]);
     },
   );
+  it.each(
+    (['judge', 'contestant'] as const).flatMap((family) =>
+      (['tokens', 'usd'] as const).flatMap((dimension) =>
+        ['0', '0.0', '0e0', '-0.0'].flatMap((zero) =>
+          ['null', '1'].map((other) => ({ family, dimension, zero, other })),
+        ),
+      ),
+    ),
+  )(
+    'refuses $family $dimension=$zero with the other dimension $other in SQL',
+    async ({ family, dimension, zero, other }) => {
+      const e = await create();
+      const row =
+        family === 'judge' ? await reserve(e.id) : await store.reserveRun(e.id, 'contestant-1');
+      if (family === 'judge') await judge().markObservationDispatched(row.id);
+      else await store.markRunDispatched(row.id);
+      const result =
+        family === 'judge'
+          ? judgeResult('timed_out')
+          : { ...contestantResult, outcome: 'timed_out' };
+      // Text -> jsonb preserves the raw numeric spelling, unlike JSON.stringify(numbers).
+      const usage =
+        dimension === 'tokens'
+          ? `{"tokens":${zero},"usd":${other}}`
+          : `{"tokens":${other},"usd":${zero}}`;
+      const table = family === 'judge' ? 'benchmark_judge_observations' : 'benchmark_runs';
+      await expect(pg`UPDATE ${pg(table)} SET outcome = 'timed_out',
+      result = ${pg.json(result)} || jsonb_build_object('admissionUsage', ${usage}::text::jsonb),
+      ended_at = ${result.endedAt} WHERE id = ${row.id}`).rejects.toMatchObject({
+        code: '23514',
+        constraint_name:
+          family === 'judge'
+            ? 'benchmark_judge_sent_usage_check'
+            : 'benchmark_run_sent_usage_check',
+      });
+      expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({
+        outcome: null,
+        chargedTokens: '100',
+        chargedUsd: '1',
+      });
+    },
+  );
   it.each(['completed', 'failed', 'timed_out', 'cancelled', 'unknown'] as const)(
     'finalizes %s once, accepts identical redelivery and refuses SQL mutation or delete',
     async (outcome) => {
@@ -711,14 +753,14 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
         await store.finalizeRun(run.id, {
           ...contestantResult,
           outcome: 'unknown',
-          admissionUsage: { tokens: 1, usd: 0 },
+          admissionUsage: { tokens: 1, usd: 0.1 },
         });
       } else {
         const o = await reserve(e.id, 'a');
         await judge().markObservationDispatched(o.id);
         await judge().finalizeObservation(o.id, {
           ...judgeResult(uncertain === 'unknown' ? 'unknown' : 'completed'),
-          admissionUsage: { tokens: 1, usd: uncertain === 'unknown' ? 0 : null },
+          admissionUsage: { tokens: 1, usd: uncertain === 'unknown' ? 0.1 : null },
         });
       }
       expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({ chargedUsd: '1' });
