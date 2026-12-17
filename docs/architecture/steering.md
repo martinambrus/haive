@@ -155,7 +155,10 @@ contracts in `invocation-contracts.ts`) exposes `fallbackPolicy: 'allow' | 'forb
 Production `executeCliSpec` defaults to `allow`, retaining the same exec retry, remaining-budget
 floor and steering-unavailable frames. `forbid` returns the app-server failure and its
 partial evidence without launching exec. Every attempted transport still passes the supplied
-final-policy validator. This option does not change ordinary production dispatch policy.
+final-policy validator. This option does not change ordinary production dispatch policy. A spec
+stamped with an opt-in [transport policy](cli-adapters.md#opt-in-transport-policy) is always treated
+as `forbid`: the exec form would be a second delivery of the policy, so a pre-turn app-server
+failure returns as a failure and a later dispatch builds (and verifies) its own exec delivery.
 
 With opt-in kernel supervision, stdin completion does not need a Redis steering subscriber.
 `runtime.input` receives writable/result/stop/awaited-teardown events; optional
