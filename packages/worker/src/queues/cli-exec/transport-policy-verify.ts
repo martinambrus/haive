@@ -56,7 +56,10 @@ export function parseArgGroups(
   const groups: ArgGroup[] = [];
   let current: ArgGroup | null = null;
   for (const token of args) {
-    if (FLAG.test(token)) {
+    if (token === '-') {
+      groups.push({ flag: '', values: [token] });
+      current = null;
+    } else if (FLAG.test(token)) {
       const eq = token.startsWith('--') ? token.indexOf('=') : -1;
       const raw = eq > 2 ? token.slice(0, eq) : token;
       const flag = aliases[raw] ?? raw;

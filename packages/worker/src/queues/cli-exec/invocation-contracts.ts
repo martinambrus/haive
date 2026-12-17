@@ -19,7 +19,11 @@ import type {
   CodexAppServerSession,
 } from '../../cli-executor/codex-app-server.js';
 import type { ProviderFatalClass } from './failure-class.js';
-import type { TransportPolicyRecord } from '../../cli-adapters/transport-policy.js';
+import type {
+  PolicyCapability,
+  TransportPolicyRecord,
+  TransportPolicyRefusalCode,
+} from '../../cli-adapters/transport-policy.js';
 import type { CleanTranscriptBuffer } from './clean-transcript-buffer.js';
 import type { StreamLogBuffer } from './stream-log-buffer.js';
 import type { SteerForwarder } from './steer-forwarder.js';
@@ -100,6 +104,12 @@ export interface ExecutionOutcome {
   /** Present only for a spec built under a transport policy: what the final delivery was verified to
    *  carry (the spawner's record where it ran, else the kernel's). Never set otherwise. */
   transportPolicy?: TransportPolicyRecord;
+  /** Set only when a transport policy refused the invocation before any spawn; callers key on it,
+   *  never on `errorMessage`. */
+  transportPolicyRefusal?: {
+    code: TransportPolicyRefusalCode;
+    capability: PolicyCapability | null;
+  };
 }
 
 /** Execution-only contracts: importing these never constructs a queue or opens a store. */

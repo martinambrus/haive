@@ -633,3 +633,46 @@ describe('classification of a refusal', () => {
     expect(stubs.runInSandbox).not.toHaveBeenCalled();
   });
 });
+
+describe('a supervised refusal keeps its type', () => {
+  const refusedOver = { secrets: { ANTHROPIC_MODEL: 'other' } };
+
+  it('carries code, capability and the observed record, and never spawns', async () => {
+    const thrown = await executePreparedInvocation(
+      prepared(claudeSpec(), spyOn(), false, refusedOver),
+    ).catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(TransportPolicyRefusal);
+    const refusal = thrown as TransportPolicyRefusal;
+
+    const spawner = spyOn();
+    const outcome = await executePreparedInvocation(
+      prepared(claudeSpec(), spawner, true, refusedOver),
+    );
+    expect(outcome.exitCode).toBeNull();
+    expect(outcome.transportPolicyRefusal).toEqual({
+      code: refusal.code,
+      capability: refusal.capability ?? null,
+    });
+    expect(outcome.transportPolicy?.enforcement).toBe('unverifiable');
+    expect(spawner).not.toHaveBeenCalled();
+  });
+
+  it('a plain throw gains neither key', async () => {
+    const spawner = Object.assign(
+      vi.fn(async () => {
+        throw new Error('spawn exploded');
+      }),
+      { capturesRawBytes: true },
+    ) as unknown as PreparedInvocationSpawner;
+    const outcome = await executePreparedInvocation(prepared(claudeSpec(), spawner, true));
+    expect(outcome.exitCode).toBeNull();
+    expect(outcome).not.toHaveProperty('transportPolicyRefusal');
+    expect(outcome).not.toHaveProperty('transportPolicy');
+  });
+
+  it('an unsupervised refusal still throws the typed error', async () => {
+    await expect(
+      executePreparedInvocation(prepared(claudeSpec(), spyOn(), false, refusedOver)),
+    ).rejects.toBeInstanceOf(TransportPolicyRefusal);
+  });
+});

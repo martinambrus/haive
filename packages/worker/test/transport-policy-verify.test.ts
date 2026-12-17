@@ -189,6 +189,25 @@ describe('control 1: delivery verified per transport', () => {
     });
   });
 
+  it('codex-exec with a stdin-prompt marker after the last -c', () => {
+    const args = [
+      'exec',
+      '--json',
+      '--dangerously-bypass-approvals-and-sandbox',
+      ...CODEX_CFG,
+      '--model',
+      'm-1',
+      '--skip-git-repo-check',
+      '-c',
+      'model_reasoning_effort="high"',
+      '-c',
+      'web_search="disabled"',
+      '-',
+    ];
+    const rec = verifyDeliveredPolicy(codexExecStamp(), { command: 'codex', args, env: {} });
+    expect(rec.enforcement).toBe('verified');
+  });
+
   it('codex-app-server', () => {
     const stamp = stampFor('codex-app-server', CODEX_POLICY, 'codex');
     const rec = verifyDeliveredPolicy(stamp, {
@@ -620,6 +639,12 @@ describe('parseArgGroups', () => {
   it('a variadic flag swallows following positionals', () => {
     expect(parseArgGroups(['--tools', 'a', 'prompt'], {}, none)).toEqual([
       { flag: '--tools', values: ['a', 'prompt'] },
+    ]);
+  });
+  it('a bare - ends the group and is its own positional', () => {
+    expect(parseArgGroups(['-c', 'k=v', '-'], {}, none)).toEqual([
+      { flag: '-c', values: ['k=v'] },
+      { flag: '', values: ['-'] },
     ]);
   });
   it('a positional before any flag is its own group', () => {
