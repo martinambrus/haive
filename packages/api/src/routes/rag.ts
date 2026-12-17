@@ -7,11 +7,17 @@ import {
   DEFAULT_RAG_SEARCH_CONFIG,
   RUNBOOK_BOOST_BUGFIX,
   RUNBOOK_BOOST_FEATURE,
+  RAG_SEARCH_CONNECT_TIMEOUT_SECONDS,
+  RAG_SEARCH_DEADLINE_MS,
+  RAG_SEARCH_STATEMENT_TIMEOUT_MS,
   applyKnowledgeReserve,
+  bearerToken,
   embedQueryOrNull,
+  parseRagSearchRequest,
   ragHybridSearch,
   resolveRagConnection,
   resolveToolingOllamaUrl,
+  withinDeadline,
   type RagConnection,
   type RagMode,
   type RagSearchHit,
@@ -239,11 +245,6 @@ export function mergeHits(
  *  slot it reserves. */
 const GLOBAL_KB_EXPAND_BUDGET_CHARS = 12_000;
 
-// The worker's dispatch-read bounds, for each store; a query embed runs before its store is queried.
-const RAG_SEARCH_CONNECT_TIMEOUT_SECONDS = 3;
-const RAG_SEARCH_DEADLINE_MS = 6_000;
-const RAG_SEARCH_STATEMENT_TIMEOUT_MS = 3_000;
-
 /** One global KB entry, keyed by the source path its chunks carry. */
 export interface GlobalKbEntryBody {
   title: string;
@@ -314,28 +315,6 @@ export function expandGlobalHits(
   });
 }
 
-/** Destroys the pool at the deadline and on failure: a graceful close waits out its own timeout. */
-async function withinDeadline<T>(
-  conn: RagConnection,
-  work: (conn: RagConnection) => Promise<T>,
-): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`local rag search exceeded ${RAG_SEARCH_DEADLINE_MS} ms`)),
-      RAG_SEARCH_DEADLINE_MS,
-    );
-  });
-  try {
-    return await Promise.race([work(conn), deadline]);
-  } catch (err) {
-    void conn.pg.end({ timeout: 0 }).catch(() => {});
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /** RAG retrieval for sandbox CLI agents via the haive-rag MCP proxy.
  *  Auth is a task-scoped bearer token (not a user session): the proxy holds
  *  no DB credentials and can only query its own task's project + the global KB. */
@@ -345,22 +324,14 @@ ragRoutes.post('/search', sandboxBodyLimit, async (c) => {
   const secret = process.env.CONFIG_ENCRYPTION_KEY;
   if (!secret) throw new HttpError(500, 'server misconfigured: CONFIG_ENCRYPTION_KEY unset');
 
-  const authHeader = c.req.header('Authorization') ?? '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+  const token = bearerToken(c.req.header('Authorization'));
   const verified = token ? verifyTaskToken(token, 'rag', secret) : null;
   if (!verified) throw new HttpError(401, 'invalid or missing rag token');
   const { taskId } = verified;
 
-  const body = (await c.req.json().catch(() => null)) as {
-    query?: unknown;
-    top_k?: unknown;
-  } | null;
-  const query = typeof body?.query === 'string' ? body.query.trim() : '';
-  if (query.length === 0) throw new HttpError(400, 'query is required');
-  const topK =
-    typeof body?.top_k === 'number' && Number.isInteger(body.top_k) && body.top_k > 0
-      ? Math.min(body.top_k, 50)
-      : undefined;
+  const request = parseRagSearchRequest(await c.req.json().catch(() => null));
+  if (!request) throw new HttpError(400, 'query is required');
+  const { query, topK } = request;
 
   const availability: { note?: string } = {};
   const cliInvocationId = await ragInvocationId(getDb(), verified);

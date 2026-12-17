@@ -6,3 +6,4 @@ export * from './lexical-config.js';
 export * from './search.js';
 export * from './format.js';
 export * from './sync-lock.js';
+export * from './search-transport.js';
