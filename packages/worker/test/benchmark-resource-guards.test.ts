@@ -160,6 +160,47 @@ describe('endpoints', () => {
     ).resolves.toMatchObject({ port: 6379 });
   });
 
+  it('G2 endpoint_forbidden folds the whole local-host class and a trailing dot', async () => {
+    const c = creds();
+    for (const host of [
+      '0.0.0.0',
+      '127.0.0.2',
+      '127.255.0.9',
+      'localhost.',
+      '[::]',
+      '127.0.0.1.',
+    ]) {
+      const r = await endpointRefusal(pg(c, host, 5432), policy());
+      expect(r.code, host).toBe('endpoint_forbidden');
+    }
+  });
+
+  it('G2 endpoint_ambiguous for URLs the client would read differently', async () => {
+    const c = creds();
+    const raws = [
+      `postgres://${c.user}:${c.pw}@127.0.0.1:55432/db?port=5432`,
+      `postgres://${c.user}:${c.pw}@benchhost:55432#@127.0.0.1:5432/db`,
+      `postgres://${c.user}:${c.pw}@benchhost:55432@127.0.0.1:5432/db`,
+      `postgres://${c.user}:${c.pw}@127.0.0.1:55432/db#fragment`,
+      `postgres://${c.user}:${c.pw}@127.0.0.1:55432/db?sslmode=disable`,
+    ];
+    for (const raw of raws) {
+      expect((await endpointRefusal(raw, policy())).code, raw).toBe('endpoint_ambiguous');
+    }
+  });
+
+  it('G3 generated endpoints with no extra parts are accepted', async () => {
+    const c = creds();
+    const p = () => policy({ forbidden: [{ host: '127.0.0.1', port: 5432 }] });
+    for (const raw of [
+      `postgres://${c.user}:${c.pw}@127.0.0.1:55432/db`,
+      `redis://:${c.pw}@127.0.0.1:55001`,
+      `redis://:${c.pw}@127.0.0.1:55001/0`,
+    ]) {
+      await expect(assertEndpoint(raw, p())).resolves.toMatchObject({ host: '127.0.0.1' });
+    }
+  });
+
   it('G2 endpoint_alias_forbidden when a different name resolves to a forbidden address', async () => {
     const c = creds();
     const p = policy({}, { 'alias.bench.test': ['10.0.0.1', '127.0.0.1'] });

@@ -20,6 +20,7 @@ export const REFUSAL_CODES = [
   'endpoint_default',
   'endpoint_socket',
   'endpoint_multi_host',
+  'endpoint_ambiguous',
   'endpoint_forbidden',
   'endpoint_alias_forbidden',
   'credentials_default',
@@ -119,7 +120,7 @@ const decode = (s: string): string => {
   }
 };
 
-/** Canonical host: WHATWG IPv4 spellings (2130706433, 0x7f.1, 127.1) and loopback names fold to one. */
+/** Canonical host: WHATWG IPv4 spellings (2130706433, 0x7f.1, 127.1), one trailing dot and the whole local-host class (127/8, 0.0.0.0, ::, ::1, localhost) fold to one. */
 function canonicalHost(raw: string): string | undefined {
   let host: string;
   try {
@@ -133,7 +134,9 @@ function canonicalHost(raw: string): string | undefined {
     const [hi, lo] = [parseInt(mapped[1]!, 16), parseInt(mapped[2]!, 16)];
     host = `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
   }
-  return host === 'localhost' || host === '::1' ? '127.0.0.1' : host;
+  if (host.endsWith('.')) host = host.slice(0, -1);
+  const local = host === 'localhost' || host === '::1' || host === '::' || host === '0.0.0.0';
+  return local || /^127\.\d+\.\d+\.\d+$/.test(host) ? '127.0.0.1' : host;
 }
 
 export async function assertEndpoint(
@@ -144,6 +147,17 @@ export async function assertEndpoint(
   if (!m) throw new ResourceRefusal('endpoint_missing', 'no parseable endpoint');
   const scheme = m[1]!.toLowerCase();
   const authority = m[2]!;
+  const text = raw!;
+  const afterScheme = text.slice(text.indexOf('://') + 3);
+  const rawAuthority = afterScheme.slice(0, afterScheme.search(/[/?]|$/));
+  const queryKeys = [...new URLSearchParams(m[4] ?? '').keys()];
+  if (
+    text.includes('#') ||
+    rawAuthority.split('@').length > 2 ||
+    queryKeys.some((k) => k !== 'host')
+  ) {
+    throw new ResourceRefusal('endpoint_ambiguous', 'the client could read this URL differently');
+  }
   const at = authority.lastIndexOf('@');
   const userinfo = at < 0 ? '' : authority.slice(0, at);
   const hostList = authority.slice(at + 1);
@@ -199,7 +213,7 @@ export async function assertEndpoint(
   const database = decode(m[3]!.split('/')[1] ?? '') || undefined;
   const allowed =
     policy.allow !== undefined &&
-    policy.allow.host.toLowerCase() === host &&
+    canonicalHost(policy.allow.host) === host &&
     policy.allow.port === port &&
     (policy.allow.database === undefined || policy.allow.database === database);
   const defaultHosts = [DEFAULT_INSTALL_ID, dashPrefix().slice(0, -1)].flatMap((p) =>
