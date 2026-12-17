@@ -598,7 +598,7 @@ jobs:
           GATED_SHARDS: ${{ strategy.job-total }}
           PG_CONTAINER: ${{ job.services.postgres.id }}
           PGVECTOR_CONTAINER: ${{ job.services.pgvector.id }}
-          # This job owns its Redis service: gated databases 11-14, job default 0. Rows run one at a
+          # This job owns its Redis service: gated databases 11-15, job default 0. Rows run one at a
           # time, so advance-epochs and step-summary recovery share database 11 under their own random
           # queue names, and the encryption-key race test shares database 14: it writes and deletes
           # only the two keys that name the install's key, which no other row touches.
@@ -609,6 +609,7 @@ jobs:
           T117_REDIS_URL: redis://127.0.0.1:6379/14
           ADVANCE_EPOCHS_TEST_REDIS_URL: redis://localhost:6379/11
           STEP_SUMMARY_REDRIVE_TEST_REDIS_URL: redis://localhost:6379/11
+          BENCHMARK_RUNTIME_REDIS_URL: redis://localhost:6379/15
         run: |
           set -uo pipefail
           failed=0
@@ -652,6 +653,7 @@ jobs:
           done <<'GATED'
           worker test/benchmark-store-db.test.ts BENCHMARK_STORE_TEST_URL benchmark_store_test pg
           worker test/benchmark-judge-store-db.test.ts BENCHMARK_JUDGE_STORE_TEST_URL benchmark_judge_store_test pg
+          worker test/benchmark-runtime-db.test.ts BENCHMARK_RUNTIME_TEST_URL benchmark_runtime_test pg
           api test/tiered-pricing-sql-db.test.ts TIERED_PRICING_SQL_TEST_URL tiered_pricing_sql_test pg
           database test/mining-snapshot.test.ts MINING_SNAPSHOT_TEST_URL mining_snapshot_test pg
           database test/pg-transaction-fence.test.ts PG_TX_FENCE_TEST_URL pg_tx_fence_test pg
