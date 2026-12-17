@@ -199,6 +199,25 @@ describe('capture end to end with the seven real derivations', () => {
     }
   }, 240_000);
 
+  it('derives the worktree git boundary per unit from the production mount decision (carry 53)', async () => {
+    const { pack } = await runCapture(request(await scratchParent()), deps());
+    const boundary = Object.fromEntries(
+      pack.manifest.inputs.fixtures.map((fixture) => [
+        fixture.unitId,
+        readJson(pack, fixture.preparation).readSet.runtime.worktreeGitBoundary,
+      ]),
+    );
+    expect(boundary).toEqual({
+      'triage-a': false,
+      'triage-b': false,
+      'triage-c': false,
+      'implement-a': true,
+      'implement-b': true,
+      'plan-expand-c': false,
+      'peer-review-c': true,
+    });
+  }, 240_000);
+
   it('opens no network, database, Redis or executor (7)', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Forbidden network'));
     const connect = vi.spyOn(Socket.prototype, 'connect').mockImplementation(() => {
