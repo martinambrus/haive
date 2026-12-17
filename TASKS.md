@@ -1434,12 +1434,6 @@ status: blocked on T836 results · kind: feature · found: ECC plan P2 item 2 ·
 
 The `00-triage` result picks a default model and effort per step from a table; the user's per-step choice still overrides. Owner decision 2026-12-16: build it once the step benchmark matrix (T836) gives per-step results, not as empty wiring with today's defaults; HC-P0 measured check cadence, not per-step cheap-model tolerance. Files: `00-triage.ts`, `shared/src/schemas/tasks.ts` (`docs/plans/ecc-lessons.md` P2.2).
 
-### T856 · docs · AGENTS.md at its 32 KiB cap; benchmarks topic missing from the index
-
-status: open · priority: P3
-
-`AGENTS.md` is 32,741 bytes against the 32,768-byte limit Codex CLI reads ("keep this file under 32 KiB"), so no topic line can be added. `docs/architecture/benchmarks.md` (added by #1468, extended by S2 #1470) is not in the topic index, against the rule "Put new material in its topic, or in a new file listed here". Fix: move one long inline rule block (for example the host-build or postgres.js paragraphs under Build commands/Conventions) into its topic file with a one-line pointer, then add a "Benchmarks" topic entry. Found by the S2 follow-up review, 2026-12-16.
-
 ### T839 · ci · translator module: `schema` job runs at its 60-minute cap
 
 status: open · kind: ci · repo: haive-module-translator · found: PR #41 timeout (2026-12-15) · priority: P4
@@ -3969,6 +3963,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T856 — AGENTS.md back under the 32 KiB Codex cap: the postgres.js paragraph moved verbatim to `docs/architecture/postgres-driver.md` with a pointer; topic index gains Postgres driver, Benchmarks and API sign-in hardening — PR #1477 (`9baf8009c`), 2026-12-17
 
 Step benchmark S4g (T836 prerequisite) — third, shared PHP reference pack (`benchmarks/packs/php-reference-gemini-v1/`, generator `google/gemini-4-neon-high` via Antigravity CLI on the host, authored from a standalone spec with no access to the other packs, proven by event-log scans), graded for every family except Google, with a private sibling holdout; its README-walkthrough test replays shell sessions with bash quote semantics — PR #1475 (`ae63aadac`), 2026-12-17
 
