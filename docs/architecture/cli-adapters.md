@@ -445,17 +445,25 @@ the delivery must carry. `verifyDeliveredPolicy` reads what is actually delivere
 the kernel after args, MCP args, secrets and environment are merged (and, for the app-server, the
 turn's model and effort before its session exists), and `createSandboxSpawner` after the claude and
 gemini settings protection, with the delivered files, the command and any wrapper. It compares
-whole argv groups, so a prompt swallowed by a variadic flag is a mismatch, and it refuses every
-other source of the same value: a second `--model`, `--fallback-model` or `--allowedTools`, any codex
-`-c` key outside Haive's own short list (`features.multi_agent_v2`, `skills.bundled.enabled`, the
-auto-compact key), `--enable`, `--disable`, `--profile`, `--oss`, `--local-provider`, `--sandbox` and
-`--search`, model, effort,
-endpoint, config-home, MCP or tool-set env names (`ANTHROPIC_MODEL` and every other `ANTHROPIC_` or
-`CLAUDE_CODE_` name containing `MODEL`, `ANTHROPIC_BASE_URL`, `CLAUDE_CONFIG_DIR`,
-`CLAUDE_CODE_EXTRA_BODY`, `OPENAI_BASE_URL`, `CODEX_HOME`, `GEMINI_MODEL`), a settings file Haive
-delivers that selects a model, an effort or MCP servers, a wrapper and an executable other than the
-adapter's default. A stamp that asks for an element the registry has no verified mechanism for is
-refused too, so a hand-built stamp cannot read `verified`. Secrets and `provider.envVars`
+whole argv groups, so a prompt swallowed by a variadic flag is a mismatch. Flags are an ALLOWLIST: a
+stamped argv carries the groups the stamp expects and otherwise only the flags Haive's own builders
+emit (`allowedFlags` per CLI), so any other flag, and any other SPELLING of one (`-cweb_search=...`,
+`-m=x`, agy `-model`, gemini `--approvalMode`, claude `--plugin-url`, `--chrome`, `--bare`), is
+refused whatever it does, provider `cliArgs` included; the refusal names the flag stem, never an
+attached value. Naming the unsafe spellings cannot be complete, which is why they are not the test.
+It also refuses every other source of the same value: a second `--model`, `--fallback-model` or
+`--allowedTools`, any codex `-c` key outside Haive's own short list (`features.multi_agent_v2`,
+`skills.bundled.enabled`, the auto-compact key), `--enable`, `--disable`, `--profile`, `--oss`,
+`--local-provider`, `--sandbox` and `--search`; model, effort, endpoint, config-home, MCP or tool-set
+env names (`ANTHROPIC_MODEL` and every other `ANTHROPIC_` or `CLAUDE_CODE_` name containing `MODEL`,
+`ANTHROPIC_BASE_URL`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_EXTRA_BODY`, `OPENAI_BASE_URL`, `CODEX_HOME`,
+`GEMINI_MODEL`, the gemini Vertex and Code Assist endpoint names), and every other `CLAUDE_CODE_`
+name except the few Haive sets itself; `PATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `NODE_OPTIONS`,
+`NODE_PATH` and `BUN_OPTIONS` unless the stamp declares them; a settings file Haive delivers that
+selects a model, an effort or MCP servers, or sets any of those env names; a wrapper; and any command
+other than the adapter's bare default name (a path is refused, even one ending in `claude`). A stamp
+that asks for an element the registry has no verified mechanism for is refused too, so a hand-built
+stamp cannot read `verified`. Secrets and `provider.envVars`
 reach the final env after the builder, which is why the check is on the merged spec and not on
 builder output. `ExecutionOutcome.transportPolicy` carries the record `{version, transport, model,
 effort, nativeWebDenials, toolsOff, mcpInventory, enforcement}`; the kernel's record is
@@ -467,7 +475,9 @@ in `transportPolicy`: a caller keys on that field, never on `errorMessage`.
 **What `verified` does not say.** It means: the element was delivered through a mechanism whose
 spelling and value domain come from the inspected CLI build, and no other delivered source
 contradicts it. Not examined: files inside the auth-volume home, the user and project settings layers
-the CLI also reads, and what the endpoint did with the request. Known unproven precedence: claude
+the CLI also reads, env names the CLI reads outside the policed ones (the lists are name-level evidence
+of the inspected builds; only the `CLAUDE_CODE_` namespace is closed), and what the endpoint did with
+the request. Known unproven precedence: claude
 `--model` against settings `model` and `CLAUDE_CODE_EFFORT_LEVEL` against settings `effortLevel`
 (bytecode, readable only by a request recorder); a level a claude model does not offer is silently
 lowered, so a delivered effort is not an applied effort; `--model` fixes the main model, not helper
