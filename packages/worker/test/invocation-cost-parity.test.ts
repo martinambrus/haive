@@ -10,7 +10,7 @@ const rates = {
   cacheWriteRate: 1.25,
   cacheWrite1hRate: 2,
 };
-const cases = ['subscription', 'api_key'].flatMap((authMode) =>
+const cases = (['subscription', 'api_key'] as const).flatMap((authMode) =>
   ['claude-code', 'codex', 'gemini', 'zai', 'ollama'].flatMap((providerName) =>
     ['feed', 'manual', 'no-rate', 'partial', 'reported'].map((scenario) => ({
       authMode,
@@ -40,7 +40,7 @@ const inputs = (c: (typeof cases)[number]) => ({
           provider: c.providerName,
           modelKey: 'model',
           source: c.scenario === 'manual' ? 'manual' : 'litellm',
-          rates,
+          rates: structuredClone(rates),
           effectiveFrom: new Date('2026-01-01'),
         } as LivePriceRow),
 });
@@ -60,7 +60,9 @@ async function production(c: (typeof cases)[number]) {
     modelIdentity: null,
   });
 }
-beforeEach(() => vi.spyOn(configService, 'getBoolean').mockResolvedValue(false));
+beforeEach(() => {
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+});
 afterEach(() => vi.restoreAllMocks());
 describe('production cost parity pins', () => {
   it.each(cases)('$providerName $authMode $scenario', async (c) => {
