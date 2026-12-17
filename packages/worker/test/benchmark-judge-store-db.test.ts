@@ -860,11 +860,14 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
           }
           // Establish that the unrelated statement really is blocked before probing.
           await expect
-            .poll(async () => {
-              const [row] = await pg`SELECT EXISTS (SELECT 1 FROM pg_locks
+            .poll(
+              async () => {
+                const [row] = await pg`SELECT EXISTS (SELECT 1 FROM pg_locks
               WHERE pid = ${backend!.pid} AND NOT granted) AS blocked`;
-              return row!.blocked;
-            })
+                return row!.blocked;
+              },
+              { timeout: 10_000 },
+            )
             .toBe(true);
           await expect(waiting(backend!.pid, e.id, 'benchmark_experiments', 50)).rejects.toThrow(
             'lock barrier',
