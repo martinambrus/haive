@@ -1695,7 +1695,7 @@ status: open · kind: fix · found: T144/T147 driver 2026-11-28 · priority: P4
 
 ### T801 · FNF[T797] · login image build edges
 
-status: open (item 3 done 2026-12-17, #1494 `8de9d0488`, deployed: the try starts right after the `building` write, so a throw on the cache-hit path ends the row `failed` with `{ ok: false }`; items 1, 2, 4-6 open) · kind: fix (UX) · found: T797 driver and its xhigh review 2026-11-28 · priority: P3
+status: items 1, 3, 4 done; items 2, 5, 6 [parked: diminishing returns 2026-12-18] (items 1 and 4 done 2026-12-18, #1496 `3af353fb2`, api and web hot-reloaded: a login waits for its row's first image build with a status line in the modal, each status read bounded, limits injectable; the edit page's Test card polls a login-started build; item 3 done 2026-12-17, #1494 `8de9d0488`, deployed: the try starts right after the `building` write, so a throw on the cache-hit path ends the row `failed` with `{ ok: false }`) · kind: fix (UX) · found: T797 driver and its xhigh review 2026-11-28 · priority: P3
 
 1. A first image build can outlast the login dialog's 2-minute start limit: the user sees "Login took too long to start. Retry the login." while the build continues, and a retry is refused as building until it ends. Show build progress in the modal and extend the start limit while the row's own build runs.
 2. A superseded, not-found or removed build result is coded `failed` (needs a structural field on `SandboxImageBuildResult`); rare race, the list shows the true state.
@@ -1703,6 +1703,8 @@ status: open (item 3 done 2026-12-17, #1494 `8de9d0488`, deployed: the try start
 4. The edit-page Test card does not poll for a login-started build.
 5. `LOGIN_CREATE` is not requeued at boot, so a job stalled by a crash waits out its 30-minute lock (the lease guard now ends it early once its api session is gone). PRE-EXISTING.
 6. No control for Login beside a forced Upgrade build (covered indirectly by the building-row refusal and join controls).
+
+Parked 2026-12-18 (items 2, 5, 6): all lows. Item 2 is a rare race whose list already shows the true state; item 5 is a crash case the lease guard already ends once the api session is gone; item 6 is coverage only. Resume on a user report or a change to `handleBuildSandboxImageJob` or the login job queue.
 
 ### T797 · FNF[T794] · Log in on an idle-image row, and raw image text in the login modal
 
