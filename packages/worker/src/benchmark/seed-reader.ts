@@ -1,4 +1,5 @@
-import { getTableColumns } from 'drizzle-orm';
+import { getTableColumns, type AnyColumn } from 'drizzle-orm';
+import type { AnyPgTable } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { schema, type Database } from '@haive/database';
 import { canonicalJson } from '@haive/module-benchmarks/pack-codec';
@@ -12,7 +13,7 @@ import {
   invocationRepoSubpath,
   invocationUsesWorktreeGitBoundary,
 } from '../repo/worktree-git-boundary.js';
-import { sqlProjection, projectedColumn } from './sql-projection.js';
+import { sqlProjection, projectedColumn, hostWorkspaceColumns } from './sql-projection.js';
 import { frozenReadSetSchema, type FrozenReadSet } from './manifest-inputs.js';
 import { CAPTURE_UNIT_IDS, type CaptureUnitId, type LoadedAuthoring } from './authored-inputs.js';
 
@@ -81,26 +82,47 @@ export function deriveUnitSeeds(a: LoadedAuthoring, id: CaptureUnitId): UnitSeed
   };
 }
 type Read = FrozenReadSet['database'][number];
-type ReadName = 'triage-task' | 'task-repository' | 'implementation-checks' | 'role-task-pin';
 const signature = (sql: string, params: unknown[], method: string) =>
   canonicalJson([sql, params, method]);
 
+/** A Date becomes the text the driver returns: drizzle appends the zone to a timestamp
+ * column without one, so only a zoned column keeps the trailing Z. */
+function wireValue(value: unknown, column: AnyColumn): unknown {
+  if (!(value instanceof Date)) return value;
+  const iso = value.toISOString();
+  return (column as { withTimezone?: boolean }).withTimezone === false ? iso.slice(0, -1) : iso;
+}
+
 /** Convert named typed seed columns into pg-proxy wire order. Only direct production columns
- * are supported; a new expression, join or missing seed column must get a reviewed handler. */
+ * are supported; an expression, join or missing seed column refuses. A column outside
+ * `consumed` may be absent from the row (wired null) once the registrar has declared which
+ * columns the production consumers read. */
 function wireRow(
   query: string,
   row: object,
-  table: typeof schema.tasks | typeof schema.repositories,
+  table: AnyPgTable,
+  consumed?: readonly string[],
 ): unknown[] {
-  const byName = new Map(
-    Object.entries(getTableColumns(table)).map(([key, column]) => [column.name, key]),
-  );
+  const columns = getTableColumns(table);
+  const byName = new Map(Object.entries(columns).map(([key, column]) => [column.name, key]));
+  if (consumed?.some((key) => !Object.hasOwn(row, key)))
+    throw new Error('Seed row is missing a consumed column');
   return sqlProjection(query).map((expression) => {
     const column = projectedColumn(expression);
     const key = column && byName.get(column);
-    if (!key || !Object.hasOwn(row, key)) throw new Error('Unsupported or missing seed projection');
-    return (row as Record<string, unknown>)[key];
+    if (!key) throw new Error('Unsupported or missing seed projection');
+    if (!Object.hasOwn(row, key)) {
+      if (consumed && !consumed.includes(key)) return null;
+      throw new Error('Unsupported or missing seed projection');
+    }
+    return wireValue((row as Record<string, unknown>)[key], columns[key]!);
   });
+}
+
+interface SeedAnswer {
+  table: AnyPgTable;
+  rows: readonly object[];
+  consumed?: readonly string[];
 }
 
 /** A finite exact-query reader compiled from real production helpers. Author input cannot
@@ -123,15 +145,16 @@ export async function createSeedReader(seed: UnitSeeds) {
     seed.identity.round !== 0
   )
     throw new Error('Unsupported seed cohort or identity');
-  const allowed = new Map<string, { name: ReadName; read: Read }>();
+  const allowed = new Map<string, { name: string; read: Read }>();
+  const registered = new Map<string, string>();
   const used = new Map<string, Read>();
-  const names = new Set<ReadName>();
+  const names = new Set<string>();
   let poisoned = false;
   let compiling: {
-    name: ReadName;
-    row: object;
-    table: typeof schema.tasks | typeof schema.repositories;
+    name: string;
+    answer: SeedAnswer;
     calls: number;
+    error?: unknown;
   } | null = null;
   const db = drizzle(
     async (sql, params, method) => {
@@ -141,11 +164,15 @@ export async function createSeedReader(seed: UnitSeeds) {
         if (compiling) {
           if (++compiling.calls !== 1 || method !== 'all')
             throw new Error('Unsupported production query branch');
-          const rows = [wireRow(sql, compiling.row, compiling.table)];
+          const { table, rows: seedRows, consumed } = compiling.answer;
+          sqlProjection(sql);
+          hostWorkspaceColumns(sql);
+          const rows = seedRows.map((row) => wireRow(sql, row, table, consumed));
           // All data is JSON wire data. No Date, undefined, SQL expressions or executable values.
           const read = JSON.parse(canonicalJson({ sql, params, method, rows })) as Read;
           if (allowed.has(key)) throw new Error('Duplicate production seed query');
           allowed.set(key, { name: compiling.name, read });
+          registered.set(compiling.name, key);
           return { rows: structuredClone(read.rows) };
         }
         const found = allowed.get(key);
@@ -155,6 +182,7 @@ export async function createSeedReader(seed: UnitSeeds) {
         return { rows: structuredClone(found.read.rows) };
       } catch (error) {
         poisoned = true;
+        if (compiling) compiling.error ??= error;
         throw error;
       }
     },
@@ -166,30 +194,32 @@ export async function createSeedReader(seed: UnitSeeds) {
       throw new Error('Seed reader refuses transactions');
     },
   });
-  const register = async (
-    name: ReadName,
-    row: object,
-    table: typeof schema.tasks | typeof schema.repositories,
-    query: () => PromiseLike<unknown>,
-  ) => {
-    compiling = { name, row, table, calls: 0 };
+  const register = async (name: string, answer: SeedAnswer, query: () => PromiseLike<unknown>) => {
+    if (registered.has(name) || compiling) throw new Error('Duplicate production seed read name');
+    compiling = { name, answer, calls: 0 };
+    const current = compiling;
     try {
       await query();
-      if (compiling.calls !== 1) throw new Error('Missing production seed query');
+    } catch (error) {
+      throw current.error ?? error;
     } finally {
       compiling = null;
     }
+    if (current.error) throw current.error;
+    if (current.calls !== 1) throw new Error('Missing production seed query');
   };
-  await register('triage-task', seed.task, schema.tasks, () =>
+  await register('triage-task', { table: schema.tasks, rows: [seed.task] }, () =>
     readTriageTask(db, seed.identity.taskId),
   );
-  await register('task-repository', seed.task, schema.tasks, () =>
+  await register('task-repository', { table: schema.tasks, rows: [seed.task] }, () =>
     readImplementationTask(db, seed.identity.taskId),
   );
-  await register('implementation-checks', seed.repository, schema.repositories, () =>
-    readImplementationRepository(db, seed.repository.id),
+  await register(
+    'implementation-checks',
+    { table: schema.repositories, rows: [seed.repository] },
+    () => readImplementationRepository(db, seed.repository.id),
   );
-  await register('role-task-pin', seed.task, schema.tasks, () =>
+  await register('role-task-pin', { table: schema.tasks, rows: [seed.task] }, () =>
     loadRoleTaskPin(db, seed.identity.taskId),
   );
   const assertHealthy = () => {
@@ -197,11 +227,23 @@ export async function createSeedReader(seed: UnitSeeds) {
   };
   return {
     db,
+    register,
+    registeredReads(readNames: readonly string[]): Read[] {
+      assertHealthy();
+      const reads = readNames.map((name) => {
+        const key = registered.get(name);
+        if (!key) throw new Error('Unknown registered seed read');
+        return { key, read: allowed.get(key)!.read };
+      });
+      return structuredClone(
+        reads.sort((x, y) => (x.key < y.key ? -1 : x.key > y.key ? 1 : 0)).map((r) => r.read),
+      );
+    },
     reads(): Read[] {
       assertHealthy();
       return structuredClone([...used.values()]);
     },
-    assertComplete(expected?: readonly ReadName[]) {
+    assertComplete(expected?: readonly string[]) {
       assertHealthy();
       if (!expected) return;
       if (expected.some((name) => !names.has(name)))
@@ -211,3 +253,5 @@ export async function createSeedReader(seed: UnitSeeds) {
     },
   };
 }
+
+export type SeedReader = Awaited<ReturnType<typeof createSeedReader>>;
