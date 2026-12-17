@@ -47,7 +47,7 @@ describe('authored packet held-descriptor reads', () => {
     }
     const pretty = Buffer.from(JSON.stringify(packet.authoring, null, 2));
     await writeFile(path.join(scratch, 'pretty.json'), pretty);
-    const documentBytes = [...new Set(Object.values(packet.authoring.documents))]
+    const documentBytes = [...packet.documents.keys()]
       .map((source) => packet.documents.get(source)!.length)
       .reduce((a, b) => a + b, 0);
     const exact = pretty.length + documentBytes;
