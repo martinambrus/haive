@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { posix } from 'node:path';
 import {
   DEFAULT_INSTALL_ID,
@@ -195,17 +196,23 @@ export async function assertEndpoint(
   if (policy.forbidden.some(sameHost)) {
     throw new ResourceRefusal('endpoint_forbidden', `${host}:${port} is a live endpoint`);
   }
-  const forbiddenAddresses = policy.forbidden
-    .filter((f) => f.port === port)
-    .map((f) => canonicalHost(f.host));
-  if (forbiddenAddresses.length > 0) {
+  const forbiddenHosts = policy.forbidden.filter((f) => f.port === port);
+  if (forbiddenHosts.length > 0) {
+    const resolveAll = async (name: string): Promise<string[]> => {
+      const canonical = canonicalHost(name);
+      if (canonical !== undefined && isIP(canonical) !== 0) return [canonical];
+      return (await policy.resolve(name)).map((a) => canonicalHost(a) ?? a);
+    };
+    const forbiddenAddresses = new Set<string>();
     let resolved: readonly string[];
     try {
-      resolved = await policy.resolve(host);
+      for (const f of forbiddenHosts)
+        for (const a of await resolveAll(f.host)) forbiddenAddresses.add(a);
+      resolved = await resolveAll(host);
     } catch {
       throw new ResourceRefusal('endpoint_alias_forbidden', `${host} could not be resolved`);
     }
-    if (resolved.some((a) => forbiddenAddresses.includes(canonicalHost(a)))) {
+    if (resolved.some((a) => forbiddenAddresses.has(a))) {
       throw new ResourceRefusal('endpoint_alias_forbidden', `${host} resolves to a live endpoint`);
     }
   }

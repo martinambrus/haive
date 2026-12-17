@@ -213,6 +213,30 @@ describe('endpoints', () => {
     ).resolves.toMatchObject({ port: 41234 });
   });
 
+  it('G2 a forbidden NAME is resolved at its port and compared by address', async () => {
+    const c = creds();
+    const forbidden = [{ host: 'live-db.test', port: 5432 }];
+    const same = vi.fn(async (h: string) =>
+      h === 'alias.test' || h === 'live-db.test' ? ['10.1.2.3'] : [],
+    );
+    expect((await endpointRefusal(pg(c, 'alias.test'), { forbidden, resolve: same })).code).toBe(
+      'endpoint_alias_forbidden',
+    );
+    const apart = vi.fn(async (h: string) => (h === 'live-db.test' ? ['10.1.2.3'] : ['10.9.9.9']));
+    await expect(
+      assertEndpoint(pg(c, 'alias.test'), { forbidden, resolve: apart }),
+    ).resolves.toMatchObject({
+      host: 'alias.test',
+    });
+    const dead = vi.fn(async (h: string) => {
+      if (h === 'live-db.test') throw new Error('nxdomain');
+      return ['10.9.9.9'];
+    });
+    expect((await endpointRefusal(pg(c, 'alias.test'), { forbidden, resolve: dead })).code).toBe(
+      'endpoint_alias_forbidden',
+    );
+  });
+
   it('G2 endpoint_default for default host, container and database names', async () => {
     const c = creds();
     for (const host of ['postgres', 'redis', 'api', 'haive-postgres', 'haive-redis']) {
