@@ -20,7 +20,13 @@ vi.mock('@haive/shared', async (importOriginal) => {
   const child = { info: logInfo, warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
   return { ...real, logger: { ...real.logger, child: () => child } };
 });
+const recordGuidanceInjection = vi.hoisted(() => vi.fn());
+vi.mock('../src/step-engine/guidance-events.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/step-engine/guidance-events.js')>()),
+  recordGuidanceInjection,
+}));
 import {
+  augmentDagCoderPromptWithLearnedGuidance,
   augmentPromptWithLearnedGuidance,
   guidanceOmissionNotice,
   isStepGuidanceEnabled,
@@ -57,6 +63,8 @@ function fakeDb(opts: {
   stepGuidanceEnabled?: boolean;
   rows?: Row[] | Error;
   capture?: Capture;
+  taskReads?: { count: number };
+  failTaskReadNumber?: number;
 }): Database {
   const chain = {
     from: () => chain,
@@ -76,12 +84,16 @@ function fakeDb(opts: {
   return {
     query: {
       tasks: {
-        findFirst: () =>
-          Promise.resolve(
+        findFirst: () => {
+          if (opts.taskReads) opts.taskReads.count += 1;
+          if (opts.failTaskReadNumber && opts.taskReads?.count === opts.failTaskReadNumber)
+            return Promise.reject(new Error('tasks unreadable'));
+          return Promise.resolve(
             opts.repositoryId === undefined
               ? { repositoryId: REPO_ID }
               : { repositoryId: opts.repositoryId },
-          ),
+          );
+        },
       },
       repositories: {
         findFirst: () => Promise.resolve({ stepGuidanceEnabled: opts.stepGuidanceEnabled ?? true }),
@@ -262,6 +274,55 @@ describe('augmentPromptWithLearnedGuidance', () => {
     expect(logInfo).toHaveBeenCalledWith(
       expect.objectContaining({ omitted: 1, shown: 0, scanSaturated: false }),
       expect.any(String),
+    );
+  });
+});
+
+describe('augmentDagCoderPromptWithLearnedGuidance', () => {
+  const DISPATCH = { taskStepId: 'step-row-1', round: 2, rerunGeneration: 3 };
+
+  it('returns the prompt untouched and reads no fix target when the global switch is off', async () => {
+    vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+    const taskReads = { count: 0 };
+    const db = fakeDb({ taskReads, rows: [repoRow('never injected')] });
+    expect(await augmentDagCoderPromptWithLearnedGuidance(db, TASK_ID, PROMPT, DISPATCH)).toBe(
+      PROMPT,
+    );
+    expect(taskReads.count).toBe(0);
+  });
+
+  it('reads nothing past the gate when the repository opted out', async () => {
+    const taskReads = { count: 0 };
+    const db = fakeDb({ taskReads, stepGuidanceEnabled: false, rows: [repoRow('never injected')] });
+    expect(await augmentDagCoderPromptWithLearnedGuidance(db, TASK_ID, PROMPT, DISPATCH)).toBe(
+      PROMPT,
+    );
+    expect(taskReads.count).toBe(1);
+  });
+
+  it('keys the lookup on the fix target and records under the given dispatch', async () => {
+    recordGuidanceInjection.mockClear();
+    const capture: Capture = {};
+    const db = fakeDb({ capture, rows: [repoRow('Name the target directory explicitly.')] });
+    const out = await augmentDagCoderPromptWithLearnedGuidance(db, TASK_ID, PROMPT, DISPATCH);
+    expect(out).toContain('Name the target directory explicitly.');
+    const where = new PgDialect().sqlToQuery(capture.where!);
+    expect(where.params).toContain(STEP_ID);
+    expect(where.params).not.toContain('06c-dag-execute');
+    expect(recordGuidanceInjection).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({ taskId: TASK_ID, stepId: STEP_ID, dispatch: DISPATCH }),
+    );
+  });
+
+  it('returns the prompt unchanged when the fix target cannot be read', async () => {
+    const db = fakeDb({
+      taskReads: { count: 0 },
+      failTaskReadNumber: 2,
+      rows: [repoRow('never injected')],
+    });
+    expect(await augmentDagCoderPromptWithLearnedGuidance(db, TASK_ID, PROMPT, DISPATCH)).toBe(
+      PROMPT,
     );
   });
 });

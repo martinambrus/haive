@@ -33,8 +33,16 @@ count claims that a lesson works.
   (`guidance.injected:<canonicalUuid(taskId)>`), in the same transaction as the insert. An item
   first shown by a later pass is bumped once; one an earlier event of the task names is not bumped
   again. It never touches `occurrences` or `updated_at` (the ranking key and its tiebreak).
-- Coverage: the step runner's `llm` dispatch only. DAG coder prompts and agent-mining fan-outs
-  build their prompts elsewhere and carry no guidance, so they write no event.
+- Coverage: the step runner's `llm` dispatch, each agent-mining fan-out agent
+  (`dispatchMiningAgents`, under the agent step row's identity) and the DAG coders: the level
+  coders of `06c-dag-execute` and its review-loop and advisor fix coders, under the 06c row's
+  identity. Lessons are approved against the task's fix target, so the DAG wrapper
+  (`augmentDagCoderPromptWithLearnedGuidance`) keys on that (`loadHistoricalFixTargetStepId`), not
+  on the DAG step's own id. A DAG reviewer, advisor, merge fixer and replanner write nothing and
+  carry no guidance. Coders of one step row that show the same set share one event. A fan-out step can never be a
+  fix target (`unsupportedPinnedFixTarget`), so no item is approved for one: the fan-out wiring is
+  inert today and costs the gate reads only. A replayed mining prompt (`replayVerbatim`) is not
+  augmented again. Order everywhere: attachments, ledger, guidance, terseness.
 
 ## Recurrence at 11e
 

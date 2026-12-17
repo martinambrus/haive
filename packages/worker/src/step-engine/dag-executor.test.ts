@@ -19,6 +19,13 @@ vi.mock('./steps/workflow/_fix-attempts.js', async (original) => ({
   finalizeAttempts: attemptJournal.finalize,
   withAttemptOwner: async (_ctx: unknown, fn: (tx: unknown) => unknown) => fn({}),
 }));
+const guidanceReader = vi.hoisted(() => ({
+  fn: vi.fn(async (_db: unknown, _taskId: string, prompt: string, _dispatch: unknown) => prompt),
+}));
+vi.mock('./guidance-context.js', async (original) => ({
+  ...(await original<typeof import('./guidance-context.js')>()),
+  augmentDagCoderPromptWithLearnedGuidance: guidanceReader.fn,
+}));
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -4527,7 +4534,10 @@ describe('every DAG ownership check stops a pass whose row a Retry took', () => 
   });
 
   describe('a coder dispatched after a truncation (section B)', () => {
-    async function dispatchPending(errorMessage: string | null) {
+    async function dispatchPending(
+      errorMessage: string | null,
+      stepRow: Record<string, unknown> = { id: 'step1', status: 'running', round: 0 },
+    ) {
       const integrationDir = await mkdtemp(path.join(tmpdir(), 'dag-section-b-'));
       try {
         const h = makeDagMergeWaitDb({
@@ -4551,20 +4561,14 @@ describe('every DAG ownership check stops a pass whose row a Retry took', () => 
           db: h.db,
         } as unknown as StepContext;
         vi.mocked(resolveTaskDispatch).mockImplementationOnce(async () => workingDispatchPlan());
-        await resolveDagPhase(
-          h.db as never,
-          dagExecuteStep as never,
-          { id: 'step1', status: 'running', round: 0 } as never,
-          ctx,
-          {
-            userId: 'user1',
-            taskId: 'task1',
-            cliProviderId: null,
-            ignoreSavedStepClis: false,
-            providers: [{ id: 'p1', enabled: true }],
-            deps: { enqueueCliInvocation: async () => {} },
-          } as never,
-        );
+        await resolveDagPhase(h.db as never, dagExecuteStep as never, stepRow as never, ctx, {
+          userId: 'user1',
+          taskId: 'task1',
+          cliProviderId: null,
+          ignoreSavedStepClis: false,
+          providers: [{ id: 'p1', enabled: true }],
+          deps: { enqueueCliInvocation: async () => {} },
+        } as never);
         return h;
       } finally {
         await rm(integrationDir, { recursive: true, force: true });
@@ -4581,6 +4585,23 @@ describe('every DAG ownership check stops a pass whose row a Retry took', () => 
       expect(h.issueUpdates).toContainEqual(
         expect.objectContaining({ outcome: 'running', errorMessage: null }),
       );
+    });
+
+    it('hands the level coder prompt to the guidance reader under the 06c row identity', async () => {
+      guidanceReader.fn.mockClear();
+      guidanceReader.fn.mockImplementationOnce(async (_d, _t, p) => `G(${p})`);
+      const h = await dispatchPending(null, {
+        id: 'step1',
+        status: 'running',
+        round: 2,
+        rerunGeneration: 3,
+      });
+      expect(guidanceReader.fn).toHaveBeenCalledTimes(1);
+      const [, taskId, input, dispatch] = guidanceReader.fn.mock.calls[0]!;
+      expect(taskId).toBe('task1');
+      expect(dispatch).toEqual({ taskStepId: 'step1', round: 2, rerunGeneration: 3 });
+      // The reader sits between the ledger and the terseness directive: terseness wraps its output.
+      expect(h.invocationInserts[0]!.prompt as string).toContain(`G(${input})`);
     });
 
     it('carries no notice when the issue was not reset after a truncation', async () => {
@@ -5194,5 +5215,71 @@ describe('DAG fix attempt boundaries', () => {
     } finally {
       attemptJournal.earlier = [];
     }
+  });
+});
+
+describe('DAG learned guidance on review-loop agents', () => {
+  async function respawn(role: 'coder' | 'reviewer') {
+    const { db, inserts } = makeSpawnDb();
+    vi.mocked(resolveTaskDispatch).mockImplementationOnce(async () => workingDispatchPlan());
+    const ra = {
+      db,
+      issues: [],
+      level: {} as never,
+      current: { id: 'step1', round: 2, rerunGeneration: 3 } as never,
+      params: { userId: 'user1', taskId: 'task1', cliProviderId: null, ignoreSavedStepClis: false },
+      stepDef: { metadata: { id: '06c-dag-execute' } } as never,
+      providers: [{ id: 'p1', enabled: true }],
+      deps: { enqueueCliInvocation: async () => {} },
+      taskId: 'task1',
+      specView: { text: 'SPEC', spec: 'SPEC', condensed: false },
+      attachmentsNotice: '',
+    } as never;
+    const issue = {
+      id: 'issue1',
+      issueKey: 'ISSUE-1',
+      title: 'Fix the flaky cache',
+      innerIteration: 1,
+      stuckCount: 0,
+      reviewInfraRetries: 0,
+      branchName: 'main--ISSUE-1',
+      worktreePath: '/does/not/matter',
+      sandboxWorktreePath: '/does/not/matter',
+      filesModified: [],
+      similarSites: [],
+      errorMessage: null,
+      reviewerVerdict: {
+        verdict: 'fix_required',
+        criteria_results: [],
+        issues: [{ severity: 'medium', file: 'a.ts', description: 'stale cache bug' }],
+      },
+    } as never;
+    const superseded = inv({
+      rawOutput: null,
+      parsedOutput: null,
+      exitCode: 137,
+      startedAt: new Date(),
+      supersededAt: new Date(),
+    } as never);
+    await ingestReviewRun(ra, issue, { id: 'run-1', role } as never, superseded);
+    return inserts.find((i) => i.table === schema.cliInvocations)!.values.prompt as string;
+  }
+
+  it('gives a fix coder the reader output, before terseness, under the 06c row identity', async () => {
+    guidanceReader.fn.mockClear();
+    guidanceReader.fn.mockImplementationOnce(async (_d, _t, p) => `G(${p})`);
+    const prompt = await respawn('coder');
+    expect(guidanceReader.fn).toHaveBeenCalledTimes(1);
+    const [, taskId, input, dispatch] = guidanceReader.fn.mock.calls[0]!;
+    expect(taskId).toBe('task1');
+    expect(dispatch).toEqual({ taskStepId: 'step1', round: 2, rerunGeneration: 3 });
+    expect(prompt).toContain(`G(${input})`);
+  });
+
+  it('does not give a reviewer the reader', async () => {
+    guidanceReader.fn.mockClear();
+    const prompt = await respawn('reviewer');
+    expect(guidanceReader.fn).not.toHaveBeenCalled();
+    expect(prompt).toContain('Preserve existing permissions');
   });
 });

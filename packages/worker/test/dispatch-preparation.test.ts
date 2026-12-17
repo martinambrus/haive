@@ -42,26 +42,30 @@ describe('shared dispatch preparation', () => {
   });
   it('keeps mining replay verbatim and never augments it twice', async () => {
     const ledger = vi.fn();
+    const guidance = vi.fn();
     const terseness = vi.fn();
     expect(
       await augmentMiningPrompt(
         { prompt: 'already adapted', replayVerbatim: true },
         'notice',
         ledger,
+        guidance,
         terseness,
       ),
     ).toBe('already adapted');
     expect(ledger).not.toHaveBeenCalled();
+    expect(guidance).not.toHaveBeenCalled();
     expect(terseness).not.toHaveBeenCalled();
   });
-  it('adds mining attachments before ledger and terseness', async () => {
+  it('adds mining attachments before ledger, guidance and terseness', async () => {
     expect(
       await augmentMiningPrompt(
         { prompt: 'source' },
         'notice',
         async (p) => `L(${p})`,
+        async (p) => `G(${p})`,
         async (p) => `T(${p})`,
       ),
-    ).toBe('T(L(noticesource))');
+    ).toBe('T(G(L(noticesource)))');
   });
 });

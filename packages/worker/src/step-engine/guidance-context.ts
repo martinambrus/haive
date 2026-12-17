@@ -6,6 +6,7 @@ import { CONFIG_KEYS, configService, logger } from '@haive/shared';
 import { resolveTaskFacets } from '@haive/shared/global-kb';
 import { omissionCount } from './omission-count.js';
 import { recordGuidanceInjection, type GuidanceDispatch } from './guidance-events.js';
+import { loadHistoricalFixTargetStepId } from './fix-consumer.js';
 import { facetsMatchProject } from './steps/_global-kb-digest.js';
 
 const log = logger.child({ module: 'guidance-context' });
@@ -105,13 +106,10 @@ export async function isStepGuidanceEnabled(db: Database, taskId: string): Promi
  *  is an optional nudge, so a config blip, an unmigrated database, or a transient
  *  query failure returns the input string UNCHANGED rather than failing the step.
  *
- *  COVERAGE: called with the executing step's id from the step-runner's `llm`
- *  dispatch, including a pinned module fix target on its normal and fix passes.
- *  It does NOT reach the DAG coder prompts (`dagExecute` builds those in
- *  dag-executor.ts) nor the agent-mining fan-outs — both build their prompts on paths
- *  of their own. A DAG-mode run therefore gets the guidance only once the fix loop
- *  routes back to its target. Widening this means calling it at those builders too, not
- *  moving it.
+ *  COVERAGE: called with the executing step's id from the step-runner's `llm` dispatch (including
+ *  a pinned module fix target on its normal and fix passes) and from each agent-mining fan-out
+ *  agent. DAG coder prompts go through `augmentDagCoderPromptWithLearnedGuidance`, which keys on
+ *  the task's fix target.
  *
  *  With `dispatch`, the items shown are recorded as one `guidance.injected` event per dispatch
  *  (ids only; see guidance-events.ts). The returned prompt is byte-identical either way. */
@@ -238,6 +236,25 @@ export async function augmentPromptWithLearnedGuidance(
     return augmented;
   } catch (err) {
     log.warn({ err, taskId, stepId }, 'learned guidance lookup failed; prompt left unchanged');
+    return prompt;
+  }
+}
+
+/** Learned guidance for a DAG coder prompt. Lessons are approved against the task's fix target
+ *  (07 owns the fix rounds; `06c-dag-execute` only builds round 0), so that is the key, not the
+ *  DAG step's own id. The gate is read first: a disabled task makes no fix-target read. */
+export async function augmentDagCoderPromptWithLearnedGuidance(
+  db: Database,
+  taskId: string,
+  prompt: string,
+  dispatch: GuidanceDispatch,
+): Promise<string> {
+  try {
+    if (!(await isStepGuidanceEnabled(db, taskId))) return prompt;
+    const stepId = await loadHistoricalFixTargetStepId(db, taskId);
+    return await augmentPromptWithLearnedGuidance(db, taskId, stepId, prompt, dispatch);
+  } catch (err) {
+    log.warn({ err, taskId }, 'learned guidance lookup failed; DAG coder prompt left unchanged');
     return prompt;
   }
 }

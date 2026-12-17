@@ -137,6 +137,7 @@ import {
 import type { CliProviderRecord } from '../cli-adapters/types.js';
 import { noteSavedCliSkip } from './saved-cli-skip.js';
 import { resolvePreferredCli, TRUNCATION_RETRY_NOTICE } from './step-runner.js';
+import { augmentDagCoderPromptWithLearnedGuidance } from './guidance-context.js';
 import { augmentPromptWithLedger, recordLedgerEntry } from './task-ledger.js';
 import { augmentPromptWithTerseness } from './terseness-context.js';
 import { augmentPromptWithAttachments } from './attachments-context.js';
@@ -1412,26 +1413,35 @@ async function prepareReviewAgent(
   );
   // Built as the level coder's prompt is: every agent this spawns works in the tree those coders
   // wrote, so it is told what is attached and what earlier agents already established about it.
+  // A fix coder also gets the learned guidance a level coder does; a reviewer or advisor judges
+  // the work rather than writing it, so it gets none.
   const meta = await loadTaskMeta(ra.db, ra.taskId);
   const taskBoundary = `=== Original user request (scope constraints) ===\n${briefFromTaskMeta(meta.title, meta.description)}\n\n`;
+  const ledgerPrompt = await augmentPromptWithLedger(
+    ra.db,
+    ra.taskId,
+    ra.attachmentsNotice +
+      taskBoundary +
+      prompt +
+      (role === 'coder'
+        ? '\n' +
+          attemptsPrompt(
+            (await observeAttempts(ra.db, ra.taskId, (tx) =>
+              loadAttempts(tx, ra.taskId, { preferredIssueId: issue.id }),
+            )) ?? [],
+            { issueId: issue.id },
+          )
+        : ''),
+    excludedLedgerSteps,
+  );
   const augmentedPrompt = await augmentPromptWithTerseness(
-    await augmentPromptWithLedger(
-      ra.db,
-      ra.taskId,
-      ra.attachmentsNotice +
-        taskBoundary +
-        prompt +
-        (role === 'coder'
-          ? '\n' +
-            attemptsPrompt(
-              (await observeAttempts(ra.db, ra.taskId, (tx) =>
-                loadAttempts(tx, ra.taskId, { preferredIssueId: issue.id }),
-              )) ?? [],
-              { issueId: issue.id },
-            )
-          : ''),
-      excludedLedgerSteps,
-    ),
+    role === 'coder'
+      ? await augmentDagCoderPromptWithLearnedGuidance(ra.db, ra.taskId, ledgerPrompt, {
+          taskStepId: ra.current.id,
+          round: ra.current.round,
+          rerunGeneration: ra.current.rerunGeneration ?? 0,
+        })
+      : ledgerPrompt,
   );
   const fullPrompt = afterTruncation
     ? `${augmentedPrompt}\n\n${TRUNCATION_RETRY_NOTICE}`
@@ -3389,16 +3399,26 @@ export async function resolveDagPhase(
       for (const issue of undispatched) {
         const issueSpec = await issueSpecText(specView, issue);
         // This path bypasses resolveLlmPhase's augmentation chain entirely, so the attachments
-        // notice, the ledger and the terseness directive are applied here directly, in its order.
+        // notice, the ledger, the learned guidance and the terseness directive are applied here
+        // directly, in its order.
         const augmentedPrompt = await augmentPromptWithTerseness(
-          await augmentPromptWithLedger(
+          await augmentDagCoderPromptWithLearnedGuidance(
             db,
             ctx.taskId,
-            attachmentsNotice +
-              spec.buildCoderPrompt(
-                coderContext(issue, issueSpec.text, issueSpec.condensed, planImpact, taskBrief),
-                upstreamDebt,
-              ),
+            await augmentPromptWithLedger(
+              db,
+              ctx.taskId,
+              attachmentsNotice +
+                spec.buildCoderPrompt(
+                  coderContext(issue, issueSpec.text, issueSpec.condensed, planImpact, taskBrief),
+                  upstreamDebt,
+                ),
+            ),
+            {
+              taskStepId: current.id,
+              round: current.round,
+              rerunGeneration: current.rerunGeneration ?? 0,
+            },
           ),
         );
         // Section (C) leaves the truncation headline on the reset issue; the claim below clears it.

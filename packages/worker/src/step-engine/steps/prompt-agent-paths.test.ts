@@ -1073,7 +1073,7 @@ const NOT_A_DISPATCHED_PROMPT: Record<string, string> = {
   'step-engine/dispatch-preparation.ts#augmentSingletonPrompt':
     'orders injected augmentation readers around the registered step builder; byte parity is covered by dispatch-preparation and benchmark-capture tests',
   'step-engine/dispatch-preparation.ts#augmentMiningPrompt':
-    'orders injected ledger and terseness readers around the selected mining offer; introduces no persona or prompt of its own',
+    'orders injected ledger, guidance and terseness readers around the selected mining offer; introduces no persona or prompt of its own',
 
   'step-engine/steps/workflow/_fix-attempts.ts#attemptsPrompt':
     'Fenced history fragment appended to 07 and DAG fix-coder prompts; containment and budgeting are pinned in _fix-attempts.test.ts, dispatch wiring in dag-executor.test.ts.',
@@ -1147,6 +1147,8 @@ const NOT_A_DISPATCHED_PROMPT: Record<string, string> = {
     'data-derived; returns the prompt unchanged with no attachments',
   'step-engine/guidance-context.ts#augmentPromptWithLearnedGuidance':
     'data-derived; returns the prompt unchanged with no guidance',
+  'step-engine/guidance-context.ts#augmentDagCoderPromptWithLearnedGuidance':
+    'data-derived; returns the prompt unchanged with no guidance, keyed on the fix target',
   'step-engine/terseness-context.ts#augmentPromptWithTerseness':
     'reads a config value; returns the prompt unchanged when unset',
 };

@@ -19,7 +19,12 @@ it('passes the captured dispatch identity from the step runner to learned guidan
       calls.push(node);
     ts.forEachChild(node, visit);
   }
-  visit(source);
+  const phase = source.statements.find(
+    (node): node is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(node) && node.name?.text === 'resolveLlmPhase',
+  );
+  expect(phase).toBeDefined();
+  visit(phase!);
   expect(calls).toHaveLength(1);
   const args = calls[0]!.arguments;
   expect(args.slice(0, 4).map((arg) => arg.getText(source))).toEqual([

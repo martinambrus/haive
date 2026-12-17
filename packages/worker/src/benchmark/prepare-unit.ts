@@ -253,7 +253,7 @@ export async function prepareBenchmarkCore(seed: PreparationSeed, ctx: PrepareCo
   const terseness = async (p: string) => appendTerseness(p, reads.config.terseness);
   const unchanged = async (p: string) => p;
   const prompt = offer
-    ? await augmentMiningPrompt(offer, '', unchanged, terseness)
+    ? await augmentMiningPrompt(offer, '', unchanged, unchanged, terseness)
     : await augmentSingletonPrompt(sourcePrompt, {
         attachments: true,
         expand: async () => {},

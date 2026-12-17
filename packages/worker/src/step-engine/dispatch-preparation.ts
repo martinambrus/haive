@@ -75,11 +75,12 @@ export async function augmentMiningPrompt(
   dispatch: { prompt: string; replayVerbatim?: boolean },
   attachmentsNotice: string,
   ledger: (prompt: string) => Promise<string>,
+  guidance: (prompt: string) => Promise<string>,
   terseness: (prompt: string) => Promise<string>,
 ): Promise<string> {
   return dispatch.replayVerbatim
     ? dispatch.prompt
-    : await terseness(await ledger(attachmentsNotice + dispatch.prompt));
+    : await terseness(await guidance(await ledger(attachmentsNotice + dispatch.prompt)));
 }
 
 export interface PreparedDispatchObservation {
