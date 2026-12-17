@@ -831,14 +831,18 @@ pins that against the real `reapAllCliSandboxes` selection with benchmark, live 
 
 Guards (`resource-guards.ts`, pure). Each refusal has its own code: install missing, invalid,
 default or live; identity; label conflict; endpoint missing, default, socket, multi-host,
-forbidden, alias of a forbidden endpoint, default credentials; default-family, unowned and
+ambiguous (a fragment, a second `@` in the authority or any query key but `host`, which the
+postgres.js client reads differently from the guard), forbidden, alias of a forbidden endpoint,
+default credentials; default-family, unowned and
 bind/socket mounts; unowned networks; a named Docker context or host; a foreign or unlabelled
 existing resource; and an environment key outside the allowlist (`HARNESS_ENV_ALLOWLIST`,
-currently `LOG_LEVEL`). Loopback spellings fold to one host, DNS goes through an injected resolver,
+currently `LOG_LEVEL`). Every local-host spelling (127.0.0.0/8, `0.0.0.0`, `::`, `::1`, `localhost`, a trailing dot,
+IPv4-mapped IPv6 and the numeric IPv4 forms) folds to one host, DNS goes through an injected resolver,
 and no message holds a password or a raw URL.
 
 Journal and cleanup (`resource-owner.ts`). `ResourceJournal.intend` persists the name before the
-create and fails closed; the id is recorded after. `cleanupJournalled` handles containers, then
+create and fails closed; the id is recorded after. Journal writes run one at a time, each persisting
+the snapshot taken when it runs, so the last write always carries every entry. `cleanupJournalled` handles containers, then
 networks, then volumes: it lists by exact id (by exact name when a crash left no id), refuses a
 resource whose labels are not the observation's and removes only the id it listed. Absence is a
 successful empty listing; anything else is `unverified`. It never throws and never touches a decoy.
@@ -875,7 +879,8 @@ while the nonce still matches. `startPrivateRedis` runs a separate authenticated
 container published on 127.0.0.1 only, with every capability dropped and the password piped to the
 server from its environment (never a process argument), journalled before the create, and `verifyPrivateRedis`
 checks that an anonymous client is refused, the password works, the policy and run id are as
-expected and the nonce handshake holds. `test/benchmark-runtime-db.test.ts` is gated by
+expected and the nonce handshake holds. Every wait is bounded: a Redis command 5 s, an SQL statement 60 s and a
+connect 15 s. `test/benchmark-runtime-db.test.ts` is gated by
 `BENCHMARK_RUNTIME_TEST_URL` (database `benchmark_runtime_test` on the disposable server) plus the
 companion `BENCHMARK_RUNTIME_REDIS_URL`, which only names the endpoint the private Redis must differ
 from. It runs two real migrations, a real Redis container, the whole child lifecycle and the
@@ -885,7 +890,8 @@ Sandbox hook (`sandbox/owned-resources.ts`). `SandboxRunnerOptions.resources` an
 `createSandboxSpawner` parameter carry an observation's own wrapper volume and worker path, cache
 volume, network, caps, extra labels, tmpfs size cap and the exact lists of owned volumes, networks
 and bind roots. With it, `runInSandbox` refuses before creating anything unless the install, the
-supervision install, the names and the mounts are the observation's own, the image is an immutable
+supervision install, the names, the wrapper directory (inside an owned bind root) and the mounts are
+the observation's own, the image is an immutable
 `sha256:` id and the network policy is `none` without egress domains (no private gateway exists
 yet, so none is built). It then runs `--pull never` with the given caps and sized writable tmpfs,
 never reads the live network settings or the database caps, drops the production create fence and
@@ -906,7 +912,10 @@ recheck) are for the controller: the ready frame carries the running Node versio
 architecture for that comparison.
 
 Open for D2 and the controller: seed rows for the private database, the opaque auth broker, the
-retrieval service, a private egress gateway, and a bind-backed local volume for the wrapper
+retrieval service, a private egress gateway, journal entries for the database and role (the nonce
+lives only in the provision handle, so a crash leaves objects only the names identify), a way to
+journal the CLI container's name before the create (the supervisor mints it), a production Docker
+port that applies `assertDockerSelection`, a launch that requires `prepareChildEnv`, and a bind-backed local volume for the wrapper
 directory (a host-process child writes it by path, so the Docker volume the CLI container mounts
 must be backed by that directory). Two caveats: `spawnAndCollect` kills a supervised child that
 writes more than the launcher's 1 MiB output cap, so a long-lived child must keep logs off stdout,
