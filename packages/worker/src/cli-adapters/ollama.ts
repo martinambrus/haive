@@ -5,7 +5,12 @@ import { BaseCliAdapter } from './base-adapter.js';
 import { claudeFamilyOutputTokenEnv } from './model-capabilities.js';
 import { CLAUDE_FAMILY_SKILLS_ENV, claudeFamilyArgs, steeringUserMessageLine } from './steering.js';
 import { ProviderBuildError } from './prompt-delivery.js';
-import { OLLAMA_CLOUD_URL, resolveOllamaBaseUrl } from './ollama-thinking-proxy.js';
+import {
+  OLLAMA_CLOUD_URL,
+  OLLAMA_THINKING_PROXY_URL,
+  resolveOllamaBaseUrl,
+} from './ollama-thinking-proxy.js';
+import { TransportPolicyRefusal } from './transport-policy.js';
 import type {
   CliCommandSpec,
   CliProviderRecord,
@@ -98,13 +103,17 @@ export class OllamaAdapter extends BaseCliAdapter {
     // No declared output-token ceiling: the claude binary's own 32000 default applies
     // until an overflow teaches us the model can do more (model-capabilities.ts). The
     // provider's envVars still win — mergedEnv spreads last.
+    const model = opts.transportPolicy?.model ?? provider.model ?? this.defaultModel;
+    // Under a policy the resolved effort is the delivered one (opts.effortLevel may only equal it).
+    const envOpts = opts.transportPolicy?.effort
+      ? { ...opts, effortLevel: opts.transportPolicy.effort }
+      : opts;
     const env = {
       ...CLAUDE_FAMILY_SKILLS_ENV,
       ...claudeFamilyOutputTokenEnv(provider),
       ...this.autoCompactEnv(provider),
-      ...this.mergedEnv(provider, opts),
+      ...this.mergedEnv(provider, envOpts),
     };
-    const model = provider.model ?? this.defaultModel;
     if (!model) {
       throw new ProviderBuildError(
         provider.label,
@@ -128,12 +137,27 @@ export class OllamaAdapter extends BaseCliAdapter {
     env.CLAUDE_CODE_ATTRIBUTION_HEADER = '0';
     env.ANTHROPIC_MODEL = model;
     const steering = opts.steeringMode === true;
+    // The sidecar injects thinking:{type:"disabled"}: an effort pin cannot be delivered through it.
+    if (
+      opts.transportPolicy?.effort != null &&
+      env.ANTHROPIC_BASE_URL === OLLAMA_THINKING_PROXY_URL
+    )
+      throw new TransportPolicyRefusal(
+        'raw-override',
+        'ollama-claude',
+        'the thinking-disable route overrides the pinned effort',
+        'effort',
+      );
+    const resolved = this.resolvePolicy('ollama-claude', opts, {
+      ANTHROPIC_BASE_URL: env.ANTHROPIC_BASE_URL,
+    });
     const invocation = claudeFamilyArgs({
       steering,
       prompt,
       tail: ['--model', model],
-      disallowedTools: opts.disallowedTools,
-      disableTools: opts.disableTools,
+      disallowedTools: resolved ? resolved.denials : opts.disallowedTools,
+      disableTools: resolved ? resolved.toolsOff : opts.disableTools,
+      ...(resolved ? { strictMcpConfig: resolved.mcpNone } : {}),
     });
     const spec: CliCommandSpec = {
       claudeFamily: true,
@@ -147,6 +171,7 @@ export class OllamaAdapter extends BaseCliAdapter {
       // stdin user-message and leaves this unset.
       ...(invocation.stdinPrompt ? { stdinPrompt: invocation.stdinPrompt } : {}),
     };
+    if (resolved) spec.transportPolicy = resolved.stamp;
     if (steering) {
       spec.stdinInitial = steeringUserMessageLine(prompt);
       spec.steerable = true;

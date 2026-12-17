@@ -108,6 +108,8 @@ export class AntigravityAdapter extends BaseCliAdapter {
     prompt: string,
     opts: InvokeOpts,
   ): CliCommandSpec {
+    // A policy delivers only its model (`--model`); everything else it asks for is refused here.
+    const resolved = this.resolvePolicy('antigravity', opts);
     return {
       command: this.resolveExecutable(provider),
       // agy's own --help: `--input-format stream-json` "reads one NDJSON message
@@ -133,6 +135,7 @@ export class AntigravityAdapter extends BaseCliAdapter {
         'stream-json',
         '--output-format',
         'stream-json',
+        ...(resolved?.model ? ['--model', resolved.model] : []),
       ]),
       env: this.mergedEnv(provider, opts),
       cwd: opts.cwd,
@@ -140,6 +143,7 @@ export class AntigravityAdapter extends BaseCliAdapter {
       stdinPrompt: antigravityStdinPrompt(prompt),
       captureFile: { containerDir: AGY_LOG_DIR, fileName: AGY_LOG_FILE },
       repoMirrors: AGY_REPO_MIRRORS,
+      ...(resolved ? { transportPolicy: resolved.stamp } : {}),
     };
   }
 }

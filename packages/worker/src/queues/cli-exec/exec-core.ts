@@ -9,6 +9,7 @@ export {
 import { protectGeminiProjectSettings } from './gemini-project-settings.js';
 import { isClaudeFamilySpec, protectClaudeProjectSettings } from './claude-project-settings.js';
 import { recheckInvocationToolchain } from './toolchain-audit.js';
+import { verifyDeliveredPolicy } from './transport-policy-verify.js';
 import { CommittedSnapshotError, snapshotToolProfile } from '../../repo/committed-snapshot.js';
 import { assertSnapshotOwner } from '../../plan/chat-snapshot.js';
 import { lstatNoFollow } from '@haive/shared/fs-safe';
@@ -965,6 +966,26 @@ export function createSandboxSpawner(
     if (geminiPolicy.image) runnerOptions.image = geminiPolicy.image;
     if (policy.image) runnerOptions.image = policy.image;
     const finalArgs = policy.args;
+    // Last verification, on what is really delivered (argv after the settings protection, env, the
+    // files of every source, the wrapper). Refuses before the header, the sandbox or any spawn.
+    const transportPolicy = spec.transportPolicy
+      ? verifyDeliveredPolicy(spec.transportPolicy, {
+          command: spec.command,
+          args: finalArgs,
+          env: { ...NPM_CACHE_ENV, ...(appReach?.env ?? {}), ...geminiPolicy.env },
+          files: [
+            ...policy.files,
+            ...geminiPolicy.files,
+            ...extraFiles,
+            ...(spec.configFiles ?? []),
+            ...mirrors.files,
+          ].map(({ containerPath, content }) => ({ containerPath, content })),
+          wrapper: wrapperContent != null,
+          appServer: spec.codexAppServer
+            ? { model: spec.codexAppServer.model, effort: spec.codexAppServer.effort }
+            : undefined,
+        })
+      : undefined;
     // Header observers receive the queued environment, never ephemeral repository endpoint values.
     await (context?.onPreparedSpec ?? onPreparedSpec)?.({ ...spec, args: finalArgs });
     const forward = appReach?.loopbackForward
@@ -1082,6 +1103,7 @@ export function createSandboxSpawner(
       capturedLog: result.capturedLog,
       ...(result.cleanup ? { cleanup: result.cleanup } : {}),
       ...(result.clientClosed !== undefined ? { clientClosed: result.clientClosed } : {}),
+      ...(transportPolicy ? { transportPolicy } : {}),
     };
   };
   return Object.assign(spawner, { publishesRawOutput: publishOutput, capturesRawBytes: true });

@@ -71,6 +71,8 @@ const gatedFiles = testFiles(join(root, 'packages'))
 const exemptions = {
   'packages/worker/test/owned-invocation-docker.test.ts':
     'Manual offline Docker lifecycle acceptance, explicitly opt-in: inspects a preloaded image, never pulls/builds and never uses the dev stack. Run with OWNED_INVOCATION_DOCKER_TEST=1.',
+  'packages/worker/test/transport-policy-image.test.ts':
+    'Manual opt-in attestation of the transport policy mechanisms against an already-present image: reads each CLI help and runs the codex strict-config oracle, never pulls/builds/mounts and never uses the dev stack. Run with S3C_POLICY_IMAGE=<image>.',
   'packages/worker/test/exec-core-boundary-mounts.test.ts':
     'compose-boot runs the snapshot mount control inside the worker image after a bounded sandbox image wait.',
   'packages/api/test/auth-throttle.test.ts': 'smokes runs the auth throttle Redis check.',
@@ -380,6 +382,7 @@ describe('the environment-gated list in ci.yml', () => {
         ![
           'packages/worker/test/module-source-pin.test.ts',
           'packages/worker/test/owned-invocation-docker.test.ts',
+          'packages/worker/test/transport-policy-image.test.ts',
           'packages/worker/test/exec-core-boundary-mounts.test.ts',
           'packages/worker/test/benchmark-runtime-evidence-docker.test.ts',
         ].includes(file),

@@ -54,6 +54,8 @@ export function claudeFamilyArgs(opts: {
   tail?: string[];
   disallowedTools?: string[];
   disableTools?: boolean;
+  /** `--strict-mcp-config`: a transport policy asking for an empty MCP inventory. */
+  strictMcpConfig?: boolean;
 }): ClaudeFamilyInvocation {
   const tail = opts.tail ?? [];
   // Placed before `tail`: a trailing flag like ollama's `--model` terminates
@@ -67,6 +69,7 @@ export function claudeFamilyArgs(opts: {
   // tools". The empty-string argv element survives the whole pipeline —
   // mergedArgs spreads it verbatim; exec-core/docker-runner never filter it.
   const noTools = opts.disableTools ? ['--tools', ''] : [];
+  const strictMcp = opts.strictMcpConfig ? ['--strict-mcp-config'] : [];
   if (opts.steering) {
     // Steering already sends the prompt over stdin as an NDJSON user message,
     // so it never reaches argv and needs no delivery decision.
@@ -81,6 +84,7 @@ export function claudeFamilyArgs(opts: {
         '--verbose',
         ...deny,
         ...noTools,
+        ...strictMcp,
         ...tail,
       ],
     };
@@ -101,6 +105,7 @@ export function claudeFamilyArgs(opts: {
       '--verbose',
       ...deny,
       ...noTools,
+      ...strictMcp,
       ...tail,
     ],
     stdinPrompt: delivery.stdinPrompt,

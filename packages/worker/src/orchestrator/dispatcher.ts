@@ -51,6 +51,7 @@ import type { IntegrationBinding } from '@haive/shared/integrations';
 import { TEMPLATE_PERSONA_MARKER_PATTERN } from '@haive/shared/modularity';
 import { disabledProvider, providerLabel } from './provider-hold.js';
 import { splitSubAgentForProvider } from '../sub-agent-emulator/splitter.js';
+import { assertPolicyStamped, refuseUnpolicedPath } from '../cli-adapters/transport-policy.js';
 import {
   adaptPromptForCliCapabilities,
   agentGuidanceIds,
@@ -833,12 +834,20 @@ export function resolveDispatch(req: DispatchRequest): DispatchPlan {
   const requiresMcp = req.requiresMcp === true || (req.integrations?.length ?? 0) > 0;
   let sawWithoutMcp = false;
   let sawWithMcp = false;
+  let policyTried = false;
   let firstBuildError: ProviderBuildError | null = null;
   for (const { provider, adapter } of dispatchCandidates(enabled, preferredId, {
     needsVision,
     preferVision: req.preferVision,
     registry: req.registry,
   })) {
+    // A policy is tried against ONE provider: the one the caller named, else the first candidate.
+    // Another provider would run an exact model, effort and denial set it was never checked against,
+    // so a provider-dependent skip or build error ends the dispatch instead of passing the policy on.
+    if (req.invokeOpts.transportPolicy !== undefined) {
+      if (preferredId === null ? policyTried : provider.id !== preferredId) continue;
+      policyTried = true;
+    }
     if (requiresMcp) {
       if (!adapter.supportsMcp) {
         sawWithoutMcp = true;
@@ -912,6 +921,15 @@ function orderProviders(
   ];
 }
 
+/** Built-in tools are off for this invocation: the step asked (`disableTools`) or a transport policy
+ *  did (`toolsOff`). ANDed with the adapter, which delivers neither if it ignores `disableTools`. */
+function builtInToolsDisabled(opts: InvokeOpts | undefined, adapter: BaseCliAdapter): boolean {
+  return (
+    (opts?.disableTools === true || opts?.transportPolicy?.toolsOff === true) &&
+    adapter.supportsDisableTools === true
+  );
+}
+
 function buildCliSidePlan(
   adapter: BaseCliAdapter,
   provider: CliProviderRecord,
@@ -924,15 +942,14 @@ function buildCliSidePlan(
   // disagree — a prompt that says "discover with rag_search" while the digest is withheld
   // describes a surface neither half is looking at.
   const ragWired = adapter.supportsMcp && req.mcpSurface?.rag.enabled === true;
-  let toolchainFact =
-    req.invokeOpts.disableTools === true && adapter.supportsDisableTools === true
-      ? null
-      : toolchainEnvironmentMatches(provider.wrapperContent, {
-            ...provider.envVars,
-            ...req.invokeOpts.extraEnv,
-          })
-        ? req.sandboxToolchain?.[provider.id]
-        : null;
+  let toolchainFact = builtInToolsDisabled(req.invokeOpts, adapter)
+    ? null
+    : toolchainEnvironmentMatches(provider.wrapperContent, {
+          ...provider.envVars,
+          ...req.invokeOpts.extraEnv,
+        })
+      ? req.sandboxToolchain?.[provider.id]
+      : null;
   const rules = agentRulesFor(req, provider);
   const house = houseRulesInjection(req);
   // One decision for this plan, so the prompt and the mounts cannot disagree: the same boolean
@@ -979,8 +996,7 @@ function buildCliSidePlan(
       // amp and antigravity keep their blanket permission flags besides — that it cannot touch
       // a worktree it can.
       {
-        noBuiltInTools:
-          req.invokeOpts?.disableTools === true && adapter.supportsDisableTools === true,
+        noBuiltInTools: builtInToolsDisabled(req.invokeOpts, adapter),
         noRepo: req.hasRepo === false,
         // Same predicate as the boundary above, so the prompt cannot claim a user's own `git`
         // server is shadowed by one the worktree gate stops us from wiring.
@@ -1029,6 +1045,11 @@ function buildCliSidePlan(
           ...req.invokeOpts,
           disallowedTools: [...(req.invokeOpts.disallowedTools ?? []), ...visionDenied],
         };
+
+  // A sub-agent dispatch builds its specs worker-side and cannot carry a transport policy: refuse it
+  // rather than run it without one. Deliberately not a ProviderBuildError, so no candidate is skipped.
+  if (req.invokeOpts.transportPolicy !== undefined && req.input.kind !== 'prompt')
+    refuseUnpolicedPath(provider.name, 'sub-agent dispatch');
 
   if (req.input.kind === 'prompt') {
     if (needsSubagents && !adapter.supportsSubagents) {
@@ -1093,6 +1114,7 @@ function buildCliSidePlan(
         effectivePrompt = adaptPrompt(sourcePrompt, rulesText, houseBlock);
       }
     }
+    assertPolicyStamped(invokeOpts.transportPolicy, spec, provider.name);
     if (toolchainFact && toolchainBlock)
       spec.sandboxToolchain = {
         imageId: toolchainFact.imageId,

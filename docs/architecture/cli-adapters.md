@@ -399,3 +399,115 @@ checks/failures are separate from the model outcome; a later successful check ca
 earlier failure. These allowances can outlast execution's deadline but cannot admit more model
 input. This adds no observation runtime, quota, auth broker, controller or benchmark CLI. The
 production sandbox's asynchronous wrapper/capture/gateway cleanup remains unchanged.
+
+## Opt-in transport policy
+
+`InvokeOpts.transportPolicy` (`{model, effort, nativeWebDenied, toolsOff, mcp}`) asks ONE invocation
+for an exact model, an effort, the CLI's own native web tools denied, built-in tools off and an
+`inherit` or `none` MCP inventory. Nothing passes it in production: an invocation without it is
+built and delivered exactly as before, the parity snapshots of the prepared kernel pin that, and
+`provider.model` stays inert for claude-code, agy and gemini. `cli-adapters/transport-policy.ts` holds
+the types, the mechanism registry and the resolver; `queues/cli-exec/transport-policy-verify.ts`
+holds the final-delivery verifier.
+
+**Refuse, never approximate.** `TRANSPORT_MECHANISMS[transport][capability]` names, per delivery shape
+(`claude-code`, `ollama-claude`, `codex-exec`, `codex-app-server`, `antigravity`, `gemini`), the
+mechanism, the build its evidence was read from and an evidence class. Only `recorder`,
+`production-measured`, `shipped-schema`, `shipped-source` and `shipped-help` count as verified.
+`parse-only` and `none` are refused with a typed `TransportPolicyRefusal` (`unverifiable-mechanism`,
+`invalid-policy`, `unsupported-transport`, `raw-override`, `not-delivered`, `executable-override`,
+`mcp-not-empty`) BEFORE any spawn. A flag that parses and does nothing is the case this exists for:
+codex accepts any `-c key=value` and silently ignores an unknown key, so `-c web_search="disabled"`
+is used only because `codex app-server --strict-config --print-startup-config -c ...` recognizes the
+key and rejects an unknown value. The refusal is deliberately not a `ProviderBuildError`: the
+dispatcher skips a failing implicit candidate for the next provider, and a pinned transport must
+never be swapped for another. An adapter that never learned policies (zai, muse, openrouter, amp,
+grok) returns an unstamped spec, which `assertPolicyStamped` refuses; sub-agent dispatch refuses a
+policy outright.
+
+Per transport, what each element is delivered as (everything else is refused):
+
+- claude-code, ollama-claude: `--model`; env `CLAUDE_CODE_EFFORT_LEVEL`; `--disallowedTools` with
+  `WebSearch` and `WebFetch`; `--tools ''`; `--strict-mcp-config` with every `--mcp-config` empty.
+  ollama-claude refuses a pinned effort when its endpoint is the thinking-disable sidecar
+  (`provider.disableThinking` on a cloud model, or an explicit `ANTHROPIC_BASE_URL` naming it): the
+  sidecar injects `thinking:{type:"disabled"}` behind the pinned level.
+- codex-exec: `--model`; `-c model_reasoning_effort`; `-c web_search="disabled"`. Tools-off and an
+  empty MCP inventory are refused.
+- codex-app-server: model and effort in JSON-RPC `thread/start` and `turn/start`, and
+  `-c web_search="disabled"` on its argv. Tools-off and an empty MCP inventory are refused.
+- antigravity: `--model`. Effort is refused (`--effort` exists, its per-model behaviour is not
+  shipped), as are web, tools-off and MCP.
+- gemini: `--model`. Everything else is refused.
+
+Policy denials are UNIONED with the step, mining and vision denials, never substituted, and no
+policy removes file, shell or RAG capability. Tools off forces an empty MCP inventory.
+
+The policy is checked for shape before anything else, because a controller will build it from JSON:
+exactly the five keys, `model` and `effort` string or null, real booleans, `mcp` exactly `none` or
+`inherit`. `mcp: 'None'` would otherwise read as `inherit` and enforce nothing; the refusal is
+`invalid-policy` and names the field, never the value. The effort recorded for an invocation under a
+policy that pins one is that effort (`effortDecision`, source `step`), so `cli_invocations.effort`
+matches what was delivered rather than the adapter's default. `resolveDispatch` tries a policy
+against ONE provider, the one the caller named or, with none named, the first candidate: a skip or a
+build error there ends the dispatch, it never passes the policy on to another provider.
+
+**Verified against the FINAL delivery.** A builder stamps `CliCommandSpec.transportPolicy` with what
+the delivery must carry. `verifyDeliveredPolicy` reads what is actually delivered, in two places:
+the kernel after args, MCP args, secrets and environment are merged (and, for the app-server, the
+turn's model and effort before its session exists), and `createSandboxSpawner` after the claude and
+gemini settings protection, with the delivered files, the command and any wrapper. It compares
+whole argv groups, so a prompt swallowed by a variadic flag is a mismatch. Flags are an ALLOWLIST: a
+stamped argv carries the groups the stamp expects and otherwise only the flags Haive's own builders
+emit (`allowedFlags` per CLI), so any other flag, and any other SPELLING of one (`-cweb_search=...`,
+`-m=x`, agy `-model`, gemini `--approvalMode`, claude `--plugin-url`, `--chrome`, `--bare`), is
+refused whatever it does, provider `cliArgs` included; the refusal names the flag stem, never an
+attached value. Naming the unsafe spellings cannot be complete, which is why they are not the test.
+It also refuses every other source of the same value: a second `--model`, `--fallback-model` or
+`--allowedTools`, any codex `-c` key outside Haive's own short list (`features.multi_agent_v2`,
+`skills.bundled.enabled`, the auto-compact key), `--enable`, `--disable`, `--profile`, `--oss`,
+`--local-provider`, `--sandbox` and `--search`; model, effort, endpoint, config-home, MCP or tool-set
+env names (`ANTHROPIC_MODEL` and every other `ANTHROPIC_` or `CLAUDE_CODE_` name containing `MODEL`,
+`ANTHROPIC_BASE_URL`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_EXTRA_BODY`, `OPENAI_BASE_URL`, `CODEX_HOME`,
+`GEMINI_MODEL`, the gemini Vertex and Code Assist endpoint names), and every other `CLAUDE_CODE_`
+name except the few Haive sets itself; `PATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `NODE_OPTIONS`,
+`NODE_PATH` and `BUN_OPTIONS` unless the stamp declares them; a settings file Haive delivers that
+selects a model, an effort or MCP servers, or sets any of those env names; a wrapper; and any command
+other than the adapter's bare default name (a path is refused, even one ending in `claude`). A stamp
+that asks for an element the registry has no verified mechanism for is refused too, so a hand-built
+stamp cannot read `verified`. Secrets and `provider.envVars`
+reach the final env after the builder, which is why the check is on the merged spec and not on
+builder output. `ExecutionOutcome.transportPolicy` carries the record `{version, transport, model,
+effort, nativeWebDenials, toolsOff, mcpInventory, enforcement}`; the kernel's record is
+`unverifiable` while a required-empty MCP config file is not yet visible, and the spawner's wins. A
+refusal throws before any spawn. Opt-in supervision turns every throw into an outcome, so there it
+arrives as `exitCode: null` with `transportPolicyRefusal: {code, capability}` and the observed record
+in `transportPolicy`: a caller keys on that field, never on `errorMessage`.
+
+**What `verified` does not say.** It means: the element was delivered through a mechanism whose
+spelling and value domain come from the inspected CLI build, and no other delivered source
+contradicts it. Not examined: files inside the auth-volume home, the user and project settings layers
+the CLI also reads, env names the CLI reads outside the policed ones (the lists are name-level evidence
+of the inspected builds; only the `CLAUDE_CODE_` namespace is closed), and what the endpoint did with
+the request. Known unproven precedence: claude
+`--model` against settings `model` and `CLAUDE_CODE_EFFORT_LEVEL` against settings `effortLevel`
+(bytecode, readable only by a request recorder); a level a claude model does not offer is silently
+lowered, so a delivered effort is not an applied effort; `--model` fixes the main model, not helper
+or sub-agent models; a codex project `.codex/config.toml` layer against `-c`; claude settings
+`fallbackModel`, `deniedModels` and the legacy model-id remap; environment baked into the sandbox
+image and a `claude` shim earlier on the image PATH (the delivered env and command are checked, not
+the image); and the verifier trusts the stamp's `expected`, which only `resolveTransportPolicy`
+produces. A prompt may still advertise `rag_search` under `mcp: 'none'`: the delivery is refused.
+Only a pinned-image request recorder attests what was applied. The registry names the inspected builds (claude 2.1.347,
+codex-cli 0.167.2, gemini 0.29.5, agy 1.5.32); CLI versions are pinnable per install, so every claim is
+VOLATILE and the mechanisms must be re-read after a bump. `S3C_POLICY_IMAGE=<present image> pnpm
+--filter @haive/worker test test/transport-policy-image.test.ts` re-reads each CLI's `--help` in an
+already-present image that carries the CLIs (the base `haive-cli-sandbox` does not) and runs the
+codex strict-config oracle (`web_search` accepted, a bad value and an unknown key rejected). Skipped
+by default; it pulls, builds and mounts nothing. A spelling check, not a request recorder.
+
+**codex app-server.** Model and effort travel in `thread/start` and `turn/start`; this build never
+sends `thread/start.config` (a free object that could re-enable web) or any `config/*` request.
+A stamped invocation never falls back from the app-server to `codex exec` automatically (the kernel
+treats a stamp as `fallbackPolicy: 'forbid'`). The exec form that `codexExecFallbackSpec` builds
+carries its own `codex-exec` stamp, so the denial of that builder is tested separately.

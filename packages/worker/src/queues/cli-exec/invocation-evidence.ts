@@ -8,6 +8,8 @@ import type {
   InvocationSteering,
 } from './invocation-contracts.js';
 
+import { TransportPolicyRefusal } from '../../cli-adapters/transport-policy.js';
+
 export const DEFAULT_RAW_EVIDENCE_BYTES = 16 * 1024 * 1024;
 export interface ObservedModel {
   channel: 'requested' | 'served' | 'billed' | 'used' | 'label';
@@ -352,6 +354,12 @@ export async function superviseInvocation(
       rawOutput: '',
       parsedOutput: null,
       errorMessage: error instanceof Error ? error.message : 'Invocation execution failed',
+      ...(error instanceof TransportPolicyRefusal
+        ? {
+            transportPolicyRefusal: { code: error.code, capability: error.capability ?? null },
+            ...(error.record ? { transportPolicy: error.record } : {}),
+          }
+        : {}),
     };
   } finally {
     collecting = false;

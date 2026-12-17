@@ -9,6 +9,11 @@ import type {
 } from './types.js';
 import { deliverPrompt } from './prompt-delivery.js';
 import { isCodexAppServerSupported } from './codex-app-server-verdict.js';
+import {
+  CODEX_WEB_SEARCH_DISABLED,
+  CODEX_WEB_SEARCH_KEY,
+  type ResolvedTransportPolicy,
+} from './transport-policy.js';
 
 // Mirrors shared/catalog's CODEX_EFFORT_SCALE. Duplicated here because the
 // adapter layer reads the scale directly off itself (effortScale is on every
@@ -45,6 +50,12 @@ const CODEX_MULTI_AGENT_OFF: readonly string[] = ['-c', 'features.multi_agent_v2
  *  flag: honoured from 0.114.0 (openai/codex#13792), accepted and ignored by older builds, and
  *  verified on every offered build (0.149.1-0.155.1), exec and app-server alike. */
 const CODEX_BUNDLED_SKILLS_OFF: readonly string[] = ['-c', 'skills.bundled.enabled=false'];
+
+/** Native web denial, spelled with the key this build recognizes (see transport-policy.ts). */
+const CODEX_WEB_DENIED: readonly string[] = [
+  '-c',
+  `${CODEX_WEB_SEARCH_KEY}="${CODEX_WEB_SEARCH_DISABLED}"`,
+];
 
 /** `codex app-server` takes the same overrides as `codex exec` (see execBaseArgs). Approvals,
  *  sandbox, model, effort and the prompt are NOT flags here: they travel in the JSON-RPC requests
@@ -96,13 +107,17 @@ export class CodexAdapter extends BaseCliAdapter {
     prompt: string,
     opts: InvokeOpts,
   ): CliCommandSpec {
-    const effort = this.resolveEffortLevel(provider, opts);
+    // Both forms resolve first, so a refusal fires before any spec exists.
+    const execPolicy = this.resolvePolicy('codex-exec', opts);
+    const appPolicy = opts.steeringMode ? this.resolvePolicy('codex-app-server', opts) : null;
+    const effort = execPolicy?.effort ?? this.resolveEffortLevel(provider, opts);
     if (opts.steeringMode) {
       return {
         command: this.resolveExecutable(provider),
         autoCompactLever: this.autoCompactWindow,
         args: this.mergedArgs(provider, [
           ...CODEX_APP_SERVER_ARGS,
+          ...(appPolicy?.webDenied ? CODEX_WEB_DENIED : []),
           ...this.autoCompactArgs(provider),
         ]),
         env: this.mergedEnv(provider, opts),
@@ -111,10 +126,12 @@ export class CodexAdapter extends BaseCliAdapter {
         steerable: true,
         codexAppServer: {
           prompt,
-          model: provider.model ?? null,
+          model: appPolicy?.model ?? provider.model ?? null,
           effort,
-          execArgs: this.mergedArgs(provider, this.execBaseArgs(provider, effort)),
+          execArgs: this.mergedArgs(provider, this.execBaseArgs(provider, effort, execPolicy)),
+          ...(execPolicy ? { execTransportPolicy: execPolicy.stamp } : {}),
         },
+        ...(appPolicy ? { transportPolicy: appPolicy.stamp } : {}),
       };
     }
     // `codex exec` reads instructions from stdin when no PROMPT argument is
@@ -124,17 +141,25 @@ export class CodexAdapter extends BaseCliAdapter {
     return {
       command: this.resolveExecutable(provider),
       autoCompactLever: this.autoCompactWindow,
-      args: this.mergedArgs(provider, [...this.execBaseArgs(provider, effort), ...delivery.argv]),
+      args: this.mergedArgs(provider, [
+        ...this.execBaseArgs(provider, effort, execPolicy),
+        ...delivery.argv,
+      ]),
       ...(delivery.stdinPrompt ? { stdinPrompt: delivery.stdinPrompt } : {}),
       env: this.mergedEnv(provider, opts),
       cwd: opts.cwd,
       outputFormat: 'codex-jsonl',
+      ...(execPolicy ? { transportPolicy: execPolicy.stamp } : {}),
     };
   }
 
   /** The `codex exec` argv up to, and not including, the prompt. One builder for the one-shot run
    *  and for the app-server spec's fallback, so the two cannot drift. */
-  private execBaseArgs(provider: CliProviderRecord, effort: string | null): string[] {
+  private execBaseArgs(
+    provider: CliProviderRecord,
+    effort: string | null,
+    policy: ResolvedTransportPolicy | null = null,
+  ): string[] {
     // Codex expects reasoning effort as a `codex exec -c key=value` override,
     // not as an environment variable. TOML string values require quotes, so
     // we wrap the level (e.g. `model_reasoning_effort="high"`). Emitting
@@ -147,7 +172,9 @@ export class CodexAdapter extends BaseCliAdapter {
     // field look configurable while doing nothing. The long form is the one
     // requestedFromSpec reads: while this passed `-m`, not one codex exec run
     // recorded the model it asked for (MEASURED, 0 of 624 on the dev install).
-    const modelArgs = provider.model ? ['--model', provider.model] : [];
+    const model = policy?.model ?? provider.model;
+    const modelArgs = model ? ['--model', model] : [];
+    const webArgs = policy?.webDenied ? CODEX_WEB_DENIED : [];
     // Haive runs every CLI inside an isolated per-task Docker container, so
     // Codex's own bwrap/Landlock sandbox is both redundant and unable to
     // start: nested unprivileged user namespaces are blocked, so it fails
@@ -164,6 +191,7 @@ export class CodexAdapter extends BaseCliAdapter {
       ...CODEX_MULTI_AGENT_OFF,
       ...CODEX_BUNDLED_SKILLS_OFF,
       ...reasoningArgs,
+      ...webArgs,
       ...this.autoCompactArgs(provider),
       ...modelArgs,
       '--skip-git-repo-check',
@@ -185,6 +213,7 @@ export function codexExecFallbackSpec(spec: CliCommandSpec): CliCommandSpec | nu
     env: spec.env,
     cwd: spec.cwd,
     outputFormat: 'codex-jsonl',
+    ...(turn.execTransportPolicy ? { transportPolicy: turn.execTransportPolicy } : {}),
     stdinPrompt: turn.prompt,
     ...(spec.planSnapshot ? { planSnapshot: spec.planSnapshot } : {}),
   };

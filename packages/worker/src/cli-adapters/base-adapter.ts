@@ -17,6 +17,12 @@ import type {
   SubAgentInvocation,
   SubAgentSpec,
 } from './types.js';
+import {
+  resolveTransportPolicy,
+  TransportPolicyRefusal,
+  type PolicyTransport,
+  type ResolvedTransportPolicy,
+} from './transport-policy.js';
 
 const DEFAULT_VERSION_TIMEOUT_MS = 5_000;
 
@@ -145,6 +151,37 @@ export abstract class BaseCliAdapter {
     };
   }
 
+  /** The transport policy of this invocation planned against this adapter, or null when none was
+   *  requested. A level in `opts.effortLevel` that differs from the policy's is refused: one value
+   *  must not have two sources. A new adapter that never calls this leaves the spec unstamped, which
+   *  the dispatcher refuses: a policy an adapter ignored must not look honoured. */
+  protected resolvePolicy(
+    transport: PolicyTransport,
+    opts: InvokeOpts,
+    ownEnv?: Record<string, string>,
+  ): ResolvedTransportPolicy | null {
+    const policy = opts.transportPolicy;
+    if (policy === undefined) return null;
+    if (
+      policy?.effort != null &&
+      opts.effortLevel !== undefined &&
+      opts.effortLevel !== policy.effort
+    )
+      throw new TransportPolicyRefusal(
+        'invalid-policy',
+        transport,
+        'effort in the invoke options differs from the policy effort',
+        'effort',
+      );
+    return resolveTransportPolicy(transport, policy, {
+      effortScale: this.effortScale,
+      stepDenials: opts.disallowedTools,
+      stepDisableTools: opts.disableTools,
+      command: this.defaultExecutable,
+      ...(ownEnv ? { ownEnv } : {}),
+    });
+  }
+
   protected resolveExecutable(provider: CliProviderRecord): string {
     const wrapper = provider.wrapperPath?.trim();
     if (wrapper) return wrapper;
@@ -178,9 +215,13 @@ export abstract class BaseCliAdapter {
    *
    *  Reports what was SENT, not what was asked for: an out-of-scale level is dropped before it
    *  reaches the CLI, so a stale preference row naming a level this adapter does not have is
-   *  recorded as the fallback that actually ran, never as the level nobody honoured. */
+   *  recorded as the fallback that actually ran, never as the level nobody honoured. An effort pinned
+   *  by `opts.transportPolicy` is the delivered one and is recorded as `step`. */
   effortDecision(provider: CliProviderRecord, opts: InvokeOpts = {}): EffortDecision {
     if (!this.effortScale) return { level: null, source: 'none' };
+    // A transport policy that pins an effort is a per-invocation request, and the resolver delivers it.
+    if (opts.transportPolicy?.effort != null)
+      return { level: opts.transportPolicy.effort, source: 'step' };
     const level = this.resolveEffortLevel(provider, opts);
     // A scale exists but nothing resolved: the only way that happens is a configured level this
     // adapter does not have, which resolveEffortLevel drops rather than forwards. Recorded as

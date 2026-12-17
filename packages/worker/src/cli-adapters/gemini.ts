@@ -43,6 +43,9 @@ export class GeminiAdapter extends BaseCliAdapter {
   ): CliCommandSpec {
     // Over the argv cap: gemini reads piped stdin as the whole prompt, so no `-p` is passed.
     const delivery = deliverPrompt(prompt, { adapter: 'gemini', stdin: true });
+    // A policy delivers only its model (`--model`, which beats env GEMINI_MODEL); effort, web, tools
+    // and MCP have no verifiable mechanism on this build and are refused by resolvePolicy.
+    const resolved = this.resolvePolicy('gemini', opts);
     return {
       command: this.resolveExecutable(provider),
       geminiFamily: true,
@@ -73,11 +76,13 @@ export class GeminiAdapter extends BaseCliAdapter {
         '--output-format',
         'json',
         '--yolo',
+        ...(resolved?.model ? ['--model', resolved.model] : []),
       ]),
       ...(delivery.stdinPrompt === undefined ? {} : { stdinPrompt: delivery.stdinPrompt }),
       env: { ...GEMINI_HEADLESS_ENV, ...this.mergedEnv(provider, opts) },
       cwd: opts.cwd,
       outputFormat: 'gemini-json',
+      ...(resolved ? { transportPolicy: resolved.stamp } : {}),
     };
   }
 }

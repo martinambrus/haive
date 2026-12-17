@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { ExecutionControl, OwnedCleanupEvidence } from './execution-control.js';
 import type { CliCommandSpec } from '../cli-adapters/types.js';
+import type { TransportPolicyRecord } from '../cli-adapters/transport-policy.js';
 
 export interface CliExecutionResult {
   exitCode: number | null;
@@ -16,6 +17,9 @@ export interface CliExecutionResult {
   cleanup?: OwnedCleanupEvidence;
   /** False means the bounded supervisor could not confirm attached-client death. */
   clientClosed?: boolean;
+  /** Set by the sandbox spawner for a spec built under a transport policy: the record verified
+   *  against the delivered files, which wins over the kernel's partial-view record. */
+  transportPolicy?: TransportPolicyRecord;
 }
 
 export interface SpawnOptions extends ExecutionControl {
