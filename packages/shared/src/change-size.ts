@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 export const CHANGE_SIZE_VERSION = 1;
 /** Exact dependency pins; the manifest parity control guards upgrades. */
 export const CHANGE_SIZE_DEPENDENCIES = {
-  runtimeVersion: '0.25.10',
+  runtimeVersion: '0.27.3',
   grammarPackageVersion: '0.3.1',
 } as const;
 export const CHANGE_SIZE_LIMITS = {

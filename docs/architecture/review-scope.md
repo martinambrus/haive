@@ -330,9 +330,12 @@ set the constant false; the event rows stay unread. No migration.
 ## Implementation change sizes
 
 `@haive/shared/change-size` is a server-only subpath, absent from root and web-safe barrels.
-The asynchronous initializer loads `web-tree-sitter` **0.25.10** (MIT, published 2025-09-22)
+The asynchronous initializer loads `web-tree-sitter` **0.27.3** (MIT, published 2026-12-14)
 and precompiled grammars from `@vscode/tree-sitter-wasm` **0.3.1** (MIT, published 2026-04-07).
-Both versions are exact lockfile pins, with no install-time native build. The worker's production
+Both versions are exact lockfile pins, with no install-time native build. The runtime and the grammar
+package move independently while the runtime still loads the grammars' ABI (14 and 15): before the
+0.27.3 bump all 16 bundled grammars were loaded and parsed under it, and `CHANGE_SIZE_DEPENDENCIES`
+stamps both versions on every `change_size.measured` event. The worker's production
 COPY steps retain the root pnpm store and shared package dependency symlinks, including WASM.
 Initialization can also take runtime/grammar bytes. The initialized calculation takes only file
 paths and base/head text or bytes, uses loaded grammars and performs no filesystem IO.
