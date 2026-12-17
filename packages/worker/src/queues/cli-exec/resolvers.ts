@@ -1150,15 +1150,7 @@ async function assertUserAuthReady(db: Database, provider: CliProviderRecord): P
   );
 }
 
-export function tryJsonParse(raw: string): unknown {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    return null;
-  }
-}
+export { tryJsonParse } from './invocation-format.js';
 
 export async function resumeStepIfLinked(
   payload: CliExecJobPayload,

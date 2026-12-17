@@ -28,7 +28,7 @@ it('uses only the injected spawner, materializer, configuration, input lifecycle
   const { executePreparedInvocation } = await import('../src/queues/cli-exec/invocation-kernel.js');
   const spec = { command: 'fake', args: ['prompt'], env: { ORIGINAL: 'yes' } };
   const raw = vi.fn();
-  const chunk = vi.fn(async () => {});
+  const chunk = vi.fn(async (_stream: string, _data: string) => {});
   const status = vi.fn();
   const usage = vi.fn();
   const open = vi.fn(async () => ({ steer: null, onSteerBoundary: undefined }));
@@ -47,6 +47,7 @@ it('uses only the injected spawner, materializer, configuration, input lifecycle
       spawner,
       image: 'queued-image',
       workdir: '/haive/workdir',
+      mountRoot: '/haive/workdir',
       secrets: { SECRET: 'fake' },
       mcpExtraArgs: ['--mcp'],
       validate,
