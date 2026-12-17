@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import type { Database } from '@haive/database';
-import { augmentPromptWithAttachments } from './attachments-context.js';
+import {
+  augmentPromptWithAttachments,
+  ATTACHMENT_NOTICE_DESCRIPTION_LIMIT,
+  ATTACHMENT_NOTICE_FILE_LIMIT,
+  ATTACHMENT_NOTICE_FOLDER_LIMIT,
+} from './attachments-context.js';
 
 function mockDb(
   rows: Array<{
@@ -151,6 +156,104 @@ describe('augmentPromptWithAttachments', () => {
         'ORIGINAL',
       ].join('\n'),
     );
+  });
+
+  it('pins the production limits', () => {
+    expect(ATTACHMENT_NOTICE_FILE_LIMIT).toBe(40);
+    expect(ATTACHMENT_NOTICE_FOLDER_LIMIT).toBe(40);
+    expect(ATTACHMENT_NOTICE_DESCRIPTION_LIMIT).toBe(200);
+  });
+
+  it('renders short descriptions under every cap exactly as before', async () => {
+    const out = await augmentPromptWithAttachments(
+      mockDb([
+        { filename: 'a.md', description: 'x'.repeat(200) },
+        { filename: 'b.md', description: 'short' },
+      ]),
+      'task-1',
+      'ORIGINAL',
+    );
+    expect(out).toBe(
+      [
+        '[User-attached files]',
+        'The user attached 2 reference file(s) for this task, available read-only at:',
+        `  ${DIR}/`,
+        `  - a.md — ${'x'.repeat(200)}`,
+        '  - b.md — short',
+        SEE,
+        '',
+        'ORIGINAL',
+      ].join('\n'),
+    );
+  });
+
+  describe('bounded notice', () => {
+    const limits = { descriptionLimit: 10, folderLimit: 2 };
+    const ELISION = `Descriptions longer than 10 characters are shortened here; ${DIR}/_ATTACHMENTS.md has them in full.`;
+
+    it('cuts a long description to the limit and says so once', async () => {
+      const out = await augmentPromptWithAttachments(
+        mockDb([
+          { filename: 'a.md', description: 'abcdefghijklmnop' },
+          { filename: 'b.md', description: 'qrstuvwxyz0123' },
+          { filename: 'c.md', description: 'exactly10!' },
+        ]),
+        'task-1',
+        'ORIGINAL',
+        limits,
+      );
+      const lines = out.split('\n');
+      expect(lines).toContain('  - a.md — abcdefghij…');
+      expect(lines).toContain('  - b.md — qrstuvwxyz…');
+      expect(lines).toContain('  - c.md — exactly10!');
+      expect(lines.filter((l) => l === ELISION)).toHaveLength(1);
+      expect(lines.indexOf(ELISION)).toBe(lines.indexOf(SEE) - 1);
+    });
+
+    it('adds no elision line when nothing was cut', async () => {
+      const out = await augmentPromptWithAttachments(
+        mockDb([{ filename: 'a.md', description: 'exactly10!' }]),
+        'task-1',
+        'ORIGINAL',
+        limits,
+      );
+      expect(out).not.toContain('shortened here');
+    });
+
+    it('does not split a surrogate pair at the cut', async () => {
+      const out = await augmentPromptWithAttachments(
+        mockDb([{ filename: 'a.md', description: `${'a'.repeat(9)}😀tail` }]),
+        'task-1',
+        'ORIGINAL',
+        limits,
+      );
+      expect(out).toContain(`  - a.md — ${'a'.repeat(9)}😀…`);
+      expect(out).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+    });
+
+    it('lists only the first folders and counts the files of the rest as unnamed', async () => {
+      const rows = [
+        { filename: 'brief.md', description: null },
+        ...['a', 'b', 'c', 'd'].flatMap((d, k) =>
+          Array.from({ length: k + 1 }, (_, i) => ({
+            filename: `${d}/p${i}.md`,
+            description: null,
+          })),
+        ),
+      ];
+      const out = await augmentPromptWithAttachments(mockDb(rows), 'task-1', 'ORIGINAL', {
+        fileLimit: 3,
+        folderLimit: 2,
+      });
+      const lines = out.split('\n');
+      expect(lines).toContain('  - a/ — 1 file(s)');
+      expect(lines).toContain('  - b/ — 2 file(s)');
+      expect(lines.some((l) => l.startsWith('  - c/') || l.startsWith('  - d/'))).toBe(false);
+      expect(out).toContain('COVERAGE: the list above names 1 of 11 attached files; the rest are');
+      expect(out).toContain(
+        'inside the folders listed, except 7 files in folders it does not list.',
+      );
+    });
   });
 
   describe('an archive that did not fully expand', () => {

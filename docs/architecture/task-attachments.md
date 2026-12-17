@@ -204,10 +204,14 @@ prompt its step wrote (`task_step_agent_minings.dispatch_prompt`), which is augm
 the task knows now and adapted once for the provider that takes it. A row written before that column
 has only its last run's stored prompt, already the effective one, so it is replayed verbatim:
 augmenting it again duplicated the terseness block and could duplicate the ledger. So past
-`ATTACHMENT_PROMPT_FILE_LIMIT` (40)
+`ATTACHMENT_NOTICE_FILE_LIMIT` (40)
 the notice collapses to one
 counted line per top-level folder and states the elision the way `changedFilesBlock` does —
-under the limit the output is byte-identical to what it always was. `00-plan-inputs` bounds
+under the limit the output is byte-identical to what it always was. The folder lines stop at
+`ATTACHMENT_NOTICE_FOLDER_LIMIT` (40), and the files of the folders left out are counted in the
+COVERAGE sentence, never on a bullet line. A description longer than
+`ATTACHMENT_NOTICE_DESCRIPTION_LIMIT` (200 code points) is cut with `…`, and one line says so;
+`_ATTACHMENTS.md` keeps it whole. Under every cap the notice is byte-identical to before. `00-plan-inputs` bounds
 sidecar EXTRACTIONS (a subprocess each) at 50, and a document past that is
 `extractionSkipped`, deliberately NOT folded into `visualOnly`: that is a hard vision
 requirement on the dispatch and must rest on a measurement, and "the extractor never ran" is
