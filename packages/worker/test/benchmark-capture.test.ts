@@ -300,6 +300,7 @@ async function example(
       customMcp: [],
       lsp: false,
       worktreeGitBoundary: !['00-triage', '01-plan-build'].includes(stepId),
+      ragMode: 'internal',
       toolchain: null,
     },
     seeds: { clock: '2026-12-16T00:00:00.000Z', seed: 'fixture' },

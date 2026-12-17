@@ -72,6 +72,7 @@ function sample() {
       integrations: [],
       customMcp: [],
       worktreeGitBoundary: false,
+      ragMode: 'internal',
       toolchain: null,
     },
     seeds: { clock: '2026-12-16T00:00:00.000Z', seed: 'synthetic' },

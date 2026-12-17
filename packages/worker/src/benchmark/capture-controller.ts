@@ -44,6 +44,7 @@ import {
   type ProducerAttestation,
   type RuntimeEvidence,
 } from './runtime-evidence.js';
+import { assertRagModeMatchesTooling, ragModeFromToolingMirror } from '../sandbox/rag-mode.js';
 import { deriveUnitSeeds, createSeedReader } from './seed-reader.js';
 
 /** S3 must instantiate this text search configuration to query the captured corpus. */
@@ -211,9 +212,12 @@ export async function runCapture(
           ...TOOL_POLICY,
           worktreeGitBoundary: seeds.mount.worktreeGitBoundary,
           toolchain: evidence.toolchain,
+          ragMode: ragModeFromToolingMirror(seeds.repository.onboardingTooling) as
+            'internal' | 'none',
         },
         seeds: { clock: authored.clock, seed: authored.seed },
       });
+      assertRagModeMatchesTooling(readSet.runtime.ragMode, seeds.repository.onboardingTooling);
       const ctx = context(r.repositoryAnchor);
       const seen = await inspectInputs(ctx, CAPTURE_SOURCE_INVENTORY);
       const slot = pack.manifest.inputs.fixtures.find((f) => f.unitId === unitId)!;

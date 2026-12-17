@@ -72,6 +72,7 @@ export const frozenReadSetSchema = z.strictObject({
     // The production boundary decision (resolveInvocationUsesWorktreeGitBoundary) at capture:
     // false for a repository-root dispatch such as triage before 01-worktree-setup.
     worktreeGitBoundary: z.boolean(),
+    ragMode: z.enum(['internal', 'none']).optional(),
     // The production sandbox toolchain fact (resolveDispatchSandboxToolchain) for the frozen
     // image; null when production resolved none (not a PHP repository, or no probe result).
     toolchain: z.union([
