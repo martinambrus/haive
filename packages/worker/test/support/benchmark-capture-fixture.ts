@@ -48,7 +48,7 @@ export const evidence: RuntimeEvidence = {
 export const inspectImage = async (id: string) => ({ exists: true, imageId: id });
 export const attestDeps = { computeStamp: async () => BUILD };
 
-export const identityOf = (unitId: string) => ({
+export const identityOf = (unitId: string, planTarget: string = uuid) => ({
   stepId: unitId.startsWith('implement-')
     ? '07-phase-2-implement'
     : unitId === 'plan-expand-c'
@@ -62,7 +62,7 @@ export const identityOf = (unitId: string) => ({
       : ('llm' as const),
   agentId:
     unitId === 'plan-expand-c'
-      ? `plan-expand-${uuid}-p1`
+      ? `plan-expand-${planTarget}-p1`
       : unitId === 'peer-review-c'
         ? 'peer-reviewer'
         : null,
@@ -70,7 +70,10 @@ export const identityOf = (unitId: string) => ({
 });
 
 /** A miniature two-commit repository, its bundles and a sealed pack whose fixture slots still hold the capture placeholder. */
-export async function buildCaptureFixture(scratch: string) {
+export async function buildCaptureFixture(
+  scratch: string,
+  options: { realPlanTarget?: boolean } = {},
+) {
   const source = path.join(scratch, 'source');
   await mkdir(path.join(source, 'src'), { recursive: true });
   git(source, 'init', '-q');
@@ -120,6 +123,11 @@ export async function buildCaptureFixture(scratch: string) {
     },
   });
   const todo = put({ todo: 'TODO_S4b' });
+  let planTarget = uuid;
+  if (options.realPlanTarget) {
+    const first = decodeAuthoring(p.authoring, p);
+    planTarget = first.logicalIds[first.plan.find((n) => n.target)!.logicalId]!;
+  }
   const { inputHash: _i, keyHash: _k, ...body } = p.pack.manifest;
   const base = p.pack.manifest.inputs.fixtures[0]!;
   const tasks = p.pack.manifest.inputs.tasks;
@@ -143,7 +151,7 @@ export async function buildCaptureFixture(scratch: string) {
       fixtures: CAPTURE_UNIT_IDS.map((unitId) => ({
         ...base,
         unitId,
-        ...identityOf(unitId),
+        ...identityOf(unitId, planTarget),
         detect: todo,
         form: todo,
         upstream: todo,
