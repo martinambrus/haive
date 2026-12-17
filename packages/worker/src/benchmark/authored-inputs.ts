@@ -408,7 +408,7 @@ export async function loadAuthoring(
   ).data;
   const a = preflight(bytes, limits);
   const documents = new Map<string, Buffer>();
-  let documentBytes = Buffer.byteLength(canonicalJson(a));
+  let documentBytes = bytes.length;
   for (const source of new Set(Object.values(a.documents))) {
     const file = pathSchema.parse(posix.join(posix.dirname(rel), source));
     const remaining = (limits.authoringBytes ?? CAPTURE_LIMITS.authoringBytes) - documentBytes;

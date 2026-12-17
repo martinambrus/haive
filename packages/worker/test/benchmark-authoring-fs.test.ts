@@ -40,4 +40,24 @@ describe('authored packet held-descriptor reads', () => {
       loadAuthoring(scratch, 'authoring.json', packet.pack, { authoringBytes: 4 }),
     ).rejects.toThrow('oversize');
   });
+  it('counts the packet bytes read, not its canonical size, in the combined budget', async () => {
+    for (const [source, body] of packet.documents) {
+      await rm(path.join(scratch, source), { force: true });
+      await writeFile(path.join(scratch, source), body);
+    }
+    const pretty = Buffer.from(JSON.stringify(packet.authoring, null, 2));
+    await writeFile(path.join(scratch, 'pretty.json'), pretty);
+    const documentBytes = [...new Set(Object.values(packet.authoring.documents))]
+      .map((source) => packet.documents.get(source)!.length)
+      .reduce((a, b) => a + b, 0);
+    const exact = pretty.length + documentBytes;
+    expect(Buffer.byteLength(canonicalJson(packet.authoring))).toBeLessThan(pretty.length);
+    await expect(
+      loadAuthoring(scratch, 'pretty.json', packet.pack, { authoringBytes: exact - 1 }),
+    ).rejects.toThrow();
+    expect(
+      (await loadAuthoring(scratch, 'pretty.json', packet.pack, { authoringBytes: exact })).tasks.c
+        .title,
+    ).toBe('Task C');
+  });
 });
