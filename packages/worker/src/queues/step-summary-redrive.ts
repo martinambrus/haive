@@ -1,15 +1,14 @@
+import {
+  readSummaryDispatchMetadata,
+  STEP_SUMMARY_TIMEOUT_MS,
+} from '../step-engine/step-summary-dispatch.js';
 import { and, desc, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
-import {
-  CLI_EXEC_JOB_NAMES,
-  CLI_POLLABLE_JOB_OPTS,
-  logger,
-  type CliExecJobPayload,
-} from '@haive/shared';
+import { logger, type CliExecJobPayload } from '@haive/shared';
 import { reconcileTaskBudget } from '@haive/shared/stats-server';
 import { cliAdapterRegistry } from '../cli-adapters/registry.js';
 import { cleanupTaskScratchWorkspace } from '../repo/scratch-workspace.js';
-import { getCliExecQueue } from './cli-exec/_shared.js';
+import { enqueueCliInvocation, readQueuedInvocationIds } from './cli-invocation-jobs.js';
 
 const log = logger.child({ module: 'step-summary-redrive' });
 export const SUMMARY_REDRIVE_MAX = 3;
@@ -18,38 +17,13 @@ export const SUMMARY_REDRIVEN_EVENT = 'cli.step_summary_redriven';
 
 export interface SummaryRedriveDeps {
   queuedInvocationIds(): Promise<Set<string> | null>;
-  enqueue(payload: CliExecJobPayload, jobId: string): Promise<void>;
+  enqueue(payload: CliExecJobPayload, jobId: string, db: Database): Promise<void>;
 }
 
 export const defaultSummaryRedriveDeps: SummaryRedriveDeps = {
-  async queuedInvocationIds() {
-    try {
-      const jobs = await getCliExecQueue().getJobs([
-        'waiting',
-        'delayed',
-        'prioritized',
-        'active',
-        'waiting-children',
-      ]);
-      return new Set(
-        jobs.flatMap((job) => {
-          const id = (job?.data as { invocationId?: unknown } | undefined)?.invocationId;
-          return typeof id === 'string' ? [id] : [];
-        }),
-      );
-    } catch (err) {
-      log.warn({ err }, 'cli queue unreadable; leaving summary invocations alone');
-      return null;
-    }
-  },
-  async enqueue(payload, jobId) {
-    await getCliExecQueue().add(CLI_EXEC_JOB_NAMES.INVOKE, payload, {
-      jobId,
-      attempts: 2,
-      backoff: { type: 'exponential', delay: 5000 },
-      ...CLI_POLLABLE_JOB_OPTS,
-    });
-  },
+  // The shared live-job reader retains the MEASURED BullMQ state rationale beside its list.
+  queuedInvocationIds: readQueuedInvocationIds,
+  enqueue: (payload, jobId, db) => enqueueCliInvocation(db, payload, jobId),
 };
 
 const inv = schema.cliInvocations;
@@ -181,6 +155,7 @@ export async function redriveStepSummaries(
         disableTools: true,
         effortLevel: row.effort?.level ?? undefined,
       });
+      Object.assign(spec, await readSummaryDispatchMetadata(db, row));
       spec.assignedAgentIds = row.assignedAgentIds ?? [];
       await deps.enqueue(
         {
@@ -192,12 +167,13 @@ export async function redriveStepSummaries(
           kind: 'cli',
           toolProfile: 'none',
           spec,
-          timeoutMs: 60_000,
+          timeoutMs: STEP_SUMMARY_TIMEOUT_MS,
           purpose: 'step_summary',
           summaryForStepId: row.summaryForStepId!,
           summaryForStepEndedAt: claim.endedAt.toISOString(),
         },
         `step-summary-${row.id}-${claim.attempt}`,
+        db,
       );
       redriven++;
       log.info(

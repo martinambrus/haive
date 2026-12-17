@@ -152,6 +152,7 @@ function makeMockDb(state: MockState): Database {
       envTemplates: { findFirst: async () => state.envTemplateRow },
       repositories: { findFirst: async () => undefined },
     },
+    transaction: async (fn: (tx: Database) => Promise<unknown>) => fn(db),
   } as unknown as Database;
   return db;
 }
@@ -353,6 +354,29 @@ describe('per-step summarizer provider choice', () => {
     // failure it ever caused was stripping the `tool_search` that DEFERRED MCP tools need.
     const args = (summary.spec as { args?: string[] }).args ?? [];
     expect(args).toContain('--tools');
+  });
+
+  it('records recoverable dispatch metadata with the summary reservation', async () => {
+    const { enqueued, state } = await runToDone(undefined, [makeProvider()]);
+    const summary = summaries(enqueued)[0]!;
+    const spec = summary.spec as import('../src/cli-adapters/types.js').CliCommandSpec;
+    expect(
+      state.inserts.find(
+        (i) => i.table === 'task_events' && i.row.eventType === 'cli.step_summary_dispatch',
+      )?.row,
+    ).toMatchObject({
+      taskId: 'task-1',
+      payload: {
+        version: 1,
+        invocationId: summary.invocationId,
+        spec: {
+          maskAgentDefinitions: spec.maskAgentDefinitions,
+          agentRules: spec.agentRules,
+          houseRules: spec.houseRules,
+          sandboxToolchain: spec.sandboxToolchain,
+        },
+      },
+    });
   });
 
   it('reads a missing task row as inherit/enabled', async () => {

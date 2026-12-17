@@ -118,12 +118,22 @@ A worker death between the claim and enqueue spends that claim and waits for the
 
 Recovery rebuilds only the CLI command from the stored effective prompt, provider and
 effort, using that provider's current configuration. It does not choose another provider
-or append guidance to the prompt again. The recap keeps its no-MCP/tool-disable preference,
-60-second timeout and existing completion handler. A target that is no longer done, or
+or append guidance to the prompt again. Normal dispatch and recovery share
+`queues/cli-invocation-jobs.ts` for enqueue options, including the current backlog/vote
+priority and fair-scheduling switch. That module also owns the live-job reader and its
+MEASURED BullMQ state rationale. The recap keeps its no-MCP/tool-disable preference,
+shared 60-second timeout and existing completion handler. A target that is no longer done, or
 whose completion is newer than the invocation, ends the old recap instead of applying
-its prompt to the replacement. Provider command configuration and dispatch-only isolation
-metadata are not historical snapshots in the invocation row; recovery cannot reproduce
-a deleted queued spec exactly.
+its prompt to the replacement. New summary reservations atomically record a version-1
+`cli.step_summary_dispatch` event with only `maskAgentDefinitions`, agent/house-rules
+stamps and `sandboxToolchain`. Recovery copies those fields without re-evaluating the
+isolation decision or treating today's sandbox image as the original one; exec still
+rechecks the recorded image before trusting its advisory. A failure to record that event
+rolls the reservation back and follows the existing best-effort summary-failure path.
+No argv, credentials or extra prompt copy is stored. Older rows without this event can
+retain only their recorded agent/house-rules columns; their unrecorded isolation and image
+identity cannot be reconstructed. Provider command configuration remains current rather
+than a historical snapshot.
 
 Deploy the worker code together; no schema migration or API/web rollout is needed.
 Keep the existing one-worker-per-install deployment. Rollback reverts the worker code

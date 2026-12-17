@@ -210,6 +210,7 @@ import {
 import { isPinnedFixConsumer, isPinnedFixRepair, stepRunDecision } from './fix-consumer.js';
 import { isFixLoopSuppressed } from './steps/workflow/_fix-loop.js';
 import { resolveCuratedSummary } from './_step-summary.js';
+import { reserveStepSummary, STEP_SUMMARY_TIMEOUT_MS } from './step-summary-dispatch.js';
 import {
   agentDefinitionGuidance,
   FORK_POINT_PERSONA_IDS,
@@ -5522,8 +5523,6 @@ function updateRow(db: Database, id: string, patch: UpdatePatch): Promise<TaskSt
   return updateOwnedStep(db, id, patch);
 }
 
-const STEP_SUMMARY_TIMEOUT_MS = 60_000;
-
 /** Best-effort: enqueue a prompt-only LLM summarizer for a finalizing LLM step that
  *  produced no curated summary field. The invocation is unlinked (taskStepId=null) so
  *  it stays out of the step terminal and token totals; its completion handler writes
@@ -5660,9 +5659,9 @@ async function maybeEnqueueStepSummary(
       return;
     }
 
-    const [invRow] = await db
-      .insert(schema.cliInvocations)
-      .values({
+    const invRow = await reserveStepSummary(
+      db,
+      {
         taskId: params.taskId,
         // Null: task_step_id drives terminal/retry/park/count. Only the spend is attributed.
         taskStepId: null,
@@ -5674,8 +5673,9 @@ async function maybeEnqueueStepSummary(
         prompt: plan.effectivePrompt ?? prompt,
         agentTitle: 'Step summary',
         haiveBuild: currentBuildStamp(),
-      })
-      .returning({ id: schema.cliInvocations.id });
+      },
+      invocation.spec,
+    );
     if (!invRow) return;
     summaryInvocationId = invRow.id;
 

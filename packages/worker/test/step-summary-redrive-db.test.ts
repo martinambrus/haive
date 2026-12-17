@@ -9,9 +9,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { createDatabase, schema, type Database } from '@haive/database';
 import {
   CLI_EXEC_JOB_NAMES,
+  CONFIG_KEYS,
+  configService,
   createBullRedisConnection,
   type CliExecJobPayload,
 } from '@haive/shared';
+import { fairPriority } from '@haive/shared/fair-priority';
+import type { CliCommandSpec } from '../src/cli-adapters/types.js';
 
 const h = vi.hoisted(() => ({
   realQueue: undefined as Queue | undefined,
@@ -45,6 +49,10 @@ vi.mock('../src/sandbox/sandbox-kill.js', async (original) => ({
   ...(await original<object>()),
   listCliSandboxesForTask: async () => [],
 }));
+vi.mock('../src/repo/scratch-workspace.js', async (original) => {
+  const real = await original<typeof import('../src/repo/scratch-workspace.js')>();
+  return { ...real, cleanupTaskScratchWorkspace: vi.fn(real.cleanupTaskScratchWorkspace) };
+});
 
 const url = process.env.STEP_SUMMARY_REDRIVE_TEST_URL;
 const redisUrl = process.env.STEP_SUMMARY_REDRIVE_TEST_REDIS_URL;
@@ -136,6 +144,11 @@ describe.skipIf(!url)('unstarted summary recovery on PostgreSQL', () => {
     )[0]!.id;
   });
   beforeEach(async () => {
+    vi.restoreAllMocks();
+    vi.mocked(scratch.cleanupTaskScratchWorkspace).mockClear();
+    vi.spyOn(configService, 'getBoolean').mockImplementation(async (key, fallback) =>
+      key === CONFIG_KEYS.FAIR_SCHEDULING_ENABLED ? true : (fallback ?? false),
+    );
     await db.delete(schema.tasks).where(eq(schema.tasks.userId, owner));
     h.realQueue = undefined;
     h.jobs.clear();
@@ -345,10 +358,10 @@ describe.skipIf(!url)('unstarted summary recovery on PostgreSQL', () => {
       expect(await sweep()).toBe(1);
       const restored = await queue.getJob(`step-summary-${inv.id}-1`);
       expect(restored).toBeDefined();
-      await recovery.defaultSummaryRedriveDeps.enqueue(restored!.data, restored!.id!);
+      await recovery.defaultSummaryRedriveDeps.enqueue(restored!.data, restored!.id!, db);
       expect(await queue.getJobCounts('waiting', 'prioritized')).toMatchObject({
-        waiting: 1,
-        prioritized: 0,
+        waiting: 0,
+        prioritized: 1,
       });
       expect(await sweep()).toBe(0);
       expect((await run(inv.id))!.endedAt).toBeNull();
@@ -395,4 +408,186 @@ describe.skipIf(!url)('unstarted summary recovery on PostgreSQL', () => {
     expect(h.adds).toHaveLength(1);
     expect((await run(inv.id))!.endedAt).toBeNull();
   });
+
+  it.each([true, false])(
+    'S15: recovers with fresh enqueue parity (fair scheduling %s)',
+    async (enabled) => {
+      vi.spyOn(configService, 'getBoolean').mockResolvedValue(enabled);
+      const { enqueueCliInvocation } = await import('../src/queues/cli-invocation-jobs.js');
+      await seed({}, { voteScore: 2 });
+      expect(await sweep()).toBe(1);
+      const restored = h.adds[0]!;
+      expect(restored.opts.priority).toBe(
+        enabled ? fairPriority({ rank: 1, tiebreak: 1, score: 2 }) : undefined,
+      );
+      await enqueueCliInvocation(db, restored.payload, 'fresh-summary');
+      const { jobId: _recoveryId, ...recoveryOpts } = restored.opts;
+      const { jobId: _freshId, ...freshOpts } = h.adds[1]!.opts;
+      expect(recoveryOpts).toEqual(freshOpts);
+    },
+  );
+
+  it('S16: preserves fresh summary isolation, rule stamps and sandbox toolchain metadata', async () => {
+    const { resolveDispatch } = await import('../src/orchestrator/dispatcher.js');
+    const storedProvider = (await db.query.cliProviders.findFirst({
+      where: eq(schema.cliProviders.id, provider),
+    }))!;
+    const plan = resolveDispatch({
+      providers: [storedProvider],
+      input: { kind: 'prompt', prompt: 'Summarize this stored reply.', capabilities: [] },
+      invokeOpts: { disableTools: true, effortLevel: 'low' },
+      toolProfile: 'none',
+      agentIsolation: true,
+      agentRulesInjection: true,
+      skipAgentRules: true,
+      sandboxToolchain: {
+        [provider]: { imageId: `sha256:${'a'.repeat(64)}`, php: 'absent' },
+      },
+    });
+    expect(plan.invocation?.kind).toBe('cli');
+    const fresh = plan.invocation!.spec as CliCommandSpec;
+    expect(fresh.maskAgentDefinitions).toBe(true);
+    expect(fresh.agentRules?.reason).toBe('opt-out');
+    expect(fresh.houseRules).toBeUndefined(); // The recap explicitly opts out.
+    expect(fresh.sandboxToolchain).toBeDefined();
+    const { task, inv } = await seed({ prompt: plan.effectivePrompt! });
+    const { reserveStepSummary, summaryDispatchMetadata } =
+      await import('../src/step-engine/step-summary-dispatch.js');
+    const metadata = summaryDispatchMetadata(fresh);
+    await db.delete(schema.cliInvocations).where(eq(schema.cliInvocations.id, inv.id));
+    expect(await reserveStepSummary(db, inv, fresh)).toEqual({ id: inv.id });
+    const snapshot = await db.query.taskEvents.findFirst({
+      where: eq(schema.taskEvents.taskId, task.id),
+    });
+    expect(snapshot!.payload).toMatchObject({
+      version: 1,
+      invocationId: inv.id,
+      spec: JSON.parse(JSON.stringify(metadata)),
+    });
+    expect(await sweep()).toBe(1);
+    const restored = h.adds[0]!.payload.spec as CliCommandSpec;
+    for (const key of Object.keys(metadata) as Array<keyof typeof metadata>)
+      expect(restored[key], key).toEqual(fresh[key]);
+    expect(restored.stdinPrompt).toEqual(fresh.stdinPrompt);
+    expect(restored.args).toEqual(fresh.args);
+  });
+
+  it('S19: a dispatch-metadata failure rolls back the summary reservation', async () => {
+    const { task, step } = await seed();
+    const { reserveStepSummary } = await import('../src/step-engine/step-summary-dispatch.js');
+    const id = randomUUID();
+    const spec = {
+      get maskAgentDefinitions() {
+        throw new Error('metadata unavailable');
+      },
+    } as CliCommandSpec;
+    await expect(
+      reserveStepSummary(
+        db,
+        {
+          id,
+          taskId: task.id,
+          taskStepId: null,
+          summaryForStepId: step.id,
+          cliProviderId: provider,
+          mode: 'cli',
+          prompt: 'fixture',
+        },
+        spec,
+      ),
+    ).rejects.toThrow('metadata unavailable');
+    expect(await run(id)).toBeUndefined();
+    expect(
+      await db.query.taskEvents.findMany({ where: eq(schema.taskEvents.taskId, task.id) }),
+    ).toEqual([]);
+  });
+
+  it.each(['deleted', 'disabled'] as const)(
+    'S17: a permanently %s provider spends paced claims, ends at the bound and frees scratch',
+    async (state) => {
+      const [unusable] = await db
+        .insert(schema.cliProviders)
+        .values({
+          userId: owner,
+          name: 'codex',
+          label: state,
+          authMode: 'subscription',
+        })
+        .returning();
+      const { task, inv } = await seed({ cliProviderId: unusable!.id });
+      const dir = await scratch.ensureTaskScratchWorkspace(owner, task.id);
+      if (state === 'deleted') {
+        await db.delete(schema.cliProviders).where(eq(schema.cliProviders.id, unusable!.id));
+        expect((await run(inv.id))!.cliProviderId).toBeNull();
+      } else {
+        await db
+          .update(schema.cliProviders)
+          .set({ enabled: false })
+          .where(eq(schema.cliProviders.id, unusable!.id));
+      }
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        expect(await sweep(2)).toBe(0);
+        const events = await db.query.taskEvents.findMany({
+          where: eq(schema.taskEvents.taskId, task.id),
+        });
+        expect(events).toHaveLength(attempt);
+        expect(events.map((event) => event.payload)).toContainEqual({
+          version: 1,
+          invocationId: inv.id,
+          attempt,
+        });
+        expect((await run(inv.id))!.endedAt).toBeNull();
+        expect(await sweep(2)).toBe(0); // Cooldown spends no second claim.
+        expect(
+          await db.query.taskEvents.findMany({
+            where: eq(schema.taskEvents.taskId, task.id),
+          }),
+        ).toHaveLength(attempt);
+        await db
+          .update(schema.taskEvents)
+          .set({ createdAt: old() })
+          .where(eq(schema.taskEvents.taskId, task.id));
+      }
+      expect(await sweep(2)).toBe(0);
+      const ended = (await run(inv.id))!;
+      expect(ended.exitCode).toBe(-1);
+      expect(ended.endedAt).not.toBeNull();
+      expect(ended.errorMessage).toContain('re-dispatch limit');
+      await expect(access(dir)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(scratch.cleanupTaskScratchWorkspace).toHaveBeenCalledTimes(1);
+      await sweep(2);
+      expect((await run(inv.id))!.endedAt).toEqual(ended.endedAt);
+      expect(scratch.cleanupTaskScratchWorkspace).toHaveBeenCalledTimes(1);
+      expect(h.adds).toEqual([]);
+    },
+  );
+
+  it.each(['failed', 'dead'] as const)(
+    'S18: a %s task ends its summary once and releases its scratch hold',
+    async (state) => {
+      const { task, inv } = await seed(
+        {},
+        state === 'failed' ? { status: 'failed' } : { status: 'running', deadAt: old() },
+      );
+      const dir = await scratch.ensureTaskScratchWorkspace(owner, task.id);
+      expect(await sweep()).toBe(0);
+      const ended = (await run(inv.id))!;
+      expect(ended.exitCode).toBe(-1);
+      expect(ended.endedAt).not.toBeNull();
+      expect(ended.errorMessage).toContain('task no longer permits execution');
+      expect(scratch.cleanupTaskScratchWorkspace).toHaveBeenCalledTimes(1);
+      await sweep();
+      expect((await run(inv.id))!.endedAt).toEqual(ended.endedAt);
+      expect(scratch.cleanupTaskScratchWorkspace).toHaveBeenCalledTimes(1);
+      expect(h.adds).toEqual([]);
+      // Failed/dead tasks keep recovery files. Once cancelled, the ended summary no longer pins them.
+      await expect(access(dir)).resolves.toBeUndefined();
+      await db
+        .update(schema.tasks)
+        .set({ status: 'cancelled' })
+        .where(eq(schema.tasks.id, task.id));
+      expect(await scratch.cleanupTaskScratchWorkspace(db, task.id)).toBe(true);
+      await expect(access(dir)).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
 });
