@@ -324,3 +324,51 @@ it('retries a partial secret removal without deleting the already removed name a
   expect(deleted).toEqual(new Set(['FIRST', 'SECOND']));
   expect(h.delete.mock.calls.filter(([path]) => path.endsWith('/FIRST'))).toHaveLength(1);
 });
+
+describe('model field default', () => {
+  const selectable: CliProviderCatalogEntry = {
+    ...metadata,
+    name: 'gemini',
+    displayName: 'Gemini',
+    defaultModel: 'gemini-2.5-pro',
+    supportsModelSelection: true,
+    autoCompactWindow: null,
+  };
+  const modelValue = (view: View) => controls(view.tree(), /^model$/i)[0]?.props.value;
+
+  it('prefills the catalog default on a new row', async () => {
+    const view = createRenderer(() =>
+      createElement(CliProviderForm, { mode: 'create', metadata: selectable }),
+    );
+    await settle(view);
+    expect(modelValue(view)).toBe('gemini-2.5-pro');
+  });
+
+  it('keeps an existing row without a model empty, and saves it as null', async () => {
+    h.patch.mockReset().mockResolvedValue({});
+    const provider = {
+      id: 'p',
+      name: 'gemini',
+      label: 'Gemini',
+      model: null,
+      envVars: {},
+      cliArgs: [],
+      networkPolicy: { mode: 'unrestricted' },
+      egressDomains: [],
+    } as unknown as CliProvider;
+    const view = createRenderer(() =>
+      createElement(CliProviderForm, { mode: 'edit', metadata: selectable, provider }),
+    );
+    await settle(view);
+    expect(modelValue(view)).toBe('');
+    await (
+      findAll(view.tree(), (h) => h.tag === 'form')[0]!.props.onSubmit as (
+        e: unknown,
+      ) => Promise<void>
+    )({ preventDefault() {} });
+    await settle(view);
+    expect(h.patch).toHaveBeenCalled();
+    const bodies = h.patch.mock.calls.map(([, body]) => body as Record<string, unknown>);
+    expect(bodies.some((body) => 'model' in body && body.model !== null)).toBe(false);
+  });
+});

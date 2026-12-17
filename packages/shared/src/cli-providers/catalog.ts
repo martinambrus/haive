@@ -45,7 +45,7 @@ export interface CliProviderMetadata {
   /** Whether this provider's ADAPTER actually reads `provider.model` and passes
    *  it to the CLI. False means the stored value can never affect a run, so the
    *  UI must not offer the field — it would silently do nothing. Keep in sync
-   *  with the adapter: today ollama (`--model` on the wrapper) and codex (`-m`).
+   *  with the adapter: today ollama (`--model` on the wrapper), codex (`-m`) and gemini (`--model`).
    *  zai selects its model through Z_AI_MODEL, not this column, so it is false. */
   supportsModelSelection: boolean;
   authConfigPaths: string[];
@@ -227,7 +227,7 @@ export const CLI_PROVIDER_CATALOG: Record<CliProviderName, CliProviderMetadata> 
     defaultAuthMode: 'api_key',
     apiKeyEnvName: 'GEMINI_API_KEY',
     defaultModel: 'gemini-2.5-pro',
-    supportsModelSelection: false,
+    supportsModelSelection: true,
     authConfigPaths: ['~/.config/gemini', '~/.gemini'],
     effortScale: null,
     autoCompactWindow: null,

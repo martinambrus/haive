@@ -406,7 +406,7 @@ production sandbox's asynchronous wrapper/capture/gateway cleanup remains unchan
 for an exact model, an effort, the CLI's own native web tools denied, built-in tools off and an
 `inherit` or `none` MCP inventory. Nothing passes it in production: an invocation without it is
 built and delivered exactly as before, the parity snapshots of the prepared kernel pin that, and
-`provider.model` stays inert for claude-code, agy and gemini. `cli-adapters/transport-policy.ts` holds
+`provider.model` stays inert for claude-code and agy (gemini passes a row's model as `--model`; a policy model wins). `cli-adapters/transport-policy.ts` holds
 the types, the mechanism registry and the resolver; `queues/cli-exec/transport-policy-verify.ts`
 holds the final-delivery verifier.
 

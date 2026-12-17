@@ -172,9 +172,10 @@ describe('control 3: no policy changes nothing', () => {
       expect('transportPolicy' in plain).toBe(false);
       expect(build(make(), provider(), { transportPolicy: undefined })).toEqual(plain);
     });
-    it(`${name}: provider.model stays inert`, () => {
-      expect(build(make(), provider({ model: 'x' })).args).not.toContain('--model');
-    });
+    if (name === 'antigravity')
+      it(`${name}: provider.model stays inert`, () => {
+        expect(build(make(), provider({ model: 'x' })).args).not.toContain('--model');
+      });
   }
 });
 
