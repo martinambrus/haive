@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { hashSchema, pathSchema, idSchema } from '@haive/module-benchmarks/contracts';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { frozenReadSetSchema, treeSchema } from './manifest-inputs.js';
+import { hostWorkspaceColumns } from './sql-projection.js';
 import {
   baselineDispatchSchema,
   boundedPayload,
@@ -84,14 +85,11 @@ export function validateHostPathBindings(preparation: CapturedPreparationV2) {
   for (const [group, value] of Object.entries(preparation.readSet))
     if (!['detect', 'upstream', 'database'].includes(group)) refuseOtherFields(value);
   for (const [readIndex, read] of preparation.readSet.database.entries()) {
-    const selection = /^select (.*?) from /i.exec(read.sql)?.[1]?.split(',') ?? [];
+    const hostColumns = new Set(hostWorkspaceColumns(read.sql));
     for (const [rowIndex, row] of read.rows.entries())
       for (const [column, value] of row.entries()) {
         const pointer = `/database/${readIndex}/rows/${rowIndex}/${column}`;
-        if (
-          /"(?:worktree_path|storage_path|local_path)"/.test(selection[column] ?? '') &&
-          value !== null
-        ) {
+        if (hostColumns.has(column) && value !== null) {
           if (value !== WORKSPACE_SENTINEL) throw new Error('Nonportable workspace column');
           expected.add(pointer);
         } else if (value === WORKSPACE_SENTINEL) throw new Error('Unapproved workspace column');

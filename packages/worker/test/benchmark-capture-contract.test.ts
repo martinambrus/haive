@@ -171,4 +171,15 @@ describe('capture choke-point regressions', () => {
     args.readSet.retrieval.settings.snapshotId = 'wrong';
     await expect(capturePreparedDispatch(args, ctx)).rejects.toThrow('corpus snapshot');
   });
+  it.each(['php:8.3', `php@sha256:${sha256('image')}`, sha256('image')])(
+    'independently checks the read-set image with a valid environment (carry 56): %s',
+    async (bad) => {
+      const { args, ctx } = sample();
+      args.readSet.runtime.image = bad;
+      // environment.imageIdentity remains valid: the environment parser cannot cause this refusal.
+      await expect(capturePreparedDispatch(args, ctx)).rejects.toThrow(
+        'Invalid inspected image ID',
+      );
+    },
+  );
 });

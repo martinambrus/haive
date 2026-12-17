@@ -16,6 +16,7 @@ import {
 } from '@haive/module-benchmarks/contracts';
 import { openFileNoFollow, readdirNoFollow } from '@haive/shared/fs-safe';
 import { IMMUTABLE_IMAGE_ID } from '../sandbox/toolchain-probe.js';
+import { sqlProjection, hostWorkspaceColumns } from './sql-projection.js';
 
 const document = z.record(z.string(), z.json());
 export const frozenReadSetSchema = z.strictObject({
@@ -123,15 +124,16 @@ export function frozenDatabase(reads: FrozenReadSet['database'], anchor?: string
         missing.push('history');
         throw new Error('Unsettled/nonempty test capture history is outside benchmark v1');
       }
-      const selection = /^select (.*?) from /i.exec(sql)?.[1]?.split(',') ?? [];
-      for (let column = 0; column < selection.length; column++) {
-        if (!/"(?:worktree_path|storage_path|local_path)"/.test(selection[column]!)) continue;
-        if (rows.some((row) => row[column] !== null && row[column] !== anchor)) {
-          missing.push('external-path');
-          throw new Error('Frozen row references an external workspace');
-        }
-      }
       try {
+        const width = sqlProjection(sql).length;
+        if (rows.some((row) => row.length !== width))
+          throw new Error('Invalid wire projection width');
+        for (const column of hostWorkspaceColumns(sql)) {
+          if (rows.some((row) => row[column] !== null && row[column] !== anchor)) {
+            missing.push('external-path');
+            throw new Error('Frozen row references an external workspace');
+          }
+        }
         assertAnchoredRows(rows, anchor);
       } catch (error) {
         missing.push('external-path');
