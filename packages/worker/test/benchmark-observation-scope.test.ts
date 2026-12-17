@@ -26,8 +26,10 @@ const hex = (n: number): string => randomBytes(n).toString('hex');
 const flush = async (): Promise<void> => {
   for (let i = 0; i < 200; i += 1) await new Promise<void>((r) => setImmediate(r));
 };
+// Real filesystem work completes in event-loop time, not in a fixed number of turns: bound by clock.
 const until = async (cond: () => boolean): Promise<void> => {
-  for (let i = 0; i < 2000 && !cond(); i += 1) await new Promise<void>((r) => setImmediate(r));
+  const deadline = Date.now() + 10_000;
+  while (!cond() && Date.now() < deadline) await new Promise<void>((r) => setImmediate(r));
   expect(cond()).toBe(true);
 };
 

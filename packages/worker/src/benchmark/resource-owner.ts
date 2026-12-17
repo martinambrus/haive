@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { INSTALL_LABEL } from '@haive/shared/naming';
+import { OWNED_CLEANUP_TIMEOUT_MS, OWNED_LOCAL_DEADLINE_MS } from '../sandbox/owned-container.js';
 import {
   BENCHMARK_LABEL,
   ResourceRefusal,
@@ -10,9 +11,9 @@ import {
 
 export { BENCHMARK_LABEL };
 
-/** Defaults a later change replaces with the shared owned-container constants. */
-const DEFAULT_COMMAND_TIMEOUT_MS = 15_000;
-const DEFAULT_TOTAL_MS = 120_000;
+/** Cleanup bounds shared with the owned-container supervisor, one source for both. */
+const DEFAULT_COMMAND_TIMEOUT_MS = OWNED_CLEANUP_TIMEOUT_MS;
+const DEFAULT_TOTAL_MS = OWNED_LOCAL_DEADLINE_MS;
 const LABEL_VERSION = '1';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
