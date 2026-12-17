@@ -54,6 +54,7 @@ import {
   type SpawnOptions,
 } from '../../cli-executor/index.js';
 import { runInSandbox, finalSandboxEnvironmentNames } from '../../sandbox/sandbox-runner.js';
+import { assertMounts } from '../../benchmark/resource-guards.js';
 import { createUnlessSuperseded } from '../../sandbox/cli-sandbox-fence.js';
 import { getDb } from '../../db.js';
 import {
@@ -879,6 +880,13 @@ export function createSandboxSpawner(
     context: Parameters<PreparedInvocationSpawner>[2] | undefined,
     bound: PrepareBound,
   ): Promise<CliExecutionResult> => {
+    // An owned run refuses a mount it does not own before any preparation helper can touch it.
+    if (resources) {
+      assertMounts([...authMounts, ...(repoMount ? [repoMount] : [])], {
+        ownedVolumes: new Set(resources.owned.volumes),
+        bindRoots: resources.owned.bindRoots,
+      });
+    }
     // The actual image can have changed while queued. Recheck at the last spawn seam,
     // then use its immutable ID for this launch, never the mutable tag just inspected.
     const checked = await bound(() =>

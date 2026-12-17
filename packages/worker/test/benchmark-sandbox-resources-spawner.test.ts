@@ -4,7 +4,35 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const stubs = vi.hoisted(() => ({
   runInSandbox: vi.fn(),
   watchSupersededRun: vi.fn(),
+  protectGemini: vi.fn(),
+  protectClaude: vi.fn(),
 }));
+vi.mock('../src/queues/cli-exec/gemini-project-settings.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../src/queues/cli-exec/gemini-project-settings.js')>();
+  return {
+    ...actual,
+    protectGeminiProjectSettings: (
+      ...args: Parameters<typeof actual.protectGeminiProjectSettings>
+    ) => {
+      stubs.protectGemini();
+      return actual.protectGeminiProjectSettings(...args);
+    },
+  };
+});
+vi.mock('../src/queues/cli-exec/claude-project-settings.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../src/queues/cli-exec/claude-project-settings.js')>();
+  return {
+    ...actual,
+    protectClaudeProjectSettings: (
+      ...args: Parameters<typeof actual.protectClaudeProjectSettings>
+    ) => {
+      stubs.protectClaude();
+      return actual.protectClaudeProjectSettings(...args);
+    },
+  };
+});
 vi.mock('../src/sandbox/sandbox-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/sandbox/sandbox-runner.js')>()),
   runInSandbox: stubs.runInSandbox,
@@ -70,6 +98,8 @@ beforeEach(() => {
   stubs.runInSandbox.mockReset();
   stubs.runInSandbox.mockResolvedValue(ran);
   stubs.watchSupersededRun.mockReset();
+  stubs.protectGemini.mockReset();
+  stubs.protectClaude.mockReset();
 });
 
 describe('createSandboxSpawner owned resources', () => {
@@ -126,5 +156,33 @@ describe('createSandboxSpawner owned resources', () => {
     expect(input).toHaveProperty('createFence');
     expect(input).toHaveProperty('beforeRun');
     expect(stubs.watchSupersededRun).toHaveBeenCalledWith('run-1');
+  });
+
+  it('refuses an unowned auth mount before any preparation helper runs', async () => {
+    const authMount = {
+      source: `${install}x_${randomBytes(4).toString('hex')}`,
+      target: '/home/node/.gemini',
+    };
+    const spawner = createSandboxSpawner(
+      base[0],
+      base[1],
+      base[2],
+      base[3],
+      base[4],
+      base[5],
+      base[6],
+      [authMount],
+      base[8],
+      base[9],
+      base[10],
+      base[11],
+      undefined,
+      true,
+      resources,
+    );
+    await expect(spawner(spec)).rejects.toMatchObject({ code: 'volume_unowned' });
+    expect(stubs.protectGemini).not.toHaveBeenCalled();
+    expect(stubs.protectClaude).not.toHaveBeenCalled();
+    expect(stubs.runInSandbox).not.toHaveBeenCalled();
   });
 });
