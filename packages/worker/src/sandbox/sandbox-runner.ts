@@ -1,8 +1,15 @@
-import type { ExecutionControl } from '../cli-executor/execution-control.js';
+import type {
+  ExecutionControl,
+  ExecutionLifecycleEvent,
+} from '../cli-executor/execution-control.js';
 import { createPlanChatSnapshot, type PlanChatSnapshot } from '../plan/chat-snapshot.js';
 import { PLAN_CHAT_SNAPSHOT_PATH } from '../plan/chat-snapshot-contract.js';
 import { wrapperWorkerRoot } from './wrapper-paths.js';
-import { assertOwnedSandboxResources, type OwnedSandboxResources } from './owned-resources.js';
+import {
+  assertOwnedSandboxResources,
+  runOwnedHook,
+  type OwnedSandboxResources,
+} from './owned-resources.js';
 import { ResourceRefusal, assertMounts } from '../benchmark/resource-guards.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { randomUUID } from 'node:crypto';
@@ -436,6 +443,7 @@ export async function runInSandbox(
         capturedLog: null,
       };
     }
+    const ownedName = resources ? await resources.containers.reserve('cli') : undefined;
     const result = await runner.run({
       image,
       cmd: spec.prelude
@@ -469,9 +477,26 @@ export async function runInSandbox(
         : {}),
       timeoutMs: spec.timeoutMs,
       ...(spec.onOutputBytes ? { onOutputBytes: spec.onOutputBytes } : {}),
-      ...(spec.onLifecycle ? { onLifecycle: spec.onLifecycle } : {}),
+      ...(resources
+        ? {
+            onLifecycle: (event: ExecutionLifecycleEvent) => {
+              if (event.type === 'created') {
+                void runOwnedHook(() => resources.containers.created(event.name, event.id));
+              }
+              spec.onLifecycle?.(event);
+            },
+          }
+        : spec.onLifecycle
+          ? { onLifecycle: spec.onLifecycle }
+          : {}),
       ...(spec.deadline ? { deadline: spec.deadline } : {}),
-      ...(spec.supervision ? { supervision: spec.supervision } : {}),
+      ...(spec.supervision
+        ? {
+            supervision: ownedName
+              ? { ...spec.supervision, containerName: ownedName }
+              : spec.supervision,
+          }
+        : {}),
       onStdoutChunk: spec.onStdoutChunk,
       onStderrChunk: spec.onStderrChunk,
       signal: spec.signal,
@@ -481,6 +506,9 @@ export async function runInSandbox(
       onStdinWritable: spec.onStdinWritable,
       guardCreate: spec.createFence,
     });
+    if (resources && result.cleanup) {
+      await runOwnedHook(() => resources.containers.cleaned(result.cleanup!));
+    }
     // Read the captured log back out of the volume (best-effort, tail-capped). Done
     // before the `finally` removes the dir. A missing file (CLI wrote nothing) or a
     // read error yields null — never throws.

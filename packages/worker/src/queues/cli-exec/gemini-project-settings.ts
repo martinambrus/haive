@@ -6,7 +6,7 @@ import { isPathContainmentError } from '@haive/shared/fs-safe';
 import { safeErrorDetails } from '@haive/shared/logger';
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
 import { defaultDockerRunner } from '../../sandbox/docker-runner.js';
-import type { DockerVolumeMount } from '../../sandbox/docker-runner.js';
+import type { DockerRunner, DockerVolumeMount } from '../../sandbox/docker-runner.js';
 import type { SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
 import { SANDBOX_CORE_IMAGE } from '../../sandbox/image-composer.js';
 import { imageRunsRtkHook } from '../../sandbox/task-auth-volume.js';
@@ -49,6 +49,7 @@ export async function protectGeminiProjectSettings(
   authMounts: DockerVolumeMount[],
   invocationId: string | null = null,
   consent: { finalEnv?: Record<string, string>; snapshot?: boolean } = {},
+  runner?: DockerRunner,
 ): Promise<{
   env: Record<string, string>;
   files: SandboxExtraFile[];
@@ -89,7 +90,7 @@ export async function protectGeminiProjectSettings(
       finalEnv: consent.finalEnv ?? spec.env,
       invocationId,
       imageEnv: async () => {
-        const inspected = await defaultDockerRunner.inspect(executionImage);
+        const inspected = await (runner ?? defaultDockerRunner).inspect(executionImage);
         if (
           !inspected.exists ||
           !inspected.imageId ||
@@ -104,13 +105,19 @@ export async function protectGeminiProjectSettings(
     let content: string;
     try {
       const rtk =
-        probe.rtkEnabled && (await imageRunsRtkHook(pinnedImage ?? executionImage, 'gemini'));
-      content = await prepareGeminiSettings(
+        probe.rtkEnabled &&
+        (await (runner
+          ? imageRunsRtkHook(pinnedImage ?? executionImage, 'gemini', runner)
+          : imageRunsRtkHook(pinnedImage ?? executionImage, 'gemini')));
+      const args = [
         pinnedImage ?? executionImage,
         spec.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH,
         authMounts,
         rtk,
-      );
+      ] as const;
+      content = await (runner
+        ? prepareGeminiSettings(...args, runner)
+        : prepareGeminiSettings(...args));
     } catch (cause) {
       throw new GeminiSettingsPreparationError(cause);
     }

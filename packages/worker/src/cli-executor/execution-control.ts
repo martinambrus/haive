@@ -8,6 +8,8 @@ export interface MonotonicDeadline {
 export interface ExecutionSupervision {
   /** Explicit nondefault namespace for every container created by this invocation. */
   installId: string;
+  /** The exact name the owner reserved for the one container this supervision creates; absent, the supervisor mints one. */
+  containerName?: string;
   maxRawBytes?: number;
   cleanupTimeoutMs?: number;
   killGraceMs?: number;

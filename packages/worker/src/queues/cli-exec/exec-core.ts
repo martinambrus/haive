@@ -44,6 +44,7 @@ import {
 import { resolveMcpSurface } from '../../sandbox/mcp-surface.js';
 import { resolveAppReach, type AppReach } from './app-reach.js';
 import { SANDBOX_WORKDIR, type SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
+import { ownedHelperRunner } from '../../sandbox/owned-helper-runner.js';
 import type { OwnedSandboxResources } from '../../sandbox/owned-resources.js';
 import { loopbackForwardSetup } from '../../sandbox/loopback-forward.js';
 import { cliAdapterRegistry } from '../../cli-adapters/registry.js';
@@ -887,6 +888,14 @@ export function createSandboxSpawner(
         bindRoots: resources.owned.bindRoots,
       });
     }
+    // An unsupervised owned run refuses at the helper itself, after the mount check above.
+    const helper = resources
+      ? ownedHelperRunner(resources, {
+          supervision: opts.supervision,
+          deadline: opts.deadline,
+          signal: opts.signal,
+        })
+      : undefined;
     // The actual image can have changed while queued. Recheck at the last spawn seam,
     // then use its immutable ID for this launch, never the mutable tag just inspected.
     const checked = await bound(() =>
@@ -894,7 +903,7 @@ export function createSandboxSpawner(
         spec,
         context ? context.image : sandboxImage,
         invocationId,
-        undefined,
+        helper,
         wrapperContent,
       ),
     );
@@ -970,6 +979,7 @@ export function createSandboxSpawner(
           invocationId,
           snapshot: Boolean(spec.planSnapshot),
         },
+        ...(helper ? [helper] : []),
       ),
     );
     const geminiPolicy = await bound(() =>
@@ -990,6 +1000,7 @@ export function createSandboxSpawner(
           }),
           snapshot: Boolean(spec.planSnapshot),
         },
+        ...(helper ? [helper] : []),
       ),
     );
     if (geminiPolicy.image) runnerOptions.image = geminiPolicy.image;

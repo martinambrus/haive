@@ -22,6 +22,7 @@ const CONTAINER_STATES = new Set([
   'dead',
 ]);
 const FULL_ID = /^[a-f0-9]{64}$/;
+const OWNED_NAME = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 
 export const OWNED_CREATE_TIMEOUT_MS = 30_000;
 export const OWNED_CONNECT_TIMEOUT_MS = 15_000;
@@ -58,7 +59,14 @@ export async function runOwnedContainer(
   const installFlag = `${INSTALL_LABEL}=${owner}`;
   const labelIndex = flags.lastIndexOf(installFlag);
   if (labelIndex !== flags.indexOf(installFlag)) flags.splice(labelIndex - 1, 2);
-  const name = `${dashPrefix({ HAIVE_INSTALL_ID: owner })}${CONTAINER_FAMILY.cli}-${randomUUID()}`;
+  const prefix = dashPrefix({ HAIVE_INSTALL_ID: owner });
+  const supplied = supervision.containerName;
+  if (
+    supplied !== undefined &&
+    (!supplied.startsWith(prefix) || supplied === prefix || !OWNED_NAME.test(supplied))
+  )
+    throw new Error("Owned invocation container name is not the owner install's");
+  const name = supplied ?? `${prefix}${CONTAINER_FAMILY.cli}-${randomUUID()}`;
   let id: string | undefined;
   let createIssued = false;
   let fenceGone = false;
