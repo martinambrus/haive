@@ -10,7 +10,17 @@ import { isListableName } from './steps/workflow/_impl-changes.js';
 const log = logger.child({ module: 'attachments-context' });
 
 /** Files the prompt names one by one before it collapses to folder counts. */
-const ATTACHMENT_PROMPT_FILE_LIMIT = 40;
+export const ATTACHMENT_NOTICE_FILE_LIMIT = 40;
+/** Top-level folder lines the collapsed list shows before the rest are counted as unnamed. */
+export const ATTACHMENT_NOTICE_FOLDER_LIMIT = 40;
+/** Characters of one description the prompt prints; the full text stays in `_ATTACHMENTS.md`. */
+export const ATTACHMENT_NOTICE_DESCRIPTION_LIMIT = 200;
+
+export interface AttachmentPromptLimits {
+  fileLimit?: number;
+  folderLimit?: number;
+  descriptionLimit?: number;
+}
 /** Incomplete archives the prompt names before it counts the rest. */
 const INCOMPLETE_ARCHIVE_LIMIT = 10;
 
@@ -33,6 +43,7 @@ export async function augmentPromptWithAttachments(
   db: Database,
   taskId: string,
   prompt: string,
+  limits: AttachmentPromptLimits = {},
 ): Promise<string> {
   let rows: AttachmentRow[];
   try {
@@ -50,15 +61,20 @@ export async function augmentPromptWithAttachments(
   if (rows.length === 0) return prompt;
 
   const dir = `${SANDBOX_WORKDIR}/.haive/task-uploads/${taskId}`;
-  const { lines, named, unnamedTopLevel } = describeAttachments(rows);
+  const { lines, named, unnamedTopLevel, unnamedInFolders, shortened, descriptionLimit } =
+    describeAttachments(rows, limits);
   // The count of top-level files the list could not name goes in the sentence, never on a bullet
   // line of its own: `  - and 12 more` is also what a file named `and 12 more` renders as.
+  const unnamedParts = [
+    ...(unnamedTopLevel > 0 ? [`${unnamedTopLevel} top-level files it does not name`] : []),
+    ...(unnamedInFolders > 0 ? [`${unnamedInFolders} files in folders it does not list`] : []),
+  ].join(' and ');
   const rest =
-    unnamedTopLevel === 0
+    unnamedParts === ''
       ? 'inside the folders listed.'
-      : named + unnamedTopLevel === rows.length
-        ? `${unnamedTopLevel} top-level files it does not name.`
-        : `inside the folders listed, except ${unnamedTopLevel} top-level files it does not name.`;
+      : named + unnamedTopLevel + unnamedInFolders === rows.length
+        ? `${unnamedParts}.`
+        : `inside the folders listed, except ${unnamedParts}.`;
   const notice = [
     '[User-attached files]',
     `The user attached ${rows.length} reference file(s) for this task, available read-only at:`,
@@ -71,6 +87,11 @@ export async function augmentPromptWithAttachments(
         ]
       : []),
     ...describeIncompleteArchives(rows),
+    ...(shortened
+      ? [
+          `Descriptions longer than ${descriptionLimit} characters are shortened here; ${dir}/_ATTACHMENTS.md has them in full.`,
+        ]
+      : []),
     `See ${dir}/_ATTACHMENTS.md for descriptions. Read any that are relevant before proceeding.`,
     '',
     '',
@@ -117,16 +138,46 @@ function describeIncompleteArchives(rows: readonly AttachmentRow[]): string[] {
  * Under the limit the output is byte-identical to what it always was, which is
  * what keeps the common case (a handful of files) unchanged.
  */
-function describeAttachments(rows: readonly AttachmentRow[]): {
+function describeAttachments(
+  rows: readonly AttachmentRow[],
+  {
+    fileLimit = ATTACHMENT_NOTICE_FILE_LIMIT,
+    folderLimit = ATTACHMENT_NOTICE_FOLDER_LIMIT,
+    descriptionLimit = ATTACHMENT_NOTICE_DESCRIPTION_LIMIT,
+  }: AttachmentPromptLimits,
+): {
   lines: string[];
   named: number;
   /** Top-level files past the limit, which no line names or counts. */
   unnamedTopLevel: number;
+  /** Files in folders past the folder limit, which no line names or counts. */
+  unnamedInFolders: number;
+  /** A shown description was cut to `descriptionLimit`. */
+  shortened: boolean;
+  descriptionLimit: number;
 } {
-  const line = (r: AttachmentRow): string =>
-    `  - ${r.filename}${r.description ? ` — ${r.description}` : ''}`;
-  if (rows.length <= ATTACHMENT_PROMPT_FILE_LIMIT) {
-    return { lines: rows.map(line), named: rows.length, unnamedTopLevel: 0 };
+  let shortened = false;
+  const line = (r: AttachmentRow): string => {
+    let description = r.description;
+    if (description) {
+      const points = Array.from(description);
+      if (points.length > descriptionLimit) {
+        description = `${points.slice(0, descriptionLimit).join('')}…`;
+        shortened = true;
+      }
+    }
+    return `  - ${r.filename}${description ? ` — ${description}` : ''}`;
+  };
+  if (rows.length <= fileLimit) {
+    const lines = rows.map(line);
+    return {
+      lines,
+      named: rows.length,
+      unnamedTopLevel: 0,
+      unnamedInFolders: 0,
+      shortened,
+      descriptionLimit,
+    };
   }
 
   const loose: typeof rows = rows.filter((r) => splitAttachmentPath(r.filename).dir === '');
@@ -138,15 +189,20 @@ function describeAttachments(rows: readonly AttachmentRow[]): {
     folders.set(top, (folders.get(top) ?? 0) + 1);
   }
 
-  const shownLoose = loose.slice(0, ATTACHMENT_PROMPT_FILE_LIMIT);
+  const shownLoose = loose.slice(0, fileLimit);
+  const sortedFolders = [...folders.entries()].sort(([a], [b]) => a.localeCompare(b));
+  const lines = [
+    ...shownLoose.map(line),
+    ...sortedFolders
+      .slice(0, folderLimit)
+      .map(([name, count]) => `  - ${name}/ — ${count} file(s)`),
+  ];
   return {
-    lines: [
-      ...shownLoose.map(line),
-      ...[...folders.entries()]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([name, count]) => `  - ${name}/ — ${count} file(s)`),
-    ],
+    lines,
     named: shownLoose.length,
     unnamedTopLevel: loose.length - shownLoose.length,
+    unnamedInFolders: sortedFolders.slice(folderLimit).reduce((n, [, count]) => n + count, 0),
+    shortened,
+    descriptionLimit,
   };
 }
