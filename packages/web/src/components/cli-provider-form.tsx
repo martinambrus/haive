@@ -499,7 +499,7 @@ export function CliProviderForm({
     if (mode !== 'edit' || !provider?.id) return;
     // An optimistic build may still be awaiting disable confirmation or persistence.
     // Do not let the stored, pre-request status clear its Test connection gate.
-    if (buildState.status !== 'building' || buildRequesting) return;
+    if (buildRequesting) return;
     let cancelled = false;
     const tick = async () => {
       try {
@@ -507,17 +507,25 @@ export function CliProviderForm({
           `/cli-providers/${provider.id}`,
         );
         if (cancelled) return;
-        setBuildState({
-          status: fresh.sandboxImageBuildStatus,
-          error: fresh.sandboxImageBuildError,
-          imageTag: fresh.sandboxImageTag,
-          builtAt: fresh.sandboxImageBuiltAt,
-        });
+        setBuildState((prev) =>
+          prev.status === fresh.sandboxImageBuildStatus &&
+          prev.error === fresh.sandboxImageBuildError &&
+          prev.imageTag === fresh.sandboxImageTag &&
+          prev.builtAt === fresh.sandboxImageBuiltAt
+            ? prev
+            : {
+                status: fresh.sandboxImageBuildStatus,
+                error: fresh.sandboxImageBuildError,
+                imageTag: fresh.sandboxImageTag,
+                builtAt: fresh.sandboxImageBuiltAt,
+              },
+        );
       } catch {
         // Keep polling even if a single request fails.
       }
     };
-    const interval = setInterval(tick, 2500);
+    // A build another starter began (a login, a Test) shows up on the slow tick while idle.
+    const interval = setInterval(tick, buildState.status === 'building' ? 2500 : 15_000);
     return () => {
       cancelled = true;
       clearInterval(interval);

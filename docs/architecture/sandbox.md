@@ -609,9 +609,18 @@ hold no provider row show the list's wording instead of the worker's text; a ref
 still shows its message. While a login dialog is open the list re-reads on the build interval for as
 long as it stays open, and once more when it closes, so the build a login starts shows.
 
-The api's login startup limit (`PRE_CONTAINER_TIMEOUT_MS`, 2 minutes) still bounds the wait: a longer
-inline build ends the attempt with "Login took too long to start", the build goes on in the worker,
-and a retry is refused as `building` until it ends. The job checks the attempt's lease
+The api's login startup limit (`PRE_CONTAINER_TIMEOUT_MS`, 2 minutes) is held back while the row's
+build runs (`startStartupGuard` in `cli-login-banner.ts`). The api reads the row's
+`sandbox_image_build_status` every 5 seconds and again when the limit falls due; while it is
+`building` the limit moves to the login's start plus 2 minutes plus `IMAGE_BUILD_LIMIT_MS` (20
+minutes, a copy of the worker's build limit, since the api cannot import the worker), never further.
+The dialog shows one line from the `status` frame ("The sandbox image is building...") and drops it
+on `status-cleared`. When the row leaves `building` a fresh 2-minute window starts for the
+container, and a failed build ends with the job's `sandbox_image_failed` refusal; a status read that
+fails leaves the normal limit. Past the cap the attempt ends with "Login took too long to start",
+the build goes on in the worker, and a retry is refused as `building` until it ends. The edit page
+re-reads the row every 15 seconds while it is not building (every 2.5 while it is), so a build a
+login or another starter began shows there and holds its Test card. The job checks the attempt's lease
 (`loginLeaseHeld`, the key the login container reaper reads) before the image call and again after
 it. A login whose api session has ended starts no build, a redelivery after a worker crash included,
 and one that outlived its session finishes the build and stops before it touches the auth volume or

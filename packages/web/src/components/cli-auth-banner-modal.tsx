@@ -108,6 +108,8 @@ export function CliAuthBannerModal({
     service: number;
     ahead: number;
   } | null>(null);
+  /** One line from the api while the provider's sandbox image builds ahead of the login. */
+  const [statusLine, setStatusLine] = useState<string | null>(null);
   const [authUrl, setAuthUrl] = useState<string | null>(null);
   const [deviceCode, setDeviceCode] = useState<string | null>(null);
   const [token, setToken] = useState('');
@@ -135,6 +137,7 @@ export function CliAuthBannerModal({
     setError(null);
     setSavedResult(null);
     setQueueWait(null);
+    setStatusLine(null);
     setVerifyOnly(false);
     setVerifying(false);
     setTokenPasteFlow(null);
@@ -206,6 +209,12 @@ export function CliAuthBannerModal({
         case 'queue-cleared':
           setQueueWait(null);
           break;
+        case 'status':
+          if (typeof msg.message === 'string') setStatusLine(msg.message);
+          break;
+        case 'status-cleared':
+          setStatusLine(null);
+          break;
         case 'auth-success':
           changePhase('success');
           break;
@@ -219,6 +228,7 @@ export function CliAuthBannerModal({
           break;
         }
         case 'error':
+          setStatusLine(null);
           changePhase('error');
           setError(
             loginRefusalReason(msg.code) ??
@@ -258,6 +268,7 @@ export function CliAuthBannerModal({
       if (refusal) {
         refusalCode = event.code;
         setQueueWait(null);
+        setStatusLine(null);
         setError(refusal);
         changePhase('error');
         return;
@@ -269,6 +280,7 @@ export function CliAuthBannerModal({
       }
       if (phaseRef.current === 'saved' || phaseRef.current === 'error') return;
       setQueueWait(null);
+      setStatusLine(null);
       setError('Connection closed. Retry the login.');
       changePhase('error');
     };
@@ -545,6 +557,13 @@ export function CliAuthBannerModal({
                   : ''}{' '}
               Cancel below if you would rather not wait.
             </span>
+          </BannerRow>
+        )}
+
+        {statusLine !== null && (
+          <BannerRow tone="info">
+            <Spinner />
+            <span>{statusLine}</span>
           </BannerRow>
         )}
 
