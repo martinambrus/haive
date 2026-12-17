@@ -15,6 +15,9 @@ export interface ExecutionSupervision {
 
 export type ExecutionLifecycleEvent =
   | { type: 'creating' }
+  | { type: 'deadline' }
+  | { type: 'cancel' }
+  | { type: 'overflow' }
   | { type: 'created'; id: string; name: string; installId: string }
   | { type: 'stdin-written' }
   | { type: 'stdin-closed' }

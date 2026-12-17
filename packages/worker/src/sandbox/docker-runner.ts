@@ -301,6 +301,13 @@ export async function spawnAndCollect(
       } else child.kill(signal);
     };
     const stop = () => {
+      if (opts.supervision && child.stdin?.writable) {
+        try {
+          child.stdin.end();
+        } catch {
+          /* input already closed */
+        }
+      }
       kill('SIGTERM');
       if (!opts.supervision || escalation) return;
       const grace = opts.supervision.killGraceMs ?? 1000;
@@ -312,6 +319,7 @@ export async function spawnAndCollect(
     const timer = setTimeout(
       () => {
         timedOut = true;
+        opts.onLifecycle?.({ type: 'deadline' });
         if (opts.supervision) stop();
         else child.kill('SIGKILL');
       },
@@ -325,6 +333,7 @@ export async function spawnAndCollect(
     );
 
     const abortHandler = (): void => {
+      opts.onLifecycle?.({ type: 'cancel' });
       stop();
     };
     if (opts.signal) {
@@ -363,6 +372,7 @@ export async function spawnAndCollect(
       if (opts.maxOutputBytes !== undefined && outputBytes > opts.maxOutputBytes) {
         outputLimited = true;
         errorMessage = 'Docker output exceeded capture limit';
+        opts.onLifecycle?.({ type: 'overflow' });
         child.kill('SIGKILL');
         return false;
       }

@@ -7,7 +7,10 @@ import {
   installId,
 } from '@haive/shared';
 import type { DockerRunOpts, DockerRunResult, spawnAndCollect } from './docker-runner.js';
-import type { OwnedCleanupEvidence } from '../cli-executor/execution-control.js';
+import type {
+  ExecutionLifecycleEvent,
+  OwnedCleanupEvidence,
+} from '../cli-executor/execution-control.js';
 
 const CONTAINER_STATES = new Set([
   'created',
@@ -43,10 +46,21 @@ export async function runOwnedContainer(
   const name = `${dashPrefix({ HAIVE_INSTALL_ID: owner })}${CONTAINER_FAMILY.cli}-${randomUUID()}`;
   let id: string | undefined;
   let createIssued = false;
-  const deadline = opts.deadline ?? {
-    atMs: performance.now() + (opts.timeoutMs ?? 120_000),
-    now: () => performance.now(),
+  const setupLifecycle = (event: ExecutionLifecycleEvent) => {
+    if (event.type === 'deadline' || event.type === 'cancel' || event.type === 'overflow')
+      opts.onLifecycle?.(event);
   };
+  const enclosing = opts.deadline;
+  const now = () => (enclosing ? enclosing.now() : performance.now());
+  const localBound =
+    opts.timeoutMs === undefined
+      ? enclosing
+        ? Infinity
+        : now() + 120_000
+      : now() + opts.timeoutMs;
+  const deadline = { atMs: Math.min(enclosing?.atMs ?? Infinity, localBound), now };
+  if (!Number.isFinite(deadline.atMs) || !Number.isFinite(now()))
+    throw new Error('Invalid owned invocation deadline');
   const stopped = () => opts.signal?.aborted || deadline.now() >= deadline.atMs;
   const empty = (): DockerRunResult => ({
     exitCode: null,
@@ -168,6 +182,7 @@ export async function runOwnedContainer(
           timeoutMs: Math.min(30_000, Math.max(0, deadline.atMs - deadline.now())),
           deadline,
           supervision,
+          onLifecycle: setupLifecycle,
           env: Object.fromEntries(
             (opts.privateEnvNames ?? []).map((key) => [key, opts.env?.[key] ?? '']),
           ),
@@ -197,6 +212,7 @@ export async function runOwnedContainer(
         deadline,
         supervision,
         signal: opts.signal,
+        onLifecycle: setupLifecycle,
       });
       if (
         connected.exitCode !== 0 ||

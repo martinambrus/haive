@@ -47,10 +47,16 @@ export async function superviseInvocation(
   const cleanupMs = input.supervision?.cleanupTimeoutMs ?? 15_000;
   if (!Number.isSafeInteger(cleanupMs) || cleanupMs <= 0 || cleanupMs > 2_147_483_647)
     throw new Error('Invalid invocation cleanup bound');
-  const deadline = input.limits.deadline ?? {
-    atMs: performance.now() + (input.limits.timeoutMs ?? 120_000),
-    now: () => performance.now(),
-  };
+  const enclosing = input.limits.deadline;
+  const now = () => (enclosing ? enclosing.now() : performance.now());
+  const started = now();
+  const localBound =
+    input.limits.timeoutMs === undefined
+      ? enclosing
+        ? Infinity
+        : started + 120_000
+      : started + input.limits.timeoutMs;
+  const deadline = { atMs: Math.min(enclosing?.atMs ?? Infinity, localBound), now };
   if (!Number.isFinite(deadline.atMs) || !Number.isFinite(deadline.now())) {
     throw new Error('Invalid monotonic invocation deadline');
   }
@@ -102,6 +108,15 @@ export async function superviseInvocation(
   const onLifecycle = (event: ExecutionLifecycleEvent) => {
     if (!collecting) return;
     switch (event.type) {
+      case 'deadline':
+        latch('deadline');
+        break;
+      case 'cancel':
+        latch('cancel');
+        break;
+      case 'overflow':
+        stop('overflow');
+        break;
       case 'creating':
         phase = 'creating';
         break;
@@ -164,7 +179,8 @@ export async function superviseInvocation(
         context,
       );
       if (output.clientClosed === false) evidence.raw.complete = false;
-      else latch(output.timedOut ? 'deadline' : 'exit');
+      if (output.timedOut) latch('deadline');
+      else if (output.clientClosed !== false) latch('exit');
       if (output.cleanup) {
         evidence.cleanup = output.cleanup;
         evidence.cleanupChecks.push(output.cleanup);

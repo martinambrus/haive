@@ -370,8 +370,9 @@ existing display head/tail limits; omitted values retain production defaults.
 Evidence records the first observed termination cause (`exit`, `deadline`, `cancel`, `overflow`),
 its before/during/after-create phase, successful stdin-write/finish hooks and app-server turn-send and
 acceptance hooks. These are local send/transport observations, not proof the provider consumed
-nothing or finished billing. Error sentences never select these fields. Model observations retain
-all distinct identities in first-observed order, including child turns and earlier served models;
+nothing or finished billing. Timeout, cancel and output-limit hooks latch before client close; unverified client death does
+not erase a known timeout. Error sentences never select these fields. Model observations retain
+all distinct identities in first-observed order, including child turns, unacknowledged/other-turn reroutes and earlier served models;
 requested, served and billed stream channels stay distinct. Gemini keys are `used`, Antigravity's
 retained diagnostic labels are `label`, and absent identity remains absent. Neither a billed key
 nor a selected human label proves a served-model binding. The legacy last-model column is unchanged.
@@ -382,7 +383,8 @@ uses the separate steering seam. An app-server without external steering closes 
 completion. `limits.deadline = {atMs, now}` supplies one absolute monotonic deadline covering
 preparation, handshake and execution. Otherwise supervision derives one from the supplied timeout
 (or the Docker runner's existing two-minute default). Every phase/transport reuses that deadline;
-a fallback can never increase its remainder. `fallbackPolicy:'forbid'` launches no fallback and
+the earlier of a supplied timeout and enclosing deadline wins, and a fallback can never
+increase its remainder. `fallbackPolicy:'forbid'` launches no fallback and
 never reaches the production 60-second floor. Production without these options retains its floor.
 Preparation dependencies must honor cancellation and register any acquired resources before use;
 late completion of a cancelled validation cannot resume the kernel or send a prompt.

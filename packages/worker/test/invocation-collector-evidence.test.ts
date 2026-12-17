@@ -201,6 +201,10 @@ it.each(['success', 'exit-0 error', 'partial usage'] as const)(
                 if (request.method === 'thread/start')
                   emit({ id: request.id, result: { thread: { id: 't' }, model: 'requested' } });
                 if (request.method === 'turn/start') {
+                  emit({
+                    method: 'model/rerouted',
+                    params: { turnId: 'unacknowledged-turn', toModel: 'other-session' },
+                  });
                   emit({ id: request.id, result: { turn: { id: 'turn' } } });
                   emit({ method: 'model/rerouted', params: { turnId: 'turn', toModel: 'old' } });
                   emit({ method: 'model/rerouted', params: { turnId: 'turn', toModel: 'new' } });
@@ -259,6 +263,7 @@ it.each(['success', 'exit-0 error', 'partial usage'] as const)(
     expect(out.evidence?.send).toMatchObject({ turnSent: true, turnAccepted: true });
     expect(out.evidence?.models.map((model) => [model.channel, model.model])).toEqual([
       ['requested', 'requested'],
+      ['served', 'other-session'],
       ['served', 'old'],
       ['served', 'new'],
     ]);

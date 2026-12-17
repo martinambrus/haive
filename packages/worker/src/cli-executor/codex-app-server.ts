@@ -487,10 +487,15 @@ export function createCodexAppServerSession(
         return;
       }
       case 'model/rerouted': {
+        if (typeof params.toModel === 'string' && params.toModel.trim())
+          opts.onModel?.({
+            channel: 'served',
+            model: params.toModel.trim(),
+            source: 'codex-app-server',
+          });
         if (!forOurTurn) return;
         if (typeof params.toModel === 'string' && params.toModel.trim()) {
           servedModel = params.toModel.trim();
-          opts.onModel?.({ channel: 'served', model: servedModel, source: 'codex-app-server' });
         }
         return;
       }
