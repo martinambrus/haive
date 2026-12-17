@@ -549,3 +549,95 @@ Keep observations, reservations, artifacts and applied migrations. Fix schema by
 a later numbered roll-forward migration; do not remove or edit 0002. Explicit
 module teardown removes the view, new tables and helper functions with the S1
 schema only when destructive data removal was separately requested.
+
+## S4b T2: authored preflight and selected-ref restoration
+
+This is the first T2 tranche, not an executable capture command. `pnpm bench capture` and
+`--check` remain unimplemented. No production caller enables these helpers, publishes a
+transport, changes a real pack, opens a service or executes a model.
+
+`benchmark/authored-inputs.ts` defines strict `s4b-authoring-v1`. The portable JSON contains
+`packId`, administrative `family`, `repository.initial` and `.review` commit/gitTree pairs,
+an explicit ISO UTC `clock`, `seed`, task mappings, documents, a seed plan and exactly the
+seven unit IDs. It accepts no SQL, detect output, logical UUIDs, prompt override, dispatch
+profile, environment or executable field. A task mapping chooses a manifest `inputs.tasks`
+index and explicit title/description selectors (`{kind:'pointer',value:'/field'}`,
+`{kind:'utf8'}` or a literal title `{kind:'literal',value:'…'}`); descriptions must select
+original bytes, and the loader preserves the original task reference.
+The task indices must be distinct. Family and initial pins must match the input manifest;
+review pins are claims until the restoration controller verifies them.
+
+`documents` maps destination paths to source paths relative to `authoring.json`. Destinations
+are `.haive/spec.md` or flat Markdown files in `.haive-data/knowledge_base/`. Each unit names
+its task (`a`, `b`, `c`), selected document paths in `overlay`, `spec:{stage:'absent'}` or
+`{stage:'approved',path:'.haive/spec.md'}`, `summary`, `feedback` and `form` (only optional
+implementation `instructions`). Absent and approved-empty specs remain distinct. Triage
+refuses spec/summary/feedback/form answers; other non-implementation forms are empty in this
+initial profile. A KB index must link every selected KB document by basename. The plan
+expansion overlay must include the complete Task C description and target title in an indexed
+planning document: a seed-node body alone is not delivery. The seed plan has one root and
+one target, no cycles, unknown parents or children beneath the target. UUIDv5 identities use
+a fixed namespace, pack ID, semantic role and seed, independent of transport hashes and scratch.
+
+The 32 KiB author budget includes the JSON and unique document source bytes. Per-unit limits
+remain three overlay files/8 KiB, 2 KiB form JSON, 1 KiB summary plus feedback and eight plan
+nodes, with injectable bounds. JSON is bounded before recursive validation. Packet/document
+reads use held descriptors and refuse links, hard links, moving files and oversized files.
+Prose lint refuses family names, common trap/private/hidden-test markers and exact protected
+byte bodies/substantial paragraphs, including JSON-escaped excerpts, without parsing or
+returning protected objects. Known repository paths are exempted from the family-name scan.
+These mechanical checks do not prove semantic neutrality or recognize arbitrary criterion IDs;
+the same-family author must still audit content for answer hints and private leakage.
+
+`benchmark/seed-reader.ts` derives independent task/step identities and the managed-repository
+mount from production `invocationRepoSubpath` / `invocationUsesWorktreeGitBoundary`. Triage and
+root plan expansion use the root; implementation and peer use linked-worktree decisions. The
+plan task has type `plan_build`; other tasks use `workflow`. This first reader supports the
+explicit legacy/null-pin, round-zero, checks-off cohort. It compiles four exact projections
+from production helpers: triage task, implementation task repository, repository implementation
+checks, and `loadRoleTaskPin`. Production detect/check code shares `_task-reads.ts`; SQL and
+positional responses are not duplicated in the harness. Named seed fields are mapped by actual
+Drizzle column names. A new expression, missing column, query/parameter/method mismatch, write,
+transaction or unsupported branch refuses. A caught refusal permanently poisons the reader.
+A fresh reader records each phase; optional expected-read names detect missing/extra branches,
+and only used reads enter its exact replay log. Implementation/spec, plan and peer detect/read
+coverage still requires the next tranche; unsupported queries never return empty success rows.
+
+`benchmark/sql-projection.ts` replaces the inherited comma split in frozen replay and portable
+binding validation. It handles nested expressions, quoted commas and dollar strings, refuses
+ambiguous lists, and identifies direct workspace columns by name. Computed workspace columns
+refuse; wire row widths must equal the actual projection width. A SQL function containing a
+comma can no longer shift a workspace binding to the wrong column. Baseline red/green controls
+pin both correct owned-path acceptance and extra-column refusal. Capture image controls also
+pin invalid read-set image identity independently of the environment parser (carry 56).
+
+`benchmark/restore-unit.ts` supplies controller selection through `selectAuthoredUnit` and
+`restoreAuthoredUnit`: six units select initial history, only `peer-review-c` selects review.
+The latter also compares the restored initial files to the base manifest. It restores a
+standalone single-ref bundle into a new invocation-owned scratch directory. It requires the exact advertised ref and commit,
+verifies the Git tree, checks integrity/unreachable objects and fetches one explicit refspec
+without tags, remotes, shared stores or network protocols. Initial restoration requires a
+review commit to prove absent; review restoration requires the initial ancestor. The caller
+must supply these controller-verified identities, not let an author choose a weaker exclusion.
+Git receives held metadata/bundle descriptors through the existing `runGitTool` / `runTool`
+seam, with fixed configuration isolation and no lazy fetch. Its new optional `extraFds` and
+file-transport opt-in are for local bundle restoration; existing readers keep file transport
+disabled. Under root, only the private Git metadata directory is delegated to uid 65534 during Git
+operations; its held directory is returned to the scratch owner before host readers use it.
+
+Restoration reads regular blobs directly, then writes files and overlays through fs-safe.
+It never checks out through filters or runs repository code. Modes, collision rules and the
+40-file/128 KiB source budget apply to the selected and assembled trees; review additions and
+deletions are independent of the base manifest. The returned repository anchor holds a directory
+descriptor until `close()`. The sibling invocation lock is released by inode identity. Existing
+destinations are refused; failures can leave only owned scratch for the caller to remove.
+Neither restoration nor its lock is the still-pending atomic publication mechanism.
+
+Remaining T2 work: complete production detect/config and seed projections; bind approved host
+workspace fields; export production lexical chunks; inspect both runtime image roles and verify
+probe evidence; attest the running producer/Node/platform; route all units through
+`captureBenchmarkUnit` and baseline self-replay; narrow the low-level writer; add CLI/private
+parents, owned atomic staging, idempotency and stale-producer `--check`. Keep real authored pack
+content, store/experiment writes, retrieval serving and model execution outside this tranche.
+Rollback removes these unused harness helpers and their tests, then restores the three
+production query call sites if desired; no migration, persisted state or pack change needs undo.

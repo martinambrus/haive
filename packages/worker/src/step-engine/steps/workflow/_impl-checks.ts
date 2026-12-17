@@ -4,6 +4,8 @@ import { TaskCancelledError, type StepContext } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { fencedAgentBlock } from '../_untrusted-repo.js';
 import { hasDdevConfig, loadDeclaredVerifyCommands, resolveDdevWorkspace } from './_task-meta.js';
+import { readImplementationTask, readImplementationRepository } from './_task-reads.js';
+export { readImplementationTask, readImplementationRepository } from './_task-reads.js';
 
 export interface ImplChecks {
   included: boolean;
@@ -19,15 +21,9 @@ export async function implementationChecks(
 ): Promise<ImplChecks & { lines: string[] }> {
   const excluded = { included: false, slots: 0, lines: [] };
   try {
-    const task = await ctx.db.query.tasks.findFirst({
-      where: eq(schema.tasks.id, ctx.taskId),
-      columns: { repositoryId: true },
-    });
+    const task = await readImplementationTask(ctx.db, ctx.taskId);
     if (!task?.repositoryId) return excluded;
-    const repo = await ctx.db.query.repositories.findFirst({
-      where: eq(schema.repositories.id, task.repositoryId),
-      columns: { checksInImplementation: true },
-    });
+    const repo = await readImplementationRepository(ctx.db, task.repositoryId);
     if (repo?.checksInImplementation !== true) return excluded;
 
     const previous = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');

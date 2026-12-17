@@ -12,6 +12,8 @@ import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { TRIAGE_STEP_ID } from '../../../orchestrator/execution-paths.js';
 import { isBugBranch } from './01-worktree-setup.js';
 import { parseJsonLoose } from '../_fenced-json.js';
+import { readTriageTask } from './_task-reads.js';
+export { readTriageTask } from './_task-reads.js';
 
 // 00-triage — the pre-flight difficulty assessment. Runs second, right after the
 // 00-model-health canary and ahead of the env-replicate prelude, so the user picks an
@@ -226,18 +228,7 @@ export const triageStep: StepDefinition<TriageDetect, TriageApply> = {
   },
 
   async detect(ctx: StepContext): Promise<TriageDetect> {
-    const row = await ctx.db.query.tasks.findFirst({
-      where: eq(schema.tasks.id, ctx.taskId),
-      columns: {
-        title: true,
-        description: true,
-        metadata: true,
-        repositoryId: true,
-        derivedRunPlan: true,
-        executionPath: true,
-        broadAudit: true,
-      },
-    });
+    const row = await readTriageTask(ctx.db, ctx.taskId);
     const title = row?.title ?? '';
     const description = row?.description ?? '';
     const meta = (row?.metadata ?? {}) as { category?: string; fromPlanChat?: boolean };

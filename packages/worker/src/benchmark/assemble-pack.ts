@@ -17,6 +17,9 @@ import {
   type CaptureLimits,
 } from './payloads.js';
 
+import { snapshotFromFiles } from './tree-snapshot.js';
+export { snapshotFromFiles } from './tree-snapshot.js';
+
 export interface SelectedTreeContext {
   /** Trusted controller seam: inspect THIS selected offline bundle's commit/tree/files.
    * T2 supplies descriptor-safe Git restoration; no author-provided inventory may implement it. */
@@ -25,27 +28,6 @@ export interface SelectedTreeContext {
     unitId: string,
   ): Promise<TreeSnapshot & { commit: string; gitTree: string }>;
   limits?: CaptureLimits;
-}
-export function snapshotFromFiles(files: TreeSnapshot['files']): TreeSnapshot {
-  const directories = new Set<string>();
-  for (const f of files) {
-    const parts = f.path.split('/');
-    for (let i = 1; i < parts.length; i++) directories.add(parts.slice(0, i).join('/'));
-  }
-  // inspectTree walks each sorted directory before moving to its next sibling. A flat
-  // lexical sort puts a.txt before a/child, reversing that descriptor traversal.
-  const compare = (a: string, b: string) => {
-    const left = a.split('/');
-    const right = b.split('/');
-    for (let i = 0; i < Math.min(left.length, right.length); i++)
-      if (left[i] !== right[i]) return left[i]! < right[i]! ? -1 : 1;
-    return left.length - right.length;
-  };
-  const body = {
-    files: [...files].sort((a, b) => compare(a.path, b.path)),
-    directories: [...directories].sort(compare),
-  };
-  return { ...body, hash: sha256(canonicalJson(body)) };
 }
 /** Keep exactly S1's manifest-referenced objects; superseded capture bytes are not transport. */
 function assemble(manifest: PackManifest, objects: ReadonlyMap<string, Buffer>): Pack {
