@@ -2,6 +2,9 @@ import { STOP_SETTLE_EVENTS } from '@haive/shared';
 import { describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 
+const summaries = vi.fn(async (_db: Database, _deps: unknown, _opts: unknown) => 0);
+vi.mock('../src/queues/step-summary-redrive.js', () => ({ redriveStepSummaries: summaries }));
+
 const reconcile = vi.fn<(db: Database) => Promise<void>>(async () => undefined);
 const reconcileRepos = vi.fn<(db: Database) => Promise<void>>(async () => undefined);
 const expire = vi.fn<(db: Database) => Promise<void>>(async () => undefined);
@@ -26,6 +29,12 @@ function emptyDb(): Database {
 }
 
 describe('StalledTaskSweeper', () => {
+  it('re-drives summaries on the existing sweep cadence and includes them in its count', async () => {
+    const db = emptyDb();
+    summaries.mockResolvedValueOnce(1);
+    expect(await new StalledTaskSweeper({ db, staleMs: 42 }).sweep()).toEqual({ redriven: 1 });
+    expect(summaries).toHaveBeenLastCalledWith(db, undefined, { staleMs: 42 });
+  });
   it('expires evidence before unrelated work can fail and isolates expiry failures', async () => {
     expire.mockClear();
     const broken = new Proxy(emptyDb(), {

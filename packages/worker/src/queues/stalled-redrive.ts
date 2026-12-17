@@ -1,3 +1,4 @@
+import { redriveStepSummaries } from './step-summary-redrive.js';
 import { expireFixTestImages } from '../step-engine/steps/workflow/_fix-test-store.js';
 import {
   and,
@@ -1069,7 +1070,8 @@ export class StalledTaskSweeper {
     } catch (err) {
       log.warn({ err }, 'repair evidence expiry failed');
     }
-    let redriven = await redriveStalledTasks(this.db, defaultDeps, { staleMs: this.staleMs });
+    let redriven = await redriveStepSummaries(this.db, undefined, { staleMs: this.staleMs });
+    redriven += await redriveStalledTasks(this.db, defaultDeps, { staleMs: this.staleMs });
     redriven += await redriveCancelledTasks(this.db, defaultCancelDeps, { staleMs: this.staleMs });
     redriven += await redriveStoppedTasks(this.db, defaultStopDeps, { staleMs: this.staleMs });
     this.startAbandonPass();
