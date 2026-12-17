@@ -16,6 +16,7 @@ function unvalidatedOriginCalls(
   definesOrigin = false,
   definesClone = false,
   definesLocalFetch = false,
+  definesBundleFetch = false,
 ): number[] {
   const file = ts.createSourceFile('source.ts', text, ts.ScriptTarget.Latest, true);
   const bindings = new Map<ts.Node, Map<string, ts.Node[]>>();
@@ -112,6 +113,98 @@ function unvalidatedOriginCalls(
     }
     return false;
   }
+  function insideBundleFetch(node: ts.CallExpression): boolean {
+    if (
+      !definesBundleFetch ||
+      !ts.isIdentifier(node.expression) ||
+      node.expression.text !== 'runHeldGitTool' ||
+      node.arguments.length !== 4 ||
+      node.arguments[3]?.kind !== ts.SyntaxKind.TrueKeyword
+    )
+      return false;
+    let owner: ts.Node | undefined = node.parent;
+    while (owner && !ts.isFunctionLike(owner)) owner = owner.parent;
+    if (!owner || !ts.isFunctionDeclaration(owner) || owner.name?.text !== 'fetchGitBundle')
+      return false;
+    const [gitDir, bundle, ref] = owner.parameters.map((p) => p.name);
+    if (
+      !gitDir ||
+      !bundle ||
+      !ref ||
+      !ts.isIdentifier(gitDir) ||
+      !ts.isIdentifier(bundle) ||
+      !ts.isIdentifier(ref)
+    )
+      return false;
+    const first = owner.body?.statements[0];
+    if (
+      !first ||
+      !ts.isExpressionStatement(first) ||
+      !ts.isCallExpression(first.expression) ||
+      first.expression.expression.getText(file) !== 'assertBundleRef' ||
+      first.expression.arguments[0]?.getText(file) !== ref.text ||
+      node.arguments[0]?.getText(file) !== gitDir.text
+    )
+      return false;
+    const argv = node.arguments[1];
+    const options = node.arguments[2];
+    if (
+      !argv ||
+      !ts.isArrayLiteralExpression(argv) ||
+      !options ||
+      !ts.isObjectLiteralExpression(options)
+    )
+      return false;
+    const prefix = [
+      '-c',
+      'protocol.allow=never',
+      '-c',
+      'protocol.file.allow=always',
+      'fetch',
+      '--no-tags',
+      '--no-recurse-submodules',
+      '--no-write-fetch-head',
+      '--',
+    ];
+    if (
+      argv.elements.length !== prefix.length + 2 ||
+      prefix.some((value, i) => {
+        const part = argv.elements[i];
+        return !part || !ts.isStringLiteralLike(part) || part.text !== value;
+      })
+    )
+      return false;
+    const descriptor = argv.elements[prefix.length];
+    if (
+      !descriptor ||
+      !ts.isCallExpression(descriptor) ||
+      descriptor.expression.getText(file) !== 'childFd' ||
+      descriptor.arguments[0]?.getText(file) !== '4'
+    )
+      return false;
+    const spec = argv.elements[prefix.length + 1];
+    if (
+      !spec ||
+      !ts.isBinaryExpression(spec) ||
+      spec.operatorToken.kind !== ts.SyntaxKind.PlusToken ||
+      spec.right.getText(file) !== ref.text ||
+      !ts.isBinaryExpression(spec.left) ||
+      spec.left.operatorToken.kind !== ts.SyntaxKind.PlusToken ||
+      spec.left.left.getText(file) !== ref.text ||
+      !ts.isStringLiteralLike(spec.left.right) ||
+      spec.left.right.text !== ':'
+    )
+      return false;
+    const fds = options.properties.at(-1);
+    return (
+      !!fds &&
+      ts.isPropertyAssignment(fds) &&
+      fds.name.getText(file) === 'extraFds' &&
+      ts.isArrayLiteralExpression(fds.initializer) &&
+      fds.initializer.elements.length === 1 &&
+      fds.initializer.elements[0]?.getText(file) === bundle.text
+    );
+  }
   function check(node: ts.Node) {
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
@@ -149,7 +242,15 @@ function unvalidatedOriginCalls(
       const transport =
         args.some((arg) => TRANSPORTS.has(arg)) ||
         (args.includes('remote') && args.includes('update'));
-      if (!assembly && !safe && !insideClone(node) && !localFetch && !dockerPull && transport)
+      if (
+        !assembly &&
+        !safe &&
+        !insideClone(node) &&
+        !insideBundleFetch(node) &&
+        !localFetch &&
+        !dockerPull &&
+        transport
+      )
         offenders.push(file.getLineAndCharacterOfPosition(node.getStart()).line + 1);
     }
     ts.forEachChild(node, check);
@@ -159,6 +260,23 @@ function unvalidatedOriginCalls(
 }
 
 describe('origin network operations', () => {
+  it('reserves the descriptor bundle exception for its validated helper and pinned transport', () => {
+    const body = `function fetchGitBundle(gitDir, bundle, ref, options) {
+      assertBundleRef(ref);
+      return runHeldGitTool(gitDir, ['-c', 'protocol.allow=never', '-c', 'protocol.file.allow=always', 'fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--', childFd(4), ref + ':' + ref], { ...options, extraFds: [bundle] }, true);
+    }`;
+    expect(unvalidatedOriginCalls(body, false, false, false, true)).toEqual([]);
+    expect(unvalidatedOriginCalls(body, false, false, false, false)).toHaveLength(1);
+    for (const bad of [
+      body.replace('assertBundleRef(ref);', ''),
+      body.replace('assertBundleRef(ref);', 'assertBundleRef(other);'),
+      body.replace('protocol.allow=never', 'protocol.allow=always'),
+      body.replace('childFd(4)', 'remoteUrl'),
+      body.replace('extraFds: [bundle]', 'extraFds: [other]'),
+      body.replace('}, true)', '}, false)'),
+    ])
+      expect(unvalidatedOriginCalls(bad, false, false, false, true)).toHaveLength(1);
+  });
   it('flags transport calls through aliases, inline argv and assembled argv', () => {
     for (const command of TRANSPORTS) {
       expect(unvalidatedOriginCalls(`run(cwd, ['${command}', 'origin']);`)).toHaveLength(1);
@@ -289,6 +407,7 @@ describe('origin network operations', () => {
           name === 'packages/worker/src/repo/git-push.ts',
           name === 'packages/worker/src/repo/clone.ts',
           name === 'packages/worker/src/repo/refresh.ts',
+          name === 'packages/worker/src/repo/git-tool.ts',
         ))
           offenders.push(`${name}:${line}`);
         if (/\boriginGitRun\(/.test(text)) {
