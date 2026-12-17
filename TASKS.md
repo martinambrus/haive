@@ -1418,15 +1418,21 @@ From the ECC P2.1a reviews (task budget storage, accounting and API; merged as #
 
 ### T851 · docs · AGENTS.md is 27 bytes under its 32 KiB limit
 
-status: open · kind: docs · found: ECC P2.1a review (2026-12-16) · priority: P4
+status: in progress (2026-12-17): T856 (#1477) brought the file to 32,069 bytes (699 bytes of headroom); a second trim for at least 1 KiB is next · kind: docs · found: ECC P2.1a review (2026-12-16) · priority: P4
 
 `AGENTS.md` on main is 32,741 bytes; the file says to stay under 32 KiB because Codex CLI reads no more. A new topic file cannot get an index entry without trimming something else (P2.1a put its docs into `model-pricing.md` instead). Fix: a trim pass that moves detail already covered by a topic file out of the top-level sections, leaving at least 1 KiB of headroom.
 
 ### T852 · Unstarted step-summary invocations are never re-dispatched when their job is gone
 
-status: open · kind: fix · found: Greptile on PR #1462 + ECC P2.1b build (2026-12-16) · priority: P3
+status: in progress (2026-12-17, Codex build, then xhigh review) · kind: fix · found: Greptile on PR #1462 + ECC P2.1b build (2026-12-16) · priority: P3
 
 A step-summary invocation (`task_step_id` null) whose BullMQ job exhausts its attempts before it starts is never re-dispatched: the stalled sweep recovers only step-linked orphans (`packages/worker/src/queues/stalled-redrive.ts` ~:183), and boot repair ends the row as a failed summary, so the "What the agent did" text is lost. Triggers: ordinary summary-job failures (PRE-EXISTING), and since #1462 a budget defer whose `moveToDelayed` fails on both attempts (Redis or job-lock failure). Unended rows also keep scratch (`scratch-workspace.ts` ~:163) until boot repair. Fix direction: a database-driven sweep that re-enqueues unstarted, unended, unsuperseded summary invocations with no live job (idempotent job id), or restores held summaries when a budget hold ends.
+
+### T857 · fix · Dependabot alert 179: semver ReDoS through jsonwebtoken
+
+status: in review, PR #1480 (2026-12-17) · kind: fix · found: Dependabot alert 179 (opened 2026-12-15) · priority: P3
+
+`jsonwebtoken@9.0.3` (api) resolved `semver@7.7.4`, inside the advisory's range (`>=7.0.0 <7.8.6`, ReDoS in range parsing). It was not reachable: jsonwebtoken only calls `semver.satisfies(process.version, '<literal range>')` at load. Fix: root override floor `"semver@^7": "^7.8.6"` (scoped to major 7), lockfile resolves only 7.8.6. Deploy: `pnpm docker rebuild` at idle.
 
 ### T854 · feature · ECC P2.2 triage-derived model defaults (waits for T836)
 
