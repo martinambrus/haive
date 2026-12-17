@@ -1587,9 +1587,11 @@ status: open · kind: design · found: T803 codex-1 (2026-12-13) · priority: P4
 
 ### T808 · design · a host dependency bump is never checked against external modules' own pins
 
-status: open · kind: design · found: #1427 deploy incident 2026-12-13 · priority: P2
+status: open for the CI half only; local guard DONE 2026-12-17 (#1495 `e0a9a2610`, merged; scripts only, live on pull) · kind: design · found: #1427 deploy incident 2026-12-13 · priority: P2
 
 #1427 moved the host to postgres `^4.2.0`; the translator module pinned postgres `4.1.1` exactly (devDependency), so the workspace installed two copies, drizzle-orm resolved twice, the module's tsc build failed, dev-libs exited 2 and api, worker and web never started (about 10 minutes down; restored by translator #33 plus a rebuild). Host CI does not build external modules, and module CI pins its own host ref (`.github/workflows/ci.yml`, `schema.yml`), so neither side saw it. Fix direction: a host CI job that builds the known external modules at their main against the PR head, or a check that a module's pins of host-shared runtime packages (postgres, drizzle-orm, hono, react) admit the host's version; a host dependency PR body lists the modules checked.
+
+Done 2026-12-17 (#1495): `scripts/check-module-pins.mjs` runs first in `dev.sh` `up`, `run`, `libs`, `restart`, `rebuild` and `reset`, before anything is built or recreated. Each external module pin of a host-shared runtime package (postgres, drizzle-orm, hono, react, react-dom, zod, next) must admit every version of it in the tracked root lock; exact, caret, tilde, `*` and `workspace:*` are read, any other form is refused as unsupported; `HAIVE_SKIP_MODULE_PIN_CHECK=1` skips one run. The incident shape is a control. `docs/architecture/modules.md` records it, and that a host PR moving one of these packages names the external modules it was checked against. Open (owner decision): a host CI job that builds the private external modules against the PR head needs a read token for their repositories as an Actions secret.
 
 ### T807 · Held dependency bumps from the 2026-12-13 sweep
 
