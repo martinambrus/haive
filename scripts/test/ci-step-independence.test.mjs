@@ -993,8 +993,12 @@ describe('gated Redis isolation', () => {
   ).env.HAIVE_RAG_LOCK_TEST_REDIS_URL = 'redis://localhost:6379/2';
   const job = {
     ...structuredClone(postgresJob),
-    steps: [...postgresJob.steps, ...smokeChecks],
+    steps: [...structuredClone(postgresJob.steps), ...smokeChecks],
   };
+  // All sixteen databases are taken in this fixture, one of them by an accepted-control URL below.
+  // The runtime test's companion Redis lives in the postgres-gated service, which the per-job
+  // check above still holds to its own databases.
+  for (const step of job.steps) delete step.env?.BENCHMARK_RUNTIME_REDIS_URL;
   for (const [id, actual] of [
     ['smokes', smokeJob],
     ['postgres-gated', postgresJob],

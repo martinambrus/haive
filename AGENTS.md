@@ -359,8 +359,9 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 ### Benchmarks
 
 - [Benchmarks](docs/architecture/benchmarks.md): the benchmarks module, store, pack codec, capture,
-  graders, judge, the request seam the dispatch literals share with preparation.
-  `@haive/module-benchmarks`, `worker/src/benchmark/`, `dispatch-request.ts`, `dispatch-decisions.ts`.
+  graders, judge, observation runtime resources, the request seam the dispatch literals share with
+  preparation. `@haive/module-benchmarks`, `worker/src/benchmark/`, `dispatch-request.ts`,
+  `dispatch-decisions.ts`.
 
 ### Releases
 

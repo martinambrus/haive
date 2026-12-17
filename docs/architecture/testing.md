@@ -125,6 +125,14 @@ it. Two things differ from CI: every row also gets `<variable minus _URL>_PORT` 
 api task-integration admission test accepts a 127.0.0.1 URL only when its port equals that variable, where CI
 relies on `CI=true` and `localhost:5432`), and `CI` is not set.
 
+`packages/worker/test/benchmark-runtime-db.test.ts` (`BENCHMARK_RUNTIME_TEST_URL`, database `benchmark_runtime_test`,
+plus the companion `BENCHMARK_RUNTIME_REDIS_URL`) is the one gated file that also needs Docker. It provisions two
+per-observation databases and roles on that disposable server (`disposableServer: true`, which revokes PUBLIC CONNECT
+on the other databases), migrates both with the core migrate CLI, and starts a real private Redis container
+(`redis:8.4-alpine`, `--pull never`) under a benchmark install id, then removes it by exact id through the journal.
+The companion Redis is only the endpoint the private one must differ from and refuse; the test never writes to it.
+It exceeds the 5 s budget because two real migrations and a container start cannot be faked without voiding the proof.
+
 The CI setup steps are not repeated: run `pnpm install`, build `@haive/shared`, `@haive/database` and
 `@haive/web-kit`, build the modules and, for api and worker rows, run `node scripts/gen-modules.mjs` (see Running
 one package). Docker must be running.

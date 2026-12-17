@@ -387,18 +387,22 @@ the earlier of a supplied timeout and enclosing deadline wins, and a fallback ca
 increase its remainder. `fallbackPolicy:'forbid'` launches no fallback and
 never reaches the production 60-second floor. Production without these options retains its floor.
 Preparation dependencies must honor cancellation and register any acquired resources before use;
-late completion of a cancelled validation cannot resume the kernel or send a prompt. Not yet met by
-the built-in sandbox spawner: its pre-create steps (toolchain recheck, repository mirrors, settings
-protection) take neither the signal nor the deadline, so a stall there delays a supervised run's
-settle. The S3 benchmark runtime binds them before any supervised run is admitted.
+late completion of a cancelled validation cannot resume the kernel or send a prompt. Under
+supervision the built-in sandbox spawner binds its slow pre-create steps (toolchain recheck,
+plan-snapshot owner reads, Claude and Gemini project-settings protection) to the run's signal and
+deadline (`prepare-bound.ts`): a stop or deadline before one settles returns a stopped result
+(`exitCode: null`, nothing created) and the abandoned step's later outcome is discarded. Repository
+mirror resolution is a local fs-safe read and stays unbounded; the prepared-spec callback is
+already waited on by the supervisor. Unsupervised callers run the steps exactly as before.
 
 The shared Docker runner's opt-in branch creates once, records the full ID, and awaits owned
 cleanup. See [Sandbox](sandbox.md#owned-invocation-cleanup). Optional `runtime.cleanup` and stdin
 teardown each get their own bounded, awaited cleanup allowance and cancellation signal. Cleanup
 checks/failures are separate from the model outcome; a later successful check cannot erase an
 earlier failure. These allowances can outlast execution's deadline but cannot admit more model
-input. This adds no observation runtime, quota, auth broker, controller or benchmark CLI. The
-production sandbox's asynchronous wrapper/capture/gateway cleanup remains unchanged.
+input. This adds no observation runtime, quota, auth broker, controller or benchmark CLI (the
+S3 D1 observation resources are in [Benchmarks](benchmarks.md#s3-d1-observation-runtime-resources)).
+The production sandbox's asynchronous wrapper/capture/gateway cleanup remains unchanged.
 
 ## Opt-in transport policy
 
