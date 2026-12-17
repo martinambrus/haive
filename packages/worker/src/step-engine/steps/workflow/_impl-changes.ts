@@ -487,6 +487,13 @@ export async function collectChangeSet(
   };
 }
 
+export function readDagIssueFiles(db: StepContext['db'], taskId: string) {
+  return db
+    .select({ filesModified: schema.taskDagIssues.filesModified })
+    .from(schema.taskDagIssues)
+    .where(eq(schema.taskDagIssues.taskId, taskId));
+}
+
 async function reportedFiles(ctx: StepContext, maxRound?: number): Promise<Set<string>> {
   const files = new Set<string>();
   const implement = await loadPreviousStepOutput(
@@ -500,10 +507,7 @@ async function reportedFiles(ctx: StepContext, maxRound?: number): Promise<Set<s
     for (const f of touched) if (typeof f === 'string') files.add(f);
   }
   if (files.size === 0) {
-    const issues = await ctx.db
-      .select({ filesModified: schema.taskDagIssues.filesModified })
-      .from(schema.taskDagIssues)
-      .where(eq(schema.taskDagIssues.taskId, ctx.taskId));
+    const issues = await readDagIssueFiles(ctx.db, ctx.taskId);
     for (const row of issues) {
       for (const f of (row.filesModified ?? []) as string[]) files.add(f);
     }

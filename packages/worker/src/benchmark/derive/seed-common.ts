@@ -23,9 +23,14 @@ const STEP_ROW_CONSUMED = [
   'iterations',
 ];
 
+/** A uuid-shaped id that is a pure function of `key`. */
+export function deterministicId(key: string): string {
+  const h = createHash('sha256').update(key).digest('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
 function stepRow(taskId: string, stepId: string, output: unknown) {
-  const h = createHash('sha256').update(`${taskId}:${stepId}`).digest('hex');
-  const id = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  const id = deterministicId(`${taskId}:${stepId}`);
   return { id, stepId, status: 'done', round: 0, detectOutput: null, output, iterations: [] };
 }
 
