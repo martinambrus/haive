@@ -215,9 +215,13 @@ export abstract class BaseCliAdapter {
    *
    *  Reports what was SENT, not what was asked for: an out-of-scale level is dropped before it
    *  reaches the CLI, so a stale preference row naming a level this adapter does not have is
-   *  recorded as the fallback that actually ran, never as the level nobody honoured. */
+   *  recorded as the fallback that actually ran, never as the level nobody honoured. An effort pinned
+   *  by `opts.transportPolicy` is the delivered one and is recorded as `step`. */
   effortDecision(provider: CliProviderRecord, opts: InvokeOpts = {}): EffortDecision {
     if (!this.effortScale) return { level: null, source: 'none' };
+    // A transport policy that pins an effort is a per-invocation request, and the resolver delivers it.
+    if (opts.transportPolicy?.effort != null)
+      return { level: opts.transportPolicy.effort, source: 'step' };
     const level = this.resolveEffortLevel(provider, opts);
     // A scale exists but nothing resolved: the only way that happens is a configured level this
     // adapter does not have, which resolveEffortLevel drops rather than forwards. Recorded as

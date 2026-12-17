@@ -520,7 +520,7 @@ export function verifyDeliveredPolicy(
     if (codex && group.flag === '-c') {
       const key = configKey(group.values[0]);
       const value = configValue(group.values[0]);
-      if (CODEX_OWNED_CONFIG[key]?.test(value)) continue;
+      if (Object.hasOwn(CODEX_OWNED_CONFIG, key) && CODEX_OWNED_CONFIG[key]!.test(value)) continue;
       if (key === 'model_reasoning_effort' && policy.effort === null) continue;
       if (key === CODEX_WEB_SEARCH_KEY && !policy.nativeWebDenied) continue;
     }

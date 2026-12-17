@@ -5,7 +5,12 @@ import { BaseCliAdapter } from './base-adapter.js';
 import { claudeFamilyOutputTokenEnv } from './model-capabilities.js';
 import { CLAUDE_FAMILY_SKILLS_ENV, claudeFamilyArgs, steeringUserMessageLine } from './steering.js';
 import { ProviderBuildError } from './prompt-delivery.js';
-import { OLLAMA_CLOUD_URL, resolveOllamaBaseUrl } from './ollama-thinking-proxy.js';
+import {
+  OLLAMA_CLOUD_URL,
+  OLLAMA_THINKING_PROXY_URL,
+  resolveOllamaBaseUrl,
+} from './ollama-thinking-proxy.js';
+import { TransportPolicyRefusal } from './transport-policy.js';
 import type {
   CliCommandSpec,
   CliProviderRecord,
@@ -132,6 +137,17 @@ export class OllamaAdapter extends BaseCliAdapter {
     env.CLAUDE_CODE_ATTRIBUTION_HEADER = '0';
     env.ANTHROPIC_MODEL = model;
     const steering = opts.steeringMode === true;
+    // The sidecar injects thinking:{type:"disabled"}: an effort pin cannot be delivered through it.
+    if (
+      opts.transportPolicy?.effort != null &&
+      env.ANTHROPIC_BASE_URL === OLLAMA_THINKING_PROXY_URL
+    )
+      throw new TransportPolicyRefusal(
+        'raw-override',
+        'ollama-claude',
+        'the thinking-disable route overrides the pinned effort',
+        'effort',
+      );
     const resolved = this.resolvePolicy('ollama-claude', opts, {
       ANTHROPIC_BASE_URL: env.ANTHROPIC_BASE_URL,
     });

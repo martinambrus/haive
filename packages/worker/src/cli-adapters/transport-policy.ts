@@ -384,6 +384,28 @@ function requireMechanism(
   );
 }
 
+/** The policy may arrive as parsed JSON: the TS type proves nothing. Names the field, never a value. */
+function assertPolicyShape(transport: PolicyTransport, policy: unknown): void {
+  const bad = (field: string, capability?: PolicyCapability): never => {
+    throw new TransportPolicyRefusal(
+      'invalid-policy',
+      transport,
+      `${field} is malformed`,
+      capability,
+    );
+  };
+  if (policy === null || typeof policy !== 'object' || Array.isArray(policy)) bad('policy');
+  const p = policy as Record<string, unknown>;
+  const want = ['model', 'effort', 'nativeWebDenied', 'toolsOff', 'mcp'];
+  const keys = Object.keys(p);
+  if (keys.length !== want.length || !want.every((k) => Object.hasOwn(p, k))) bad('policy keys');
+  if (p.model !== null && typeof p.model !== 'string') bad('model', 'model');
+  if (p.effort !== null && typeof p.effort !== 'string') bad('effort', 'effort');
+  if (typeof p.nativeWebDenied !== 'boolean') bad('nativeWebDenied', 'web');
+  if (typeof p.toolsOff !== 'boolean') bad('toolsOff', 'toolsOff');
+  if (p.mcp !== 'none' && p.mcp !== 'inherit') bad('mcp', 'mcpNone');
+}
+
 /** Validate `policy` against what `transport` can deliver and plan its delivery. Throws a typed
  *  refusal for anything this build cannot verify; never degrades a request to something weaker. */
 export function resolveTransportPolicy(
@@ -391,6 +413,7 @@ export function resolveTransportPolicy(
   policy: TransportPolicy,
   ctx: PolicyBuildContext,
 ): ResolvedTransportPolicy {
+  assertPolicyShape(transport, policy);
   const claude = transport === 'claude-code' || transport === 'ollama-claude';
   const codex = transport === 'codex-exec' || transport === 'codex-app-server';
   const toolsOff = policy.toolsOff;
