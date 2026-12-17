@@ -913,6 +913,15 @@ function orderProviders(
   ];
 }
 
+/** Built-in tools are off for this invocation: the step asked (`disableTools`) or a transport policy
+ *  did (`toolsOff`). ANDed with the adapter, which delivers neither if it ignores `disableTools`. */
+function builtInToolsDisabled(opts: InvokeOpts | undefined, adapter: BaseCliAdapter): boolean {
+  return (
+    (opts?.disableTools === true || opts?.transportPolicy?.toolsOff === true) &&
+    adapter.supportsDisableTools === true
+  );
+}
+
 function buildCliSidePlan(
   adapter: BaseCliAdapter,
   provider: CliProviderRecord,
@@ -925,15 +934,14 @@ function buildCliSidePlan(
   // disagree — a prompt that says "discover with rag_search" while the digest is withheld
   // describes a surface neither half is looking at.
   const ragWired = adapter.supportsMcp && req.mcpSurface?.rag.enabled === true;
-  let toolchainFact =
-    req.invokeOpts.disableTools === true && adapter.supportsDisableTools === true
-      ? null
-      : toolchainEnvironmentMatches(provider.wrapperContent, {
-            ...provider.envVars,
-            ...req.invokeOpts.extraEnv,
-          })
-        ? req.sandboxToolchain?.[provider.id]
-        : null;
+  let toolchainFact = builtInToolsDisabled(req.invokeOpts, adapter)
+    ? null
+    : toolchainEnvironmentMatches(provider.wrapperContent, {
+          ...provider.envVars,
+          ...req.invokeOpts.extraEnv,
+        })
+      ? req.sandboxToolchain?.[provider.id]
+      : null;
   const rules = agentRulesFor(req, provider);
   const house = houseRulesInjection(req);
   // One decision for this plan, so the prompt and the mounts cannot disagree: the same boolean
@@ -980,8 +988,7 @@ function buildCliSidePlan(
       // amp and antigravity keep their blanket permission flags besides — that it cannot touch
       // a worktree it can.
       {
-        noBuiltInTools:
-          req.invokeOpts?.disableTools === true && adapter.supportsDisableTools === true,
+        noBuiltInTools: builtInToolsDisabled(req.invokeOpts, adapter),
         noRepo: req.hasRepo === false,
         // Same predicate as the boundary above, so the prompt cannot claim a user's own `git`
         // server is shadowed by one the worktree gate stops us from wiring.

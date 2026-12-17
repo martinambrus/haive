@@ -164,6 +164,33 @@ describe('resolveDispatch', () => {
     expect(plan.providerId).toBe('only');
   });
 
+  it('tells a toolsOff transport policy run that no tools are wired, as disableTools does', () => {
+    const toolsOff: NonNullable<InvokeOpts['transportPolicy']> = {
+      model: null,
+      effort: null,
+      nativeWebDenied: false,
+      toolsOff: true,
+      mcp: 'none',
+    };
+    const promptFor = (invokeOpts: InvokeOpts) => {
+      const plan = resolveDispatch({
+        providers: [makeProvider({ id: 'only', name: 'claude-code' })],
+        input: { kind: 'prompt', prompt: 'describe the supplied changes', capabilities: [] },
+        invokeOpts,
+        toolProfile: 'none',
+      });
+      if (plan.invocation?.kind === 'cli' && invokeOpts.transportPolicy?.toolsOff)
+        expect(plan.invocation.spec.args).toContain('--tools');
+      return plan.effectivePrompt;
+    };
+    expect(promptFor({ transportPolicy: toolsOff })).toContain('NO tools are wired into this run');
+    expect(promptFor({ disableTools: true })).toContain('NO tools are wired into this run');
+    expect(
+      promptFor({ transportPolicy: { ...toolsOff, toolsOff: false, mcp: 'inherit' } }),
+    ).not.toContain('NO tools are wired into this run');
+    expect(promptFor({})).not.toContain('NO tools are wired into this run');
+  });
+
   it('tells an invocation outside the served worktree that the app shows none of its changes', () => {
     const appReach = {
       mode: 'sandbox_http' as const,
