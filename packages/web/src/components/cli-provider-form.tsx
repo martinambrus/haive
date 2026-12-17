@@ -307,7 +307,8 @@ export function CliProviderForm({
       provider?.autoCompactWindow == null ? '' : String(provider.autoCompactWindow),
     autoCompactPercent:
       provider?.autoCompactPercent == null ? '' : String(provider.autoCompactPercent),
-    model: provider?.model ?? metadata.defaultModel ?? '',
+    // An existing row keeps its stored model (none means the CLI default); only a new row starts at the catalog default.
+    model: provider ? (provider.model ?? '') : (metadata.defaultModel ?? ''),
     modelfile: provider?.modelfile ?? '',
     sandboxDockerfileExtra: provider?.sandboxDockerfileExtra ?? '',
     enabled: provider?.enabled ?? true,
