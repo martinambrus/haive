@@ -358,7 +358,7 @@ describe('selected-unit captured pack replacement', () => {
     verifySelectedTree.mockClear();
     const result = await appendCapturedFixture(six, added, { verifySelectedTree });
     expect(verifySelectedTree).toHaveBeenCalledTimes(1);
-    expect(verifySelectedTree.mock.calls[0]![1]).toBe('triage-c');
+    expect((verifySelectedTree.mock.calls[0] as unknown[])[1]).toBe('triage-c');
     expect(result.manifest.inputs.fixtures.map((f) => f.unitId)).toEqual([
       ...ids.filter((id) => id !== 'triage-c'),
       'triage-c',
