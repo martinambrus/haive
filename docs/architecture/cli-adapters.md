@@ -429,6 +429,9 @@ Per transport, what each element is delivered as (everything else is refused):
 
 - claude-code, ollama-claude: `--model`; env `CLAUDE_CODE_EFFORT_LEVEL`; `--disallowedTools` with
   `WebSearch` and `WebFetch`; `--tools ''`; `--strict-mcp-config` with every `--mcp-config` empty.
+  ollama-claude refuses a pinned effort when its endpoint is the thinking-disable sidecar
+  (`provider.disableThinking` on a cloud model, or an explicit `ANTHROPIC_BASE_URL` naming it): the
+  sidecar injects `thinking:{type:"disabled"}` behind the pinned level.
 - codex-exec: `--model`; `-c model_reasoning_effort`; `-c web_search="disabled"`. Tools-off and an
   empty MCP inventory are refused.
 - codex-app-server: model and effort in JSON-RPC `thread/start` and `turn/start`, and
@@ -439,6 +442,15 @@ Per transport, what each element is delivered as (everything else is refused):
 
 Policy denials are UNIONED with the step, mining and vision denials, never substituted, and no
 policy removes file, shell or RAG capability. Tools off forces an empty MCP inventory.
+
+The policy is checked for shape before anything else, because a controller will build it from JSON:
+exactly the five keys, `model` and `effort` string or null, real booleans, `mcp` exactly `none` or
+`inherit`. `mcp: 'None'` would otherwise read as `inherit` and enforce nothing; the refusal is
+`invalid-policy` and names the field, never the value. The effort recorded for an invocation under a
+policy that pins one is that effort (`effortDecision`, source `step`), so `cli_invocations.effort`
+matches what was delivered rather than the adapter's default. `resolveDispatch` tries a policy
+against ONE provider, the one the caller named or, with none named, the first candidate: a skip or a
+build error there ends the dispatch, it never passes the policy on to another provider.
 
 **Verified against the FINAL delivery.** A builder stamps `CliCommandSpec.transportPolicy` with what
 the delivery must carry. `verifyDeliveredPolicy` reads what is actually delivered, in two places:
@@ -481,8 +493,12 @@ the request. Known unproven precedence: claude
 `--model` against settings `model` and `CLAUDE_CODE_EFFORT_LEVEL` against settings `effortLevel`
 (bytecode, readable only by a request recorder); a level a claude model does not offer is silently
 lowered, so a delivered effort is not an applied effort; `--model` fixes the main model, not helper
-or sub-agent models; a codex project `.codex/config.toml` layer against `-c`. Only a pinned-image
-request recorder attests what was applied. The registry names the inspected builds (claude 2.1.347,
+or sub-agent models; a codex project `.codex/config.toml` layer against `-c`; claude settings
+`fallbackModel`, `deniedModels` and the legacy model-id remap; environment baked into the sandbox
+image and a `claude` shim earlier on the image PATH (the delivered env and command are checked, not
+the image); and the verifier trusts the stamp's `expected`, which only `resolveTransportPolicy`
+produces. A prompt may still advertise `rag_search` under `mcp: 'none'`: the delivery is refused.
+Only a pinned-image request recorder attests what was applied. The registry names the inspected builds (claude 2.1.347,
 codex-cli 0.167.2, gemini 0.29.5, agy 1.5.32); CLI versions are pinnable per install, so every claim is
 VOLATILE and the mechanisms must be re-read after a bump. `S3C_POLICY_IMAGE=<present image> pnpm
 --filter @haive/worker test test/transport-policy-image.test.ts` re-reads each CLI's `--help` in an
