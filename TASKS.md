@@ -1244,12 +1244,6 @@ status: open · kind: fnf · found: T829 PR1 build, reproduced 2026-12-15 · pri
 
 `packages/worker/src/step-engine/steps/workflow/__snapshots__/09-gate-2-verify-approval.test.ts.snap` is committed in a prettier-wrapped shape (each export's template string on its own indented line); a plain passing run of the gate-2 test file (238 tests, no update flag) rewrites it to vitest's own shape (+70/-140, same values), leaving a dirty tree after every local run. PRE-EXISTING. Fix: commit vitest's own output once and check every other committed snapshot for the wrapped shape; snapshot files are outside the prettier globs already.
 
-### T831 · FNF[ECC-P0b2] · The Gemini adapter ignores the provider's configured model
-
-status: open · kind: fnf · found: ECC P0b PR2 build (2026-12-15), confirmed in code · priority: P3
-
-`GeminiAdapter.buildCliInvocation` (`worker/src/cli-adapters/gemini.ts` ~:39-80) passes no `--model`/`-m` from `provider.model` (codex ~:150, grok ~:110 and ollama ~:134 do) and nothing sets a model env, so a Gemini row's chosen model is silently replaced by the CLI default; the recorded `model_identity` would show the served model. PRE-EXISTING. No Gemini row exists on the dev install. Fix: pass `--model` when set (check 0.73.0's flag name in a throwaway container), with a control.
-
 ### T830 · FNF[T819-PR1] · Translator review convergence leftovers (+11)
 
 status: open, T819 PR1 landed (module #38) · kind: fnf · found: T819 PR1 review 1 (2026-12-15) · priority: P4 · repo: haive-module-translator
@@ -3968,6 +3962,12 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+### T831 · FNF[ECC-P0b2] · The Gemini adapter ignores the provider's configured model
+
+status: done 2026-12-17 (#1491 `4998e6e8e`, deployed): the Gemini adapter passes `--model <policy model ?? row model>` (nothing when neither is set); the catalog marks gemini model-selectable; the provider form keeps an existing row's empty model empty and prefills the catalog default only on a new row (Greptile r1 finding: an unrelated save would have pinned the default; codex rows had the same latent behaviour) · kind: fnf · found: ECC P0b PR2 build (2026-12-15), confirmed in code · priority: P3
+
+`GeminiAdapter.buildCliInvocation` (`worker/src/cli-adapters/gemini.ts` ~:39-80) passes no `--model`/`-m` from `provider.model` (codex ~:150, grok ~:110 and ollama ~:134 do) and nothing sets a model env, so a Gemini row's chosen model is silently replaced by the CLI default; the recorded `model_identity` would show the served model. PRE-EXISTING. No Gemini row exists on the dev install. Fix: pass `--model` when set (check 0.73.0's flag name in a throwaway container), with a control.
 
 ### T843 · FNF[credential-redactor] · Shared credential redactor misses common command and URL secret shapes (+1)
 
