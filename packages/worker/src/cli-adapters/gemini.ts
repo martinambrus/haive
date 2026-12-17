@@ -46,6 +46,8 @@ export class GeminiAdapter extends BaseCliAdapter {
     // A policy delivers only its model (`--model`, which beats env GEMINI_MODEL); effort, web, tools
     // and MCP have no verifiable mechanism on this build and are refused by resolvePolicy.
     const resolved = this.resolvePolicy('gemini', opts);
+    // A policy model wins over the row's; with neither, the CLI default applies.
+    const model = resolved?.model ?? provider.model;
     return {
       command: this.resolveExecutable(provider),
       geminiFamily: true,
@@ -76,7 +78,7 @@ export class GeminiAdapter extends BaseCliAdapter {
         '--output-format',
         'json',
         '--yolo',
-        ...(resolved?.model ? ['--model', resolved.model] : []),
+        ...(model ? ['--model', model] : []),
       ]),
       ...(delivery.stdinPrompt === undefined ? {} : { stdinPrompt: delivery.stdinPrompt }),
       env: { ...GEMINI_HEADLESS_ENV, ...this.mergedEnv(provider, opts) },
