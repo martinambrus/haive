@@ -728,10 +728,11 @@ Relative paths resolve against the invoking directory. Exit 0 is ok (`published`
 `fresh`), 1 a refusal or `stale`, 2 a usage error. It prints one JSON line (ids, hashes and the
 verdict, never a prompt or document body) and refusals as their first message line. `--check`
 captures over the given pack and compares it with the regenerated one; it writes nothing but its
-scratch directory. A producer build the running tool does not match refuses before any
-restoration. `--private` needs a `private-authored` pack and an owner-only output parent (the pack
-parent with `--check`); the scratch directory is created inside it. Public mode keeps scratch
-under the OS temporary directory.
+scratch directory. `--producer-build` is `commit:` plus the full HEAD id of a clean checkout of
+the tool (a modified or untracked file stamps as `tree:...`); a build the running tool does not
+match refuses before any restoration. `--private` needs a `private-authored` pack and an
+owner-only output parent (the pack parent with `--check`); the scratch directory is created
+inside it. Public mode keeps scratch under the OS temporary directory.
 
 ### Verification
 
