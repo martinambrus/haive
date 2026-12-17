@@ -1,3 +1,4 @@
+import { redriveStepSummaries } from './queues/step-summary-redrive.js';
 import { checkoutSessionCanRetry } from './repo/interactive-checkout.js';
 import { bundleArchiveRel } from './repo/bundle-ingest.js';
 import {
@@ -59,7 +60,6 @@ import { TOOLING_ID_PATTERN } from './cli-executor/tool-usage.js';
 import { classifyGlobalKbVectorProvenance } from './global-kb-vector-provenance.js';
 import { seedPrivateEndpointAllowlist } from './private-endpoint-seed.js';
 import { getBullRedis } from './redis.js';
-import { getCliExecQueue } from './queues/cli-exec/_shared.js';
 import { backfillToolUsageAtBoot } from './queues/cli-exec/tool-usage-backfill.js';
 import { globalKbTopicKey } from './step-engine/steps/_global-kb-promote.js';
 import { sweepOrphanScratchWorkspaces } from './repo/scratch-workspace.js';
@@ -156,8 +156,8 @@ export const DATA_MIGRATIONS: DataMigration[] = [
   // Before both of the below, and before anything can retry a kb_author task: it is what makes
   // "no record" mean "no evidence" rather than "most of the tasks on this install".
   { id: 'backfillKbAuthorAnchors', kind: 'convergent', run: backfillKbAuthorAnchors },
-  // BEFORE the scratch sweep, which defers to the same pending-recap predicate these rows are
-  // stuck in: finalising them first is what lets that sweep see the truth.
+  // Before the scratch sweep: recover unstarted recaps and settle those at their cap.
+  // Recoverable rows retain their scratch until normal summary completion.
   {
     id: 'reconcileUnenqueuedStepSummaries',
     kind: 'convergent',
@@ -422,80 +422,10 @@ export async function runDestructiveDataMigrations(db: Database): Promise<void> 
     throw new Error(`destructive data migrations failed: ${failed.join(', ')}`);
 }
 
-/** Finalize step-summary invocations whose row exists but whose job never reached BullMQ.
- *
- *  `maybeEnqueueStepSummary` INSERTs the invocation and then enqueues it. Its catch covers a
- *  THROWN enqueue — `recordSummaryEnqueueFailure` ends the row — but a process that dies between
- *  the two runs neither half, leaving `started_at`, `ended_at` and `superseded_at` all NULL with
- *  no job that will ever finalize it. Nothing else recovers it: `reconcileOrphanedSteps` is keyed
- *  on `task_step_id`, which a recap leaves NULL by design, and it deliberately skips
- *  `started_at IS NULL` rows because for a NORMAL invocation that state means "BullMQ still owes
- *  it a run". The row is therefore pending forever, and `cleanupTaskScratchWorkspace` retains
- *  scratch for any unended, unsuperseded invocation, summary or otherwise, on repository-backed
- *  and repo-less tasks alike — so this row also prevents scratch cleanup.
- *
- *  The queue is checked at boot and on every stalled-task sweep. A live queue job or root
- *  claim keeps the repository alone. The final update re-checks status, age and claim so a
- *  preparation restarted while the queue was read cannot be marked stranded by this pass.
- *
- *  Costs nothing in the common case: with no pending recap rows it never touches Redis at all. */
+/** Boot and the minute sweep share summary recovery. Started/ended/superseded and
+ * step-linked runs remain owned by their existing recovery paths. */
 async function reconcileUnenqueuedStepSummaries(db: Database): Promise<void> {
-  const pending = await db
-    .select({ id: schema.cliInvocations.id })
-    .from(schema.cliInvocations)
-    .where(
-      and(
-        isNotNull(schema.cliInvocations.summaryForStepId),
-        isNull(schema.cliInvocations.startedAt),
-        isNull(schema.cliInvocations.endedAt),
-        isNull(schema.cliInvocations.supersededAt),
-      ),
-    );
-  if (pending.length === 0) return;
-
-  // Every state that is not finished. A finished job has already written its own outcome to the
-  // row, so omitting `completed`/`failed` cannot strand anything.
-  //
-  // `paused` is deliberately absent and is NOT a gap. MEASURED against bullmq 6.3.4: `pause()`
-  // only sets `meta.paused = 1` and deletes the marker — the job stays on `wait` (list length 1,
-  // `paused` key absent) and `getJobs(['waiting'])` still returns it while the queue is paused.
-  // The `paused` LIST is a legacy shape older versions wrote, which `pause-7.lua` drains back
-  // into `wait` on resume under a local it names `legacyPausedRemaining`; `JobType` does not
-  // admit it, and bullmq's own all-types default omits it too. Haive never pauses the queue in
-  // any case — GLOBAL_PAUSE is a pickup gate that calls `moveToDelayed`, which is `delayed`.
-  // Re-measure before adding a state rather than taking it from the docs.
-  const jobs = await getCliExecQueue().getJobs([
-    'waiting',
-    'delayed',
-    'prioritized',
-    'active',
-    'waiting-children',
-  ]);
-  // The queue carries several payload shapes; only a cli-exec INVOKE names an invocation.
-  const stillQueued = new Set<string>();
-  for (const job of jobs) {
-    const invocationId = (job?.data as { invocationId?: unknown } | undefined)?.invocationId;
-    if (typeof invocationId === 'string') stillQueued.add(invocationId);
-  }
-
-  const orphaned = pending.filter((row) => !stillQueued.has(row.id)).map((row) => row.id);
-  if (orphaned.length === 0) return;
-
-  await db
-    .update(schema.cliInvocations)
-    .set({
-      exitCode: -1,
-      errorMessage: 'Step summary was never enqueued (worker exited before the job was added)',
-      endedAt: new Date(),
-    })
-    .where(
-      and(
-        inArray(schema.cliInvocations.id, orphaned),
-        isNull(schema.cliInvocations.startedAt),
-        isNull(schema.cliInvocations.endedAt),
-      ),
-    );
-  log.warn({ count: orphaned.length }, 'finalized step-summary rows that were never enqueued');
+  await redriveStepSummaries(db, undefined, { staleMs: 0 });
 }
 
 /** Release a repository stranded at `cloning` by a job that will never run it.

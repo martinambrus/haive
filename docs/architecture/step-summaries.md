@@ -96,3 +96,37 @@ history and missing evidence from older APIs. Titles, exit codes and warning/sta
 never identify a rejected reply. Legacy rejected replies have no event and are intentionally
 not guessed or backfilled; new retries of single-call steps retain the warning and count.
 No schema migration is needed. Rollback reverts the code and can retain the inert events.
+
+**Unstarted summaries whose queue jobs disappeared are recovered.** The minute stalled
+sweep and boot's `reconcileUnenqueuedStepSummaries` both call `redriveStepSummaries`
+(`queues/step-summary-redrive.ts`). Only unlinked, unstarted, unended, unsuperseded
+summary rows qualify, after five minutes in the ordinary sweep. A live cli-exec job
+in any unfinished state retains its turn; an unreadable queue leaves all rows alone.
+The task budget admission check recomputes usage before recovery, and a latched hold
+retains the row without consuming an attempt until Resume (terminal exemptions match
+pickup). Step-linked recovery is unchanged.
+
+Each claim locks the invocation and records a `cli.step_summary_redriven` event with
+its invocation id and attempt number before enqueueing, with no Redis await under
+the lock. Three claims are allowed, separated by five minutes even across boot.
+The custom job id `step-summary-<invocation>-<attempt>` makes duplicate adds of one
+claim harmless. Preparation failures and uncertain queue acknowledgements count too,
+so neither a permanently invalid provider nor an unreachable queue loops forever.
+After the last cooldown, a missing job ends the row with exit -1 and retries ordinary
+scratch cleanup; failed tasks keep scratch under that cleanup's existing policy.
+A worker death between the claim and enqueue spends that claim and waits for the next.
+
+Recovery rebuilds only the CLI command from the stored effective prompt, provider and
+effort, using that provider's current configuration. It does not choose another provider
+or append guidance to the prompt again. The recap keeps its no-MCP/tool-disable preference,
+60-second timeout and existing completion handler. A target that is no longer done, or
+whose completion is newer than the invocation, ends the old recap instead of applying
+its prompt to the replacement. Provider command configuration and dispatch-only isolation
+metadata are not historical snapshots in the invocation row; recovery cannot reproduce
+a deleted queued spec exactly.
+
+Deploy the worker code together; no schema migration or API/web rollout is needed.
+Keep the existing one-worker-per-install deployment. Rollback reverts the worker code
+and retains the inert events; already restored jobs use the existing handler payload.
+It restores the previous loss behavior for future missing jobs. A removed scratch
+directory cannot be recovered by reverting code.

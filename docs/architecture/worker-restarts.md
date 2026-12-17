@@ -1729,3 +1729,11 @@ sweep does not count these deferrals as live forever. The single-worker barrier 
 drain without holding a pool connection. See
 [Repository refresh](repository-refresh.md#interactive-mounts-at-replacement) for deployment,
 rollback, Redis stale-cookie limitations and anonymous versus named volume lifetimes.
+
+## Unstarted summary recovery
+
+Boot's `reconcileUnenqueuedStepSummaries` now shares `redriveStepSummaries` with
+`StalledTaskSweeper.sweep`, instead of ending every unqueued recap. Its durable claims,
+budget holds, finite retry policy, scratch cleanup and rollback are described in
+[Step summaries](step-summaries.md).
+This pass never changes recovery of a step-linked invocation.
