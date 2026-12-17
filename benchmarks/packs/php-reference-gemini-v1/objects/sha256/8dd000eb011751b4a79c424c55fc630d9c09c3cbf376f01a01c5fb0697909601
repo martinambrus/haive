@@ -1,0 +1,110 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Storage;
+
+use Psr\Clock\ClockInterface;
+use WaterLedger\Domain\BillingStatement;
+
+final class StatementRepository
+{
+    public function __construct(
+        private readonly SqliteGateway $gateway,
+        private readonly ClockInterface $clock,
+    ) {
+    }
+
+    public function save(
+        int $accountId,
+        string $periodMonth,
+        int $volumeM3,
+        int $chargeCents,
+        int $serviceFeeCents,
+        int $totalCents,
+    ): BillingStatement {
+        $issuedAt = $this->clock->now()->format('Y-m-d\TH:i:s\Z');
+        $id = $this->gateway->write(
+            static function (SqliteGateway $tx) use (
+                $accountId,
+                $periodMonth,
+                $volumeM3,
+                $chargeCents,
+                $serviceFeeCents,
+                $totalCents,
+                $issuedAt,
+            ): int {
+                return $tx->executeWrite(
+                    'INSERT INTO billing_statements
+                        (account_id, period_month, volume_m3, charge_cents, service_fee_cents, total_cents, issued_at)
+                     VALUES
+                        (:account_id, :period_month, :volume_m3, :charge_cents, :service_fee_cents, :total_cents, :issued_at)',
+                    [
+                        ':account_id' => $accountId,
+                        ':period_month' => $periodMonth,
+                        ':volume_m3' => $volumeM3,
+                        ':charge_cents' => $chargeCents,
+                        ':service_fee_cents' => $serviceFeeCents,
+                        ':total_cents' => $totalCents,
+                        ':issued_at' => $issuedAt,
+                    ]
+                );
+            }
+        );
+
+        return new BillingStatement(
+            $id,
+            $accountId,
+            $periodMonth,
+            $volumeM3,
+            $chargeCents,
+            $serviceFeeCents,
+            $totalCents,
+            $issuedAt,
+        );
+    }
+
+    public function findById(int $statementId): ?BillingStatement
+    {
+        $rows = $this->gateway->query(
+            'SELECT id, account_id, period_month, volume_m3, charge_cents, service_fee_cents, total_cents, issued_at
+             FROM billing_statements
+             WHERE id = :id',
+            [':id' => $statementId]
+        );
+        if ($rows === []) {
+            return null;
+        }
+
+        return $this->hydrate($rows[0]);
+    }
+
+    /** @return list<BillingStatement> */
+    public function findForAccount(int $accountId): array
+    {
+        $rows = $this->gateway->query(
+            'SELECT id, account_id, period_month, volume_m3, charge_cents, service_fee_cents, total_cents, issued_at
+             FROM billing_statements
+             WHERE account_id = :account_id
+             ORDER BY period_month ASC, id ASC',
+            [':account_id' => $accountId]
+        );
+
+        return array_map(fn (array $row): BillingStatement => $this->hydrate($row), $rows);
+    }
+
+    /** @param array<string, mixed> $row */
+    private function hydrate(array $row): BillingStatement
+    {
+        return new BillingStatement(
+            (int) $row['id'],
+            (int) $row['account_id'],
+            (string) $row['period_month'],
+            (int) $row['volume_m3'],
+            (int) $row['charge_cents'],
+            (int) $row['service_fee_cents'],
+            (int) $row['total_cents'],
+            (string) $row['issued_at'],
+        );
+    }
+}

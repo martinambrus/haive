@@ -1,0 +1,65 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Cli;
+
+use WaterLedger\Runtime\SettingsResolver;
+use WaterLedger\Runtime\SystemClock;
+use WaterLedger\Domain\TariffCalculator;
+use WaterLedger\Reporting\UsageCache;
+use WaterLedger\Service\LedgerService;
+use WaterLedger\Storage\AccountRepository;
+use WaterLedger\Storage\MeterReadingRepository;
+use WaterLedger\Storage\Schema;
+use WaterLedger\Storage\SqliteGateway;
+use WaterLedger\Storage\StatementRepository;
+
+final class MeterCommand
+{
+    public function __construct(
+        private readonly string $projectRoot,
+    ) {
+    }
+
+    /** @param list<string> $argv */
+    public function run(array $argv): int
+    {
+        $command = $argv[1] ?? '';
+        $settings = (new SettingsResolver())->resolve($this->projectRoot);
+        $gateway = new SqliteGateway($settings->dbPath);
+        Schema::migrate($gateway);
+        $clock = new SystemClock();
+        $service = new LedgerService(
+            $gateway,
+            new AccountRepository($gateway, $clock),
+            new MeterReadingRepository($gateway, $clock),
+            new StatementRepository($gateway, $clock),
+            new UsageCache($gateway),
+            new TariffCalculator(),
+            $settings->tariff,
+        );
+
+        return match ($command) {
+            'config' => $this->emit([
+                'db_path' => $settings->dbPath,
+                'tier1_limit_m3' => $settings->tariff->tier1LimitM3,
+            ]),
+            'record' => $this->emit([
+                'reading_id' => $service->recordReading($argv[2] ?? '', (int) ($argv[3] ?? 0))->id,
+            ]),
+            'bill' => $this->emit([
+                'total_cents' => $service->issueStatement($argv[2] ?? '', $argv[3] ?? '')->totalCents,
+            ]),
+            'ledger' => $this->emit($service->accountLedger($argv[2] ?? '')),
+            default => 1,
+        };
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function emit(array $payload): int
+    {
+        fwrite(STDOUT, json_encode($payload, JSON_THROW_ON_ERROR) . PHP_EOL);
+        return 0;
+    }
+}

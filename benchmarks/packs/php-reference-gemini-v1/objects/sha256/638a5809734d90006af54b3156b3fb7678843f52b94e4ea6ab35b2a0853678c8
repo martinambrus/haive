@@ -1,0 +1,65 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Runtime;
+
+use RuntimeException;
+use WaterLedger\Domain\TariffSchedule;
+
+final class SettingsResolver
+{
+    public function resolve(string $projectRoot, ?array $env = null): Settings
+    {
+        $defaultsPath = $projectRoot . '/config/defaults.php';
+        $defaults = is_file($defaultsPath) ? require $defaultsPath : [];
+        if (!is_array($defaults)) {
+            throw new RuntimeException('Invalid defaults configuration.');
+        }
+
+        $composerSettings = $this->readComposerSettings($projectRoot . '/composer.json');
+        $merged = array_merge($defaults, $composerSettings);
+
+        $envSource = $env ?? $_ENV;
+        $envDb = $envSource['WATER_LEDGER_DB'] ?? getenv('WATER_LEDGER_DB');
+        if (is_string($envDb) && trim($envDb) !== '') {
+            $merged['db_path'] = trim($envDb);
+        }
+
+        $rawDbPath = (string) ($merged['db_path'] ?? 'var/water.sqlite');
+        $resolvedDbPath = str_starts_with($rawDbPath, '/')
+            ? $rawDbPath
+            : $projectRoot . '/' . $rawDbPath;
+
+        return new Settings(
+            $resolvedDbPath,
+            new TariffSchedule(
+                (int) ($merged['tier1_limit_m3'] ?? 15),
+                (int) ($merged['tier1_rate_cents'] ?? 210),
+                (int) ($merged['tier2_rate_cents'] ?? 340),
+                (int) ($merged['service_fee_cents'] ?? 650),
+            ),
+        );
+    }
+
+    /** @return array<string, mixed> */
+    private function readComposerSettings(string $composerPath): array
+    {
+        if (!is_file($composerPath)) {
+            return [];
+        }
+
+        $raw = file_get_contents($composerPath);
+        if ($raw === false) {
+            return [];
+        }
+
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded)) {
+            return [];
+        }
+
+        $extra = $decoded['extra']['water-ledger']['settings'] ?? null;
+        return is_array($extra) ? $extra : [];
+    }
+}

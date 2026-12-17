@@ -1,0 +1,40 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Storage;
+
+final class ExportCursorRepository
+{
+    public function __construct(
+        private readonly SqliteGateway $gateway,
+    ) {
+    }
+
+    public function advance(string $streamName, int $lastStatementId): void
+    {
+        $pdo = $this->gateway->rawPdo();
+        $stmt = $pdo->prepare(
+            'INSERT INTO export_cursors (stream_name, last_statement_id, updated_at)
+             VALUES (:stream_name, :last_statement_id, :updated_at)
+             ON CONFLICT(stream_name) DO UPDATE SET
+                 last_statement_id = excluded.last_statement_id,
+                 updated_at = excluded.updated_at'
+        );
+        $stmt->execute([
+            ':stream_name' => $streamName,
+            ':last_statement_id' => $lastStatementId,
+            ':updated_at' => gmdate('Y-m-d\TH:i:s\Z'),
+        ]);
+    }
+
+    public function current(string $streamName): int
+    {
+        $rows = $this->gateway->query(
+            'SELECT last_statement_id FROM export_cursors WHERE stream_name = :stream_name',
+            [':stream_name' => $streamName]
+        );
+
+        return $rows === [] ? 0 : (int) $rows[0]['last_statement_id'];
+    }
+}

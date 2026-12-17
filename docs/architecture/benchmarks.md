@@ -145,6 +145,12 @@ sibling stays outside the repository; only its opaque key hash is in the referen
 rubric. Tests may validate an explicitly selected local authored pack with
 `BENCHMARK_AUTHORED_PACK`; private output must stay in its private directory.
 
+Two more packs share the format: `php-reference-claude-v1/` (Anthropic-authored, S4c,
+`BENCHMARK_CLAUDE_PACK`) and the shared `php-reference-gemini-v1/` (Google-authored through the
+Antigravity CLI, S4g, `BENCHMARK_GEMINI_PACK`), on which OpenAI and Anthropic contestants are
+compared directly and Google contestants are excluded. `benchmarks/packs/README.md` records each
+pack's generator, role and validation commands.
+
 Every capture slot is non-runnable: source hashes use all zeros, while refs use
 zero bytes and the standard empty-byte digest so S1 hash integrity still holds.
 `checkPackCaptureReadiness` (`@haive/module-benchmarks/pack-admission`) is the pure

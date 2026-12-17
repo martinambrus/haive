@@ -1,0 +1,26 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Domain;
+
+use InvalidArgumentException;
+
+final class ConsumptionDelta
+{
+    public static function computeDelta(int $previous, int $current, int $dialModulus): int
+    {
+        if ($dialModulus <= 0) {
+            throw new InvalidArgumentException('Dial modulus must be positive.');
+        }
+        if ($previous < 0 || $current < 0 || $previous >= $dialModulus || $current >= $dialModulus) {
+            throw new InvalidArgumentException('Readings must fall within dial range.');
+        }
+
+        if ($current <= $previous) {
+            return ($dialModulus - $previous) + $current;
+        }
+
+        return $current - $previous;
+    }
+}

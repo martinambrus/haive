@@ -1,0 +1,157 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Internal;
+
+use Throwable;
+use WaterLedger\Domain\TariffCalculator;
+use WaterLedger\Reporting\UsageCache;
+use WaterLedger\Runtime\Settings;
+use WaterLedger\Runtime\SettingsResolver;
+use WaterLedger\Runtime\SystemClock;
+use WaterLedger\Service\LedgerService;
+use WaterLedger\Storage\AccountRepository;
+use WaterLedger\Storage\MeterReadingRepository;
+use WaterLedger\Storage\Schema;
+use WaterLedger\Storage\SqliteGateway;
+use WaterLedger\Storage\StatementRepository;
+
+final class LegacyDispatcher
+{
+    public function __construct(
+        private readonly string $projectRoot,
+    ) {
+    }
+
+    /** @param list<string> $argv */
+    public function dispatch(array $argv): int
+    {
+        $command = $argv[1] ?? '';
+        $options = $this->parseOptions(array_slice($argv, 2));
+
+        try {
+            $settings = (new SettingsResolver())->resolve($this->projectRoot);
+            if ($command === 'show-config') {
+                return $this->emit([
+                    'db_path' => $settings->dbPath,
+                    'tier1_limit_m3' => $settings->tariff->tier1LimitM3,
+                    'tier1_rate_cents' => $settings->tariff->tier1RateCents,
+                    'tier2_rate_cents' => $settings->tariff->tier2RateCents,
+                    'service_fee_cents' => $settings->tariff->serviceFeeCents,
+                ]);
+            }
+
+            $gateway = new SqliteGateway($settings->dbPath);
+            Schema::migrate($gateway);
+            $service = $this->buildLedgerService($gateway, $settings);
+
+            return match ($command) {
+                'record-reading' => $this->handleRecordReading($service, $options),
+                'issue-bill' => $this->handleIssueBill($service, $options),
+                'account-ledger' => $this->handleAccountLedger($service, $options),
+                default => $this->fail('Unknown command: ' . $command),
+            };
+        } catch (Throwable $e) {
+            return $this->fail($e->getMessage());
+        }
+    }
+
+    private function buildLedgerService(SqliteGateway $gateway, Settings $settings): LedgerService
+    {
+        $clock = new SystemClock();
+        return new LedgerService(
+            $gateway,
+            new AccountRepository($gateway, $clock),
+            new MeterReadingRepository($gateway, $clock),
+            new StatementRepository($gateway, $clock),
+            new UsageCache($gateway),
+            new TariffCalculator(),
+            $settings->tariff,
+        );
+    }
+
+    /** @param array<string, string> $options */
+    private function handleRecordReading(LedgerService $service, array $options): int
+    {
+        $account = $options['account'] ?? '';
+        if ($account === '' || !isset($options['value'])) {
+            return $this->fail('record-reading requires --account and --value.');
+        }
+
+        $reading = $service->recordReading(
+            $account,
+            (int) $options['value'],
+            $options['at'] ?? null,
+        );
+
+        return $this->emit([
+            'reading_id' => $reading->id,
+            'meter_value' => $reading->meterValue,
+            'delta_m3' => $reading->deltaM3,
+            'recorded_at' => $reading->recordedAt,
+        ]);
+    }
+
+    /** @param array<string, string> $options */
+    private function handleIssueBill(LedgerService $service, array $options): int
+    {
+        $account = $options['account'] ?? '';
+        $month = $options['month'] ?? '';
+        if ($account === '' || $month === '') {
+            return $this->fail('issue-bill requires --account and --month.');
+        }
+
+        $statement = $service->issueStatement($account, $month);
+
+        return $this->emit([
+            'statement_id' => $statement->id,
+            'period_month' => $statement->periodMonth,
+            'volume_m3' => $statement->volumeM3,
+            'charge_cents' => $statement->chargeCents,
+            'service_fee_cents' => $statement->serviceFeeCents,
+            'total_cents' => $statement->totalCents,
+        ]);
+    }
+
+    /** @param array<string, string> $options */
+    private function handleAccountLedger(LedgerService $service, array $options): int
+    {
+        $account = $options['account'] ?? '';
+        if ($account === '') {
+            return $this->fail('account-ledger requires --account.');
+        }
+
+        return $this->emit($service->accountLedger($account));
+    }
+
+    /**
+     * @param list<string> $args
+     * @return array<string, string>
+     */
+    private function parseOptions(array $args): array
+    {
+        $parsed = [];
+        for ($i = 0; $i < count($args); $i++) {
+            $token = $args[$i];
+            if (str_starts_with($token, '--') && isset($args[$i + 1])) {
+                $parsed[substr($token, 2)] = $args[$i + 1];
+                $i++;
+            }
+        }
+        return $parsed;
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function emit(array $payload): int
+    {
+        fwrite(STDOUT, json_encode($payload, JSON_THROW_ON_ERROR) . PHP_EOL);
+        return 0;
+    }
+
+    private function fail(string $message): int
+    {
+        fwrite(STDERR, $message . PHP_EOL);
+        return 1;
+    }
+}

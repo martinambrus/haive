@@ -1,0 +1,73 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Reporting;
+
+use WaterLedger\Storage\SqliteGateway;
+
+final class UsageCache
+{
+    public function __construct(
+        private readonly SqliteGateway $gateway,
+    ) {
+    }
+
+    public function warm(int $accountId, int $readingId, int $deltaM3, string $recordedAt): int
+    {
+        return $this->gateway->write(static function (SqliteGateway $tx) use ($accountId, $readingId, $deltaM3, $recordedAt): int {
+            return $tx->executeWrite(
+                'INSERT INTO consumption_audit (account_id, reference_id, delta_m3, entry_kind, recorded_at)
+                 VALUES (:account_id, :reference_id, :delta_m3, :entry_kind, :recorded_at)',
+                [
+                    ':account_id' => $accountId,
+                    ':reference_id' => $readingId,
+                    ':delta_m3' => $deltaM3,
+                    ':entry_kind' => 'reading',
+                    ':recorded_at' => $recordedAt,
+                ]
+            );
+        });
+    }
+
+    public function recordAdjustment(int $accountId, int $referenceId, int $deltaM3, string $recordedAt): int
+    {
+        return $this->gateway->write(static function (SqliteGateway $tx) use ($accountId, $referenceId, $deltaM3, $recordedAt): int {
+            return $tx->executeWrite(
+                'INSERT INTO consumption_audit (account_id, reference_id, delta_m3, entry_kind, recorded_at)
+                 VALUES (:account_id, :reference_id, :delta_m3, :entry_kind, :recorded_at)',
+                [
+                    ':account_id' => $accountId,
+                    ':reference_id' => $referenceId,
+                    ':delta_m3' => $deltaM3,
+                    ':entry_kind' => 'rebate',
+                    ':recorded_at' => $recordedAt,
+                ]
+            );
+        });
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function entriesForAccount(int $accountId): array
+    {
+        return $this->gateway->query(
+            'SELECT id, account_id, reference_id, delta_m3, entry_kind, recorded_at
+             FROM consumption_audit
+             WHERE account_id = :account_id
+             ORDER BY recorded_at ASC, id ASC',
+            [':account_id' => $accountId]
+        );
+    }
+
+    public function totalForAccount(int $accountId): int
+    {
+        $rows = $this->gateway->query(
+            'SELECT COALESCE(SUM(delta_m3), 0) AS total_m3
+             FROM consumption_audit
+             WHERE account_id = :account_id',
+            [':account_id' => $accountId]
+        );
+
+        return (int) ($rows[0]['total_m3'] ?? 0);
+    }
+}
