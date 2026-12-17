@@ -31,7 +31,11 @@ function guidanceEventId(name: string, ...identity: unknown[]): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-export const guidanceInjectedId = (taskId: string, dispatch: GuidanceDispatch): string =>
+export const guidanceInjectedId = (
+  taskId: string,
+  dispatch: GuidanceDispatch,
+  shown: string[],
+): string =>
   guidanceEventId(
     GUIDANCE_INJECTED_EVENT,
     taskId,
@@ -39,16 +43,20 @@ export const guidanceInjectedId = (taskId: string, dispatch: GuidanceDispatch): 
     dispatch.round,
     dispatch.rerunGeneration,
     null,
+    [...new Set(shown)].sort(),
   );
 
 export const guidanceRecurredId = (taskId: string, itemId: string): string =>
   guidanceEventId(GUIDANCE_RECURRED_EVENT, taskId, itemId);
 
-/** Record that a prompt carried these items. One event per dispatch (replays insert nothing);
- *  `injected_tasks` is bumped only when the insert happened and no other injection event of the
- *  task already names the item, under a task-scoped lock so two dispatches of one task at once
- *  cannot both count it. Never touches `occurrences` or `updated_at`: the latter is the
- *  injection ranking tiebreak. Throws on failure; the caller swallows it. */
+/** Record that a prompt carried these items. One event per distinct dispatch identity and shown
+ *  set: a replay of the same set inserts nothing, while a later pass of the same identity that
+ *  shows another set (the approved set changed meanwhile) records its own event, stamped when
+ *  that set was built. `injected_tasks` is bumped only when the insert happened and no other
+ *  injection event of the task already names the item, under a task-scoped lock so two
+ *  dispatches of one task at once cannot both count it. Never touches `occurrences` or
+ *  `updated_at`: the latter is the injection ranking tiebreak. Throws on failure; the caller
+ *  swallows it. */
 export async function recordGuidanceInjection(
   db: Database,
   args: {
@@ -73,7 +81,7 @@ export async function recordGuidanceInjection(
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`${GUIDANCE_INJECTED_EVENT}:${canonicalUuid(taskId)}`}, 0))`,
     );
-    const id = guidanceInjectedId(taskId, dispatch);
+    const id = guidanceInjectedId(taskId, dispatch, shown);
     const inserted = await tx
       .insert(schema.taskEvents)
       .values({

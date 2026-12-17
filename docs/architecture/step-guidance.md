@@ -21,14 +21,18 @@ count claims that a lesson works.
   or a slow statement, rolls back the measurement and reaches that same warn without changing
   the augmented prompt. The limits are injectable for real-Postgres controls. Recurrence at 11e
   keeps its existing failure semantics and does not use these dispatch-path limits.
-- Event id: sha256 over the event name, task, step row, round, rerun generation and a null
-  invocation slot, the spelling of `learningOutcomeId` ([Learning reconcile](learning-reconcile.md)).
-  A restart, redrive or replay of the same dispatch inserts nothing; Retry moves the generation and
-  records a new event; a fix-loop round has new step rows.
+- Event id: sha256 over the event name, task, step row, round, rerun generation, a null invocation
+  slot (the spelling of `learningOutcomeId`, [Learning reconcile](learning-reconcile.md)) and the
+  sorted shown item ids. A restart, redrive or replay of the same dispatch showing the same items
+  inserts nothing. A later pass of one identity (a loop pass or automatic redispatch) that shows
+  other items, because another task changed the approved set, records its own event, stamped when
+  that set was built: the time recurrence compares against the report. Retry moves the generation
+  and records a new event; a fix-loop round has new step rows.
 - `injected_tasks` counts DISTINCT tasks: bumped only when the insert happened and no other
   injection event of the task names the item, under a task-scoped advisory lock
-  (`guidance.injected:<canonicalUuid(taskId)>`), in the same transaction as the insert. It never
-  touches `occurrences` or `updated_at` (the ranking key and its tiebreak).
+  (`guidance.injected:<canonicalUuid(taskId)>`), in the same transaction as the insert. An item
+  first shown by a later pass is bumped once; one an earlier event of the task names is not bumped
+  again. It never touches `occurrences` or `updated_at` (the ranking key and its tiebreak).
 - Coverage: the step runner's `llm` dispatch only. DAG coder prompts and agent-mining fan-outs
   build their prompts elsewhere and carry no guidance, so they write no event.
 

@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createDatabase, schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
 import type { StepContext } from '@haive/shared/step';
+import { guidanceInjectedId } from '../src/step-engine/guidance-events.js';
 import { augmentPromptWithLearnedGuidance } from '../src/step-engine/guidance-context.js';
 import { promptDefectFingerprint } from '../src/step-engine/steps/workflow/_prompt-defect.js';
 import { promptGuidanceStep } from '../src/step-engine/steps/workflow/11e-prompt-guidance.js';
@@ -357,6 +358,37 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
       expect((await byId(id!)).injectedTasks).toBe(1);
     });
 
+    it('m1: a later pass of one dispatch records an item the first pass did not show', async () => {
+      const [alpha] = await seedItems(['alpha']);
+      const dispatch = await dispatchRow();
+      await inject(dispatch);
+      const [bravo] = await seedItems(['bravo'], { occurrences: 19 });
+      await inject(dispatch);
+      const rows = await events('guidance.injected');
+      expect(rows).toHaveLength(2);
+      const named = rows.flatMap((r) => (r.payload as { shown: string[] }).shown);
+      expect(named).toContain(bravo);
+      expect((await byId(alpha!)).injectedTasks).toBe(1);
+      expect((await byId(bravo!)).injectedTasks).toBe(1);
+    });
+
+    it('m3: a pass repeating a shown set inserts nothing, and the set order does not matter', async () => {
+      const [alpha] = await seedItems(['alpha']);
+      const dispatch = await dispatchRow();
+      await inject(dispatch);
+      const [bravo] = await seedItems(['bravo'], { occurrences: 19 });
+      await inject(dispatch);
+      await inject(dispatch);
+      expect(await events('guidance.injected')).toHaveLength(2);
+      expect((await byId(alpha!)).injectedTasks).toBe(1);
+      expect((await byId(bravo!)).injectedTasks).toBe(1);
+
+      const id = (shown: string[]) =>
+        (guidanceInjectedId as (...args: unknown[]) => string)(taskId, dispatch, shown);
+      expect(id([alpha!, bravo!])).toBe(id([bravo!, alpha!, bravo!]));
+      expect(id([alpha!])).not.toBe(id([alpha!, bravo!]));
+    });
+
     it('d: six eligible items show five, name the sixth as omitted, and bump only the five', async () => {
       const ids = await seedItems(WORDS);
       await inject(await dispatchRow());
@@ -481,6 +513,22 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
       expect(after.reRaisedAfterInjection).toBe(1);
       expect(after.occurrences).toBe(20);
       expect(after.updatedAt).toEqual(OLD);
+    });
+
+    it('m2: an item first shown by a later pass of one dispatch counts as re-raised', async () => {
+      await seedItems(['alpha']);
+      const dispatch = await dispatchRow();
+      await inject(dispatch);
+      const [bravo] = await seedItems(['bravo'], { occurrences: 19 });
+      await inject(dispatch);
+      await seedReport(['bravo'], new Date(Date.now() + HOUR));
+
+      const out = await runApply(await reviewStep());
+      expect(out).toMatchObject({ reRaisedAfterInjection: 1, observedNotInjected: 0 });
+      const row = await byId(bravo!);
+      expect(row.reRaisedAfterInjection).toBe(1);
+      expect(row.occurrences).toBe(19);
+      expect(row.updatedAt).toEqual(OLD);
     });
 
     it('g: an item the cap left out of the prompt is only observed', async () => {
