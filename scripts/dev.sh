@@ -379,18 +379,33 @@ task.
 EOF
 }
 
+# Refuses before anything is built or recreated when an external module pins a host-shared
+# package to a range the host lock does not satisfy. No external-modules directory: nothing to check.
+check_module_pins() {
+  if [ "${HAIVE_SKIP_MODULE_PIN_CHECK:-}" = 1 ]; then
+    say "HAIVE_SKIP_MODULE_PIN_CHECK=1 -> external module pin check skipped."
+    return 0
+  fi
+  [ -d external-modules ] || return 0
+  if ! command -v node >/dev/null 2>&1; then
+    say "node not found on the host -> external module pin check skipped."
+    return 0
+  fi
+  node scripts/check-module-pins.mjs . || exit 1
+}
+
 # --- dispatch ----------------------------------------------------------------
 cmd="${1:-help}"
 shift || true
 case "$cmd" in
-  up|run)        gpu_guard "$cmd"; gpu_note; start_services "$@" ;;
+  up|run)        check_module_pins; gpu_guard "$cmd"; gpu_note; start_services "$@" ;;
   down)          dc down ;;
   logs)          dc logs -f "$@" ;;
   status|ps)     dc ps ;;
-  libs)          sync_credentials; reconcile_running; build_libs ;;
-  restart)       gpu_guard "$cmd"; restart_stack "$@" ;;
-  rebuild)       gpu_guard "$cmd"; if [ "$#" -eq 0 ]; then rebuild_all; else rebuild_services "$@"; fi ;;
-  reset)         gpu_guard "$cmd"; reset_stack ;;
+  libs)          check_module_pins; sync_credentials; reconcile_running; build_libs ;;
+  restart)       check_module_pins; gpu_guard "$cmd"; restart_stack "$@" ;;
+  rebuild)       check_module_pins; gpu_guard "$cmd"; if [ "$#" -eq 0 ]; then rebuild_all; else rebuild_services "$@"; fi ;;
+  reset)         check_module_pins; gpu_guard "$cmd"; reset_stack ;;
   sandbox-build) dc --profile sandbox build cli-sandbox ;;
   migrate)       sync_credentials; reconcile_running; dc run --rm db-migrate ;;
   help|-h|--help) usage ;;
