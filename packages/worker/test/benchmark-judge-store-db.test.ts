@@ -15,6 +15,7 @@ import {
   contestantResult,
 } from './support/benchmark-judge-fixture.js';
 import type { ModuleSchemaContext } from '@haive/shared/module-db';
+import { waitForRowLock } from './support/benchmark-lock-barrier.js';
 
 const url = process.env.BENCHMARK_JUDGE_STORE_TEST_URL;
 if (url && new URL(url).pathname !== '/benchmark_judge_store_test')
@@ -53,15 +54,12 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
         ...changes,
       })})).* FROM benchmark_judge_observations o WHERE id = ${sourceId} RETURNING id`;
   // Observe the actual lock wait, never infer overlap from a timer or Promise.all.
-  async function waiting(pid: number) {
-    for (let attempt = 0; attempt < 1000; attempt++) {
-      const [row] = await pg`SELECT EXISTS (
-        SELECT 1 FROM pg_locks WHERE pid = ${pid} AND NOT granted
-      ) AS blocked`;
-      if (row!.blocked) return;
-    }
-    throw new Error('contender never reached the lock barrier');
-  }
+  const waiting = (
+    pid: number,
+    rowId: string,
+    table: 'benchmark_experiments' | 'benchmark_runs' = 'benchmark_experiments',
+    timeoutMs?: number,
+  ) => waitForRowLock(pg, pid, table, rowId, timeoutMs);
   async function competingAdmissions(
     experimentId: string,
     operations: ((sql: postgres.Sql) => PromiseLike<unknown>)[],
@@ -73,7 +71,7 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
       await pg.begin(async (tx) => {
         await tx`SELECT id FROM benchmark_experiments WHERE id = ${experimentId} FOR SHARE`;
         claims = Promise.allSettled(operations.map((operation, i) => operation(clients[i]!)));
-        await Promise.all(backends.map(([row]) => waiting(row!.pid)));
+        await Promise.all(backends.map(([row]) => waiting(row!.pid, experimentId)));
       });
       return await claims!;
     } finally {
@@ -838,6 +836,47 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
     expect(sent.every((r) => r.dispatchedAt !== null)).toBe(true);
     expect(await judge().getAdmissionLedger(e.id)).toHaveLength(2);
   });
+  it.each(['advisory', 'run', 'other-experiment'] as const)(
+    'does not accept an unrelated %s wait as an experiment barrier',
+    async (kind) => {
+      const e = await create();
+      const other = await create();
+      const run = await store.reserveRun(e.id, 'contestant-1');
+      const contender = postgres(url!, { max: 1, onnotice: () => {} });
+      let claim: Promise<PromiseSettledResult<unknown>[]> | undefined;
+      try {
+        const [backend] = await contender`SELECT pg_backend_pid() AS pid`;
+        await pg.begin(async (tx) => {
+          if (kind === 'advisory') {
+            await tx`SELECT pg_advisory_xact_lock(836, 5)`;
+            claim = Promise.allSettled([contender`SELECT pg_advisory_xact_lock(836, 5)`]);
+          } else {
+            const table = kind === 'run' ? 'benchmark_runs' : 'benchmark_experiments';
+            const id = kind === 'run' ? run.id : other.id;
+            await tx`SELECT id FROM ${tx(table)} WHERE id = ${id} FOR UPDATE`;
+            claim = Promise.allSettled([
+              contender`SELECT id FROM ${contender(table)} WHERE id = ${id} FOR UPDATE`,
+            ]);
+          }
+          // Establish that the unrelated statement really is blocked before probing.
+          await expect
+            .poll(async () => {
+              const [row] = await pg`SELECT EXISTS (SELECT 1 FROM pg_locks
+              WHERE pid = ${backend!.pid} AND NOT granted) AS blocked`;
+              return row!.blocked;
+            })
+            .toBe(true);
+          await expect(waiting(backend!.pid, e.id, 'benchmark_experiments', 50)).rejects.toThrow(
+            'lock barrier',
+          );
+        });
+        expect(await claim!).toMatchObject([{ status: 'fulfilled' }]);
+      } finally {
+        await claim;
+        await contender.end({ timeout: 5 });
+      }
+    },
+  );
   it('orders admission finalization before the run lock when dispatch holds experiment SHARE', async () => {
     const e = await create();
     const run = await store.reserveRun(e.id, 'contestant-1');
@@ -853,7 +892,7 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
             outcome: 'cancelled',
           }),
         ]);
-        await waiting(backend!.pid);
+        await waiting(backend!.pid, e.id);
         // Before the fix the waiter already held the run tuple: this completes a cycle.
         const claimed = await new stores.BenchmarkStore(
           tx as unknown as postgres.Sql,
@@ -894,11 +933,11 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
             outcome: 'cancelled',
           }),
         ]);
-        await waiting(a!.pid);
+        await waiting(a!.pid, run.id, 'benchmark_runs');
         dispatch = Promise.allSettled([
           new stores.BenchmarkStore(dispatcher).markRunDispatched(run.id),
         ]);
-        await waiting(b!.pid);
+        await waiting(b!.pid, e.id);
       });
       expect(await finalization!).toMatchObject([{ status: 'fulfilled' }]);
       expect(await dispatch!).toMatchObject([
