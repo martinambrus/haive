@@ -183,6 +183,11 @@ uncaptured fixture/retrieval ref uses `bytes: 0` and SHA-256 of empty bytes
 (`e3b0c442…b855`), the content-addressable sentinel exported as
 `UNCAPTURED_OBJECT_REF`. An all-zero object digest would violate S1 integrity,
 so no codec or store exception was added.
+Encode genuine absence as nonempty JSON bytes: `{}` for an empty form/upstream object,
+`[]` for a known-empty list, or `null` for a nullable fact. Never use an empty file or
+the empty-byte object reference for a completed capture. These encodings satisfy only
+the shallow admission check; the typed payload contract must still validate (for example,
+`{}` is not a lexical corpus).
 S4b must replace each empty capture sentinel with real S2-captured detect/form/upstream/
 preparation/source+final prompt/environment data, the actual step source hash,
 spec/KB/index, approved summary/plan/form/row projections, known-empty auxiliary
