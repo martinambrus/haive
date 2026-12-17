@@ -1689,11 +1689,11 @@ status: open · kind: fix · found: T144/T147 driver 2026-11-28 · priority: P4
 
 ### T801 · FNF[T797] · login image build edges
 
-status: open · kind: fix (UX) · found: T797 driver and its xhigh review 2026-11-28 · priority: P3
+status: open (item 3 done 2026-12-17, #1494 `8de9d0488`, deployed: the try starts right after the `building` write, so a throw on the cache-hit path ends the row `failed` with `{ ok: false }`; items 1, 2, 4-6 open) · kind: fix (UX) · found: T797 driver and its xhigh review 2026-11-28 · priority: P3
 
 1. A first image build can outlast the login dialog's 2-minute start limit: the user sees "Login took too long to start. Retry the login." while the build continues, and a retry is refused as building until it ends. Show build progress in the modal and extend the start limit while the row's own build runs.
 2. A superseded, not-found or removed build result is coded `failed` (needs a structural field on `SandboxImageBuildResult`); rare race, the list shows the true state.
-3. The cache-hit `claim()` and `removeReplaced` in `handleBuildSandboxImageJob` sit outside its `try`; a throw there strands `building` until boot reconcile. PRE-EXISTING, shared with Test, Upgrade and dispatch.
+3. DONE #1494. The cache-hit `claim()` and `removeReplaced` in `handleBuildSandboxImageJob` sit outside its `try`; a throw there strands `building` until boot reconcile. PRE-EXISTING, shared with Test, Upgrade and dispatch.
 4. The edit-page Test card does not poll for a login-started build.
 5. `LOGIN_CREATE` is not requeued at boot, so a job stalled by a crash waits out its 30-minute lock (the lease guard now ends it early once its api session is gone). PRE-EXISTING.
 6. No control for Login beside a forced Upgrade build (covered indirectly by the building-row refusal and join controls).
