@@ -1,37 +1,30 @@
-import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
-import ts from 'typescript';
-import { CLI_POLLABLE_JOB_OPTS, CLI_EXEC_JOB_NAMES, CONFIG_KEYS } from '@haive/shared';
+import type { Database } from '@haive/database';
+import {
+  CLI_POLLABLE_JOB_OPTS,
+  CLI_EXEC_JOB_NAMES,
+  configService,
+  type CliExecJobPayload,
+} from '@haive/shared';
 import { expect, it, vi } from 'vitest';
+import { enqueueCliInvocation } from '../src/queues/cli-invocation-jobs.js';
+
+const add = vi.hoisted(() => vi.fn());
+vi.mock('../src/queues/cli-exec/_shared.js', () => ({ getCliExecQueue: () => ({ add }) }));
 
 it('removes snapshot-bearing jobs on either outcome while preserving ordinary retention', async () => {
-  const source = ts.createSourceFile(
-    'task-queue.ts',
-    readFileSync(new URL('../src/queues/task-queue.ts', import.meta.url), 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
-  let method: ts.MethodDeclaration | undefined;
-  const visit = (node: ts.Node) => {
-    if (ts.isMethodDeclaration(node) && node.name.getText(source) === 'enqueueCliInvocation')
-      method = node;
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  expect(method).toBeDefined();
-  const add = vi.fn();
-  const js = ts.transpileModule(`({ ${method!.getText(source)} })`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2024 },
-  }).outputText;
-  const deps = runInNewContext(js, {
-    getCliExecQueue: () => ({ add }),
-    CLI_POLLABLE_JOB_OPTS,
-    CLI_EXEC_JOB_NAMES,
-    CONFIG_KEYS,
-    configService: { getBoolean: async () => false },
-  });
-  await deps.enqueueCliInvocation({ spec: {} });
-  expect(add.mock.calls[0]![2]).toMatchObject(CLI_POLLABLE_JOB_OPTS);
-  await deps.enqueueCliInvocation({ spec: { planSnapshot: { nodes: [], edges: [] } } });
-  expect(add.mock.calls[1]![2]).toMatchObject({ removeOnComplete: true, removeOnFail: true });
+  const setting = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+  try {
+    await enqueueCliInvocation({} as Database, { spec: {} } as CliExecJobPayload);
+    expect(add.mock.calls[0]![0]).toBe(CLI_EXEC_JOB_NAMES.INVOKE);
+    expect(add.mock.calls[0]![2]).toMatchObject(CLI_POLLABLE_JOB_OPTS);
+    await enqueueCliInvocation(
+      {} as Database,
+      {
+        spec: { planSnapshot: { nodes: [], edges: [] } },
+      } as CliExecJobPayload,
+    );
+    expect(add.mock.calls[1]![2]).toMatchObject({ removeOnComplete: true, removeOnFail: true });
+  } finally {
+    setting.mockRestore();
+  }
 });
