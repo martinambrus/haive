@@ -1349,9 +1349,11 @@ Parked 2026-12-17 after probing the deployed redactor (`redactCredentialText`, m
 
 ### T844 · FNF[HC-P0] · Workflow 01g default RAG scope pre-ticks Haive's own state directories
 
-status: open · kind: fix · found: HC-P0 A1 (2026-12-16) · priority: P4
+status: open [parked: diminishing returns 2026-12-17] · kind: fix · found: HC-P0 A1 (2026-12-16) · priority: P4
 
 PRE-EXISTING. The 01g RAG source form defaults (and the onboarding 11b1 equivalent) pre-tick `.haive-data/.state-writes/<uuid>` and `.haive-data/state/*`, Haive-managed directories that are not knowledge, because `collectDefaults` filters only by the saved repoRaw scope and `agentToolingDirsInTree` is not unioned onto repoRaw (`onboarding/09_7-rag-source-selection.ts` ~:96-125, `_scope.ts` ~:240). Accepting the defaults widens RAG scope with Haive's own state files. Fix direction: always exclude Haive-managed non-knowledge directories from candidates and defaults; control with a tree carrying both. (HC-P0 answered 01g with the onboarding 09_7 selection verbatim.)
+
+Parked 2026-12-17: the index is not widened. The one code collector every RAG writer uses (10-rag-populate, 02-pre-rag-sync, 11c) skips the whole `.haive-data` directory (`CODE_IGNORE_DIRS` has `HAIVE_DATA_DIR`, `onboarding/_rag-collect.ts:35`, applied in `isCodePathEligible` ~:109), and the KB collectors read only their own `knowledge_base`/`learnings` prefixes. So the pre-ticked `.haive-data/state` and `.state-writes` entries only clutter the 09_7/01g/11b1 form (one shared `detectRagSourceSelection`). Resume if the form clutter is reported; the cheap fix is to build the form tree with the collector's `CODE_IGNORE_DIRS`, so the form and the index agree.
 
 ### T846 · FNF[ECC-P1A]: refuter snippet-dedupe leftovers (+4)
 
