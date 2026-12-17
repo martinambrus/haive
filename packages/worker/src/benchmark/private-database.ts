@@ -202,7 +202,10 @@ export async function provisionPrivateDatabase(opts: {
     await assertEndpoint(endpointUrl, { forbidden: [], resolve: async () => [] });
     return { database, role, nonce, startedAt, url: endpointUrl };
   } catch (error) {
-    if (created.length > 0) await teardownPrivateDatabase(admin, handle, { unmarkedIsOurs: true });
+    if (created.length > 0)
+      await teardownPrivateDatabase(admin, handle, {
+        unmarkedIsOurs: { database: created.includes('database'), role: created.includes('role') },
+      });
     throw error;
   }
 }
@@ -282,8 +285,8 @@ export async function migratePrivateDatabase(
 export async function teardownPrivateDatabase(
   admin: SqlRunner,
   handle: PrivateDatabaseHandle,
-  /** Set only by the provisioner that just created the objects: an unmarked comment is then ours. */
-  own: { unmarkedIsOurs?: boolean } = {},
+  /** Set only by the provisioner, per object it just created: an unmarked comment is then ours. */
+  own: { unmarkedIsOurs?: { database?: boolean; role?: boolean } } = {},
 ): Promise<{ database: 'absent' | 'unknown'; role: 'absent' | 'unknown' }> {
   const result = {
     database: 'unknown' as 'absent' | 'unknown',
@@ -313,15 +316,18 @@ export async function teardownPrivateDatabase(
     `SELECT shobj_description(oid, 'pg_authid') AS c FROM pg_roles WHERE rolname = ${lit(role)}`,
   );
   if (dbRows === undefined || roleRows === undefined) return result;
-  const ours = (rows: readonly Record<string, unknown>[]): boolean =>
-    rows.length === 0 ||
-    rows[0]!.c === marker ||
-    (own.unmarkedIsOurs === true && rows[0]!.c === null);
-  const dbOurs = ours(dbRows);
-  const roleOurs = ours(roleRows);
-  if (!dbOurs || !roleOurs) return result;
+  // Another nonce on either object leaves both alone. An unmarked object this attempt did not
+  // create is skipped by itself, so the one it did create is still removed.
+  const foreign = (rows: readonly Record<string, unknown>[]): boolean =>
+    rows.length > 0 && rows[0]!.c !== marker && rows[0]!.c !== null;
+  if (foreign(dbRows) || foreign(roleRows)) return result;
+  const ours = (rows: readonly Record<string, unknown>[], claimed: boolean | undefined): boolean =>
+    rows.length === 0 || rows[0]!.c === marker || claimed === true;
+  const dbOurs = ours(dbRows, own.unmarkedIsOurs?.database);
+  const roleOurs = ours(roleRows, own.unmarkedIsOurs?.role);
+  if (!dbOurs && !roleOurs) return result;
 
-  if (dbRows.length > 0) {
+  if (dbOurs && dbRows.length > 0) {
     await attempt(
       `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = ${lit(database)} ` +
         `AND usename = ${lit(role)} AND pid <> pg_backend_pid()`,
@@ -329,7 +335,7 @@ export async function teardownPrivateDatabase(
     await attempt(`ALTER DATABASE ${quote(database)} WITH ALLOW_CONNECTIONS false`);
     await attempt(`DROP DATABASE IF EXISTS ${quote(database)} WITH (FORCE)`);
   }
-  if (roleRows.length > 0) await attempt(`DROP ROLE IF EXISTS ${quote(role)}`);
+  if (roleOurs && roleRows.length > 0) await attempt(`DROP ROLE IF EXISTS ${quote(role)}`);
 
   const dbAfter = await attempt(`SELECT 1 FROM pg_database WHERE datname = ${lit(database)}`);
   const roleAfter = await attempt(`SELECT 1 FROM pg_roles WHERE rolname = ${lit(role)}`);

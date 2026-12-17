@@ -209,6 +209,24 @@ describe('provisionPrivateDatabase', () => {
     expect(message).not.toContain(password);
   });
 
+  it('drops only the role when CREATE DATABASE hit an existing unmarked database', async () => {
+    const sql = fakeSql([
+      { match: /^CREATE DATABASE/, error: new Error('exists') },
+      { match: /shobj_description\(oid, 'pg_database'\)/, rows: [{ c: null }] },
+      { match: /shobj_description\(oid, 'pg_authid'\)/, rows: [{ c: null }] },
+    ]);
+    await expect(
+      provisionPrivateDatabase({
+        admin: sql,
+        identity: identity(),
+        endpoint,
+        disposableServer: true,
+      }),
+    ).rejects.toThrow('exists');
+    expect(sql.log.some((s) => /^DROP ROLE IF EXISTS/.test(s))).toBe(true);
+    expect(sql.log.some((s) => /DROP DATABASE|ALTER DATABASE|terminate/.test(s))).toBe(false);
+  });
+
   it('tears down what it created when a statement fails', async () => {
     const sql = fakeSql([
       { match: /^CREATE DATABASE/, error: new Error('boom') },
