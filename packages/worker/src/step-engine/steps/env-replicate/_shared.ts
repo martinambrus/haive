@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { and, eq, ne, notInArray } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
+import { readTaskEnvTemplateId } from '../workflow/_task-reads.js';
 
 export type EnvTemplateRow = typeof schema.envTemplates.$inferSelect;
 
@@ -29,10 +30,7 @@ export async function getTaskEnvTemplate(
   db: Database,
   taskId: string,
 ): Promise<EnvTemplateRow | null> {
-  const task = await db.query.tasks.findFirst({
-    where: eq(schema.tasks.id, taskId),
-    columns: { envTemplateId: true },
-  });
+  const task = await readTaskEnvTemplateId(db, taskId);
   if (!task?.envTemplateId) return null;
   const row = await db.query.envTemplates.findFirst({
     where: eq(schema.envTemplates.id, task.envTemplateId),

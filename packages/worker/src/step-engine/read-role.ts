@@ -23,6 +23,7 @@ import {
 } from '@haive/shared/step-outputs';
 import type { StepContext } from './step-definition.js';
 import { loadPreviousStepOutput } from './steps/onboarding/_helpers.js';
+import { readRoleTaskColumns } from './steps/workflow/_task-reads.js';
 import { promptRoleOutputValue } from './prompt-role-output.js';
 
 type Producer<R extends StepRoleId> = {
@@ -92,10 +93,7 @@ export async function readDataRole(
   if ('hostPolicy' in entry && !consumerInput)
     throw new Error('readRole cannot resolve host-policy roles without per-input pins');
   const contract = entry.contract;
-  const task = await ctx.db.query.tasks.findFirst({
-    where: eq(schema.tasks.id, ctx.taskId),
-    columns: { dataEdgePlan: true, executionPath: true, runListSnapshot: true },
-  });
+  const task = await readRoleTaskColumns(ctx.db, ctx.taskId);
   let producerStepId: string = entry.legacyStepId;
   let ceiling = maxRound;
   let pinned = false;
