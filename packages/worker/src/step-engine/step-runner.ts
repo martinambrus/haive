@@ -3150,16 +3150,23 @@ async function dispatchMiningAgents(
         continue;
       }
       // The same augmentation `resolveLlmPhase` gives a single dispatch, in its order — the
-      // attachments notice, the task ledger, then the admin terseness level — less learned
-      // guidance, which is recorded per STEP and has no per-agent form. Fan-out sub-prompts are
-      // built per step and would otherwise bypass all three: a fan-out is N fresh processes that
-      // would each re-derive what 07/07b/08/08a already established, and could not see what the
-      // user attached. Agent-backed mining also carries its agent-file RESPONSE_STYLE_BLOCK; the
-      // runtime directive is appended last and governs at prompt scope.
+      // attachments notice, the task ledger, the learned guidance approved for this step, then the
+      // admin terseness level. Fan-out sub-prompts are built per step and would otherwise bypass
+      // all of them: a fan-out is N fresh processes that would each re-derive what
+      // 07/07b/08/08a already established, and could not see what the user attached. Guidance is
+      // keyed on the step and recorded under the agent step row's own identity. Agent-backed
+      // mining also carries its agent-file RESPONSE_STYLE_BLOCK; the runtime directive is
+      // appended last and governs at prompt scope.
       const augmented = await augmentMiningPrompt(
         dispatch,
         attachmentsNotice,
         (p) => augmentPromptWithLedger(db, params.taskId, p),
+        (p) =>
+          augmentPromptWithLearnedGuidance(db, params.taskId, stepDef.metadata.id, p, {
+            taskStepId: current.id,
+            round: current.round,
+            rerunGeneration: current.rerunGeneration ?? 0,
+          }),
         (p) => augmentPromptWithTerseness(p),
       );
       const replaysNotice = dispatch.replayVerbatim === true && target.noticed === true;

@@ -85,9 +85,9 @@ three `fix_loop.requested`/`fix_loop.started` pairs all sourced from `08b-test-m
 none consumed. That was permanent, not transient — the loop enqueues only the target and the
 forward walk never goes backwards, so 06b never re-runs and its round-0 mode stands for the
 life of the task. `shouldRun` splits by ROUND instead: `06c-dag-execute` owns the initial
-build (round 0 still skips), 07 owns every fix round. That is also what makes
-`guidance-context.ts`'s standing claim — "a DAG-mode run gets the guidance only once the fix
-loop routes back to 07" — true rather than false.
+build (round 0 still skips), 07 owns every fix round. Learned guidance follows the same split:
+lessons are approved against the fix target, so the DAG coders of `06c-dag-execute` read them
+under 07's step id (`augmentDagCoderPromptWithLearnedGuidance`), never under their own.
 
 Repointing the target at `06c-dag-execute` is NOT the alternative, for four structural
 reasons. `resolveDagPhase` derives its cursor as `levels.find(l => l.checkpointedAt === null)`,

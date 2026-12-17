@@ -26,9 +26,10 @@ describe('Activity events', () => {
     const events = [
       { eventType: 'guidance.injected' },
       { eventType: 'guidance.recurred' },
+      { eventType: 'guidance.injection_missed' },
       { eventType: 'guidance.future_user_action' },
     ];
-    expect(activityEvents(events)).toEqual([events[2]]);
+    expect(activityEvents(events)).toEqual([events[3]]);
   });
 });
 

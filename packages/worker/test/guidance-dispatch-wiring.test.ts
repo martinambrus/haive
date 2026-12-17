@@ -1,48 +1,138 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-it('passes the captured dispatch identity from the step runner to learned guidance', () => {
-  const source = ts.createSourceFile(
-    'step-runner.ts',
-    readFileSync(new URL('../src/step-engine/step-runner.ts', import.meta.url), 'utf8'),
+const parse = (rel: string): ts.SourceFile =>
+  ts.createSourceFile(
+    rel,
+    readFileSync(new URL(`../src/step-engine/${rel}`, import.meta.url), 'utf8'),
     ts.ScriptTarget.Latest,
     true,
   );
-  const calls: ts.CallExpression[] = [];
-  function visit(node: ts.Node) {
-    if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === 'augmentPromptWithLearnedGuidance'
-    )
-      calls.push(node);
+
+function find<T extends ts.Node>(root: ts.Node, match: (node: ts.Node) => node is T): T[] {
+  const found: T[] = [];
+  const visit = (node: ts.Node) => {
+    if (match(node)) found.push(node);
     ts.forEachChild(node, visit);
+  };
+  visit(root);
+  return found;
+}
+
+const callsTo =
+  (name: string) =>
+  (node: ts.Node): node is ts.CallExpression =>
+    ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name;
+
+function functionNamed(source: ts.SourceFile, name: string): ts.FunctionDeclaration {
+  const [fn, ...rest] = find(
+    source,
+    (node): node is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(node) && node.name?.text === name,
+  );
+  expect(fn, `function ${name}`).toBeDefined();
+  expect(rest).toHaveLength(0);
+  return fn!;
+}
+
+/** The initializer node of an object literal's property; a shorthand property is its own name. */
+function propNode(node: ts.Node | undefined, name: string): ts.Node | undefined {
+  expect(node && ts.isObjectLiteralExpression(node)).toBe(true);
+  for (const property of (node as ts.ObjectLiteralExpression).properties) {
+    if (ts.isShorthandPropertyAssignment(property) && property.name.text === name)
+      return property.name;
+    if (ts.isPropertyAssignment(property) && property.name.getText() === name)
+      return property.initializer;
   }
-  visit(source);
-  expect(calls).toHaveLength(1);
-  const args = calls[0]!.arguments;
-  expect(args.slice(0, 4).map((arg) => arg.getText(source))).toEqual([
-    'db',
-    'params.taskId',
-    'stepDef.metadata.id',
-    'p',
-  ]);
-  expect(args).toHaveLength(5);
-  const dispatch = args[4]!;
-  expect(ts.isObjectLiteralExpression(dispatch)).toBe(true);
-  if (!ts.isObjectLiteralExpression(dispatch)) return;
-  expect(
-    Object.fromEntries(
-      dispatch.properties.map((property) => {
-        expect(ts.isPropertyAssignment(property)).toBe(true);
-        const assignment = property as ts.PropertyAssignment;
-        return [assignment.name.getText(source), assignment.initializer.getText(source)];
-      }),
-    ),
-  ).toEqual({
-    taskStepId: 'current.id',
-    round: 'current.round',
-    rerunGeneration: 'current.rerunGeneration ?? 0',
+  return undefined;
+}
+
+/** Property name to initializer text. */
+function props(node: ts.Node | undefined, source: ts.SourceFile): Record<string, string> {
+  expect(node && ts.isObjectLiteralExpression(node)).toBe(true);
+  const out: Record<string, string> = {};
+  for (const property of (node as ts.ObjectLiteralExpression).properties) {
+    if (ts.isShorthandPropertyAssignment(property)) out[property.name.text] = property.name.text;
+    else if (ts.isPropertyAssignment(property))
+      out[property.name.getText(source)] = property.initializer.getText(source);
+  }
+  return out;
+}
+
+const IDENTITY = {
+  taskStepId: 'current.id',
+  round: 'current.round',
+  rerunGeneration: 'current.rerunGeneration ?? 0',
+};
+
+describe('learned guidance reaches the singleton dispatch it records', () => {
+  const source = parse('step-runner.ts');
+  const phase = functionNamed(source, 'resolveLlmPhase');
+
+  it('passes the captured dispatch identity from the step runner to learned guidance', () => {
+    const calls = find(phase, callsTo('augmentPromptWithLearnedGuidance'));
+    expect(calls).toHaveLength(1);
+    const args = calls[0]!.arguments;
+    expect(args.slice(0, 4).map((arg) => arg.getText(source))).toEqual([
+      'db',
+      'params.taskId',
+      'stepDef.metadata.id',
+      'p',
+    ]);
+    expect(args).toHaveLength(5);
+    expect(props(args[4], source)).toEqual(IDENTITY);
+  });
+
+  it('assigns the augmented prompt to the variable the provider plan is made from', () => {
+    const augment = find(phase, callsTo('augmentSingletonPrompt'));
+    expect(augment).toHaveLength(1);
+    const call = augment[0]!;
+    expect(call.arguments[0]!.getText(source)).toBe('prompt');
+    // `prompt = await augmentSingletonPrompt(prompt, ...)`: the result must not be dropped or
+    // kept under another name, or the event would name lessons the agent never received.
+    const assignment = call.parent.parent;
+    expect(ts.isAwaitExpression(call.parent)).toBe(true);
+    expect(ts.isBinaryExpression(assignment)).toBe(true);
+    const binary = assignment as ts.BinaryExpression;
+    expect(binary.operatorToken.kind).toBe(ts.SyntaxKind.EqualsToken);
+    expect(binary.left.getText(source)).toBe('prompt');
+    // The learned-guidance reader is one of the readers that call applies, in order.
+    expect(propNode(call.arguments[1], 'guidance')?.getText(source)).toContain(
+      'augmentPromptWithLearnedGuidance(',
+    );
+
+    const plans = find(phase, callsTo('resolveTaskDispatch'));
+    expect(plans).toHaveLength(1);
+    const input = propNode(plans[0]!.arguments[2], 'input');
+    expect(propNode(input, 'prompt')?.getText(source)).toBe('prompt');
+  });
+
+  it('derives every later write to the prompt from the augmented one', () => {
+    const writes = find(
+      phase,
+      (node): node is ts.BinaryExpression =>
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        node.left.getText(source) === 'prompt',
+    );
+    expect(writes.length).toBeGreaterThan(0);
+    for (const write of writes) {
+      const reads = find(
+        write.right,
+        (node): node is ts.Identifier => ts.isIdentifier(node) && node.text === 'prompt',
+      );
+      expect(reads, write.getText(source)).not.toHaveLength(0);
+    }
+  });
+
+  it('records the invocation on the step row the guidance identity names, with that prompt', () => {
+    const inserts = find(phase, callsTo('insertDispatchRun'));
+    expect(inserts).toHaveLength(1);
+    const insert = inserts[0]!;
+    expect(insert.arguments[2]!.getText(source)).toBe(IDENTITY.taskStepId);
+    const row = props(insert.arguments[4], source);
+    expect(row.taskStepId).toBe(IDENTITY.taskStepId);
+    expect(row.prompt).toBe('plan.effectivePrompt ?? prompt');
   });
 });

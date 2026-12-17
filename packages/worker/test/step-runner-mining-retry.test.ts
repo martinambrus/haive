@@ -85,6 +85,18 @@ vi.mock('../src/orchestrator/global-kb-context.js', async (importOriginal) => ({
   }),
 }));
 
+// The learned-guidance reader a fan-out agent's prompt goes through; passthrough unless a test sets it.
+const guidanceReader = vi.hoisted(() => ({
+  fn: vi.fn(
+    async (_db: unknown, _taskId: string, _stepId: string, prompt: string, _dispatch?: unknown) =>
+      prompt,
+  ),
+}));
+vi.mock('../src/step-engine/guidance-context.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/step-engine/guidance-context.js')>()),
+  augmentPromptWithLearnedGuidance: guidanceReader.fn,
+}));
+
 interface MiningRow {
   id: string;
   agentId: string;
@@ -1481,6 +1493,20 @@ describe('advanceStep agentMining output truncation and model capability', () =>
     );
   });
 
+  it('gives a fan-out agent its step guidance under the agent step row identity', async () => {
+    guidanceReader.fn.mockClear();
+    guidanceReader.fn.mockImplementationOnce(async (_d, _t, _s, p) => `G(${p})`);
+    const state = failedAgentState(1, CUT);
+    Object.assign(state.taskStepRow, { round: 4, rerunGeneration: 2 });
+    await run(makeMockDb(state), sharedPredicateStep([]), []);
+    expect(guidanceReader.fn).toHaveBeenCalledTimes(1);
+    const [, taskId, stepId, input, dispatch] = guidanceReader.fn.mock.calls[0]!;
+    expect(taskId).toBe('task-1');
+    expect(stepId).toBe('test-mining-step');
+    expect(dispatch).toEqual({ taskStepId: 'ts-1', round: 4, rerunGeneration: 2 });
+    expect(sentPrompt(state)).toContain(`G(${input})`);
+  });
+
   it('re-rolls a cut reply whose prompt only quotes the cut-off notice', async () => {
     const state = failedAgentState(1, CUT);
     state.invocationRows![0]!.prompt = `review a diff that quotes:\n${TRUNCATION_NOTICE}\nand goes on`;
@@ -1982,6 +2008,20 @@ describe('advanceStep agentMining retry for a wave-dispatched step', () => {
     // The prompt rides on the invocation row the dispatch writes, not the job.
     const invocation = state.inserts.find((i) => i.table === 'cli_invocations');
     expect(invocation?.row.prompt).toContain('expand node abc');
+  });
+
+  it('does not run the guidance reader over a replayed prompt', async () => {
+    guidanceReader.fn.mockClear();
+    const state = freshState([
+      miningRow('plan-expand-abc-p3', 1, {
+        status: 'failed',
+        errorMessage: 'Provider rate limit or quota exhausted',
+        userRetryRequestedAt: new Date(),
+      }),
+    ]);
+    state.invocationRows = [{ id: 'inv-plan-expand-abc-p3', prompt: 'expand node abc' }];
+    await run(makeMockDb(state), waveStep(), []);
+    expect(guidanceReader.fn).not.toHaveBeenCalled();
   });
 
   it('does not replay a pre-deploy judging prompt pointing at the worktree persona', async () => {

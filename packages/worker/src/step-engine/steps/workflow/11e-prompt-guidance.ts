@@ -91,6 +91,8 @@ interface GuidanceApply {
   recurred: number;
   /** Stored rows recorded as re-raised after they were in this task's prompt. */
   reRaisedAfterInjection: number;
+  /** Stored rows whose prompt carried them but whose injection record failed: no counter moved. */
+  injectionUnrecorded: number;
   /** Stored rows recorded as seen again without having been in the prompt before the report. */
   observedNotInjected: number;
   /** Fingerprints written as `active`, for the step summary. */
@@ -386,7 +388,9 @@ export const promptGuidanceStep = {
       const outcome =
         v.outcome === 're_raised_after_injection'
           ? 're-raised after it was in this task’s prompt'
-          : 'seen again, but it was not in this task’s prompt before the report';
+          : v.outcome === 'injection_unrecorded'
+            ? 'seen again, but whether it was in this task’s prompt was not recorded'
+            : 'seen again, but it was not in this task’s prompt before the report';
       const tasks = `${v.injectedTasks} ${v.injectedTasks === 1 ? 'task' : 'tasks'}`;
       const counts =
         v.injectedTasks === 0 && v.reRaised === 0
@@ -493,6 +497,7 @@ export const promptGuidanceStep = {
     let rejected = 0;
     let recurred = 0;
     let reRaisedAfterInjection = 0;
+    let injectionUnrecorded = 0;
     let observedNotInjected = 0;
     const reports = d.candidates.some((c) => c.disposition === 'active')
       ? await collectReports(ctx, await loadRoleTaskPin(ctx.db, ctx.taskId))
@@ -526,6 +531,7 @@ export const promptGuidanceStep = {
             attempt: { round: ctx.round ?? 0, generation: ctx.rerunGeneration ?? 0 },
           });
           if (classification.outcome === 're_raised_after_injection') reRaisedAfterInjection += 1;
+          else if (classification.outcome === 'injection_unrecorded') injectionUnrecorded += 1;
           else observedNotInjected += 1;
         }
         recurred += 1;
@@ -628,6 +634,7 @@ export const promptGuidanceStep = {
         rejected,
         recurred,
         reRaisedAfterInjection,
+        injectionUnrecorded,
         observedNotInjected,
       },
       'prompt guidance triage complete',
@@ -639,6 +646,7 @@ export const promptGuidanceStep = {
       rejected,
       recurred,
       reRaisedAfterInjection,
+      injectionUnrecorded,
       observedNotInjected,
       activated,
     };

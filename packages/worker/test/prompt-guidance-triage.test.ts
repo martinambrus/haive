@@ -113,4 +113,28 @@ describe('active guidance form counts', () => {
     expect(copy).not.toContain('applied in 0 tasks');
     expect(copy).not.toContain('re-raised in 0 of them');
   });
+
+  it('words an unrecorded injection and adds no projected re-raise for it', () => {
+    const candidates = filterCandidates(
+      defects(AMBIGUITY),
+      [{ fingerprint: defects(AMBIGUITY)[0]!.fingerprint, status: 'active', occurrences: 4 }],
+      {},
+    );
+    const form = promptGuidanceStep.form({} as never, {
+      candidates,
+      projectName: null,
+      stackFacets: {},
+      activeViews: {
+        [candidates[0]!.fingerprint]: {
+          outcome: 'injection_unrecorded',
+          injectedTasks: 2,
+          reRaised: 1,
+        },
+      },
+    });
+    const copy = JSON.stringify(form);
+    expect(copy).toContain('whether it was in this task’s prompt was not recorded');
+    expect(copy).toContain('applied in 2 tasks, re-raised in 1 of them');
+    expect(copy).not.toContain('re-raised after it was in this task');
+  });
 });

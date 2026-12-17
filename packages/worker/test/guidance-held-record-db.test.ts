@@ -4,7 +4,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createDatabase, schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
 import type { StepContext } from '@haive/shared/step';
-import { augmentPromptWithLearnedGuidance } from '../src/step-engine/guidance-context.js';
+import { guidanceInjectedId } from '../src/step-engine/guidance-events.js';
+import {
+  augmentDagCoderPromptWithLearnedGuidance,
+  augmentPromptWithLearnedGuidance,
+} from '../src/step-engine/guidance-context.js';
 import { promptDefectFingerprint } from '../src/step-engine/steps/workflow/_prompt-defect.js';
 import { promptGuidanceStep } from '../src/step-engine/steps/workflow/11e-prompt-guidance.js';
 
@@ -36,6 +40,10 @@ vi.mock('../src/step-engine/guidance-events.js', async (importOriginal) => {
       db: Database,
       args: Parameters<typeof actual.recordGuidanceInjection>[1],
     ) => actual.recordGuidanceInjection(db, args, injectionLimits),
+    recordGuidanceInjectionMiss: (
+      db: Database,
+      args: Parameters<typeof actual.recordGuidanceInjectionMiss>[1],
+    ) => actual.recordGuidanceInjectionMiss(db, args, injectionLimits),
   };
 });
 
@@ -357,6 +365,37 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
       expect((await byId(id!)).injectedTasks).toBe(1);
     });
 
+    it('m1: a later pass of one dispatch records an item the first pass did not show', async () => {
+      const [alpha] = await seedItems(['alpha']);
+      const dispatch = await dispatchRow();
+      await inject(dispatch);
+      const [bravo] = await seedItems(['bravo'], { occurrences: 19 });
+      await inject(dispatch);
+      const rows = await events('guidance.injected');
+      expect(rows).toHaveLength(2);
+      const named = rows.flatMap((r) => (r.payload as { shown: string[] }).shown);
+      expect(named).toContain(bravo);
+      expect((await byId(alpha!)).injectedTasks).toBe(1);
+      expect((await byId(bravo!)).injectedTasks).toBe(1);
+    });
+
+    it('m3: a pass repeating a shown set inserts nothing, and the set order does not matter', async () => {
+      const [alpha] = await seedItems(['alpha']);
+      const dispatch = await dispatchRow();
+      await inject(dispatch);
+      const [bravo] = await seedItems(['bravo'], { occurrences: 19 });
+      await inject(dispatch);
+      await inject(dispatch);
+      expect(await events('guidance.injected')).toHaveLength(2);
+      expect((await byId(alpha!)).injectedTasks).toBe(1);
+      expect((await byId(bravo!)).injectedTasks).toBe(1);
+
+      const id = (shown: string[]) =>
+        (guidanceInjectedId as (...args: unknown[]) => string)(taskId, dispatch, shown);
+      expect(id([alpha!, bravo!])).toBe(id([bravo!, alpha!, bravo!]));
+      expect(id([alpha!])).not.toBe(id([alpha!, bravo!]));
+    });
+
     it('d: six eligible items show five, name the sixth as omitted, and bump only the five', async () => {
       const ids = await seedItems(WORDS);
       await inject(await dispatchRow());
@@ -410,6 +449,145 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
       for (const id of ids) expect((await byId(id)).injectedTasks).toBe(1);
     });
 
+    async function withFailingCounter<T>(run: () => Promise<T>, last: string): Promise<T> {
+      await db.execute(sql`
+        create function guidance_injection_failure() returns trigger language plpgsql as $$
+        begin
+          if new.id = TG_ARGV[0]::uuid then raise exception 'synthetic counter failure'; end if;
+          return new;
+        end $$`);
+      await db.execute(sql`
+        create trigger guidance_injection_failure before update on step_guidance
+        for each row execute function guidance_injection_failure(${sql.raw("'" + last + "'")})`);
+      try {
+        return await run();
+      } finally {
+        await db.execute(sql`drop trigger guidance_injection_failure on step_guidance`);
+        await db.execute(sql`drop function guidance_injection_failure()`);
+      }
+    }
+
+    it('n1: a failed recording leaves a durable miss, and 11e does not promote on it', async () => {
+      const ids = await seedItems(['alpha', 'bravo']);
+      const dispatch = await dispatchRow();
+      const plain = await inject();
+      const before = await Promise.all(ids.map((id) => byId(id)));
+      const last = [...ids].sort().at(-1)!;
+      await withFailingCounter(async () => {
+        expect(await inject(dispatch)).toBe(plain);
+      }, last);
+      expect(await events('guidance.injected')).toHaveLength(0);
+      const missed = await events('guidance.injection_missed');
+      expect(missed).toHaveLength(1);
+      expect(missed[0]!.taskStepId).toBe(dispatch.taskStepId);
+      expect(missed[0]!.payload).toEqual({
+        version: 1,
+        stepId: TARGET,
+        shown: [...ids].sort(),
+        attempt: { round: 0, generation: 0, invocationId: null },
+      });
+      for (const [i, id] of ids.entries()) expect(await byId(id)).toEqual(before[i]);
+
+      await seedReport(['alpha'], new Date(Date.now() + HOUR));
+      const out = await runApply(await reviewStep());
+      expect(out).toMatchObject({
+        recurred: 1,
+        injectionUnrecorded: 1,
+        reRaisedAfterInjection: 0,
+        observedNotInjected: 0,
+      });
+      const row = await byId(ids[0]!);
+      expect(row.occurrences).toBe(20);
+      expect(row.updatedAt).toEqual(OLD);
+      expect(row.reRaisedAfterInjection).toBe(0);
+      const recurred = await events('guidance.recurred');
+      expect(recurred).toHaveLength(1);
+      expect(recurred[0]!.payload).toMatchObject({ outcome: 'injection_unrecorded', cli: null });
+    });
+
+    it('n2: the miss is written although the advisory lock is still held', async () => {
+      injectionLimits.lockTimeoutMs = 100;
+      injectionLimits.statementTimeoutMs = 2_000;
+      await seedItems(['alpha']);
+      const dispatch = await dispatchRow();
+      const plain = await inject();
+      const holder = await blockerDb.$client.reserve();
+      try {
+        await holder`begin`;
+        await holder`select pg_advisory_xact_lock(hashtextextended(${`guidance.injected:${taskId}`}, 0))`;
+        expect(await inject(dispatch)).toBe(plain);
+        expect(await events('guidance.injected')).toHaveLength(0);
+        expect(await events('guidance.injection_missed')).toHaveLength(1);
+      } finally {
+        try {
+          await holder`rollback`;
+        } finally {
+          holder.release();
+        }
+      }
+    });
+
+    it('n3: a miss never outranks a recorded injection of the same dispatch', async () => {
+      const ids = await seedItems(['alpha']);
+      const dispatch = await dispatchRow();
+      const plain = await inject();
+      await withFailingCounter(async () => {
+        expect(await inject(dispatch)).toBe(plain);
+      }, ids[0]!);
+      expect(await events('guidance.injection_missed')).toHaveLength(1);
+      await inject(dispatch);
+      expect(await events('guidance.injected')).toHaveLength(1);
+      await seedReport(['alpha'], new Date(Date.now() + HOUR));
+      const out = await runApply(await reviewStep());
+      expect(out).toMatchObject({ reRaisedAfterInjection: 1, injectionUnrecorded: 0 });
+      expect((await events('guidance.recurred'))[0]!.payload).toMatchObject({
+        outcome: 're_raised_after_injection',
+      });
+    });
+
+    it('f: a fan-out agent and a DAG coder record under their own step rows and classify like a singleton', async () => {
+      const [id] = await seedItems(['alpha']);
+      const miningRow = await stepRow(taskId, '03-fan-out-step');
+      const dagRow = await stepRow(taskId, '06c-dag-execute');
+      const plain = await inject();
+      expect(await inject({ taskStepId: miningRow, round: 0, rerunGeneration: 0 })).toBe(plain);
+      await db.insert(schema.cliInvocations).values({
+        taskId,
+        taskStepId: miningRow,
+        cliProviderId: claudeId,
+        mode: 'agent_mining',
+        prompt: 'agent',
+      });
+      const dag = { taskStepId: dagRow, round: 0, rerunGeneration: 0 };
+      expect(await augmentDagCoderPromptWithLearnedGuidance(db, taskId, PROMPT, dag)).toBe(plain);
+      await db.insert(schema.cliInvocations).values({
+        taskId,
+        taskStepId: dagRow,
+        cliProviderId: codexId,
+        mode: 'dag_parallel',
+        prompt: 'coder',
+      });
+
+      const rows = await events('guidance.injected');
+      expect(rows.map((row) => row.taskStepId).sort()).toEqual([dagRow, miningRow].sort());
+      // The DAG wrapper keys on the fix target, not on its own step's id.
+      expect(rows.map((row) => (row.payload as { stepId: string }).stepId)).toEqual([
+        TARGET,
+        TARGET,
+      ]);
+      // Two dispatch kinds of one task are still one task.
+      expect((await byId(id!)).injectedTasks).toBe(1);
+
+      await seedReport(['alpha'], new Date(Date.now() + HOUR));
+      const out = await runApply(await reviewStep());
+      expect(out).toMatchObject({ reRaisedAfterInjection: 1, observedNotInjected: 0 });
+      // The newest injection is the DAG coder's, so the CLI named is the coder's.
+      expect((await events('guidance.recurred'))[0]!.payload).toMatchObject({
+        outcome: 're_raised_after_injection',
+        cli: 'codex',
+      });
+    });
+
     it('e: a recording that cannot run leaves the returned prompt untouched', async () => {
       await seedItems(['alpha']);
       const dispatch = await dispatchRow();
@@ -424,6 +602,8 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
       expect(recorded).toBe(plain);
       expect(recorded).toContain(textOf('alpha'));
       expect(await events('guidance.injected')).toHaveLength(0);
+      // n4: the miss writer fails through the same proxy, is swallowed and writes nothing.
+      expect(await events('guidance.injection_missed')).toHaveLength(0);
     });
   });
 
@@ -481,6 +661,22 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
       expect(after.reRaisedAfterInjection).toBe(1);
       expect(after.occurrences).toBe(20);
       expect(after.updatedAt).toEqual(OLD);
+    });
+
+    it('m2: an item first shown by a later pass of one dispatch counts as re-raised', async () => {
+      await seedItems(['alpha']);
+      const dispatch = await dispatchRow();
+      await inject(dispatch);
+      const [bravo] = await seedItems(['bravo'], { occurrences: 19 });
+      await inject(dispatch);
+      await seedReport(['bravo'], new Date(Date.now() + HOUR));
+
+      const out = await runApply(await reviewStep());
+      expect(out).toMatchObject({ reRaisedAfterInjection: 1, observedNotInjected: 0 });
+      const row = await byId(bravo!);
+      expect(row.reRaisedAfterInjection).toBe(1);
+      expect(row.occurrences).toBe(19);
+      expect(row.updatedAt).toEqual(OLD);
     });
 
     it('g: an item the cap left out of the prompt is only observed', async () => {
