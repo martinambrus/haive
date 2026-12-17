@@ -8,6 +8,7 @@ import {
 } from '../src/cli-adapters/ollama-thinking-proxy.js';
 import {
   TransportPolicyRefusal,
+  assertPolicyStamped,
   resolveTransportPolicy,
   type PolicyTransport,
   type TransportPolicy,
@@ -236,5 +237,15 @@ describe('G6: strict policy shape at the resolver', () => {
     const opts = { transportPolicy: { ...NONE, mcp: 'None' } as unknown as TransportPolicy };
     const err = refusalOf(() => claudeBuild(opts));
     expect(err.code).toBe('invalid-policy');
+  });
+});
+
+describe('a supplied falsy transportPolicy is malformed, never absent', () => {
+  it.each([[false], [0], [''], [null]])('claude build refuses %j', (bad) => {
+    const err = refusalOf(() => claudeBuild({ transportPolicy: bad as never }));
+    expect(err.code).toBe('invalid-policy');
+  });
+  it.each([[false], [0], [''], [null]])('assertPolicyStamped refuses %j unstamped', (bad) => {
+    refusalOf(() => assertPolicyStamped(bad as never, {}, 'p'));
   });
 });

@@ -505,7 +505,7 @@ export function assertPolicyStamped(
   spec: { transportPolicy?: TransportPolicyStamp },
   providerName: string,
 ): void {
-  if (!policy) return;
+  if (policy === undefined) return;
   const stamp = spec.transportPolicy;
   if (!stamp)
     throw new TransportPolicyRefusal(

@@ -7,6 +7,7 @@ import {
   type TransportPolicyStamp,
 } from '../src/cli-adapters/transport-policy.js';
 import {
+  parseArgGroups,
   verifyDeliveredPolicy,
   type DeliveredSpec,
 } from '../src/queues/cli-exec/transport-policy-verify.js';
@@ -355,4 +356,24 @@ describe('every allowedFlags member verifies on its transport', () => {
     ['agy --output-format', agyStamp, agy, ['--output-format', 'stream-json']],
   ];
   it.each(table)('%s', (_n, stamp, spec, extra) => verifies(stamp(), spec(extra)));
+});
+
+describe('end of options', () => {
+  it('parseArgGroups keeps every token after -- in one group', () => {
+    expect(parseArgGroups(['-p', 'x', '--', '--model', 'm-1', 'y'], {}, new Set())).toEqual([
+      { flag: '-p', values: ['x'] },
+      { flag: '--', values: ['--model', 'm-1', 'y'] },
+    ]);
+  });
+  it('claude refuses -- ahead of the policy flags', () => {
+    refused(claudeStamp(), claudeSpec({ args: ['--', ...claudeArgs()] }), 'raw-override');
+  });
+  it('codex exec refuses -- ahead of the policy flags', () => {
+    const spec = codexExec();
+    refused(
+      codexExecStamp(),
+      { ...spec, args: ['exec', '--', ...spec.args.slice(1)] },
+      'raw-override',
+    );
+  });
 });

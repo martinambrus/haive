@@ -161,9 +161,9 @@ export abstract class BaseCliAdapter {
     ownEnv?: Record<string, string>,
   ): ResolvedTransportPolicy | null {
     const policy = opts.transportPolicy;
-    if (!policy) return null;
+    if (policy === undefined) return null;
     if (
-      policy.effort !== null &&
+      policy?.effort != null &&
       opts.effortLevel !== undefined &&
       opts.effortLevel !== policy.effort
     )

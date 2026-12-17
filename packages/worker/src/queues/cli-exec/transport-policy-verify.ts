@@ -54,7 +54,12 @@ export function parseArgGroups(
 ): ArgGroup[] {
   const groups: ArgGroup[] = [];
   let current: ArgGroup | null = null;
-  for (const token of args) {
+  for (const [i, token] of args.entries()) {
+    if (token === '--') {
+      // End of options: the CLI reads the rest as positionals, so none of it is a delivered flag.
+      groups.push({ flag: '--', values: args.slice(i + 1) });
+      break;
+    }
     if (token === '-') {
       groups.push({ flag: '', values: [token] });
       current = null;

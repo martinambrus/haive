@@ -844,7 +844,7 @@ export function resolveDispatch(req: DispatchRequest): DispatchPlan {
     // A policy is tried against ONE provider: the one the caller named, else the first candidate.
     // Another provider would run an exact model, effort and denial set it was never checked against,
     // so a provider-dependent skip or build error ends the dispatch instead of passing the policy on.
-    if (req.invokeOpts.transportPolicy) {
+    if (req.invokeOpts.transportPolicy !== undefined) {
       if (preferredId === null ? policyTried : provider.id !== preferredId) continue;
       policyTried = true;
     }
@@ -1048,7 +1048,7 @@ function buildCliSidePlan(
 
   // A sub-agent dispatch builds its specs worker-side and cannot carry a transport policy: refuse it
   // rather than run it without one. Deliberately not a ProviderBuildError, so no candidate is skipped.
-  if (req.invokeOpts.transportPolicy && req.input.kind !== 'prompt')
+  if (req.invokeOpts.transportPolicy !== undefined && req.input.kind !== 'prompt')
     refuseUnpolicedPath(provider.name, 'sub-agent dispatch');
 
   if (req.input.kind === 'prompt') {
