@@ -332,6 +332,37 @@ describe('selected-unit captured pack replacement', () => {
     expect(canonicalJson(again.manifest)).toBe(canonicalJson(result.manifest));
     expect([...again.objects.keys()].sort()).toEqual([...result.objects.keys()].sort());
   });
+  it('appends a fixture for a unit the pack does not hold yet', async () => {
+    const { pack, refs, verifySelectedTree } = synthetic();
+    const full = await replaceCapturedFixtures(pack, refs, { verifySelectedTree });
+    const added = refs.find((r) => r.fixture.unitId === 'triage-c')!;
+    const manifest = sealManifest({
+      ...full.manifest,
+      inputs: {
+        ...full.manifest.inputs,
+        fixtures: full.manifest.inputs.fixtures.filter((f) => f.unitId !== 'triage-c'),
+      },
+    });
+    const hashes = new Set<string>();
+    const visit = (v: unknown) => {
+      if (!v || typeof v !== 'object') return;
+      if ('sha256' in v && 'bytes' in v) hashes.add(String(v.sha256));
+      else Object.values(v).forEach(visit);
+    };
+    visit(manifest);
+    const six = validatePack({
+      manifest,
+      objects: new Map([...full.objects].filter(([h]) => hashes.has(h))),
+    });
+    expect(six.manifest.inputs.fixtures.map((f) => f.unitId)).not.toContain('triage-c');
+    const result = await appendCapturedFixture(six, added, { verifySelectedTree });
+    expect(result.manifest.inputs.fixtures.map((f) => f.unitId)).toEqual([
+      ...ids.filter((id) => id !== 'triage-c'),
+      'triage-c',
+    ]);
+    expect(result.manifest.inputs.fixtures.at(-1)).toEqual(added.fixture);
+    expect(result.manifest.keyHash).toBe(full.manifest.keyHash);
+  });
   it('verifies a review tree with an added and a deleted file against the review bundle', async () => {
     const { pack, refs, verifySelectedTree, review } = synthetic();
     const result = await replaceCapturedFixtures(pack, refs, { verifySelectedTree });

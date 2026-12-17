@@ -214,7 +214,6 @@ export async function appendCapturedFixture(
 ): Promise<Pack> {
   validatePack(pack);
   assertReplacementSlot(pack, ref);
-  await verifyCapturedUnit(pack, ref, ctx);
   const found = pack.manifest.inputs.fixtures.some((f) => f.unitId === ref.fixture.unitId);
   const fixtures = found
     ? pack.manifest.inputs.fixtures.map((f) => (f.unitId === ref.fixture.unitId ? ref.fixture : f))
@@ -223,5 +222,9 @@ export async function appendCapturedFixture(
     ...pack.manifest,
     inputs: { ...pack.manifest.inputs, fixtures },
   });
-  return assemble(manifest, new Map([...pack.objects, ...ref.objects]));
+  const objects = new Map([...pack.objects, ...ref.objects]);
+  // Verify against the prospective manifest: bundle selection resolves the unit's slot, which
+  // a new unit has only once it is listed.
+  await verifyCapturedUnit({ manifest, objects }, ref, ctx);
+  return assemble(manifest, objects);
 }
