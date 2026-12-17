@@ -178,6 +178,37 @@ const exists = async (parent: string, name: string): Promise<boolean> =>
   (await lstatNoFollow(parent, name)) !== null;
 
 describe('withObservationScope', () => {
+  it('S-claim: two concurrent scopes for one observation: one runs work, the other refuses', async () => {
+    const parent = await makeParent();
+    const id = identity();
+    const docker = new FakeDocker();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let ran = 0;
+    const marker = hex(4);
+    const run = () =>
+      withObservationScope({ parent, identity: id, docker: docker.port }, async (s) => {
+        ran += 1;
+        await writeFileNoFollow(s.dir, 'scratch.txt', marker);
+        await gate;
+        return ran;
+      });
+    const settled = [run(), run()].map((p) =>
+      p.then(
+        (v) => ({ v }),
+        (e: unknown) => ({ e }),
+      ),
+    );
+    await until(() => ran >= 1);
+    await flush();
+    expect(ran).toBe(1);
+    expect(await readTextNoFollow(path.join(parent, dirName(id)), 'scratch.txt')).toBe(marker);
+    release();
+    const results = await Promise.all(settled);
+    expect(results.filter((r) => 'e' in r)).toHaveLength(1);
+    expect(results.filter((r) => 'v' in r)).toHaveLength(1);
+  });
+
   it('S1: the journal is on disk before docker create runs', async () => {
     const parent = await makeParent();
     const id = identity();

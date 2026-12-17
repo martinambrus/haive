@@ -4,6 +4,7 @@ import {
   fileIdentity,
   lstatNoFollow,
   openDirNoFollow,
+  openFileNoFollow,
   removeNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
@@ -42,6 +43,7 @@ export interface ObservationScope {
 }
 
 const JOURNAL_FILE = 'journal.json';
+const CLAIM_FILE = '.claim';
 
 const persistTo =
   (dir: string) =>
@@ -69,6 +71,15 @@ export async function withObservationScope<T>(
   }
   await ensureDirNoFollow(parent, name, { mode: 0o700 });
   const dir = path.join(parent, name);
+  // ensureDirNoFollow accepts an existing directory, so the claim is an exclusive create inside it:
+  // exactly one concurrent caller wins, and the loser leaves the winner's scratch alone.
+  try {
+    await (
+      await openFileNoFollow(dir, CLAIM_FILE, 'create-exclusive', { fileMode: 0o600 })
+    ).close();
+  } catch {
+    throw new Error(`observation scratch already claimed: ${name}`);
+  }
   const held = await openDirNoFollow(parent, name);
   const removeScratch = async (): Promise<void> => {
     await removeNoFollow(parent, name, {
