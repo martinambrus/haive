@@ -60,7 +60,7 @@ export function isOutputTruncationMessage(message: string | null | undefined): b
 /* ------------------------------------------------------------------ */
 
 /** Exit codes that mean the process was TERMINATED before finishing (SIGINT 130,
- *  SIGKILL 137, SIGTERM 143) — mirrors exec-core's TERMINATION_EXIT_CODES. A null
+ *  SIGKILL 137, SIGTERM 143), shared by exec-core and the invocation kernel. A null
  *  exit code is the same case (a worker restart orphaned the run, or the spawn
  *  killed the client on timeout/abort, before an exit was recorded). */
 export const CLI_TERMINATION_EXIT_CODES: ReadonlySet<number> = new Set([130, 137, 143]);

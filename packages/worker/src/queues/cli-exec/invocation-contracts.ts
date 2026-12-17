@@ -108,14 +108,7 @@ export interface PreparedInvocationRuntime {
   /** Lazy snapshot read preserves the production read order and failure semantics. */
   config: { promptCaching1h(): Promise<boolean> };
   /** Owns the final spawn policy, image, mount/mask/MCP materialization and ownership fence. */
-  spawner(
-    spec: CliCommandSpec,
-    options: SpawnOptions,
-    context: {
-      image: string | null;
-      onPreparedSpec(spec: CliCommandSpec): Promise<void>;
-    },
-  ): Promise<CliExecutionResult>;
+  spawner: PreparedInvocationSpawner;
   /** The existing input/steering lifecycle stays coupled in B1. */
   input: {
     open(options: {
@@ -129,6 +122,19 @@ export interface PreparedInvocationRuntime {
       timeoutMs: number | undefined,
     ): Promise<ReturnType<typeof setTimeout> | null>;
   };
+}
+
+export interface PreparedInvocationSpawner {
+  (
+    spec: CliCommandSpec,
+    options: SpawnOptions,
+    context: {
+      image: string | null;
+      onPreparedSpec(spec: CliCommandSpec): Promise<void>;
+    },
+  ): Promise<CliExecutionResult>;
+  /** A sandbox spawner declares its publisher so the kernel can refuse two raw sinks. */
+  readonly publishesRawOutput?: boolean;
 }
 
 export interface InvocationSinks {

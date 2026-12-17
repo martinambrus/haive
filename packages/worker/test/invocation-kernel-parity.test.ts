@@ -12,10 +12,17 @@ const boundary = vi.hoisted(() => ({
   }),
   controller: null as AbortController | null,
   stop: vi.fn(),
+  subscriber: null as EventEmitter | null,
+  input: [] as string[],
 }));
 vi.mock('../src/db.js', () => ({ getDb: boundary.db }));
 vi.mock('../src/redis.js', () => ({
   getRedis: () => ({
+    publish: async (channel: string, payload: string) => {
+      boundary.redis.push(['publish', channel, payload]);
+      boundary.subscriber?.emit('message', channel, payload);
+      return 1;
+    },
     multi: () => {
       const pipeline = {
         xadd: (...args: unknown[]) => {
@@ -32,12 +39,20 @@ vi.mock('../src/redis.js', () => ({
     },
   }),
   getPatientRedis: () => ({
-    duplicate: () =>
-      Object.assign(new EventEmitter(), {
-        subscribe: async () => {},
-        unsubscribe: async () => {},
-        quit: async () => {},
-      }),
+    duplicate: () => {
+      boundary.subscriber = Object.assign(new EventEmitter(), {
+        subscribe: async (channel: string) => {
+          boundary.input.push(`subscribe:${channel}`);
+        },
+        unsubscribe: async () => {
+          boundary.input.push('unsubscribe');
+        },
+        quit: async () => {
+          boundary.input.push('quit');
+        },
+      });
+      return boundary.subscriber;
+    },
   }),
 }));
 vi.mock('../src/queues/cli-exec/run-superseded.js', () => ({
@@ -56,7 +71,8 @@ vi.mock('../src/sandbox/sandbox-runner.js', async (original) => ({
   runInSandbox: boundary.run,
 }));
 
-import { executeCliSpec } from '../src/queues/cli-exec/exec-core.js';
+import { createSandboxSpawner, executeCliSpec } from '../src/queues/cli-exec/exec-core.js';
+import { executePreparedInvocation } from '../src/queues/cli-exec/invocation-kernel.js';
 import { defaultDeps } from '../src/queues/cli-exec/_shared.js';
 import { CodexAdapter } from '../src/cli-adapters/codex.js';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
@@ -207,6 +223,27 @@ const cases: {
     exitCode: null,
     cancel: 'after',
   },
+  {
+    name: 'claude-family-success',
+    spec: {
+      command: 'claude',
+      args: ['-p', 'prompt'],
+      env: { ANTHROPIC_AUTH_TOKEN: 'placeholder' },
+      outputFormat: 'claude-stream-json',
+    },
+    stdout: jsonl(
+      { type: 'system', subtype: 'init', model: 'requested-model', mcp_servers: [] },
+      assistant,
+      {
+        type: 'result',
+        subtype: 'success',
+        result: 'ANSWER',
+        usage: { input_tokens: 10, output_tokens: 2 },
+        total_cost_usd: 0.25,
+        duration_api_ms: 1234,
+      },
+    ),
+  },
 ];
 const appSpec = () =>
   new CodexAdapter().buildCliInvocation(
@@ -305,6 +342,7 @@ async function production(
   usage: unknown[],
   status: string[],
   policy?: 'allow' | 'forbid',
+  softTimeout = false,
 ) {
   const args: Parameters<typeof executeCliSpec> = [
     spec,
@@ -324,7 +362,7 @@ async function production(
     'inv-fixture',
     ['--mcp-config', '/fixture/mcp.json'],
     (u) => usage.push(u),
-    false,
+    softTimeout,
     null,
   ];
   if (policy !== undefined) args.push(undefined, { fallbackPolicy: policy } as never);
@@ -338,6 +376,8 @@ beforeEach(() => {
   boundary.db.mockClear();
   boundary.stop.mockClear();
   boundary.controller = new AbortController();
+  boundary.subscriber = null;
+  boundary.input.length = 0;
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
 });
 afterEach(() => {
@@ -365,6 +405,13 @@ describe('production parity pins', () => {
       return result(c.stdout, c.exitCode, c.timedOut, c.error);
     });
     const outcome = await production(c.spec, usage, status);
+    if (c.name === 'claude-family-success') {
+      expect(outcome).toMatchObject({
+        errorMessage: null,
+        rawOutput: 'ANSWER',
+        apiDurationMs: 1234,
+      });
+    }
     expect({
       calls,
       stdin,
@@ -377,6 +424,93 @@ describe('production parity pins', () => {
     expect(boundary.db).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
+  it.each([false, true])(
+    'delivers a mid-run steer through production open (soft timeout %s)',
+    async (softTimeout) => {
+      const calls: unknown[] = [];
+      const stdin: string[] = [];
+      const usage: unknown[] = [];
+      const status: string[] = [];
+      vi.spyOn(configService, 'getNumber').mockResolvedValue(80);
+      boundary.run.mockImplementation(async (spec: SandboxRunSpec, options: unknown) => {
+        // The subscription must already be live when a process can first receive input.
+        expect(boundary.input).toEqual(['subscribe:steer:in:inv-fixture']);
+        expect(boundary.subscriber?.listenerCount('message')).toBe(1);
+        boundary.input.push('spawn');
+        calls.push({ spec: runRecord(spec), options });
+        if (spec.stdinInitial) stdin.push(spec.stdinInitial);
+        const writable = {
+          writable: true,
+          write: (line: string) => {
+            stdin.push(line);
+            return true;
+          },
+          end: () => {
+            writable.writable = false;
+            boundary.input.push('end');
+          },
+        };
+        spec.onStdinWritable?.(writable as never);
+        const before = jsonl(
+          { type: 'system', subtype: 'init', model: 'requested-model', mcp_servers: [] },
+          {
+            ...assistant,
+            message: { ...assistant.message, content: [{ type: 'text', text: 'BEFORE' }] },
+          },
+        );
+        spec.onStdoutChunk?.(before);
+        boundary.subscriber!.emit(
+          'message',
+          'steer:in:inv-fixture',
+          JSON.stringify({ id: 'steer-1', text: 'Use the second option' }),
+        );
+        await vi.advanceTimersByTimeAsync(softTimeout ? 48_000 : 1500);
+        const after = jsonl(
+          {
+            type: 'user',
+            message: { content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: 'done' }] },
+          },
+          { ...assistant, message: { ...assistant.message, id: 'after' } },
+          {
+            type: 'result',
+            subtype: 'success',
+            result: 'ANSWER',
+            usage: { input_tokens: 10, output_tokens: 2 },
+          },
+        );
+        spec.onStdoutChunk?.(after);
+        spec.onStderrChunk?.('fixture stderr');
+        return result(before + after);
+      });
+      const outcome = await production(
+        {
+          command: 'claude',
+          args: ['--input-format', 'stream-json'],
+          env: {},
+          outputFormat: 'claude-stream-json',
+          steerable: true,
+          stdinInitial: jsonl({ type: 'user', message: { role: 'user', content: 'prompt' } }),
+        },
+        usage,
+        status,
+        undefined,
+        softTimeout,
+      );
+      expect(stdin).toHaveLength(softTimeout ? 3 : 2);
+      expect(outcome.errorMessage).toBeNull();
+      expect({
+        calls,
+        stdin,
+        input: boundary.input,
+        redis: boundary.redis,
+        outcome,
+        usage,
+        status,
+      }).toMatchSnapshot();
+      expect(boundary.db).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
   it('codex app-server keeps JSON-RPC stdin and model/usage evidence', async () => {
     const stdin: string[] = [];
     const calls: unknown[] = [];
@@ -412,6 +546,92 @@ describe('production parity pins', () => {
 });
 
 describe('new execution seams', () => {
+  it.each([
+    { exitCode: null, timedOut: false, stopped: true },
+    { exitCode: 130, timedOut: false, stopped: true },
+    { exitCode: 137, timedOut: false, stopped: true },
+    { exitCode: 143, timedOut: false, stopped: true },
+    { exitCode: 1, timedOut: true, stopped: true },
+    { exitCode: 1, timedOut: false, error: 'superseded fixture', stopped: false },
+    {
+      exitCode: 1,
+      timedOut: false,
+      error: 'CLI run preempted for a higher-priority task',
+      stopped: true,
+    },
+    { exitCode: 0, timedOut: false, stopped: false },
+    { exitCode: 1, timedOut: false, stopped: false },
+    { exitCode: 2, timedOut: false, stopped: false },
+  ])(
+    'keeps stoppedByHaive classification for $exitCode / timeout=$timedOut / error=$error',
+    async ({ exitCode, timedOut, error, stopped }) => {
+      boundary.run.mockImplementation(async () => result('', exitCode, timedOut, error));
+      const outcome = await production(appSpec(), [], [], 'forbid');
+      expect(outcome.codexAppServer?.failure?.stage ?? null).toBe(stopped ? null : 'spawn');
+      expect(boundary.run).toHaveBeenCalledTimes(1);
+    },
+  );
+  it.each([
+    { kernelRaw: true, publishOutput: true },
+    { kernelRaw: true, publishOutput: false },
+    { kernelRaw: false, publishOutput: true },
+  ])(
+    'permits one raw publisher (kernel=$kernelRaw, spawner=$publishOutput)',
+    async ({ kernelRaw, publishOutput }) => {
+      const raw = vi.fn();
+      const validate = vi.fn(async (spec, image) => ({ spec, image }));
+      const open = vi.fn(async () => ({ steer: null }));
+      boundary.run.mockImplementation(async (spec: SandboxRunSpec) => {
+        spec.onStdoutChunk?.('ANSWER');
+        return result('ANSWER');
+      });
+      const execution = executePreparedInvocation({
+        spec: { command: 'cli', args: [], env: {} },
+        limits: { timeoutMs: 100 },
+        runtime: {
+          image: null,
+          workdir: '/haive/workdir',
+          mountRoot: '/haive/workdir',
+          secrets: {},
+          mcpExtraArgs: [],
+          validate,
+          materializeEnvironment: async () => ({}),
+          config: { promptCaching1h: async () => false },
+          input: { open, scheduleSoftTimeout: async () => null },
+          spawner: createSandboxSpawner(
+            null,
+            null,
+            null,
+            '/haive/workdir',
+            null,
+            [],
+            [],
+            [],
+            null,
+            'inv-fixture',
+            [],
+            null,
+            undefined,
+            publishOutput,
+          ),
+        },
+        sinks: { chunk: async () => {}, ...(kernelRaw ? { raw } : {}) },
+      });
+      if (kernelRaw && publishOutput) {
+        await expect(execution).rejects.toThrow('Raw output publication has two owners');
+        expect(boundary.run).not.toHaveBeenCalled();
+        expect(validate).not.toHaveBeenCalled();
+        expect(open).not.toHaveBeenCalled();
+      } else {
+        await execution;
+        expect(boundary.run).toHaveBeenCalledTimes(1);
+        expect(raw).toHaveBeenCalledTimes(kernelRaw ? 1 : 0);
+        expect(boundary.redis.filter(([command]) => command === 'xadd')).toHaveLength(
+          publishOutput ? 1 : 0,
+        );
+      }
+    },
+  );
   it('forbid returns the failed app-server outcome without launching exec', async () => {
     boundary.run.mockImplementation(async () => result('', 2));
     const outcome = await production(appSpec(), [], [], 'forbid');

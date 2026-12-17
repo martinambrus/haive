@@ -95,6 +95,7 @@ import {
   isOutputTruncationMessage,
   CLI_PREEMPTED_HEADLINE,
   CLI_TIMEOUT_HEADLINE,
+  CLI_TERMINATION_EXIT_CODES,
   isCliPreemptionFailure,
   isCliTimeoutFailure,
   MODEL_CAPABILITY_HEADLINES,
@@ -153,8 +154,6 @@ const PROVIDER_AUTH_HINT_OVERRIDES: Record<string, string> = {
 // partial output — often the model mid-analysis of the repo — must not reach
 // the auth heuristic below, which false-matches any codebase that discusses
 // login / tokens / 401 / unauthorized.
-const TERMINATION_EXIT_CODES: ReadonlySet<number> = new Set([130, 137, 143]);
-
 export function interpretCliFailure(
   result: ExecutionOutcome,
   providerName: string | null,
@@ -177,7 +176,7 @@ export function interpretCliFailure(
     }
   }
   if (result.exitCode === 0) return existing;
-  if (result.exitCode === null || TERMINATION_EXIT_CODES.has(result.exitCode)) {
+  if (result.exitCode === null || CLI_TERMINATION_EXIT_CODES.has(result.exitCode)) {
     // A kill that already identified ITSELF keeps its headline. Both self-identified kills are
     // the same transient class as the generic sentence below, and both are distinguished from it
     // only by that headline — so collapsing either one back into the generic wording silently
@@ -724,6 +723,8 @@ export async function executeCliSpec(
           let onSteerBoundary: (() => void) | undefined;
           if (mergedSpec.steerable === true && invocationId) {
             const channel = `${STEER_IN_CHANNEL_PREFIX}${invocationId}`;
+            // A subscriber connection is mode-locked; never subscribe the shared client.
+            // Duplicate (Hole E), and subscribe BEFORE spawn so an instant steer isn't missed.
             const sub: Redis = getPatientRedis().duplicate();
             const tracker = createSteerTracker();
             const echo = createSteerEcho({ invocationId, clean: cleanBuf, raw: streamBuf });
@@ -732,6 +733,8 @@ export async function executeCliSpec(
               steerFlag: mergedSpec.steerFlag === true,
               deliver: appServer ? (s) => appServer.steer(s) : undefined,
               onWritten: (s) => {
+                // Tracking stays first and unconditional, including system steers;
+                // the echo is what filters them out of human-facing transcripts.
                 tracker.recordWritten(s);
                 echo(s);
               },
@@ -853,8 +856,11 @@ export function createSandboxSpawner(
   onPreparedSpec?: (spec: CliCommandSpec) => Promise<void>,
   /** The shared kernel supplies the raw-output sink; standalone callers keep the publisher. */
   publishOutput = true,
-): CliSpawner {
-  return async (spec, opts: SpawnOptions = {}): Promise<CliExecutionResult> => {
+): CliSpawner & { readonly publishesRawOutput: boolean } {
+  const spawner: CliSpawner = async (
+    spec,
+    opts: SpawnOptions = {},
+  ): Promise<CliExecutionResult> => {
     // The actual image can have changed while queued. Recheck at the last spawn seam,
     // then use its immutable ID for this launch, never the mutable tag just inspected.
     const checked = await recheckInvocationToolchain(
@@ -1063,4 +1069,5 @@ export function createSandboxSpawner(
       capturedLog: result.capturedLog,
     };
   };
+  return Object.assign(spawner, { publishesRawOutput: publishOutput });
 }

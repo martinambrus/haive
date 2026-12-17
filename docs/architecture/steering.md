@@ -70,7 +70,7 @@ no `app-server` subcommand, 0.78.0 has an app-server with `turn/start` and `turn
   dispatch probes again. ASSUMED, not measured: a future codex that refuses turns without a login
   would read as `unsupported` — which fails toward exec, the safe direction.
 - **An in-invocation fallback when the app-server cannot accept the turn** (spawn, initialize,
-  thread/start, turn/start, or no accepted turn within 5 min): no work was done, so exec-core
+  thread/start, turn/start, or no accepted turn within 5 min): no work was done, so `invocation-kernel.ts`
   re-runs the SAME invocation from `codexExecFallbackSpec` (the adapter's exec argv, prompt over
   stdin) and returns that. Before that exec half starts the row stops claiming `steerable` and a
   `steerable` stream frame drops an open terminal's steer box, so no steer is accepted that nothing
@@ -150,7 +150,8 @@ input, so a human sentence there is handed to a JSON parser as the agent's answe
 means "not recorded" — every pre-existing row, and any run with no model prose, where
 `raw_output` is the only copy of the answer and a transcript would hide it.
 
-The shared prepared-invocation kernel exposes `fallbackPolicy: 'allow' | 'forbid'`.
+The shared prepared-invocation kernel (`queues/cli-exec/invocation-kernel.ts`, with its
+contracts in `invocation-contracts.ts`) exposes `fallbackPolicy: 'allow' | 'forbid'`.
 Production `executeCliSpec` defaults to `allow`, retaining the same exec retry, remaining-budget
 floor and steering-unavailable frames. `forbid` returns the app-server failure and its
 partial evidence without launching exec. Every attempted transport still passes the supplied

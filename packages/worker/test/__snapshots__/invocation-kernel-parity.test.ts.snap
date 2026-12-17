@@ -963,6 +963,309 @@ fixture stderr",
 `;
 
 exports[
+  `production parity pins > claude-family-success keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
+{
+  "calls": [
+    {
+      "options": {
+        "extraMounts": [
+          {
+            "readOnly": true,
+            "source": "haive_npm_cache",
+            "target": "/haive-npm-cache-base",
+          },
+        ],
+        "invocationId": "inv-fixture",
+        "workdir": "/haive/workdir",
+      },
+      "spec": {
+        "args": [
+          "-p",
+          "prompt",
+          "--mcp-config",
+          "/fixture/mcp.json",
+        ],
+        "beforeRun": true,
+        "captureDir": undefined,
+        "command": "claude",
+        "createFence": false,
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "fake-token",
+          "ENABLE_PROMPT_CACHING_1H": "1",
+          "FIXTURE_SECRET": "fake",
+          "npm_config_cache": "/tmp/haive-npm-cache",
+        },
+        "extraFiles": [
+          {
+            "containerPath": "/fixture/mask",
+            "content": "",
+          },
+        ],
+        "interactive": false,
+        "onStderrChunk": true,
+        "onStdinWritable": false,
+        "onStdoutChunk": true,
+        "planSnapshot": undefined,
+        "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "signal": false,
+        "stdinInitial": undefined,
+        "stdinPrompt": undefined,
+        "timeoutMs": 60000,
+        "wrapperContent": undefined,
+      },
+    },
+  ],
+  "outcome": {
+    "apiDurationMs": 1234,
+    "cleanTranscript": {
+      "segments": [
+        {
+          "at": 1767225600000,
+          "kind": "model",
+          "proseChunks": [
+            {
+              "at": 1767225600000,
+              "end": 6,
+              "start": 0,
+            },
+          ],
+          "text": "ANSWER",
+        },
+      ],
+    },
+    "compaction": null,
+    "errorMessage": null,
+    "exitCode": 0,
+    "modelIdentity": {
+      "billed": [],
+      "match": "differs",
+      "requested": "requested-model",
+      "served": "served-model",
+      "source": "stream-json",
+    },
+    "parsedOutput": null,
+    "providerErrorScan": "ANSWER
+
+fixture stderr",
+    "rawOutput": "ANSWER",
+    "requestUsage": {
+      "coverage": "complete",
+      "inputConvention": "exclusive",
+      "modelCoverage": "single",
+      "reasons": [],
+      "requestCount": 1,
+      "requests": [
+        {
+          "cacheCreation1hTokens": 0,
+          "cacheCreation5mTokens": 0,
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "inputTokens": 10,
+          "model": "served-model",
+          "outputTokens": 2,
+          "requestId": "m",
+          "turnId": null,
+        },
+      ],
+      "wholeRun": {
+        "requestCount": 1,
+        "usage": {
+          "cacheCreation1hTokens": 0,
+          "cacheCreation5mTokens": 0,
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "inputTokens": 10,
+          "model": "served-model",
+          "outputTokens": 2,
+          "requestId": "result",
+          "turnId": null,
+        },
+      },
+    },
+    "streamLog": "[2m# workdir: /haive/workdir[0m
+[36m$[0m claude -p prompt --mcp-config /fixture/mcp.json
+{"type":"system","subtype":"init","model":"requested-model","mcp_servers":[]}
+{"type":"assistant","message":{"id":"m","model":"served-model","content":[{"type":"text","text":"ANSWER"}],"usage":{"input_tokens":10,"output_tokens":2}}}
+{"type":"result","subtype":"success","result":"ANSWER","usage":{"input_tokens":10,"output_tokens":2},"total_cost_usd":0.25,"duration_api_ms":1234}
+fixture stderr",
+    "tokenUsage": {
+      "costUsd": 0.25,
+      "inputTokens": 10,
+      "outputTokens": 2,
+      "peakPromptTokens": 10,
+      "totalTokens": 12,
+    },
+    "toolUsage": {
+      "agents": {
+        "assigned": [],
+        "read": [],
+      },
+      "coverage": "full",
+      "loaded": {
+        "agents": [],
+        "mcpServers": [],
+        "skills": [],
+        "toolCount": 0,
+      },
+      "mcp": [],
+      "reads": {
+        "byTool": {},
+        "compactions": 0,
+        "coverage": "full",
+        "fileReads": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "files": [],
+        "multiFile": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "outside": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "overflow": {
+          "chars": 0,
+          "omitted": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "resultSeen": true,
+        "results": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "turns": 1,
+        "unattributed": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "version": 1,
+      },
+      "skills": {
+        "invoked": [],
+        "read": [],
+      },
+      "source": "stream",
+      "subagents": [],
+      "tools": {},
+    },
+  },
+  "redis": [
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "[2m# workdir: /haive/workdir[0m
+[36m$[0m claude -p prompt --mcp-config /fixture/mcp.json
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "{"type"",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "text",
+      "data",
+      "ANSWER",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      ":"system","subtype":"init","model":"requested-model","mcp_servers":[]}
+{"type":"assistant","message":{"id":"m","model":"served-model","content":[{"type":"text","text":"ANSWER"}],"usage":{"input_tokens":10,"output_tokens":2}}}
+{"type":"result","subtype":"success","result":"ANSWER","usage":{"input_tokens":10,"output_tokens":2},"total_cost_usd":0.25,"duration_api_ms":1234}
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stderr",
+      "data",
+      "fixture stderr",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+  ],
+  "status": [],
+  "stdin": [],
+  "stopped": 1,
+  "usage": [
+    {
+      "costUsd": 0.25,
+      "inputTokens": 10,
+      "outputTokens": 2,
+      "peakPromptTokens": 10,
+      "totalTokens": 12,
+    },
+  ],
+}
+`;
+
+exports[
   `production parity pins > codex app-server keeps JSON-RPC stdin and model/usage evidence 1`
 ] = `
 {
@@ -1578,6 +1881,833 @@ fixture stderr",
       "inputTokens": 10,
       "outputTokens": 2,
       "totalTokens": 12,
+    },
+  ],
+}
+`;
+
+exports[
+  `production parity pins > delivers a mid-run steer through production open (soft timeout false) 1`
+] = `
+{
+  "calls": [
+    {
+      "options": {
+        "extraMounts": [
+          {
+            "readOnly": true,
+            "source": "haive_npm_cache",
+            "target": "/haive-npm-cache-base",
+          },
+        ],
+        "invocationId": "inv-fixture",
+        "workdir": "/haive/workdir",
+      },
+      "spec": {
+        "args": [
+          "--input-format",
+          "stream-json",
+          "--mcp-config",
+          "/fixture/mcp.json",
+        ],
+        "beforeRun": true,
+        "captureDir": undefined,
+        "command": "claude",
+        "createFence": false,
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "fake-token",
+          "ENABLE_PROMPT_CACHING_1H": "1",
+          "FIXTURE_SECRET": "fake",
+          "npm_config_cache": "/tmp/haive-npm-cache",
+        },
+        "extraFiles": [
+          {
+            "containerPath": "/fixture/mask",
+            "content": "",
+          },
+        ],
+        "interactive": true,
+        "onStderrChunk": true,
+        "onStdinWritable": true,
+        "onStdoutChunk": true,
+        "planSnapshot": undefined,
+        "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "signal": false,
+        "stdinInitial": "{"type":"user","message":{"role":"user","content":"prompt"}}
+",
+        "stdinPrompt": undefined,
+        "timeoutMs": 60000,
+        "wrapperContent": undefined,
+      },
+    },
+  ],
+  "input": [
+    "subscribe:steer:in:inv-fixture",
+    "spawn",
+    "unsubscribe",
+    "quit",
+    "end",
+  ],
+  "outcome": {
+    "apiDurationMs": null,
+    "cleanTranscript": {
+      "segments": [
+        {
+          "at": 1767225600000,
+          "kind": "model",
+          "proseChunks": [
+            {
+              "at": 1767225600000,
+              "end": 6,
+              "start": 0,
+            },
+          ],
+          "text": "BEFORE",
+        },
+        {
+          "at": 1767225600000,
+          "consumed": true,
+          "kind": "user",
+          "steerId": "steer-1",
+          "text": "Use the second option",
+        },
+        {
+          "at": 1767225601500,
+          "kind": "model",
+          "proseChunks": [
+            {
+              "at": 1767225601500,
+              "end": 6,
+              "start": 0,
+            },
+          ],
+          "text": "ANSWER",
+        },
+      ],
+    },
+    "compaction": null,
+    "errorMessage": null,
+    "exitCode": 0,
+    "modelIdentity": {
+      "billed": [],
+      "match": "differs",
+      "requested": "requested-model",
+      "served": "served-model",
+      "source": "stream-json",
+    },
+    "parsedOutput": null,
+    "providerErrorScan": "ANSWER
+
+fixture stderr",
+    "rawOutput": "ANSWER",
+    "requestUsage": {
+      "coverage": "incomplete",
+      "inputConvention": "exclusive",
+      "modelCoverage": "single",
+      "reasons": [
+        "prompt-mismatch",
+      ],
+      "requestCount": null,
+      "requests": [
+        {
+          "cacheCreation1hTokens": 0,
+          "cacheCreation5mTokens": 0,
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "inputTokens": 10,
+          "model": "served-model",
+          "outputTokens": null,
+          "requestId": "m",
+          "turnId": null,
+        },
+        {
+          "cacheCreation1hTokens": 0,
+          "cacheCreation5mTokens": 0,
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "inputTokens": 10,
+          "model": "served-model",
+          "outputTokens": null,
+          "requestId": "after",
+          "turnId": null,
+        },
+      ],
+      "wholeRun": {
+        "requestCount": null,
+        "usage": {
+          "cacheCreation1hTokens": 0,
+          "cacheCreation5mTokens": 0,
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "inputTokens": 10,
+          "model": "served-model",
+          "outputTokens": 2,
+          "requestId": "result",
+          "turnId": null,
+        },
+      },
+    },
+    "streamLog": "[2m# workdir: /haive/workdir[0m
+[36m$[0m claude --input-format stream-json --mcp-config /fixture/mcp.json
+{"type":"system","subtype":"init","model":"requested-model","mcp_servers":[]}
+{"type":"assistant","message":{"id":"m","model":"served-model","content":[{"type":"text","text":"BEFORE"}],"usage":{"input_tokens":10,"output_tokens":2}}}
+
+[94m[you] Use the second option[0m
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-1","content":"done"}]}}
+{"type":"assistant","message":{"id":"after","model":"served-model","content":[{"type":"text","text":"ANSWER"}],"usage":{"input_tokens":10,"output_tokens":2}}}
+{"type":"result","subtype":"success","result":"ANSWER","usage":{"input_tokens":10,"output_tokens":2}}
+fixture stderr",
+    "tokenUsage": {
+      "inputTokens": 10,
+      "outputTokens": 2,
+      "peakPromptTokens": 10,
+      "totalTokens": 12,
+    },
+    "toolUsage": {
+      "agents": {
+        "assigned": [],
+        "read": [],
+      },
+      "coverage": "full",
+      "loaded": {
+        "agents": [],
+        "mcpServers": [],
+        "skills": [],
+        "toolCount": 0,
+      },
+      "mcp": [],
+      "reads": {
+        "byTool": {
+          "unknown": {
+            "chars": 4,
+            "reads": 1,
+            "weightedChars": 4,
+          },
+        },
+        "compactions": 0,
+        "coverage": "full",
+        "fileReads": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "files": [],
+        "multiFile": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "outside": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "overflow": {
+          "chars": 0,
+          "omitted": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "resultSeen": true,
+        "results": {
+          "chars": 4,
+          "reads": 1,
+          "weightedChars": 4,
+        },
+        "turns": 2,
+        "unattributed": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "version": 1,
+      },
+      "skills": {
+        "invoked": [],
+        "read": [],
+      },
+      "source": "stream",
+      "subagents": [],
+      "tools": {},
+    },
+  },
+  "redis": [
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "[2m# workdir: /haive/workdir[0m
+[36m$[0m claude --input-format stream-json --mcp-config /fixture/mcp.json
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "text",
+      "data",
+      "BEFORE",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "{"type":"system","subtype":"init","model":"requested-model","mcp_servers":[]}
+{"type":"assistant","message":{"id":"m","model":"served-model","content":[{"type":"text","text":"BEFORE"}],"usage":{"input_tokens":10,"output_tokens":2}}}
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "steer",
+      "id",
+      "steer-1",
+      "text",
+      "Use the second option",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "steer_consumed",
+      "id",
+      "steer-1",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "text",
+      "data",
+      "ANSWER",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-1","content":"done"}]}}
+{"type":"assistant","message":{"id":"after","model":"served-model","content":[{"type":"text","text":"ANSWER"}],"usage":{"input_tokens":10,"output_tokens":2}}}
+{"type":"result","subtype":"success","result":"ANSWER","usage":{"input_tokens":10,"output_tokens":2}}
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stderr",
+      "data",
+      "fixture stderr",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+  ],
+  "status": [],
+  "stdin": [
+    "{"type":"user","message":{"role":"user","content":"prompt"}}
+",
+    "{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Use the second option"}]}}
+",
+  ],
+  "usage": [
+    {
+      "inputTokens": 10,
+      "outputTokens": null,
+      "peakPromptTokens": 10,
+      "totalTokens": 10,
+    },
+  ],
+}
+`;
+
+exports[
+  `production parity pins > delivers a mid-run steer through production open (soft timeout true) 1`
+] = `
+{
+  "calls": [
+    {
+      "options": {
+        "extraMounts": [
+          {
+            "readOnly": true,
+            "source": "haive_npm_cache",
+            "target": "/haive-npm-cache-base",
+          },
+        ],
+        "invocationId": "inv-fixture",
+        "workdir": "/haive/workdir",
+      },
+      "spec": {
+        "args": [
+          "--input-format",
+          "stream-json",
+          "--mcp-config",
+          "/fixture/mcp.json",
+        ],
+        "beforeRun": true,
+        "captureDir": undefined,
+        "command": "claude",
+        "createFence": false,
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "fake-token",
+          "ENABLE_PROMPT_CACHING_1H": "1",
+          "FIXTURE_SECRET": "fake",
+          "npm_config_cache": "/tmp/haive-npm-cache",
+        },
+        "extraFiles": [
+          {
+            "containerPath": "/fixture/mask",
+            "content": "",
+          },
+        ],
+        "interactive": true,
+        "onStderrChunk": true,
+        "onStdinWritable": true,
+        "onStdoutChunk": true,
+        "planSnapshot": undefined,
+        "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "signal": false,
+        "stdinInitial": "{"type":"user","message":{"role":"user","content":"prompt"}}
+",
+        "stdinPrompt": undefined,
+        "timeoutMs": 60000,
+        "wrapperContent": undefined,
+      },
+    },
+  ],
+  "input": [
+    "subscribe:steer:in:inv-fixture",
+    "spawn",
+    "unsubscribe",
+    "quit",
+    "end",
+  ],
+  "outcome": {
+    "apiDurationMs": null,
+    "cleanTranscript": {
+      "segments": [
+        {
+          "at": 1767225600000,
+          "kind": "model",
+          "proseChunks": [
+            {
+              "at": 1767225600000,
+              "end": 6,
+              "start": 0,
+            },
+          ],
+          "text": "BEFORE",
+        },
+        {
+          "at": 1767225600000,
+          "consumed": true,
+          "kind": "user",
+          "steerId": "steer-1",
+          "text": "Use the second option",
+        },
+        {
+          "at": 1767225648000,
+          "kind": "model",
+          "proseChunks": [
+            {
+              "at": 1767225648000,
+              "end": 6,
+              "start": 0,
+            },
+          ],
+          "text": "ANSWER",
+        },
+      ],
+    },
+    "compaction": null,
+    "errorMessage": null,
+    "exitCode": 0,
+    "modelIdentity": {
+      "billed": [],
+      "match": "differs",
+      "requested": "requested-model",
+      "served": "served-model",
+      "source": "stream-json",
+    },
+    "parsedOutput": null,
+    "providerErrorScan": "ANSWER
+
+fixture stderr",
+    "rawOutput": "ANSWER",
+    "requestUsage": {
+      "coverage": "incomplete",
+      "inputConvention": "exclusive",
+      "modelCoverage": "single",
+      "reasons": [
+        "prompt-mismatch",
+      ],
+      "requestCount": null,
+      "requests": [
+        {
+          "cacheCreation1hTokens": 0,
+          "cacheCreation5mTokens": 0,
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "inputTokens": 10,
+          "model": "served-model",
+          "outputTokens": null,
+          "requestId": "m",
+          "turnId": null,
+        },
+        {
+          "cacheCreation1hTokens": 0,
+          "cacheCreation5mTokens": 0,
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "inputTokens": 10,
+          "model": "served-model",
+          "outputTokens": null,
+          "requestId": "after",
+          "turnId": null,
+        },
+      ],
+      "wholeRun": {
+        "requestCount": null,
+        "usage": {
+          "cacheCreation1hTokens": 0,
+          "cacheCreation5mTokens": 0,
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "inputTokens": 10,
+          "model": "served-model",
+          "outputTokens": 2,
+          "requestId": "result",
+          "turnId": null,
+        },
+      },
+    },
+    "streamLog": "[2m# workdir: /haive/workdir[0m
+[36m$[0m claude --input-format stream-json --mcp-config /fixture/mcp.json
+{"type":"system","subtype":"init","model":"requested-model","mcp_servers":[]}
+{"type":"assistant","message":{"id":"m","model":"served-model","content":[{"type":"text","text":"BEFORE"}],"usage":{"input_tokens":10,"output_tokens":2}}}
+
+[94m[you] Use the second option[0m
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-1","content":"done"}]}}
+{"type":"assistant","message":{"id":"after","model":"served-model","content":[{"type":"text","text":"ANSWER"}],"usage":{"input_tokens":10,"output_tokens":2}}}
+{"type":"result","subtype":"success","result":"ANSWER","usage":{"input_tokens":10,"output_tokens":2}}
+fixture stderr",
+    "tokenUsage": {
+      "inputTokens": 10,
+      "outputTokens": 2,
+      "peakPromptTokens": 10,
+      "totalTokens": 12,
+    },
+    "toolUsage": {
+      "agents": {
+        "assigned": [],
+        "read": [],
+      },
+      "coverage": "full",
+      "loaded": {
+        "agents": [],
+        "mcpServers": [],
+        "skills": [],
+        "toolCount": 0,
+      },
+      "mcp": [],
+      "reads": {
+        "byTool": {
+          "unknown": {
+            "chars": 4,
+            "reads": 1,
+            "weightedChars": 4,
+          },
+        },
+        "compactions": 0,
+        "coverage": "full",
+        "fileReads": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "files": [],
+        "multiFile": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "outside": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "overflow": {
+          "chars": 0,
+          "omitted": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "resultSeen": true,
+        "results": {
+          "chars": 4,
+          "reads": 1,
+          "weightedChars": 4,
+        },
+        "turns": 2,
+        "unattributed": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "version": 1,
+      },
+      "skills": {
+        "invoked": [],
+        "read": [],
+      },
+      "source": "stream",
+      "subagents": [],
+      "tools": {},
+    },
+  },
+  "redis": [
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "[2m# workdir: /haive/workdir[0m
+[36m$[0m claude --input-format stream-json --mcp-config /fixture/mcp.json
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "text",
+      "data",
+      "BEFORE",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "{"type":"system","subtype":"init","model":"requested-model","mcp_servers":[]}
+{"type":"assistant","message":{"id":"m","model":"served-model","content":[{"type":"text","text":"BEFORE"}],"usage":{"input_tokens":10,"output_tokens":2}}}
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "steer",
+      "id",
+      "steer-1",
+      "text",
+      "Use the second option",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "publish",
+      "steer:in:inv-fixture",
+      "{"id":"","system":true,"text":"TIME BUDGET NEARLY SPENT. Stop investigating now and start no new tool calls. Emit your final JSON output immediately, containing ONLY the findings you have already verified against the code. Drop anything speculative or unconfirmed — an unverified finding is worse than a missing one. Do not summarise, do not explain, just emit the JSON."}",
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "steer_consumed",
+      "id",
+      "steer-1",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "text",
+      "data",
+      "ANSWER",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-1","content":"done"}]}}
+{"type":"assistant","message":{"id":"after","model":"served-model","content":[{"type":"text","text":"ANSWER"}],"usage":{"input_tokens":10,"output_tokens":2}}}
+{"type":"result","subtype":"success","result":"ANSWER","usage":{"input_tokens":10,"output_tokens":2}}
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stderr",
+      "data",
+      "fixture stderr",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+  ],
+  "status": [],
+  "stdin": [
+    "{"type":"user","message":{"role":"user","content":"prompt"}}
+",
+    "{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Use the second option"}]}}
+",
+    "{"type":"user","message":{"role":"user","content":[{"type":"text","text":"TIME BUDGET NEARLY SPENT. Stop investigating now and start no new tool calls. Emit your final JSON output immediately, containing ONLY the findings you have already verified against the code. Drop anything speculative or unconfirmed — an unverified finding is worse than a missing one. Do not summarise, do not explain, just emit the JSON."}]}}
+",
+  ],
+  "usage": [
+    {
+      "inputTokens": 10,
+      "outputTokens": null,
+      "peakPromptTokens": 10,
+      "totalTokens": 10,
     },
   ],
 }

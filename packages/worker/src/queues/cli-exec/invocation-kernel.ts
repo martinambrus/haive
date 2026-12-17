@@ -34,6 +34,7 @@ import { createCleanTranscriptBuffer } from './clean-transcript-buffer.js';
 import { createStreamJsonCollector } from './stream.js';
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
 import type { ExecutionOutcome, PreparedInvocation } from './invocation-contracts.js';
+import type { SteerForwarder } from './steer-forwarder.js';
 import {
   aliasSecretTokens,
   formatCliHeader,
@@ -46,6 +47,7 @@ import {
   CODEX_APP_SERVER_FAILED_HEADLINE,
   isCliPreemptionFailure,
   fatalClassFromStreamErrorCode,
+  CLI_TERMINATION_EXIT_CODES,
 } from './failure-class.js';
 
 const log = logger.child({ module: 'cli-exec-queue' });
@@ -59,8 +61,6 @@ const RUNNING_USAGE_INTERVAL_MS = 1500;
  *  tuning knob: MEASURED on 0.154.0 the zero-token probe reached an accepted turn in ~0.5 s, and a
  *  real run's handshake also boots the task's MCP servers, hence the generous margin. */
 const CODEX_APP_SERVER_HANDSHAKE_TIMEOUT_MS = 5 * 60 * 1000;
-
-const TERMINATION_EXIT_CODES: ReadonlySet<number> = new Set([130, 137, 143]);
 
 /** What the CLI's own stream error code says about the failure; no key when it says nothing. */
 function streamFailureFlags(
@@ -79,6 +79,9 @@ export async function executePreparedInvocation(
   input: PreparedInvocation,
 ): Promise<ExecutionOutcome> {
   const { runtime, sinks, signal } = input;
+  if (sinks.raw && runtime.spawner.publishesRawOutput) {
+    throw new Error('Raw output publication has two owners: the kernel sink and the spawner.');
+  }
   let { spec } = input;
   let sandboxImage = runtime.image;
   const sandboxWorkdir = runtime.workdir;
@@ -159,6 +162,7 @@ export async function executePreparedInvocation(
   // the turn and parses its output. Built before the steer forwarder, which delivers steers through
   // it; `steer` is read lazily for the same reason.
   const appServerTurn = outputFormat === 'codex-app-server' ? mergedSpec.codexAppServer : undefined;
+  let steer: SteerForwarder | null = null;
   const appServer: CodexAppServerSession | null = appServerTurn
     ? createCodexAppServerSession({
         prompt: appServerTurn.prompt,
@@ -185,12 +189,14 @@ export async function executePreparedInvocation(
   // the CLI's stdin. The collector's onResult latches the forwarder closed (end
   // stdin so the CLI exits after its turn). See steer-forwarder.ts.
   const steerable = mergedSpec.steerable === true && !!invocationId;
-  const { steer, onSteerBoundary } = await runtime.input.open({
+  const opened = await runtime.input.open({
     spec: mergedSpec,
     appServer,
     clean: cleanBuf,
     raw: streamBuf,
   });
+  steer = opened.steer;
+  const { onSteerBoundary } = opened;
   // Soft timeout: the hard one is a zero-grace SIGKILL, so a reviewer that runs its full
   // budget loses every finding it made. Well before that, ask it to bank the verified
   // ones. Opt-in per invocation, because for a step that WRITES (code, files, skills) an
@@ -371,7 +377,7 @@ export async function executePreparedInvocation(
       !handshakeTimedOut &&
       (result.timedOut ||
         result.exitCode === null ||
-        TERMINATION_EXIT_CODES.has(result.exitCode) ||
+        CLI_TERMINATION_EXIT_CODES.has(result.exitCode) ||
         isCliPreemptionFailure({ errorMessage: result.error ?? null }));
     // A container Docker never started says nothing about codex either — the probe reads that exit
     // the same way — so a daemon hiccup cannot cost the task its steering.
