@@ -1,21 +1,59 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, rename } from 'node:fs/promises';
+import {
+  mkdtemp,
+  mkdir,
+  writeFile,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  rename,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as gitTool from '../src/repo/git-tool.js';
 import { sha256 } from '@haive/module-benchmarks/pack-codec';
+import type { Pack } from '@haive/module-benchmarks/contracts';
 import {
   restoreSelectedUnit,
   validateBundleHeader,
   parseGitTree,
   materializeOverlay,
   selectAuthoredUnit,
+  restoreAuthoredUnit,
 } from '../src/benchmark/restore-unit.js';
 import { inspectTree } from '../src/benchmark/manifest-inputs.js';
-import { decodeAuthoring, CAPTURE_UNIT_IDS } from '../src/benchmark/authored-inputs.js';
+import {
+  decodeAuthoring,
+  CAPTURE_UNIT_IDS,
+  type LoadedAuthoring,
+} from '../src/benchmark/authored-inputs.js';
 import { authoredPacket } from './support/benchmark-authoring.js';
 
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync(
+    'git',
+    [
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'user.name=Synthetic',
+      '-c',
+      'user.email=synthetic@invalid.test',
+      ...args,
+    ],
+    {
+      cwd,
+      env: {
+        PATH: process.env.PATH,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_SYSTEM: '/dev/null',
+      },
+      encoding: 'utf8',
+    },
+  ).trim();
 const commit = 'a'.repeat(40);
 function bundleHeader(ref = 'refs/tags/initial', pin = commit) {
   return Buffer.from(`# v2 git bundle\n${pin} ${ref}\n\nPACKsynthetic`);
@@ -109,29 +147,6 @@ describe('real offline Git/descriptor restoration', () => {
   let review: { bytes: Buffer; commit: string; ref: 'refs/tags/review' };
   let initialTree: string;
   let reviewTree: string;
-  const git = (cwd: string, ...args: string[]) =>
-    execFileSync(
-      'git',
-      [
-        '-c',
-        'core.hooksPath=/dev/null',
-        '-c',
-        'user.name=Synthetic',
-        '-c',
-        'user.email=synthetic@invalid.test',
-        ...args,
-      ],
-      {
-        cwd,
-        env: {
-          PATH: process.env.PATH,
-          GIT_CONFIG_NOSYSTEM: '1',
-          GIT_CONFIG_GLOBAL: '/dev/null',
-          GIT_CONFIG_SYSTEM: '/dev/null',
-        },
-        encoding: 'utf8',
-      },
-    ).trim();
   beforeAll(async () => {
     scratch = await mkdtemp(path.join(tmpdir(), 'bench-restore-'));
     const source = path.join(scratch, 'source');
@@ -290,5 +305,217 @@ describe('real offline Git/descriptor restoration', () => {
       }),
     ).rejects.toThrow(/limit/i);
     expect(sha256('original')).toHaveLength(64);
+  });
+});
+
+describe('restoration refusals, cleanup and authored selection (real Git)', () => {
+  let scratch: string;
+  let parent: string;
+  let initial: { bytes: Buffer; commit: string; ref: 'refs/tags/initial' };
+  let review: { bytes: Buffer; commit: string; ref: 'refs/tags/review' };
+  let initialTree: string;
+  let reviewTree: string;
+  let ancestor: string;
+  let unrelated: string;
+  let leaky: typeof initial;
+  const storeEntries = async () =>
+    (await readdir(tmpdir())).filter((n) => n.startsWith('.haive-benchmark-git-'));
+  const base = () => ({
+    parentAnchor: parent,
+    directory: 'checkout',
+    gitTree: initialTree,
+    forbiddenCommit: review.commit,
+    overlay: [],
+  });
+  beforeAll(async () => {
+    scratch = await mkdtemp(path.join(tmpdir(), 'bench-restore-refuse-'));
+    const source = path.join(scratch, 'source');
+    await mkdir(source);
+    git(source, 'init', '-q');
+    await writeFile(path.join(source, 'keep.php'), '<?php // baseline\n');
+    git(source, 'add', '.');
+    git(source, 'commit', '-qm', 'Parent');
+    ancestor = git(source, 'rev-parse', 'HEAD');
+    await writeFile(path.join(source, 'deleted.php'), '<?php // initially present\n');
+    git(source, 'add', '.');
+    git(source, 'commit', '-qm', 'Initial');
+    git(source, 'tag', 'initial');
+    initialTree = git(source, 'rev-parse', 'HEAD^{tree}');
+    const first = git(source, 'rev-parse', 'HEAD');
+    const bundlePath = path.join(scratch, 'initial.bundle');
+    git(source, 'bundle', 'create', bundlePath, 'refs/tags/initial');
+    initial = { bytes: await readFile(bundlePath), commit: first, ref: 'refs/tags/initial' };
+    const objects = git(source, 'rev-list', '--objects', first)
+      .split('\n')
+      .map((l) => l.split(' ')[0]!);
+    await writeFile(path.join(source, 'stray.txt'), 'unreachable stray blob\n');
+    objects.push(git(source, 'hash-object', '-w', 'stray.txt'));
+    const pack = execFileSync('git', ['pack-objects', '--stdout'], {
+      cwd: source,
+      input: `${[...new Set(objects)].join('\n')}\n`,
+      env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+      maxBuffer: 1 << 24,
+    });
+    leaky = {
+      bytes: Buffer.concat([Buffer.from(`# v2 git bundle\n${first} refs/tags/initial\n\n`), pack]),
+      commit: first,
+      ref: 'refs/tags/initial',
+    };
+    await rm(path.join(source, 'deleted.php'));
+    await rm(path.join(source, 'stray.txt'));
+    await writeFile(path.join(source, 'added.php'), '<?php // review addition\n');
+    git(source, 'add', '-A');
+    git(source, 'commit', '-qm', 'Review');
+    git(source, 'tag', 'review');
+    reviewTree = git(source, 'rev-parse', 'HEAD^{tree}');
+    const second = git(source, 'rev-parse', 'HEAD');
+    git(source, 'bundle', 'create', bundlePath + '.review', 'refs/tags/review');
+    review = {
+      bytes: await readFile(bundlePath + '.review'),
+      commit: second,
+      ref: 'refs/tags/review',
+    };
+    const other = path.join(scratch, 'other');
+    await mkdir(other);
+    git(other, 'init', '-q');
+    await writeFile(path.join(other, 'x.php'), '<?php // unrelated\n');
+    git(other, 'add', '.');
+    git(other, 'commit', '-qm', 'Unrelated');
+    unrelated = git(other, 'rev-parse', 'HEAD');
+  });
+  afterAll(async () => {
+    if (scratch) await rm(scratch, { recursive: true, force: true });
+  });
+  beforeEach(async () => {
+    parent = await mkdtemp(path.join(scratch, 'parent-'));
+  });
+
+  it('refuses an initial bundle whose history can resolve the forbidden commit', async () => {
+    await expect(
+      restoreSelectedUnit(initial, { ...base(), forbiddenCommit: ancestor }),
+    ).rejects.toThrow('Initial bundle can resolve the review commit');
+    expect(await readdir(parent)).toEqual([]);
+  });
+  it('refuses a hand-built bundle carrying an object unreachable from its ref', async () => {
+    await expect(restoreSelectedUnit(leaky, base())).rejects.toThrow(
+      'Unreachable or corrupt bundle objects',
+    );
+    expect(await readdir(parent)).toEqual([]);
+  });
+  it('requires the initial commit to be an ancestor of the review commit', async () => {
+    const options = { ...base(), gitTree: reviewTree, overlay: [] };
+    const { forbiddenCommit: _f, ...review_ } = options;
+    await expect(
+      restoreSelectedUnit(review, { ...review_, initialCommit: unrelated }),
+    ).rejects.toThrow();
+    expect(await readdir(parent)).toEqual([]);
+    const ok = await restoreSelectedUnit(review, { ...review_, initialCommit: ancestor });
+    await ok.close();
+  });
+  it('refuses forbiddenCommit equal to the selected commit before creating scratch', async () => {
+    await expect(
+      restoreSelectedUnit(initial, { ...base(), forbiddenCommit: initial.commit }),
+    ).rejects.toThrow('Initial/review commit overlap');
+    expect(await readdir(parent)).toEqual([]);
+  });
+  it('leaves no checkout, bundle copy, lock or /tmp metadata store behind after a late failure', async () => {
+    const before = new Set(await storeEntries());
+    await expect(restoreSelectedUnit(initial, { ...base(), gitTree: reviewTree })).rejects.toThrow(
+      'Selected commit/tree mismatch',
+    );
+    expect(await readdir(parent)).toEqual([]);
+    expect((await storeEntries()).filter((n) => !before.has(n))).toEqual([]);
+  });
+  it('refuses an overlay path outside the authored document allowlist before any write', async () => {
+    const target = path.join(parent, 'tree');
+    await mkdir(target);
+    await expect(
+      materializeOverlay(target, [{ path: 'src/Foo.php', mode: '100644', content: 'x' }]),
+    ).rejects.toThrow('overlay path');
+    expect(await readdir(target)).toEqual([]);
+    await expect(
+      restoreSelectedUnit(initial, {
+        ...base(),
+        overlay: [{ path: 'keep.php', mode: '100644', content: 'overwritten' }],
+      }),
+    ).rejects.toThrow('overlay path');
+    expect(await readdir(parent)).toEqual(['tree']);
+  });
+
+  describe('restoreAuthoredUnit', () => {
+    const files = [
+      { path: 'deleted.php', content: '<?php // initially present\n' },
+      { path: 'keep.php', content: '<?php // baseline\n' },
+    ].map((f) => ({
+      path: f.path,
+      mode: '100644' as const,
+      bytes: Buffer.byteLength(f.content),
+      sha256: sha256(f.content),
+    }));
+    function miniature(manifestFiles: typeof files) {
+      const facts = Buffer.from(
+        JSON.stringify({
+          review: {
+            commit: review.commit,
+            bundle: {
+              encoding: 'base64',
+              bytes: review.bytes.length,
+              sha256: sha256(review.bytes),
+              data: review.bytes.toString('base64'),
+            },
+          },
+        }),
+      );
+      const ref = { sha256: sha256(initial.bytes), bytes: initial.bytes.length };
+      const pack = {
+        manifest: {
+          packId: 'synthetic-v1',
+          generator: { family: null },
+          repository: { commit: initial.commit, tree: initialTree, bundleObject: ref },
+          inputs: {
+            files: manifestFiles,
+            fixtures: [{ unitId: 'triage-a' }, { unitId: 'peer-review-c' }],
+          },
+          key: { facts: { sha256: sha256(facts), bytes: facts.length } },
+        },
+        objects: new Map([
+          [ref.sha256, initial.bytes],
+          [sha256(facts), facts],
+        ]),
+      } as unknown as Pack;
+      const authored = {
+        packId: 'synthetic-v1',
+        family: null,
+        repository: {
+          initial: { commit: initial.commit, gitTree: initialTree },
+          review: { commit: review.commit, gitTree: reviewTree },
+        },
+        units: { 'triage-a': { role: 'initial', overlay: [] } },
+      } as unknown as LoadedAuthoring;
+      return { pack, authored };
+    }
+    it('restores an initial unit whose tree matches the pack manifest', async () => {
+      const { pack, authored } = miniature(files);
+      const restored = await restoreAuthoredUnit(pack, authored, 'triage-a', {
+        parentAnchor: parent,
+        directory: 'unit',
+      });
+      try {
+        expect(restored.reviewCommitAbsent).toBe(true);
+        expect(restored.commit).toBe(initial.commit);
+      } finally {
+        await restored.close();
+      }
+    });
+    it('refuses and removes a checkout whose tree differs from the pack manifest', async () => {
+      const { pack, authored } = miniature(files.slice(1));
+      await expect(
+        restoreAuthoredUnit(pack, authored, 'triage-a', {
+          parentAnchor: parent,
+          directory: 'unit',
+        }),
+      ).rejects.toThrow('Base manifest differs from selected initial tree');
+      expect(await readdir(parent)).toEqual([]);
+    });
   });
 });

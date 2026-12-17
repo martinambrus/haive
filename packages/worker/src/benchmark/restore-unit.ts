@@ -22,7 +22,12 @@ import { runGitTool, fetchGitBundle } from '../repo/git-tool.js';
 import { CAPTURE_LIMITS, assertSourceFiles, type CaptureLimits } from './payloads.js';
 import { inspectTree, type TreeSnapshot } from './manifest-inputs.js';
 import { snapshotFromFiles } from './tree-snapshot.js';
-import { CAPTURE_UNIT_IDS, type CaptureUnitId, type LoadedAuthoring } from './authored-inputs.js';
+import {
+  CAPTURE_UNIT_IDS,
+  documentPath,
+  type CaptureUnitId,
+  type LoadedAuthoring,
+} from './authored-inputs.js';
 import { createRestorationGitMetadata, copyRestorationGitMetadata } from './git-metadata.js';
 
 type SelectedBundle = ReturnType<typeof selectContestantBundle>;
@@ -80,7 +85,7 @@ export async function restoreAuthoredUnit(
     canonicalJson(restored.selected) !==
       canonicalJson(snapshotFromFiles(pack.manifest.inputs.files))
   ) {
-    await restored.close();
+    await restored.discard();
     throw new Error('Base manifest differs from selected initial tree');
   }
   return restored;
@@ -142,6 +147,7 @@ function overlayFiles(overlay: Overlay, limits: CaptureLimits) {
     throw new Error('Overlay file/byte limit');
   const files = overlay.map((f) => {
     pathSchema.parse(f.path);
+    if (!documentPath(f.path)) throw new Error('Unsupported overlay path');
     if (!['100644', '100755'].includes(f.mode)) throw new Error('Invalid overlay mode');
     return {
       path: f.path,
@@ -200,6 +206,7 @@ export async function restoreSelectedUnit(
   }))!;
   const lockIdentity = await fileIdentity(lock);
   let root: FileHandle | undefined;
+  let rootIdentity: Awaited<ReturnType<typeof fileIdentity>> | undefined;
   let metadata: FileHandle | undefined;
   let metadataStore: Awaited<ReturnType<typeof createRestorationGitMetadata>> | undefined;
   let bundle: FileHandle | null = null;
@@ -210,6 +217,7 @@ export async function restoreSelectedUnit(
       throw new Error('Capture destination already exists');
     await ensureDirNoFollow(options.parentAnchor, options.directory, { mode: 0o700 });
     root = await openDirNoFollow(options.parentAnchor, options.directory);
+    rootIdentity = await fileIdentity(root);
     const repositoryAnchor = `/proc/self/fd/${root.fd}`;
     await ensureDirNoFollow(repositoryAnchor, '.git', {
       mode: 0o700,
@@ -349,6 +357,7 @@ export async function restoreSelectedUnit(
     success = true;
     let closed = false;
     const held = root;
+    const identity = rootIdentity;
     return {
       repositoryAnchor,
       commit: selected.commit,
@@ -362,6 +371,16 @@ export async function restoreSelectedUnit(
           await held.close();
         }
       },
+      discard: async () => {
+        if (!closed) {
+          closed = true;
+          await held.close();
+        }
+        await removeNoFollow(options.parentAnchor, options.directory, {
+          recursive: true,
+          expectedDirectory: identity,
+        });
+      },
     };
   } finally {
     const cleanup = await Promise.allSettled([
@@ -374,6 +393,15 @@ export async function restoreSelectedUnit(
     const failures: unknown[] = cleanup
       .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
       .map((r) => r.reason);
+    if (!success && rootIdentity)
+      try {
+        await removeNoFollow(options.parentAnchor, options.directory, {
+          recursive: true,
+          expectedDirectory: rootIdentity,
+        });
+      } catch (error) {
+        failures.push(error);
+      }
     try {
       await removeFileIfIdentityNoFollow(options.parentAnchor, lockRel, lockIdentity);
     } catch (error) {
