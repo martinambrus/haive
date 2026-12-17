@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CliCommandSpec } from '../src/cli-adapters/types.js';
 import type {
   PreparedInvocation,
@@ -56,8 +56,23 @@ function prepared(
 }
 const rawSpawner = (fn: (...args: never[]) => Promise<unknown>) =>
   Object.assign(vi.fn(fn), { capturesRawBytes: true }) as unknown as PreparedInvocationSpawner;
-const settledWithin = <T>(promise: Promise<T>, ms: number) =>
-  Promise.race([promise, sleep(ms).then(() => 'HUNG' as const)]);
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+// Advances the fake clock by `ms`, then reports whether the promise had settled by then.
+const settledWithin = async <T>(promise: Promise<T>, ms: number) => {
+  let settled = false;
+  let value: T | undefined;
+  void promise.then((v) => {
+    settled = true;
+    value = v;
+  });
+  await vi.advanceTimersByTimeAsync(ms);
+  return settled ? (value as T) : ('HUNG' as const);
+};
 
 describe('steering teardown rejection during a cancelled run', () => {
   const unhandled: unknown[] = [];
@@ -86,8 +101,11 @@ describe('steering teardown rejection during a cancelled run', () => {
       }),
       scheduleSoftTimeout: async () => null,
     };
-    const out = await executePreparedInvocation(input);
-    await sleep(20);
+    const out = (await settledWithin(executePreparedInvocation(input), 100)) as Awaited<
+      ReturnType<typeof executePreparedInvocation>
+    >;
+    expect(out).not.toBe('HUNG');
+    await vi.advanceTimersByTimeAsync(20);
     expect(unhandled).toEqual([]);
     expect(out.evidence?.cleanupFailures).toContain('steering-teardown');
   });
@@ -106,7 +124,7 @@ describe('soft timeout acquisition under supervision', () => {
     const input = prepared(spawner, { limits: { timeoutMs: 40, softTimeout: true } });
     input.runtime.steering = stalled();
     input.runtime.cleanup = cleanup;
-    const out = await settledWithin(executePreparedInvocation(input), 1500);
+    const out = await settledWithin(executePreparedInvocation(input), 100);
     expect(out).not.toBe('HUNG');
     expect(cleanup).toHaveBeenCalledTimes(1);
   });
@@ -115,9 +133,31 @@ describe('soft timeout acquisition under supervision', () => {
     const fired = vi.fn();
     const input = prepared(spawner, { limits: { timeoutMs: 30, softTimeout: true } });
     input.runtime.steering = stalled(() => setTimeout(fired, 60));
-    await settledWithin(executePreparedInvocation(input), 1500);
-    await sleep(250);
+    const out = await settledWithin(executePreparedInvocation(input), 100);
+    expect(out).not.toBe('HUNG');
+    await vi.advanceTimersByTimeAsync(250);
     expect(fired).not.toHaveBeenCalled();
+  });
+});
+
+describe('prepared spec header under supervision', () => {
+  it('settles at the deadline and runs cleanup when the chunk sink never settles', async () => {
+    const spawner = rawSpawner(async (...args: never[]) => {
+      const context = args[2] as unknown as {
+        onPreparedSpec(spec: CliCommandSpec): Promise<void>;
+      };
+      await context.onPreparedSpec(steerSpec);
+      return result();
+    });
+    const cleanup = vi.fn(async () => ({ status: 'verified-absent' as const }));
+    const input = prepared(spawner, {
+      limits: { timeoutMs: 40 },
+      sinks: { chunk: () => new Promise<never>(() => undefined) },
+    });
+    input.runtime.cleanup = cleanup;
+    const out = await settledWithin(executePreparedInvocation(input), 100);
+    expect(out).not.toBe('HUNG');
+    expect(cleanup).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -149,7 +189,7 @@ describe('owned create fence', () => {
     collect.mock.calls.filter((call) => call[1][0] === 'create');
   it('returns at the deadline when the fence never grants, and a late grant creates nothing', async () => {
     const h = owned({ timeoutMs: 40 });
-    const out = await settledWithin(h.run, 1500);
+    const out = await settledWithin(h.run, 100);
     expect(out).not.toBe('HUNG');
     expect((out as { timedOut: boolean }).timedOut).toBe(true);
     await h.grant();
@@ -159,7 +199,7 @@ describe('owned create fence', () => {
     const ctl = new AbortController();
     const h = owned({ timeoutMs: 5000, signal: ctl.signal });
     setTimeout(() => ctl.abort(), 20);
-    const out = await settledWithin(h.run, 1500);
+    const out = await settledWithin(h.run, 100);
     expect(out).not.toBe('HUNG');
     await h.grant();
     expect(created(h.collect)).toEqual([]);
@@ -190,10 +230,11 @@ describe('owned create fence', () => {
       [],
       collect as never,
     );
-    await vi.waitFor(() => expect(finishCreate).toBeDefined());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(finishCreate).toBeDefined();
     ctl.abort();
     setTimeout(() => finishCreate!(), 20);
-    const out = await settledWithin(run, 1500);
+    const out = await settledWithin(run, 100);
     expect(out).not.toBe('HUNG');
     expect(order[0]).toBe('create-done');
     expect((out as { cleanup?: { id?: string } }).cleanup?.id).toBe(ID);
@@ -250,5 +291,35 @@ describe('independent input owner on a non-steerable command', () => {
     await executePreparedInvocation(input).catch(() => undefined);
     expect(sandboxRun.mock.calls[0]?.[0]).toMatchObject({ interactive: true });
     expect(onWritable).toHaveBeenCalledTimes(1);
+  });
+  it('keeps a stdin prompt on the non-interactive path for an input owner', async () => {
+    sandboxRun.mockClear();
+    sandboxRun.mockImplementation(async () => ({
+      ...result(),
+      resolvedCommand: 'fixture',
+      wrapperId: null,
+    }));
+    const spawner = createSandboxSpawner(
+      null,
+      'img',
+      null,
+      '/workspace',
+      null,
+      [],
+      [],
+      [],
+      null,
+      null,
+    );
+    const withPrompt = { ...plain, stdinPrompt: 'PROMPT' } as unknown as CliCommandSpec;
+    const input = prepared(spawner as unknown as PreparedInvocationSpawner, { spec: withPrompt });
+    input.runtime.input = { onWritable: () => {} };
+    (spawner as unknown as { capturesRawBytes: boolean }).capturesRawBytes = true;
+    input.supervision = undefined;
+    await executePreparedInvocation(input).catch(() => undefined);
+    expect(sandboxRun.mock.calls[0]?.[0]).toMatchObject({
+      interactive: false,
+      stdinPrompt: 'PROMPT',
+    });
   });
 });

@@ -180,7 +180,10 @@ export async function superviseInvocation(
             options.onLifecycle?.(event);
           },
         },
-        context,
+        {
+          ...context,
+          onPreparedSpec: (preparedSpec) => wait(context.onPreparedSpec(preparedSpec)),
+        },
       );
       if (output.clientClosed === false) evidence.raw.complete = false;
       if (output.timedOut) latch('deadline');
