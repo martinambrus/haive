@@ -654,6 +654,7 @@ jobs:
           worker test/benchmark-store-db.test.ts BENCHMARK_STORE_TEST_URL benchmark_store_test pg
           worker test/benchmark-judge-store-db.test.ts BENCHMARK_JUDGE_STORE_TEST_URL benchmark_judge_store_test pg
           worker test/benchmark-runtime-db.test.ts BENCHMARK_RUNTIME_TEST_URL benchmark_runtime_test pg
+          worker test/benchmark-seed-db.test.ts BENCHMARK_SEED_TEST_URL benchmark_seed_test pg
           api test/tiered-pricing-sql-db.test.ts TIERED_PRICING_SQL_TEST_URL tiered_pricing_sql_test pg
           database test/mining-snapshot.test.ts MINING_SNAPSHOT_TEST_URL mining_snapshot_test pg
           database test/pg-transaction-fence.test.ts PG_TX_FENCE_TEST_URL pg_tx_fence_test pg
