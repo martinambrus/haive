@@ -147,6 +147,11 @@ export async function runOwnedContainer(
       }
     })());
   if (stopped()) return empty();
+  const setupFailed = (setup: DockerRunResult, phase: string): DockerRunResult => ({
+    ...setup,
+    stdout: '',
+    error: setup.error ?? `Owned container ${phase} was not verified`,
+  });
   let result: DockerRunResult = empty();
   let abortCleanup: (() => void) | undefined;
   try {
@@ -172,8 +177,17 @@ export async function runOwnedContainer(
     const created = opts.guardCreate ? await opts.guardCreate(create) : await create();
     if (!created) return result;
     result = created;
-    if (created.exitCode !== 0 || !FULL_ID.test(created.stdout.trim())) return result;
-    id = created.stdout.trim();
+    const returnedId = created.stdout.trim();
+    if (FULL_ID.test(returnedId)) id = returnedId;
+    if (
+      created.exitCode !== 0 ||
+      created.timedOut ||
+      created.error ||
+      created.clientClosed === false ||
+      !id
+    )
+      return (result = setupFailed(created, 'create'));
+
     opts.onLifecycle?.({ type: 'created', id, name, installId: owner });
     if (stopped()) return (result = empty());
     for (const network of opts.connectNetworks ?? []) {
@@ -184,7 +198,13 @@ export async function runOwnedContainer(
         supervision,
         signal: opts.signal,
       });
-      if (connected.exitCode !== 0) return (result = connected);
+      if (
+        connected.exitCode !== 0 ||
+        connected.timedOut ||
+        connected.error ||
+        connected.clientClosed === false
+      )
+        return (result = setupFailed(connected, 'network connect'));
     }
     if (stopped()) return (result = empty());
     abortCleanup = () => {
