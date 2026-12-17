@@ -102,10 +102,29 @@ describe('learned guidance reaches the singleton dispatch it records', () => {
       'augmentPromptWithLearnedGuidance(',
     );
 
+    // The request's prompt comes from the shared request builder: the step runner hands it the
+    // augmented prompt as `text`, and the builder puts `text` in `input.prompt`.
     const plans = find(phase, callsTo('resolveTaskDispatch'));
     expect(plans).toHaveLength(1);
-    const input = propNode(plans[0]!.arguments[2], 'input');
-    expect(propNode(input, 'prompt')?.getText(source)).toBe('prompt');
+    const request = plans[0]!.arguments[2];
+    expect(request && ts.isObjectLiteralExpression(request)).toBe(true);
+    const builders = (request as ts.ObjectLiteralExpression).properties.filter(
+      (property): property is ts.SpreadAssignment =>
+        ts.isSpreadAssignment(property) && callsTo('llmRequestFields')(property.expression),
+    );
+    expect(builders).toHaveLength(1);
+    const builderArgs = (builders[0]!.expression as ts.CallExpression).arguments[1];
+    expect(propNode(builderArgs, 'text')?.getText(source)).toBe('prompt');
+    expect(propNode(request, 'input')).toBeUndefined();
+
+    const seam = parse('dispatch-request.ts');
+    const builder = functionNamed(seam, 'llmRequestFields');
+    const returned = find(builder, (node): node is ts.ReturnStatement =>
+      ts.isReturnStatement(node),
+    );
+    expect(returned).toHaveLength(1);
+    const input = propNode(returned[0]!.expression, 'input');
+    expect(propNode(input, 'prompt')?.getText(seam)).toBe('args.text');
   });
 
   it('derives every later write to the prompt from the augmented one', () => {
