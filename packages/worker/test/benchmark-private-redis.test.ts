@@ -1,7 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { createServer, type Server as NetServer, type Socket } from 'node:net';
+import { afterEach, describe, expect, it } from 'vitest';
 import { StoreVerificationError } from '../src/benchmark/private-database.js';
 import {
+  connectRedis,
   startPrivateRedis,
   verifyPrivateRedis,
   type RedisConnect,
@@ -331,5 +333,42 @@ describe('verifyPrivateRedis', () => {
     const down = newServer({ password: pw, downFor: 5 });
     await expect(run(down, 'child')).rejects.toMatchObject({ code: 'redis_auth' });
     expect(down.attempts).toBe(1);
+  });
+});
+
+describe('connectRedis bounds', () => {
+  const open: { server: NetServer; sockets: Socket[] }[] = [];
+  afterEach(async () => {
+    for (const { server, sockets } of open.splice(0)) {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((done) => server.close(done));
+    }
+  });
+  const listen = async (onData?: (socket: Socket) => void): Promise<string> => {
+    const sockets: Socket[] = [];
+    const server = createServer((socket) => {
+      sockets.push(socket);
+      socket.on('error', () => {});
+      onData?.(socket);
+    });
+    open.push({ server, sockets });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const { port } = server.address() as { port: number };
+    return `redis://:${randomBytes(8).toString('hex')}@127.0.0.1:${port}/0`;
+  };
+
+  it('a server that answers the handshake and then stalls rejects the first command in bound', async () => {
+    // Minimal RESP responder: +OK to AUTH (and HELLO as an error so ioredis falls back), silence after.
+    const url = await listen((socket) => {
+      socket.on('data', (chunk) => {
+        const text = chunk.toString();
+        if (/AUTH/i.test(text)) socket.write('+OK\r\n');
+      });
+    });
+    const probe = await connectRedis(url, 50);
+    const startedAt = performance.now();
+    await expect(probe.info('server')).rejects.toThrow(/timed out/i);
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
+    await probe.quit();
   });
 });

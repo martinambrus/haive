@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   StoreVerificationError,
   migratePrivateDatabase,
@@ -412,5 +412,36 @@ describe('migratePrivateDatabase', () => {
         spawn: (async () => result(4, secret)) as never,
       }),
     ).rejects.toThrow(/exited with 4$/);
+  });
+});
+
+describe('openSqlRunner bounds', () => {
+  it('bounds connect and query through the URL and leaves the endpoint untouched', async () => {
+    const seen: string[] = [];
+    vi.resetModules();
+    vi.doMock('@haive/database', () => ({
+      createDatabase: (url: string) => {
+        seen.push(url);
+        return { $client: { unsafe: async () => [], end: async () => {} } };
+      },
+    }));
+    try {
+      const { openSqlRunner: open } = await import('../src/benchmark/private-database.js');
+      const password = randomBytes(8).toString('hex');
+      await open(`postgres://admin:${password}@127.0.0.1:5999/maindb`);
+    } finally {
+      vi.doUnmock('@haive/database');
+      vi.resetModules();
+    }
+    expect(seen).toHaveLength(1);
+    const url = new URL(seen[0] as string);
+    expect(url.searchParams.get('connect_timeout')).toBe('15');
+    expect(url.searchParams.get('query_timeout')).toBe('60');
+    expect([url.username, url.hostname, url.port, url.pathname]).toEqual([
+      'admin',
+      '127.0.0.1',
+      '5999',
+      '/maindb',
+    ]);
   });
 });

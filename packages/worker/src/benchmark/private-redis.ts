@@ -36,12 +36,18 @@ const NONCE_KEY = 'haive:benchmark:nonce';
 const DEFAULT_READY_MS = 10_000;
 const READY_STEP_MS = 100;
 const COMMAND_TIMEOUT_MS = OWNED_CREATE_TIMEOUT_MS;
+/** A local server answers a probe command in milliseconds: 5 s is generous, and bounds a paused one. */
+const REDIS_COMMAND_TIMEOUT_MS = 5_000;
 
-export async function connectRedis(url: string): Promise<RedisProbe> {
+export async function connectRedis(
+  url: string,
+  commandTimeoutMs: number = REDIS_COMMAND_TIMEOUT_MS,
+): Promise<RedisProbe> {
   const client = new Redis(url, {
     lazyConnect: true,
     maxRetriesPerRequest: 1,
     connectTimeout: 2_000,
+    commandTimeout: commandTimeoutMs,
     retryStrategy: () => null,
     enableReadyCheck: false,
   });

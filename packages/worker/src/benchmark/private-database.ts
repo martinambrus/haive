@@ -2,6 +2,7 @@ import { execPath } from 'node:process';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawnAndCollect } from '../sandbox/docker-runner.js';
+import { OWNED_CONNECT_TIMEOUT_MS } from '../sandbox/owned-container.js';
 import { assertEndpoint } from './resource-guards.js';
 import type { OwnerIdentity } from './resource-owner.js';
 
@@ -59,6 +60,9 @@ export interface PrivateDatabaseHandle {
 }
 
 const CONNECTION_LIMIT = 20;
+const SQL_CONNECT_TIMEOUT_S = OWNED_CONNECT_TIMEOUT_MS / 1000;
+/** One provision, verify or teardown statement; postgres.js has no query limit of its own. */
+const SQL_QUERY_TIMEOUT_S = 60;
 const NAME = /^bench_(core|role)_[0-9a-f]{20}$/;
 const HEX = /^[0-9a-f]+$/;
 const CATALOG_NAME = /^[A-Za-z0-9_]{1,63}$/;
@@ -97,7 +101,10 @@ async function offenders(admin: SqlRunner, database: string, role: string): Prom
 
 export async function openSqlRunner(url: string): Promise<SqlRunner> {
   const { createDatabase } = await import('@haive/database');
-  const client = createDatabase(url).$client;
+  const bounded = new URL(url);
+  bounded.searchParams.set('connect_timeout', String(SQL_CONNECT_TIMEOUT_S));
+  bounded.searchParams.set('query_timeout', String(SQL_QUERY_TIMEOUT_S));
+  const client = createDatabase(bounded.toString()).$client;
   return {
     unsafe: async (text) => await client.unsafe(text),
     end: async () => {
