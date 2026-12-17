@@ -426,7 +426,7 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
               disposableServer: true,
             });
             await migratePrivateDatabase(db, { installId: identity.installId });
-            const env = await prepareChildEnv({
+            const childEnv = await prepareChildEnv({
               installId: identity.installId,
               liveInstallId: LIVE,
               home: scope.home,
@@ -450,7 +450,7 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
               installId: identity.installId,
               liveInstallId: LIVE,
               ...resolveChildEntry(),
-              env,
+              env: childEnv,
               launchConfig,
               deadlines: planObservationDeadlines({
                 totalMs: 100_000,
@@ -466,7 +466,7 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
               readyError = e;
             }
             const stopped = await child.stop();
-            return { ready, readyError, stopped, envKeys: Object.keys(env) };
+            return { ready, readyError, stopped, envKeys: Object.keys(childEnv) };
           },
         );
         const after = {
