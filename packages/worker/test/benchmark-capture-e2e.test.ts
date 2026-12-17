@@ -199,6 +199,24 @@ describe('capture end to end with the seven real derivations', () => {
     }
   }, 240_000);
 
+  it('freezes the authored seeds, the preparation image and the baseline decisions on every read set', async () => {
+    const { pack } = await runCapture(request(await scratchParent()), deps());
+    for (const fixture of pack.manifest.inputs.fixtures) {
+      const { readSet } = readJson(pack, fixture.preparation);
+      expect(readSet.seeds, fixture.unitId).toEqual({ clock: authored.clock, seed: authored.seed });
+      expect(readSet.runtime.image, fixture.unitId).toBe(evidence.preparationImageId);
+      expect(readSet.rules, fixture.unitId).toEqual({
+        provider: '',
+        injection: false,
+        isolation: false,
+      });
+      expect(readSet.config, fixture.unitId).toEqual({
+        terseness: 'off',
+        checksInImplementation: false,
+      });
+    }
+  }, 240_000);
+
   it('derives the worktree git boundary per unit from the production mount decision (carry 53)', async () => {
     const { pack } = await runCapture(request(await scratchParent()), deps());
     const boundary = Object.fromEntries(
