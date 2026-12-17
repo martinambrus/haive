@@ -78,6 +78,40 @@ describe('steering teardown rejection during a cancelled run', () => {
   const unhandled: unknown[] = [];
   const onUnhandled = (reason: unknown) => unhandled.push(reason);
   afterEach(() => process.off('unhandledRejection', onUnhandled));
+  it('a late teardown after the outcome returned leaves the returned evidence unchanged', async () => {
+    process.on('unhandledRejection', onUnhandled);
+    const ctl = new AbortController();
+    let release: (() => void) | undefined;
+    const spawner = rawSpawner(async () => result(null));
+    const input = prepared(spawner, { signal: ctl.signal });
+    input.runtime.steering = {
+      open: () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              steer: {
+                captureWritable: () => {},
+                onResult: () => {},
+                teardown: () => {
+                  throw new Error('late teardown boom');
+                },
+              },
+            });
+        }),
+      scheduleSoftTimeout: async () => null,
+    };
+    setTimeout(() => ctl.abort(), 5);
+    const out = (await settledWithin(executePreparedInvocation(input), 100)) as Awaited<
+      ReturnType<typeof executePreparedInvocation>
+    >;
+    expect(out).not.toBe('HUNG');
+    const atReturn = [...(out.evidence?.cleanupFailures ?? [])];
+    expect(release).toBeDefined();
+    release!();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(unhandled).toEqual([]);
+    expect(out.evidence?.cleanupFailures).toEqual(atReturn);
+  });
   it('is recorded as a cleanup failure and never left unhandled', async () => {
     process.on('unhandledRejection', onUnhandled);
     const ctl = new AbortController();

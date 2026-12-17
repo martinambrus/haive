@@ -387,7 +387,10 @@ the earlier of a supplied timeout and enclosing deadline wins, and a fallback ca
 increase its remainder. `fallbackPolicy:'forbid'` launches no fallback and
 never reaches the production 60-second floor. Production without these options retains its floor.
 Preparation dependencies must honor cancellation and register any acquired resources before use;
-late completion of a cancelled validation cannot resume the kernel or send a prompt.
+late completion of a cancelled validation cannot resume the kernel or send a prompt. Not yet met by
+the built-in sandbox spawner: its pre-create steps (toolchain recheck, repository mirrors, settings
+protection) take neither the signal nor the deadline, so a stall there delays a supervised run's
+settle. The S3 benchmark runtime binds them before any supervised run is admitted.
 
 The shared Docker runner's opt-in branch creates once, records the full ID, and awaits owned
 cleanup. See [Sandbox](sandbox.md#owned-invocation-cleanup). Optional `runtime.cleanup` and stdin

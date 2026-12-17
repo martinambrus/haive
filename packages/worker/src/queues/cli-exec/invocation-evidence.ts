@@ -202,8 +202,11 @@ export async function superviseInvocation(
   );
   const opening = new Set<Promise<unknown>>();
   const steeringTeardowns: (() => Promise<void>)[] = [];
+  // Returned evidence is sealed: a teardown rejecting after the return is still handled, but
+  // never changes what the caller already holds.
+  let sealed = false;
   const recordSteeringTeardownFailure = () => {
-    if (!evidence.cleanupFailures.includes('steering-teardown'))
+    if (!sealed && !evidence.cleanupFailures.includes('steering-teardown'))
       evidence.cleanupFailures.push('steering-teardown');
   };
   const guardedSoftTimeout =
@@ -372,5 +375,6 @@ export async function superviseInvocation(
       evidence.cleanup = { ...evidence.cleanup, status: 'failed', reason: 'cleanup-incomplete' };
     }
   }
+  sealed = true;
   return { ...outcome, evidence };
 }
