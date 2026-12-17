@@ -15,6 +15,9 @@ import {
 export interface OwnedSandboxResources {
   /** The benchmark install; must equal `spec.supervision.installId`. */
   installId: string;
+  /** The live install, carried explicitly by the controller; the child's own env names the
+   *  benchmark install, so it can never be read back from there. */
+  liveInstallId: string;
   /** Extra labels (haive.benchmark.*); never the install, task or invocation labels. */
   labels: Readonly<Record<string, string>>;
   wrappers: { volume: string; workerPath: string; sandboxPath: string };
@@ -41,14 +44,16 @@ const isPositiveInteger = (n: number): boolean => Number.isSafeInteger(n) && n >
 export function assertOwnedSandboxResources(
   resources: OwnedSandboxResources,
   ctx: {
-    liveInstallId: string;
     image: string;
     supervisionInstallId?: string;
     defaultWrapperWorkerRoot: string;
   },
 ): void {
-  const { installId } = resources;
-  assertBenchmarkInstall(installId, ctx.liveInstallId);
+  const { installId, liveInstallId } = resources;
+  if (typeof liveInstallId !== 'string' || liveInstallId === '') {
+    throw new ResourceRefusal('install_missing', 'no explicit live install id');
+  }
+  assertBenchmarkInstall(installId, liveInstallId);
   if (ctx.supervisionInstallId !== installId) {
     throw new ResourceRefusal(
       'label_conflict',
@@ -60,8 +65,8 @@ export function assertOwnedSandboxResources(
       throw new ResourceRefusal('label_conflict', `the reserved label ${key}`);
     }
   }
-  assertVolumeSource(resources.wrappers.volume, { installId }, ctx.liveInstallId);
-  assertVolumeSource(resources.npmCacheVolume, { installId }, ctx.liveInstallId);
+  assertVolumeSource(resources.wrappers.volume, { installId }, liveInstallId);
+  assertVolumeSource(resources.npmCacheVolume, { installId }, liveInstallId);
 
   const ownedVolumes = new Set(resources.owned.volumes);
   for (const volume of [resources.wrappers.volume, resources.npmCacheVolume]) {
@@ -104,15 +109,13 @@ export function assertOwnedSandboxResources(
 
   const network = resources.networks.sandbox;
   if (network !== undefined) {
-    const foreign = [DEFAULT_INSTALL_ID, ctx.liveInstallId].some((id) =>
-      network.startsWith(`${id}-`),
-    );
+    const foreign = [DEFAULT_INSTALL_ID, liveInstallId].some((id) => network.startsWith(`${id}-`));
     if (foreign || !network.startsWith(`${installId}-`)) {
       throw new ResourceRefusal('network_unowned', 'a network outside the benchmark install');
     }
     assertNetwork(network, {
       ownedNetworks: new Set(resources.owned.networks),
-      liveInstallId: ctx.liveInstallId,
+      liveInstallId: liveInstallId,
     });
   }
 

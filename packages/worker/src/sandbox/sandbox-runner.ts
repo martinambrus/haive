@@ -11,7 +11,6 @@ import { dirname, join } from 'node:path';
 import {
   IN_STACK_OLLAMA_HOSTS,
   SHARED_VOLUME,
-  installId,
   logger,
   type CliNetworkPolicy,
   volumeName,
@@ -239,7 +238,6 @@ export async function runInSandbox(
   const resources = options.resources;
   if (resources) {
     assertOwnedSandboxResources(resources, {
-      liveInstallId: installId(),
       image,
       supervisionInstallId: spec.supervision?.installId,
       defaultWrapperWorkerRoot: wrapperWorkerRoot(),

@@ -87,6 +87,7 @@ const resources = (over: Partial<OwnedSandboxResources> = {}): OwnedSandboxResou
 const baseResources = (over: Partial<OwnedSandboxResources>): OwnedSandboxResources => ({
   owned: { volumes: [], networks: [], bindRoots: [] },
   installId: INSTALL,
+  liveInstallId: LIVE,
   labels: {
     'haive.benchmark.owner': hex(8),
     'haive.benchmark.observation': randomBytes(4).toString('hex'),
@@ -103,7 +104,6 @@ const baseResources = (over: Partial<OwnedSandboxResources>): OwnedSandboxResour
   ...over,
 });
 const ctx = (over: Partial<Parameters<typeof assertOwnedSandboxResources>[1]> = {}) => ({
-  liveInstallId: LIVE,
   image: IMAGE,
   supervisionInstallId: INSTALL,
   defaultWrapperWorkerRoot: DEFAULT_ROOT,
@@ -129,7 +129,7 @@ describe('Q1 assertOwnedSandboxResources refuses with its own code', () => {
 
   it('refuses the default, live, invalid and missing install', () => {
     expect(code(resources({ installId: 'haive' }))).toBe('install_default');
-    expect(code(resources(), ctx({ liveInstallId: INSTALL }))).toBe('install_live');
+    expect(code(resources({ liveInstallId: INSTALL }))).toBe('install_live');
     expect(code(resources({ installId: 'Bad-Id' }))).toBe('install_invalid');
     expect(code(resources({ installId: '' }))).toBe('install_missing');
   });
@@ -153,9 +153,9 @@ describe('Q1 assertOwnedSandboxResources refuses with its own code', () => {
     expect(code(resources({ wrappers: wrappers('haive_wrappers') }))).toBe('volume_default_family');
     expect(code(resources({ wrappers: wrappers(`other_${hex(4)}`) }))).toBe('volume_unowned');
     expect(code(resources({ npmCacheVolume: 'haive_npm_cache' }))).toBe('volume_default_family');
-    expect(
-      code(resources({ npmCacheVolume: `live_${hex(4)}` }), ctx({ liveInstallId: 'live' })),
-    ).toBe('volume_default_family');
+    expect(code(resources({ npmCacheVolume: `live_${hex(4)}`, liveInstallId: 'live' }))).toBe(
+      'volume_default_family',
+    );
     expect(code(resources({ npmCacheVolume: `other_${hex(4)}` }))).toBe('volume_unowned');
   });
 
@@ -193,7 +193,7 @@ describe('Q1 assertOwnedSandboxResources refuses with its own code', () => {
 
   it('refuses default, live and foreign network names', () => {
     for (const sandbox of ['haive-network', 'live-sandbox', `other-${hex(4)}`, `${INSTALL}_net`]) {
-      expect(code(resources({ networks: { sandbox } }), ctx({ liveInstallId: 'live' }))).toBe(
+      expect(code(resources({ networks: { sandbox }, liveInstallId: 'live' }))).toBe(
         'network_unowned',
       );
     }
@@ -272,6 +272,41 @@ const supervised = (over: Partial<SandboxRunSpec> = {}): SandboxRunSpec => ({
   ...over,
 });
 const noneOpts: SandboxRunnerOptions = { networkPolicy: { mode: 'none', domains: [], ips: [] } };
+
+describe('Q1b the live install travels explicitly, never from the child env', () => {
+  it('runs inside a child-like env and refuses an explicit live id equal to the benchmark install', async () => {
+    const before = process.env.HAIVE_INSTALL_ID;
+    process.env.HAIVE_INSTALL_ID = INSTALL;
+    try {
+      const calls: DockerRunOpts[] = [];
+      await runInSandbox(supervised(), {
+        image: IMAGE,
+        docker: recording(calls),
+        ...noneOpts,
+        resources: resources({ liveInstallId: LIVE }),
+      });
+      expect(calls).toHaveLength(1);
+      await expect(
+        runInSandbox(supervised(), {
+          image: IMAGE,
+          docker: recording([]),
+          ...noneOpts,
+          resources: resources({ liveInstallId: INSTALL }),
+        }),
+      ).rejects.toMatchObject({ code: 'install_live' });
+    } finally {
+      if (before === undefined) delete process.env.HAIVE_INSTALL_ID;
+      else process.env.HAIVE_INSTALL_ID = before;
+    }
+  });
+
+  it('refuses a missing or empty live install id', () => {
+    expect(code(resources({ liveInstallId: '' }))).toBe('install_missing');
+    expect(code(resources({ liveInstallId: undefined as unknown as string }))).toBe(
+      'install_missing',
+    );
+  });
+});
 
 describe('Q2 a valid resources object shapes the single docker run', () => {
   it('uses the owned volume, network, caps, labels, pull never and sized tmpfs', async () => {

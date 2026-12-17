@@ -42,6 +42,7 @@ const ran = {
 const install = `bench_${randomBytes(6).toString('hex')}`;
 const resources: OwnedSandboxResources = {
   installId: install,
+  liveInstallId: 'live_a',
   labels: { 'haive.benchmark.owner': randomBytes(4).toString('hex') },
   wrappers: { volume: `${install}_w`, workerPath: '/tmp/w', sandboxPath: '/haive/wrappers' },
   npmCacheVolume: `${install}_npm_${randomBytes(4).toString('hex')}`,
