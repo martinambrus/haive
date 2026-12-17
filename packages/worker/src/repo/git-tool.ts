@@ -1,6 +1,8 @@
 import type { FileHandle } from 'node:fs/promises';
 import { hardenGitArgs } from '@haive/shared/git-args';
-import { runTool, type RunToolOptions } from './tool-spawn.js';
+import { runTool, childFd, type RunToolOptions } from './tool-spawn.js';
+
+type HeldGitOptions = Omit<RunToolOptions, 'fds'> & { extraFds?: readonly FileHandle[] };
 
 /** Read held Git metadata without a working tree or access through its private parent path.
  * --git-dir must precede --bare: otherwise --bare sets GIT_DIR to the canonical cwd.
@@ -9,14 +11,18 @@ import { runTool, type RunToolOptions } from './tool-spawn.js';
 export function runGitTool(
   gitDir: FileHandle,
   args: readonly string[],
-  options: Omit<RunToolOptions, 'fds'> & {
-    /** Additional held inputs, numbered from slot 4; never filesystem paths. */
-    extraFds?: readonly FileHandle[];
-    /** Offline bundle restoration only. All other callers refuse file transport. */
-    allowFileTransport?: boolean;
-  },
+  options: HeldGitOptions,
 ): ReturnType<typeof runTool> {
-  const { extraFds = [], allowFileTransport = false, ...io } = options;
+  return runHeldGitTool(gitDir, args, options, false);
+}
+
+function runHeldGitTool(
+  gitDir: FileHandle,
+  args: readonly string[],
+  options: HeldGitOptions,
+  allowFileTransport: boolean,
+): ReturnType<typeof runTool> {
+  const { extraFds = [], ...io } = options;
   return runTool(
     'sh',
     [
@@ -28,5 +34,39 @@ export function runGitTool(
       }),
     ],
     { ...io, fds: [gitDir, ...extraFds] },
+  );
+}
+
+function assertBundleRef(ref: string): asserts ref is 'refs/tags/initial' | 'refs/tags/review' {
+  if (ref !== 'refs/tags/initial' && ref !== 'refs/tags/review')
+    throw new Error('Unsupported offline bundle ref');
+}
+
+/** The only held-Git file transport: a fixed descriptor, two fixed refs, no remote or URL.
+ * origin-exec-guard pins this helper's validation, exact argv and descriptor binding. */
+export function fetchGitBundle(
+  gitDir: FileHandle,
+  bundle: FileHandle,
+  ref: 'refs/tags/initial' | 'refs/tags/review',
+  options: Omit<RunToolOptions, 'fds'>,
+): ReturnType<typeof runTool> {
+  assertBundleRef(ref);
+  return runHeldGitTool(
+    gitDir,
+    [
+      '-c',
+      'protocol.allow=never',
+      '-c',
+      'protocol.file.allow=always',
+      'fetch',
+      '--no-tags',
+      '--no-recurse-submodules',
+      '--no-write-fetch-head',
+      '--',
+      childFd(4),
+      ref + ':' + ref,
+    ],
+    { ...options, extraFds: [bundle] },
+    true,
   );
 }

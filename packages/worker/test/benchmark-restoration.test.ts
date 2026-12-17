@@ -169,6 +169,7 @@ describe('real offline Git/descriptor restoration', () => {
   });
   it('restores the selected ref only, proves initial cannot resolve review, and handles review additions/deletions', async () => {
     const tool = vi.spyOn(gitTool, 'runGitTool');
+    const fetchBundle = vi.spyOn(gitTool, 'fetchGitBundle');
     const base = await restoreSelectedUnit(initial, {
       parentAnchor: scratch,
       directory: 'initial-copy',
@@ -215,15 +216,17 @@ describe('real offline Git/descriptor restoration', () => {
       } finally {
         await again.close();
       }
-      const fetches = tool.mock.calls.filter(([, args]) => args.includes('fetch'));
-      expect(fetches.map(([, args]) => args.at(-1))).toEqual([
-        'refs/tags/initial:refs/tags/initial',
-        'refs/tags/review:refs/tags/review',
-        'refs/tags/initial:refs/tags/initial',
+      expect(fetchBundle.mock.calls.map(([, , ref]) => ref)).toEqual([
+        'refs/tags/initial',
+        'refs/tags/review',
+        'refs/tags/initial',
       ]);
       for (const [, args, options] of tool.mock.calls) {
-        expect(args).toContain('protocol.allow=never');
-        expect(options.extraFds).toHaveLength(1);
+        if (args.includes('init')) expect(options.extraFds ?? []).toHaveLength(0);
+        else {
+          expect(args).toContain('protocol.allow=never');
+          expect(options.extraFds).toHaveLength(1);
+        }
         expect(args.some((arg) => arg.includes(scratch))).toBe(false);
       }
       await rename(path.join(scratch, 'initial-copy'), path.join(scratch, 'held-original'));
@@ -240,6 +243,7 @@ describe('real offline Git/descriptor restoration', () => {
       await base.close();
       await peer.close();
       tool.mockRestore();
+      fetchBundle.mockRestore();
     }
   });
   it('refuses wrong trees and does not replace an existing destination', async () => {

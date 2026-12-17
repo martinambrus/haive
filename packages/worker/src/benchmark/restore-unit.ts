@@ -17,15 +17,22 @@ import {
   fileIdentity,
   removeFileIfIdentityNoFollow,
 } from '@haive/shared/fs-safe';
-import { toolReadable, childFd, EXTRACT_UID } from '../repo/tool-spawn.js';
-import { runGitTool } from '../repo/git-tool.js';
+import { toolReadable, childFd } from '../repo/tool-spawn.js';
+import { runGitTool, fetchGitBundle } from '../repo/git-tool.js';
 import { CAPTURE_LIMITS, assertSourceFiles, type CaptureLimits } from './payloads.js';
 import { inspectTree, type TreeSnapshot } from './manifest-inputs.js';
 import { snapshotFromFiles } from './tree-snapshot.js';
 import { CAPTURE_UNIT_IDS, type CaptureUnitId, type LoadedAuthoring } from './authored-inputs.js';
+import { createRestorationGitMetadata, copyRestorationGitMetadata } from './git-metadata.js';
 
 type SelectedBundle = ReturnType<typeof selectContestantBundle>;
-type RestoreLimits = CaptureLimits & { bundleBytes?: number; timeoutMs?: number };
+type RestoreLimits = CaptureLimits & {
+  bundleBytes?: number;
+  timeoutMs?: number;
+  metadataBytes?: number;
+  metadataEntries?: number;
+  metadataDepth?: number;
+};
 const gitHash = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 type Overlay = { path: string; mode: '100644' | '100755'; content: string }[];
 
@@ -194,6 +201,7 @@ export async function restoreSelectedUnit(
   const lockIdentity = await fileIdentity(lock);
   let root: FileHandle | undefined;
   let metadata: FileHandle | undefined;
+  let metadataStore: Awaited<ReturnType<typeof createRestorationGitMetadata>> | undefined;
   let bundle: FileHandle | null = null;
   let readable: Awaited<ReturnType<typeof toolReadable>> | undefined;
   let success = false;
@@ -205,9 +213,19 @@ export async function restoreSelectedUnit(
     const repositoryAnchor = `/proc/self/fd/${root.fd}`;
     await ensureDirNoFollow(repositoryAnchor, '.git', {
       mode: 0o700,
-      ...(process.getuid?.() === 0 ? { owner: { uid: EXTRACT_UID, gid: EXTRACT_UID } } : {}),
     });
-    metadata = await openDirNoFollow(repositoryAnchor, '.git');
+    metadataStore = await createRestorationGitMetadata();
+    metadata = metadataStore.handle;
+    await runGitTool(
+      metadata,
+      [
+        'init',
+        '--bare',
+        '--template=',
+        `--object-format=${selected.commit.length === 64 ? 'sha256' : 'sha1'}`,
+      ],
+      { maxStdout: 4096, signal: AbortSignal.timeout(limits.timeoutMs ?? 10_000) },
+    );
     await writeFileNoFollow(repositoryAnchor, '.git/haive-selected.bundle', selected.bytes, {
       mode: 'create-exclusive',
       fileMode: 0o600,
@@ -223,8 +241,6 @@ export async function restoreSelectedUnit(
           '-c',
           'protocol.allow=never',
           '-c',
-          'protocol.file.allow=always',
-          '-c',
           'gc.auto=0',
           '-c',
           'fetch.writeCommitGraph=false',
@@ -232,27 +248,16 @@ export async function restoreSelectedUnit(
         ],
         {
           extraFds: [readable!.fh],
-          allowFileTransport: true,
           maxStdout,
           ...(input ? { stdin: input } : {}),
           signal: AbortSignal.timeout(limits.timeoutMs ?? 10_000),
         },
       );
-    await git([
-      'init',
-      '--bare',
-      '--template=',
-      `--object-format=${selected.commit.length === 64 ? 'sha256' : 'sha1'}`,
-    ]);
     await git(['bundle', 'verify', childFd(4)]);
-    await git([
-      'fetch',
-      '--no-tags',
-      '--no-recurse-submodules',
-      '--no-write-fetch-head',
-      childFd(4),
-      `${selected.ref}:${selected.ref}`,
-    ]);
+    await fetchGitBundle(metadata, readable.fh, selected.ref, {
+      maxStdout: 4096,
+      signal: AbortSignal.timeout(limits.timeoutMs ?? 10_000),
+    });
     const resolved = (
       await git(['rev-parse', '--verify', `${selected.ref}^{commit}`])
     ).stdout.trim();
@@ -263,7 +268,17 @@ export async function restoreSelectedUnit(
       throw new Error('Selected commit/tree mismatch');
     if (
       (
-        await git(['fsck', '--strict', '--no-reflogs', '--unreachable', selected.commit])
+        await git([
+          '-c',
+          'core.commitGraph=false',
+          '-c',
+          'core.multiPackIndex=false',
+          'fsck',
+          '--strict',
+          '--no-reflogs',
+          '--unreachable',
+          selected.commit,
+        ])
       ).stdout.trim()
     )
       throw new Error('Unreachable or corrupt bundle objects');
@@ -320,10 +335,11 @@ export async function restoreSelectedUnit(
     await git(['update-ref', '--no-deref', 'HEAD', selected.commit]);
     await git(['config', 'core.bare', 'false']);
     await removeNoFollow(repositoryAnchor, '.git/haive-selected.bundle');
-    if (process.getuid?.() === 0) {
-      const owner = await root.stat();
-      await metadata.chown(owner.uid, owner.gid);
-    }
+    await copyRestorationGitMetadata(metadataStore.anchor, repositoryAnchor, {
+      bytes: limits.metadataBytes,
+      entries: limits.metadataEntries,
+      depth: limits.metadataDepth,
+    });
     const tree = await inspectTree(repositoryAnchor, {
       bytes: limits.sourceBytes ?? CAPTURE_LIMITS.sourceBytes,
       entries: limits.entries ?? 256,
@@ -351,7 +367,7 @@ export async function restoreSelectedUnit(
     const cleanup = await Promise.allSettled([
       readable?.close(),
       bundle?.close(),
-      metadata?.close(),
+      metadataStore?.close(),
       ...(!success ? [root?.close()] : []),
       lock.close(),
     ]);

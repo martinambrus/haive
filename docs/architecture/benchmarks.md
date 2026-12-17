@@ -620,10 +620,17 @@ without tags, remotes, shared stores or network protocols. Initial restoration r
 review commit to prove absent; review restoration requires the initial ancestor. The caller
 must supply these controller-verified identities, not let an author choose a weaker exclusion.
 Git receives held metadata/bundle descriptors through the existing `runGitTool` / `runTool`
-seam, with fixed configuration isolation and no lazy fetch. Its new optional `extraFds` and
-file-transport opt-in are for local bundle restoration; existing readers keep file transport
-disabled. Under root, only the private Git metadata directory is delegated to uid 65534 during Git
-operations; its held directory is returned to the scratch owner before host readers use it.
+seam, with fixed configuration isolation and no lazy fetch. `fetchGitBundle` is the only
+held-Git file transport: it validates the two refs, fixes the descriptor/refspec/argv and denies
+all other protocols. Ordinary `runGitTool` readers accept extra descriptors but cannot opt into
+file transport. The origin-execution guard pins the dedicated exception and rejects mutations. Git metadata uses a fresh 0700 store per restoration, owned by uid 65534 under root. Git init,
+ref/index writes and optional cache validators reopen canonical paths, so the store is separate
+from the caller's root-private checkout parent; all source/overlay files stay in that checkout.
+After Git finishes, the controller copies only regular metadata bytes through held descriptors
+into its own private `.git`, then removes the temporary store by inode identity. The store is
+never shared or reused and contains no grading objects. Metadata handoff has separate injectable
+8 MiB / 4,096-entry / depth-16 bounds. Root and non-root local probes verify the same selected
+commit/tree and review absence. Config remains Git-generated; no handwritten Git emulator is used.
 
 Restoration reads regular blobs directly, then writes files and overlays through fs-safe.
 It never checks out through filters or runs repository code. Modes, collision rules and the
