@@ -559,3 +559,11 @@ The gated `worker/test/task-budget-admission-db.test.ts`, under
 `TASK_BUDGET_ADMISSION_TEST_URL` against `task_budget_admission_test`, checks the
 real start CAS, concurrent overshoot, fresh-step/START parking and reconciliation.
 It uses promise barriers and its own throwaway PostgreSQL, never a dev service.
+
+`queues/cli-exec/invocation-completion.ts` provides the pure `calculateInvocationCost` over
+supplied auth mode, model key, usage/request evidence, cache TTL and selected rate row. The
+production `resolveInvocationCost` still resolves the same live provider, TTL, feed gate and
+rate precedence before calling it. `calculateInvocationCompletion` preserves the handler's
+write projection from its supplied outcome, final error, assignments, cost and duration;
+the handler owns timestamps, transactions and all task effects. Neither calculation opens
+a store or refreshes rates, and existing snapshots are unchanged.

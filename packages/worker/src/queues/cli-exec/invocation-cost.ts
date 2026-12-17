@@ -1,14 +1,12 @@
+import { calculateInvocationCost } from './invocation-completion.js';
 import { and, eq, isNull, or } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import {
   CLI_PROVIDER_CATALOG,
   CONFIG_KEYS,
   canonicalModelKey,
-  computeInvocationCost,
   configService,
-  inputIncludesCache,
   pickLivePrice,
-  resolveCostDecision,
   rethrowIfConfigUnavailable,
   type CacheTtl,
   type CliProviderName,
@@ -70,11 +68,6 @@ export async function resolveInvocationCost(
   );
 
   const cacheTtl = await resolveCacheTtl(providerName, authMode);
-  const reportedCostUsd =
-    typeof tokenUsage.costUsd === 'number' && Number.isFinite(tokenUsage.costUsd)
-      ? tokenUsage.costUsd
-      : null;
-
   const candidates = modelKey ? await loadLivePrices(db, providerName, modelKey) : [];
   const feedGate = await loadFeedGate(db, providerName);
   // `auto_update_enabled = false` means this provider's rates are admin-owned, so its
@@ -86,80 +79,14 @@ export async function resolveInvocationCost(
     : candidates.filter((row) => row.source === 'manual');
   const chosen = pickLivePrice(usable, feedGate.preferredFeed);
 
-  const decision = resolveCostDecision({
-    provider: providerName,
+  return calculateInvocationCost({
+    ...input,
+    providerName,
     authMode,
-    // Ollama's basis is per-MODEL, not per-CLI: one catalog entry covers the local
-    // daemon and Ollama Cloud, and only the model id says which ran.
     modelKey,
-    hasManualRate: chosen?.source === 'manual',
-    hasFeedRate: chosen !== null && chosen.source !== 'manual',
-    hasReportedCost: reportedCostUsd !== null,
-  });
-
-  if (decision.source === 'reported' && reportedCostUsd !== null) {
-    return {
-      costUsd: reportedCostUsd,
-      currency: 'USD',
-      source: 'reported',
-      billable: decision.billable,
-      modelKey,
-      priceRowId: null,
-      rates: null,
-      cacheTtl,
-      unpricedBuckets: [],
-    };
-  }
-
-  if ((decision.source === 'computed' || decision.source === 'manual') && chosen) {
-    const computed = computeInvocationCost(tokenUsage, chosen.rates, {
-      cacheTtl,
-      inputIncludesCache: inputIncludesCache(providerName),
-      requestUsage: input.requestUsage,
-      modelKey,
-    });
-    // A partial total is worse than no total: it looks like a cost and is not one. Such
-    // a row is recorded unpriced, keeping the rates and the offending buckets so the
-    // admin page can say WHICH rate is missing rather than just "unknown".
-    if (computed.unpricedBuckets.length > 0 || computed.tier?.state === 'unknown') {
-      return {
-        costUsd: 0,
-        currency: 'USD',
-        source: 'none',
-        billable: false,
-        modelKey,
-        priceRowId: chosen.id,
-        rates: structuredClone(chosen.rates),
-        cacheTtl,
-        unpricedBuckets: computed.unpricedBuckets,
-        ...(computed.tier ? { tier: computed.tier } : {}),
-      };
-    }
-    return {
-      ...(computed.tier ? { tier: computed.tier } : {}),
-      costUsd: computed.costUsd,
-      currency: 'USD',
-      source: decision.source,
-      billable: decision.billable,
-      modelKey,
-      priceRowId: chosen.id,
-      rates: structuredClone(chosen.rates),
-      cacheTtl,
-      unpricedBuckets: [],
-    };
-  }
-
-  return {
-    costUsd: 0,
-    currency: 'USD',
-    source: 'none',
-    billable: false,
-    modelKey,
-    priceRowId: null,
-    rates: null,
     cacheTtl,
-    unpricedBuckets: [],
-  };
+    chosen,
+  });
 }
 
 /** Live rates for this model: the provider's own rows plus any vendor-wide manual row

@@ -417,8 +417,9 @@ none, so the sweep cannot prove its owner, and it stays (about one base image pe
 
 **The git MCP server is baked into every sandbox image, never fetched.** It ran as `uvx mcp-server-git`,
 and the core image has no Python, so each run downloaded a CPython (about 34 MiB, GitHub) and 32 wheels
-(PyPI): MEASURED 10 to 131 s cold, longer than the CLI waits for an MCP server, and exec-core discards a
-run whose declared server failed to start (`MCP server failed to start: git`). `sandbox-image/install-git-mcp.sh`
+(PyPI): MEASURED 10 to 131 s cold, longer than the CLI waits for an MCP server, and
+`queues/cli-exec/invocation-kernel.ts` discards a run whose declared server failed to start
+(`MCP server failed to start: git`). `sandbox-image/install-git-mcp.sh`
 now installs, at image build time and as root, the release pinned in `sandbox-image/git-mcp-requirements.txt`
 into `/opt/haive-git-mcp-<version>/`: a uv-managed CPython 3.13 in `python/` and a venv in `venv/`, apart from
 any python the image or a repository uses and on nobody's PATH. The server is declared as
@@ -443,8 +444,9 @@ lock, `GIT_MCP_SERVER_VERSION` (`git-mcp-pin.ts`), the core Dockerfile stanza or
 An image advertises its tree with `LABEL haive.git-mcp="<version>"` (the core Dockerfile and the composer layer both
 set it), and `resolveMcpExtraFiles` declares the server only for an image whose label equals the pinned version
 (`imageCarriesGitMcp`). Any other image runs without the git server and logs a warning, because a declared server that
-cannot start makes exec-core discard the run. Two images are such: a verified composed image, which keeps its tag by
-design (see "A verified launch stays pinned") and so predates the layer, and an operator-pinned `SANDBOX_IMAGE`
+cannot start makes the invocation kernel discard the run. Two images are such: a verified composed
+image, which keeps its tag by design (see "A verified launch stays pinned") and so predates the layer,
+and an operator-pinned `SANDBOX_IMAGE`
 without the tree. For the first the layer is an ordinary recipe change: besides the git server, the environment's LSP
 readiness lapses (`readyComposedLspImage` recomposes the body, and the new body hashes to a tag that was never built)
 until the environment is verified again. A null image, an image that does not exist yet and a failed inspect count as

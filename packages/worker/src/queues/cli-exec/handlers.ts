@@ -1,3 +1,4 @@
+import { calculateInvocationCompletion } from './invocation-completion.js';
 import {
   taskWriteTarget,
   setTaskSettlementTimeout,
@@ -97,7 +98,6 @@ import { createSandboxLoginContainer } from '../../sandbox/login-container.js';
 import { buildSetupTokenCommand } from '../../cli-adapters/setup-token-command.js';
 import { learnModelLimitFromFailure } from '../../cli-adapters/model-capabilities.js';
 import {
-  applyProviderObservability,
   assignedAgentIdsOf,
   unobservedToolUsage,
   withAssignedAgents,
@@ -120,7 +120,6 @@ import { STATIC_PARALLEL_AGENTS, currentAgentCap, publishAgentCap } from './agen
 import { enforceRuntimeHolderReserve } from './agent-reserve.js';
 import { deferJob, retryJobWrite } from './defer-job.js';
 import { executeByKind, interpretCliFailure } from './exec-core.js';
-import { fatalClassFromMessage } from './failure-class.js';
 import {
   resolveProviderNameForPayload,
   resumeStepIfLinked,
@@ -500,32 +499,14 @@ async function runCliExecJob(
       await tx
         .update(schema.cliInvocations)
         .set({
-          exitCode: result.exitCode,
-          rawOutput: result.rawOutput,
-          streamLog: result.streamLog ?? null,
-          cleanTranscript: result.cleanTranscript ?? null,
-          parsedOutput: result.parsedOutput as unknown,
-          tokenUsage: result.tokenUsage ?? null,
-          modelIdentity: result.modelIdentity ?? null,
-          compaction: result.compaction ?? null,
-          apiDurationMs: result.apiDurationMs ?? null,
-          // A provider whose stream carries no tool events (amp) would otherwise record "used
-          // nothing"; the rule lives beside the tally so the backfill applies the same one. The
-          // assigned personas ride every path: the observability rule keeps them on purpose.
-          toolUsage: applyProviderObservability(
-            withAssignedAgents(result.toolUsage ?? unobservedToolUsage('stream'), assignedAgentIds),
+          ...calculateInvocationCompletion({
+            result,
             providerName,
-          ),
-          cost,
-          durationMs,
-          errorMessage: finalErrorMessage,
-          // The structural verdict behind that message, so the UI can gate a persistent
-          // "refused by the provider, not a CLI failure" banner on the class rather than the
-          // copy (the step-banners.ts rule). fatalClassFromMessage reverses the stable internal
-          // headline interpretCliFailure wrote — the same round-trip mining-failure already
-          // relies on — so it costs no extra classification. NULL for a success or a genuine
-          // code error, which is the truth about them.
-          providerFatalClass: fatalClassFromMessage(finalErrorMessage),
+            assignedAgentIds,
+            cost,
+            durationMs,
+            finalErrorMessage,
+          }),
           endedAt: new Date(),
         })
         .where(eq(schema.cliInvocations.id, row.id));

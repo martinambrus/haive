@@ -1,6 +1,13 @@
+import type { PreparedInvocation } from './invocation-contracts.js';
+import { executePreparedInvocation } from './invocation-kernel.js';
+export {
+  aliasSecretTokens,
+  formatCliErrorMessage,
+  formatCliHeader,
+  quoteArg,
+} from './invocation-format.js';
 import { protectGeminiProjectSettings } from './gemini-project-settings.js';
 import { isClaudeFamilySpec, protectClaudeProjectSettings } from './claude-project-settings.js';
-import { withAutoCompactWindow } from '../../cli-adapters/auto-compact-usage.js';
 import { recheckInvocationToolchain } from './toolchain-audit.js';
 import { CommittedSnapshotError, snapshotToolProfile } from '../../repo/committed-snapshot.js';
 import { assertSnapshotOwner } from '../../plan/chat-snapshot.js';
@@ -14,15 +21,11 @@ import {
   STEER_IN_CHANNEL_PREFIX,
   configService,
   parseCommittedSnapshotRefs,
-  type CleanTranscript,
   type CliExecInvocationKind,
   type CliExecJobPayload,
   type CliNetworkPolicy,
   type CliProviderName,
   type CliTokenUsage,
-  type CompactionEvent,
-  type InvocationCompaction,
-  type ModelIdentity,
 } from '@haive/shared';
 import { DEFAULT_RUN_TIMEOUT_MS, type DockerVolumeMount } from '../../sandbox/docker-runner.js';
 import {
@@ -38,22 +41,10 @@ import { loopbackForwardSetup } from '../../sandbox/loopback-forward.js';
 import { cliAdapterRegistry } from '../../cli-adapters/registry.js';
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
 import {
-  createCodexJsonlCollector,
-  createAntigravityStreamCollector,
-  extractGeminiJsonOutput,
-  isCodexOutputLimitMessage,
   type CliExecutionResult,
   type CliSpawner,
   type SpawnOptions,
 } from '../../cli-executor/index.js';
-import {
-  createCodexAppServerSession,
-  DOCKER_RUN_FAILED_EXIT,
-  isPreTurnFailure,
-  spawnFailureDetail,
-  type CodexAppServerSession,
-} from '../../cli-executor/codex-app-server.js';
-import { codexExecFallbackSpec } from '../../cli-adapters/codex.js';
 import { runInSandbox, finalSandboxEnvironmentNames } from '../../sandbox/sandbox-runner.js';
 import { createUnlessSuperseded } from '../../sandbox/cli-sandbox-fence.js';
 import { getDb } from '../../db.js';
@@ -66,16 +57,6 @@ import {
   publishCliSteerable,
 } from '../cli-stream-publisher.js';
 import { log, type CliExecDeps, type ExecutionOutcome } from './_shared.js';
-import { createStreamJsonCollector, type StreamRetryInfo } from './stream.js';
-import { createToolUsageTally, unobservedToolUsage } from '../../cli-executor/tool-usage.js';
-import {
-  buildModelIdentity,
-  requestedFromSpec,
-  type ModelIdentityInput,
-} from './model-identity.js';
-import { looksLikeJson, proseForClean } from './clean-output.js';
-import { createStreamLogBuffer } from './stream-log-buffer.js';
-import { createCleanTranscriptBuffer } from './clean-transcript-buffer.js';
 import { createSteerEcho } from './steer-echo.js';
 import { createSteerForwarder, type SteerForwarder } from './steer-forwarder.js';
 import { createSteerTracker } from './steer-tracker.js';
@@ -88,7 +69,6 @@ import {
   resolveAuthMounts,
   resolveMcpExtraFiles,
   resolveInvocationRepoMount,
-  tryJsonParse,
   WORKER_REPO_STORAGE_ROOT,
 } from './resolvers.js';
 import { emittedDefaultServerNames } from '../../sandbox/mcp-config.js';
@@ -108,36 +88,22 @@ import {
   resolveAgentDefinitionMasks,
 } from './agent-definition-mask.js';
 import { makeUsageSnapshotPersister } from './running-usage.js';
-import { unknownRequestUsage } from '../../cli-executor/request-usage.js';
 import {
-  buildOutputTruncationMessage,
   classifyAntigravityDiagnostic,
   classifyModelCapability,
   classifyProviderFatal,
   isOutputTruncationMessage,
-  MCP_SERVER_FAILED_HEADLINE,
   CLI_PREEMPTED_HEADLINE,
   CLI_TIMEOUT_HEADLINE,
-  CODEX_APP_SERVER_FAILED_HEADLINE,
+  CLI_TERMINATION_EXIT_CODES,
   isCliPreemptionFailure,
   isCliTimeoutFailure,
   MODEL_CAPABILITY_HEADLINES,
   PROVIDER_FATAL_HEADLINES,
-  fatalClassFromStreamErrorCode,
   accountActionHintFromStreamErrorCode,
   type ModelCapabilityClass,
   type ProviderFatalClass,
 } from './failure-class.js';
-
-/** Throttle for persisting running token-usage snapshots during a CLI stream.
- *  ~40 writes/min/invocation at most — cheap, safe under the 7-task cap. */
-const RUNNING_USAGE_INTERVAL_MS = 1500;
-
-/** How long a codex app-server gets from spawn to an accepted turn before the run gives up on it
- *  and re-runs on `codex exec`. A guard against a binary that starts and never answers, not a
- *  tuning knob: MEASURED on 0.154.0 the zero-token probe reached an accepted turn in ~0.5 s, and a
- *  real run's handshake also boots the task's MCP servers, hence the generous margin. */
-const CODEX_APP_SERVER_HANDSHAKE_TIMEOUT_MS = 5 * 60 * 1000;
 
 const PROVIDER_LOGIN_HINTS: Record<string, string> = {
   'claude-code': 'claude /login',
@@ -188,20 +154,6 @@ const PROVIDER_AUTH_HINT_OVERRIDES: Record<string, string> = {
 // partial output — often the model mid-analysis of the repo — must not reach
 // the auth heuristic below, which false-matches any codebase that discusses
 // login / tokens / 401 / unauthorized.
-const TERMINATION_EXIT_CODES: ReadonlySet<number> = new Set([130, 137, 143]);
-
-/** What the CLI's own stream error code says about the failure; no key when it says nothing. */
-function streamFailureFlags(
-  collector: ReturnType<typeof createStreamJsonCollector>,
-): Pick<ExecutionOutcome, 'streamErrorCode' | 'streamFailureClass'> {
-  const streamErrorCode = collector.getAssistantErrorCode();
-  const streamFailureClass = fatalClassFromStreamErrorCode(streamErrorCode);
-  return {
-    ...(streamErrorCode !== null ? { streamErrorCode } : {}),
-    ...(streamFailureClass ? { streamFailureClass } : {}),
-  };
-}
-
 export function interpretCliFailure(
   result: ExecutionOutcome,
   providerName: string | null,
@@ -224,7 +176,7 @@ export function interpretCliFailure(
     }
   }
   if (result.exitCode === 0) return existing;
-  if (result.exitCode === null || TERMINATION_EXIT_CODES.has(result.exitCode)) {
+  if (result.exitCode === null || CLI_TERMINATION_EXIT_CODES.has(result.exitCode)) {
     // A kill that already identified ITSELF keeps its headline. Both self-identified kills are
     // the same transient class as the generic sentence below, and both are distinguished from it
     // only by that headline — so collapsing either one back into the generic wording silently
@@ -702,27 +654,9 @@ function makeSteerableClearer(db: Database, invocationId: string): () => Promise
   };
 }
 
-/** A wrapper's own key stored as a secret, aliased onto the claude binary's token: the adapter's
- *  alias runs before secrets merge. Ollama fills only a missing or placeholder token; `alias` wins. */
-export function aliasSecretTokens(
-  env: Record<string, string>,
-  secrets: Record<string, string>,
-  alias?: string,
-): void {
-  if (env.OLLAMA_API_KEY && (!env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_AUTH_TOKEN === 'ollama')) {
-    env.ANTHROPIC_AUTH_TOKEN = env.OLLAMA_API_KEY;
-    env.ANTHROPIC_API_KEY = env.OLLAMA_API_KEY;
-  }
-  const token = alias === undefined ? undefined : secrets[alias];
-  if (token) {
-    env.ANTHROPIC_AUTH_TOKEN = token;
-    env.ANTHROPIC_API_KEY = token;
-  }
-}
-
 export async function executeCliSpec(
   spec: CliCommandSpec,
-  deps: CliExecDeps,
+  _deps: CliExecDeps,
   timeoutMs?: number,
   secrets: Record<string, string> = {},
   wrapperContent: string | null = null,
@@ -747,859 +681,105 @@ export async function executeCliSpec(
    *  back to `codex exec` in this invocation — so the caller can stop the row claiming it. Trailing
    *  and optional for the same reason as `appReach`. */
   onSteeringUnavailable?: () => Promise<void>,
+  options: Pick<PreparedInvocation, 'fallbackPolicy' | 'signal'> = {},
 ): Promise<ExecutionOutcome> {
-  // App-server reads its turn BEFORE the spawner runs, so validate its prompt here too.
-  const checked = await recheckInvocationToolchain(
+  return executePreparedInvocation({
+    ...options,
     spec,
-    sandboxImage,
     invocationId,
-    undefined,
-    wrapperContent,
-    secrets,
-  );
-  spec = checked.spec;
-  sandboxImage = checked.image;
-  const mergedSpec: CliCommandSpec = {
-    ...spec,
-    args: mcpExtraArgs.length > 0 ? [...spec.args, ...mcpExtraArgs] : spec.args,
-    env: { ...spec.env, ...secrets },
-  };
-  aliasSecretTokens(mergedSpec.env, secrets, spec.secretTokenAlias);
-  // Global opt-in: when prompt-caching-1h is ON, ask the claude binary to use the
-  // 1-hour cache TTL (default 5-min on API-key/Bedrock; subscription is already 1h).
-  // Gated on the claude-family stream-json output so codex/gemini are untouched;
-  // harmless on non-Anthropic claude-family backends (zai/ollama ignore the flag).
-  if (
-    mergedSpec.outputFormat === 'claude-stream-json' &&
-    (await configService.getBoolean(CONFIG_KEYS.PROMPT_CACHING_1H, false))
-  ) {
-    mergedSpec.env.ENABLE_PROMPT_CACHING_1H = '1';
-  }
-  // ripgrep reads a config ONLY from this variable, never from a `.ripgreprc` in the
-  // working directory, so without it the file 01_5-ripgrep-config generates is inert and
-  // every type-scoped search silently misses the extensions it exists to add. Set only
-  // when the file is really there — a path to a missing one makes ripgrep warn on every
-  // invocation. See resolveRipgrepConfigEnv.
-  Object.assign(mergedSpec.env, await resolveRipgrepConfigEnv(repoMount, sandboxWorkdir));
-  const spawner: CliSpawner = createSandboxSpawner(
-    wrapperContent,
-    sandboxImage,
-    repoMount,
-    sandboxWorkdir,
-    networkPolicy,
-    egressDomains,
-    extraFiles,
-    authMounts,
-    taskId,
-    invocationId,
-    [],
-    appReach,
-    async (preparedSpec) => {
-      const headerText = formatCliHeader(preparedSpec, sandboxWorkdir);
-      if (invocationId) await publishCliChunk(invocationId, 'stdout', headerText);
-      streamBuf.push(headerText);
+    limits: { timeoutMs, softTimeout },
+    runtime: {
+      image: sandboxImage,
+      workdir: sandboxWorkdir,
+      mountRoot: SANDBOX_WORKDIR,
+      secrets,
+      mcpExtraArgs,
+      validate: (prepared, image, env) =>
+        recheckInvocationToolchain(prepared, image, invocationId, undefined, wrapperContent, env),
+      materializeEnvironment: () => resolveRipgrepConfigEnv(repoMount, sandboxWorkdir),
+      config: {
+        promptCaching1h: () => configService.getBoolean(CONFIG_KEYS.PROMPT_CACHING_1H, false),
+      },
+      spawner: (prepared, opts, context) =>
+        createSandboxSpawner(
+          wrapperContent,
+          context.image,
+          repoMount,
+          sandboxWorkdir,
+          networkPolicy,
+          egressDomains,
+          extraFiles,
+          authMounts,
+          taskId,
+          invocationId,
+          [],
+          appReach,
+          context.onPreparedSpec,
+          false,
+        )(prepared, opts),
+      input: {
+        open: async ({ spec: mergedSpec, appServer, clean: cleanBuf, raw: streamBuf }) => {
+          let steer: SteerForwarder | null = null;
+          let onSteerBoundary: (() => void) | undefined;
+          if (mergedSpec.steerable === true && invocationId) {
+            const channel = `${STEER_IN_CHANNEL_PREFIX}${invocationId}`;
+            // A subscriber connection is mode-locked; never subscribe the shared client.
+            // Duplicate (Hole E), and subscribe BEFORE spawn so an instant steer isn't missed.
+            const sub: Redis = getPatientRedis().duplicate();
+            const tracker = createSteerTracker();
+            const echo = createSteerEcho({ invocationId, clean: cleanBuf, raw: streamBuf });
+            steer = createSteerForwarder({
+              subscriber: sub,
+              steerFlag: mergedSpec.steerFlag === true,
+              deliver: appServer ? (s) => appServer.steer(s) : undefined,
+              onWritten: (s) => {
+                // Tracking stays first and unconditional, including system steers;
+                // the echo is what filters them out of human-facing transcripts.
+                tracker.recordWritten(s);
+                echo(s);
+              },
+            });
+            onSteerBoundary = () => {
+              for (const s of tracker.drainConsumed()) {
+                cleanBuf.markConsumed(s.id);
+                void publishCliSteerConsumed(invocationId, s.id);
+              }
+            };
+            await sub.subscribe(channel);
+          }
+          return { steer, onSteerBoundary };
+        },
+        scheduleSoftTimeout,
+      },
     },
-  );
-
-  // Capture exactly what the live WS viewer sees (header + every stdout/
-  // stderr chunk) into a buffer so we can persist it to cli_invocations.
-  // stream_log for historical replay. The spawner's wrapStreamCallback
-  // publishes to Redis AND invokes our tees here, so the buffer matches
-  // the bytes the user saw.
-  // Bounded: a single codex `exec --json` run can inline tens of MB of MCP tool
-  // results here. The collectors and the live Redis publish are fed separately, so
-  // the bound only trims the persisted replay. See stream-log-buffer.ts.
-  const streamBuf = createStreamLogBuffer();
-  // The Clean tab's own transcript: the model's prose turns with each steer at the position
-  // it was injected. Fed from the same two callbacks that publish the `text` and `steer`
-  // frames, so what a viewer watches live and what it replays cannot drift apart.
-  const cleanBuf = createCleanTranscriptBuffer();
-  // What this run USES, tallied by whichever collector parses its stream and persisted beside
-  // tokenUsage and modelIdentity. Keyed on the MOUNT ROOT rather than `sandboxWorkdir`: a
-  // worktree run's cwd sits under `.haive/worktrees/`, and an absolute repo-root path the agent
-  // opens must still classify as the repository's own file.
-  const toolUsage = createToolUsageTally({ workdir: SANDBOX_WORKDIR });
-
-  // Hook stdout for structured-output parsing. Codex's JSONL events carry
-  // string `type` fields that would satisfy the claude collector's event
-  // heuristic while never producing a result event — so the codex collector
-  // REPLACES the claude collector (mutually exclusive), it does not run
-  // alongside it.
-  const outputFormat = mergedSpec.outputFormat;
-  // Publish the model's prose text (assistant text blocks / codex agent_message)
-  // as a dedicated `text` frame so the terminal viewer's Clean tab can render
-  // readable output instead of the raw NDJSON. Live runs only (needs an
-  // invocation stream); replay reuses the persisted rawOutput.
-  const onProseText = (text: string) => {
-    cleanBuf.pushModel(text);
-    if (invocationId) void publishCliChunk(invocationId, 'text', text);
-  };
-  // codex's app-server speaks JSON-RPC on the CLI's own stdin and stdout, so one session both drives
-  // the turn and parses its output. Built before the steer forwarder, which delivers steers through
-  // it; `steer` is read lazily for the same reason.
-  const appServerTurn = outputFormat === 'codex-app-server' ? mergedSpec.codexAppServer : undefined;
-  const appServer: CodexAppServerSession | null = appServerTurn
-    ? createCodexAppServerSession({
-        prompt: appServerTurn.prompt,
-        model: appServerTurn.model,
-        effort: appServerTurn.effort,
-        toolUsage,
-        onText: onProseText,
-        // The turn is the whole invocation: latch the forwarder, which ends stdin after its grace,
-        // and the app-server exits on EOF.
-        onTurnCompleted: () => steer?.onResult(),
-        onSteerConsumed: (steerId) => {
-          cleanBuf.markConsumed(steerId);
-          if (invocationId) void publishCliSteerConsumed(invocationId, steerId);
-        },
-        onSteerRejected: (steerId, detail) =>
-          log.warn(
-            { invocationId, steerId, detail },
-            'codex app-server refused a steer; it stays unapplied',
-          ),
-      })
-    : null;
-  // Mid-run steering: for a steerable invocation, subscribe a dedicated Redis
-  // connection to this invocation's steer channel and forward each message to
-  // the CLI's stdin. The collector's onResult latches the forwarder closed (end
-  // stdin so the CLI exits after its turn). See steer-forwarder.ts.
-  const steerable = mergedSpec.steerable === true && !!invocationId;
-  let steer: SteerForwarder | null = null;
-  // Drains the tracker at each tool-call boundary and publishes a consumed frame
-  // per steer. Defined only for a steerable invocation; passed to the collector.
-  let onSteerBoundary: (() => void) | undefined;
-  if (steerable && invocationId) {
-    const channel = `${STEER_IN_CHANNEL_PREFIX}${invocationId}`;
-    // A subscriber connection is mode-locked — duplicate the shared client
-    // rather than reuse it (Hole E). Subscribe BEFORE the spawner starts so an
-    // instantly-published steer isn't missed.
-    const sub: Redis = getPatientRedis().duplicate();
-    // The forwarder records each written steer; the boundary callback (fed to
-    // the collector below) reports them consumed when Claude drains the queue.
-    const tracker = createSteerTracker();
-    const echo = createSteerEcho({ invocationId, clean: cleanBuf, raw: streamBuf });
-    steer = createSteerForwarder({
-      subscriber: sub,
-      steerFlag: mergedSpec.steerFlag === true,
-      deliver: appServer ? (s) => appServer.steer(s) : undefined,
-      // Tracking stays first and unconditional — a system wind-down must still be reported
-      // consumed exactly as it is today. The echo is what filters it out of the transcript.
-      onWritten: (s) => {
-        tracker.recordWritten(s);
-        echo(s);
+    sinks: {
+      chunk: async (stream, data) => {
+        if (invocationId) await publishCliChunk(invocationId, stream, data);
       },
-    });
-    onSteerBoundary = () => {
-      for (const s of tracker.drainConsumed()) {
-        cleanBuf.markConsumed(s.id);
-        void publishCliSteerConsumed(invocationId, s.id);
-      }
-    };
-    await sub.subscribe(channel);
-  }
-  // Soft timeout: the hard one is a zero-grace SIGKILL, so a reviewer that runs its full
-  // budget loses every finding it made. Well before that, ask it to bank the verified
-  // ones. Opt-in per invocation, because for a step that WRITES (code, files, skills) an
-  // early "emit now" turns a loud timeout into a silent partial success — strictly worse
-  // than the kill. Published to the SAME steer channel rather than written straight to
-  // the captured stdin: that reuses the forwarder's sawResult latch, its
-  // writable.writable guard and its EPIPE swallow. It also stays out of the api's steer
-  // route, which would write a `steering.nudge` task_event — _task-history-digest reads
-  // those as a human-friction signal, and an automated wind-down is not friction.
-  const softTimeoutTimer =
-    steerable && invocationId && softTimeout
-      ? await scheduleSoftTimeout(invocationId, timeoutMs)
-      : null;
-  // The wind-down travels as a steer, so it only exists for a steerable CLI — the claude family,
-  // amp, and codex once its app-server is verified for the task. On gemini, antigravity and a codex
-  // run still on `codex exec`, a step that asked for softTimeout silently gets none: the run is
-  // SIGKILLed at its budget with zero grace and every unbanked finding dies with it. That is exactly
-  // how 08c lost three reviewers in one round on codex while its own comment promised they would be
-  // asked to bank first. Log it, because the step's mitigation is not merely weaker here — it is
-  // absent.
-  if (softTimeout && invocationId && !steerable) {
-    log.warn(
-      { invocationId, timeoutMs },
-      'soft timeout requested but this provider is not steerable — the run will be SIGKILLed with no wind-down',
-    );
-  }
-
-  // Stream health for the viewer: forward the binary's own api_retry events, and the first
-  // event of any other kind after one, as dedicated frames. Live runs only, like onProseText —
-  // a replay has nothing to be retrying.
-  const onRetry = invocationId
-    ? (info: StreamRetryInfo) => {
-        void publishCliRetry(invocationId, info);
-      }
-    : undefined;
-  const onRetryResolved = invocationId
-    ? () => {
-        void publishCliRetryResolved(invocationId);
-      }
-    : undefined;
-
-  const collector = createStreamJsonCollector(
-    statusCallback,
-    onProseText,
-    steer ? steer.onResult : undefined,
-    onSteerBoundary,
-    onRetry,
-    onRetryResolved,
-    toolUsage,
-    undefined,
-    { provider: mergedSpec.streamJsonProvider, onTurnEnd: steer?.onResult },
-  );
-  // codex and antigravity both speak line-delimited JSON and expose the same
-  // collector shape, so they share the branch below. The only per-provider
-  // difference is the wording when a stream carries no answer.
-  const codexCollector =
-    outputFormat === 'codex-jsonl' ? createCodexJsonlCollector(onProseText, toolUsage) : null;
-  const jsonlCollector =
-    codexCollector ??
-    (outputFormat === 'antigravity-stream-json'
-      ? createAntigravityStreamCollector(onProseText)
-      : null);
-  const jsonlCliName = outputFormat === 'antigravity-stream-json' ? 'antigravity' : 'codex';
-
-  // While the CLI streams, persist a running token-usage snapshot on a throttle
-  // so the task page + terminal polls show a live, growing count before the
-  // invocation completes. getTokenUsage() returns the running total mid-stream;
-  // we skip when it hasn't changed. Cleared before returning (incl. on throw);
-  // the final authoritative tokenUsage is written on completion (handlers.ts).
-  let usageTimer: ReturnType<typeof setInterval> | null = null;
-  if (onUsageSnapshot) {
-    let lastUsageJson = '';
-    usageTimer = setInterval(() => {
-      const usage = withAutoCompactWindow(
-        (appServer ?? jsonlCollector ?? collector).getTokenUsage(),
-        mergedSpec,
-      );
-      if (!usage) return;
-      const json = JSON.stringify(usage);
-      if (json === lastUsageJson) return;
-      lastUsageJson = json;
-      onUsageSnapshot(usage);
-    }, RUNNING_USAGE_INTERVAL_MS);
-  }
-
-  // An app-server that never reaches an accepted turn is abandoned, so the invocation re-runs on
-  // `codex exec` instead of waiting out its whole budget. A no-op once the turn is accepted.
-  const handshakeAbort = appServer ? new AbortController() : null;
-  const handshakeTimer = appServer
-    ? setTimeout(() => {
-        if (appServer.isTurnAccepted()) return;
-        appServer.abortHandshake(
-          'handshake_timeout',
-          `no accepted turn within ${Math.round(CODEX_APP_SERVER_HANDSHAKE_TIMEOUT_MS / 60_000)} min`,
-        );
-        handshakeAbort?.abort();
-      }, CODEX_APP_SERVER_HANDSHAKE_TIMEOUT_MS)
-    : null;
-  const spawnStartedAt = Date.now();
-
-  let result: CliExecutionResult;
-  try {
-    result = await spawner(mergedSpec, {
-      timeoutMs,
-      onStdoutChunk: (chunk: string) => {
-        streamBuf.push(chunk);
-        if (appServer) appServer.onChunk(chunk);
-        else if (jsonlCollector) jsonlCollector.onChunk(chunk);
-        else collector.onChunk(chunk);
+      raw: invocationId
+        ? (stream, data) => {
+            void publishCliChunk(invocationId, stream, data);
+          }
+        : undefined,
+      status: statusCallback,
+      usage: onUsageSnapshot,
+      retry: invocationId
+        ? (info) => {
+            void publishCliRetry(invocationId, info);
+          }
+        : undefined,
+      retryResolved: invocationId
+        ? () => {
+            void publishCliRetryResolved(invocationId);
+          }
+        : undefined,
+      steerConsumed: (id) => {
+        if (invocationId) void publishCliSteerConsumed(invocationId, id);
       },
-      onStderrChunk: (chunk: string) => {
-        streamBuf.push(chunk);
-      },
-      onStdinWritable:
-        appServer || steer
-          ? (writable: NodeJS.WritableStream) => {
-              appServer?.attach(writable);
-              steer?.captureWritable(writable);
-            }
-          : undefined,
-      ...(handshakeAbort ? { signal: handshakeAbort.signal } : {}),
-    });
-  } finally {
-    if (usageTimer) clearInterval(usageTimer);
-    if (softTimeoutTimer) clearTimeout(softTimeoutTimer);
-    if (handshakeTimer) clearTimeout(handshakeTimer);
-    if (steer) steer.teardown();
-  }
-  const streamLog = streamBuf.toString();
-  // Both persisted transcripts travel together through every return branch below — one token
-  // to copy instead of two, so a branch added later cannot pick up the Raw tab and forget the
-  // Clean one.
-  const persisted = { streamLog, cleanTranscript: cleanBuf.toTranscript() } as const;
-  // A failed turn's partial reply is not an answer; the Raw stream keeps it, the Clean tab does not.
-  const withoutModelProse = (transcript: CleanTranscript | null): CleanTranscript | null => {
-    const segments = transcript?.segments.filter((seg) => seg.kind !== 'model') ?? [];
-    return segments.length > 0 ? { segments } : null;
-  };
-  // Raw CLI stdout+stderr tail for provider-fatal classification. rawOutput is
-  // now sanitized for the Clean tab (prose or empty), so it can no longer carry
-  // an API error the classifier needs. Excludes the header/prompt (which
-  // streamLog includes) so a task spec mentioning "rate limit"/"401" cannot
-  // false-positive. See interpretCliFailure / classifyProviderFatal.
-  const providerErrorScan = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.slice(-4000);
-  void deps;
-
-  // Which model actually answered. Built from whichever channel this CLI speaks and
-  // attached to every return branch beside tokenUsage — same parse of the same
-  // output, so nothing extra is spawned, prompted or billed to collect it. The
-  // spec-derived value is the fallback for CLIs whose output names no model at all
-  // (codex names it only in its own argv; amp not at all).
-  const specRequestedModel = requestedFromSpec(mergedSpec);
-  const modelIdentityFrom = (
-    extra: Omit<ModelIdentityInput, 'specRequested'> = {},
-  ): ModelIdentity | null => buildModelIdentity({ specRequested: specRequestedModel, ...extra });
-  // Null rather than `{ events: [] }` for a run that did not compact: null is also what
-  // every path capturing no stream writes, and "did not compact" is not a fact those paths
-  // are entitled to assert. Only a stream we actually parsed can say either way.
-  const compactionFrom = (events: CompactionEvent[]): InvocationCompaction | null =>
-    events.length > 0 ? { events } : null;
-
-  if (appServer) {
-    appServer.close();
-    // Haive stopped this run itself — its budget, a cancel, a preemption. Those keep today's
-    // handling and say nothing about the transport, so they never become a verdict. The handshake
-    // deadline is the one abort that IS evidence about it.
-    const handshakeTimedOut = handshakeAbort?.signal.aborted === true;
-    const stoppedByHaive =
-      !handshakeTimedOut &&
-      (result.timedOut ||
-        result.exitCode === null ||
-        TERMINATION_EXIT_CODES.has(result.exitCode) ||
-        isCliPreemptionFailure({ errorMessage: result.error ?? null }));
-    // A container Docker never started says nothing about codex either — the probe reads that exit
-    // the same way — so a daemon hiccup cannot cost the task its steering.
-    const containerNeverStarted = result.exitCode === DOCKER_RUN_FAILED_EXIT;
-    const reported =
-      stoppedByHaive || containerNeverStarted ? null : appServer.getTransportFailure();
-    // A binary that exits before answering `initialize` says why only on stderr.
-    const failure =
-      reported?.stage === 'spawn'
-        ? { ...reported, detail: spawnFailureDetail(result.stderr ?? '', result.exitCode) }
-        : reported;
-
-    // No turn was accepted, so the model did no work: re-run this same invocation on `codex exec`
-    // instead of failing it. The failure still rides the outcome, so cli-exec records the verdict
-    // and every later dispatch in the task builds exec from the start.
-    const fallbackSpec = failure && isPreTurnFailure(failure) ? codexExecFallbackSpec(spec) : null;
-    if (failure && fallbackSpec) {
-      const notice = `\r\n\x1b[33m[codex app-server unavailable at ${failure.stage}: ${failure.detail ?? 'no detail'} — re-running on codex exec]\x1b[0m\r\n`;
-      log.warn(
-        { invocationId, stage: failure.stage, detail: failure.detail },
-        'codex app-server could not accept the turn; re-running the invocation on codex exec',
-      );
-      if (invocationId) await publishCliChunk(invocationId, 'stdout', notice);
-      // What follows is `codex exec`, which cannot take a steer. Say so before it starts: the api
-      // then refuses one, and an open terminal drops its steer box instead of accepting text that
-      // nothing will read.
-      if (mergedSpec.steerable === true) {
-        try {
-          await onSteeringUnavailable?.();
-        } catch (err) {
-          log.warn({ err, invocationId }, 'could not mark the invocation unsteerable');
-        }
-        await publishCliSteerable(invocationId, false);
-      }
-      const remainingMs =
-        timeoutMs === undefined
-          ? undefined
-          : Math.max(timeoutMs - (Date.now() - spawnStartedAt), 60_000);
-      const fallback = await executeCliSpec(
-        fallbackSpec,
-        deps,
-        remainingMs,
-        secrets,
-        wrapperContent,
-        sandboxImage,
-        repoMount,
-        sandboxWorkdir,
-        networkPolicy,
-        egressDomains,
-        extraFiles,
-        authMounts,
-        statusCallback,
-        taskId,
-        invocationId,
-        mcpExtraArgs,
-        onUsageSnapshot,
-        false,
-        appReach,
-      );
-      // `toolUsage` rides the spread: the app-server run did no work before it was abandoned,
-      // so the exec run's tally is the whole truth about what this invocation used.
-      return {
-        ...fallback,
-        streamLog: `${streamLog}${notice}${fallback.streamLog ?? ''}`,
-        codexAppServer: { failure, binaryVersion: appServer.getBinaryVersion() },
-      };
-    }
-
-    const text = appServer.getResult();
-    const turnStatus = appServer.getTurnStatus();
-    const turnError = appServer.getTurnError();
-    const transportMessage = failure
-      ? `${CODEX_APP_SERVER_FAILED_HEADLINE} (${failure.stage}): ${failure.detail ?? 'no detail'}`
-      : null;
-    // The app-server exits 0 whenever its stdin closes, whatever became of the turn, so the exit
-    // code cannot say a turn failed; its status can. The wording matches codex-jsonl's
-    // `codex turn failed: ...`, so provider-fatal classification reads it identically.
-    const turnMessage =
-      turnStatus !== null && turnStatus !== 'completed'
-        ? isCodexOutputLimitMessage(turnError)
-          ? buildOutputTruncationMessage(`codex turn ${turnStatus}: ${turnError}`)
-          : `codex turn ${turnStatus}${turnError ? `: ${turnError}` : ''}`
-        : null;
-    const codexAppServer = { failure, binaryVersion: appServer.getBinaryVersion() };
-    const modelIdentity = modelIdentityFrom({ codexAppServer: appServer.getModelReport() });
-    if (text !== null && transportMessage === null && turnMessage === null) {
-      return {
-        exitCode: result.exitCode,
-        rawOutput: text,
-        parsedOutput: tryJsonParse(text),
-        errorMessage: formatCliErrorMessage(result.exitCode, result.stderr, text, result.error),
-        tokenUsage: withAutoCompactWindow(appServer.getTokenUsage(), mergedSpec),
-        requestUsage: appServer.getRequestUsage(),
-        modelIdentity,
-        toolUsage: appServer.getToolUsage(),
-        ...persisted,
-        codexAppServer,
-      };
-    }
-    return {
-      exitCode: result.exitCode,
-      rawOutput: proseForClean(turnStatus === 'failed' ? '' : (text ?? ''), result.stdout),
-      parsedOutput: null,
-      errorMessage:
-        result.error ??
-        transportMessage ??
-        turnMessage ??
-        formatCliErrorMessage(result.exitCode, result.stderr, result.stdout, undefined) ??
-        'codex emitted no agent message',
-      tokenUsage: withAutoCompactWindow(appServer.getTokenUsage(), mergedSpec),
-      requestUsage: appServer.getRequestUsage(),
-      modelIdentity,
-      toolUsage: appServer.getToolUsage(),
-      ...persisted,
-      ...(turnStatus === 'failed'
-        ? { cleanTranscript: withoutModelProse(persisted.cleanTranscript) }
-        : {}),
-      providerErrorScan,
-      codexAppServer,
-    };
-  }
-
-  if (jsonlCollector && jsonlCollector.isJsonl()) {
-    const jsonlText = jsonlCollector.getResult();
-    const tokenUsage = withAutoCompactWindow(jsonlCollector.getTokenUsage(), mergedSpec);
-    // A failed codex turn is judged by its own event, and only on a failing exit: a run Haive
-    // killed has no turn.failed, and an exit 0 keeps the answer it printed.
-    const turnFailure = result.exitCode === 0 ? null : (codexCollector?.getTurnFailure() ?? null);
-    const outputLimitMessage = isCodexOutputLimitMessage(turnFailure)
-      ? buildOutputTruncationMessage(`codex turn failed: ${turnFailure}`)
-      : null;
-    if (jsonlText !== null && turnFailure === null) {
-      // rawOutput = the model's answer text — the step parsers' fenced-JSON
-      // contract (parsedOutput ?? rawOutput) is preserved.
-      return {
-        exitCode: result.exitCode,
-        rawOutput: jsonlText,
-        parsedOutput: tryJsonParse(jsonlText),
-        errorMessage: formatCliErrorMessage(
-          result.exitCode,
-          result.stderr,
-          jsonlText,
-          result.error,
-        ),
-        tokenUsage,
-        requestUsage: codexCollector?.getRequestUsage(specRequestedModel) ?? unknownRequestUsage(),
-        // codex names no model on any typed event (verified against a complete
-        // successful run), so it carries the argv value only, served null.
-        // antigravity's init event names none either; its --log-file is the one
-        // place it does. `capturedLog` is set by that adapter alone, so both of
-        // these are no-ops on the codex path.
-        modelIdentity: modelIdentityFrom({ antigravityLog: result.capturedLog ?? null }),
-        // codex: the tally over its completed items; antigravity: `none`, unmeasured for tools.
-        toolUsage: jsonlCollector.getToolUsage(),
-        ...persisted,
-        providerDiagnosticLog: result.capturedLog ?? undefined,
-      };
-    }
-    // JSONL stream without an agent message, or a failed turn: partial usage is still recorded
-    // and neither the raw JSONL nor a partial reply (it stays in the Raw stream) is an answer.
-    return {
-      exitCode: result.exitCode,
-      rawOutput: proseForClean('', result.stdout),
-      parsedOutput: null,
-      errorMessage:
-        result.error ??
-        outputLimitMessage ??
-        formatCliErrorMessage(result.exitCode, result.stderr, result.stdout, undefined) ??
-        jsonlCollector.getNoResultReason() ??
-        `${jsonlCliName} emitted no agent message`,
-      tokenUsage,
-      requestUsage: codexCollector?.getRequestUsage(specRequestedModel) ?? unknownRequestUsage(),
-      modelIdentity: modelIdentityFrom({ antigravityLog: result.capturedLog ?? null }),
-      toolUsage: jsonlCollector.getToolUsage(),
-      ...persisted,
-      cleanTranscript: withoutModelProse(persisted.cleanTranscript),
-      providerErrorScan,
-      providerDiagnosticLog: result.capturedLog ?? undefined,
-    };
-  }
-  // jsonlCollector with zero events: old binary ignored --json — fall through
-  // to the plain path below, byte-for-byte legacy behavior (usage null).
-
-  const streamResult = collector.getResult();
-  const streamFailureScan =
-    `${collector.getFailureText()}\n${collector.getNoResultReason() ?? ''}\n${result.stderr ?? ''}`.slice(
-      -4000,
-    );
-  if (collector.isStreamJson() && streamResult !== null) {
-    const malformedLines = collector.getMalformedLineCount();
-    const assistantText = collector.getAssistantText();
-    // Cross-check: does the result event's payload match the concatenation of
-    // assistant text deltas? Divergence implies claude-code's result-event
-    // synthesis is dropping/duplicating content (a binary bug). Identical
-    // payloads mean the model itself produced what we got.
-    if (assistantText.length > 0 && assistantText !== streamResult) {
-      const sameLength = streamResult.length === assistantText.length;
-      let firstDivergeIdx = -1;
-      const minLen = Math.min(streamResult.length, assistantText.length);
-      for (let i = 0; i < minLen; i++) {
-        if (streamResult[i] !== assistantText[i]) {
-          firstDivergeIdx = i;
-          break;
-        }
-      }
-      if (firstDivergeIdx === -1) firstDivergeIdx = minLen;
-      log.warn(
-        {
-          command: spec.command,
-          resultLen: streamResult.length,
-          assistantTextLen: assistantText.length,
-          sameLength,
-          firstDivergeIdx,
-          malformedLines,
-          resultSnippet: streamResult.slice(
-            Math.max(0, firstDivergeIdx - 40),
-            firstDivergeIdx + 40,
-          ),
-          assistantSnippet: assistantText.slice(
-            Math.max(0, firstDivergeIdx - 40),
-            firstDivergeIdx + 40,
-          ),
-        },
-        'stream-json result event diverges from concatenated assistant deltas',
-      );
-    } else if (malformedLines > 0) {
-      log.warn({ command: spec.command, malformedLines }, 'stream-json had malformed lines');
-    }
-    // A run that started without a capability it was configured with is not a usable run,
-    // however confident its answer reads. The CLI exits 0 and reports success, so nothing
-    // downstream would notice on its own — see MCP_SERVER_FAILED_HEADLINE. Reported through
-    // errorMessage rather than a synthetic exit code, because the step runner already treats
-    // a non-empty errorMessage on an exit-0 invocation as failed (`contentBad`), and the
-    // headline classifies transient so the existing re-dispatch path re-runs it.
-    //
-    // Never overwrites a real error: only consulted when formatCliErrorMessage found none.
-    const failedMcp = collector.getFailedMcpServers();
-    const cliError = formatCliErrorMessage(
-      result.exitCode,
-      result.stderr,
-      collector.getFailureText(),
-      result.error,
-    );
-    if (!cliError && failedMcp.length > 0) {
-      log.warn(
-        { command: spec.command, servers: failedMcp },
-        'declared MCP servers did not start; re-dispatching the invocation',
-      );
-    }
-    return {
-      exitCode: result.exitCode,
-      rawOutput: streamResult,
-      parsedOutput: tryJsonParse(streamResult),
-      errorMessage:
-        cliError ??
-        (failedMcp.length > 0
-          ? `${MCP_SERVER_FAILED_HEADLINE}: ${failedMcp.join(', ')}. The run had no access to ` +
-            `${failedMcp.length === 1 ? 'that server' : 'those servers'}, so its result cannot be trusted.`
-          : null),
-      tokenUsage: withAutoCompactWindow(collector.getTokenUsage(), mergedSpec),
-      requestUsage: collector.getRequestUsage(),
-      modelIdentity: modelIdentityFrom({ stream: collector.getModelIdentity() }),
-      compaction: compactionFrom(collector.getCompactions()),
-      apiDurationMs: collector.getApiDurationMs(),
-      toolUsage: collector.getToolUsage(),
-      ...persisted,
-      providerErrorScan: streamFailureScan,
-      ...streamFailureFlags(collector),
-    };
-  }
-
-  if (collector.isStreamJson() && streamResult === null) {
-    const reason = collector.getNoResultReason() ?? 'LLM emitted no result event';
-    // No `result` event (run killed/timed-out/aborted, e.g. exit 137). Store the
-    // assistant prose that DID stream — NOT result.stdout, which is the full raw
-    // NDJSON: it becomes the Clean tab's replay source (raw_output ->
-    // staticCleanOutput) and would render as raw protocol, ballooning Clean to MBs.
-    // The full raw stream stays in streamLog (the Raw tab). Falls back to
-    // result.stdout only when no prose streamed at all. Classification uses the scoped
-    // failure text below, never this raw protocol fallback.
-    const partialProse = proseForClean(collector.getAssistantText(), result.stdout);
-    // A run-level `is_error` result carries the binary's own error text ("API Error:
-    // The response stopped arriving."), along with its terminal reason or result subtype.
-    // Prefer that structured diagnosis over the generic tail formatter.
-    // Still below result.error, so a Haive-inflicted kill keeps its headline (the
-    // timeout ladder reads it).
-    const apiErrorReason = collector.hadResultError() ? reason : null;
-    return {
-      exitCode: result.exitCode,
-      rawOutput: partialProse,
-      parsedOutput: null,
-      errorMessage:
-        result.error ??
-        apiErrorReason ??
-        formatCliErrorMessage(
-          result.exitCode,
-          result.stderr,
-          collector.getFailureText(),
-          undefined,
-        ) ??
-        reason,
-      // Tokens were burned even without a result event (e.g. error_max_turns).
-      tokenUsage: withAutoCompactWindow(collector.getTokenUsage(), mergedSpec),
-      requestUsage: collector.getRequestUsage(),
-      // Worth keeping on a failed run: the init event still names what was asked
-      // for, which is how a task that died on "unrecognized model" shows which
-      // model it tried. served stays null unless a turn came back before the fault.
-      modelIdentity: modelIdentityFrom({ stream: collector.getModelIdentity() }),
-      // A run that died mid-stream is the one most likely to have compacted first, so this
-      // is recorded on the failure branch too — the compaction is a fact about the run
-      // whether or not it produced a result event.
-      compaction: compactionFrom(collector.getCompactions()),
-      apiDurationMs: collector.getApiDurationMs(),
-      // Same stance as compaction: a run that died mid-stream still used what it used.
-      toolUsage: collector.getToolUsage(),
-      ...persisted,
-      providerErrorScan: streamFailureScan,
-      ...streamFailureFlags(collector),
-    };
-  }
-
-  if (outputFormat === 'gemini-json') {
-    // Gemini JSON mode wraps the answer: {response, stats}. Unwrap so the
-    // step parsers see the model's text; extraction failure (older binary,
-    // ignored flag, crash output) falls through to the legacy plain return.
-    const extracted = extractGeminiJsonOutput(result.stdout);
-    if (extracted) {
-      return {
-        exitCode: result.exitCode,
-        rawOutput: extracted.responseText,
-        parsedOutput: tryJsonParse(extracted.responseText),
-        errorMessage: formatCliErrorMessage(
-          result.exitCode,
-          result.stderr,
-          extracted.responseText,
-          result.error,
-        ),
-        tokenUsage: withAutoCompactWindow(extracted.tokenUsage, mergedSpec),
-        requestUsage: extracted.requestUsage,
-        apiDurationMs: extracted.apiDurationMs,
-        // gemini names its models only as the keys of stats.models.
-        modelIdentity: modelIdentityFrom({ geminiModels: extracted.models }),
-        // gemini's JSON envelope carries no tool events; `none` is the honest record.
-        toolUsage: unobservedToolUsage('stream'),
-        ...persisted,
-      };
-    }
-    // Extraction failed. A JSON envelope here (the wrapper we could not unwrap,
-    // or crash output) must not reach Clean — empty raw_output instead of raw
-    // JSON. Plain text (an older binary that ignored --output-format json) is
-    // genuine prose and falls through to the plain return below.
-    if (looksLikeJson(result.stdout)) {
-      return {
-        exitCode: result.exitCode,
-        rawOutput: '',
-        parsedOutput: null,
-        errorMessage: formatCliErrorMessage(
-          result.exitCode,
-          result.stderr,
-          result.stdout,
-          result.error,
-        ),
-        tokenUsage: null,
-        requestUsage: unknownRequestUsage(),
-        modelIdentity: modelIdentityFrom(),
-        toolUsage: unobservedToolUsage('stream'),
-        ...persisted,
-        providerErrorScan,
-      };
-    }
-  }
-
-  // Plain/last-resort path (no structured format, or a collector that saw zero
-  // events). Keep stdout as prose unless it is actually machine protocol. antigravity
-  // lands here (no outputFormat); its captured agy log rides providerDiagnosticLog for
-  // the exit-0 fatal classification in interpretCliFailure.
-  return {
-    exitCode: result.exitCode,
-    rawOutput: proseForClean('', result.stdout),
-    parsedOutput: tryJsonParse(result.stdout),
-    errorMessage: formatCliErrorMessage(
-      result.exitCode,
-      result.stderr,
-      result.stdout,
-      result.error,
-    ),
-    tokenUsage: withAutoCompactWindow(collector.getTokenUsage(), mergedSpec),
-    requestUsage: unknownRequestUsage(),
-    // antigravity lands here. Its captured --log-file is the only place it names a
-    // model, and then only as a human label ("Gemini 3.7 Flash (High)").
-    modelIdentity: modelIdentityFrom({
-      stream: collector.getModelIdentity(),
-      antigravityLog: result.capturedLog ?? null,
-    }),
-    // Both stream-json branches returned above, so the collector saw zero events here.
-    toolUsage: unobservedToolUsage('stream'),
-    ...persisted,
-    providerErrorScan,
-    providerDiagnosticLog: result.capturedLog ?? undefined,
-  };
-}
-
-/**
- * Build a user-facing error message for a CLI invocation.
- *
- * Surfaces content in priority order: spawn error (timeout, crash) → stderr tail
- * → stdout tail. Stdout fallback catches cases where CLIs like Claude Code or
- * Z.AI emit the API error on stdout (e.g. "API Error: {...code:500}") and exit
- * non-zero with empty stderr.
- */
-export function formatCliErrorMessage(
-  exitCode: number | null,
-  stderr: string,
-  stdout: string,
-  spawnError: string | undefined,
-): string | null {
-  if (spawnError) return spawnError;
-  if (exitCode === 0) return null;
-  const stderrTail = stripBenignCliNoise(stderr);
-  if (stderrTail.length > 0) return stderrTail.slice(-2000);
-  const stdoutTail = stripBenignCliNoise(stdout);
-  if (stdoutTail.length > 0) return stdoutTail.slice(-2000);
-  return `cli exited with code ${exitCode ?? 'unknown'}`;
-}
-
-// CLIs print benign advisories that are NOT failure causes but were becoming the
-// surfaced error (each was the stderr/stdout tail and masked the real message):
-//  - claude-code, when its `.claude.json` seed is absent ("Claude configuration
-//    file not found … A backup file exists … restore by running: cp …"); it then
-//    continues with a fallback.
-//  - codex, "Reading additional input from stdin..." — printed while it keeps
-//    stdin open for steering; the real error (e.g. "You've hit your usage limit")
-//    lands on the other stream / later in the same one.
-// Strip these lines so the genuine error — or the stdout fallback — surfaces. The
-// full text stays in rawOutput/streamLog. The advisory strings are volatile
-// upstream wording: if reworded we simply stop stripping (show it), never crash.
-const BENIGN_CLI_NOISE_LINE =
-  /^(Claude configuration file not found at:|A backup file exists at:|You can manually restore it by running:|Reading additional input from stdin)/;
-
-// The claude binary also logs STRUCTURED diagnostics to stderr for its own internal
-// side queries — conversation titling, and similar background calls:
-//
-//   [claude-code:unrecognized_model] {"model":"…","query_source":"generate_session_title"}
-//
-// These are NOT the run's outcome. The binary emits them and carries on: the line
-// above appears BEFORE the session `init` event, and the session then starts fine.
-// But stderr outranks stdout in formatCliErrorMessage, so one of these would become
-// the surfaced error and bury the real failure sitting in the stream-json result —
-// observed exactly that on an OpenRouter task, where the step reported
-// `unrecognized_model … generate_session_title` while the actual cause was a 400 on
-// the main request. The wrong sentence sent the diagnosis in the wrong direction.
-//
-// Keyed on the STRUCTURE, not the wording: a bracketed `[tag:class]` prefix followed
-// by a JSON object carrying `query_source`, which is what marks the line as being
-// about an internal sub-query rather than the invocation. If the binary reworks this
-// format we simply stop stripping (the line shows again) — never a crash, and the
-// full text always remains in rawOutput/streamLog either way.
-const CLI_SIDE_QUERY_DIAGNOSTIC_LINE = /^\[[a-z0-9-]+:[a-z0-9_]+\]\s*\{.*"query_source"\s*:/i;
-
-function stripBenignCliNoise(text: string): string {
-  return text
-    .split('\n')
-    .filter(
-      (line) =>
-        !BENIGN_CLI_NOISE_LINE.test(line.trim()) &&
-        !CLI_SIDE_QUERY_DIAGNOSTIC_LINE.test(line.trim()),
-    )
-    .join('\n')
-    .trim();
-}
-
-export function quoteArg(arg: string): string {
-  // Pretty-print quoting for the terminal viewer. Output stays a valid
-  // shell-quoted token (copy-paste works) but prefers whichever quote style
-  // keeps the body readable:
-  //   - no special chars     -> bare
-  //   - has `'` only         -> double-quoted (apostrophe doesn't need escape)
-  //   - everything else      -> single-quoted (no inner escaping needed at all)
-  // The previous version always used POSIX `'\''` close-reopen escapes which
-  // are technically correct but visually noisy when the prompt body has
-  // English contractions ("don't", "it's").
-  if (arg === '' || /[\s"'`$\\!<>|&;()[\]*?#~]/.test(arg)) {
-    if (arg.includes("'") && !/[`$\\]/.test(arg)) {
-      // Safe to use double quotes: only `"`, `\`, `$`, backtick require
-      // escaping inside `"..."`, and we just confirmed none of `$ \\ \``
-      // appear. Escape any literal `"` so the wrapping quotes stay matched.
-      return `"${arg.replace(/"/g, '\\"')}"`;
-    }
-    // Single-quoted form. If the arg ALSO contains `'`, fall back to the
-    // POSIX close-escape-reopen idiom — uglier but still copy-pasteable.
-    return `'${arg.replace(/'/g, `'\\''`)}'`;
-  }
-  return arg;
-}
-
-export function formatCliHeader(spec: CliCommandSpec, workdir: string): string {
-  // Echo the full untruncated invocation. Long prompts (a couple of KB
-  // including system-prompt payloads) wrap in xterm but stay in scrollback,
-  // which is the observability win — being able to copy-paste the exact
-  // command is more valuable than keeping the header to a single line.
-  const parts = [spec.command, ...spec.args.map(quoteArg)];
-  const cmdLine = parts.join(' ');
-  // ANSI: dim grey for metadata, cyan `$` prompt, default for the command.
-  // \r\n keeps xterm aligned across line endings.
-  let header = `\x1b[2m# workdir: ${workdir}\x1b[0m\r\n` + `\x1b[36m$\x1b[0m ${cmdLine}\r\n`;
-  // Steering mode feeds the prompt on stdin (NDJSON), so the command line above
-  // omits it — surface it on its own line so the viewer still shows what was
-  // asked.
-  if (spec.stdinInitial) {
-    const promptText = extractStdinPromptText(spec.stdinInitial);
-    if (promptText) header += `\x1b[2m# stdin prompt: ${promptText}\x1b[0m\r\n`;
-  }
-  // codex's app-server takes its prompt in a JSON-RPC request, so the command line omits it too.
-  if (spec.codexAppServer) {
-    header += `\x1b[2m# turn prompt: ${spec.codexAppServer.prompt}\x1b[0m\r\n`;
-  }
-  return header;
-}
-
-/** Pull the human prompt text out of a steering stdinInitial NDJSON line for the
- *  terminal header. Returns '' if it isn't the expected user-message shape. */
-function extractStdinPromptText(stdinInitial: string): string {
-  try {
-    const obj = JSON.parse(stdinInitial.trim()) as {
-      message?: { content?: Array<{ type?: string; text?: string }> };
-    };
-    const blocks = obj.message?.content ?? [];
-    return blocks.map((b) => (b.type === 'text' ? (b.text ?? '') : '')).join('');
-  } catch {
-    return '';
-  }
+      steerable: (value) => publishCliSteerable(invocationId, value),
+      steeringUnavailable: onSteeringUnavailable,
+    },
+  });
 }
 
 /** Delay before the wind-down fires, or null when it must not fire at all.
@@ -1674,8 +854,13 @@ export function createSandboxSpawner(
   appReach: AppReach | null = null,
   /** Emit the actual argv after all last-spawn policies, before any CLI output. */
   onPreparedSpec?: (spec: CliCommandSpec) => Promise<void>,
-): CliSpawner {
-  return async (spec, opts: SpawnOptions = {}): Promise<CliExecutionResult> => {
+  /** The shared kernel supplies the raw-output sink; standalone callers keep the publisher. */
+  publishOutput = true,
+): CliSpawner & { readonly publishesRawOutput: boolean } {
+  const spawner: CliSpawner = async (
+    spec,
+    opts: SpawnOptions = {},
+  ): Promise<CliExecutionResult> => {
     // The actual image can have changed while queued. Recheck at the last spawn seam,
     // then use its immutable ID for this launch, never the mutable tag just inspected.
     const checked = await recheckInvocationToolchain(
@@ -1823,8 +1008,12 @@ export function createSandboxSpawner(
           return all.length > 0 ? all : undefined;
         })(),
         timeoutMs: opts.timeoutMs,
-        onStdoutChunk: wrapStreamCallback(invocationId, 'stdout', firstSpeech(opts.onStdoutChunk)),
-        onStderrChunk: wrapStreamCallback(invocationId, 'stderr', firstSpeech(opts.onStderrChunk)),
+        onStdoutChunk: publishOutput
+          ? wrapStreamCallback(invocationId, 'stdout', firstSpeech(opts.onStdoutChunk))
+          : firstSpeech(opts.onStdoutChunk),
+        onStderrChunk: publishOutput
+          ? wrapStreamCallback(invocationId, 'stderr', firstSpeech(opts.onStderrChunk))
+          : firstSpeech(opts.onStderrChunk),
         signal,
         ...(superseded ? { beforeRun: async () => !(await superseded.poll()) } : {}),
         ...(taskId && invocationId
@@ -1880,4 +1069,5 @@ export function createSandboxSpawner(
       capturedLog: result.capturedLog,
     };
   };
+  return Object.assign(spawner, { publishesRawOutput: publishOutput });
 }
