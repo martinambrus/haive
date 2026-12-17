@@ -1600,9 +1600,9 @@ status: open · kind: chore · found: DEPS-1213 (#1427) · priority: P3
 2. web-tree-sitter 0.27.2: its runtime and the bundled grammar wasm move together; rebuild or re-fetch the grammars for the new ABI and run the identifier-extraction tests. Dependabot #1425 closed with a note.
 3. DONE 2026-12-13: browser check for #1427 on the task-type step-port canvas (`web/src/components/step-port-canvas.tsx`, `/admin/task-types/new?base=workflow`) under xyflow 13: nodes, port cards, handles, edges with arrows, controls and pan render; no console errors.
 
-### T806 · FNF[SIM-P0] · learned-guidance held record: identity, fan-out and recorder gaps (+5)
+### T806 · FNF[SIM-P0] · learned-guidance held record: identity, fan-out and recorder gaps (+7)
 
-status: open · kind: fix · found: SIM-P0 reviews and PR #1426 (2026-12-13) · priority: P3
+status: open (items 1-4 done 2026-12-17 #1487, `7669c7a32`, worker deployed; items 5-7 open) · kind: fix · found: SIM-P0 reviews and PR #1426 (2026-12-13) · priority: P3
 
 SIM P0 shipped in #1426 (fe6a41e6a, migration 0257). Open items, all in `worker/src/step-engine/guidance-events.ts` / `guidance-context.ts` unless named:
 
@@ -1610,7 +1610,9 @@ SIM P0 shipped in #1426 (fe6a41e6a, migration 0257). Open items, all in `worker/
 2. DAG and fan-out dispatches write no `guidance.injected` event, so their re-raises are never counted as held or failed.
 3. A failed (timed-out, rolled-back) recorder leaves no event, so that task's re-raise promotes the item as if it was withheld; record the miss, or skip promotion for a task whose recorder failed.
 4. `guidance-dispatch-wiring.test.ts` does not pin that the assignment reaches the dispatch it records.
-5. `source_task_id` re-approve gap (documented in `docs/architecture/step-guidance.md`, Known gap).
+5. DESIGN (not a fix-bundle item): `source_task_id` re-approve gap (documented in `docs/architecture/step-guidance.md`, Known gap). #1487 did not change it; its new `injection_unrecorded` outcome moves no counter, so it cannot widen the gap.
+6. PRE-EXISTING (found by the #1487 driver): `worker/src/step-engine/steps/workflow/11e-prompt-guidance.ts` ~:520-535 counts its summary buckets from the recomputed classification even when `recordGuidanceRecurrence` returns false on a retry. Stored counters never move twice; only the summary text can disagree. Fix: bucket only on `true`.
+7. REGRESSION, low (#1487): `classifyGuidanceRecurrence` `cli` subquery (`guidance-events.ts`) names the provider of a step row's first invocation, but a DAG row also hosts reviewers and advisors; documented as approximate in `step-guidance.md`. Fix: record `cli` at injection time.
    Live check owed: after the next real 11e run, a `guidance.injected` event and non-zero `injected_tasks` for a shown item.
 
 ### T805 · FNF[T804] · held-descriptor git: argv order pinned only on root plus git 2.56
