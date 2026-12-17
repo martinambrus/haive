@@ -124,9 +124,9 @@ export async function executePreparedInvocation(
   Object.assign(mergedSpec.env, await runtime.materializeEnvironment());
   // Capture exactly what the live WS viewer sees (header + every stdout/
   // stderr chunk) into a buffer so we can persist it to cli_invocations.
-  // stream_log for historical replay. The spawner's wrapStreamCallback
-  // publishes to Redis AND invokes our tees here, so the buffer matches
-  // the bytes the user saw.
+  // stream_log for historical replay. The production raw sink publishes after
+  // these collector callbacks, matching wrapStreamCallback's original ordering
+  // so the buffer matches the bytes the user saw.
   // Bounded: a single codex `exec --json` run can inline tens of MB of MCP tool
   // results here. The collectors and the live Redis publish are fed separately, so
   // the bound only trims the persisted replay. See stream-log-buffer.ts.

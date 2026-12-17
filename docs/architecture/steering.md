@@ -149,3 +149,9 @@ SECOND column rather than part of `raw_output` because that column is also the s
 input, so a human sentence there is handed to a JSON parser as the agent's answer. NULL
 means "not recorded" — every pre-existing row, and any run with no model prose, where
 `raw_output` is the only copy of the answer and a transcript would hide it.
+
+The shared prepared-invocation kernel exposes `fallbackPolicy: 'allow' | 'forbid'`.
+Production `executeCliSpec` defaults to `allow`, retaining the same exec retry, remaining-budget
+floor and steering-unavailable frames. `forbid` returns the app-server failure and its
+partial evidence without launching exec. Every attempted transport still passes the supplied
+final-policy validator. This option does not change ordinary production dispatch policy.

@@ -1,6 +1,8 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`production parity pins > agy keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > agy keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -261,7 +263,9 @@ fixture stderr",
 }
 `;
 
-exports[`production parity pins > cancel-after-spawn keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > cancel-after-spawn keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -453,7 +457,9 @@ partialfixture stderr",
 }
 `;
 
-exports[`production parity pins > cancel-before-spawn keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > cancel-before-spawn keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -611,7 +617,9 @@ fixture stderr",
 }
 `;
 
-exports[`production parity pins > claude-family keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > claude-family keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -954,7 +962,9 @@ fixture stderr",
 }
 `;
 
-exports[`production parity pins > codex app-server keeps JSON-RPC stdin and model/usage evidence 1`] = `
+exports[
+  `production parity pins > codex app-server keeps JSON-RPC stdin and model/usage evidence 1`
+] = `
 {
   "calls": [
     {
@@ -1289,7 +1299,9 @@ exports[`production parity pins > codex app-server keeps JSON-RPC stdin and mode
 }
 `;
 
-exports[`production parity pins > codex-exec keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > codex-exec keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -1571,7 +1583,9 @@ fixture stderr",
 }
 `;
 
-exports[`production parity pins > exit-zero-with-error keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > exit-zero-with-error keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -1849,7 +1863,9 @@ fixture stderr",
 }
 `;
 
-exports[`production parity pins > gemini keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > gemini keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -2084,7 +2100,9 @@ exports[`production parity pins > gemini keeps argv, env, stdin, stream entries 
 }
 `;
 
-exports[`production parity pins > partial-usage keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > partial-usage keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -2362,7 +2380,9 @@ fixture stderr",
 }
 `;
 
-exports[`production parity pins > plain keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > plain keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -2555,7 +2575,9 @@ ANSWERfixture stderr",
 }
 `;
 
-exports[`production parity pins > production default falls back exactly once with the existing exec stdin and stream notice 1`] = `
+exports[
+  `production parity pins > production default falls back exactly once with the existing exec stdin and stream notice 1`
+] = `
 {
   "calls": [
     {
@@ -2918,7 +2940,9 @@ exports[`production parity pins > production default falls back exactly once wit
 }
 `;
 
-exports[`production parity pins > timeout keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > timeout keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {

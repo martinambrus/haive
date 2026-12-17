@@ -76,3 +76,143 @@ it('uses only the injected spawner, materializer, configuration, input lifecycle
   for (const spy of Object.values(denied)) expect(spy).not.toHaveBeenCalled();
   expect(spec).toEqual({ command: 'fake', args: ['prompt'], env: { ORIGINAL: 'yes' } });
 });
+
+function prepared(
+  spec: import('../src/cli-adapters/types.js').CliCommandSpec,
+): import('../src/queues/cli-exec/invocation-contracts.js').PreparedInvocation {
+  return {
+    spec,
+    limits: { timeoutMs: 100 },
+    runtime: {
+      image: 'pinned',
+      workdir: '/haive/workdir',
+      mountRoot: '/haive/workdir',
+      secrets: {},
+      mcpExtraArgs: [],
+      validate: async (value, image) => ({ spec: value, image }),
+      materializeEnvironment: async () => ({}),
+      config: { promptCaching1h: async () => false },
+      input: { open: async () => ({ steer: null }), scheduleSoftTimeout: async () => null },
+      spawner: async () => ({
+        stdout: '',
+        stderr: '',
+        exitCode: 0,
+        durationMs: 0,
+        timedOut: false,
+      }),
+    },
+    sinks: { chunk: async () => {} },
+  };
+}
+
+it('a refused final policy launches nothing and starts no input lifecycle', async () => {
+  const { executePreparedInvocation } = await import('../src/queues/cli-exec/invocation-kernel.js');
+  const input = prepared({ command: 'fake', args: [], env: {} });
+  const refusal = new Error('policy refused');
+  input.runtime.validate = vi.fn(async () => {
+    throw refusal;
+  });
+  input.runtime.spawner = vi.fn();
+  input.runtime.input.open = vi.fn();
+  await expect(executePreparedInvocation(input)).rejects.toBe(refusal);
+  expect(input.runtime.spawner).not.toHaveBeenCalled();
+  expect(input.runtime.input.open).not.toHaveBeenCalled();
+});
+
+it.each(['before', 'after'] as const)(
+  'passes cancellation %s spawn through the supplied signal',
+  async (when) => {
+    const { executePreparedInvocation } =
+      await import('../src/queues/cli-exec/invocation-kernel.js');
+    const input = prepared({ command: 'fake', args: [], env: {} });
+    const controller = new AbortController();
+    input.signal = controller.signal;
+    if (when === 'before') controller.abort();
+    input.runtime.spawner = vi.fn(async (_spec, options) => {
+      expect(options.signal).toBe(controller.signal);
+      expect(options.signal?.aborted).toBe(when === 'before');
+      controller.abort();
+      return { exitCode: null, stdout: '', stderr: '', durationMs: 0, timedOut: false };
+    });
+    const outcome = await executePreparedInvocation(input);
+    expect(outcome.exitCode).toBeNull();
+    expect(controller.signal.aborted).toBe(true);
+    expect(input.runtime.spawner).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('a throwing spawner tears down input and clears the usage and handshake timers', async () => {
+  vi.useFakeTimers();
+  try {
+    const { executePreparedInvocation } =
+      await import('../src/queues/cli-exec/invocation-kernel.js');
+    const input = prepared({
+      command: 'codex',
+      args: ['app-server'],
+      env: {},
+      outputFormat: 'codex-app-server',
+      codexAppServer: {
+        prompt: 'prompt',
+        model: 'model',
+        effort: null,
+        execArgs: ['exec', '--json'],
+      },
+    });
+    const teardown = vi.fn();
+    input.runtime.input.open = async () => ({
+      steer: { captureWritable: () => {}, onResult: () => {}, teardown },
+    });
+    input.sinks.usage = vi.fn();
+    const error = new Error('spawn failed');
+    input.runtime.spawner = async () => {
+      throw error;
+    };
+    await expect(executePreparedInvocation(input)).rejects.toBe(error);
+    expect(teardown).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['allow', 'forbid'] as const)(
+  '%s keeps final-policy validation on every attempted transport',
+  async (fallbackPolicy) => {
+    const { executePreparedInvocation } =
+      await import('../src/queues/cli-exec/invocation-kernel.js');
+    const input = prepared({
+      command: 'codex',
+      args: ['app-server'],
+      env: {},
+      outputFormat: 'codex-app-server',
+      codexAppServer: {
+        prompt: 'prompt',
+        model: 'model',
+        effort: null,
+        execArgs: ['exec', '--json'],
+      },
+    });
+    input.fallbackPolicy = fallbackPolicy;
+    const refusal = new Error('exec policy refused');
+    input.runtime.validate = vi.fn(async (spec, image) => {
+      if (spec.outputFormat === 'codex-jsonl') throw refusal;
+      return { spec, image };
+    });
+    input.runtime.spawner = vi.fn(async () => ({
+      exitCode: 2,
+      stdout: '',
+      stderr: 'app-server unavailable',
+      durationMs: 0,
+      timedOut: false,
+    }));
+    if (fallbackPolicy === 'allow') {
+      await expect(executePreparedInvocation(input)).rejects.toBe(refusal);
+      expect(input.runtime.validate).toHaveBeenCalledTimes(2);
+    } else {
+      const outcome = await executePreparedInvocation(input);
+      expect(outcome.codexAppServer?.failure?.stage).toBe('spawn');
+      expect(input.runtime.validate).toHaveBeenCalledTimes(1);
+    }
+    expect(input.runtime.spawner).toHaveBeenCalledTimes(1);
+  },
+);

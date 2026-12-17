@@ -327,3 +327,23 @@ Claude still requires a post-failure `ok` probe. Rate-limit recovery retains its
 captured-reset/percentage verdict, including a reset captured before an auth-mode change;
 there is no rate-limit cool-off fallback. Provider enablement and credential presence remain
 separate from this capability check.
+
+## Prepared invocation execution
+
+`queues/cli-exec/invocation-kernel.ts` owns `executePreparedInvocation({spec, runtime,
+limits, signal, sinks, invocationId, fallbackPolicy})`. Its contracts live in
+`invocation-contracts.ts`, separately from `_shared.ts` and its Queue export. The runtime
+supplies the spawner, image/workdir, final-policy validator, environment materializer,
+configuration read and existing input/steering lifecycle. The spawner owns mount, mask,
+MCP and final image materialization; raw output, parsed prose/retry/steering frames,
+status and usage go to supplied sinks. The kernel imports no worker boot or store singleton.
+
+`executeCliSpec` retains its existing positional production interface and supplies these
+production dependencies. Its legacy `deps` argument remains compatibility-only; callers
+inject execution through the prepared API's runtime. Configuration is read lazily at the
+same point as before, allowing an independent caller to supply frozen values without
+changing production read order or outage behavior. Standalone `createSandboxSpawner`
+callers keep their existing raw publisher; the kernel wrapper supplies that sink itself.
+Task/provider lookup, auth preparation, task advancement and completion bookkeeping stay
+in the production wrapper and handler. This extraction adds no benchmark runtime or
+stronger cleanup guarantee. Input lifecycle still includes steering.
