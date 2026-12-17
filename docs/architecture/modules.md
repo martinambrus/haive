@@ -420,6 +420,19 @@ That command resolves the public manifests in a scratch workspace with no extern
 selection, copies the resulting public lock back, then refreshes the local lock. The hash check
 above re-seeds local resolutions when that tracked lock changes.
 
+`scripts/dev.sh` runs `scripts/check-module-pins.mjs` first in `up`, `run`, `libs`, `restart`,
+`rebuild` and `reset`, before anything is built, stopped or recreated. Every pin an external module
+declares (`dependencies`, `devDependencies` or `peerDependencies`) on a host-shared runtime package
+(`HOST_SHARED`: postgres, drizzle-orm, hono, react, react-dom, zod, next) must admit every version of
+that package in the tracked root lock; otherwise the command refuses and names the module, package,
+range and host versions. A second copy of one of these packages fails the module's build inside
+`dev-libs` and leaves api, worker and web down: on 2026-12-13 a module pinned postgres `4.1.1`
+exactly against the host's `^4.2.0` (about 10 minutes down). Exact, `^`, `~`, `*` and `workspace:*`
+ranges are read; any other form is refused as unsupported rather than guessed.
+`HAIVE_SKIP_MODULE_PIN_CHECK=1` skips the check for one run, and a host without `node` skips it with
+a notice. Host CI never sees external modules (they are private repositories), so a host PR that
+moves one of these packages names, in its body, the external modules it was checked against.
+
 Turbo reads on-disk manifests rather than pnpm hooks. Root build/test/typecheck commands therefore
 build the external workspace closure first, then exclude those external packages from the Turbo
 pass so no second build races the host readers. The root `test` and `typecheck` therefore do not
