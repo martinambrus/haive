@@ -61,6 +61,14 @@ function assemble(manifest: PackManifest, objects: ReadonlyMap<string, Buffer>):
     objects: new Map([...objects].filter(([hash]) => hashes.has(hash))),
   });
 }
+/** A unit ID selects an existing dispatch slot, whose identity cannot change on recapture. */
+function assertReplacementSlot(pack: Pack, ref: FixtureRef) {
+  const slot = pack.manifest.inputs.fixtures.find((f) => f.unitId === ref.fixture.unitId);
+  if (!slot) return;
+  for (const field of ['stepId', 'shape', 'agentId', 'seat'] as const)
+    if (slot[field] !== ref.fixture[field])
+      throw new Error(`Captured replacement slot ${field} mismatch`);
+}
 async function verifyCapturedUnit(pack: Pack, ref: FixtureRef, ctx?: SelectedTreeContext) {
   const preparation = readPreparation(ref);
   if (
@@ -165,6 +173,7 @@ export async function replaceCapturedFixtures(
   )
     throw new Error('Missing/duplicate captured replacement');
   for (const ref of refs) {
+    assertReplacementSlot(pack, ref);
     if (readPreparation(ref).schemaVersion !== 2)
       throw new Error('Legacy replacement requires recapture as v2');
     await verifyCapturedUnit(pack, ref, ctx);
@@ -204,6 +213,7 @@ export async function appendCapturedFixture(
   ctx?: SelectedTreeContext,
 ): Promise<Pack> {
   validatePack(pack);
+  assertReplacementSlot(pack, ref);
   await verifyCapturedUnit(pack, ref, ctx);
   const found = pack.manifest.inputs.fixtures.some((f) => f.unitId === ref.fixture.unitId);
   const fixtures = found

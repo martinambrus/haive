@@ -8,7 +8,7 @@ import {
 import { checkPackCaptureReadiness } from '@haive/module-benchmarks/pack-admission';
 import type { Pack, PackManifest } from '@haive/module-benchmarks/contracts';
 import { DEFAULT_RAG_SEARCH_CONFIG } from '@haive/shared/rag';
-import { replaceCapturedFixtures } from '../src/benchmark/assemble-pack.js';
+import { appendCapturedFixture, replaceCapturedFixtures } from '../src/benchmark/assemble-pack.js';
 import {
   putObject,
   type TreeSnapshot,
@@ -219,10 +219,21 @@ function synthetic() {
       objects,
       fixture: {
         unitId: id,
-        stepId: '00-triage',
-        shape: 'llm',
-        agentId: null,
-        seat: null,
+        stepId: id.startsWith('implement-')
+          ? '07-phase-2-implement'
+          : id === 'plan-expand-c'
+            ? '01-plan-build'
+            : id === 'peer-review-c'
+              ? '08c-code-review'
+              : '00-triage',
+        shape: id === 'plan-expand-c' || id === 'peer-review-c' ? 'mining' : 'llm',
+        agentId:
+          id === 'plan-expand-c'
+            ? `plan-expand-${uuid}-p1`
+            : id === 'peer-review-c'
+              ? 'peer-reviewer'
+              : null,
+        seat: id === 'plan-expand-c' ? 'expand' : id === 'peer-review-c' ? 'peer-reviewer' : null,
         detect: empty,
         form: empty,
         upstream: empty,
@@ -238,10 +249,11 @@ function synthetic() {
           imageIdentity: image,
         }),
         stepSourceHash: sha256(canonicalJson(sourceHashes)),
-        applyMode: 'none',
+        applyMode: id.startsWith('implement-') ? 'isolated-once' : 'none',
       },
     };
   });
+  const superseded = putObject(objects, { supersededCapture: true });
   const manifest = sealManifest({
     schemaVersion: 1,
     packId: 'synthetic',
@@ -254,7 +266,7 @@ function synthetic() {
       files: base.files,
       fixtures: refs.map((r) => ({
         ...r.fixture,
-        preparation: empty,
+        preparation: superseded,
         stepSourceHash: '0'.repeat(64),
       })),
       tasks: [empty],
@@ -291,12 +303,13 @@ function synthetic() {
       };
     },
   );
-  return { pack, refs, verifySelectedTree, review };
+  return { pack, refs, verifySelectedTree, review, superseded };
 }
 
 describe('selected-unit captured pack replacement', () => {
   it('replaces seven TODO slots without duplicates, preserves key bytes/hash and prunes stale refs', async () => {
-    const { pack, refs, verifySelectedTree } = synthetic();
+    const { pack, refs, verifySelectedTree, superseded } = synthetic();
+    expect(pack.objects.has(superseded.sha256)).toBe(true);
     const before = canonicalJson(pack.manifest);
     const result = await replaceCapturedFixtures(pack, refs, { verifySelectedTree });
     expect(result.manifest.inputs.fixtures.map((f) => f.unitId)).toEqual(ids);
@@ -307,6 +320,13 @@ describe('selected-unit captured pack replacement', () => {
     expect(result.manifest.key).toEqual(pack.manifest.key);
     for (const ref of Object.values(pack.manifest.key))
       expect(result.objects.get(ref.sha256)).toEqual(pack.objects.get(ref.sha256));
+    expect(result.objects.has(superseded.sha256)).toBe(false);
+    for (const [hash, bytes] of pack.objects)
+      if (hash !== superseded.sha256) expect(result.objects.get(hash)).toEqual(bytes);
+    for (const ref of refs)
+      for (const value of Object.values(ref.fixture))
+        if (value && typeof value === 'object' && 'sha256' in value)
+          expect(result.objects.get(value.sha256)).toEqual(ref.objects.get(value.sha256));
     expect(canonicalJson(pack.manifest)).toBe(before);
     const again = await replaceCapturedFixtures(result, refs, { verifySelectedTree });
     expect(canonicalJson(again.manifest)).toBe(canonicalJson(result.manifest));
@@ -341,6 +361,23 @@ describe('selected-unit captured pack replacement', () => {
       }),
     ).rejects.toThrow('selected');
   });
+  for (const method of ['replace', 'append'] as const) {
+    it.each(['stepId', 'shape', 'agentId', 'seat'] as const)(
+      `${method} refuses changed slot %s under the same unit ID`,
+      async (field) => {
+        const { pack, refs, verifySelectedTree } = synthetic();
+        const ref = refs.find((r) => r.fixture.unitId === 'peer-review-c')!;
+        if (field === 'stepId') ref.fixture.stepId = '00-triage';
+        else if (field === 'shape') ref.fixture.shape = 'llm';
+        else ref.fixture[field] = 'another-seat';
+        const result =
+          method === 'replace'
+            ? replaceCapturedFixtures(pack, refs, { verifySelectedTree })
+            : appendCapturedFixture(pack, ref, { verifySelectedTree });
+        await expect(result).rejects.toThrow(`Captured replacement slot ${field} mismatch`);
+      },
+    );
+  }
   it('requires exactly one replacement for each slot', async () => {
     const { pack, refs, verifySelectedTree } = synthetic();
     await expect(
