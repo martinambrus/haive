@@ -16,6 +16,7 @@ import {
   selectedTreeVerifier,
   type CapturedUnit,
 } from './capture-assembly.js';
+import { isUncapturedSlot } from './capabilities.js';
 import { CAPTURE_SOURCE_INVENTORY } from './capture-inventory.js';
 import {
   inspectInputs,
@@ -79,8 +80,15 @@ export interface CaptureDeps {
   captureUnit?: typeof captureBenchmarkUnit;
   replayUnit?: typeof prepareBenchmarkUnit;
 }
+export interface InitializedSlot {
+  unitId: CaptureUnitId;
+  from: { shape: string; agentId: string | null; seat: string | null };
+  to: { shape: string; agentId: string | null; seat: string | null };
+}
 export interface CaptureResult {
   pack: Pack;
+  /** Placeholder manifest slots that took the derived identity on this capture. */
+  initializedSlots: InitializedSlot[];
   producer: ProducerAttestation;
   units: {
     unitId: CaptureUnitId;
@@ -162,6 +170,7 @@ export async function runCapture(
 
     const refs: FixtureRef[] = [];
     const captured: CapturedUnit[] = [];
+    const initializedSlots: InitializedSlot[] = [];
     for (const [unitId, r] of open) {
       const seeds = deriveUnitSeeds(authored, unitId);
       const derived = await req.derivations[unitId]({
@@ -208,6 +217,12 @@ export async function runCapture(
       const ctx = context(r.repositoryAnchor);
       const seen = await inspectInputs(ctx, CAPTURE_SOURCE_INVENTORY);
       const slot = pack.manifest.inputs.fixtures.find((f) => f.unitId === unitId)!;
+      const { shape, agentId, seat } = derived.identity;
+      const from = { shape: slot.shape, agentId: slot.agentId, seat: slot.seat };
+      const to = { shape, agentId, seat };
+      if (isUncapturedSlot(slot)) initializedSlots.push({ unitId, from, to });
+      else if (slot.shape !== shape || slot.agentId !== agentId || slot.seat !== seat)
+        throw new Error(`Captured slot identity differs from the derived identity (${unitId})`);
       const { ref } = await capture(
         {
           packId,
@@ -215,9 +230,9 @@ export async function runCapture(
           identity: {
             unitId,
             stepId: slot.stepId,
-            shape: slot.shape,
-            agentId: slot.agentId,
-            seat: slot.seat,
+            shape,
+            agentId,
+            seat,
           },
           readSet,
           sourceHashes: seen.sourceHashes,
@@ -276,6 +291,7 @@ export async function runCapture(
       throw new Error('Captured pack is not capture-ready');
     result = {
       pack: assembled,
+      initializedSlots,
       producer,
       units: refs.map((ref) => {
         const preparation = readPreparation(ref);

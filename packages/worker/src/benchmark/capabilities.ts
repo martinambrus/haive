@@ -60,6 +60,47 @@ const detectionSchemas = {
   }),
 };
 
+export interface BenchmarkSlotIdentity {
+  stepId: string;
+  shape: string;
+  agentId: string | null;
+  seat: string | null;
+}
+
+/** Identity-only half of the unit contract: the refusal text, or null when the identity is valid. */
+function identityError(unit: BenchmarkSlotIdentity): string | null {
+  if (unit.stepId === '01-plan-build') {
+    if (
+      unit.shape !== 'mining' ||
+      unit.seat !== 'expand' ||
+      !/^plan-expand-[a-f0-9-]{36}-p1$/.test(unit.agentId ?? '')
+    )
+      return 'Benchmark requires the named first expansion seat';
+  } else if (unit.stepId === STEP_ROLES.codeReview) {
+    if (
+      unit.shape !== 'mining' ||
+      unit.agentId !== 'peer-reviewer' ||
+      unit.seat !== 'peer-reviewer'
+    )
+      return 'Benchmark requires only the peer reviewer';
+  } else if (unit.shape !== 'llm' || unit.agentId !== null || unit.seat !== null) {
+    return 'Benchmark singleton cannot select an agent or seat';
+  }
+  return null;
+}
+
+export const hasBenchmarkIdentity = (unit: BenchmarkSlotIdentity): boolean =>
+  identityError(unit) === null;
+
+/**
+ * A manifest slot of an agent-bearing step (plan expansion, peer review) whose identity is not
+ * valid yet is an uncaptured placeholder. A singleton step never has one: its only valid
+ * identity is fixed, so any other value is a defect, not a placeholder.
+ */
+export const isUncapturedSlot = (unit: BenchmarkSlotIdentity): boolean =>
+  (unit.stepId === '01-plan-build' || unit.stepId === STEP_ROLES.codeReview) &&
+  !hasBenchmarkIdentity(unit);
+
 /** One authored unit, never a workflow, a retry, or an entire mining wave. */
 export function assertBenchmarkUnit(
   unit: {
@@ -80,21 +121,6 @@ export function assertBenchmarkUnit(
   )
     throw new Error('Benchmark v1 requires an initial pass without runtime/browser');
   detectionSchemas[stepId].parse(detected);
-  if (unit.stepId === '01-plan-build') {
-    if (
-      unit.shape !== 'mining' ||
-      unit.seat !== 'expand' ||
-      !/^plan-expand-[a-f0-9-]{36}-p1$/.test(unit.agentId ?? '')
-    )
-      throw new Error('Benchmark requires the named first expansion seat');
-  } else if (unit.stepId === STEP_ROLES.codeReview) {
-    if (
-      unit.shape !== 'mining' ||
-      unit.agentId !== 'peer-reviewer' ||
-      unit.seat !== 'peer-reviewer'
-    )
-      throw new Error('Benchmark requires only the peer reviewer');
-  } else if (unit.shape !== 'llm' || unit.agentId !== null || unit.seat !== null) {
-    throw new Error('Benchmark singleton cannot select an agent or seat');
-  }
+  const refusal = identityError(unit);
+  if (refusal) throw new Error(refusal);
 }

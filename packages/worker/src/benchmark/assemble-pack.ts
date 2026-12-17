@@ -7,6 +7,7 @@ import {
 import type { Pack, PackManifest } from '@haive/module-benchmarks/contracts';
 import { selectContestantBundle } from '@haive/module-benchmarks/contestant-bundle';
 import { checkPackCaptureReadiness } from '@haive/module-benchmarks/pack-admission';
+import { hasBenchmarkIdentity, isUncapturedSlot } from './capabilities.js';
 import { readPreparation, type FixtureRef, environmentSchema } from './capture.js';
 import { getObject, treeSchema, type TreeSnapshot } from './manifest-inputs.js';
 import {
@@ -43,11 +44,21 @@ function assemble(manifest: PackManifest, objects: ReadonlyMap<string, Buffer>):
     objects: new Map([...objects].filter(([hash]) => hashes.has(hash))),
   });
 }
-/** A unit ID selects an existing dispatch slot, whose identity cannot change on recapture. */
+/**
+ * A unit ID selects an existing dispatch slot, whose identity cannot change on recapture, except
+ * that an uncaptured placeholder slot takes the identity of its first valid capture.
+ */
 function assertReplacementSlot(pack: Pack, ref: FixtureRef) {
   const slot = pack.manifest.inputs.fixtures.find((f) => f.unitId === ref.fixture.unitId);
   if (!slot) return;
-  for (const field of ['stepId', 'shape', 'agentId', 'seat'] as const)
+  if (slot.stepId !== ref.fixture.stepId)
+    throw new Error('Captured replacement slot stepId mismatch');
+  if (isUncapturedSlot(slot)) {
+    if (!hasBenchmarkIdentity(ref.fixture))
+      throw new Error('Captured replacement slot identity is invalid');
+    return;
+  }
+  for (const field of ['shape', 'agentId', 'seat'] as const)
     if (slot[field] !== ref.fixture[field])
       throw new Error(`Captured replacement slot ${field} mismatch`);
 }

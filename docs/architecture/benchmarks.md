@@ -311,7 +311,9 @@ preparation/toolchain/environment image IDs must match a controller-supplied ins
 that a syntactically valid hash came from Docker.
 
 `assemble-pack.ts` replaces a complete fixture set by matching unit ID, pins each existing
-slot's step, shape, agent and seat in both replace and append, preserves ordering,
+slot's step, shape, agent and seat in both replace and append (a plan or peer slot whose identity is
+not valid for its step is an uncaptured placeholder and takes the derived identity, reported as
+`initializedSlots`; a valid slot must equal it), preserves ordering,
 base `inputs.files` and key refs/bytes/hash, and prunes superseded unreferenced objects.
 It selects each unit's bundle with `selectContestantBundle` and requires the trusted
 `verifySelectedTree` controller callback to inspect that bundle's commit/tree/files. The

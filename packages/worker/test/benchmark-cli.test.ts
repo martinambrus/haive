@@ -91,9 +91,15 @@ const fakeDetect: Record<string, Record<string, unknown>> = {
     reviewDimensionIds: [],
   },
 };
+const fakeIdentity = {
+  implement: { shape: 'llm', agentId: null, seat: null },
+  plan: { shape: 'mining', agentId: `plan-expand-${uuid}-p1`, seat: 'expand' },
+  peer: { shape: 'mining', agentId: 'peer-reviewer', seat: 'peer-reviewer' },
+} as const;
 const fakeDerivation =
   (kind: keyof typeof fakeDetect): UnitDerivation =>
   async () => ({
+    identity: fakeIdentity[kind],
     detect: structuredClone(fakeDetect[kind]!),
     form: {},
     upstream: {},
@@ -368,6 +374,18 @@ describe('bench capture command', () => {
     const pack = await readPack(closed, 'out');
     expect(pack.manifest.inputs.fixtures).toHaveLength(7);
     expect(await readdir(w.scratchRoot)).toEqual([]);
+  }, 300_000);
+
+  it('resolves relative paths against INIT_CWD from the process environment when no env is injected', async () => {
+    const w = await work();
+    vi.stubEnv('INIT_CWD', w.dir);
+    try {
+      expect(await w.run(['--out', 'out'], { deps: { env: undefined } })).toBe(0);
+      expect(w.last().result).toBe('published');
+      expect(await readdir(w.dir)).toContain('out');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   }, 300_000);
 
   it('removes the scratch after a failing derivation and publishes nothing', async () => {

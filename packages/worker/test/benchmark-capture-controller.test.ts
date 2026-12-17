@@ -28,7 +28,12 @@ vi.mock('../src/queues/cli-exec/exec-core.js', () => ({
   executeCliSpec: services.executor,
 }));
 
-import { canonicalJson, sha256, validatePack } from '@haive/module-benchmarks/pack-codec';
+import {
+  canonicalJson,
+  sealManifest,
+  sha256,
+  validatePack,
+} from '@haive/module-benchmarks/pack-codec';
 import { checkPackCaptureReadiness } from '@haive/module-benchmarks/pack-admission';
 import type { Pack } from '@haive/module-benchmarks/contracts';
 import { RAG_TEXT_CONFIG_SQL } from '@haive/shared/rag';
@@ -54,6 +59,7 @@ import {
   buildCaptureFixture,
   BUILD,
   evidence,
+  identityOf,
   inspectImage,
   uuid,
 } from './support/benchmark-capture-fixture.js';
@@ -93,9 +99,15 @@ const fakeDetect: Record<string, Record<string, unknown>> = {
     reviewDimensionIds: [],
   },
 };
+const fakeIdentity = {
+  implement: { shape: 'llm', agentId: null, seat: null },
+  plan: { shape: 'mining', agentId: `plan-expand-${uuid}-p1`, seat: 'expand' },
+  peer: { shape: 'mining', agentId: 'peer-reviewer', seat: 'peer-reviewer' },
+} as const;
 const fakeDerivation =
   (kind: keyof typeof fakeDetect): UnitDerivation =>
   async () => ({
+    identity: fakeIdentity[kind],
     detect: structuredClone(fakeDetect[kind]!),
     form: {},
     upstream: {},
@@ -321,5 +333,87 @@ describe('capture controller', () => {
       fetch.mockRestore();
       connect.mockRestore();
     }
+  }, 120_000);
+});
+
+describe('capture slot identity', () => {
+  type Slot = { shape: 'llm' | 'mining'; agentId: string | null; seat: string | null };
+  const withSlots = (pack: Pack, over: Partial<Record<CaptureUnitId, Partial<Slot>>>): Pack => {
+    const { inputHash: _i, keyHash: _k, ...body } = pack.manifest;
+    const manifest = sealManifest({
+      ...body,
+      inputs: {
+        ...body.inputs,
+        fixtures: body.inputs.fixtures.map((f) => ({ ...f, ...over[f.unitId as CaptureUnitId] })),
+      },
+    });
+    return validatePack({ manifest, objects: pack.objects });
+  };
+  const slotOf = (p: Pack, unitId: string) => {
+    const f = p.manifest.inputs.fixtures.find((x) => x.unitId === unitId)!;
+    return { shape: f.shape, agentId: f.agentId, seat: f.seat };
+  };
+  const canonicalPlan = identityOf('plan-expand-c');
+  const canonicalPeer = identityOf('peer-review-c');
+  const placeholders: [string, Partial<Record<CaptureUnitId, Slot>>][] = [
+    [
+      'llm/null/null on both',
+      {
+        'plan-expand-c': { shape: 'llm', agentId: null, seat: null },
+        'peer-review-c': { shape: 'llm', agentId: null, seat: null },
+      },
+    ],
+    [
+      'mining peer slot with the draft seat',
+      {
+        'plan-expand-c': { shape: 'llm', agentId: null, seat: null },
+        'peer-review-c': { shape: 'mining', agentId: 'peer-reviewer', seat: 'peer' },
+      },
+    ],
+  ];
+
+  it.each(placeholders)(
+    'initializes a placeholder slot (%s) with the derived identity and then recaptures strictly',
+    async (_name, over) => {
+      const pack = withSlots(fixturePack, over);
+      const first = await runCapture(request(await scratchParent(), { pack }), deps());
+      expect(slotOf(first.pack, 'plan-expand-c')).toEqual({
+        shape: canonicalPlan.shape,
+        agentId: canonicalPlan.agentId,
+        seat: canonicalPlan.seat,
+      });
+      expect(slotOf(first.pack, 'peer-review-c')).toEqual({
+        shape: canonicalPeer.shape,
+        agentId: canonicalPeer.agentId,
+        seat: canonicalPeer.seat,
+      });
+      expect(first.initializedSlots.map((s) => s.unitId)).toEqual(Object.keys(over));
+      expect(first.initializedSlots[0]).toEqual({
+        unitId: 'plan-expand-c',
+        from: over['plan-expand-c'],
+        to: slotOf(first.pack, 'plan-expand-c'),
+      });
+      const again = await runCapture(request(await scratchParent(), { pack: first.pack }), deps());
+      expect(again.initializedSlots).toEqual([]);
+      expect(canonicalJson(again.pack.manifest)).toBe(canonicalJson(first.pack.manifest));
+    },
+    240_000,
+  );
+
+  it('refuses a valid slot that differs from the derived identity', async () => {
+    const other = '33333333-3333-4333-8333-333333333333';
+    const pack = withSlots(fixturePack, {
+      'plan-expand-c': { agentId: `plan-expand-${other}-p1` },
+    });
+    await expect(runCapture(request(await scratchParent(), { pack }), deps())).rejects.toThrow(
+      /slot identity/i,
+    );
+  }, 120_000);
+
+  it('refuses a singleton slot with a seat', async () => {
+    const pack = withSlots(fixturePack, { 'implement-a': { seat: 'expand' } });
+    await expect(runCapture(request(await scratchParent(), { pack }), deps())).rejects.toThrow(
+      /slot identity|singleton/i,
+    );
   }, 120_000);
 });

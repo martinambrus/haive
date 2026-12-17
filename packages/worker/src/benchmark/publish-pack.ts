@@ -68,14 +68,15 @@ async function recoverStaleLock(parent: string, name: string, lockRel: string): 
     } catch {
       throw new Error(inspect);
     }
-    const stagingPattern = new RegExp(`^\\.${name.replace(/\./g, '\\.')}\\.staging-[0-9a-f]+$`);
+    const stagingPrefix = `.${name}.staging-`;
     if (
       typeof owner !== 'object' ||
       owner === null ||
       !Number.isSafeInteger(owner.pid) ||
       owner.pid <= 0 ||
       typeof owner.staging !== 'string' ||
-      !stagingPattern.test(owner.staging) ||
+      !owner.staging.startsWith(stagingPrefix) ||
+      !/^[0-9a-f]+$/.test(owner.staging.slice(stagingPrefix.length)) ||
       !isDead(owner.pid)
     )
       throw new Error(inspect);
@@ -100,7 +101,11 @@ async function recoverStaleLock(parent: string, name: string, lockRel: string): 
 export async function publishPack(
   pack: Pack,
   target: { parent: string; name: string },
-  options: { private?: boolean; beforeRename?: () => Promise<void> } = {},
+  options: {
+    private?: boolean;
+    beforeRename?: () => Promise<void>;
+    afterStagingCreated?: () => Promise<void>;
+  } = {},
 ): Promise<'published' | 'unchanged'> {
   const { parent, name } = target;
   if (!SAFE_NAME.test(name)) throw new Error('Invalid output name');
@@ -119,6 +124,7 @@ export async function publishPack(
   const lockIdentity = await fileIdentity(lock);
   let stagingHeld: FileHandle | undefined;
   let stagingIdentity: Awaited<ReturnType<typeof fileIdentity>> | undefined;
+  let stagingMade = false;
   let renamed = false;
   try {
     await lock.writeFile(JSON.stringify({ pid: process.pid, staging }));
@@ -129,7 +135,9 @@ export async function publishPack(
     }
     const dirMode = options.private ? 0o700 : 0o755;
     const fileMode = options.private ? 0o600 : 0o644;
+    stagingMade = true;
     await ensureDirNoFollow(parent, staging, { mode: 0o700 });
+    await options.afterStagingCreated?.();
     stagingHeld = await openDirNoFollow(parent, staging);
     stagingIdentity = await fileIdentity(stagingHeld);
     await ensureDirNoFollow(parent, `${staging}/objects/sha256`, { mode: dirMode });
@@ -163,7 +171,10 @@ export async function publishPack(
     } finally {
       await stagingHeld?.close();
       try {
-        await removeFileIfIdentityNoFollow(parent, lockRel, lockIdentity);
+        // A staging directory whose identity was never verified is not removed here; the lock
+        // names it, so it stays for the next run's dead-owner recovery to clear with it.
+        if (renamed || !stagingMade || stagingIdentity)
+          await removeFileIfIdentityNoFollow(parent, lockRel, lockIdentity);
       } finally {
         await lock.close();
       }

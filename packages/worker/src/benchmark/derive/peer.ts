@@ -149,11 +149,10 @@ export const derivePeer: UnitDerivation = async (input) => {
     throw new Error('Peer derivation leaked the host path outside its binding');
   const files = detect.implementationFiles as { files: string[]; scanError?: string };
   if (files.scanError) throw new Error('Peer change scan failed');
-  assertBenchmarkUnit(
-    { stepId: PEER_STEP, shape: 'mining', agentId: 'peer-reviewer', seat: 'peer-reviewer' },
-    detect,
-  );
+  const identity = { shape: 'mining', agentId: 'peer-reviewer', seat: 'peer-reviewer' } as const;
+  assertBenchmarkUnit({ stepId: PEER_STEP, ...identity }, detect);
   return {
+    identity,
     detect,
     form: {},
     upstream,

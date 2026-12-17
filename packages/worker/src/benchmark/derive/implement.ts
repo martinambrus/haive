@@ -81,12 +81,11 @@ export const deriveImplement: UnitDerivation = async (input) => {
   );
   reader.assertComplete(names);
   const detect = jsonDetect(detected);
-  assertBenchmarkUnit(
-    { stepId: IMPLEMENTATION_UNIT_STEP_ID, shape: 'llm', agentId: null, seat: null },
-    detect,
-  );
+  const identity = { shape: 'llm', agentId: null, seat: null } as const;
+  assertBenchmarkUnit({ stepId: IMPLEMENTATION_UNIT_STEP_ID, ...identity }, detect);
   const { title, description, metadata } = seeds.task;
   return {
+    identity,
     detect,
     form: { ...authored.form },
     upstream: {

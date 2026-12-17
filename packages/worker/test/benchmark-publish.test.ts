@@ -194,6 +194,48 @@ describe('publishPack', () => {
     });
   });
 
+  describe('setup failure before the staging identity is known', () => {
+    it('keeps the lock that names the staging directory, and a later run recovers both', async () => {
+      await expect(
+        publishPack(
+          freshPack(),
+          { parent, name: 'out' },
+          {
+            afterStagingCreated: async () => {
+              throw new Error('setup failed');
+            },
+          },
+        ),
+      ).rejects.toThrow('setup failed');
+      const lock = path.join(parent, '.out.capture-lock');
+      const staging = readdirSync(parent).filter((n) => n.includes('.staging-'));
+      expect(staging).toHaveLength(1);
+      const owner = JSON.parse(readFileSync(lock, 'utf8'));
+      expect(owner.staging).toBe(staging[0]);
+      // The failed process is gone: the lock now names a dead owner.
+      writeFileSync(lock, JSON.stringify({ ...owner, pid: deadPid() }));
+      expect(await publishPack(freshPack(), { parent, name: 'out' })).toBe('published');
+      expect(leftovers()).toEqual([]);
+    });
+  });
+
+  it('matches a staging name literally, with no pattern built from the pack name', async () => {
+    const name = 'a.b';
+    const staging = '.aXb.staging-deadbeef01';
+    mkdirSync(path.join(parent, staging));
+    writeFileSync(
+      path.join(parent, `.${name}.capture-lock`),
+      JSON.stringify({ pid: deadPid(), staging }),
+    );
+    await expect(publishPack(freshPack(), { parent, name })).rejects.toThrow('.capture-lock');
+    expect(existsSync(path.join(parent, staging))).toBe(true);
+    const source = readFileSync(
+      path.join(import.meta.dirname, '../src/benchmark/publish-pack.ts'),
+      'utf8',
+    );
+    expect(source).not.toMatch(/new RegExp\(/);
+  });
+
   it('lets exactly one of two concurrent publications through', async () => {
     const pack = freshPack();
     let reached!: () => void;

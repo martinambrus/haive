@@ -87,17 +87,15 @@ export const derivePlan: UnitDerivation = async (input) => {
     ),
   ) as Record<string, unknown>;
   const targetId = authored.logicalIds[target.logicalId]!;
-  assertBenchmarkUnit(
-    {
-      stepId: '01-plan-build',
-      shape: 'mining',
-      agentId: `plan-expand-${targetId}-p1`,
-      seat: 'expand',
-    },
-    detect,
-  );
+  const identity = {
+    shape: 'mining',
+    agentId: `plan-expand-${targetId}-p1`,
+    seat: 'expand',
+  } as const;
+  assertBenchmarkUnit({ stepId: '01-plan-build', ...identity }, detect);
   const nodes = json(skeleton) as FrozenReadSet['plan']['nodes'];
   return {
+    identity,
     detect,
     form: { ...authored.units[input.unitId].form },
     upstream: json({

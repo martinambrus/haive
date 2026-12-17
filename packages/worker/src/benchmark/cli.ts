@@ -80,7 +80,7 @@ export async function main(argv: readonly string[], deps: CliDeps): Promise<numb
   const err = deps.stderr ?? ((line) => void process.stderr.write(`${line}\n`));
   try {
     const { values, check, private: isPrivate } = parseArgs(argv);
-    const base = path.resolve(deps.env?.INIT_CWD ?? deps.cwd ?? process.cwd());
+    const base = path.resolve((deps.env ?? process.env).INIT_CWD ?? deps.cwd ?? process.cwd());
     const resolve = (flag: string) => path.resolve(base, values.get(flag)!);
     const packPath = resolve('pack');
     const outPath = check ? null : resolve('out');
@@ -128,6 +128,7 @@ export async function main(argv: readonly string[], deps: CliDeps): Promise<numb
         result: published,
         packId: result.pack.manifest.packId,
         manifestSha256: sha256(canonicalJson(result.pack.manifest)),
+        initializedSlots: result.initializedSlots,
         units: result.units.map((u) => ({
           unitId: u.unitId,
           finalPromptSha256: u.finalPromptSha256,

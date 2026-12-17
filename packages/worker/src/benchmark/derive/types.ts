@@ -15,6 +15,8 @@ export interface DerivationInput {
 }
 
 export interface DerivedUnit {
+  /** The dispatch identity this derivation asserted for its unit. */
+  identity: { shape: 'llm' | 'mining'; agentId: string | null; seat: string | null };
   detect: Record<string, unknown>;
   form: Record<string, unknown>;
   upstream: Record<string, unknown>;
