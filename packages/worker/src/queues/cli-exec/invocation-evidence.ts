@@ -199,6 +199,26 @@ export async function superviseInvocation(
   );
   const opening = new Set<Promise<unknown>>();
   const steeringTeardowns: (() => Promise<void>)[] = [];
+  const recordSteeringTeardownFailure = () => {
+    if (!evidence.cleanupFailures.includes('steering-teardown'))
+      evidence.cleanupFailures.push('steering-teardown');
+  };
+  const guardedSoftTimeout =
+    (
+      schedule: InvocationSteering['scheduleSoftTimeout'],
+    ): InvocationSteering['scheduleSoftTimeout'] =>
+    async (invocationId, timeoutMs) => {
+      check();
+      const pending = schedule(invocationId, timeoutMs);
+      // A timer handed over after the run stopped has no owner left to clear it.
+      pending.then(
+        (timer) => {
+          if (timer && abort.signal.aborted) clearTimeout(timer);
+        },
+        () => undefined,
+      );
+      return wait(pending);
+    };
   const guardedOpen =
     (open: InvocationSteering['open']): InvocationSteering['open'] =>
     async (options) => {
@@ -214,13 +234,14 @@ export async function superviseInvocation(
           const close = () => (closed ??= Promise.resolve().then(() => original.teardown()));
           steeringTeardowns.push(close);
           // A late dependency cannot reopen a cancelled run. Its outcome is already unknown.
-          if (abort.signal.aborted) void close().catch(() => undefined);
+          if (abort.signal.aborted) void close().catch(() => recordSteeringTeardownFailure());
           return {
             ...opened,
             steer: {
               ...original,
               teardown: () => {
-                void close();
+                // Handled where it is first launched: the cleanup loop awaits the same promise later.
+                void close().catch(() => recordSteeringTeardownFailure());
               },
             },
           };
@@ -261,12 +282,16 @@ export async function superviseInvocation(
         input: {
           ...input.runtime.input,
           ...(input.runtime.input.open ? { open: guardedOpen(input.runtime.input.open) } : {}),
+          ...(input.runtime.input.scheduleSoftTimeout
+            ? { scheduleSoftTimeout: guardedSoftTimeout(input.runtime.input.scheduleSoftTimeout) }
+            : {}),
         },
         ...(input.runtime.steering
           ? {
               steering: {
                 ...input.runtime.steering,
                 open: guardedOpen(input.runtime.steering.open),
+                scheduleSoftTimeout: guardedSoftTimeout(input.runtime.steering.scheduleSoftTimeout),
               },
             }
           : {}),
@@ -320,7 +345,7 @@ export async function superviseInvocation(
       try {
         await bounded(() => close());
       } catch {
-        evidence.cleanupFailures.push('steering-teardown');
+        recordSteeringTeardownFailure();
       }
     }
     if (input.runtime.input.teardown) {

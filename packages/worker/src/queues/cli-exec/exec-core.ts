@@ -1040,7 +1040,7 @@ export function createSandboxSpawner(
               },
             }
           : {}),
-        interactive: spec.steerable === true,
+        interactive: spec.steerable === true || context?.interactiveInput === true,
         stdinInitial: spec.stdinInitial,
         stdinPrompt: spec.stdinPrompt,
         onStdinWritable: opts.onStdinWritable,

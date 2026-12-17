@@ -364,6 +364,7 @@ async function executeKernel(input: PreparedInvocation): Promise<ExecutionOutcom
           await sinks.chunk('stdout', headerText);
           streamBuf.push(headerText);
         },
+        ...(runtime.input?.onWritable ? { interactiveInput: true } : {}),
       },
     );
   } finally {

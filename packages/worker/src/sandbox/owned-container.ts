@@ -29,6 +29,7 @@ export const OWNED_CLEANUP_TIMEOUT_MS = 15_000;
 export const OWNED_KILL_GRACE_MS = 1000;
 export const OWNED_LOCAL_DEADLINE_MS = 120_000;
 const MAX_TIMER_MS = 2_147_483_647;
+const FENCE_STOPPED = Symbol('fence-stopped');
 
 export interface OwnedContainerLimits {
   createTimeoutMs?: number;
@@ -60,6 +61,7 @@ export async function runOwnedContainer(
   const name = `${dashPrefix({ HAIVE_INSTALL_ID: owner })}${CONTAINER_FAMILY.cli}-${randomUUID()}`;
   let id: string | undefined;
   let createIssued = false;
+  let fenceGone = false;
   const setupLifecycle = (event: ExecutionLifecycleEvent) => {
     if (event.type === 'deadline' || event.type === 'cancel' || event.type === 'overflow')
       opts.onLifecycle?.(event);
@@ -188,12 +190,13 @@ export async function runOwnedContainer(
   let abortCleanup: (() => void) | undefined;
   try {
     const attach = opts.interactive === true || typeof opts.stdinPrompt === 'string';
+    let issued: Promise<DockerRunResult> | undefined;
     const create = () => {
-      if (stopped()) return Promise.resolve(empty());
+      if (fenceGone || stopped()) return Promise.resolve(empty());
       opts.onLifecycle?.({ type: 'creating' });
-      if (stopped()) return Promise.resolve(empty());
+      if (fenceGone || stopped()) return Promise.resolve(empty());
       createIssued = true;
-      return collect(
+      return (issued = collect(
         'docker',
         ['create', ...(attach ? ['-i'] : []), '--name', name, ...flags, opts.image, ...opts.cmd],
         {
@@ -208,9 +211,38 @@ export async function runOwnedContainer(
             (opts.privateEnvNames ?? []).map((key) => [key, opts.env?.[key] ?? '']),
           ),
         },
-      );
+      ));
     };
-    const created = opts.guardCreate ? await opts.guardCreate(create) : await create();
+    // A fence that never grants must not outlive the deadline or a cancel. A late grant runs
+    // `create`, which refuses once stopped, so it creates nothing. A grant that issued
+    // `docker create` before the stop is settled (bounded by its own timeout), so cleanup sees
+    // the container it made.
+    let stopWaiting: (() => void) | undefined;
+    let fenceTimer: ReturnType<typeof setTimeout> | undefined;
+    const fenceStopped = new Promise<typeof FENCE_STOPPED>((resolve) => {
+      stopWaiting = () => {
+        fenceGone = true;
+        resolve(FENCE_STOPPED);
+      };
+      opts.signal?.addEventListener('abort', stopWaiting, { once: true });
+      fenceTimer = setTimeout(stopWaiting, Math.max(0, deadline.atMs - deadline.now()));
+      if (opts.signal?.aborted) stopWaiting();
+    });
+    let created: DockerRunResult | null | typeof FENCE_STOPPED;
+    try {
+      if (opts.guardCreate) {
+        const fence = opts.guardCreate(create);
+        fence.catch(() => undefined);
+        created = await Promise.race([fence, fenceStopped]);
+      } else created = await create();
+    } finally {
+      clearTimeout(fenceTimer);
+      if (stopWaiting) opts.signal?.removeEventListener('abort', stopWaiting);
+    }
+    if (created === FENCE_STOPPED) {
+      if (!issued) return (result = { ...empty(), timedOut: !opts.signal?.aborted });
+      created = await issued;
+    }
     if (!created) return result;
     result = created;
     const returnedId = created.stdout.trim();

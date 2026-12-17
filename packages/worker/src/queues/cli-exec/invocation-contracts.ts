@@ -154,6 +154,8 @@ export interface PreparedInvocationSpawner {
     context: {
       image: string | null;
       onPreparedSpec(spec: CliCommandSpec): Promise<void>;
+      /** An independent input owner (`runtime.input.onWritable`) needs stdin even when the spec is not steerable. */
+      interactiveInput?: boolean;
     },
   ): Promise<CliExecutionResult>;
   /** A sandbox spawner declares its publisher so the kernel can refuse two raw sinks. */
