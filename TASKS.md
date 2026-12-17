@@ -1240,7 +1240,7 @@ status: open · kind: fnf · found: T829 PR1 review (2026-12-15) · priority: P4
 
 ### T832 · A local worker test run rewrites a committed snapshot file
 
-status: open · kind: fnf · found: T829 PR1 build, reproduced 2026-12-15 · priority: P4
+status: done 2026-12-18 (#1498 `fe0280569`: the gate-2 and kernel-parity snapshots committed in vitest's own shape, values byte-identical; the other 8 committed snapshots already matched) · kind: fnf · found: T829 PR1 build, reproduced 2026-12-15 · priority: P4
 
 `packages/worker/src/step-engine/steps/workflow/__snapshots__/09-gate-2-verify-approval.test.ts.snap` is committed in a prettier-wrapped shape (each export's template string on its own indented line); a plain passing run of the gate-2 test file (238 tests, no update flag) rewrites it to vitest's own shape (+70/-140, same values), leaving a dirty tree after every local run. PRE-EXISTING. Fix: commit vitest's own output once and check every other committed snapshot for the wrapped shape; snapshot files are outside the prettier globs already.
 
@@ -1513,13 +1513,15 @@ status: open · kind: fnf · found: VL-P2 codex-1 and review 1 2026-12-13 · pri
 
 ### T815 · Flaky tests: egress guard timing reads the wall clock (+2)
 
-status: open · kind: test · found: CTC-1 fix-2 full shared suite 2026-12-13 · priority: P4
+status: open for items 2 and 3 (item 1 done 2026-12-18, #1498 `fe0280569`: all 20 measurement sites read `performance.now()`; red check with a stepping-back `Date.now()` failed 2 of 483 before, 0 after) · kind: test · found: CTC-1 fix-2 full shared suite 2026-12-13 · priority: P4
 
 `packages/shared/test/egress-guard.test.ts:1310` ("is cancelled once when the deadline falls, and the call fails as request-timeout") measured `elapsed = Date.now() - startedAt` as -265 ms and failed `toBeGreaterThanOrEqual(250)`: the wall clock stepped back (a WSL clock correction). It passed on origin/main and on an isolated rerun. The file has 10 `Date.now() - ` measurements. Fix: measure elapsed with `performance.now()` (monotonic) across the file.
 
 2. `packages/worker/test/cancel-sandbox-fence.test.ts:443` (gated, `CANCEL_FENCE_TEST_URL`): failed once in CTC-1 fix-3's green run (202/1/0) with the two fix-test records in reverse order (`records[0]` held the later pass's patch); the rerun passed 203/0/0. `loadFixTestRecords` (`_fix-test-store.ts`) orders by a value two quick inserts can tie on. PRE-EXISTING, unverified cause. Fix direction: order by a strict sequence (or the insert order the store already records) and assert on that, not on wall-clock ties.
 
 3. Worker real-git tests timed out on CI once (PR #1459, run 49726495673, "Unit tests (worker 2/2)"): `00a-sync-base.test.ts` "a task found working there on the round after a rewritten file halts it and puts the first round back (resolving)" and `12-worktree-cleanup.test.ts` "a claim lost during fetch leaves shared refs and FETCH_HEAD untouched" each hit the 20 s per-test timeout, and the next test in that file, "(d) origin not advanced → pushes directly, no base-sync round", then failed `expected [ 1, +0 ] to deeply equal [ +0 ]`, which suggests state left behind by the timed-out test. The PR touched neither file (prompt text only); both files passed 232/232 locally at the same head and the failed-job rerun passed. Fix direction: make a timed-out real-git test clean up its repository and claims (or give these tests their own fixture per test) so one slow git call cannot fail its neighbour; then size their timeout from measured runner latency.
+
+Item 2 note (2026-12-18): `task_events` has no sequence column, so a strict order needs a migration or a payload field (for example the pass number); not a light fix.
 
 ### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+10)
 
