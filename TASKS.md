@@ -1416,12 +1416,6 @@ From the ECC P2.1a reviews (task budget storage, accounting and API; merged as #
 13. (P2.1c review 3, low UX) On the new-task form, with the user's defaults unavailable, the rule that an override needs both dimensions explicitly set or cleared counts a field as explicit only after an `onChange` on it (`packages/web/src/app/(app)/tasks/new/page.tsx` ~:842-858, :1291), so a field the user looked at and left empty still blocks the override. REGRESSION of P2.1c, low. Fix: a per-field "no limit" choice, or treat a focused-and-left-empty field as cleared.
 14. (P2.1c review 3, low a11y) The budget token and USD inputs carry no `aria-invalid` or `aria-describedby`; the validation error shows only in the form-level `FormError` (`role=alert`), far from the budget card on the new-task form (`packages/web/src/components/task-budget.tsx` ~:42-67, :235). REGRESSION of P2.1c, low. Fix: a field-level error id tied to each input.
 
-### T852 · Unstarted step-summary invocations are never re-dispatched when their job is gone
-
-status: in review, PR #1483 (2026-12-17; two xhigh reviews SHIP) · kind: fix · found: Greptile on PR #1462 + ECC P2.1b build (2026-12-16) · priority: P3
-
-A step-summary invocation (`task_step_id` null) whose BullMQ job exhausts its attempts before it starts is never re-dispatched: the stalled sweep recovers only step-linked orphans (`packages/worker/src/queues/stalled-redrive.ts` ~:183), and boot repair ends the row as a failed summary, so the "What the agent did" text is lost. Triggers: ordinary summary-job failures (PRE-EXISTING), and since #1462 a budget defer whose `moveToDelayed` fails on both attempts (Redis or job-lock failure). Unended rows also keep scratch (`scratch-workspace.ts` ~:163) until boot repair. Fix direction: a database-driven sweep that re-enqueues unstarted, unended, unsuperseded summary invocations with no live job (idempotent job id), or restores held summaries when a budget hold ends.
-
 ### T858 · FNF[T852] · Step-summary recovery leftovers (+7)
 
 status: open · kind: fix · found: T852 review (2026-12-17) · priority: P4
@@ -3971,6 +3965,12 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+### T852 · Unstarted step-summary invocations are never re-dispatched when their job is gone
+
+status: done 2026-12-17 (#1483 `cfb05d5f8`, deployed) · kind: fix · found: Greptile on PR #1462 + ECC P2.1b build (2026-12-16) · priority: P3
+
+A step-summary invocation (`task_step_id` null) whose BullMQ job exhausts its attempts before it starts is never re-dispatched: the stalled sweep recovers only step-linked orphans (`packages/worker/src/queues/stalled-redrive.ts` ~:183), and boot repair ends the row as a failed summary, so the "What the agent did" text is lost. Triggers: ordinary summary-job failures (PRE-EXISTING), and since #1462 a budget defer whose `moveToDelayed` fails on both attempts (Redis or job-lock failure). Unended rows also keep scratch (`scratch-workspace.ts` ~:163) until boot repair. Fix direction: a database-driven sweep that re-enqueues unstarted, unended, unsuperseded summary invocations with no live job (idempotent job id), or restores held summaries when a budget hold ends.
 
 T857 — Dependabot alert 179 (semver ReDoS via jsonwebtoken, not reachable: literal ranges only): root override floor `"semver@^7": "^7.8.6"`, lockfile resolves only 7.8.6 — PR #1480 (`7c51d9833`), 2026-12-17
 
