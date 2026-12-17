@@ -1,3 +1,4 @@
+import type { ObservedModel } from './invocation-evidence.js';
 /* ------------------------------------------------------------------ */
 /* NDJSON stream-json parser for Claude Code / Zai / Amp               */
 /* ------------------------------------------------------------------ */
@@ -112,6 +113,7 @@ export function createStreamJsonCollector(
   failureTextLimit = FAILURE_TEXT_LIMIT,
   options: {
     provider?: 'amp';
+    onModel?: (model: ObservedModel) => void;
     /** Amp needs EOF before result; a completed top-level assistant ends its turn. */
     onTurnEnd?: () => void;
   } = {},
@@ -230,6 +232,16 @@ export function createStreamJsonCollector(
     const type = event.type as string;
     if (type === 'system' && event.subtype === 'init') initialized = true;
     const subtype = event.subtype as string | undefined;
+    if (options.onModel) {
+      const observe = (channel: ObservedModel['channel'], value: unknown) => {
+        if (typeof value === 'string' && value.trim() && !isPlaceholderModel(value))
+          options.onModel?.({ channel, model: value.trim(), source: 'stream-json' });
+      };
+      if (type === 'system' && subtype === 'init') observe('requested', event.model);
+      if (type === 'assistant') observe('served', record(event.message)?.model);
+      if (type === 'result')
+        for (const key of Object.keys(record(event.modelUsage) ?? {})) observe('billed', key);
+    }
 
     // Retry state. Consecutive api_retry lines (measured: attempts 1..10 arrive back to back
     // with nothing between them) keep the flag raised and only update the attempt; anything

@@ -156,3 +156,11 @@ Production `executeCliSpec` defaults to `allow`, retaining the same exec retry, 
 floor and steering-unavailable frames. `forbid` returns the app-server failure and its
 partial evidence without launching exec. Every attempted transport still passes the supplied
 final-policy validator. This option does not change ordinary production dispatch policy.
+
+With opt-in kernel supervision, stdin completion does not need a Redis steering subscriber.
+`runtime.input` receives writable/result/stop/awaited-teardown events; optional
+`runtime.steering` owns the external subscribe/forward seam. The app-server records `turnSent`
+after its JSON-RPC write and `turnAccepted` only after a structural turn-id response. Cancellation
+interrupts an active turn and ends input. Both fields survive a rejected or missing acknowledgement;
+neither error wording nor a configured model is send evidence. Ordinary production forwarding,
+close grace, soft-timeout publication and fallback policy are unchanged.

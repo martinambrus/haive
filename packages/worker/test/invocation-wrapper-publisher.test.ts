@@ -12,6 +12,7 @@ it('exposes the production spawner publication flag to the kernel double-publica
   boundary.kernel.mockImplementation(async (input: PreparedInvocation) => {
     expect(input.sinks.raw).toBeTypeOf('function');
     expect(input.runtime.spawner.publishesRawOutput).toBe(false);
+    expect(input.runtime.spawner.capturesRawBytes).toBe(true);
     return { exitCode: 0, rawOutput: '', parsedOutput: null, errorMessage: null };
   });
   await executeCliSpec(

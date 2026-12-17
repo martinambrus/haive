@@ -73,6 +73,13 @@ export function parseAntigravityModelLabel(log: string | null | undefined): stri
   return label ? label : null;
 }
 
+/** Every label observed in the retained diagnostic, in wire order. */
+export function parseAntigravityModelLabels(log: string): string[] {
+  return [...log.matchAll(new RegExp(AGY_MODEL_LABEL_RE.source, 'gi'))]
+    .map((match) => match[1]?.trim() ?? '')
+    .filter(Boolean);
+}
+
 /** The model this invocation ASKED for, read off the command actually executed.
  *
  *  Taken from the spec rather than the provider row because the spec is what ran:

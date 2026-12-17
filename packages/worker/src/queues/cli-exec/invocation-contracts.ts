@@ -1,4 +1,10 @@
 import type {
+  ExecutionSupervision,
+  MonotonicDeadline,
+  OwnedCleanupEvidence,
+} from '../../cli-executor/execution-control.js';
+import type { InvocationEvidence, ObservedModel } from './invocation-evidence.js';
+import type {
   CleanTranscript,
   CliTokenUsage,
   InvocationCompaction,
@@ -23,6 +29,8 @@ export interface CliExecDeps {
 }
 
 export interface ExecutionOutcome {
+  /** Opt-in, complete bounded supervisor evidence; never a persisted display transcript. */
+  evidence?: InvocationEvidence;
   exitCode: number | null;
   rawOutput: string | null;
   parsedOutput: unknown;
@@ -109,19 +117,34 @@ export interface PreparedInvocationRuntime {
   config: { promptCaching1h(): Promise<boolean> };
   /** Owns the final spawn policy, image, mount/mask/MCP materialization and ownership fence. */
   spawner: PreparedInvocationSpawner;
-  /** The existing input/steering lifecycle stays coupled in B1. */
+  /** Input lifecycle works without any external steering subscriber. */
   input: {
-    open(options: {
-      spec: CliCommandSpec;
-      appServer: CodexAppServerSession | null;
-      clean: CleanTranscriptBuffer;
-      raw: StreamLogBuffer;
-    }): Promise<{ steer: SteerForwarder | null; onSteerBoundary?: () => void }>;
-    scheduleSoftTimeout(
-      invocationId: string,
-      timeoutMs: number | undefined,
-    ): Promise<ReturnType<typeof setTimeout> | null>;
+    onWritable?(writable: NodeJS.WritableStream): void;
+    onResult?(): void;
+    stop?(): void;
+    teardown?(signal?: AbortSignal): void | Promise<void>;
+    /** B1 compatibility only. New callers use the separate steering seam. */
+    open?: InvocationSteering['open'];
+    scheduleSoftTimeout?: InvocationSteering['scheduleSoftTimeout'];
   };
+  steering?: InvocationSteering;
+  /** Awaited after input teardown; errors become cleanup evidence, never model errors. */
+  cleanup?(signal?: AbortSignal): Promise<OwnedCleanupEvidence>;
+}
+
+export interface InvocationSteering {
+  open(options: {
+    spec: CliCommandSpec;
+    /** Supervised callers must stop acquisition when this signal aborts. */
+    signal?: AbortSignal;
+    appServer: CodexAppServerSession | null;
+    clean: CleanTranscriptBuffer;
+    raw: StreamLogBuffer;
+  }): Promise<{ steer: SteerForwarder | null; onSteerBoundary?: () => void }>;
+  scheduleSoftTimeout(
+    invocationId: string,
+    timeoutMs: number | undefined,
+  ): Promise<ReturnType<typeof setTimeout> | null>;
 }
 
 export interface PreparedInvocationSpawner {
@@ -135,6 +158,8 @@ export interface PreparedInvocationSpawner {
   ): Promise<CliExecutionResult>;
   /** A sandbox spawner declares its publisher so the kernel can refuse two raw sinks. */
   readonly publishesRawOutput?: boolean;
+  /** Required for complete evidence: decoded strings cannot reconstruct original bytes. */
+  readonly capturesRawBytes?: boolean;
 }
 
 export interface InvocationSinks {
@@ -149,12 +174,24 @@ export interface InvocationSinks {
   steerConsumed?(steerId: string): void;
   steerable?(value: boolean): Promise<void>;
   steeringUnavailable?(): Promise<void>;
+  /** Structured identity channel, supplied only by the evidence supervisor. */
+  model?(model: ObservedModel): void;
+  turnSent?(): void;
+  turnAccepted?(): void;
+  /** A kernel-owned phase deadline, distinct from an external cancellation. */
+  phaseDeadline?(): void;
 }
 
 export interface PreparedInvocation {
   spec: CliCommandSpec;
   runtime: PreparedInvocationRuntime;
-  limits: { timeoutMs?: number; softTimeout?: boolean };
+  limits: {
+    timeoutMs?: number;
+    softTimeout?: boolean;
+    deadline?: MonotonicDeadline;
+    streamLog?: { headChars?: number; tailChars?: number };
+  };
+  supervision?: ExecutionSupervision;
   invocationId?: string | null;
   signal?: AbortSignal;
   sinks: InvocationSinks;

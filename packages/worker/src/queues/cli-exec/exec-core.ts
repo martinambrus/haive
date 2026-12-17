@@ -700,27 +700,24 @@ export async function executeCliSpec(
       config: {
         promptCaching1h: () => configService.getBoolean(CONFIG_KEYS.PROMPT_CACHING_1H, false),
       },
-      spawner: Object.assign(
-        ((prepared, opts, context) =>
-          createSandboxSpawner(
-            wrapperContent,
-            context.image,
-            repoMount,
-            sandboxWorkdir,
-            networkPolicy,
-            egressDomains,
-            extraFiles,
-            authMounts,
-            taskId,
-            invocationId,
-            [],
-            appReach,
-            context.onPreparedSpec,
-            false,
-          )(prepared, opts)) satisfies PreparedInvocationSpawner,
-        { publishesRawOutput: false },
+      spawner: createSandboxSpawner(
+        wrapperContent,
+        sandboxImage,
+        repoMount,
+        sandboxWorkdir,
+        networkPolicy,
+        egressDomains,
+        extraFiles,
+        authMounts,
+        taskId,
+        invocationId,
+        [],
+        appReach,
+        undefined,
+        false,
       ),
-      input: {
+      input: {},
+      steering: {
         open: async ({ spec: mergedSpec, appServer, clean: cleanBuf, raw: streamBuf }) => {
           let steer: SteerForwarder | null = null;
           let onSteerBoundary: (() => void) | undefined;
@@ -865,16 +862,17 @@ export function createSandboxSpawner(
   onPreparedSpec?: (spec: CliCommandSpec) => Promise<void>,
   /** The shared kernel supplies the raw-output sink; standalone callers keep the publisher. */
   publishOutput = true,
-): CliSpawner & { readonly publishesRawOutput: boolean } {
-  const spawner: CliSpawner = async (
-    spec,
+): CliSpawner & PreparedInvocationSpawner & { readonly publishesRawOutput: boolean } {
+  const spawner = async (
+    spec: CliCommandSpec,
     opts: SpawnOptions = {},
+    context?: Parameters<PreparedInvocationSpawner>[2],
   ): Promise<CliExecutionResult> => {
     // The actual image can have changed while queued. Recheck at the last spawn seam,
     // then use its immutable ID for this launch, never the mutable tag just inspected.
     const checked = await recheckInvocationToolchain(
       spec,
-      sandboxImage,
+      context ? context.image : sandboxImage,
       invocationId,
       undefined,
       wrapperContent,
@@ -968,7 +966,7 @@ export function createSandboxSpawner(
     if (policy.image) runnerOptions.image = policy.image;
     const finalArgs = policy.args;
     // Header observers receive the queued environment, never ephemeral repository endpoint values.
-    await onPreparedSpec?.({ ...spec, args: finalArgs });
+    await (context?.onPreparedSpec ?? onPreparedSpec)?.({ ...spec, args: finalArgs });
     const forward = appReach?.loopbackForward
       ? loopbackForwardSetup(appReach.loopbackForward)
       : null;
@@ -1017,6 +1015,10 @@ export function createSandboxSpawner(
           return all.length > 0 ? all : undefined;
         })(),
         timeoutMs: opts.timeoutMs,
+        ...(opts.onOutputBytes ? { onOutputBytes: opts.onOutputBytes } : {}),
+        ...(opts.onLifecycle ? { onLifecycle: opts.onLifecycle } : {}),
+        ...(opts.deadline ? { deadline: opts.deadline } : {}),
+        ...(opts.supervision ? { supervision: opts.supervision } : {}),
         onStdoutChunk: publishOutput
           ? wrapStreamCallback(invocationId, 'stdout', firstSpeech(opts.onStdoutChunk))
           : firstSpeech(opts.onStdoutChunk),
@@ -1076,7 +1078,9 @@ export function createSandboxSpawner(
               ? `${CLI_PREEMPTED_HEADLINE}. The step re-runs automatically; nothing is lost but this round's work.`
               : undefined),
       capturedLog: result.capturedLog,
+      ...(result.cleanup ? { cleanup: result.cleanup } : {}),
+      ...(result.clientClosed !== undefined ? { clientClosed: result.clientClosed } : {}),
     };
   };
-  return Object.assign(spawner, { publishesRawOutput: publishOutput });
+  return Object.assign(spawner, { publishesRawOutput: publishOutput, capturesRawBytes: true });
 }

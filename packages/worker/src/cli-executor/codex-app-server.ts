@@ -1,3 +1,4 @@
+import type { ObservedModel } from '../queues/cli-exec/invocation-evidence.js';
 import { APP_VERSION, type CliTokenUsage, type InvocationToolUsage } from '@haive/shared';
 import { tokenUsageFromCodexUsage } from './usage-extract.js';
 import { createCodexRequestUsageCollector } from './codex-request-usage.js';
@@ -123,6 +124,7 @@ function describeError(error: unknown): string {
 export function createJsonRpcLineClient(handlers: {
   onNotification: (method: string, params: Record<string, unknown>) => void;
   onServerRequest: (id: string | number, method: string) => void;
+  onRequestWritten?: (method: string) => void;
 }): JsonRpcLineClient {
   let writable: NodeJS.WritableStream | null = null;
   let buffer = '';
@@ -195,7 +197,7 @@ export function createJsonRpcLineClient(handlers: {
       if (!write({ id, method, params })) {
         pending.delete(id);
         settle({ ok: false, detail: 'the app-server stdin is not writable' });
-      }
+      } else handlers.onRequestWritten?.(method);
     },
     notify(method, params): void {
       write({ method, params });
@@ -289,6 +291,9 @@ export function readTurnId(result: unknown): string | null {
 }
 
 export interface CodexAppServerSessionOptions {
+  onTurnSent?(): void;
+  onTurnAccepted?(): void;
+  onModel?(model: ObservedModel): void;
   prompt: string;
   model: string | null;
   effort: string | null;
@@ -307,6 +312,8 @@ export interface CodexAppServerSessionOptions {
 }
 
 export interface CodexAppServerSession {
+  endInput(): void;
+  stop(): void;
   attach(writable: NodeJS.WritableStream): void;
   onChunk(chunk: string): void;
   steer(steer: { id: string; text: string }): void;
@@ -369,6 +376,9 @@ export function createCodexAppServerSession(
   const seenUserMessages = new Set<string>();
 
   const client = createJsonRpcLineClient({
+    onRequestWritten: (method) => {
+      if (method === 'turn/start') opts.onTurnSent?.();
+    },
     onNotification: (method, params) => onNotification(method, params),
     onServerRequest: (id, method) => {
       client.respondError(id, `Haive runs codex non-interactively and does not answer ${method}`);
@@ -480,6 +490,7 @@ export function createCodexAppServerSession(
         if (!forOurTurn) return;
         if (typeof params.toModel === 'string' && params.toModel.trim()) {
           servedModel = params.toModel.trim();
+          opts.onModel?.({ channel: 'served', model: servedModel, source: 'codex-app-server' });
         }
         return;
       }
@@ -528,6 +539,12 @@ export function createCodexAppServerSession(
           }
           threadId = started.threadId;
           requestedModel = started.model;
+          if (requestedModel)
+            opts.onModel?.({
+              channel: 'requested',
+              model: requestedModel,
+              source: 'codex-app-server',
+            });
           binaryVersion = started.cliVersion;
           client.request(
             'turn/start',
@@ -548,6 +565,7 @@ export function createCodexAppServerSession(
                 );
               }
               turnId = id;
+              opts.onTurnAccepted?.();
               for (const steer of queued.splice(0)) sendSteer(steer);
             },
           );
@@ -557,6 +575,11 @@ export function createCodexAppServerSession(
   };
 
   return {
+    endInput: () => client.end(),
+    stop: () => {
+      interrupt();
+      client.end();
+    },
     attach(writable: NodeJS.WritableStream): void {
       if (client.isAttached()) return;
       client.attach(writable);
