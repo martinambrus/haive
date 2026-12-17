@@ -350,6 +350,54 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
       chargedUsd: '0',
     });
   });
+  it.each(['succeeded', 'failed', 'timed_out', 'cancelled', 'unknown'] as const)(
+    'refuses known-zero usage for a possibly-sent %s contestant in SQL',
+    async (outcome) => {
+      const e = await create();
+      const run = await store.reserveRun(e.id, 'contestant-1');
+      await store.markRunDispatched(run.id);
+      const result = { ...contestantResult, outcome, admissionUsage: { tokens: 0, usd: 0 } };
+      await expect(pg`UPDATE benchmark_runs SET outcome = ${outcome},
+        result = ${pg.json(result)}, ended_at = ${result.endedAt} WHERE id = ${run.id}`).rejects.toMatchObject(
+        { code: '23514', constraint_name: 'benchmark_run_sent_usage_check' },
+      );
+      await expect(store.finalizeRun(run.id, result)).rejects.toMatchObject({ code: '23514' });
+      expect((await store.getRun(run.id))!.outcome).toBeNull();
+      expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({
+        chargedTokens: '100',
+        chargedUsd: '1',
+      });
+    },
+  );
+  it('settles a zero contestant only on the never-dispatched cancellation path', async () => {
+    const e = await create();
+    const run = await store.reserveRun(e.id, 'contestant-1');
+    const result = { ...contestantResult, admissionUsage: { tokens: 0, usd: 0 } };
+    await expect(store.finalizeRun(run.id, result)).rejects.toMatchObject({
+      code: '23514',
+      constraint_name: 'benchmark_run_sent_usage_check',
+    });
+    await store.finalizeRun(run.id, { ...result, outcome: 'cancelled' });
+    expect((await store.getRun(run.id))!.dispatchedAt).toBeNull();
+    expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({
+      chargedTokens: '0',
+      chargedUsd: '0',
+    });
+  });
+  it.each(['succeeded', 'failed', 'timed_out', 'cancelled', 'unknown'] as const)(
+    'keeps legacy S1 %s results without admissionUsage compatible',
+    async (outcome) => {
+      const { admission: _admission, ...legacy } = policy();
+      const e = await create(legacy as ReturnType<typeof policy>);
+      const run = await store.reserveRun(e.id, 'contestant-1');
+      await store.markRunDispatched(run.id);
+      expect(await store.finalizeRun(run.id, { ...contestantResult, outcome })).toMatchObject({
+        outcome,
+        result: { outcome },
+      });
+      expect(await judge().getAdmissionLedger(e.id)).toEqual([]);
+    },
+  );
   it.each(['completed', 'failed', 'timed_out', 'cancelled', 'unknown'] as const)(
     'finalizes %s once, accepts identical redelivery and refuses SQL mutation or delete',
     async (outcome) => {

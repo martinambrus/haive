@@ -59,6 +59,17 @@ DO $$ BEGIN
   END IF;
 END $$;
 
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'benchmark_run_sent_usage_check' AND conrelid = 'benchmark_runs'::regclass) THEN
+    -- S1 results have no admissionUsage and pass unchanged. Only a cancellation
+    -- without a dispatch stamp proves that a normalized zero cost is safe.
+    ALTER TABLE benchmark_runs ADD CONSTRAINT benchmark_run_sent_usage_check CHECK (
+      (dispatched_at IS NULL AND outcome = 'cancelled') OR
+      result->'admissionUsage'->'tokens' IS DISTINCT FROM '0'::jsonb OR
+      result->'admissionUsage'->'usd' IS DISTINCT FROM '0'::jsonb);
+  END IF;
+END $$;
+
 CREATE OR REPLACE FUNCTION benchmark_judge_request_valid(r jsonb) RETURNS boolean
 LANGUAGE plpgsql IMMUTABLE AS $$
 DECLARE k text; item jsonb; span jsonb;
