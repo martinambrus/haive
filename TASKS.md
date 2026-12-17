@@ -1639,7 +1639,7 @@ In `martinambrus/haive-module-translator`. The `tr-review` page "Review proposed
 
 ### T802 · FNF[T798] · auth admission window: resets that write no press event
 
-status: open · kind: fix · found: T798 driver and its reviews 2026-11-28 · priority: P3
+status: open [parked: diminishing returns 2026-12-17] · kind: fix · found: T798 driver and its reviews 2026-11-28 · priority: P3
 
 All fail closed: a row keeps counting earlier waves and can fail with `cli_auth_probe_exhausted` one wave early; one more Retry on that row reopens it.
 
@@ -1648,6 +1648,8 @@ All fail closed: a row keeps counting earlier waves and can fail with `cli_auth_
 3. Step 01b's direct counter is not cleared by a CLI switch or Retry with AI (`step-runner.ts` ~:5276; the switch reset ~:2645 sets no `output: null`). Documented. PRE-EXISTING.
 4. Pending rows skip the 30 s pacing because the gate runs only at `waiting_cli`; every attempt is still counted. PRE-EXISTING (info).
 5. Untested: the grok site-2 fence-refusal binding and the second-`adopt()` warn-once pin (`grok-refresh-adoption.test.ts`, `task-auth-volume.ts` ~:859). PRE-EXISTING.
+
+Parked 2026-12-17 (premise check): every item fails closed (a row can fail `cli_auth_probe_exhausted` one wave early, and one more Retry reopens it), items 1-2 reach a capped row only after a press, item 3 is documented, item 4 is info, item 5 is test coverage. Fixing items 1-2 safely means changing six worker reset paths in `task-queue.ts`/`insight-continuation.ts`/`steps.ts`, a recovery and concurrency review for a fail-closed edge. Resume on a user report of an early `cli_auth_probe_exhausted`, or with the next change to those reset paths.
 
 ### T798 · FNF[T543] · leftovers of the task auth volume lifecycle fix
 
@@ -1662,7 +1664,7 @@ status: done 2026-11-28 items 2-5, #1418 (3665e8110, worker and api hot reload, 
 
 ### T799 · FNF[T665] · token usage gaps left after the killed-run output fix (+3)
 
-status: open · kind: fix · found: T665 driver and its xhigh review 2026-11-28 · priority: P3
+status: open [parked: diminishing returns 2026-12-17] · kind: fix · found: T665 driver and its xhigh review 2026-11-28 · priority: P3
 
 1. A steered run (several `result` events) killed during a later turn keeps only the earlier turns' result usage for every bucket, because `resultUsage ?? assistantUsage` applies and the unknown-output gate is off once a result arrived (`packages/worker/src/queues/cli-exec/stream.ts` ~:868-877). PRE-EXISTING; read from code, no real killed steered run measured.
 2. `normalizeClaudeUsage` and `tokenUsageFromCodexUsage` (`packages/worker/src/cli-executor/usage-extract.ts` ~:56, ~:75) turn a usage object with no `output_tokens` into 0. PRE-EXISTING; no fixture or data has one.
@@ -1677,6 +1679,8 @@ status: open · kind: fix · found: T665 driver and its xhigh review 2026-11-28 
 10. (ECC P2.1a review, 2026-12-16) The normalized token total leaves out Gemini tool tokens (`packages/shared/src/stats/tokens.ts` ~:94), so statistics and the new task budget undercount Gemini runs. PRE-EXISTING. Fix: include them in the normalization, with a fixture.
 11. (ECC P2.1a build) Provider cards omit invocations whose provider row was deleted (`packages/shared/src/stats-server/cost.ts` ~:321), so their stored costs vanish from the cards. PRE-EXISTING. Fix: keep them under an unknown-provider label.
 12. (ECC P2.1a build) The statistics unpriced count checks only `source = 'none'` (`cost.ts` ~:307) and misses legacy rows with no usable price. PRE-EXISTING. Fix: reuse `pricedCostRowSql`, as the task budget does.
+
+Parked 2026-12-17 (premise check on the dev data, read-only counts): item 10, no Gemini invocation on this install (providers with token usage: claude-code, codex, ollama, muse, grok, amp, openrouter), and the extractor (`usage-extract.ts` ~:150) drops `tokens.tool`, whose billing semantics need a recorded Gemini run to settle; item 11, 0 invocations with a deleted provider and a recorded cost above 0 (the 423 deleted-provider rows with a snapshot are all `source = 'none'`), and legacy deleted-provider rows already price at 0 in `realCostRowSql`; item 12 is display-only for legacy rows (3,179 rows with no snapshot and no reported cost; every snapshot row carries `costUsd`), a one-line change to `cost.ts` ~:307 (`not pricedCostRowSql()`) when the next change touches the provider cards. Items 1-9 are older lows, PRE-EXISTING. Resume on a recorded Gemini run with tool tokens, a provider deletion that hides a priced cost, or the next provider-card change.
 
 ### T800 · FNF[T144] · RAG ranking ties order nondeterministically; the eval fixture cannot measure duplication
 
