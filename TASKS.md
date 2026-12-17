@@ -1422,12 +1422,6 @@ status: in progress (2026-12-17, Codex build, then xhigh review) · kind: fix ·
 
 A step-summary invocation (`task_step_id` null) whose BullMQ job exhausts its attempts before it starts is never re-dispatched: the stalled sweep recovers only step-linked orphans (`packages/worker/src/queues/stalled-redrive.ts` ~:183), and boot repair ends the row as a failed summary, so the "What the agent did" text is lost. Triggers: ordinary summary-job failures (PRE-EXISTING), and since #1462 a budget defer whose `moveToDelayed` fails on both attempts (Redis or job-lock failure). Unended rows also keep scratch (`scratch-workspace.ts` ~:163) until boot repair. Fix direction: a database-driven sweep that re-enqueues unstarted, unended, unsuperseded summary invocations with no live job (idempotent job id), or restores held summaries when a budget hold ends.
 
-### T857 · fix · Dependabot alert 179: semver ReDoS through jsonwebtoken
-
-status: in review, PR #1480 (2026-12-17) · kind: fix · found: Dependabot alert 179 (opened 2026-12-15) · priority: P3
-
-`jsonwebtoken@9.0.3` (api) resolved `semver@7.7.4`, inside the advisory's range (`>=7.0.0 <7.8.6`, ReDoS in range parsing). It was not reachable: jsonwebtoken only calls `semver.satisfies(process.version, '<literal range>')` at load. Fix: root override floor `"semver@^7": "^7.8.6"` (scoped to major 7), lockfile resolves only 7.8.6. Deploy: `pnpm docker rebuild` at idle.
-
 ### T854 · feature · ECC P2.2 triage-derived model defaults (waits for T836)
 
 status: blocked on T836 results · kind: feature · found: ECC plan P2 item 2 · priority: P3
@@ -3963,6 +3957,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T857 — Dependabot alert 179 (semver ReDoS via jsonwebtoken, not reachable: literal ranges only): root override floor `"semver@^7": "^7.8.6"`, lockfile resolves only 7.8.6 — PR #1480 (`7c51d9833`), 2026-12-17
 
 T851 — AGENTS.md headroom: the scanFences convention moved verbatim to `docs/architecture/markdown-rendering.md` ("Fenced code blocks") with a pointer; 31,434 bytes, 1,334 bytes under the 32 KiB cap (T856 had left 699) — PR #1481 (`d413ca6ce`), 2026-12-17
 
