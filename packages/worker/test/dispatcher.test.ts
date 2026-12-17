@@ -34,6 +34,7 @@ import {
 import {
   PROMPT_ARGV_LIMIT_BYTES,
   PromptTooLargeError,
+  ProviderBuildError,
   deliverPrompt,
 } from '../src/cli-adapters/prompt-delivery.js';
 import {
@@ -1818,5 +1819,85 @@ describe('house rules injection', () => {
       expect(spec.houseRules?.entries).toHaveLength(1);
       expect(spec.agentRules).toEqual({ ...stampedAgent, injected: true });
     });
+  });
+});
+
+describe('a transport policy is never handed to a provider the caller did not name', () => {
+  const policy: NonNullable<InvokeOpts['transportPolicy']> = {
+    model: null,
+    effort: null,
+    nativeWebDenied: false,
+    toolsOff: true,
+    mcp: 'none',
+  };
+  const request = (
+    providers: CliProviderRecord[],
+    preferredProviderId: string | null,
+    withPolicy: boolean,
+    extra: { requiresMcp?: boolean } = {},
+  ) =>
+    resolveDispatch({
+      providers,
+      preferredProviderId,
+      input: { kind: 'prompt', prompt: 'describe the changes', capabilities: [] },
+      invokeOpts: withPolicy ? { transportPolicy: policy } : {},
+      toolProfile: 'none',
+      ...extra,
+    });
+  const amp = makeProvider({ id: 'prov-amp', name: 'amp' });
+  const claude = makeProvider({ id: 'prov-claude', name: 'claude-code' });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('skips when the named provider cannot host MCP, rather than running the policy on another', () => {
+    const control = request([amp, claude], amp.id, false, { requiresMcp: true });
+    expect(control.mode).toBe('cli');
+    expect(control.providerId).toBe(claude.id);
+
+    const plan = request([amp, claude], amp.id, true, { requiresMcp: true });
+    expect(plan.mode).toBe('skip');
+    expect(plan.invocation).toBeNull();
+    expect(plan.providerId).toBeNull();
+  });
+
+  it('stamps a plan for the named provider when it builds', () => {
+    const plan = request([amp, claude], claude.id, true);
+    expect(plan.providerId).toBe(claude.id);
+    expect(plan.invocation?.kind).toBe('cli');
+    if (plan.invocation?.kind === 'cli')
+      expect(plan.invocation.spec.transportPolicy?.policy).toEqual(policy);
+  });
+
+  it('throws the named provider build error and never builds the other provider', () => {
+    const gemini = makeProvider({ id: 'prov-gemini', name: 'gemini' });
+    vi.spyOn(cliAdapterRegistry.get('claude-code'), 'buildCliInvocation').mockImplementation(() => {
+      throw new ProviderBuildError('claude-code', 'cannot build');
+    });
+    const other = vi.spyOn(cliAdapterRegistry.get('gemini'), 'buildCliInvocation');
+    expect(() => request([claude, gemini], claude.id, true)).toThrow(ProviderBuildError);
+    expect(other).not.toHaveBeenCalled();
+  });
+
+  it('with none named, tries only the first candidate: a skip, never the next provider', () => {
+    const control = request([amp, claude], null, false, { requiresMcp: true });
+    expect(control.mode).toBe('cli');
+    expect(control.providerId).toBe(claude.id);
+
+    const plan = request([amp, claude], null, true, { requiresMcp: true });
+    expect(plan.mode).toBe('skip');
+    expect(plan.invocation).toBeNull();
+    expect(plan.providerId).toBeNull();
+  });
+
+  it('with none named, the first candidate build error is thrown and the next is never built', () => {
+    const gemini = makeProvider({ id: 'prov-gemini', name: 'gemini' });
+    vi.spyOn(cliAdapterRegistry.get('claude-code'), 'buildCliInvocation').mockImplementation(() => {
+      throw new ProviderBuildError('claude-code', 'cannot build');
+    });
+    const other = vi.spyOn(cliAdapterRegistry.get('gemini'), 'buildCliInvocation');
+    expect(() => request([claude, gemini], null, true)).toThrow(ProviderBuildError);
+    expect(other).not.toHaveBeenCalled();
   });
 });

@@ -834,12 +834,20 @@ export function resolveDispatch(req: DispatchRequest): DispatchPlan {
   const requiresMcp = req.requiresMcp === true || (req.integrations?.length ?? 0) > 0;
   let sawWithoutMcp = false;
   let sawWithMcp = false;
+  let policyTried = false;
   let firstBuildError: ProviderBuildError | null = null;
   for (const { provider, adapter } of dispatchCandidates(enabled, preferredId, {
     needsVision,
     preferVision: req.preferVision,
     registry: req.registry,
   })) {
+    // A policy is tried against ONE provider: the one the caller named, else the first candidate.
+    // Another provider would run an exact model, effort and denial set it was never checked against,
+    // so a provider-dependent skip or build error ends the dispatch instead of passing the policy on.
+    if (req.invokeOpts.transportPolicy) {
+      if (preferredId === null ? policyTried : provider.id !== preferredId) continue;
+      policyTried = true;
+    }
     if (requiresMcp) {
       if (!adapter.supportsMcp) {
         sawWithoutMcp = true;
