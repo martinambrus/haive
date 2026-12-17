@@ -124,16 +124,18 @@ export function frozenDatabase(reads: FrozenReadSet['database'], anchor?: string
         missing.push('history');
         throw new Error('Unsettled/nonempty test capture history is outside benchmark v1');
       }
-      try {
-        const width = sqlProjection(sql).length;
-        if (rows.some((row) => row.length !== width))
-          throw new Error('Invalid wire projection width');
-        for (const column of hostWorkspaceColumns(sql)) {
-          if (rows.some((row) => row[column] !== null && row[column] !== anchor)) {
-            missing.push('external-path');
-            throw new Error('Frozen row references an external workspace');
-          }
+      const width = sqlProjection(sql).length;
+      if (rows.some((row) => row.length !== width)) {
+        missing.push('projection-width');
+        throw new Error('Invalid wire projection width');
+      }
+      for (const column of hostWorkspaceColumns(sql)) {
+        if (rows.some((row) => row[column] !== null && row[column] !== anchor)) {
+          missing.push('external-path');
+          throw new Error('Frozen row references an external workspace');
         }
+      }
+      try {
         assertAnchoredRows(rows, anchor);
       } catch (error) {
         missing.push('external-path');
