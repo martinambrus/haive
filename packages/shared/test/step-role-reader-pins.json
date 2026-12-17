@@ -4921,11 +4921,19 @@
   },
   {
     "file": "packages/worker/src/benchmark/capabilities.ts",
-    "symbol": "assertBenchmarkUnit",
+    "symbol": "identityError",
     "context": "EqualsEqualsEqualsToken",
     "value": "@roles",
     "count": 1,
     "reason": "Physical benchmark review unit selects its required peer seat; no task output or history read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/capabilities.ts",
+    "symbol": "isUncapturedSlot",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "@roles",
+    "count": 1,
+    "reason": "Physical benchmark manifest slot of the peer-review step is a first-capture placeholder when its identity is not yet valid; no task output or history read."
   },
   {
     "file": "packages/worker/src/benchmark/prepare-unit.ts",

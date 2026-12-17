@@ -99,7 +99,7 @@ const fakeIdentity = {
 const fakeDerivation =
   (kind: keyof typeof fakeDetect): UnitDerivation =>
   async () => ({
-    identity: fakeIdentity[kind],
+    identity: fakeIdentity[kind as keyof typeof fakeIdentity],
     detect: structuredClone(fakeDetect[kind]!),
     form: {},
     upstream: {},
