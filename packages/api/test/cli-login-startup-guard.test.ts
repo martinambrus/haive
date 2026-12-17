@@ -1,22 +1,27 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startStartupGuard } from '../src/routes/cli-login-banner.js';
 
-const PRE = 2 * 60 * 1000;
-const CAP = 20 * 60 * 1000;
-const POLL = 5_000;
+const PRE = 2_000;
+const CAP = 10_000;
+const POLL = 500;
 
-function setup(statuses: { value: string | null | Error }) {
+function setup(
+  statuses: { value: string | null | Error },
+  read: () => Promise<string | null> = async () => {
+    if (statuses.value instanceof Error) throw statuses.value;
+    return statuses.value;
+  },
+) {
   const events: string[] = [];
   const guard = startStartupGuard({
     startupDeadline: Date.now() + PRE,
-    readBuildStatus: async () => {
-      if (statuses.value instanceof Error) throw statuses.value;
-      return statuses.value;
-    },
+    readBuildStatus: read,
     onTimeout: () => events.push('timeout'),
     onBuilding: () => events.push('building'),
     onBuildEnded: () => events.push('ended'),
     pollMs: POLL,
+    buildLimitMs: CAP,
+    windowMs: PRE,
   });
   return { events, guard };
 }
@@ -32,41 +37,41 @@ describe('startStartupGuard', () => {
   it('does not time out while the row builds, announces once, and gives a fresh window after', async () => {
     const statuses = { value: 'building' as string | null };
     const { events } = setup(statuses);
-    await vi.advanceTimersByTimeAsync(PRE + 60_000);
+    await vi.advanceTimersByTimeAsync(PRE + 1_000);
     expect(events).toEqual(['building']);
     statuses.value = 'idle';
     await vi.advanceTimersByTimeAsync(POLL);
     expect(events).toEqual(['building', 'ended']);
-    await vi.advanceTimersByTimeAsync(PRE - 1_000);
+    await vi.advanceTimersByTimeAsync(PRE - 100);
     expect(events).toEqual(['building', 'ended']);
-    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(200);
     expect(events).toEqual(['building', 'ended', 'timeout']);
   });
 
   it('times out once the build outlasts the build limit', async () => {
     const { events } = setup({ value: 'building' });
-    await vi.advanceTimersByTimeAsync(PRE + CAP - 1_000);
+    await vi.advanceTimersByTimeAsync(PRE + CAP - 100);
     expect(events).toEqual(['building']);
-    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(200);
     expect(events).toEqual(['building', 'timeout']);
   });
 
   it('times out after the normal window when the row is not building', async () => {
     const { events } = setup({ value: 'idle' });
-    await vi.advanceTimersByTimeAsync(PRE - 1_000);
+    await vi.advanceTimersByTimeAsync(PRE - 100);
     expect(events).toEqual([]);
-    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(200);
     expect(events).toEqual(['timeout']);
   });
 
   it('stops extending when the build fails, leaving the normal window', async () => {
     const statuses = { value: 'building' as string | null };
     const { events } = setup(statuses);
-    await vi.advanceTimersByTimeAsync(PRE + 60_000);
+    await vi.advanceTimersByTimeAsync(PRE + 100);
     statuses.value = 'failed';
     await vi.advanceTimersByTimeAsync(POLL);
     expect(events).toEqual(['building', 'ended']);
-    await vi.advanceTimersByTimeAsync(PRE + 1_000);
+    await vi.advanceTimersByTimeAsync(PRE + 100);
     expect(events).toEqual(['building', 'ended', 'timeout']);
   });
 
@@ -74,13 +79,34 @@ describe('startStartupGuard', () => {
     const { events, guard } = setup({ value: 'building' });
     await vi.advanceTimersByTimeAsync(POLL);
     guard.stop();
-    await vi.advanceTimersByTimeAsync(PRE + CAP + 60_000);
+    await vi.advanceTimersByTimeAsync(PRE + CAP + 1_000);
     expect(events).toEqual(['building', 'ended']);
   });
 
   it('keeps the normal timeout when the status read fails', async () => {
     const { events } = setup({ value: new Error('db down') });
-    await vi.advanceTimersByTimeAsync(PRE + 1_000);
+    await vi.advanceTimersByTimeAsync(PRE + 100);
     expect(events).toEqual(['timeout']);
+  });
+
+  it('times out at the normal deadline when the status read never resolves', async () => {
+    const { events } = setup({ value: null }, () => new Promise<string | null>(() => {}));
+    await vi.advanceTimersByTimeAsync(PRE + 2 * POLL);
+    expect(events).toEqual(['timeout']);
+    await vi.advanceTimersByTimeAsync(CAP + PRE);
+    expect(events).toEqual(['timeout']);
+  });
+
+  it('times out at the hard limit without reading while every read hangs', async () => {
+    let hang = false;
+    const statuses = { value: 'building' as string | null };
+    const { events } = setup(statuses, () =>
+      hang ? new Promise<string | null>(() => {}) : Promise.resolve(statuses.value),
+    );
+    await vi.advanceTimersByTimeAsync(PRE + 100);
+    expect(events).toEqual(['building']);
+    hang = true;
+    await vi.advanceTimersByTimeAsync(CAP + POLL);
+    expect(events).toEqual(['building', 'timeout']);
   });
 });

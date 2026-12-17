@@ -435,6 +435,11 @@ interface StartupGuardOpts {
   onBuilding: () => void;
   onBuildEnded: () => void;
   pollMs?: number;
+  /** Bound on one status read; a read that exceeds it counts as not building. Default pollMs. */
+  readTimeoutMs?: number;
+  buildLimitMs?: number;
+  /** The fresh window after a build ends. */
+  windowMs?: number;
 }
 
 /** The pre-container startup limit, held back while THIS provider row's image build runs: a first
@@ -443,7 +448,9 @@ interface StartupGuardOpts {
  *  `building` (done or failed; a failed one makes the job answer with its refusal) the normal
  *  window starts again from that moment. The decision reads the status column, never a message. */
 export function startStartupGuard(opts: StartupGuardOpts): { stop: () => void } {
-  const hardLimit = opts.startupDeadline + IMAGE_BUILD_LIMIT_MS;
+  const hardLimit = opts.startupDeadline + (opts.buildLimitMs ?? IMAGE_BUILD_LIMIT_MS);
+  const windowMs = opts.windowMs ?? PRE_CONTAINER_TIMEOUT_MS;
+  const readTimeoutMs = opts.readTimeoutMs ?? opts.pollMs ?? BUILD_POLL_MS;
   let deadline = opts.startupDeadline;
   let building = false;
   let stopped = false;
@@ -455,11 +462,23 @@ export function startStartupGuard(opts: StartupGuardOpts): { stop: () => void } 
     timer = setTimeout(() => void onDeadline(), Math.max(0, deadline - Date.now()));
   };
   const read = async (): Promise<boolean | undefined> => {
+    let readTimer: NodeJS.Timeout | undefined;
     try {
-      return (await opts.readBuildStatus()) === 'building';
+      const status = await Promise.race([
+        opts.readBuildStatus(),
+        new Promise<never>((_, reject) => {
+          readTimer = setTimeout(
+            () => reject(new Error('build status read timed out')),
+            readTimeoutMs,
+          );
+        }),
+      ]);
+      return status === 'building';
     } catch (err) {
       log.debug({ error: safeErrorDetails(err) }, 'startup build status read failed');
       return undefined;
+    } finally {
+      clearTimeout(readTimer);
     }
   };
   const apply = (nowBuilding: boolean) => {
@@ -472,13 +491,17 @@ export function startStartupGuard(opts: StartupGuardOpts): { stop: () => void } 
       arm();
     } else if (!nowBuilding && building) {
       building = false;
-      deadline = Date.now() + PRE_CONTAINER_TIMEOUT_MS;
+      deadline = Date.now() + windowMs;
       opts.onBuildEnded();
       arm();
     }
   };
   const onDeadline = async () => {
     if (stopped) return;
+    if (Date.now() >= hardLimit) {
+      opts.onTimeout();
+      return;
+    }
     const nowBuilding = await read();
     if (stopped) return;
     if (nowBuilding && Date.now() < hardLimit) {
