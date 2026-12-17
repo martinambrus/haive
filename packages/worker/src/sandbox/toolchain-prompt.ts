@@ -31,33 +31,39 @@ export function toolchainEnvironmentMatches(
   );
 }
 
-/** Only remove Haive's block within the leading block sequence. A quoted marker stays data. */
-function findSandboxToolchain(prompt: string): { at: number; after: number; block: string } | null {
+/** Walk only Haive's leading block sequence; an unclosed opener ends the sequence. */
+export function* leadingHaiveBlocks(prompt: string) {
   const opener = /<haive_\w+>/y;
   let at = 0;
   for (;;) {
     opener.lastIndex = at;
-    const open = opener.exec(prompt)?.[0];
-    if (!open) return null;
-    const close = `\n</${open.slice(1)}`;
-    let end = prompt.indexOf(close, at + open.length);
-    while (
-      end !== -1 &&
-      end + close.length < prompt.length &&
-      prompt[end + close.length] !== '\n'
-    ) {
+    const marker = opener.exec(prompt)?.[0];
+    if (!marker) return;
+    const close = `\n</${marker.slice(1)}`;
+    let end = prompt.indexOf(close, at + marker.length);
+    while (end !== -1 && end + close.length < prompt.length && prompt[end + close.length] !== '\n')
       end = prompt.indexOf(close, end + 1);
+    if (end === -1) {
+      yield { marker, at, after: prompt.length, block: null };
+      return;
     }
-    if (end === -1) return null;
     let after = end + close.length;
     if (prompt.startsWith('\n\n', after)) after += 2;
     else if (prompt[after] === '\n') after++;
-    if (open === SANDBOX_TOOLCHAIN_MARKER) {
-      return { at, after, block: prompt.slice(at, end + close.length) };
-    }
+    yield { marker, at, after, block: prompt.slice(at, end + close.length) };
     at = after;
     while (prompt[at] === '\n') at++;
   }
+}
+
+/** Only remove Haive's block within the leading block sequence. A quoted marker stays data. */
+function findSandboxToolchain(prompt: string): { at: number; after: number; block: string } | null {
+  for (const found of leadingHaiveBlocks(prompt)) {
+    if (found.block === null) return null;
+    if (found.marker === SANDBOX_TOOLCHAIN_MARKER)
+      return { at: found.at, after: found.after, block: found.block };
+  }
+  return null;
 }
 
 /** Remove just the owned advisory and its separator; preserve task-leading blank lines. */

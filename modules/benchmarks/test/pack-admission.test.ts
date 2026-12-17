@@ -47,4 +47,19 @@ describe('capture admission independent of S1 transport/store validity', () => {
     p.objects.delete(ref.sha256);
     expect(checkPackCaptureReadiness(p).runnable).toBe(false);
   });
+  it.each(['{}', '[]', 'null'])('admits genuine absence encoded as nonempty JSON %s', (json) => {
+    const p = captured();
+    const bytes = Buffer.from(json);
+    const ref = { sha256: sha256(bytes), bytes: bytes.length };
+    p.objects.set(ref.sha256, bytes);
+    for (const f of p.manifest.inputs.fixtures) {
+      f.form = ref;
+      f.upstream = ref;
+    }
+    p.manifest.inputs.state = ref;
+    expect(checkPackCaptureReadiness(p).runnable).toBe(true);
+    p.manifest.inputs.state = UNCAPTURED_OBJECT_REF;
+    p.objects.set(UNCAPTURED_OBJECT_REF.sha256, Buffer.alloc(0));
+    expect(checkPackCaptureReadiness(p).runnable).toBe(false);
+  });
 });
