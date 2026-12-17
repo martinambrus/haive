@@ -419,12 +419,20 @@ describe('restoration refusals, cleanup and authored selection (real Git)', () =
     expect(await readdir(parent)).toEqual([]);
   });
   it('leaves no checkout, bundle copy, lock or /tmp metadata store behind after a late failure', async () => {
-    const before = new Set(await storeEntries());
-    await expect(restoreSelectedUnit(initial, { ...base(), gitTree: reviewTree })).rejects.toThrow(
-      'Selected commit/tree mismatch',
-    );
-    expect(await readdir(parent)).toEqual([]);
-    expect((await storeEntries()).filter((n) => !before.has(n))).toEqual([]);
+    // A private TMPDIR: another worker restoring a unit holds its own store in the shared one.
+    const saved = process.env.TMPDIR;
+    process.env.TMPDIR = await mkdtemp(path.join(scratch, 'tmp-'));
+    try {
+      const before = new Set(await storeEntries());
+      await expect(
+        restoreSelectedUnit(initial, { ...base(), gitTree: reviewTree }),
+      ).rejects.toThrow('Selected commit/tree mismatch');
+      expect(await readdir(parent)).toEqual([]);
+      expect((await storeEntries()).filter((n) => !before.has(n))).toEqual([]);
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+    }
   });
   it('refuses an overlay path outside the authored document allowlist before any write', async () => {
     const target = path.join(parent, 'tree');

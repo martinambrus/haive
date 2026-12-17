@@ -24,7 +24,8 @@ vi.mock('@haive/shared/fs-safe', async (original) => ({
 }));
 vi.mock('../src/benchmark/manifest-inputs.js', () => ({ readObject: io.read }));
 import os from 'node:os';
-import { readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import {
   copyRestorationGitMetadata,
   createRestorationGitMetadata,
@@ -92,10 +93,20 @@ describe('bounded descriptor metadata handoff', () => {
     });
     it('removes its directory when a step after the mkdir fails', async () => {
       await useRealStore();
-      const before = new Set(await stores());
-      io.identity.mockRejectedValueOnce(new Error('identity failed'));
-      await expect(createRestorationGitMetadata()).rejects.toThrow('identity failed');
-      expect((await stores()).filter((n) => !before.has(n))).toEqual([]);
+      // A private TMPDIR: another worker restoring a unit holds its own store in the shared one.
+      const saved = process.env.TMPDIR;
+      const own = await mkdtemp(path.join(os.tmpdir(), 'bench-meta-'));
+      process.env.TMPDIR = own;
+      try {
+        const before = new Set(await stores());
+        io.identity.mockRejectedValueOnce(new Error('identity failed'));
+        await expect(createRestorationGitMetadata()).rejects.toThrow('identity failed');
+        expect((await stores()).filter((n) => !before.has(n))).toEqual([]);
+      } finally {
+        if (saved === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = saved;
+        await rm(own, { recursive: true, force: true });
+      }
     });
   });
 });
