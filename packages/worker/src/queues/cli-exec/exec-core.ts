@@ -9,6 +9,12 @@ export {
 import { protectGeminiProjectSettings } from './gemini-project-settings.js';
 import { isClaudeFamilySpec, protectClaudeProjectSettings } from './claude-project-settings.js';
 import { recheckInvocationToolchain } from './toolchain-audit.js';
+import {
+  createPrepareBound,
+  PreparationStopped,
+  stoppedResult,
+  type PrepareBound,
+} from './prepare-bound.js';
 import { verifyDeliveredPolicy } from './transport-policy-verify.js';
 import { CommittedSnapshotError, snapshotToolProfile } from '../../repo/committed-snapshot.js';
 import { assertSnapshotOwner } from '../../plan/chat-snapshot.js';
@@ -864,40 +870,47 @@ export function createSandboxSpawner(
   /** The shared kernel supplies the raw-output sink; standalone callers keep the publisher. */
   publishOutput = true,
 ): CliSpawner & PreparedInvocationSpawner & { readonly publishesRawOutput: boolean } {
-  const spawner = async (
+  const spawnBounded = async (
     spec: CliCommandSpec,
-    opts: SpawnOptions = {},
-    context?: Parameters<PreparedInvocationSpawner>[2],
+    opts: SpawnOptions,
+    context: Parameters<PreparedInvocationSpawner>[2] | undefined,
+    bound: PrepareBound,
   ): Promise<CliExecutionResult> => {
     // The actual image can have changed while queued. Recheck at the last spawn seam,
     // then use its immutable ID for this launch, never the mutable tag just inspected.
-    const checked = await recheckInvocationToolchain(
-      spec,
-      context ? context.image : sandboxImage,
-      invocationId,
-      undefined,
-      wrapperContent,
+    const checked = await bound(() =>
+      recheckInvocationToolchain(
+        spec,
+        context ? context.image : sandboxImage,
+        invocationId,
+        undefined,
+        wrapperContent,
+      ),
     );
     spec = checked.spec;
     const executionImage = checked.image;
-    if (spec.planSnapshot) {
-      if (!taskId || !invocationId) throw new Error('Plan snapshot requires an owned invocation.');
-      const db = getDb();
-      const [invocation] = await db
-        .select({ taskId: schema.cliInvocations.taskId })
-        .from(schema.cliInvocations)
-        .where(eq(schema.cliInvocations.id, invocationId))
-        .limit(1);
-      if (!invocation || invocation.taskId !== taskId)
-        throw new Error('Plan snapshot invocation owner is unavailable.');
-      const [task] = await db
-        .select({ userId: schema.tasks.userId, repositoryId: schema.tasks.repositoryId })
-        .from(schema.tasks)
-        .where(eq(schema.tasks.id, taskId))
-        .limit(1);
-      if (!task) throw new Error('Plan snapshot task owner is unavailable.');
-      const owner = { ...task, taskId, invocationId };
-      assertSnapshotOwner(spec.planSnapshot, owner);
+    const planSnapshot = spec.planSnapshot;
+    if (planSnapshot) {
+      await bound(async () => {
+        if (!taskId || !invocationId)
+          throw new Error('Plan snapshot requires an owned invocation.');
+        const db = getDb();
+        const [invocation] = await db
+          .select({ taskId: schema.cliInvocations.taskId })
+          .from(schema.cliInvocations)
+          .where(eq(schema.cliInvocations.id, invocationId))
+          .limit(1);
+        if (!invocation || invocation.taskId !== taskId)
+          throw new Error('Plan snapshot invocation owner is unavailable.');
+        const [task] = await db
+          .select({ userId: schema.tasks.userId, repositoryId: schema.tasks.repositoryId })
+          .from(schema.tasks)
+          .where(eq(schema.tasks.id, taskId))
+          .limit(1);
+        if (!task) throw new Error('Plan snapshot task owner is unavailable.');
+        const owner = { ...task, taskId, invocationId };
+        assertSnapshotOwner(planSnapshot, owner);
+      });
     }
     const allMounts: DockerVolumeMount[] = [...authMounts];
     if (repoMount) allMounts.push(repoMount);
@@ -927,41 +940,45 @@ export function createSandboxSpawner(
     if (appReach && appReach.noProxyHosts.length > 0) {
       runnerOptions.noProxyHosts = appReach.noProxyHosts;
     }
-    const policy = await protectClaudeProjectSettings(
-      getDb,
-      taskId,
-      repoMount,
-      sandboxWorkdir,
-      isClaudeFamilySpec(spec),
-      mcpExtraArgs.length > 0 ? [...spec.args, ...mcpExtraArgs] : spec.args,
-      executionImage,
-      {
-        finalEnv: finalSandboxEnvironmentNames({
-          ...NPM_CACHE_ENV,
-          ...(appReach?.env ?? {}),
-          ...spec.env,
-        }),
-        invocationId,
-        snapshot: Boolean(spec.planSnapshot),
-      },
+    const policy = await bound(() =>
+      protectClaudeProjectSettings(
+        getDb,
+        taskId,
+        repoMount,
+        sandboxWorkdir,
+        isClaudeFamilySpec(spec),
+        mcpExtraArgs.length > 0 ? [...spec.args, ...mcpExtraArgs] : spec.args,
+        executionImage,
+        {
+          finalEnv: finalSandboxEnvironmentNames({
+            ...NPM_CACHE_ENV,
+            ...(appReach?.env ?? {}),
+            ...spec.env,
+          }),
+          invocationId,
+          snapshot: Boolean(spec.planSnapshot),
+        },
+      ),
     );
-    const geminiPolicy = await protectGeminiProjectSettings(
-      getDb,
-      taskId,
-      repoMount,
-      sandboxWorkdir,
-      spec,
-      executionImage,
-      authMounts,
-      invocationId,
-      {
-        finalEnv: finalSandboxEnvironmentNames({
-          ...NPM_CACHE_ENV,
-          ...(appReach?.env ?? {}),
-          ...spec.env,
-        }),
-        snapshot: Boolean(spec.planSnapshot),
-      },
+    const geminiPolicy = await bound(() =>
+      protectGeminiProjectSettings(
+        getDb,
+        taskId,
+        repoMount,
+        sandboxWorkdir,
+        spec,
+        executionImage,
+        authMounts,
+        invocationId,
+        {
+          finalEnv: finalSandboxEnvironmentNames({
+            ...NPM_CACHE_ENV,
+            ...(appReach?.env ?? {}),
+            ...spec.env,
+          }),
+          snapshot: Boolean(spec.planSnapshot),
+        },
+      ),
     );
     if (geminiPolicy.image) runnerOptions.image = geminiPolicy.image;
     if (policy.image) runnerOptions.image = policy.image;
@@ -1105,6 +1122,22 @@ export function createSandboxSpawner(
       ...(result.clientClosed !== undefined ? { clientClosed: result.clientClosed } : {}),
       ...(transportPolicy ? { transportPolicy } : {}),
     };
+  };
+  const spawner = async (
+    spec: CliCommandSpec,
+    opts: SpawnOptions = {},
+    context?: Parameters<PreparedInvocationSpawner>[2],
+  ): Promise<CliExecutionResult> => {
+    if (!opts.supervision) return spawnBounded(spec, opts, context, (step) => step());
+    const { bound, release } = createPrepareBound(opts);
+    try {
+      return await spawnBounded(spec, opts, context, bound);
+    } catch (err) {
+      if (err instanceof PreparationStopped) return stoppedResult(err);
+      throw err;
+    } finally {
+      release();
+    }
   };
   return Object.assign(spawner, { publishesRawOutput: publishOutput, capturesRawBytes: true });
 }

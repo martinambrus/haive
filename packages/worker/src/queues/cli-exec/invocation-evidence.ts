@@ -9,6 +9,10 @@ import type {
 } from './invocation-contracts.js';
 
 import { TransportPolicyRefusal } from '../../cli-adapters/transport-policy.js';
+import {
+  OWNED_CLEANUP_TIMEOUT_MS,
+  OWNED_LOCAL_DEADLINE_MS,
+} from '../../sandbox/owned-container.js';
 
 export const DEFAULT_RAW_EVIDENCE_BYTES = 16 * 1024 * 1024;
 export interface ObservedModel {
@@ -46,7 +50,7 @@ export async function superviseInvocation(
   }
   const cap = input.supervision?.maxRawBytes ?? DEFAULT_RAW_EVIDENCE_BYTES;
   if (!Number.isSafeInteger(cap) || cap < 0) throw new Error('Invalid raw evidence byte limit');
-  const cleanupMs = input.supervision?.cleanupTimeoutMs ?? 15_000;
+  const cleanupMs = input.supervision?.cleanupTimeoutMs ?? OWNED_CLEANUP_TIMEOUT_MS;
   if (!Number.isSafeInteger(cleanupMs) || cleanupMs <= 0 || cleanupMs > 2_147_483_647)
     throw new Error('Invalid invocation cleanup bound');
   const enclosing = input.limits.deadline;
@@ -56,7 +60,7 @@ export async function superviseInvocation(
     input.limits.timeoutMs === undefined
       ? enclosing
         ? Infinity
-        : started + 120_000
+        : started + OWNED_LOCAL_DEADLINE_MS
       : started + input.limits.timeoutMs;
   const deadline = { atMs: Math.min(enclosing?.atMs ?? Infinity, localBound), now };
   if (

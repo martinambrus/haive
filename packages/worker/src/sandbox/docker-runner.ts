@@ -1,4 +1,4 @@
-import { runOwnedContainer } from './owned-container.js';
+import { OWNED_KILL_GRACE_MS, runOwnedContainer } from './owned-container.js';
 import type { ExecutionControl, OwnedCleanupEvidence } from '../cli-executor/execution-control.js';
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
@@ -261,7 +261,9 @@ export async function spawnAndCollect(
     const needsStdin = interactive || typeof opts.stdinPrompt === 'string';
     const child = spawn(command, args, {
       stdio: [needsStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-      env: { ...process.env, ...opts.env },
+      env: opts.supervision?.commandEnv
+        ? { ...opts.supervision.commandEnv, ...opts.env }
+        : { ...process.env, ...opts.env },
       ...(opts.supervision ? { detached: true } : {}),
     });
     if (opts.onLifecycle)
@@ -310,7 +312,7 @@ export async function spawnAndCollect(
       }
       kill('SIGTERM');
       if (!opts.supervision || escalation) return;
-      const grace = opts.supervision.killGraceMs ?? 1000;
+      const grace = opts.supervision.killGraceMs ?? OWNED_KILL_GRACE_MS;
       escalation = setTimeout(() => {
         kill('SIGKILL');
         closeBound = setTimeout(() => finish(null, false), grace);

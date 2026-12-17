@@ -11,6 +11,8 @@ export interface ExecutionSupervision {
   maxRawBytes?: number;
   cleanupTimeoutMs?: number;
   killGraceMs?: number;
+  /** When set, it REPLACES process.env for every host command run under this supervision; `opts.env` entries are still merged on top. */
+  commandEnv?: Readonly<Record<string, string>>;
 }
 
 export type ExecutionLifecycleEvent =
