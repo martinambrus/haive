@@ -1418,11 +1418,11 @@ From the ECC P2.1a reviews (task budget storage, accounting and API; merged as #
 
 ### T852 · Unstarted step-summary invocations are never re-dispatched when their job is gone
 
-status: in progress (2026-12-17, Codex build, then xhigh review) · kind: fix · found: Greptile on PR #1462 + ECC P2.1b build (2026-12-16) · priority: P3
+status: in review, PR #1483 (2026-12-17; two xhigh reviews SHIP) · kind: fix · found: Greptile on PR #1462 + ECC P2.1b build (2026-12-16) · priority: P3
 
 A step-summary invocation (`task_step_id` null) whose BullMQ job exhausts its attempts before it starts is never re-dispatched: the stalled sweep recovers only step-linked orphans (`packages/worker/src/queues/stalled-redrive.ts` ~:183), and boot repair ends the row as a failed summary, so the "What the agent did" text is lost. Triggers: ordinary summary-job failures (PRE-EXISTING), and since #1462 a budget defer whose `moveToDelayed` fails on both attempts (Redis or job-lock failure). Unended rows also keep scratch (`scratch-workspace.ts` ~:163) until boot repair. Fix direction: a database-driven sweep that re-enqueues unstarted, unended, unsuperseded summary invocations with no live job (idempotent job id), or restores held summaries when a budget hold ends.
 
-### T858 · FNF[T852] · Step-summary recovery leftovers (+6)
+### T858 · FNF[T852] · Step-summary recovery leftovers (+7)
 
 status: open · kind: fix · found: T852 review (2026-12-17) · priority: P4
 
@@ -1434,6 +1434,7 @@ Items left by T852 (the sweep that re-dispatches unstarted summary invocations w
 4. `staleStep` compares the worker's clock (`step.endedAt`) with the DB's (`row.createdAt`); only a DB clock lagging by more than the dispatch latency would misjudge. Latent.
 5. Tests: the in-transaction budget-latch recheck is not proven independently of the pre-transaction check; no test runs a restored payload through the real `handleCliExecJob`.
 6. The summary pass runs first and unguarded in the stalled sweep (`stalled-redrive.ts` ~:1073): a DB error in its candidate select skips the step-linked passes for that tick (siblings are equally unguarded).
+7. Unverified, likely moot: the recovery's dispatch snapshot does not carry `spec.pastedPersonaPaths` (`dispatcher.ts` ~:1121), set only when a prompt carries persona markers; if a summary prompt can, a recovered recap skips the exec-time recheck of those paths.
 
 ### T854 · feature · ECC P2.2 triage-derived model defaults (waits for T836)
 
