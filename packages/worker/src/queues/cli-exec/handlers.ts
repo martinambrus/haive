@@ -909,36 +909,36 @@ export async function handleBuildSandboxImageJob(
   });
   if (!started) return { ok: false, providerId: provider.id, error: SUPERSEDED_BUILD };
 
-  if (!payload.force) {
-    const claimed = await claim();
-    if (claimed) {
-      await removeReplaced(claimed.replaced);
-      if (!claimed.self) return superseded();
-      log.info({ providerId: provider.id, imageTag, shared }, 'sandbox image cache hit');
-      return { ok: true, providerId: provider.id, imageTag };
-    }
-  }
-
-  let ownClaim: Claimed | undefined;
-  let build = inFlightBuilds.get(imageTag);
-  if (build) {
-    log.info({ providerId: provider.id, imageTag }, 'joining a sandbox image build of this tag');
-  } else {
-    // The build and its claim share one turn, so a removal of the tag never falls between them.
-    const started = withImageTagLock(imageTag, async () => {
-      const built = await buildImage(resolution, provider.id);
-      if (built.exitCode === 0) ownClaim = await claimNow();
-      return built;
-    });
-    build = started;
-    inFlightBuilds.set(imageTag, started);
-    const settle = () => {
-      if (inFlightBuilds.get(imageTag) === started) inFlightBuilds.delete(imageTag);
-    };
-    started.then(settle, settle);
-  }
-
   try {
+    if (!payload.force) {
+      const claimed = await claim();
+      if (claimed) {
+        await removeReplaced(claimed.replaced);
+        if (!claimed.self) return await superseded();
+        log.info({ providerId: provider.id, imageTag, shared }, 'sandbox image cache hit');
+        return { ok: true, providerId: provider.id, imageTag };
+      }
+    }
+
+    let ownClaim: Claimed | undefined;
+    let build = inFlightBuilds.get(imageTag);
+    if (build) {
+      log.info({ providerId: provider.id, imageTag }, 'joining a sandbox image build of this tag');
+    } else {
+      // The build and its claim share one turn, so a removal of the tag never falls between them.
+      const started = withImageTagLock(imageTag, async () => {
+        const built = await buildImage(resolution, provider.id);
+        if (built.exitCode === 0) ownClaim = await claimNow();
+        return built;
+      });
+      build = started;
+      inFlightBuilds.set(imageTag, started);
+      const settle = () => {
+        if (inFlightBuilds.get(imageTag) === started) inFlightBuilds.delete(imageTag);
+      };
+      started.then(settle, settle);
+    }
+
     const result = await build;
     const claimed =
       result.exitCode === 0 ? (ownClaim !== undefined ? ownClaim : await claim()) : null;
