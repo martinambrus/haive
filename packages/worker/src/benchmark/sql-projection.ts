@@ -7,7 +7,7 @@ export function sqlProjection(query: string): string[] {
   const result: string[] = [];
   let at = start[0].length;
   let begin = at;
-  let depth = 0;
+  const nesting: string[] = [];
   const append = (end: number) => {
     const item = query.slice(begin, end).trim();
     if (!item || item === '*' || item.endsWith('.*')) throw new Error('Unsupported SQL projection');
@@ -43,9 +43,10 @@ export function sqlProjection(query: string): string[] {
         continue;
       }
     }
-    if (char === '(') depth++;
-    if (char === ')' && --depth < 0) throw new Error('Unbalanced SQL projection');
-    if (depth === 0) {
+    if (char === '(' || char === '[') nesting.push(char);
+    if ((char === ')' || char === ']') && nesting.pop() !== (char === ')' ? '(' : '['))
+      throw new Error('Unbalanced SQL projection');
+    if (nesting.length === 0) {
       if (char === ',') {
         append(at);
         begin = at + 1;

@@ -15,6 +15,14 @@ describe('exact SQL projection handling (carry 55)', () => {
     expect(sqlProjection(query)).toHaveLength(4);
     expect(hostWorkspaceColumns(query)).toEqual([1]);
   });
+  it('keeps ARRAY constructors and subscripts in a single wire column', () => {
+    const query = `select ARRAY['a,b', 'c'], "worktree_path", (ARRAY[1,2])[1] from "tasks"`;
+    expect(sqlProjection(query)).toHaveLength(3);
+    expect(hostWorkspaceColumns(query)).toEqual([1]);
+    expect(() => sqlProjection('select ARRAY[1,2), "local_path" from "tasks"')).toThrow(
+      'projection',
+    );
+  });
   it.each([
     'select "worktree_path" || \'suffix\' from "tasks"',
     'select coalesce("local_path", \'x\') from "tasks"',
