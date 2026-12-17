@@ -1,3 +1,4 @@
+import type { PreparedInvocation } from './invocation-contracts.js';
 import { executePreparedInvocation } from './invocation-kernel.js';
 export {
   aliasSecretTokens,
@@ -681,8 +682,10 @@ export async function executeCliSpec(
    *  back to `codex exec` in this invocation — so the caller can stop the row claiming it. Trailing
    *  and optional for the same reason as `appReach`. */
   onSteeringUnavailable?: () => Promise<void>,
+  options: Pick<PreparedInvocation, 'fallbackPolicy' | 'signal'> = {},
 ): Promise<ExecutionOutcome> {
   return executePreparedInvocation({
+    ...options,
     spec,
     invocationId,
     limits: { timeoutMs, softTimeout },

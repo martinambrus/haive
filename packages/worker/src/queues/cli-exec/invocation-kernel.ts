@@ -388,7 +388,7 @@ export async function executePreparedInvocation(
     // instead of failing it. The failure still rides the outcome, so cli-exec records the verdict
     // and every later dispatch in the task builds exec from the start.
     const fallbackSpec = failure && isPreTurnFailure(failure) ? codexExecFallbackSpec(spec) : null;
-    if (failure && fallbackSpec) {
+    if (failure && fallbackSpec && input.fallbackPolicy !== 'forbid') {
       const notice = `\r\n\x1b[33m[codex app-server unavailable at ${failure.stage}: ${failure.detail ?? 'no detail'} — re-running on codex exec]\x1b[0m\r\n`;
       log.warn(
         { invocationId, stage: failure.stage, detail: failure.detail },
