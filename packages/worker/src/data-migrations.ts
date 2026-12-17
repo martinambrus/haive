@@ -1,3 +1,4 @@
+import { LIVE_JOB_STATES } from './queues/cli-invocation-jobs.js';
 import { redriveStepSummaries } from './queues/step-summary-redrive.js';
 import { checkoutSessionCanRetry } from './repo/interactive-checkout.js';
 import { bundleArchiveRel } from './repo/bundle-ingest.js';
@@ -448,8 +449,8 @@ async function reconcileUnenqueuedStepSummaries(db: Database): Promise<void> {
  *  Only the QUEUE can tell "stranded" from "queued but not yet picked up", which is why this runs
  *  here rather than beside the boot reaps in `index.ts`: `runDataMigrations` is awaited before any
  *  worker starts, so nothing can consume or add a job underneath the scan. This is the same
- *  argument `reconcileUnenqueuedStepSummaries` makes, and unlike `clearPrunedSandboxImageState`
- *  the ordering alone is NOT sufficient evidence here — a row can legitimately be `cloning` with
+ *  queue-evidence rule `readQueuedInvocationIds` in `queues/cli-invocation-jobs.ts` uses. Unlike
+ *  `clearPrunedSandboxImageState`, the ordering alone is NOT sufficient evidence here — a row can legitimately be `cloning` with
  *  its job still waiting, so the queue has to be asked. The `status` guard on the UPDATE is the
  *  second half: it makes the write a compare-and-swap, so a job that somehow began between the
  *  scan and the write keeps its row.
@@ -491,8 +492,8 @@ export async function reconcileStrandedCloningRepos(db: Database): Promise<void>
     );
   if (cloning.length === 0) return;
 
-  // The same state set and the same reasoning as `reconcileUnenqueuedStepSummaries` — including
-  // why `paused` is deliberately absent. Re-measure there before changing it here.
+  // The shared state set beside `readQueuedInvocationIds` in `queues/cli-invocation-jobs.ts`
+  // records why `paused` is deliberately absent. Re-measure there before changing it here.
   // NOT closed afterwards, and that is the whole reason `getCliExecQueue` is a singleton nothing
   // closes at boot either. `getBullRedis()` is a SHARED ioredis instance, and bullmq's `Queue`
   // does not mark a passed-in connection as `shared` — so `close()` reaches
@@ -500,13 +501,7 @@ export async function reconcileStrandedCloningRepos(db: Database): Promise<void>
   // Closing here therefore tears down the worker's Redis for every queue that comes after,
   // at boot, on any install that happens to have a `cloning` row.
   repoQueue ??= new Queue<RepoJobPayload>(QUEUE_NAMES.REPO, { connection: getBullRedis() });
-  const jobs = await repoQueue.getJobs([
-    'waiting',
-    'delayed',
-    'prioritized',
-    'active',
-    'waiting-children',
-  ]);
+  const jobs = await repoQueue.getJobs(LIVE_JOB_STATES);
   // A throw here propagates deliberately: `runOne` logs it and this migration does nothing.
   // Without the queue's answer every `cloning` row looks stranded, and flipping one whose job is
   // about to run would show the user an error for a repository that is fine.

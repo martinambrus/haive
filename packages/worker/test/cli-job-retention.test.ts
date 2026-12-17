@@ -153,7 +153,7 @@ describe.skipIf(!redisUrl)('cli-job retention against isolated Redis', () => {
         'packages/api/src/routes/cli-providers.ts CLI_EXEC_JOB_NAMES.SIGN_OUT',
         'packages/worker/src/queues/cli-exec/handlers.ts CLI_EXEC_JOB_NAMES.REFRESH_VERSIONS',
         'packages/worker/src/queues/cli-exec/handlers.ts CLI_EXEC_JOB_NAMES.REFRESH_VERSIONS',
-        'packages/worker/src/queues/task-queue.ts CLI_EXEC_JOB_NAMES.INVOKE',
+        'packages/worker/src/queues/cli-invocation-jobs.ts CLI_EXEC_JOB_NAMES.INVOKE',
       ].sort(),
     );
   });
