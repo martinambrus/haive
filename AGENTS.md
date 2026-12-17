@@ -178,17 +178,10 @@ in-progress task steps.
   listener fails `upgrade-origin.test.ts` until the test covers it.
 - Forms are described by `FormSchema` from `@haive/shared` and rendered by `FormRenderer` in `@haive/web`. Do not write step-specific React components.
 - EVERY prose body renders through `MarkdownView` / `.haive-md` (`packages/web/src/components/markdown/`). There is no plain-text branch. The rules behind that, from the one renderer to option labels and nested bodies, are in [Markdown rendering](docs/architecture/markdown-rendering.md).
-- A fenced code block is found by one scanner, `scanFences` (`@haive/shared/markdown-fences`), and
-  never by a hand-rolled regex. It reads CommonMark's rules: a run of three or more backticks or
-  tildes behind at most three spaces, closed only by a run of the same character at least as long
-  with nothing after it, and an unclosed fence runs to the end of the text. A three-backtick regex
-  read a four-backtick fence's inner triple as its close, which lifted a quoted before/after pair
-  out as a side-by-side block and hid long blocks from the collapse toolbar. A line scanner cannot
-  see a fence inside a list item indented four or more spaces, or behind a blockquote's `>`. One
-  reader pairs differently on purpose: `11-final-review` unwraps a model's reply whose first line
-  opens a fence and whose last line closes it (`fenceOpener`, `closesFence`), and keeps the lines
-  between as they are, since a ` ```markdown ` wrapper holds ` ``` ` samples that close
-  it by CommonMark's rules.
+- A fenced code block is found by one scanner, `scanFences` (`@haive/shared/markdown-fences`), never by
+  a hand-rolled regex. Before changing how fences are read, read
+  [Markdown rendering](docs/architecture/markdown-rendering.md) (CommonMark pairing, its blind spots,
+  and the one reader that pairs differently on purpose).
 - A message column is display copy, never state. `task_steps.status_message`, `task_steps.error_message` and `cli_invocations.status_message` all outlive the thing they describe: a park whose poll chain ended leaves its last line behind, a step that failed once and succeeded later keeps its error text, and an invocation picked up immediately can be labelled "queued" by a write that lost a race. Gate UI on the structural column that proves the state (`waiting_started_at` for a runtime park, `status` for a failure, `started_at` for a queued invocation) and use the message only as the words inside the banner. The rule lives in `packages/web/src/lib/step-banners.ts` (`parkBanner` / `failureBanner` / `invocationBanner`, unit-tested) — extend that module rather than re-deriving the condition at a new call site. Keying on copy presence produced three separate phantom states in one day: two live "waiting for a slot" banners on one task, a `done` step rendering "cli invocation failed" with a Retry button, and a running CLI advertising "Queued — machine at capacity".
 - Do NOT enforce that rule as a CHECK constraint or a nulling trigger. `error_message` on a `done` row is legitimate for `fixLoopOnError` steps (`step-runner.ts`), which write `status: 'done'` together with the error as the diagnosis that routes the fix loop back to implementation — a blanket "done implies no error" would silently destroy it. Repair stale copy with a numbered data migration instead (see `0104`, `0105`, `0106`).
 - `status = 'waiting_form'` alone does not mean a form is waiting for someone. The submit route clears `waiting_started_at` and leaves the status for the worker to move when it picks the job up, so a poller that stops on the status stops on a turn that was just sent. `isAwaitingFormInput` (`web/src/lib/submit-state.ts`) reads both columns, as the task page's step timer already does; each park stamps the column in its own update (none of the 8 parked steps on the dev install lacked it).
@@ -334,7 +327,8 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 - [Diff viewer](docs/architecture/diff-viewer.md): text highlights, change maps and pane scrolling.
   `CommitDiffViewer`, `buildDiffRows`, `buildChangeMarkers`.
 - [Markdown rendering](docs/architecture/markdown-rendering.md): one renderer, images as links,
-  the CSP, mermaid, line breaks, option labels. `markdown.ts`, `mermaid-loader.ts`.
+  the CSP, mermaid, line breaks, option labels, fenced code blocks. `markdown.ts`, `mermaid-loader.ts`,
+  `scanFences`.
 
 ### Onboarding and repositories
 
