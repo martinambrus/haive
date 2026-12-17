@@ -2,6 +2,7 @@ import { beforeAll, afterAll, beforeEach, afterEach, describe, expect, it } from
 import { mkdtemp, mkdir, writeFile, cp, rm, symlink, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { snapshotFromFiles } from '../src/benchmark/assemble-pack.js';
 import {
   assertAnchoredRows,
   inspectTree,
@@ -36,6 +37,15 @@ describe('benchmark descriptor boundary', () => {
     expect(await inspectSources(copy, ['src/code.ts'])).toEqual({
       'src/code.ts': before.files[0]!.sha256,
     });
+  });
+  it('reconstructs selected-tree ordering exactly as descriptor inspection does', async () => {
+    await mkdir(join(copy, 'a'));
+    await writeFile(join(copy, 'a', 'child.php'), 'child');
+    await writeFile(join(copy, 'a.txt'), 'sibling');
+    await mkdir(join(copy, 'a.b'));
+    await writeFile(join(copy, 'a.b', 'other.php'), 'other');
+    const inspected = await inspectTree(copy);
+    expect(snapshotFromFiles(inspected.files)).toEqual(inspected);
   });
   it('bounds the source inventory by an injectable name limit', async () => {
     expect(SOURCE_INVENTORY_MAX_NAMES).toBe(256);

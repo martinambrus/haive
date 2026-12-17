@@ -149,7 +149,18 @@ export const captureStateSchema = z.strictObject({
   authored: z.strictObject({
     tasks: z.record(idSchema, z.strictObject({ title: z.string(), description: z.string() })),
     documents: z.record(pathSchema, z.string()),
-    plan: z.array(document),
+    plan: z.array(
+      z.strictObject({
+        logicalId: idSchema,
+        parentLogicalId: idSchema.nullable(),
+        title: z.string(),
+        body: z.string(),
+        kind: z.enum(['component', 'task']),
+        taskable: z.boolean(),
+        ordinal: z.int().nonnegative(),
+        target: z.boolean(),
+      }),
+    ),
   }),
   logicalIds: z.record(idSchema, z.uuid()),
   clock: z.iso.datetime(),
@@ -324,6 +335,32 @@ export function decodeCaptureState(value: unknown, limits: CaptureLimits = {}): 
   }
   const s = captureStateSchema.parse(input);
   if (!Object.keys(s.units).length) throw new Error('Missing capture units');
+  const nodes = s.authored.plan;
+  if (nodes.length) {
+    const ids = new Set(nodes.map((n) => n.logicalId));
+    const targets = nodes.filter((n) => n.target);
+    if (
+      ids.size !== nodes.length ||
+      targets.length !== 1 ||
+      nodes.some(
+        (n) =>
+          !Object.hasOwn(s.logicalIds, n.logicalId) ||
+          n.parentLogicalId === n.logicalId ||
+          (n.parentLogicalId !== null &&
+            (!ids.has(n.parentLogicalId) || n.parentLogicalId === targets[0]!.logicalId)),
+      )
+    )
+      throw new Error('Invalid authored seed plan/target');
+    for (const node of nodes) {
+      const visited = new Set<string>();
+      let current: typeof node | undefined = node;
+      while (current) {
+        if (visited.has(current.logicalId)) throw new Error('Cyclic authored seed plan');
+        visited.add(current.logicalId);
+        current = nodes.find((n) => n.logicalId === current!.parentLogicalId);
+      }
+    }
+  }
   for (const unit of Object.values(s.units)) {
     assertSourceFiles(unit.repository.files, limits);
     assertSourceFiles(
@@ -382,4 +419,24 @@ export function decodeCaptureRuntime(value: unknown, limits: LimitOverrides = {}
   )
     throw new Error('Missing/mixed inspected image proof');
   return r;
+}
+
+/** Bind only the selected snapshot to the verified checkout; other catalog units stay controller data. */
+export function assertCorpusSnapshot(
+  corpus: LexicalCorpus,
+  snapshotId: unknown,
+  tree: { hash: string; files: { path: string; sha256: string; bytes: number }[] },
+) {
+  const snapshot = typeof snapshotId === 'string' ? corpus.snapshots[snapshotId] : undefined;
+  const files = new Map(tree.files.map((f) => [f.path, f]));
+  if (
+    !snapshot ||
+    snapshot.sourceTreeHash !== tree.hash ||
+    snapshot.files.some((f) => {
+      const source = files.get(f.path);
+      return !source || source.sha256 !== f.sha256 || source.bytes !== f.bytes;
+    })
+  )
+    throw new Error('Mixed/missing corpus snapshot or source');
+  return snapshot;
 }

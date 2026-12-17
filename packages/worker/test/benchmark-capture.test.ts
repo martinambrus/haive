@@ -1,9 +1,13 @@
 import type { CliCommandSpec } from '../src/cli-adapters/types.js';
 import type { DispatchPlan } from '../src/orchestrator/dispatcher.js';
 import { Writable } from 'node:stream';
+import { Socket } from 'node:net';
 import { resolveDispatch } from '../src/orchestrator/dispatcher.js';
 import { instructionsNameAgentPath } from '../src/orchestrator/agent-isolation.js';
-import { WORKTREE_GIT_BOUNDARY_MARKER } from '../src/repo/worktree-git-boundary.js';
+import {
+  WORKTREE_GIT_BOUNDARY_MARKER,
+  withWorktreeGitBoundary,
+} from '../src/repo/worktree-git-boundary.js';
 import { sandboxToolchainBlock } from '../src/sandbox/toolchain-prompt.js';
 import { cliAdapterRegistry } from '../src/cli-adapters/registry.js';
 import { createCodexAppServerSession } from '../src/cli-executor/codex-app-server.js';
@@ -16,14 +20,20 @@ import { schema, type Database } from '@haive/database';
 import { logger } from '@haive/shared';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import {
-  capturePreparedDispatch,
+  capturePreparedDispatch as captureV2,
   createCapturedPack,
   appendCapturedFixture,
   promptBytes,
   readPreparation,
   type FixtureRef,
 } from '../src/benchmark/capture.js';
-import { prepareBenchmarkUnit, type BenchmarkProvider } from '../src/benchmark/prepare-unit.js';
+import {
+  prepareBenchmarkUnit,
+  captureBenchmarkUnit,
+  deliveryHash,
+  dispatchProfile,
+  type BenchmarkProvider,
+} from '../src/benchmark/prepare-unit.js';
 import {
   frozenDatabase,
   getObject,
@@ -39,6 +49,12 @@ import { codeReviewStep } from '../src/step-engine/steps/workflow/08c-code-revie
 import { buildPlanExpansionOffer } from '../src/step-engine/steps/plan/01-plan-build.js';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 
+import {
+  decodePreparation,
+  LEGACY_RECAPTURE_DIAGNOSTIC,
+  WORKSPACE_SENTINEL,
+} from '../src/benchmark/preparation-payload.js';
+import { DEFAULT_RAG_SEARCH_CONFIG } from '@haive/shared/rag';
 import { baselineSingleton, baselineMining } from './support/dispatch-baseline.js';
 
 async function baselineAugmentation(source: string, mining: boolean, terseness: string) {
@@ -91,6 +107,24 @@ function appServerBytes(options: CliCommandSpec['codexAppServer']) {
   expect(bytes.map((b) => JSON.parse(b).method)).toContain('turn/start');
   return bytes;
 }
+
+const services = vi.hoisted(() => ({
+  database: vi.fn(() => {
+    throw new Error('Forbidden live database');
+  }),
+  redis: vi.fn(() => {
+    throw new Error('Forbidden Redis');
+  }),
+  executor: vi.fn(() => {
+    throw new Error('Forbidden model executor');
+  }),
+}));
+vi.mock('postgres', () => ({ default: services.database }));
+vi.mock('ioredis', () => ({ default: services.redis, Redis: services.redis }));
+vi.mock('../src/queues/cli-exec/exec-core.js', () => ({
+  executeByKind: services.executor,
+  executeCliSpec: services.executor,
+}));
 
 const files = vi.hoisted(() => ({ value: {} as Record<string, string> }));
 vi.mock('@haive/shared/fs-safe', async (original) => ({
@@ -165,6 +199,63 @@ const environment = {
   imageIdentity: `sha256:${sha256('fixture-image')}`,
 };
 
+function corpusObjects(snapshot: TreeSnapshot = tree) {
+  const objects = new Map<string, Buffer>();
+  const corpus = putObject(objects, {
+    version: 1,
+    recipe: {
+      version: 's4b-lexical-v1',
+      collectorSourceHash: sha256('collector'),
+      chunkerSourceHash: sha256('chunker'),
+      textConfig: 'haive_english_verbatim_v1',
+      postgresMajor: 18,
+    },
+    settings: { ...DEFAULT_RAG_SEARCH_CONFIG, lexicalOnly: true },
+    snapshots: {
+      unit: {
+        role: 'initial',
+        commit: 'a'.repeat(40),
+        gitTree: 'b'.repeat(40),
+        sourceTreeHash: snapshot.hash,
+        files: [],
+        chunks: [],
+      },
+    },
+  });
+  return { objects, corpus };
+}
+// All inherited S2 controls deliberately replay the strict legacy format. New v2 controls below
+// exercise first capture and exact baseline adaptation without guessed prompt scaffolding.
+async function capturePreparedDispatch(
+  args: Omit<
+    Parameters<typeof captureV2>[0],
+    'baselineDispatch' | 'hostPathBindings' | 'deliveryHash'
+  >,
+  context: Parameters<typeof captureV2>[1],
+) {
+  const ctx = { ...prepareCtx(), ...context };
+  const ref = await captureV2(
+    {
+      ...args,
+      baselineDispatch: dispatchProfile(ctx),
+      hostPathBindings: [],
+      deliveryHash: sha256('legacy-only test'),
+    },
+    ctx,
+  );
+  const decoded = readPreparation(ref);
+  if (decoded.schemaVersion !== 2) throw new Error('Expected v2 writer');
+  const {
+    schemaVersion: _v,
+    baselineDispatch: _b,
+    hostPathBindings: _h,
+    deliveryHash: _d,
+    ...legacy
+  } = decoded;
+  ref.fixture.preparation = putObject(ref.objects, legacy);
+  return ref;
+}
+
 async function example(
   stepId = '00-triage',
   enabled = false,
@@ -196,7 +287,11 @@ async function example(
     rules: { provider: '', injection: false, isolation: false },
     approvals: {},
     config: { terseness: 'full', checksInImplementation: enabled },
-    retrieval: { mode: 'lexical', corpus: { sha256: sha256('{}'), bytes: 2 }, settings: {} },
+    retrieval: {
+      mode: 'lexical',
+      corpus: corpusObjects().corpus,
+      settings: { snapshotId: 'unit' },
+    },
     runtime: {
       image: environment.imageIdentity,
       browser: false,
@@ -387,7 +482,7 @@ async function example(
       seat,
       readSet: reads,
       sourcePrompt: prompt,
-      adaptedPrompt: prompt,
+      adaptedPrompt: withWorktreeGitBoundary(prompt, reads.runtime.worktreeGitBoundary),
       sourceHashes,
       treeBefore: tree,
       environment,
@@ -409,14 +504,21 @@ async function example(
       seat,
       readSet: reads,
       sourcePrompt: prompt,
-      adaptedPrompt: prompt,
+      adaptedPrompt: withWorktreeGitBoundary(prompt, reads.runtime.worktreeGitBoundary),
       sourceHashes,
       treeBefore: tree,
       environment,
     },
   };
 }
-const prepareCtx = () => ({ repositoryAnchor: anchor, sourceAnchor: anchor, inspect, provider });
+const prepareCtx = () => ({
+  repositoryAnchor: anchor,
+  sourceAnchor: anchor,
+  inspect,
+  provider,
+  frozenObjects: corpusObjects().objects,
+  inspectedImageIds: new Set([environment.imageIdentity]),
+});
 function replaceReads(ref: FixtureRef, reads: FrozenReadSet) {
   const preparation = {
     ...readPreparation(ref),
@@ -534,7 +636,7 @@ describe('benchmark frozen reads', () => {
   });
   it('refuses a missing corpus rather than querying retrieval live', async () => {
     const { ref } = await example();
-    ref.objects.delete(sha256('{}'));
+    ref.objects.delete(readPreparation(ref).readSet.retrieval.corpus.sha256);
     await expect(prepareBenchmarkUnit(ref, prepareCtx())).rejects.toThrow('Missing/corrupt');
   });
   it('refuses moving source before capture publication', async () => {
@@ -593,7 +695,7 @@ describe('benchmark frozen reads', () => {
       };
       const sources = await inspectSources(anchor, ['worker.ts']);
       const snapshot = await inspectTree(anchor);
-      const objects = new Map<string, Buffer>([[sha256('{}'), Buffer.from('{}')]]);
+      const objects = corpusObjects(snapshot).objects;
       const key = putObject(objects, { answer: gradingOnly });
       const context = {
         ...prepareCtx(),
@@ -601,6 +703,7 @@ describe('benchmark frozen reads', () => {
         frozenObjects: objects,
       };
       const captureArgs = { ...args, sourceHashes: sources, treeBefore: snapshot };
+      captureArgs.readSet.retrieval.corpus = corpusObjects(snapshot).corpus;
       const ref = await capturePreparedDispatch(captureArgs, context);
       const observed = vi.fn();
       const result = await prepareBenchmarkUnit(ref, { ...context, captureSink: observed });
@@ -667,17 +770,23 @@ describe('benchmark frozen reads', () => {
       provenance: 'public-authored' as const,
       generator: { kind: 'human' as const, family: null, model: null },
       repository: { commit: 'a'.repeat(40), tree: 'b'.repeat(40), bundleObject: empty },
-      inputs: { tasks: [empty], files: [], state: empty, retrieval: empty, runtime: empty },
+      inputs: {
+        tasks: [empty],
+        files: [],
+        state: empty,
+        retrieval: readPreparation(ref).readSet.retrieval.corpus,
+        runtime: empty,
+      },
       key: { facts: key, tests: key, ideals: key, rubric: key, correctionLog: key },
     };
-    const pack = createCapturedPack(body, objects, ref);
+    const pack = await createCapturedPack(body, objects, ref);
     const another = await example('01-plan-build');
     another.ref.fixture.unitId = 'expansion';
-    const appended = appendCapturedFixture(pack, another.ref);
+    const appended = await appendCapturedFixture(pack, another.ref);
     expect(appended.manifest.inputs.fixtures).toHaveLength(2);
     expect(appended.manifest.keyHash).toBe(pack.manifest.keyHash);
     expect(appended.manifest.inputHash).not.toBe(pack.manifest.inputHash);
-    expect(() => appendCapturedFixture(pack, ref)).toThrow('Duplicate fixture');
+    expect((await appendCapturedFixture(pack, ref)).manifest.inputs.fixtures).toHaveLength(1);
   });
   it('keeps peer tamper history but omits unpasted no-LSP personas from prompt and dispatch', async () => {
     const { ref, reads } = await example('08c-code-review', false, {}, true);
@@ -748,17 +857,20 @@ describe('benchmark frozen reads', () => {
     files.value = { ...scenario.instructions, 'worker.ts': 'frozen source' };
     // Use the descriptor inspectors so instruction bytes and imported files are
     // part of the frozen checkout verified both before and after preparation.
+    const capturedTree = await inspectTree(anchor);
+    const corpus = corpusObjects(capturedTree);
+    reads.retrieval.corpus = corpus.corpus;
     const context = {
       ...prepareCtx(),
       inspect: undefined,
       provider: { ...provider, name: scenario.providerName },
-      frozenObjects: new Map([[sha256('{}'), Buffer.from('{}')]]),
+      frozenObjects: corpus.objects,
     };
     const ref = await capturePreparedDispatch(
       {
         ...args,
         sourceHashes: await inspectSources(anchor, ['worker.ts']),
-        treeBefore: await inspectTree(anchor),
+        treeBefore: capturedTree,
       },
       context,
     );
@@ -793,13 +905,15 @@ describe('benchmark frozen reads', () => {
       '.git/rules.md': 'Read .claude/agents/peer-reviewer.md first.',
       'worker.ts': 'frozen source',
     };
+    const capturedTree = await inspectTree(anchor);
+    const corpus = corpusObjects(capturedTree);
+    reads.retrieval.corpus = corpus.corpus;
     const context = {
       ...prepareCtx(),
       inspect: undefined,
       provider: { ...provider, name: 'claude-code' as const },
-      frozenObjects: new Map([[sha256('{}'), Buffer.from('{}')]]),
+      frozenObjects: corpus.objects,
     };
-    const capturedTree = await inspectTree(anchor);
     const ref = await capturePreparedDispatch(
       {
         ...args,
@@ -926,11 +1040,12 @@ describe('benchmark frozen reads', () => {
   it('requires and captures the referenced corpus without copying grading objects', async () => {
     const { args } = await example();
     const gradingCanary = randomUUID();
-    const inputs = new Map<string, Buffer>();
-    const corpus = putObject(inputs, { documents: ['Authored lexical corpus'] });
+    const { objects: inputs, corpus } = corpusObjects();
     const grading = putObject(inputs, { hiddenAnswer: gradingCanary });
     args.readSet.retrieval.corpus = corpus;
-    await expect(capturePreparedDispatch(args, prepareCtx())).rejects.toThrow('Missing/corrupt');
+    await expect(
+      capturePreparedDispatch(args, { ...prepareCtx(), frozenObjects: new Map() }),
+    ).rejects.toThrow('Missing/corrupt');
     const ref = await capturePreparedDispatch(args, { ...prepareCtx(), frozenObjects: inputs });
     expect(ref.objects.has(corpus.sha256)).toBe(true);
     expect(ref.objects.has(grading.sha256)).toBe(false);
@@ -938,5 +1053,265 @@ describe('benchmark frozen reads', () => {
     await expect(prepareBenchmarkUnit(ref, prepareCtx())).resolves.toMatchObject({
       sourcePrompt: args.sourcePrompt,
     });
+  });
+});
+
+describe('S4b first capture and strict v2 replay', () => {
+  async function first() {
+    const { args } = await example();
+    return captureBenchmarkUnit(
+      {
+        packId: args.packId,
+        provenance: args.provenance,
+        readSet: args.readSet,
+        sourceHashes,
+        treeBefore: tree,
+        environment,
+        identity: {
+          unitId: args.unitId,
+          stepId: args.stepId,
+          shape: args.shape,
+          agentId: args.agentId,
+          seat: args.seat,
+        },
+      },
+      prepareCtx(),
+    );
+  }
+  it('first capture and replay share byte-identical source, final prompt and delivery', async () => {
+    const { ref, prepared } = await first();
+    const replay = await prepareBenchmarkUnit(ref, prepareCtx());
+    expect(replay.sourcePrompt).toBe(prepared.sourcePrompt);
+    expect(replay.dispatchPlan.effectivePrompt).toBe(promptBytes(ref, ref.fixture.finalPrompt));
+    expect(cliSpec(replay.dispatchPlan)).toEqual(cliSpec(prepared.dispatchPlan));
+    expect(deliveryHash(replay.dispatchPlan)).toBe(deliveryHash(prepared.dispatchPlan));
+    ref.fixture.sourcePrompt = putObject(ref.objects, 'Changed source');
+    await expect(prepareBenchmarkUnit(ref, prepareCtx())).rejects.toThrow('builder prompt drift');
+  });
+  it.each(['00-triage', '01-plan-build', '08c-code-review', '07-phase-2-implement'])(
+    'first-captures and replays the actual %s builder without a fixture prerequisite',
+    async (stepId) => {
+      const { args } = await example(stepId);
+      const seeds = {
+        packId: args.packId,
+        provenance: args.provenance,
+        readSet: args.readSet,
+        sourceHashes,
+        treeBefore: tree,
+        environment,
+        identity: {
+          unitId: args.unitId,
+          stepId,
+          shape: args.shape,
+          agentId: args.agentId,
+          seat: args.seat,
+        },
+      };
+      const { ref, prepared } = await captureBenchmarkUnit(seeds, prepareCtx());
+      const replay = await prepareBenchmarkUnit(ref, prepareCtx());
+      expect(replay.sourcePrompt).toBe(prepared.sourcePrompt);
+      expect(cliSpec(replay.dispatchPlan)).toEqual(cliSpec(prepared.dispatchPlan));
+      expect(replay.diagnostics).toEqual([]);
+      await expect(
+        captureBenchmarkUnit({ ...seeds, sourcePrompt: 'FORGED' } as never, prepareCtx()),
+      ).rejects.toThrow('prompt overrides');
+    },
+  );
+  it('uses the same fake adapter delivery on first capture and replay, and refuses changed argv', async () => {
+    const adapter = cliAdapterRegistry.get('codex');
+    const realBuild = adapter.buildCliInvocation.bind(adapter);
+    let changed = false;
+    const fake = vi.spyOn(adapter, 'buildCliInvocation').mockImplementation((p, prompt, opts) => ({
+      ...realBuild(p, prompt, opts),
+      command: 'fake-codex',
+      args: [changed ? '--changed' : '--frozen'],
+      stdinPrompt: prompt,
+    }));
+    const { ref, prepared } = await first();
+    const replay = await prepareBenchmarkUnit(ref, prepareCtx());
+    expect(replay.sourcePrompt).toBe(prepared.sourcePrompt);
+    expect(replay.dispatchPlan.effectivePrompt).toBe(prepared.dispatchPlan.effectivePrompt);
+    expect(cliSpec(replay.dispatchPlan)).toEqual(cliSpec(prepared.dispatchPlan));
+    expect(fake).toHaveBeenCalled();
+    changed = true;
+    await expect(prepareBenchmarkUnit(ref, prepareCtx())).rejects.toThrow(
+      'baseline delivery drift',
+    );
+  });
+  it('opens no network, database, Redis or model executor during first capture and replay', async () => {
+    const network = vi.spyOn(Socket.prototype, 'connect').mockImplementation(() => {
+      throw new Error('Forbidden network');
+    });
+    const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Forbidden fetch'));
+    const { ref } = await first();
+    await prepareBenchmarkUnit(ref, prepareCtx());
+    expect(network).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(services.database).not.toHaveBeenCalled();
+    expect(services.redis).not.toHaveBeenCalled();
+    expect(services.executor).not.toHaveBeenCalled();
+  });
+  it('requires exact baseline final prompt and transport independently', async () => {
+    const { ref } = await first();
+    const final = ref.fixture.finalPrompt;
+    const bytes = Buffer.from('Changed final');
+    ref.objects.set(sha256(bytes), bytes);
+    ref.fixture.finalPrompt = { sha256: sha256(bytes), bytes: bytes.length };
+    await expect(prepareBenchmarkUnit(ref, prepareCtx())).rejects.toThrow('baseline final prompt');
+    ref.fixture.finalPrompt = final;
+    const preparation = readPreparation(ref);
+    if (preparation.schemaVersion !== 2) throw new Error('Expected v2');
+    preparation.deliveryHash = sha256('Changed argv');
+    ref.fixture.preparation = putObject(ref.objects, preparation);
+    await expect(prepareBenchmarkUnit(ref, prepareCtx())).rejects.toThrow('baseline delivery');
+  });
+  it('compares CLI version only for the baseline profile', async () => {
+    const { ref } = await first();
+    await expect(
+      prepareBenchmarkUnit(ref, {
+        ...prepareCtx(),
+        provider: { ...provider, cliVersion: 'other' },
+      }),
+    ).rejects.toThrow('baseline provider version');
+    const other = await prepareBenchmarkUnit(ref, {
+      ...prepareCtx(),
+      provider: { ...provider, name: 'claude-code', cliVersion: 'claude-other' },
+    });
+    expect(other.sourcePrompt).toBe(promptBytes(ref, ref.fixture.sourcePrompt));
+    expect(cliSpec(other.dispatchPlan).command).not.toBe('codex');
+  });
+  it.each([false, true])(
+    'self-replays exact baseline app-server/exec framing with steering=%s',
+    async (steeringRequested) => {
+      const { args } = await example();
+      const context = {
+        ...prepareCtx(),
+        steeringRequested,
+        codexAppServer: {
+          [provider.id]: {
+            status: 'supported' as const,
+            providerCliVersion: provider.cliVersion,
+            binaryVersion: provider.cliVersion,
+            stage: null,
+            detail: null,
+            source: 'probe' as const,
+            at: args.readSet.seeds.clock,
+          },
+        },
+      };
+      const { ref, prepared } = await captureBenchmarkUnit(
+        {
+          packId: args.packId,
+          provenance: args.provenance,
+          identity: {
+            unitId: args.unitId,
+            stepId: args.stepId,
+            shape: args.shape,
+            agentId: args.agentId,
+            seat: args.seat,
+          },
+          readSet: args.readSet,
+          sourceHashes,
+          treeBefore: tree,
+          environment,
+        },
+        context,
+      );
+      const replay = await prepareBenchmarkUnit(ref, context);
+      expect(cliSpec(replay.dispatchPlan)).toEqual(cliSpec(prepared.dispatchPlan));
+      if (steeringRequested)
+        expect(appServerBytes(cliSpec(replay.dispatchPlan).codexAppServer)).toEqual(
+          appServerBytes(cliSpec(prepared.dispatchPlan).codexAppServer),
+        );
+      await expect(
+        prepareBenchmarkUnit(ref, {
+          ...context,
+          provider: { ...provider, cliVersion: 'wrong' },
+          codexAppServer: {
+            [provider.id]: {
+              ...context.codexAppServer[provider.id]!,
+              providerCliVersion: 'wrong',
+              binaryVersion: 'wrong',
+            },
+          },
+        }),
+      ).rejects.toThrow('baseline provider version');
+    },
+  );
+  it('decodes strict legacy S2 with a recapture diagnostic and refuses absent scans', async () => {
+    const { ref } = await example();
+    const legacy = getObject(ref.objects, ref.fixture.preparation);
+    expect(decodePreparation(legacy).diagnostics).toEqual([LEGACY_RECAPTURE_DIAGNOSTIC]);
+    expect((await prepareBenchmarkUnit(ref, prepareCtx())).diagnostics).toEqual([
+      LEGACY_RECAPTURE_DIAGNOSTIC,
+    ]);
+    const missing = { ...(legacy as object) } as Record<string, unknown>;
+    delete missing.instructionScans;
+    expect(() => decodePreparation(missing)).toThrow('recapture');
+  });
+  it('bounds and strictly decodes v2 and all required groups before recursion', async () => {
+    const { ref } = await first();
+    const payload = getObject(ref.objects, ref.fixture.preparation) as Record<string, unknown>;
+    expect(decodePreparation(payload).diagnostics).toEqual([]);
+    expect(() => decodePreparation(payload, { formBytes: 1 })).toThrow('Frozen form limit');
+    for (const required of Object.keys(payload)) {
+      const missing = { ...payload };
+      delete missing[required];
+      expect(() => decodePreparation(missing)).toThrow();
+    }
+    expect(() => decodePreparation({ ...payload, extra: true })).toThrow();
+    expect(() => decodePreparation({ ...payload, baselineDispatch: 1 })).toThrow();
+    expect(() => decodePreparation(Buffer.from(' '.repeat(33)), { jsonBytes: 32 })).toThrow(
+      'byte limit',
+    );
+    expect(() => decodePreparation({ ...payload, extra: [[[[[0]]]]] }, { depth: 4 })).toThrow(
+      'depth limit',
+    );
+  });
+  it('accepts only exact approved workspace pointers and refuses unknown app-server options', async () => {
+    const { ref } = await first();
+    const payload = readPreparation(ref);
+    if (payload.schemaVersion !== 2) throw new Error('Expected v2');
+    payload.readSet.detect.worktreePath = WORKSPACE_SENTINEL;
+    payload.hostPathBindings = ['/detect/worktreePath'];
+    expect(() => decodePreparation(payload)).not.toThrow();
+    payload.hostPathBindings.push('/detect/worktreePath');
+    expect(() => decodePreparation(payload)).toThrow('Duplicate');
+    payload.hostPathBindings = ['/detect/title'];
+    expect(() => decodePreparation(payload)).toThrow('binding');
+    payload.hostPathBindings = ['/detect/worktreePath'];
+    payload.readSet.detect.worktreePath = '/tmp/host';
+    expect(() => decodePreparation(payload)).toThrow('Nonportable');
+    payload.readSet.detect.worktreePath = WORKSPACE_SENTINEL;
+    payload.readSet.form.workspacePath = WORKSPACE_SENTINEL;
+    expect(() => decodePreparation(payload)).toThrow('Unapproved workspace field');
+    delete payload.readSet.form.workspacePath;
+    (payload.baselineDispatch as unknown as Record<string, unknown>).codexAppServer = {
+      command: '/bin/tool',
+    };
+    expect(() => decodePreparation(payload)).toThrow();
+  });
+  it.each([
+    'php:8.3',
+    `php@sha256:${sha256('image')}`,
+    sha256('image'),
+    `sha256:${sha256('invented image')}`,
+  ])('capture refuses an uninspected image %s', async (image) => {
+    const { args } = await example();
+    const readSet = structuredClone(args.readSet);
+    readSet.runtime.image = image;
+    await expect(
+      captureV2(
+        {
+          ...args,
+          readSet,
+          environment: { ...environment, imageIdentity: image },
+          baselineDispatch: dispatchProfile(prepareCtx()),
+          hostPathBindings: [],
+          deliveryHash: sha256('delivery'),
+        },
+        prepareCtx(),
+      ),
+    ).rejects.toThrow();
   });
 });

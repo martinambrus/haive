@@ -34,9 +34,36 @@ import {
 } from '../step-engine/dispatch-preparation.js';
 import { appendTerseness } from '../step-engine/terseness-context.js';
 import { assertBenchmarkUnit, IMPLEMENTATION_UNIT_STEP_ID } from './capabilities.js';
-import { frozenDatabase, getObject } from './manifest-inputs.js';
+import {
+  frozenDatabase,
+  getObject,
+  type FrozenReadSet,
+  type SourceHashes,
+  type TreeSnapshot,
+} from './manifest-inputs.js';
+import {
+  baselineDispatchSchema,
+  boundedPayload,
+  decodeLexicalCorpus,
+  assertSourceFiles,
+  assertCorpusSnapshot,
+  type BaselineDispatch,
+  type BenchmarkProvider,
+} from './payloads.js';
+import {
+  decodePreparation,
+  type CapturedPreparationV2,
+  type LegacyPreparation,
+  LEGACY_RECAPTURE_DIAGNOSTIC,
+} from './preparation-payload.js';
+import { assertCapturePrompt } from './capture-invariants.js';
+export { benchmarkProviderSchema, type BenchmarkProvider } from './payloads.js';
 import {
   assertUnchanged,
+  capturePreparedDispatch,
+  scanInstructions,
+  type CaptureEnvironment,
+  type Fixture,
   environmentSchema,
   inspectInputs,
   promptBytes,
@@ -44,31 +71,7 @@ import {
   type FixtureRef,
   type InspectionContext,
 } from './capture.js';
-import { z } from 'zod';
 
-// A fresh credential-free provider projection; env, wrappers, extra argv and key refs are not inputs.
-export const benchmarkProviderSchema = z.strictObject({
-  id: z.string().uuid(),
-  userId: z.string().uuid(),
-  name: z.enum([
-    'claude-code',
-    'codex',
-    'gemini',
-    'amp',
-    'zai',
-    'antigravity',
-    'ollama',
-    'muse',
-    'grok',
-    'openrouter',
-  ]),
-  model: z.string().nullable(),
-  cliVersion: z.string().nullable(),
-  effortLevel: z.string().nullable(),
-  rulesContent: z.string(),
-  authMode: z.enum(['subscription', 'api_key']),
-});
-export type BenchmarkProvider = z.infer<typeof benchmarkProviderSchema>;
 export interface PrepareContext extends InspectionContext {
   provider: BenchmarkProvider;
   effortLevel?: string;
@@ -77,38 +80,84 @@ export interface PrepareContext extends InspectionContext {
   captureSink?: PreparedDispatchObserver;
 }
 
-/** Builds exactly one real offer and real adapter command; never applies, queues or executes it. */
-export async function prepareBenchmarkUnit(
-  ref: FixtureRef,
-  ctx: PrepareContext,
-): Promise<{
-  sourcePrompt: string;
-  dispatchPlan: DispatchPlan;
-  phaseArgs: {
-    detected: unknown;
-    formValues: FormValues;
-    offer: AgentMiningDispatch | null;
-    request: DispatchRequest;
-  };
-  fingerprint: string;
-}> {
-  const { readSet: reads, instructionScans, sourceHashes, treeBefore } = readPreparation(ref);
-  const environment = environmentSchema.parse(getObject(ref.objects, ref.fixture.environment));
-  const identity = ref.fixture;
+export interface PreparationSeed {
+  identity: Pick<Fixture, 'unitId' | 'stepId' | 'shape' | 'agentId' | 'seat'>;
+  preparation: CapturedPreparationV2 | LegacyPreparation;
+  environment: CaptureEnvironment;
+  objects: ReadonlyMap<string, Buffer>;
+}
+export function dispatchProfile(ctx: PrepareContext): BaselineDispatch {
+  return baselineDispatchSchema.parse(
+    boundedPayload({
+      provider: ctx.provider,
+      effortLevel: ctx.effortLevel ?? null,
+      steeringRequested: ctx.steeringRequested ?? false,
+      codexAppServer: ctx.codexAppServer ?? null,
+    }),
+  );
+}
+function baselineProfile(a: BaselineDispatch, b: BaselineDispatch): boolean {
+  const withoutVersion = (p: BaselineDispatch) => ({
+    ...p,
+    provider: { ...p.provider, cliVersion: null },
+    // These are inspection evidence, not a different transport choice. A changed binary must
+    // not evade the baseline check by updating its recorded verdict version or timestamp.
+    codexAppServer:
+      p.codexAppServer &&
+      Object.fromEntries(
+        Object.entries(p.codexAppServer).map(([id, v]) => [
+          id,
+          {
+            ...v,
+            providerCliVersion: null,
+            binaryVersion: null,
+            at: null,
+            detail: null,
+            source: null,
+          },
+        ]),
+      ),
+  });
+  return canonicalJson(withoutVersion(a)) === canonicalJson(withoutVersion(b));
+}
+/** Hash delivery bytes/options, excluding only the worker's host cwd (never sent as prompt data). */
+export function deliveryHash(plan: DispatchPlan): string {
+  if (plan.invocation?.kind !== 'cli') throw new Error('Expected CLI delivery');
+  const { cwd: _cwd, ...delivery } = plan.invocation.spec;
+  // Adapters sometimes spell unused fields as undefined; JSON transport omits those keys.
+  return sha256(canonicalJson(JSON.parse(JSON.stringify(delivery))));
+}
+/** Shared first-capture/replay path: real builders, augmentation, dispatcher and adapter, no executor. */
+export async function prepareBenchmarkCore(seed: PreparationSeed, ctx: PrepareContext) {
+  const preparation = decodePreparation(seed.preparation).preparation;
+  const { readSet: reads, instructionScans, sourceHashes, treeBefore } = preparation;
+  if (preparation.schemaVersion === 2 && preparation.hostPathBindings.length)
+    throw new Error('Workspace bindings require the T2 binding controller');
+  const environment = environmentSchema.parse(boundedPayload(seed.environment));
+  const identity = seed.identity;
   assertBenchmarkUnit(identity, reads.detect, reads.task.round);
   if (environment.platform !== process.platform || environment.architecture !== process.arch)
     throw new Error('Frozen platform/architecture mismatch');
-  const providerInput = benchmarkProviderSchema.parse(ctx.provider);
+  const profile = dispatchProfile(ctx);
+  const providerInput = profile.provider;
+  const baseline = preparation.schemaVersion === 2 ? preparation.baselineDispatch : null;
+  if (providerInput.rulesContent !== reads.rules.provider) throw new Error('Mixed provider rules');
   if (
-    providerInput.cliVersion !== environment.cliVersion ||
-    providerInput.rulesContent !== reads.rules.provider
+    (baseline && baseline.provider.cliVersion !== environment.cliVersion) ||
+    ((!baseline || baselineProfile(baseline, profile)) &&
+      providerInput.cliVersion !== environment.cliVersion)
   )
-    throw new Error('Mixed provider version/rules');
+    throw new Error('Mixed baseline provider version');
+  assertSourceFiles(treeBefore.files);
   await inspectInputs(ctx, Object.keys(sourceHashes)).then((actual) =>
     assertUnchanged(sourceHashes, treeBefore, actual),
   );
   // The lexical corpus is an explicit frozen object, even when empty.
-  getObject(ref.objects, reads.retrieval.corpus);
+  const corpus = getObject(seed.objects, reads.retrieval.corpus);
+  if (preparation.schemaVersion === 2) {
+    const catalog = decodeLexicalCorpus(corpus);
+    assertCorpusSnapshot(catalog, reads.retrieval.settings.snapshotId, treeBefore);
+  }
   if (reads.runtime.image !== environment.imageIdentity) throw new Error('Mixed runtime image');
   if (reads.runtime.toolchain && reads.runtime.toolchain.imageId !== reads.runtime.image)
     throw new Error('Mixed runtime image');
@@ -320,18 +369,7 @@ export async function prepareBenchmarkUnit(
   await inspectInputs(ctx, Object.keys(sourceHashes)).then((actual) =>
     assertUnchanged(sourceHashes, treeBefore, actual),
   );
-  // Model cells can adapt differently, but the frozen builder input must reproduce exactly.
-  if (sourcePrompt !== promptBytes(ref, ref.fixture.sourcePrompt))
-    throw new Error('Frozen builder prompt drift');
-  if (ctx.captureSink)
-    await ctx.captureSink({
-      stepId: identity.stepId,
-      shape: identity.shape,
-      agentId: identity.agentId,
-      seat: identity.seat,
-      sourcePrompt,
-      adaptedPrompt: finalPrompt,
-    });
+  if (preparation.schemaVersion === 2) assertCapturePrompt(finalPrompt, reads.runtime);
   const fingerprint = sha256(
     canonicalJson({
       fixture: identity,
@@ -350,4 +388,107 @@ export async function prepareBenchmarkUnit(
     phaseArgs: { detected, formValues, offer, request },
     fingerprint,
   };
+}
+
+/** Replay validates the outer fixture and exact source; only its baseline compares adapted delivery. */
+export async function prepareBenchmarkUnit(ref: FixtureRef, ctx: PrepareContext) {
+  const preparation = readPreparation(ref);
+  const environment = environmentSchema.parse(getObject(ref.objects, ref.fixture.environment));
+  const result = await prepareBenchmarkCore(
+    { identity: ref.fixture, preparation, environment, objects: ref.objects },
+    ctx,
+  );
+  if (result.sourcePrompt !== promptBytes(ref, ref.fixture.sourcePrompt))
+    throw new Error('Frozen builder prompt drift');
+  if (
+    preparation.schemaVersion === 2 &&
+    baselineProfile(preparation.baselineDispatch, dispatchProfile(ctx))
+  ) {
+    if (result.dispatchPlan.effectivePrompt !== promptBytes(ref, ref.fixture.finalPrompt))
+      throw new Error('Frozen baseline final prompt drift');
+    if (deliveryHash(result.dispatchPlan) !== preparation.deliveryHash)
+      throw new Error('Frozen baseline delivery drift');
+  }
+  if (ctx.captureSink)
+    await ctx.captureSink({
+      stepId: ref.fixture.stepId,
+      shape: ref.fixture.shape,
+      agentId: ref.fixture.agentId,
+      seat: ref.fixture.seat,
+      sourcePrompt: result.sourcePrompt,
+      adaptedPrompt: result.dispatchPlan.effectivePrompt!,
+    });
+  return {
+    ...result,
+    diagnostics: preparation.schemaVersion === 2 ? [] : [LEGACY_RECAPTURE_DIAGNOSTIC],
+  };
+}
+/** First capture accepts verified inputs, never a guessed prompt or a prompt override. */
+export async function captureBenchmarkUnit(
+  args: {
+    packId: string;
+    provenance: 'public-authored' | 'private-authored';
+    identity: PreparationSeed['identity'];
+    readSet: FrozenReadSet;
+    sourceHashes: SourceHashes;
+    treeBefore: TreeSnapshot;
+    environment: CaptureEnvironment;
+    hostPathBindings?: string[];
+  },
+  ctx: PrepareContext,
+) {
+  boundedPayload(args);
+  const allowed = new Set([
+    'packId',
+    'provenance',
+    'identity',
+    'readSet',
+    'sourceHashes',
+    'treeBefore',
+    'environment',
+    'hostPathBindings',
+  ]);
+  if (Object.keys(args).some((key) => !allowed.has(key)))
+    throw new Error('Unsupported first-capture input (prompt overrides are forbidden)');
+  const baselineDispatch = dispatchProfile(ctx);
+  const preparation = decodePreparation({
+    schemaVersion: 2,
+    readSet: args.readSet,
+    sourceHashes: args.sourceHashes,
+    treeBefore: args.treeBefore,
+    provenance: args.provenance,
+    instructionScans: await scanInstructions(ctx),
+    baselineDispatch,
+    hostPathBindings: args.hostPathBindings ?? [],
+    deliveryHash: '0'.repeat(64),
+  }).preparation;
+  if (preparation.schemaVersion !== 2) throw new Error('Expected v2 first-capture inputs');
+  const prepared = await prepareBenchmarkCore(
+    {
+      identity: args.identity,
+      preparation,
+      environment: args.environment,
+      objects: ctx.frozenObjects ?? new Map(),
+    },
+    ctx,
+  );
+  const ref = await capturePreparedDispatch(
+    {
+      ...args.identity,
+      packId: args.packId,
+      provenance: args.provenance,
+      readSet: args.readSet,
+      sourceHashes: args.sourceHashes,
+      treeBefore: args.treeBefore,
+      environment: args.environment,
+      sourcePrompt: prepared.sourcePrompt,
+      adaptedPrompt: prepared.dispatchPlan.effectivePrompt!,
+      baselineDispatch,
+      hostPathBindings: preparation.hostPathBindings,
+      deliveryHash: deliveryHash(prepared.dispatchPlan),
+      instructionScans: preparation.instructionScans,
+    },
+    ctx,
+  );
+  return { ref, prepared };
 }

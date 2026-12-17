@@ -181,14 +181,15 @@ reservation; mining uses its existing unsent-row cleanup.
 fixture metadata and content-addressed objects. It stores exact raw builder/final prompt
 bytes and canonical detect/form/upstream/preparation/environment objects. Only
 `public-authored` and `private-authored` repositories are admitted. `createCapturedPack`
-assembles the first fixture; `appendCapturedFixture` extends an existing validated pack.
-Both use S1's codec, retain the independent key hash and require the pack's file manifest
-and retrieval reference to match the captured checkout and corpus. Capture reads only that
-corpus from `inspectionContext.frozenObjects`, refusing an absent/corrupt object; it never
+assembles the first fixture; `appendCapturedFixture` adds or replaces a unit in a validated pack.
+Both are asynchronous because v2 verifies the selected bundle tree; they use S1's codec
+and retain the independent key hash. The legacy S2 form requires the
+base file manifest and corpus to match; v2 uses the selected-bundle verifier described below.
+Capture reads only that corpus from `inspectionContext.frozenObjects`, refusing an absent/corrupt object; it never
 copies grading objects from that map. Nothing publishes files automatically.
 
 `prepareBenchmarkUnit(fixtureRef, context)` returns `{ sourcePrompt, dispatchPlan,
-phaseArgs, fingerprint }`. It never calls general task advance, apply or an executor.
+phaseArgs, fingerprint, diagnostics }`. It never calls general task advance, apply or an executor.
 It invokes the real triage builder, exported `buildPlanExpansionOffer`, peer `selectAgents`
 (choosing only `peer-reviewer`) or implementation prepare/builder, then shared augmentation
 and the normal pure `resolveDispatch`/adapter path. The context supplies a strict,
@@ -199,8 +200,9 @@ and transport in addition to the frozen inputs. Unsupported/dropped effort refus
 The exact captured Node version is always retained in the environment object and input
 fingerprint. Preparation does not require that historical version to equal the host's:
 S3 owns refusing mixed comparison cohorts using source/dependency/build/runtime identity.
-S2 still refuses changed sources/trees, incompatible platform/architecture, mixed provider
-CLI versions/rules and runtime image identity.
+Preparation still refuses changed sources/trees, incompatible platform/architecture, mixed
+rules and runtime image identity. Legacy S2 compares the single CLI version; v2 scopes it to
+the baseline profile, leaving independently verified comparison-cell versions to S3.
 
 The preparation payload is a strict, versioned frozen-read set. Every optional group is
 explicit: absent is an error, while an empty array records known absence. V1 supports
@@ -253,6 +255,61 @@ reads, moving trees, plan-node/seat/provider-version mismatches, key separation,
 single descriptor-tree fixture built once and copied for each filesystem control.
 Rollback removes harness consumers before shared exports; retain fixtures and applied S1
 migrations. There is no production capture switch to enable in this slice.
+
+## S4b T1 capture contracts and first preparation
+
+Worker `benchmark/payloads.ts` decodes `s4b-state-v1`, `s4b-lexical-v1` and the extended
+runtime pins. Bounded canonical JSON/strict parsing precedes recursive schema decoding:
+512 KiB, depth 16 and 256 entries/fields; assembly retains S1's 2 MiB pack budget.
+Authored seeds are at most 32 KiB, each unit overlay at most three files/8 KiB, forms
+2 KiB, summary plus feedback 1 KiB and seed plans eight nodes. Every assembled selected
+tree remains within 40 files/128 KiB. Limits are injectable; refusal never truncates data.
+Known absence uses explicit nonempty JSON, not an empty-byte transport object.
+
+State embeds authored task/document/plan seeds, logical IDs/clock/seed and each unit's
+repository role/commit/tree/file inventory, explicit overlay, projections and decisions.
+The lexical catalog embeds a production recipe/configuration, complete lexical search
+settings and selected snapshots with source identities and hashed chunks. Repo-local
+production chunks have no metadata columns; this cohort accepts only `{}` metadata and
+excludes global KB. A later corpus projection needs an explicit version change.
+Verification-image/package/vendor pins remain intact. `runtime.capture` separately records
+the preparation and verification image IDs, inspected IDs, toolchain fact, baseline dispatch
+and disabled runtime/tool policy. These documents are controller data, not a catalog to
+mount in a contestant workspace.
+
+`preparation-payload.ts` strictly decodes unversioned S2 with an explicit recapture diagnostic
+and defines `CapturedPreparationV2`. V2 adds `schemaVersion: 2`, a credential-free
+`baselineDispatch`, approved JSON-pointer `hostPathBindings` and `deliveryHash`. The last
+hash covers exact adapter argv/stdin/config/app-server delivery, excluding only the worker's
+host cwd; final prompt bytes stay in their existing manifest object. Baseline replay checks
+source, final prompt and delivery independently; comparison cells retain source equality
+and build their own adapted delivery. Changed version evidence in an app-server verdict
+cannot disguise a baseline CLI mismatch.
+
+`captureBenchmarkUnit` accepts verified read sets/source/tree seeds without prompt inputs.
+It and `prepareBenchmarkUnit` share `prepareBenchmarkCore`: the actual builders/prepare or
+selector, augmentation, pure dispatcher and adapter. Replay retains outer-fixture validation
+and prompt comparisons. No apply, executor, network, live database or Redis is opened.
+Capture checks the exact owned boundary/toolchain blocks in the leading Haive sequence,
+including production order and duplicate refusal; quoted body blocks remain data. All
+preparation/toolchain/environment image IDs must match a controller-supplied inspected
+`sha256:<64 lowercase hex>` ID. This is a trust seam for actual inspection, not proof
+that a syntactically valid hash came from Docker.
+
+`assemble-pack.ts` replaces a complete fixture set by matching unit ID, preserves ordering,
+base `inputs.files` and key refs/bytes/hash, and prunes superseded unreferenced objects.
+It selects each unit's bundle with `selectContestantBundle` and requires the trusted
+`verifySelectedTree` controller callback to inspect that bundle's commit/tree/files. The
+captured checkout must equal this verified selected tree plus its explicit overlay; review
+additions/deletions are independent of the base manifest. State projections, corpus snapshot
+and runtime/baseline pins must agree. Legacy create/append remain strict about the base tree;
+v2 cannot use them without the same selected-tree verifier.
+
+T2 supplies actual selected-ref restoration, authored loader/seed recorder, corpus export,
+image inspection/probe evidence, workspace binding, producer-build attestation and atomic
+publication/CLI/check mode. T1 validates binding pointers and the reserved
+`/__haive_benchmark_workspace__` value but refuses nonempty bindings at execution of the
+core until that binding controller exists. No authored pack content changes in T1.
 
 ## S5a pure graders
 

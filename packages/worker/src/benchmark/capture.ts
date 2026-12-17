@@ -1,17 +1,25 @@
 import { z } from 'zod';
 import {
-  assertSafeData,
-  canonicalJson,
-  sealManifest,
-  sha256,
-  validatePack,
-} from '@haive/module-benchmarks/pack-codec';
+  baselineDispatchSchema,
+  boundedPayload,
+  inspectedImageIdSchema,
+  decodeLexicalCorpus,
+  type BaselineDispatch,
+  assertSourceFiles,
+  assertCorpusSnapshot,
+} from './payloads.js';
 import {
-  hashSchema,
+  decodePreparation,
+  sourceSchema,
+  legacyPreparationSchema,
+  type CapturedPreparationV2,
+} from './preparation-payload.js';
+import { assertCapturePrompt } from './capture-invariants.js';
+import { assertSafeData, canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import {
   idSchema,
   packManifestSchema,
   type ObjectRef,
-  type Pack,
   type PackManifest,
 } from '@haive/module-benchmarks/contracts';
 import { assertBenchmarkUnit, IMPLEMENTATION_UNIT_STEP_ID } from './capabilities.js';
@@ -35,10 +43,9 @@ export const environmentSchema = z.strictObject({
   architecture: z.enum(['x64', 'arm64']),
   build: z.string().min(1),
   cliVersion: z.string().nullable(),
-  imageIdentity: z.string().min(1),
+  imageIdentity: inspectedImageIdSchema,
 });
 export type CaptureEnvironment = z.infer<typeof environmentSchema>;
-const sourceSchema = z.record(z.string(), hashSchema).refine((v) => Object.keys(v).length > 0);
 export type Fixture = PackManifest['inputs']['fixtures'][number];
 export interface FixtureRef {
   packId: string;
@@ -48,6 +55,8 @@ export interface FixtureRef {
 export interface InspectionContext {
   repositoryAnchor: string;
   sourceAnchor: string;
+  /** IDs returned by the controller's actual Docker inspection, never author-provided assertions. */
+  inspectedImageIds?: ReadonlySet<string>;
   /** Authored pack input objects; capture reads only the referenced lexical corpus. */
   frozenObjects?: ReadonlyMap<string, Buffer>;
   /** Deterministic I/O seam; production callers omit it. No model or live-store capability. */
@@ -107,6 +116,11 @@ export async function capturePreparedDispatch(
     sourceHashes: SourceHashes;
     treeBefore: TreeSnapshot;
     environment: CaptureEnvironment;
+    baselineDispatch: BaselineDispatch;
+    hostPathBindings: string[];
+    deliveryHash: string;
+    /** When capture follows the shared core, this is the scan used for adaptation. */
+    instructionScans?: CapturedPreparationV2['instructionScans'];
   },
   ctx: InspectionContext,
 ): Promise<FixtureRef> {
@@ -114,10 +128,26 @@ export async function capturePreparedDispatch(
     throw new Error('Only authored harness repositories may be captured');
   idSchema.parse(args.packId);
   idSchema.parse(args.unitId);
-  const reads = frozenReadSetSchema.parse(args.readSet);
-  const environment = environmentSchema.parse(args.environment);
-  const sourceHashes = sourceSchema.parse(args.sourceHashes);
-  const tree = treeSchema.parse(args.treeBefore);
+  const reads = frozenReadSetSchema.parse(boundedPayload(args.readSet));
+  const environment = environmentSchema.parse(boundedPayload(args.environment));
+  const baselineDispatch = baselineDispatchSchema.parse(boundedPayload(args.baselineDispatch));
+  if (
+    baselineDispatch.provider.cliVersion !== environment.cliVersion ||
+    baselineDispatch.provider.rulesContent !== reads.rules.provider
+  )
+    throw new Error('Mixed baseline provider version/rules');
+  inspectedImageIdSchema.parse(reads.runtime.image);
+  if (
+    reads.runtime.image !== environment.imageIdentity ||
+    (reads.runtime.toolchain && reads.runtime.toolchain.imageId !== reads.runtime.image)
+  )
+    throw new Error('Mixed runtime image');
+  if (!ctx.inspectedImageIds?.has(reads.runtime.image))
+    throw new Error('Missing inspected image proof');
+  assertCapturePrompt(args.adaptedPrompt, reads.runtime);
+  const sourceHashes = sourceSchema.parse(boundedPayload(args.sourceHashes));
+  const tree = treeSchema.parse(boundedPayload(args.treeBefore));
+  assertSourceFiles(tree.files);
   if (tree.hash !== sha256(canonicalJson({ files: tree.files, directories: tree.directories })))
     throw new Error('Invalid tree fingerprint');
   const identity = {
@@ -127,22 +157,12 @@ export async function capturePreparedDispatch(
     seat: args.seat ?? null,
   };
   assertBenchmarkUnit(identity, reads.detect, reads.task.round);
-  // Rules can import excluded git metadata, so tree hashes alone cannot freeze
-  // the scan. Keep only verdicts, for every adapter a comparison cell may select.
-  const instructionScans = [];
-  for (const adapter of cliAdapterRegistry.list()) {
-    const rulesFileMode = adapter.rulesFileMode === 'import' ? 'import' : 'native';
-    instructionScans.push({
-      provider: adapter.providerName,
-      rulesFile: adapter.rulesFile,
-      rulesFileMode,
-      namesAgentPath: await instructionsNameAgentPath({
-        workerTree: ctx.repositoryAnchor,
-        rulesFile: adapter.rulesFile,
-        rulesFileMode,
-      }),
-    });
-  }
+  const instructionScans = await scanInstructions(ctx);
+  if (
+    args.instructionScans &&
+    canonicalJson(instructionScans) !== canonicalJson(args.instructionScans)
+  )
+    throw new Error('Frozen instruction scan changed during first capture');
   const objects = new Map<string, Buffer>();
   const fixture: Fixture = {
     unitId: args.unitId,
@@ -151,6 +171,10 @@ export async function capturePreparedDispatch(
     form: putObject(objects, reads.form),
     upstream: putObject(objects, reads.upstream),
     preparation: putObject(objects, {
+      schemaVersion: 2,
+      baselineDispatch,
+      hostPathBindings: args.hostPathBindings,
+      deliveryHash: args.deliveryHash,
       readSet: reads,
       instructionScans,
       sourceHashes,
@@ -171,29 +195,41 @@ export async function capturePreparedDispatch(
       Buffer.from(inputs.get(reads.retrieval.corpus.sha256)!),
     );
   }
-  getObject(objects, reads.retrieval.corpus);
+  assertCorpusSnapshot(
+    decodeLexicalCorpus(getObject(objects, reads.retrieval.corpus)),
+    reads.retrieval.settings.snapshotId,
+    tree,
+  );
+  readPreparation({ packId: args.packId, fixture, objects });
   assertUnchanged(sourceHashes, tree, await inspectInputs(ctx, Object.keys(sourceHashes)));
   return { packId: args.packId, fixture, objects };
 }
-export const preparationSchema = z.strictObject({
-  readSet: frozenReadSetSchema,
-  instructionScans: z.array(
-    z.strictObject({
-      provider: z.string().min(1),
-      rulesFile: z.string().min(1),
-      rulesFileMode: z.enum(['import', 'native']),
-      namesAgentPath: z.boolean(),
-    }),
-  ),
-  sourceHashes: sourceSchema,
-  treeBefore: treeSchema,
-  provenance: z.enum(['public-authored', 'private-authored']),
-});
+/** Legacy schema remains exported for explicit S2 compatibility consumers. */
+export const preparationSchema = legacyPreparationSchema;
+export async function scanInstructions(
+  ctx: InspectionContext,
+): Promise<CapturedPreparationV2['instructionScans']> {
+  const scans: CapturedPreparationV2['instructionScans'] = [];
+  for (const adapter of cliAdapterRegistry.list()) {
+    const rulesFileMode = adapter.rulesFileMode === 'import' ? 'import' : 'native';
+    scans.push({
+      provider: adapter.providerName,
+      rulesFile: adapter.rulesFile,
+      rulesFileMode,
+      namesAgentPath: await instructionsNameAgentPath({
+        workerTree: ctx.repositoryAnchor,
+        rulesFile: adapter.rulesFile,
+        rulesFileMode,
+      }),
+    });
+  }
+  return scans;
+}
 export function readPreparation(ref: FixtureRef) {
   idSchema.parse(ref.packId);
   // Use S1's fixture schema, including the shape/seat/apply vocabulary.
   const fixtureSchema = packManifestSchema.shape.inputs.shape.fixtures.element;
-  fixtureSchema.parse(ref.fixture);
+  fixtureSchema.parse(boundedPayload(ref.fixture));
   if (
     ref.fixture.applyMode !==
     (ref.fixture.stepId === IMPLEMENTATION_UNIT_STEP_ID ? 'isolated-once' : 'none')
@@ -201,7 +237,7 @@ export function readPreparation(ref: FixtureRef) {
     throw new Error('Mixed fixture apply mode');
   promptBytes(ref, ref.fixture.sourcePrompt);
   promptBytes(ref, ref.fixture.finalPrompt);
-  const result = preparationSchema.parse(getObject(ref.objects, ref.fixture.preparation));
+  const result = decodePreparation(getObject(ref.objects, ref.fixture.preparation)).preparation;
   for (const [object, value] of [
     [ref.fixture.detect, result.readSet.detect],
     [ref.fixture.form, result.readSet.form],
@@ -214,44 +250,4 @@ export function readPreparation(ref: FixtureRef) {
     throw new Error('Mixed step source fingerprint');
   return result;
 }
-/** Assemble the first fixture without requiring an already-runnable seed pack. */
-export function createCapturedPack(
-  body: Omit<PackManifest, 'inputHash' | 'keyHash' | 'inputs'> & {
-    inputs: Omit<PackManifest['inputs'], 'fixtures'>;
-  },
-  objects: ReadonlyMap<string, Buffer>,
-  ref: FixtureRef,
-): Pack {
-  const preparation = readPreparation(ref);
-  if (
-    body.packId !== ref.packId ||
-    body.provenance !== preparation.provenance ||
-    canonicalJson(body.inputs.files) !== canonicalJson(preparation.treeBefore.files) ||
-    canonicalJson(body.inputs.retrieval) !== canonicalJson(preparation.readSet.retrieval.corpus)
-  )
-    throw new Error('Authored pack identity/checkout mismatch');
-  const manifest = sealManifest({ ...body, inputs: { ...body.inputs, fixtures: [ref.fixture] } });
-  return validatePack({ manifest, objects: new Map([...objects, ...ref.objects]) });
-}
-/** S1 owns transport validation. Fixture publication never opens the module database. */
-export function appendCapturedFixture(pack: Pack, ref: FixtureRef): Pack {
-  validatePack(pack);
-  if (
-    pack.manifest.packId !== ref.packId ||
-    !['public-authored', 'private-authored'].includes(pack.manifest.provenance)
-  )
-    throw new Error('Authored pack identity mismatch');
-  const preparation = readPreparation(ref);
-  if (
-    preparation.provenance !== pack.manifest.provenance ||
-    canonicalJson(pack.manifest.inputs.files) !== canonicalJson(preparation.treeBefore.files) ||
-    canonicalJson(pack.manifest.inputs.retrieval) !==
-      canonicalJson(preparation.readSet.retrieval.corpus)
-  )
-    throw new Error('Pack checkout differs from captured checkout');
-  const manifest = sealManifest({
-    ...pack.manifest,
-    inputs: { ...pack.manifest.inputs, fixtures: [...pack.manifest.inputs.fixtures, ref.fixture] },
-  });
-  return validatePack({ manifest, objects: new Map([...pack.objects, ...ref.objects]) });
-}
+export { createCapturedPack, appendCapturedFixture } from './assemble-pack.js';

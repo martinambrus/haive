@@ -6,6 +6,7 @@ import {
   decodeCaptureState,
   decodeLexicalCorpus,
   decodeCaptureRuntime,
+  assertCorpusSnapshot,
 } from '../src/benchmark/payloads.js';
 
 const hash = sha256('synthetic');
@@ -206,5 +207,40 @@ describe('capture-specific budgets and integrity', () => {
     expect(() => decodeCaptureState(s)).toThrow('Colliding');
     s.units.unit.overlay = [{ path: '../escape', mode: '100644', content: 'bad' }] as never;
     expect(() => decodeCaptureState(s)).toThrow('Unsafe');
+  });
+  it('accepts a strict seed plan and refuses unknown fields, answer children and missing targets', () => {
+    const s = state();
+    const node = {
+      logicalId: 'target',
+      parentLogicalId: null,
+      title: 'Broad component',
+      body: 'Requested scope',
+      kind: 'component',
+      taskable: false,
+      ordinal: 0,
+      target: true,
+    };
+    s.authored.plan = [node] as never;
+    s.logicalIds = { task: s.logicalIds.task, target: s.logicalIds.task } as never;
+    expect(() => decodeCaptureState(s)).not.toThrow();
+    s.authored.plan = [{ ...node, unknown: true }] as never;
+    expect(() => decodeCaptureState(s)).toThrow();
+    s.authored.plan = [{ ...node, target: false }] as never;
+    expect(() => decodeCaptureState(s)).toThrow('target');
+    s.authored.plan = [
+      node,
+      { ...node, logicalId: 'child', parentLogicalId: 'target', target: false },
+    ] as never;
+    expect(() => decodeCaptureState(s)).toThrow('target');
+  });
+  it('binds only the requested corpus snapshot and refuses foreign source identity', () => {
+    const c = decodeLexicalCorpus(corpus());
+    const tree = { hash, files };
+    expect(() => assertCorpusSnapshot(c, 'unit', tree)).not.toThrow();
+    expect(() => assertCorpusSnapshot(c, 'missing', tree)).toThrow('snapshot');
+    expect(() => assertCorpusSnapshot(c, 'unit', { hash: sha256('wrong'), files })).toThrow(
+      'snapshot',
+    );
+    expect(() => assertCorpusSnapshot(c, 'unit', { hash, files: [] })).toThrow('source');
   });
 });
