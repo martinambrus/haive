@@ -44,12 +44,26 @@ export class ClaudeCodeAdapter extends BaseCliAdapter {
     opts: InvokeOpts,
   ): CliCommandSpec {
     const steering = opts.steeringMode === true;
-    const invocation = claudeFamilyArgs({
-      steering,
-      prompt,
-      disallowedTools: opts.disallowedTools,
-      disableTools: opts.disableTools,
-    });
+    const resolved = this.resolvePolicy('claude-code', opts);
+    // Under a policy the resolved effort is the delivered one (opts.effortLevel may only equal it).
+    const envOpts = resolved?.effort ? { ...opts, effortLevel: resolved.effort } : opts;
+    const invocation = claudeFamilyArgs(
+      resolved
+        ? {
+            steering,
+            prompt,
+            disallowedTools: resolved.denials,
+            disableTools: resolved.toolsOff,
+            strictMcpConfig: resolved.mcpNone,
+            tail: resolved.model ? ['--model', resolved.model] : undefined,
+          }
+        : {
+            steering,
+            prompt,
+            disallowedTools: opts.disallowedTools,
+            disableTools: opts.disableTools,
+          },
+    );
     const spec: CliCommandSpec = {
       claudeFamily: true,
       command: this.resolveExecutable(provider),
@@ -70,7 +84,7 @@ export class ClaudeCodeAdapter extends BaseCliAdapter {
         ...CLAUDE_FAMILY_SKILLS_ENV,
         ...claudeFamilyOutputTokenEnv(provider),
         ...this.autoCompactEnv(provider),
-        ...this.mergedEnv(provider, opts),
+        ...this.mergedEnv(provider, envOpts),
       },
       cwd: opts.cwd,
       outputFormat: 'claude-stream-json',
@@ -78,6 +92,7 @@ export class ClaudeCodeAdapter extends BaseCliAdapter {
       // because it delivers the prompt as a stdin user-message instead.
       ...(invocation.stdinPrompt ? { stdinPrompt: invocation.stdinPrompt } : {}),
     };
+    if (resolved) spec.transportPolicy = resolved.stamp;
     if (steering) {
       spec.stdinInitial = steeringUserMessageLine(prompt);
       spec.steerable = true;
