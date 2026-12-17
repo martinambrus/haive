@@ -51,6 +51,7 @@ import type { IntegrationBinding } from '@haive/shared/integrations';
 import { TEMPLATE_PERSONA_MARKER_PATTERN } from '@haive/shared/modularity';
 import { disabledProvider, providerLabel } from './provider-hold.js';
 import { splitSubAgentForProvider } from '../sub-agent-emulator/splitter.js';
+import { assertPolicyStamped, refuseUnpolicedPath } from '../cli-adapters/transport-policy.js';
 import {
   adaptPromptForCliCapabilities,
   agentGuidanceIds,
@@ -1030,6 +1031,11 @@ function buildCliSidePlan(
           disallowedTools: [...(req.invokeOpts.disallowedTools ?? []), ...visionDenied],
         };
 
+  // A sub-agent dispatch builds its specs worker-side and cannot carry a transport policy: refuse it
+  // rather than run it without one. Deliberately not a ProviderBuildError, so no candidate is skipped.
+  if (req.invokeOpts.transportPolicy && req.input.kind !== 'prompt')
+    refuseUnpolicedPath(provider.name, 'sub-agent dispatch');
+
   if (req.input.kind === 'prompt') {
     if (needsSubagents && !adapter.supportsSubagents) {
       return null;
@@ -1093,6 +1099,7 @@ function buildCliSidePlan(
         effectivePrompt = adaptPrompt(sourcePrompt, rulesText, houseBlock);
       }
     }
+    assertPolicyStamped(invokeOpts.transportPolicy, spec, provider.name);
     if (toolchainFact && toolchainBlock)
       spec.sandboxToolchain = {
         imageId: toolchainFact.imageId,

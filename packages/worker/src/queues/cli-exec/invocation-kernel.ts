@@ -36,6 +36,7 @@ import { createCleanTranscriptBuffer } from './clean-transcript-buffer.js';
 import { createStreamJsonCollector } from './stream.js';
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
 import type { ExecutionOutcome, PreparedInvocation } from './invocation-contracts.js';
+import type { TransportPolicyRecord } from '../../cli-adapters/transport-policy.js';
 import type { SteerForwarder } from './steer-forwarder.js';
 import {
   aliasSecretTokens,
@@ -84,7 +85,18 @@ export async function executePreparedInvocation(
   return executeKernel(input);
 }
 
+/** Attaches the verified transport policy record, when the invocation had one, to whichever outcome
+ *  the body returns. An unstamped invocation's outcome object is untouched. */
 async function executeKernel(input: PreparedInvocation): Promise<ExecutionOutcome> {
+  const holder: { record?: TransportPolicyRecord } = {};
+  const outcome = await executeKernelBody(input, holder);
+  return holder.record ? { ...outcome, transportPolicy: holder.record } : outcome;
+}
+
+async function executeKernelBody(
+  input: PreparedInvocation,
+  holder: { record?: TransportPolicyRecord },
+): Promise<ExecutionOutcome> {
   const { runtime, sinks, signal } = input;
   if (sinks.raw && runtime.spawner.publishesRawOutput) {
     throw new Error('Raw output publication has two owners: the kernel sink and the spawner.');
@@ -132,6 +144,22 @@ async function executeKernel(input: PreparedInvocation): Promise<ExecutionOutcom
   // when the file is really there — a path to a missing one makes ripgrep warn on every
   // invocation. See resolveRipgrepConfigEnv.
   Object.assign(mergedSpec.env, await runtime.materializeEnvironment());
+  // Final merged argv and env, before any session or spawn. The sandbox spawner verifies again with
+  // the delivered files; a refusal here propagates like any throw before the spawner (no catch).
+  const stamp = mergedSpec.transportPolicy;
+  if (stamp) {
+    const turn =
+      mergedSpec.outputFormat === 'codex-app-server' ? mergedSpec.codexAppServer : undefined;
+    // Loaded only for a stamped spec: the verifier pulls the settings modules, and an unstamped run
+    // must not load them (kernel-level tests mock node:child_process with spawn alone).
+    const { verifyDeliveredPolicy } = await import('./transport-policy-verify.js');
+    holder.record = verifyDeliveredPolicy(stamp, {
+      command: mergedSpec.command,
+      args: mergedSpec.args,
+      env: mergedSpec.env,
+      appServer: turn ? { model: turn.model, effort: turn.effort } : undefined,
+    });
+  }
   // Capture exactly what the live WS viewer sees (header + every stdout/
   // stderr chunk) into a buffer so we can persist it to cli_invocations.
   // stream_log for historical replay. The production raw sink publishes after
@@ -381,6 +409,7 @@ async function executeKernel(input: PreparedInvocation): Promise<ExecutionOutcom
       }
     }
   }
+  if (result.transportPolicy) holder.record = result.transportPolicy;
   if (sinks.model && result.capturedLog) {
     for (const model of parseAntigravityModelLabels(result.capturedLog))
       sinks.model({ channel: 'label', model, source: 'antigravity-log' });
@@ -444,7 +473,12 @@ async function executeKernel(input: PreparedInvocation): Promise<ExecutionOutcom
     // instead of failing it. The failure still rides the outcome, so cli-exec records the verdict
     // and every later dispatch in the task builds exec from the start.
     const fallbackSpec = failure && isPreTurnFailure(failure) ? codexExecFallbackSpec(spec) : null;
-    if (failure && fallbackSpec && input.fallbackPolicy !== 'forbid') {
+    if (
+      failure &&
+      fallbackSpec &&
+      input.fallbackPolicy !== 'forbid' &&
+      !mergedSpec.transportPolicy
+    ) {
       const notice = `\r\n\x1b[33m[codex app-server unavailable at ${failure.stage}: ${failure.detail ?? 'no detail'} — re-running on codex exec]\x1b[0m\r\n`;
       log.warn(
         { invocationId, stage: failure.stage, detail: failure.detail },
