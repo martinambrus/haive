@@ -1,5 +1,4 @@
-import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -29,12 +28,7 @@ vi.mock('../src/queues/cli-exec/exec-core.js', () => ({
   executeCliSpec: services.executor,
 }));
 
-import {
-  canonicalJson,
-  sealManifest,
-  sha256,
-  validatePack,
-} from '@haive/module-benchmarks/pack-codec';
+import { canonicalJson, sha256, validatePack } from '@haive/module-benchmarks/pack-codec';
 import { checkPackCaptureReadiness } from '@haive/module-benchmarks/pack-admission';
 import type { Pack } from '@haive/module-benchmarks/contracts';
 import { RAG_TEXT_CONFIG_SQL } from '@haive/shared/rag';
@@ -47,7 +41,6 @@ import {
 import { CAPTURE_SOURCE_INVENTORY } from '../src/benchmark/capture-inventory.js';
 import {
   CAPTURE_UNIT_IDS,
-  decodeAuthoring,
   type CaptureUnitId,
   type LoadedAuthoring,
 } from '../src/benchmark/authored-inputs.js';
@@ -55,67 +48,15 @@ import { capturePreparedDispatch, promptBytes } from '../src/benchmark/capture.j
 import { deriveTriage } from '../src/benchmark/derive/triage.js';
 import type { UnitDerivation } from '../src/benchmark/derive/types.js';
 import { captureBenchmarkUnit, dispatchProfile } from '../src/benchmark/prepare-unit.js';
-import type { RuntimeEvidence } from '../src/benchmark/runtime-evidence.js';
 import { withWorktreeGitBoundary } from '../src/repo/worktree-git-boundary.js';
-import { authoredPacket } from './support/benchmark-authoring.js';
-
-const git = (cwd: string, ...args: string[]) =>
-  execFileSync(
-    'git',
-    [
-      '-c',
-      'core.hooksPath=/dev/null',
-      '-c',
-      'user.name=Synthetic',
-      '-c',
-      'user.email=synthetic@invalid.test',
-      ...args,
-    ],
-    {
-      cwd,
-      env: {
-        PATH: process.env.PATH,
-        GIT_CONFIG_NOSYSTEM: '1',
-        GIT_CONFIG_GLOBAL: '/dev/null',
-        GIT_CONFIG_SYSTEM: '/dev/null',
-      },
-      encoding: 'utf8',
-    },
-  ).trim();
-
-const BUILD = `commit:${'a'.repeat(40)}`;
-const PREP_IMAGE = `sha256:${sha256('prep')}`;
-const VERIFY_IMAGE = `sha256:${sha256('verify')}`;
-const uuid = '22222222-2222-4222-8222-222222222222';
-const evidence: RuntimeEvidence = {
-  version: 's4b-runtime-evidence-v1',
-  preparationImageId: PREP_IMAGE,
-  verificationImageId: VERIFY_IMAGE,
-  toolchain: null,
-};
-const inspectImage = async (id: string) => ({ exists: true, imageId: id });
-const attestDeps = { computeStamp: async () => BUILD };
-
-const identityOf = (unitId: string) => ({
-  stepId: unitId.startsWith('implement-')
-    ? '07-phase-2-implement'
-    : unitId === 'plan-expand-c'
-      ? '01-plan-build'
-      : unitId === 'peer-review-c'
-        ? '08c-code-review'
-        : '00-triage',
-  shape:
-    unitId === 'plan-expand-c' || unitId === 'peer-review-c'
-      ? ('mining' as const)
-      : ('llm' as const),
-  agentId:
-    unitId === 'plan-expand-c'
-      ? `plan-expand-${uuid}-p1`
-      : unitId === 'peer-review-c'
-        ? 'peer-reviewer'
-        : null,
-  seat: unitId === 'plan-expand-c' ? 'expand' : unitId === 'peer-review-c' ? 'peer-reviewer' : null,
-});
+import {
+  attestDeps,
+  buildCaptureFixture,
+  BUILD,
+  evidence,
+  inspectImage,
+  uuid,
+} from './support/benchmark-capture-fixture.js';
 
 const fakeDetect: Record<string, Record<string, unknown>> = {
   implement: {
@@ -210,8 +151,6 @@ const hybridReplay: NonNullable<CaptureDeps['replayUnit']> = async (ref, ctx) =>
 let scratch: string;
 let fixturePack: Pack;
 let authored: LoadedAuthoring;
-let authoring: ReturnType<typeof authoredPacket>['authoring'];
-let documents: ReturnType<typeof authoredPacket>['documents'];
 
 async function scratchParent() {
   const parent = await mkdtemp(path.join(scratch, 'parent-'));
@@ -238,111 +177,7 @@ const objectHashes = (p: Pack) => [...p.objects.keys()].sort();
 
 beforeAll(async () => {
   scratch = await mkdtemp(path.join(tmpdir(), 'bench-ctl-'));
-  const source = path.join(scratch, 'source');
-  await mkdir(path.join(source, 'src'), { recursive: true });
-  git(source, 'init', '-q');
-  await writeFile(path.join(source, 'src/index.php'), '<?php // baseline\n');
-  await writeFile(path.join(source, 'README.md'), '# Synthetic\n\nA tiny app.\n');
-  git(source, 'add', '.');
-  git(source, 'commit', '-qm', 'Initial');
-  git(source, 'tag', 'initial');
-  const initialTree = git(source, 'rev-parse', 'HEAD^{tree}');
-  const initialCommit = git(source, 'rev-parse', 'HEAD');
-  git(source, 'bundle', 'create', path.join(scratch, 'initial.bundle'), 'refs/tags/initial');
-  await writeFile(path.join(source, 'src/added.php'), '<?php // review addition\n');
-  git(source, 'add', '-A');
-  git(source, 'commit', '-qm', 'Review');
-  git(source, 'tag', 'review');
-  const reviewTree = git(source, 'rev-parse', 'HEAD^{tree}');
-  const reviewCommit = git(source, 'rev-parse', 'HEAD');
-  git(source, 'bundle', 'create', path.join(scratch, 'review.bundle'), 'refs/tags/review');
-  const initialBytes = await readFile(path.join(scratch, 'initial.bundle'));
-  const reviewBytes = await readFile(path.join(scratch, 'review.bundle'));
-
-  const p = authoredPacket();
-  documents = p.documents;
-  const objects = new Map<string, Buffer>();
-  const put = (value: Buffer | string | object) => {
-    const data = Buffer.isBuffer(value)
-      ? value
-      : Buffer.from(typeof value === 'string' ? value : canonicalJson(value));
-    const ref = { sha256: sha256(data), bytes: data.length };
-    objects.set(ref.sha256, data);
-    return ref;
-  };
-  const files = [
-    ['README.md', '# Synthetic\n\nA tiny app.\n'],
-    ['src/index.php', '<?php // baseline\n'],
-  ].map(([file, text]) => ({ path: file!, mode: '100644' as const, ...put(text!) }));
-  const bundleObject = put(initialBytes);
-  const facts = put({
-    review: {
-      commit: reviewCommit,
-      bundle: {
-        encoding: 'base64',
-        data: reviewBytes.toString('base64'),
-        bytes: reviewBytes.length,
-        sha256: sha256(reviewBytes),
-      },
-    },
-  });
-  const todo = put({ todo: 'TODO_S4b' });
-  const { inputHash: _i, keyHash: _k, ...body } = p.pack.manifest;
-  const base = p.pack.manifest.inputs.fixtures[0]!;
-  const tasks = p.pack.manifest.inputs.tasks;
-  for (const [hash, bytes] of p.pack.objects) objects.set(hash, bytes);
-  const runtime = put({
-    image: VERIFY_IMAGE,
-    php: '8.3.0',
-    composerLockSha256: sha256('lock'),
-    composerPharSha256: sha256('composer'),
-    vendorSha256: sha256('vendor'),
-    packages: [],
-    vendorBytesTracked: false,
-    installPolicy: { networkDuringSamples: false, plugins: false, scripts: false },
-  });
-  const manifest = sealManifest({
-    ...body,
-    repository: { commit: initialCommit, tree: initialTree, bundleObject },
-    inputs: {
-      tasks,
-      files,
-      fixtures: CAPTURE_UNIT_IDS.map((unitId) => ({
-        ...base,
-        unitId,
-        ...identityOf(unitId),
-        detect: todo,
-        form: todo,
-        upstream: todo,
-        preparation: todo,
-        sourcePrompt: todo,
-        finalPrompt: todo,
-        environment: todo,
-        applyMode: unitId.startsWith('implement-') ? ('isolated-once' as const) : ('none' as const),
-      })),
-      state: todo,
-      retrieval: todo,
-      runtime,
-    },
-    key: { ...body.key, facts },
-  });
-  const referenced = new Set<string>();
-  const visit = (v: unknown) => {
-    if (!v || typeof v !== 'object') return;
-    if ('sha256' in v && 'bytes' in v) referenced.add(String(v.sha256));
-    else Object.values(v).forEach(visit);
-  };
-  visit(manifest);
-  for (const hash of [...objects.keys()]) if (!referenced.has(hash)) objects.delete(hash);
-  fixturePack = validatePack({ manifest, objects });
-  authoring = {
-    ...p.authoring,
-    repository: {
-      initial: { commit: initialCommit, gitTree: initialTree },
-      review: { commit: reviewCommit, gitTree: reviewTree },
-    },
-  };
-  authored = decodeAuthoring(authoring, { pack: fixturePack, documents });
+  ({ fixturePack, authored } = await buildCaptureFixture(scratch));
 }, 60_000);
 afterAll(async () => {
   if (scratch) await rm(scratch, { recursive: true, force: true });
