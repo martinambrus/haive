@@ -37,12 +37,15 @@ import {
   type TreeSnapshot,
 } from './manifest-inputs.js';
 
-export const environmentSchema = z.strictObject({
+export const legacyEnvironmentSchema = z.strictObject({
   nodeVersion: z.string().regex(/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/),
   platform: z.literal('linux'),
   architecture: z.enum(['x64', 'arm64']),
   build: z.string().min(1),
   cliVersion: z.string().nullable(),
+  imageIdentity: z.string().min(1),
+});
+export const environmentSchema = legacyEnvironmentSchema.extend({
   imageIdentity: inspectedImageIdSchema,
 });
 export type CaptureEnvironment = z.infer<typeof environmentSchema>;

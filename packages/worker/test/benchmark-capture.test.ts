@@ -1238,6 +1238,76 @@ describe('S4b first capture and strict v2 replay', () => {
       ).rejects.toThrow('baseline provider version');
     },
   );
+  it.each(['php:8.3', `php@sha256:${sha256('old image')}`, sha256('old image')])(
+    'replays the legacy S2 image identity form %s without requiring a v2 image proof',
+    async (imageIdentity) => {
+      const { ref, reads } = await example();
+      reads.runtime.image = imageIdentity;
+      replaceReads(ref, reads);
+      ref.fixture.environment = putObject(ref.objects, { ...environment, imageIdentity });
+      await expect(prepareBenchmarkUnit(ref, prepareCtx())).resolves.toMatchObject({
+        diagnostics: [LEGACY_RECAPTURE_DIAGNOSTIC],
+      });
+    },
+  );
+  it.each(['../worker.ts', '/tmp/worker.ts', 'a/.env'])(
+    'refuses a legacy source-hash key S2 inspectSources could not produce: %s',
+    async (path) => {
+      const { ref } = await example();
+      const preparation = readPreparation(ref);
+      preparation.sourceHashes = { [path]: sha256('worker source') };
+      ref.fixture.preparation = putObject(ref.objects, preparation);
+      ref.fixture.stepSourceHash = sha256(canonicalJson(preparation.sourceHashes));
+      const inspector = vi.fn();
+      await expect(
+        prepareBenchmarkUnit(ref, { ...prepareCtx(), inspect: inspector }),
+      ).rejects.toThrow('Unsafe relative POSIX path');
+      expect(inspector).not.toHaveBeenCalled();
+    },
+  );
+  it.each(['file budget', 'case-sensitive names'])(
+    'replays a legacy S2 inspected tree outside the v2 %s constraint',
+    async (kind) => {
+      const { ref } = await example();
+      files.value =
+        kind === 'file budget'
+          ? Object.fromEntries(Array.from({ length: 41 }, (_, i) => [`file${i}.php`, 'x']))
+          : { 'A.php': 'upper', 'a.php': 'lower' };
+      const legacyTree = await inspectTree(anchor);
+      const preparation = readPreparation(ref);
+      preparation.treeBefore = legacyTree;
+      ref.fixture.preparation = putObject(ref.objects, preparation);
+      await expect(
+        prepareBenchmarkUnit(ref, {
+          ...prepareCtx(),
+          inspect: async () => ({ sourceHashes, tree: legacyTree }),
+        }),
+      ).resolves.toMatchObject({ diagnostics: [LEGACY_RECAPTURE_DIAGNOSTIC] });
+    },
+  );
+  it('projects only the selected app-server verdict for a legacy multi-provider replay', async () => {
+    const { ref } = await example();
+    const verdict = {
+      status: 'supported' as const,
+      providerCliVersion: provider.cliVersion,
+      binaryVersion: provider.cliVersion,
+      stage: null,
+      detail: null,
+      source: 'probe' as const,
+      at: '2026-12-16T00:00:00.000Z',
+    };
+    const codexAppServer = { [provider.id]: verdict, [randomUUID()]: verdict };
+    const result = await prepareBenchmarkUnit(ref, {
+      ...prepareCtx(),
+      steeringRequested: true,
+      codexAppServer,
+    });
+    expect(cliSpec(result.dispatchPlan).codexAppServer).toBeDefined();
+    expect(result.diagnostics).toEqual([LEGACY_RECAPTURE_DIAGNOSTIC]);
+    expect(() => dispatchProfile({ ...prepareCtx(), codexAppServer })).toThrow(
+      'App-server verdict must select only the baseline provider',
+    );
+  });
   it('decodes strict legacy S2 with a recapture diagnostic and refuses absent scans', async () => {
     const { ref } = await example();
     const legacy = getObject(ref.objects, ref.fixture.preparation);
@@ -1292,11 +1362,11 @@ describe('S4b first capture and strict v2 replay', () => {
     expect(() => decodePreparation(payload)).toThrow();
   });
   it.each([
-    'php:8.3',
-    `php@sha256:${sha256('image')}`,
-    sha256('image'),
-    `sha256:${sha256('invented image')}`,
-  ])('capture refuses an uninspected image %s', async (image) => {
+    ['php:8.3', 'Invalid inspected image ID'],
+    [`php@sha256:${sha256('image')}`, 'Invalid inspected image ID'],
+    [sha256('image'), 'Invalid inspected image ID'],
+    [`sha256:${sha256('invented image')}`, 'Missing inspected image proof'],
+  ])('capture refuses an uninspected image %s', async (image, refusal) => {
     const { args } = await example();
     const readSet = structuredClone(args.readSet);
     readSet.runtime.image = image;
@@ -1312,6 +1382,6 @@ describe('S4b first capture and strict v2 replay', () => {
         },
         prepareCtx(),
       ),
-    ).rejects.toThrow();
+    ).rejects.toThrow(refusal);
   });
 });

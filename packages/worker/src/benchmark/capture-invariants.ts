@@ -4,6 +4,7 @@ import {
 } from '../repo/worktree-git-boundary.js';
 import {
   SANDBOX_TOOLCHAIN_MARKER,
+  leadingHaiveBlocks,
   sandboxToolchainBlock,
   withSandboxToolchain,
 } from '../sandbox/toolchain-prompt.js';
@@ -15,20 +16,13 @@ export function assertCapturePrompt(
   runtime: Pick<FrozenReadSet['runtime'], 'image' | 'worktreeGitBoundary' | 'toolchain'>,
 ) {
   const blocks: { marker: string; text: string }[] = [];
-  const opener = /<haive_\w+>/y;
-  let at = 0;
-  for (;;) {
-    opener.lastIndex = at;
-    const marker = opener.exec(prompt)?.[0];
-    if (!marker) break;
-    const close = `\n</${marker.slice(1)}`;
-    let end = prompt.indexOf(close, at + marker.length);
-    while (end !== -1 && end + close.length < prompt.length && prompt[end + close.length] !== '\n')
-      end = prompt.indexOf(close, end + 1);
-    if (end === -1) throw new Error('Malformed owned capture block');
-    blocks.push({ marker, text: prompt.slice(at, end + close.length) });
-    at = end + close.length;
-    while (prompt[at] === '\n') at++;
+  for (const { marker, block } of leadingHaiveBlocks(prompt)) {
+    if (block === null) {
+      if (marker === WORKTREE_GIT_BOUNDARY_MARKER || marker === SANDBOX_TOOLCHAIN_MARKER)
+        throw new Error('Malformed owned capture block');
+      break;
+    }
+    blocks.push({ marker, text: block });
   }
   const boundary = blocks.filter((b) => b.marker === WORKTREE_GIT_BOUNDARY_MARKER);
   if (

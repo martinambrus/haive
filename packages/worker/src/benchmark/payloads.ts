@@ -1,3 +1,4 @@
+import { IMMUTABLE_IMAGE_ID } from '../sandbox/toolchain-probe.js';
 import { z } from 'zod';
 import {
   canonicalJson,
@@ -26,7 +27,9 @@ export const CAPTURE_LIMITS = Object.freeze({
 });
 export type CaptureLimits = LimitOverrides &
   Partial<{ [K in keyof typeof CAPTURE_LIMITS]: number }>;
-export const inspectedImageIdSchema = z.string().regex(/^sha256:[a-f0-9]{64}$/);
+export const inspectedImageIdSchema = z
+  .string()
+  .regex(IMMUTABLE_IMAGE_ID, 'Invalid inspected image ID');
 const document = z.record(z.string(), z.json());
 export const benchmarkProviderSchema = z.strictObject({
   id: z.uuid(),

@@ -286,6 +286,18 @@ source, final prompt and delivery independently; comparison cells retain source 
 and build their own adapted delivery. Changed version evidence in an app-server verdict
 cannot disguise a baseline CLI mismatch.
 
+Legacy replay keeps S2's nonempty image identity forms (including tags and repository
+digests), case-sensitive inspected tree names and the 256-entry inspection budget;
+v2 alone requires inspected immutable image IDs and the assembled 40-file/collision
+checks. Legacy dispatch still accepts the production multi-provider `codexAppServer`
+verdict map; v2's baseline projection requires only its selected provider. Applying
+those v2 refusals to legacy would reject inputs that S2 could produce, so they are
+scoped to v2. Both versions refuse unsafe relative source-hash keys: S2's production
+`inspectSources` already enforced the same `pathSchema`. Controls replay each legacy
+image form, a 41-file tree, case-distinct names and a multi-provider verdict map, and
+refuse traversal, absolute and credential-path source keys before inspection. Legacy
+CLI version equality remains enforced; its refusal now names the baseline version.
+
 `captureBenchmarkUnit` accepts verified read sets/source/tree seeds without prompt inputs.
 It and `prepareBenchmarkUnit` share `prepareBenchmarkCore`: the actual builders/prepare or
 selector, augmentation, pure dispatcher and adapter. Replay retains outer-fixture validation
@@ -296,7 +308,8 @@ preparation/toolchain/environment image IDs must match a controller-supplied ins
 `sha256:<64 lowercase hex>` ID. This is a trust seam for actual inspection, not proof
 that a syntactically valid hash came from Docker.
 
-`assemble-pack.ts` replaces a complete fixture set by matching unit ID, preserves ordering,
+`assemble-pack.ts` replaces a complete fixture set by matching unit ID, pins each existing
+slot's step, shape, agent and seat in both replace and append, preserves ordering,
 base `inputs.files` and key refs/bytes/hash, and prunes superseded unreferenced objects.
 It selects each unit's bundle with `selectContestantBundle` and requires the trusted
 `verifySelectedTree` controller callback to inspect that bundle's commit/tree/files. The

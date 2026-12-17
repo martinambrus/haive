@@ -153,16 +153,19 @@ describe('capture choke-point regressions', () => {
       });
     }
   it.each([
-    'php:8.3',
-    `php@sha256:${sha256('image')}`,
-    sha256('image'),
-    `sha256:${sha256('invented')}`,
-  ])('refuses a tag, repository digest or uninspected image at capture: %s', async (bad) => {
-    const { args, ctx } = sample();
-    args.readSet.runtime.image = bad;
-    args.environment.imageIdentity = bad;
-    await expect(capturePreparedDispatch(args, ctx)).rejects.toThrow();
-  });
+    ['php:8.3', 'Invalid inspected image ID'],
+    [`php@sha256:${sha256('image')}`, 'Invalid inspected image ID'],
+    [sha256('image'), 'Invalid inspected image ID'],
+    [`sha256:${sha256('invented')}`, 'Missing inspected image proof'],
+  ])(
+    'refuses a tag, repository digest or uninspected image at capture: %s',
+    async (bad, refusal) => {
+      const { args, ctx } = sample();
+      args.readSet.runtime.image = bad;
+      args.environment.imageIdentity = bad;
+      await expect(capturePreparedDispatch(args, ctx)).rejects.toThrow(refusal);
+    },
+  );
   it('refuses a wrong corpus snapshot at the capture boundary', async () => {
     const { args, ctx } = sample();
     args.readSet.retrieval.settings.snapshotId = 'wrong';

@@ -43,6 +43,7 @@ import {
 } from './manifest-inputs.js';
 import {
   baselineDispatchSchema,
+  benchmarkProviderSchema,
   boundedPayload,
   decodeLexicalCorpus,
   assertSourceFiles,
@@ -65,6 +66,7 @@ import {
   type CaptureEnvironment,
   type Fixture,
   environmentSchema,
+  legacyEnvironmentSchema,
   inspectInputs,
   promptBytes,
   readPreparation,
@@ -133,22 +135,23 @@ export async function prepareBenchmarkCore(seed: PreparationSeed, ctx: PrepareCo
   const { readSet: reads, instructionScans, sourceHashes, treeBefore } = preparation;
   if (preparation.schemaVersion === 2 && preparation.hostPathBindings.length)
     throw new Error('Workspace bindings require the T2 binding controller');
-  const environment = environmentSchema.parse(boundedPayload(seed.environment));
+  const schema = preparation.schemaVersion === 2 ? environmentSchema : legacyEnvironmentSchema;
+  const environment = schema.parse(boundedPayload(seed.environment));
   const identity = seed.identity;
   assertBenchmarkUnit(identity, reads.detect, reads.task.round);
   if (environment.platform !== process.platform || environment.architecture !== process.arch)
     throw new Error('Frozen platform/architecture mismatch');
-  const profile = dispatchProfile(ctx);
-  const providerInput = profile.provider;
+  const profile = preparation.schemaVersion === 2 ? dispatchProfile(ctx) : null;
+  const providerInput = profile?.provider ?? benchmarkProviderSchema.parse(ctx.provider);
   const baseline = preparation.schemaVersion === 2 ? preparation.baselineDispatch : null;
   if (providerInput.rulesContent !== reads.rules.provider) throw new Error('Mixed provider rules');
   if (
     (baseline && baseline.provider.cliVersion !== environment.cliVersion) ||
-    ((!baseline || baselineProfile(baseline, profile)) &&
+    ((!baseline || (profile && baselineProfile(baseline, profile))) &&
       providerInput.cliVersion !== environment.cliVersion)
   )
     throw new Error('Mixed baseline provider version');
-  assertSourceFiles(treeBefore.files);
+  if (preparation.schemaVersion === 2) assertSourceFiles(treeBefore.files);
   await inspectInputs(ctx, Object.keys(sourceHashes)).then((actual) =>
     assertUnchanged(sourceHashes, treeBefore, actual),
   );
@@ -393,7 +396,8 @@ export async function prepareBenchmarkCore(seed: PreparationSeed, ctx: PrepareCo
 /** Replay validates the outer fixture and exact source; only its baseline compares adapted delivery. */
 export async function prepareBenchmarkUnit(ref: FixtureRef, ctx: PrepareContext) {
   const preparation = readPreparation(ref);
-  const environment = environmentSchema.parse(getObject(ref.objects, ref.fixture.environment));
+  const schema = preparation.schemaVersion === 2 ? environmentSchema : legacyEnvironmentSchema;
+  const environment = schema.parse(getObject(ref.objects, ref.fixture.environment));
   const result = await prepareBenchmarkCore(
     { identity: ref.fixture, preparation, environment, objects: ref.objects },
     ctx,

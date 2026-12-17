@@ -64,3 +64,20 @@ it('refuses duplicate, malformed and reordered owned blocks', () => {
     ),
   ).toThrow('boundary');
 });
+
+it.each([false, true])(
+  'treats an unclosed unknown opener as body data, boundary=%s',
+  (boundary) => {
+    const runtime = {
+      image,
+      worktreeGitBoundary: boundary,
+      toolchain: boundary ? { imageId: image, php: 'absent' as const } : null,
+    };
+    const body = '<haive_x>Unclosed author data';
+    const prompt = withSandboxToolchain(
+      boundary ? `${WORKTREE_GIT_BOUNDARY_PROMPT}\n\n${body}` : body,
+      runtime.toolchain,
+    );
+    expect(() => assertCapturePrompt(prompt, runtime)).not.toThrow();
+  },
+);
