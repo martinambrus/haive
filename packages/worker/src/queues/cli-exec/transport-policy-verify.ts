@@ -82,10 +82,32 @@ interface TransportRules {
   sensitiveFlags: ReadonlySet<string>;
   /** Env names that can change model, endpoint, home or provider. */
   sensitiveEnv(name: string): boolean;
-  /** Env names that only matter while the policy pins a model / an effort. */
+  /** Env names that only matter while the policy pins a model. */
   modelEnv(name: string): boolean;
+  /** Env names that only matter while the policy pins an effort; `effortEnv` itself must equal it. */
+  effortEnvNames(name: string): boolean;
   effortEnv: string | null;
 }
+
+const CLAUDE_SENSITIVE_ENV: ReadonlySet<string> = new Set([
+  'HOME',
+  'ANTHROPIC_UNIX_SOCKET',
+  'ANTHROPIC_CONFIG_DIR',
+  'CLAUDE_CONFIG_DIR',
+  'CLAUDE_SECURESTORAGE_CONFIG_DIR',
+  'CLAUDE_CODE_HOST_OWNED_CONFIG_DIR',
+  'CLAUDE_CODE_MANAGED_SETTINGS_PATH',
+  'CLAUDE_CODE_REMOTE_SETTINGS_PATH',
+  'CLAUDE_CODE_CUSTOM_OAUTH_URL',
+  'CLAUDE_CODE_CLIENT_DATA_URL',
+  'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST',
+  'CLAUDE_CODE_EXTRA_BODY',
+  'CLAUDE_CODE_REMOTE_MCP_CONFIG',
+  'CLAUDE_CODE_REMOTE_TOOLS_MCP_ONLY',
+  'CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS',
+  'CLAUDE_CODE_UPFRONT_TOOLS',
+  'ENABLE_TOOL_SEARCH',
+]);
 
 const CLAUDE_RULES: TransportRules = {
   aliases: { '--disallowed-tools': '--disallowedTools', '--allowed-tools': '--allowedTools' },
@@ -106,20 +128,17 @@ const CLAUDE_RULES: TransportRules = {
     '--effort',
     '--permission-mode',
   ]),
+  // Names from `strings` of claude 2.1.347 (A1 notes): endpoint, provider, config home, settings
+  // location, request body, MCP and tool-set switches. Name-level evidence: a new build adds names.
   sensitiveEnv: (name) =>
-    name === 'ANTHROPIC_BASE_URL' ||
-    name === 'CLAUDE_CONFIG_DIR' ||
-    name === 'HOME' ||
-    name.startsWith('CLAUDE_CODE_USE_') ||
-    name.startsWith('ANTHROPIC_BEDROCK_') ||
-    name.startsWith('ANTHROPIC_VERTEX_') ||
-    name.startsWith('ANTHROPIC_FOUNDRY_'),
-  modelEnv: (name) =>
-    name === 'ANTHROPIC_MODEL' ||
-    name === 'ANTHROPIC_SMALL_FAST_MODEL' ||
-    name === 'ANTHROPIC_CUSTOM_MODEL_OPTION' ||
-    name === 'CLAUDE_CODE_SUBAGENT_MODEL' ||
-    name.startsWith('ANTHROPIC_DEFAULT_'),
+    CLAUDE_SENSITIVE_ENV.has(name) ||
+    /^ANTHROPIC_[A-Z_]*BASE_URL$/.test(name) ||
+    /^ANTHROPIC_(BEDROCK|VERTEX|FOUNDRY|AWS|GOOGLE_CLOUD)_/.test(name) ||
+    name.startsWith('CLAUDE_CODE_USE_'),
+  // Any model-selecting name of the binary or its helpers (main, haiku/sonnet/opus aliases, sub-agent,
+  // classifier, catalog, fallback and legacy remap switches): `--model` fixes the MAIN model only.
+  modelEnv: (name) => /^(ANTHROPIC|CLAUDE_CODE)_/.test(name) && name.includes('MODEL'),
+  effortEnvNames: (name) => /^CLAUDE_CODE_.*EFFORT/.test(name),
   effortEnv: 'CLAUDE_CODE_EFFORT_LEVEL',
 };
 
@@ -146,10 +165,14 @@ const CODEX_RULES: TransportRules = {
   ]),
   sensitiveEnv: (name) =>
     name === 'CODEX_HOME' ||
+    name === 'CODEX_SQLITE_HOME' ||
     name === 'HOME' ||
     name === 'OPENAI_BASE_URL' ||
-    name === 'OPENAI_API_BASE',
+    name === 'CODEX_OSS_BASE_URL' ||
+    name === 'CODEX_OSS_PORT' ||
+    name === 'CODEX_REFRESH_TOKEN_URL_OVERRIDE',
   modelEnv: () => false,
+  effortEnvNames: () => false,
   effortEnv: null,
 };
 
@@ -167,6 +190,7 @@ const AGY_RULES: TransportRules = {
   ]),
   sensitiveEnv: (name) => name === 'HOME',
   modelEnv: () => false,
+  effortEnvNames: () => false,
   effortEnv: null,
 };
 
@@ -187,6 +211,7 @@ const GEMINI_RULES: TransportRules = {
     name === 'GEMINI_CLI_SYSTEM_SETTINGS_PATH' ||
     name === 'HOME',
   modelEnv: (name) => name === 'GEMINI_MODEL',
+  effortEnvNames: () => false,
   effortEnv: null,
 };
 
@@ -382,7 +407,12 @@ export function verifyDeliveredPolicy(
       if (group.flag === '--setting-sources' && group.values.join(',') === 'user,project') continue;
       if (group.flag === '--settings' && group.values.join(',') === CLAUDE_OWNED_SETTINGS_PATH) {
         const file = delivered.files?.find((f) => f.containerPath === CLAUDE_OWNED_SETTINGS_PATH);
-        if (file) checkClaudeSettings(file.content, policy.model !== null, refuse);
+        if (file)
+          checkClaudeSettings(
+            file.content,
+            { model: policy.model !== null, effort: policy.effort !== null, mcpNone },
+            refuse,
+          );
         continue;
       }
       if (group.flag === '--mcp-config' && !mcpNone) continue;
@@ -434,7 +464,7 @@ export function verifyDeliveredPolicy(
     const policed =
       rules.sensitiveEnv(name) ||
       (policy.model !== null && rules.modelEnv(name)) ||
-      (policy.effort !== null && name === rules.effortEnv);
+      (policy.effort !== null && rules.effortEnvNames(name));
     if (!policed) continue;
     if (name === 'GEMINI_CLI_SYSTEM_SETTINGS_PATH' && value === GEMINI_OWNED_SETTINGS_PATH)
       continue;
@@ -463,9 +493,29 @@ export function verifyDeliveredPolicy(
   return { ...observed, enforcement: 'verified' };
 }
 
+/** Settings keys of claude 2.1.347 that select a model, an effort or an MCP inventory (A1 notes). */
+const CLAUDE_SETTINGS_MODEL_KEYS = [
+  'model',
+  'modelOverrides',
+  'fallbackModel',
+  'availableModels',
+  'deniedModels',
+  'modelSettings',
+];
+const CLAUDE_SETTINGS_EFFORT_KEYS = ['effortLevel', 'lockedEffortLevel', 'maxEffortLevel'];
+const CLAUDE_SETTINGS_MCP_KEYS = [
+  'mcpServers',
+  'enabledMcpjsonServers',
+  'enableAllProjectMcpServers',
+  'allowedMcpServers',
+  'managedMcpServers',
+];
+
+/** The settings file Haive delivers beside a claude run must not select what the policy pins. The
+ *  user and project files the binary also reads are opaque to a spec and are not inspected. */
 function checkClaudeSettings(
   content: string,
-  pinsModel: boolean,
+  pins: { model: boolean; effort: boolean; mcpNone: boolean },
   refuse: (code: TransportPolicyRefusalCode, detail: string) => never,
 ): void {
   let parsed: unknown;
@@ -476,11 +526,21 @@ function checkClaudeSettings(
   }
   if (!parsed || typeof parsed !== 'object') return;
   const settings = parsed as Record<string, unknown>;
-  if (pinsModel && 'model' in settings) refuse('raw-override', 'delivered settings select a model');
+  const keys: string[] = [
+    ...(pins.model ? CLAUDE_SETTINGS_MODEL_KEYS : []),
+    ...(pins.effort ? CLAUDE_SETTINGS_EFFORT_KEYS : []),
+    ...(pins.mcpNone ? CLAUDE_SETTINGS_MCP_KEYS : []),
+  ];
+  for (const key of keys)
+    if (key in settings) refuse('raw-override', `delivered settings set ${key}`);
   const env = settings.env;
   if (env && typeof env === 'object') {
     for (const name of Object.keys(env)) {
-      if (CLAUDE_RULES.sensitiveEnv(name) || (pinsModel && CLAUDE_RULES.modelEnv(name)))
+      if (
+        CLAUDE_RULES.sensitiveEnv(name) ||
+        (pins.model && CLAUDE_RULES.modelEnv(name)) ||
+        (pins.effort && CLAUDE_RULES.effortEnvNames(name))
+      )
         refuse('raw-override', `delivered settings set env ${name}`);
     }
   }

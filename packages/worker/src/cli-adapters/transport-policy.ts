@@ -75,12 +75,18 @@ const GEMINI_PINNED = 'gemini 0.29.5';
 const AGY_PINNED = 'agy 1.5.32';
 
 const claudeMechanisms = (modelSpelling: string): TransportMechanisms => ({
+  // The flag fixes the MAIN session model only. Its order against env ANTHROPIC_MODEL and settings
+  // `model` is bytecode, not readable offline: the verifier therefore refuses every other model
+  // source in the final env and in the settings file Haive delivers, and the user and project
+  // settings files stay an unexamined layer (only the recorder settles what was applied).
   model: {
     spelling: modelSpelling,
     evidence: 'shipped-help',
     pinned: CLAUDE_PINNED,
-    ref: '`claude --help`: --model <model>',
+    ref: '`claude --help`: --model "Model for the current session"; A1 notes Q2/Q3',
   },
+  // The env var overrides in-session /effort and picker defaults (shipped text). A level the model
+  // does not offer silently falls to the nearest one below, so delivered is not applied.
   effort: {
     spelling: 'env CLAUDE_CODE_EFFORT_LEVEL',
     evidence: 'production-measured',
@@ -107,9 +113,11 @@ const claudeMechanisms = (modelSpelling: string): TransportMechanisms => ({
   },
 });
 
-const NO_MECHANISM: Pick<TransportMechanisms, 'toolsOff' | 'mcpNone'> = {
-  toolsOff: null,
-  mcpNone: null,
+const CODEX_NO_TOOLS_OFF: MechanismClaim = {
+  spelling: 'none: no flag or key turns every built-in tool off',
+  evidence: 'none',
+  pinned: CODEX_PINNED,
+  ref: 'codex-exec --help; Config.tools has only web_search; per-feature --disable switches are not "all tools"',
 };
 
 /** What each transport can deliver and how that was established. A capability with null (or evidence
@@ -134,9 +142,16 @@ export const TRANSPORT_MECHANISMS: Readonly<Record<PolicyTransport, TransportMec
       spelling: '-c web_search="disabled"',
       evidence: 'shipped-schema',
       pinned: CODEX_PINNED,
-      ref: '`codex app-server generate-json-schema`: Config.web_search is WebSearchMode [disabled, cached, indexed, live]',
+      ref: 'Config.web_search is WebSearchMode [disabled, cached, indexed, live]; `codex app-server --strict-config --print-startup-config -c web_search="disabled"` accepts it and rejects an unknown value (A1 notes Q4)',
     },
-    ...NO_MECHANISM,
+    toolsOff: CODEX_NO_TOOLS_OFF,
+    // exec has no read-back of its MCP inventory and --ignore-user-config covers the user layer only.
+    mcpNone: {
+      spelling: 'none: no inventory read-back on exec',
+      evidence: 'none',
+      pinned: CODEX_PINNED,
+      ref: 'A1 notes Q7; `mcpServerStatus/list` exists on the app-server only',
+    },
   },
   'codex-app-server': {
     model: {
@@ -155,9 +170,16 @@ export const TRANSPORT_MECHANISMS: Readonly<Record<PolicyTransport, TransportMec
       spelling: 'app-server argv -c web_search="disabled"',
       evidence: 'shipped-schema',
       pinned: CODEX_PINNED,
-      ref: '`codex app-server --help` takes -c; Config.web_search in the generated schema',
+      ref: '`codex app-server --help` takes -c; Config.web_search in the generated schema; thread/start.config is a free object this build never sends (A1 notes Q5)',
     },
-    ...NO_MECHANISM,
+    toolsOff: CODEX_NO_TOOLS_OFF,
+    // Verifiable only with an `mcpServerStatus/list` read-back the executor does not make.
+    mcpNone: {
+      spelling: 'none: needs an mcpServerStatus/list read-back and an empty CODEX_HOME',
+      evidence: 'none',
+      pinned: CODEX_PINNED,
+      ref: 'A1 notes Q7; `-c mcp_servers={}` merges, it does not clear',
+    },
   },
   antigravity: {
     model: {
@@ -180,7 +202,18 @@ export const TRANSPORT_MECHANISMS: Readonly<Record<PolicyTransport, TransportMec
       pinned: AGY_PINNED,
       ref: '`agy --help`: --settings; the key list is only at the vendor docs URL',
     },
-    ...NO_MECHANISM,
+    toolsOff: {
+      spelling: 'none: no flag or key found',
+      evidence: 'none',
+      pinned: AGY_PINNED,
+      ref: '`agy --help`: --mode is accept-edits|auto|plan, --sandbox restricts the terminal only',
+    },
+    mcpNone: {
+      spelling: 'none: `agy mcp disable <name>` is a per-name write to saved state',
+      evidence: 'none',
+      pinned: AGY_PINNED,
+      ref: '`agy mcp --help`; no global off switch or per-invocation key found',
+    },
   },
   gemini: {
     model: {
