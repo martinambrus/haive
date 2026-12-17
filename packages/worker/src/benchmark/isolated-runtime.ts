@@ -3,6 +3,7 @@ import type { MonotonicDeadline } from '../cli-executor/execution-control.js';
 import { OWNED_KILL_GRACE_MS } from '../sandbox/owned-container.js';
 import { spawnAndCollect } from '../sandbox/docker-runner.js';
 import {
+  CHILD_ENV_KEYS,
   CHILD_READY_KIND,
   CHILD_REFUSED_KIND,
   parseFrameLine,
@@ -19,15 +20,7 @@ import {
 
 /** Controller side of the isolated observation runtime. Never reads process.env. */
 
-export const CHILD_ENV_KEYS = [
-  'PATH',
-  'LANG',
-  'HOME',
-  'HAIVE_INSTALL_ID',
-  'DATABASE_URL',
-  'REDIS_URL',
-  'DOCKER_CONFIG',
-] as const;
+export { CHILD_ENV_KEYS };
 
 const DEFAULT_PATH = '/usr/local/bin:/usr/bin:/bin';
 const DEFAULT_LANG = 'C.UTF-8';

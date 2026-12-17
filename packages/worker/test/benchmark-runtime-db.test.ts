@@ -1,4 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   StoreVerificationError,
@@ -16,11 +19,20 @@ import {
   verifyPrivateRedis,
 } from '../src/benchmark/private-redis.js';
 import { assertDockerSelection } from '../src/benchmark/resource-guards.js';
+import { resolveChildEntry } from '../src/benchmark/child-entry.js';
+import {
+  ChildLaunchError,
+  launchObservationChild,
+  planObservationDeadlines,
+  prepareChildEnv,
+} from '../src/benchmark/isolated-runtime.js';
+import { withObservationScope } from '../src/benchmark/observation-scope.js';
 import {
   ResourceJournal,
   cleanupJournalled,
   createOwnedNetwork,
   createOwnedVolume,
+  ownershipLabels,
   resolveIdentity,
   type DockerPort,
   type OwnerIdentity,
@@ -40,8 +52,9 @@ const newIdentity = (): OwnerIdentity =>
   resolveIdentity({ owner: OWNER, experiment: randomUUID(), observation: randomUUID() }, 'live_a');
 
 describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () => {
-  const adminUrl = new URL(url!);
-  const endpoint = { host: adminUrl.hostname, port: Number(adminUrl.port || 5432) };
+  // Collection runs this body even when skipped: nothing here may read the env.
+  let endpoint: { host: string; port: number };
+  let companionPort: number;
   let admin: SqlRunner;
   const runners: SqlRunner[] = [];
   const provisioned: PrivateDatabase[] = [];
@@ -88,6 +101,9 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
   };
 
   beforeAll(async () => {
+    const adminUrl = new URL(url!);
+    endpoint = { host: adminUrl.hostname, port: Number(adminUrl.port || 5432) };
+    companionPort = Number(new URL(redisUrl!).port || 6379);
     admin = await open(url!);
     identityA = newIdentity();
     identityB = newIdentity();
@@ -239,7 +255,6 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
   describe('private redis and owned docker resources', () => {
     const identity = newIdentity();
     const journal = new ResourceJournal(identity);
-    const companionPort = Number(new URL(redisUrl!).port || 6379);
     const commandEnv = { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' };
     const docker: DockerPort = (args, opts) =>
       spawnAndCollect('docker', args, {
@@ -343,6 +358,322 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
         expect(await listing(['ps', '-a', '-q', '--filter', byLabel])).toEqual([]);
         expect(await listing(['network', 'ls', '-q', '--filter', byLabel])).toEqual([]);
         expect(await listing(['volume', 'ls', '-q', '--filter', byLabel])).toEqual([]);
+      },
+      MINUTE,
+    );
+  });
+
+  describe('observation child lifecycle and crash recovery', () => {
+    const LIVE = 'live_a';
+    const commandEnv = { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' };
+    const dockerFor =
+      (identity: OwnerIdentity): DockerPort =>
+      (args, opts) =>
+        spawnAndCollect('docker', args, {
+          timeoutMs: opts?.timeoutMs ?? 30_000,
+          env: opts?.env,
+          supervision: { installId: identity.installId, commandEnv },
+        });
+    const listingFor = async (docker: DockerPort, args: string[]): Promise<string[]> => {
+      const r = await docker(args, { timeoutMs: 30_000 });
+      expect(r.exitCode).toBe(0);
+      return r.stdout.split('\n').filter((l) => l !== '');
+    };
+    const policy = (forbiddenPort: number) => ({
+      forbidden: [{ host: '127.0.0.1', port: forbiddenPort }],
+      resolve: async () => [] as string[],
+    });
+
+    /** One whole observation: stores, child, stop, cleanup. `tamper` edits the launch config. */
+    async function lifecycle(tamper?: (c: { db: { nonce: string } }) => void) {
+      const identity = newIdentity();
+      const docker = dockerFor(identity);
+      const parent = mkdtempSync(join(tmpdir(), 'bench-obs-parent-'));
+      let db: PrivateDatabase | undefined;
+      let redisId = '';
+      try {
+        const result = await withObservationScope(
+          {
+            parent,
+            identity,
+            docker,
+            extra: [
+              {
+                name: 'database',
+                run: async () => {
+                  if (!db) return 'verified';
+                  const gone = await teardownPrivateDatabase(admin, db);
+                  return gone.database === 'absent' && gone.role === 'absent'
+                    ? 'verified'
+                    : 'unverified';
+                },
+              },
+            ],
+          },
+          async (scope) => {
+            const redis = await startPrivateRedis({
+              docker,
+              journal: scope.journal,
+              image: IMAGE,
+              forbiddenPorts: [companionPort],
+              connect: connectRedis,
+            });
+            redisId = redis.id;
+            db = await provisionPrivateDatabase({
+              admin,
+              identity,
+              endpoint,
+              disposableServer: true,
+            });
+            await migratePrivateDatabase(db, { installId: identity.installId });
+            const env = await prepareChildEnv({
+              installId: identity.installId,
+              liveInstallId: LIVE,
+              home: scope.home,
+              databaseUrl: db.url,
+              redisUrl: redis.url,
+              endpoints: { database: policy(0), redis: policy(companionPort) },
+            });
+            const launchConfig = {
+              observation: identity.observation,
+              liveInstallId: LIVE,
+              db: {
+                database: db.database,
+                role: db.role,
+                nonce: db.nonce,
+                startedAt: db.startedAt,
+              },
+              redis: { nonce: redis.nonce, runId: redis.runId, forbiddenPorts: [companionPort] },
+            };
+            tamper?.(launchConfig);
+            const child = launchObservationChild({
+              installId: identity.installId,
+              liveInstallId: LIVE,
+              ...resolveChildEntry(),
+              env,
+              launchConfig,
+              deadlines: planObservationDeadlines({
+                totalMs: 100_000,
+                readyMs: 60_000,
+                cleanupMs: 20_000,
+              }),
+            });
+            let ready: Awaited<typeof child.ready> | undefined;
+            let readyError: unknown;
+            try {
+              ready = await child.ready;
+            } catch (e) {
+              readyError = e;
+            }
+            const stopped = await child.stop();
+            return { ready, readyError, stopped, envKeys: Object.keys(env) };
+          },
+        );
+        const after = {
+          db: db ? await present(db) : undefined,
+          containers: await listingFor(docker, [
+            'ps',
+            '-a',
+            '-q',
+            '--filter',
+            `label=haive.benchmark.observation=${identity.observation}`,
+          ]),
+        };
+        return { identity, result, redisId, after };
+      } finally {
+        rmSync(parent, { recursive: true, force: true });
+      }
+    }
+
+    it(
+      'E1 runs the whole lifecycle through the scope and leaves nothing behind',
+      async () => {
+        const { identity, result, redisId, after } = await lifecycle();
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        const { ready, stopped } = result.value;
+        expect(ready?.installId).toBe(identity.installId);
+        expect(ready?.observation).toBe(identity.observation);
+        expect(ready?.node.version).toBe(process.version);
+        expect(ready?.node.platform).toBe(process.platform);
+        expect(ready?.node.arch).toBe(process.arch);
+        expect(stopped.exitCode).toBe(0);
+        expect(result.cleanup.report.removed.some((e) => e.id === redisId)).toBe(true);
+        expect(result.cleanup.report.unverified).toEqual([]);
+        expect(result.cleanup.report.refused).toEqual([]);
+        expect(result.cleanup.extra).toEqual([{ name: 'database', status: 'verified' }]);
+        expect(result.cleanup.scratch).toBe('removed');
+        expect(after.db).toEqual({ database: 0, role: 0 });
+        expect(after.containers).toEqual([]);
+      },
+      MINUTE,
+    );
+
+    it(
+      'E2 refuses a wrong database nonce in the child and still cleans up',
+      async () => {
+        const { result, after } = await lifecycle((c) => {
+          c.db.nonce = 'f'.repeat(32);
+        });
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.value.readyError).toBeInstanceOf(ChildLaunchError);
+        expect(result.value.readyError).toMatchObject({
+          code: 'child_refused',
+          detail: 'db_nonce',
+        });
+        expect(result.value.stopped.exitCode).toBe(64);
+        expect(result.cleanup.report.unverified).toEqual([]);
+        expect(result.cleanup.extra).toEqual([{ name: 'database', status: 'verified' }]);
+        expect(result.cleanup.scratch).toBe('removed');
+        expect(after.db).toEqual({ database: 0, role: 0 });
+        expect(after.containers).toEqual([]);
+      },
+      MINUTE,
+    );
+
+    it(
+      'E3 gives the child exactly the constructed env, whatever the controller holds',
+      async () => {
+        const names = [
+          'DATABASE_URL',
+          'REDIS_URL',
+          'ANTHROPIC_API_KEY',
+          'NODE_OPTIONS',
+          'PGPASSWORD',
+        ];
+        const saved = names.map((n) => [n, process.env[n]] as const);
+        for (const n of names)
+          process.env[n] = n === 'NODE_OPTIONS' ? '' : randomBytes(12).toString('hex');
+        try {
+          const { result } = await lifecycle();
+          expect(result.ok).toBe(true);
+          if (!result.ok) return;
+          const keys = result.value.ready?.envKeys;
+          expect(keys).toEqual([...result.value.envKeys].sort());
+          expect(keys).not.toContain('ANTHROPIC_API_KEY');
+          expect(keys).not.toContain('PGPASSWORD');
+          expect(keys).not.toContain('NODE_OPTIONS');
+        } finally {
+          for (const [n, v] of saved) {
+            if (v === undefined) delete process.env[n];
+            else process.env[n] = v;
+          }
+        }
+      },
+      MINUTE,
+    );
+
+    it(
+      'E4 recovers a container and a network that were journalled but never recorded as created',
+      async () => {
+        const identity = newIdentity();
+        const docker = dockerFor(identity);
+        const journal = new ResourceJournal(identity);
+        const labels = Object.entries(ownershipLabels(identity, 'probe')).flatMap(([k, v]) => [
+          '--label',
+          `${k}=${v}`,
+        ]);
+        const container = `${identity.installId}-probe-${randomBytes(8).toString('hex')}`;
+        const network = `${identity.installId}-probe-${randomBytes(8).toString('hex')}`;
+        const made: string[] = [];
+        try {
+          await journal.intend('container', container, 'probe');
+          const c = await docker([
+            'run',
+            '-d',
+            '--pull',
+            'never',
+            '--network',
+            'none',
+            '--name',
+            container,
+            ...labels,
+            IMAGE,
+            'sleep',
+            '300',
+          ]);
+          expect(c.exitCode).toBe(0);
+          made.push(c.stdout.trim());
+          await journal.intend('network', network, 'probe');
+          const n = await docker(['network', 'create', '--internal', ...labels, network]);
+          expect(n.exitCode).toBe(0);
+          made.push(n.stdout.trim());
+
+          const report = await cleanupJournalled(journal, docker);
+          expect(report.removed.map((e) => e.name).sort()).toEqual([container, network].sort());
+          expect(report.unverified).toEqual([]);
+          expect(report.refused).toEqual([]);
+          expect(
+            journal
+              .entries()
+              .map((e) => e.id)
+              .sort(),
+          ).toEqual([...made].sort());
+          expect(
+            await listingFor(docker, ['ps', '-a', '-q', '--no-trunc', '--filter', `id=${made[0]}`]),
+          ).toEqual([]);
+          expect(
+            await listingFor(docker, [
+              'network',
+              'ls',
+              '-q',
+              '--no-trunc',
+              '--filter',
+              `id=${made[1]}`,
+            ]),
+          ).toEqual([]);
+        } finally {
+          await cleanupJournalled(journal, docker);
+        }
+      },
+      MINUTE,
+    );
+
+    it(
+      'E5 refuses a journalled name that belongs to another observation and leaves it alone',
+      async () => {
+        const identity = newIdentity();
+        const docker = dockerFor(identity);
+        const journal = new ResourceJournal(identity);
+        const foreign = { ...identity, observation: randomUUID() };
+        const labels = Object.entries(ownershipLabels(foreign, 'probe')).flatMap(([k, v]) => [
+          '--label',
+          `${k}=${v}`,
+        ]);
+        const name = `${identity.installId}-probe-${randomBytes(8).toString('hex')}`;
+        let id = '';
+        try {
+          await journal.intend('container', name, 'probe');
+          const c = await docker([
+            'run',
+            '-d',
+            '--pull',
+            'never',
+            '--network',
+            'none',
+            '--name',
+            name,
+            ...labels,
+            IMAGE,
+            'sleep',
+            '300',
+          ]);
+          expect(c.exitCode).toBe(0);
+          id = c.stdout.trim();
+
+          const report = await cleanupJournalled(journal, docker);
+          expect(report.refused.map((e) => e.name)).toEqual([name]);
+          expect(report.removed).toEqual([]);
+          expect(
+            await listingFor(docker, ['ps', '-a', '-q', '--no-trunc', '--filter', `id=${id}`]),
+          ).toEqual([id]);
+        } finally {
+          if (id !== '') await docker(['rm', '-f', '-v', id]);
+        }
+        expect(
+          await listingFor(docker, ['ps', '-a', '-q', '--no-trunc', '--filter', `id=${id}`]),
+        ).toEqual([]);
       },
       MINUTE,
     );

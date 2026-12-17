@@ -3,11 +3,36 @@
 export const CHILD_READY_KIND = 'haive.benchmark.child.ready';
 export const CHILD_REFUSED_KIND = 'haive.benchmark.child.refused';
 
+/** The exit code of a child that refused to start. */
+export const CHILD_REFUSED_EXIT_CODE = 64;
+
+/** The infrastructure keys the controller puts into a child env; the harness allowlist comes on top. */
+export const CHILD_ENV_KEYS = [
+  'PATH',
+  'LANG',
+  'HOME',
+  'HAIVE_INSTALL_ID',
+  'DATABASE_URL',
+  'REDIS_URL',
+  'DOCKER_CONFIG',
+] as const;
+
+/** The first stdin line the controller sends to a child. */
+export interface ChildLaunchConfig {
+  observation: string;
+  liveInstallId: string;
+  db: { database: string; role: string; nonce: string; startedAt: string };
+  redis: { nonce: string; runId: string; forbiddenPorts: number[] };
+}
+
 export interface ReadyFrame {
   kind: typeof CHILD_READY_KIND;
   installId: string;
   pid: number;
   node: { version: string; platform: string; arch: string };
+  observation?: string;
+  /** Names only, never values. */
+  envKeys?: string[];
   [extra: string]: unknown;
 }
 
