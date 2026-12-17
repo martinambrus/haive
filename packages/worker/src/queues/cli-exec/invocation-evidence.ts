@@ -109,6 +109,28 @@ export async function superviseInvocation(
       abort.signal.removeEventListener('abort', stopped);
     }
   };
+  // A sink publication never holds a supervised run past cancel or deadline. Once stopped, stop
+  // waiting for it without failing the run; a late rejection is still handled.
+  const release = (pending: Promise<void>): Promise<void> => {
+    if (abort.signal.aborted) {
+      pending.catch(() => {});
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      const stop = () => resolve();
+      abort.signal.addEventListener('abort', stop, { once: true });
+      pending.then(
+        () => {
+          abort.signal.removeEventListener('abort', stop);
+          resolve();
+        },
+        (error: unknown) => {
+          abort.signal.removeEventListener('abort', stop);
+          reject(error);
+        },
+      );
+    });
+  };
   const onLifecycle = (event: ExecutionLifecycleEvent) => {
     if (!collecting) return;
     switch (event.type) {
@@ -268,6 +290,13 @@ export async function superviseInvocation(
       limits: { ...input.limits, deadline },
       sinks: {
         ...input.sinks,
+        chunk: (stream, data) => release(input.sinks.chunk(stream, data)),
+        ...(input.sinks.steerable
+          ? { steerable: (value: boolean) => release(input.sinks.steerable!(value)) }
+          : {}),
+        ...(input.sinks.steeringUnavailable
+          ? { steeringUnavailable: () => release(input.sinks.steeringUnavailable!()) }
+          : {}),
         model,
         phaseDeadline: () => {
           latch('deadline');

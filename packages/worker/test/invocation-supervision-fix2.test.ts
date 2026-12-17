@@ -357,3 +357,46 @@ describe('independent input owner on a non-steerable command', () => {
     });
   });
 });
+
+describe('sink publication under supervision', () => {
+  const codexSpec = {
+    command: 'codex',
+    args: ['app-server'],
+    env: {},
+    outputFormat: 'codex-app-server',
+    codexAppServer: {
+      prompt: 'prompt',
+      model: 'model',
+      effort: null,
+      execArgs: ['exec', '--json'],
+    },
+  } as unknown as CliCommandSpec;
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  afterEach(() => process.off('unhandledRejection', onUnhandled));
+  it('a stalled fallback notice cannot hold a cancelled run', async () => {
+    process.on('unhandledRejection', onUnhandled);
+    const ctl = new AbortController();
+    const spawner = rawSpawner(async () => ({
+      ...result(2),
+      stderr: 'app-server unavailable',
+    }));
+    const notices: string[] = [];
+    const input = prepared(spawner, {
+      spec: codexSpec,
+      signal: ctl.signal,
+      sinks: {
+        chunk: (_stream: 'stdout' | 'text', data: string) => {
+          if (!data.includes('re-running on codex exec')) return Promise.resolve();
+          notices.push(data);
+          return new Promise<void>(() => undefined);
+        },
+      },
+    });
+    setTimeout(() => ctl.abort(), 10);
+    const out = await settledWithin(executePreparedInvocation(input), 100);
+    expect(notices).toHaveLength(1);
+    expect(out).not.toBe('HUNG');
+    expect(unhandled).toEqual([]);
+  });
+});
