@@ -1,0 +1,38 @@
+/** Execution-only hooks. No database, Redis, worker boot or repository IO. */
+export interface MonotonicDeadline {
+  /** Absolute milliseconds in the supplied monotonic clock's domain. */
+  atMs: number;
+  now(): number;
+}
+
+export interface ExecutionSupervision {
+  /** Explicit nondefault namespace for every container created by this invocation. */
+  installId: string;
+  maxRawBytes?: number;
+  cleanupTimeoutMs?: number;
+  killGraceMs?: number;
+}
+
+export type ExecutionLifecycleEvent =
+  | { type: 'creating' }
+  | { type: 'created'; id: string; name: string; installId: string }
+  | { type: 'stdin-written' }
+  | { type: 'stdin-closed' }
+  | { type: 'exit'; exitCode: number | null; timedOut: boolean };
+
+export interface ExecutionControl {
+  /** Called before UTF-8 decoding. The receiver must copy any bytes it retains. */
+  onOutputBytes?(stream: 'stdout' | 'stderr', bytes: Buffer): void;
+  onLifecycle?(event: ExecutionLifecycleEvent): void;
+  deadline?: MonotonicDeadline;
+  supervision?: ExecutionSupervision;
+}
+
+export interface OwnedCleanupEvidence {
+  status: 'verified-absent' | 'unknown' | 'failed';
+  /** Exact journalled container identity, never a prefix sweep. */
+  id?: string;
+  name?: string;
+  installId?: string;
+  reason?: string;
+}

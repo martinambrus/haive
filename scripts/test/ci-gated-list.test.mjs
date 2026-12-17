@@ -69,6 +69,8 @@ const gatedFiles = testFiles(join(root, 'packages'))
 
 // These files already run with their guard's URL in independent CI steps.
 const exemptions = {
+  'packages/worker/test/owned-invocation-docker.test.ts':
+    'Manual offline Docker lifecycle acceptance, explicitly opt-in: inspects a preloaded image, never pulls/builds and never uses the dev stack. Run with OWNED_INVOCATION_DOCKER_TEST=1.',
   'packages/worker/test/exec-core-boundary-mounts.test.ts':
     'compose-boot runs the snapshot mount control inside the worker image after a bounded sandbox image wait.',
   'packages/api/test/auth-throttle.test.ts': 'smokes runs the auth throttle Redis check.',
@@ -375,6 +377,7 @@ describe('the environment-gated list in ci.yml', () => {
       (file) =>
         ![
           'packages/worker/test/module-source-pin.test.ts',
+          'packages/worker/test/owned-invocation-docker.test.ts',
           'packages/worker/test/exec-core-boundary-mounts.test.ts',
         ].includes(file),
     )) {

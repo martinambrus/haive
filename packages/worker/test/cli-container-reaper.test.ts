@@ -267,3 +267,16 @@ it.each(['worker boot', 'worker SIGTERM'])(
     expect(verbs('rm')[0]?.args).toEqual(['rm', '-f', '-v', 'created', 'exited']);
   },
 );
+
+it('production reaper excludes a nondefault benchmark install while retaining its normal live and legacy selection', async () => {
+  vi.stubEnv('HAIVE_INSTALL_ID', 'haive');
+  h.fake.route = (verb, filter) => ({
+    stdout:
+      verb === 'ps' && filter === 'label=haive.task.id'
+        ? 'live\thaive\nbenchmark\tbench_offline_control\nlegacy\t\n'
+        : '',
+    hang: false,
+  });
+  await expect(reapAllCliSandboxes('worker boot')).resolves.toBe(2);
+  expect(verbs('rm').map((call) => call.args)).toEqual([['rm', '-f', '-v', 'live', 'legacy']]);
+});

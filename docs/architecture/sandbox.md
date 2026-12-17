@@ -2184,3 +2184,49 @@ An unreadable Docker identity label keeps app/Editor runners; DDEV raises the re
 `RunnerProbeError`. An unreadable filesystem identity still refuses admission without removal. Existing workspace/spec rules remain.
 Removal uses `-v` for anonymous volumes; named Editor hot-exit, extensions and auth volumes
 survive. See the repository topic for bounded defer codes and deployment.
+
+## Owned invocation cleanup
+
+`DockerRunOpts.supervision` selects the opt-in `owned-container.ts` branch of the shared runner.
+It requires an explicit valid nondefault install id, places that exact `haive.install` label on
+the container, rejects a conflicting label, and uses that install's CLI name family. Production
+omits this option and keeps the original run/create, timeout and cleanup paths. The actual
+production boot/shutdown reaper is pinned to exclude a labelled nondefault benchmark install;
+its default-install legacy-unlabelled behavior is unchanged.
+
+The owned branch creates once, records the complete container ID, connects requested networks,
+and starts the selected process once. It forwards raw buffers before the shared StringDecoder,
+plus successful stdin-write/finish and attached-client close events. One supplied monotonic
+deadline bounds create/connect/start, including all preparation time already spent by the kernel.
+Pre-create cancellation sends nothing; cancellation after create cleans that resource without
+starting it. A failed or unacknowledged create is never silently retried.
+
+Cleanup positively matches the recorded ID/name AND install label from successful `docker ps -a
+--no-trunc` listings. It refuses unowned/replaced/renamed resources. Docker failure, malformed
+records, unknown states or unverified client death are unknown, never absence. It sends SIGTERM,
+awaits bounded force removal, escalates failed removal with SIGKILL and another bounded removal,
+then verifies absence by both exact ID and exact name listings. Attached Docker clients use their
+own process groups under supervision, escalate SIGTERM to SIGKILL, and await close with a bound;
+a missed close is explicitly unverified. Every command has an injectable cleanup bound plus
+process-death grace, and the number of cleanup commands is finite. Cleanup evidence accompanies
+success and failure; it cannot replace the model's exit, answer, usage or error.
+
+This owns the invocation container and attached client only. It does not make production's
+wrappers, cache, auth, gateway or volumes observation-private. The later observation-runtime
+caller must supply private resources and journal/clean them through the explicit runtime seam;
+it must not treat a production `createSandboxSpawner` with its ordinary mounts as an isolated
+benchmark runtime. Existing `sandbox-runner.ts` wrapper/capture/gateway fire-and-forget cleanup
+is deliberately unchanged. No volumes are removed by this new container cleanup.
+
+`test/owned-invocation-docker.test.ts` is a manual offline acceptance, skipped by default and
+explicitly exempted from the database/Redis GATED list. Run with
+`OWNED_INVOCATION_DOCKER_TEST=1 pnpm --filter @haive/worker test test/owned-invocation-docker.test.ts --maxWorkers=2`.
+It first inspects locally present `node:26-bookworm-slim`, skips if unavailable, never pulls or
+builds, and uses only random test-install-labelled containers with no volumes or dev-stack
+interaction. The recorder verifies UTF-8 stdin delivery, removal and survival of a separate
+same-test-install decoy. Fake-Docker controls additionally prove foreign-label refusal. The
+real local child death control needs neither Docker nor a model.
+
+Deployment/rollback: no schema or data changes. Existing production invocations retain their
+policy. Settle any opted-in callers before removing their supervisor support; retain observations
+and recovery metadata. This code alone does not enable benchmark execution.

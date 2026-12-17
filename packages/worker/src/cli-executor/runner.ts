@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import type { ExecutionControl, OwnedCleanupEvidence } from './execution-control.js';
 import type { CliCommandSpec } from '../cli-adapters/types.js';
 
 export interface CliExecutionResult {
@@ -12,9 +13,12 @@ export interface CliExecutionResult {
    *  `captureFile` (antigravity only — agy logs provider-fatal errors there while
    *  exiting 0 with empty stdout). Null/undefined for every other invocation. */
   capturedLog?: string | null;
+  cleanup?: OwnedCleanupEvidence;
+  /** False means the bounded supervisor could not confirm attached-client death. */
+  clientClosed?: boolean;
 }
 
-export interface SpawnOptions {
+export interface SpawnOptions extends ExecutionControl {
   timeoutMs?: number;
   signal?: AbortSignal;
   onStdoutChunk?: (chunk: string) => void;
