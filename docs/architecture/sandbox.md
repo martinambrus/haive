@@ -2190,7 +2190,9 @@ survive. See the repository topic for bounded defer codes and deployment.
 `DockerRunOpts.supervision` selects the opt-in `owned-container.ts` branch of the shared runner.
 It requires an explicit valid nondefault install id, places that exact `haive.install` label on
 the container, rejects a conflicting label, and uses that install's CLI name family. Production
-omits this option and keeps the original run/create, timeout and cleanup paths. The actual
+omits this option and keeps the original run/create, timeout and cleanup paths. A supplied
+Docker deadline without owned supervision is refused before create; it cannot fall through
+to the legacy lifecycle, whose setup phases have independent timeouts. The actual
 production boot/shutdown reaper is pinned to exclude a labelled nondefault benchmark install;
 its default-install legacy-unlabelled behavior is unchanged.
 

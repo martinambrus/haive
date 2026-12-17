@@ -528,6 +528,8 @@ export const defaultDockerRunner: DockerRunner = {
   },
 
   async run(opts) {
+    if (opts.deadline && !opts.supervision)
+      throw new Error('Docker deadlines require explicit owned supervision');
     const name = containerName(CONTAINER_FAMILY.cli, randomUUID());
     // Every container this install creates carries its install label, because the reapers select
     // by LABEL far more often than by name — and `haive.task.id` is identical in every install.
