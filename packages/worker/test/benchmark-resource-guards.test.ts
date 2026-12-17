@@ -237,6 +237,22 @@ describe('endpoints', () => {
     );
   });
 
+  it('G2 a bare IPv6 answer from the resolver is canonicalized before comparison', async () => {
+    const c = creds();
+    for (const answer of ['::1', '0:0:0:0:0:0:0:1', '::ffff:127.0.0.1']) {
+      const p = policy({}, { 'alias.bench.test': [answer] });
+      const r = await endpointRefusal(`redis://${c.user}:${c.pw}@alias.bench.test:6379`, p);
+      expect(r.code, answer).toBe('endpoint_alias_forbidden');
+    }
+    const forbidden = [{ host: 'live-db.test', port: 5432 }];
+    const spelled = vi.fn(async (h: string) =>
+      h === 'live-db.test' ? ['2001:db8::1'] : ['2001:db8:0:0:0:0:0:1'],
+    );
+    expect((await endpointRefusal(pg(c, 'alias.test'), { forbidden, resolve: spelled })).code).toBe(
+      'endpoint_alias_forbidden',
+    );
+  });
+
   it('G2 endpoint_default for default host, container and database names', async () => {
     const c = creds();
     for (const host of ['postgres', 'redis', 'api', 'haive-postgres', 'haive-redis']) {

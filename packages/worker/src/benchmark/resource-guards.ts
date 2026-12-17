@@ -125,7 +125,8 @@ const decode = (s: string): string => {
 function canonicalHost(raw: string): string | undefined {
   let host: string;
   try {
-    host = new URL(`http://${raw}`).hostname;
+    // A resolver answers IPv6 bare (`::1`); URL parses it only in brackets.
+    host = new URL(`http://${isIP(raw) === 6 ? `[${raw}]` : raw}`).hostname;
   } catch {
     return undefined;
   }

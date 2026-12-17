@@ -839,7 +839,7 @@ existing resource; and an environment key outside the allowlist (`HARNESS_ENV_AL
 currently `LOG_LEVEL`). Every local-host spelling (127.0.0.0/8, `0.0.0.0`, `::`, `::1`, `localhost`, a trailing dot,
 IPv4-mapped IPv6 and the numeric IPv4 forms) folds to one host, DNS goes through an injected resolver,
 and no message holds a password or a raw URL. The alias check resolves both sides at the candidate's
-port (a literal IP stands for itself) and compares the address sets; a resolution failure on either
+port (a literal IP stands for itself, and a bare IPv6 answer is bracketed before it is canonicalized, so `::1` matches the loopback) and compares the address sets; a resolution failure on either
 side refuses.
 
 Journal and cleanup (`resource-owner.ts`). `ResourceJournal.intend` persists the name before the
