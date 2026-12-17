@@ -1422,6 +1422,19 @@ status: in progress (2026-12-17, Codex build, then xhigh review) · kind: fix ·
 
 A step-summary invocation (`task_step_id` null) whose BullMQ job exhausts its attempts before it starts is never re-dispatched: the stalled sweep recovers only step-linked orphans (`packages/worker/src/queues/stalled-redrive.ts` ~:183), and boot repair ends the row as a failed summary, so the "What the agent did" text is lost. Triggers: ordinary summary-job failures (PRE-EXISTING), and since #1462 a budget defer whose `moveToDelayed` fails on both attempts (Redis or job-lock failure). Unended rows also keep scratch (`scratch-workspace.ts` ~:163) until boot repair. Fix direction: a database-driven sweep that re-enqueues unstarted, unended, unsuperseded summary invocations with no live job (idempotent job id), or restores held summaries when a budget hold ends.
 
+### T858 · FNF[T852] · Step-summary recovery leftovers (+6)
+
+status: open · kind: fix · found: T852 review (2026-12-17) · priority: P4
+
+Items left by T852 (the sweep that re-dispatches unstarted summary invocations whose job is gone):
+
+1. PRE-EXISTING: a STARTED summary whose job is lost (stalls exhausted, Redis flushed after start) is never recovered: `recoverParkedStep` ends only step-linked runs (`task-queue.ts` ~:4828), so the row pins the scratch workspace (`scratch-workspace.ts` ~:163) and the task's auth-volume copies (`auth-volume-reaper.ts` ~:187 keys on started-and-unended rows, so the reaper skips that task for good). Fix: prove job and sandbox absence, then end it.
+2. PRE-EXISTING: the cli-exec handler's start compare-and-swap has no `started_at IS NULL` guard (`cli-exec/handlers.ts` ~:355), so a second live job for one invocation runs the CLI twice. The T852 dedupe rests on the queue snapshot alone; a guard would be a second fence (check BullMQ stalled redelivery and worker-restart recovery first: they may rely on re-entry).
+3. Recovery ignores a later `PATCH /tasks/:id/summary-cli` (recaps turned off or another provider picked): up to 3 short tool-less calls can still run. Parity with a live original job.
+4. `staleStep` compares the worker's clock (`step.endedAt`) with the DB's (`row.createdAt`); only a DB clock lagging by more than the dispatch latency would misjudge. Latent.
+5. Tests: the in-transaction budget-latch recheck is not proven independently of the pre-transaction check; no test runs a restored payload through the real `handleCliExecJob`.
+6. The summary pass runs first and unguarded in the stalled sweep (`stalled-redrive.ts` ~:1073): a DB error in its candidate select skips the step-linked passes for that tick (siblings are equally unguarded).
+
 ### T854 · feature · ECC P2.2 triage-derived model defaults (waits for T836)
 
 status: blocked on T836 results · kind: feature · found: ECC plan P2 item 2 · priority: P3
