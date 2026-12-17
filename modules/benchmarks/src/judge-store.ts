@@ -152,7 +152,7 @@ export class JudgeStore {
         await tx`UPDATE benchmark_judge_observations SET outcome = ${result.outcome}, result = ${this.sql.json(result)}, ended_at = ${result.endedAt}
         WHERE id = ${id} AND outcome IS NULL RETURNING *`;
       return mapped<JudgeObservationRow>(rows)[0]!;
-    });
+    }).catch(rethrowAdmissionError);
   }
   async getObservation(id: string): Promise<JudgeObservationRow | null> {
     z.uuid().parse(id);

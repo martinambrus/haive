@@ -328,7 +328,8 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
         { code: '23514', constraint_name: 'benchmark_judge_sent_usage_check' },
       );
       await expect(judge().finalizeObservation(o.id, result)).rejects.toMatchObject({
-        code: '23514',
+        name: 'BenchmarkStoreError',
+        code: 'admission_usage_zero',
       });
       expect((await judge().getObservation(o.id))!.outcome).toBeNull();
       expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({
@@ -361,7 +362,10 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
         result = ${pg.json(result)}, ended_at = ${result.endedAt} WHERE id = ${run.id}`).rejects.toMatchObject(
         { code: '23514', constraint_name: 'benchmark_run_sent_usage_check' },
       );
-      await expect(store.finalizeRun(run.id, result)).rejects.toMatchObject({ code: '23514' });
+      await expect(store.finalizeRun(run.id, result)).rejects.toMatchObject({
+        name: 'BenchmarkStoreError',
+        code: 'admission_usage_zero',
+      });
       expect((await store.getRun(run.id))!.outcome).toBeNull();
       expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({
         chargedTokens: '100',
@@ -374,8 +378,8 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
     const run = await store.reserveRun(e.id, 'contestant-1');
     const result = { ...contestantResult, admissionUsage: { tokens: 0, usd: 0 } };
     await expect(store.finalizeRun(run.id, result)).rejects.toMatchObject({
-      code: '23514',
-      constraint_name: 'benchmark_run_sent_usage_check',
+      name: 'BenchmarkStoreError',
+      code: 'admission_usage_zero',
     });
     await store.finalizeRun(run.id, { ...result, outcome: 'cancelled' });
     expect((await store.getRun(run.id))!.dispatchedAt).toBeNull();
@@ -433,6 +437,12 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
             ? 'benchmark_judge_sent_usage_check'
             : 'benchmark_run_sent_usage_check',
       });
+      const finalizeResult = { ...result, admissionUsage: JSON.parse(usage) as unknown };
+      await expect(
+        family === 'judge'
+          ? judge().finalizeObservation(row.id, finalizeResult)
+          : store.finalizeRun(row.id, finalizeResult),
+      ).rejects.toMatchObject({ name: 'BenchmarkStoreError', code: 'admission_usage_zero' });
       expect((await judge().getAdmissionLedger(e.id))[0]).toMatchObject({
         outcome: null,
         chargedTokens: '100',

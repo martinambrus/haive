@@ -441,6 +441,9 @@ contestant run, including a failed, timed-out or cancelled call, even when the o
 dimension is null or positive. JSONB numeric comparison treats `0`, `0.0`, `0e0`
 and `-0.0` as the same zero. Only an unsent cancellation may settle to zero;
 uncertain post-send recovery must retain unknown measurements.
+Both store finalizers map these named SQL CHECK failures to the stable
+`BenchmarkStoreError.code` `admission_usage_zero`; unrelated CHECK failures retain
+their original errors.
 Unknown outcomes retain at least the envelope even with a smaller reported cost;
 an unknown envelope remains null. Known settlements release exposure to measured
 values; values above the envelope are retained and stop further admission when

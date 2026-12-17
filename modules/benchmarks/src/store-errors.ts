@@ -19,6 +19,7 @@ export type BenchmarkStoreErrorCode =
   | 'judge_already_dispatched'
   | 'judge_not_dispatched'
   | 'admission_budget_exceeded'
+  | 'admission_usage_zero'
   | 'admission_envelope_unknown';
 /** Codes are the caller contract; messages are display copy only. */
 export class BenchmarkStoreError extends Error {
@@ -38,6 +39,12 @@ const admissionErrors: Readonly<Record<string, BenchmarkStoreErrorCode | undefin
 /** Only SQLSTATEs/constraint names are decisions; database text is display copy. */
 export function rethrowAdmissionError(error: unknown): never {
   if (error instanceof postgres.PostgresError) {
+    if (
+      error.code === '23514' &&
+      (error.constraint_name === 'benchmark_run_sent_usage_check' ||
+        error.constraint_name === 'benchmark_judge_sent_usage_check')
+    )
+      throw new BenchmarkStoreError('admission_usage_zero');
     const code = admissionErrors[error.code];
     if (code) throw new BenchmarkStoreError(code);
   }
