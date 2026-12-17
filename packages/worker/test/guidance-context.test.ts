@@ -315,6 +315,14 @@ describe('augmentDagCoderPromptWithLearnedGuidance', () => {
     );
   });
 
+  it('resolves the gate once: one gate read and one fix-target read when guidance is on', async () => {
+    const taskReads = { count: 0 };
+    const db = fakeDb({ taskReads, rows: [repoRow('Name the target directory explicitly.')] });
+    const out = await augmentDagCoderPromptWithLearnedGuidance(db, TASK_ID, PROMPT, DISPATCH);
+    expect(out).toContain('Name the target directory explicitly.');
+    expect(taskReads.count).toBe(2);
+  });
+
   it('returns the prompt unchanged when the fix target cannot be read', async () => {
     const db = fakeDb({
       taskReads: { count: 0 },

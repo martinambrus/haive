@@ -123,9 +123,10 @@ export async function augmentPromptWithLearnedGuidance(
   stepId: string,
   prompt: string,
   dispatch?: GuidanceDispatch,
+  resolvedGate?: GuidanceGate,
 ): Promise<string> {
   try {
-    const gate = await resolveGate(db, taskId);
+    const gate = resolvedGate ?? (await resolveGate(db, taskId));
     if (!gate.enabled) return prompt;
 
     // Scoped and ordered here rather than after the limit, or another repository's lessons and
@@ -263,9 +264,10 @@ export async function augmentDagCoderPromptWithLearnedGuidance(
   dispatch: GuidanceDispatch,
 ): Promise<string> {
   try {
-    if (!(await isStepGuidanceEnabled(db, taskId))) return prompt;
+    const gate = await resolveGate(db, taskId);
+    if (!gate.enabled) return prompt;
     const stepId = await loadHistoricalFixTargetStepId(db, taskId);
-    return await augmentPromptWithLearnedGuidance(db, taskId, stepId, prompt, dispatch);
+    return await augmentPromptWithLearnedGuidance(db, taskId, stepId, prompt, dispatch, gate);
   } catch (err) {
     log.warn({ err, taskId }, 'learned guidance lookup failed; DAG coder prompt left unchanged');
     return prompt;
