@@ -1253,6 +1253,7 @@ describe('S4b first capture and strict v2 replay', () => {
   it.each(['../worker.ts', '/tmp/worker.ts', 'a/.env'])(
     'refuses a legacy source-hash key S2 inspectSources could not produce: %s',
     async (path) => {
+      await expect(inspectSources(anchor, [path])).rejects.toThrow('Unsafe relative POSIX path');
       const { ref } = await example();
       const preparation = readPreparation(ref);
       preparation.sourceHashes = { [path]: sha256('worker source') };
@@ -1283,6 +1284,16 @@ describe('S4b first capture and strict v2 replay', () => {
           inspect: async () => ({ sourceHashes, tree: legacyTree }),
         }),
       ).resolves.toMatchObject({ diagnostics: [LEGACY_RECAPTURE_DIAGNOSTIC] });
+      ref.fixture.preparation = putObject(ref.objects, {
+        ...preparation,
+        schemaVersion: 2,
+        baselineDispatch: dispatchProfile(prepareCtx()),
+        hostPathBindings: [],
+        deliveryHash: sha256('delivery'),
+      });
+      await expect(prepareBenchmarkUnit(ref, prepareCtx())).rejects.toThrow(
+        kind === 'file budget' ? 'Assembled source limit' : 'Colliding capture paths',
+      );
     },
   );
   it('projects only the selected app-server verdict for a legacy multi-provider replay', async () => {

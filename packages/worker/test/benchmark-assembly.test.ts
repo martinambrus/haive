@@ -367,7 +367,14 @@ describe('selected-unit captured pack replacement', () => {
       async (field) => {
         const { pack, refs, verifySelectedTree } = synthetic();
         const ref = refs.find((r) => r.fixture.unitId === 'peer-review-c')!;
-        if (field === 'stepId') ref.fixture.stepId = '00-triage';
+        if (field === 'stepId')
+          ref.fixture = {
+            ...ref.fixture,
+            stepId: '00-triage',
+            shape: 'llm',
+            agentId: null,
+            seat: null,
+          };
         else if (field === 'shape') ref.fixture.shape = 'llm';
         else ref.fixture[field] = 'another-seat';
         const result =
