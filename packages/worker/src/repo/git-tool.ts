@@ -43,14 +43,16 @@ function assertBundleRef(ref: string): asserts ref is 'refs/tags/initial' | 'ref
 }
 
 /** The only held-Git file transport: a fixed descriptor, two fixed refs, no remote or URL.
+ * A directory handle would turn it into a local-repository fetch, so only a regular file passes.
  * origin-exec-guard pins this helper's validation, exact argv and descriptor binding. */
-export function fetchGitBundle(
+export async function fetchGitBundle(
   gitDir: FileHandle,
   bundle: FileHandle,
   ref: 'refs/tags/initial' | 'refs/tags/review',
   options: Omit<RunToolOptions, 'fds'>,
 ): ReturnType<typeof runTool> {
   assertBundleRef(ref);
+  if (!(await bundle.stat()).isFile()) throw new Error('Bundle descriptor is not a regular file');
   return runHeldGitTool(
     gitDir,
     [

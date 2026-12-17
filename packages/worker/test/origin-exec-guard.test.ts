@@ -146,6 +146,14 @@ function unvalidatedOriginCalls(
       node.arguments[0]?.getText(file) !== gitDir.text
     )
       return false;
+    const regular = owner.body?.statements[1];
+    const regularCheck =
+      regular && ts.isIfStatement(regular) ? regular.expression.getText(file) : '';
+    if (
+      !regularCheck.includes(`await ${bundle.text}.stat()`) ||
+      !regularCheck.includes('.isFile()')
+    )
+      return false;
     const argv = node.arguments[1];
     const options = node.arguments[2];
     if (
@@ -261,14 +269,18 @@ function unvalidatedOriginCalls(
 
 describe('origin network operations', () => {
   it('reserves the descriptor bundle exception for its validated helper and pinned transport', () => {
-    const body = `function fetchGitBundle(gitDir, bundle, ref, options) {
+    const body = `async function fetchGitBundle(gitDir, bundle, ref, options) {
       assertBundleRef(ref);
+      if (!(await bundle.stat()).isFile()) throw new Error('Bundle descriptor is not a regular file');
       return runHeldGitTool(gitDir, ['-c', 'protocol.allow=never', '-c', 'protocol.file.allow=always', 'fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--', childFd(4), ref + ':' + ref], { ...options, extraFds: [bundle] }, true);
     }`;
     expect(unvalidatedOriginCalls(body, false, false, false, true)).toEqual([]);
     expect(unvalidatedOriginCalls(body, false, false, false, false)).toHaveLength(1);
     for (const bad of [
       body.replace('assertBundleRef(ref);', ''),
+      body.replace(/ *if \(!\(await bundle\.stat\(\)\)\.isFile\(\)\).*\n/, ''),
+      body.replace('await bundle.stat()', 'await other.stat()'),
+      body.replace('.isFile()', '.isDirectory()'),
       body.replace('assertBundleRef(ref);', 'assertBundleRef(other);'),
       body.replace('protocol.allow=never', 'protocol.allow=always'),
       body.replace('childFd(4)', 'remoteUrl'),
