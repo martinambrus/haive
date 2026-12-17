@@ -49,8 +49,8 @@ count claims that a lesson works.
   coders of `06c-dag-execute` and its review-loop and advisor fix coders, under the 06c row's
   identity. Lessons are approved against the task's fix target, so the DAG wrapper
   (`augmentDagCoderPromptWithLearnedGuidance`) keys on that (`loadHistoricalFixTargetStepId`), not
-  on the DAG step's own id. A DAG reviewer, advisor, merge fixer and replanner write nothing and
-  carry no guidance. Coders of one step row that show the same set share one event. A fan-out step can never be a
+  on the DAG step's own id. A DAG reviewer, advisor, merge fixer and replanner carry no guidance and
+  write no event (the merge fixer and replanner write no new code). Coders of one step row that show the same set share one event. A fan-out step can never be a
   fix target (`unsupportedPinnedFixTarget`), so no item is approved for one: the fan-out wiring is
   inert today and costs the gate reads only. A replayed mining prompt (`replayVerbatim`) is not
   augmented again. Order everywhere: attachments, ledger, guidance, terseness.
@@ -78,7 +78,9 @@ count claims that a lesson works.
   - `observed_not_injected`: never shown, omitted by the caps (`MAX_ITEMS`, `MAX_CHARS`), or shown
     after the report. The old `occurrences` + `updated_at` bump.
 - `cli` in the event is the provider name of the first invocation of the injecting step from the
-  event on: the CLI that received the lesson, not the reporter's.
+  event on: the CLI that received the lesson, not the reporter's. For a DAG step row it is
+  approximate: the row also hosts reviewers and advisors on their own CLIs, and a replayed set
+  records no second event, so it names the first invocation after the first event.
 - A repo row and a global row for one fingerprint are each classified and recorded.
 
 ## Reading the counts

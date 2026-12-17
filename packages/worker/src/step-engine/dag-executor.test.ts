@@ -69,6 +69,8 @@ import { TRUNCATION_RETRY_NOTICE } from './step-runner.js';
 import { StepSupersededError } from './step-ownership.js';
 import { beginFixTestCapture, finishFixTestCapture } from './steps/workflow/_fix-test-store.js';
 import { resolveTaskDispatch } from '../orchestrator/dispatcher.js';
+import * as taskLedger from './task-ledger.js';
+import * as terseness from './terseness-context.js';
 import type { DagCoderContext, StepContext } from './step-definition.js';
 import type { ReviewerOutput } from '@haive/shared';
 import { applyWarningPatch } from '../../test/support/step-warning-patch.js';
@@ -4590,18 +4592,30 @@ describe('every DAG ownership check stops a pass whose row a Retry took', () => 
     it('hands the level coder prompt to the guidance reader under the 06c row identity', async () => {
       guidanceReader.fn.mockClear();
       guidanceReader.fn.mockImplementationOnce(async (_d, _t, p) => `G(${p})`);
-      const h = await dispatchPending(null, {
-        id: 'step1',
-        status: 'running',
-        round: 2,
-        rerunGeneration: 3,
-      });
-      expect(guidanceReader.fn).toHaveBeenCalledTimes(1);
-      const [, taskId, input, dispatch] = guidanceReader.fn.mock.calls[0]!;
-      expect(taskId).toBe('task1');
-      expect(dispatch).toEqual({ taskStepId: 'step1', round: 2, rerunGeneration: 3 });
-      // The reader sits between the ledger and the terseness directive: terseness wraps its output.
-      expect(h.invocationInserts[0]!.prompt as string).toContain(`G(${input})`);
+      const ledger = vi
+        .spyOn(taskLedger, 'augmentPromptWithLedger')
+        .mockImplementation(async (_d, _t, p) => `L(${p})`);
+      const tersely = vi
+        .spyOn(terseness, 'augmentPromptWithTerseness')
+        .mockImplementation(async (p) => `T(${p})`);
+      try {
+        const h = await dispatchPending(null, {
+          id: 'step1',
+          status: 'running',
+          round: 2,
+          rerunGeneration: 3,
+        });
+        expect(guidanceReader.fn).toHaveBeenCalledTimes(1);
+        const [, taskId, input, dispatch] = guidanceReader.fn.mock.calls[0]!;
+        expect(taskId).toBe('task1');
+        expect(dispatch).toEqual({ taskStepId: 'step1', round: 2, rerunGeneration: 3 });
+        // Ledger, then the reader, then terseness: each wraps what the one before it returned.
+        expect(input).toMatch(/^L\(/);
+        expect(h.invocationInserts[0]!.prompt).toBe(`T(G(${input}))`);
+      } finally {
+        ledger.mockRestore();
+        tersely.mockRestore();
+      }
     });
 
     it('carries no notice when the issue was not reset after a truncation', async () => {
@@ -5268,12 +5282,24 @@ describe('DAG learned guidance on review-loop agents', () => {
   it('gives a fix coder the reader output, before terseness, under the 06c row identity', async () => {
     guidanceReader.fn.mockClear();
     guidanceReader.fn.mockImplementationOnce(async (_d, _t, p) => `G(${p})`);
-    const prompt = await respawn('coder');
-    expect(guidanceReader.fn).toHaveBeenCalledTimes(1);
-    const [, taskId, input, dispatch] = guidanceReader.fn.mock.calls[0]!;
-    expect(taskId).toBe('task1');
-    expect(dispatch).toEqual({ taskStepId: 'step1', round: 2, rerunGeneration: 3 });
-    expect(prompt).toContain(`G(${input})`);
+    const ledger = vi
+      .spyOn(taskLedger, 'augmentPromptWithLedger')
+      .mockImplementation(async (_d, _t, p) => `L(${p})`);
+    const tersely = vi
+      .spyOn(terseness, 'augmentPromptWithTerseness')
+      .mockImplementation(async (p) => `T(${p})`);
+    try {
+      const prompt = await respawn('coder');
+      expect(guidanceReader.fn).toHaveBeenCalledTimes(1);
+      const [, taskId, input, dispatch] = guidanceReader.fn.mock.calls[0]!;
+      expect(taskId).toBe('task1');
+      expect(dispatch).toEqual({ taskStepId: 'step1', round: 2, rerunGeneration: 3 });
+      expect(input).toMatch(/^L\(/);
+      expect(prompt).toBe(`T(G(${input}))`);
+    } finally {
+      ledger.mockRestore();
+      tersely.mockRestore();
+    }
   });
 
   it('does not give a reviewer the reader', async () => {
