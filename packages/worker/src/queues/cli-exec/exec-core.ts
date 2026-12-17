@@ -745,7 +745,13 @@ export async function executeCliSpec(
                 void publishCliSteerConsumed(invocationId, s.id);
               }
             };
-            await sub.subscribe(channel);
+            try {
+              await sub.subscribe(channel);
+            } catch (err) {
+              // open() has not returned the forwarder to the kernel yet.
+              steer.teardown();
+              throw err;
+            }
           }
           return { steer, onSteerBoundary };
         },
