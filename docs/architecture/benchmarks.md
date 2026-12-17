@@ -296,7 +296,9 @@ scoped to v2. Both versions refuse unsafe relative source-hash keys: S2's produc
 `inspectSources` already enforced the same `pathSchema`. Controls replay each legacy
 image form, a 41-file tree, case-distinct names and a multi-provider verdict map, and
 refuse traversal, absolute and credential-path source keys before inspection. Legacy
-CLI version equality remains enforced; its refusal now names the baseline version.
+CLI version equality remains enforced; its refusal now names the baseline version. Legacy
+providers do inherit the shared provider schema's length caps (model 256, CLI version 128,
+effort 32 characters), which S2 did not check; no real provider value comes near them.
 
 `captureBenchmarkUnit` accepts verified read sets/source/tree seeds without prompt inputs.
 It and `prepareBenchmarkUnit` share `prepareBenchmarkCore`: the actual builders/prepare or
