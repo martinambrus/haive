@@ -157,23 +157,9 @@ in-progress task steps.
 - Zod is used for both validation and for generating `FormSchema` field metadata where possible.
 - Server logs use `pino` from `@haive/shared/logger`, never `console.log`. The CLI in `packages/database/src/migrate/` emits JSON through its own `emit()`: shared depends on database, so importing shared would create a cycle.
 - Host-side IO on a repository path goes through `@haive/shared/fs-safe`, never through a path-based `node:fs` call. The worker and the api run as root over trees that repositories and sandboxed agents write, so a path resolved by name is a path they can redirect; the primitives take `(anchor, rel)`, resolve `rel` one held directory descriptor at a time, refuse a link in any component, and verify the held inode through `/proc/self/fd` (Node-only, Linux-only, out of the root barrel and of every subpath web imports). Anchors are `<storage>/<userId>/<repoId>` or a repository's `localPath` — never `.haive`, a worktree or an uploads dir, since the sandbox mounts the whole repository root read-write. `packages/shared/test/fs-ratchet.test.ts` pins the remaining path-based calls per file (`fs-ratchet.json`, exact counts): a conversion lowers its entry, and a new call needs a reason in the PR. A child process follows the same rule: `runTool` (`worker/src/repo/tool-spawn.ts`) hands `tar`, `unzip` and `pdftotext` what they read and write as held descriptors, named `/proc/self/fd/N` in the child, never a path they would resolve by name, and runs them with PATH and LANG only, as uid 65534 under a root worker. A tool that re-opens its input (unzip seeks) needs that uid to be able to read it. Every upload is written 0644, and a file that is not is copied through the descriptor into a private, already unlinked file the uid can read (`toolReadable`), so the original's mode is never changed.
-- postgres.js v4.2.0 is unpatched; the 3.4.9 patch and its pnpm entry are gone.
-  `pg-startup-storm.test.ts` pins bounded startup retries through `connect_timeout`, stable
-  connection error codes and zero unhandled rejections, with `eager_types` on for type loading.
-  Retries now back off until the deadline, rather than stopping after `hosts × 3` closes;
-  disabling `connect_timeout` permits indefinite retries.
-  `pg-transaction-fence.test.ts` (database, CI) covers closed, rejected and committed handles,
-  nested savepoints and parent recovery on unpatched v4 through ESM and Node 26's
-  `require().default` (the same ESM implementation). Keep it green on upgrades.
-  `smoke:pg-drop` pins backend-drop survival, pool reuse and RAG/global-KB closure. A terminated
-  transaction reports the server's `PostgresError` SQLSTATE `57P01`; a later query on its closed
-  connection reports `CONNECTION_CLOSED`. Decisions use codes and classes, never messages.
-  Keep `end({ timeout: 5 })` on job pools to bound shutdown while queries are outstanding.
-  `pg-end-timeout.test.ts` pins shutdown: in-flight, queued, begin and reserve work reject
-  with `CONNECTION_DESTROYED` at the fake-clock deadline.
-  Api/worker error-level unhandled-rejection handlers remain as defense in depth; v4's pool
-  handles type-loading rejections itself. `tsx watch` does not restart a crash.
-  Dependabot may update postgres again. Deploy dependency changes with `pnpm docker rebuild`.
+- postgres.js v4.2.0 runs unpatched. Before upgrading it or changing connection, retry, transaction or
+  shutdown handling, read [Postgres driver](docs/architecture/postgres-driver.md): the tests that pin
+  it, and why decisions use error codes and classes, never messages.
 - Secrets are stored via envelope encryption: per-user DEK encrypts the secret, master KEK from `CONFIG_ENCRYPTION_KEY` encrypts the DEK. AES-256-GCM throughout.
 - Drizzle schema lives in `packages/database/src/schema/`; migrations are hand-written SQL in `packages/database/migrations/`. Before adding, editing or removing one, read [Database migrations](docs/architecture/migrations.md): new columns go LAST, applied files are never edited, deleted or reverted (rollback is roll-forward), the baseline is frozen, `pre-baseline/` never runs.
 - Each router in `api/src/routes/` mounts its own `requireAuth`, except the WebSocket, task/MCP-token and
@@ -343,6 +329,8 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 - [Human active time](docs/architecture/human-time.md): presence epochs, reading estimates, the
   fail-open tab lease and task-page delivery. `ActivityClock`, `useActiveTime`, `visibleWords`.
 - [Sessions](docs/architecture/session-recovery.md): browser recovery.
+- [API sign-in hardening](docs/architecture/api-auth.md): forced password change, password recovery,
+  admin SMTP and relink. `requireAuth`, `must_change_password`.
 - [Diff viewer](docs/architecture/diff-viewer.md): text highlights, change maps and pane scrolling.
   `CommitDiffViewer`, `buildDiffRows`, `buildChangeMarkers`.
 - [Markdown rendering](docs/architecture/markdown-rendering.md): one renderer, images as links,
@@ -370,6 +358,13 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 
 - [Testing](docs/architecture/testing.md): cheapest layer, injectable limits, fake timers, fixtures,
   CI matrix.
+- [Postgres driver](docs/architecture/postgres-driver.md): postgres.js pins, startup retries,
+  transaction fence, shutdown timeout. `pg-*.test.ts`, `smoke:pg-drop`.
+
+### Benchmarks
+
+- [Benchmarks](docs/architecture/benchmarks.md): the benchmarks module, store, pack codec, capture,
+  graders, judge. `@haive/module-benchmarks`, `worker/src/benchmark/`.
 
 ### Releases
 
