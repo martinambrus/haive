@@ -363,17 +363,15 @@ describe.skipIf(!url)('unstarted summary recovery on PostgreSQL', () => {
   });
   it('S12: recomputes recorded usage and holds a summary before a missing budget latch is repaired', async () => {
     const { task, inv } = await seed({}, { status: 'running', budgetTokenLimit: 5 });
-    await db
-      .insert(schema.cliInvocations)
-      .values({
-        taskId: task.id,
-        cliProviderId: provider,
-        mode: 'cli',
-        prompt: 'previous paid run',
-        startedAt: old(),
-        endedAt: old(),
-        tokenUsage: { inputTokens: 6, outputTokens: 0, totalTokens: 6 },
-      });
+    await db.insert(schema.cliInvocations).values({
+      taskId: task.id,
+      cliProviderId: provider,
+      mode: 'cli',
+      prompt: 'previous paid run',
+      startedAt: old(),
+      endedAt: old(),
+      tokenUsage: { inputTokens: 6, outputTokens: 0, totalTokens: 6 },
+    });
     expect(await sweep()).toBe(0);
     expect(h.adds).toEqual([]);
     expect((await run(inv.id))!.endedAt).toBeNull();
