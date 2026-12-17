@@ -28,6 +28,7 @@
     "docker:down": "bash scripts/dev.sh down",
     "docker:logs": "bash scripts/dev.sh logs",
     "sandbox:build": "bash scripts/dev.sh sandbox-build",
+    "bench": "tsx packages/worker/src/benchmark/bin.ts",
     "module": "node scripts/module.mjs",
     "format": "prettier --write \"**/*.{ts,tsx,js,jsx,mjs,json,md}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,js,jsx,mjs,json,md}\"",
