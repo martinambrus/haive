@@ -1416,12 +1416,6 @@ From the ECC P2.1a reviews (task budget storage, accounting and API; merged as #
 13. (P2.1c review 3, low UX) On the new-task form, with the user's defaults unavailable, the rule that an override needs both dimensions explicitly set or cleared counts a field as explicit only after an `onChange` on it (`packages/web/src/app/(app)/tasks/new/page.tsx` ~:842-858, :1291), so a field the user looked at and left empty still blocks the override. REGRESSION of P2.1c, low. Fix: a per-field "no limit" choice, or treat a focused-and-left-empty field as cleared.
 14. (P2.1c review 3, low a11y) The budget token and USD inputs carry no `aria-invalid` or `aria-describedby`; the validation error shows only in the form-level `FormError` (`role=alert`), far from the budget card on the new-task form (`packages/web/src/components/task-budget.tsx` ~:42-67, :235). REGRESSION of P2.1c, low. Fix: a field-level error id tied to each input.
 
-### T851 · docs · AGENTS.md is 27 bytes under its 32 KiB limit
-
-status: in progress (2026-12-17): T856 (#1477) brought the file to 32,069 bytes (699 bytes of headroom); a second trim for at least 1 KiB is next · kind: docs · found: ECC P2.1a review (2026-12-16) · priority: P4
-
-`AGENTS.md` on main is 32,741 bytes; the file says to stay under 32 KiB because Codex CLI reads no more. A new topic file cannot get an index entry without trimming something else (P2.1a put its docs into `model-pricing.md` instead). Fix: a trim pass that moves detail already covered by a topic file out of the top-level sections, leaving at least 1 KiB of headroom.
-
 ### T852 · Unstarted step-summary invocations are never re-dispatched when their job is gone
 
 status: in progress (2026-12-17, Codex build, then xhigh review) · kind: fix · found: Greptile on PR #1462 + ECC P2.1b build (2026-12-16) · priority: P3
@@ -3969,6 +3963,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T851 — AGENTS.md headroom: the scanFences convention moved verbatim to `docs/architecture/markdown-rendering.md` ("Fenced code blocks") with a pointer; 31,434 bytes, 1,334 bytes under the 32 KiB cap (T856 had left 699) — PR #1481 (`d413ca6ce`), 2026-12-17
 
 T856 — AGENTS.md back under the 32 KiB Codex cap: the postgres.js paragraph moved verbatim to `docs/architecture/postgres-driver.md` with a pointer; topic index gains Postgres driver, Benchmarks and API sign-in hardening — PR #1477 (`9baf8009c`), 2026-12-17
 
