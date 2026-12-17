@@ -902,9 +902,9 @@ describe('guardedGet', () => {
         });
       };
 
-      const startedAt = Date.now();
+      const startedAt = performance.now();
       const res = await get('/', { timeoutMs: 300 });
-      const elapsed = Date.now() - startedAt;
+      const elapsed = performance.now() - startedAt;
 
       expect(res.status).toBe(200);
       expect(res.body.toString('utf8')).toBe('partial');
@@ -917,21 +917,21 @@ describe('guardedGet', () => {
     it('fails with request-timeout when the server never answers', async () => {
       handler = () => {};
 
-      const startedAt = Date.now();
+      const startedAt = performance.now();
       const error = await refusal(get('/', { timeoutMs: 300 }));
 
       expect(error.reason).toBe('request-timeout');
-      expect(Date.now() - startedAt).toBeLessThan(3000);
+      expect(performance.now() - startedAt).toBeLessThan(3000);
     });
 
     it('counts the name lookup in the deadline', async () => {
-      const startedAt = Date.now();
+      const startedAt = performance.now();
       const error = await refusal(
         get('/', { timeoutMs: 300, resolver: fixed(() => new Promise(() => {})) }),
       );
 
       expect(error.reason).toBe('request-timeout');
-      expect(Date.now() - startedAt).toBeLessThan(3000);
+      expect(performance.now() - startedAt).toBeLessThan(3000);
       expect(connections).toBe(0);
     });
 
@@ -951,13 +951,13 @@ describe('guardedGet', () => {
       await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
       const silentPort = (silent.address() as net.AddressInfo).port;
       try {
-        const startedAt = Date.now();
+        const startedAt = performance.now();
         const error = await refusal(
           run(new URL(`https://${HOST}:${silentPort}/`), local(), { timeoutMs: 300 }),
         );
 
         expect(error.reason).toBe('request-timeout');
-        expect(Date.now() - startedAt).toBeLessThan(3000);
+        expect(performance.now() - startedAt).toBeLessThan(3000);
       } finally {
         for (const socket of held) socket.destroy();
         silent.close();
@@ -1150,13 +1150,13 @@ describe('guardedGet', () => {
     it.each(BRIEF_BLOCKED)(
       'refuses a request whose name resolves to %s, before any connection',
       async (address) => {
-        const startedAt = Date.now();
+        const startedAt = performance.now();
         const error = await refusal(
           run(new URL('https://rebind.test/'), { resolver: fixed(answer(address)) }),
         );
 
         expect(error.reason).toBe('blocked-address');
-        expect(Date.now() - startedAt).toBeLessThan(1500);
+        expect(performance.now() - startedAt).toBeLessThan(1500);
       },
     );
 
@@ -1179,12 +1179,12 @@ describe('guardedGet', () => {
       const isBlocked = (address: string) => address === '10.0.0.9';
 
       const first = await get('/first', { resolver: fixed(resolve), isBlocked });
-      const startedAt = Date.now();
+      const startedAt = performance.now();
       const error = await refusal(get('/second', { resolver: fixed(resolve), isBlocked }));
 
       expect(first.status).toBe(200);
       expect(error.reason).toBe('blocked-address');
-      expect(Date.now() - startedAt).toBeLessThan(1500);
+      expect(performance.now() - startedAt).toBeLessThan(1500);
       expect(seen.map((s) => s.url)).toEqual(['/first']);
       expect(connections).toBe(1);
     });
@@ -1301,11 +1301,11 @@ describe('the name lookup of a call', () => {
 
   it('is cancelled once when the deadline falls, and the call fails as request-timeout', async () => {
     const names = stalledNames();
-    const startedAt = Date.now();
+    const startedAt = performance.now();
 
     const error = await refusal(guard(names.factory)(stalled, { timeoutMs: 300, maxBytes: 4096 }));
 
-    const elapsed = Date.now() - startedAt;
+    const elapsed = performance.now() - startedAt;
     expect(error.reason).toBe('request-timeout');
     expect(elapsed).toBeGreaterThanOrEqual(250);
     expect(elapsed).toBeLessThan(3000);
@@ -1319,9 +1319,9 @@ describe('the name lookup of a call', () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 50));
 
-    const probeStartedAt = Date.now();
+    const probeStartedAt = performance.now();
     await dns.promises.lookup('localhost');
-    const probe = Date.now() - probeStartedAt;
+    const probe = performance.now() - probeStartedAt;
     const errors = await Promise.all(calls);
 
     expect(probe).toBeLessThan(1000);
@@ -1357,20 +1357,20 @@ describe('the default name resolver, against a nameserver that never answers', (
 
   it('ends each call at its own deadline, and a lookup of localhost is not held up behind them', async () => {
     const asked = questions;
-    const startedAt = Date.now();
+    const startedAt = performance.now();
     const calls = Array.from({ length: 8 }, (_unused, i) =>
       refusal(guard()(new URL(`https://slow${i}.test/`), { timeoutMs: 1000, maxBytes: 4096 })),
     );
     await new Promise((resolve) => setTimeout(resolve, 50));
 
-    const probeStartedAt = Date.now();
+    const probeStartedAt = performance.now();
     await dns.promises.lookup('localhost');
-    const probe = Date.now() - probeStartedAt;
+    const probe = performance.now() - probeStartedAt;
     const errors = await Promise.all(calls);
 
     expect(probe).toBeLessThan(1000);
     expect(errors.map((error) => error.reason)).toEqual(Array(8).fill('request-timeout'));
-    expect(Date.now() - startedAt).toBeLessThan(2500);
+    expect(performance.now() - startedAt).toBeLessThan(2500);
     expect(questions - asked).toBeGreaterThanOrEqual(8);
   });
 
