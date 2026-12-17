@@ -1066,6 +1066,8 @@ const SCANNED_PROMPT_EXPORTS = [
  * waves, then dag-executor's direct dispatches were each found one review at a time.
  */
 const NOT_A_DISPATCHED_PROMPT: Record<string, string> = {
+  'benchmark/capture-invariants.ts#assertCapturePrompt':
+    'validates owned blocks in an adapted capture; builds no prompt and performs no dispatch',
   'benchmark/capture.ts#promptBytes':
     'decodes a hash-checked captured prompt object; builds no prompt and performs no dispatch',
   'step-engine/dispatch-preparation.ts#augmentSingletonPrompt':

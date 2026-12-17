@@ -4945,7 +4945,7 @@
   },
   {
     "file": "packages/worker/src/benchmark/prepare-unit.ts",
-    "symbol": "prepareBenchmarkUnit",
+    "symbol": "prepareBenchmarkCore",
     "context": "EqualsEqualsEqualsToken",
     "value": "@roles",
     "count": 2,
@@ -4953,7 +4953,7 @@
   },
   {
     "file": "packages/worker/src/benchmark/prepare-unit.ts",
-    "symbol": "prepareBenchmarkUnit.assignedAgentIds",
+    "symbol": "prepareBenchmarkCore.assignedAgentIds",
     "context": "EqualsEqualsEqualsToken",
     "value": "@roles",
     "count": 1,
