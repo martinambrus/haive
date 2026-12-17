@@ -17,6 +17,12 @@ import type {
   SubAgentInvocation,
   SubAgentSpec,
 } from './types.js';
+import {
+  resolveTransportPolicy,
+  TransportPolicyRefusal,
+  type PolicyTransport,
+  type ResolvedTransportPolicy,
+} from './transport-policy.js';
 
 const DEFAULT_VERSION_TIMEOUT_MS = 5_000;
 
@@ -143,6 +149,37 @@ export abstract class BaseCliAdapter {
       ...secrets,
       ...extraEnv,
     };
+  }
+
+  /** The transport policy of this invocation planned against this adapter, or null when none was
+   *  requested. A level in `opts.effortLevel` that differs from the policy's is refused: one value
+   *  must not have two sources. A new adapter that never calls this leaves the spec unstamped, which
+   *  the dispatcher refuses: a policy an adapter ignored must not look honoured. */
+  protected resolvePolicy(
+    transport: PolicyTransport,
+    opts: InvokeOpts,
+    ownEnv?: Record<string, string>,
+  ): ResolvedTransportPolicy | null {
+    const policy = opts.transportPolicy;
+    if (!policy) return null;
+    if (
+      policy.effort !== null &&
+      opts.effortLevel !== undefined &&
+      opts.effortLevel !== policy.effort
+    )
+      throw new TransportPolicyRefusal(
+        'invalid-policy',
+        transport,
+        'effort in the invoke options differs from the policy effort',
+        'effort',
+      );
+    return resolveTransportPolicy(transport, policy, {
+      effortScale: this.effortScale,
+      stepDenials: opts.disallowedTools,
+      stepDisableTools: opts.disableTools,
+      command: this.defaultExecutable,
+      ...(ownEnv ? { ownEnv } : {}),
+    });
   }
 
   protected resolveExecutable(provider: CliProviderRecord): string {

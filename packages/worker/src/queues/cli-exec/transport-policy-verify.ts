@@ -1,0 +1,487 @@
+import { posix } from 'node:path';
+import { CODEX_AUTO_COMPACT } from '@haive/shared';
+import {
+  CLAUDE_NATIVE_WEB_TOOLS,
+  CODEX_WEB_SEARCH_DISABLED,
+  CODEX_WEB_SEARCH_KEY,
+  TRANSPORT_POLICY_VERSION,
+  TransportPolicyRefusal,
+  type ArgGroup,
+  type PolicyTransport,
+  type TransportPolicyRecord,
+  type TransportPolicyRefusalCode,
+  type TransportPolicyStamp,
+} from '../../cli-adapters/transport-policy.js';
+import { CLAUDE_OWNED_SETTINGS_PATH } from './claude-project-settings.js';
+import { GEMINI_OWNED_SETTINGS_PATH } from './gemini-project-settings.js';
+
+/**
+ * Final-spawn validation for an invocation built under a transport policy. It reads what is actually
+ * delivered (argv, env, command, wrapper, delivered config files, the app-server turn inputs), never
+ * the builder's own output, and refuses before any spawn:
+ *  - a policy-sensitive flag, config key or env name the policy did not deliver (a raw override from
+ *    provider cliArgs, envVars, secrets, MCP args or a settings layer);
+ *  - a policy element that did not arrive;
+ *  - a wrapper or an alternate executable;
+ *  - a non-empty MCP inventory where the policy asked for none.
+ * The home volume's own config files are opaque to a spec and are not inspected: a benchmark home must
+ * be a fresh harness login (PR D).
+ */
+
+export interface DeliveredSpec {
+  command: string;
+  args: readonly string[];
+  env: Readonly<Record<string, string>>;
+  /** Files delivered beside the CLI (settings policy, MCP bind file, adapter config). Undefined: a
+   *  partial view (the kernel before the sandbox spawner) - file-dependent checks are deferred. */
+  files?: ReadonlyArray<{ containerPath: string; content: string }>;
+  /** A wrapper script runs around the CLI. */
+  wrapper?: boolean;
+  /** Codex app-server: the model and effort its JSON-RPC thread/turn start will carry. */
+  appServer?: { model: string | null; effort: string | null };
+}
+
+const FLAG = /^--?[A-Za-z]/;
+
+/** argv as flag groups, canonical spelling applied by the caller. `--flag=value` is split. A token
+ *  before any flag is a positional group with flag ''. Flags in `booleans` never take a value. */
+export function parseArgGroups(
+  args: readonly string[],
+  aliases: Readonly<Record<string, string>>,
+  booleans: ReadonlySet<string>,
+): ArgGroup[] {
+  const groups: ArgGroup[] = [];
+  let current: ArgGroup | null = null;
+  for (const token of args) {
+    if (FLAG.test(token)) {
+      const eq = token.startsWith('--') ? token.indexOf('=') : -1;
+      const raw = eq > 2 ? token.slice(0, eq) : token;
+      const flag = aliases[raw] ?? raw;
+      if (eq > 2) {
+        groups.push({ flag, values: [token.slice(eq + 1)] });
+        current = null;
+      } else {
+        current = { flag, values: [] };
+        groups.push(current);
+        if (booleans.has(flag)) current = null;
+      }
+    } else if (current) {
+      current.values.push(token);
+    } else {
+      groups.push({ flag: '', values: [token] });
+    }
+  }
+  return groups;
+}
+
+interface TransportRules {
+  /** Alias to canonical flag. */
+  aliases: Readonly<Record<string, string>>;
+  booleans: ReadonlySet<string>;
+  /** Canonical flags that can change the model, tools, MCP, settings, provider or approval of a run. */
+  sensitiveFlags: ReadonlySet<string>;
+  /** Env names that can change model, endpoint, home or provider. */
+  sensitiveEnv(name: string): boolean;
+  /** Env names that only matter while the policy pins a model / an effort. */
+  modelEnv(name: string): boolean;
+  effortEnv: string | null;
+}
+
+const CLAUDE_RULES: TransportRules = {
+  aliases: { '--disallowed-tools': '--disallowedTools', '--allowed-tools': '--allowedTools' },
+  booleans: new Set(['--strict-mcp-config', '--dangerously-skip-permissions', '--verbose', '-p']),
+  sensitiveFlags: new Set([
+    '--model',
+    '--fallback-model',
+    '--tools',
+    '--allowedTools',
+    '--disallowedTools',
+    '--mcp-config',
+    '--strict-mcp-config',
+    '--settings',
+    '--setting-sources',
+    '--agents',
+    '--agent',
+    '--plugin-dir',
+    '--effort',
+    '--permission-mode',
+  ]),
+  sensitiveEnv: (name) =>
+    name === 'ANTHROPIC_BASE_URL' ||
+    name === 'CLAUDE_CONFIG_DIR' ||
+    name === 'HOME' ||
+    name.startsWith('CLAUDE_CODE_USE_') ||
+    name.startsWith('ANTHROPIC_BEDROCK_') ||
+    name.startsWith('ANTHROPIC_VERTEX_') ||
+    name.startsWith('ANTHROPIC_FOUNDRY_'),
+  modelEnv: (name) =>
+    name === 'ANTHROPIC_MODEL' ||
+    name === 'ANTHROPIC_SMALL_FAST_MODEL' ||
+    name === 'ANTHROPIC_CUSTOM_MODEL_OPTION' ||
+    name === 'CLAUDE_CODE_SUBAGENT_MODEL' ||
+    name.startsWith('ANTHROPIC_DEFAULT_'),
+  effortEnv: 'CLAUDE_CODE_EFFORT_LEVEL',
+};
+
+const CODEX_RULES: TransportRules = {
+  aliases: { '-m': '--model', '--config': '-c', '-p': '--profile' },
+  booleans: new Set([
+    '--oss',
+    '--search',
+    '--json',
+    '--skip-git-repo-check',
+    '--dangerously-bypass-approvals-and-sandbox',
+    '--ignore-user-config',
+  ]),
+  sensitiveFlags: new Set([
+    '--model',
+    '-c',
+    '--enable',
+    '--disable',
+    '--profile',
+    '--oss',
+    '--local-provider',
+    '--search',
+    '--sandbox',
+  ]),
+  sensitiveEnv: (name) =>
+    name === 'CODEX_HOME' ||
+    name === 'HOME' ||
+    name === 'OPENAI_BASE_URL' ||
+    name === 'OPENAI_API_BASE',
+  modelEnv: () => false,
+  effortEnv: null,
+};
+
+const AGY_RULES: TransportRules = {
+  aliases: {},
+  booleans: new Set(['--dangerously-skip-permissions', '--sandbox']),
+  sensitiveFlags: new Set([
+    '--model',
+    '--settings',
+    '--effort',
+    '--mode',
+    '--agent',
+    '--sandbox',
+    '--remote-agent',
+  ]),
+  sensitiveEnv: (name) => name === 'HOME',
+  modelEnv: () => false,
+  effortEnv: null,
+};
+
+const GEMINI_RULES: TransportRules = {
+  aliases: { '-m': '--model', '-e': '--extensions' },
+  booleans: new Set(['--yolo', '-y', '--sandbox', '-s']),
+  sensitiveFlags: new Set([
+    '--model',
+    '--extensions',
+    '--allowed-mcp-server-names',
+    '--approval-mode',
+    '--sandbox',
+  ]),
+  sensitiveEnv: (name) =>
+    name === 'GOOGLE_GEMINI_BASE_URL' ||
+    name === 'GEMINI_CLI_HOME' ||
+    name === 'GEMINI_CLI_SYSTEM_DEFAULTS_PATH' ||
+    name === 'GEMINI_CLI_SYSTEM_SETTINGS_PATH' ||
+    name === 'HOME',
+  modelEnv: (name) => name === 'GEMINI_MODEL',
+  effortEnv: null,
+};
+
+const RULES: Record<PolicyTransport, TransportRules> = {
+  'claude-code': CLAUDE_RULES,
+  'ollama-claude': CLAUDE_RULES,
+  'codex-exec': CODEX_RULES,
+  'codex-app-server': CODEX_RULES,
+  antigravity: AGY_RULES,
+  gemini: GEMINI_RULES,
+};
+
+/** `-c` keys Haive's own codex builders emit with a fixed value, whatever the policy says. */
+const CODEX_OWNED_CONFIG: Readonly<Record<string, RegExp>> = {
+  'features.multi_agent_v2': /^false$/,
+  'skills.bundled.enabled': /^false$/,
+  ...(CODEX_AUTO_COMPACT.kind === 'config-arg' ? { [CODEX_AUTO_COMPACT.key]: /^\d+$/ } : {}),
+};
+
+function groupKey(group: ArgGroup): string {
+  const values =
+    group.flag === '--disallowedTools' ? [...new Set(group.values)].sort() : group.values;
+  return [group.flag, ...values].join('\u0000');
+}
+
+function configKey(value: string | undefined): string {
+  const eq = (value ?? '').indexOf('=');
+  return (eq < 0 ? (value ?? '') : (value ?? '').slice(0, eq)).trim();
+}
+
+function configValue(value: string | undefined): string {
+  const eq = (value ?? '').indexOf('=');
+  return eq < 0 ? '' : (value ?? '').slice(eq + 1).trim();
+}
+
+function mcpServerNames(raw: string): string[] | null {
+  try {
+    const parsed = JSON.parse(raw) as { mcpServers?: unknown };
+    const servers = parsed?.mcpServers;
+    if (servers === undefined) return [];
+    if (!servers || typeof servers !== 'object' || Array.isArray(servers)) return null;
+    return Object.keys(servers).sort();
+  } catch {
+    return null;
+  }
+}
+
+/** Server names in every `--mcp-config` the claude delivery names; null when one cannot be read. */
+function claudeMcpInventory(
+  groups: ArgGroup[],
+  files: DeliveredSpec['files'],
+): string[] | null | 'deferred' {
+  const names: string[] = [];
+  for (const group of groups) {
+    if (group.flag !== '--mcp-config') continue;
+    for (const value of group.values) {
+      let content: string | undefined = value.trimStart().startsWith('{') ? value : undefined;
+      if (content === undefined) {
+        if (files === undefined) return 'deferred';
+        content = files.find((file) => file.containerPath === value)?.content;
+      }
+      const found = content === undefined ? null : mcpServerNames(content);
+      if (found === null) return null;
+      names.push(...found);
+    }
+  }
+  return [...new Set(names)].sort();
+}
+
+function observe(
+  stamp: TransportPolicyStamp,
+  delivered: DeliveredSpec,
+  groups: ArgGroup[],
+): Omit<TransportPolicyRecord, 'enforcement'> {
+  const { transport } = stamp;
+  const claude = transport === 'claude-code' || transport === 'ollama-claude';
+  const codex = transport === 'codex-exec' || transport === 'codex-app-server';
+  const last = (flag: string): string | null => {
+    const found = groups.filter((group) => group.flag === flag);
+    return found.length > 0 ? (found[found.length - 1]!.values[0] ?? null) : null;
+  };
+  const codexConfig = (key: string): string | null => {
+    const found = groups.filter(
+      (group) => group.flag === '-c' && configKey(group.values[0]) === key,
+    );
+    return found.length > 0 ? configValue(found[found.length - 1]!.values[0]) : null;
+  };
+  const unquote = (value: string | null) => (value === null ? null : value.replace(/^"|"$/g, ''));
+  const model = delivered.appServer ? delivered.appServer.model : last('--model');
+  const effort = claude
+    ? (delivered.env.CLAUDE_CODE_EFFORT_LEVEL ?? null)
+    : delivered.appServer
+      ? delivered.appServer.effort
+      : codex
+        ? unquote(codexConfig('model_reasoning_effort'))
+        : null;
+  const denied = new Set(
+    groups
+      .filter((group) => group.flag === '--disallowedTools')
+      .flatMap((group) => group.values.flatMap((value) => value.split(','))),
+  );
+  const nativeWebDenials = claude
+    ? CLAUDE_NATIVE_WEB_TOOLS.filter((name) => denied.has(name)).sort()
+    : codex && unquote(codexConfig(CODEX_WEB_SEARCH_KEY)) === CODEX_WEB_SEARCH_DISABLED
+      ? [CODEX_WEB_SEARCH_KEY]
+      : [];
+  const toolsOff =
+    claude &&
+    groups.some(
+      (group) => group.flag === '--tools' && group.values.length === 1 && group.values[0] === '',
+    );
+  // Without --strict-mcp-config the binary also reads user and project MCP config: not examined.
+  let mcpInventory: string[] | null = null;
+  if (claude && groups.some((group) => group.flag === '--strict-mcp-config')) {
+    const inventory = claudeMcpInventory(groups, delivered.files);
+    mcpInventory = Array.isArray(inventory) ? inventory : null;
+  }
+  return {
+    version: TRANSPORT_POLICY_VERSION,
+    transport,
+    model,
+    effort,
+    nativeWebDenials,
+    toolsOff,
+    mcpInventory,
+  };
+}
+
+/** The same observation as `verifyDeliveredPolicy` reads, without any check. */
+export function observeDeliveredPolicy(
+  stamp: TransportPolicyStamp,
+  delivered: DeliveredSpec,
+): Omit<TransportPolicyRecord, 'enforcement'> {
+  const rules = RULES[stamp.transport];
+  return observe(stamp, delivered, parseArgGroups(delivered.args, rules.aliases, rules.booleans));
+}
+
+/** Throws a TransportPolicyRefusal (record attached, enforcement `unverifiable`) unless the final
+ *  delivery carries exactly what `stamp` expects. Returns the final record otherwise. */
+export function verifyDeliveredPolicy(
+  stamp: TransportPolicyStamp,
+  delivered: DeliveredSpec,
+): TransportPolicyRecord {
+  const { transport, policy, expected } = stamp;
+  const rules = RULES[transport];
+  const groups = parseArgGroups(delivered.args, rules.aliases, rules.booleans);
+  const observed = observe(stamp, delivered, groups);
+  const refuse = (code: TransportPolicyRefusalCode, detail: string): never => {
+    throw new TransportPolicyRefusal(code, transport, detail, undefined, {
+      ...observed,
+      enforcement: 'unverifiable',
+    });
+  };
+
+  if (posix.basename(delivered.command) !== expected.command)
+    refuse('executable-override', `command is not the default ${expected.command} executable`);
+  if (delivered.wrapper === true) refuse('executable-override', 'a wrapper script is configured');
+
+  const claude = transport === 'claude-code' || transport === 'ollama-claude';
+  const codex = transport === 'codex-exec' || transport === 'codex-app-server';
+  const mcpNone = expected.mcpNone;
+
+  // --- argv: every policy-sensitive group delivered must be one the policy expects (or tolerated).
+  const remaining = new Map<string, number>();
+  for (const group of expected.groups) {
+    const key = groupKey(group);
+    remaining.set(key, (remaining.get(key) ?? 0) + 1);
+  }
+  const denyDelivered = new Set<string>();
+  let denyGroups = 0;
+  let strictDelivered = 0;
+  for (const group of groups) {
+    if (!rules.sensitiveFlags.has(group.flag)) continue;
+    const named = group.flag === '-c' ? `-c ${configKey(group.values[0])}` : group.flag;
+    if (group.flag === '--disallowedTools') {
+      denyGroups++;
+      for (const value of group.values)
+        for (const name of value.split(',')) denyDelivered.add(name);
+      continue;
+    }
+    if (group.flag === '--strict-mcp-config') {
+      strictDelivered++; // production MCP wiring pairs it with --mcp-config, so duplicates are fine
+      continue;
+    }
+    const key = groupKey(group);
+    const count = remaining.get(key) ?? 0;
+    if (count > 0) {
+      remaining.set(key, count - 1);
+      continue;
+    }
+    if (group.flag === '--model' && policy.model === null) continue; // the policy does not pin one
+    if (claude) {
+      if (group.flag === '--setting-sources' && group.values.join(',') === 'user,project') continue;
+      if (group.flag === '--settings' && group.values.join(',') === CLAUDE_OWNED_SETTINGS_PATH) {
+        const file = delivered.files?.find((f) => f.containerPath === CLAUDE_OWNED_SETTINGS_PATH);
+        if (file) checkClaudeSettings(file.content, policy.model !== null, refuse);
+        continue;
+      }
+      if (group.flag === '--mcp-config' && !mcpNone) continue;
+      if (group.flag === '--mcp-config' && mcpNone) {
+        const inventory = claudeMcpInventory([group], delivered.files);
+        if (inventory === 'deferred') continue; // re-checked where the files are known
+        if (inventory === null || inventory.length > 0)
+          refuse('mcp-not-empty', 'an --mcp-config delivers servers or cannot be read');
+        continue;
+      }
+    }
+    if (codex && group.flag === '-c') {
+      const key = configKey(group.values[0]);
+      const value = configValue(group.values[0]);
+      if (CODEX_OWNED_CONFIG[key]?.test(value)) continue;
+      if (key === 'model_reasoning_effort' && policy.effort === null) continue;
+      if (key === CODEX_WEB_SEARCH_KEY && !policy.nativeWebDenied) continue;
+    }
+    refuse('raw-override', `${named} is not delivered by the policy`);
+  }
+  if (claude && expected.groups.some((group) => group.flag === '--disallowedTools')) {
+    const want = new Set(
+      expected.groups
+        .filter((group) => group.flag === '--disallowedTools')
+        .flatMap((g) => g.values),
+    );
+    for (const name of want)
+      if (!denyDelivered.has(name)) refuse('not-delivered', `--disallowedTools lacks ${name}`);
+    for (const name of denyDelivered)
+      if (!want.has(name))
+        refuse('raw-override', '--disallowedTools carries a denial the step and policy did not');
+  } else if (claude && denyGroups > 0) {
+    refuse('raw-override', '--disallowedTools is not delivered by the policy');
+  }
+  if (mcpNone && claude && strictDelivered === 0)
+    refuse('not-delivered', '--strict-mcp-config is missing');
+  for (const [key, count] of remaining) {
+    if (count <= 0) continue;
+    const [flag] = key.split('\u0000');
+    if (flag === '--disallowedTools' || flag === '--strict-mcp-config') continue; // handled above
+    refuse(
+      'not-delivered',
+      `${flag === '-c' ? `-c ${configKey(key.split('\u0000')[1])}` : flag} is missing`,
+    );
+  }
+
+  // --- env: policy-sensitive names carry exactly what the builder declared.
+  for (const [name, value] of Object.entries(delivered.env)) {
+    const policed =
+      rules.sensitiveEnv(name) ||
+      (policy.model !== null && rules.modelEnv(name)) ||
+      (policy.effort !== null && name === rules.effortEnv);
+    if (!policed) continue;
+    if (name === 'GEMINI_CLI_SYSTEM_SETTINGS_PATH' && value === GEMINI_OWNED_SETTINGS_PATH)
+      continue;
+    if (expected.env[name] !== value)
+      refuse('raw-override', `env ${name} is not delivered by the policy`);
+  }
+  for (const [name, value] of Object.entries(expected.env))
+    if (delivered.env[name] !== value) refuse('not-delivered', `env ${name} is missing or changed`);
+
+  // --- codex app-server turn inputs travel outside argv.
+  if (expected.appServer) {
+    if (
+      !delivered.appServer ||
+      delivered.appServer.model !== expected.appServer.model ||
+      delivered.appServer.effort !== expected.appServer.effort
+    )
+      refuse('not-delivered', 'the app-server turn does not carry the policy model and effort');
+  }
+
+  // --- MCP inventory where the policy asked for none (claude: the only verifiable mechanism).
+  if (mcpNone && claude) {
+    const inventory = claudeMcpInventory(groups, delivered.files);
+    if (inventory !== 'deferred' && (inventory === null || inventory.length > 0))
+      refuse('mcp-not-empty', 'the delivered MCP config is not provably empty');
+  }
+  return { ...observed, enforcement: 'verified' };
+}
+
+function checkClaudeSettings(
+  content: string,
+  pinsModel: boolean,
+  refuse: (code: TransportPolicyRefusalCode, detail: string) => never,
+): void {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return refuse('raw-override', 'the delivered claude settings file is not JSON');
+  }
+  if (!parsed || typeof parsed !== 'object') return;
+  const settings = parsed as Record<string, unknown>;
+  if (pinsModel && 'model' in settings) refuse('raw-override', 'delivered settings select a model');
+  const env = settings.env;
+  if (env && typeof env === 'object') {
+    for (const name of Object.keys(env)) {
+      if (CLAUDE_RULES.sensitiveEnv(name) || (pinsModel && CLAUDE_RULES.modelEnv(name)))
+        refuse('raw-override', `delivered settings set env ${name}`);
+    }
+  }
+}

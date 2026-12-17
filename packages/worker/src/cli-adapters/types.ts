@@ -1,6 +1,7 @@
 import { schema } from '@haive/database';
 import type { HouseRulesStamp } from '@haive/shared/global-kb';
 import type { CodexAppServerVerdicts } from './codex-app-server-verdict.js';
+import type { TransportPolicy, TransportPolicyStamp } from './transport-policy.js';
 
 export type CliProviderRecord = typeof schema.cliProviders.$inferSelect;
 export type CliProviderName = CliProviderRecord['name'];
@@ -59,6 +60,10 @@ export interface InvokeOpts {
    *  timeout exploring the repo. Unsupported adapters keep their tools; this
    *  preference must never exclude a provider or cause a provider switch. */
   disableTools?: boolean;
+  /** Opt-in per-invocation transport policy (exact model, effort, native web denial, tools-off, MCP
+   *  inventory). An adapter that supports it delivers it natively and stamps the spec; an adapter that
+   *  cannot verify a requested element throws a TransportPolicyRefusal. Absent: delivery is unchanged. */
+  transportPolicy?: TransportPolicy;
 }
 
 /** Per-task facts a steering transport can depend on — see
@@ -171,6 +176,9 @@ export interface CliCommandSpec {
     model: string | null;
     effort: string | null;
     execArgs: string[];
+    /** Under a transport policy: the `codex-exec` stamp of `execArgs`, so the fallback spec carries
+     *  the same denials. The fallback itself is forbidden while a policy is in force. */
+    execTransportPolicy?: TransportPolicyStamp;
   };
   /** The persona ids Haive assigned to this run: every `[[HAIVE_AGENT_DEFINITION:<id>]]`
    *  marker the dispatch prompt carried BEFORE the rewrite, unioned with the ids a mining
@@ -183,6 +191,9 @@ export interface CliCommandSpec {
   /** Which house rules this run's prompt carries, decided with the prompt at dispatch and written to
    *  `cli_invocations.house_rules` at exec start. Absent for a dispatch that was not shown any. */
   houseRules?: HouseRulesStamp;
+  /** Present only when built under `InvokeOpts.transportPolicy`: what the final delivery must carry.
+   *  Read at the last spawn seam, never sent to the CLI. */
+  transportPolicy?: TransportPolicyStamp;
 }
 
 /** Why a dispatch went out without its provider's rules block. */
