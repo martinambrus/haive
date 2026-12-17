@@ -95,6 +95,26 @@ export function isCollectExcluded(
   );
 }
 
+/** Directory depths `listFilesMatching` walks for the KB and code collectors. */
+export const KB_COLLECT_DEPTH = 5;
+export const CODE_COLLECT_DEPTH = 8;
+
+/** The per-path decision `collectCodeFiles` applies before any folder selection. */
+export function isCodePathEligible(
+  rel: string,
+  isDir: boolean,
+  opts: CodeCollectOptions,
+  codeExts: ReadonlySet<string>,
+): boolean {
+  if (rel.split('/').some((p) => CODE_IGNORE_DIRS.has(p))) return false;
+  if (isCollectExcluded(rel, isDir, opts)) return false;
+  if (isDir) return false;
+  // Minified / generated bundles are machine-written and single-line: they
+  // pollute the index with false hits and waste embedding budget.
+  if (isMinifiedPath(rel)) return false;
+  return codeExts.has(path.extname(rel).toLowerCase());
+}
+
 /** Repo-relative code files to index, sorted. Every caller must pass the SAME
  *  options it used at detect time, or the form's file count and the reconcile's
  *  `processedPaths` disagree and the orphan sweep deletes the difference. */
@@ -109,11 +129,9 @@ export async function collectCodeFiles(
   const files = await listFilesMatching(
     repo,
     (rel, isDir) => {
-      const parts = rel.split('/');
-      if (parts.some((p) => CODE_IGNORE_DIRS.has(p))) return false;
-      if (isCollectExcluded(rel, isDir, opts)) return false;
-      if (isDir) return false;
+      if (!isCodePathEligible(rel, isDir, opts, codeExts)) return false;
       if (dirFilter) {
+        const parts = rel.split('/');
         const topDir = parts.length === 1 ? '.' : parts[0]!;
         // Check both top-level and one nested level (e.g. 'modules/custom').
         let inSelected = dirFilter.has(topDir);
@@ -122,12 +140,9 @@ export async function collectCodeFiles(
         }
         if (!inSelected) return false;
       }
-      // Minified / generated bundles are machine-written and single-line: they
-      // pollute the index with false hits and waste embedding budget.
-      if (isMinifiedPath(rel)) return false;
-      return codeExts.has(path.extname(rel).toLowerCase());
+      return true;
     },
-    8,
+    CODE_COLLECT_DEPTH,
   );
 
   return files.sort();

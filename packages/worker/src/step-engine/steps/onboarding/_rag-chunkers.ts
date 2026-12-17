@@ -2275,3 +2275,21 @@ export function capChunks(chunks: RagChunk[], max = MAX_CHUNKS_PER_FILE): Capped
   if (chunks.length <= max) return { chunks, dropped: 0 };
   return { chunks: chunks.slice(0, max), dropped: chunks.length - max };
 }
+
+/** The production composition of one file's chunks, or null when the file exceeds its byte budget. */
+export function chunkFileText(
+  rel: string,
+  text: string,
+  kind: 'kb' | 'code',
+  ownPaths: readonly string[],
+): CappedChunks | null {
+  const budget = fileBudget(rel, kind, ownPaths);
+  if (Buffer.byteLength(text, 'utf8') > budget.maxBytes) return null;
+  const sections =
+    kind === 'kb' ? extractMarkdownSections(text, rel) : extractCodeSections(text, rel);
+  const built: RagChunk[] = [];
+  for (const section of sections) {
+    built.push(...chunkSection(section, { header: contextHeader(rel, section.breadcrumb) }));
+  }
+  return capChunks(built, budget.maxChunks);
+}
