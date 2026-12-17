@@ -1,4 +1,4 @@
-import type { PreparedInvocation } from './invocation-contracts.js';
+import type { PreparedInvocation, PreparedInvocationSpawner } from './invocation-contracts.js';
 import { executePreparedInvocation } from './invocation-kernel.js';
 export {
   aliasSecretTokens,
@@ -700,23 +700,26 @@ export async function executeCliSpec(
       config: {
         promptCaching1h: () => configService.getBoolean(CONFIG_KEYS.PROMPT_CACHING_1H, false),
       },
-      spawner: (prepared, opts, context) =>
-        createSandboxSpawner(
-          wrapperContent,
-          context.image,
-          repoMount,
-          sandboxWorkdir,
-          networkPolicy,
-          egressDomains,
-          extraFiles,
-          authMounts,
-          taskId,
-          invocationId,
-          [],
-          appReach,
-          context.onPreparedSpec,
-          false,
-        )(prepared, opts),
+      spawner: Object.assign(
+        ((prepared, opts, context) =>
+          createSandboxSpawner(
+            wrapperContent,
+            context.image,
+            repoMount,
+            sandboxWorkdir,
+            networkPolicy,
+            egressDomains,
+            extraFiles,
+            authMounts,
+            taskId,
+            invocationId,
+            [],
+            appReach,
+            context.onPreparedSpec,
+            false,
+          )(prepared, opts)) satisfies PreparedInvocationSpawner,
+        { publishesRawOutput: false },
+      ),
       input: {
         open: async ({ spec: mergedSpec, appServer, clean: cleanBuf, raw: streamBuf }) => {
           let steer: SteerForwarder | null = null;
