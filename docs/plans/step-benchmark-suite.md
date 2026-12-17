@@ -759,6 +759,7 @@ Amp and gpt-oss count as OpenAI family; Gemma counts as Google. These crossed pa
 Anthropic. Add a shared third pack authored by Google Gemini through the Antigravity CLI, so
 OpenAI and Anthropic contestants can be compared on the same input; Google models are left out
 of that pack's report and graded runs. Pin its reviewed author/served-model provenance too.
+That pack is `php-reference-gemini-v1` (S4g, generator `google/gemini-4-neon-high`).
 The fourth-family judge in P3 must differ from both the contestant and the pack author.
 
 Difficulty comes from reasoning, not from the

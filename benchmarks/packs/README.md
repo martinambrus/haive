@@ -58,16 +58,18 @@ speed and image preparation time are not benchmark measurements in this slice.
 
 ## Packs and generator families
 
-| Pack                       | Generator                                     | Role                                                       |
-| -------------------------- | --------------------------------------------- | ---------------------------------------------------------- |
-| `php-reference-v1/`        | model, family `openai`                        | Reference pack; graded for every family except `openai`    |
-| `php-reference-claude-v1/` | model `claude-sonnet-5-5`, family `anthropic` | Reference pack; graded for every family except `anthropic` |
+| Pack                       | Generator                                     | Role                                                           |
+| -------------------------- | --------------------------------------------- | -------------------------------------------------------------- |
+| `php-reference-v1/`        | model, family `openai`                        | Reference pack; graded for every family except `openai`        |
+| `php-reference-claude-v1/` | model `claude-sonnet-5-5`, family `anthropic` | Reference pack; graded for every family except `anthropic`     |
+| `php-reference-gemini-v1/` | model `gemini-4-neon-high`, family `google`   | Shared reference pack; graded for every family except `google` |
 
 A model finds traps its own family wrote more easily, so the matrix leaves a pack out of a
 model's report when that model's family generated it (plan, P2): OpenAI models are graded on
-`php-reference-claude-v1`, Claude models on `php-reference-v1`, other families on both. Both
-manifests record the generator truthfully (`kind: model`, family, model) with provenance
-`public-authored`; neither claims human authorship.
+`php-reference-claude-v1`, Claude models on `php-reference-v1`, Google models on both of those,
+and OpenAI and Claude models also on the shared `php-reference-gemini-v1`, the one pack where the
+two are compared on the same input. Every manifest records the generator truthfully (`kind: model`,
+family, model) with provenance `public-authored`; none claims human authorship.
 
 `php-reference-claude-v1/` is a second, independently authored synthetic pack (a tool-lending
 desk, 35 initial files, Symfony Console and PHPUnit locked, SQLite). It follows the same format,
@@ -96,6 +98,25 @@ complete vendor hash and one content hash per locked package. Vendor bytes are n
 Validate it from the repository root with the commands below, using `test/claude-reference-pack.test.ts`
 and its identity file `test/fixtures/claude-reference-identity.json`; `BENCHMARK_CLAUDE_PACK`
 points the same assertions at a private holdout transport directory.
+
+`php-reference-gemini-v1/` is the shared third pack, authored by `gemini-4-neon-high` through the
+Antigravity CLI without reading either other pack, their holdouts or this file.
+It models a municipal water-meter billing ledger (`civic/water-ledger`, PHP 8.3 with PDO SQLite;
+`psr/clock` and `psr/log`, PHPUnit 10.5 for development) with 29 initial files and a review commit
+that adds two. It follows the same format, unit ids, nine trap types, capture placeholders
+(non-runnable until S4b), separation rules and S5a grading object as the other packs, declares
+its own control cases, suites and partials (including several correct README variants for task
+B), and passes grader readiness on all seven units with a hard-miss control strictly between
+empty and ideal. Its correction log is empty: every review round before its first merge rebuilt
+the objects instead of correcting a released key.
+
+Initial commit: `6a9e09df7c1af55b73ec6f0a2a65b37d8579ee0f`.
+Authored flawed review commit: `5bde5cde007dbdf994b4a2157f8925ded7f06e8b`.
+
+Validate it with `test/gemini-reference-pack.test.ts`, `test/gemini-grading.test.ts` and its
+identity file `test/fixtures/gemini-reference-identity.json`, plus the PHP helper with
+`--pack benchmarks/packs/php-reference-gemini-v1`; `BENCHMARK_GEMINI_PACK` points the same
+assertions at a private holdout transport directory.
 
 ## Validation
 
@@ -143,8 +164,8 @@ ideal=100, empty=0 and missing-two intermediate weights for all seven units;
 the S5a pure graders now validate actual ideal/empty/partial outputs and adversarial
 controls. Runtime execution and cohort admission remain S5b.
 
-For a private pack, the same assertions accept `BENCHMARK_AUTHORED_PACK` (first pack) or
-`BENCHMARK_CLAUDE_PACK` (second pack) pointing
+For a private pack, the same assertions accept `BENCHMARK_AUTHORED_PACK` (first pack),
+`BENCHMARK_CLAUDE_PACK` (second pack) or `BENCHMARK_GEMINI_PACK` (third pack) pointing
 to its absolute transport directory. Redirect all test output to its private
 location. The PHP helper supports `--pack`, `--private`, `--scratch-parent` and
 `--report`; keep every private scratch/log/report under that private directory.
