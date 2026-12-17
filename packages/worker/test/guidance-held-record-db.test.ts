@@ -5,7 +5,10 @@ import { createDatabase, schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
 import type { StepContext } from '@haive/shared/step';
 import { guidanceInjectedId } from '../src/step-engine/guidance-events.js';
-import { augmentPromptWithLearnedGuidance } from '../src/step-engine/guidance-context.js';
+import {
+  augmentDagCoderPromptWithLearnedGuidance,
+  augmentPromptWithLearnedGuidance,
+} from '../src/step-engine/guidance-context.js';
 import { promptDefectFingerprint } from '../src/step-engine/steps/workflow/_prompt-defect.js';
 import { promptGuidanceStep } from '../src/step-engine/steps/workflow/11e-prompt-guidance.js';
 
@@ -539,6 +542,49 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
       expect(out).toMatchObject({ reRaisedAfterInjection: 1, injectionUnrecorded: 0 });
       expect((await events('guidance.recurred'))[0]!.payload).toMatchObject({
         outcome: 're_raised_after_injection',
+      });
+    });
+
+    it('f: a fan-out agent and a DAG coder record under their own step rows and classify like a singleton', async () => {
+      const [id] = await seedItems(['alpha']);
+      const miningRow = await stepRow(taskId, '03-fan-out-step');
+      const dagRow = await stepRow(taskId, '06c-dag-execute');
+      const plain = await inject();
+      expect(await inject({ taskStepId: miningRow, round: 0, rerunGeneration: 0 })).toBe(plain);
+      await db.insert(schema.cliInvocations).values({
+        taskId,
+        taskStepId: miningRow,
+        cliProviderId: claudeId,
+        mode: 'agent_mining',
+        prompt: 'agent',
+      });
+      const dag = { taskStepId: dagRow, round: 0, rerunGeneration: 0 };
+      expect(await augmentDagCoderPromptWithLearnedGuidance(db, taskId, PROMPT, dag)).toBe(plain);
+      await db.insert(schema.cliInvocations).values({
+        taskId,
+        taskStepId: dagRow,
+        cliProviderId: codexId,
+        mode: 'dag_parallel',
+        prompt: 'coder',
+      });
+
+      const rows = await events('guidance.injected');
+      expect(rows.map((row) => row.taskStepId).sort()).toEqual([dagRow, miningRow].sort());
+      // The DAG wrapper keys on the fix target, not on its own step's id.
+      expect(rows.map((row) => (row.payload as { stepId: string }).stepId)).toEqual([
+        TARGET,
+        TARGET,
+      ]);
+      // Two dispatch kinds of one task are still one task.
+      expect((await byId(id!)).injectedTasks).toBe(1);
+
+      await seedReport(['alpha'], new Date(Date.now() + HOUR));
+      const out = await runApply(await reviewStep());
+      expect(out).toMatchObject({ reRaisedAfterInjection: 1, observedNotInjected: 0 });
+      // The newest injection is the DAG coder's, so the CLI named is the coder's.
+      expect((await events('guidance.recurred'))[0]!.payload).toMatchObject({
+        outcome: 're_raised_after_injection',
+        cli: 'codex',
       });
     });
 
