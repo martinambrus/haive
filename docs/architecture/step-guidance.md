@@ -14,8 +14,11 @@ count claims that a lesson works.
   `omitted` item ids, attempt round and generation). Ids only, never guidance or prompt text.
 - Written by `recordGuidanceInjection` (`guidance-events.ts`) after the prompt text is final, in
   its own try/catch: a failure logs a warn and the prompt is byte-identical. The step runner passes
-  the dispatch identity (`step-runner.ts`, the `llm` dispatch); a test pins that wiring
-  (`guidance-dispatch-wiring.test.ts`).
+  the dispatch identity (`step-runner.ts`, the `llm` dispatch). `guidance-dispatch-wiring.test.ts`
+  reads that source and pins the identity, the augmented prompt staying the one the provider plan
+  is made from, and the invocation recorded on the row the identity names with that prompt; the
+  DAG and fan-out sites are pinned at run time (`dag-executor.test.ts`,
+  `step-runner-mining-retry.test.ts`).
 - The injection transaction starts with `SET LOCAL lock_timeout` (2 seconds) and
   `SET LOCAL statement_timeout` (5 seconds per statement): a held advisory or guidance-row lock,
   or a slow statement, rolls back the measurement and reaches that same warn without changing
