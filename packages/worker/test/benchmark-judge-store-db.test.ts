@@ -700,6 +700,46 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
     expect(loser.reason).toMatchObject({ code: 'PB001' });
     expect(await judge().getAdmissionLedger(e.id)).toHaveLength(1);
   });
+  it.each(['admission', 'legacy'] as const)(
+    'raw finalized run inserts validate admissionUsage on the %s path',
+    async (variant) => {
+      const p = policy();
+      p.slots.push({ ...p.slots[0]!, id: 'contestant-2', runIndex: 1 });
+      p.limits.maxCalls = 3;
+      const { admission: _admission, ...legacy } = p;
+      const e = await create(variant === 'legacy' ? (legacy as typeof p) : p);
+      const template = await store.reserveRun(e.id, 'contestant-1');
+      await store.markRunDispatched(template.id);
+      await store.finalizeRun(template.id, contestantResult);
+      const clone = (admissionUsage: unknown) =>
+        pg`INSERT INTO benchmark_runs
+          SELECT (jsonb_populate_record(NULL::benchmark_runs, to_jsonb(r) || ${pg.json({
+            id: randomUUID(),
+            slot_id: 'contestant-2',
+            run_index: 1,
+            result: { ...contestantResult, admissionUsage },
+          })})).* FROM benchmark_runs r WHERE id = ${template.id}`;
+      for (const bad of [
+        { tokens: -5, usd: 1 },
+        { tokens: 5, usd: 'abc' },
+      ]) {
+        await expect(clone(bad)).rejects.toMatchObject({ code: 'PB004' });
+      }
+      if (variant === 'admission') {
+        // Admission runs are reserved unfinalized and settle through UPDATE.
+        await expect(clone({ tokens: 5, usd: 1 })).rejects.toMatchObject({
+          code: 'PB004',
+          message: 'admission run inserted finalized',
+        });
+        expect(await judge().getAdmissionLedger(e.id)).toHaveLength(1);
+      } else {
+        await clone({ tokens: 5, usd: 1 });
+        const [row] = await pg`SELECT count(*)::int AS count FROM benchmark_runs
+          WHERE experiment_id = ${e.id}`;
+        expect(row!.count).toBe(2);
+      }
+    },
+  );
   it.each(['calls', 'tokens', 'usd'] as const)(
     'enforces explicit judge %s caps independently of aggregate caps',
     async (dimension) => {

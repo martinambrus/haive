@@ -425,7 +425,10 @@ and immutable final results, avoiding a second mutable balance. Settlement takes
 the same experiment lock. Concurrent last-slot admissions therefore have one
 winner, including direct SQL inserts without the store's transaction wrapper.
 Run inserts take the experiment lock in a BEFORE INSERT trigger, before the FK's
-KEY SHARE lock; legacy experiments skip admission locks and ledger writes.
+KEY SHARE lock; legacy experiments skip admission locks and ledger writes. A run of an
+admission experiment cannot be inserted already finalized (PB004): it is reserved
+unfinalized and settles through UPDATE, so every settlement check applies. On every
+experiment, a supplied `admissionUsage` is validated on INSERT as on UPDATE.
 Store finalizers lock the experiment before the source row. Direct SQL finalizers
 must follow that order in one transaction too: an UPDATE row trigger acquires the
 source tuple before its body runs, so it cannot establish that order by itself.

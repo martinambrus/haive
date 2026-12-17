@@ -313,11 +313,13 @@ BEGIN
   -- Legacy experiments retain S1's insertion behavior, without this extra lock.
   IF TG_OP = 'INSERT' THEN
     PERFORM 1 FROM benchmark_experiments WHERE id = NEW.experiment_id AND policy ? 'admission' FOR UPDATE;
-    RETURN NEW;
-  END IF;
+    -- Admission runs are reserved unfinalized and settle through UPDATE, so a row
+    -- born finalized cannot bypass the settlement checks.
+    IF FOUND AND (NEW.outcome IS NOT NULL OR NEW.result IS NOT NULL) THEN
+      RAISE EXCEPTION USING ERRCODE = 'PB004', MESSAGE = 'admission run inserted finalized'; END IF;
   -- Dispatch already holds S1's experiment SHARE claim; do not upgrade that lock.
   -- Only finalization changes the exposure read by admission.
-  IF OLD.outcome IS NULL AND NEW.outcome IS NOT NULL THEN
+  ELSIF OLD.outcome IS NULL AND NEW.outcome IS NOT NULL THEN
     PERFORM 1 FROM benchmark_experiments WHERE id = NEW.experiment_id AND policy ? 'admission' FOR UPDATE;
   END IF;
   IF NEW.result ? 'admissionUsage' AND NOT benchmark_usage_valid(NEW.result->'admissionUsage') THEN
