@@ -23,11 +23,25 @@ const CONTAINER_STATES = new Set([
 ]);
 const FULL_ID = /^[a-f0-9]{64}$/;
 
+export const OWNED_CREATE_TIMEOUT_MS = 30_000;
+export const OWNED_CONNECT_TIMEOUT_MS = 15_000;
+export const OWNED_CLEANUP_TIMEOUT_MS = 15_000;
+export const OWNED_KILL_GRACE_MS = 1000;
+export const OWNED_LOCAL_DEADLINE_MS = 120_000;
+const MAX_TIMER_MS = 2_147_483_647;
+
+export interface OwnedContainerLimits {
+  createTimeoutMs?: number;
+  connectTimeoutMs?: number;
+  localDeadlineMs?: number;
+}
+
 /** Opt-in supervised branch of the shared Docker runner. No prefix cleanup, volume work or retry. */
 export async function runOwnedContainer(
   opts: DockerRunOpts,
   flags: string[],
   collect: typeof spawnAndCollect,
+  limits: OwnedContainerLimits = {},
 ): Promise<DockerRunResult> {
   const supervision = opts.supervision!;
   const owner = supervision.installId;
@@ -35,9 +49,9 @@ export async function runOwnedContainer(
     throw new Error('Owned invocation requires an explicit nondefault install label');
   if (opts.labels?.[INSTALL_LABEL] !== undefined && opts.labels[INSTALL_LABEL] !== owner)
     throw new Error('Conflicting owned invocation install label');
-  const cleanupMs = supervision.cleanupTimeoutMs ?? 15_000;
-  const graceMs = supervision.killGraceMs ?? 1000;
-  if (![cleanupMs, graceMs].every((n) => Number.isSafeInteger(n) && n > 0 && n <= 2_147_483_647))
+  const cleanupMs = supervision.cleanupTimeoutMs ?? OWNED_CLEANUP_TIMEOUT_MS;
+  const graceMs = supervision.killGraceMs ?? OWNED_KILL_GRACE_MS;
+  if (![cleanupMs, graceMs].every((n) => Number.isSafeInteger(n) && n > 0 && n <= MAX_TIMER_MS))
     throw new Error('Invalid owned invocation cleanup bound');
   // Duplicate identical ownership flags are unnecessary; conflicting ones were refused above.
   const installFlag = `${INSTALL_LABEL}=${owner}`;
@@ -56,10 +70,14 @@ export async function runOwnedContainer(
     opts.timeoutMs === undefined
       ? enclosing
         ? Infinity
-        : now() + 120_000
+        : now() + (limits.localDeadlineMs ?? OWNED_LOCAL_DEADLINE_MS)
       : now() + opts.timeoutMs;
   const deadline = { atMs: Math.min(enclosing?.atMs ?? Infinity, localBound), now };
-  if (!Number.isFinite(deadline.atMs) || !Number.isFinite(now()))
+  if (
+    !Number.isFinite(deadline.atMs) ||
+    !Number.isFinite(now()) ||
+    deadline.atMs - now() > MAX_TIMER_MS
+  )
     throw new Error('Invalid owned invocation deadline');
   const stopped = () => opts.signal?.aborted || deadline.now() >= deadline.atMs;
   const empty = (): DockerRunResult => ({
@@ -179,7 +197,10 @@ export async function runOwnedContainer(
         'docker',
         ['create', ...(attach ? ['-i'] : []), '--name', name, ...flags, opts.image, ...opts.cmd],
         {
-          timeoutMs: Math.min(30_000, Math.max(0, deadline.atMs - deadline.now())),
+          timeoutMs: Math.min(
+            limits.createTimeoutMs ?? OWNED_CREATE_TIMEOUT_MS,
+            Math.max(0, deadline.atMs - deadline.now()),
+          ),
           deadline,
           supervision,
           onLifecycle: setupLifecycle,
@@ -208,7 +229,10 @@ export async function runOwnedContainer(
     for (const network of opts.connectNetworks ?? []) {
       if (stopped()) return (result = empty());
       const connected = await collect('docker', ['network', 'connect', network, id], {
-        timeoutMs: Math.min(15_000, Math.max(0, deadline.atMs - deadline.now())),
+        timeoutMs: Math.min(
+          limits.connectTimeoutMs ?? OWNED_CONNECT_TIMEOUT_MS,
+          Math.max(0, deadline.atMs - deadline.now()),
+        ),
         deadline,
         supervision,
         signal: opts.signal,

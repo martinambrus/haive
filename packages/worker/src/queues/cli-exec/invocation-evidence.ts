@@ -57,7 +57,11 @@ export async function superviseInvocation(
         : started + 120_000
       : started + input.limits.timeoutMs;
   const deadline = { atMs: Math.min(enclosing?.atMs ?? Infinity, localBound), now };
-  if (!Number.isFinite(deadline.atMs) || !Number.isFinite(deadline.now())) {
+  if (
+    !Number.isFinite(deadline.atMs) ||
+    !Number.isFinite(deadline.now()) ||
+    deadline.atMs - deadline.now() > 2_147_483_647
+  ) {
     throw new Error('Invalid monotonic invocation deadline');
   }
   const evidence: InvocationEvidence = {
@@ -182,7 +186,8 @@ export async function superviseInvocation(
       if (output.timedOut) latch('deadline');
       else if (output.clientClosed !== false) latch('exit');
       if (output.cleanup) {
-        evidence.cleanup = output.cleanup;
+        if (!evidence.cleanup || evidence.cleanup.status === 'verified-absent')
+          evidence.cleanup = output.cleanup;
         evidence.cleanupChecks.push(output.cleanup);
       }
       return output;
