@@ -1338,12 +1338,14 @@ Connected, all low, none blocking #1455. Code: `packages/worker/src/step-engine/
 
 ### T859 · FNF[credential-redactor]: assignment-rule quirks the T843 build found (+2)
 
-status: open · kind: fix · found: T843 build (2026-12-17) · priority: P4
+status: open [parked: diminishing returns 2026-12-17] · kind: fix · found: T843 build (2026-12-17) · priority: P4
 
 Both in `packages/shared/src/credential-scan.ts`, PRE-EXISTING, found by the T843 builder and confirmed by reading the patterns.
 
 1. `UNQUOTED_ASSIGNMENT` allows `[ \t]*` after the operator, so the value can be the next key's text: `A_TOKEN= A_TOKEN=` is flagged. Minor false positive. Fix: no whitespace between the operator and an unquoted value, or refuse a value that is itself `KEY=`.
 2. `ASSIGNMENT` / `UNQUOTED_ASSIGNMENT` can start at a URL scheme (`https`) and consume the rest of the line as the value, so a later shape on that line is shadowed. T843's query-parameter pass covers `?` and `&` only. Fix: stop the key match at `://`, then let the URL shapes run.
+
+Parked 2026-12-17 after probing the deployed redactor (`redactCredentialText`, main 53569acb6): item 1 reproduces but over-redacts, the safe direction for a fail-closed scan. Item 2 does not reproduce as described: a credential pair after an `https://` URL is redacted whenever the unquoted-value terminator follows (`schemeNoTrailer`, `schemeTabTrailer`). The one miss found, `GET /a;token=<v> HTTP/1.1`, misses without any scheme too, because `UNQUOTED_ASSIGNMENT` deliberately requires a scalar terminator after the value. Resume on a user report of over-redaction of a real config, or of a missed credential in a request line.
 
 ### T844 · FNF[HC-P0] · Workflow 01g default RAG scope pre-ticks Haive's own state directories
 
