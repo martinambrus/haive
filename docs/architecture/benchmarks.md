@@ -215,7 +215,8 @@ resolved none) remain frozen input data. Capture uses the production instruction
 verdict and rules-file identity for each registered adapter, without retaining instruction
 bodies. Preparation verifies the selected adapter's verdict before passing it to isolation;
 a missing, duplicate or changed verdict refuses, including imports into excluded git metadata.
-The pure dispatcher receives the declared lexical-only MCP surface; S3 still
+The pure dispatcher receives the declared lexical-only MCP surface, its RAG entry enabled only
+when the frozen `runtime.ragMode` wires it (S3 PR A); S3 still
 has to materialize and enforce that surface before any execution is possible.
 
 The database is an in-memory Drizzle pg-proxy reader keyed by exact SQL, parameters and
@@ -327,6 +328,66 @@ image inspection/probe evidence, workspace binding, producer-build attestation a
 publication/CLI/check mode. T1 validates binding pointers and the reserved
 `/__haive_benchmark_workspace__` value but refuses nonempty bindings at execution of the
 core until that binding controller exists. No authored pack content changes in T1.
+
+## S3 PR A: request parity
+
+Preparation builds its dispatch request with the code production builds it with, so the two
+cannot drift. `step-engine/dispatch-request.ts` owns the caller-side fields: `llmRequestFields`
+(singleton step), `miningRequestFields` (one mining agent), `miningToolProfile`,
+`miningDisallowedTools` and the sub-agent denial set `SUBAGENT_DISALLOWED_STEP_IDS`, all moved out
+of `step-runner.ts` unchanged. Its two `resolveTaskDispatch` literals spread them and keep only
+their own keys inline (providers, saved CLI choice, prompt budget, custom tools, integrations,
+persona marker ids, snapshot refs, `houseRules`); `saved-cli-skip-sites` and
+`house-rules-dispatch-guard` pin that shape. `orchestrator/dispatch-decisions.ts` owns the
+task-aware layer: `applyTaskDecisions(request, decisions)` returns the request `resolveDispatch`
+receives from a `TaskDispatchDecisions` value, and `neutraliseUnresolvedTemplateMarkers` breaks a
+template persona marker whose id the step did not name. The dispatcher reads every decision from
+live state and passes it in; the benchmark passes frozen ones from one private `frozenDecisions` and
+imports no live resolver (a structural control scans its imports). All IO and the dispatcher's
+second pass (codex verdict, fork-point and template personas, agent isolation) stay in the
+dispatcher.
+
+Production bytes do not move: the invocation kernel parity snapshots are unchanged and
+`dispatch-request-builders.test.ts` compares both modules with a frozen copy of the earlier code
+(`test/support/dispatch-request-baseline.ts`, which imports none of the code under test).
+`benchmark-request-parity.test.ts` compares each unit's benchmark request with that copy's output
+for the same frozen inputs. The benchmark request changed in these ways: unresolved template
+markers are neutralised (a raw benchmark request never was); the mining surface has
+`hasGitDirectory = !ragOnly`; `lspByProvider`, `composedLspProviderIds` and `appServesOtherTree`
+are present; capabilities, tool profile, persona ids, `preferVision` and the denial set come from
+the step spec instead of a hand copy (no benchmark unit is in the denial set today). Still frozen by
+design: empty `userServers`, `appReach` null, an empty global KB digest, and `houseRuleSelection`
+as `disabledSelection()`, whose status stamp differs from production's and sits inside every
+`deliveryHash`.
+
+`runtime.ragMode` (`internal` or `none`) freezes the production RAG decision. It is optional in
+the legacy runtime, where absent reads as `internal` (the bytes that cohort was captured with) and
+a stated value is read as written, and required in v2. `deriveUnitSeeds` seeds the repository's
+onboarding-tooling mirror as `internal`, `createSeedReader` refuses a mirror that decodes to
+anything else (`Unsupported seeded repository ragMode`) and the controller asserts the read set's
+ragMode against the seed (`assertRagModeMatchesTooling`; both come from the one mirror today, so it
+only guards a later second source). `rag.enabled` is `ragMcpWired(ragMode)` from
+`sandbox/rag-mode.ts`: absent or `none` disables it, as in `resolveRagMcpConfig`, which calls the
+same helpers. The worker-environment gate (`CONFIG_ENCRYPTION_KEY`) stays in `mcp-surface.ts`, and
+a frozen request keeps the RAG url and token empty.
+
+`PrepareContext.transportPolicy` carries the S3 transport policy into `invokeOpts`. The per-call
+`effortLevel` is passed unchanged, so a conflicting effort reaches the adapter's own refusal
+(`TransportPolicyRefusal`, `invalid-policy`, capability `effort`) and model and effort have one
+source; an adapter that ignores policies refuses one as `unsupported-transport`. A policy makes a
+replay non-baseline (only source equality is compared, never the baseline final prompt or delivery
+hash), `captureBenchmarkUnit` refuses one (`First capture must be policy-free`) and the fingerprint
+hashes it only when present. A policy with `mcp: 'none'` or `toolsOff` gives an empty MCP surface,
+so `rag.enabled` is false. Execution work reads two frozen facts from a preparation:
+`prepared.phaseArgs.request.sandboxToolchain[provider.id]` and `deliveryHash(prepared.dispatchPlan)`.
+
+`capture-inventory.ts` now lists `dispatch-decisions.ts`, `dispatch-request.ts`, `mcp-surface.ts`
+and `rag-mode.ts`, plus `committed-snapshot.ts` (`snapshotToolProfile` now shapes a mining request)
+and `transport-policy.ts` (a policy replay regenerates its argv through it): 52 paths. Editing any
+listed file changes the capture-time source hashes and makes replay of an earlier pack refuse; no
+real pack has been captured. Rollback is a revert: the legacy runtime still parses without
+`ragMode`, but a v2 pack captured after this change carries it and the earlier strict schema
+rejects the key, so such a pack needs recapture.
 
 ## S5a pure graders
 

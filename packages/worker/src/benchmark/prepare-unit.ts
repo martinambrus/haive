@@ -7,18 +7,27 @@ import { phase2ImplementStep } from '../step-engine/steps/workflow/07-phase-2-im
 import { codeReviewStep } from '../step-engine/steps/workflow/08c-code-review.js';
 import {
   buildPlanExpansionOffer,
+  planBuildStep,
   type PlanBuildDetect,
 } from '../step-engine/steps/plan/01-plan-build.js';
 import type { PlanNodeSkeleton } from '@haive/shared/plan';
+import type { AgentMiningSpec } from '@haive/shared/step';
 import {
   resolveDispatch,
   agentIsolationApplies,
   type DispatchPlan,
   type DispatchRequest,
 } from '../orchestrator/dispatcher.js';
+import {
+  applyTaskDecisions,
+  type TaskDispatchDecisions,
+} from '../orchestrator/dispatch-decisions.js';
 import { instructionsNameAgentPath } from '../orchestrator/agent-isolation.js';
 import { disabledSelection, houseRulesFor } from '../orchestrator/house-rules.js';
 import { emptyMcpSurface } from '../sandbox/mcp-surface.js';
+import { CAPTURE_RAG_MODE, ragMcpWired } from '../sandbox/rag-mode.js';
+import { llmRequestFields, miningRequestFields } from '../step-engine/dispatch-request.js';
+import type { TransportPolicy } from '../cli-adapters/transport-policy.js';
 import { cliAdapterRegistry } from '../cli-adapters/registry.js';
 import { declaredForkPointPersonaIds } from '../step-engine/steps/_retrieval-guidance.js';
 import type { CliProviderRecord } from '../cli-adapters/types.js';
@@ -81,6 +90,7 @@ export interface PrepareContext extends InspectionContext {
   steeringRequested?: boolean;
   codexAppServer?: DispatchRequest['codexAppServer'];
   captureSink?: PreparedDispatchObserver;
+  transportPolicy?: TransportPolicy;
 }
 
 export interface PreparationSeed {
@@ -129,6 +139,39 @@ export function deliveryHash(plan: DispatchPlan): string {
   const { cwd: _cwd, ...delivery } = plan.invocation.spec;
   // Adapters sometimes spell unused fields as undefined; JSON transport omits those keys.
   return sha256(canonicalJson(JSON.parse(JSON.stringify(delivery))));
+}
+function frozenDecisions(
+  provider: CliProviderRecord,
+  reads: FrozenReadSet,
+  ragMode: string | undefined,
+  ragOnly: boolean,
+  ctx: PrepareContext,
+): TaskDispatchDecisions {
+  const policy = ctx.transportPolicy;
+  const mcpSurface =
+    policy && (policy.mcp === 'none' || policy.toolsOff)
+      ? emptyMcpSurface()
+      : {
+          ...emptyMcpSurface(),
+          hasGitDirectory: !ragOnly,
+          ragOnly,
+          rag: { enabled: ragMcpWired(ragMode), apiUrl: '', token: '' },
+        };
+  return {
+    lspReady: { [provider.id]: reads.runtime.lsp },
+    composedLspProviderIds: null,
+    worktreeGitBoundary: reads.runtime.worktreeGitBoundary,
+    mcpSurface,
+    globalKbDigest: { entries: [], omitted: 0, scanSaturated: false },
+    appReach: null,
+    appServesOtherTree: false,
+    sandboxToolchain: reads.runtime.toolchain ? { [provider.id]: reads.runtime.toolchain } : {},
+    codexAppServer: ctx.codexAppServer ?? null,
+    hasRepo: true,
+    agentIsolation: reads.rules.isolation,
+    agentRulesInjection: reads.rules.injection,
+    houseRuleSelection: disabledSelection(),
+  };
 }
 /** Shared first-capture/replay path: real builders, augmentation, dispatcher and adapter, no executor. */
 export async function prepareBenchmarkCore(seed: PreparationSeed, ctx: PrepareContext) {
@@ -209,6 +252,7 @@ export async function prepareBenchmarkCore(seed: PreparationSeed, ctx: PrepareCo
   const formValues = structuredClone(reads.form) as FormValues;
   let offer: AgentMiningDispatch | null = null;
   let step: StepDefinition = triageStep;
+  let miningSpec: AgentMiningSpec | null = null;
   if (identity.stepId === '01-plan-build') {
     const nodes = reads.plan.nodes as unknown as PlanNodeSkeleton[];
     const node = nodes.find((n) => n.id === reads.plan.targetId);
@@ -218,6 +262,7 @@ export async function prepareBenchmarkCore(seed: PreparationSeed, ctx: PrepareCo
       identity.agentId !== `plan-expand-${node.id}-p1`
     )
       throw new Error('Missing/stale expansion node version');
+    miningSpec = planBuildStep.agentMining!;
     offer = buildPlanExpansionOffer(
       detected as unknown as PlanBuildDetect,
       formValues,
@@ -227,6 +272,7 @@ export async function prepareBenchmarkCore(seed: PreparationSeed, ctx: PrepareCo
     );
   } else if (identity.stepId === STEP_ROLES.codeReview) {
     step = codeReviewStep;
+    miningSpec = step.agentMining!;
     const offers = await step.agentMining!.selectAgents({
       ctx: stepCtx,
       detected,
@@ -247,8 +293,8 @@ export async function prepareBenchmarkCore(seed: PreparationSeed, ctx: PrepareCo
       throw new Error('Frozen implementation check setting/rows disagree');
   }
   frozen.assertComplete();
-  const sourcePrompt =
-    offer?.prompt ?? step.llm!.buildPrompt({ detected, formValues, integrationAccounts: {} });
+  const buildArgs = { detected, formValues, integrationAccounts: {} };
+  const sourcePrompt = offer?.prompt ?? step.llm!.buildPrompt(buildArgs);
   // V1 only admits known-empty auxiliary state; no live config/singleton is consulted.
   const terseness = async (p: string) => appendTerseness(p, reads.config.terseness);
   const unchanged = async (p: string) => p;
@@ -297,53 +343,48 @@ export async function prepareBenchmarkCore(seed: PreparationSeed, ctx: PrepareCo
     autoCompactWindow: null,
     autoCompactPercent: null,
   };
-  const capabilities =
-    offer?.capabilities ??
-    (offer ? codeReviewStep.agentMining!.requiredCapabilities : step.llm!.requiredCapabilities);
-  const assignedAgentIds =
-    offer?.personaIds ??
-    (offer && identity.stepId === STEP_ROLES.codeReview
-      ? codeReviewStep.agentMining!.personaIds?.(offer.agentId)
-      : undefined);
+  const requestArgs = {
+    stepId: identity.stepId,
+    text: prompt,
+    steeringRequested: ctx.steeringRequested ?? false,
+    workspacePath: ctx.repositoryAnchor,
+    effortLevel: ctx.effortLevel,
+  };
+  const fields = offer
+    ? miningRequestFields(miningSpec!, offer, { ...requestArgs, classified: false })
+    : llmRequestFields(step.llm!, {
+        ...requestArgs,
+        buildArgs,
+        iteration: 0,
+        worktreeRel: step.llm!.worktreeRel?.({ detected, formValues }),
+      });
   // Match resolveForkPointPersonas: only declared judging seats on an LSP-ready,
   // markdown-agent provider can carry bodies that production would actually paste.
   const metadata = getCliProviderMetadata(provider.name);
   const forkPointPersonas =
-    declaredForkPointPersonaIds(assignedAgentIds).length > 0 &&
+    declaredForkPointPersonaIds(fields.assignedAgentIds).length > 0 &&
     metadata.projectAgentsDir &&
     metadata.agentFileFormat === 'markdown' &&
     cliAdapterRegistry.get(provider.name).supportsLsp &&
     reads.runtime.lsp
       ? reads.personas
       : undefined;
-  const request: DispatchRequest = {
-    providers: [provider],
-    preferredProviderId: provider.id,
-    input: { kind: 'prompt', prompt, capabilities },
-    invokeOpts: { cwd: ctx.repositoryAnchor, effortLevel: ctx.effortLevel },
-    steeringRequested: ctx.steeringRequested ?? false,
-    codexAppServer: ctx.codexAppServer ?? null,
-    toolProfile: offer ? 'rag_only' : undefined,
-    preferVision: offer?.preferVision,
-    assignedAgentIds,
-    forkPointPersonas,
-    agentIsolation: reads.rules.isolation,
-    agentRulesInjection: reads.rules.injection,
-    houseRules: houseRulesFor(identity.stepId, identity.seat ?? 'default'),
-    houseRuleSelection: disabledSelection(),
-    hasRepo: true,
-    worktreeGitBoundary: reads.runtime.worktreeGitBoundary,
-    lspConfigured: reads.runtime.lsp,
-    mcpSurface: {
-      ...emptyMcpSurface(),
-      hasGitDirectory: true,
-      ragOnly: offer !== null,
-      rag: { enabled: true, apiUrl: '', token: '' },
+  // v2 requires the frozen mode; a legacy preparation predates it and keeps the capture default.
+  const ragMode = reads.runtime.ragMode ?? CAPTURE_RAG_MODE;
+  const request: DispatchRequest = applyTaskDecisions(
+    {
+      providers: [provider],
+      preferredProviderId: provider.id,
+      ...fields,
+      invokeOpts: {
+        ...fields.invokeOpts,
+        ...(ctx.transportPolicy ? { transportPolicy: ctx.transportPolicy } : {}),
+      },
+      forkPointPersonas,
+      houseRules: houseRulesFor(identity.stepId, identity.seat ?? 'default'),
     },
-    appReach: null,
-    sandboxToolchain: reads.runtime.toolchain ? { [provider.id]: reads.runtime.toolchain } : {},
-    globalKbDigest: { entries: [], omitted: 0, scanSaturated: false },
-  };
+    frozenDecisions(provider, reads, ragMode, fields.toolProfile === 'rag_only', ctx),
+  );
   if (agentIsolationApplies(request)) {
     const adapter = cliAdapterRegistry.get(provider.name);
     const rulesFileMode = adapter.rulesFileMode === 'import' ? 'import' : 'native';
@@ -386,6 +427,7 @@ export async function prepareBenchmarkCore(seed: PreparationSeed, ctx: PrepareCo
       effortLevel: ctx.effortLevel ?? null,
       steeringRequested: ctx.steeringRequested ?? false,
       codexAppServer: ctx.codexAppServer ?? null,
+      ...(ctx.transportPolicy ? { transportPolicy: ctx.transportPolicy } : {}),
     }),
   );
   return {
@@ -409,6 +451,7 @@ export async function prepareBenchmarkUnit(ref: FixtureRef, ctx: PrepareContext)
     throw new Error('Frozen builder prompt drift');
   if (
     preparation.schemaVersion === 2 &&
+    ctx.transportPolicy === undefined &&
     baselineProfile(preparation.baselineDispatch, dispatchProfile(ctx))
   ) {
     if (result.dispatchPlan.effectivePrompt !== promptBytes(ref, ref.fixture.finalPrompt))
@@ -444,6 +487,7 @@ export async function captureBenchmarkUnit(
   },
   ctx: PrepareContext,
 ) {
+  if (ctx.transportPolicy) throw new Error('First capture must be policy-free');
   boundedPayload(args);
   const allowed = new Set([
     'packId',

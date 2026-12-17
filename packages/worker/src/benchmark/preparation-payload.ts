@@ -37,6 +37,7 @@ export const preparationV2Schema = legacyPreparationSchema
       runtime: frozenReadSetSchema.shape.runtime.extend({
         image: inspectedImageIdSchema,
         toolchain: toolchainSchema,
+        ragMode: z.enum(['internal', 'none']),
       }),
     }),
     schemaVersion: z.literal(2),

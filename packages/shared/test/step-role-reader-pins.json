@@ -4960,14 +4960,6 @@
     "reason": "Physical benchmark review unit reuses its selector and validates its own frozen verification stamp; no role output read."
   },
   {
-    "file": "packages/worker/src/benchmark/prepare-unit.ts",
-    "symbol": "prepareBenchmarkCore.assignedAgentIds",
-    "context": "EqualsEqualsEqualsToken",
-    "value": "@roles",
-    "count": 1,
-    "reason": "Physical benchmark peer seat declares the reused core selector persona ids; no task output or history read."
-  },
-  {
     "file": "packages/worker/src/benchmark/capture-inventory.ts",
     "symbol": "CAPTURE_SOURCE_INVENTORY",
     "context": "ArrayLiteralExpression",

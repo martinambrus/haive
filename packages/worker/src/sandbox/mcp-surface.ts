@@ -14,6 +14,7 @@ import { isSingleLine, survivesFence } from '../step-engine/steps/_untrusted-rep
 import { emittedDefaultServerNames } from './mcp-config.js';
 import { resolveRepoGitDirectory } from './git-mcp-root.js';
 import { SANDBOX_WORKDIR } from './sandbox-runner.js';
+import { ragMcpWired, ragModeFromToolingMirror, ragModeOfToolingOutput } from './rag-mode.js';
 import {
   getIntegrationProvider,
   integrationTools,
@@ -206,8 +207,6 @@ async function resolveRagMcpConfig(
   taskId: string,
 ): Promise<{ enabled: boolean; apiUrl: string; token: string }> {
   const disabled = { enabled: false, apiUrl: '', token: '' };
-  const readRagMode = (output: unknown): string | undefined =>
-    (output as { tooling?: { ragMode?: string } } | null)?.tooling?.ragMode;
 
   // ragMode from the task's OWN step-04 output, else the repo's most recent
   // onboarding step-04 output. Workflow tasks have no 04-tooling-infrastructure
@@ -221,7 +220,7 @@ async function resolveRagMcpConfig(
     ),
     columns: { output: true },
   });
-  let ragMode = readRagMode(ownStep?.output);
+  let ragMode = ragModeOfToolingOutput(ownStep?.output);
   if (!ragMode) {
     const task = await db.query.tasks.findFirst({
       where: eq(schema.tasks.id, taskId),
@@ -235,10 +234,7 @@ async function resolveRagMcpConfig(
         where: eq(schema.repositories.id, task.repositoryId),
         columns: { onboardingTooling: true },
       });
-      const mirror = repo?.onboardingTooling as OnboardingToolingMirror | null | undefined;
-      if (mirror?.schemaVersion === ONBOARDING_TOOLING_SCHEMA_VERSION && mirror.tooling) {
-        ragMode = readRagMode({ tooling: mirror.tooling });
-      }
+      ragMode = ragModeFromToolingMirror(repo?.onboardingTooling);
       if (!ragMode) {
         const rows = await db
           .select({ output: schema.taskSteps.output })
@@ -252,11 +248,11 @@ async function resolveRagMcpConfig(
           )
           .orderBy(desc(schema.taskSteps.createdAt))
           .limit(1);
-        ragMode = readRagMode(rows[0]?.output);
+        ragMode = ragModeOfToolingOutput(rows[0]?.output);
       }
     }
   }
-  if (!ragMode || ragMode === 'none') return disabled;
+  if (!ragMcpWired(ragMode)) return disabled;
 
   const secret = process.env.CONFIG_ENCRYPTION_KEY;
   if (!secret) {

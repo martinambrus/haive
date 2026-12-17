@@ -2,6 +2,7 @@ import { getTableColumns, type AnyColumn } from 'drizzle-orm';
 import type { AnyPgTable } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { schema, type Database } from '@haive/database';
+import { ONBOARDING_TOOLING_SCHEMA_VERSION } from '@haive/shared';
 import { canonicalJson } from '@haive/module-benchmarks/pack-codec';
 import {
   readTriageTask,
@@ -13,6 +14,7 @@ import {
   invocationRepoSubpath,
   invocationUsesWorktreeGitBoundary,
 } from '../repo/worktree-git-boundary.js';
+import { CAPTURE_RAG_MODE, ragModeFromToolingMirror } from '../sandbox/rag-mode.js';
 import { sqlProjection, projectedColumn, hostWorkspaceColumns } from './sql-projection.js';
 import { frozenReadSetSchema, type FrozenReadSet } from './manifest-inputs.js';
 import { CAPTURE_UNIT_IDS, type CaptureUnitId, type LoadedAuthoring } from './authored-inputs.js';
@@ -34,7 +36,7 @@ type TaskSeed = Pick<
 >;
 type RepositorySeed = Pick<
   typeof schema.repositories.$inferSelect,
-  'id' | 'checksInImplementation'
+  'id' | 'checksInImplementation' | 'onboardingTooling'
 >;
 export interface UnitSeeds {
   unitId: CaptureUnitId;
@@ -74,7 +76,14 @@ export function deriveUnitSeeds(a: LoadedAuthoring, id: CaptureUnitId): UnitSeed
       type: id === 'plan-expand-c' ? 'plan_build' : 'workflow',
       broadAudit: false,
     },
-    repository: { id: repositoryId, checksInImplementation: false },
+    repository: {
+      id: repositoryId,
+      checksInImplementation: false,
+      onboardingTooling: {
+        schemaVersion: ONBOARDING_TOOLING_SCHEMA_VERSION,
+        tooling: { ragMode: CAPTURE_RAG_MODE },
+      },
+    },
     mount: {
       repoSubpath: invocationRepoSubpath(target)!,
       worktreeGitBoundary: invocationUsesWorktreeGitBoundary(target),
@@ -145,6 +154,9 @@ export async function createSeedReader(seed: UnitSeeds) {
     seed.identity.round !== 0
   )
     throw new Error('Unsupported seed cohort or identity');
+  const seededRagMode = ragModeFromToolingMirror(seed.repository.onboardingTooling);
+  if (seededRagMode !== 'internal' && seededRagMode !== 'none')
+    throw new Error('Unsupported seeded repository ragMode');
   const allowed = new Map<string, { name: string; read: Read }>();
   const registered = new Map<string, string>();
   const used = new Map<string, Read>();

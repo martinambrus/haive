@@ -194,6 +194,7 @@ function synthetic() {
         image,
         toolchain: null,
         worktreeGitBoundary: false,
+        ragMode: 'internal',
         browser: false,
         ddev: false,
         lsp: false,
