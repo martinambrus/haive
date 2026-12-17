@@ -25,7 +25,8 @@ export function authoredPacket() {
   body.inputs.fixtures = units.map((unitId) => ({ ...pack.manifest.inputs.fixtures[0]!, unitId }));
   const sealed = { ...pack, manifest: sealManifest(body) };
   const documents = new Map([
-    ['kb/index.md', Buffer.from('[Background](background.md)\n[Planning](planning.md)')],
+    ['kb/index-background.md', Buffer.from('[Background](background.md)')],
+    ['kb/index-planning.md', Buffer.from('[Planning](planning.md)')],
     ['kb/background.md', Buffer.from('Ordinary architecture and conventions.')],
     ['kb/planning.md', Buffer.from('# Task C\n\nRequested behavior C.')],
   ]);
@@ -63,7 +64,6 @@ export function authoredPacket() {
       },
     },
     documents: {
-      '.haive-data/knowledge_base/index.md': 'kb/index.md',
       '.haive-data/knowledge_base/background.md': 'kb/background.md',
       '.haive-data/knowledge_base/planning.md': 'kb/planning.md',
     } as Record<string, string>,
@@ -100,6 +100,10 @@ export function authoredPacket() {
               ? '.haive-data/knowledge_base/planning.md'
               : '.haive-data/knowledge_base/background.md',
           ],
+          documents: {
+            '.haive-data/knowledge_base/index.md':
+              unitId === 'plan-expand-c' ? 'kb/index-planning.md' : 'kb/index-background.md',
+          } as Record<string, string>,
           spec: { stage: 'absent' },
           summary: '',
           feedback: '',

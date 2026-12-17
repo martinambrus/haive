@@ -1396,3 +1396,66 @@ describe('S4b first capture and strict v2 replay', () => {
     ).rejects.toThrow(refusal);
   });
 });
+
+describe('S4b typed workspace binding', () => {
+  async function bound(anchorPath: string, shared?: Awaited<ReturnType<typeof example>>) {
+    const { args } = shared ?? (await example());
+    args.readSet.detect = { ...args.readSet.detect, worktreePath: WORKSPACE_SENTINEL };
+    const seeds = {
+      packId: args.packId,
+      provenance: args.provenance,
+      readSet: args.readSet,
+      sourceHashes,
+      treeBefore: tree,
+      environment,
+      hostPathBindings: ['/detect/worktreePath'],
+      identity: {
+        unitId: args.unitId,
+        stepId: args.stepId,
+        shape: args.shape,
+        agentId: args.agentId,
+        seat: args.seat,
+      },
+    };
+    const ctx = { ...prepareCtx(), repositoryAnchor: anchorPath };
+    return { ...(await captureBenchmarkUnit(seeds, ctx)), seeds };
+  }
+  it('prepares identical bytes from two scratch roots and stores only the sentinel', async () => {
+    const shared = await example();
+    const first = await bound('/proc/self/fd/11', shared);
+    const second = await bound('/proc/self/fd/12', shared);
+    const replayCtx = { ...prepareCtx(), repositoryAnchor: '/proc/self/fd/13' };
+    const replay = await prepareBenchmarkUnit(first.ref, replayCtx);
+    expect(replay.sourcePrompt).toBe(first.prepared.sourcePrompt);
+    expect(replay.dispatchPlan.effectivePrompt).toBe(first.prepared.dispatchPlan.effectivePrompt);
+    expect(deliveryHash(replay.dispatchPlan)).toBe(deliveryHash(first.prepared.dispatchPlan));
+    const again = await prepareBenchmarkUnit(first.ref, {
+      ...prepareCtx(),
+      repositoryAnchor: '/proc/self/fd/15',
+    });
+    expect(again.fingerprint).toBe(replay.fingerprint);
+    expect(second.prepared.fingerprint).toBe(first.prepared.fingerprint);
+    expect(second.prepared.sourcePrompt).toBe(first.prepared.sourcePrompt);
+    expect(second.ref.fixture).toEqual(first.ref.fixture);
+    for (const [hash, bytes] of first.ref.objects) {
+      expect(second.ref.objects.get(hash)?.equals(bytes)).toBe(true);
+      expect(bytes.includes('/proc/self/fd')).toBe(false);
+    }
+    const stored = readPreparation(first.ref);
+    expect(stored.readSet).toEqual(JSON.parse(canonicalJson(first.seeds.readSet)));
+    expect(getObject(first.ref.objects, first.ref.fixture.detect)).toMatchObject({
+      worktreePath: WORKSPACE_SENTINEL,
+    });
+  });
+  it('hands the step the bound anchor, never the sentinel', async () => {
+    const seen: unknown[] = [];
+    const real = triageStep.llm!.buildPrompt.bind(triageStep.llm);
+    vi.spyOn(triageStep.llm!, 'buildPrompt').mockImplementation((input) => {
+      seen.push((input.detected as { worktreePath?: string }).worktreePath);
+      return real(input);
+    });
+    await bound('/proc/self/fd/14');
+    expect(seen.at(-1)).toBe('/proc/self/fd/14');
+    expect(seen).not.toContain(WORKSPACE_SENTINEL);
+  });
+});

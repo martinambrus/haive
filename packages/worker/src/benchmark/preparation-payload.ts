@@ -99,6 +99,39 @@ export function validateHostPathBindings(preparation: CapturedPreparationV2) {
   if (pointers.size !== expected.size || [...pointers].some((p) => !expected.has(p)))
     throw new Error('Missing/unapproved host path binding');
 }
+/** Bind every declared pointer to the held scratch anchor in a copy; the stored read set stays portable. */
+export function bindWorkspace(
+  preparation: CapturedPreparationV2,
+  anchor: string,
+): CapturedPreparationV2['readSet'] {
+  if (!anchor.startsWith('/')) throw new Error('Workspace anchor must be absolute');
+  if (anchor === WORKSPACE_SENTINEL) throw new Error('Workspace anchor equals the sentinel');
+  const bound = structuredClone(preparation.readSet);
+  for (const pointer of preparation.hostPathBindings) {
+    if (!pointer.startsWith('/')) throw new Error('Malformed host path binding');
+    const keys = pointer
+      .slice(1)
+      .split('/')
+      .map((k) => {
+        if (/~(?![01])|~$/.test(k)) throw new Error('Malformed host path binding');
+        return k.replaceAll('~1', '/').replaceAll('~0', '~');
+      });
+    const last = keys.pop()!;
+    let parent: unknown = bound;
+    for (const key of keys) {
+      if (!parent || typeof parent !== 'object' || !Object.hasOwn(parent, key))
+        throw new Error('Unresolvable host path binding');
+      parent = (parent as Record<string, unknown>)[key];
+    }
+    if (!parent || typeof parent !== 'object' || !Object.hasOwn(parent, last))
+      throw new Error('Unresolvable host path binding');
+    const holder = parent as Record<string, unknown>;
+    if (holder[last] !== WORKSPACE_SENTINEL)
+      throw new Error('Host path binding is not the sentinel');
+    holder[last] = anchor;
+  }
+  return bound;
+}
 export function decodePreparation(
   value: unknown,
   limits: CaptureLimits = {},

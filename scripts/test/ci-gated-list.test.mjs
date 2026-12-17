@@ -90,6 +90,8 @@ const exemptions = {
     'smokes runs the agent pool Redis check.',
   'packages/worker/test/module-source-pin.test.ts':
     'smokes runs it inside the built worker image with its Docker opt-in set.',
+  'packages/worker/test/benchmark-runtime-evidence-docker.test.ts':
+    'manual opt-in: needs a locally present image ID; CI has no preloaded benchmark image, the same checks run with an injected inspector in benchmark-runtime-evidence.test.ts.',
 };
 
 const gated = readGated();
@@ -379,6 +381,7 @@ describe('the environment-gated list in ci.yml', () => {
           'packages/worker/test/module-source-pin.test.ts',
           'packages/worker/test/owned-invocation-docker.test.ts',
           'packages/worker/test/exec-core-boundary-mounts.test.ts',
+          'packages/worker/test/benchmark-runtime-evidence-docker.test.ts',
         ].includes(file),
     )) {
       const [, pkg, ...rel] = file.split('/');

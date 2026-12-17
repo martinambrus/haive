@@ -1,5 +1,3 @@
-import { eq } from 'drizzle-orm';
-import { schema } from '@haive/database';
 import { CONFIG_KEYS, configService } from '@haive/shared';
 import {
   IMPACT_DEFAULT_VIEW_DEPTH,
@@ -8,6 +6,7 @@ import {
 } from '@haive/shared/plan';
 import type { StepContext } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
+import { readPlanImpactTask, readPlanNodeLinks } from './_task-reads.js';
 
 /**
  * "What else stands on the thing you are about to change?"
@@ -105,11 +104,7 @@ export async function loadPlanImpactContext(ctx: StepContext): Promise<PlanImpac
     if ((await configService.getBoolean(CONFIG_KEYS.PLAN_CANVAS_ENABLED, true)) === false) {
       return null;
     }
-    const [task] = await ctx.db
-      .select({ repositoryId: schema.tasks.repositoryId })
-      .from(schema.tasks)
-      .where(eq(schema.tasks.id, ctx.taskId))
-      .limit(1);
+    const [task] = await readPlanImpactTask(ctx.db, ctx.taskId);
     if (!task?.repositoryId) return null;
 
     const fromSpec = await loadFromSpecOutput(ctx);
@@ -214,11 +209,7 @@ async function loadFromSpecOutput(ctx: StepContext): Promise<Picked | null> {
  * states that it is working from the recorded links.
  */
 async function loadFromTaskLinks(ctx: StepContext): Promise<Picked | null> {
-  const rows = await ctx.db
-    .select({ nodeId: schema.planNodeTasks.nodeId, title: schema.planNodes.title })
-    .from(schema.planNodeTasks)
-    .innerJoin(schema.planNodes, eq(schema.planNodes.id, schema.planNodeTasks.nodeId))
-    .where(eq(schema.planNodeTasks.taskId, ctx.taskId));
+  const rows = await readPlanNodeLinks(ctx.db, ctx.taskId);
   if (rows.length === 0) return null;
   return {
     entries: rows.map((r) => ({ id: r.nodeId, title: r.title, depth: 0, via: null })),

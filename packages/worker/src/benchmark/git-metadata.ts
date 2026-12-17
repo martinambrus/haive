@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import {
   ensureDirNoFollow,
@@ -29,16 +30,29 @@ export async function createRestorationGitMetadata() {
   if (await lstatNoFollow(parent, rel, { strict: true }))
     throw new Error('Git metadata destination exists');
   await ensureDirNoFollow(parent, rel, { mode: 0o700, owner });
-  const handle = await openDirNoFollow(parent, rel);
-  const identity = await fileIdentity(handle);
+  let handle: FileHandle | undefined;
+  let identity: Awaited<ReturnType<typeof fileIdentity>> | undefined;
+  try {
+    handle = await openDirNoFollow(parent, rel);
+    identity = await fileIdentity(handle);
+  } catch (error) {
+    await handle?.close().catch(() => undefined);
+    await removeNoFollow(parent, rel, {
+      recursive: true,
+      ...(identity ? { expectedDirectory: identity } : {}),
+    }).catch(() => undefined);
+    throw error;
+  }
+  const held = handle;
+  const storeIdentity = identity;
   return {
-    handle,
-    anchor: `/proc/self/fd/${handle.fd}`,
+    handle: held,
+    anchor: `/proc/self/fd/${held.fd}`,
     async close() {
       try {
-        await handle.close();
+        await held.close();
       } finally {
-        await removeNoFollow(parent, rel, { recursive: true, expectedDirectory: identity });
+        await removeNoFollow(parent, rel, { recursive: true, expectedDirectory: storeIdentity });
       }
     },
   };

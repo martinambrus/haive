@@ -5,7 +5,6 @@ import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { fencedAgentBlock } from '../_untrusted-repo.js';
 import { hasDdevConfig, loadDeclaredVerifyCommands, resolveDdevWorkspace } from './_task-meta.js';
 import { readImplementationTask, readImplementationRepository } from './_task-reads.js';
-export { readImplementationTask, readImplementationRepository } from './_task-reads.js';
 
 export interface ImplChecks {
   included: boolean;

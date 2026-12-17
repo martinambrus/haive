@@ -120,8 +120,8 @@ const DIFF_SUBCOMMANDS: ReadonlySet<string> = new Set([
  *
  * A flag already present is left alone, so a caller that names its own `--upload-pack` keeps it.
  * Every verb refuses the file transport (a local path, a `file://` URL, a bundle file), because
- * git starts a transport under commands that are not transport verbs. The host-folder refresh
- * opts in through the second argument.
+ * git starts a transport under commands that are not transport verbs. Two callers opt in through
+ * the second argument: the host-folder refresh and the fixed held-bundle fetch.
  */
 export function hardenGitArgs(
   args: readonly string[],

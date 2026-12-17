@@ -10,6 +10,7 @@ import { listFilesMatching, loadPreviousStepOutput } from './_helpers.js';
 import { loadRepoScopeExcludeGlobs } from './_scope.js';
 import {
   collectCodeFiles as collectCodeFilePaths,
+  KB_COLLECT_DEPTH,
   ownPathList,
   type CodeCollectOptions,
 } from './_rag-collect.js';
@@ -21,15 +22,7 @@ import {
   type RagMode,
   type RagToolingPrefs,
 } from './_rag-connection.js';
-import {
-  extractMarkdownSections,
-  extractCodeSections,
-  chunkSection,
-  capChunks,
-  fileBudget,
-  contextHeader,
-  type RagChunk,
-} from './_rag-chunkers.js';
+import { chunkFileText, fileBudget, type RagChunk } from './_rag-chunkers.js';
 import { probeOllama, warmOllamaModel, vectorLiteral } from './_rag-embed.js';
 import { detectEmbedDevice, embedDeviceWarning, type EmbedDevice } from '../_embed-device.js';
 import { acquireRepoRagSyncLock } from '../_rag-sync-lock.js';
@@ -121,7 +114,7 @@ async function collectKbFiles(repo: string): Promise<RagSourceFile[]> {
       if (!rel.endsWith('.md')) return false;
       return SOURCE_PREFIXES.some((p) => rel.startsWith(p));
     },
-    5,
+    KB_COLLECT_DEPTH,
   );
 
   for (const rel of candidates) {
@@ -839,24 +832,19 @@ export const ragPopulateStep: StepDefinition<RagPopulateDetect, RagPopulateApply
             continue;
           }
 
-          const budget = fileBudget(file.relPath, 'kb', ownPaths);
-          const kbBytes = Buffer.byteLength(text, 'utf8');
-          if (kbBytes > budget.maxBytes) {
+          const capped = chunkFileText(file.relPath, text, 'kb', ownPaths);
+          if (capped === null) {
             ctx.logger.warn(
-              { file: file.relPath, bytes: kbBytes, max: budget.maxBytes },
+              {
+                file: file.relPath,
+                bytes: Buffer.byteLength(text, 'utf8'),
+                max: fileBudget(file.relPath, 'kb', ownPaths).maxBytes,
+              },
               'KB file exceeds the RAG size limit; skipped',
             );
             continue;
           }
-
-          const sections = extractMarkdownSections(text, file.relPath);
-          const built: RagChunk[] = [];
-          for (const section of sections) {
-            built.push(
-              ...chunkSection(section, { header: contextHeader(file.relPath, section.breadcrumb) }),
-            );
-          }
-          const { chunks, dropped } = capChunks(built, budget.maxChunks);
+          const { chunks, dropped } = capped;
           if (dropped > 0) {
             ctx.logger.warn(
               { file: file.relPath, kept: chunks.length, dropped },
@@ -905,24 +893,19 @@ export const ragPopulateStep: StepDefinition<RagPopulateDetect, RagPopulateApply
             continue;
           }
 
-          const budget = fileBudget(file.relPath, 'code', ownPaths);
-          const codeBytes = Buffer.byteLength(text, 'utf8');
-          if (codeBytes > budget.maxBytes) {
+          const capped = chunkFileText(file.relPath, text, 'code', ownPaths);
+          if (capped === null) {
             ctx.logger.warn(
-              { file: file.relPath, bytes: codeBytes, max: budget.maxBytes },
+              {
+                file: file.relPath,
+                bytes: Buffer.byteLength(text, 'utf8'),
+                max: fileBudget(file.relPath, 'code', ownPaths).maxBytes,
+              },
               'code file exceeds the RAG size limit; skipped',
             );
             continue;
           }
-
-          const sections = extractCodeSections(text, file.relPath);
-          const built: RagChunk[] = [];
-          for (const section of sections) {
-            built.push(
-              ...chunkSection(section, { header: contextHeader(file.relPath, section.breadcrumb) }),
-            );
-          }
-          const { chunks, dropped } = capChunks(built, budget.maxChunks);
+          const { chunks, dropped } = capped;
           if (dropped > 0) {
             ctx.logger.warn(
               { file: file.relPath, kept: chunks.length, dropped },

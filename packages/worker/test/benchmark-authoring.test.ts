@@ -44,7 +44,9 @@ describe('portable authored-input loader', () => {
     'refuses derived/unsafe author field %s',
     (field) => {
       const p = authoredPacket();
-      expect(() => decodeAuthoring({ ...p.authoring, [field]: 'injected' }, p)).toThrow();
+      expect(() => decodeAuthoring({ ...p.authoring, [field]: 'injected' }, p)).toThrow(
+        /unrecognized|Unrecognized/,
+      );
     },
   );
   it.each([
@@ -58,7 +60,9 @@ describe('portable authored-input loader', () => {
     const p = authoredPacket();
     p.authoring.documents[path] = 'kb/background.md';
     p.authoring.units['implement-a']!.overlay.push(path);
-    expect(() => decodeAuthoring(p.authoring, p)).toThrow();
+    expect(() => decodeAuthoring(p.authoring, p)).toThrow(
+      /invalid_key|Unsupported authored document path/,
+    );
   });
   it.each([
     'Claude/Opus wrote this.',
@@ -122,7 +126,7 @@ describe('portable authored-input loader', () => {
   });
   it('bounds external document bytes before UTF-8 decoding', () => {
     const p = authoredPacket();
-    p.documents.set('kb/index.md', Buffer.alloc(20, 0xff));
+    p.documents.set('kb/index-background.md', Buffer.alloc(20, 0xff));
     expect(() =>
       decodeAuthoring(p.authoring, p, {
         authoringBytes: Buffer.byteLength(canonicalJson(p.authoring)) + 4,
@@ -134,37 +138,58 @@ describe('portable authored-input loader', () => {
     p.documents.set('kb/planning.md', Buffer.from('# Task C\n\nUnrelated background.'));
     expect(() => decodeAuthoring(p.authoring, p)).toThrow('reachable');
     p.documents.set('kb/planning.md', Buffer.from('# Task C\n\nRequested behavior C.'));
-    p.documents.set('kb/index.md', Buffer.from('No link to the planning document.'));
+    p.documents.set('kb/index-planning.md', Buffer.from('No link to the planning document.'));
     expect(() => decodeAuthoring(p.authoring, p)).toThrow('index');
   });
   it('refuses wrong task mapping, family, repository, missing/extra units and invalid seed plans', () => {
-    const mutations = [
-      (p: ReturnType<typeof authoredPacket>) => {
-        p.authoring.tasks.c.input = 0;
-      },
-      (p: ReturnType<typeof authoredPacket>) => {
-        p.authoring.repository.initial.commit = 'f'.repeat(40);
-      },
-      (p: ReturnType<typeof authoredPacket>) => {
-        p.authoring.plan[1]!.parentLogicalId = 'target';
-      },
-      (p: ReturnType<typeof authoredPacket>) => {
-        p.authoring.plan[0]!.target = true;
-      },
-      (p: ReturnType<typeof authoredPacket>) => {
-        delete p.authoring.units['triage-a'];
-      },
-      (p: ReturnType<typeof authoredPacket>) => {
-        p.authoring.units['other'] = p.authoring.units['triage-b']!;
-      },
-      (p: ReturnType<typeof authoredPacket>) => {
-        p.authoring.units['implement-a']!.task = 'c';
-      },
+    const mutations: [(p: ReturnType<typeof authoredPacket>) => void, RegExp][] = [
+      [
+        (p: ReturnType<typeof authoredPacket>) => {
+          p.authoring.tasks.c.input = 0;
+        },
+        /Wrong task mapping/,
+      ],
+      [
+        (p: ReturnType<typeof authoredPacket>) => {
+          p.authoring.repository.initial.commit = 'f'.repeat(40);
+        },
+        /Wrong initial repository pin/,
+      ],
+      [
+        (p: ReturnType<typeof authoredPacket>) => {
+          p.authoring.plan[1]!.parentLogicalId = 'target';
+        },
+        /Invalid seed plan parent/,
+      ],
+      [
+        (p: ReturnType<typeof authoredPacket>) => {
+          p.authoring.plan[0]!.target = true;
+        },
+        /Invalid seed plan\/target/,
+      ],
+      [
+        (p: ReturnType<typeof authoredPacket>) => {
+          delete p.authoring.units['triage-a'];
+        },
+        /invalid_type/,
+      ],
+      [
+        (p: ReturnType<typeof authoredPacket>) => {
+          p.authoring.units['other'] = p.authoring.units['triage-b']!;
+        },
+        /unrecognized_keys/,
+      ],
+      [
+        (p: ReturnType<typeof authoredPacket>) => {
+          p.authoring.units['implement-a']!.task = 'c';
+        },
+        /Wrong task-to-unit mapping/,
+      ],
     ];
-    for (const mutate of mutations) {
+    for (const [mutate, reason] of mutations) {
       const p = authoredPacket();
       mutate(p);
-      expect(() => decodeAuthoring(p.authoring, p)).toThrow();
+      expect(() => decodeAuthoring(p.authoring, p)).toThrow(reason);
     }
     const p = authoredPacket();
     expect(() => decodeAuthoring({ ...p.authoring, family: 'wrong' }, p)).toThrow('family');
@@ -207,5 +232,94 @@ describe('portable authored-input loader', () => {
     let cursor = deep;
     for (let n = 0; n < 20; n++) cursor = cursor.next = {} as Record<string, unknown>;
     expect(() => decodeAuthoring(deep, p)).toThrow(/depth/i);
+  });
+  describe('per-unit knowledge-base documents', () => {
+    const INDEX = '.haive-data/knowledge_base/index.md';
+    function perUnit() {
+      const p = authoredPacket();
+      p.documents.set('kb/index-background.md', Buffer.from('[Background](background.md)'));
+      p.documents.set('kb/index-planning.md', Buffer.from('[Planning](planning.md)'));
+      delete p.authoring.documents[INDEX];
+      for (const [id, u] of Object.entries(p.authoring.units) as [
+        string,
+        { documents?: Record<string, string> },
+      ][])
+        u.documents = {
+          [INDEX]: id === 'plan-expand-c' ? 'kb/index-planning.md' : 'kb/index-background.md',
+        };
+      return p;
+    }
+    it('gives each unit its own index body linking only its own documents', () => {
+      const p = perUnit();
+      const loaded = decodeAuthoring(p.authoring, p);
+      const index = (id: 'triage-a' | 'plan-expand-c') =>
+        loaded.units[id].overlay.find((f) => f.path === INDEX)!.content;
+      expect(index('triage-a')).toContain('](background.md)');
+      expect(index('triage-a')).not.toContain('planning.md');
+      expect(index('plan-expand-c')).toContain('](planning.md)');
+      expect(index('plan-expand-c')).not.toContain('background.md');
+      expect(Object.keys(loaded.documents).sort()).toEqual([
+        'kb/background.md',
+        'kb/index-background.md',
+        'kb/index-planning.md',
+        'kb/planning.md',
+      ]);
+    });
+    it('refuses an index that links a document the unit is not supplied', () => {
+      const p = perUnit();
+      p.documents.set(
+        'kb/index-both.md',
+        Buffer.from('[Background](background.md)\n[Planning](planning.md)'),
+      );
+      (p.authoring.units['triage-a'] as { documents: Record<string, string> }).documents[INDEX] =
+        'kb/index-both.md';
+      expect(() => decodeAuthoring(p.authoring, p)).toThrow(/links a document the unit is not/);
+    });
+    it('still refuses an index that omits a supplied document', () => {
+      const p = perUnit();
+      p.documents.set('kb/index-background.md', Buffer.from('Nothing linked.'));
+      expect(() => decodeAuthoring(p.authoring, p)).toThrow(/must link every supplied/);
+    });
+    it('refuses a global mapping that no unit resolves to', () => {
+      const p = perUnit();
+      p.authoring.documents['.haive-data/knowledge_base/extra.md'] = 'kb/background.md';
+      expect(() => decodeAuthoring(p.authoring, p)).toThrow(/unused/);
+      const q = perUnit();
+      q.authoring.documents[INDEX] = 'kb/index-background.md';
+      expect(() => decodeAuthoring(q.authoring, q)).toThrow(/unused/);
+    });
+    it('refuses a unit document outside its overlay or without a source', () => {
+      const p = perUnit();
+      (p.authoring.units['triage-a'] as { documents: Record<string, string> }).documents[
+        '.haive-data/knowledge_base/planning.md'
+      ] = 'kb/planning.md';
+      expect(() => decodeAuthoring(p.authoring, p)).toThrow(/outside its overlay/);
+      const q = perUnit();
+      delete (q.authoring.units['triage-a'] as { documents?: unknown }).documents;
+      expect(() => decodeAuthoring(q.authoring, q)).toThrow(/Missing authored document/);
+    });
+    it('counts a source named globally and per unit once against the byte budget', () => {
+      const p = perUnit();
+      (p.authoring.units['triage-b'] as { documents: Record<string, string> }).documents[
+        '.haive-data/knowledge_base/background.md'
+      ] = 'kb/background.md';
+      const sources = new Set([
+        ...Object.values(p.authoring.documents),
+        'kb/index-background.md',
+        'kb/index-planning.md',
+      ]);
+      const exact =
+        Buffer.byteLength(canonicalJson(p.authoring)) +
+        [...sources].reduce((n, s) => n + p.documents.get(s)!.length, 0);
+      expect(() => decodeAuthoring(p.authoring, p, { authoringBytes: exact })).not.toThrow();
+      expect(() => decodeAuthoring(p.authoring, p, { authoringBytes: exact - 1 })).toThrow(
+        /byte limit/,
+      );
+    });
+    it('refuses a pack whose manifest names a key object that is absent', () => {
+      const p = authoredPacket();
+      p.pack.manifest.key.rubric = { sha256: 'e'.repeat(64), bytes: 1 };
+      expect(() => decodeAuthoring(p.authoring, p)).toThrow('Missing protected key object');
+    });
   });
 });

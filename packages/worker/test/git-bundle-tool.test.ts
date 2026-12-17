@@ -9,7 +9,7 @@ vi.mock('../src/repo/tool-spawn.js', () => ({
 }));
 import { fetchGitBundle, runGitTool } from '../src/repo/git-tool.js';
 const metadata = { fd: 99 } as FileHandle;
-const bundle = { fd: 100 } as FileHandle;
+const bundle = { fd: 100, stat: async () => ({ isFile: () => true }) } as unknown as FileHandle;
 describe('fixed offline bundle transport', () => {
   beforeEach(() => tool.mockClear());
   it.each(['refs/tags/initial', 'refs/tags/review'] as const)(
@@ -39,11 +39,23 @@ describe('fixed offline bundle transport', () => {
   );
   it.each(['origin', 'https://example.invalid/repo', 'refs/tags/initial:other', 'refs/tags/other'])(
     'rejects a caller-controlled remote/ref before starting a tool: %s',
-    (ref) => {
-      expect(() => fetchGitBundle(metadata, bundle, ref as never, {})).toThrow('bundle ref');
+    async (ref) => {
+      await expect(fetchGitBundle(metadata, bundle, ref as never, {})).rejects.toThrow(
+        'bundle ref',
+      );
       expect(tool).not.toHaveBeenCalled();
     },
   );
+  it('refuses a handle that is not a regular file before starting a tool', async () => {
+    const directory = {
+      fd: 101,
+      stat: async () => ({ isFile: () => false }),
+    } as unknown as FileHandle;
+    await expect(fetchGitBundle(metadata, directory, 'refs/tags/initial', {})).rejects.toThrow(
+      'not a regular file',
+    );
+    expect(tool).not.toHaveBeenCalled();
+  });
   it('keeps file transport disabled for ordinary held Git readers', async () => {
     await runGitTool(metadata, ['cat-file', 'blob', 'a'.repeat(40)], {});
     expect((tool.mock.calls[0]! as unknown as [string, string[]])[1]).toContain(

@@ -311,7 +311,9 @@ preparation/toolchain/environment image IDs must match a controller-supplied ins
 that a syntactically valid hash came from Docker.
 
 `assemble-pack.ts` replaces a complete fixture set by matching unit ID, pins each existing
-slot's step, shape, agent and seat in both replace and append, preserves ordering,
+slot's step, shape, agent and seat in both replace and append (a plan or peer slot whose identity is
+not valid for its step is an uncaptured placeholder and takes the derived identity, reported as
+`initializedSlots`; a valid slot must equal it), preserves ordering,
 base `inputs.files` and key refs/bytes/hash, and prunes superseded unreferenced objects.
 It selects each unit's bundle with `selectContestantBundle` and requires the trusted
 `verifySelectedTree` controller callback to inspect that bundle's commit/tree/files. The
@@ -552,9 +554,12 @@ schema only when destructive data removal was separately requested.
 
 ## S4b T2: authored preflight and selected-ref restoration
 
-This is the first T2 tranche, not an executable capture command. `pnpm bench capture` and
-`--check` remain unimplemented. No production caller enables these helpers, publishes a
-transport, changes a real pack, opens a service or executes a model.
+`pnpm bench capture` is the offline capture command: it reads a pack directory and an authored
+upstream, restores the seven units, derives and captures each one through `captureBenchmarkUnit`,
+replays each from a second scratch directory and publishes the captured pack; `--check`
+regenerates it and compares. No production caller enables it, and it opens no network, database,
+Redis or model executor. It was built in two tranches; the first delivered the authored loader,
+the seed reader, selected-ref restoration and the Git transport, described first below.
 
 `benchmark/authored-inputs.ts` defines strict `s4b-authoring-v1`. The portable JSON contains
 `packId`, administrative `family`, `repository.initial` and `.review` commit/gitTree pairs,
@@ -592,16 +597,29 @@ the same-family author must still audit content for answer hints and private lea
 `benchmark/seed-reader.ts` derives independent task/step identities and the managed-repository
 mount from production `invocationRepoSubpath` / `invocationUsesWorktreeGitBoundary`. Triage and
 root plan expansion use the root; implementation and peer use linked-worktree decisions. The
-plan task has type `plan_build`; other tasks use `workflow`. This first reader supports the
-explicit legacy/null-pin, round-zero, checks-off cohort. It compiles four exact projections
-from production helpers: triage task, implementation task repository, repository implementation
-checks, and `loadRoleTaskPin`. Production detect/check code shares `_task-reads.ts`; SQL and
-positional responses are not duplicated in the harness. Named seed fields are mapped by actual
-Drizzle column names. A new expression, missing column, query/parameter/method mismatch, write,
-transaction or unsupported branch refuses. A caught refusal permanently poisons the reader.
-A fresh reader records each phase; optional expected-read names detect missing/extra branches,
-and only used reads enter its exact replay log. Implementation/spec, plan and peer detect/read
-coverage still requires the next tranche; unsupported queries never return empty success rows.
+plan task has type `plan_build`; other tasks use `workflow`. The reader supports the explicit legacy/null-pin, round-zero, checks-off cohort. It starts with
+four registered reads (triage task, implementation task repository, repository implementation
+checks, `loadRoleTaskPin`); a derivation adds more with `register(name, {table, rows, consumed?},
+query)`. The answer rows (none, one or several) are compiled by running the production helper that
+issues the query, so SQL, parameters and column order come from production and never from the
+harness. Dates travel as ISO strings (zone-less timestamp columns drop the trailing Z);
+`consumed` names the columns production reads and every other column is null-filled; an
+expression projection accepts only empty rows; a duplicate name or query refuses. A new
+expression, missing column, query/parameter/method mismatch, write, transaction or unsupported
+branch refuses, even when production catches the error, and poisons the reader for good.
+`registeredReads(names)` returns the compiled reads sorted by signature for the frozen
+preparation log, and `assertComplete(names)` requires the reads actually issued to equal the
+names, so a registered read production stopped issuing and a swallowed unknown query both fail the
+derivation. A helper that issues two queries cannot be compiled by one registration (the
+review-dimension resolver is seeded with the explicit full list, which resolves to the same
+selection as a null policy). Production detect code shares its selects with the harness through
+named helpers (`workflow/_task-reads.ts`, `plan/_plan-reads.ts`, and exported readers in
+`08c-code-review`, `_impl-changes`, `_fix-test-store` and `_verification-stamps`); every extraction
+is mechanical and its SQL is pinned byte for byte by literals recorded from the unchanged code.
+
+`benchmark/frozen-config.ts` (`withFrozenConfig`) overrides `configService.get/getFresh` for one
+detect call with the production defaults that step reads; a key outside the map refuses after the
+call even when production swallowed the error. It is not re-entrant.
 
 `benchmark/sql-projection.ts` replaces the inherited comma split in frozen replay and portable
 binding validation. It handles nested expressions, quoted commas and dollar strings, refuses
@@ -640,11 +658,98 @@ descriptor until `close()`. The sibling invocation lock is released by inode ide
 destinations are refused; failures can leave only owned scratch for the caller to remove.
 Neither restoration nor its lock is the still-pending atomic publication mechanism.
 
-Remaining T2 work: complete production detect/config and seed projections; bind approved host
-workspace fields; export production lexical chunks; inspect both runtime image roles and verify
-probe evidence; attest the running producer/Node/platform; route all units through
-`captureBenchmarkUnit` and baseline self-replay; narrow the low-level writer; add CLI/private
-parents, owned atomic staging, idempotency and stale-producer `--check`. Keep real authored pack
-content, store/experiment writes, retrieval serving and model execution outside this tranche.
-Rollback removes these unused harness helpers and their tests, then restores the three
-production query call sites if desired; no migration, persisted state or pack change needs undo.
+### Derivations (`benchmark/derive/`)
+
+One derivation per step kind, mapped from the seven unit ids by `registry.ts`. Each runs the real
+production `detect` over the seed reader and returns the frozen detect, form, upstream, plan
+skeleton, host path bindings and the names of the reads preparation will issue.
+
+- `triage`: `00-triage`.
+- `implement`: `07-phase-2-implement` with the spec-stage, gate-feedback, task-meta, env-template
+  and plan-impact reads. A spec section over eight body lines refuses through the real
+  `condenseDocument`.
+- `plan`: `01-plan-build`. The authored plan is seeded as every row `loadPlanSkeletons` returns;
+  the target's version binds the expansion offer; `kbFiles` are sorted; the repository is named
+  `benchmark-repository` because the authored seed carries no name.
+- `peer`: `08c-code-review` over the real restored review checkout. The overlay is appended to
+  `.git/info/exclude` through fs-safe so production git never lists it as a changed file;
+  `baseBranch` is the initial commit sha; `dependencyPolicy.workspaceRoots` drops the host
+  workspace entry because only apply-time finding classification reads it, never a prompt builder.
+  Preparation reads (verification stamp, open captures, fix-test starts, tamper history) register
+  on the preparation reader.
+
+Fixed baseline decisions: the provider is the constant `claude-code` (ids from
+`deterministicCaptureId`, no model, no CLI version, empty rules body, subscription auth); rules,
+config, approvals, skills and personas are the empty or off values the baseline dispatch uses; the
+tool policy is browser, ddev and LSP off with no integrations; config reads come from
+`withFrozenConfig`.
+
+### Typed workspace binding
+
+Stored objects stay portable: the one host path (peer `detect.worktreePath`) is the sentinel
+`/__haive_benchmark_workspace__`, declared in `hostPathBindings`. `bindWorkspace` returns a copy
+with each declared pointer replaced by the held anchor and refuses a non-sentinel leaf, an
+unresolvable pointer, a relative or empty anchor and an anchor equal to the sentinel;
+`prepareBenchmarkCore` uses the bound copy. A derivation refuses when the anchor appears anywhere
+outside its binding.
+
+### Corpus, runtime evidence, producer
+
+`corpus-export.ts` exports per-unit lexical snapshots with the production chunkers
+(`chunkFileText`, `isCodePathEligible`, `KB_COLLECT_DEPTH` and `CODE_COLLECT_DEPTH`, exported from
+the onboarding RAG modules by behavior-neutral extractions) and builds one catalog that is stored
+before any unit is captured. Every read set's `retrieval.corpus` is the pack's `inputs.retrieval`
+ref and its `settings.snapshotId` is the unit id. The catalog text search configuration is the
+pinned `haive_english_unaccent_v1` (`CAPTURE_TEXT_CONFIG`); a test guards it against the
+production SQL constant, and S3 must instantiate that configuration to query the corpus.
+`runtime-evidence.ts` checks both image ids against a fresh local `docker image inspect` (never a
+pull or build), builds the capture runtime object and attests the running producer: Linux, x64 or
+arm64, the running Node version and a clean commit stamp equal to `--producer-build`.
+
+### Capture controller and publication
+
+`capture-controller.ts` (`runCapture`) attests the producer and verifies both images before any
+restoration, restores the seven units, exports the catalog, derives each unit and captures it only
+through `captureBenchmarkUnit` (a scan test pins that `capturePreparedDispatch` is reachable only
+from `prepare-unit.ts` and `captureBenchmarkUnit` only from `prepare-unit.ts` and the
+controller). It then restores every unit again into a second scratch directory and replays it: a
+drifting final prompt refuses. The pack is assembled with the replace-by-slot helpers
+(`capture-assembly.ts`), validated and required to be capture-ready. Every restoration is
+discarded on success and failure. The source files whose hashes the capture records are the
+reviewed list in `capture-inventory.ts` (repository-relative, read from the tool's own checkout,
+so a `dist`-only install fails loudly); a changed source makes replay refuse and `--check` stale.
+`publish-pack.ts` stages the pack under an invocation lock, verifies the staged copy and renames
+it with no-replace: an identical existing output is `unchanged`, a different one refuses, an
+interrupted run leaves no half pack, and a stale lock is recovered only after its owner is dead.
+
+### Command
+
+`pnpm bench capture --pack <dir> --upstream <authoring.json> --producer-build <commit:sha>
+--runtime-evidence <file> (--out <new dir> | --check) [--private]`. Every flag appears once.
+Relative paths resolve against the invoking directory. Exit 0 is ok (`published`, `unchanged`,
+`fresh`), 1 a refusal or `stale`, 2 a usage error. It prints one JSON line (ids, hashes and the
+verdict, never a prompt or document body) and refusals as their first message line. `--check`
+captures over the given pack and compares it with the regenerated one; it writes nothing but its
+scratch directory. `--producer-build` is `commit:` plus the full HEAD id of a clean checkout of
+the tool (a modified or untracked file stamps as `tree:...`); a build the running tool does not
+match refuses before any restoration. `--private` needs a `private-authored` pack and an
+owner-only output parent (the pack parent with `--check`); the scratch directory is created
+inside it. Public mode keeps scratch under the OS temporary directory.
+
+### Verification
+
+`benchmark-capture-e2e.test.ts` runs all seven real derivations through the real capture and
+replay on a miniature synthetic pack. The CLI, controller, derivation and routing tests use
+miniature packs only; none runs against a real pack. `benchmark-root-restoration.test.ts` is
+skipped unless the process is root (CI does not run it): in the dev worker container run
+`cd /app/packages/worker && CI=true npx vitest run test/benchmark-root-restoration.test.ts
+--maxWorkers=1` and expect 1 passed, 0 skipped. `benchmark-runtime-evidence-docker.test.ts` is a
+manual opt-in that needs a locally present image id. Importing the capture graph imports
+`queues/task-queue.js` through `prepare-unit.ts` and the production step modules (no connection is
+made at import); only the authored/restore/seed-reader entry and the worker boot modules are
+pinned import-free.
+
+Rollback: revert the tranche's commits in reverse order. Nothing migrates, persists or changes
+production behavior except the behavior-neutral extractions (the RAG chunker and collector
+functions, the named select helpers and the `fetchGitBundle` regular-file check); no pack, store
+or service needs undoing.

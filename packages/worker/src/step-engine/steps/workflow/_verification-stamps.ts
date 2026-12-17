@@ -157,6 +157,7 @@ async function readEvents(ctx: StepContext, db?: Pick<StepContext['db'], 'select
     )
     .orderBy(desc(schema.taskEvents.createdAt), desc(schema.taskEvents.id));
 }
+export { readEvents as readVerificationEvents };
 async function priorRead(
   ctx: StepContext,
   stepId: string,

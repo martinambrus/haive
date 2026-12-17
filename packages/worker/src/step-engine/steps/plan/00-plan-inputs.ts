@@ -13,6 +13,7 @@ import { ensureArchivesExpanded } from '../../../attachments/expand-archives.js'
 import { SANDBOX_WORKDIR } from '../../../sandbox/sandbox-runner.js';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { safeNote } from '../_untrusted-repo.js';
+import { readPlanInputsRow } from './_plan-reads.js';
 import { isListableName } from '../workflow/_impl-changes.js';
 import {
   classifyPlanInput,
@@ -369,13 +370,7 @@ async function loadPlanInputsRow(
   ctx: StepContext,
 ): Promise<{ id: string; output: PlanInputsApply } | null> {
   try {
-    const [row] = await ctx.db
-      .select({ id: schema.taskSteps.id, output: schema.taskSteps.output })
-      .from(schema.taskSteps)
-      .where(
-        and(eq(schema.taskSteps.taskId, ctx.taskId), eq(schema.taskSteps.stepId, '00-plan-inputs')),
-      )
-      .limit(1);
+    const [row] = await readPlanInputsRow(ctx.db, ctx.taskId);
     return row?.output ? { id: row.id, output: row.output as PlanInputsApply } : null;
   } catch (err) {
     ctx.logger.warn({ err }, 'could not read prepared plan inputs');

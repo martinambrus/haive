@@ -407,8 +407,8 @@ async function closeUnavailableCapture(
   if (closed) forget(invocationId);
 }
 
-async function closeTerminalCaptures(db: Database, taskId: string, except?: string) {
-  const unfinished = await db
+export function readUnfinishedCaptureRefs(db: Database, taskId: string) {
+  return db
     .select({ invocationId: sql<string>`${schema.taskEvents.payload}->>'invocationId'` })
     .from(schema.taskEvents)
     .where(
@@ -420,6 +420,10 @@ async function closeTerminalCaptures(db: Database, taskId: string, except?: stri
         and settled.payload->>'invocationId' = ${schema.taskEvents.payload}->>'invocationId')`,
       ),
     );
+}
+
+async function closeTerminalCaptures(db: Database, taskId: string, except?: string) {
+  const unfinished = await readUnfinishedCaptureRefs(db, taskId);
   for (const ref of unfinished) {
     if (ref.invocationId && ref.invocationId !== except)
       await closeTerminalCapture(db, taskId, ref.invocationId);
@@ -628,6 +632,17 @@ export async function finishFixTestCapture(
   }
 }
 
+export function readFixTestStarts(db: Database, taskId: string, limit: number) {
+  return db
+    .select()
+    .from(schema.taskEvents)
+    .where(
+      and(eq(schema.taskEvents.taskId, taskId), eq(schema.taskEvents.eventType, FIX_TEST_BEFORE)),
+    )
+    .orderBy(desc(schema.taskEvents.createdAt), desc(schema.taskEvents.id))
+    .limit(Math.min(FIX_TEST_RECORD_LIMIT, Math.max(1, limit)));
+}
+
 /** Bound records BEFORE gate detect persists them; events and history carry no content. */
 export async function loadFixTestRecords(
   db: Database,
@@ -636,14 +651,7 @@ export async function loadFixTestRecords(
   options: { patches?: boolean } = {},
 ): Promise<FixTestRecord[]> {
   await closeTerminalCaptures(db, taskId);
-  const starts = await db
-    .select()
-    .from(schema.taskEvents)
-    .where(
-      and(eq(schema.taskEvents.taskId, taskId), eq(schema.taskEvents.eventType, FIX_TEST_BEFORE)),
-    )
-    .orderBy(desc(schema.taskEvents.createdAt), desc(schema.taskEvents.id))
-    .limit(Math.min(FIX_TEST_RECORD_LIMIT, Math.max(1, limit)));
+  const starts = await readFixTestStarts(db, taskId, limit);
   if (!starts.length) return [];
   const ids = starts.map((e) => String(e.payload?.invocationId));
   const ends = await db

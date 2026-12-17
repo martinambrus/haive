@@ -52,6 +52,7 @@ import {
   type BenchmarkProvider,
 } from './payloads.js';
 import {
+  bindWorkspace,
   decodePreparation,
   type CapturedPreparationV2,
   type LegacyPreparation,
@@ -132,9 +133,11 @@ export function deliveryHash(plan: DispatchPlan): string {
 /** Shared first-capture/replay path: real builders, augmentation, dispatcher and adapter, no executor. */
 export async function prepareBenchmarkCore(seed: PreparationSeed, ctx: PrepareContext) {
   const preparation = decodePreparation(seed.preparation).preparation;
-  const { readSet: reads, instructionScans, sourceHashes, treeBefore } = preparation;
-  if (preparation.schemaVersion === 2 && preparation.hostPathBindings.length)
-    throw new Error('Workspace bindings require the T2 binding controller');
+  const { instructionScans, sourceHashes, treeBefore } = preparation;
+  const reads =
+    preparation.schemaVersion === 2
+      ? bindWorkspace(preparation, ctx.repositoryAnchor)
+      : preparation.readSet;
   const schema = preparation.schemaVersion === 2 ? environmentSchema : legacyEnvironmentSchema;
   const environment = schema.parse(boundedPayload(seed.environment));
   const identity = seed.identity;

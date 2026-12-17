@@ -4921,11 +4921,19 @@
   },
   {
     "file": "packages/worker/src/benchmark/capabilities.ts",
-    "symbol": "assertBenchmarkUnit",
+    "symbol": "identityError",
     "context": "EqualsEqualsEqualsToken",
     "value": "@roles",
     "count": 1,
     "reason": "Physical benchmark review unit selects its required peer seat; no task output or history read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/capabilities.ts",
+    "symbol": "isUncapturedSlot",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "@roles",
+    "count": 1,
+    "reason": "Physical benchmark manifest slot of the peer-review step is a first-capture placeholder when its identity is not yet valid; no task output or history read."
   },
   {
     "file": "packages/worker/src/benchmark/prepare-unit.ts",
@@ -4958,5 +4966,141 @@
     "value": "@roles",
     "count": 1,
     "reason": "Physical benchmark peer seat declares the reused core selector persona ids; no task output or history read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/capture-inventory.ts",
+    "symbol": "CAPTURE_SOURCE_INVENTORY",
+    "context": "ArrayLiteralExpression",
+    "value": "packages/worker/src/step-engine/steps/workflow/07-phase-2-implement.ts",
+    "count": 1,
+    "reason": "Reviewed source inventory hashes the physical step file that builds the unit prompt; a path list the capture records, no task output or history read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/capture-inventory.ts",
+    "symbol": "CAPTURE_SOURCE_INVENTORY",
+    "context": "ArrayLiteralExpression",
+    "value": "packages/worker/src/step-engine/steps/workflow/08c-code-review.ts",
+    "count": 1,
+    "reason": "Reviewed source inventory hashes the physical step file that builds the unit prompt; a path list the capture records, no task output or history read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/derive/implement.ts",
+    "symbol": "import",
+    "context": "import",
+    "value": "../../step-engine/steps/workflow/07-phase-2-implement.js",
+    "count": 1,
+    "reason": "Static physical core step import runs the real 07 detect over the typed seed reader to derive the implement unit detect; not a task output reader."
+  },
+  {
+    "file": "packages/worker/src/benchmark/derive/peer.ts",
+    "symbol": "import",
+    "context": "import",
+    "value": "../../step-engine/steps/workflow/08c-code-review.js",
+    "count": 1,
+    "reason": "Static physical core step import runs the real 08c detect over the typed seed reader and a restored review checkout; not a task output reader."
+  },
+  {
+    "file": "packages/worker/src/benchmark/derive/peer.ts",
+    "symbol": "IMPLEMENT_STEP",
+    "context": "VariableDeclaration",
+    "value": "@role-alias:IMPLEMENT_STEP",
+    "count": 1,
+    "reason": "Names the physical implementation step row the real 08c detect reads, seeded absent on the typed seed reader; no live task output read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/derive/peer.ts",
+    "symbol": "IMPLEMENT_STEP",
+    "context": "VariableDeclaration",
+    "value": "07-phase-2-implement",
+    "count": 1,
+    "reason": "Names the physical implementation step row the real 08c detect reads, seeded absent on the typed seed reader; no live task output read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/derive/peer.ts",
+    "symbol": "PEER_STEP",
+    "context": "VariableDeclaration",
+    "value": "@role-alias:PEER_STEP",
+    "count": 1,
+    "reason": "Physical id of the peer review unit the derivation captures; names its slot and seeded rows, no task output or history read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/derive/peer.ts",
+    "symbol": "PEER_STEP",
+    "context": "VariableDeclaration",
+    "value": "08c-code-review",
+    "count": 1,
+    "reason": "Physical id of the peer review unit the derivation captures; names its slot and seeded rows, no task output or history read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/derive/peer.ts",
+    "symbol": "derivePeer.names",
+    "context": "registerStepOutput",
+    "value": "@role-alias:IMPLEMENT_STEP",
+    "count": 1,
+    "reason": "Names the physical implementation step row the real 08c detect reads, seeded absent on the typed seed reader; no live task output read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/derive/peer.ts",
+    "symbol": "derivePeer.stepId",
+    "context": "assertBenchmarkUnit",
+    "value": "@role-alias:PEER_STEP",
+    "count": 1,
+    "reason": "Physical benchmark peer unit asserts its own slot against the real frozen detect schema; no task output or history read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/derive/peer.ts",
+    "symbol": "derivePeer.registerPreparationReads.stamp.stepId",
+    "context": "PropertyAssignment",
+    "value": "@role-alias:PEER_STEP",
+    "count": 1,
+    "reason": "Seeded verification stamp event carries the physical peer step id the real selector reads back; typed seed reader, no live read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/derive/seed-common.ts",
+    "symbol": "SPEC_DRAFT_STEP",
+    "context": "VariableDeclaration",
+    "value": "@role-alias:SPEC_DRAFT_STEP",
+    "count": 1,
+    "reason": "Seeded spec-stage rows (04 draft, 05, 05a) the real spec view reads, served by the typed seed reader from the authored seed; no live task output read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/derive/seed-common.ts",
+    "symbol": "SPEC_DRAFT_STEP",
+    "context": "VariableDeclaration",
+    "value": "04-phase-0b-pre-planning",
+    "count": 1,
+    "reason": "Seeded spec-stage rows (04 draft, 05, 05a) the real spec view reads, served by the typed seed reader from the authored seed; no live task output read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/derive/seed-common.ts",
+    "symbol": "SPEC_STAGE_STEPS",
+    "context": "ArrayLiteralExpression",
+    "value": "05a-resolve-spec-warnings",
+    "count": 1,
+    "reason": "Seeded spec-stage rows (04 draft, 05, 05a) the real spec view reads, served by the typed seed reader from the authored seed; no live task output read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/derive/seed-common.ts",
+    "symbol": "SPEC_STAGE_STEPS",
+    "context": "ArrayLiteralExpression",
+    "value": "05-phase-0b5-spec-quality",
+    "count": 1,
+    "reason": "Seeded spec-stage rows (04 draft, 05, 05a) the real spec view reads, served by the typed seed reader from the authored seed; no live task output read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/derive/seed-common.ts",
+    "symbol": "SPEC_STAGE_STEPS",
+    "context": "ArrayLiteralExpression",
+    "value": "@role-alias:SPEC_DRAFT_STEP",
+    "count": 1,
+    "reason": "Seeded spec-stage rows (04 draft, 05, 05a) the real spec view reads, served by the typed seed reader from the authored seed; no live task output read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/derive/seed-common.ts",
+    "symbol": "registerSpecStages",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "@role-alias:SPEC_DRAFT_STEP",
+    "count": 1,
+    "reason": "Only the 04 draft stage row carries the authored spec while seeding the spec view reads; compares physical ids, no task output read."
   }
 ]

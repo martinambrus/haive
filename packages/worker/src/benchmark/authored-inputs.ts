@@ -53,6 +53,7 @@ const planNode = z.strictObject({
 const unit = z.strictObject({
   task: z.enum(['a', 'b', 'c']),
   overlay: z.array(pathSchema),
+  documents: z.record(pathSchema, pathSchema).optional(),
   spec: z.discriminatedUnion('stage', [
     z.strictObject({ stage: z.literal('absent') }),
     z.strictObject({ stage: z.literal('approved'), path: z.literal('.haive/spec.md') }),
@@ -108,7 +109,8 @@ function selectTask(selection: z.infer<typeof selector>, bytes: Buffer): string 
   if (typeof value !== 'string') throw new Error('Task mapping must select text');
   return value;
 }
-function documentPath(path: string): boolean {
+/** The only overlay destinations an author may supply: the approved spec and flat KB documents. */
+export function documentPath(path: string): boolean {
   return (
     path === '.haive/spec.md' || /^\.haive-data\/knowledge_base\/[a-zA-Z0-9_.-]+\.md$/.test(path)
   );
@@ -132,9 +134,11 @@ function lintProse(text: string, context: AuthoredContext, allowedPaths: string[
     )
   )
     throw new Error('Protected prose leakage');
-  const protectedBytes = Object.values(context.pack.manifest.key)
-    .map((ref) => context.pack.objects.get(ref.sha256))
-    .filter((v): v is Buffer => v !== undefined);
+  const protectedBytes = Object.values(context.pack.manifest.key).map((ref) => {
+    const bytes = context.pack.objects.get(ref.sha256);
+    if (!bytes) throw new Error('Missing protected key object');
+    return bytes;
+  });
   // Exact full bodies and substantial paragraphs, including JSON-escaped excerpts. No key JSON is parsed.
   for (const piece of new Set([text, ...text.split(/\n\s*\n/)])) {
     if (!piece.length) continue;
@@ -233,8 +237,18 @@ export function decodeAuthoring(
   const documents: Record<string, string> = {};
   const documentSources = new Set<string>();
   let documentBytes = Buffer.byteLength(canonicalJson(a));
-  for (const [path, source] of Object.entries(a.documents)) {
+  const sources = new Set([
+    ...Object.values(a.documents),
+    ...Object.values(a.units).flatMap((u) => Object.values(u.documents ?? {})),
+  ]);
+  for (const path of Object.keys(a.documents))
     if (!documentPath(path)) throw new Error('Unsupported authored document path');
+  for (const u of Object.values(a.units))
+    for (const path of Object.keys(u.documents ?? {})) {
+      if (!documentPath(path)) throw new Error('Unsupported authored document path');
+      if (!u.overlay.includes(path)) throw new Error('Unit document outside its overlay');
+    }
+  for (const source of sources) {
     const bytes = context.documents.get(source);
     if (!bytes) throw new Error('Missing authored document');
     if (!documentSources.has(source)) {
@@ -243,8 +257,18 @@ export function decodeAuthoring(
     }
     if (documentBytes > (limits.authoringBytes ?? CAPTURE_LIMITS.authoringBytes))
       throw new Error('Authored seed/document byte limit');
-    documents[path] = utf8(bytes);
+    documents[source] = utf8(bytes);
   }
+  const resolve = (u: Authoring['units'][CaptureUnitId], path: string) => {
+    const own = u.documents && Object.hasOwn(u.documents, path);
+    const source = own
+      ? u.documents![path]
+      : Object.hasOwn(a.documents, path)
+        ? a.documents[path]
+        : undefined;
+    if (source === undefined) throw new Error('Missing authored document');
+    return source;
+  };
   const seedBody = {
     tasks: Object.fromEntries(
       Object.entries(tasks).map(([id, t]) => [id, { title: t.title, description: t.description }]),
@@ -254,11 +278,13 @@ export function decodeAuthoring(
   };
   boundedPayload(seedBody, limits);
   budget(seedBody, limits.authoringBytes ?? CAPTURE_LIMITS.authoringBytes, 'Authored seed', limits);
-  const used = new Set(Object.values(a.units).flatMap((u) => u.overlay));
-  if (
-    used.size !== Object.keys(documents).length ||
-    [...used].some((p) => !Object.hasOwn(documents, p))
-  )
+  for (const u of Object.values(a.units)) for (const path of u.overlay) resolve(u, path);
+  const usedGlobal = new Set(
+    Object.values(a.units).flatMap((u) =>
+      u.overlay.filter((p) => !(u.documents && Object.hasOwn(u.documents, p))),
+    ),
+  );
+  if (Object.keys(a.documents).some((p) => !usedGlobal.has(p)))
     throw new Error('Missing/unused authored documents');
   const logicalIds: Record<string, string> = {};
   const roles = [
@@ -311,7 +337,7 @@ export function decodeAuthoring(
     const overlay = u.overlay.map((path) => ({
       path,
       mode: '100644' as const,
-      content: documents[path]!,
+      content: documents[resolve(u, path)]!,
     }));
     if (
       overlay.reduce((n, f) => n + Buffer.byteLength(f.content), 0) >
@@ -333,10 +359,15 @@ export function decodeAuthoring(
     )
       throw new Error('Inconsistent spec-stage overlay');
     const indexPath = '.haive-data/knowledge_base/index.md';
-    const index = u.overlay.includes(indexPath) ? documents[indexPath] : undefined;
-    for (const path of u.overlay.filter((p) => p.startsWith('.haive-data/') && p !== indexPath))
+    const index = overlay.find((f) => f.path === indexPath)?.content;
+    const supplied = u.overlay.filter((p) => p.startsWith('.haive-data/') && p !== indexPath);
+    for (const path of supplied)
       if (!index?.includes(`](${posix.basename(path)})`))
         throw new Error('KB index must link every supplied document');
+    const suppliedNames = new Set(supplied.map((p) => posix.basename(p)));
+    for (const [, target] of (index ?? '').matchAll(/\]\(([^)]*)\)/g))
+      if (!suppliedNames.has(target!))
+        throw new Error('KB index links a document the unit is not supplied');
     if (
       id.startsWith('triage-') &&
       (u.spec.stage !== 'absent' || u.summary || u.feedback || Object.keys(u.form).length)
@@ -361,7 +392,7 @@ export function decodeAuthoring(
       overlay,
       spec:
         u.spec.stage === 'approved'
-          ? { stage: 'approved', body: documents[u.spec.path]! }
+          ? { stage: 'approved', body: documents[resolve(u, u.spec.path)]! }
           : { stage: 'absent', body: null },
       summary: u.summary,
       feedback: u.feedback,
@@ -370,7 +401,7 @@ export function decodeAuthoring(
   }
   const allowedPaths = [
     ...pack.manifest.inputs.files.map((f) => f.path),
-    ...Object.keys(documents),
+    ...Object.values(a.units).flatMap((u) => u.overlay),
   ];
   for (const text of [
     ...Object.values(tasks).flatMap((t) => [t.title, t.description, t.category ?? '']),
@@ -409,7 +440,10 @@ export async function loadAuthoring(
   const a = preflight(bytes, limits);
   const documents = new Map<string, Buffer>();
   let documentBytes = bytes.length;
-  for (const source of new Set(Object.values(a.documents))) {
+  for (const source of new Set([
+    ...Object.values(a.documents),
+    ...Object.values(a.units).flatMap((u) => Object.values(u.documents ?? {})),
+  ])) {
     const file = pathSchema.parse(posix.join(posix.dirname(rel), source));
     const remaining = (limits.authoringBytes ?? CAPTURE_LIMITS.authoringBytes) - documentBytes;
     const data = (

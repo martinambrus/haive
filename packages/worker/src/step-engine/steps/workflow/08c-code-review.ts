@@ -18,7 +18,7 @@ import {
 } from './_dependency-policy.js';
 import { z } from 'zod';
 import { eq } from 'drizzle-orm';
-import { schema } from '@haive/database';
+import { schema, type Database } from '@haive/database';
 import { MiningRetryError, MiningWaveError } from '../../step-definition.js';
 import type {
   StepContext,
@@ -1209,6 +1209,20 @@ export function buildRecurringNote(
   return ['### Already tried', ...lines].join('\n');
 }
 
+export function readReviewDagPlanMode(db: Database, taskId: string) {
+  return db.query.taskDagPlans.findFirst({
+    where: eq(schema.taskDagPlans.taskId, taskId),
+    columns: { mode: true },
+  });
+}
+
+export function readReviewQaLevel(db: Database, taskId: string) {
+  return db.query.tasks.findFirst({
+    where: eq(schema.tasks.id, taskId),
+    columns: { adversarialQaLevel: true },
+  });
+}
+
 export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> = {
   outputContract: CODE_REVIEW_OUTPUT_CONTRACT,
   metadata: {
@@ -1279,10 +1293,7 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
 
     // DAG debt: documented compromises reviewers must not flag (07b pattern).
     let debtBlock = '';
-    const dagPlan = await ctx.db.query.taskDagPlans.findFirst({
-      where: eq(schema.taskDagPlans.taskId, ctx.taskId),
-      columns: { mode: true },
-    });
+    const dagPlan = await readReviewDagPlanMode(ctx.db, ctx.taskId);
     if (dagPlan?.mode === 'dag') {
       const issues = await ctx.db
         .select({
@@ -1311,10 +1322,7 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
       }
     }
 
-    const task = await ctx.db.query.tasks.findFirst({
-      where: eq(schema.tasks.id, ctx.taskId),
-      columns: { adversarialQaLevel: true },
-    });
+    const task = await readReviewQaLevel(ctx.db, ctx.taskId);
     const level = (task?.adversarialQaLevel ?? 'none') as QaLevel;
     const meta = await loadTaskMeta(ctx.db, ctx.taskId);
 

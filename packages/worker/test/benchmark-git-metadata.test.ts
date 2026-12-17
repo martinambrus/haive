@@ -7,6 +7,7 @@ const io = vi.hoisted(() => ({
   }),
   write: vi.fn(async () => 'created'),
   mkdir: vi.fn(async () => undefined),
+  identity: vi.fn(),
 }));
 vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<object>()),
@@ -18,10 +19,19 @@ vi.mock('@haive/shared/fs-safe', async (original) => ({
     })),
   ),
   ensureDirNoFollow: io.mkdir,
+  fileIdentity: io.identity,
   writeFileNoFollow: io.write,
 }));
 vi.mock('../src/benchmark/manifest-inputs.js', () => ({ readObject: io.read }));
-import { copyRestorationGitMetadata, GIT_METADATA_LIMITS } from '../src/benchmark/git-metadata.js';
+import os from 'node:os';
+import path from 'node:path';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import {
+  copyRestorationGitMetadata,
+  createRestorationGitMetadata,
+  GIT_METADATA_LIMITS,
+} from '../src/benchmark/git-metadata.js';
+import { EXTRACT_UID } from '../src/repo/tool-spawn.js';
 describe('bounded descriptor metadata handoff', () => {
   beforeEach(() => {
     io.tree = { '': [{ name: 'config', kind: 'file' }] };
@@ -60,5 +70,43 @@ describe('bounded descriptor metadata handoff', () => {
     await expect(copyRestorationGitMetadata('/source', '/dest')).rejects.toThrow('link/special');
     expect(io.read).not.toHaveBeenCalled();
     expect(io.write).not.toHaveBeenCalled();
+  });
+  describe('real store directory', () => {
+    const stores = async () =>
+      (await readdir(os.tmpdir())).filter((n) => n.startsWith('.haive-benchmark-git-'));
+    async function useRealStore() {
+      const actual =
+        await vi.importActual<typeof import('@haive/shared/fs-safe')>('@haive/shared/fs-safe');
+      io.mkdir.mockImplementationOnce(actual.ensureDirNoFollow as never);
+      io.identity.mockImplementation(actual.fileIdentity as never);
+    }
+    it('creates a 0700 store owned by the extraction uid as root, else by the current uid', async () => {
+      await useRealStore();
+      const store = await createRestorationGitMetadata();
+      try {
+        const st = await store.handle.stat();
+        expect(st.mode & 0o777).toBe(0o700);
+        expect(st.uid).toBe(process.getuid?.() === 0 ? EXTRACT_UID : process.getuid?.());
+      } finally {
+        await store.close();
+      }
+    });
+    it('removes its directory when a step after the mkdir fails', async () => {
+      await useRealStore();
+      // A private TMPDIR: another worker restoring a unit holds its own store in the shared one.
+      const saved = process.env.TMPDIR;
+      const own = await mkdtemp(path.join(os.tmpdir(), 'bench-meta-'));
+      process.env.TMPDIR = own;
+      try {
+        const before = new Set(await stores());
+        io.identity.mockRejectedValueOnce(new Error('identity failed'));
+        await expect(createRestorationGitMetadata()).rejects.toThrow('identity failed');
+        expect((await stores()).filter((n) => !before.has(n))).toEqual([]);
+      } finally {
+        if (saved === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = saved;
+        await rm(own, { recursive: true, force: true });
+      }
+    });
   });
 });

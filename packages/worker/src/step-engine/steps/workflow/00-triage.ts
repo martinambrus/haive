@@ -13,7 +13,6 @@ import { TRIAGE_STEP_ID } from '../../../orchestrator/execution-paths.js';
 import { isBugBranch } from './01-worktree-setup.js';
 import { parseJsonLoose } from '../_fenced-json.js';
 import { readTriageTask } from './_task-reads.js';
-export { readTriageTask } from './_task-reads.js';
 
 // 00-triage — the pre-flight difficulty assessment. Runs second, right after the
 // 00-model-health canary and ahead of the env-replicate prelude, so the user picks an
