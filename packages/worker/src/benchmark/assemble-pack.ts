@@ -206,7 +206,10 @@ export async function createCapturedPack(
   await verifyCapturedUnit(pack, ref, ctx);
   return assemble(manifest, pack.objects);
 }
-/** Retained S2 helper now replaces matching unit IDs; never accumulates duplicate captures. */
+/**
+ * Retained S2 helper: replaces a matching unit ID in place or appends a new unit; never
+ * accumulates duplicate captures.
+ */
 export async function appendCapturedFixture(
   pack: Pack,
   ref: FixtureRef,

@@ -355,7 +355,10 @@ describe('selected-unit captured pack replacement', () => {
       objects: new Map([...full.objects].filter(([h]) => hashes.has(h))),
     });
     expect(six.manifest.inputs.fixtures.map((f) => f.unitId)).not.toContain('triage-c');
+    verifySelectedTree.mockClear();
     const result = await appendCapturedFixture(six, added, { verifySelectedTree });
+    expect(verifySelectedTree).toHaveBeenCalledTimes(1);
+    expect(verifySelectedTree.mock.calls[0]![1]).toBe('triage-c');
     expect(result.manifest.inputs.fixtures.map((f) => f.unitId)).toEqual([
       ...ids.filter((id) => id !== 'triage-c'),
       'triage-c',
