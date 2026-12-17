@@ -81,6 +81,7 @@
       "nanoid": "^3.3.18",
       "markdown-it": "^14.3.3",
       "minimatch": "^11.0.8",
+      "semver@^7": "^7.8.6",
       "@haive/shared": "workspace:*",
       "@haive/database": "workspace:*",
       "@haive/web-kit": "workspace:*"
