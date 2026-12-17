@@ -97,7 +97,7 @@ describe('provisionPrivateDatabase', () => {
       'GRANT CONNECT',
     ]);
     expect(sql.log[0]).toContain(
-      'NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT CONNECTION LIMIT 8',
+      'NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT CONNECTION LIMIT 20',
     );
     expect(sql.log[4]).toContain('FROM PUBLIC');
     for (const s of sql.log) expect(s.trim().replace(/;$/, '')).not.toContain(';');

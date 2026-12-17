@@ -58,7 +58,7 @@ export interface PrivateDatabaseHandle {
   nonce: string;
 }
 
-const CONNECTION_LIMIT = 8;
+const CONNECTION_LIMIT = 20;
 const NAME = /^bench_(core|role)_[0-9a-f]{20}$/;
 const HEX = /^[0-9a-f]+$/;
 const CATALOG_NAME = /^[A-Za-z0-9_]{1,63}$/;

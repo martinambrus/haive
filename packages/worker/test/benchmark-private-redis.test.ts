@@ -122,9 +122,15 @@ describe('startPrivateRedis', () => {
     pair('--memory', '256m');
     pair('--cpus', '1');
     pair('--pids-limit', '128');
+    pair('--cap-drop', 'ALL');
+    pair('--security-opt', 'no-new-privileges:true');
+    expect(args.indexOf('--cap-drop')).toBe(args.indexOf('--pids-limit') + 2);
     pair('-e', 'REDIS_PASSWORD');
     expect(args.join(' ')).toContain('--maxmemory-policy noeviction');
-    expect(args.join(' ')).toContain('--requirepass "$REDIS_PASSWORD"');
+    const script = args[args.length - 1]!;
+    expect(script).toContain('$REDIS_PASSWORD');
+    expect(script).toContain('redis-server -');
+    expect(script).not.toContain('--requirepass');
     const password = run.opts!.env!.REDIS_PASSWORD!;
     expect(password).toMatch(/^[0-9a-f]{48}$/);
     expect(args.join('\n')).not.toContain(password);

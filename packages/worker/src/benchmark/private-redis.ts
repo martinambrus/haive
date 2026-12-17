@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { Redis } from 'ioredis';
+import { OWNED_CREATE_TIMEOUT_MS } from '../sandbox/owned-container.js';
 import { StoreVerificationError } from './private-database.js';
 import {
   ownershipLabels,
@@ -34,7 +35,7 @@ export interface PrivateRedis {
 const NONCE_KEY = 'haive:benchmark:nonce';
 const DEFAULT_READY_MS = 10_000;
 const READY_STEP_MS = 100;
-const COMMAND_TIMEOUT_MS = 30_000;
+const COMMAND_TIMEOUT_MS = OWNED_CREATE_TIMEOUT_MS;
 
 export async function connectRedis(url: string): Promise<RedisProbe> {
   const client = new Redis(url, {
@@ -221,6 +222,10 @@ export async function startPrivateRedis(opts: {
       '1',
       '--pids-limit',
       '128',
+      '--cap-drop',
+      'ALL',
+      '--security-opt',
+      'no-new-privileges:true',
       '-p',
       '127.0.0.1::6379',
       '-e',
@@ -228,7 +233,7 @@ export async function startPrivateRedis(opts: {
       opts.image,
       'sh',
       '-c',
-      'exec redis-server --requirepass "$REDIS_PASSWORD" --maxmemory 128mb --maxmemory-policy noeviction --save "" --appendonly no',
+      'printf \'requirepass %s\\n\' "$REDIS_PASSWORD" | redis-server - --maxmemory 128mb --maxmemory-policy noeviction --save "" --appendonly no',
     ],
     { timeoutMs: COMMAND_TIMEOUT_MS, env: { REDIS_PASSWORD: password } },
   );
