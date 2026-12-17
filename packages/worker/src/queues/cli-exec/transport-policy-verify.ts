@@ -4,9 +4,12 @@ import {
   CLAUDE_NATIVE_WEB_TOOLS,
   CODEX_WEB_SEARCH_DISABLED,
   CODEX_WEB_SEARCH_KEY,
+  TRANSPORT_MECHANISMS,
   TRANSPORT_POLICY_VERSION,
   TransportPolicyRefusal,
+  isVerifiedEvidence,
   type ArgGroup,
+  type PolicyCapability,
   type PolicyTransport,
   type TransportPolicyRecord,
   type TransportPolicyRefusalCode,
@@ -359,12 +362,35 @@ export function verifyDeliveredPolicy(
   const rules = RULES[transport];
   const groups = parseArgGroups(delivered.args, rules.aliases, rules.booleans);
   const observed = observe(stamp, delivered, groups);
-  const refuse = (code: TransportPolicyRefusalCode, detail: string): never => {
-    throw new TransportPolicyRefusal(code, transport, detail, undefined, {
+  const refuse = (
+    code: TransportPolicyRefusalCode,
+    detail: string,
+    capability?: PolicyCapability,
+  ): never => {
+    throw new TransportPolicyRefusal(code, transport, detail, capability, {
       ...observed,
       enforcement: 'unverifiable',
     });
   };
+
+  // A stamp may only ask for what this transport can verify: a hand-built or stale stamp must not
+  // read `verified` for an element nothing delivers (gemini and agy ship no web, tools or MCP claim).
+  const asked: Array<[PolicyCapability, boolean]> = [
+    ['model', policy.model !== null],
+    ['effort', policy.effort !== null],
+    ['web', policy.nativeWebDenied],
+    ['toolsOff', policy.toolsOff],
+    ['mcpNone', policy.toolsOff || policy.mcp === 'none'],
+  ];
+  for (const [capability, wanted] of asked) {
+    const claim = TRANSPORT_MECHANISMS[transport][capability];
+    if (wanted && !(claim && isVerifiedEvidence(claim.evidence)))
+      refuse(
+        'unverifiable-mechanism',
+        `${capability} has no verifiable mechanism on ${transport}`,
+        capability,
+      );
+  }
 
   if (posix.basename(delivered.command) !== expected.command)
     refuse('executable-override', `command is not the default ${expected.command} executable`);
@@ -487,13 +513,16 @@ export function verifyDeliveredPolicy(
       refuse('not-delivered', 'the app-server turn does not carry the policy model and effort');
   }
 
-  // --- MCP inventory where the policy asked for none (claude: the only verifiable mechanism).
-  if (mcpNone && claude) {
-    const inventory = claudeMcpInventory(groups, delivered.files);
-    if (inventory !== 'deferred' && (inventory === null || inventory.length > 0))
-      refuse('mcp-not-empty', 'the delivered MCP config is not provably empty');
-  }
-  return { ...observed, enforcement: 'verified' };
+  // --- MCP inventory where the policy asked for none (claude: the only verifiable mechanism). A
+  // readable non-empty config was refused with its group above. One this view cannot read yet
+  // (partial view, no files) leaves the claim unexamined: the record says so instead of calling it
+  // verified.
+  const examined = !(
+    mcpNone &&
+    claude &&
+    claudeMcpInventory(groups, delivered.files) === 'deferred'
+  );
+  return { ...observed, enforcement: examined ? 'verified' : 'unverifiable' };
 }
 
 /** Settings keys of claude 2.1.347 that select a model, an effort or an MCP inventory (A1 notes). */
