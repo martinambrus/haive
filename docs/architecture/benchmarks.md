@@ -361,14 +361,15 @@ as `disabledSelection()`, whose status stamp differs from production's and sits 
 `deliveryHash`.
 
 `runtime.ragMode` (`internal` or `none`) freezes the production RAG decision. It is optional in
-the legacy runtime, where absent reads as `internal` (the bytes that cohort was captured with),
-and required in v2. `deriveUnitSeeds` seeds the repository's onboarding-tooling mirror as
-`internal`, `createSeedReader` refuses a mirror that decodes to anything else (`Unsupported seeded
-repository ragMode`) and the controller refuses a read set whose ragMode differs from the seed
-(`assertRagModeMatchesTooling`). `rag.enabled` is `ragMcpWired(ragMode)` from `sandbox/rag-mode.ts`:
-absent or `none` disables it, as in `resolveRagMcpConfig`, which calls the same helpers. The
-worker-environment gate (`CONFIG_ENCRYPTION_KEY`) stays in `mcp-surface.ts`, and a frozen request
-keeps the RAG url and token empty.
+the legacy runtime, where absent reads as `internal` (the bytes that cohort was captured with) and
+a stated value is read as written, and required in v2. `deriveUnitSeeds` seeds the repository's
+onboarding-tooling mirror as `internal`, `createSeedReader` refuses a mirror that decodes to
+anything else (`Unsupported seeded repository ragMode`) and the controller asserts the read set's
+ragMode against the seed (`assertRagModeMatchesTooling`; both come from the one mirror today, so it
+only guards a later second source). `rag.enabled` is `ragMcpWired(ragMode)` from
+`sandbox/rag-mode.ts`: absent or `none` disables it, as in `resolveRagMcpConfig`, which calls the
+same helpers. The worker-environment gate (`CONFIG_ENCRYPTION_KEY`) stays in `mcp-surface.ts`, and
+a frozen request keeps the RAG url and token empty.
 
 `PrepareContext.transportPolicy` carries the S3 transport policy into `invokeOpts`. The per-call
 `effortLevel` is passed unchanged, so a conflicting effort reaches the adapter's own refusal
@@ -381,10 +382,12 @@ so `rag.enabled` is false. Execution work reads two frozen facts from a preparat
 `prepared.phaseArgs.request.sandboxToolchain[provider.id]` and `deliveryHash(prepared.dispatchPlan)`.
 
 `capture-inventory.ts` now lists `dispatch-decisions.ts`, `dispatch-request.ts`, `mcp-surface.ts`
-and `rag-mode.ts` (50 paths). Editing any listed file changes the capture-time source hashes and
-makes replay of an earlier pack refuse; no real pack has been captured. Rollback is a revert: the
-legacy runtime still parses without `ragMode`, but a v2 pack captured after this change carries it
-and the earlier strict schema rejects the key, so such a pack needs recapture.
+and `rag-mode.ts`, plus `committed-snapshot.ts` (`snapshotToolProfile` now shapes a mining request)
+and `transport-policy.ts` (a policy replay regenerates its argv through it): 52 paths. Editing any
+listed file changes the capture-time source hashes and makes replay of an earlier pack refuse; no
+real pack has been captured. Rollback is a revert: the legacy runtime still parses without
+`ragMode`, but a v2 pack captured after this change carries it and the earlier strict schema
+rejects the key, so such a pack needs recapture.
 
 ## S5a pure graders
 

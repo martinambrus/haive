@@ -311,6 +311,12 @@ describe('capture controller', () => {
       'steps/plan/01-plan-build.ts',
       'steps/workflow/08c-code-review.ts',
       'orchestrator/dispatcher.ts',
+      'orchestrator/dispatch-decisions.ts',
+      'step-engine/dispatch-request.ts',
+      'sandbox/mcp-surface.ts',
+      'sandbox/rag-mode.ts',
+      'repo/committed-snapshot.ts',
+      'cli-adapters/transport-policy.ts',
     ])
       expect(CAPTURE_SOURCE_INVENTORY.some((p) => p.endsWith(needle))).toBe(true);
   });

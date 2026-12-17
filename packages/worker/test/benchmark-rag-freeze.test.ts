@@ -11,12 +11,14 @@ import {
   type BenchmarkProvider,
 } from '../src/benchmark/prepare-unit.js';
 import { frozenReadSetSchema, type FrozenReadSet } from '../src/benchmark/manifest-inputs.js';
+import { readPreparation } from '../src/benchmark/capture.js';
 import { createSeedReader, deriveUnitSeeds } from '../src/benchmark/seed-reader.js';
 import { decodeAuthoring } from '../src/benchmark/authored-inputs.js';
 import { authoredPacket } from './support/benchmark-authoring.js';
 import {
   example,
   prepareCtx,
+  replaceReads,
   environment,
   sourceHashes,
   tree,
@@ -287,11 +289,31 @@ describe('[control 4] prepare derives the rag surface from the frozen ragMode', 
   });
   it('[control 4] a legacy preparation (no ragMode) keeps today bytes: rag enabled', async () => {
     const { ref } = await example('00-triage');
+    // The fixture must be the real legacy shape, with no frozen ragMode to read.
+    expect('ragMode' in readPreparation(ref).readSet.runtime).toBe(false);
     const replay = await prepareBenchmarkUnit(ref, prepareCtx());
     expect(
       (replay.phaseArgs.request as { mcpSurface: { rag: { enabled: boolean } } }).mcpSurface.rag
         .enabled,
     ).toBe(true);
+  });
+  it('[control 4] a legacy preparation that does carry ragMode follows it', async () => {
+    const run = async (mode: 'internal' | 'none') => {
+      const { ref, reads } = await example('00-triage');
+      replaceReads(ref, withRagMode(reads, mode, true));
+      const replay = await prepareBenchmarkUnit(ref, prepareCtx());
+      return {
+        enabled: (replay.phaseArgs.request as { mcpSurface: { rag: { enabled: boolean } } })
+          .mcpSurface.rag.enabled,
+        prompt: replay.dispatchPlan.effectivePrompt,
+      };
+    };
+    const none = await run('none');
+    const internal = await run('internal');
+    expect(none.enabled).toBe(false);
+    expect(none.prompt).not.toBe(internal.prompt);
+    // Negative control: the same path with an explicit internal keeps rag on.
+    expect(internal.enabled).toBe(true);
   });
   it('[control 4] a v2 capture is refused without runtime.ragMode and with an unsupported value', async () => {
     // Absent: today this passes (nothing requires the fact), after the contract it is refused.

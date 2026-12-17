@@ -109,7 +109,12 @@ export async function capturePreparedDispatch(
     deliveryHash: _d,
     ...legacy
   } = decoded;
-  ref.fixture.preparation = putObject(ref.objects, legacy);
+  // A real legacy preparation predates ragMode, so the key is removed to exercise that path.
+  const { ragMode: _ragMode, ...runtime } = legacy.readSet.runtime;
+  ref.fixture.preparation = putObject(ref.objects, {
+    ...legacy,
+    readSet: { ...legacy.readSet, runtime },
+  });
   return ref;
 }
 

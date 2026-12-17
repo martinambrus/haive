@@ -369,7 +369,8 @@ export async function prepareBenchmarkCore(seed: PreparationSeed, ctx: PrepareCo
     reads.runtime.lsp
       ? reads.personas
       : undefined;
-  const ragMode = preparation.schemaVersion === 2 ? reads.runtime.ragMode : CAPTURE_RAG_MODE;
+  // v2 requires the frozen mode; a legacy preparation predates it and keeps the capture default.
+  const ragMode = reads.runtime.ragMode ?? CAPTURE_RAG_MODE;
   const request: DispatchRequest = applyTaskDecisions(
     {
       providers: [provider],
@@ -382,7 +383,7 @@ export async function prepareBenchmarkCore(seed: PreparationSeed, ctx: PrepareCo
       forkPointPersonas,
       houseRules: houseRulesFor(identity.stepId, identity.seat ?? 'default'),
     },
-    frozenDecisions(provider, reads, ragMode, offer !== null, ctx),
+    frozenDecisions(provider, reads, ragMode, fields.toolProfile === 'rag_only', ctx),
   );
   if (agentIsolationApplies(request)) {
     const adapter = cliAdapterRegistry.get(provider.name);
