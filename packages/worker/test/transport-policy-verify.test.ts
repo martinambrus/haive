@@ -76,7 +76,7 @@ const claudeArgs = (
 const claudeSpec = (over: Partial<DeliveredSpec> = {}): DeliveredSpec => ({
   command: 'claude',
   args: claudeArgs(),
-  env: { CLAUDE_CODE_EFFORT_LEVEL: 'high', PATH: '/usr/bin' },
+  env: { CLAUDE_CODE_EFFORT_LEVEL: 'high' },
   files: [EMPTY_MCP, OWN_SETTINGS],
   ...over,
 });

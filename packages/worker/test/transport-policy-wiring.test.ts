@@ -327,7 +327,11 @@ describe('control 2: override channels at the spawner seam', () => {
     });
   const spawn = (
     spec: CliCommandSpec,
-    opts: { wrapper?: string; files?: { containerPath: string; content: string }[] } = {},
+    opts: {
+      wrapper?: string;
+      files?: { containerPath: string; content: string }[];
+      mcpArgs?: string[];
+    } = {},
   ) =>
     createSandboxSpawner(
       opts.wrapper ?? null,
@@ -340,7 +344,7 @@ describe('control 2: override channels at the spawner seam', () => {
       [],
       null,
       null,
-      ['--mcp-config', '/haive/mcp.json'],
+      opts.mcpArgs ?? ['--mcp-config', '/haive/mcp.json'],
     )(spec, {}, ctx);
   const mcp = (servers: Record<string, unknown>) => ({
     containerPath: '/haive/mcp.json',
@@ -382,14 +386,16 @@ describe('control 2: override channels at the spawner seam', () => {
       env: { GEMINI_CLI_SYSTEM_SETTINGS_PATH: GEMINI_OWNED_SETTINGS_PATH },
       files: [],
     });
-    await spawn(geminiSpec());
+    await spawn(geminiSpec(), { mcpArgs: [] });
     expect(stubs.runInSandbox).toHaveBeenCalledTimes(1);
     stubs.runInSandbox.mockClear();
     stubs.gemini = async () => ({
       env: { GEMINI_CLI_SYSTEM_SETTINGS_PATH: '/tmp/other-settings.json' },
       files: [],
     });
-    await expect(spawn(geminiSpec())).rejects.toMatchObject({ code: 'raw-override' });
+    await expect(spawn(geminiSpec(), { mcpArgs: [] })).rejects.toMatchObject({
+      code: 'raw-override',
+    });
     expect(stubs.runInSandbox).not.toHaveBeenCalled();
   });
 });

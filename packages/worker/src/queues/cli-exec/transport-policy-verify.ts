@@ -1,4 +1,3 @@
-import { posix } from 'node:path';
 import { CODEX_AUTO_COMPACT } from '@haive/shared';
 import {
   CLAUDE_NATIVE_WEB_TOOLS,
@@ -84,6 +83,11 @@ interface TransportRules {
   /** Alias to canonical flag. */
   aliases: Readonly<Record<string, string>>;
   booleans: ReadonlySet<string>;
+  /** Canonical flags Haive's own builders put on a stamped argv and that change nothing the policy
+   *  pins. A flag in neither this set nor `sensitiveFlags` is refused under a stamp: that includes
+   *  provider `cliArgs` and any spelling the parser does not recognise (attached short values,
+   *  single-dash long flags, camelCase), so an unknown spelling can never hide an override. */
+  allowedFlags: ReadonlySet<string>;
   /** Canonical flags that can change the model, tools, MCP, settings, provider or approval of a run. */
   sensitiveFlags: ReadonlySet<string>;
   /** Env names that can change model, endpoint, home or provider. */
@@ -115,9 +119,37 @@ const CLAUDE_SENSITIVE_ENV: ReadonlySet<string> = new Set([
   'ENABLE_TOOL_SEARCH',
 ]);
 
+/** The only `CLAUDE_CODE_` names Haive's claude-family code sets that select no model, endpoint, tool,
+ *  MCP or config. Every other name in the namespace is policed (closed namespace). */
+const CLAUDE_CODE_BENIGN: ReadonlySet<string> = new Set([
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'CLAUDE_CODE_ATTRIBUTION_HEADER',
+  'CLAUDE_CODE_DISABLE_BUNDLED_SKILLS',
+  'CLAUDE_CODE_MAX_OUTPUT_TOKENS',
+  'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
+  'CLAUDE_CODE_EFFORT_LEVEL',
+]);
+
+/** Names that change which binary or libraries run; policed on every transport. */
+const EXECUTABLE_ENV: ReadonlySet<string> = new Set([
+  'PATH',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'NODE_OPTIONS',
+  'NODE_PATH',
+  'BUN_OPTIONS',
+]);
+
 const CLAUDE_RULES: TransportRules = {
   aliases: { '--disallowed-tools': '--disallowedTools', '--allowed-tools': '--allowedTools' },
   booleans: new Set(['--strict-mcp-config', '--dangerously-skip-permissions', '--verbose', '-p']),
+  allowedFlags: new Set([
+    '-p',
+    '--dangerously-skip-permissions',
+    '--input-format',
+    '--output-format',
+    '--verbose',
+  ]),
   sensitiveFlags: new Set([
     '--model',
     '--fallback-model',
@@ -140,7 +172,8 @@ const CLAUDE_RULES: TransportRules = {
     CLAUDE_SENSITIVE_ENV.has(name) ||
     /^ANTHROPIC_[A-Z_]*BASE_URL$/.test(name) ||
     /^ANTHROPIC_(BEDROCK|VERTEX|FOUNDRY|AWS|GOOGLE_CLOUD)_/.test(name) ||
-    name.startsWith('CLAUDE_CODE_USE_'),
+    name.startsWith('CLAUDE_CODE_USE_') ||
+    (name.startsWith('CLAUDE_CODE_') && !CLAUDE_CODE_BENIGN.has(name)),
   // Any model-selecting name of the binary or its helpers (main, haiku/sonnet/opus aliases, sub-agent,
   // classifier, catalog, fallback and legacy remap switches): `--model` fixes the MAIN model only.
   modelEnv: (name) => /^(ANTHROPIC|CLAUDE_CODE)_/.test(name) && name.includes('MODEL'),
@@ -157,6 +190,11 @@ const CODEX_RULES: TransportRules = {
     '--skip-git-repo-check',
     '--dangerously-bypass-approvals-and-sandbox',
     '--ignore-user-config',
+  ]),
+  allowedFlags: new Set([
+    '--json',
+    '--dangerously-bypass-approvals-and-sandbox',
+    '--skip-git-repo-check',
   ]),
   sensitiveFlags: new Set([
     '--model',
@@ -185,6 +223,15 @@ const CODEX_RULES: TransportRules = {
 const AGY_RULES: TransportRules = {
   aliases: {},
   booleans: new Set(['--dangerously-skip-permissions', '--sandbox']),
+  allowedFlags: new Set([
+    '-p',
+    '--prompt',
+    '--dangerously-skip-permissions',
+    '--log-file',
+    '--print-timeout',
+    '--input-format',
+    '--output-format',
+  ]),
   sensitiveFlags: new Set([
     '--model',
     '--settings',
@@ -203,6 +250,7 @@ const AGY_RULES: TransportRules = {
 const GEMINI_RULES: TransportRules = {
   aliases: { '-m': '--model', '-e': '--extensions' },
   booleans: new Set(['--yolo', '-y', '--sandbox', '-s']),
+  allowedFlags: new Set(['-p', '--output-format', '--yolo']),
   sensitiveFlags: new Set([
     '--model',
     '--extensions',
@@ -215,6 +263,10 @@ const GEMINI_RULES: TransportRules = {
     name === 'GEMINI_CLI_HOME' ||
     name === 'GEMINI_CLI_SYSTEM_DEFAULTS_PATH' ||
     name === 'GEMINI_CLI_SYSTEM_SETTINGS_PATH' ||
+    name === 'GOOGLE_VERTEX_BASE_URL' ||
+    name === 'CODE_ASSIST_ENDPOINT' ||
+    name === 'GOOGLE_GENAI_USE_VERTEXAI' ||
+    name === 'GOOGLE_GENAI_USE_GCA' ||
     name === 'HOME',
   modelEnv: (name) => name === 'GEMINI_MODEL',
   effortEnvNames: () => false,
@@ -236,6 +288,12 @@ const CODEX_OWNED_CONFIG: Readonly<Record<string, RegExp>> = {
   'skills.bundled.enabled': /^false$/,
   ...(CODEX_AUTO_COMPACT.kind === 'config-arg' ? { [CODEX_AUTO_COMPACT.key]: /^\d+$/ } : {}),
 };
+
+/** A flag token cut before any attached value (at `=`, a quote or whitespace), at most 32 chars: a
+ *  refusal detail must never carry a value that could be a secret. */
+function flagStem(flag: string): string {
+  return flag.split(/[=\s"'`]/, 1)[0]!.slice(0, 32);
+}
 
 function groupKey(group: ArgGroup): string {
   const values =
@@ -395,7 +453,7 @@ export function verifyDeliveredPolicy(
       );
   }
 
-  if (posix.basename(delivered.command) !== expected.command)
+  if (delivered.command !== expected.command)
     refuse('executable-override', `command is not the default ${expected.command} executable`);
   if (delivered.wrapper === true) refuse('executable-override', 'a wrapper script is configured');
 
@@ -413,6 +471,12 @@ export function verifyDeliveredPolicy(
   let denyGroups = 0;
   let strictDelivered = 0;
   for (const group of groups) {
+    if (
+      group.flag !== '' &&
+      !rules.sensitiveFlags.has(group.flag) &&
+      !rules.allowedFlags.has(group.flag)
+    )
+      refuse('raw-override', `${flagStem(group.flag)} is not a flag the policy delivers`);
     if (!rules.sensitiveFlags.has(group.flag)) continue;
     const named = group.flag === '-c' ? `-c ${configKey(group.values[0])}` : group.flag;
     if (group.flag === '--disallowedTools') {
@@ -490,6 +554,8 @@ export function verifyDeliveredPolicy(
 
   // --- env: policy-sensitive names carry exactly what the builder declared.
   for (const [name, value] of Object.entries(delivered.env)) {
+    if (EXECUTABLE_ENV.has(name) && expected.env[name] !== value)
+      refuse('executable-override', `env ${name} is not delivered by the policy`);
     const policed =
       rules.sensitiveEnv(name) ||
       (policy.model !== null && rules.modelEnv(name)) ||
