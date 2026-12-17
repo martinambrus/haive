@@ -451,7 +451,12 @@ export function extractAgentConfigReport(
             unsupported();
           else if (Array.isArray(args)) {
             const execution = replaceEnv.replace([detail.command ?? '', ...args].join('\n'));
-            if (redactCredentialText(execution) !== execution) {
+            // Also as one argv line, so a flag and its value in separate args are read as a pair.
+            const argv = replaceEnv.replace([detail.command ?? '', ...args].join(' '));
+            if (
+              redactCredentialText(execution) !== execution ||
+              redactCredentialText(argv) !== argv
+            ) {
               detail.command = WITHHELD;
               detail.args = WITHHELD;
             } else {

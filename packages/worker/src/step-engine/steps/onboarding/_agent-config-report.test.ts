@@ -524,6 +524,20 @@ describe('agent config report', () => {
     expect(JSON.stringify(report)).toContain('echo harmless');
   });
 
+  it('withholds a credential flag whose value is the next MCP arg', () => {
+    const secret = `a1${randomBytes(12).toString('hex')}`;
+    const report = extractAgentConfigReport([
+      input('.mcp.json', {
+        mcpServers: {
+          tool: { command: 'tool', args: ['-'.repeat(2) + 'token', secret] },
+          harmless: { command: 'echo harmless' },
+        },
+      }),
+    ]);
+    expect(JSON.stringify(report)).not.toContain(secret);
+    expect(JSON.stringify(report)).toContain('echo harmless');
+  });
+
   it('C3/C4 bounds total bytes, malformed UTF-8 and held comparisons without hiding sibling declarations', () => {
     const healthy = input('.mcp.json', { mcpServers: { demo: { command: 'echo demo' } } });
     expect(extractAgentConfigReport([healthy], undefined, { totalBytes: 1 }).notes).toEqual([

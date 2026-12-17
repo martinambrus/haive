@@ -75,3 +75,105 @@ describe('committed-secret rules at evidence sinks', () => {
     });
   });
 });
+
+describe('common secret shapes beyond key=value', () => {
+  const secret = () => `a1${randomBytes(20).toString('hex')}`;
+  const flagged = (line: string) => scanTextForCredentials('f', line).map((h) => h.line);
+  // Built, not literal: secret scanners read `--flag word` in source as a CLI credential.
+  const FLAG = '--';
+  it.each([
+    ['token-like URL userinfo', (v: string) => `https://${v}@example.com/mcp`, 'credential URL'],
+    [
+      'token URL after a placeholder URL',
+      (v: string) => `curl https://your-token-placeholder-1@host https://${v}@example.com/mcp`,
+      'credential URL',
+    ],
+    [
+      'credential query parameter',
+      (v: string) => `https://h/p?x=1&access_token=${v}&y=2`,
+      'credential URL',
+    ],
+    [
+      'flag with next-argument value',
+      (v: string) => `run --token ${v} --verbose`,
+      'credential assignment',
+    ],
+    ['api-key flag', (v: string) => `tool --api-key ${v}`, 'credential assignment'],
+    ['env prefix', (v: string) => `GITHUB_TOKEN=${v} gh api /user`, 'credential assignment'],
+    [
+      'exported env prefix',
+      (v: string) => `cd x; export API_KEY=${v} node a.js`,
+      'credential assignment',
+    ],
+    [
+      'Authorization Bearer',
+      (v: string) => `curl -H "Authorization: Bearer ${v}" https://x`,
+      'credential assignment',
+    ],
+    [
+      'Proxy-Authorization Basic',
+      (v: string) => `proxy-authorization: basic ${v}`,
+      'credential assignment',
+    ],
+  ])('flags and redacts: %s', (_name, make, kind) => {
+    const v = secret();
+    const line = make(v);
+    expect(scanTextForCredentials('f', line)).toEqual([{ file: 'f', line: 1, kind }]);
+    expect(redactCredentialText(`a\n${line}\nb`)).toBe(`a\n${CREDENTIAL_WITHHELD}\nb`);
+  });
+  it.each([
+    'git clone https://git@github.com/org/repo',
+    'ssh://git@github.com:org/repo',
+    'https://user@host/path',
+    'mailto:a@b.c',
+    `https://${'ab1'.repeat(3)}@host`,
+    'https://your-token-placeholder-1@host',
+    `run ${FLAG}token $TOKEN ${FLAG}verbose`,
+    `run ${FLAG}token \${TOKEN}`,
+    `run ${FLAG}token <your-token>`,
+    `run ${FLAG}token ${FLAG}verbose`,
+    'token: see below for details',
+    'GITHUB_TOKEN=$OTHER gh api /user',
+    'curl -H "Authorization: Bearer ${TOKEN}" https://x',
+    'Authorization: Bearer <token>',
+    `Pass ${FLAG}token followed by your personal access token.`,
+    `Use the ${FLAG}password option to set it.`,
+    `Run gh auth login ${FLAG}with-token then ${FLAG}token flag is optional`,
+    'Set the header Authorization: Bearer token for each call.',
+    'See https://docs.example.test/page?token=see-below for details',
+    'MY_TOKEN=foo some-command',
+  ])('keeps clean: %s', (line) => {
+    expect(flagged(line)).toEqual([]);
+  });
+  it.each([
+    'tokenCount: 5',
+    'tokenBudget: 1000',
+    'token_type: "Bearer"',
+    'token_limit = "' + 'a1'.repeat(15) + '"',
+    'maxTokens: "' + 'a1'.repeat(15) + '"',
+    'apiKeyRef: "vault/x"',
+    'secret-version: "' + 'a1'.repeat(15) + '"',
+  ])('does not treat a metadata key as a credential: %s', (line) => {
+    expect(flagged(line)).toEqual([]);
+  });
+  it.each([
+    `secret_key_base: "${secret()}"`,
+    `password_hash: "${secret()}"`,
+    `access_token: "${secret()}"`,
+    `apiKey: "${secret()}"`,
+  ])('keeps earlier segments credential-named: %#', (line) => {
+    expect(flagged(line)).toEqual([1]);
+  });
+  it.each([
+    ['userinfo', 'a1'.repeat(100_000) + '@', 'https://'],
+    ['query', '&a'.repeat(100_000), 'https://h/p?'],
+    ['flag', `${FLAG}token `.repeat(25_000), ''],
+    ['flag key', '--a_'.repeat(50_000), ''],
+    ['env prefix', 'A_'.repeat(100_000), ''],
+    ['env prefix equals', 'A_TOKEN=$X '.repeat(20_000), ''],
+    ['authorization', 'Authorization: '.repeat(15_000), ''],
+    ['metadata key', 'a_'.repeat(100_000), ''],
+  ])('completes on pathological input: %s', (_name, body, prefix) => {
+    expect(scanTextForCredentials('f', prefix + body)).toEqual([]);
+  });
+});

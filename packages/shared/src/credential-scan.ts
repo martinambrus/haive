@@ -20,6 +20,23 @@ const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/;
 const CREDENTIAL_URL =
   /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s/:'"<>]*:([^\s/@'"<>]+)@[^\s/'"<>]+/i;
 
+// Userinfo without a colon is a credential only when it looks like a token.
+const TOKEN_USERINFO = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/([A-Za-z0-9_~.-]{20,})@[^\s/'"<>]+/gi;
+// A credential-named query parameter, which the scheme-as-key assignment match would swallow.
+const QUERY_PARAM = /[?&]([\w-]+)=([^\s&#'"<>]+)/g;
+// A credential-named long flag followed by its value as the next argument.
+const FLAG_VALUE = /(?<![\w-])--([\w-]+)[ \t]+["']?([^\s"'-][^\s"']*)/g;
+const FLAG_NAME_END =
+  /(?:^|[_-])(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)$/i;
+// UPPER_SNAKE=value prefixing a command, at line start or after a separator.
+const ENV_PREFIX = /(?<![^\s;&|])([A-Z][A-Z0-9_]*)=([^\s"'`]+)(?=[ \t]+\S)/g;
+// Authorization and Proxy-Authorization header values.
+const AUTH_HEADER =
+  /(?<![\w-])(?:proxy-)?authorization["']?[ \t]*:[ \t]*["']?(?:bearer|basic|token)[ \t]+["']?([^\s"']+)/gi;
+// A key ending in one of these names data about a credential, not a credential.
+const METADATA_SEGMENT =
+  /^(?:count|counts|budget|limit|max|min|size|length|refs?|ids?|ttl|type|kind|mode|name|version|index|total|used|remaining|expiry|expires)$/i;
+
 function placeholder(value: string): boolean {
   return (
     /^(?:\$|\{|<|your[-_ ]|example|placeholder|dummy|changeme|change[-_ ]?me|redacted|process\.env\.|import\.meta\.env\.|x{3,}|\*{3,}|\.{3,})/i.test(
@@ -30,13 +47,39 @@ function placeholder(value: string): boolean {
   );
 }
 
-function hasLiteralAssignment(text: string, pattern: RegExp, group: number): boolean {
+// The next-value shapes (flag, env prefix, query, header) also appear in prose that names them;
+// there the value is a plain word. A secret has a digit, or is long.
+function secretLooking(value: string): boolean {
+  return (value.length >= 6 && /\d/.test(value)) || value.length >= 24;
+}
+
+function hasLiteralAssignment(
+  text: string,
+  pattern: RegExp,
+  group: number,
+  keyPattern: RegExp = CREDENTIAL_NAME,
+  valueTest: (value: string) => boolean = () => true,
+): boolean {
   for (const match of text.matchAll(pattern)) {
     const key = match[1]!
       .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
       .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2');
-    if (CREDENTIAL_NAME.test(key) && !placeholder(match[group]!)) return true;
+    if (METADATA_SEGMENT.test(key.split(/[_-]/).pop()!)) continue;
+    const value = match[group]!;
+    if (keyPattern.test(key) && !placeholder(value) && valueTest(value)) return true;
   }
+  return false;
+}
+
+function hasAuthHeader(text: string): boolean {
+  for (const match of text.matchAll(AUTH_HEADER))
+    if (!placeholder(match[1]!) && secretLooking(match[1]!)) return true;
+  return false;
+}
+
+function hasTokenUserinfo(text: string): boolean {
+  for (const [, userinfo] of text.matchAll(TOKEN_USERINFO))
+    if (/\d/.test(userinfo!) && /[A-Za-z]/.test(userinfo!) && !placeholder(userinfo!)) return true;
   return false;
 }
 
@@ -56,9 +99,19 @@ export function visitCredentials(
       kind = 'provider key';
     else if (hasLiteralAssignment(text, ASSIGNMENT, 3)) kind = 'credential assignment';
     else if (hasLiteralAssignment(text, UNQUOTED_ASSIGNMENT, 2)) kind = 'credential assignment';
-    else {
-      const url = text.includes('://') ? CREDENTIAL_URL.exec(text) : null;
+    else if (hasLiteralAssignment(text, FLAG_VALUE, 2, FLAG_NAME_END, secretLooking))
+      kind = 'credential assignment';
+    else if (hasLiteralAssignment(text, ENV_PREFIX, 2, CREDENTIAL_NAME, secretLooking))
+      kind = 'credential assignment';
+    else if (hasAuthHeader(text)) kind = 'credential assignment';
+    else if (text.includes('://')) {
+      const url = CREDENTIAL_URL.exec(text);
       if (url && !placeholder(url[1]!)) kind = 'credential URL';
+      else if (
+        hasTokenUserinfo(text) ||
+        hasLiteralAssignment(text, QUERY_PARAM, 2, CREDENTIAL_NAME, secretLooking)
+      )
+        kind = 'credential URL';
     }
     if (kind) visit(i + 1, kind);
   }
