@@ -48,7 +48,7 @@ import type {
   SubAgentSpec,
 } from '../cli-adapters/types.js';
 import type { IntegrationBinding } from '@haive/shared/integrations';
-import { TEMPLATE_PERSONA_MARKER_PATTERN } from '@haive/shared/modularity';
+import { applyTaskDecisions } from './dispatch-decisions.js';
 import { disabledProvider, providerLabel } from './provider-hold.js';
 import { splitSubAgentForProvider } from '../sub-agent-emulator/splitter.js';
 import { assertPolicyStamped, refuseUnpolicedPath } from '../cli-adapters/transport-policy.js';
@@ -499,25 +499,21 @@ async function resolveTaskDispatchOnTree(
   }
   const resolved: SnapshotDispatchRequest = {
     snapshotWorkspace,
-    ...req,
-    input: neutraliseUnresolvedTemplateMarkers(req),
-    lspConfigured: Object.values(lspState.ready).some(Boolean),
-    lspByProvider: lspState.ready,
-    composedLspProviderIds: lspState.composedProviderIds,
-    // Production callers cannot accidentally claim a boundary the mount will
-    // not apply (or omit one it will): the DB-backed target wins any input.
-    worktreeGitBoundary,
-    mcpSurface,
-    globalKbDigest: globalKb.digest,
-    appReach,
-    appServesOtherTree,
-    sandboxToolchain,
-    codexAppServer,
-    hasRepo,
-    agentIsolation: snapshotWorkspace ? false : agentIsolation,
-    agentRulesInjection,
-    houseRules,
-    houseRuleSelection,
+    ...applyTaskDecisions(req, {
+      lspReady: lspState.ready,
+      composedLspProviderIds: lspState.composedProviderIds,
+      worktreeGitBoundary,
+      mcpSurface,
+      globalKbDigest: globalKb.digest,
+      appReach,
+      appServesOtherTree,
+      sandboxToolchain,
+      codexAppServer,
+      hasRepo,
+      agentIsolation: snapshotWorkspace ? false : agentIsolation,
+      agentRulesInjection,
+      houseRuleSelection,
+    }),
   };
   const plan = resolveDispatch(resolved);
   // A provider's first steerable codex dispatch in a task is where its app-server transport is
@@ -576,20 +572,6 @@ async function resolveTaskDispatchOnTree(
     ...(verdict ? { codexAppServer: { ...codexAppServer!, [provider.id]: verdict } } : {}),
     ...(isolation ?? {}),
   });
-}
-
-/** A marker is resolved only when its id is one the prompt step's own template named. Anywhere else
- *  the text is quoted data, so one space after the brackets breaks it, as the shared template
- *  renderer breaks a reserved marker in a value. */
-function neutraliseUnresolvedTemplateMarkers(req: DispatchRequest): DispatchInput {
-  if (req.input.kind !== 'prompt') return req.input;
-  const allowed = new Set(req.promptStepPersonaIds ?? []);
-  return {
-    ...req.input,
-    prompt: req.input.prompt.replaceAll(TEMPLATE_PERSONA_MARKER_PATTERN, (marker, id: string) =>
-      allowed.has(id) ? marker : marker.replace('[[', '[[ '),
-    ),
-  };
 }
 
 /** The bodies behind a prompt step's template markers, a failure naming the first persona that

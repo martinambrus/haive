@@ -104,6 +104,7 @@ import type {
 } from '@haive/shared';
 import { currentBuildStamp } from '../build-stamp.js';
 import { noteSavedCliSkip } from './saved-cli-skip.js';
+import { llmRequestFields, miningRequestFields, miningToolProfile } from './dispatch-request.js';
 import { resolveModelLimits } from '../cli-adapters/model-capabilities.js';
 import { ProviderBuildError } from '../cli-adapters/prompt-delivery.js';
 import type { CliProviderRecord } from '../cli-adapters/types.js';
@@ -233,33 +234,6 @@ export { breakAugmentationMarkers } from './dispatch-preparation.js';
 const log = logger.child({ module: 'step-runner' });
 
 export type TaskStepRow = typeof schema.taskSteps.$inferSelect;
-
-/** Onboarding mining/analysis steps whose agents must NOT spawn their own Claude
- *  Code sub-agents (the `Agent` tool). Haive already fans these out
- *  deterministically (09_5's agentMining batch + skill-gen loop; the rest are
- *  single agents), so letting each agent recursively spawn more sub-agents just
- *  multiplies token spend with no orchestration control. Covers the KB/skills
- *  mining steps (08, 09-qa, 09_5, 09_5b) AND the agent-discovery + QA-resolve
- *  flow (06_5, 09_1, 09_2), which also read the codebase via the CLI. Only
- *  claude-family honors this arg; codex/gemini/amp are disabled globally at the
- *  adapter/image layer, and antigravity relies on the prompt-level block.
- *  Workflow steps that rely on native Task()/Agent sub-agent emulation are
- *  intentionally NOT listed here. */
-const SUBAGENT_DISALLOWED_STEP_IDS = new Set<string>([
-  '06_5-agent-discovery',
-  '08-knowledge-acquisition',
-  '09-qa',
-  '09_1-qa-suggestions',
-  '09_2-qa-resolve',
-  '09_5-skill-generation',
-  '09_5b-skill-repair',
-  '11d-skill-sync',
-]);
-
-/** `['Agent']` for a mining step (blocks native sub-agent spawning), else undefined. */
-function miningDisallowedTools(stepId: string): string[] | undefined {
-  return SUBAGENT_DISALLOWED_STEP_IDS.has(stepId) ? ['Agent'] : undefined;
-}
 
 /** The values without the step's human-only keys: the same object when none is present, undefined when none remain. */
 function withoutHumanOnlyFields(
@@ -1239,8 +1213,16 @@ async function resolveLlmPhase(
     providers: roundProvider ? [roundProvider] : params.providers,
     preferredProviderId,
     savedPreference,
-    steeringRequested,
-    worktreeRel,
+    ...llmRequestFields(llmSpec, {
+      stepId: stepDef.metadata.id,
+      text: prompt,
+      buildArgs,
+      iteration: upcomingIteration,
+      steeringRequested,
+      worktreeRel,
+      workspacePath: params.workspacePath,
+      effortLevel: preferredEffort,
+    }),
     ...(llmSpec.promptBudget
       ? {
           promptBudget: {
@@ -1259,18 +1241,9 @@ async function resolveLlmPhase(
           },
         }
       : {}),
-    input: {
-      kind: 'prompt',
-      prompt,
-      capabilities: llmSpec.requiredCapabilities,
-    },
-    toolProfile: llmSpec.toolProfile,
     ...(custom ? { customTools: custom.names, requiresMcp: true } : {}),
     ...(stamp.bindings.length > 0 ? { integrations: stamp.bindings } : {}),
-    agentPool: llmSpec.agentPool,
-    assignedAgentIds: llmSpec.personaIds?.({ ...buildArgs, iteration: upcomingIteration }),
     ...(promptStepPersonaIds ? { promptStepPersonaIds } : {}),
-    skipAgentRules: llmSpec.skipAgentRules,
     houseRules: houseRulesFor(
       stepDef.metadata.id,
       role,
@@ -1279,12 +1252,6 @@ async function resolveLlmPhase(
       promptStepNamedText(stepDef, detected, formValues ?? {}),
       await isPinnedFixConsumer(ctx, stepDef),
     ),
-    invokeOpts: {
-      cwd: params.workspacePath,
-      effortLevel: preferredEffort ?? undefined,
-      disallowedTools: miningDisallowedTools(stepDef.metadata.id),
-      disableTools: llmSpec.disableTools,
-    },
   }).catch((err: unknown) => {
     if (!llmSpec.optional || !(err instanceof PromptBudgetExceededError)) throw err;
     ctx.logger.warn({ err }, 'optional llm prompt cannot fit whole; degrading to null');
@@ -3140,9 +3107,7 @@ async function dispatchMiningAgents(
       ctx.throwIfCancelled();
       const classifier =
         stepDef.metadata.id === INSIGHT_STEP ? classifierPolicy(dispatch.agentId) : null;
-      const toolProfile = classifier
-        ? 'none'
-        : snapshotToolProfile(dispatch.snapshotRef != null, spec.toolProfile);
+      const toolProfile = miningToolProfile(spec, dispatch, classifier !== null);
       const target = targets.get(dispatch.agentId);
       if (!target) continue;
       if (refusal !== null) {
@@ -3188,7 +3153,14 @@ async function dispatchMiningAgents(
             providers: params.providers!,
             preferredProviderId,
             savedPreference,
-            steeringRequested,
+            ...miningRequestFields(spec, dispatch, {
+              stepId: stepDef.metadata.id,
+              text: prompt,
+              steeringRequested,
+              workspacePath: params.workspacePath,
+              effortLevel: preferredEffort,
+              classified: classifier !== null,
+            }),
             ...(classifier
               ? {
                   promptBudget: {
@@ -3204,31 +3176,12 @@ async function dispatchMiningAgents(
                   },
                 }
               : {}),
-            input: {
-              kind: 'prompt',
-              prompt,
-              // Per-agent when the dispatch says so: a capability that depends on the
-              // task's inputs (the plan builder's `vision`, when a wireframe was
-              // attached) cannot live on the step's static list.
-              capabilities: dispatch.capabilities ?? spec.requiredCapabilities,
-            },
             snapshotRef: requirements.snapshotRef,
             baseSnapshotRef: requirements.baseSnapshotRef,
-            preferVision: dispatch.preferVision === true,
-            // A mining agent that IS a persona (03's roster) is an assignment its prompt never
-            // marks; the dispatch names it and the dispatcher unions it with the marker ids.
-            assignedAgentIds: dispatch.personaIds ?? spec.personaIds?.(dispatch.agentId),
-            toolProfile,
             ...(dispatch.snapshotRef == null && stamp.bindings.length > 0
               ? { integrations: stamp.bindings }
               : {}),
             houseRules: houseRulesFor(stepDef.metadata.id, dispatch.roleKey ?? 'default'),
-            invokeOpts: {
-              cwd: params.workspacePath,
-              effortLevel: preferredEffort ?? undefined,
-              disallowedTools: miningDisallowedTools(stepDef.metadata.id),
-              ...(classifier ? { disableTools: true } : {}),
-            },
           },
           snapshotCache,
         );
