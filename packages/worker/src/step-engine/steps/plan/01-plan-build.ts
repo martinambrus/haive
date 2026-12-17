@@ -31,6 +31,7 @@ import {
   parsePlanPatch,
 } from './_plan-prompt.js';
 import { buildPlanExpansionContext } from './_plan-expansion-context.js';
+import { readPlanBuildTask, readPlanBuildRepositoryName } from './_plan-reads.js';
 import { assertPlanPatchWithinBreadth } from './_plan-breadth.js';
 import { recordCodeLinksDropped } from './_plan-events.js';
 import { ensureSemanticExpansionResolution } from './_plan-semantic-stop.js';
@@ -628,15 +629,7 @@ export function createPlanBuildStep(
     },
 
     async detect(ctx): Promise<PlanBuildDetect> {
-      const [task] = await ctx.db
-        .select({
-          repositoryId: schema.tasks.repositoryId,
-          description: schema.tasks.description,
-          metadata: schema.tasks.metadata,
-        })
-        .from(schema.tasks)
-        .where(eq(schema.tasks.id, ctx.taskId))
-        .limit(1);
+      const [task] = await readPlanBuildTask(ctx.db, ctx.taskId);
 
       const repositoryId = task?.repositoryId ?? null;
       const meta = (task?.metadata ?? {}) as { planBuildMode?: string };
@@ -655,11 +648,7 @@ export function createPlanBuildStep(
       let hasRoot = false;
       let outlineFromThisTask = false;
       if (repositoryId) {
-        const [repo] = await ctx.db
-          .select({ name: schema.repositories.name })
-          .from(schema.repositories)
-          .where(eq(schema.repositories.id, repositoryId))
-          .limit(1);
+        const [repo] = await readPlanBuildRepositoryName(ctx.db, repositoryId);
         repoName = repo?.name ?? repoName;
         const nodes = await loadPlanSkeletons(ctx.db, repositoryId);
         existingNodeCount = nodes.length;
