@@ -44,6 +44,7 @@ import {
 import { resolveMcpSurface } from '../../sandbox/mcp-surface.js';
 import { resolveAppReach, type AppReach } from './app-reach.js';
 import { SANDBOX_WORKDIR, type SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
+import type { OwnedSandboxResources } from '../../sandbox/owned-resources.js';
 import { loopbackForwardSetup } from '../../sandbox/loopback-forward.js';
 import { cliAdapterRegistry } from '../../cli-adapters/registry.js';
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
@@ -869,6 +870,8 @@ export function createSandboxSpawner(
   onPreparedSpec?: (spec: CliCommandSpec) => Promise<void>,
   /** The shared kernel supplies the raw-output sink; standalone callers keep the publisher. */
   publishOutput = true,
+  /** Opt-in owned sandbox resources (benchmark observations); absent, nothing changes. */
+  resources?: OwnedSandboxResources,
 ): CliSpawner & PreparedInvocationSpawner & { readonly publishesRawOutput: boolean } {
   const spawnBounded = async (
     spec: CliCommandSpec,
@@ -919,7 +922,7 @@ export function createSandboxSpawner(
     // server re-downloads on every invocation. See sandbox/npm-cache.ts for what that
     // silently cost browser verification.
     // The mount is read-only; the prelude seeds this invocation's private copy.
-    allMounts.push(npmCacheMount());
+    allMounts.push(npmCacheMount(resources?.npmCacheVolume));
     // Repo customizations a CLI reads only from its home (agy), from this invocation's own tree.
     // `maskAgentDefinitions` drops the AGENT mirror for an isolated run and keeps the skills one —
     // the rule lives in resolveRepoMirrors so it is tested against the same fixtures as the mirrors
@@ -933,6 +936,7 @@ export function createSandboxSpawner(
     if (allMounts.length > 0) runnerOptions.extraMounts = allMounts;
     if (networkPolicy) runnerOptions.networkPolicy = networkPolicy;
     if (egressDomains.length > 0) runnerOptions.egressDomains = egressDomains;
+    if (resources) runnerOptions.resources = resources;
     if (taskId) runnerOptions.taskId = taskId;
     // Lets the preemption sweeper kill exactly this run instead of the task's whole fan-out.
     if (invocationId) runnerOptions.invocationId = invocationId;
@@ -1010,7 +1014,7 @@ export function createSandboxSpawner(
       : null;
     // A Retry or a Stop kills the task's sandboxes once, and this one may not exist yet then. It is
     // read again right before the container starts, and once it first speaks, when it surely runs.
-    const superseded = invocationId ? watchSupersededRun(invocationId) : null;
+    const superseded = invocationId && !resources ? watchSupersededRun(invocationId) : null;
     const signal =
       superseded && opts.signal
         ? AbortSignal.any([opts.signal, superseded.signal])
@@ -1065,7 +1069,7 @@ export function createSandboxSpawner(
           : firstSpeech(opts.onStderrChunk),
         signal,
         ...(superseded ? { beforeRun: async () => !(await superseded.poll()) } : {}),
-        ...(taskId && invocationId
+        ...(taskId && invocationId && !resources
           ? {
               createFence: async (create) => {
                 const created = await createUnlessSuperseded(

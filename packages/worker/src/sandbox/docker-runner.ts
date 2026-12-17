@@ -45,6 +45,8 @@ export interface DockerVolumeMount {
    *  is ignored — pass `''`, since a tmpfs has no host side. A tmpfs is writable (mode 1777)
    *  unless `readOnly` is set, and nothing written to one survives the container. */
   tmpfs?: true;
+  /** Size cap in bytes for a tmpfs mount; rendered as `tmpfs-size` only when set. */
+  tmpfsSizeBytes?: number;
 }
 
 /** Volume mount argv.
@@ -64,6 +66,7 @@ export function buildMountArgs(mounts: readonly DockerVolumeMount[]): string[] {
     if (m.tmpfs) {
       const parts = ['type=tmpfs', `destination=${m.target}`];
       if (m.readOnly) parts.push('readonly');
+      if (m.tmpfsSizeBytes !== undefined) parts.push(`tmpfs-size=${m.tmpfsSizeBytes}`);
       args.push('--mount', parts.join(','));
     } else if (m.subpath) {
       const parts = [

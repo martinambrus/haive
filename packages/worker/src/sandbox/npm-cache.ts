@@ -40,8 +40,8 @@ export const NPM_CACHE_BASE_DIR = '/haive-npm-cache-base';
 /** npm reads this env var for its cache location; `npx` inherits it. */
 export const NPM_CACHE_ENV = { npm_config_cache: NPM_CACHE_DIR } as const;
 
-export function npmCacheMount(): DockerVolumeMount {
-  return { source: NPM_CACHE_VOLUME, target: NPM_CACHE_BASE_DIR, readOnly: true };
+export function npmCacheMount(volume: string = NPM_CACHE_VOLUME): DockerVolumeMount {
+  return { source: volume, target: NPM_CACHE_BASE_DIR, readOnly: true };
 }
 
 /** Shell prelude that seeds the private `NPM_CACHE_DIR` from the read-only base. No `set -e`:

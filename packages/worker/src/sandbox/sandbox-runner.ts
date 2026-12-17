@@ -2,6 +2,8 @@ import type { ExecutionControl } from '../cli-executor/execution-control.js';
 import { createPlanChatSnapshot, type PlanChatSnapshot } from '../plan/chat-snapshot.js';
 import { PLAN_CHAT_SNAPSHOT_PATH } from '../plan/chat-snapshot-contract.js';
 import { wrapperWorkerRoot } from './wrapper-paths.js';
+import { assertOwnedSandboxResources, type OwnedSandboxResources } from './owned-resources.js';
+import { ResourceRefusal, assertMounts } from '../benchmark/resource-guards.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { randomUUID } from 'node:crypto';
 import { chmod, chown, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
@@ -9,6 +11,7 @@ import { dirname, join } from 'node:path';
 import {
   IN_STACK_OLLAMA_HOSTS,
   SHARED_VOLUME,
+  installId,
   logger,
   type CliNetworkPolicy,
   volumeName,
@@ -176,6 +179,9 @@ export interface SandboxRunSpec extends ExecutionControl {
 }
 
 export interface SandboxRunnerOptions {
+  /** Opt-in: every resource of the run is the benchmark install's own (see owned-resources.ts).
+   *  Absent, the run is exactly the production run. */
+  resources?: OwnedSandboxResources;
   image?: string;
   wrapperVolumeName?: string;
   wrapperWorkerPath?: string;
@@ -230,9 +236,28 @@ export async function runInSandbox(
   options: SandboxRunnerOptions = {},
 ): Promise<SandboxRunResult> {
   const image = options.image ?? DEFAULT_SANDBOX_IMAGE;
-  const volumeName = options.wrapperVolumeName ?? DEFAULT_WRAPPER_VOLUME;
-  const workerRoot = options.wrapperWorkerPath ?? wrapperWorkerRoot();
-  const wrapperSandboxRoot = options.wrapperSandboxPath ?? DEFAULT_WRAPPER_SANDBOX_PATH;
+  const resources = options.resources;
+  if (resources) {
+    assertOwnedSandboxResources(resources, {
+      liveInstallId: installId(),
+      image,
+      supervisionInstallId: spec.supervision?.installId,
+      defaultWrapperWorkerRoot: wrapperWorkerRoot(),
+    });
+    // No private egress gateway exists yet: an owned sandbox has no network of its own to the internet.
+    if (options.networkPolicy?.mode !== 'none' || (options.egressDomains ?? []).length > 0) {
+      throw new ResourceRefusal('network_unowned', 'an owned sandbox runs only with network none');
+    }
+    if (!spec.supervision) {
+      throw new ResourceRefusal('label_conflict', 'an owned sandbox needs a supervised run');
+    }
+  }
+  const volumeName =
+    resources?.wrappers.volume ?? options.wrapperVolumeName ?? DEFAULT_WRAPPER_VOLUME;
+  const workerRoot =
+    resources?.wrappers.workerPath ?? options.wrapperWorkerPath ?? wrapperWorkerRoot();
+  const wrapperSandboxRoot =
+    resources?.wrappers.sandboxPath ?? options.wrapperSandboxPath ?? DEFAULT_WRAPPER_SANDBOX_PATH;
   const workdir = options.workdir ?? DEFAULT_WORKDIR;
   const runner = options.docker ?? defaultDockerRunner;
 
@@ -253,6 +278,7 @@ export async function runInSandbox(
   const extraFileDirs: { path: string; private: boolean }[] = [];
   let captureHostDir: string | null = null;
   let planSnapshot: Awaited<ReturnType<typeof createPlanChatSnapshot>> | null = null;
+  const pendingCleanups: Promise<unknown>[] = [];
 
   try {
     if (spec.planSnapshot) {
@@ -372,13 +398,33 @@ export async function runInSandbox(
     }
 
     const modelsHost = inStackModelsHost(spec.env);
-    const network = resolveDockerNetwork(policy, gateway);
+    const network = resources
+      ? (resources.networks.sandbox ?? 'none')
+      : resolveDockerNetwork(policy, gateway);
     const env = mergeProxyEnv(spec.env, gateway, modelsHost, options.noProxyHosts ?? []);
 
     // Per-container caps for the CLI-exec sandbox (same governor as the runtime runners;
     // null when disabled). The per-task tasks.memoryLimitMb/cpuLimitMilli override — which
     // POST /tasks resourceLimits was built for — applies here.
-    const sandboxCaps = options.taskId ? await resolveRunnerCaps(options.taskId) : null;
+    const sandboxCaps = resources
+      ? resources.caps
+      : options.taskId
+        ? await resolveRunnerCaps(options.taskId)
+        : null;
+
+    const finalMounts = resources
+      ? mounts.map((m) =>
+          m.tmpfs && !m.readOnly && m.tmpfsSizeBytes === undefined
+            ? { ...m, tmpfsSizeBytes: resources.tmpfsBytes }
+            : m,
+        )
+      : mounts;
+    if (resources) {
+      assertMounts(finalMounts, {
+        ownedVolumes: new Set(resources.owned.volumes),
+        bindRoots: resources.owned.bindRoots,
+      });
+    }
 
     if (spec.beforeRun && !(await spec.beforeRun())) {
       return {
@@ -399,19 +445,23 @@ export async function runInSandbox(
         : [resolvedCommand, ...spec.args],
       env,
       ...(spec.privateEnvNames?.length ? { privateEnvNames: spec.privateEnvNames } : {}),
-      mounts,
+      mounts: finalMounts,
       workdir,
       network,
-      connectNetworks: resolveApiConnectNetworks(policy, gateway, modelsHost !== null),
+      connectNetworks: resources
+        ? []
+        : resolveApiConnectNetworks(policy, gateway, modelsHost !== null),
       addHosts: options.addHosts,
       user: 'node',
       labels:
-        options.taskId || options.invocationId
+        options.taskId || options.invocationId || resources
           ? {
+              ...resources?.labels,
               ...(options.taskId ? { 'haive.task.id': options.taskId } : {}),
               ...(options.invocationId ? { 'haive.invocation.id': options.invocationId } : {}),
             }
           : undefined,
+      ...(resources ? { pull: 'never' as const } : {}),
       ...(sandboxCaps
         ? {
             memoryLimitMb: sandboxCaps.memoryMb,
@@ -446,9 +496,11 @@ export async function runInSandbox(
   } finally {
     if (wrapperWorkerPath) {
       const wrapperDir = dirname(wrapperWorkerPath);
-      rm(wrapperDir, { recursive: true, force: true }).catch((err: unknown) => {
-        log.warn({ err, wrapperDir }, 'failed to cleanup wrapper dir');
-      });
+      pendingCleanups.push(
+        rm(wrapperDir, { recursive: true, force: true }).catch((err: unknown) => {
+          log.warn({ err, wrapperDir }, 'failed to cleanup wrapper dir');
+        }),
+      );
     }
     for (const { path: efDir, private: isPrivate } of extraFileDirs) {
       const cleanup = rm(efDir, { recursive: true, force: true }).catch((err: unknown) => {
@@ -457,17 +509,24 @@ export async function runInSandbox(
       // Do not return with secret-bearing payload cleanup still pending. Ordinary files
       // retain their original asynchronous cleanup and caller-umask creation modes.
       if (isPrivate) await cleanup;
+      else pendingCleanups.push(cleanup);
     }
     if (captureHostDir) {
-      rm(captureHostDir, { recursive: true, force: true }).catch((err: unknown) => {
-        log.warn({ err, captureHostDir }, 'failed to cleanup capture dir');
-      });
+      pendingCleanups.push(
+        rm(captureHostDir, { recursive: true, force: true }).catch((err: unknown) => {
+          log.warn({ err, captureHostDir }, 'failed to cleanup capture dir');
+        }),
+      );
     }
     if (gateway) {
-      gateway.cleanup().catch((err: unknown) => {
-        log.warn({ err }, 'egress gateway cleanup failed');
-      });
+      pendingCleanups.push(
+        gateway.cleanup().catch((err: unknown) => {
+          log.warn({ err }, 'egress gateway cleanup failed');
+        }),
+      );
     }
+    // An owned run does not return while its directories are still being removed.
+    if (resources) await Promise.allSettled(pendingCleanups);
     // Cleanup must preserve the run's outcome and cannot skip other teardown.
     // Boot reaping is the backstop if this private file cannot be removed now.
     if (planSnapshot)
