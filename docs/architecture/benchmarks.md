@@ -814,3 +814,105 @@ Rollback: revert the tranche's commits in reverse order. Nothing migrates, persi
 production behavior except the behavior-neutral extractions (the RAG chunker and collector
 functions, the named select helpers and the `fetchGitBundle` regular-file check); no pack, store
 or service needs undoing.
+
+## S3 D1: observation runtime resources
+
+D1 builds the resources one benchmark observation runs on, the guards that refuse everything else
+and the fresh process that runs it. It starts no model, owns no auth, serves no retrieval and has
+no controller or CLI: those are D2 and the S3 controller. Nothing here runs unless a benchmark
+caller opts in, and production behavior without the new options is unchanged.
+
+Identity. `resolveIdentity` turns an owner, an experiment uuid and an observation uuid into the
+observation's own install id, `bench_` plus the first 20 hex digits of the observation. Every
+resource carries `haive.install=<that id>` and the versioned `haive.benchmark.{owner,experiment,
+observation,role,version}` labels. The production reaper keeps only containers whose install label
+is the live install's, so a benchmark container is never selected; `benchmark-reaper-exclusion.test.ts`
+pins that against the real `reapAllCliSandboxes` selection with benchmark, live and unlabelled decoys.
+
+Guards (`resource-guards.ts`, pure). Each refusal has its own code: install missing, invalid,
+default or live; identity; label conflict; endpoint missing, default, socket, multi-host,
+forbidden, alias of a forbidden endpoint, default credentials; default-family, unowned and
+bind/socket mounts; unowned networks; a named Docker context or host; a foreign or unlabelled
+existing resource; and an environment key outside the allowlist (`HARNESS_ENV_ALLOWLIST`,
+currently `LOG_LEVEL`). Loopback spellings fold to one host, DNS goes through an injected resolver,
+and no message holds a password or a raw URL.
+
+Journal and cleanup (`resource-owner.ts`). `ResourceJournal.intend` persists the name before the
+create and fails closed; the id is recorded after. `cleanupJournalled` handles containers, then
+networks, then volumes: it lists by exact id (by exact name when a crash left no id), refuses a
+resource whose labels are not the observation's and removes only the id it listed. Absence is a
+successful empty listing; anything else is `unverified`. It never throws and never touches a decoy.
+`withObservationScope` (`observation-scope.ts`) wraps one observation: a 0700 scratch directory
+`obs-<20 hex>` claimed with no-follow calls, a 0600 file journal, then `work`, then the extra
+teardown steps (the database), then the journal cleanup, all awaited. The outcome of `work` comes
+back unchanged; the scratch is removed only when every journalled entry is removed and every extra
+step verified, otherwise it is kept with its journal.
+
+Child (`isolated-runtime.ts`, `observation-child.ts`, `observation-child-main.ts`). The controller
+builds the whole child environment from explicit keys (`PATH`, `LANG`, a private `HOME`,
+`HAIVE_INSTALL_ID`, `DATABASE_URL`, `REDIS_URL`, an optional `DOCKER_CONFIG` inside the home, and
+the harness allowlist) and never copies its own. `launchObservationChild` reuses `spawnAndCollect`
+under supervision with that exact env (`commandEnv`), sends one JSON launch line on stdin and
+frames the child's `ready` and `refused` lines by their `kind` key, since pino shares stdout. The
+child entry statically imports only node builtins, the naming subpath and two dependency-free
+modules. Before it loads anything else it refuses, with one frame and exit 64, a missing, invalid,
+default or live install id, a preload, an env key outside the allowed set, a relative `HOME` and a
+malformed launch line; then it verifies the private database and Redis it was handed, prints the
+ready frame (install id, Node version, platform, architecture, env key names) and holds until its
+stdin closes. It starts no worker singleton, queue, scheduler or reaper. `planObservationDeadlines`
+puts the ready, run and cleanup bounds on one monotonic clock; the parent survives the child being
+killed. `child-entry.ts` picks the `.ts` entry with `--import tsx` under tsx and vitest, the built
+`.js` otherwise.
+
+Private stores (`private-database.ts`, `private-redis.ts`). `provisionPrivateDatabase` creates
+`bench_core_<hex>` and its own login role on a disposable server: no superuser, create, replication
+or bypass flags, no memberships, no CONNECT on any other database (it revokes PUBLIC CONNECT there
+only when told the server is disposable, and refuses otherwise), a generated password and a nonce
+comment on the database. `verifyPrivateDatabase` proves database, role, nonce, server start time
+and the absence of sibling CONNECT on the connection the child uses; `migratePrivateDatabase` runs
+the core migrate CLI with a constructed env; `teardownPrivateDatabase` drops by exact name and only
+while the nonce still matches. `startPrivateRedis` runs a separate authenticated `noeviction`
+container published on 127.0.0.1 only, with every capability dropped and the password piped to the
+server from its environment (never a process argument), journalled before the create, and `verifyPrivateRedis`
+checks that an anonymous client is refused, the password works, the policy and run id are as
+expected and the nonce handshake holds. `test/benchmark-runtime-db.test.ts` is gated by
+`BENCHMARK_RUNTIME_TEST_URL` (database `benchmark_runtime_test` on the disposable server) plus the
+companion `BENCHMARK_RUNTIME_REDIS_URL`, which only names the endpoint the private Redis must differ
+from. It runs two real migrations, a real Redis container, the whole child lifecycle and the
+crash-recovery and foreign-resource controls against real Docker.
+
+Sandbox hook (`sandbox/owned-resources.ts`). `SandboxRunnerOptions.resources` and the fifteenth
+`createSandboxSpawner` parameter carry an observation's own wrapper volume and worker path, cache
+volume, network, caps, extra labels, tmpfs size cap and the exact lists of owned volumes, networks
+and bind roots. With it, `runInSandbox` refuses before creating anything unless the install, the
+supervision install, the names and the mounts are the observation's own, the image is an immutable
+`sha256:` id and the network policy is `none` without egress domains (no private gateway exists
+yet, so none is built). It then runs `--pull never` with the given caps and sized writable tmpfs,
+never reads the live network settings or the database caps, drops the production create fence and
+supersede watcher, and awaits the wrapper, extra-file and capture cleanup. Absent, nothing changes.
+
+Pre-create bounds and command env. Under supervision the built-in spawner now binds its slow
+pre-create steps to the run's signal and deadline (`queues/cli-exec/prepare-bound.ts`), and a
+supervised host command takes `ExecutionSupervision.commandEnv` as its whole environment. The
+unsupervised path still inherits `process.env`.
+
+Carry items. 58 (pre-create steps take neither signal nor deadline) and 63 (duplicate owned-container
+timing constants) are fixed; 62 is fixed for supervised commands and for the benchmark child's own
+env, and the production sandbox's fire-and-forget cleanup and default-named, unlabelled squid
+gateway stay as they were (an owned run builds no gateway); 64 (the non-supervised create fence
+await and its unbounded loop) is production-only and avoided here by dropping the fence; 23 and 36
+(cohort comparison of the recorded runtime with the running process, and the exec-time toolchain
+recheck) are for the controller: the ready frame carries the running Node version, platform and
+architecture for that comparison.
+
+Open for D2 and the controller: seed rows for the private database, the opaque auth broker, the
+retrieval service, a private egress gateway, and a bind-backed local volume for the wrapper
+directory (a host-process child writes it by path, so the Docker volume the CLI container mounts
+must be backed by that directory). Two caveats: `spawnAndCollect` kills a supervised child that
+writes more than the launcher's 1 MiB output cap, so a long-lived child must keep logs off stdout,
+and `--import tsx` resolves from the working directory (the source layout needs `packages/worker`).
+
+Rollback: revert the D1 commits in reverse order. Nothing migrates or changes production behavior:
+every new option is opt-in, and no benchmark resource exists outside a running observation. After a
+controller crash the journal kept in the scratch directory names every owned resource; remove
+them by exact id, never by prefix or prune.

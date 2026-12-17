@@ -2214,11 +2214,13 @@ process-death grace, and the number of cleanup commands is finite. Cleanup evide
 success and failure; it cannot replace the model's exit, answer, usage or error.
 
 This owns the invocation container and attached client only. It does not make production's
-wrappers, cache, auth, gateway or volumes observation-private. The later observation-runtime
-caller must supply private resources and journal/clean them through the explicit runtime seam;
-it must not treat a production `createSandboxSpawner` with its ordinary mounts as an isolated
-benchmark runtime. Existing `sandbox-runner.ts` wrapper/capture/gateway fire-and-forget cleanup
-is deliberately unchanged. No volumes are removed by this new container cleanup.
+wrappers, cache, auth, gateway or volumes observation-private; a production `createSandboxSpawner`
+with its ordinary mounts is not an isolated benchmark runtime. The opt-in `resources` option of
+`runInSandbox` (see [Benchmarks](benchmarks.md#s3-d1-observation-runtime-resources)) supplies one
+observation's own wrapper volume and path, cache volume, network, caps, labels, sized tmpfs and
+`--pull never`, refuses every other volume, bind, socket and network, and awaits the
+wrapper/extra-file/capture cleanup. Without it the wrapper/capture/gateway cleanup stays
+fire-and-forget. No volumes are removed by this new container cleanup.
 
 `test/owned-invocation-docker.test.ts` is a manual offline acceptance, skipped by default and
 explicitly exempted from the database/Redis GATED list. Run with
