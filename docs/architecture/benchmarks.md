@@ -368,3 +368,106 @@ map revision at calibration. C3 must bind requested to served for CLIs such as C
 that report no served model. The map selects no judge and grants no live qualification: funded Ollama Cloud selection, requested/served binding, isolation,
 tools-off, calibration, immutable storage and replay remain later slices. This slice
 adds no migration, executor, worker integration or calls.
+
+## S5c C2 judge observations and admission
+
+Module migration `0002_judge_observations.sql` adds storage only. `JudgeStore` is
+exported from `./store`; strict request/result DTOs are exported from `./judge`.
+It starts no executor, model call, calibration, replay, CLI or HTTP route. A stored
+plan hash does not authorize expenditure or prove qualification. Matrix-time
+approval and tools-off/family/calibration admission remain C3–C6 responsibilities.
+
+`benchmark_judge_observations` records one declared experiment/slot per batch/call,
+including calibration attempts (control id, no contestant run) and candidate
+attempts (target run FK). The experiment FK freezes pack/input/key/cohort; an insert
+trigger checks the declared kind, unit, control, repeat, fact order and policy /
+calibration hashes, and binds candidates to the target run's experiment, slot,
+unit and pack/input/key. No fabricated contestant run is needed for calibration.
+The immutable request holds source/final prompt, fact/grounding and mapping hashes,
+seed/permutation, labelled original excerpt spans and hashes, protocol/rubric/
+excerpt versions, opaque artifact reference and pinned dispatch configuration.
+Artifacts must already exist; C2 validates manifest shape, not artifact bytes or
+live execution evidence. Control expectations belong in separate controller
+artifacts and are never part of the blind judge request.
+
+A null dispatch stamp means reserved; `markObservationDispatched` wins one
+conditional pre-send claim. A stamped call cannot be sent again. Exactly one
+completed/failed/timed_out/cancelled/unknown result freezes response artifact/hash,
+raw votes, exclusions, requested/served/billed identity evidence, effort, tools,
+usage, cost snapshot and timing. Completed requires response, non-null identity
+and the exact local vote-id set. TypeScript and SQL bind any supplied identity's
+prompt hash, rubric version, repeat index, CLI/adapter and family-map identity to
+the stored request/slot; completion alone is not a qualified verdict. Identical finalize
+redelivery returns the saved row without an UPDATE; different evidence refuses.
+SQL triggers refuse any finalized UPDATE (including a no-op), DELETE, identity
+change or dispatch reset. Only cancellation may finalize an unsent reservation.
+Cancellation closes admission/dispatch while allowing outstanding calls to settle;
+completion requires all declared contestant and judge slots finalized. As in S1,
+writers must not bypass row history with TRUNCATE.
+
+New experiments may opt into immutable `policy.admission` v1: dry-plan hash,
+aggregate caps, explicit judge subcaps, fixed contestant envelope and declared
+judge-slot envelopes. **S1 `limits.maxCalls` remains contestant-only.** For opted-in
+experiments, both contestant and judge admission also check the shared aggregate
+calls/tokens/USD caps; judge admission checks its subcaps as well. Legacy
+experiments retain S1 behavior and cannot acquire judge slots. Calls are always
+known and capped; a null token/USD cap means **no enforced ceiling** in that
+dimension. C6's dry plan must refuse any null ceiling it did not explicitly intend.
+A finite cap refuses a null matching envelope. Reviewed enforceable bounds/rate envelopes
+must be supplied by the future controller; C2 does not establish them.
+
+`benchmark_call_reservations` is an append-only ledger of per-call envelopes. SQL
+AFTER INSERT triggers populate it for both observations and existing `reserveRun`
+callers, atomically with the source row. Its FKs and insert guard bind each row to
+exactly one source and its declared envelope. Admission locks the experiment and
+checks `benchmark_admission_ledger`: the view derives exposure from reservations
+and immutable final results, avoiding a second mutable balance. Settlement takes
+the same experiment lock. Concurrent last-slot admissions therefore have one
+winner, including direct SQL inserts without the store's transaction wrapper.
+Run inserts take the experiment lock in a BEFORE INSERT trigger, before the FK's
+KEY SHARE lock; legacy experiments skip admission locks and ledger writes. A run of an
+admission experiment cannot be inserted already finalized (PB004): it is reserved
+unfinalized and settles through UPDATE, so every settlement check applies. On every
+experiment, a supplied `admissionUsage` is validated on INSERT as on UPDATE.
+Store finalizers lock the experiment before the source row. Direct SQL finalizers
+must follow that order in one transaction too: an UPDATE row trigger acquires the
+source tuple before its body runs, so it cannot establish that order by itself.
+Ledger reads return PostgreSQL numeric columns as exact decimal strings (including
+token totals), preserving null unknowns; money must not pass through `Number()`.
+
+Optional contestant `result.admissionUsage` and required judge `admissionUsage`
+carry normalized measured total tokens and billable USD. Native usage and distinct
+billable/notional cost snapshots stay intact in `usage`/`cost`; no per-fact split
+is a measured cost. Missing measurements retain the corresponding envelope.
+SQL refuses a known zero in either tokens or USD on any dispatched observation or
+contestant run, including a failed, timed-out or cancelled call, even when the other
+dimension is null or positive. JSONB numeric comparison treats `0`, `0.0`, `0e0`
+and `-0.0` as the same zero. Only an unsent cancellation may settle to zero;
+uncertain post-send recovery must retain unknown measurements.
+Both store finalizers map these named SQL CHECK failures to the stable
+`BenchmarkStoreError.code` `admission_usage_zero`; unrelated CHECK failures retain
+their original errors.
+Unknown outcomes retain at least the envelope even with a smaller reported cost;
+an unknown envelope remains null. Known settlements release exposure to measured
+values; values above the envelope are retained and stop further admission when
+the cap is exhausted. Calls, failures and cancellations each count once forever;
+finalize redelivery never charges twice. C2 cannot guarantee provider invoice
+limits or infer free usage from a subscription. S1 results without normalized
+measurements conservatively retain their envelopes.
+
+S5a already maps `needs_judge` to `not_run`/null plus
+`coverage.gradingStatus = needs_judge`. The gated test writes that real DTO under
+0001 and reads it after 0002. Grade status/score CHECKs and 0001 are unchanged.
+The new `benchmark-judge-store-db.test.ts` is gated by
+`BENCHMARK_JUDGE_STORE_TEST_URL`, refuses any database except
+`benchmark_judge_store_test`, and is listed in CI GATED. It covers SQL lifecycle,
+binding, shared/judge caps, concurrent admission, unknown exposure, compatibility,
+checksum/fork refusal and complete teardown. Schema remains module-owned.
+
+Disable by stopping new benchmark admissions (or deactivating the module) while
+retaining settlement-capable code for outstanding claims. Finalize interrupted
+possibly-sent calls as unknown and retain their envelopes; never re-dispatch them.
+Keep observations, reservations, artifacts and applied migrations. Fix schema by
+a later numbered roll-forward migration; do not remove or edit 0002. Explicit
+module teardown removes the view, new tables and helper functions with the S1
+schema only when destructive data removal was separately requested.

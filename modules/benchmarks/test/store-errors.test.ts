@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import postgres from 'postgres';
 import { describe, expect, it, vi } from 'vitest';
-import { BenchmarkStore } from '../src/store.js';
+import { BenchmarkStore, JudgeStore } from '../src/store.js';
+import { rethrowAdmissionError } from '../src/store-errors.js';
+import { contestantResult, judgeResult } from './fixtures/judge-store.js';
 import { hash } from './fixture.js';
 
 // The transaction seam delivers actual postgres error instances without a real server.
@@ -33,6 +35,36 @@ const gradeInput = () => ({
 });
 
 describe('constraint-specific store errors', () => {
+  it.each(['benchmark_run_sent_usage_check', 'benchmark_judge_sent_usage_check'])(
+    'maps %s through both finalizer rethrow paths',
+    async (constraint_name) => {
+      const error = new postgres.PostgresError({ code: '23514', constraint_name });
+      await expect(
+        failingStore(error).finalizeRun(randomUUID(), contestantResult),
+      ).rejects.toMatchObject({ name: 'BenchmarkStoreError', code: 'admission_usage_zero' });
+      const sql = { begin: vi.fn().mockRejectedValue(error) } as unknown as postgres.Sql;
+      await expect(
+        new JudgeStore(sql).finalizeObservation(randomUUID(), judgeResult()),
+      ).rejects.toMatchObject({
+        name: 'BenchmarkStoreError',
+        code: 'admission_usage_zero',
+      });
+    },
+  );
+  it.each([
+    { code: '23514', constraint_name: 'benchmark_judge_observations_check1' },
+    { code: '23514', constraint_name: undefined },
+    { code: '23505', constraint_name: 'benchmark_run_sent_usage_check' },
+  ])('preserves unrelated constraint errors: $code/$constraint_name', (fields) => {
+    const error = new postgres.PostgresError(fields);
+    expect(() => rethrowAdmissionError(error)).toThrow(error);
+    try {
+      rethrowAdmissionError(error);
+    } catch (caught) {
+      expect(caught).toBe(error);
+    }
+  });
+
   it('maps only the run slot uniqueness constraint to slot_taken', async () => {
     const error = new postgres.PostgresError({
       code: '23505',

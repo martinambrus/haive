@@ -94,23 +94,29 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
   });
   it('ensures twice and refuses an edited checksum atomically', async () => {
     await ensureSchema(ctx);
-    expect((await pg`SELECT * FROM benchmark_schema_migrations`).length).toBe(1);
+    expect((await pg`SELECT * FROM benchmark_schema_migrations`).length).toBe(
+      (await loadMigrations()).length,
+    );
     const migrations = await loadMigrations();
     await expect(
       applyMigrations(ctx, [{ ...migrations[0]!, sql: migrations[0]!.sql + '\n-- edit' }]),
     ).rejects.toThrow(/checksum/i);
-    expect((await pg`SELECT * FROM benchmark_schema_migrations`).length).toBe(1);
+    expect((await pg`SELECT * FROM benchmark_schema_migrations`).length).toBe(
+      (await loadMigrations()).length,
+    );
   });
   it('rolls failed DDL and its journal entry back together', async () => {
     const migrations = await loadMigrations();
     await expect(
       applyMigrations(ctx, [
         ...migrations,
-        { version: '0002', sql: 'CREATE TABLE benchmark_atomic_probe (id integer); SELECT 1 / 0;' },
+        { version: '0003', sql: 'CREATE TABLE benchmark_atomic_probe (id integer); SELECT 1 / 0;' },
       ]),
     ).rejects.toThrow();
     expect((await pg`SELECT to_regclass('benchmark_atomic_probe') AS name`)[0]!.name).toBeNull();
-    expect((await pg`SELECT * FROM benchmark_schema_migrations`).length).toBe(1);
+    expect((await pg`SELECT * FROM benchmark_schema_migrations`).length).toBe(
+      (await loadMigrations()).length,
+    );
   });
   it('inserts immutable pack versions, and rejects duplicate versions', async () => {
     await store.insertPack(pack, 'artifact:pack-1');
@@ -525,11 +531,13 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
         );
       await Promise.all(handles.map((db) => ensureSchema({ moduleId: 'benchmarks', ...db })));
       const rows = await handles[0]!.sql`SELECT version, sha256 FROM benchmark_schema_migrations`;
-      expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject({
-        version: '0001',
-        sha256: hash((await loadMigrations())[0]!.sql),
-      });
+      const migrations = await loadMigrations();
+      expect(rows).toHaveLength(migrations.length);
+      expect(rows).toEqual(
+        expect.arrayContaining(
+          migrations.map((m) => ({ version: m.version, sha256: hash(m.sql) })),
+        ),
+      );
     } finally {
       await Promise.all(handles.map((db) => db.close()));
       await pg.unsafe(`DROP DATABASE IF EXISTS "${name}"`);
@@ -572,26 +580,27 @@ describe.skipIf(!url)('benchmark store SQL invariants', () => {
       code: 'experiment_not_open',
     });
   });
-  it('loads numbered fixture migrations in order and applies future 0002 with its checksum', async () => {
+  it('loads numbered fixture migrations in order and applies future 0003 with its checksum', async () => {
     const root = await mkdtemp(join(tmpdir(), 'benchmark-migrations-'));
-    const first = (await loadMigrations())[0]!;
+    const existing = await loadMigrations();
     const second = 'CREATE TABLE migration_fixture_probe (id integer PRIMARY KEY);';
     try {
       await mkdir(join(root, 'migrations'));
-      await writeFile(join(root, 'migrations/0002_future.sql'), second);
-      await writeFile(join(root, 'migrations/0001_initial.sql'), first.sql);
+      await writeFile(join(root, 'migrations/0003_future.sql'), second);
+      for (const migration of existing)
+        await writeFile(join(root, `migrations/${migration.version}_existing.sql`), migration.sql);
       await writeFile(join(root, 'migrations/README.md'), 'ignored');
       const migrations = await loadMigrations(root);
-      expect(migrations.map((m) => m.version)).toEqual(['0001', '0002']);
+      expect(migrations.map((m) => m.version)).toEqual(['0001', '0002', '0003']);
       await applyMigrations(ctx, migrations);
       expect(
-        (await pg`SELECT sha256 FROM benchmark_schema_migrations WHERE version = '0002'`)[0]!
+        (await pg`SELECT sha256 FROM benchmark_schema_migrations WHERE version = '0003'`)[0]!
           .sha256,
       ).toBe(hash(second));
       expect((await pg`SELECT to_regclass('migration_fixture_probe') AS name`)[0]!.name).toBe(
         'migration_fixture_probe',
       );
-      await writeFile(join(root, 'migrations/0002_future.sql'), second + '\n-- changed');
+      await writeFile(join(root, 'migrations/0003_future.sql'), second + '\n-- changed');
       await expect(applyMigrations(ctx, await loadMigrations(root))).rejects.toThrow(/checksum/i);
     } finally {
       await pg`DROP TABLE IF EXISTS migration_fixture_probe`;
