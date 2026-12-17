@@ -64,6 +64,10 @@ const ANSI_TAIL_MAX = 4096;
 const AUTH_URL_SETTLE_MS = 1_000;
 const HEARTBEAT_MS = 15_000;
 const PRE_CONTAINER_TIMEOUT_MS = 2 * 60 * 1000;
+// The worker's own limit on one sandbox image build (`timeoutMs` in handlers.ts and
+// BUILD_TIMEOUT_MS in sandbox-core-image.ts, both 20 min); the api cannot import the worker.
+const IMAGE_BUILD_LIMIT_MS = 20 * 60 * 1000;
+const BUILD_POLL_MS = 5_000;
 const SESSION_TIMEOUT_MS = 10 * 60 * 1000;
 // How often the queued dialog is told what it is waiting for. Two queue reads per tick, both
 // O(queue length) against Redis, so keep it lazy — the numbers move on the scale of a CLI run
@@ -424,6 +428,115 @@ export function installCliLoginBannerWebSocket(
   log.info({ pathPrefix }, 'cli-login-banner websocket installed');
 }
 
+interface StartupGuardOpts {
+  startupDeadline: number;
+  readBuildStatus: () => Promise<string | null>;
+  onTimeout: () => void;
+  onBuilding: () => void;
+  onBuildEnded: () => void;
+  pollMs?: number;
+  /** Bound on one status read; a read that exceeds it counts as not building. Default pollMs. */
+  readTimeoutMs?: number;
+  buildLimitMs?: number;
+  /** The fresh window after a build ends. */
+  windowMs?: number;
+}
+
+/** The pre-container startup limit, held back while THIS provider row's image build runs: a first
+ *  build can outlast PRE_CONTAINER_TIMEOUT_MS and the worker's login job is still doing it. The
+ *  wait is bounded by the build's own limit from the login's start; when the build leaves
+ *  `building` (done or failed; a failed one makes the job answer with its refusal) the normal
+ *  window starts again from that moment. The decision reads the status column, never a message. */
+export function startStartupGuard(opts: StartupGuardOpts): { stop: () => void } {
+  const hardLimit = opts.startupDeadline + (opts.buildLimitMs ?? IMAGE_BUILD_LIMIT_MS);
+  const windowMs = opts.windowMs ?? PRE_CONTAINER_TIMEOUT_MS;
+  const readTimeoutMs = opts.readTimeoutMs ?? opts.pollMs ?? BUILD_POLL_MS;
+  let deadline = opts.startupDeadline;
+  let building = false;
+  let stopped = false;
+  let reading = false;
+  let timer: NodeJS.Timeout | undefined;
+
+  const arm = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => void onDeadline(), Math.max(0, deadline - Date.now()));
+  };
+  const read = async (): Promise<boolean | undefined> => {
+    let readTimer: NodeJS.Timeout | undefined;
+    try {
+      const status = await Promise.race([
+        opts.readBuildStatus(),
+        new Promise<never>((_, reject) => {
+          readTimer = setTimeout(
+            () => reject(new Error('build status read timed out')),
+            readTimeoutMs,
+          );
+        }),
+      ]);
+      return status === 'building';
+    } catch (err) {
+      log.debug({ error: safeErrorDetails(err) }, 'startup build status read failed');
+      return undefined;
+    } finally {
+      clearTimeout(readTimer);
+    }
+  };
+  const apply = (nowBuilding: boolean) => {
+    if (nowBuilding && Date.now() < hardLimit) {
+      deadline = hardLimit;
+      if (!building) {
+        building = true;
+        opts.onBuilding();
+      }
+      arm();
+    } else if (!nowBuilding && building) {
+      building = false;
+      deadline = Date.now() + windowMs;
+      opts.onBuildEnded();
+      arm();
+    }
+  };
+  const onDeadline = async () => {
+    if (stopped) return;
+    if (Date.now() >= hardLimit) {
+      opts.onTimeout();
+      return;
+    }
+    const nowBuilding = await read();
+    if (stopped) return;
+    if (nowBuilding && Date.now() < hardLimit) {
+      apply(true);
+      return;
+    }
+    opts.onTimeout();
+  };
+  const poll = setInterval(() => {
+    if (stopped || reading) return;
+    reading = true;
+    void read()
+      .then((nowBuilding) => {
+        if (!stopped && nowBuilding !== undefined) apply(nowBuilding);
+      })
+      .finally(() => {
+        reading = false;
+      });
+  }, opts.pollMs ?? BUILD_POLL_MS);
+  arm();
+
+  return {
+    stop: () => {
+      if (stopped) return;
+      stopped = true;
+      clearTimeout(timer);
+      clearInterval(poll);
+      if (building) {
+        building = false;
+        opts.onBuildEnded();
+      }
+    },
+  };
+}
+
 interface RunBannerOpts {
   startupDeadline: number;
   provider: CliAuthProvider;
@@ -443,15 +556,28 @@ async function runBannerSession(opts: RunBannerOpts): Promise<void> {
   // mid-queue was simply unobserved. The 30s ttl used to bound the damage; without it a job the
   // user gave up on would go on to build a container nobody is attached to.
   const abort = createAbortHandle();
-  const startupTimeout = setTimeout(
-    () => {
+  const startupTimeout = startStartupGuard({
+    startupDeadline: opts.startupDeadline,
+    readBuildStatus: async () => {
+      const row = await getDb().query.cliProviders.findFirst({
+        columns: { sandboxImageBuildStatus: true },
+        where: eq(schema.cliProviders.id, providerId),
+      });
+      return row?.sandboxImageBuildStatus ?? null;
+    },
+    onTimeout: () => {
       log.warn({ providerId }, 'login startup timeout');
       abort.fire();
       wsSend(ws, { type: 'error', message: 'Login took too long to start. Retry the login.' });
       ws.close(1011, 'startup_timeout');
     },
-    Math.max(0, opts.startupDeadline - Date.now()),
-  );
+    onBuilding: () =>
+      wsSend(ws, {
+        type: 'status',
+        message: 'The sandbox image is building. The login continues when it is ready.',
+      }),
+    onBuildEnded: () => wsSend(ws, { type: 'status-cleared' }),
+  });
   const heldAuth = opts.releaseAuth;
   let checkingLock = false;
   const lockWatch = setInterval(() => {
@@ -478,7 +604,7 @@ async function runBannerSession(opts: RunBannerOpts): Promise<void> {
   opts.releaseAuth = Object.assign(
     async () => {
       clearInterval(lockWatch);
-      clearTimeout(startupTimeout);
+      startupTimeout.stop();
       released = true;
       await (releasePending ??= (async () => {
         try {
@@ -655,7 +781,7 @@ async function runBannerSession(opts: RunBannerOpts): Promise<void> {
       return;
     }
 
-    clearTimeout(startupTimeout);
+    startupTimeout.stop();
     const session: BannerSession = {
       provider: opts.provider,
       releaseAuth: opts.releaseAuth,

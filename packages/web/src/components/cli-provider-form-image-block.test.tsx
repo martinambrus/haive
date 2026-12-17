@@ -74,3 +74,28 @@ it('F1 keeps unsaved edits out of the image block while the test block says to s
   expect(onImage).toHaveBeenLastCalledWith(null);
   expect(onImage.mock.calls.every(([m]) => m === null)).toBe(true);
 });
+
+it('F2 notices a build another starter began, polls, and stops once the row leaves building', async () => {
+  vi.useFakeTimers();
+  try {
+    let serverStatus: 'building' | 'ready' = 'ready';
+    h.get.mockImplementation(async (path: string) => {
+      if (path.endsWith('/secrets')) return { secrets: [] };
+      return { provider: withStatus(serverStatus) };
+    });
+    const { onImage } = await mount('ready');
+    expect(onImage).toHaveBeenLastCalledWith(null);
+    serverStatus = 'building';
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(onImage).toHaveBeenLastCalledWith(IMAGE_BUILDING_REASON);
+    serverStatus = 'ready';
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(onImage).toHaveBeenLastCalledWith(null);
+  } finally {
+    vi.useRealTimers();
+  }
+});

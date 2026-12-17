@@ -149,6 +149,20 @@ describe('CLI auth banner socket close', () => {
     expect(buttons(view.tree(), 'retry')).toHaveLength(0);
   });
 
+  it('shows the image-building status line and removes it when it is cleared or the socket closes', () => {
+    socket.frame({ type: 'status', message: 'The sandbox image is building. Wait here.' });
+    view.draw();
+    expect(textOf(view.tree())).toContain('The sandbox image is building. Wait here.');
+    socket.frame({ type: 'status-cleared' });
+    view.draw();
+    expect(textOf(view.tree())).not.toContain('The sandbox image is building');
+    socket.frame({ type: 'status', message: 'The sandbox image is building. Wait here.' });
+    view.draw();
+    socket.close();
+    view.draw();
+    expect(textOf(view.tree())).not.toContain('The sandbox image is building');
+  });
+
   it('clears the queued panel when the socket closes', () => {
     socket.frame({ type: 'queue', running: 1, agents: 1, service: 0, ahead: 0 });
     view.draw();
