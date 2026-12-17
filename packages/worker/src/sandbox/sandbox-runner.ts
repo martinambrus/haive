@@ -1,3 +1,4 @@
+import type { ExecutionControl } from '../cli-executor/execution-control.js';
 import { createPlanChatSnapshot, type PlanChatSnapshot } from '../plan/chat-snapshot.js';
 import { PLAN_CHAT_SNAPSHOT_PATH } from '../plan/chat-snapshot-contract.js';
 import { wrapperWorkerRoot } from './wrapper-paths.js';
@@ -135,7 +136,7 @@ export function assertNoAuthVolumeNesting(
   }
 }
 
-export interface SandboxRunSpec {
+export interface SandboxRunSpec extends ExecutionControl {
   planSnapshot?: PlanChatSnapshot;
   command: string;
   args: string[];
@@ -419,6 +420,10 @@ export async function runInSandbox(
           }
         : {}),
       timeoutMs: spec.timeoutMs,
+      ...(spec.onOutputBytes ? { onOutputBytes: spec.onOutputBytes } : {}),
+      ...(spec.onLifecycle ? { onLifecycle: spec.onLifecycle } : {}),
+      ...(spec.deadline ? { deadline: spec.deadline } : {}),
+      ...(spec.supervision ? { supervision: spec.supervision } : {}),
       onStdoutChunk: spec.onStdoutChunk,
       onStderrChunk: spec.onStderrChunk,
       signal: spec.signal,

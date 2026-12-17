@@ -1,3 +1,4 @@
+import { superviseInvocation } from './invocation-evidence.js';
 import { logger } from '@haive/shared/logger';
 import type {
   CleanTranscript,
@@ -26,6 +27,7 @@ import { unknownRequestUsage } from '../../cli-executor/request-usage.js';
 import {
   buildModelIdentity,
   requestedFromSpec,
+  parseAntigravityModelLabels,
   type ModelIdentityInput,
 } from './model-identity.js';
 import { looksLikeJson, proseForClean } from './clean-output.js';
@@ -78,6 +80,11 @@ function streamFailureFlags(
 export async function executePreparedInvocation(
   input: PreparedInvocation,
 ): Promise<ExecutionOutcome> {
+  if (input.supervision || input.limits.deadline) return superviseInvocation(input, executeKernel);
+  return executeKernel(input);
+}
+
+async function executeKernel(input: PreparedInvocation): Promise<ExecutionOutcome> {
   const { runtime, sinks, signal } = input;
   if (sinks.raw && runtime.spawner.publishesRawOutput) {
     throw new Error('Raw output publication has two owners: the kernel sink and the spawner.');
@@ -133,7 +140,7 @@ export async function executePreparedInvocation(
   // Bounded: a single codex `exec --json` run can inline tens of MB of MCP tool
   // results here. The collectors and the live Redis publish are fed separately, so
   // the bound only trims the persisted replay. See stream-log-buffer.ts.
-  const streamBuf = createStreamLogBuffer();
+  const streamBuf = createStreamLogBuffer(input.limits.streamLog);
   // The Clean tab's own transcript: the model's prose turns with each steer at the position
   // it was injected. Fed from the same two callbacks that publish the `text` and `steer`
   // frames, so what a viewer watches live and what it replays cannot drift apart.
@@ -163,6 +170,15 @@ export async function executePreparedInvocation(
   // it; `steer` is read lazily for the same reason.
   const appServerTurn = outputFormat === 'codex-app-server' ? mergedSpec.codexAppServer : undefined;
   let steer: SteerForwarder | null = null;
+  let inputFinished = false;
+  const finishInput = () => {
+    if (inputFinished) return;
+    inputFinished = true;
+    runtime.input.onResult?.();
+    if (steer) steer.onResult();
+    else if (input.supervision || input.limits.deadline || runtime.input.onResult)
+      appServer?.endInput();
+  };
   const appServer: CodexAppServerSession | null = appServerTurn
     ? createCodexAppServerSession({
         prompt: appServerTurn.prompt,
@@ -172,7 +188,10 @@ export async function executePreparedInvocation(
         onText: onProseText,
         // The turn is the whole invocation: latch the forwarder, which ends stdin after its grace,
         // and the app-server exits on EOF.
-        onTurnCompleted: () => steer?.onResult(),
+        onTurnCompleted: finishInput,
+        onTurnSent: sinks.turnSent,
+        onTurnAccepted: sinks.turnAccepted,
+        onModel: sinks.model,
         onSteerConsumed: (steerId) => {
           cleanBuf.markConsumed(steerId);
           sinks.steerConsumed?.(steerId);
@@ -189,12 +208,17 @@ export async function executePreparedInvocation(
   // the CLI's stdin. The collector's onResult latches the forwarder closed (end
   // stdin so the CLI exits after its turn). See steer-forwarder.ts.
   const steerable = mergedSpec.steerable === true && !!invocationId;
-  const opened = await runtime.input.open({
+  const steering =
+    runtime.steering ??
+    (runtime.input?.open
+      ? { open: runtime.input.open, scheduleSoftTimeout: runtime.input.scheduleSoftTimeout }
+      : undefined);
+  const opened = (await steering?.open({
     spec: mergedSpec,
     appServer,
     clean: cleanBuf,
     raw: streamBuf,
-  });
+  })) ?? { steer: null, onSteerBoundary: undefined };
   steer = opened.steer;
   const { onSteerBoundary } = opened;
   // Soft timeout: the hard one is a zero-grace SIGKILL, so a reviewer that runs its full
@@ -208,7 +232,7 @@ export async function executePreparedInvocation(
   // those as a human-friction signal, and an automated wind-down is not friction.
   const softTimeoutTimer =
     steerable && invocationId && softTimeout
-      ? await runtime.input.scheduleSoftTimeout(invocationId, timeoutMs)
+      ? ((await steering?.scheduleSoftTimeout?.(invocationId, timeoutMs)) ?? null)
       : null;
   // The wind-down travels as a steer, so it only exists for a steerable CLI — the claude family,
   // amp, and codex once its app-server is verified for the task. On gemini, antigravity and a codex
@@ -233,13 +257,17 @@ export async function executePreparedInvocation(
   const collector = createStreamJsonCollector(
     sinks.status,
     onProseText,
-    steer ? steer.onResult : undefined,
+    runtime.input.onResult || steer ? finishInput : undefined,
     onSteerBoundary,
     onRetry,
     onRetryResolved,
     toolUsage,
     undefined,
-    { provider: mergedSpec.streamJsonProvider, onTurnEnd: steer?.onResult },
+    {
+      provider: mergedSpec.streamJsonProvider,
+      onTurnEnd: runtime.input.onResult || steer ? finishInput : undefined,
+      onModel: sinks.model,
+    },
   );
   // codex and antigravity both speak line-delimited JSON and expose the same
   // collector shape, so they share the branch below. The only per-provider
@@ -280,6 +308,7 @@ export async function executePreparedInvocation(
   const handshakeTimer = appServer
     ? setTimeout(() => {
         if (appServer.isTurnAccepted()) return;
+        sinks.phaseDeadline?.();
         appServer.abortHandshake(
           'handshake_timeout',
           `no accepted turn within ${Math.round(CODEX_APP_SERVER_HANDSHAKE_TIMEOUT_MS / 60_000)} min`,
@@ -289,6 +318,13 @@ export async function executePreparedInvocation(
     : null;
   const spawnStartedAt = Date.now();
 
+  const stopInput = () => {
+    runtime.input?.stop?.();
+    steer?.teardown();
+    appServer?.stop();
+  };
+  if (input.supervision || input.limits.deadline)
+    signal?.addEventListener('abort', stopInput, { once: true });
   let result: CliExecutionResult;
   try {
     result = await runtime.spawner(
@@ -305,10 +341,11 @@ export async function executePreparedInvocation(
           streamBuf.push(chunk);
         }),
         onStdinWritable:
-          appServer || steer
+          appServer || steer || runtime.input?.onWritable
             ? (writable: NodeJS.WritableStream) => {
                 appServer?.attach(writable);
                 steer?.captureWritable(writable);
+                runtime.input?.onWritable?.(writable);
               }
             : undefined,
         ...(handshakeAbort || signal
@@ -327,6 +364,7 @@ export async function executePreparedInvocation(
           await sinks.chunk('stdout', headerText);
           streamBuf.push(headerText);
         },
+        ...(runtime.input?.onWritable ? { interactiveInput: true } : {}),
       },
     );
   } finally {
@@ -334,6 +372,18 @@ export async function executePreparedInvocation(
     if (softTimeoutTimer) clearTimeout(softTimeoutTimer);
     if (handshakeTimer) clearTimeout(handshakeTimer);
     if (steer) steer.teardown();
+    signal?.removeEventListener('abort', stopInput);
+    if (!input.supervision && !input.limits.deadline && runtime.input.teardown) {
+      try {
+        await runtime.input.teardown();
+      } catch {
+        /* Supervised callers retain cleanup failures in their evidence. */
+      }
+    }
+  }
+  if (sinks.model && result.capturedLog) {
+    for (const model of parseAntigravityModelLabels(result.capturedLog))
+      sinks.model({ channel: 'label', model, source: 'antigravity-log' });
   }
   const streamLog = streamBuf.toString();
   // Both persisted transcripts travel together through every return branch below — one token
@@ -415,12 +465,17 @@ export async function executePreparedInvocation(
       const remainingMs =
         timeoutMs === undefined
           ? undefined
-          : Math.max(timeoutMs - (Date.now() - spawnStartedAt), 60_000);
-      const fallback = await executePreparedInvocation({
+          : input.limits.deadline
+            ? Math.max(
+                0,
+                Math.min(timeoutMs, input.limits.deadline.atMs - input.limits.deadline.now()),
+              )
+            : Math.max(timeoutMs - (Date.now() - spawnStartedAt), 60_000);
+      const fallback = await executeKernel({
         ...input,
         spec: fallbackSpec,
         runtime: { ...runtime, image: sandboxImage },
-        limits: { timeoutMs: remainingMs, softTimeout: false },
+        limits: { ...input.limits, timeoutMs: remainingMs, softTimeout: false },
       });
       // `toolUsage` rides the spread: the app-server run did no work before it was abandoned,
       // so the exec run's tally is the whole truth about what this invocation used.
@@ -690,6 +745,8 @@ export async function executePreparedInvocation(
     // ignored flag, crash output) falls through to the legacy plain return.
     const extracted = extractGeminiJsonOutput(result.stdout);
     if (extracted) {
+      for (const model of extracted.models)
+        sinks.model?.({ channel: 'used', model, source: 'gemini-stats' });
       return {
         exitCode: result.exitCode,
         rawOutput: extracted.responseText,

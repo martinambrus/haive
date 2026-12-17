@@ -351,5 +351,51 @@ callers keep their existing raw publisher; the kernel wrapper supplies that sink
 The kernel refuses that publisher together with `sinks.raw` before validation or input setup;
 callers supplying the kernel's raw sink must create their sandbox spawner with `publishOutput: false`.
 Task/provider lookup, auth preparation, task advancement and completion bookkeeping stay
-in the production wrapper and handler. This extraction adds no benchmark runtime or
-stronger cleanup guarantee. Input lifecycle still includes steering.
+in the production wrapper and handler. The production factory itself accepts the kernel's final image/header context, so its publisher
+and byte-capture capabilities reach the guard without a wrapper hiding them. A rejected steering
+subscription tears down its duplicated subscriber before propagating the original error.
+
+### Opt-in bounded supervision
+
+`supervision: {installId, maxRawBytes?, cleanupTimeoutMs?, killGraceMs?}` opts the prepared kernel
+into `ExecutionOutcome.evidence`; the production wrapper supplies none of these options. The
+spawner must advertise `capturesRawBytes` and deliver `onOutputBytes` before UTF-8 decoding.
+The tee copies stdout/stderr frames in receive order, separately from the display `streamLog`,
+with a combined default **16 MiB** cap. An overflowing frame is not retained: `complete:false`,
+observed/retained byte counts and the latched `overflow` cause make that explicit, and abort the
+run. Unverified attached-client death also marks the tee incomplete; returned evidence is sealed
+against late callbacks. This in-memory tee is not an artifact store. `limits.streamLog` independently injects the
+existing display head/tail limits; omitted values retain production defaults.
+
+Evidence records the first observed termination cause (`exit`, `deadline`, `cancel`, `overflow`),
+its before/during/after-create phase, successful stdin-write/finish hooks and app-server turn-send and
+acceptance hooks. These are local send/transport observations, not proof the provider consumed
+nothing or finished billing. Timeout, cancel and output-limit hooks latch before client close; unverified client death does
+not erase a known timeout. Error sentences never select these fields. Model observations retain
+all distinct identities in first-observed order, including child turns, unacknowledged/other-turn reroutes and earlier served models;
+requested, served and billed stream channels stay distinct. Gemini keys are `used`, Antigravity's
+retained diagnostic labels are `label`, and absent identity remains absent. Neither a billed key
+nor a selected human label proves a served-model binding. The legacy last-model column is unchanged.
+
+`runtime.input` owns stdin/result/stop/awaited teardown independently of optional
+`runtime.steering`. Its old `open`/soft-timeout members remain B1 compatibility only; production now
+uses the separate steering seam. An app-server without external steering closes stdin on turn
+completion. `limits.deadline = {atMs, now}` supplies one absolute monotonic deadline covering
+preparation, handshake and execution. Otherwise supervision derives one from the supplied timeout
+(or the Docker runner's existing two-minute default). Every phase/transport reuses that deadline;
+the earlier of a supplied timeout and enclosing deadline wins, and a fallback can never
+increase its remainder. `fallbackPolicy:'forbid'` launches no fallback and
+never reaches the production 60-second floor. Production without these options retains its floor.
+Preparation dependencies must honor cancellation and register any acquired resources before use;
+late completion of a cancelled validation cannot resume the kernel or send a prompt. Not yet met by
+the built-in sandbox spawner: its pre-create steps (toolchain recheck, repository mirrors, settings
+protection) take neither the signal nor the deadline, so a stall there delays a supervised run's
+settle. The S3 benchmark runtime binds them before any supervised run is admitted.
+
+The shared Docker runner's opt-in branch creates once, records the full ID, and awaits owned
+cleanup. See [Sandbox](sandbox.md#owned-invocation-cleanup). Optional `runtime.cleanup` and stdin
+teardown each get their own bounded, awaited cleanup allowance and cancellation signal. Cleanup
+checks/failures are separate from the model outcome; a later successful check cannot erase an
+earlier failure. These allowances can outlast execution's deadline but cannot admit more model
+input. This adds no observation runtime, quota, auth broker, controller or benchmark CLI. The
+production sandbox's asynchronous wrapper/capture/gateway cleanup remains unchanged.

@@ -1,3 +1,5 @@
+import { runOwnedContainer } from './owned-container.js';
+import type { ExecutionControl, OwnedCleanupEvidence } from '../cli-executor/execution-control.js';
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { mkdirSync, createWriteStream, type WriteStream } from 'node:fs';
@@ -81,7 +83,7 @@ export function buildMountArgs(mounts: readonly DockerVolumeMount[]): string[] {
   return args;
 }
 
-export interface DockerRunOpts {
+export interface DockerRunOpts extends ExecutionControl {
   image: string;
   cmd: string[];
   env?: Record<string, string>;
@@ -143,6 +145,8 @@ export interface DockerRunOpts {
 }
 
 export interface DockerRunResult {
+  cleanup?: OwnedCleanupEvidence;
+  clientClosed?: boolean;
   exitCode: number | null;
   stdout: string;
   stderr: string;
@@ -213,10 +217,10 @@ const DEFAULT_BUILD_TIMEOUT_MS = 30 * 60 * 1000;
  *  against a second copy of the number. */
 export const DEFAULT_RUN_TIMEOUT_MS = 2 * 60 * 1000;
 
-async function spawnAndCollect(
+export async function spawnAndCollect(
   command: string,
   args: string[],
-  opts: {
+  opts: ExecutionControl & {
     timeoutMs: number;
     maxOutputBytes?: number;
     onStdoutChunk?: (chunk: string) => void;
@@ -237,6 +241,7 @@ async function spawnAndCollect(
   durationMs: number;
   timedOut: boolean;
   error?: string;
+  clientClosed?: boolean;
 }> {
   return new Promise((resolve) => {
     const started = Date.now();
@@ -246,6 +251,9 @@ async function spawnAndCollect(
     let errorMessage: string | undefined;
     let outputBytes = 0;
     let outputLimited = false;
+    let settled = false;
+    let escalation: ReturnType<typeof setTimeout> | undefined;
+    let closeBound: ReturnType<typeof setTimeout> | undefined;
 
     const interactive = opts.interactive === true;
     // A prompt delivered over stdin needs the pipe just as much as a steerable
@@ -254,14 +262,21 @@ async function spawnAndCollect(
     const child = spawn(command, args, {
       stdio: [needsStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       env: { ...process.env, ...opts.env },
+      ...(opts.supervision ? { detached: true } : {}),
     });
+    if (opts.onLifecycle)
+      child.stdin?.once('finish', () => opts.onLifecycle?.({ type: 'stdin-closed' }));
+    const written = (error?: Error | null) => {
+      if (!error) opts.onLifecycle?.({ type: 'stdin-written' });
+    };
 
     if (!interactive && typeof opts.stdinPrompt === 'string' && child.stdin) {
       child.stdin.on('error', () => {});
       // Written and CLOSED. Without the end() the CLI waits for more input and
       // the run dies on its timeout instead — which reads as a slow model rather
       // than a wiring mistake, so it is the one part of this worth stating.
-      child.stdin.end(opts.stdinPrompt);
+      if (opts.onLifecycle) child.stdin.end(opts.stdinPrompt, written);
+      else child.stdin.end(opts.stdinPrompt);
     }
 
     if (interactive && child.stdin) {
@@ -269,17 +284,57 @@ async function spawnAndCollect(
       // result latch) while a steer write is in flight; an unhandled 'error'
       // on the stdin stream would crash the worker process.
       child.stdin.on('error', () => {});
-      if (opts.stdinInitial) child.stdin.write(opts.stdinInitial);
+      if (opts.stdinInitial) {
+        if (opts.onLifecycle) child.stdin.write(opts.stdinInitial, written);
+        else child.stdin.write(opts.stdinInitial);
+      }
       opts.onStdinWritable?.(child.stdin);
     }
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGKILL');
-    }, opts.timeoutMs);
+    const kill = (signal: NodeJS.Signals) => {
+      if (opts.supervision && child.pid) {
+        try {
+          process.kill(-child.pid, signal);
+        } catch {
+          child.kill(signal);
+        }
+      } else child.kill(signal);
+    };
+    const stop = () => {
+      if (opts.supervision && child.stdin?.writable) {
+        try {
+          child.stdin.end();
+        } catch {
+          /* input already closed */
+        }
+      }
+      kill('SIGTERM');
+      if (!opts.supervision || escalation) return;
+      const grace = opts.supervision.killGraceMs ?? 1000;
+      escalation = setTimeout(() => {
+        kill('SIGKILL');
+        closeBound = setTimeout(() => finish(null, false), grace);
+      }, grace);
+    };
+    const timer = setTimeout(
+      () => {
+        timedOut = true;
+        opts.onLifecycle?.({ type: 'deadline' });
+        if (opts.supervision) stop();
+        else child.kill('SIGKILL');
+      },
+      Math.max(
+        0,
+        Math.min(
+          opts.timeoutMs,
+          opts.deadline ? opts.deadline.atMs - opts.deadline.now() : Infinity,
+        ),
+      ),
+    );
 
     const abortHandler = (): void => {
-      child.kill('SIGTERM');
+      opts.onLifecycle?.({ type: 'cancel' });
+      stop();
     };
     if (opts.signal) {
       if (opts.signal.aborted) abortHandler();
@@ -317,12 +372,16 @@ async function spawnAndCollect(
       if (opts.maxOutputBytes !== undefined && outputBytes > opts.maxOutputBytes) {
         outputLimited = true;
         errorMessage = 'Docker output exceeded capture limit';
+        opts.onLifecycle?.({ type: 'overflow' });
         child.kill('SIGKILL');
         return false;
       }
       return true;
     };
     child.stdout?.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      opts.onOutputBytes?.('stdout', chunk);
+      if (opts.supervision && opts.signal?.aborted) return;
       if (!withinOutputLimit(chunk)) return;
       if (debugStream) debugStream.write(chunk);
       const text = stdoutDecoder.write(chunk);
@@ -332,6 +391,9 @@ async function spawnAndCollect(
       }
     });
     child.stderr?.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      opts.onOutputBytes?.('stderr', chunk);
+      if (opts.supervision && opts.signal?.aborted) return;
       if (!withinOutputLimit(chunk)) return;
       const text = stderrDecoder.write(chunk);
       if (text) {
@@ -342,8 +404,13 @@ async function spawnAndCollect(
     child.on('error', (err) => {
       errorMessage = err.message;
     });
-    child.on('close', (code) => {
+    const finish = (code: number | null, closed = true) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      clearTimeout(escalation);
+      clearTimeout(closeBound);
+      if (closed) opts.onLifecycle?.({ type: 'exit', exitCode: code, timedOut });
       if (opts.signal) opts.signal.removeEventListener('abort', abortHandler);
       const tail = stdoutDecoder.end();
       if (tail && !outputLimited) {
@@ -363,8 +430,10 @@ async function spawnAndCollect(
         durationMs: Date.now() - started,
         timedOut,
         error: errorMessage,
+        ...(opts.supervision ? { clientClosed: closed } : {}),
       });
-    });
+    };
+    child.on('close', (code) => finish(code));
   });
 }
 
@@ -469,10 +538,15 @@ export const defaultDockerRunner: DockerRunner = {
   },
 
   async run(opts) {
+    if (opts.deadline && !opts.supervision)
+      throw new Error('Docker deadlines require explicit owned supervision');
     const name = containerName(CONTAINER_FAMILY.cli, randomUUID());
     // Every container this install creates carries its install label, because the reapers select
     // by LABEL far more often than by name — and `haive.task.id` is identical in every install.
-    const flagArgs: string[] = ['--label', installLabel()];
+    const flagArgs: string[] = [
+      '--label',
+      installLabel(opts.supervision ? { HAIVE_INSTALL_ID: opts.supervision.installId } : undefined),
+    ];
     if (opts.labels) {
       for (const [k, v] of Object.entries(opts.labels)) {
         flagArgs.push('--label', `${k}=${v}`);
@@ -518,6 +592,8 @@ export const defaultDockerRunner: DockerRunner = {
       flagArgs.push('--pids-limit', String(opts.pidsLimit));
     }
 
+    if (opts.supervision) return runOwnedContainer(opts, flagArgs, spawnAndCollect);
+
     // SIGKILL/SIGTERM on the docker CLI client doesn't propagate to the
     // dockerd-side container; --rm only fires when the container itself exits.
     // Force-remove by name when our wrapper killed the client (timedOut) or the
@@ -543,6 +619,8 @@ export const defaultDockerRunner: DockerRunner = {
         env: privateEnv,
         timeoutMs: opts.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS,
         maxOutputBytes: opts.maxOutputBytes,
+        ...(opts.onOutputBytes ? { onOutputBytes: opts.onOutputBytes } : {}),
+        ...(opts.onLifecycle ? { onLifecycle: opts.onLifecycle } : {}),
         onStdoutChunk: opts.onStdoutChunk,
         onStderrChunk: opts.onStderrChunk,
         signal: opts.signal,
@@ -590,6 +668,8 @@ export const defaultDockerRunner: DockerRunner = {
     const result = await spawnAndCollect('docker', startArgs, {
       timeoutMs: opts.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS,
       maxOutputBytes: opts.maxOutputBytes,
+      ...(opts.onOutputBytes ? { onOutputBytes: opts.onOutputBytes } : {}),
+      ...(opts.onLifecycle ? { onLifecycle: opts.onLifecycle } : {}),
       onStdoutChunk: opts.onStdoutChunk,
       onStderrChunk: opts.onStderrChunk,
       signal: opts.signal,
