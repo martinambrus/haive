@@ -8,13 +8,15 @@ import type { Database } from '@haive/database';
  *  observed and prove nothing about whether a lesson works. */
 export const GUIDANCE_INJECTED_EVENT = 'guidance.injected';
 export const GUIDANCE_RECURRED_EVENT = 'guidance.recurred';
+export const GUIDANCE_INJECTION_MISSED_EVENT = 'guidance.injection_missed';
 
 // Optional measurement must not hold dispatch behind another transaction's locks.
 export const GUIDANCE_INJECTION_LOCK_TIMEOUT_MS = 2_000;
 // Bound each recording statement even when it is slow for reasons other than a lock.
 export const GUIDANCE_INJECTION_STATEMENT_TIMEOUT_MS = 5_000;
 
-export type GuidanceOutcome = 're_raised_after_injection' | 'observed_not_injected';
+export type GuidanceOutcome =
+  're_raised_after_injection' | 'injection_unrecorded' | 'observed_not_injected';
 
 export interface GuidanceDispatch {
   taskStepId: string;
@@ -31,6 +33,8 @@ function guidanceEventId(name: string, ...identity: unknown[]): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
+const sortedShown = (shown: string[]): string[] => [...new Set(shown)].sort();
+
 export const guidanceInjectedId = (
   taskId: string,
   dispatch: GuidanceDispatch,
@@ -43,7 +47,22 @@ export const guidanceInjectedId = (
     dispatch.round,
     dispatch.rerunGeneration,
     null,
-    [...new Set(shown)].sort(),
+    sortedShown(shown),
+  );
+
+export const guidanceInjectionMissedId = (
+  taskId: string,
+  dispatch: GuidanceDispatch,
+  shown: string[],
+): string =>
+  guidanceEventId(
+    GUIDANCE_INJECTION_MISSED_EVENT,
+    taskId,
+    dispatch.taskStepId,
+    dispatch.round,
+    dispatch.rerunGeneration,
+    null,
+    sortedShown(shown),
   );
 
 export const guidanceRecurredId = (taskId: string, itemId: string): string =>
@@ -121,6 +140,47 @@ export async function recordGuidanceInjection(
   });
 }
 
+/** Record that a prompt carrying these items went out although `recordGuidanceInjection` failed,
+ *  so 11e does not read a later re-raise as an item that was withheld. Its own bounded
+ *  transaction: no advisory lock and no `step_guidance` write, so it cannot wait behind what
+ *  failed the recorder. Throws on failure; the caller swallows it. */
+export async function recordGuidanceInjectionMiss(
+  db: Database,
+  args: { taskId: string; stepId: string; dispatch: GuidanceDispatch; shown: string[] },
+  {
+    lockTimeoutMs = GUIDANCE_INJECTION_LOCK_TIMEOUT_MS,
+    statementTimeoutMs = GUIDANCE_INJECTION_STATEMENT_TIMEOUT_MS,
+  }: { lockTimeoutMs?: number; statementTimeoutMs?: number } = {},
+): Promise<void> {
+  const { taskId, stepId, dispatch, shown } = args;
+  if (shown.length === 0) return;
+  await db.transaction(async (tx) => {
+    await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${Math.trunc(lockTimeoutMs)}ms'`));
+    await tx.execute(
+      sql.raw(`SET LOCAL statement_timeout = '${Math.trunc(statementTimeoutMs)}ms'`),
+    );
+    await tx
+      .insert(schema.taskEvents)
+      .values({
+        id: guidanceInjectionMissedId(taskId, dispatch, shown),
+        taskId,
+        taskStepId: dispatch.taskStepId,
+        eventType: GUIDANCE_INJECTION_MISSED_EVENT,
+        payload: {
+          version: 1,
+          stepId,
+          shown: sortedShown(shown),
+          attempt: {
+            round: dispatch.round,
+            generation: dispatch.rerunGeneration,
+            invocationId: null,
+          },
+        },
+      })
+      .onConflictDoNothing({ target: schema.taskEvents.id });
+  });
+}
+
 export interface GuidanceClassification {
   outcome: GuidanceOutcome;
   /** cli_providers.name; re-raise only, null when nothing can name it. */
@@ -129,8 +189,9 @@ export interface GuidanceClassification {
 
 /** `re_raised_after_injection` iff an injection event of this task names the item and was created
  *  strictly before the reporting invocation (the NEWEST one that reports the item's fingerprint);
- *  otherwise `observed_not_injected` (omitted by the caps, never injected, injected after the
- *  report). Compared inside SQL so both timestamps keep their microseconds. `cli` is the provider
+ *  else `injection_unrecorded` iff an injection-miss event does (the prompt carried it, the record
+ *  failed); otherwise `observed_not_injected` (omitted by the caps, never injected, injected after
+ *  the report). Compared inside SQL so both timestamps keep their microseconds. `cli` is the provider
  *  of the first invocation of the newest qualifying event's step from that event on. */
 export async function classifyGuidanceRecurrence(
   db: Database,
@@ -159,7 +220,18 @@ export async function classifyGuidanceRecurrence(
     order by e.created_at desc, e.id asc
     limit 1`)) as unknown as { cli: string | null }[];
   const hit = rows[0];
-  return hit ? { outcome: 're_raised_after_injection', cli: hit.cli ?? null } : observed;
+  if (hit) return { outcome: 're_raised_after_injection', cli: hit.cli ?? null };
+  const missed = (await db.execute(sql`
+    select 1 as hit
+    from ${schema.taskEvents} e
+    where e.task_id = ${taskId}::uuid
+      and e.event_type = ${GUIDANCE_INJECTION_MISSED_EVENT}
+      and e.payload->'shown' @> to_jsonb(${itemId}::text)
+      and e.created_at < (
+        select r.created_at from ${schema.cliInvocations} r where r.id = ${reportInvocationId}::uuid
+      )
+    limit 1`)) as unknown as unknown[];
+  return missed.length > 0 ? { outcome: 'injection_unrecorded', cli: null } : observed;
 }
 
 /** Has this task already recorded the recurrence of this item? */
@@ -218,6 +290,8 @@ export async function recordGuidanceRecurrence(
       .onConflictDoNothing({ target: schema.taskEvents.id })
       .returning({ id: schema.taskEvents.id });
     if (inserted.length === 0) return false;
+    // Unrecorded: neither the ranking key nor its tiebreak may move on a prompt that may have carried it.
+    if (classification.outcome === 'injection_unrecorded') return true;
     await tx
       .update(schema.stepGuidance)
       .set(

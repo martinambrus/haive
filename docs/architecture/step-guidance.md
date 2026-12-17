@@ -21,6 +21,14 @@ count claims that a lesson works.
   or a slow statement, rolls back the measurement and reaches that same warn without changing
   the augmented prompt. The limits are injectable for real-Postgres controls. Recurrence at 11e
   keeps its existing failure semantics and does not use these dispatch-path limits.
+- A recorder that failed leaves a durable miss: `augmentPromptWithLearnedGuidance` then writes one
+  `guidance.injection_missed` event (same identity, shown-set id spelling and ids-only payload; its
+  own try/catch, a failure only warns). It runs in its OWN transaction under the same two limits,
+  takes no advisory lock and writes no `step_guidance` row, so it does not wait behind whatever
+  failed the recorder. Without it, a prompt that carried an item but left no event read at 11e as an
+  item that was withheld, and its re-raise promoted the item. Irreducible: when the recorder and the
+  miss write both fail (database unreachable), nothing durable exists and 11e reads
+  `observed_not_injected` as before.
 - Event id: sha256 over the event name, task, step row, round, rerun generation, a null invocation
   slot (the spelling of `learningOutcomeId`, [Learning reconcile](learning-reconcile.md)) and the
   sorted shown item ids. A restart, redrive or replay of the same dispatch showing the same items
@@ -58,6 +66,12 @@ count claims that a lesson works.
   - `re_raised_after_injection`: an injection event of this task named the item before the NEWEST
     invocation reporting its fingerprint (compared in SQL, microseconds kept). Bumps
     `re_raised_after_injection` only.
+  - `injection_unrecorded`: no injection event qualifies, but a `guidance.injection_missed` event
+    of this task names the item before the report: the prompt carried it and the record failed.
+    The `guidance.recurred` event is written (one classification per task and item) and NO counter
+    moves, `occurrences` and `updated_at` included: the item was possibly shown, so it is neither
+    held nor withheld. 11e's list words it as "whether it was in this task's prompt was not
+    recorded" and its apply counts `injectionUnrecorded`. An injection event always wins over a miss.
   - `observed_not_injected`: never shown, omitted by the caps (`MAX_ITEMS`, `MAX_CHARS`), or shown
     after the report. The old `occurrences` + `updated_at` bump.
 - `cli` in the event is the provider name of the first invocation of the injecting step from the
@@ -70,11 +84,13 @@ count claims that a lesson works.
 N > 0) and in 11e's active-item list (omitted when both are 0, which is every item that predates
 recording). M/N is not a failure rate: a task counts in N at dispatch, and in M only if it reaches
 11e's apply, so failed, cancelled or unfinished tasks bias M low. A prompt that was built and then
-never sent still counts in N. Neither event type shows in the Activity tab
+never sent still counts in N. None of the three event types shows in the Activity tab
 (`web/src/lib/activity-events.ts`).
 
 ## Schema and rollback
 
 Migration `0257` adds `injected_tasks` and `re_raised_after_injection` (`integer NOT NULL
 DEFAULT 0`, declared last in `schema/step-guidance.ts`). Reverting the code restores the old bump
-and leaves the columns and events unread; a later migration may drop the columns.
+and leaves the columns and events unread; a later migration may drop the columns. The miss event
+needs no migration (`task_events.event_type` is free text); a revert leaves its events unread and
+the old classification, which files an unrecorded item under `observed_not_injected`.

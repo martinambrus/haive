@@ -5,7 +5,11 @@ import { schema } from '@haive/database';
 import { CONFIG_KEYS, configService, logger } from '@haive/shared';
 import { resolveTaskFacets } from '@haive/shared/global-kb';
 import { omissionCount } from './omission-count.js';
-import { recordGuidanceInjection, type GuidanceDispatch } from './guidance-events.js';
+import {
+  recordGuidanceInjection,
+  recordGuidanceInjectionMiss,
+  type GuidanceDispatch,
+} from './guidance-events.js';
 import { loadHistoricalFixTargetStepId } from './fix-consumer.js';
 import { facetsMatchProject } from './steps/_global-kb-digest.js';
 
@@ -231,6 +235,15 @@ export async function augmentPromptWithLearnedGuidance(
           { err, taskId, stepId },
           'learned guidance injection record failed; prompt unchanged',
         );
+        // The prompt carried the items, so leave a durable miss for 11e; its own failure only logs.
+        try {
+          await recordGuidanceInjectionMiss(db, { taskId, stepId, dispatch, shown: shownIds });
+        } catch (missErr) {
+          log.warn(
+            { err: missErr, taskId, stepId },
+            'learned guidance injection miss record failed',
+          );
+        }
       }
     }
     return augmented;

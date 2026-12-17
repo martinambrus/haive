@@ -6,6 +6,7 @@ export function activityEvents<T extends { eventType: string }>(events: readonly
       event.eventType !== 'learning.reconciled' &&
       event.eventType !== 'guidance.injected' &&
       event.eventType !== 'guidance.recurred' &&
+      event.eventType !== 'guidance.injection_missed' &&
       event.eventType !== 'fix_loop.attempt' &&
       event.eventType !== 'fix_loop.attempt_scored' &&
       event.eventType !== 'insight.batch' &&
