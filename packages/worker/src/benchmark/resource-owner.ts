@@ -1,5 +1,7 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { CONTAINER_FAMILY, dashPrefix } from '@haive/shared';
 import { INSTALL_LABEL } from '@haive/shared/naming';
+import type { OwnedCleanupEvidence } from '../cli-executor/execution-control.js';
 import { OWNED_CLEANUP_TIMEOUT_MS, OWNED_LOCAL_DEADLINE_MS } from '../sandbox/owned-container.js';
 import {
   BENCHMARK_LABEL,
@@ -27,13 +29,18 @@ export type DockerPort = (
   opts?: { timeoutMs?: number; env?: Readonly<Record<string, string>> },
 ) => Promise<{ exitCode: number | null; stdout: string; stderr: string; timedOut: boolean }>;
 
-export type JournalKind = 'container' | 'volume' | 'network';
+const JOURNAL_KINDS = ['container', 'volume', 'network', 'database', 'role'] as const;
+const DOCKER_ID = /^[0-9a-f]{64}$/;
+const JOURNAL_STATUSES = ['intended', 'created', 'removed', 'unverified', 'refused'] as const;
+export type JournalKind = (typeof JOURNAL_KINDS)[number];
 export interface JournalEntry {
   kind: JournalKind;
   name: string;
   id?: string;
   role: string;
-  status: 'intended' | 'created' | 'removed' | 'unverified' | 'refused';
+  status: (typeof JOURNAL_STATUSES)[number];
+  /** A database or role entry carries the marker nonce, so a crashed run's objects can be proven ours. */
+  nonce?: string;
 }
 
 export interface CleanupReport {
@@ -101,9 +108,54 @@ export class ResourceJournal {
     return this.list.map((e) => ({ ...e }));
   }
 
-  async intend(kind: JournalKind, name: string, role: string): Promise<void> {
+  /** Loads a journal read back from disk, entry for entry; a malformed shape refuses the whole load. */
+  static restore(
+    identity: OwnerIdentity,
+    entries: unknown,
+    persist?: (entries: readonly JournalEntry[]) => Promise<void>,
+  ): ResourceJournal {
+    if (!Array.isArray(entries)) throw new Error('journal is not a list');
+    const list: JournalEntry[] = [];
+    for (const raw of entries as unknown[]) {
+      const e = raw as Record<string, unknown> | null;
+      const str = (v: unknown): v is string => typeof v === 'string' && v !== '';
+      if (
+        e === null ||
+        typeof e !== 'object' ||
+        !JOURNAL_KINDS.includes(e.kind as JournalKind) ||
+        !JOURNAL_STATUSES.includes(e.status as JournalEntry['status']) ||
+        !str(e.name) ||
+        !str(e.role) ||
+        (e.id !== undefined && !(typeof e.id === 'string' && DOCKER_ID.test(e.id))) ||
+        (e.nonce !== undefined && !str(e.nonce)) ||
+        list.some((x) => x.name === e.name)
+      ) {
+        throw new Error('journal entry is malformed');
+      }
+      const entry: JournalEntry = {
+        kind: e.kind as JournalKind,
+        name: e.name,
+        role: e.role,
+        status: e.status as JournalEntry['status'],
+      };
+      if (e.id !== undefined) entry.id = e.id as string;
+      if (e.nonce !== undefined) entry.nonce = e.nonce as string;
+      list.push(entry);
+    }
+    const journal = new ResourceJournal(identity, persist);
+    journal.list = list;
+    return journal;
+  }
+
+  async intend(
+    kind: JournalKind,
+    name: string,
+    role: string,
+    extra: { nonce?: string } = {},
+  ): Promise<void> {
     if (this.list.some((e) => e.name === name)) throw new Error(`journal entry exists: ${name}`);
     const entry: JournalEntry = { kind, name, role, status: 'intended' };
+    if (extra.nonce !== undefined) entry.nonce = extra.nonce;
     this.list.push(entry);
     try {
       await this.write();
@@ -139,6 +191,40 @@ export class ResourceJournal {
     this.chain = run.catch(() => {});
     return run;
   }
+}
+
+/** Same shape as the supervisor's own container name, so cleanup by exact name and prefix agree. */
+export function ownedContainerName(
+  identity: OwnerIdentity,
+  random: () => string = randomUUID,
+): string {
+  return `${dashPrefix({ HAIVE_INSTALL_ID: identity.installId })}${CONTAINER_FAMILY.cli}-${random()}`;
+}
+
+export interface ContainerReservations {
+  reserve(role: string): Promise<string>;
+  created(name: string, id: string): void;
+  cleaned(evidence: OwnedCleanupEvidence): void;
+  evidence(): OwnedCleanupEvidence[];
+}
+
+/** The owner names and journals each container before the create; supervisor evidence is kept as given. */
+export function containerReservations(journal: ResourceJournal): ContainerReservations {
+  const cleaned: OwnedCleanupEvidence[] = [];
+  return {
+    async reserve(role) {
+      const name = ownedContainerName(journal.identity);
+      await journal.intend('container', name, role);
+      return name;
+    },
+    created(name, id) {
+      journal.created(name, id).catch(() => undefined);
+    },
+    cleaned(evidence) {
+      cleaned.push({ ...evidence });
+    },
+    evidence: () => cleaned.map((e) => ({ ...e })),
+  };
 }
 
 const labelArgs = (identity: OwnerIdentity, role: string): string[] =>

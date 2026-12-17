@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isAbsolute, relative, resolve } from 'node:path';
 import type { MonotonicDeadline } from '../cli-executor/execution-control.js';
 import { OWNED_KILL_GRACE_MS } from '../sandbox/owned-container.js';
@@ -70,14 +71,46 @@ export function buildChildEnv(input: ChildEnvInput): Record<string, string> {
   };
 }
 
+declare const PREPARED: unique symbol;
+/** The output of prepareChildEnv: the only env launchObservationChild accepts. */
+export type PreparedChildEnv = Readonly<Record<string, string>> & { readonly [PREPARED]: true };
+
+interface EndpointPolicies {
+  database: EndpointPolicy;
+  redis: EndpointPolicy;
+}
+
+const prepared = new WeakMap<
+  object,
+  { installId: string; liveInstallId: string; policyDigest: string }
+>();
+
+const policyDigest = (endpoints: EndpointPolicies): string => {
+  const one = (p: EndpointPolicy) => ({
+    forbidden: p.forbidden.map((f) => `${f.host}:${f.port}`).sort(),
+    allow: p.allow
+      ? { database: p.allow.database ?? null, host: p.allow.host, port: p.allow.port }
+      : null,
+  });
+  return createHash('sha256')
+    .update(JSON.stringify({ database: one(endpoints.database), redis: one(endpoints.redis) }))
+    .digest('hex');
+};
+
 /** Same refusals as buildChildEnv, plus the endpoint rules for both URLs. */
 export async function prepareChildEnv(
-  input: ChildEnvInput & { endpoints: { database: EndpointPolicy; redis: EndpointPolicy } },
-): Promise<Record<string, string>> {
+  input: ChildEnvInput & { endpoints: EndpointPolicies },
+): Promise<PreparedChildEnv> {
   const env = buildChildEnv(input);
   await assertEndpoint(input.databaseUrl, input.endpoints.database);
   await assertEndpoint(input.redisUrl, input.endpoints.redis);
-  return env;
+  const frozen = Object.freeze({ ...env }) as PreparedChildEnv;
+  prepared.set(frozen, {
+    installId: input.installId,
+    liveInstallId: input.liveInstallId,
+    policyDigest: policyDigest(input.endpoints),
+  });
+  return frozen;
 }
 
 export interface ObservationDeadlines {
@@ -144,7 +177,8 @@ export interface LaunchInput {
   liveInstallId: string;
   entry: string;
   loader?: 'tsx';
-  env: Record<string, string>;
+  env: PreparedChildEnv;
+  endpoints: EndpointPolicies;
   launchConfig: unknown;
   deadlines: { ready: MonotonicDeadline; run: MonotonicDeadline };
   signal?: AbortSignal;
@@ -190,6 +224,18 @@ export function launchObservationChild(input: LaunchInput): LaunchedChild {
   }
   if (input.env.HAIVE_INSTALL_ID !== input.installId) {
     throw new ResourceRefusal('identity_invalid', 'the child env names another install');
+  }
+  const record = prepared.get(input.env);
+  if (
+    !record ||
+    record.installId !== input.installId ||
+    record.liveInstallId !== input.liveInstallId ||
+    record.policyDigest !== policyDigest(input.endpoints)
+  ) {
+    throw new ResourceRefusal(
+      'env_poison',
+      'the child env was not prepared for this install and endpoint policy',
+    );
   }
 
   const collect = input.collect ?? spawnAndCollect;

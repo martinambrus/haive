@@ -733,3 +733,94 @@ describe('identity', () => {
     ).toBe('install_live');
   });
 });
+
+describe('database and role entries', () => {
+  it('intend keeps the nonce and persists it before anything else can run', async () => {
+    const id = makeIdentity();
+    const seen: JournalEntry[][] = [];
+    const journal = new ResourceJournal(id, async (e) => {
+      seen.push(e.map((x) => ({ ...x })));
+    });
+    const nonce = hex(16);
+    await journal.intend('role', 'bench_role_x', 'db', { nonce });
+    await journal.intend('database', 'bench_core_x', 'db', { nonce });
+    expect(seen.at(-1)!.map((e) => [e.kind, e.nonce])).toEqual([
+      ['role', nonce],
+      ['database', nonce],
+    ]);
+    expect(journal.entries()[0]).toEqual({
+      kind: 'role',
+      name: 'bench_role_x',
+      role: 'db',
+      status: 'intended',
+      nonce,
+    });
+  });
+
+  it('cleanupJournalled issues no docker call for them', async () => {
+    const journal = new ResourceJournal(makeIdentity());
+    await journal.intend('role', 'bench_role_x', 'db', { nonce: hex(16) });
+    await journal.intend('database', 'bench_core_x', 'db', { nonce: hex(16) });
+    const calls: string[][] = [];
+    const docker: DockerPort = async (args) => {
+      calls.push(args);
+      return ok();
+    };
+    const report = await cleanupJournalled(journal, docker);
+    expect(calls).toEqual([]);
+    expect(report).toEqual({ removed: [], unverified: [], refused: [] });
+    expect(journal.entries().map((e) => e.status)).toEqual(['intended', 'intended']);
+  });
+
+  it('restore loads entries verbatim and refuses a malformed shape', async () => {
+    const id = makeIdentity();
+    const entries: JournalEntry[] = [
+      { kind: 'database', name: 'bench_core_x', role: 'db', status: 'created', nonce: hex(16) },
+      { kind: 'container', name: 'c1', id: hex(32), role: 'cli', status: 'unverified' },
+    ];
+    const persisted: JournalEntry[][] = [];
+    const journal = ResourceJournal.restore(id, entries, async (e) => {
+      persisted.push(e.map((x) => ({ ...x })));
+    });
+    expect(journal.identity).toBe(id);
+    expect(journal.entries()).toEqual(entries);
+    await journal.mark('c1', 'removed');
+    expect(persisted.at(-1)![1]!.status).toBe('removed');
+    for (const bad of [
+      'x',
+      [null],
+      [{ kind: 'pod', name: 'a', role: 'r', status: 'created' }],
+      [{ kind: 'volume', name: 'a', role: 'r', status: 'gone' }],
+      [{ kind: 'volume', name: '', role: 'r', status: 'created' }],
+      [{ kind: 'volume', name: 'a', role: 'r', status: 'created', nonce: 5 }],
+      [
+        { kind: 'volume', name: 'a', role: 'r', status: 'created' },
+        { kind: 'volume', name: 'a', role: 'r', status: 'created' },
+      ],
+    ]) {
+      expect(() => ResourceJournal.restore(id, bad as never)).toThrow();
+    }
+  });
+
+  it.each([
+    ['short', 'abc'],
+    ['uppercase', 'A'.repeat(64)],
+    ['63 characters', 'a'.repeat(63)],
+    ['65 characters', 'a'.repeat(65)],
+    ['not hex', 'g'.repeat(64)],
+    ['a number', 5],
+    ['an object', {}],
+  ])('restore refuses an id that is %s', (_n, bad) => {
+    const entry = { kind: 'container', name: 'c1', id: bad, role: 'cli', status: 'created' };
+    expect(() => ResourceJournal.restore(makeIdentity(), [entry])).toThrow(
+      'journal entry is malformed',
+    );
+  });
+
+  it('restore loads a full 64-hex id', () => {
+    const id = hex(32);
+    const entry = { kind: 'container', name: 'c1', id, role: 'cli', status: 'created' };
+    const journal = ResourceJournal.restore(makeIdentity(), [entry]);
+    expect(journal.entries()[0]!.id).toBe(id);
+  });
+});

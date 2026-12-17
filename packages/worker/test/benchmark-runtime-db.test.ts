@@ -7,6 +7,8 @@ import {
   StoreVerificationError,
   migratePrivateDatabase,
   openSqlRunner,
+  journalledDatabaseStep,
+  privateDatabaseNames,
   provisionPrivateDatabase,
   teardownPrivateDatabase,
   verifyPrivateDatabase,
@@ -26,7 +28,10 @@ import {
   planObservationDeadlines,
   prepareChildEnv,
 } from '../src/benchmark/isolated-runtime.js';
-import { withObservationScope } from '../src/benchmark/observation-scope.js';
+import {
+  recoverObservationScope,
+  withObservationScope,
+} from '../src/benchmark/observation-scope.js';
 import {
   ResourceJournal,
   cleanupJournalled,
@@ -47,6 +52,7 @@ if (url && new URL(url).pathname !== '/benchmark_runtime_test')
 const OWNER = 's3d1-test';
 const IMAGE = 'redis:8.4-alpine';
 const MINUTE = 120_000;
+const dbPolicy = { forbidden: [], resolve: async () => [] as string[] };
 
 const newIdentity = (): OwnerIdentity =>
   resolveIdentity({ owner: OWNER, experiment: randomUUID(), observation: randomUUID() }, 'live_a');
@@ -74,7 +80,13 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
     return open(u.toString());
   };
   const provision = async (identity: OwnerIdentity, disposableServer = true) => {
-    const db = await provisionPrivateDatabase({ admin, identity, endpoint, disposableServer });
+    const db = await provisionPrivateDatabase({
+      admin,
+      identity,
+      endpoint,
+      disposableServer,
+      endpointPolicy: dbPolicy,
+    });
     provisioned.push(db);
     return db;
   };
@@ -200,6 +212,7 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
             identity: id,
             endpoint,
             disposableServer: false,
+            endpointPolicy: dbPolicy,
           });
         } catch (e) {
           expect(e).toBeInstanceOf(StoreVerificationError);
@@ -223,15 +236,13 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
     'tears down by exact name, idempotently, and never drops a changed nonce',
     async () => {
       const c = await provision(newIdentity());
-      await admin.unsafe(`COMMENT ON DATABASE "${c.database}" IS 'another'`);
+      await admin.unsafe(`COMMENT ON ROLE "${c.role}" IS 'another'`);
       expect(await teardownPrivateDatabase(admin, c)).toEqual({
         database: 'unknown',
         role: 'unknown',
       });
       expect(await present(c)).toEqual({ database: 1, role: 1 });
-      await admin.unsafe(
-        `COMMENT ON DATABASE "${c.database}" IS 'haive.benchmark.nonce=${c.nonce}'`,
-      );
+      await admin.unsafe(`COMMENT ON ROLE "${c.role}" IS 'haive.benchmark.nonce=${c.nonce}'`);
       expect(await teardownPrivateDatabase(admin, c)).toEqual({
         database: 'absent',
         role: 'absent',
@@ -247,6 +258,176 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
           database: 'absent',
           role: 'absent',
         });
+      }
+    },
+    MINUTE,
+  );
+
+  it(
+    'denies the role the marker and any escalation, whatever it does to its database',
+    async () => {
+      const c = await provision(newIdentity());
+      const sql = await asRole(c);
+      const sqlState = async (text: string): Promise<unknown> => {
+        try {
+          await sql.unsafe(text);
+        } catch (e) {
+          return (e as { code?: string }).code;
+        }
+        return undefined;
+      };
+      expect(await sqlState(`COMMENT ON ROLE "${c.role}" IS 'mine'`)).toBe('42501');
+      expect(await sqlState(`ALTER ROLE "${c.role}" SUPERUSER`)).toBe('42501');
+      expect(await sqlState(`ALTER ROLE "${c.role}" CREATEROLE`)).toBe('42501');
+      // The role owns its database, so it can overwrite that comment: the marker is not there.
+      expect(await sqlState(`COMMENT ON DATABASE "${c.database}" IS 'mine'`)).toBeUndefined();
+      await verifyPrivateDatabase(sql, c);
+      expect(await teardownPrivateDatabase(admin, c)).toEqual({
+        database: 'absent',
+        role: 'absent',
+      });
+    },
+    MINUTE,
+  );
+
+  it(
+    'verification ignores every object the role can create and its own search_path',
+    async () => {
+      const c = await provision(newIdentity());
+      const wrong = randomBytes(16).toString('hex');
+      const forged = `haive.benchmark.nonce=${wrong}`;
+      const sibling = `bench_core_${randomBytes(10).toString('hex')}`;
+      const own = await asRole(c);
+      await own.unsafe(
+        `CREATE FUNCTION public.shobj_description(oid, text) RETURNS text LANGUAGE sql AS $$ SELECT '${forged}'::text $$`,
+      );
+      await own.unsafe(
+        `CREATE FUNCTION public.current_setting(text) RETURNS text LANGUAGE sql AS $$ SELECT 'on'::text $$`,
+      );
+      await own.unsafe(
+        `CREATE FUNCTION public.has_database_privilege(name, oid, text) RETURNS boolean LANGUAGE sql AS $$ SELECT false $$`,
+      );
+      await own.unsafe(`ALTER ROLE "${c.role}" SET search_path = public, pg_catalog`);
+      try {
+        await admin.unsafe(`CREATE DATABASE "${sibling}"`);
+        await admin.unsafe(`REVOKE ALL ON DATABASE "${sibling}" FROM PUBLIC`);
+        await admin.unsafe(`GRANT CONNECT ON DATABASE "${sibling}" TO "${c.role}"`);
+        const fresh = await asRole(c);
+        expect(await codeOf(verifyPrivateDatabase(fresh, { ...c, nonce: wrong }))).toBe('db_nonce');
+        expect(await codeOf(verifyPrivateDatabase(fresh, c))).toBe('db_sibling_connect');
+        await admin.unsafe(`REVOKE CONNECT ON DATABASE "${sibling}" FROM "${c.role}"`);
+        await verifyPrivateDatabase(await asRole(c), c);
+      } finally {
+        await admin.unsafe(`DROP DATABASE IF EXISTS "${sibling}" WITH (FORCE)`);
+      }
+      expect(await teardownPrivateDatabase(admin, c)).toEqual({
+        database: 'absent',
+        role: 'absent',
+      });
+    },
+    MINUTE,
+  );
+
+  it.each([
+    ['IS_TEMPLATE true', 'IS_TEMPLATE true'],
+    ['CONNECTION LIMIT 0', 'CONNECTION LIMIT 0'],
+  ])(
+    'tears down a database whose role set %s',
+    async (_name, options) => {
+      const c = await provision(newIdentity());
+      await (await asRole(c)).unsafe(`ALTER DATABASE "${c.database}" WITH ${options}`);
+      expect(await teardownPrivateDatabase(admin, c)).toEqual({
+        database: 'absent',
+        role: 'absent',
+      });
+      expect(await present(c)).toEqual({ database: 0, role: 0 });
+    },
+    MINUTE,
+  );
+
+  it(
+    'leaves a template database the marked role does not own untouched',
+    async () => {
+      const names = privateDatabaseNames(newIdentity());
+      const nonce = randomBytes(16).toString('hex');
+      await admin.unsafe(`CREATE ROLE "${names.role}" NOLOGIN`);
+      await admin.unsafe(`COMMENT ON ROLE "${names.role}" IS 'haive.benchmark.nonce=${nonce}'`);
+      await admin.unsafe(`CREATE DATABASE "${names.database}"`);
+      await admin.unsafe(`ALTER DATABASE "${names.database}" WITH IS_TEMPLATE true`);
+      try {
+        expect(await teardownPrivateDatabase(admin, { ...names, nonce })).toEqual({
+          database: 'unknown',
+          role: 'absent',
+        });
+        const rows = await admin.unsafe(
+          `SELECT datistemplate FROM pg_database WHERE datname = '${names.database}'`,
+        );
+        expect(rows).toEqual([{ datistemplate: true }]);
+      } finally {
+        await admin.unsafe(`ALTER DATABASE "${names.database}" WITH IS_TEMPLATE false`);
+        await admin.unsafe(`DROP DATABASE IF EXISTS "${names.database}" WITH (FORCE)`);
+        await admin.unsafe(`DROP ROLE IF EXISTS "${names.role}"`);
+      }
+    },
+    MINUTE,
+  );
+
+  it(
+    'recovers a real crash window by exact name and leaves a decoy alone',
+    async () => {
+      const decoy = await provision(newIdentity());
+      const docker: DockerPort = async () => ({
+        exitCode: 0,
+        stdout: '',
+        stderr: '',
+        timedOut: false,
+      });
+      for (const crashFrom of [/^CREATE DATABASE/, /^REVOKE ALL/]) {
+        const identity = newIdentity();
+        const names = privateDatabaseNames(identity);
+        const parent = mkdtempSync(join(tmpdir(), 'bench-obs-parent-'));
+        try {
+          let down = false;
+          const crashing: SqlRunner = {
+            unsafe: async (text) => {
+              if (crashFrom.test(text)) down = true;
+              if (down) throw new Error('connection lost');
+              return await admin.unsafe(text);
+            },
+            end: async () => {},
+          };
+          const first = await withObservationScope(
+            { parent, identity, docker, extra: [journalledDatabaseStep(crashing)] },
+            async (scope) =>
+              await provisionPrivateDatabase({
+                admin: crashing,
+                identity,
+                endpoint,
+                disposableServer: true,
+                endpointPolicy: dbPolicy,
+                journal: scope.journal,
+              }),
+          );
+          expect(first.ok).toBe(false);
+          expect(first.cleanup.scratch).toBe('kept');
+          expect((await present(names)).role).toBe(1);
+
+          const recovered = await recoverObservationScope({
+            parent,
+            identity,
+            docker,
+            extra: [journalledDatabaseStep(admin)],
+          });
+          expect(recovered.scratch).toBe('removed');
+          expect(await present(names)).toEqual({ database: 0, role: 0 });
+          expect(await present(decoy)).toEqual({ database: 1, role: 1 });
+        } finally {
+          await teardownPrivateDatabase(admin, {
+            ...names,
+            nonce: 'f'.repeat(32),
+          }).catch(() => undefined);
+          rmSync(parent, { recursive: true, force: true });
+        }
       }
     },
     MINUTE,
@@ -397,18 +578,7 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
             parent,
             identity,
             docker,
-            extra: [
-              {
-                name: 'database',
-                run: async () => {
-                  if (!db) return 'verified';
-                  const gone = await teardownPrivateDatabase(admin, db);
-                  return gone.database === 'absent' && gone.role === 'absent'
-                    ? 'verified'
-                    : 'unverified';
-                },
-              },
-            ],
+            extra: [journalledDatabaseStep(admin)],
           },
           async (scope) => {
             const redis = await startPrivateRedis({
@@ -424,15 +594,18 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
               identity,
               endpoint,
               disposableServer: true,
+              endpointPolicy: dbPolicy,
+              journal: scope.journal,
             });
             await migratePrivateDatabase(db, { installId: identity.installId });
+            const endpoints = { database: policy(0), redis: policy(companionPort) };
             const childEnv = await prepareChildEnv({
               installId: identity.installId,
               liveInstallId: LIVE,
               home: scope.home,
               databaseUrl: db.url,
               redisUrl: redis.url,
-              endpoints: { database: policy(0), redis: policy(companionPort) },
+              endpoints,
             });
             const launchConfig = {
               observation: identity.observation,
@@ -451,6 +624,7 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
               liveInstallId: LIVE,
               ...resolveChildEntry(),
               env: childEnv,
+              endpoints,
               launchConfig,
               deadlines: planObservationDeadlines({
                 totalMs: 100_000,

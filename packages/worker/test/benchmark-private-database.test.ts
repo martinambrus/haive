@@ -10,6 +10,7 @@ import {
   type SqlRunner,
 } from '../src/benchmark/private-database.js';
 import { resolveIdentity, type OwnerIdentity } from '../src/benchmark/resource-owner.js';
+import type { EndpointPolicy } from '../src/benchmark/resource-guards.js';
 
 type Row = Record<string, unknown>;
 type Rule = { match: RegExp; rows?: Row[]; error?: Error };
@@ -36,6 +37,10 @@ const identity = (): OwnerIdentity =>
   );
 const endpoint = { host: '127.0.0.1', port: 55432 };
 const STARTED = '2026-01-02T03:04:05.123456';
+const policy: EndpointPolicy = { forbidden: [], resolve: async () => [] };
+const NONCE = 'c'.repeat(32);
+const fixedRandom = (n: number): string => 'c'.repeat(n * 2);
+const MARKER = `haive.benchmark.nonce=${NONCE}`;
 
 const goodFlags: Rule = {
   match: /rolsuper/,
@@ -50,14 +55,16 @@ const goodFlags: Rule = {
     },
   ],
 };
-const provisionRules = (offenders: string[] = []): Rule[] => [
-  // a teardown inside provisioning finds the unmarked objects it just created
-  { match: /shobj_description\(oid, 'pg_database'\)/, rows: [{ c: null }] },
-  { match: /shobj_description\(oid, 'pg_authid'\)/, rows: [{ c: null }] },
+const provisionRules = (offenders: string[] = [], id?: OwnerIdentity): Rule[] => [
+  // a teardown inside provisioning finds the role it just marked, owning the database it created
+  { match: /shobj_description\(oid, 'pg_authid'\)/, rows: [{ c: MARKER }] },
+  {
+    match: /FROM pg_database d JOIN pg_roles r/,
+    rows: id ? [{ owner: privateDatabaseNames(id).role }] : [],
+  },
   { match: /AS started/, rows: [{ started: STARTED }] },
   goodFlags,
   { match: /pg_auth_members/, rows: [{ n: 0 }] },
-  { match: /AS started/, rows: [{ started: STARTED }] },
   { match: /has_database_privilege/, rows: offenders.map((datname) => ({ datname })) },
 ];
 
@@ -74,12 +81,13 @@ async function codeOf(p: Promise<unknown>): Promise<string> {
 describe('provisionPrivateDatabase', () => {
   it('derives names from the observation and issues one statement per call in order', async () => {
     const id = identity();
-    const sql = fakeSql(provisionRules());
+    const sql = fakeSql(provisionRules([], id));
     const db = await provisionPrivateDatabase({
       admin: sql,
       identity: id,
       endpoint,
       disposableServer: false,
+      endpointPolicy: policy,
     });
     const hex = id.observation.replace(/-/g, '').slice(0, 20);
     expect(db.database).toBe(`bench_core_${hex}`);
@@ -88,19 +96,19 @@ describe('provisionPrivateDatabase', () => {
     expect(db.startedAt).toBe(STARTED);
     expect(db.nonce).toMatch(/^[0-9a-f]{32}$/);
     const verbs = sql.log.map((s) => s.split(/\s+/).slice(0, 2).join(' '));
-    expect(verbs.slice(0, 6)).toEqual([
+    expect(verbs.slice(0, 4)).toEqual([
       'CREATE ROLE',
-      'COMMENT ON',
       'CREATE DATABASE',
-      'COMMENT ON',
       'REVOKE ALL',
       'GRANT CONNECT',
     ]);
+    expect(sql.log[0]).toMatch(/; COMMENT ON ROLE /);
+    expect(sql.log.some((s) => /COMMENT ON DATABASE/.test(s))).toBe(false);
     expect(sql.log[0]).toContain(
       'NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT CONNECTION LIMIT 20',
     );
-    expect(sql.log[4]).toContain('FROM PUBLIC');
-    for (const s of sql.log) expect(s.trim().replace(/;$/, '')).not.toContain(';');
+    expect(sql.log[2]).toContain('FROM PUBLIC');
+    for (const s of sql.log.slice(1)) expect(s.trim().replace(/;$/, '')).not.toContain(';');
     expect(sql.log.some((s) => /has_database_privilege/.test(s))).toBe(true);
     const url = new URL(db.url);
     expect(url.username).toBe(db.role);
@@ -112,7 +120,13 @@ describe('provisionPrivateDatabase', () => {
     const id = { ...identity(), observation: 'x"; DROP' };
     const sql = fakeSql(provisionRules());
     await expect(
-      provisionPrivateDatabase({ admin: sql, identity: id, endpoint, disposableServer: true }),
+      provisionPrivateDatabase({
+        admin: sql,
+        identity: id,
+        endpoint,
+        disposableServer: true,
+        endpointPolicy: policy,
+      }),
     ).rejects.toThrow(/malformed/);
     expect(sql.log).toEqual([]);
   });
@@ -125,6 +139,7 @@ describe('provisionPrivateDatabase', () => {
         identity: identity(),
         endpoint,
         disposableServer: true,
+        endpointPolicy: policy,
         random: () => "zz'; DROP",
       }),
     ).rejects.toThrow(/non-hex/);
@@ -132,13 +147,16 @@ describe('provisionPrivateDatabase', () => {
   });
 
   it('with disposableServer false refuses on offenders, names only, and tears down', async () => {
-    const sql = fakeSql(provisionRules(['postgres', 'template1']));
+    const id = identity();
+    const sql = fakeSql(provisionRules(['postgres', 'template1'], id));
     const code = await codeOf(
       provisionPrivateDatabase({
         admin: sql,
-        identity: identity(),
+        random: fixedRandom,
+        identity: id,
         endpoint,
         disposableServer: false,
+        endpointPolicy: policy,
       }),
     );
     expect(code).toBe('db_sibling_connect');
@@ -167,6 +185,7 @@ describe('provisionPrivateDatabase', () => {
       identity: identity(),
       endpoint,
       disposableServer: true,
+      endpointPolicy: policy,
     });
     const revokes = sql.log.filter((s) => /^REVOKE CONNECT/.test(s));
     expect(revokes).toEqual([
@@ -184,6 +203,7 @@ describe('provisionPrivateDatabase', () => {
         identity: identity(),
         endpoint,
         disposableServer: true,
+        endpointPolicy: policy,
       }),
     );
     expect(code).toBe('db_sibling_connect');
@@ -200,6 +220,7 @@ describe('provisionPrivateDatabase', () => {
         identity: identity(),
         endpoint,
         disposableServer: false,
+        endpointPolicy: policy,
         random: (n) => (n === 24 ? password : randomBytes(n).toString('hex')),
       });
     } catch (e) {
@@ -209,18 +230,20 @@ describe('provisionPrivateDatabase', () => {
     expect(message).not.toContain(password);
   });
 
-  it('drops only the role when CREATE DATABASE hit an existing unmarked database', async () => {
+  it('drops only the role when CREATE DATABASE hit a database another role owns', async () => {
     const sql = fakeSql([
       { match: /^CREATE DATABASE/, error: new Error('exists') },
-      { match: /shobj_description\(oid, 'pg_database'\)/, rows: [{ c: null }] },
-      { match: /shobj_description\(oid, 'pg_authid'\)/, rows: [{ c: null }] },
+      { match: /shobj_description\(oid, 'pg_authid'\)/, rows: [{ c: MARKER }] },
+      { match: /FROM pg_database d JOIN pg_roles r/, rows: [{ owner: 'someone_else' }] },
     ]);
     await expect(
       provisionPrivateDatabase({
         admin: sql,
+        random: fixedRandom,
         identity: identity(),
         endpoint,
         disposableServer: true,
+        endpointPolicy: policy,
       }),
     ).rejects.toThrow('exists');
     expect(sql.log.some((s) => /^DROP ROLE IF EXISTS/.test(s))).toBe(true);
@@ -230,14 +253,16 @@ describe('provisionPrivateDatabase', () => {
   it('tears down what it created when a statement fails', async () => {
     const sql = fakeSql([
       { match: /^CREATE DATABASE/, error: new Error('boom') },
-      { match: /shobj_description\(oid, 'pg_authid'\)/, rows: [{ c: null }] },
+      { match: /shobj_description\(oid, 'pg_authid'\)/, rows: [{ c: MARKER }] },
     ]);
     await expect(
       provisionPrivateDatabase({
         admin: sql,
+        random: fixedRandom,
         identity: identity(),
         endpoint,
         disposableServer: true,
+        endpointPolicy: policy,
       }),
     ).rejects.toThrow('boom');
     expect(sql.log.some((s) => /^DROP ROLE IF EXISTS/.test(s))).toBe(true);
@@ -290,6 +315,18 @@ describe('verifyPrivateDatabase', () => {
     expect(await codeOf(p)).toBe('db_sibling_connect');
   });
 
+  it('reads the nonce from the role comment, never the database comment', async () => {
+    const sql = fakeSql([
+      { match: /current_setting/, rows: [identityRow()] },
+      { match: /has_database_privilege/, rows: [] },
+    ]);
+    await verifyPrivateDatabase(sql, expected);
+    expect(sql.log[0]).toMatch(
+      /pg_catalog\.shobj_description\(\(SELECT oid FROM pg_catalog\.pg_roles WHERE rolname OPERATOR\(pg_catalog\.=\) current_user\), 'pg_authid'\)/,
+    );
+    expect(sql.log[0]).not.toMatch(/'pg_database'/);
+  });
+
   it('sends one identity query and one proof query, no secret', async () => {
     const sql = fakeSql([
       { match: /current_setting/, rows: [identityRow()] },
@@ -301,6 +338,80 @@ describe('verifyPrivateDatabase', () => {
   });
 });
 
+const SQL_WORDS = new Set([
+  'select',
+  'and',
+  'or',
+  'in',
+  'as',
+  'from',
+  'where',
+  'on',
+  'join',
+  'not',
+]);
+
+/** Function, relation and operator tokens of a statement that do not resolve from pg_catalog. */
+function unqualified(sql: string): string[] {
+  const text = sql
+    .replace(/'(?:[^']|'')*'/g, "''")
+    .replace(/OPERATOR\(pg_catalog\.[^)\s]+\)/g, ' ');
+  const found: string[] = [];
+  for (const m of text.matchAll(/(?<![\w.])((?:[a-z_]\w*\.)?[a-z_]\w*)\s*\(/gi)) {
+    const name = m[1]!;
+    if (!name.startsWith('pg_catalog.') && !SQL_WORDS.has(name.toLowerCase())) found.push(name);
+  }
+  for (const m of text.matchAll(/\b(?:FROM|JOIN)\s+((?:\w+\.)?\w+)/gi)) {
+    if (!m[1]!.startsWith('pg_catalog.')) found.push(m[1]!);
+  }
+  for (const m of text.matchAll(/<>|<=|>=|!=|=/g)) found.push(m[0]);
+  return found;
+}
+
+describe('verification queries resolve from pg_catalog', () => {
+  const expected = {
+    database: 'bench_core_' + 'a'.repeat(20),
+    role: 'bench_role_' + 'a'.repeat(20),
+    nonce: randomBytes(16).toString('hex'),
+    startedAt: STARTED,
+  };
+
+  it('qualifies every function, relation and operator of both queries', async () => {
+    const sql = fakeSql([
+      {
+        match: /current_setting/,
+        rows: [
+          {
+            db: expected.database,
+            usr: expected.role,
+            su: expected.role,
+            su_flag: 'off',
+            nonce: `haive.benchmark.nonce=${expected.nonce}`,
+            started: STARTED,
+          },
+        ],
+      },
+    ]);
+    await verifyPrivateDatabase(sql, expected);
+    expect(sql.log).toHaveLength(2);
+    for (const text of sql.log) expect(unqualified(text)).toEqual([]);
+  });
+
+  it('flags an unqualified sample, so the check can fail', () => {
+    const sample =
+      `SELECT current_setting('x') AS a, public.shobj_description(1, 'y') AS b ` +
+      `FROM pg_roles WHERE rolname = current_user AND pg_catalog.has_database_privilege(1) ` +
+      `AND d.datname OPERATOR(pg_catalog.<>) 'z' AND 1 <> 2`;
+    expect(unqualified(sample)).toEqual([
+      'current_setting',
+      'public.shobj_description',
+      'pg_roles',
+      '=',
+      '<>',
+    ]);
+  });
+});
+
 describe('teardownPrivateDatabase', () => {
   const handle = {
     database: 'bench_core_' + 'b'.repeat(20),
@@ -308,10 +419,11 @@ describe('teardownPrivateDatabase', () => {
     nonce: randomBytes(16).toString('hex'),
   };
   const marker = { c: `haive.benchmark.nonce=${handle.nonce}` };
+  const owned = { owner: handle.role };
 
   it('verifies the nonce, terminates, blocks connections, drops database then role, proves absence', async () => {
     const sql = fakeSql([
-      { match: /shobj_description\(oid, 'pg_database'\)/, rows: [marker] },
+      { match: /FROM pg_database d JOIN pg_roles r/, rows: [owned] },
       { match: /shobj_description\(oid, 'pg_authid'\)/, rows: [marker] },
     ]);
     // the presence proofs return rows until the drops ran: model by call order
@@ -327,6 +439,7 @@ describe('teardownPrivateDatabase', () => {
     const verbs = sql.log.map((s) => s.split(/\s+/).slice(0, 2).join(' '));
     const at = (v: string) => verbs.findIndex((x) => x === v);
     expect(at('SELECT shobj_description(oid,')).toBeGreaterThanOrEqual(0);
+    expect(at('SELECT r.rolname')).toBeGreaterThanOrEqual(0);
     expect(at('SELECT pg_terminate_backend(pid)')).toBeLessThan(at('ALTER DATABASE'));
     expect(at('ALTER DATABASE')).toBeLessThan(at('DROP DATABASE'));
     expect(at('DROP DATABASE')).toBeLessThan(at('DROP ROLE'));
@@ -339,6 +452,32 @@ describe('teardownPrivateDatabase', () => {
     expect(sql.log.join('\n')).not.toMatch(/bench_core_%|LIKE/);
   });
 
+  it('resets IS_TEMPLATE only after both ownership proofs and before the drop', async () => {
+    const sql = fakeSql([
+      { match: /FROM pg_database d JOIN pg_roles r/, rows: [owned] },
+      { match: /shobj_description\(oid, 'pg_authid'\)/, rows: [marker] },
+    ]);
+    await teardownPrivateDatabase(sql, handle);
+    const reset = sql.log.findIndex((s) => /IS_TEMPLATE/.test(s));
+    expect(sql.log[reset]).toBe(`ALTER DATABASE "${handle.database}" WITH IS_TEMPLATE false`);
+    expect(sql.log.filter((s) => /IS_TEMPLATE/.test(s))).toHaveLength(1);
+    expect(reset).toBeGreaterThan(sql.log.findIndex((s) => /FROM pg_database d JOIN/.test(s)));
+    expect(reset).toBeGreaterThan(sql.log.findIndex((s) => /shobj_description/.test(s)));
+    expect(reset).toBeLessThan(sql.log.findIndex((s) => /^DROP DATABASE/.test(s)));
+  });
+
+  it.each([
+    ['a foreign owner', { owner: 'postgres' }, marker],
+    ['no marker', owned, { c: null }],
+  ])('never resets IS_TEMPLATE for a database not proven ours: %s', async (_n, own, mark) => {
+    const sql = fakeSql([
+      { match: /FROM pg_database d JOIN pg_roles r/, rows: [own] },
+      { match: /shobj_description\(oid, 'pg_authid'\)/, rows: [mark] },
+    ]);
+    await teardownPrivateDatabase(sql, handle);
+    expect(sql.log.some((s) => /IS_TEMPLATE|ALTER DATABASE|DROP DATABASE/.test(s))).toBe(false);
+  });
+
   it('is idempotent: nothing to drop when both are already absent', async () => {
     const sql = fakeSql();
     expect(await teardownPrivateDatabase(sql, handle)).toEqual({
@@ -348,13 +487,24 @@ describe('teardownPrivateDatabase', () => {
     expect(sql.log.some((s) => /DROP/.test(s))).toBe(false);
   });
 
-  it('does not drop a database whose comment carries another nonce', async () => {
+  it('leaves both alone when the role carries another nonce', async () => {
     const sql = fakeSql([
-      {
-        match: /shobj_description\(oid, 'pg_database'\)/,
-        rows: [{ c: 'haive.benchmark.nonce=0' }],
-      },
-      { match: /shobj_description\(oid, 'pg_authid'\)/, rows: [marker] },
+      { match: /^SELECT 1 FROM/, rows: [{ one: 1 }] },
+      { match: /FROM pg_database d JOIN pg_roles r/, rows: [owned] },
+      { match: /shobj_description\(oid, 'pg_authid'\)/, rows: [{ c: 'haive.benchmark.nonce=0' }] },
+    ]);
+    expect(await teardownPrivateDatabase(sql, handle)).toEqual({
+      database: 'unknown',
+      role: 'unknown',
+    });
+    expect(sql.log.some((s) => /DROP|ALTER|terminate/.test(s))).toBe(false);
+  });
+
+  it('leaves both alone when the role has no marker', async () => {
+    const sql = fakeSql([
+      { match: /^SELECT 1 FROM/, rows: [{ one: 1 }] },
+      { match: /FROM pg_database d JOIN pg_roles r/, rows: [owned] },
+      { match: /shobj_description\(oid, 'pg_authid'\)/, rows: [{ c: null }] },
     ]);
     expect(await teardownPrivateDatabase(sql, handle)).toEqual({
       database: 'unknown',

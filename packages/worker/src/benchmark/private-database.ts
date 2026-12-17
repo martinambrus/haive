@@ -3,8 +3,8 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawnAndCollect } from '../sandbox/docker-runner.js';
 import { OWNED_CONNECT_TIMEOUT_MS } from '../sandbox/owned-container.js';
-import { assertEndpoint } from './resource-guards.js';
-import type { OwnerIdentity } from './resource-owner.js';
+import { assertEndpoint, type EndpointPolicy } from './resource-guards.js';
+import type { OwnerIdentity, ResourceJournal } from './resource-owner.js';
 
 /**
  * One freshly migrated core database and one login role per benchmark observation, on a server
@@ -67,7 +67,7 @@ const NAME = /^bench_(core|role)_[0-9a-f]{20}$/;
 const HEX = /^[0-9a-f]+$/;
 const CATALOG_NAME = /^[A-Za-z0-9_]{1,63}$/;
 const NONCE_PREFIX = 'haive.benchmark.nonce=';
-const STARTED_SQL = `to_char(pg_postmaster_start_time() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')`;
+const STARTED_SQL = `pg_catalog.to_char(pg_catalog.pg_postmaster_start_time() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')`;
 
 const quote = (name: string): string => `"${name}"`;
 const lit = (value: string): string => `'${value}'`;
@@ -118,9 +118,12 @@ export async function provisionPrivateDatabase(opts: {
   identity: OwnerIdentity;
   endpoint: { host: string; port: number };
   disposableServer: boolean;
+  /** The live endpoints this server must not be: checked before any statement, whatever `disposableServer` says. */
+  endpointPolicy: EndpointPolicy;
+  journal?: ResourceJournal;
   random?: (bytes: number) => string;
 }): Promise<PrivateDatabase> {
-  const { admin, identity, endpoint, disposableServer } = opts;
+  const { admin, identity, endpoint, disposableServer, journal } = opts;
   const random = opts.random ?? ((n: number) => randomBytes(n).toString('hex'));
   const { database, role } = privateDatabaseNames(identity);
   const password = random(24);
@@ -131,21 +134,27 @@ export async function provisionPrivateDatabase(opts: {
   assertHex(nonce, 'nonce');
   const marker = lit(`${NONCE_PREFIX}${nonce}`);
   const handle = { database, role, nonce };
+  const endpointUrl = `postgres://${encodeURIComponent(role)}:${encodeURIComponent(password)}@${
+    endpoint.host.includes(':') ? `[${endpoint.host}]` : endpoint.host
+  }:${endpoint.port}/${database}`;
+  await assertEndpoint(endpointUrl, opts.endpointPolicy);
+  await journal?.intend('role', role, 'db', { nonce });
+  await journal?.intend('database', database, 'db', { nonce });
 
-  const created: string[] = [];
   try {
-    // Each statement is its own call: CREATE and DROP DATABASE refuse a multi-statement query.
+    // One call, one implicit transaction: the role exists with its marker or not at all. The
+    // role cannot comment on itself (it lacks CREATEROLE), so only the admin can change the marker.
     await admin.unsafe(
       `CREATE ROLE ${quote(role)} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION ` +
-        `NOBYPASSRLS NOINHERIT CONNECTION LIMIT ${CONNECTION_LIMIT} PASSWORD ${lit(password)}`,
+        `NOBYPASSRLS NOINHERIT CONNECTION LIMIT ${CONNECTION_LIMIT} PASSWORD ${lit(password)}; ` +
+        `COMMENT ON ROLE ${quote(role)} IS ${marker}`,
     );
-    created.push('role');
-    await admin.unsafe(`COMMENT ON ROLE ${quote(role)} IS ${marker}`);
+    await journal?.created(role);
+    // CREATE and DROP DATABASE refuse a multi-statement query, so each is its own call.
     await admin.unsafe(
       `CREATE DATABASE ${quote(database)} OWNER ${quote(role)} CONNECTION LIMIT ${CONNECTION_LIMIT}`,
     );
-    created.push('database');
-    await admin.unsafe(`COMMENT ON DATABASE ${quote(database)} IS ${marker}`);
+    await journal?.created(database);
     await admin.unsafe(`REVOKE ALL ON DATABASE ${quote(database)} FROM PUBLIC`);
     await admin.unsafe(`GRANT CONNECT ON DATABASE ${quote(database)} TO ${quote(role)}`);
 
@@ -196,16 +205,9 @@ export async function provisionPrivateDatabase(opts: {
       );
     }
 
-    const endpointUrl = `postgres://${encodeURIComponent(role)}:${encodeURIComponent(password)}@${
-      endpoint.host.includes(':') ? `[${endpoint.host}]` : endpoint.host
-    }:${endpoint.port}/${database}`;
-    await assertEndpoint(endpointUrl, { forbidden: [], resolve: async () => [] });
     return { database, role, nonce, startedAt, url: endpointUrl };
   } catch (error) {
-    if (created.length > 0)
-      await teardownPrivateDatabase(admin, handle, {
-        unmarkedIsOurs: { database: created.includes('database'), role: created.includes('role') },
-      });
+    await teardownPrivateDatabase(admin, handle);
     throw error;
   }
 }
@@ -214,10 +216,12 @@ export async function verifyPrivateDatabase(
   sql: SqlRunner,
   expected: { database: string; role: string; nonce: string; startedAt: string },
 ): Promise<void> {
+  // The role owns its database and can create objects and set its own search_path, and the runner
+  // is a pool, so a session setting is not enough: every name resolves from pg_catalog explicitly.
   const rows = await sql.unsafe(
-    `SELECT current_database() AS db, current_user AS usr, session_user AS su, ` +
-      `current_setting('is_superuser') AS su_flag, ` +
-      `shobj_description((SELECT oid FROM pg_database WHERE datname = current_database()), 'pg_database') AS nonce, ` +
+    `SELECT pg_catalog.current_database() AS db, current_user AS usr, session_user AS su, ` +
+      `pg_catalog.current_setting('is_superuser') AS su_flag, ` +
+      `pg_catalog.shobj_description((SELECT oid FROM pg_catalog.pg_roles WHERE rolname OPERATOR(pg_catalog.=) current_user), 'pg_authid') AS nonce, ` +
       `${STARTED_SQL} AS started`,
   );
   const r = rows[0];
@@ -228,7 +232,7 @@ export async function verifyPrivateDatabase(
     throw new StoreVerificationError('db_user', 'connected as another role');
   }
   if (r.nonce !== `${NONCE_PREFIX}${expected.nonce}`) {
-    throw new StoreVerificationError('db_nonce', 'the database carries another nonce');
+    throw new StoreVerificationError('db_nonce', 'the role carries another nonce');
   }
   if (r.su_flag !== 'off') {
     throw new StoreVerificationError('db_superuser', 'the session is a superuser');
@@ -237,8 +241,9 @@ export async function verifyPrivateDatabase(
     throw new StoreVerificationError('db_server', 'another server instance');
   }
   const bad = await sql.unsafe(
-    `SELECT d.datname FROM pg_database d WHERE d.datallowconn AND d.datname <> current_database() ` +
-      `AND has_database_privilege(current_user, d.oid, 'CONNECT')`,
+    `SELECT d.datname FROM pg_catalog.pg_database d WHERE d.datallowconn ` +
+      `AND d.datname OPERATOR(pg_catalog.<>) pg_catalog.current_database() ` +
+      `AND pg_catalog.has_database_privilege(current_user, d.oid, 'CONNECT')`,
   );
   if (bad.length > 0) {
     throw new StoreVerificationError(
@@ -281,12 +286,13 @@ export async function migratePrivateDatabase(
   throw new Error('migrate reported no done event');
 }
 
-/** Never throws. Only the handle's exact names; a database with another nonce is never dropped. */
+/**
+ * Never throws. The role is ours iff its comment is the marker, the database iff it exists and the
+ * marked role owns it; anything else is left alone and reported `unknown`.
+ */
 export async function teardownPrivateDatabase(
   admin: SqlRunner,
   handle: PrivateDatabaseHandle,
-  /** Set only by the provisioner, per object it just created: an unmarked comment is then ours. */
-  own: { unmarkedIsOurs?: { database?: boolean; role?: boolean } } = {},
 ): Promise<{ database: 'absent' | 'unknown'; role: 'absent' | 'unknown' }> {
   const result = {
     database: 'unknown' as 'absent' | 'unknown',
@@ -309,33 +315,27 @@ export async function teardownPrivateDatabase(
     }
   };
 
-  const dbRows = await attempt(
-    `SELECT shobj_description(oid, 'pg_database') AS c FROM pg_database WHERE datname = ${lit(database)}`,
-  );
   const roleRows = await attempt(
     `SELECT shobj_description(oid, 'pg_authid') AS c FROM pg_roles WHERE rolname = ${lit(role)}`,
   );
+  const dbRows = await attempt(
+    `SELECT r.rolname AS owner FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba ` +
+      `WHERE d.datname = ${lit(database)}`,
+  );
   if (dbRows === undefined || roleRows === undefined) return result;
-  // Another nonce on either object leaves both alone. An unmarked object this attempt did not
-  // create is skipped by itself, so the one it did create is still removed.
-  const foreign = (rows: readonly Record<string, unknown>[]): boolean =>
-    rows.length > 0 && rows[0]!.c !== marker && rows[0]!.c !== null;
-  if (foreign(dbRows) || foreign(roleRows)) return result;
-  const ours = (rows: readonly Record<string, unknown>[], claimed: boolean | undefined): boolean =>
-    rows.length === 0 || rows[0]!.c === marker || claimed === true;
-  const dbOurs = ours(dbRows, own.unmarkedIsOurs?.database);
-  const roleOurs = ours(roleRows, own.unmarkedIsOurs?.role);
-  if (!dbOurs && !roleOurs) return result;
+  const roleOurs = roleRows.length > 0 && roleRows[0]!.c === marker;
+  const dbOurs = roleOurs && dbRows.length > 0 && dbRows[0]!.owner === role;
 
-  if (dbOurs && dbRows.length > 0) {
+  if (dbOurs) {
     await attempt(
       `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = ${lit(database)} ` +
         `AND usename = ${lit(role)} AND pid <> pg_backend_pid()`,
     );
+    await attempt(`ALTER DATABASE ${quote(database)} WITH IS_TEMPLATE false`);
     await attempt(`ALTER DATABASE ${quote(database)} WITH ALLOW_CONNECTIONS false`);
     await attempt(`DROP DATABASE IF EXISTS ${quote(database)} WITH (FORCE)`);
   }
-  if (roleOurs && roleRows.length > 0) await attempt(`DROP ROLE IF EXISTS ${quote(role)}`);
+  if (roleOurs) await attempt(`DROP ROLE IF EXISTS ${quote(role)}`);
 
   const dbAfter = await attempt(`SELECT 1 FROM pg_database WHERE datname = ${lit(database)}`);
   const roleAfter = await attempt(`SELECT 1 FROM pg_roles WHERE rolname = ${lit(role)}`);
@@ -343,3 +343,44 @@ export async function teardownPrivateDatabase(
   if (roleAfter !== undefined && roleAfter.length === 0) result.role = 'absent';
   return result;
 }
+
+/**
+ * Tears down what the journal names, by exact name and only after the marker check. Entries are
+ * marked `removed` when both objects are gone; anything else stays `unverified`. Never throws.
+ */
+export async function teardownJournalledDatabases(
+  admin: SqlRunner,
+  journal: ResourceJournal,
+): Promise<'verified' | 'unverified'> {
+  const entries = journal.entries().filter((e) => e.kind === 'database' || e.kind === 'role');
+  if (entries.length === 0) return 'verified';
+  const mark = async (status: 'removed' | 'unverified'): Promise<void> => {
+    for (const e of entries) await journal.mark(e.name, status).catch(() => undefined);
+  };
+  const names = privateDatabaseNames(journal.identity);
+  const nonces = new Set(entries.map((e) => e.nonce));
+  const [nonce] = nonces;
+  const fits =
+    nonces.size === 1 &&
+    nonce !== undefined &&
+    entries.every((e) => e.name === (e.kind === 'role' ? names.role : names.database));
+  if (!fits) {
+    await mark('unverified');
+    return 'unverified';
+  }
+  const gone = await teardownPrivateDatabase(admin, { ...names, nonce });
+  const verified = gone.database === 'absent' && gone.role === 'absent';
+  await mark(verified ? 'removed' : 'unverified');
+  return verified ? 'verified' : 'unverified';
+}
+
+/** The `extra` step of an observation scope that removes the journalled database and role. */
+export const journalledDatabaseStep = (
+  admin: SqlRunner,
+): {
+  name: string;
+  run: (scope: { journal: ResourceJournal }) => Promise<'verified' | 'unverified'>;
+} => ({
+  name: 'database',
+  run: (scope) => teardownJournalledDatabases(admin, scope.journal),
+});
