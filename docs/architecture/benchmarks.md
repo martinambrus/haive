@@ -838,7 +838,9 @@ bind/socket mounts; unowned networks; a named Docker context or host; a foreign 
 existing resource; and an environment key outside the allowlist (`HARNESS_ENV_ALLOWLIST`,
 currently `LOG_LEVEL`). Every local-host spelling (127.0.0.0/8, `0.0.0.0`, `::`, `::1`, `localhost`, a trailing dot,
 IPv4-mapped IPv6 and the numeric IPv4 forms) folds to one host, DNS goes through an injected resolver,
-and no message holds a password or a raw URL.
+and no message holds a password or a raw URL. The alias check resolves both sides at the candidate's
+port (a literal IP stands for itself) and compares the address sets; a resolution failure on either
+side refuses.
 
 Journal and cleanup (`resource-owner.ts`). `ResourceJournal.intend` persists the name before the
 create and fails closed; the id is recorded after. Journal writes run one at a time, each persisting
@@ -847,7 +849,9 @@ networks, then volumes: it lists by exact id (by exact name when a crash left no
 resource whose labels are not the observation's and removes only the id it listed. Absence is a
 successful empty listing; anything else is `unverified`. It never throws and never touches a decoy.
 `withObservationScope` (`observation-scope.ts`) wraps one observation: a 0700 scratch directory
-`obs-<20 hex>` claimed with no-follow calls, a 0600 file journal, then `work`, then the extra
+`obs-<20 hex>` created with no-follow calls and claimed by an exclusive create of a `.claim` file
+inside it (of two concurrent scopes for one observation, exactly one runs; the other throws and
+leaves the winner's scratch alone), a 0600 file journal, then `work`, then the extra
 teardown steps (the database), then the journal cleanup, all awaited. The outcome of `work` comes
 back unchanged; the scratch is removed only when every journalled entry is removed and every extra
 step verified, otherwise it is kept with its journal.
@@ -875,7 +879,8 @@ only when told the server is disposable, and refuses otherwise), a generated pas
 comment on the database. `verifyPrivateDatabase` proves database, role, nonce, server start time
 and the absence of sibling CONNECT on the connection the child uses; `migratePrivateDatabase` runs
 the core migrate CLI with a constructed env; `teardownPrivateDatabase` drops by exact name and only
-while the nonce still matches. `startPrivateRedis` runs a separate authenticated `noeviction`
+while the nonce still matches; an unmarked object counts as ours only when the failed provisioning
+attempt itself created it, so a rollback never drops a pre-existing database of the same name. `startPrivateRedis` runs a separate authenticated `noeviction`
 container published on 127.0.0.1 only, with every capability dropped and the password piped to the
 server from its environment (never a process argument), journalled before the create, and `verifyPrivateRedis`
 checks that an anonymous client is refused, the password works, the policy and run id are as
@@ -890,7 +895,9 @@ Sandbox hook (`sandbox/owned-resources.ts`). `SandboxRunnerOptions.resources` an
 `createSandboxSpawner` parameter carry an observation's own wrapper volume and worker path, cache
 volume, network, caps, extra labels, tmpfs size cap and the exact lists of owned volumes, networks
 and bind roots. With it, `runInSandbox` refuses before creating anything unless the install, the
-supervision install, the names, the wrapper directory (inside an owned bind root) and the mounts are
+explicit live install id (`resources.liveInstallId`, carried by the controller: inside the child
+`HAIVE_INSTALL_ID` is the benchmark install, so it cannot be read back from there), the supervision
+install, the names, the wrapper directory (inside an owned bind root) and the mounts are
 the observation's own, the image is an immutable
 `sha256:` id and the network policy is `none` without egress domains (no private gateway exists
 yet, so none is built). It then runs `--pull never` with the given caps and sized writable tmpfs,
