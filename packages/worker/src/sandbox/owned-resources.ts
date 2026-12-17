@@ -88,6 +88,16 @@ export function assertOwnedSandboxResources(
   if (path === root || path.startsWith(`${root}/`)) {
     throw new ResourceRefusal('mount_bind_arbitrary', 'the default wrapper worker root');
   }
+  const inside = (dir: string): boolean => {
+    const base = posix.normalize(dir).replace(/\/+$/, '');
+    return path === base || path.startsWith(`${base}/`);
+  };
+  if (workerPath.split('/').includes('..') || !resources.owned.bindRoots.some(inside)) {
+    throw new ResourceRefusal(
+      'mount_bind_arbitrary',
+      'the wrapper worker path is not in an owned root',
+    );
+  }
   if (!posix.isAbsolute(sandboxPath)) {
     throw new ResourceRefusal('mount_bind_arbitrary', 'the wrapper sandbox path is not absolute');
   }

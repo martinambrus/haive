@@ -85,9 +85,12 @@ export function ownershipLabels(
  * Every resource this run creates, written down before the create. `intend` fails closed: when
  * `persist` rejects, the entry is dropped and the error rethrown, so nothing is created without a
  * durable record. `created` and `mark` stay best effort, the in-memory list is the authority.
+ * Writes run one at a time and each persists the snapshot taken when it runs, so the last write
+ * always carries every entry.
  */
 export class ResourceJournal {
   private list: JournalEntry[] = [];
+  private chain: Promise<void> = Promise.resolve();
 
   constructor(
     readonly identity: OwnerIdentity,
@@ -103,7 +106,7 @@ export class ResourceJournal {
     const entry: JournalEntry = { kind, name, role, status: 'intended' };
     this.list.push(entry);
     try {
-      await this.persist(this.entries());
+      await this.write();
     } catch (e) {
       this.list = this.list.filter((x) => x !== entry);
       throw e;
@@ -125,10 +128,16 @@ export class ResourceJournal {
 
   private async flush(): Promise<void> {
     try {
-      await this.persist(this.entries());
+      await this.write();
     } catch {
       /* best effort */
     }
+  }
+
+  private write(): Promise<void> {
+    const run = this.chain.then(() => this.persist(this.entries()));
+    this.chain = run.catch(() => {});
+    return run;
   }
 }
 

@@ -336,6 +336,58 @@ describe('labels and creation', () => {
     expect(w.docker.calls).toEqual([]);
   });
 
+  it('O2c overlapping persists are serialized and the last one carries every entry', async () => {
+    const snaps: string[][] = [];
+    let running = 0;
+    let maxRunning = 0;
+    let call = 0;
+    const journal = new ResourceJournal(makeIdentity(), async (e) => {
+      const mine = (call += 1);
+      running += 1;
+      maxRunning = Math.max(maxRunning, running);
+      snaps.push(e.map((x) => x.name));
+      // the first write is slow, the second fast: unserialized, the older snapshot lands last
+      for (let i = 0; i < (mine === 1 ? 40 : 1); i += 1) await Promise.resolve();
+      running -= 1;
+    });
+    await Promise.all([
+      journal.intend('volume', 'a_vol', 'ws'),
+      journal.intend('volume', 'b_vol', 'ws'),
+    ]);
+    expect(maxRunning).toBe(1);
+    expect(snaps[snaps.length - 1]).toEqual(['a_vol', 'b_vol']);
+  });
+
+  it('O2d an intend whose own write rejects drops its entry while a concurrent one succeeds', async () => {
+    let call = 0;
+    const journal = new ResourceJournal(makeIdentity(), async () => {
+      call += 1;
+      if (call === 1) throw new Error('disk full');
+    });
+    const [bad, good] = await Promise.allSettled([
+      journal.intend('volume', 'bad_vol', 'ws'),
+      journal.intend('volume', 'good_vol', 'ws'),
+    ]);
+    expect(bad.status).toBe('rejected');
+    expect(good.status).toBe('fulfilled');
+    expect(journal.entries().map((e) => e.name)).toEqual(['good_vol']);
+  });
+
+  it('O2e a rejected mark flush does not stop later writes', async () => {
+    let call = 0;
+    const snaps: string[] = [];
+    const journal = new ResourceJournal(makeIdentity(), async (e) => {
+      call += 1;
+      if (call === 2) throw new Error('flaky');
+      snaps.push(e.map((x) => x.status).join(','));
+    });
+    await journal.intend('volume', 'v1', 'ws');
+    await journal.mark('v1', 'created');
+    await journal.mark('v1', 'removed');
+    expect(call).toBe(3);
+    expect(snaps).toEqual(['intended', 'removed']);
+  });
+
   it('O2 duplicate intended names throw and entries() returns copies', async () => {
     const w = await world(undefined, false);
     await w.journal.intend('volume', 'dup_name', 'ws');

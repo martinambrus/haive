@@ -174,6 +174,23 @@ describe('Q1 assertOwnedSandboxResources refuses with its own code', () => {
     expect(code(resources({ wrappers: w(root, 'relative') }))).toBe('mount_bind_arbitrary');
   });
 
+  it('refuses a wrapper worker path outside every owned bind root', () => {
+    const w = (workerPath: string) => ({ ...resources().wrappers, workerPath });
+    expect(code(resources({ wrappers: w(`/elsewhere-${hex(4)}/w`) }))).toBe('mount_bind_arbitrary');
+    expect(code(resources({ wrappers: w(`${root}/../x`) }))).toBe('mount_bind_arbitrary');
+    expect(code(resources({ wrappers: w(`${root}c`) }))).toBe('mount_bind_arbitrary');
+    const r = resources();
+    expect(code(resources({ ...r, owned: { ...r.owned, bindRoots: [`${root}/sub`] } }))).toBe(
+      'mount_bind_arbitrary',
+    );
+  });
+
+  it('accepts a wrapper worker path equal to or inside an owned bind root', () => {
+    const w = (workerPath: string) => ({ ...resources().wrappers, workerPath });
+    expect(code(resources({ wrappers: w(root) }))).toBeUndefined();
+    expect(code(resources({ wrappers: w(`${root}/${hex(4)}/`) }))).toBeUndefined();
+  });
+
   it('refuses default, live and foreign network names', () => {
     for (const sandbox of ['haive-network', 'live-sandbox', `other-${hex(4)}`, `${INSTALL}_net`]) {
       expect(code(resources({ networks: { sandbox } }), ctx({ liveInstallId: 'live' }))).toBe(
