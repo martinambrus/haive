@@ -1595,10 +1595,10 @@ Done 2026-12-17 (#1495): `scripts/check-module-pins.mjs` runs first in `dev.sh` 
 
 ### T807 · Held dependency bumps from the 2026-12-13 sweep
 
-status: open · kind: chore · found: DEPS-1213 (#1427) · priority: P3
+status: open for item 1 only (item 2 done 2026-12-18, #1497 `630f5aada`, deployed with `pnpm docker rebuild`) · kind: chore · found: DEPS-1213 (#1427) · priority: P3
 
 1. Playwright 1.65.2: the visual-test image (`visual.sh`) and its baselines move with it; regenerate baselines in the pinned image, review the diffs, land together. Dependabot #1424 closed with a note.
-2. web-tree-sitter 0.27.2: its runtime and the bundled grammar wasm move together; rebuild or re-fetch the grammars for the new ABI and run the identifier-extraction tests. Dependabot #1425 closed with a note.
+2. DONE 2026-12-18 (#1497): web-tree-sitter 0.27.3. The premise did not hold: `@vscode/tree-sitter-wasm` 0.3.1 is still the latest grammar package, and all 16 of its grammars (ABI 14 and 15) load and parse under 0.27.3, so no grammar rebuild was needed. `CHANGE_SIZE_DEPENDENCIES.runtimeVersion` follows the pin.
 3. DONE 2026-12-13: browser check for #1427 on the task-type step-port canvas (`web/src/components/step-port-canvas.tsx`, `/admin/task-types/new?base=workflow`) under xyflow 13: nodes, port cards, handles, edges with arrows, controls and pan render; no console errors.
 
 ### T806 · FNF[SIM-P0] · learned-guidance held record: identity, fan-out and recorder gaps (+7)
