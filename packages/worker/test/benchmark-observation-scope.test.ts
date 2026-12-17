@@ -188,8 +188,8 @@ describe('withObservationScope', () => {
     const marker = hex(4);
     const run = () =>
       withObservationScope({ parent, identity: id, docker: docker.port }, async (s) => {
-        ran += 1;
         await writeFileNoFollow(s.dir, 'scratch.txt', marker);
+        ran += 1;
         await gate;
         return ran;
       });
