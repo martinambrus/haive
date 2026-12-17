@@ -465,11 +465,44 @@ export function resolveTransportPolicy(
   };
 }
 
-/** Typed refusal for an adapter that never learned the policy: a policy it ignored would be a lie. */
-export function refuseUnsupportedTransport(providerName: string): never {
+function samePolicy(a: TransportPolicy, b: TransportPolicy): boolean {
+  return (
+    a.model === b.model &&
+    a.effort === b.effort &&
+    a.nativeWebDenied === b.nativeWebDenied &&
+    a.toolsOff === b.toolsOff &&
+    a.mcp === b.mcp
+  );
+}
+
+/** A policy was requested: the spec the adapter returned must carry the stamp of THAT policy. An
+ *  adapter that never learned policies returns an unstamped spec, which would otherwise look honoured. */
+export function assertPolicyStamped(
+  policy: TransportPolicy | undefined,
+  spec: { transportPolicy?: TransportPolicyStamp },
+  providerName: string,
+): void {
+  if (!policy) return;
+  const stamp = spec.transportPolicy;
+  if (!stamp)
+    throw new TransportPolicyRefusal(
+      'unsupported-transport',
+      providerName,
+      'this adapter does not implement transport policies',
+    );
+  if (!samePolicy(stamp.policy, policy))
+    throw new TransportPolicyRefusal(
+      'not-delivered',
+      stamp.transport,
+      'the spec carries the stamp of a different policy',
+    );
+}
+
+/** A dispatch path that builds no CLI spec of its own (sub-agent splitting) cannot carry a policy. */
+export function refuseUnpolicedPath(providerName: string, path: string): never {
   throw new TransportPolicyRefusal(
     'unsupported-transport',
     providerName,
-    'this adapter does not implement transport policies',
+    `${path} does not carry a transport policy`,
   );
 }

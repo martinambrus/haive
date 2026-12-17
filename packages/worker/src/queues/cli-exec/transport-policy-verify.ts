@@ -474,12 +474,15 @@ export function verifyDeliveredPolicy(
   for (const [name, value] of Object.entries(expected.env))
     if (delivered.env[name] !== value) refuse('not-delivered', `env ${name} is missing or changed`);
 
-  // --- codex app-server turn inputs travel outside argv.
+  // --- codex app-server turn inputs travel outside argv. A null expectation is not pinned by the
+  // policy (the adapter resolves it as usual).
   if (expected.appServer) {
+    const want = expected.appServer;
+    const got = delivered.appServer;
     if (
-      !delivered.appServer ||
-      delivered.appServer.model !== expected.appServer.model ||
-      delivered.appServer.effort !== expected.appServer.effort
+      !got ||
+      (want.model !== null && got.model !== want.model) ||
+      (want.effort !== null && got.effort !== want.effort)
     )
       refuse('not-delivered', 'the app-server turn does not carry the policy model and effort');
   }
