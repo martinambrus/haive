@@ -1,0 +1,925 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`production cost parity pins > claude-code api_key feed 1`] = `
+{
+  "billable": true,
+  "cacheTtl": "5m",
+  "costUsd": 15.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "computed",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > claude-code api_key manual 1`] = `
+{
+  "billable": true,
+  "cacheTtl": "5m",
+  "costUsd": 15.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "manual",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > claude-code api_key no-rate 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": null,
+  "rates": null,
+  "source": "none",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > claude-code api_key partial 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "none",
+  "unpricedBuckets": [
+    "output",
+  ],
+}
+`;
+
+exports[`production cost parity pins > claude-code api_key reported 1`] = `
+{
+  "billable": true,
+  "cacheTtl": "5m",
+  "costUsd": 99,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": null,
+  "rates": null,
+  "source": "reported",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > claude-code subscription feed 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "1h",
+  "costUsd": 16.3,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "computed",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > claude-code subscription manual 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "1h",
+  "costUsd": 16.3,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "manual",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > claude-code subscription no-rate 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "1h",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": null,
+  "rates": null,
+  "source": "none",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > claude-code subscription partial 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "1h",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "none",
+  "unpricedBuckets": [
+    "output",
+  ],
+}
+`;
+
+exports[`production cost parity pins > claude-code subscription reported 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "1h",
+  "costUsd": 99,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": null,
+  "rates": null,
+  "source": "reported",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > codex api_key feed 1`] = `
+{
+  "billable": true,
+  "cacheTtl": "5m",
+  "costUsd": 12.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "computed",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > codex api_key manual 1`] = `
+{
+  "billable": true,
+  "cacheTtl": "5m",
+  "costUsd": 12.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "manual",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > codex api_key no-rate 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": null,
+  "rates": null,
+  "source": "none",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > codex api_key partial 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "none",
+  "unpricedBuckets": [
+    "output",
+  ],
+}
+`;
+
+exports[`production cost parity pins > codex api_key reported 1`] = `
+{
+  "billable": true,
+  "cacheTtl": "5m",
+  "costUsd": 99,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": null,
+  "rates": null,
+  "source": "reported",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > codex subscription feed 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 12.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "computed",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > codex subscription manual 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 12.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "manual",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > codex subscription no-rate 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": null,
+  "rates": null,
+  "source": "none",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > codex subscription partial 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "none",
+  "unpricedBuckets": [
+    "output",
+  ],
+}
+`;
+
+exports[`production cost parity pins > codex subscription reported 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 99,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": null,
+  "rates": null,
+  "source": "reported",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > gemini api_key feed 1`] = `
+{
+  "billable": true,
+  "cacheTtl": "5m",
+  "costUsd": 12.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "computed",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > gemini api_key manual 1`] = `
+{
+  "billable": true,
+  "cacheTtl": "5m",
+  "costUsd": 12.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "manual",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > gemini api_key no-rate 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": null,
+  "rates": null,
+  "source": "none",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > gemini api_key partial 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "none",
+  "unpricedBuckets": [
+    "output",
+  ],
+}
+`;
+
+exports[`production cost parity pins > gemini api_key reported 1`] = `
+{
+  "billable": true,
+  "cacheTtl": "5m",
+  "costUsd": 99,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": null,
+  "rates": null,
+  "source": "reported",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > gemini subscription feed 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 12.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "computed",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > gemini subscription manual 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 12.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "manual",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > gemini subscription no-rate 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": null,
+  "rates": null,
+  "source": "none",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > gemini subscription partial 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "none",
+  "unpricedBuckets": [
+    "output",
+  ],
+}
+`;
+
+exports[`production cost parity pins > gemini subscription reported 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 99,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": null,
+  "rates": null,
+  "source": "reported",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > ollama api_key feed 1`] = `
+{
+  "billable": true,
+  "cacheTtl": "5m",
+  "costUsd": 15.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "computed",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > ollama api_key manual 1`] = `
+{
+  "billable": true,
+  "cacheTtl": "5m",
+  "costUsd": 15.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "manual",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > ollama api_key no-rate 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": null,
+  "rates": null,
+  "source": "none",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > ollama api_key partial 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "none",
+  "unpricedBuckets": [
+    "output",
+  ],
+}
+`;
+
+exports[`production cost parity pins > ollama api_key reported 1`] = `
+{
+  "billable": true,
+  "cacheTtl": "5m",
+  "costUsd": 15.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "computed",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > ollama subscription feed 1`] = `
+{
+  "billable": true,
+  "cacheTtl": "5m",
+  "costUsd": 15.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "computed",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > ollama subscription manual 1`] = `
+{
+  "billable": true,
+  "cacheTtl": "5m",
+  "costUsd": 15.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "manual",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > ollama subscription no-rate 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": null,
+  "rates": null,
+  "source": "none",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > ollama subscription partial 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "none",
+  "unpricedBuckets": [
+    "output",
+  ],
+}
+`;
+
+exports[`production cost parity pins > ollama subscription reported 1`] = `
+{
+  "billable": true,
+  "cacheTtl": "5m",
+  "costUsd": 15.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "computed",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > zai api_key feed 1`] = `
+{
+  "billable": true,
+  "cacheTtl": "5m",
+  "costUsd": 15.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "computed",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > zai api_key manual 1`] = `
+{
+  "billable": true,
+  "cacheTtl": "5m",
+  "costUsd": 15.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "manual",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > zai api_key no-rate 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": null,
+  "rates": null,
+  "source": "none",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > zai api_key partial 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "none",
+  "unpricedBuckets": [
+    "output",
+  ],
+}
+`;
+
+exports[`production cost parity pins > zai api_key reported 1`] = `
+{
+  "billable": true,
+  "cacheTtl": "5m",
+  "costUsd": 15.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "computed",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > zai subscription feed 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 15.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "computed",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > zai subscription manual 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 15.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "manual",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > zai subscription no-rate 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": null,
+  "rates": null,
+  "source": "none",
+  "unpricedBuckets": [],
+}
+`;
+
+exports[`production cost parity pins > zai subscription partial 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 0,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "none",
+  "unpricedBuckets": [
+    "output",
+  ],
+}
+`;
+
+exports[`production cost parity pins > zai subscription reported 1`] = `
+{
+  "billable": false,
+  "cacheTtl": "5m",
+  "costUsd": 15.55,
+  "currency": "USD",
+  "modelKey": "model",
+  "priceRowId": "rate",
+  "rates": {
+    "cacheReadRate": 0.1,
+    "cacheWrite1hRate": 2,
+    "cacheWriteRate": 1.25,
+    "inputRate": 1,
+    "outputRate": 2,
+  },
+  "source": "computed",
+  "unpricedBuckets": [],
+}
+`;

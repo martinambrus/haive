@@ -1,0 +1,3111 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`production parity pins > agy keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+{
+  "calls": [
+    {
+      "options": {
+        "extraMounts": [
+          {
+            "readOnly": true,
+            "source": "haive_npm_cache",
+            "target": "/haive-npm-cache-base",
+          },
+        ],
+        "invocationId": "inv-fixture",
+        "workdir": "/haive/workdir",
+      },
+      "spec": {
+        "args": [
+          "--output-format",
+          "stream-json",
+          "--mcp-config",
+          "/fixture/mcp.json",
+        ],
+        "beforeRun": true,
+        "captureDir": undefined,
+        "command": "agy",
+        "createFence": false,
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "fake-token",
+          "FIXTURE_SECRET": "fake",
+          "npm_config_cache": "/tmp/haive-npm-cache",
+        },
+        "extraFiles": [
+          {
+            "containerPath": "/fixture/mask",
+            "content": "",
+          },
+        ],
+        "interactive": false,
+        "onStderrChunk": true,
+        "onStdinWritable": false,
+        "onStdoutChunk": true,
+        "planSnapshot": undefined,
+        "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "signal": false,
+        "stdinInitial": undefined,
+        "stdinPrompt": "prompt
+",
+        "timeoutMs": 60000,
+        "wrapperContent": undefined,
+      },
+    },
+  ],
+  "outcome": {
+    "cleanTranscript": {
+      "segments": [
+        {
+          "at": 1767225600000,
+          "kind": "model",
+          "proseChunks": [
+            {
+              "at": 1767225600000,
+              "end": 6,
+              "start": 0,
+            },
+          ],
+          "text": "ANSWER",
+        },
+      ],
+    },
+    "errorMessage": null,
+    "exitCode": 0,
+    "modelIdentity": null,
+    "parsedOutput": null,
+    "providerDiagnosticLog": undefined,
+    "rawOutput": "ANSWER",
+    "requestUsage": {
+      "coverage": "unknown",
+      "inputConvention": "unknown",
+      "modelCoverage": "unknown",
+      "reasons": [
+        "no-request-channel",
+      ],
+      "requestCount": null,
+      "requests": null,
+    },
+    "streamLog": "[2m# workdir: /haive/workdir[0m
+[36m$[0m agy --output-format stream-json --mcp-config /fixture/mcp.json
+{"event":"init","conversation_id":"t","init":{}}
+{"event":"step_update","step_update":{"text_delta":"ANSWER"}}
+{"event":"result","result":{"status":"SUCCESS","response":"ANSWER","usage":{"input_tokens":10,"output_tokens":2}}}
+fixture stderr",
+    "tokenUsage": {
+      "inputTokens": 10,
+      "outputTokens": 2,
+      "totalTokens": 12,
+    },
+    "toolUsage": {
+      "agents": {
+        "assigned": [],
+        "read": [],
+      },
+      "coverage": "none",
+      "loaded": null,
+      "mcp": [],
+      "reads": {
+        "byTool": {},
+        "compactions": 0,
+        "coverage": "none",
+        "fileReads": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "files": [],
+        "multiFile": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "outside": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "overflow": {
+          "chars": 0,
+          "omitted": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "resultSeen": false,
+        "results": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "turns": null,
+        "unattributed": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "version": 1,
+      },
+      "skills": {
+        "invoked": [],
+        "read": [],
+      },
+      "source": "stream",
+      "subagents": [],
+      "tools": {},
+    },
+  },
+  "redis": [
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "[2m# workdir: /haive/workdir[0m
+[36m$[0m agy --output-format stream-json --mcp-config /fixture/mcp.json
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "{"event",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "text",
+      "data",
+      "ANSWER",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "":"init","conversation_id":"t","init":{}}
+{"event":"step_update","step_update":{"text_delta":"ANSWER"}}
+{"event":"result","result":{"status":"SUCCESS","response":"ANSWER","usage":{"input_tokens":10,"output_tokens":2}}}
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stderr",
+      "data",
+      "fixture stderr",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+  ],
+  "status": [],
+  "stdin": [
+    "prompt
+",
+  ],
+  "stopped": 1,
+  "usage": [
+    {
+      "inputTokens": 10,
+      "outputTokens": 2,
+      "totalTokens": 12,
+    },
+  ],
+}
+`;
+
+exports[`production parity pins > cancel-after-spawn keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+{
+  "calls": [
+    {
+      "options": {
+        "extraMounts": [
+          {
+            "readOnly": true,
+            "source": "haive_npm_cache",
+            "target": "/haive-npm-cache-base",
+          },
+        ],
+        "invocationId": "inv-fixture",
+        "workdir": "/haive/workdir",
+      },
+      "spec": {
+        "args": [
+          "--mcp-config",
+          "/fixture/mcp.json",
+        ],
+        "beforeRun": true,
+        "captureDir": undefined,
+        "command": "cli",
+        "createFence": false,
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "fake-token",
+          "FIXTURE_SECRET": "fake",
+          "npm_config_cache": "/tmp/haive-npm-cache",
+        },
+        "extraFiles": [
+          {
+            "containerPath": "/fixture/mask",
+            "content": "",
+          },
+        ],
+        "interactive": false,
+        "onStderrChunk": true,
+        "onStdinWritable": false,
+        "onStdoutChunk": true,
+        "planSnapshot": undefined,
+        "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "signal": false,
+        "stdinInitial": undefined,
+        "stdinPrompt": undefined,
+        "timeoutMs": 60000,
+        "wrapperContent": undefined,
+      },
+    },
+  ],
+  "outcome": {
+    "cleanTranscript": null,
+    "errorMessage": "superseded fixture",
+    "exitCode": null,
+    "modelIdentity": null,
+    "parsedOutput": null,
+    "providerDiagnosticLog": undefined,
+    "providerErrorScan": "partial
+fixture stderr",
+    "rawOutput": "partial",
+    "requestUsage": {
+      "coverage": "unknown",
+      "inputConvention": "unknown",
+      "modelCoverage": "unknown",
+      "reasons": [
+        "no-request-channel",
+      ],
+      "requestCount": null,
+      "requests": null,
+    },
+    "streamLog": "[2m# workdir: /haive/workdir[0m
+[36m$[0m cli --mcp-config /fixture/mcp.json
+partialfixture stderr",
+    "tokenUsage": null,
+    "toolUsage": {
+      "agents": {
+        "assigned": [],
+        "read": [],
+      },
+      "coverage": "none",
+      "loaded": null,
+      "mcp": [],
+      "reads": {
+        "byTool": {},
+        "compactions": 0,
+        "coverage": "none",
+        "fileReads": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "files": [],
+        "multiFile": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "outside": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "overflow": {
+          "chars": 0,
+          "omitted": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "resultSeen": false,
+        "results": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "turns": null,
+        "unattributed": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "version": 1,
+      },
+      "skills": {
+        "invoked": [],
+        "read": [],
+      },
+      "source": "stream",
+      "subagents": [],
+      "tools": {},
+    },
+  },
+  "redis": [
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "[2m# workdir: /haive/workdir[0m
+[36m$[0m cli --mcp-config /fixture/mcp.json
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "partial",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stderr",
+      "data",
+      "fixture stderr",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+  ],
+  "status": [],
+  "stdin": [],
+  "stopped": 1,
+  "usage": [],
+}
+`;
+
+exports[`production parity pins > cancel-before-spawn keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+{
+  "calls": [
+    {
+      "options": {
+        "extraMounts": [
+          {
+            "readOnly": true,
+            "source": "haive_npm_cache",
+            "target": "/haive-npm-cache-base",
+          },
+        ],
+        "invocationId": "inv-fixture",
+        "workdir": "/haive/workdir",
+      },
+      "spec": {
+        "args": [
+          "--mcp-config",
+          "/fixture/mcp.json",
+        ],
+        "beforeRun": true,
+        "captureDir": undefined,
+        "command": "cli",
+        "createFence": false,
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "fake-token",
+          "FIXTURE_SECRET": "fake",
+          "npm_config_cache": "/tmp/haive-npm-cache",
+        },
+        "extraFiles": [
+          {
+            "containerPath": "/fixture/mask",
+            "content": "",
+          },
+        ],
+        "interactive": false,
+        "onStderrChunk": true,
+        "onStdinWritable": false,
+        "onStdoutChunk": true,
+        "planSnapshot": undefined,
+        "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "signal": true,
+        "stdinInitial": undefined,
+        "stdinPrompt": undefined,
+        "timeoutMs": 60000,
+        "wrapperContent": undefined,
+      },
+    },
+  ],
+  "outcome": {
+    "cleanTranscript": null,
+    "errorMessage": "superseded fixture",
+    "exitCode": null,
+    "modelIdentity": null,
+    "parsedOutput": null,
+    "providerDiagnosticLog": undefined,
+    "providerErrorScan": "
+fixture stderr",
+    "rawOutput": "",
+    "requestUsage": {
+      "coverage": "unknown",
+      "inputConvention": "unknown",
+      "modelCoverage": "unknown",
+      "reasons": [
+        "no-request-channel",
+      ],
+      "requestCount": null,
+      "requests": null,
+    },
+    "streamLog": "[2m# workdir: /haive/workdir[0m
+[36m$[0m cli --mcp-config /fixture/mcp.json
+",
+    "tokenUsage": null,
+    "toolUsage": {
+      "agents": {
+        "assigned": [],
+        "read": [],
+      },
+      "coverage": "none",
+      "loaded": null,
+      "mcp": [],
+      "reads": {
+        "byTool": {},
+        "compactions": 0,
+        "coverage": "none",
+        "fileReads": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "files": [],
+        "multiFile": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "outside": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "overflow": {
+          "chars": 0,
+          "omitted": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "resultSeen": false,
+        "results": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "turns": null,
+        "unattributed": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "version": 1,
+      },
+      "skills": {
+        "invoked": [],
+        "read": [],
+      },
+      "source": "stream",
+      "subagents": [],
+      "tools": {},
+    },
+  },
+  "redis": [
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "[2m# workdir: /haive/workdir[0m
+[36m$[0m cli --mcp-config /fixture/mcp.json
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+  ],
+  "status": [],
+  "stdin": [],
+  "stopped": 1,
+  "usage": [],
+}
+`;
+
+exports[`production parity pins > claude-family keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+{
+  "calls": [
+    {
+      "options": {
+        "extraMounts": [
+          {
+            "readOnly": true,
+            "source": "haive_npm_cache",
+            "target": "/haive-npm-cache-base",
+          },
+        ],
+        "invocationId": "inv-fixture",
+        "workdir": "/haive/workdir",
+      },
+      "spec": {
+        "args": [
+          "-p",
+          "prompt",
+          "--mcp-config",
+          "/fixture/mcp.json",
+        ],
+        "beforeRun": true,
+        "captureDir": undefined,
+        "command": "claude",
+        "createFence": false,
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "fake-token",
+          "ENABLE_PROMPT_CACHING_1H": "1",
+          "FIXTURE_SECRET": "fake",
+          "npm_config_cache": "/tmp/haive-npm-cache",
+        },
+        "extraFiles": [
+          {
+            "containerPath": "/fixture/mask",
+            "content": "",
+          },
+        ],
+        "interactive": false,
+        "onStderrChunk": true,
+        "onStdinWritable": false,
+        "onStdoutChunk": true,
+        "planSnapshot": undefined,
+        "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "signal": false,
+        "stdinInitial": undefined,
+        "stdinPrompt": undefined,
+        "timeoutMs": 60000,
+        "wrapperContent": undefined,
+      },
+    },
+  ],
+  "outcome": {
+    "apiDurationMs": null,
+    "cleanTranscript": {
+      "segments": [
+        {
+          "at": 1767225600000,
+          "kind": "model",
+          "proseChunks": [
+            {
+              "at": 1767225600000,
+              "end": 6,
+              "start": 0,
+            },
+          ],
+          "text": "ANSWER",
+        },
+      ],
+    },
+    "compaction": null,
+    "errorMessage": "LLM emitted no result event (stream ended prematurely — likely timeout, session abort, or quota rejection)",
+    "exitCode": 0,
+    "modelIdentity": {
+      "billed": [],
+      "match": "differs",
+      "requested": "requested-model",
+      "served": "served-model",
+      "source": "stream-json",
+    },
+    "parsedOutput": null,
+    "providerErrorScan": "ANSWER
+LLM emitted no result event (stream ended prematurely — likely timeout, session abort, or quota rejection)
+fixture stderr",
+    "rawOutput": "ANSWER",
+    "requestUsage": {
+      "coverage": "complete",
+      "inputConvention": "exclusive",
+      "modelCoverage": "single",
+      "reasons": [],
+      "requestCount": 1,
+      "requests": [
+        {
+          "cacheCreation1hTokens": 0,
+          "cacheCreation5mTokens": 0,
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "inputTokens": 10,
+          "model": "served-model",
+          "outputTokens": 2,
+          "requestId": "m",
+          "turnId": null,
+        },
+      ],
+      "wholeRun": {
+        "requestCount": 1,
+        "usage": {
+          "cacheCreation1hTokens": 0,
+          "cacheCreation5mTokens": 0,
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "inputTokens": 10,
+          "model": "served-model",
+          "outputTokens": 2,
+          "requestId": "result",
+          "turnId": null,
+        },
+      },
+    },
+    "streamLog": "[2m# workdir: /haive/workdir[0m
+[36m$[0m claude -p prompt --mcp-config /fixture/mcp.json
+{"type":"system","subtype":"init","model":"requested-model","mcp_servers":[]}
+{"type":"system","subtype":"api_retry","attempt":1,"max_retries":2,"error_status":503,"error":"retry"}
+{"type":"assistant","message":{"id":"m","model":"served-model","content":[{"type":"text","text":"ANSWER"}],"usage":{"input_tokens":10,"output_tokens":2}}}
+{"type":"result","result":"ANSWER","usage":{"input_tokens":10,"output_tokens":2},"total_cost_usd":0.25}
+fixture stderr",
+    "tokenUsage": {
+      "costUsd": 0.25,
+      "inputTokens": 10,
+      "outputTokens": 2,
+      "peakPromptTokens": 10,
+      "totalTokens": 12,
+    },
+    "toolUsage": {
+      "agents": {
+        "assigned": [],
+        "read": [],
+      },
+      "coverage": "full",
+      "loaded": {
+        "agents": [],
+        "mcpServers": [],
+        "skills": [],
+        "toolCount": 0,
+      },
+      "mcp": [],
+      "reads": {
+        "byTool": {},
+        "compactions": 0,
+        "coverage": "full",
+        "fileReads": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "files": [],
+        "multiFile": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "outside": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "overflow": {
+          "chars": 0,
+          "omitted": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "resultSeen": true,
+        "results": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "turns": 1,
+        "unattributed": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "version": 1,
+      },
+      "skills": {
+        "invoked": [],
+        "read": [],
+      },
+      "source": "stream",
+      "subagents": [],
+      "tools": {},
+    },
+  },
+  "redis": [
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "[2m# workdir: /haive/workdir[0m
+[36m$[0m claude -p prompt --mcp-config /fixture/mcp.json
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "{"type"",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "retry",
+      "attempt",
+      "1",
+      "maxRetries",
+      "2",
+      "errorStatus",
+      "503",
+      "error",
+      "retry",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "retry_resolved",
+      "at",
+      "1767225600000",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "text",
+      "data",
+      "ANSWER",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      ":"system","subtype":"init","model":"requested-model","mcp_servers":[]}
+{"type":"system","subtype":"api_retry","attempt":1,"max_retries":2,"error_status":503,"error":"retry"}
+{"type":"assistant","message":{"id":"m","model":"served-model","content":[{"type":"text","text":"ANSWER"}],"usage":{"input_tokens":10,"output_tokens":2}}}
+{"type":"result","result":"ANSWER","usage":{"input_tokens":10,"output_tokens":2},"total_cost_usd":0.25}
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stderr",
+      "data",
+      "fixture stderr",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+  ],
+  "status": [],
+  "stdin": [],
+  "stopped": 1,
+  "usage": [
+    {
+      "costUsd": 0.25,
+      "inputTokens": 10,
+      "outputTokens": 2,
+      "peakPromptTokens": 10,
+      "totalTokens": 12,
+    },
+  ],
+}
+`;
+
+exports[`production parity pins > codex app-server keeps JSON-RPC stdin and model/usage evidence 1`] = `
+{
+  "calls": [
+    {
+      "options": {
+        "extraMounts": [
+          {
+            "readOnly": true,
+            "source": "haive_npm_cache",
+            "target": "/haive-npm-cache-base",
+          },
+        ],
+        "invocationId": "inv-fixture",
+        "workdir": "/haive/workdir",
+      },
+      "spec": {
+        "args": [
+          "app-server",
+          "-c",
+          "features.multi_agent_v2=false",
+          "-c",
+          "skills.bundled.enabled=false",
+          "--mcp-config",
+          "/fixture/mcp.json",
+        ],
+        "beforeRun": true,
+        "captureDir": undefined,
+        "command": "codex",
+        "createFence": false,
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "fake-token",
+          "FIXTURE_SECRET": "fake",
+          "npm_config_cache": "/tmp/haive-npm-cache",
+        },
+        "extraFiles": [
+          {
+            "containerPath": "/fixture/mask",
+            "content": "",
+          },
+        ],
+        "interactive": true,
+        "onStderrChunk": true,
+        "onStdinWritable": true,
+        "onStdoutChunk": true,
+        "planSnapshot": undefined,
+        "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "signal": false,
+        "stdinInitial": undefined,
+        "stdinPrompt": undefined,
+        "timeoutMs": 60000,
+        "wrapperContent": undefined,
+      },
+    },
+  ],
+  "outcome": {
+    "cleanTranscript": {
+      "segments": [
+        {
+          "at": 1767225600000,
+          "kind": "model",
+          "proseChunks": [
+            {
+              "at": 1767225600000,
+              "end": 6,
+              "start": 0,
+            },
+          ],
+          "text": "ANSWER",
+        },
+      ],
+    },
+    "codexAppServer": {
+      "binaryVersion": "0.154.0",
+      "failure": null,
+    },
+    "errorMessage": null,
+    "exitCode": 0,
+    "modelIdentity": {
+      "billed": [],
+      "match": "unknown",
+      "requested": "requested-model",
+      "served": null,
+      "source": "provider-config",
+    },
+    "parsedOutput": null,
+    "rawOutput": "ANSWER",
+    "requestUsage": {
+      "coverage": "incomplete",
+      "inputConvention": "inclusive",
+      "modelCoverage": "unknown",
+      "reasons": [
+        "invalid-usage-note",
+        "missing-completion",
+        "missing-requests",
+        "final-usage-mismatch",
+        "model-coverage",
+      ],
+      "requestCount": null,
+      "requests": [],
+    },
+    "streamLog": "[2m# workdir: /haive/workdir[0m
+[36m$[0m codex app-server -c features.multi_agent_v2=false -c skills.bundled.enabled=false --mcp-config /fixture/mcp.json
+[2m# turn prompt: prompt[0m
+{"id":1,"result":{"userAgent":"haive/0.154.0"}}
+{"id":2,"result":{"thread":{"id":"t","cliVersion":"0.154.0"},"model":"requested-model"}}
+{"id":3,"result":{"turn":{"id":"turn","status":"inProgress"}}}
+{"method":"item/completed","params":{"turnId":"turn","item":{"type":"agentMessage","id":"a","text":"ANSWER"}}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"t","turnId":"turn","tokenUsage":{"total":{"inputTokens":10,"cachedInputTokens":3,"outputTokens":2}}}}
+{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"completed"}}}
+",
+    "tokenUsage": {
+      "cacheReadTokens": 3,
+      "inputTokens": 10,
+      "outputTokens": 2,
+      "totalTokens": 12,
+    },
+    "toolUsage": {
+      "agents": {
+        "assigned": [],
+        "read": [],
+      },
+      "coverage": "full",
+      "loaded": null,
+      "mcp": [],
+      "reads": {
+        "byTool": {},
+        "compactions": 0,
+        "coverage": "full",
+        "fileReads": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "files": [],
+        "multiFile": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "outside": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "overflow": {
+          "chars": 0,
+          "omitted": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "resultSeen": false,
+        "results": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "turns": null,
+        "unattributed": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "version": 1,
+      },
+      "skills": {
+        "invoked": [],
+        "read": [],
+      },
+      "source": "stream",
+      "subagents": [],
+      "tools": {},
+    },
+  },
+  "redis": [
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "[2m# workdir: /haive/workdir[0m
+[36m$[0m codex app-server -c features.multi_agent_v2=false -c skills.bundled.enabled=false --mcp-config /fixture/mcp.json
+[2m# turn prompt: prompt[0m
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "{"id":1,"result":{"userAgent":"haive/0.154.0"}}
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "{"id":2,"result":{"thread":{"id":"t","cliVersion":"0.154.0"},"model":"requested-model"}}
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "{"id":3,"result":{"turn":{"id":"turn","status":"inProgress"}}}
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "text",
+      "data",
+      "ANSWER",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "{"method":"item/completed","params":{"turnId":"turn","item":{"type":"agentMessage","id":"a","text":"ANSWER"}}}
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "{"method":"thread/tokenUsage/updated","params":{"threadId":"t","turnId":"turn","tokenUsage":{"total":{"inputTokens":10,"cachedInputTokens":3,"outputTokens":2}}}}
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"completed"}}}
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+  ],
+  "status": [],
+  "stdin": [
+    "{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"haive","version":"0.0.0-dev"},"capabilities":{"optOutNotificationMethods":["item/agentMessage/delta","item/plan/delta","item/reasoning/textDelta","item/reasoning/summaryTextDelta","item/reasoning/summaryPartAdded","item/commandExecution/outputDelta","item/fileChange/outputDelta","command/exec/outputDelta","process/outputDelta"]}}}
+",
+    "{"jsonrpc":"2.0","method":"initialized","params":{}}
+",
+    "{"jsonrpc":"2.0","id":2,"method":"thread/start","params":{"model":"requested-model","approvalPolicy":"never","sandbox":"danger-full-access"}}
+",
+    "{"jsonrpc":"2.0","id":3,"method":"turn/start","params":{"threadId":"t","input":[{"type":"text","text":"prompt"}],"clientUserMessageId":"turn-prompt","approvalPolicy":"never","sandboxPolicy":{"type":"dangerFullAccess"},"model":"requested-model","effort":"high"}}
+",
+  ],
+  "usage": [],
+}
+`;
+
+exports[`production parity pins > codex-exec keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+{
+  "calls": [
+    {
+      "options": {
+        "extraMounts": [
+          {
+            "readOnly": true,
+            "source": "haive_npm_cache",
+            "target": "/haive-npm-cache-base",
+          },
+        ],
+        "invocationId": "inv-fixture",
+        "workdir": "/haive/workdir",
+      },
+      "spec": {
+        "args": [
+          "exec",
+          "--json",
+          "--model",
+          "requested-model",
+          "-",
+          "--mcp-config",
+          "/fixture/mcp.json",
+        ],
+        "beforeRun": true,
+        "captureDir": undefined,
+        "command": "codex",
+        "createFence": false,
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "fake-token",
+          "FIXTURE_SECRET": "fake",
+          "npm_config_cache": "/tmp/haive-npm-cache",
+        },
+        "extraFiles": [
+          {
+            "containerPath": "/fixture/mask",
+            "content": "",
+          },
+        ],
+        "interactive": false,
+        "onStderrChunk": true,
+        "onStdinWritable": false,
+        "onStdoutChunk": true,
+        "planSnapshot": undefined,
+        "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "signal": false,
+        "stdinInitial": undefined,
+        "stdinPrompt": "prompt",
+        "timeoutMs": 60000,
+        "wrapperContent": undefined,
+      },
+    },
+  ],
+  "outcome": {
+    "cleanTranscript": {
+      "segments": [
+        {
+          "at": 1767225600000,
+          "kind": "model",
+          "proseChunks": [
+            {
+              "at": 1767225600000,
+              "end": 6,
+              "start": 0,
+            },
+          ],
+          "text": "ANSWER",
+        },
+      ],
+    },
+    "errorMessage": null,
+    "exitCode": 0,
+    "modelIdentity": {
+      "billed": [],
+      "match": "unknown",
+      "requested": "requested-model",
+      "served": null,
+      "source": "provider-config",
+    },
+    "parsedOutput": null,
+    "providerDiagnosticLog": undefined,
+    "rawOutput": "ANSWER",
+    "requestUsage": {
+      "coverage": "unknown",
+      "inputConvention": "inclusive",
+      "modelCoverage": "single",
+      "reasons": [
+        "no-request-channel",
+      ],
+      "requestCount": null,
+      "requests": null,
+      "wholeRun": {
+        "requestCount": null,
+        "usage": {
+          "cacheCreation1hTokens": 0,
+          "cacheCreation5mTokens": 0,
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 3,
+          "inputTokens": 10,
+          "model": "requested-model",
+          "outputTokens": 2,
+        },
+      },
+    },
+    "streamLog": "[2m# workdir: /haive/workdir[0m
+[36m$[0m codex exec --json --model requested-model - --mcp-config /fixture/mcp.json
+{"type":"thread.started","thread_id":"t"}
+{"type":"item.completed","item":{"id":"a","type":"agent_message","text":"ANSWER"}}
+{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":3,"output_tokens":2}}
+fixture stderr",
+    "tokenUsage": {
+      "cacheReadTokens": 3,
+      "inputTokens": 10,
+      "outputTokens": 2,
+      "totalTokens": 12,
+    },
+    "toolUsage": {
+      "agents": {
+        "assigned": [],
+        "read": [],
+      },
+      "coverage": "full",
+      "loaded": null,
+      "mcp": [],
+      "reads": {
+        "byTool": {},
+        "compactions": 0,
+        "coverage": "full",
+        "fileReads": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "files": [],
+        "multiFile": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "outside": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "overflow": {
+          "chars": 0,
+          "omitted": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "resultSeen": false,
+        "results": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "turns": null,
+        "unattributed": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "version": 1,
+      },
+      "skills": {
+        "invoked": [],
+        "read": [],
+      },
+      "source": "stream",
+      "subagents": [],
+      "tools": {},
+    },
+  },
+  "redis": [
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "[2m# workdir: /haive/workdir[0m
+[36m$[0m codex exec --json --model requested-model - --mcp-config /fixture/mcp.json
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "{"type"",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "text",
+      "data",
+      "ANSWER",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      ":"thread.started","thread_id":"t"}
+{"type":"item.completed","item":{"id":"a","type":"agent_message","text":"ANSWER"}}
+{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":3,"output_tokens":2}}
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stderr",
+      "data",
+      "fixture stderr",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+  ],
+  "status": [],
+  "stdin": [
+    "prompt",
+  ],
+  "stopped": 1,
+  "usage": [
+    {
+      "cacheReadTokens": 3,
+      "inputTokens": 10,
+      "outputTokens": 2,
+      "totalTokens": 12,
+    },
+  ],
+}
+`;
+
+exports[`production parity pins > exit-zero-with-error keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+{
+  "calls": [
+    {
+      "options": {
+        "extraMounts": [
+          {
+            "readOnly": true,
+            "source": "haive_npm_cache",
+            "target": "/haive-npm-cache-base",
+          },
+        ],
+        "invocationId": "inv-fixture",
+        "workdir": "/haive/workdir",
+      },
+      "spec": {
+        "args": [
+          "--mcp-config",
+          "/fixture/mcp.json",
+        ],
+        "beforeRun": true,
+        "captureDir": undefined,
+        "command": "claude",
+        "createFence": false,
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "fake-token",
+          "ENABLE_PROMPT_CACHING_1H": "1",
+          "FIXTURE_SECRET": "fake",
+          "npm_config_cache": "/tmp/haive-npm-cache",
+        },
+        "extraFiles": [
+          {
+            "containerPath": "/fixture/mask",
+            "content": "",
+          },
+        ],
+        "interactive": false,
+        "onStderrChunk": true,
+        "onStdinWritable": false,
+        "onStdoutChunk": true,
+        "planSnapshot": undefined,
+        "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "signal": false,
+        "stdinInitial": undefined,
+        "stdinPrompt": undefined,
+        "timeoutMs": 60000,
+        "wrapperContent": undefined,
+      },
+    },
+  ],
+  "outcome": {
+    "apiDurationMs": null,
+    "cleanTranscript": {
+      "segments": [
+        {
+          "at": 1767225600000,
+          "kind": "model",
+          "proseChunks": [
+            {
+              "at": 1767225600000,
+              "end": 6,
+              "start": 0,
+            },
+          ],
+          "text": "ANSWER",
+        },
+      ],
+    },
+    "compaction": null,
+    "errorMessage": "LLM stream ended with result subtype "error_during_execution": API failed",
+    "exitCode": 0,
+    "modelIdentity": {
+      "billed": [],
+      "match": "unknown",
+      "requested": null,
+      "served": "served-model",
+      "source": "stream-json",
+    },
+    "parsedOutput": null,
+    "providerErrorScan": "API failed
+LLM stream ended with result subtype "error_during_execution": API failed
+fixture stderr",
+    "rawOutput": "ANSWER",
+    "requestUsage": {
+      "coverage": "incomplete",
+      "inputConvention": "exclusive",
+      "modelCoverage": "single",
+      "reasons": [
+        "missing-init",
+      ],
+      "requestCount": null,
+      "requests": [
+        {
+          "cacheCreation1hTokens": 0,
+          "cacheCreation5mTokens": 0,
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "inputTokens": 10,
+          "model": "served-model",
+          "outputTokens": 2,
+          "requestId": "m",
+          "turnId": null,
+        },
+      ],
+    },
+    "streamLog": "[2m# workdir: /haive/workdir[0m
+[36m$[0m claude --mcp-config /fixture/mcp.json
+{"type":"assistant","message":{"id":"m","model":"served-model","content":[{"type":"text","text":"ANSWER"}],"usage":{"input_tokens":10,"output_tokens":2}}}
+{"type":"result","is_error":true,"subtype":"error_during_execution","errors":["API failed"],"usage":{"input_tokens":10,"output_tokens":2}}
+fixture stderr",
+    "tokenUsage": {
+      "inputTokens": 10,
+      "outputTokens": 2,
+      "peakPromptTokens": 10,
+      "totalTokens": 12,
+    },
+    "toolUsage": {
+      "agents": {
+        "assigned": [],
+        "read": [],
+      },
+      "coverage": "none",
+      "loaded": null,
+      "mcp": [],
+      "reads": {
+        "byTool": {},
+        "compactions": 0,
+        "coverage": "full",
+        "fileReads": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "files": [],
+        "multiFile": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "outside": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "overflow": {
+          "chars": 0,
+          "omitted": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "resultSeen": true,
+        "results": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "turns": 1,
+        "unattributed": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "version": 1,
+      },
+      "skills": {
+        "invoked": [],
+        "read": [],
+      },
+      "source": "stream",
+      "subagents": [],
+      "tools": {},
+    },
+  },
+  "redis": [
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "[2m# workdir: /haive/workdir[0m
+[36m$[0m claude --mcp-config /fixture/mcp.json
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "{"type"",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "text",
+      "data",
+      "ANSWER",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      ":"assistant","message":{"id":"m","model":"served-model","content":[{"type":"text","text":"ANSWER"}],"usage":{"input_tokens":10,"output_tokens":2}}}
+{"type":"result","is_error":true,"subtype":"error_during_execution","errors":["API failed"],"usage":{"input_tokens":10,"output_tokens":2}}
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stderr",
+      "data",
+      "fixture stderr",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+  ],
+  "status": [],
+  "stdin": [],
+  "stopped": 1,
+  "usage": [
+    {
+      "inputTokens": 10,
+      "outputTokens": 2,
+      "peakPromptTokens": 10,
+      "totalTokens": 12,
+    },
+  ],
+}
+`;
+
+exports[`production parity pins > gemini keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+{
+  "calls": [
+    {
+      "options": {
+        "extraMounts": [
+          {
+            "readOnly": true,
+            "source": "haive_npm_cache",
+            "target": "/haive-npm-cache-base",
+          },
+        ],
+        "invocationId": "inv-fixture",
+        "workdir": "/haive/workdir",
+      },
+      "spec": {
+        "args": [
+          "--output-format",
+          "json",
+          "--mcp-config",
+          "/fixture/mcp.json",
+        ],
+        "beforeRun": true,
+        "captureDir": undefined,
+        "command": "gemini",
+        "createFence": false,
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "fake-token",
+          "FIXTURE_SECRET": "fake",
+          "npm_config_cache": "/tmp/haive-npm-cache",
+        },
+        "extraFiles": [
+          {
+            "containerPath": "/fixture/mask",
+            "content": "",
+          },
+        ],
+        "interactive": false,
+        "onStderrChunk": true,
+        "onStdinWritable": false,
+        "onStdoutChunk": true,
+        "planSnapshot": undefined,
+        "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "signal": false,
+        "stdinInitial": undefined,
+        "stdinPrompt": "prompt",
+        "timeoutMs": 60000,
+        "wrapperContent": undefined,
+      },
+    },
+  ],
+  "outcome": {
+    "apiDurationMs": null,
+    "cleanTranscript": null,
+    "errorMessage": null,
+    "exitCode": 0,
+    "modelIdentity": {
+      "billed": [
+        "served-model",
+      ],
+      "match": "unknown",
+      "requested": null,
+      "served": "served-model",
+      "source": "gemini-stats",
+    },
+    "parsedOutput": null,
+    "rawOutput": "ANSWER",
+    "requestUsage": {
+      "aggregateModel": "served-model",
+      "coverage": "complete",
+      "inputConvention": "inclusive",
+      "modelCoverage": "single",
+      "reasons": [],
+      "requestCount": 1,
+      "requests": null,
+      "wholeRun": {
+        "requestCount": 1,
+        "usage": {
+          "cacheCreation1hTokens": 0,
+          "cacheCreation5mTokens": 0,
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 3,
+          "inputTokens": 10,
+          "model": "served-model",
+          "outputTokens": 2,
+        },
+      },
+    },
+    "streamLog": "[2m# workdir: /haive/workdir[0m
+[36m$[0m gemini --output-format json --mcp-config /fixture/mcp.json
+{"response":"ANSWER","stats":{"models":{"served-model":{"api":{"totalRequests":1},"tokens":{"prompt":10,"candidates":2,"cached":3,"total":12}}}}}fixture stderr",
+    "tokenUsage": {
+      "cacheReadTokens": 3,
+      "inputTokens": 10,
+      "outputTokens": 2,
+      "totalTokens": 12,
+    },
+    "toolUsage": {
+      "agents": {
+        "assigned": [],
+        "read": [],
+      },
+      "coverage": "none",
+      "loaded": null,
+      "mcp": [],
+      "reads": {
+        "byTool": {},
+        "compactions": 0,
+        "coverage": "none",
+        "fileReads": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "files": [],
+        "multiFile": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "outside": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "overflow": {
+          "chars": 0,
+          "omitted": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "resultSeen": false,
+        "results": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "turns": null,
+        "unattributed": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "version": 1,
+      },
+      "skills": {
+        "invoked": [],
+        "read": [],
+      },
+      "source": "stream",
+      "subagents": [],
+      "tools": {},
+    },
+  },
+  "redis": [
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "[2m# workdir: /haive/workdir[0m
+[36m$[0m gemini --output-format json --mcp-config /fixture/mcp.json
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "{"respo",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "nse":"ANSWER","stats":{"models":{"served-model":{"api":{"totalRequests":1},"tokens":{"prompt":10,"candidates":2,"cached":3,"total":12}}}}}",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stderr",
+      "data",
+      "fixture stderr",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+  ],
+  "status": [],
+  "stdin": [
+    "prompt",
+  ],
+  "stopped": 1,
+  "usage": [],
+}
+`;
+
+exports[`production parity pins > partial-usage keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+{
+  "calls": [
+    {
+      "options": {
+        "extraMounts": [
+          {
+            "readOnly": true,
+            "source": "haive_npm_cache",
+            "target": "/haive-npm-cache-base",
+          },
+        ],
+        "invocationId": "inv-fixture",
+        "workdir": "/haive/workdir",
+      },
+      "spec": {
+        "args": [
+          "--mcp-config",
+          "/fixture/mcp.json",
+        ],
+        "beforeRun": true,
+        "captureDir": undefined,
+        "command": "claude",
+        "createFence": false,
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "fake-token",
+          "ENABLE_PROMPT_CACHING_1H": "1",
+          "FIXTURE_SECRET": "fake",
+          "npm_config_cache": "/tmp/haive-npm-cache",
+        },
+        "extraFiles": [
+          {
+            "containerPath": "/fixture/mask",
+            "content": "",
+          },
+        ],
+        "interactive": false,
+        "onStderrChunk": true,
+        "onStdinWritable": false,
+        "onStdoutChunk": true,
+        "planSnapshot": undefined,
+        "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "signal": false,
+        "stdinInitial": undefined,
+        "stdinPrompt": undefined,
+        "timeoutMs": 60000,
+        "wrapperContent": undefined,
+      },
+    },
+  ],
+  "outcome": {
+    "apiDurationMs": null,
+    "cleanTranscript": {
+      "segments": [
+        {
+          "at": 1767225600000,
+          "kind": "model",
+          "proseChunks": [
+            {
+              "at": 1767225600000,
+              "end": 6,
+              "start": 0,
+            },
+          ],
+          "text": "ANSWER",
+        },
+      ],
+    },
+    "compaction": null,
+    "errorMessage": "fixture stderr",
+    "exitCode": 137,
+    "modelIdentity": {
+      "billed": [],
+      "match": "unknown",
+      "requested": null,
+      "served": "served-model",
+      "source": "stream-json",
+    },
+    "parsedOutput": null,
+    "providerErrorScan": "ANSWER
+LLM emitted no result event (stream ended prematurely — likely timeout, session abort, or quota rejection)
+fixture stderr",
+    "rawOutput": "ANSWER",
+    "requestUsage": {
+      "coverage": "incomplete",
+      "inputConvention": "exclusive",
+      "modelCoverage": "single",
+      "reasons": [
+        "missing-init",
+        "result-count",
+        "prompt-mismatch",
+      ],
+      "requestCount": null,
+      "requests": [
+        {
+          "cacheCreation1hTokens": 0,
+          "cacheCreation5mTokens": 0,
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "inputTokens": 10,
+          "model": "served-model",
+          "outputTokens": null,
+          "requestId": "m",
+          "turnId": null,
+        },
+      ],
+    },
+    "streamLog": "[2m# workdir: /haive/workdir[0m
+[36m$[0m claude --mcp-config /fixture/mcp.json
+{"type":"assistant","message":{"id":"m","model":"served-model","content":[{"type":"text","text":"ANSWER"}],"usage":{"input_tokens":10,"output_tokens":2}}}
+fixture stderr",
+    "tokenUsage": {
+      "inputTokens": 10,
+      "outputTokens": null,
+      "peakPromptTokens": 10,
+      "totalTokens": 10,
+    },
+    "toolUsage": {
+      "agents": {
+        "assigned": [],
+        "read": [],
+      },
+      "coverage": "none",
+      "loaded": null,
+      "mcp": [],
+      "reads": {
+        "byTool": {},
+        "compactions": 0,
+        "coverage": "full",
+        "fileReads": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "files": [],
+        "multiFile": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "outside": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "overflow": {
+          "chars": 0,
+          "omitted": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "resultSeen": false,
+        "results": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "turns": 1,
+        "unattributed": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": 0,
+        },
+        "version": 1,
+      },
+      "skills": {
+        "invoked": [],
+        "read": [],
+      },
+      "source": "stream",
+      "subagents": [],
+      "tools": {},
+    },
+  },
+  "redis": [
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "[2m# workdir: /haive/workdir[0m
+[36m$[0m claude --mcp-config /fixture/mcp.json
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "{"type"",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "text",
+      "data",
+      "ANSWER",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      ":"assistant","message":{"id":"m","model":"served-model","content":[{"type":"text","text":"ANSWER"}],"usage":{"input_tokens":10,"output_tokens":2}}}
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stderr",
+      "data",
+      "fixture stderr",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+  ],
+  "status": [],
+  "stdin": [],
+  "stopped": 1,
+  "usage": [
+    {
+      "inputTokens": 10,
+      "outputTokens": null,
+      "peakPromptTokens": 10,
+      "totalTokens": 10,
+    },
+  ],
+}
+`;
+
+exports[`production parity pins > plain keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+{
+  "calls": [
+    {
+      "options": {
+        "extraMounts": [
+          {
+            "readOnly": true,
+            "source": "haive_npm_cache",
+            "target": "/haive-npm-cache-base",
+          },
+        ],
+        "invocationId": "inv-fixture",
+        "workdir": "/haive/workdir",
+      },
+      "spec": {
+        "args": [
+          "prompt",
+          "--mcp-config",
+          "/fixture/mcp.json",
+        ],
+        "beforeRun": true,
+        "captureDir": undefined,
+        "command": "cli",
+        "createFence": false,
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "fake-token",
+          "FIXTURE_SECRET": "fake",
+          "npm_config_cache": "/tmp/haive-npm-cache",
+        },
+        "extraFiles": [
+          {
+            "containerPath": "/fixture/mask",
+            "content": "",
+          },
+        ],
+        "interactive": false,
+        "onStderrChunk": true,
+        "onStdinWritable": false,
+        "onStdoutChunk": true,
+        "planSnapshot": undefined,
+        "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "signal": false,
+        "stdinInitial": undefined,
+        "stdinPrompt": undefined,
+        "timeoutMs": 60000,
+        "wrapperContent": undefined,
+      },
+    },
+  ],
+  "outcome": {
+    "cleanTranscript": null,
+    "errorMessage": null,
+    "exitCode": 0,
+    "modelIdentity": null,
+    "parsedOutput": null,
+    "providerDiagnosticLog": undefined,
+    "providerErrorScan": "ANSWER
+fixture stderr",
+    "rawOutput": "ANSWER",
+    "requestUsage": {
+      "coverage": "unknown",
+      "inputConvention": "unknown",
+      "modelCoverage": "unknown",
+      "reasons": [
+        "no-request-channel",
+      ],
+      "requestCount": null,
+      "requests": null,
+    },
+    "streamLog": "[2m# workdir: /haive/workdir[0m
+[36m$[0m cli prompt --mcp-config /fixture/mcp.json
+ANSWERfixture stderr",
+    "tokenUsage": null,
+    "toolUsage": {
+      "agents": {
+        "assigned": [],
+        "read": [],
+      },
+      "coverage": "none",
+      "loaded": null,
+      "mcp": [],
+      "reads": {
+        "byTool": {},
+        "compactions": 0,
+        "coverage": "none",
+        "fileReads": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "files": [],
+        "multiFile": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "outside": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "overflow": {
+          "chars": 0,
+          "omitted": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "resultSeen": false,
+        "results": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "turns": null,
+        "unattributed": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "version": 1,
+      },
+      "skills": {
+        "invoked": [],
+        "read": [],
+      },
+      "source": "stream",
+      "subagents": [],
+      "tools": {},
+    },
+  },
+  "redis": [
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "[2m# workdir: /haive/workdir[0m
+[36m$[0m cli prompt --mcp-config /fixture/mcp.json
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "ANSWER",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stderr",
+      "data",
+      "fixture stderr",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+  ],
+  "status": [],
+  "stdin": [],
+  "stopped": 1,
+  "usage": [],
+}
+`;
+
+exports[`production parity pins > production default falls back exactly once with the existing exec stdin and stream notice 1`] = `
+{
+  "calls": [
+    {
+      "options": {
+        "extraMounts": [
+          {
+            "readOnly": true,
+            "source": "haive_npm_cache",
+            "target": "/haive-npm-cache-base",
+          },
+        ],
+        "invocationId": "inv-fixture",
+        "workdir": "/haive/workdir",
+      },
+      "spec": {
+        "args": [
+          "app-server",
+          "-c",
+          "features.multi_agent_v2=false",
+          "-c",
+          "skills.bundled.enabled=false",
+          "--mcp-config",
+          "/fixture/mcp.json",
+        ],
+        "beforeRun": true,
+        "captureDir": undefined,
+        "command": "codex",
+        "createFence": false,
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "fake-token",
+          "FIXTURE_SECRET": "fake",
+          "npm_config_cache": "/tmp/haive-npm-cache",
+        },
+        "extraFiles": [
+          {
+            "containerPath": "/fixture/mask",
+            "content": "",
+          },
+        ],
+        "interactive": true,
+        "onStderrChunk": true,
+        "onStdinWritable": true,
+        "onStdoutChunk": true,
+        "planSnapshot": undefined,
+        "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "signal": false,
+        "stdinInitial": undefined,
+        "stdinPrompt": undefined,
+        "timeoutMs": 60000,
+        "wrapperContent": undefined,
+      },
+    },
+    {
+      "options": {
+        "extraMounts": [
+          {
+            "readOnly": true,
+            "source": "haive_npm_cache",
+            "target": "/haive-npm-cache-base",
+          },
+        ],
+        "invocationId": "inv-fixture",
+        "workdir": "/haive/workdir",
+      },
+      "spec": {
+        "args": [
+          "exec",
+          "--json",
+          "--dangerously-bypass-approvals-and-sandbox",
+          "-c",
+          "features.multi_agent_v2=false",
+          "-c",
+          "skills.bundled.enabled=false",
+          "-c",
+          "model_reasoning_effort="high"",
+          "--model",
+          "requested-model",
+          "--skip-git-repo-check",
+          "--mcp-config",
+          "/fixture/mcp.json",
+        ],
+        "beforeRun": true,
+        "captureDir": undefined,
+        "command": "codex",
+        "createFence": false,
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "fake-token",
+          "FIXTURE_SECRET": "fake",
+          "npm_config_cache": "/tmp/haive-npm-cache",
+        },
+        "extraFiles": [
+          {
+            "containerPath": "/fixture/mask",
+            "content": "",
+          },
+        ],
+        "interactive": false,
+        "onStderrChunk": true,
+        "onStdinWritable": false,
+        "onStdoutChunk": true,
+        "planSnapshot": undefined,
+        "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "signal": false,
+        "stdinInitial": undefined,
+        "stdinPrompt": "prompt",
+        "timeoutMs": 60000,
+        "wrapperContent": undefined,
+      },
+    },
+  ],
+  "outcome": {
+    "cleanTranscript": {
+      "segments": [
+        {
+          "at": 1767225600000,
+          "kind": "model",
+          "proseChunks": [
+            {
+              "at": 1767225600000,
+              "end": 6,
+              "start": 0,
+            },
+          ],
+          "text": "ANSWER",
+        },
+      ],
+    },
+    "codexAppServer": {
+      "binaryVersion": null,
+      "failure": {
+        "detail": "fixture stderr",
+        "stage": "spawn",
+      },
+    },
+    "errorMessage": null,
+    "exitCode": 0,
+    "modelIdentity": {
+      "billed": [],
+      "match": "unknown",
+      "requested": "requested-model",
+      "served": null,
+      "source": "provider-config",
+    },
+    "parsedOutput": null,
+    "providerDiagnosticLog": undefined,
+    "rawOutput": "ANSWER",
+    "requestUsage": {
+      "coverage": "unknown",
+      "inputConvention": "inclusive",
+      "modelCoverage": "single",
+      "reasons": [
+        "no-request-channel",
+      ],
+      "requestCount": null,
+      "requests": null,
+      "wholeRun": {
+        "requestCount": null,
+        "usage": {
+          "cacheCreation1hTokens": 0,
+          "cacheCreation5mTokens": 0,
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 3,
+          "inputTokens": 10,
+          "model": "requested-model",
+          "outputTokens": 2,
+        },
+      },
+    },
+    "streamLog": "[2m# workdir: /haive/workdir[0m
+[36m$[0m codex app-server -c features.multi_agent_v2=false -c skills.bundled.enabled=false --mcp-config /fixture/mcp.json
+[2m# turn prompt: prompt[0m
+
+[33m[codex app-server unavailable at spawn: fixture stderr — re-running on codex exec][0m
+[2m# workdir: /haive/workdir[0m
+[36m$[0m codex exec --json --dangerously-bypass-approvals-and-sandbox -c features.multi_agent_v2=false -c skills.bundled.enabled=false -c 'model_reasoning_effort="high"' --model requested-model --skip-git-repo-check --mcp-config /fixture/mcp.json
+{"type":"thread.started","thread_id":"t"}
+{"type":"item.completed","item":{"id":"a","type":"agent_message","text":"ANSWER"}}
+{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":3,"output_tokens":2}}
+",
+    "tokenUsage": {
+      "cacheReadTokens": 3,
+      "inputTokens": 10,
+      "outputTokens": 2,
+      "totalTokens": 12,
+    },
+    "toolUsage": {
+      "agents": {
+        "assigned": [],
+        "read": [],
+      },
+      "coverage": "full",
+      "loaded": null,
+      "mcp": [],
+      "reads": {
+        "byTool": {},
+        "compactions": 0,
+        "coverage": "full",
+        "fileReads": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "files": [],
+        "multiFile": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "outside": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "overflow": {
+          "chars": 0,
+          "omitted": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "resultSeen": false,
+        "results": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "turns": null,
+        "unattributed": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "version": 1,
+      },
+      "skills": {
+        "invoked": [],
+        "read": [],
+      },
+      "source": "stream",
+      "subagents": [],
+      "tools": {},
+    },
+  },
+  "redis": [
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "[2m# workdir: /haive/workdir[0m
+[36m$[0m codex app-server -c features.multi_agent_v2=false -c skills.bundled.enabled=false --mcp-config /fixture/mcp.json
+[2m# turn prompt: prompt[0m
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "
+[33m[codex app-server unavailable at spawn: fixture stderr — re-running on codex exec][0m
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "steerable",
+      "value",
+      "false",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "[2m# workdir: /haive/workdir[0m
+[36m$[0m codex exec --json --dangerously-bypass-approvals-and-sandbox -c features.multi_agent_v2=false -c skills.bundled.enabled=false -c 'model_reasoning_effort="high"' --model requested-model --skip-git-repo-check --mcp-config /fixture/mcp.json
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "text",
+      "data",
+      "ANSWER",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "{"type":"thread.started","thread_id":"t"}
+{"type":"item.completed","item":{"id":"a","type":"agent_message","text":"ANSWER"}}
+{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":3,"output_tokens":2}}
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+  ],
+  "stdin": [
+    "prompt",
+  ],
+}
+`;
+
+exports[`production parity pins > timeout keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+{
+  "calls": [
+    {
+      "options": {
+        "extraMounts": [
+          {
+            "readOnly": true,
+            "source": "haive_npm_cache",
+            "target": "/haive-npm-cache-base",
+          },
+        ],
+        "invocationId": "inv-fixture",
+        "workdir": "/haive/workdir",
+      },
+      "spec": {
+        "args": [
+          "--mcp-config",
+          "/fixture/mcp.json",
+        ],
+        "beforeRun": true,
+        "captureDir": undefined,
+        "command": "cli",
+        "createFence": false,
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "fake-token",
+          "FIXTURE_SECRET": "fake",
+          "npm_config_cache": "/tmp/haive-npm-cache",
+        },
+        "extraFiles": [
+          {
+            "containerPath": "/fixture/mask",
+            "content": "",
+          },
+        ],
+        "interactive": false,
+        "onStderrChunk": true,
+        "onStdinWritable": false,
+        "onStdoutChunk": true,
+        "planSnapshot": undefined,
+        "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "signal": false,
+        "stdinInitial": undefined,
+        "stdinPrompt": undefined,
+        "timeoutMs": 60000,
+        "wrapperContent": undefined,
+      },
+    },
+  ],
+  "outcome": {
+    "cleanTranscript": null,
+    "errorMessage": "CLI process exceeded its time budget (1m).",
+    "exitCode": null,
+    "modelIdentity": null,
+    "parsedOutput": null,
+    "providerDiagnosticLog": undefined,
+    "providerErrorScan": "partial
+fixture stderr",
+    "rawOutput": "partial",
+    "requestUsage": {
+      "coverage": "unknown",
+      "inputConvention": "unknown",
+      "modelCoverage": "unknown",
+      "reasons": [
+        "no-request-channel",
+      ],
+      "requestCount": null,
+      "requests": null,
+    },
+    "streamLog": "[2m# workdir: /haive/workdir[0m
+[36m$[0m cli --mcp-config /fixture/mcp.json
+partialfixture stderr",
+    "tokenUsage": null,
+    "toolUsage": {
+      "agents": {
+        "assigned": [],
+        "read": [],
+      },
+      "coverage": "none",
+      "loaded": null,
+      "mcp": [],
+      "reads": {
+        "byTool": {},
+        "compactions": 0,
+        "coverage": "none",
+        "fileReads": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "files": [],
+        "multiFile": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "outside": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "overflow": {
+          "chars": 0,
+          "omitted": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "resultSeen": false,
+        "results": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "turns": null,
+        "unattributed": {
+          "chars": 0,
+          "reads": 0,
+          "weightedChars": null,
+        },
+        "version": 1,
+      },
+      "skills": {
+        "invoked": [],
+        "read": [],
+      },
+      "source": "stream",
+      "subagents": [],
+      "tools": {},
+    },
+  },
+  "redis": [
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "[2m# workdir: /haive/workdir[0m
+[36m$[0m cli --mcp-config /fixture/mcp.json
+",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stdout",
+      "data",
+      "partial",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+    [
+      "xadd",
+      "cli-stream:inv-fixture",
+      "MAXLEN",
+      "~",
+      5000,
+      "*",
+      "stream",
+      "stderr",
+      "data",
+      "fixture stderr",
+    ],
+    [
+      "expire",
+      "cli-stream:inv-fixture",
+      10800,
+    ],
+  ],
+  "status": [],
+  "stdin": [],
+  "stopped": 1,
+  "usage": [],
+}
+`;
