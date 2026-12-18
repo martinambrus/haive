@@ -1,0 +1,445 @@
+// The lease and its secrets live in the controller process: not serializable, no delivery capability for a child (the process boundary is decided in the controller PR).
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { z } from 'zod';
+import { getCliProviderMetadata, logger, type CliProviderName } from '@haive/shared';
+import {
+  ensureDirNoFollow,
+  openFileNoFollow,
+  readTextNoFollow,
+  removeNoFollow,
+  writeFileNoFollow,
+} from '@haive/shared/fs-safe';
+import { SANDBOX_USER_HOME } from '../sandbox/sandbox-identity.js';
+import {
+  BROKER_REFUSAL_CODES,
+  BrokerRefusal,
+  EXIT,
+  HELPER_IMAGE_ID,
+  LEASE_LABEL,
+  PLAIN_VOLUME_NAME,
+  runHelper,
+  scripts,
+  writersGone,
+  type BrokerRefusalCode,
+  type Helper,
+} from './credential-broker-volume.js';
+import {
+  ResourceJournal,
+  cleanupJournalled,
+  createOwnedVolume,
+  resolveIdentity,
+  type DockerPort,
+  type JournalEntry,
+  type OwnerIdentity,
+} from './resource-owner.js';
+
+export { BROKER_REFUSAL_CODES, BrokerRefusal, type BrokerRefusalCode };
+
+export type BrokerCli = 'claude-code' | 'codex' | 'antigravity' | 'ollama' | 'gemini';
+export type BrokerAuthMode = 'api_key' | 'subscription';
+export interface AcquireRequest {
+  credentialRef: string;
+  observationId: string;
+  cli: BrokerCli;
+  authMode: BrokerAuthMode;
+  /** Caller-computed lowercase sha256 hex; the broker compares it for equality and nothing else. */
+  routingHash: string;
+}
+export interface BrokerOptions {
+  registryDir: string;
+  docker: DockerPort;
+  liveInstallId: string;
+  helperImageId: string;
+  identity?: { owner: string; experiment: string; observation: string };
+  newId?: () => string;
+}
+export type BrokerOutcome =
+  | { ok: true; carried: boolean; generation: number }
+  | { ok: false; reason: BlockReason; retained: string[] };
+type BlockReason = 'writer_alive' | 'carry_unverified' | 'cleanup_unverified';
+
+interface Spec {
+  mode: BrokerAuthMode;
+  env?: readonly string[];
+  alias?: boolean;
+  file?: string;
+}
+/** Broker-local on purpose: the shared registries drive production sync-back and would switch it on for antigravity. */
+const SPECS: Record<BrokerCli, Spec> = {
+  'claude-code': { mode: 'subscription', env: ['CLAUDE_CODE_OAUTH_TOKEN'] },
+  ollama: { mode: 'api_key', env: ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'], alias: true },
+  gemini: { mode: 'api_key', env: ['GEMINI_API_KEY'] },
+  codex: { mode: 'subscription', file: 'auth.json' },
+  antigravity: { mode: 'subscription', file: 'antigravity-oauth-token' },
+};
+const PLACEHOLDER = 'ollama';
+const REF = /^cred_[a-z0-9]{8,32}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const HASH = /^[0-9a-f]{64}$/;
+const DEFAULT_IDENTITY = {
+  owner: 'credential-broker',
+  experiment: '6f1c3a52-9d4e-4b7a-8c21-0e5d7a9b3c14',
+  observation: 'b83d9e07-4a15-4c6f-9e2b-7d1a5c8f0e36',
+};
+
+const sourceSchema = z.strictObject({
+  volume: z.string().regex(PLAIN_VOLUME_NAME),
+  generation: z.number().int().min(0),
+});
+const entrySchema = z.strictObject({
+  cli: z.enum(['claude-code', 'codex', 'antigravity', 'ollama', 'gemini']),
+  authMode: z.enum(['api_key', 'subscription']),
+  label: z.string().min(1).max(64),
+  routingHash: z.string().regex(HASH),
+  envNames: z.array(z.string()),
+  source: sourceSchema.optional(),
+  state: z.enum(['ready', 'blocked']),
+  blocked: z.strictObject({ reason: z.string(), leaseId: z.string() }).optional(),
+});
+const registrySchema = z.strictObject({
+  version: z.literal(1),
+  entries: z.record(z.string(), entrySchema),
+});
+const lockSchema = z.strictObject({
+  leaseId: z.string(),
+  observationId: z.string(),
+  state: z.enum(['held', 'carrying', 'blocked']),
+  source: sourceSchema.optional(),
+  preFp: z.string().optional(),
+  carried: z.boolean().optional(),
+});
+const journalSchema = z.array(
+  z.custom<JournalEntry>((v) => typeof (v as JournalEntry | null)?.name === 'string'),
+);
+const secretsSchema = z.record(z.string(), z.string());
+type Registry = z.infer<typeof registrySchema>;
+type Entry = z.infer<typeof entrySchema>;
+type Lock = z.infer<typeof lockSchema>;
+
+async function readJson<T>(dir: string, rel: string, schema: z.ZodType<T>): Promise<T | undefined> {
+  const text = await readTextNoFollow(dir, rel);
+  if (text === null || text === '') return undefined;
+  try {
+    return schema.parse(JSON.parse(text));
+  } catch {
+    throw new BrokerRefusal('registry_invalid');
+  }
+}
+const putJson = (dir: string, rel: string, value: unknown): Promise<unknown> =>
+  writeFileNoFollow(dir, rel, JSON.stringify(value), { fileMode: 0o600 });
+
+export class Lease {
+  readonly ownedVolumes: readonly string[];
+  readonly mounts: readonly { source: string; target: string; readOnly: false; kind: 'auth' }[];
+  readonly labels: Readonly<Record<string, string>>;
+  readonly #env: Readonly<Record<string, string>>;
+
+  constructor(
+    readonly credentialRef: string,
+    readonly observationId: string,
+    readonly leaseId: string,
+    readonly label: string,
+    readonly generation: number,
+    homes: readonly string[],
+    targets: readonly string[],
+    env: Record<string, string>,
+  ) {
+    this.ownedVolumes = homes;
+    this.mounts = homes.map((source, i) => ({
+      source,
+      target: targets[i]!,
+      readOnly: false,
+      kind: 'auth',
+    }));
+    this.labels = { [LEASE_LABEL]: leaseId };
+    this.#env = env;
+  }
+
+  /** A fresh null-prototype copy per call; every key is private so docker receives names, never values. */
+  delivery(): { env: Record<string, string>; privateEnvNames: string[] } {
+    const env: Record<string, string> = Object.assign(
+      Object.create(null) as Record<string, string>,
+      this.#env,
+    );
+    return { env, privateEnvNames: Object.keys(env) };
+  }
+
+  toJSON(): Record<string, unknown> {
+    return {
+      credentialRef: this.credentialRef,
+      observationId: this.observationId,
+      leaseId: this.leaseId,
+      label: this.label,
+      generation: this.generation,
+      envNames: Object.keys(this.#env).sort(),
+    };
+  }
+}
+
+export class CredentialBroker {
+  readonly #identity: OwnerIdentity;
+  readonly #locks: string;
+  readonly #secrets: string;
+  readonly #newId: () => string;
+  #chain: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly opts: BrokerOptions) {
+    if (!path.isAbsolute(opts.registryDir)) throw new BrokerRefusal('registry_invalid');
+    if (!HELPER_IMAGE_ID.test(opts.helperImageId)) throw new BrokerRefusal('registry_invalid');
+    this.#identity = resolveIdentity(opts.identity ?? DEFAULT_IDENTITY, opts.liveInstallId);
+    this.#locks = path.join(opts.registryDir, 'locks');
+    this.#secrets = path.join(opts.registryDir, 'secrets');
+    this.#newId = opts.newId ?? randomUUID;
+  }
+
+  async acquire(req: AcquireRequest): Promise<Lease> {
+    const ref = req.credentialRef;
+    if (!REF.test(ref)) throw new BrokerRefusal('ref_malformed');
+    if (!UUID.test(req.observationId)) throw new BrokerRefusal('observation_mismatch');
+    if (!HASH.test(req.routingHash)) throw new BrokerRefusal('routing_malformed');
+    const entry = (await this.#registry()).entries[ref];
+    if (!entry) throw new BrokerRefusal('ref_unknown');
+    if (entry.cli !== req.cli) throw new BrokerRefusal('cli_mismatch');
+    if (entry.authMode !== req.authMode) throw new BrokerRefusal('auth_mode_mismatch');
+    if (entry.routingHash !== req.routingHash) throw new BrokerRefusal('routing_mismatch');
+    if (entry.state !== 'ready') throw new BrokerRefusal('blocked');
+    const spec = SPECS[entry.cli];
+    if (spec.mode !== entry.authMode) throw new BrokerRefusal('auth_mode_mismatch');
+    const names = entry.envNames;
+    const shapeOk = spec.file
+      ? entry.source !== undefined && names.length === 0
+      : !entry.source && names.every((n) => spec.env?.includes(n));
+    if (!shapeOk) throw new BrokerRefusal('registry_invalid');
+
+    await ensureDirNoFollow(this.opts.registryDir, 'locks', { mode: 0o700 });
+    const leaseId = this.#newId();
+    const lockName = `${ref}.lock`;
+    const lock: Lock = {
+      leaseId,
+      observationId: req.observationId,
+      state: 'held',
+      source: entry.source,
+    };
+    const journal = new ResourceJournal(this.#identity, this.#persist(ref));
+    let fh: Awaited<ReturnType<typeof openFileNoFollow>>;
+    try {
+      fh = await openFileNoFollow(this.#locks, lockName, 'create-exclusive', { fileMode: 0o600 });
+    } catch {
+      throw new BrokerRefusal('lock_held');
+    }
+    try {
+      await fh.writeFile(JSON.stringify(lock)).finally(() => fh.close());
+      const env = spec.env ? await this.#env(ref, entry, spec) : {};
+      const paths = getCliProviderMetadata(entry.cli as CliProviderName).authConfigPaths;
+      const homes: string[] = [];
+      for (let i = 0; i < paths.length; i += 1)
+        homes.push(await createOwnedVolume(this.opts.docker, journal, 'authhome'));
+      const h = this.#helper(journal, leaseId);
+      for (const [i, home] of homes.entries()) {
+        const copy = spec.file !== undefined && i === 0;
+        const r = await runHelper(h, copy ? scripts.copyIn(spec.file!) : scripts.chown, {
+          src: copy ? entry.source!.volume : undefined,
+          dst: home,
+        });
+        if (r.exitCode === EXIT.absent) throw new BrokerRefusal('secret_missing');
+        if (r.exitCode !== 0) throw new BrokerRefusal('helper_failed');
+      }
+      const targets = paths.map((p) =>
+        p === '~' ? SANDBOX_USER_HOME : path.posix.join(SANDBOX_USER_HOME, p.slice(2)),
+      );
+      return new Lease(
+        ref,
+        req.observationId,
+        leaseId,
+        entry.label,
+        entry.source?.generation ?? 0,
+        homes,
+        targets,
+        env,
+      );
+    } catch (e) {
+      const rep = await cleanupJournalled(journal, this.opts.docker);
+      if (rep.unverified.length > 0 || rep.refused.length > 0) {
+        await putJson(this.#locks, lockName, { ...lock, state: 'blocked' }).catch(() => undefined);
+      } else {
+        await this.#dropFiles(ref);
+      }
+      throw e;
+    }
+  }
+
+  finish(lease: Lease): Promise<BrokerOutcome> {
+    return this.#settle(lease.credentialRef, lease.leaseId);
+  }
+
+  async recover(ref: string): Promise<BrokerOutcome> {
+    if (!REF.test(ref)) throw new BrokerRefusal('ref_malformed');
+    return this.#settle(ref);
+  }
+
+  #persist(ref: string): (entries: readonly JournalEntry[]) => Promise<void> {
+    return (e) => putJson(this.#locks, `${ref}.journal.json`, e).then(() => undefined);
+  }
+
+  /** Loads the saved journal verbatim and refuses every entry the broker itself could not have written. */
+  #restoreJournal(ref: string, saved: unknown): ResourceJournal {
+    const id = this.#identity.installId.replace(/[^\w]/g, '\\$&');
+    const shapes = {
+      authhome: { kind: 'volume', name: new RegExp(`^${id}_authhome_[0-9a-f]{32}$`) },
+      credhelper: { kind: 'container', name: new RegExp(`^${id}-credhelper-[0-9a-f]{16}$`) },
+    } as const;
+    let journal: ResourceJournal;
+    try {
+      journal = ResourceJournal.restore(this.#identity, saved, this.#persist(ref));
+    } catch {
+      throw new BrokerRefusal('registry_invalid');
+    }
+    for (const e of journal.entries()) {
+      const shape = shapes[e.role as keyof typeof shapes];
+      if (!shape || e.kind !== shape.kind || !shape.name.test(e.name))
+        throw new BrokerRefusal('registry_invalid');
+    }
+    return journal;
+  }
+
+  #helper(journal: ResourceJournal, leaseId: string): Helper {
+    return { docker: this.opts.docker, journal, imageId: this.opts.helperImageId, leaseId };
+  }
+
+  async #registry(): Promise<Registry> {
+    const reg = await readJson(this.opts.registryDir, 'registry.json', registrySchema);
+    if (!reg) throw new BrokerRefusal('registry_invalid');
+    return reg;
+  }
+
+  /** Registry rewrites run one at a time in this process. */
+  #mutate(ref: string, fn: (e: Entry) => void): Promise<void> {
+    const run = this.#chain.then(async () => {
+      const reg = await this.#registry();
+      if (!reg.entries[ref]) throw new BrokerRefusal('ref_unknown');
+      fn(reg.entries[ref]);
+      await putJson(this.opts.registryDir, 'registry.json', reg);
+    });
+    this.#chain = run.catch(() => undefined);
+    return run;
+  }
+
+  async #env(ref: string, entry: Entry, spec: Spec): Promise<Record<string, string>> {
+    const raw = await readJson(this.#secrets, `${ref}.json`, secretsSchema);
+    if (!raw) throw new BrokerRefusal('secret_missing');
+    if (Object.keys(raw).some((k) => !entry.envNames.includes(k)))
+      throw new BrokerRefusal('secret_name_forbidden');
+    const out: Record<string, string> = {};
+    if (spec.alias) {
+      const values = Object.values(raw);
+      if (values.length === 0) throw new BrokerRefusal('secret_missing');
+      if (values.some((v) => v.trim() === '')) throw new BrokerRefusal('secret_blank');
+      if (new Set(values).size > 1) throw new BrokerRefusal('secret_ambiguous');
+      if (values[0] === PLACEHOLDER) throw new BrokerRefusal('secret_placeholder');
+      for (const n of spec.env!) out[n] = values[0]!;
+      return out;
+    }
+    for (const n of spec.env!) {
+      if (raw[n] === undefined) throw new BrokerRefusal('secret_missing');
+      if (raw[n].trim() === '') throw new BrokerRefusal('secret_blank');
+      out[n] = raw[n];
+    }
+    return out;
+  }
+
+  #dropFiles(ref: string): Promise<unknown> {
+    return Promise.all([
+      removeNoFollow(this.#locks, `${ref}.lock`),
+      removeNoFollow(this.#locks, `${ref}.journal.json`),
+    ]);
+  }
+
+  async #block(
+    ref: string,
+    lock: Lock,
+    reason: BlockReason,
+    retained: string[],
+  ): Promise<BrokerOutcome> {
+    await putJson(this.#locks, `${ref}.lock`, { ...lock, state: 'blocked' });
+    await this.#mutate(ref, (e) => {
+      e.state = 'blocked';
+      e.blocked = { reason, leaseId: lock.leaseId };
+    });
+    logger.warn({ ref, reason, leaseId: lock.leaseId }, 'credential lease blocked');
+    return { ok: false, reason, retained };
+  }
+
+  /** The one path for finish and recover: prove no writer, carry a newer credential, then clear what was proven. */
+  async #settle(ref: string, leaseId?: string): Promise<BrokerOutcome> {
+    const entry = (await this.#registry()).entries[ref];
+    if (!entry) throw new BrokerRefusal('ref_unknown');
+    let lock = await readJson(this.#locks, `${ref}.lock`, lockSchema);
+    if (!lock) {
+      if (leaseId !== undefined) throw new BrokerRefusal('lease_mismatch');
+      await removeNoFollow(this.#locks, `${ref}.lock`);
+      return { ok: true, carried: false, generation: entry.source?.generation ?? 0 };
+    }
+    if (leaseId !== undefined && lock.leaseId !== leaseId)
+      throw new BrokerRefusal('lease_mismatch');
+    const saved = (await readJson(this.#locks, `${ref}.journal.json`, journalSchema)) ?? [];
+    const journal = this.#restoreJournal(ref, saved);
+    const homes = saved
+      .filter((e) => e.kind === 'volume' && e.role === 'authhome')
+      .map((e) => e.name);
+    if ((await writersGone(this.opts.docker, homes, lock.leaseId)) !== 'gone') {
+      return this.#block(ref, lock, 'writer_alive', homes);
+    }
+    const spec = SPECS[entry.cli];
+    let carried = lock.carried === true;
+    const src = lock.source;
+    if (spec.file && entry.source && src && !carried) {
+      if (entry.source.volume !== src.volume || entry.source.generation !== src.generation) {
+        return this.#block(ref, lock, 'carry_unverified', homes);
+      }
+      const h = this.#helper(journal, lock.leaseId);
+      const fp = await runHelper(h, scripts.fingerprint(spec.file), { src: src.volume });
+      const now = fp.stdout.trim();
+      if (fp.exitCode !== 0 || now === '') return this.#block(ref, lock, 'carry_unverified', homes);
+      if (lock.preFp === undefined) {
+        lock = { ...lock, state: 'carrying', preFp: now };
+        await putJson(this.#locks, `${ref}.lock`, lock);
+      } else if (now !== lock.preFp) {
+        carried = true;
+      }
+      if (!carried) {
+        const r = await runHelper(h, scripts.carry(spec.file, this.#newId()), {
+          src: homes[0],
+          dst: src.volume,
+        });
+        if (r.exitCode === 0) carried = true;
+        else if (r.exitCode !== EXIT.notNewer && r.exitCode !== EXIT.homeAbsent)
+          return this.#block(ref, lock, 'carry_unverified', homes);
+      }
+    }
+    if (carried) {
+      lock = { ...lock, carried: true };
+      await putJson(this.#locks, `${ref}.lock`, lock);
+      const from = src?.generation;
+      await this.#mutate(ref, (e) => {
+        if (e.source && e.source.generation === from) e.source.generation += 1;
+      });
+    }
+    const rep = await cleanupJournalled(journal, this.opts.docker);
+    if (rep.unverified.length > 0 || rep.refused.length > 0) {
+      return this.#block(
+        ref,
+        lock,
+        'cleanup_unverified',
+        [...rep.unverified, ...rep.refused].filter((e) => e.kind === 'volume').map((e) => e.name),
+      );
+    }
+    await this.#mutate(ref, (e) => {
+      e.state = 'ready';
+      delete e.blocked;
+    });
+    await this.#dropFiles(ref);
+    const generation = (await this.#registry()).entries[ref]?.source?.generation ?? 0;
+    return { ok: true, carried, generation };
+  }
+}

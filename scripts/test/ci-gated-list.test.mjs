@@ -94,6 +94,8 @@ const exemptions = {
     'smokes runs it inside the built worker image with its Docker opt-in set.',
   'packages/worker/test/benchmark-runtime-evidence-docker.test.ts':
     'manual opt-in: needs a locally present image ID; CI has no preloaded benchmark image, the same checks run with an injected inspector in benchmark-runtime-evidence.test.ts.',
+  'packages/worker/test/benchmark-credential-broker-docker.test.ts':
+    'manual opt-in: needs a locally present helper image ID and creates labelled throwaway volumes and containers; CI has no preloaded benchmark image, the same flows run against a fake docker port in benchmark-credential-broker.test.ts.',
 };
 
 const gated = readGated();
@@ -385,6 +387,7 @@ describe('the environment-gated list in ci.yml', () => {
           'packages/worker/test/transport-policy-image.test.ts',
           'packages/worker/test/exec-core-boundary-mounts.test.ts',
           'packages/worker/test/benchmark-runtime-evidence-docker.test.ts',
+          'packages/worker/test/benchmark-credential-broker-docker.test.ts',
         ].includes(file),
     )) {
       const [, pkg, ...rel] = file.split('/');
