@@ -31,7 +31,13 @@ export class ArtifactRefusal extends Error {
   }
 }
 
-export const ARTIFACT_LIMITS = Object.freeze({
+export interface ArtifactLimits {
+  blobBytes: number;
+  manifestBytes: number;
+  members: number;
+}
+
+export const ARTIFACT_LIMITS: Readonly<ArtifactLimits> = Object.freeze({
   blobBytes: 16 * 1024 * 1024,
   // A member entry is at most about 400 bytes of canonical JSON, so 4096 members need under 1.7 MB.
   manifestBytes: 2 * 1024 * 1024,
@@ -41,11 +47,7 @@ export const ARTIFACT_LIMITS = Object.freeze({
 const REF = /^artifact:(blob|bundle|pack):sha256:([a-f0-9]{64})$/;
 const MEMBER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MEDIA_TYPE = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*$/;
-const MANIFEST_CODEC = Object.freeze({
-  entries: ARTIFACT_LIMITS.members,
-  jsonBytes: ARTIFACT_LIMITS.manifestBytes,
-});
-const MAX_STAGING_ENTRIES = 65536;
+export const MAX_STAGING_ENTRIES = 65536;
 
 export const artifactRef = (kind: ArtifactKind, sha: string): string => {
   if (!hashSchema.safeParse(sha).success) throw new ArtifactRefusal('invalid_ref');
@@ -58,25 +60,28 @@ export function parseArtifactRef(ref: string): { kind: ArtifactKind; sha256: str
   return { kind: match[1] as ArtifactKind, sha256: match[2]! };
 }
 
-export const bundleManifestSchema = z
-  .strictObject({
-    schemaVersion: z.literal(1),
-    subject: z.strictObject({ kind: z.enum(['run', 'grade']), id: idSchema }),
-    members: z
-      .array(
-        z.strictObject({
-          name: z.string().regex(MEMBER_NAME),
-          sha256: hashSchema,
-          bytes: z.number().int().nonnegative().max(ARTIFACT_LIMITS.blobBytes),
-          mediaType: z.string().max(128).regex(MEDIA_TYPE),
-          complete: z.boolean(),
-        }),
-      )
-      .max(ARTIFACT_LIMITS.members),
-  })
-  .refine((m) => new Set(m.members.map((x) => x.name)).size === m.members.length, {
-    message: 'Duplicate member name',
-  });
+const makeBundleManifestSchema = (limits: ArtifactLimits) =>
+  z
+    .strictObject({
+      schemaVersion: z.literal(1),
+      subject: z.strictObject({ kind: z.enum(['run', 'grade']), id: idSchema }),
+      members: z
+        .array(
+          z.strictObject({
+            name: z.string().regex(MEMBER_NAME),
+            sha256: hashSchema,
+            bytes: z.number().int().nonnegative().max(limits.blobBytes),
+            mediaType: z.string().max(128).regex(MEDIA_TYPE),
+            complete: z.boolean(),
+          }),
+        )
+        .max(limits.members),
+    })
+    .refine((m) => new Set(m.members.map((x) => x.name)).size === m.members.length, {
+      message: 'Duplicate member name',
+    });
+
+export const bundleManifestSchema = makeBundleManifestSchema(ARTIFACT_LIMITS);
 export type BundleManifest = z.infer<typeof bundleManifestSchema>;
 
 export interface BundleMemberInput {
@@ -110,13 +115,28 @@ type SyncDirectory = (anchor: string, rel: string) => Promise<void>;
 export interface ArtifactStoreOptions {
   /** Flushes a directory to disk; injected by tests, `syncDirectoryNoFollow` in production. */
   syncDirectory?: SyncDirectory;
+  /** Smaller bounds for a test; production uses `ARTIFACT_LIMITS` and `MAX_STAGING_ENTRIES`. */
+  limits?: Partial<ArtifactLimits>;
+  maxStagingEntries?: number;
 }
 
 export class ArtifactStore {
+  private readonly manifestSchema: ReturnType<typeof makeBundleManifestSchema>;
+  private readonly manifestCodec: { entries: number; jsonBytes: number };
+
   private constructor(
     readonly root: string,
     private readonly syncDirectory: SyncDirectory,
-  ) {}
+    private readonly limits: ArtifactLimits,
+    private readonly maxStagingEntries: number,
+  ) {
+    this.manifestSchema = makeBundleManifestSchema(limits);
+    // The codec bounds entries per array AND keys per object; a member object has five keys.
+    this.manifestCodec = {
+      entries: Math.max(limits.members, 8),
+      jsonBytes: limits.manifestBytes,
+    };
+  }
 
   static async open(root: string, opts: ArtifactStoreOptions = {}): Promise<ArtifactStore> {
     if (typeof root !== 'string' || !path.isAbsolute(root))
@@ -133,7 +153,12 @@ export class ArtifactStore {
     } finally {
       await held?.close();
     }
-    const store = new ArtifactStore(absolute, opts.syncDirectory ?? syncDirectoryNoFollow);
+    const store = new ArtifactStore(
+      absolute,
+      opts.syncDirectory ?? syncDirectoryNoFollow,
+      { ...ARTIFACT_LIMITS, ...opts.limits },
+      opts.maxStagingEntries ?? MAX_STAGING_ENTRIES,
+    );
     for (const dir of ['blobs/sha256', 'staging', 'journal', 'packs'])
       await store.ensureDurableDir(dir);
     return store;
@@ -161,7 +186,7 @@ export class ArtifactStore {
   }
 
   async putBlob(bytes: Buffer): Promise<string> {
-    this.assertSize(bytes, ARTIFACT_LIMITS.blobBytes);
+    this.assertSize(bytes, this.limits.blobBytes);
     if (containsSecret(bytes)) throw new ArtifactRefusal('secret');
     return this.publishBlob(bytes);
   }
@@ -169,16 +194,16 @@ export class ArtifactStore {
   async getBlob(ref: string): Promise<Buffer> {
     const parsed = parseArtifactRef(ref);
     if (parsed.kind !== 'blob') throw new ArtifactRefusal('invalid_ref');
-    return this.readBlob(parsed.sha256, ARTIFACT_LIMITS.blobBytes);
+    return this.readBlob(parsed.sha256, this.limits.blobBytes);
   }
 
   async putBundle(
     subject: BundleManifest['subject'],
     members: readonly BundleMemberInput[],
   ): Promise<string> {
-    if (members.length > ARTIFACT_LIMITS.members) throw new ArtifactRefusal('too_large');
-    for (const m of members) this.assertSize(m.bytes, ARTIFACT_LIMITS.blobBytes);
-    const manifest = bundleManifestSchema.safeParse({
+    if (members.length > this.limits.members) throw new ArtifactRefusal('too_large');
+    for (const m of members) this.assertSize(m.bytes, this.limits.blobBytes);
+    const manifest = this.manifestSchema.safeParse({
       schemaVersion: 1,
       subject,
       members: [...members]
@@ -196,11 +221,11 @@ export class ArtifactStore {
     for (const m of members) if (containsSecret(m.bytes)) throw new ArtifactRefusal('secret');
     let manifestBytes: Buffer;
     try {
-      manifestBytes = Buffer.from(canonicalJson(manifest.data, MANIFEST_CODEC));
+      manifestBytes = Buffer.from(canonicalJson(manifest.data, this.manifestCodec));
     } catch {
       throw new ArtifactRefusal('too_large');
     }
-    this.assertSize(manifestBytes, ARTIFACT_LIMITS.manifestBytes);
+    this.assertSize(manifestBytes, this.limits.manifestBytes);
     for (const m of members) await this.publishBlob(m.bytes);
     await this.publishBlob(manifestBytes);
     return artifactRef('bundle', sha256(manifestBytes));
@@ -209,12 +234,12 @@ export class ArtifactStore {
   async getBundle(ref: string): Promise<Bundle> {
     const parsed = parseArtifactRef(ref);
     if (parsed.kind !== 'bundle') throw new ArtifactRefusal('invalid_ref');
-    const raw = await this.readBlob(parsed.sha256, ARTIFACT_LIMITS.manifestBytes);
+    const raw = await this.readBlob(parsed.sha256, this.limits.manifestBytes);
     let manifest: BundleManifest;
     try {
       const value: unknown = JSON.parse(raw.toString('utf8'));
-      manifest = bundleManifestSchema.parse(value);
-      if (canonicalJson(manifest, MANIFEST_CODEC) !== raw.toString('utf8'))
+      manifest = this.manifestSchema.parse(value);
+      if (canonicalJson(manifest, this.manifestCodec) !== raw.toString('utf8'))
         throw new Error('not canonical');
     } catch {
       throw new ArtifactRefusal('invalid_bundle');
@@ -225,7 +250,7 @@ export class ArtifactStore {
       member: async (name) => {
         const entry = manifest.members.find((m) => m.name === name);
         if (!entry) return null;
-        const data = await this.readBlob(entry.sha256, ARTIFACT_LIMITS.blobBytes);
+        const data = await this.readBlob(entry.sha256, this.limits.blobBytes);
         if (data.length !== entry.bytes) throw new ArtifactRefusal('corrupt');
         return data;
       },
@@ -238,7 +263,7 @@ export class ArtifactStore {
     const entries = await readdirNoFollow(this.root, 'staging', {
       strict: true,
       strictNames: true,
-      maxEntries: MAX_STAGING_ENTRIES,
+      maxEntries: this.maxStagingEntries,
     });
     let removed = 0;
     for (const entry of entries ?? []) {
@@ -297,7 +322,7 @@ export class ArtifactStore {
   }
 
   private async existingMatches(hex: string, bytes: Buffer): Promise<boolean> {
-    const existing = await this.readBlob(hex, ARTIFACT_LIMITS.blobBytes).catch((err: unknown) => {
+    const existing = await this.readBlob(hex, this.limits.blobBytes).catch((err: unknown) => {
       if (err instanceof ArtifactRefusal && err.code === 'missing') return null;
       throw err;
     });

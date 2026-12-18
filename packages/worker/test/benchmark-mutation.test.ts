@@ -18,6 +18,7 @@ import { inspectTree } from '../src/benchmark/manifest-inputs.js';
 import {
   applyMutationManifest,
   buildMutationManifest,
+  MUTATION_LIMITS,
   mutationManifestJson,
   readTreeBlobs,
   snapshotTree,
@@ -472,54 +473,75 @@ describe('manifest validation', () => {
 });
 
 describe('limits', () => {
-  it('refuses 4097 entries and accepts exactly 4096', async () => {
+  const small = { entries: 4, fileBytes: 10, depth: 3 };
+  const wrap = (e: unknown[]) => ({
+    schemaVersion: 1,
+    baseTreeHash: sha256('b'),
+    resultTreeHash: sha256('r'),
+    entries: e,
+    violations: [],
+    excluded: [],
+  });
+  const add = (i: number, bytes = 1) => ({
+    kind: 'file',
+    op: 'add',
+    path: `f${String(i).padStart(5, '0')}`,
+    after: { mode: '100644', sha256: sha256('x'), bytes },
+  });
+  it('pins the production limits', () => {
+    expect({ ...MUTATION_LIMITS }).toEqual({
+      entries: 4096,
+      fileBytes: 8 * 1024 * 1024,
+      totalBytes: 64 * 1024 * 1024,
+      depth: 16,
+    });
+  });
+  it('refuses one entry over the limit and accepts exactly the limit', async () => {
     const ok = await scratch();
     await mkdir(path.join(ok, 'd1'));
     await mkdir(path.join(ok, 'd2'));
-    for (let i = 0; i < 4094; i++) await writeFile(path.join(ok, i % 2 ? 'd1' : 'd2', `f${i}`), '');
-    expect((await snapshotTree(ok)).files).toHaveLength(4094);
+    for (let i = 0; i < 2; i++) await writeFile(path.join(ok, i % 2 ? 'd1' : 'd2', `f${i}`), '');
+    expect((await snapshotTree(ok, { limits: small })).files).toHaveLength(2);
     const over = await scratch();
     await mkdir(path.join(over, 'd1'));
     await mkdir(path.join(over, 'd2'));
-    for (let i = 0; i < 4095; i++)
-      await writeFile(path.join(over, i % 2 ? 'd1' : 'd2', `f${i}`), '');
-    expect(await codeOf(() => snapshotTree(over))).toBe('limit');
+    for (let i = 0; i < 3; i++) await writeFile(path.join(over, i % 2 ? 'd1' : 'd2', `f${i}`), '');
+    expect(await codeOf(() => snapshotTree(over, { limits: small }))).toBe('limit');
   });
   it('refuses a flat directory over the entry limit', async () => {
     const dir = await scratch();
-    for (let i = 0; i < 4097; i++) await writeFile(path.join(dir, `f${i}`), '');
-    expect(await codeOf(() => snapshotTree(dir))).toBe('limit');
+    for (let i = 0; i < 5; i++) await writeFile(path.join(dir, `f${i}`), '');
+    expect(await codeOf(() => snapshotTree(dir, { limits: small }))).toBe('limit');
   });
-  it('refuses a total byte budget overrun and a path deeper than 16', async () => {
+  it('refuses a total byte budget overrun and a path deeper than the limit', async () => {
     const dir = await fresh();
     expect(await codeOf(() => snapshotTree(dir, { limits: { totalBytes: 10 } }))).toBe('limit');
     const deep = await scratch();
-    await mkdir(path.join(deep, ...Array.from({ length: 17 }, () => 'd')), { recursive: true });
-    expect(await codeOf(() => snapshotTree(deep))).toBe('limit');
+    await mkdir(path.join(deep, 'd', 'd', 'd', 'd'), { recursive: true });
+    expect(await codeOf(() => snapshotTree(deep, { limits: small }))).toBe('limit');
+    expect(await codeOf(() => snapshotTree(deep))).toBe('none');
   });
   it('refuses a manifest over the entry or per-file limits', async () => {
-    const entries = Array.from({ length: 4097 }, (_, i) => ({
-      kind: 'file',
-      op: 'add',
-      path: `f${String(i).padStart(5, '0')}`,
-      after: { mode: '100644', sha256: sha256('x'), bytes: 1 },
-    }));
-    const wrap = (e: unknown[]) => ({
-      schemaVersion: 1,
-      baseTreeHash: sha256('b'),
-      resultTreeHash: sha256('r'),
-      entries: e,
-      violations: [],
-      excluded: [],
-    });
-    expect(await codeOf(() => validateMutationManifest(wrap(entries)))).toBe('limit');
-    const big = [
-      {
-        ...entries[0]!,
-        after: { mode: '100644', sha256: sha256('x'), bytes: 8 * 1024 * 1024 + 1 },
-      },
-    ];
-    expect(await codeOf(() => validateMutationManifest(wrap(big)))).toBe('limit');
+    const entries = Array.from({ length: 5 }, (_, i) => add(i));
+    expect(await codeOf(() => validateMutationManifest(wrap(entries), { limits: small }))).toBe(
+      'limit',
+    );
+    expect(
+      await codeOf(() => validateMutationManifest(wrap(entries.slice(0, 4)), { limits: small })),
+    ).toBe('none');
+    expect(
+      await codeOf(() => validateMutationManifest(wrap([add(0, 11)]), { limits: small })),
+    ).toBe('limit');
+    expect(
+      await codeOf(() => validateMutationManifest(wrap([add(0, 10)]), { limits: small })),
+    ).toBe('none');
     expect(canonicalJson({ ok: true })).toBeTypeOf('string');
+  });
+  it('refuses a file over the per-file limit when reading blobs', async () => {
+    const dir = await fresh();
+    const snap = await snapshotTree(dir);
+    expect(await codeOf(() => readTreeBlobs(dir, snap.files, { limits: { fileBytes: 3 } }))).toBe(
+      'blob_mismatch',
+    );
   });
 });

@@ -219,12 +219,14 @@ export async function snapshotTree(
 export async function readTreeBlobs(
   anchor: string,
   files: readonly CandidateFile[],
+  opts: { limits?: Partial<MutationLimits> } = {},
 ): Promise<Map<string, Buffer>> {
+  const limits = { ...MUTATION_LIMITS, ...opts.limits };
   const blobs = new Map<string, Buffer>();
   try {
     for (const file of files) {
       if (blobs.has(file.sha256)) continue;
-      const read = await readRegular(anchor, file.path, MUTATION_LIMITS.fileBytes);
+      const read = await readRegular(anchor, file.path, limits.fileBytes);
       if (!read.ok) throw new MutationRefusal('blob_mismatch');
       if (read.data.length !== file.bytes || sha256(read.data) !== file.sha256)
         throw new MutationRefusal('blob_mismatch');
@@ -284,21 +286,24 @@ export const mutationManifestJson = (manifest: MutationManifest): string =>
 const collisionKey = (rel: string) => rel.normalize('NFC').toLowerCase();
 
 /** Strict, structural validation; never needs the tree. */
-export function validateMutationManifest(value: unknown): MutationManifest {
+export function validateMutationManifest(
+  value: unknown,
+  opts: { limits?: Partial<MutationLimits> } = {},
+): MutationManifest {
+  const limits = { ...MUTATION_LIMITS, ...opts.limits };
   const raw = value as { entries?: unknown; violations?: unknown } | null;
   for (const list of [raw?.entries, raw?.violations])
-    if (Array.isArray(list) && list.length > MUTATION_LIMITS.entries)
-      throw new MutationRefusal('limit');
+    if (Array.isArray(list) && list.length > limits.entries) throw new MutationRefusal('limit');
   const parsed = mutationManifestSchema.safeParse(value);
   if (!parsed.success) throw new MutationRefusal('invalid_manifest');
   const manifest = parsed.data;
   let total = 0;
   for (const entry of manifest.entries) {
-    if (entry.path.split('/').length > MUTATION_LIMITS.depth) throw new MutationRefusal('limit');
+    if (entry.path.split('/').length > limits.depth) throw new MutationRefusal('limit');
     for (const side of ['before', 'after'] as const) {
       const info = (entry as { before?: { bytes: number }; after?: { bytes: number } })[side];
       if (!info) continue;
-      if (info.bytes > MUTATION_LIMITS.fileBytes) throw new MutationRefusal('limit');
+      if (info.bytes > limits.fileBytes) throw new MutationRefusal('limit');
       if (side === 'after') total += info.bytes;
     }
     if (entry.kind === 'file' && entry.op === 'modify') {
@@ -309,7 +314,7 @@ export function validateMutationManifest(value: unknown): MutationManifest {
       if (same) throw new MutationRefusal('invalid_manifest');
     }
   }
-  if (total > MUTATION_LIMITS.totalBytes) throw new MutationRefusal('limit');
+  if (total > limits.totalBytes) throw new MutationRefusal('limit');
   for (let i = 1; i < manifest.entries.length; i++)
     if (compareRel(manifest.entries[i - 1]!.path, manifest.entries[i]!.path) >= 0)
       throw new MutationRefusal('invalid_manifest');
@@ -421,8 +426,9 @@ export async function applyMutationManifest(
   anchor: string,
   manifestValue: unknown,
   blobs: BlobReader,
+  opts: { limits?: Partial<MutationLimits> } = {},
 ): Promise<CandidateTree> {
-  const manifest = validateMutationManifest(manifestValue);
+  const manifest = validateMutationManifest(manifestValue, opts);
   const needed = new Map<string, number>();
   for (const entry of manifest.entries)
     if (entry.kind === 'file' && entry.op !== 'delete') {
@@ -444,7 +450,7 @@ export async function applyMutationManifest(
     if (body.length !== bytes || sha256(body) !== hash) throw new MutationRefusal('blob_mismatch');
     data.set(hash, body);
   }
-  const base = await snapshotTree(anchor);
+  const base = await snapshotTree(anchor, opts);
   if (base.violations.length) throw new MutationRefusal('unsafe');
   if (base.hash !== manifest.baseTreeHash) throw new MutationRefusal('base_mismatch');
   if (simulate(base, manifest) !== manifest.resultTreeHash)
@@ -472,7 +478,7 @@ export async function applyMutationManifest(
   } catch (err) {
     return wrapFsError(err);
   }
-  const result = await snapshotTree(anchor);
+  const result = await snapshotTree(anchor, opts);
   if (result.violations.length) throw new MutationRefusal('unsafe');
   if (result.hash !== manifest.resultTreeHash) throw new MutationRefusal('result_mismatch');
   return result;

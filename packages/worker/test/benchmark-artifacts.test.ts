@@ -19,6 +19,7 @@ import { sha256 } from '@haive/module-benchmarks/pack-codec';
 import { visitCredentials } from '@haive/shared/credential-scan';
 import {
   ARTIFACT_LIMITS,
+  MAX_STAGING_ENTRIES,
   ArtifactRefusal,
   ArtifactStore,
   artifactRef,
@@ -200,14 +201,19 @@ describe('blobs', () => {
     expect(files(path.join(root, 'staging'))).toEqual([]);
     await expect(store.getBlob(ref)).resolves.toBeInstanceOf(Buffer);
   });
-  it('refuses 16 MiB + 1 and accepts 16 MiB', async () => {
-    const { store } = await openStore();
-    await expect(
-      store.putBlob(Buffer.alloc(ARTIFACT_LIMITS.blobBytes + 1, 1)),
-    ).rejects.toMatchObject({ code: 'too_large' });
-    await expect(store.putBlob(Buffer.alloc(ARTIFACT_LIMITS.blobBytes, 1))).resolves.toMatch(
-      /^artifact:blob:/,
-    );
+  it('pins the production limits', () => {
+    expect({ ...ARTIFACT_LIMITS }).toEqual({
+      blobBytes: 16 * 1024 * 1024,
+      manifestBytes: 2 * 1024 * 1024,
+      members: 4096,
+    });
+    expect(MAX_STAGING_ENTRIES).toBe(65536);
+  });
+  it('refuses one byte over the blob limit and accepts exactly the limit', async () => {
+    const store = await ArtifactStore.open(tempDir(), { limits: { blobBytes: 8 } });
+    stores.push(store);
+    await expect(store.putBlob(Buffer.alloc(9, 1))).rejects.toMatchObject({ code: 'too_large' });
+    await expect(store.putBlob(Buffer.alloc(8, 1))).resolves.toMatch(/^artifact:blob:/);
   });
   it('refuses secret-looking bytes without echoing them', async () => {
     const { store, root } = await openStore();
@@ -219,6 +225,18 @@ describe('blobs', () => {
     expect((err as ArtifactRefusal).code).toBe('secret');
     expect(String((err as Error).message)).not.toContain(secret);
     expect(files(path.join(root, 'blobs'))).toEqual([]);
+  });
+});
+
+describe('recover limits', () => {
+  it('refuses a staging directory over the entry limit', async () => {
+    const root = tempDir();
+    const store = await ArtifactStore.open(root, { maxStagingEntries: 2 });
+    stores.push(store);
+    for (const name of ['a', 'b', 'c']) writeFileSync(path.join(root, 'staging', name), '');
+    await expect(store.recover()).rejects.toMatchObject({ code: 'EDIRENTRYLIMIT' });
+    rmSync(path.join(root, 'staging', 'c'));
+    await expect(store.recover()).resolves.toBe(2);
   });
 });
 
@@ -308,21 +326,29 @@ describe('bundles', () => {
         code: 'invalid_bundle',
       });
     await expect(store.putBundle(subject, [member('ok.name-1_', '1')])).resolves.toBeTruthy();
-    const many = Array.from({ length: ARTIFACT_LIMITS.members + 1 }, (_, i) => member(`m${i}`, ''));
-    await expect(store.putBundle(subject, many)).rejects.toMatchObject({ code: 'too_large' });
   });
-  it.each([300, ARTIFACT_LIMITS.members])(
-    'publishes and reads back %i members',
-    async (n) => {
-      const { store } = await openStore();
-      const many = Array.from({ length: n }, (_, i) => member(`m${i}`, `body ${i}`));
-      const bundle = await store.getBundle(await store.putBundle(subject, many));
-      expect(bundle.manifest.members).toHaveLength(n);
-      for (const i of [0, 1, 255, 256, n - 1])
-        expect((await bundle.member(`m${i}`))!.toString()).toBe(`body ${i}`);
-    },
-    120_000,
-  );
+  it('refuses one member over the limit and round trips exactly the limit', async () => {
+    const root = tempDir();
+    const store = await ArtifactStore.open(root, { limits: { members: 4 } });
+    stores.push(store);
+    const many = (n: number) => Array.from({ length: n }, (_, i) => member(`m${i}`, `body ${i}`));
+    await expect(store.putBundle(subject, many(5))).rejects.toMatchObject({ code: 'too_large' });
+    const bundle = await store.getBundle(await store.putBundle(subject, many(4)));
+    expect(bundle.manifest.members).toHaveLength(4);
+    for (const i of [0, 3]) expect((await bundle.member(`m${i}`))!.toString()).toBe(`body ${i}`);
+    // A manifest naming more members than the limit is not a bundle of this store.
+    const wide = await ArtifactStore.open(root);
+    stores.push(wide);
+    const ref = await wide.putBundle(subject, many(5));
+    await expect(store.getBundle(ref)).rejects.toMatchObject({ code: 'invalid_bundle' });
+  });
+  it('refuses a manifest over the manifest byte limit', async () => {
+    const store = await ArtifactStore.open(tempDir(), { limits: { manifestBytes: 100 } });
+    stores.push(store);
+    await expect(
+      store.putBundle(subject, [member('a', '1'), member('b', '2')]),
+    ).rejects.toMatchObject({ code: 'too_large' });
+  });
   it('refuses a manifest with duplicate member names (tamper)', async () => {
     const { store } = await openStore();
     const h = sha256('1');
