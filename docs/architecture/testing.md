@@ -133,6 +133,21 @@ on the other databases), migrates both with the core migrate CLI, and starts a r
 The companion Redis is only the endpoint the private one must differ from and refuse; the test never writes to it.
 It exceeds the 5 s budget because two real migrations and a container start cannot be faked without voiding the proof.
 
+`packages/worker/test/benchmark-runner-db.test.ts` (`BENCHMARK_RUNNER_TEST_URL`, database `benchmark_runner_test`, plus
+`BENCHMARK_RUNNER_REDIS_URL`, loopback database 10) drives the committed run controller, settlement, journal, artifact
+store and replay against the real module schema and its C2 triggers with a fake `ObservationPort` (no CLI, model, auth or
+Docker). It proves what a fake store cannot: the slot claim race, the last-budget race between a contestant and a judge
+(ordered with `waitForRowLock`, both ways), a crash at every hook point, the settlement rows in the admission ledger as
+exact decimal strings, exact and conflicting duplicate finalization, the secret fallback across every `benchmark_*` table
+and the artifact root, and replay with a key correction. The Redis database must be empty at start and is never flushed;
+every test then asserts it still holds no key (the controller advances no task), with a BullMQ `Queue.add` as the detector
+control; `REDIS_URL` points at that database for the file, so a queue singleton created anywhere in the process lands where
+the detector looks. The replay test runs with `fetch`, `net.connect` and `http(s).request` replaced by throwing stubs and
+still succeeds. The grade port is injected because the synthetic pack's key objects are not a real grading key. Negative
+controls (an unguarded dispatch claim, a planted secret, the queue detector, a replay whose deps reach for `fetch`) show
+each detector can fail. The file exceeds the 5 s budget (a `beforeAll` of up to 60 s) because it migrates a throwaway
+Postgres schema and runs 24 real-database tests, which measured 4.4 to 5.8 s over five runs under the helper.
+
 `packages/worker/test/benchmark-seed-db.test.ts` (`BENCHMARK_SEED_TEST_URL`, database `benchmark_seed_test`) migrates
 three scratch databases on the disposable server (a decoy owner, the private one, a leaky control), seeds the private one
 and scans every table for the decoy's values; it calls no Docker itself. `packages/worker/test/benchmark-retrieval-db.test.ts`

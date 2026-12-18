@@ -1083,3 +1083,54 @@ round-trips but does not recompute a chunk hash from its content.
 Rollback: revert the D2 commits in reverse order. Nothing migrates or changes production behavior: every
 new option is opt-in, the shared transport helpers are a pure move, and no benchmark resource exists
 outside a running observation.
+
+## S3 PR E: run controller
+
+`run.ts` is the controller: `runSlot` preflights, reserves the run and its admission row, wins the dispatch claim
+(`markRunDispatched`), makes the single send through an injected `ObservationPort` and finalizes; `recoverExperiment`,
+`cancelExperiment` and `runSlots` settle what a crash or a cancel left. `run-journal.ts` keeps one durable entry per run, written
+only by the dispatch-claim winner (phases `dispatched`, `published`, `finalized`; `reserved` stays valid in the schema
+but is no longer written before the claim), carrying the intended `RunResult` and bundle ref, so a redelivery
+compares the journalled result with the stored row by canonical JSON: identical returns the row, different is a
+`conflict`. The artifact root (`artifacts.ts`, `run-bundle.ts`) is one controller-owned private directory holding
+content-addressed blobs, run and grade bundles, pack directories and the journal; every member is secret-scanned before
+any is written, and a hit finalizes the run `secret_refused` with no artifact; an answer or evidence over the artifact
+bounds finalizes `output_overflow` the same way, and any other artifact failure rethrows so recovery settles `unknown`.
+Every directory the root creates has its parent flushed, and every blob publish, an already present blob included, flushes
+the blob's directory chain before it reports success, so a retry after a failed flush never acknowledges an unflushed
+entry; the experiment marker is likewise re-flushed on every mark.
+`settlement.ts` maps terminal evidence to the one `RunResult` the run finalizes with: only an unsent cancellation settles
+`{0,0}` and so releases its reservation, an unknown or unmeasured run keeps the envelope, a stamped zero is refused by the
+database. It keys on structural evidence only (termination cause, the dispatch stamp, verified cleanup, the completion
+flag, `transportPolicyRefusal`), never reads a null exit code as a transient failure (carry 83) and never message text; the violations it derives
+(reroute, web use, version mismatch, unverifiable environment) are recorded on every row that has outcome evidence except
+a transport refusal. `replay.ts` re-grades a
+finalized run from its bundle through the store, with no judge, model, auth or network, keyed by a replay identity that
+includes the grader build; a key correction appends the pending `needs_judge` grade superseding the head of its correction
+chain. A member the observation reported cut short (`ObservationEvidence.incomplete`) is published `complete: false` and
+replay refuses it `artifact_incomplete`, since grading it would grade the truncation; an apply port whose build differs
+from the identity's refuses `apply_build_mismatch`. The controller never enqueues a task.
+`test/benchmark-runner-db.test.ts` (see [Testing](testing.md)) proves these against real Postgres and Redis.
+
+The six `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`) are `validate`, `dry-plan`, `run`, `status`,
+`recover` and `replay`. A plan is one experiment for the cohort's one unit (`units`, when given, must name exactly it) and
+the cohort must match that unit's manifest fixture and prompt hashes, else `cohort_mismatch`. `run` needs
+`--approved-plan-hash`, `--account-ref` equal to the plan's providerRef and an absolute `--artifact-root`, and refuses
+`runtime_not_wired` (exit 3, before any database write) because no observation port is wired in production. Extra slots run
+only with `--phase extra|all`. An experiment is resumed with `--experiment <uuid>`; the first stdout line
+(`{"result":"experiment",...}`) names it, before any slot runs. Exit codes: 0 done, 1 failure, 2 usage, 3 refusal.
+`run` marks the experiment in the artifact root (`experiments/<uuid>`, private, apart from the journal entries) before any slot runs; `recover` refuses `root_mismatch` (exit 3, before it writes anything) under a root without that marker, because it would finalize the stamped runs `unknown` while their entries sit in the other root. The marker only proves the root served the experiment, not that it is live. `bench-names.ts` holds the command list with no imports, so the capture entry (`cli.ts`) reads it without loading the controller; a boundary test walks its static imports. `recover` clears the controller staging first and is safe only with no live controller. `replay` makes no model, auth or
+network call and refuses `parser_unavailable` / `apply_unavailable` until PR F wires the native parser and the apply
+restore.
+
+Decision, REPO_STORAGE_ROOT: the real observation (child run/result frames, Docker port, egress gateway, retrieval entry,
+broker lease holder) is not composed in PR E. The controller holds the credential lease, the child spawns the containers,
+secrets reach the child only in one stdin `run` frame built from `lease.delivery()`, container names are pre-reserved by
+the controller as a bounded pool, and `REPO_STORAGE_ROOT` becomes `<scope.dir>/repos` through a new validated child env
+key; the kernel must run inside the child because its singletons read the live DB and Redis.
+
+Not built in PR E: that composition, the real `ObservationPort`, the egress gateway and retrieval entry wiring, and any
+CLI-driven end-to-end run.
+
+Rollback: PR E landed as two squash commits, E1 (#1503, the run library) and E2 (the controller, settlement and the `bench`
+commands); revert E2, then E1. Nothing migrates, and the gated row and its Redis variable go with E2.
