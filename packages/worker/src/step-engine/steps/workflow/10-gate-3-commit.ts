@@ -394,6 +394,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       ? await readGate3Tree(
           workspacePath,
           typeof worktreeOutput.baseBranch === 'string' ? worktreeOutput.baseBranch : null,
+          () => ctx.throwIfCancelled(),
         )
       : undefined;
     const status = await gitRun(workspacePath, [
@@ -783,7 +784,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     // Skipped: a park from before the tree was recorded (legacy), one whose tree was unreadable at
     // form time (unknown), and a form the runner filled itself (unattended, nobody to re-ask).
     if (!args.autoSubmitted && args.detected.tree?.fingerprint != null)
-      await assertGate3TreeUnchanged(workspace, args.detected.tree);
+      await assertGate3TreeUnchanged(workspace, args.detected.tree, () => ctx.throwIfCancelled());
     const add = await gitRun(workspace, stageAllArgs(excludedRepositories));
     if (add.code !== 0) {
       throw new Error(`git add failed: ${add.stderr || add.stdout}`);

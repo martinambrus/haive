@@ -15,9 +15,9 @@ import { COMMIT_DIFF_ARTIFACT_NAME } from './_commit-diff.js';
  * The tree gate 3 parked a form for, so a submit can tell an edit made while it was parked.
  * A change is what `git add -A` would stage: git's dirty/untracked list and the branch's work against
  * its fork point (the read the house-rules stamps use), limited by the add's own pathspec so recovery
- * artifacts and excluded repositories do not count, plus the bytes of each such file. Gate 3's own
- * diff artifact is left out by name: detect writes it after this read, and a repository without the
- * `.haive/` exclude entry would otherwise reopen on its own file.
+ * artifacts do not count, plus the bytes of each such file. Gate 3's own diff artifact is left out by
+ * name: detect writes it after this read, and a repository without the `.haive/` exclude entry would
+ * otherwise reopen on its own file.
  */
 
 /** Keys of `files` are shipped to the web with the parked row, so they stay small. */
@@ -40,6 +40,7 @@ const sha = (data: string | Buffer) => createHash('sha256').update(data).digest(
 async function readDigests(
   workspace: string,
   base: string | null,
+  throwIfCancelled?: () => void,
 ): Promise<Map<string, string> | null> {
   const changed = await readChangedFiles(workspace, base, CHANGE_READ_GIT_TIMEOUT_MS, {
     pathspec: stagePathspec(),
@@ -48,6 +49,7 @@ async function readDigests(
   const { anchor, prefix } = workspaceAnchor(workspace);
   const out = new Map<string, string>();
   for (const file of changed.filter((f) => f !== OWN_ARTIFACT).sort()) {
+    throwIfCancelled?.();
     const read = await readFileNoFollow(anchor, `${prefix}${file}`, {
       maxBytes: FINGERPRINT_READ_BYTES,
     });
@@ -63,8 +65,12 @@ async function readDigests(
 const fingerprintOf = (digests: Map<string, string>) =>
   sha([...digests].map(([file, d]) => `${JSON.stringify(file)}:${d}\n`).join(''));
 
-export async function readGate3Tree(workspace: string, base: string | null): Promise<Gate3Tree> {
-  const digests = await readDigests(workspace, base);
+export async function readGate3Tree(
+  workspace: string,
+  base: string | null,
+  throwIfCancelled?: () => void,
+): Promise<Gate3Tree> {
+  const digests = await readDigests(workspace, base, throwIfCancelled);
   if (digests === null) return { base, fingerprint: null };
   const keyBytes = [...digests.keys()].reduce((n, k) => n + Buffer.byteLength(k), 0);
   const listed = digests.size <= FILES_MAX_PATHS && keyBytes <= FILES_MAX_KEY_BYTES;
@@ -87,7 +93,7 @@ function notice(stored: Gate3Tree, now: Map<string, string> | null): string {
   if (!stored.files) return `${head}${tail} The set of changes differs; it is too large to name.`;
   const lines: string[] = [];
   for (const [file, d] of now) {
-    if (!(file in stored.files)) lines.push(`- added ${attentionPath(file)}`);
+    if (!Object.hasOwn(stored.files, file)) lines.push(`- added ${attentionPath(file)}`);
     else if (stored.files[file] !== d.slice(0, 8)) lines.push(`- modified ${attentionPath(file)}`);
   }
   for (const file of Object.keys(stored.files))
@@ -101,8 +107,9 @@ function notice(stored: Gate3Tree, now: Map<string, string> | null): string {
 export async function assertGate3TreeUnchanged(
   workspace: string,
   stored: Gate3Tree,
+  throwIfCancelled?: () => void,
 ): Promise<void> {
-  const now = await readDigests(workspace, stored.base);
+  const now = await readDigests(workspace, stored.base, throwIfCancelled);
   if (now !== null && fingerprintOf(now) === stored.fingerprint) return;
   throw new ReopenStepFormError(notice(stored, now), { notice: true, reuseFormValues: true });
 }

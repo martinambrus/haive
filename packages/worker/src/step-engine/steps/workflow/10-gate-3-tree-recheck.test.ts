@@ -8,6 +8,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { gate3CommitStep } from './10-gate-3-commit.js';
+import * as treeModule from './_gate3-tree.js';
 import { readChangedFiles } from '../../../orchestrator/house-rules-dispatch.js';
 import { FS_RECOVERY_EXCLUDES } from '../../../repo/git-stage.js';
 import { ReopenStepFormError } from '../../step-definition.js';
@@ -190,6 +191,13 @@ describe('C1 an edit after the form parked reopens it', () => {
     expect(err.message.length).toBeLessThan(1500);
   });
 
+  it('labels a path named like an Object.prototype member as added', async () => {
+    const { repo, detected } = await parked();
+    await put(repo, 'constructor');
+    const err = await rejection(submit(repo, detected));
+    expect(err.message).toMatch(/added[^\n]*constructor/);
+  });
+
   it('never repeats a hostile file name raw', async () => {
     const hostile = 'x`[l](http://e.example)\nz.txt';
     const { repo, detected } = await parked();
@@ -323,5 +331,55 @@ describe('C6 unattended submit paths', () => {
     const meta = gate3CommitStep.metadata as unknown as Record<string, unknown>;
     for (const key of ['autoSubmitDefaults', 'reuseLastCompletedFormValues', 'alwaysWaitForUser'])
       expect(meta[key]).toBeUndefined();
+  });
+});
+
+describe('C7 a Stop interrupts the re-check', () => {
+  it('polls for cancellation per changed file, before anything is staged', async () => {
+    const { repo, detected } = await parked();
+    const check = vi.fn(() => {
+      throw new Error('stopped');
+    });
+    await expect(treeModule.assertGate3TreeUnchanged(repo, detected.tree!, check)).rejects.toThrow(
+      'stopped',
+    );
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(await staged(repo)).toBe('');
+  });
+
+  it('detect hands the tree read its own cancellation check', async () => {
+    const repo = await seedTaskRepo();
+    await put(repo, 'b.txt');
+    const read = vi.spyOn(treeModule, 'readGate3Tree');
+    const poll = vi.fn();
+    const ctx = detectCtx(repo);
+    ctx.throwIfCancelled = poll;
+    await gate3CommitStep.detect!(ctx);
+    const handed = read.mock.calls[0]![2];
+    expect(handed).toEqual(expect.any(Function));
+    poll.mockClear();
+    handed!();
+    expect(poll).toHaveBeenCalledTimes(1);
+    read.mockRestore();
+  });
+
+  it('apply hands the re-check its own cancellation check', async () => {
+    const { repo, detected } = await parked();
+    const recheck = vi.spyOn(treeModule, 'assertGate3TreeUnchanged');
+    const poll = vi.fn();
+    const ctx = mkCtx(repo);
+    ctx.throwIfCancelled = poll;
+    await gate3CommitStep.apply(ctx, {
+      detected,
+      formValues: { commit: true, commitMessage: 'feat: x' },
+      iteration: 0,
+      previousIterations: [],
+    } as never);
+    const handed = recheck.mock.calls[0]![2];
+    expect(handed).toEqual(expect.any(Function));
+    poll.mockClear();
+    handed!();
+    expect(poll).toHaveBeenCalledTimes(1);
+    recheck.mockRestore();
   });
 });
