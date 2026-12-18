@@ -305,7 +305,8 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 ### Sandbox and runtime
 
 - [Sandbox](docs/architecture/sandbox.md): per-task containers, auth volumes, the base image,
-  image builds per tag. `sandbox-core-image.ts`, `handleBuildSandboxImageJob`.
+  image builds per tag, the egress gateway. `sandbox-core-image.ts`, `handleBuildSandboxImageJob`,
+  `egress-gateway.ts`, `egress-reaper.ts`, `squid-config.ts`.
 - [Secret and git-data masking](docs/architecture/sandbox-masking.md): secrets, `.git` and
   `.haive-data` masked in the sandbox, hardened host git. `secret-mask.ts`, `gitfile-mask.ts`.
 - [Tooling consent](docs/architecture/repository-tooling-consent.md): Claude/Gemini consent,

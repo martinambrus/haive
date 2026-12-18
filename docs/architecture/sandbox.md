@@ -752,6 +752,65 @@ same hop-by-hop headers and an upstream `Set-Cookie` for `haive_access`, `haive_
 plant or clear the session; its other cookies, `forwarded` and `x-forwarded-*` still reach the browser. This
 removes the credentials from the container's reach; the editor's own authority is the scoped session above.
 
+## Egress gateway
+
+A task sandbox with network policy `allowlist`, or `none` with CLI egress domains, reaches the internet only through a per-run squid
+gateway (`sandbox/egress-gateway.ts`, config text from `sandbox/squid-config.ts`). `full` builds none. The sandbox gets
+`HTTP(S)_PROXY` pointing at it; `mergeProxyEnv` lists in `NO_PROXY` the hosts it reaches directly (the api, the thinking and
+openrouter proxies, in-stack Ollama, the task's runtime host), which squid never sees.
+
+Resources. Per run: an `--internal` network `<install>-egress-<uuid>` and a container `<install>-squid-<uuid>`, created from the
+image pinned by digest in `DEFAULT_SQUID_IMAGE` (squid 6.13). To bump it, pull the new tag, read `docker image inspect <image>
+--format '{{json .RepoDigests}}'` and paste the digest. `SANDBOX_SQUID_IMAGE` overrides it (read per call) and the image must
+contain `bash`, which the readiness probe runs. A host that holds only another build of `ubuntu/squid:latest` pulls the pinned digest on
+the first gateway (docker create pulls a missing image), so an offline host sets the override. The container also joins one shared upstream network, `<install>-egress-upstream`
+(non-internal, created on first use, never removed per run and never reaped); `SANDBOX_SQUID_UPSTREAM_NETWORK` names another
+network verbatim and it is not checked. A network of the default name is used only when it is not internal, carries
+`haive.egress=upstream` and an install label this install owns; anything else throws rather than being modified. The upstream used
+to be the default `bridge`, which also holds unrelated containers.
+
+Labels. Per-run network `haive.egress=net`, container `haive.egress=gateway`, upstream `haive.egress=upstream`, each with
+`haive.install=<id>`. No `haive.task.id` or `haive.invocation.id`: no task-scoped reaper selects a gateway. The optional `labels`
+argument of `createEgressGateway` adds labels to the per-run network and container only (caller keys win), never to the upstream.
+
+Readiness is the exit code of `docker exec <gateway> bash -c 'exec 3<>/dev/tcp/127.0.0.1/3128'` after `inspect` says the container
+runs; log text is never matched, only quoted in the error. MEASURED: refused before squid listens, accepted about a second later.
+
+Cleanup runs `docker rm -f -v` on the container and `network rm` on the per-run network, and logs every non-zero exit. The image
+declares VOLUMEs `/var/log/squid` and `/var/spool/squid`. MEASURED: `docker rm -f` leaves both anonymous volumes behind, `rm -f -v`
+removes both; they carry no labels, so nothing could find them later. Every removal path uses `-v`.
+
+Boot reaper. `reapOrphanedEgress` runs right after `reapAllCliSandboxes('worker boot')`, before any queue worker starts (single
+worker assumption, like that reaper). It removes this install's `haive.egress=gateway` containers, then each this-install
+`haive.egress=net` network that holds no container. Never the upstream, an unlabelled network, another install's or a benchmark's
+(`ownsLabelValue`). Idle means `docker ps -a -q --filter network=<NAME>` prints nothing, by name (by id it matches nothing). Never
+use `docker network inspect '{{len .Containers}}'`: MEASURED, it is 0 for a network holding only a created, never started container,
+and `network rm` then succeeds. A listing or probe that fails is skipped, never read as empty. Resources leaked before this change
+carry no label and are left alone.
+
+Squid rules, in order: `deny !Safe_ports` (80, 443, 8080, 8443), `deny CONNECT !SSL_ports`, `allow allowed_ips`, `deny private_dst`,
+`allow allowed_domains`, `allow allowed_domain_regex`, `deny all`.
+
+- `-n` is the first option on every `dstdomain` and `dstdom_regex` line. Without it squid reverse-resolves an IP-literal request and
+  matches the PTR name, so `CONNECT <ip>:443` was allowed whenever the PTR fell under an allowed domain (MEASURED on Docker's
+  embedded DNS, which answers `<container>.<network>`; the same holds for `dstdom_regex`). It must precede the patterns: a
+  trailing `-n` parses and is ignored (MEASURED, the probe answered 503 instead of 403).
+- `private_dst` is `PRIVATE_DESTINATIONS` in `squid-config.ts`: 0.0.0.0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12,
+  192.168/16, ::/128, ::1/128, fc00::/7, fe80::/10. 100.64/10 is CGNAT and some clouds' metadata range. It is not
+  `egress-guard.ts` BLOCKED_V4, which also holds the TEST-NET ranges the docker row uses as public targets. `dst` matches when ANY
+  resolved address is in the list.
+- An operator IP or CIDR (`policy.ips`) is allowed before the deny, so it wins, a broad one included. A domain token that is a
+  strict IPv4 literal (`net.isIPv4`) is routed into the same ACL; looser forms stay domains, because a malformed `dst` value is
+  FATAL in squid.
+- Consequence, deliberate: a hostname that resolves to a private address (split-horizon DNS, `host.docker.internal`, a sinkhole,
+  a VPN overlay) is now 403 unless its address is listed in `ips` or typed as an IPv4-literal egress domain. In `none` mode the
+  literal is the only handle. Built-in egress domains are all public hosts.
+- Not closed, as before: a name answering a listed IP plus another private address still passes, and DNS rebinding between the ACL
+  check and the connect is not fixable with ACLs.
+
+Rollback: revert the commits. `SANDBOX_SQUID_IMAGE` and `SANDBOX_SQUID_UPSTREAM_NETWORK` are the escape hatches (the old values
+were `ubuntu/squid:latest` and `bridge`).
+
 ## In-stack model access
 
 An Ollama-backed CLI joins the internal `haive-models` network, where `ollama` and

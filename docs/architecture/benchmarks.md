@@ -914,8 +914,10 @@ unsupervised path still inherits `process.env`.
 
 Carry items. 58 (pre-create steps take neither signal nor deadline) and 63 (duplicate owned-container
 timing constants) are fixed; 62 is fixed for supervised commands and for the benchmark child's own
-env, and the production sandbox's fire-and-forget cleanup and default-named, unlabelled squid
-gateway stay as they were (an owned run builds no gateway); 64 (the non-supervised create fence
+env, and the production sandbox's fire-and-forget cleanup stays as it was (an owned run builds no gateway;
+since T868 the production squid gateway carries `haive.egress` and `haive.install` labels on an
+owned upstream network, and `createEgressGateway` takes optional per-run `labels`, which never
+reach the shared upstream network: see sandbox.md "Egress gateway"); 64 (the non-supervised create fence
 await and its unbounded loop) is production-only and avoided here by dropping the fence; 23 and 36
 (cohort comparison of the recorded runtime with the running process, and the exec-time toolchain
 recheck) are for the controller: the ready frame carries the running Node version, platform and
