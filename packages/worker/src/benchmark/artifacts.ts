@@ -331,10 +331,24 @@ export class ArtifactStore {
     return true;
   }
 
+  /** Flushes the blob's directory and each ancestor up to the root. `ensureDurableDir` skips a
+   *  directory that exists, so a parent flush an earlier attempt failed is redone here. */
+  private async syncBlobChain(hex: string): Promise<void> {
+    const parts = blobDir(hex).split('/');
+    for (let i = parts.length; i >= 0; i--) {
+      await this.syncDirectory(this.root, parts.slice(0, i).join('/'));
+    }
+  }
+
   private async publishBlob(bytes: Buffer): Promise<string> {
     const hex = sha256(bytes);
     const ref = artifactRef('blob', hex);
-    if (await this.existingMatches(hex, bytes)) return ref;
+    if (await this.existingMatches(hex, bytes)) {
+      // An earlier attempt may have renamed the blob and then failed a flush: redo them before
+      // accepting the name, so a retry never reports a blob whose entry is not yet durable.
+      await this.syncBlobChain(hex);
+      return ref;
+    }
     const staging = `staging/${randomBytes(12).toString('hex')}`;
     let renamed = false;
     try {
@@ -357,7 +371,7 @@ export class ArtifactStore {
         // A concurrent or stale publisher won the name: accept it only with identical bytes.
         if (!(await this.existingMatches(hex, bytes))) throw err;
       }
-      await this.syncDirectory(this.root, blobDir(hex));
+      await this.syncBlobChain(hex);
       await this.syncDirectory(this.root, 'staging');
     } finally {
       if (!renamed) await removeNoFollow(this.root, staging).catch(() => false);

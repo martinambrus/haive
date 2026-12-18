@@ -268,16 +268,40 @@ describe('directory durability', () => {
     expect(calls.indexOf('blobs/sha256')).toBeGreaterThanOrEqual(0);
     expect(calls.indexOf('blobs/sha256')).toBeLessThan(calls.indexOf(prefix));
   });
-  it('negative: reopening an initialised root and republishing a blob flush no parents', async () => {
+  it('reopening an initialised root flushes no layout parent; republishing flushes only the blob chain', async () => {
     const root = tempDir();
     const first = await ArtifactStore.open(root);
     stores.push(first);
-    await first.putBlob(Buffer.from('again'));
+    const bytes = Buffer.from('again');
+    await first.putBlob(bytes);
     const { calls, syncDirectory } = spy();
     const second = await ArtifactStore.open(root, { syncDirectory });
     stores.push(second);
-    await second.putBlob(Buffer.from('again'));
     expect(calls).toEqual([]);
+    await second.putBlob(bytes);
+    expect(calls).toEqual([
+      `blobs/sha256/${sha256(bytes).slice(0, 2)}`,
+      'blobs/sha256',
+      'blobs',
+      '',
+    ]);
+  });
+  it('a retry after a flush failed past the rename redoes the flushes before reporting success', async () => {
+    const bytes = Buffer.from('retried');
+    const prefix = `blobs/sha256/${sha256(bytes).slice(0, 2)}`;
+    let failing = true;
+    const calls: string[] = [];
+    const syncDirectory: Sync = async (_anchor, rel) => {
+      calls.push(rel);
+      if (failing && rel === prefix) throw new Error('flush failed');
+    };
+    const store = await ArtifactStore.open(tempDir(), { syncDirectory });
+    stores.push(store);
+    await expect(store.putBlob(bytes)).rejects.toThrow('flush failed');
+    failing = false;
+    calls.length = 0;
+    await expect(store.putBlob(bytes)).resolves.toBe(artifactRef('blob', sha256(bytes)));
+    expect(calls).toEqual([prefix, 'blobs/sha256', 'blobs', '']);
   });
   it('a failed parent flush refuses the publish instead of reporting success', async () => {
     let failing = false;
