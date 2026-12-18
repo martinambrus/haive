@@ -7,6 +7,7 @@ import {
   CHILD_ENV_KEYS,
   CHILD_READY_KIND,
   CHILD_REFUSED_KIND,
+  isScopeRepoRoot,
   parseFrameLine,
   type ReadyFrame,
 } from './child-protocol.js';
@@ -37,6 +38,7 @@ export interface ChildEnvInput {
   path?: string;
   lang?: string;
   dockerConfig?: string;
+  repoStorageRoot?: string;
   settings?: Record<string, string>;
 }
 
@@ -51,6 +53,12 @@ export function buildChildEnv(input: ChildEnvInput): Record<string, string> {
     if (!isAbsolute(input.dockerConfig) || rel.startsWith('..') || isAbsolute(rel)) {
       throw new ResourceRefusal('env_poison', 'the docker config must lie inside the private home');
     }
+  }
+  if (input.repoStorageRoot !== undefined && !isScopeRepoRoot(input.home, input.repoStorageRoot)) {
+    throw new ResourceRefusal(
+      'env_poison',
+      'the repository root must be the scope repos directory',
+    );
   }
   const settings = input.settings ?? {};
   assertHarnessEnv(settings);
@@ -67,6 +75,7 @@ export function buildChildEnv(input: ChildEnvInput): Record<string, string> {
     DATABASE_URL: input.databaseUrl,
     REDIS_URL: input.redisUrl,
     ...(input.dockerConfig !== undefined ? { DOCKER_CONFIG: input.dockerConfig } : {}),
+    ...(input.repoStorageRoot !== undefined ? { REPO_STORAGE_ROOT: input.repoStorageRoot } : {}),
     ...settings,
   };
 }

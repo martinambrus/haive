@@ -3,6 +3,7 @@ import {
   CHILD_ENV_KEYS,
   CHILD_REFUSED_EXIT_CODE,
   CHILD_REFUSED_KIND,
+  isScopeRepoRoot,
   type ChildLaunchConfig,
 } from './child-protocol.js';
 import {
@@ -105,6 +106,9 @@ async function preflight(): Promise<ChildLaunchConfig> {
   }
   if (env.HOME === undefined || !isAbsolute(env.HOME)) {
     throw new ResourceRefusal('env_poison', 'HOME is not absolute');
+  }
+  if (env.REPO_STORAGE_ROOT !== undefined && !isScopeRepoRoot(env.HOME, env.REPO_STORAGE_ROOT)) {
+    throw new ResourceRefusal('env_poison', 'REPO_STORAGE_ROOT is not the scope repos directory');
   }
 
   // (e) the launch config, then the install id against the live one it names.
