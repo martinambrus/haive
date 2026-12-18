@@ -1429,6 +1429,12 @@ All in benchmark code no production run composes yet (the judge port is unwired 
 - `cli-executor/tool-usage.ts` ~:394: `toolCount` is 0 for an absent tools array (absent should not read as "no tools"). PRE-EXISTING.
 - Carry 45/48/49 residues: `modules/benchmarks/src/store.ts` ~:257 `finalizeRun` has no dispatched-before-outcome CHECK and throws on redelivery; no BEFORE TRUNCATE guard in migrations 0001/0002; `0002_judge_observations.sql` ~:26-34 quadratic slot scans; the judge-store fixture is duplicated in module and worker test support; lock inversion by a raw-SQL finalizer (documented rule only). PRE-EXISTING.
 
+### T867 · design · Step benchmark: compose the real observation (wire `bench run` and the judge port)
+
+status: open · kind: design (new mechanism, then 2-3 PRs) · found: benchmark status review 2026-12-18 · priority: P2 · blocks every T836 contestant run and every judge call; schedule after G2, ahead of G3
+
+No PR owns it. `docs/architecture/benchmarks.md` "S3 PR E" (~:1131-1138) and "Open after D2" (~:924) list what is not composed: the real `ObservationPort` (child run/result frames, a production Docker port applying `assertDockerSelection`, pre-reserved container names), the private egress gateway, the retrieval service entry, the credential broker's lease holder, and a bind-backed volume for the wrapper directory. Until then `bench run` refuses `runtime_not_wired`, an implementation unit refuses `apply_unavailable` (apply restore not composed, ~:1129), and the S5c C3 `JudgePort` stays unwired (~:1275, ~:1379). The production verification DockerPort T866 needs is part of the same composition. Design first (the egress gateway is the new mechanism: per-observation network, allowlist per pinned transport, no access to the dev stack), then build in reviewable PRs; all zero-spend until the owner-approved matrix gate.
+
 ### T866 · design · benchmark verification DockerPort: container-started and output-limit signals
 
 status: open · kind: design (new mechanism) · found: T864 driver 2026-12-18 · priority: P3 · build with the production verification DockerPort (none exists in worker src yet)
