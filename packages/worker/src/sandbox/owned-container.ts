@@ -291,6 +291,14 @@ export async function runOwnedContainer(
       void cleanup();
     };
     opts.signal?.addEventListener('abort', abortCleanup, { once: true });
+    if (opts.beforeStart) {
+      try {
+        await opts.beforeStart({ id, name });
+      } catch {
+        return (result = { ...setupFailed(created, 'pre-start check'), exitCode: null });
+      }
+      if (stopped()) return (result = empty());
+    }
     result = await collect(
       'docker',
       ['start', '--attach', ...(attach ? ['--interactive'] : []), id],
