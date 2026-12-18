@@ -22,6 +22,7 @@ import {
   verifyJudgeIsolation,
   verifyJudgeTools,
 } from '../src/benchmark/judge-evidence.js';
+import { buildModelIdentity } from '../src/queues/cli-exec/model-identity.js';
 import type { SettledOutcome } from '../src/benchmark/settlement.js';
 import {
   CONTESTANT,
@@ -126,20 +127,33 @@ describe('identity (I1-I8)', () => {
       violations: ['reroute'],
     });
   });
-  it('I3b modelIdentity.match differs is reroute', () => {
+  it('I3b a different served string with match differs is reroute', () => {
     const o = cleanOutcome({
-      modelIdentity: {
-        requested: SERVED,
-        served: SERVED,
-        billed: [],
-        source: 'stream-json',
-        match: 'differs',
-      },
+      evidence: invocationEvidence({ models: served(CONTESTANT) }),
+      modelIdentity: buildModelIdentity({
+        stream: { requested: 'judge-requested-a', served: CONTESTANT, billed: [] },
+      }),
     });
+    expect(o.modelIdentity?.match).toBe('differs');
     expect(verifyJudgeIdentity(identityInput(o))).toMatchObject({
       ok: false,
       violations: ['reroute'],
     });
+    const r = parsed(settleJudge(settlementInput({ evidence: execEvidence({ outcome: o }) })));
+    expect(r.outcome).toBe('failed');
+    expect(r.exclusions).toContain('reroute');
+  });
+  it('I3c the reviewed requested-to-served binding is not a reroute', () => {
+    const o = cleanOutcome({
+      modelIdentity: buildModelIdentity({
+        stream: { requested: 'judge-requested-a', served: SERVED, billed: [] },
+      }),
+    });
+    expect(o.modelIdentity?.match).toBe('differs');
+    expect(verifyJudgeIdentity(identityInput(o))).toMatchObject({ ok: true });
+    const r = parsed(settleJudge(settlementInput({ evidence: execEvidence({ outcome: o }) })));
+    expect(r.outcome).toBe('completed');
+    expect(r.exclusions).not.toContain('reroute');
   });
   it('I4 requested-only, billed-only and label-only transcripts never earn a family', () => {
     for (const channel of ['requested', 'billed', 'label', 'used'] as const) {
@@ -781,9 +795,10 @@ describe('settlement (R1-R13)', () => {
       [
         'reroute',
         inputWith({
+          evidence: invocationEvidence({ models: served(CONTESTANT) }),
           modelIdentity: {
             requested: SERVED,
-            served: SERVED,
+            served: CONTESTANT,
             billed: [],
             source: 'stream-json',
             match: 'differs',

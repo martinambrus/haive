@@ -87,6 +87,14 @@ export function judgeServedModels(outcome: SettledOutcome | null): string[] {
   return [...new Set(models)];
 }
 
+/** The reviewed requested-to-served binding holds when the one observed served string, and the
+ *  identity's served string when present, are the profile's servedModel: `match: differs` then
+ *  only records that requested != served, which the profile pins on purpose. */
+function bindingHonoured(profile: JudgeProfile, outcome: SettledOutcome): boolean {
+  const models = judgeServedModels(outcome);
+  return models.length === 1 && models[0] === profile.servedModel;
+}
+
 /** Identity of one call, or the violations that refuse it. Never grants a family from a null
  *  or requested-only serving identity. */
 export function verifyJudgeIdentity(input: {
@@ -116,7 +124,8 @@ export function verifyJudgeIdentity(input: {
     found.add('unknown_model');
   }
   if (s !== profile.servedModel && family !== null) found.add('reroute');
-  if (outcome.modelIdentity?.match === 'differs') found.add('reroute');
+  if (outcome.modelIdentity?.match === 'differs' && !bindingHonoured(profile, outcome))
+    found.add('reroute');
   if (found.size > 0) return refuse(...found);
   try {
     assertJudgeEligible(
@@ -286,6 +295,11 @@ export function settleJudge(
 ): JudgeResult {
   const { profile } = e;
   const outcome = e.evidence?.outcome ?? null;
+  // settle() reads `match: differs` as a reroute; an honoured reviewed binding is not one.
+  const settledOutcome =
+    outcome?.modelIdentity?.match === 'differs' && bindingHonoured(profile, outcome)
+      ? { ...outcome, modelIdentity: { ...outcome.modelIdentity, match: 'exact' as const } }
+      : outcome;
   const run = settle({
     dispatchedAt: e.dispatchedAt,
     endedAt: e.endedAt,
@@ -293,7 +307,7 @@ export function settleJudge(
     controllerLost: e.controllerLost,
     // An unsent call can only be finalized as cancelled.
     cancelRequested: e.dispatchedAt === null ? true : e.cancelRequested,
-    outcome,
+    outcome: settledOutcome,
     provider: e.evidence?.provider ?? { ...NO_PROVIDER },
     requested: {
       model: profile.servedModel,
