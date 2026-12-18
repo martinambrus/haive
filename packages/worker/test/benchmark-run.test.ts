@@ -11,6 +11,7 @@ import { visitCredentials } from '@haive/shared/credential-scan';
 import type { InvocationEvidence } from '../src/queues/cli-exec/invocation-evidence.js';
 import { ARTIFACT_LIMITS, ArtifactRefusal, ArtifactStore } from '../src/benchmark/artifacts.js';
 import { replayRun } from '../src/benchmark/replay.js';
+import { buildVerifierEvidence } from '../src/benchmark/verifier-evidence.js';
 import { RunJournal } from '../src/benchmark/run-journal.js';
 import { openRunBundle, RUN_MEMBER } from '../src/benchmark/run-bundle.js';
 import type { SettledOutcome } from '../src/benchmark/settlement.js';
@@ -23,6 +24,7 @@ import {
   runSlots,
   type ObservationEvidence,
   type ObservationPort,
+  type ObservationProof,
   type ObservationRequest,
   type RunDeps,
   type RunHookPoint,
@@ -119,6 +121,7 @@ class Clock {
 interface PortOpts {
   preflight?: { ok: true } | { ok: false; code: string };
   execute?: (req: ObservationRequest) => Promise<ObservationEvidence> | ObservationEvidence;
+  prove?: ObservationPort['prove'];
 }
 class FakePort implements ObservationPort {
   executeCalls = 0;
@@ -126,12 +129,17 @@ class FakePort implements ObservationPort {
   inflight = 0;
   maxInflight = 0;
   claimLostFor = new Set<string>();
-  constructor(public opts: PortOpts = {}) {}
+  executeOpts: unknown[] = [];
+  prove?: ObservationPort['prove'];
+  constructor(public opts: PortOpts = {}) {
+    if (opts.prove) this.prove = opts.prove;
+  }
   async preflight() {
     this.preflightCalls += 1;
     return this.opts.preflight ?? { ok: true as const };
   }
-  async execute(req: ObservationRequest) {
+  async execute(req: ObservationRequest, opts?: unknown) {
+    this.executeOpts.push(opts);
     if (req.run && this.claimLostFor.has(req.run.id)) throw new Error('executed after lost claim');
     this.executeCalls += 1;
     this.inflight += 1;
@@ -1163,6 +1171,281 @@ describe('fix round 2', () => {
       expect(counts).toEqual({ cancelled: 1, finalized: 0, unknown: 0 });
       expect(only(w)[0]!.result!.outcome).toBe('cancelled');
       expect(only(w)[0]!.result!.admissionUsage).toEqual({ tokens: 0, usd: 0 });
+    });
+  });
+});
+
+describe('T867 prove seam', () => {
+  const makeProof = (over: { rejects?: boolean } = {}) => {
+    const proof = {
+      released: 0,
+      release: async () => {
+        proof.released += 1;
+        if (over.rejects) throw new Error('release failed');
+      },
+    };
+    return proof satisfies ObservationProof & { released: number };
+  };
+  const passing = (proof: ObservationProof) => async () => ({ ok: true as const, proof });
+
+  describe('C3 a refused proof leaves the run reserved', () => {
+    it('refuses, stays unstamped, resumes on a passing port and stops runSlots', async () => {
+      const w = world(
+        new FakePort({
+          prove: async () => ({ ok: false as const, code: 'network_not_isolated' as const }),
+        }),
+      );
+      let stamps = 0;
+      const realStamp = w.store.markRunDispatched.bind(w.store);
+      w.store.markRunDispatched = async (id: string) => {
+        stamps += 1;
+        return realStamp(id);
+      };
+      const r = await runSlot(await deps(w), input(w));
+      const run = only(w)[0]!;
+      expect(r).toEqual({
+        status: 'refused',
+        code: 'proof_refused',
+        detail: 'network_not_isolated',
+        runId: run.id,
+      });
+      expect(run.dispatchedAt).toBeNull();
+      expect(run.outcome).toBeNull();
+      expect(w.port.executeCalls).toBe(0);
+      expect(stamps).toBe(0);
+
+      const proof = makeProof();
+      w.port.prove = passing(proof);
+      const again = await runSlot(await deps(w), input(w));
+      expect(finalizedResult(again)).toBeTruthy();
+      expect(only(w)).toHaveLength(1);
+      expect(only(w)[0]!.id).toBe(run.id);
+      expect(w.store.reserveCalls).toBe(1);
+      expect(proof.released).toBe(1);
+    });
+
+    it('runSlots stops after the refusal', async () => {
+      const w = world(
+        new FakePort({
+          prove: async () => ({ ok: false as const, code: 'host_reachable' as const }),
+        }),
+      );
+      const out = await runSlots(await deps(w), {
+        experimentId: w.store.experimentId,
+        slotIds: ['slot-1', 'slot-2'],
+        approvedPlanHash: PLAN,
+        accountRef: 'account-1',
+        concurrency: 1,
+      });
+      expect(out.results.map((x) => x.result.status)).toEqual(['refused']);
+      expect(out.notStarted).toEqual(['slot-2']);
+    });
+
+    it('cancelExperiment settles the reserved run cancelled {0,0}', async () => {
+      const w = world(
+        new FakePort({
+          prove: async () => ({ ok: false as const, code: 'lease_unavailable' as const }),
+        }),
+      );
+      await runSlot(await deps(w), input(w));
+      const counts = await cancelExperiment(await deps(w), { experimentId: w.store.experimentId });
+      expect(counts).toEqual({ cancelled: 1, finalized: 0, unknown: 0 });
+      expect(only(w)[0]!.result!.outcome).toBe('cancelled');
+      expect(only(w)[0]!.result!.admissionUsage).toEqual({ tokens: 0, usd: 0 });
+    });
+  });
+
+  describe('C4 the proof is released on every exit', () => {
+    it('lost claim', async () => {
+      const proof = makeProof();
+      const w = world(new FakePort({ prove: passing(proof) }));
+      const d = await deps(w);
+      d.hooks = {
+        at: (p) => void (p === 'after_reserve' && w.store.markRunDispatched(only(w)[0]!.id)),
+      };
+      const r = await runSlot(d, input(w));
+      expect(r.status).toBe('lost_claim');
+      expect(proof.released).toBe(1);
+      expect(w.port.executeCalls).toBe(0);
+    });
+
+    it('abort', async () => {
+      const proof = makeProof();
+      const ac = new AbortController();
+      const w = world(
+        new FakePort({
+          prove: async () => {
+            ac.abort();
+            return { ok: true as const, proof };
+          },
+        }),
+      );
+      const r = await runSlot(await deps(w), input(w, 'slot-1', { signal: ac.signal }));
+      expect(finalizedResult(r).outcome).toBe('cancelled');
+      expect(proof.released).toBe(1);
+      expect(w.port.executeCalls).toBe(0);
+    });
+
+    it('closed experiment', async () => {
+      const proof = makeProof();
+      const w = world(new FakePort({ prove: passing(proof) }));
+      const d = await deps(w, {
+        hooks: {
+          at: (p) => {
+            if (p === 'after_reserve')
+              void w.store.finishExperiment(w.store.experimentId, 'completed');
+          },
+        },
+      });
+      const r = await runSlot(d, input(w));
+      expect(r).toMatchObject({ status: 'refused', code: 'experiment_not_open' });
+      expect(proof.released).toBe(1);
+      expect(w.port.executeCalls).toBe(0);
+    });
+
+    it('normal path hands execute the same proof and releases once after it', async () => {
+      const proof = makeProof();
+      const order: string[] = [];
+      const real = proof.release;
+      proof.release = async () => {
+        order.push('release');
+        return real();
+      };
+      const w = world(
+        new FakePort({
+          prove: passing(proof),
+          execute: () => {
+            order.push('execute');
+            return okEvidence();
+          },
+        }),
+      );
+      finalizedResult(await runSlot(await deps(w), input(w)));
+      expect((w.port.executeOpts[0] as { proof?: unknown }).proof).toBe(proof);
+      expect(order).toEqual(['execute', 'release']);
+      expect(proof.released).toBe(1);
+    });
+
+    it('a throwing execute still releases', async () => {
+      const proof = makeProof();
+      const w = world(
+        new FakePort({
+          prove: passing(proof),
+          execute: () => {
+            throw new Error('boom');
+          },
+        }),
+      );
+      const r = await runSlot(await deps(w), input(w));
+      expect(r.status).toBe('finalized');
+      expect(proof.released).toBe(1);
+    });
+
+    it('a release that rejects does not change the result', async () => {
+      const proof = makeProof({ rejects: true });
+      const w = world(new FakePort({ prove: passing(proof) }));
+      const r = await runSlot(await deps(w), input(w));
+      expect(finalizedResult(r).outcome).not.toBe('cancelled');
+      expect(proof.released).toBe(1);
+    });
+  });
+
+  describe('C0 a port without prove', () => {
+    it('sees exactly the signal opts', async () => {
+      const w = world();
+      const ac = new AbortController();
+      finalizedResult(await runSlot(await deps(w), input(w, 'slot-1', { signal: ac.signal })));
+      const opts = w.port.executeOpts[0] as Record<string, unknown>;
+      expect('proof' in opts).toBe(false);
+      expect(opts).toEqual({ signal: ac.signal });
+    });
+  });
+
+  describe('C6 verifier and isolation members', () => {
+    const members = {
+      verifier: Buffer.from('{"verdict":"ok"}'),
+      verifierEvidence: Buffer.from('{"ev":1}'),
+      isolation: Buffer.from('{"network":"isolated"}'),
+    };
+    it('publishes the three members with exact bytes', async () => {
+      const w = world(new FakePort({ execute: () => okEvidence(members) }));
+      const d = await deps(w);
+      const r = await runSlot(d, input(w));
+      const view = openRunBundle(await d.artifacts.getBundle(finalizedResult(r).artifactRef!));
+      expect(await view.verifier()).toEqual(members.verifier);
+      expect(await view.verifierEvidence()).toEqual(members.verifierEvidence);
+      const bundle = await d.artifacts.getBundle(finalizedResult(r).artifactRef!);
+      const wanted = new Set<string>([
+        RUN_MEMBER.verifier,
+        RUN_MEMBER.verifierEvidence,
+        RUN_MEMBER.isolation,
+      ]);
+      const named = bundle.manifest.members.filter((m) => wanted.has(m.name));
+      expect(named).toHaveLength(3);
+      for (const m of named) expect(m.mediaType).toBe('application/json');
+      expect(view.isComplete(RUN_MEMBER.verifier)).toBe(true);
+    });
+
+    const replayWith = async (w: World, d: RunDeps) => {
+      const row = w.store.packRow!;
+      const manifest = { inputs: { fixtures: [{ unitId: 'unit-1', applyMode: 'none' }] } };
+      const store = {
+        getRun: (id: string) => w.store.getRun(id),
+        getPack: async () => ({ ...row, manifest }) as never,
+        getGrade: async () => null,
+        listGrades: async () => [],
+        appendGrade: async () => {
+          throw new Error('graded');
+        },
+      };
+      return replayRun(
+        {
+          store: store as never,
+          artifacts: d.artifacts,
+          loadPack: async () => ({ manifest }) as never,
+          restoreBase: async () => {
+            throw new Error('unreachable');
+          },
+          parseAnswer: () => ({}),
+          scratchParent: w.root,
+          builds: { apply: null, parser: 'p', grader: 'g' },
+        },
+        { runId: only(w)[0]!.id, graderVersion: 'g1' },
+      );
+    };
+
+    it('replay refuses evidence that does not describe the verifier bytes', async () => {
+      const verifier = Buffer.from('{"verdict":"ok"}');
+      const w = world(
+        new FakePort({
+          execute: () =>
+            okEvidence({
+              verifier,
+              verifierEvidence: buildVerifierEvidence({
+                verdict: 'ok',
+                record: Buffer.from('{"verdict":"other"}'),
+              }),
+            }),
+        }),
+      );
+      const d = await deps(w);
+      finalizedResult(await runSlot(d, input(w)));
+      await expect(replayWith(w, d)).rejects.toMatchObject({ code: 'artifact_corrupt' });
+    });
+
+    it('incomplete marks only the named member and replay refuses artifact_incomplete', async () => {
+      const w = world(
+        new FakePort({
+          execute: () => okEvidence({ ...members, incomplete: [RUN_MEMBER.verifier] }),
+        }),
+      );
+      const d = await deps(w);
+      const r = await runSlot(d, input(w));
+      const view = openRunBundle(await d.artifacts.getBundle(finalizedResult(r).artifactRef!));
+      expect(view.isComplete(RUN_MEMBER.verifier)).toBe(false);
+      expect(view.isComplete(RUN_MEMBER.verifierEvidence)).toBe(true);
+      expect(view.isComplete(RUN_MEMBER.isolation)).toBe(true);
+      await expect(replayWith(w, d)).rejects.toMatchObject({ code: 'artifact_incomplete' });
     });
   });
 });
