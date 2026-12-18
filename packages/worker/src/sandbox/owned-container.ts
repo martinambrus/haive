@@ -292,11 +292,31 @@ export async function runOwnedContainer(
     };
     opts.signal?.addEventListener('abort', abortCleanup, { once: true });
     if (opts.beforeStart) {
+      // Raced against the deadline and the abort like the create fence: a hook that never settles
+      // must not hold the invocation past its deadline, and either stop reaches the cleanup below.
+      const hook = (async () => opts.beforeStart!({ id: id!, name }))().then(
+        () => 'ok' as const,
+        () => 'failed' as const,
+      );
+      let stopHook: (() => void) | undefined;
+      let hookTimer: ReturnType<typeof setTimeout> | undefined;
+      const hookStopped = new Promise<typeof FENCE_STOPPED>((resolve) => {
+        stopHook = () => resolve(FENCE_STOPPED);
+        opts.signal?.addEventListener('abort', stopHook, { once: true });
+        hookTimer = setTimeout(stopHook, Math.max(0, deadline.atMs - deadline.now()));
+        if (opts.signal?.aborted) stopHook();
+      });
+      let outcome: 'ok' | 'failed' | typeof FENCE_STOPPED;
       try {
-        await opts.beforeStart({ id, name });
-      } catch {
-        return (result = { ...setupFailed(created, 'pre-start check'), exitCode: null });
+        outcome = await Promise.race([hook, hookStopped]);
+      } finally {
+        clearTimeout(hookTimer);
+        if (stopHook) opts.signal?.removeEventListener('abort', stopHook);
       }
+      if (outcome === FENCE_STOPPED)
+        return (result = { ...empty(), timedOut: !opts.signal?.aborted });
+      if (outcome === 'failed')
+        return (result = { ...setupFailed(created, 'pre-start check'), exitCode: null });
       if (stopped()) return (result = empty());
     }
     result = await collect(

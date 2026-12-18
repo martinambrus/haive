@@ -124,6 +124,30 @@ describe('beforeStart on an owned container', () => {
     expect(out.cleanup).toMatchObject({ status: 'verified-absent', id: ID });
   });
 
+  it('a hook that never settles is bounded by the deadline: nothing starts and the container goes', async () => {
+    const out = await run({ timeoutMs: 40, beforeStart: () => new Promise<void>(() => {}) });
+    expect(verbs()).not.toContain('start');
+    expect(out.exitCode).toBeNull();
+    expect(out.timedOut).toBe(true);
+    expect(verbs()).toContain('rm');
+    expect(out.cleanup).toMatchObject({ status: 'verified-absent', id: ID });
+  }, 3000);
+
+  it('an abort unblocks a hook that never settles: nothing starts and the container goes', async () => {
+    const controller = new AbortController();
+    const pending = run({
+      signal: controller.signal,
+      beforeStart: () => new Promise<void>(() => {}),
+    });
+    await settle();
+    controller.abort();
+    const out = await pending;
+    expect(verbs()).not.toContain('start');
+    expect(out.exitCode).toBeNull();
+    expect(out.timedOut).toBe(false);
+    expect(out.cleanup).toMatchObject({ status: 'verified-absent', id: ID });
+  }, 3000);
+
   it('without a hook the call order is unchanged', async () => {
     await run({ connectNetworks: ['owned-net'] });
     expect(verbs().filter((v) => ['create', 'network', 'start'].includes(v!))).toEqual([
