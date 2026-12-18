@@ -1390,7 +1390,7 @@ status: open · kind: fix bundle · found: T817 driver 2026-12-18 (PR #1501) · 
 - `step-runner.ts:4870`: "apply batch completed; reopened step form" is logged for every apply reopen, the gate 3 tree reopen included. PRE-EXISTING, cosmetic.
 - Note (text only): `.haive-data/**` IS staged by gate 3's `git add -A` (`repo/git-stage.ts:12-22`, pinned by `test/git-stage-projection-temp.test.ts`); the T817 brief said otherwise.
 
-### T862 · FNF[term-scan-preflip] · translator term-scan leftovers after the pre-flip slice (T767, module PR #43) (+2)
+### T862 · FNF[term-scan-preflip] · translator term-scan leftovers after the pre-flip slice (T767, module PR #43) (+8)
 
 status: open · kind: fix bundle · repo: haive-module-translator · found: T767 pre-flip driver 2026-12-18 · priority: P4 (all behind `TERM_CATALOG_ACTIVATION = false`)
 
@@ -1403,6 +1403,12 @@ status: open · kind: fix bundle · repo: haive-module-translator · found: T767
 - `test/support/parent-6548634/accounting.ts:29`: the frozen parent copy lacks the 0021 table. PRE-EXISTING snapshot; refresh it with the next compat base.
 - `test/term-storage-counter-db.test.mjs` (counter slice, module PR #44): no control for concurrent writers on one task, a TRUNCATE of one term table, or a trigger-bypassing load (`session_replication_role=replica`, `pg_restore --disable-triggers`); term writers serialize under the owner lock (`src/db/retention.ts:188-286`), and re-running the 0022 backfill rebuilds the counter. Connected, low.
 - Host `packages/web/src/app/(app)/tasks/[id]/page.tsx` ~:4341-4360 renders a `submitAction: retry` form as title, description and one button only, so the module's note fields on retry-mode forms (`src/protocol/storage-form.ts`, `storageResumeForm` ~:33, `termResumeForm` in `src/protocol/term-activation.ts` ~:53) are never shown. PRE-EXISTING. Fix: move the remedy into `description` (as #44 did for the document cap), or a host change to render notes on retry forms.
+- (T767 approval slice driver, 2026-12-18) After a catalog overflow refusal at final confirm the pages are final and the only remedy is a re-upload (a new scan); a shrink path (drop terms and re-confirm) needs an owner decision. By design for now.
+- (same) `test/term-activation-db.test.mjs` ~:228: the legacy byte-equality control is skipped unless `TRANSLATOR_COMPAT_BASE` is set, so the default run never exercises it. PRE-EXISTING. Fix: build the compat base in the runner or make the CI job set it.
+- (same) `test/path.test.mjs` ~:13-19 imports `../dist/...`, so a run without a prior build fails on any new migration ("history mismatch"). PRE-EXISTING. Fix: import src, or build in the test runner first.
+- (same) `test/term-catalog-db.test.mjs` ~:19: 1,000-unit tests hit the 240 s timeout under load once (A1a run), not on rerun. PRE-EXISTING. Fix: injected smaller unit count (testing.md, injectable limits).
+- (same) `src/db/term-activation.ts` ~:150-153: `termScanView` finds a scan only under `TERM_CATALOG_LIMIT`. PRE-EXISTING, latent.
+- (same, tester, low) `src/db/term-approval-final.ts` ~:30 has no `SetupValidationError` wrapper (no known trigger); `src/db/term-approval.ts` ~:77 refuses a manual term equal to a skipped candidate (by design).
 
 ### T863 · FNF[bench-s3-f-followups] · protected verification and native plan leftovers (T836 S3 PR F) (+2)
 
