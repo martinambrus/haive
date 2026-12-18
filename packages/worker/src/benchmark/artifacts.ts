@@ -106,10 +106,19 @@ const errnoOf = (err: unknown) => (err as NodeJS.ErrnoException | undefined)?.co
 const blobDir = (hex: string) => `blobs/sha256/${hex.slice(0, 2)}`;
 const blobRel = (hex: string) => `${blobDir(hex)}/${hex}`;
 
-export class ArtifactStore {
-  private constructor(readonly root: string) {}
+type SyncDirectory = (anchor: string, rel: string) => Promise<void>;
+export interface ArtifactStoreOptions {
+  /** Flushes a directory to disk; injected by tests, `syncDirectoryNoFollow` in production. */
+  syncDirectory?: SyncDirectory;
+}
 
-  static async open(root: string): Promise<ArtifactStore> {
+export class ArtifactStore {
+  private constructor(
+    readonly root: string,
+    private readonly syncDirectory: SyncDirectory,
+  ) {}
+
+  static async open(root: string, opts: ArtifactStoreOptions = {}): Promise<ArtifactStore> {
     if (typeof root !== 'string' || !path.isAbsolute(root))
       throw new ArtifactRefusal('unsafe_root');
     const absolute = path.resolve(root);
@@ -124,9 +133,22 @@ export class ArtifactStore {
     } finally {
       await held?.close();
     }
+    const store = new ArtifactStore(absolute, opts.syncDirectory ?? syncDirectoryNoFollow);
     for (const dir of ['blobs/sha256', 'staging', 'journal', 'packs'])
-      await ensureDirNoFollow(absolute, dir, { mode: 0o700 });
-    return new ArtifactStore(absolute);
+      await store.ensureDurableDir(dir);
+    return store;
+  }
+
+  /** Creates the directory and every missing ancestor, flushing the parent of each one it created:
+   *  a directory entry that is only in the page cache is lost with its blobs on a power cut. */
+  private async ensureDurableDir(rel: string): Promise<void> {
+    const parts = rel.split('/');
+    for (let i = 1; i <= parts.length; i++) {
+      const dir = parts.slice(0, i).join('/');
+      if (await lstatNoFollow(this.root, dir, { strict: true })) continue;
+      await ensureDirNoFollow(this.root, dir, { mode: 0o700 });
+      await this.syncDirectory(this.root, parts.slice(0, i - 1).join('/'));
+    }
   }
 
   /** Nothing is held open between calls; kept so callers have one lifecycle to honour. */
@@ -223,7 +245,7 @@ export class ArtifactStore {
       await removeNoFollow(this.root, `staging/${entry.name}`, { recursive: true });
       removed++;
     }
-    await syncDirectoryNoFollow(this.root, 'staging');
+    await this.syncDirectory(this.root, 'staging');
     return removed;
   }
 
@@ -301,7 +323,7 @@ export class ArtifactStore {
       } finally {
         await fh.close();
       }
-      await ensureDirNoFollow(this.root, blobDir(hex), { mode: 0o700 });
+      await this.ensureDurableDir(blobDir(hex));
       try {
         await renameNoFollow(this.root, staging, blobRel(hex), { noReplace: true });
         renamed = true;
@@ -310,8 +332,8 @@ export class ArtifactStore {
         // A concurrent or stale publisher won the name: accept it only with identical bytes.
         if (!(await this.existingMatches(hex, bytes))) throw err;
       }
-      await syncDirectoryNoFollow(this.root, blobDir(hex));
-      await syncDirectoryNoFollow(this.root, 'staging');
+      await this.syncDirectory(this.root, blobDir(hex));
+      await this.syncDirectory(this.root, 'staging');
     } finally {
       if (!renamed) await removeNoFollow(this.root, staging).catch(() => false);
     }

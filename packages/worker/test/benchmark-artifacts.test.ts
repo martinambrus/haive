@@ -222,6 +222,57 @@ describe('blobs', () => {
   });
 });
 
+describe('directory durability', () => {
+  type Sync = (anchor: string, rel: string) => Promise<void>;
+  const spy = () => {
+    const calls: string[] = [];
+    const syncDirectory: Sync = async (_anchor, rel) => {
+      calls.push(rel);
+    };
+    return { calls, syncDirectory };
+  };
+  it('flushes the parent of every directory the store layout creates', async () => {
+    const { calls, syncDirectory } = spy();
+    const root = tempDir();
+    stores.push(await ArtifactStore.open(root, { syncDirectory }));
+    // blobs under the root, blobs/sha256 under blobs, and staging, journal, packs under the root.
+    expect(calls).toContain('blobs');
+    expect(calls.filter((rel) => rel === '')).toHaveLength(4);
+  });
+  it('flushes the parent of a new blob prefix directory before reporting success', async () => {
+    const { calls, syncDirectory } = spy();
+    const store = await ArtifactStore.open(tempDir(), { syncDirectory });
+    stores.push(store);
+    calls.length = 0;
+    const bytes = Buffer.from('durable');
+    const prefix = `blobs/sha256/${sha256(bytes).slice(0, 2)}`;
+    await store.putBlob(bytes);
+    expect(calls.indexOf('blobs/sha256')).toBeGreaterThanOrEqual(0);
+    expect(calls.indexOf('blobs/sha256')).toBeLessThan(calls.indexOf(prefix));
+  });
+  it('negative: reopening an initialised root and republishing a blob flush no parents', async () => {
+    const root = tempDir();
+    const first = await ArtifactStore.open(root);
+    stores.push(first);
+    await first.putBlob(Buffer.from('again'));
+    const { calls, syncDirectory } = spy();
+    const second = await ArtifactStore.open(root, { syncDirectory });
+    stores.push(second);
+    await second.putBlob(Buffer.from('again'));
+    expect(calls).toEqual([]);
+  });
+  it('a failed parent flush refuses the publish instead of reporting success', async () => {
+    let failing = false;
+    const syncDirectory: Sync = async (_anchor, rel) => {
+      if (failing && rel === 'blobs/sha256') throw new Error('flush failed');
+    };
+    const store = await ArtifactStore.open(tempDir(), { syncDirectory });
+    stores.push(store);
+    failing = true;
+    await expect(store.putBlob(Buffer.from('never reported'))).rejects.toThrow('flush failed');
+  });
+});
+
 describe('bundles', () => {
   it('round trips members and is deterministic', async () => {
     const { store } = await openStore();
