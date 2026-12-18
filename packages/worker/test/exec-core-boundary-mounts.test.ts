@@ -70,6 +70,7 @@ vi.mock('../src/queues/cli-exec/resolvers.js', () => ({
   resolveAuthMounts: async () => [],
   resolveMcpExtraFiles: stubs.mcp,
   resolveEffectiveEgressDomains: () => [],
+  resolveTaskEgressOverride: async (_db: unknown, _taskId: unknown, policy: unknown) => policy,
   createStepStatusUpdater: () => undefined,
   tryJsonParse: (raw: string) => {
     try {
