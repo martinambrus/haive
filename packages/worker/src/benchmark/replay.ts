@@ -32,6 +32,7 @@ export type ReplayRefusalCode =
   | 'tree_mismatch'
   | 'key_missing'
   | 'apply_unavailable'
+  | 'restore_unavailable'
   | 'apply_build_mismatch'
   | 'identity_conflict'
   | 'grader_version_mismatch'

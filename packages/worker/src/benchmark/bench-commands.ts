@@ -23,6 +23,7 @@ import { BENCH_COMMANDS } from './bench-names.js';
 import { buildPlan, PlanRefusal } from './bench-plan.js';
 import { CohortRefusal, isExportable } from './cohort.js';
 import { readObject } from './manifest-inputs.js';
+import { restoreBaseFromPack } from './pack-restore.js';
 import { publishPack } from './publish-pack.js';
 import { ReplayRefusal, replayRun, type ReplayDeps } from './replay.js';
 import {
@@ -543,9 +544,7 @@ async function replay(ctx: Ctx): Promise<number> {
     const replayDeps: ReplayDeps = {
       store,
       artifacts,
-      restoreBase: async () => {
-        throw new ReplayRefusal('apply_unavailable');
-      },
+      restoreBase: restoreBaseFromPack,
       parseAnswer: () => {
         throw new ParserUnavailable();
       },
