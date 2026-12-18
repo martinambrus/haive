@@ -19,7 +19,9 @@ const CONFIG_WORKER_ROOT =
   process.env.SANDBOX_SQUID_CONFIG_WORKER_PATH ?? '/var/lib/haive/squid-configs';
 const CONFIG_SANDBOX_ROOT = '/haive/squid-config';
 const SQUID_PORT = 3128;
-const SQUID_READY_TIMEOUT_MS = 15_000;
+export const DEFAULT_SQUID_READY_TIMEOUT_MS = 15_000;
+export const DEFAULT_SQUID_READY_POLL_MS = 250;
+const SQUID_PROBE_TIMEOUT_MS = 5_000;
 const SQUID_UPSTREAM_NETWORK = process.env.SANDBOX_SQUID_UPSTREAM_NETWORK ?? 'bridge';
 
 export interface EgressGatewayOptions {
@@ -43,7 +45,15 @@ type LifecycleStage =
   | 'squid_connected'
   | 'squid_started';
 
-export async function createEgressGateway(opts: EgressGatewayOptions): Promise<EgressGateway> {
+export interface EgressGatewayLimits {
+  readyTimeoutMs?: number;
+  pollMs?: number;
+}
+
+export async function createEgressGateway(
+  opts: EgressGatewayOptions,
+  limits: EgressGatewayLimits = {},
+): Promise<EgressGateway> {
   const id = randomUUID();
   const networkName = containerName(CONTAINER_FAMILY.egress, id);
   const squidName = containerName(CONTAINER_FAMILY.squid, id);
@@ -107,7 +117,11 @@ export async function createEgressGateway(opts: EgressGatewayOptions): Promise<E
     await runDocker(['start', squidName]);
     stage = 'squid_started';
 
-    await waitForSquidReady(squidName, SQUID_READY_TIMEOUT_MS);
+    await waitForSquidReady(
+      squidName,
+      limits.readyTimeoutMs ?? DEFAULT_SQUID_READY_TIMEOUT_MS,
+      limits.pollMs ?? DEFAULT_SQUID_READY_POLL_MS,
+    );
 
     log.info(
       { networkName, squidName, domains: opts.domains.length, ips: opts.ips.length },
@@ -127,26 +141,42 @@ export async function createEgressGateway(opts: EgressGatewayOptions): Promise<E
   }
 }
 
-async function waitForSquidReady(containerName: string, timeoutMs: number): Promise<void> {
+/**
+ * Ready = the container runs and its squid port accepts a connection. Docker's boolean `Running`
+ * and the probe's exit code are the contract; the log tail is only text for the error.
+ */
+async function waitForSquidReady(
+  containerName: string,
+  timeoutMs: number,
+  pollMs: number,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
-  let lastLog = '';
-  while (Date.now() < deadline) {
-    const result = await runDocker(['logs', containerName], { ignoreFailure: true });
-    lastLog = `${result.stdout}\n${result.stderr}`;
-    if (/Accepting\s+HTTP\s+Socket\s+connections/i.test(lastLog)) return;
-    if (/FATAL/i.test(lastLog)) {
-      throw new Error(`squid startup failed:\n${tail(lastLog, 1000)}`);
+  for (;;) {
+    const inspect = await runDocker(['inspect', '--format', '{{.State.Running}}', containerName], {
+      ignoreFailure: true,
+    });
+    if (inspect.exitCode === 0 && inspect.stdout.trim() === 'false') {
+      throw new Error(
+        `squid container exited before becoming ready:\n${await logTail(containerName)}`,
+      );
     }
-    const inspect = await runDocker(
-      ['inspect', '--format', '{{.State.Running}} {{.State.ExitCode}}', containerName],
-      { ignoreFailure: true },
+    const probe = await runDocker(
+      ['exec', containerName, 'bash', '-c', `exec 3<>/dev/tcp/127.0.0.1/${SQUID_PORT}`],
+      { ignoreFailure: true, timeoutMs: SQUID_PROBE_TIMEOUT_MS },
     );
-    if (inspect.exitCode === 0 && inspect.stdout.trim().startsWith('false ')) {
-      throw new Error(`squid container exited before becoming ready:\n${tail(lastLog, 1000)}`);
+    if (probe.exitCode === 0) return;
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `squid not ready after ${timeoutMs}ms; last logs:\n${await logTail(containerName)}`,
+      );
     }
-    await new Promise((res) => setTimeout(res, 250));
+    await new Promise((res) => setTimeout(res, pollMs));
   }
-  throw new Error(`squid not ready after ${timeoutMs}ms; last logs:\n${tail(lastLog, 1000)}`);
+}
+
+async function logTail(containerName: string): Promise<string> {
+  const result = await runDocker(['logs', containerName], { ignoreFailure: true });
+  return tail(`${result.stdout}\n${result.stderr}`, 1000);
 }
 
 function tail(text: string, length: number): string {
