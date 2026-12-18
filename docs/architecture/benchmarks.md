@@ -1059,15 +1059,25 @@ caller-owned scratch store through the production RAG schema, text-config and id
 helpers, after binding the snapshot to the unit's tree and the recipe to the running collector and
 chunker source hashes, and proves every row round-trips; the vectors are inert placeholders.
 `createRetrievalHandler` serves `/rag/search` with `ragHybridSearch` in lexical-only mode for arbitrary
-queries, a per-observation signing key and a unit-bound `rag` token, a SELECT-only role, a counted 500 on
-any store failure (never a fallback) and no embedding, global knowledge base or second connection.
+queries, a per-observation signing key and a unit-bound `rag` token, one connection per request, no
+embedding and no global knowledge base. Every search runs in a `read only` transaction the service opens
+itself, so a write-capable role still cannot write through it; the role's own privileges (PUBLIC TEMP and
+CONNECT on other databases, large-object creation) stay the provisioning's to revoke. A store failure is a
+counted 500 and never a fallback: the service sets `strictIdentifierStats`, an opt-in `RagSearchConfig`
+flag, so a failed identifier-statistics read rejects the search instead of dropping the identifier ranker
+as the production route does by design (a statistics statement that hits the statement timeout answers
+500, not a different ranking). A NUL in the query is a 400 and a client that hangs up mid-body is not
+counted, so `stats().failed` counts store failures only.
 `test/benchmark-retrieval-db.test.ts` (gated by `BENCHMARK_RETRIEVAL_TEST_URL`, database
 `benchmark_retrieval_test`, a pgvector server) compares 250 seeded queries and every top_k shape with
 `ragHybridSearch` on the same store, with a reference that drops the clamp as the failing control, and
 pins hand-checked golden orders, determinism across two restores and the refusals. Left for PR E: the
 child or container entry, the owned-network alias and token file, a store provisioned like the core
-database (the `bench_rag_*` names would generalise `privateDatabaseNames`) and the MCP surface for a
-non-empty url and token.
+database (the `bench_rag_*` names would generalise `privateDatabaseNames`, and its role must revoke the
+PUBLIC grants above) and the MCP surface for a non-empty url and token. The controller also binds
+`startRetrievalServer` (a bare host and port, no default) to the owned network's address only, and hands
+`restoreLexicalStore` a corpus `decodeLexicalCorpus` has validated: the restore proves every stored value
+round-trips but does not recompute a chunk hash from its content.
 
 Rollback: revert the D2 commits in reverse order. Nothing migrates or changes production behavior: every
 new option is opt-in, the shared transport helpers are a pure move, and no benchmark resource exists

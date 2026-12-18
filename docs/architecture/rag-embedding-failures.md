@@ -210,7 +210,10 @@ statement unchanged. Before that, an article naming `getUserById` ranked 2nd wit
 dropped out without one. Both halves of `rag_search` run their search in a
 transaction for the server-side statement bound, so the identifier-statistics query runs in a
 SAVEPOINT: its failure costs only the identifier ranker, never the whole search (MEASURED: an
-injected failure answered 500 locally until the savepoint). The local half takes the same bounds as
+injected failure answered 500 locally until the savepoint). The one opt-out is `strictIdentifierStats`
+(`RagSearchConfig`, set only by the benchmark retrieval service, see [Benchmarks](benchmarks.md)): the
+failure rejects the search, because a benchmark must never answer with a ranking the healthy store would
+not give. The local half takes the same bounds as
 the global one: 3 s to connect, 3 s per statement, a 6 s deadline that destroys the pool, and a
 failure answers the loud local 500 rather than holding the request (a silent store held it the full
 30 s connect default). Forcing a re-embed (`tooling-upgrades.ts`) resets the hashes in batches of
