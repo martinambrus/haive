@@ -10,8 +10,9 @@ import { BenchmarkStoreError, type RunRow } from '@haive/module-benchmarks/store
 import { visitCredentials } from '@haive/shared/credential-scan';
 import type { InvocationEvidence } from '../src/queues/cli-exec/invocation-evidence.js';
 import { ArtifactRefusal, ArtifactStore } from '../src/benchmark/artifacts.js';
+import { replayRun } from '../src/benchmark/replay.js';
 import { RunJournal } from '../src/benchmark/run-journal.js';
-import { RUN_MEMBER } from '../src/benchmark/run-bundle.js';
+import { openRunBundle, RUN_MEMBER } from '../src/benchmark/run-bundle.js';
 import type { SettledOutcome } from '../src/benchmark/settlement.js';
 import type { CandidateTree } from '../src/benchmark/mutation.js';
 import {
@@ -656,6 +657,49 @@ describe('(e) a secret in the answer', () => {
     expect(entry?.phase).toBe('finalized');
     const blobs = path.join((await ArtifactStore.open(w.root)).root, 'blobs');
     expect(files(blobs)).toEqual([]);
+  });
+});
+
+describe('(e2) a truncated answer', () => {
+  it('publishes the answer member incomplete and replay refuses artifact_incomplete', async () => {
+    const w = world(
+      new FakePort({
+        execute: () => okEvidence({ incomplete: [RUN_MEMBER.answer] }),
+      }),
+    );
+    const d = await deps(w);
+    const r = await runSlot(d, input(w));
+    const ref = finalizedResult(r).artifactRef!;
+    const view = openRunBundle(await d.artifacts.getBundle(ref));
+    expect(view.isComplete(RUN_MEMBER.answer)).toBe(false);
+    expect(view.isComplete(RUN_MEMBER.evidence)).toBe(true);
+    const row = w.store.packRow!;
+    const manifest = { inputs: { fixtures: [{ unitId: 'unit-1', applyMode: 'none' }] } };
+    const store = {
+      getRun: (id: string) => w.store.getRun(id),
+      getPack: async () => ({ ...row, manifest }) as never,
+      getGrade: async () => null,
+      listGrades: async () => [],
+      appendGrade: async () => {
+        throw new Error('graded a truncated answer');
+      },
+    };
+    await expect(
+      replayRun(
+        {
+          store: store as never,
+          artifacts: d.artifacts,
+          loadPack: async () => ({ manifest }) as never,
+          restoreBase: async () => {
+            throw new Error('unreachable');
+          },
+          parseAnswer: () => ({}),
+          scratchParent: w.root,
+          builds: { apply: null, parser: 'p', grader: 'g' },
+        },
+        { runId: only(w)[0]!.id, graderVersion: 'g1' },
+      ),
+    ).rejects.toMatchObject({ code: 'artifact_incomplete' });
   });
 });
 

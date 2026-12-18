@@ -85,6 +85,8 @@ export interface ObservationEvidence {
   };
   postApplyHash: string | null;
   apply: Buffer | null;
+  /** Names of the members above that were cut short; each is published `complete: false`. */
+  incomplete?: readonly string[];
 }
 
 export interface ObservationPort {
@@ -212,8 +214,12 @@ async function cancelUnsent(deps: RunDeps, run: RunRow): Promise<FinalizeOutcome
   return fin;
 }
 
-const member = (name: string, bytes: Buffer, mediaType = 'application/octet-stream') =>
-  ({ name, bytes, mediaType, complete: true }) satisfies BundleMemberInput;
+const member = (
+  name: string,
+  bytes: Buffer,
+  mediaType = 'application/octet-stream',
+  complete = true,
+) => ({ name, bytes, mediaType, complete }) satisfies BundleMemberInput;
 
 function bundleMembers(ev: ObservationEvidence): {
   members: BundleMemberInput[];
@@ -221,14 +227,35 @@ function bundleMembers(ev: ObservationEvidence): {
   preApplyHash: string | null;
 } {
   const members: BundleMemberInput[] = [];
+  const whole = (name: string) => !ev.incomplete?.includes(name);
   if (ev.prompts) {
-    members.push(member(RUN_MEMBER.promptSource, ev.prompts.source, 'text/plain'));
-    members.push(member(RUN_MEMBER.promptFinal, ev.prompts.final, 'text/plain'));
+    members.push(
+      member(
+        RUN_MEMBER.promptSource,
+        ev.prompts.source,
+        'text/plain',
+        whole(RUN_MEMBER.promptSource),
+      ),
+      member(RUN_MEMBER.promptFinal, ev.prompts.final, 'text/plain', whole(RUN_MEMBER.promptFinal)),
+    );
   }
-  if (ev.delivery) members.push(member(RUN_MEMBER.delivery, ev.delivery));
-  if (ev.answer) members.push(member(RUN_MEMBER.answer, ev.answer, 'text/plain'));
-  if (ev.parse) members.push(member(RUN_MEMBER.parse, ev.parse, 'application/json'));
-  if (ev.apply) members.push(member(RUN_MEMBER.apply, ev.apply));
+  if (ev.delivery)
+    members.push(
+      member(
+        RUN_MEMBER.delivery,
+        ev.delivery,
+        'application/octet-stream',
+        whole(RUN_MEMBER.delivery),
+      ),
+    );
+  if (ev.answer)
+    members.push(member(RUN_MEMBER.answer, ev.answer, 'text/plain', whole(RUN_MEMBER.answer)));
+  if (ev.parse)
+    members.push(member(RUN_MEMBER.parse, ev.parse, 'application/json', whole(RUN_MEMBER.parse)));
+  if (ev.apply)
+    members.push(
+      member(RUN_MEMBER.apply, ev.apply, 'application/octet-stream', whole(RUN_MEMBER.apply)),
+    );
   let evidenceBytes: Buffer;
   try {
     evidenceBytes = Buffer.from(canonicalJson(ev.evidenceJson));
