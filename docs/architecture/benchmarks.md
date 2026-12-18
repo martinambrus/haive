@@ -876,11 +876,9 @@ Private stores (`private-database.ts`, `private-redis.ts`). `provisionPrivateDat
 `bench_core_<hex>` and its own login role on a disposable server: no superuser, create, replication
 or bypass flags, no memberships, no CONNECT on any other database (it revokes PUBLIC CONNECT there
 only when told the server is disposable, and refuses otherwise), a generated password and a nonce
-comment on the database. `verifyPrivateDatabase` proves database, role, nonce, server start time
+comment on the role (D2 moved the marker there). `verifyPrivateDatabase` proves database, role, nonce, server start time
 and the absence of sibling CONNECT on the connection the child uses; `migratePrivateDatabase` runs
-the core migrate CLI with a constructed env; `teardownPrivateDatabase` drops by exact name and only
-while the nonce still matches; an unmarked object counts as ours only when the failed provisioning
-attempt itself created it, so a rollback never drops a pre-existing database of the same name. `startPrivateRedis` runs a separate authenticated `noeviction`
+the core migrate CLI with a constructed env; teardown and the journal of the database and role are under S3 D2. `startPrivateRedis` runs a separate authenticated `noeviction`
 container published on 127.0.0.1 only, with every capability dropped and the password piped to the
 server from its environment (never a process argument), journalled before the create, and `verifyPrivateRedis`
 checks that an anonymous client is refused, the password works, the policy and run id are as
@@ -918,17 +916,147 @@ await and its unbounded loop) is production-only and avoided here by dropping th
 recheck) are for the controller: the ready frame carries the running Node version, platform and
 architecture for that comparison.
 
-Open for D2 and the controller: seed rows for the private database, the opaque auth broker, the
-retrieval service, a private egress gateway, journal entries for the database and role (the nonce
-lives only in the provision handle, so a crash leaves objects only the names identify), a way to
-journal the CLI container's name before the create (the supervisor mints it), a production Docker
-port that applies `assertDockerSelection`, a launch that requires `prepareChildEnv`, and a bind-backed local volume for the wrapper
-directory (a host-process child writes it by path, so the Docker volume the CLI container mounts
-must be backed by that directory). Two caveats: `spawnAndCollect` kills a supervised child that
-writes more than the launcher's 1 MiB output cap, so a long-lived child must keep logs off stdout,
-and `--import tsx` resolves from the working directory (the source layout needs `packages/worker`).
+Open after D2, for the controller (PR E): the private egress gateway, a production Docker port that
+applies `assertDockerSelection`, the process and container entry points that start the retrieval
+service and the broker's lease users, and a bind-backed local volume for the wrapper directory (a
+host-process child writes it by path, so the Docker volume the CLI container mounts must be backed
+by that directory). Two caveats: `spawnAndCollect` kills a supervised child that writes more than
+the launcher's 1 MiB output cap, so a long-lived child must keep logs off stdout, and
+`--import tsx` resolves from the working directory (the source layout needs `packages/worker`).
 
 Rollback: revert the D1 commits in reverse order. Nothing migrates or changes production behavior:
 every new option is opt-in, and no benchmark resource exists outside a running observation. After a
 controller crash the journal kept in the scratch directory names every owned resource; remove
 them by exact id, never by prefix or prune.
+
+## S3 D2: owner-named resources, seed, broker and retrieval
+
+D2 finishes what a controller needs before it can run one observation: the owner names and journals
+every container before it exists, the database and role are journalled with an admin-owned marker and
+can be recovered, the child launches only with an env prepared for its policy, the private core
+database is seeded from an allowlist, an opaque broker leases credentials, and a frozen lexical
+snapshot is served from its own store. It still starts no model, no CLI container, no controller and
+no api route; PR E wires it. Everything is opt-in, and a call without the new options behaves as before.
+
+Owned container names (carry 96). `ExecutionSupervision.containerName` lets the owner choose the exact
+container name; `runOwnedContainer` refuses one that does not start with the owner install's dash prefix
+before any docker call. `OwnedSandboxResources.containers` is required and carries `reserve(role)`
+(awaited before the create), `created(name, id)` (called from the supervisor's `created` event) and
+`cleaned(evidence)` (the supervisor's cleanup evidence, awaited). `containerReservations(journal)` in
+`resource-owner.ts` implements them on the observation journal: the entry is persisted before
+`docker create`, so a crash between the create and the event leaves a journalled name that
+`cleanupJournalled` removes by exact name, while a container with the same prefix and no entry survives.
+`ObservationScope.containers` hands it to the work and `ScopeCleanup.containers` returns the evidence.
+`test/benchmark-container-recovery.test.ts` composes the scope, the real `runInSandbox` and the helper
+runner over a fake docker to pin this.
+
+Owned preparation helpers (carry 103). With `resources`, the Claude and Gemini project-settings
+protection, the Gemini settings preparation and the first toolchain recheck run through
+`ownedHelperRunner` (`sandbox/owned-helper-runner.ts`): the mounts are checked against the owned set
+before anything is reserved or created, the container is offline, capped, labelled with the owner labels,
+supervised and named by the owner (role `helper`) and always `--pull never`, and image builds and volume
+operations are refused. Without `resources` every call keeps its old shape. Two edges stay open for
+PR E: the `validate` hook of `executeSandboxInvocation` (`exec-core.ts`) calls
+`recheckInvocationToolchain` with no runner, and that production kernel path has no `resources` option
+yet; and under `resources` a missing core image is not built, because the owned runner refuses the
+build and `recheckSandboxToolchain` (`toolchain-prompt.ts`) swallows the refusal in its `.catch`.
+
+Prepared child env (carry 98). `prepareChildEnv` registers the frozen object it returns in a
+module-private WeakMap with the install id, the live install id and a digest of the endpoint policy.
+`launchObservationChild` takes that object and the same policy and refuses (`env_poison`) a clone, a
+spread, a Proxy, another install or another policy before anything spawns.
+
+Journalled database and role (carry 97). `provisionPrivateDatabase` requires the controller's
+`EndpointPolicy` and checks the endpoint before its first statement; with a journal it records the role
+and the database, both with the marker nonce, before the first CREATE. The marker is the role's comment,
+set by the admin in the same statement as `CREATE ROLE`: a role without CREATEROLE cannot comment on
+itself or change its attributes (it can still set its own settings and password), which a comment on the
+database it owns never guaranteed, and there is no database comment. `verifyPrivateDatabase` reads it with `shobj_description` on `pg_authid`, and every function,
+relation and operator of both its queries is qualified to `pg_catalog`, because the role owns its
+database and can shadow unqualified names and set its own `search_path` (the runner is a pool, so a
+session setting would not cover it). `teardownPrivateDatabase` drops the role only while its comment is
+the marker and the database only while that role owns it (after resetting a template flag the role could
+set), otherwise it leaves both and reports `unknown`. `teardownJournalledDatabases` and
+`journalledDatabaseStep` do the same for the journal, and `recoverObservationScope` reopens an existing
+scratch (it never creates one), loads `journal.json` through `ResourceJournal.restore` (kinds container,
+volume, network, database and role; ids must be full 64-hex docker ids; no duplicates; 4 MiB), refuses
+any entry whose name this observation could not have made and runs the same tail as
+`withObservationScope`. `cleanupJournalled` still handles docker resources only; the database step
+settles the rest.
+
+Seed rows (`seed-state.ts`). `buildSeedRows` turns the unit's authored seeds into rows for six tables in
+foreign-key order (users, repositories, cli_providers, tasks, task_steps, cli_invocations) after
+`assertRagModeMatchesTooling` proves the frozen runtime ragMode agrees with the seeded onboarding tooling
+(carry 31, which preparation already freezes). `SEED_ALLOWLIST` names the Drizzle properties the builder
+may set; every other column stays NULL or at its default, except the dangerous defaults it overrides
+(network policy none, no egress domains, rtk off, broad audit off). The user's email and password hash
+are inert placeholders that are neither a ciphertext nor a usable hash, and the path columns stay NULL:
+the child has no `REPO_STORAGE_ROOT`, so the worker's root would default to the live repo root, and PR E
+decides the mount shape (risk R1). `SEED_EMPTY_TABLES` lists 17 tables that hold a secret, owner state or
+priced data and must stay empty; no plan nodes, step CLI choices or events are seeded because the
+invocation path reads none of them. `seedObservationCore` proves the six tables empty and inserts in one
+transaction. `test/benchmark-seed-db.test.ts` (gated by `BENCHMARK_SEED_TEST_URL`, database
+`benchmark_seed_test`) seeds a freshly migrated database next to a decoy owner database holding 40+
+distinct values, shows that none of them and no owner id appears in the private one, and flags a
+deliberately leaky variant with the same scan.
+
+Credential broker (`credential-broker.ts`, `credential-broker-volume.ts`). A controller-owned registry
+directory (`registry.json`, `secrets/<ref>.json`, `locks/`) maps an opaque `credentialRef` to a CLI, an
+auth mode, a routing hash, the env names or the one credential file the CLI needs and, for a file, a
+source volume with a generation. `acquire` takes the ref, the observation uuid, the CLI, the auth mode
+and the caller's routing hash and compares each for equality (`ref_unknown`, `observation_mismatch`,
+`cli_mismatch`, `auth_mode_mismatch`, `routing_mismatch`). It creates the lock exclusively (a lock left
+by a crash is never cleared by age or pid: `lock_held` until `recover`), creates the observation's own
+home volumes through a journal of the lease's own, and returns a `Lease` with `ownedVolumes`, `mounts`,
+the lease label and a private env: `delivery()` returns a fresh null-prototype copy of which every name
+is private, so docker receives names and never values, and nothing serialises a value. Claude
+subscription is one env token (no credential file exists for it), Gemini one env key, Ollama one value
+under both `ANTHROPIC_*` names (the literal placeholder is refused), Codex `auth.json` and Antigravity
+`antigravity-oauth-token`, each copied by a throwaway root helper (offline, capability-dropped,
+read-only, labelled and journalled before it runs) from the source volume, mounted read-only, into the
+empty home; a 0-byte source file is refused as `secret_blank`, like a blank env secret. The broker never
+reads the owner database, the owner secret stores, a live CLI home or
+Redis. `finish`, or `recover` after a controller death, proves that no container in any state still
+mounts a home or carries the lease label (an unknown listing is not proof), carries only the credential
+file back when its content differs and the registered copy is not strictly newer (busybox `-nt` compares
+whole seconds, so a same-second rewrite with other content still carries; a temp file in the same
+directory and a rename; never the
+home, sessions or history), bumps the registry generation once however often it runs, and removes the
+journalled homes. A home with no credential file is released with nothing to carry; an empty, linked or
+non-regular home file, a non-regular source path and anything unproven (`writer_alive`,
+`carry_unverified`, `cleanup_unverified`) block the entry and keep the home and the lock until
+`recover`. The saved journal is reloaded through `ResourceJournal.restore` and every name must be one
+the broker generates, and the lock's and registry's lease and observation ids are shape-checked, so a
+tampered file cannot name a bind path or a foreign resource (`registry_invalid`, before any docker
+call). The lease keeps
+its own journal because the observation scope removes every journalled volume. Where the controller
+holds the lease and spawns docker is PR E's decision. `test/benchmark-credential-broker.test.ts` pins
+the contract with fakes, including trapped owner-state modules and a leak scan over argv, env, logs,
+serialisations and files; `test/benchmark-credential-broker-docker.test.ts` is the opt-in run against
+real Docker.
+
+Isolated retrieval (`retrieval-restore.ts`, `retrieval-service.ts`, `@haive/shared/rag`
+`search-transport.ts`). The request parse, bearer read, deadline wrapper, size bound and response schema
+of `POST /rag/search` moved into `@haive/shared/rag`; the api route imports them with its order of
+effects unchanged, and a legacy-reference table pins 42 inputs. The design asked for an injectable api
+factory; the worker image carries no api dist (`packages/worker/Dockerfile`), so the service is a
+framework-free `node:http` handler in the worker package that shares only the transport helpers. It is
+not a route of the production worker: it is meant to run inside an observation's own process or
+container. `restoreLexicalStore` restores exactly one frozen `s4b-lexical-v1` snapshot into a
+caller-owned scratch store through the production RAG schema, text-config and identifier-sentinel
+helpers, after binding the snapshot to the unit's tree and the recipe to the running collector and
+chunker source hashes, and proves every row round-trips; the vectors are inert placeholders.
+`createRetrievalHandler` serves `/rag/search` with `ragHybridSearch` in lexical-only mode for arbitrary
+queries, a per-observation signing key and a unit-bound `rag` token, a SELECT-only role, a counted 500 on
+any store failure (never a fallback) and no embedding, global knowledge base or second connection.
+`test/benchmark-retrieval-db.test.ts` (gated by `BENCHMARK_RETRIEVAL_TEST_URL`, database
+`benchmark_retrieval_test`, a pgvector server) compares 250 seeded queries and every top_k shape with
+`ragHybridSearch` on the same store, with a reference that drops the clamp as the failing control, and
+pins hand-checked golden orders, determinism across two restores and the refusals. Left for PR E: the
+child or container entry, the owned-network alias and token file, a store provisioned like the core
+database (the `bench_rag_*` names would generalise `privateDatabaseNames`) and the MCP surface for a
+non-empty url and token.
+
+Rollback: revert the D2 commits in reverse order. Nothing migrates or changes production behavior: every
+new option is opt-in, the shared transport helpers are a pure move, and no benchmark resource exists
+outside a running observation.

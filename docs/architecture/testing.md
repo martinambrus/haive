@@ -133,6 +133,16 @@ on the other databases), migrates both with the core migrate CLI, and starts a r
 The companion Redis is only the endpoint the private one must differ from and refuse; the test never writes to it.
 It exceeds the 5 s budget because two real migrations and a container start cannot be faked without voiding the proof.
 
+`packages/worker/test/benchmark-seed-db.test.ts` (`BENCHMARK_SEED_TEST_URL`, database `benchmark_seed_test`) migrates
+three scratch databases on the disposable server (a decoy owner, the private one, a leaky control), seeds the private one
+and scans every table for the decoy's values; it calls no Docker itself. `packages/worker/test/benchmark-retrieval-db.test.ts`
+(`BENCHMARK_RETRIEVAL_TEST_URL`, database `benchmark_retrieval_test`, a pgvector server, refuses the app ports) restores a
+synthetic lexical snapshot into two scratch databases, serves one over loopback through a SELECT-only role and compares
+250 seeded queries with `ragHybridSearch`; it uses the `unaccent` text config only when the server offers the extension.
+`packages/worker/test/benchmark-credential-broker-docker.test.ts` is opt-in, not a GATED row
+(`BENCHMARK_BROKER_DOCKER_TEST=1` plus `BENCHMARK_BROKER_IMAGE_ID`, an image already present locally): it runs the
+broker's helper scripts with `--pull never` and removes every volume and container it created by exact name.
+
 The CI setup steps are not repeated: run `pnpm install`, build `@haive/shared`, `@haive/database` and
 `@haive/web-kit`, build the modules and, for api and worker rows, run `node scripts/gen-modules.mjs` (see Running
 one package). Docker must be running.
