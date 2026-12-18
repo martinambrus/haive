@@ -402,6 +402,7 @@ export async function resolveTaskDispatch(
   taskId: string,
   req: DispatchRequest,
   cache?: SnapshotDispatchCache,
+  personaBudget = MAX_PERSONA_BODY_BYTES,
 ): Promise<DispatchPlan> {
   const snapshots = await resolveTaskCommittedSnapshots(db, taskId, req, undefined, cache);
   const clamped = snapshots
@@ -412,7 +413,7 @@ export async function resolveTaskDispatch(
         integrations: undefined,
       }
     : req;
-  return resolveTaskDispatchOnTree(db, taskId, clamped, snapshots);
+  return resolveTaskDispatchOnTree(db, taskId, clamped, snapshots, personaBudget);
 }
 
 type SnapshotDispatchRequest = DispatchRequest & {
@@ -423,6 +424,7 @@ async function resolveTaskDispatchOnTree(
   taskId: string,
   req: DispatchRequest,
   snapshotWorkspace: ResolvedCommittedSnapshots | null,
+  personaBudget: number,
 ): Promise<DispatchPlan> {
   // Enforcement reads current facets, shared with the advisory only within this dispatch.
   let taskFacets: ReturnType<typeof resolveTaskFacets> | undefined;
@@ -540,13 +542,21 @@ async function resolveTaskDispatchOnTree(
   // would skip the others the moment a task needs both.
   // Declared judging seats consume the shared budget FIRST; quoted/template markers cannot
   // displace their bodies. Both sets join the request before the isolation scan.
-  const forkPointed = await resolveForkPointPersonas(db, taskId, resolved, provider, adapter);
+  const forkPointed = await resolveForkPointPersonas(
+    db,
+    taskId,
+    resolved,
+    provider,
+    adapter,
+    personaBudget,
+  );
   const templated = await resolveTemplatePersonas(
     db,
     taskId,
     resolved,
     provider,
     forkPointed?.used ?? 0,
+    personaBudget,
   );
   if (templated !== null && 'failure' in templated) {
     return { ...skipPlan(templated.failure), personaFailure: templated.failure };
@@ -563,6 +573,7 @@ async function resolveTaskDispatchOnTree(
     provider,
     adapter,
     (templated?.used ?? 0) + (forkPointed?.used ?? 0),
+    personaBudget,
   );
 
   if (verdict === null && isolation === null && templated === null && forkPointed === null) {
@@ -583,7 +594,8 @@ async function resolveTemplatePersonas(
   taskId: string,
   resolved: SnapshotDispatchRequest,
   provider: CliProviderRecord,
-  priorBytes = 0,
+  priorBytes: number,
+  personaBudget: number,
 ): Promise<
   | { personas: Record<string, { body: string; rel: string }>; used: number }
   | { failure: string }
@@ -619,7 +631,7 @@ async function resolveTemplatePersonas(
   const read = () =>
     readTemplatePersonas({
       workerTree,
-      budget: MAX_PERSONA_BODY_BYTES - priorBytes,
+      budget: personaBudget - priorBytes,
       providerAgentsDir: metadata.agentFileFormat === 'markdown' ? metadata.projectAgentsDir : null,
       ids,
       policy: mask.policy,
@@ -641,6 +653,7 @@ async function resolveForkPointPersonas(
   resolved: SnapshotDispatchRequest,
   provider: CliProviderRecord,
   adapter: BaseCliAdapter,
+  personaBudget: number,
 ): Promise<{ personas: Record<string, { body: string; rel: string }>; used: number } | null> {
   if (resolved.input.kind !== 'prompt' || resolved.snapshotWorkspace) return null;
   const ids = declaredForkPointPersonaIds(resolved.assignedAgentIds);
@@ -668,7 +681,7 @@ async function resolveForkPointPersonas(
     ids,
     policy: mask.policy,
     loadTracked: mask.loadTracked,
-    budget: MAX_PERSONA_BODY_BYTES,
+    budget: personaBudget,
   });
   await recordOversizedPersonas(db, taskId, oversized);
   return { personas, used };
@@ -687,6 +700,7 @@ async function resolveAgentIsolation(
   provider: CliProviderRecord,
   adapter: BaseCliAdapter,
   templateBytes: number,
+  personaBudget: number,
 ): Promise<Pick<DispatchRequest, 'instructionsNameAgentPath' | 'agentBodies'> | null> {
   if (!agentIsolationApplies(resolved)) return null;
 
@@ -746,7 +760,7 @@ async function resolveAgentIsolation(
     ids,
     policy: mask.policy,
     loadTracked: mask.loadTracked,
-    budget: MAX_PERSONA_BODY_BYTES - templateBytes,
+    budget: personaBudget - templateBytes,
   });
   await recordOversizedPersonas(db, taskId, oversized);
   return { instructionsNameAgentPath: false, agentBodies: bodies };

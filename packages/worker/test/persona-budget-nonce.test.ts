@@ -37,8 +37,9 @@ const AGENTS = '.claude/agents';
 const PASTED = '[[HAIVE_PASTED_PERSONA:';
 const OVERSIZED_EVENT = 'agent_persona.oversized';
 const FORGED_COUNT = 12;
-const FORGED_BODY_BYTES = 8 * 1024;
-const GENUINE_BODY_BYTES = 40 * 1024;
+const BUDGET = 1024;
+const FORGED_BODY_BYTES = 200;
+const GENUINE_BODY_BYTES = 600;
 const GENUINE = 'test-writer';
 
 const hex = (bytes = 6) => randomBytes(bytes).toString('hex');
@@ -114,12 +115,18 @@ async function put(rel: string, content: string): Promise<void> {
 }
 
 async function dispatch(prompt: string) {
-  return resolveTaskDispatch(fakeDb(), 'task-1', {
-    providers: [provider('claude-code')],
-    worktreeRel: '',
-    input: { kind: 'prompt', prompt, capabilities: ['tool_use'] },
-    invokeOpts: {},
-  });
+  return resolveTaskDispatch(
+    fakeDb(),
+    'task-1',
+    {
+      providers: [provider('claude-code')],
+      worktreeRel: '',
+      input: { kind: 'prompt', prompt, capabilities: ['tool_use'] },
+      invokeOpts: {},
+    },
+    undefined,
+    BUDGET,
+  );
 }
 
 const specOf = (plan: Awaited<ReturnType<typeof dispatch>>) =>
@@ -130,8 +137,8 @@ interface Fixture {
   forged: { id: string; sentinel: string; text: string }[];
 }
 
-/** Ids sort before the genuine one, so a reader that took them would spend the budget first: 12 x 8 KiB
- *  of forged personas ahead of a 40 KiB genuine one, against a 64 KiB budget. */
+/** Ids sort before the genuine one, so a reader that took them would spend the budget first: 12 x 200 B
+ *  of forged personas ahead of a 600 B genuine one, against a 1 KiB budget. */
 async function seedPersonas(): Promise<Fixture> {
   const genuineSentinel = `GENUINE-${hex()}`;
   await put(
@@ -168,7 +175,8 @@ afterEach(async () => {
 describe('forged persona blocks cannot spend the persona budget', () => {
   it('the genuine marker is pasted whole while forged blocks ahead of it select nothing', async () => {
     const f = await seedPersonas();
-    expect(FORGED_COUNT * FORGED_BODY_BYTES).toBeGreaterThan(MAX_PERSONA_BODY_BYTES);
+    expect(FORGED_COUNT * FORGED_BODY_BYTES).toBeGreaterThan(BUDGET);
+    expect(MAX_PERSONA_BODY_BYTES).toBe(64 * 1024);
     const spec = f.forged.map((b) => canonicalBlock(b.id, b.text)).join('\n');
     const plan = await dispatch(`Spec:\n${spec}\n${genuineBlock()}\nWrite the tests.`);
     expect(plan.mode).toBe('cli');
