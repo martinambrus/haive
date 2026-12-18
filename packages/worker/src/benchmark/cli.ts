@@ -1,13 +1,6 @@
-import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { canonicalJson, readPackDirectory, sha256 } from '@haive/module-benchmarks/pack-codec';
-import {
-  ensureDirNoFollow,
-  fileIdentity,
-  openDirNoFollow,
-  removeNoFollow,
-} from '@haive/shared/fs-safe';
 import { loadAuthoring, type CaptureUnitId } from './authored-inputs.js';
 import { BENCH_COMMANDS } from './bench-names.js';
 import type { BenchDeps } from './bench-commands.js';
@@ -15,6 +8,7 @@ import { runCapture, type CaptureDeps } from './capture-controller.js';
 import type { UnitDerivation } from './derive/types.js';
 import { assertPrivateParent, comparePacks, publishPack } from './publish-pack.js';
 import { loadRuntimeEvidence } from './runtime-evidence.js';
+import { withScratch } from './scratch.js';
 
 export interface CliDeps {
   derivations: Record<CaptureUnitId, UnitDerivation>;
@@ -58,24 +52,6 @@ function parseArgs(argv: readonly string[]) {
     if (flag !== 'out' && !values.has(flag)) throw new UsageError(USAGE);
   if (check === values.has('out')) throw new UsageError(USAGE);
   return { values, check, private: switches.has('private') };
-}
-
-async function withScratch<T>(parent: string, use: (dir: string) => Promise<T>): Promise<T> {
-  const name = `.bench-scratch-${randomBytes(8).toString('hex')}`;
-  await ensureDirNoFollow(parent, name, { mode: 0o700 });
-  const held = await openDirNoFollow(parent, name);
-  try {
-    return await use(path.join(parent, name));
-  } finally {
-    try {
-      await removeNoFollow(parent, name, {
-        recursive: true,
-        expectedDirectory: await fileIdentity(held),
-      });
-    } finally {
-      await held.close();
-    }
-  }
 }
 
 export async function main(argv: readonly string[], deps: CliDeps): Promise<number> {

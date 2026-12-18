@@ -23,6 +23,7 @@ import { BENCH_COMMANDS } from './bench-names.js';
 import { buildPlan, PlanRefusal } from './bench-plan.js';
 import { CohortRefusal, isExportable } from './cohort.js';
 import { readObject } from './manifest-inputs.js';
+import { restoreBaseFromPack } from './pack-restore.js';
 import { publishPack } from './publish-pack.js';
 import { ReplayRefusal, replayRun, type ReplayDeps } from './replay.js';
 import {
@@ -35,6 +36,7 @@ import {
   type RunStore,
 } from './run.js';
 import { JournalRefusal, RunJournal } from './run-journal.js';
+import { withScratch } from './scratch.js';
 
 export { BENCH_COMMANDS };
 
@@ -61,6 +63,8 @@ export interface BenchDeps {
   stdout?: (line: string) => void;
   stderr?: (line: string) => void;
   cwd?: string;
+  /** Parent of the replay's private scratch directory; defaults to the OS temporary directory. */
+  scratchRoot?: string;
 }
 
 export type BenchRefusalCode =
@@ -539,36 +543,36 @@ async function recover(ctx: Ctx): Promise<number> {
 async function replay(ctx: Ctx): Promise<number> {
   const { deps, values, out } = ctx;
   const artifacts = await openArtifacts(values.get('artifact-root')!);
-  return withHandle(deps, async ({ store }) => {
-    const replayDeps: ReplayDeps = {
-      store,
-      artifacts,
-      restoreBase: async () => {
-        throw new ReplayRefusal('apply_unavailable');
-      },
-      parseAnswer: () => {
-        throw new ParserUnavailable();
-      },
-      scratchParent: tmpdir(),
-      builds: { apply: null, parser: 'unwired', grader: GRADER_VERSION },
-      ...(deps.loadReplay ? await deps.loadReplay() : {}),
-      ...deps.replay,
-    };
-    const res = await replayRun(replayDeps, {
-      runId: values.get('run')!,
-      graderVersion: values.get('grader-version')!,
-      ...(values.has('key-hash') ? { keyHash: values.get('key-hash')! } : {}),
-    });
-    out({
-      result: 'replayed',
-      runId: values.get('run')!,
-      gradeIdentity: res.gradeIdentity,
-      gradeState: res.grade.status,
-      score: res.grade.score,
-      artifactRef: res.artifactRef,
-    });
-    return 0;
-  });
+  return withHandle(deps, ({ store }) =>
+    withScratch(deps.scratchRoot ?? tmpdir(), async (scratchParent) => {
+      const replayDeps: ReplayDeps = {
+        store,
+        artifacts,
+        restoreBase: restoreBaseFromPack,
+        parseAnswer: () => {
+          throw new ParserUnavailable();
+        },
+        scratchParent,
+        builds: { apply: null, parser: 'unwired', grader: GRADER_VERSION },
+        ...(deps.loadReplay ? await deps.loadReplay() : {}),
+        ...deps.replay,
+      };
+      const res = await replayRun(replayDeps, {
+        runId: values.get('run')!,
+        graderVersion: values.get('grader-version')!,
+        ...(values.has('key-hash') ? { keyHash: values.get('key-hash')! } : {}),
+      });
+      out({
+        result: 'replayed',
+        runId: values.get('run')!,
+        gradeIdentity: res.gradeIdentity,
+        gradeState: res.grade.status,
+        score: res.grade.score,
+        artifactRef: res.artifactRef,
+      });
+      return 0;
+    }),
+  );
 }
 
 const HANDLERS: Record<Command, (ctx: Ctx) => Promise<number>> = {
