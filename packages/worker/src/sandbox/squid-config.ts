@@ -1,4 +1,4 @@
-import { isIPv4 } from 'node:net';
+import { BlockList, isIPv4, isIPv6 } from 'node:net';
 
 export interface SquidConfigInput {
   domains: string[];
@@ -9,7 +9,8 @@ export interface SquidConfigInput {
 const DEFAULT_PORT = 3128;
 
 // Loopback, private, link-local, ULA and unspecified ranges, denied before the
-// domain allows. An operator IP/CIDR allow still wins because it is ordered first.
+// domain allows. An operator IP/CIDR that overlaps one of them is ordered before the deny, so it
+// wins; any other operator entry is ordered after it.
 export const PRIVATE_DESTINATIONS: readonly string[] = [
   '0.0.0.0/8',
   '10.0.0.0/8',
@@ -47,6 +48,48 @@ function sanitizeIps(input: string[]): string[] {
     seen.add(trimmed);
   }
   return Array.from(seen).sort();
+}
+
+function parseRange(
+  entry: string,
+): { type: 'ipv4' | 'ipv6'; address: string; prefix: number | null } | null {
+  const [address, prefixText, ...rest] = entry.split('/');
+  if (!address || rest.length > 0) return null;
+  const type = isIPv4(address) ? 'ipv4' : isIPv6(address) ? 'ipv6' : null;
+  if (!type) return null;
+  if (prefixText === undefined) return { type, address, prefix: null };
+  const prefix = Number(prefixText);
+  const max = type === 'ipv4' ? 32 : 128;
+  if (!/^\d+$/.test(prefixText) || prefix > max) return null;
+  return { type, address, prefix };
+}
+
+function toBlockList(ranges: readonly string[]): BlockList {
+  const list = new BlockList();
+  for (const range of ranges) {
+    const r = parseRange(range);
+    if (!r) continue;
+    if (r.prefix === null) list.addAddress(r.address, r.type);
+    else list.addSubnet(r.address, r.prefix, r.type);
+  }
+  return list;
+}
+
+const PRIVATE_LIST = toBlockList(PRIVATE_DESTINATIONS);
+
+/** True when an operator IP or CIDR shares an address with a private destination. CIDR blocks
+ *  nest or are disjoint, so one contains the other's network address exactly when they overlap.
+ *  An entry that does not parse is not an overlap: it is ordered after the deny. */
+function overlapsPrivate(entry: string): boolean {
+  const r = parseRange(entry);
+  if (!r) return false;
+  if (PRIVATE_LIST.check(r.address, r.type)) return true;
+  if (r.prefix === null) return false;
+  const own = toBlockList([entry]);
+  return PRIVATE_DESTINATIONS.some((range) => {
+    const p = parseRange(range)!;
+    return p.type === r.type && own.check(p.address, p.type);
+  });
 }
 
 interface DomainClassification {
@@ -87,6 +130,8 @@ export function renderSquidConfig(input: SquidConfigInput): string {
   // reverse-resolve it (and so the private deny cannot silently break it).
   const domains = allDomains.filter((d) => !isIPv4(d));
   const ips = sanitizeIps([...input.ips, ...allDomains.filter((d) => isIPv4(d))]);
+  const privateIps = ips.filter(overlapsPrivate);
+  const publicIps = ips.filter((ip) => !overlapsPrivate(ip));
   const lines: string[] = [];
 
   const dstDomainSet = new Set<string>();
@@ -115,16 +160,20 @@ export function renderSquidConfig(input: SquidConfigInput): string {
   if (dstRegexList.length > 0) {
     lines.push(`acl allowed_domain_regex dstdom_regex -n ${dstRegexList.join(' ')}`);
   }
-  if (ips.length > 0) {
-    lines.push(`acl allowed_ips dst ${ips.join(' ')}`);
+  if (privateIps.length > 0) {
+    lines.push(`acl allowed_ips dst ${privateIps.join(' ')}`);
+  }
+  if (publicIps.length > 0) {
+    lines.push(`acl allowed_public_ips dst ${publicIps.join(' ')}`);
   }
   lines.push(`acl private_dst dst ${PRIVATE_DESTINATIONS.join(' ')}`);
   lines.push('');
 
   lines.push('http_access deny !Safe_ports');
   lines.push('http_access deny CONNECT !SSL_ports');
-  if (ips.length > 0) lines.push('http_access allow allowed_ips');
+  if (privateIps.length > 0) lines.push('http_access allow allowed_ips');
   lines.push('http_access deny private_dst');
+  if (publicIps.length > 0) lines.push('http_access allow allowed_public_ips');
   if (dstDomainList.length > 0) lines.push('http_access allow allowed_domains');
   if (dstRegexList.length > 0) lines.push('http_access allow allowed_domain_regex');
   lines.push('http_access deny all');
