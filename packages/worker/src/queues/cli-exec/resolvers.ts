@@ -174,7 +174,7 @@ export async function loadProviderRuntimeConfig(
  *  the provider policy is returned unchanged, so no other task's behaviour
  *  shifts. The provider's egressDomains (model/auth) are still applied on top, so
  *  the CLI can always reach its own model even under a 'none' override. */
-async function resolveTaskEgressOverride(
+export async function resolveTaskEgressOverride(
   db: Database,
   taskId: string | null | undefined,
   providerPolicy: CliNetworkPolicy | null,

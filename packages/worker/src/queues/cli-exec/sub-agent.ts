@@ -18,6 +18,7 @@ import {
   resolveAuthMounts,
   resolveEffectiveEgressDomains,
   resolveMcpExtraFiles,
+  resolveTaskEgressOverride,
 } from './resolvers.js';
 import { resolveSandboxImageTag } from './images.js';
 import { makeUsageSnapshotPersister } from './running-usage.js';
@@ -112,7 +113,7 @@ export async function executeSubAgentNative(
     sandboxImage,
     repoMount,
     sandboxWorkdir,
-    provider.networkPolicy,
+    await resolveTaskEgressOverride(db, payload.taskId, provider.networkPolicy),
     resolveEffectiveEgressDomains(provider),
     [...mcp.files, ...maskFiles],
     authMounts,
@@ -193,7 +194,7 @@ export async function executeSubAgentSequential(
     sandboxImage,
     repoMount,
     sandboxWorkdir,
-    provider.networkPolicy,
+    await resolveTaskEgressOverride(db, payload.taskId, provider.networkPolicy),
     resolveEffectiveEgressDomains(provider),
     [...mcp.files, ...maskFiles],
     authMounts,
