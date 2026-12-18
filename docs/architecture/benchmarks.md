@@ -189,7 +189,7 @@ Capture reads only that corpus from `inspectionContext.frozenObjects`, refusing 
 copies grading objects from that map. Nothing publishes files automatically.
 
 `prepareBenchmarkUnit(fixtureRef, context)` returns `{ sourcePrompt, dispatchPlan,
-phaseArgs, fingerprint, diagnostics }`. It never calls general task advance, apply or an executor.
+phaseArgs, fingerprint, diagnostics }`. It never calls general task advance, apply or an executor. `sourcePrompt` carries the CANONICAL persona markers (`unsealPersonaMarkers` in `prepareBenchmarkCore`): the sealed form is a per-advance, in-memory spelling that never reaches a fixture, a hash or an observation ([Prompt containment](prompt-containment.md)). The `request` in `phaseArgs` still holds the sealed prompt `resolveDispatch` read, valid in this process only: never persist it.
 It invokes the real triage builder, exported `buildPlanExpansionOffer`, peer `selectAgents`
 (choosing only `peer-reviewer`) or implementation prepare/builder, then shared augmentation
 and the normal pure `resolveDispatch`/adapter path. The context supplies a strict,
@@ -383,7 +383,7 @@ so `rag.enabled` is false. Execution work reads two frozen facts from a preparat
 
 `capture-inventory.ts` now lists `dispatch-decisions.ts`, `dispatch-request.ts`, `mcp-surface.ts`
 and `rag-mode.ts`, plus `committed-snapshot.ts` (`snapshotToolProfile` now shapes a mining request)
-and `transport-policy.ts` (a policy replay regenerates its argv through it): 52 paths. Editing any
+and `transport-policy.ts` (a policy replay regenerates its argv through it), plus `persona-seal.ts` (the persona marker nonce, [Prompt containment](prompt-containment.md)): 53 paths. Editing any
 listed file changes the capture-time source hashes and makes replay of an earlier pack refuse; no
 real pack has been captured. Rollback is a revert: the legacy runtime still parses without
 `ragMode`, but a v2 pack captured after this change carries it and the earlier strict schema
