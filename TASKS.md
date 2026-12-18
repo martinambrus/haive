@@ -1451,6 +1451,20 @@ status: open · kind: design (new mechanism, then 2-3 PRs) · found: benchmark s
 
 No PR owns it. `docs/architecture/benchmarks.md` "S3 PR E" (~:1131-1138) and "Open after D2" (~:924) list what is not composed: the real `ObservationPort` (child run/result frames, a production Docker port applying `assertDockerSelection`, pre-reserved container names), the private egress gateway, the retrieval service entry, the credential broker's lease holder, and a bind-backed volume for the wrapper directory. Until then `bench run` refuses `runtime_not_wired`, an implementation unit refuses `apply_unavailable` (apply restore not composed, ~:1129), and the S5c C3 `JudgePort` stays unwired (~:1275, ~:1379). The production verification DockerPort T866 needs is part of the same composition. Design first (the egress gateway is the new mechanism: per-observation network, allowlist per pinned transport, no access to the dev stack), then build in reviewable PRs; all zero-spend until the owner-approved matrix gate.
 
+### T868 · FNF[sandbox-egress-gateway] · production egress gateway: allowlist bypass by IP literal, leaked networks, mutable image (+6)
+
+status: open · kind: fix bundle · found: T867 egress analysis 2026-12-18 (notes `.claude/tmp/codex-run/SB-PREQ/t867/analysis/egress.md`) · priority: P2 · production: every task run with allowlist egress
+
+Verified by the session on main 1e3455baf.
+
+- `sandbox/squid-config.ts` ~:91-93: `acl allowed_domains dstdomain ...` has no `-n` and there is no deny for private ranges before the allows. Per the squid docs a `dstdomain` ACL reverse-resolves an IP-literal URL, so a sandboxed agent can `CONNECT` to any IP whose PTR record (controlled by whoever owns the IP) falls under an allowed domain, and private addresses are not denied by rule. PRE-EXISTING, medium (agent containment). Fix: `-n` on the domain ACLs and an explicit private-range `dst` deny before the allows; pin with a config test.
+- `sandbox/egress-gateway.ts` ~:49-71, ~:79: the per-run `--internal` network is unlabelled and every cleanup failure is swallowed; 14 empty `haive-egress-*` networks are left on this host (23 networks in all), and nothing reaps them. Leaked /20 pools eventually make network creation fail ("no available, non-overlapping IPv4 address pool"). PRE-EXISTING. Fix: label the network, log cleanup failures, reap labelled empty networks; the 14 existing ones are removed by exact id with the owner's OK.
+- (same) ~:10: `SQUID_IMAGE` defaults to the mutable `ubuntu/squid:latest`. PRE-EXISTING. Fix: pin a digest.
+- (same) ~:18, ~:99: the gateway's upstream is the default `bridge`, which also holds `haive-ddev-registry`. PRE-EXISTING. Fix: an owned upstream network.
+- (same) ~:125-137: `waitForSquidReady` matches log banner text (an ephemeral value). PRE-EXISTING, low. Fix: probe the port.
+- (same) ~:54: the squid image declares two VOLUMEs and cleanup runs `rm -f` without `-v`, so anonymous volumes likely leak. PRE-EXISTING, unmeasured.
+- Related: `sandbox-runner.ts` ~:622-632 `mergeProxyEnv` hardcodes `api` and the two proxy hosts into NO_PROXY. PRE-EXISTING, low.
+
 ### T866 · design · benchmark verification DockerPort: container-started and output-limit signals
 
 status: open · kind: design (new mechanism) · found: T864 driver 2026-12-18 · priority: P3 · build with the production verification DockerPort (none exists in worker src yet)
