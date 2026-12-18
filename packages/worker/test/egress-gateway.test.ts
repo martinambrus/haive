@@ -12,7 +12,7 @@ const h = vi.hoisted(() => {
     debug: vi.fn(),
     child: () => log,
   };
-  type Reply = { code?: number; stdout?: string; stderr?: string };
+  type Reply = { code?: number; stdout?: string; stderr?: string; error?: Error };
   const fake = {
     calls: [] as string[][],
     route: (_args: string[]): Reply | undefined => undefined,
@@ -36,6 +36,10 @@ vi.mock('node:child_process', async (importOriginal) => {
       h.fake.calls.push(args);
       const reply = h.fake.route(args) ?? defaultReply(args);
       Promise.resolve().then(() => {
+        if (reply.error) {
+          child.emit('error', reply.error);
+          return;
+        }
         if (reply.stdout) stdout.emit('data', Buffer.from(reply.stdout));
         if (reply.stderr) stderr.emit('data', Buffer.from(reply.stderr));
         child.emit('close', reply.code ?? 0);
@@ -303,5 +307,68 @@ describe('owned upstream network (T868 item 4)', () => {
     const g = await gw.createEgressGateway({ domains: [], ips: [] });
     await g.cleanup();
     expect(netCalls('rm')).toEqual([['network', 'rm', g.networkName]]);
+  });
+});
+
+describe('labels and cleanup logging (T868 item 2)', () => {
+  const own = installLabel();
+  const labelsOf = (args: string[]): string[] =>
+    args.flatMap((a, i) => (args[i - 1] === '--label' ? [a] : []));
+
+  it('labels the per-run network, the container and the upstream network', async () => {
+    let listed = 0;
+    h.fake.route = (args) =>
+      args[0] === 'network' && args[1] === 'ls' && listed++ === 0 ? { stdout: '' } : undefined;
+    const g = await gw.createEgressGateway({ domains: [], ips: [] });
+    const netCreate = h.fake.calls.find((a) => a[1] === 'create' && a.includes(g.networkName));
+    expect(labelsOf(netCreate ?? [])).toEqual([own, 'haive.egress=net']);
+    expect(labelsOf(callsOf('create')[0] ?? [])).toEqual([own, 'haive.egress=gateway']);
+    const upstream = h.fake.calls.find((a) => a[1] === 'create' && a.includes(UPSTREAM));
+    expect(labelsOf(upstream ?? [])).toEqual([own, 'haive.egress=upstream']);
+    await g.cleanup();
+  });
+
+  it('puts neither task nor invocation labels on the gateway', async () => {
+    const g = await gw.createEgressGateway({ domains: [], ips: [] });
+    expect(callsOf('create')[0]?.join(' ')).not.toMatch(/haive\.(task|invocation)\.id/);
+    await g.cleanup();
+  });
+
+  it('merges caller labels on top, caller keys winning', async () => {
+    const g = await gw.createEgressGateway({
+      domains: [],
+      ips: [],
+      labels: { 'haive.owner': 'row-7', 'haive.egress': 'custom' },
+    });
+    const create = labelsOf(callsOf('create')[0] ?? []);
+    expect(create).toContain('haive.owner=row-7');
+    expect(create).toContain('haive.egress=custom');
+    expect(create).not.toContain('haive.egress=gateway');
+    await g.cleanup();
+  });
+
+  it('warns with exit code, name and stderr when a removal exits non-zero', async () => {
+    const g = await gw.createEgressGateway({ domains: [], ips: [] });
+    h.fake.route = (args) =>
+      args[0] === 'rm' || args[1] === 'rm' ? { code: 1, stderr: 'busy' } : undefined;
+    await expect(g.cleanup()).resolves.toBeUndefined();
+    const warns = h.log.warn.mock.calls.map((c) => c[0]);
+    expect(warns).toContainEqual(
+      expect.objectContaining({ exitCode: 1, name: g.proxyHost, stderr: 'busy' }),
+    );
+    expect(warns).toContainEqual(
+      expect.objectContaining({ exitCode: 1, name: g.networkName, stderr: 'busy' }),
+    );
+  });
+
+  it('keeps logging and never rejects when a removal cannot even spawn', async () => {
+    const g = await gw.createEgressGateway({ domains: [], ips: [] });
+    h.fake.route = (args) =>
+      args[0] === 'rm' || args[1] === 'rm' ? { error: new Error('no docker') } : undefined;
+    await expect(g.cleanup()).resolves.toBeUndefined();
+    expect(h.log.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ err: expect.any(Error) }),
+      expect.any(String),
+    );
   });
 });

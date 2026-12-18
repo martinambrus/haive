@@ -39,6 +39,8 @@ export type EgressRole = 'gateway' | 'net' | 'upstream';
 export interface EgressGatewayOptions {
   domains: string[];
   ips: string[];
+  /** Extra labels for the per-run network and container; these keys win over ours. */
+  labels?: Record<string, string>;
 }
 
 export interface EgressGateway {
@@ -76,19 +78,24 @@ export async function createEgressGateway(
   let stage: LifecycleStage = 'init';
 
   const cleanup = async (): Promise<void> => {
-    if (stage === 'squid_started' || stage === 'squid_connected' || stage === 'squid_created') {
+    const remove = async (args: string[], name: string, what: string): Promise<void> => {
       try {
-        await runDocker(['rm', '-f', '-v', squidName], { ignoreFailure: true });
+        const result = await runDocker(args, { ignoreFailure: true });
+        if (result.exitCode !== 0) {
+          log.warn(
+            { exitCode: result.exitCode, name, stderr: tail(result.stderr, 300) },
+            `failed to remove ${what}`,
+          );
+        }
       } catch (err) {
-        log.warn({ err, squidName }, 'failed to remove squid container');
+        log.warn({ err, name }, `failed to remove ${what}`);
       }
+    };
+    if (stage === 'squid_started' || stage === 'squid_connected' || stage === 'squid_created') {
+      await remove(['rm', '-f', '-v', squidName], squidName, 'squid container');
     }
     if (stage !== 'init' && stage !== 'config_written') {
-      try {
-        await runDocker(['network', 'rm', networkName], { ignoreFailure: true });
-      } catch (err) {
-        log.warn({ err, networkName }, 'failed to remove egress network');
-      }
+      await remove(['network', 'rm', networkName], networkName, 'egress network');
     }
     try {
       await rm(configWorkerDir, { recursive: true, force: true });
@@ -105,7 +112,13 @@ export async function createEgressGateway(
 
     const upstreamNetwork = await ensureUpstreamNetwork();
 
-    await runDocker(['network', 'create', '--internal', networkName]);
+    await runDocker([
+      'network',
+      'create',
+      '--internal',
+      ...labelArgs('net', opts.labels),
+      networkName,
+    ]);
     stage = 'network_created';
 
     await runDocker([
@@ -114,6 +127,7 @@ export async function createEgressGateway(
       squidName,
       '--network',
       networkName,
+      ...labelArgs('gateway', opts.labels),
       '--mount',
       `type=volume,source=${CONFIG_VOLUME},destination=${CONFIG_SANDBOX_ROOT},volume-subpath=${id},readonly`,
       process.env.SANDBOX_SQUID_IMAGE ?? DEFAULT_SQUID_IMAGE,
@@ -155,6 +169,15 @@ export async function createEgressGateway(
   }
 }
 
+function labelArgs(role: EgressRole, extra: Record<string, string> = {}): string[] {
+  const labels = {
+    [INSTALL_LABEL]: installLabel().slice(INSTALL_LABEL.length + 1),
+    [EGRESS_LABEL]: role,
+    ...extra,
+  };
+  return Object.entries(labels).flatMap(([k, v]) => ['--label', `${k}=${v}`]);
+}
+
 /**
  * The shared, owned, non-internal network the gateways reach the internet through. Created lazily,
  * never removed per run and never reaped. SANDBOX_SQUID_UPSTREAM_NETWORK names one verbatim.
@@ -175,10 +198,9 @@ async function ensureUpstreamNetwork(): Promise<string> {
     return ls.stdout.split('\n').some((line) => line.trim() === name);
   };
   if (!(await listed())) {
-    const created = await runDocker(
-      ['network', 'create', '--label', installLabel(), '--label', `${EGRESS_LABEL}=upstream`, name],
-      { ignoreFailure: true },
-    );
+    const created = await runDocker(['network', 'create', ...labelArgs('upstream'), name], {
+      ignoreFailure: true,
+    });
     if (created.exitCode === 0) return name;
     if (!(await listed())) {
       throw new Error(
