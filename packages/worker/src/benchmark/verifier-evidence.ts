@@ -11,18 +11,22 @@ const code = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/);
  * verdict the record is, and whether a candidate fault was graded `failed` on the strength of a
  * passing health canary. `recordSha256` ties it to exactly the verifier member it describes.
  */
-export const verifierEvidenceSchema = z.strictObject({
-  schemaVersion: z.literal(1),
-  recordSha256: hashSchema.nullable(),
-  verdict: z.enum(['ok', 'invalid', 'unavailable']),
-  reason: code.nullable(),
-  canary: z.strictObject({
-    status: z.enum(['absent', 'passed', 'failed', 'unavailable']),
+export const verifierEvidenceSchema = z
+  .strictObject({
+    schemaVersion: z.literal(1),
+    recordSha256: hashSchema.nullable(),
+    verdict: z.enum(['ok', 'invalid', 'unavailable']),
     reason: code.nullable(),
-  }),
-  /** Outcomes recorded `failed` because the candidate's own run faulted after a passing canary. */
-  candidateFaults: z.number().int().min(0).max(4096),
-});
+    canary: z.strictObject({
+      status: z.enum(['absent', 'passed', 'failed', 'unavailable']),
+      reason: code.nullable(),
+    }),
+    /** Outcomes recorded `failed` because the candidate's own run faulted after a passing canary. */
+    candidateFaults: z.number().int().min(0).max(4096),
+  })
+  // An unavailable verdict has no record, any other has one, and only an ok record counts faults.
+  .refine((doc) => (doc.verdict === 'unavailable') === (doc.recordSha256 === null))
+  .refine((doc) => doc.candidateFaults === 0 || doc.verdict === 'ok');
 export type VerifierEvidence = z.infer<typeof verifierEvidenceSchema>;
 
 const MAX_BYTES = 4096;
@@ -35,14 +39,15 @@ export function buildVerifierEvidence(input: {
   /** The verifier member's bytes, null when there is none (an `unavailable` verdict). */
   record: Buffer | null;
 }): Buffer {
-  const doc: VerifierEvidence = {
+  // Parsed here too, so a writer that builds a document replay would refuse fails at the writer.
+  const doc = verifierEvidenceSchema.parse({
     schemaVersion: 1,
     recordSha256: input.record === null ? null : sha256(input.record),
     verdict: input.verdict,
     reason: input.reason ?? null,
     canary: input.canary ?? { status: 'absent', reason: null },
     candidateFaults: input.candidateFaults ?? 0,
-  };
+  });
   return Buffer.from(canonicalJson(doc));
 }
 

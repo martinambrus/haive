@@ -382,8 +382,14 @@ export async function setup(
 export async function addReference(
   fx: Fixture,
   files: Record<string, string | null> = {},
+  plan: VerificationPlan = fx.plan,
 ): Promise<Materialized> {
-  if (shared !== undefined && fx.plan === shared.plan && Object.keys(files).length === 0) {
+  if (
+    shared !== undefined &&
+    fx.plan === shared.plan &&
+    plan === fx.plan &&
+    Object.keys(files).length === 0
+  ) {
     const copy = await cloneMaterialized(shared.reference);
     live.push(copy);
     fx.reference = copy;
@@ -401,7 +407,7 @@ export async function addReference(
     await mkdir(path.dirname(abs), { recursive: true });
     await writeFile(abs, text);
   }
-  const ref = await materialize(fx, undefined, undefined, dir);
+  const ref = await materialize({ ...fx, plan }, undefined, undefined, dir);
   live.push(ref);
   fx.reference = ref;
   fx.fake.refRoot = ref.root;

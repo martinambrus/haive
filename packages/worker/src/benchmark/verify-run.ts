@@ -37,7 +37,7 @@ export type InvocationResult = {
   /** Null when the report is missing or invalid. */
   cases: JunitCase[] | null;
   /** Who caused the invocation to leave no usable result; unset when it left one. */
-  fault?: FaultOrigin | null;
+  fault?: FaultOrigin;
 };
 
 const RESERVED_ROOTS = ['.haive', '.haive-data', 'node_modules', 'vendor'];

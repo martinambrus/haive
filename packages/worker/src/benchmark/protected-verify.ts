@@ -77,7 +77,9 @@ export type ProtectedVerifyEvidence = {
   invocations: VerificationEvidence[];
   cleanup: 'verified' | 'unverified';
   treeHash: { before: string; after: string | null };
-  /** True whenever cleanup is unverified: the caller must then NOT release the scratch. */
+  /** True whenever cleanup is unverified: the caller must then NOT release the scratch. When the
+   * canary's cleanup was the unverified one, the candidate's scratch was never used, but the
+   * reference's is (`canary.retainScratch`): retain both. */
   retainScratch: boolean;
   /** Absent when no reference tree was given. */
   canary?: CanaryEvidence;
@@ -176,11 +178,12 @@ async function readReport(
     return { cases, bytes: read.size };
   } catch (err) {
     if (err instanceof ReportInvalid) return { cases: null, invalid: err.code, fault: 'candidate' };
-    return {
-      cases: null,
-      invalid: 'unreadable',
-      fault: isPathContainmentError(err) ? 'candidate' : 'harness',
-    };
+    // Only what the run itself can plant at the leaf (a link, a FIFO or another special file) is the
+    // candidate's; an unverifiable path, a bad path or an IO error is the verifier's.
+    const planted =
+      (isPathContainmentError(err, 'link') || isPathContainmentError(err, 'not-regular-file')) &&
+      err.at === `${slot}/junit.xml`;
+    return { cases: null, invalid: 'unreadable', fault: planted ? 'candidate' : 'harness' };
   }
 }
 
@@ -343,8 +346,8 @@ async function runPlan(
       !NOT_RUN_EXIT_CODES.has(result.exitCode);
     // Only a launched, unaborted run that ran out of time is the candidate's; a refusal, an abort,
     // docker's exit codes and a port that returned nothing are the verifier's.
-    let fault: FaultOrigin | null = completed
-      ? null
+    let fault: FaultOrigin | undefined = completed
+      ? undefined
       : argv !== null && !row.aborted && result.timedOut
         ? 'candidate'
         : 'harness';
@@ -356,14 +359,14 @@ async function runPlan(
       if (read.invalid !== undefined) row.reportInvalid = read.invalid;
       if (cases === null) fault = read.fault ?? 'harness';
     }
-    if (fault !== null) row.fault = fault;
+    if (fault !== undefined) row.fault = fault;
     results.push({
       id: invocation.id,
       kind: invocation.kind,
       completed,
       exitCode: completed ? result.exitCode : null,
       cases,
-      fault,
+      ...(fault === undefined ? {} : { fault }),
     });
     log.debug({ index: n, kind: invocation.kind, completed }, 'invocation settled');
     if (stop !== null || aborted) break;
@@ -459,28 +462,36 @@ export async function runProtectedVerification(
     actualFiles: input.actualFiles,
     reportedFiles: input.reportedFiles,
   };
-  if (input.reference === undefined) return runPlan(input, { ...candidate, canaryPassed: false });
+  const reference = input.reference;
+  if (reference === undefined) return runPlan(input, { ...candidate, canaryPassed: false });
+  // Nothing has run yet, so the candidate's containers never start.
+  const ended = (reason: string, canary?: CanaryEvidence): ProtectedVerifyResult => ({
+    status: 'unavailable',
+    reason,
+    evidence: {
+      invocations: [],
+      cleanup: canary?.cleanup ?? 'verified',
+      treeHash: { before: input.materialized.treeHash, after: null },
+      retainScratch: canary?.cleanup === 'unverified',
+      ...(canary === undefined ? {} : { canary }),
+    },
+  });
+  // The canary proves the harness for THIS plan: a reference built from another plan, or the very
+  // scratch the candidate runs in, proves nothing about it.
+  if (
+    reference.planSha256 !== input.materialized.planSha256 ||
+    reference.root === input.materialized.root
+  )
+    return ended('reference_mismatch');
   const run = await runPlan(input, {
-    materialized: input.reference,
+    materialized: reference,
     actualFiles: [],
     reportedFiles: [],
     canaryPassed: false,
   });
   const canary = canaryOf(run);
-  if (canary.cleanup === 'unverified' || input.signal?.aborted) {
-    const unverified = canary.cleanup === 'unverified';
-    return {
-      status: 'unavailable',
-      reason: unverified ? 'cleanup_unverified' : 'aborted',
-      evidence: {
-        invocations: [],
-        cleanup: canary.cleanup,
-        treeHash: { before: input.materialized.treeHash, after: null },
-        retainScratch: unverified,
-        canary,
-      },
-    };
-  }
+  if (canary.cleanup === 'unverified') return ended('cleanup_unverified', canary);
+  if (input.signal?.aborted) return ended('aborted', canary);
   const result = await runPlan(input, { ...candidate, canaryPassed: canary.status === 'passed' });
   result.evidence.canary = canary;
   return result;

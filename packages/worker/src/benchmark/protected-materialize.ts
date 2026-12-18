@@ -8,7 +8,7 @@ import {
   removeNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
-import { sha256 } from '@haive/module-benchmarks/pack-codec';
+import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import {
   MutationRefusal,
   snapshotTree,
@@ -65,6 +65,9 @@ export type Materialized = {
   droppedFiles: string[];
   touched: { path: string; kind: 'edited' | 'deleted' | 'added' }[];
   treeHash: string;
+  /** sha256 of the canonical validated plan this was materialized from: a canary reference is
+   * refused unless it was built from the same plan as the candidate. */
+  planSha256: string;
   /** The candidate snapshot limits actually used; undefined when the defaults were. */
   snapshotLimits?: Partial<MutationLimits>;
   release(): Promise<void>;
@@ -86,20 +89,29 @@ const fold = (text: string) => text.normalize('NFC').toLowerCase();
 const isUnder = (folded: string, dir: string) => folded === dir || folded.startsWith(`${dir}/`);
 const parentOf = (rel: string) => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '');
 
-/** `origin` names who owns the tree: a violation or a limit in it is that owner's; a read error is the verifier's. */
+/** Who a refusal belongs to, per kind: a read error is always the verifier's. */
+type Owners = { violation: FaultOrigin; limit: FaultOrigin };
+const CANDIDATE_TREE: Owners = { violation: 'candidate', limit: 'candidate' };
+const VENDOR_TREE: Owners = { violation: 'harness', limit: 'harness' };
+/** The copy the verifier wrote: what is in it is the verifier's doing, but how big it is is the
+ * candidate's, since the verifier adds only the plan's few files and the vendor mount point: a
+ * candidate at its own cap must not be able to push the copy over it and be called unavailable. */
+const WRITTEN_COPY: Owners = { violation: 'harness', limit: 'candidate' };
+
 async function snapshot(
   anchor: string,
   limits: Partial<MutationLimits>,
-  origin: FaultOrigin,
+  owners: Owners,
 ): Promise<CandidateTree> {
   try {
     const tree = await snapshotTree(anchor, { limits });
-    if (tree.violations.length) throw new MaterializeRefusal('unsafe_tree', { origin });
+    if (tree.violations.length)
+      throw new MaterializeRefusal('unsafe_tree', { origin: owners.violation });
     return tree;
   } catch (err) {
     if (err instanceof MaterializeRefusal) throw err;
     if (err instanceof MutationRefusal && err.code === 'limit')
-      throw new MaterializeRefusal('limit', { cause: err, origin });
+      throw new MaterializeRefusal('limit', { cause: err, origin: owners.limit });
     throw new MaterializeRefusal('unsafe_tree', { cause: err });
   }
 }
@@ -136,11 +148,11 @@ export async function materializeVerification(input: {
   const removeFile = input.ports?.remove ?? removeNoFollow;
   const candidateLimits = input.limits?.candidate ?? {};
 
-  const source = await snapshot(input.candidateAnchor, candidateLimits, 'candidate');
+  const source = await snapshot(input.candidateAnchor, candidateLimits, CANDIDATE_TREE);
   const vendor = await snapshot(
     input.vendorAnchor,
     { ...VENDOR_LIMITS, ...input.limits?.vendor },
-    'harness',
+    VENDOR_TREE,
   );
   if (vendor.hash !== plan.vendor.treeSha256) throw new MaterializeRefusal('vendor_mismatch');
   await assertRealDirectory(input.scratchParent);
@@ -260,7 +272,7 @@ export async function materializeVerification(input: {
     await write(candidate, plan.restore);
     await write(grading, plan.hidden);
 
-    const made = await snapshot(candidate, candidateLimits, 'harness');
+    const made = await snapshot(candidate, candidateLimits, WRITTEN_COPY);
     const paths = new Set(made.files.map((file) => file.path));
     if (paths.size !== expected.size) throw new MaterializeRefusal('unsafe_tree');
     for (const file of made.files) {
@@ -290,6 +302,7 @@ export async function materializeVerification(input: {
       droppedFiles: droppedFiles.map((file) => file.path),
       touched,
       treeHash: made.hash,
+      planSha256: sha256(Buffer.from(canonicalJson(plan))),
       release: async () => {
         if (released) return;
         await remove();

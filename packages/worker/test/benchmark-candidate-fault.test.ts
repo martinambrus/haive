@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { chmod, link, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFileNoFollow } from '@haive/shared/fs-safe';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
@@ -9,10 +10,11 @@ import {
   buildVerifierEvidence,
   parseVerifierEvidence,
 } from '../src/benchmark/verifier-evidence.js';
-import type { VerificationPlan } from '../src/benchmark/verify-plan.js';
+import { validateVerificationPlan, type VerificationPlan } from '../src/benchmark/verify-plan.js';
 import {
   ID_A,
   ID_B,
+  HIDDEN,
   ID_H,
   PUBLIC,
   addReference,
@@ -238,15 +240,35 @@ describe('C1 f: harness io', () => {
   });
 });
 
-describe('C1 g: the final re-snapshot limit is the harness', () => {
-  // The candidate tree has 7 entries; the written copy also holds the vendor mount point.
-  it('a limit the candidate passes but its written copy hits is a harness fault', async () => {
+describe('C1 g: a candidate at its own cap cannot push the written copy over it to escape', () => {
+  // The candidate tree has 7 entries; the written copy also holds the vendor mount point, so a
+  // candidate sitting exactly at the cap would otherwise be refused by the verifier's own addition.
+  it('a limit the candidate passes but its written copy hits is the candidate size: invalid tree_limit', async () => {
     const p = await prepare();
     const err = await caught(materialize(p, { candidate: { entries: 7 } }));
     expect(err).toBeInstanceOf(MaterializeRefusal);
     expect((err as MaterializeRefusal).code).toBe('limit');
+    expect(originOf(err)).toBe('candidate');
+    const verdict = verdictOf(err);
+    expect(verdict).toEqual({ status: 'invalid', reason: 'tree_limit' });
+    expect(gradeOf(verdict).status).toBe('invalid_output');
+  });
+  it("twin: an unsafe entry in the written copy is still the verifier's", async () => {
+    const p = await prepare();
+    let planted = false;
+    const ports = {
+      copyFile: async (...args: Parameters<typeof copyFileNoFollow>) => {
+        await copyFileNoFollow(...args);
+        // A link appears in the verifier's own copy behind its back, once, where no later step looks.
+        if (!planted) await symlink('src/App.php', path.join(args[2], 'planted-link'));
+        planted = true;
+      },
+    };
+    const err = await caught(materialize(p, undefined, ports));
+    expect(err).toBeInstanceOf(MaterializeRefusal);
+    expect((err as MaterializeRefusal).code).toBe('unsafe_tree');
     expect(originOf(err)).toBe('harness');
-    expect(verdictOf(err)).toEqual({ status: 'unavailable', reason: 'materialize_limit' });
+    expect(verdictOf(err)).toEqual({ status: 'unavailable', reason: 'materialize_unsafe_tree' });
   });
   it('twin: one more entry of room materializes', async () => {
     const p = await prepare();
@@ -445,6 +467,18 @@ const harnessFaults: HarnessFault[] = [
   { name: 'a port that throws', script: () => [{ throws: true }] },
   { name: 'a port that returns garbage', script: () => [{ garbage: true }] },
   {
+    // Nothing the candidate runs can replace the mounted report directory itself.
+    name: 'a report directory replaced by a file',
+    script: () => [
+      {
+        report: async (dir) => {
+          await rm(dir, { recursive: true, force: true });
+          await writeFile(dir, 'not a directory');
+        },
+      },
+    ],
+  },
+  {
     name: 'a cleanup that cannot be verified',
     script: (fx) => [{ onStart: () => void (fx.fake.failListing = true) }],
     unavailable: 'cleanup_unverified',
@@ -628,6 +662,32 @@ describe('C4 the health canary', () => {
     expect(canaryOf(r)).toMatchObject(b.expected);
   });
 
+  it('a reference built from another plan is refused before anything runs', async () => {
+    const fx = await setup();
+    const other = validateVerificationPlan({
+      ...fx.plan,
+      hidden: { 'hidden/BarTest.php': `${HIDDEN}// not the candidate's plan\n` },
+    });
+    await addReference(fx, {}, other);
+    const r = await goRef(fx);
+    expect(r).toMatchObject({ status: 'unavailable', reason: 'reference_mismatch' });
+    expect(fx.fake.runs).toBe(0);
+    expect(gradeOf(r).status).toBe('unavailable');
+  });
+  it('a reference that is the candidate scratch itself is refused before anything runs', async () => {
+    const fx = await setup();
+    const r = await go(fx, { reference: fx.mat });
+    expect(r).toMatchObject({ status: 'unavailable', reason: 'reference_mismatch' });
+    expect(fx.fake.runs).toBe(0);
+  });
+  it('twin: a reference built from the same plan runs', async () => {
+    const fx = await setup();
+    await addReference(fx);
+    const r = await goRef(fx);
+    expect(r.status).toBe('ok');
+    expect(canaryOf(r)?.status).toBe('passed');
+  });
+
   it('a canary whose cleanup cannot be verified is unavailable and starts no candidate container', async () => {
     const fx = await setup();
     await addReference(fx);
@@ -678,14 +738,29 @@ describe('C8 verifier evidence document', () => {
     expect(parseVerifierEvidence(bytes)).toEqual(doc());
   });
   it('defaults: no canary is absent, no faults is 0, no record is a null hash', () => {
-    const bytes = buildVerifierEvidence({ verdict: 'invalid', reason: 'lint_limit', record: null });
+    const bytes = buildVerifierEvidence({
+      verdict: 'unavailable',
+      reason: 'cleanup_unverified',
+      record: null,
+    });
     expect(parseVerifierEvidence(bytes)).toEqual(
       doc({
         recordSha256: null,
-        verdict: 'invalid',
-        reason: 'lint_limit',
+        verdict: 'unavailable',
+        reason: 'cleanup_unverified',
         canary: { status: 'absent', reason: null },
         candidateFaults: 0,
+      }),
+    );
+  });
+  it('an invalid verdict carries the tombstone record it describes', () => {
+    const bytes = buildVerifierEvidence({ verdict: 'invalid', reason: 'lint_limit', record });
+    expect(parseVerifierEvidence(bytes)).toEqual(
+      doc({
+        verdict: 'invalid',
+        reason: 'lint_limit',
+        candidateFaults: 0,
+        canary: { status: 'absent', reason: null },
       }),
     );
   });
@@ -705,8 +780,35 @@ describe('C8 verifier evidence document', () => {
     ['non-JSON bytes', () => Buffer.from('not json at all')],
     ['an unknown verdict', () => Buffer.from(canonicalJson(doc({ verdict: 'maybe' })))],
     ['a negative fault count', () => Buffer.from(canonicalJson(doc({ candidateFaults: -1 })))],
+    [
+      'an unavailable verdict that has a record',
+      () => Buffer.from(canonicalJson(doc({ verdict: 'unavailable' }))),
+    ],
+    [
+      'an ok verdict without a record',
+      () => Buffer.from(canonicalJson(doc({ recordSha256: null }))),
+    ],
+    [
+      'candidate faults on an invalid verdict',
+      () => Buffer.from(canonicalJson(doc({ verdict: 'invalid' }))),
+    ],
   ])('parses %s as null', (_name, bytes) => {
     expect(parseVerifierEvidence(bytes())).toBeNull();
+  });
+  it('the builder refuses a document replay would refuse', () => {
+    expect(() => buildVerifierEvidence({ verdict: 'unavailable', record })).toThrow();
+    expect(() => buildVerifierEvidence({ verdict: 'ok', record: null })).toThrow();
+    expect(() =>
+      buildVerifierEvidence({ verdict: 'invalid', candidateFaults: 1, record }),
+    ).toThrow();
+    expect(() =>
+      buildVerifierEvidence({
+        verdict: 'ok',
+        canary: { status: 'passed', reason: null },
+        candidateFaults: 1,
+        record,
+      }),
+    ).not.toThrow();
   });
   it('twin: the same document within the bound parses', () => {
     expect(
