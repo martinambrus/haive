@@ -1404,7 +1404,7 @@ status: open · kind: fix bundle · repo: haive-module-translator · found: T767
 - `test/term-storage-counter-db.test.mjs` (counter slice, module PR #44): no control for concurrent writers on one task, a TRUNCATE of one term table, or a trigger-bypassing load (`session_replication_role=replica`, `pg_restore --disable-triggers`); term writers serialize under the owner lock (`src/db/retention.ts:188-286`), and re-running the 0022 backfill rebuilds the counter. Connected, low.
 - Host `packages/web/src/app/(app)/tasks/[id]/page.tsx` ~:4341-4360 renders a `submitAction: retry` form as title, description and one button only, so the module's note fields on retry-mode forms (`src/protocol/storage-form.ts`, `storageResumeForm` ~:33, `termResumeForm` in `src/protocol/term-activation.ts` ~:53) are never shown. PRE-EXISTING. Fix: move the remedy into `description` (as #44 did for the document cap), or a host change to render notes on retry forms.
 
-### T863 · FNF[bench-s3-f-followups] · protected verification and native plan leftovers (T836 S3 PR F)
+### T863 · FNF[bench-s3-f-followups] · protected verification and native plan leftovers (T836 S3 PR F) (+1)
 
 status: open · kind: fix bundle · found: T836 S3 PR F driver 2026-12-18 (ledger `.claude/tmp/codex-run/SB-PREQ/s3/f/ledger.md`) · priority: P3
 
@@ -1421,6 +1421,7 @@ All in benchmark code no production run composes yet. NEW = added by PR F, nothi
 - The `/report` bind has only a per-file fsize ulimit, no total quota. NEW. Fix: a tmpfs report dir plus `docker cp`.
 - PRE-EXISTING related: `mutation.ts` ~:23, :92 `TREE_JSON_LIMITS` allows 8,192 entries, so a larger vendor tree makes `treeHash` throw `limit`, and composer symlinks refuse `unsafe_tree`.
 - PRE-EXISTING related: `applyAgentPatch` silently drops unresolvable ops; `plan-verify.ts` counts `dropped > 0` as rejected.
+- `grade-inputs.ts` `assembleRecordedResult`: the final `bounded(result)` uses the grader's default limits, not `used.maxRecordBytes`, so a custom record limit above 512 KiB is still refused as `schema`. NEW, latent (no caller raises it).
 
 Design positions recorded by PR F for S3 capture (T836), not fixes: a candidate crash, `exit(0)` or timeout is `unavailable` (a health canary would tell it from a real failure); candidate-caused overflow (more than 64 lint paths, 256 record entries, an unsafe tree) is `unavailable` until capture decides `unavailable` vs `invalid`; a forged well-formed junit report is indistinguishable, since candidate code shares the PHP process with the runner.
 
