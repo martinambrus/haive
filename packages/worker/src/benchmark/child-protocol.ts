@@ -8,6 +8,7 @@ export const CHILD_RUN_KIND = 'haive.benchmark.child.run';
 export const CHILD_RESULT_KIND = 'haive.benchmark.child.result';
 
 export const MAX_RUN_FRAME_BYTES = 1024 * 1024;
+export const MAX_RUN_HELPER_NAMES = 16;
 export const MAX_RESULT_FRAME_BYTES = 64 * 1024;
 
 export const CHILD_OUT_DIR = 'out';
@@ -195,7 +196,7 @@ function entries(value: unknown, max: number): Array<[string, unknown]> {
   return all;
 }
 
-function checkRun(value: unknown): RunFrame {
+function checkRun(value: unknown, maxHelpers: number): RunFrame {
   const top = record(value, ['kind', 'spec', 'image', 'names', 'leaseEnv', 'limits', 'resources']);
   if (top.kind !== CHILD_RUN_KIND) invalid();
   if (typeof top.spec !== 'object' || top.spec === null || Array.isArray(top.spec)) invalid();
@@ -204,7 +205,7 @@ function checkRun(value: unknown): RunFrame {
 
   const names = record(top.names, ['cli', 'helpers']);
   const cli = match(names.cli, NAME);
-  const helpers = list(names.helpers, 16, (v) => match(v, NAME));
+  const helpers = list(names.helpers, maxHelpers, (v) => match(v, NAME));
   if (new Set([cli, ...helpers]).size !== helpers.length + 1) invalid();
 
   const leaseEnv: Record<string, string> = Object.create(null);
@@ -337,6 +338,7 @@ function guard<T>(fn: () => T): FrameParse<T> {
 export function parseRunFrameLine(
   line: string,
   maxBytes = MAX_RUN_FRAME_BYTES,
+  maxHelpers = MAX_RUN_HELPER_NAMES,
 ): FrameParse<RunFrame> {
   if (Buffer.byteLength(line) > maxBytes) return { ok: false, code: 'frame_too_large' };
   return guard(() => {
@@ -346,7 +348,7 @@ export function parseRunFrameLine(
     } catch {
       return invalid();
     }
-    return checkRun(value);
+    return checkRun(value, maxHelpers);
   });
 }
 

@@ -57,6 +57,7 @@ import {
 } from '../src/benchmark/child-protocol.js';
 import {
   NamePoolExhaustedError,
+  MAX_RECORDED,
   createNamePool,
   runBenchmarkInvocation,
   type ExecutorContext,
@@ -228,8 +229,9 @@ describe('createNamePool', () => {
     },
   );
 
-  it('records created and cleaned as copies, capped at 64', async () => {
-    const pool = createNamePool({ cli: `${PREFIX}cli-x`, helpers: [] });
+  it('records created and cleaned as copies, capped at the injected bound', async () => {
+    expect(MAX_RECORDED).toBe(64);
+    const pool = createNamePool({ cli: `${PREFIX}cli-x`, helpers: [] }, { maxRecorded: 4 });
     const evidence: OwnedCleanupEvidence = { status: 'verified-absent', id: hex(32) };
     await pool.created('n', hex(32));
     await pool.cleaned(evidence);
@@ -241,12 +243,12 @@ describe('createNamePool', () => {
     expect(pool.cleanedList[0]!.status).toBe('verified-absent');
     pool.createdList.length = 0;
     expect(pool.createdList).toHaveLength(1);
-    for (let i = 0; i < 100; i += 1) {
+    for (let i = 0; i < 8; i += 1) {
       await pool.created(`n${i}`, hex(32));
       await pool.cleaned({ status: 'unknown' });
     }
-    expect(pool.createdList).toHaveLength(64);
-    expect(pool.cleanedList).toHaveLength(64);
+    expect(pool.createdList).toHaveLength(4);
+    expect(pool.cleanedList).toHaveLength(4);
   });
 });
 

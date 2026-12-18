@@ -31,7 +31,7 @@ import {
 } from './child-protocol.js';
 import { ResourceRefusal } from './resource-guards.js';
 
-const MAX_RECORDED = 64;
+export const MAX_RECORDED = 64;
 const HARD_STOP_SLACK_MS = 1000;
 const COMMAND_ENV_KEYS = ['PATH', 'LANG', 'HOME', 'DOCKER_CONFIG'] as const;
 
@@ -57,7 +57,10 @@ class NamePoolImpl implements NamePool {
   private readonly createdRecords: { name: string; id: string }[] = [];
   private readonly cleanedRecords: OwnedCleanupEvidence[] = [];
 
-  constructor(private readonly names: RunFrame['names']) {}
+  constructor(
+    private readonly names: RunFrame['names'],
+    private readonly maxRecorded: number,
+  ) {}
 
   async reserve(role: string): Promise<string> {
     if (role === 'cli' && !this.cliTaken) {
@@ -72,11 +75,11 @@ class NamePoolImpl implements NamePool {
   }
 
   created(name: string, id: string): void {
-    if (this.createdRecords.length < MAX_RECORDED) this.createdRecords.push({ name, id });
+    if (this.createdRecords.length < this.maxRecorded) this.createdRecords.push({ name, id });
   }
 
   cleaned(evidence: OwnedCleanupEvidence): void {
-    if (this.cleanedRecords.length < MAX_RECORDED) this.cleanedRecords.push({ ...evidence });
+    if (this.cleanedRecords.length < this.maxRecorded) this.cleanedRecords.push({ ...evidence });
   }
 
   get createdList(): { name: string; id: string }[] {
@@ -88,8 +91,11 @@ class NamePoolImpl implements NamePool {
   }
 }
 
-export function createNamePool(names: RunFrame['names']): NamePool {
-  return new NamePoolImpl(names);
+export function createNamePool(
+  names: RunFrame['names'],
+  limits: { maxRecorded?: number } = {},
+): NamePool {
+  return new NamePoolImpl(names, limits.maxRecorded ?? MAX_RECORDED);
 }
 
 export interface ExecutorContext {

@@ -15,6 +15,7 @@ import {
   FrameCodecError,
   MAX_RESULT_FRAME_BYTES,
   MAX_RUN_FRAME_BYTES,
+  MAX_RUN_HELPER_NAMES,
   encodeResultFrame,
   encodeRunFrame,
   isScopeRepoRoot,
@@ -213,6 +214,17 @@ describe('run frame codec', () => {
     const helpers = (n: number): string[] => Array.from({ length: n }, (_, i) => `h${i}`);
     expect(t('a', helpers(16))).toBeUndefined();
     expect(t('a', helpers(17))).toBe('frame_invalid');
+  });
+
+  it('bounds helper names at an injected limit and pins the default', () => {
+    expect(MAX_RUN_HELPER_NAMES).toBe(16);
+    const f = runFrame();
+    f.names = { cli: 'a', helpers: ['h0', 'h1', 'h2'] };
+    expect(parseRunFrameLine(line(f), MAX_RUN_FRAME_BYTES, 3).ok).toBe(true);
+    expect(parseRunFrameLine(line(f), MAX_RUN_FRAME_BYTES, 2)).toEqual({
+      ok: false,
+      code: 'frame_invalid',
+    });
   });
 
   it('checks limits at their edges', () => {

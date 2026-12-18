@@ -1,6 +1,7 @@
 import {
   CHILD_RESULT_KIND,
   MAX_RUN_FRAME_BYTES,
+  MAX_RUN_HELPER_NAMES,
   encodeResultFrame,
   parseRunFrameLine,
   type FrameRefusalCode,
@@ -19,6 +20,7 @@ export interface RunPhaseDeps {
   onTerminate(cb: () => void): () => void;
   execute(frame: RunFrame, signal: AbortSignal): Promise<ResultFrame>;
   maxFrameBytes?: number;
+  maxHelperNames?: number;
 }
 
 export async function silenceChildLogs(): Promise<void> {
@@ -101,7 +103,11 @@ export async function runChildRunPhase(deps: RunPhaseDeps): Promise<'idle' | 'an
   if ('refused' in intake) {
     result = bare('refused', intake.refused);
   } else {
-    const parsed = parseRunFrameLine(intake.line, deps.maxFrameBytes ?? MAX_RUN_FRAME_BYTES);
+    const parsed = parseRunFrameLine(
+      intake.line,
+      deps.maxFrameBytes ?? MAX_RUN_FRAME_BYTES,
+      deps.maxHelperNames ?? MAX_RUN_HELPER_NAMES,
+    );
     result = parsed.ok ? await execute(deps, parsed.frame) : bare('refused', parsed.code);
   }
 
