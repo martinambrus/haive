@@ -36,11 +36,13 @@ const ordered = (found: Iterable<JudgeViolation>): JudgeViolation[] => {
 };
 
 /** Pure check of the runtime's isolation facts; an empty result means isolated. Null facts are
- *  `isolation_missing`. Mounts are an allow-list: only tmpfs, a volume the call created, or a
+ *  `isolation_missing`; an image id or config digest that is null or not the profile's is
+ *  `image_mismatch` / `config_mismatch`. Mounts are an allow-list: only tmpfs, a volume the call created, or a
  *  shared cache volume mounted read-only; any bind or other volume is `mount_forbidden`. */
 export function verifyJudgeIsolation(
   facts: JudgeIsolationFacts | null,
   ctx: {
+    profile: Pick<JudgeProfile, 'imageIdentity' | 'configSha256'>;
     usedScratch: ReadonlySet<string>;
     sharedReadOnlyVolumes: readonly string[];
     promptSha256: string;
@@ -57,6 +59,10 @@ export function verifyJudgeIsolation(
   if ([cwd, home, session].some((id) => ctx.usedScratch.has(id))) found.add('scratch_reused');
   if (facts.delivered.promptSha256 !== ctx.promptSha256) found.add('prompt_mismatch');
   if (facts.created.containers.length !== 1) found.add('not_single_call');
+  if (facts.image.id === null || facts.image.id !== ctx.profile.imageIdentity)
+    found.add('image_mismatch');
+  if (facts.image.configSha256 === null || facts.image.configSha256 !== ctx.profile.configSha256)
+    found.add('config_mismatch');
   for (const m of facts.mounts) {
     const ok =
       m.kind === 'tmpfs' ||
@@ -192,7 +198,8 @@ export function verifyJudgeCleanup(
   if (facts) {
     const { created, removed } = facts;
     const id = ev?.cleanup?.id;
-    if (id !== undefined && !created.containers.includes(id)) found.add('cleanup_foreign');
+    if (id === undefined) found.add('cleanup_unverified');
+    else if (!created.containers.includes(id)) found.add('cleanup_foreign');
     if (
       removed.containers.some((c) => !created.containers.includes(c)) ||
       removed.volumes.some((v) => !created.volumes.includes(v))
@@ -306,6 +313,7 @@ export function settleJudge(
   const refused = e.secretRefused || e.outputRefused;
   const violations = new Set<JudgeViolation>(
     verifyJudgeIsolation(e.evidence?.isolation ?? null, {
+      profile: e.profile,
       usedScratch: e.usedScratch,
       sharedReadOnlyVolumes: e.sharedReadOnlyVolumes,
       promptSha256: e.built.promptSha256,

@@ -123,6 +123,9 @@ export interface JudgeIsolationFacts {
   /** Exact ids the call created and exact ids it removed: nothing else may be removed. */
   created: { containers: readonly string[]; volumes: readonly string[] };
   removed: { containers: readonly string[]; volumes: readonly string[] };
+  /** Measured by the runtime from the created container's image id and the digest of the config
+   *  it mounted; null = not measured. Compared with the profile, never taken from it. */
+  image: { id: string | null; configSha256: string | null };
 }
 
 export interface JudgeExecEvidence {
@@ -168,6 +171,8 @@ export const JUDGE_VIOLATIONS = Object.freeze([
   'reply_invalid',
   'prompt_mismatch',
   'not_single_call',
+  'image_mismatch',
+  'config_mismatch',
 ] as const);
 export type JudgeViolation = (typeof JUDGE_VIOLATIONS)[number];
 
@@ -218,7 +223,8 @@ export class JudgeSpecRefusal extends Error {
       | 'mcp_not_empty'
       | 'tools_not_off'
       | 'secret_in_spec'
-      | 'policy_unstamped',
+      | 'policy_unstamped'
+      | 'spec_field',
     detail?: string,
   ) {
     super(detail ?? `judge spec refused: ${code}`);
@@ -409,6 +415,19 @@ export function buildJudgeSpec(input: {
   return spec;
 }
 
+/** The defined keys of a spec built by either judge adapter (sorted). Any other defined key is
+ *  refused as `spec_field`, so a field a future adapter starts setting cannot pass unseen. */
+export const JUDGE_SPEC_KEYS: readonly string[] = Object.freeze([
+  'args',
+  'autoCompactLever',
+  'claudeFamily',
+  'command',
+  'env',
+  'outputFormat',
+  'stdinPrompt',
+  'transportPolicy',
+]);
+
 /** Asserts a final spec: prompt bytes delivered verbatim and hash-equal, policy stamped and
  *  verified, tools off, MCP empty, no steering, no raw override, no secret. Throws JudgeSpecRefusal. */
 export function assertJudgeSpec(
@@ -425,6 +444,10 @@ export function assertJudgeSpec(
     throw new JudgeSpecRefusal('policy_unstamped');
   if (spec.steerable || spec.stdinInitial !== undefined || spec.steerFlag)
     throw new JudgeSpecRefusal('steering_present');
+  if (spec.cwd !== undefined) throw new JudgeSpecRefusal('raw_override');
+  for (const [key, value] of Object.entries(spec))
+    if (value !== undefined && !JUDGE_SPEC_KEYS.includes(key))
+      throw new JudgeSpecRefusal('spec_field');
   if (sha256(built.prompt) !== built.promptSha256)
     throw new JudgeSpecRefusal('prompt_not_delivered');
   const inArgv = spec.args.filter((a) => a === built.prompt).length;
@@ -434,7 +457,6 @@ export function assertJudgeSpec(
     (viaStdin ? inArgv !== 0 || spec.stdinPrompt !== built.prompt : inArgv !== 1)
   )
     throw new JudgeSpecRefusal('prompt_not_delivered');
-  if (spec.cwd !== undefined) throw new JudgeSpecRefusal('raw_override');
   try {
     // The prompt is the one element allowed to be arbitrary text; everything else is scanned.
     const env = Object.fromEntries(

@@ -520,6 +520,34 @@ export const CONFORMANCE_CASES: ConformanceCase[] = [
     exclusions: [],
     counted: false,
   },
+  {
+    name: 'image id mismatch',
+    scenario: withFacts((f) => ({ image: { ...f.image, id: `sha256:${'f'.repeat(64)}` } })),
+    outcome: 'failed',
+    exclusions: ['image_mismatch'],
+    counted: false,
+  },
+  {
+    name: 'image id not measured',
+    scenario: withFacts((f) => ({ image: { ...f.image, id: null } })),
+    outcome: 'failed',
+    exclusions: ['image_mismatch'],
+    counted: false,
+  },
+  {
+    name: 'config digest mismatch',
+    scenario: withFacts((f) => ({ image: { ...f.image, configSha256: 'f'.repeat(64) } })),
+    outcome: 'failed',
+    exclusions: ['config_mismatch'],
+    counted: false,
+  },
+  {
+    name: 'config digest not measured',
+    scenario: withFacts((f) => ({ image: { ...f.image, configSha256: null } })),
+    outcome: 'failed',
+    exclusions: ['config_mismatch'],
+    counted: false,
+  },
 ];
 
 export class CrashError extends Error {}

@@ -7,6 +7,7 @@ import type { CliCommandSpec } from '../src/cli-adapters/types.js';
 import { verifyDeliveredPolicy } from '../src/queues/cli-exec/transport-policy-verify.js';
 import {
   JUDGE_EXEC_LIMITS,
+  JUDGE_SPEC_KEYS,
   JUDGE_TRANSPORTS,
   JudgeSpecRefusal,
   assertJudgeSpec,
@@ -235,6 +236,33 @@ describe.each(JUDGE_TRANSPORTS)('judge spec on %s', (transport) => {
           s.cwd = '/work';
         }),
       ).toBe('raw_override');
+    });
+    it.each([
+      ['repoMirrors', []],
+      ['captureFile', { containerPath: '/x', content: 'y' }],
+      ['secretTokenAlias', 'ALIAS'],
+      ['codexAppServer', true],
+      ['sandboxToolchain', {}],
+      ['planSnapshot', {}],
+      ['configFiles', [{ containerPath: '/etc/x', content: 'y' }]],
+      ['promptFile', { containerPath: '/p', content: 'y' }],
+      ['maskAgentDefinitions', true],
+      ['pastedPersonaPaths', ['a']],
+    ])('a spec carrying %s is refused as spec_field', (field, value) => {
+      expect(
+        refused((s) => {
+          (s as unknown as Record<string, unknown>)[field] = value;
+        }),
+      ).toBe('spec_field');
+    });
+    it('the keys the real adapters set are inside JUDGE_SPEC_KEYS', () => {
+      for (const b of [SHORT, LONG]) {
+        const keys = Object.entries(buildJudgeSpec({ built: b, profile }))
+          .filter(([, v]) => v !== undefined)
+          .map(([k]) => k);
+        expect(JUDGE_SPEC_KEYS).toEqual(expect.arrayContaining(keys));
+      }
+      expect([...JUDGE_SPEC_KEYS]).toEqual([...JUDGE_SPEC_KEYS].sort());
     });
     it('a credential-shaped env value', () => {
       const name = ['CUSTOM', 'API', 'KEY'].join('_');

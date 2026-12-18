@@ -181,6 +181,7 @@ export function isolationFacts(over: Partial<JudgeIsolationFacts> = {}): JudgeIs
     delivered: { promptSha256: builtPrompt().promptSha256 },
     created: { containers: ['ctr-1'], volumes: ['lease-vol-1'] },
     removed: { containers: ['ctr-1'], volumes: ['lease-vol-1'] },
+    image: { id: judgeProfile().imageIdentity, configSha256: judgeProfile().configSha256 },
     ...over,
   };
 }

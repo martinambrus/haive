@@ -52,6 +52,7 @@ beforeAll(() => {
 });
 
 const ctx = () => ({
+  profile: judgeProfile(),
   usedScratch: new Set<string>(),
   sharedReadOnlyVolumes: [SHARED_VOLUME],
   promptSha256: builtPrompt().promptSha256,
@@ -347,6 +348,22 @@ describe('cleanup (C1-C4)', () => {
     });
     expect(verifyJudgeCleanup(cleanOutcome(), volExtra)).toEqual(['cleanup_foreign']);
   });
+  it('C5 a verified-absent proof that names no container is cleanup_unverified, not a pass', () => {
+    const idless = cleanOutcome({
+      evidence: invocationEvidence({ cleanup: { status: 'verified-absent' } }),
+    });
+    const one = isolationFacts({
+      created: { containers: ['c1'], volumes: ['lease-vol-1'] },
+      removed: { containers: ['c1'], volumes: ['lease-vol-1'] },
+    });
+    expect(verifyJudgeCleanup(idless, one)).toEqual(['cleanup_unverified']);
+    const r = settleJudge(
+      settlementInput({ evidence: execEvidence({ outcome: idless, isolation: one }) }),
+    );
+    expect(r.outcome).toBe('failed');
+    expect(r.exclusions).toEqual(['cleanup_unverified']);
+    expect(r.votes).toBeNull();
+  });
   it('C4 a created container or volume that was not removed is cleanup_unverified', () => {
     const keptVol = isolationFacts({ removed: { containers: ['ctr-1'], volumes: [] } });
     expect(verifyJudgeCleanup(cleanOutcome(), keptVol)).toEqual(['cleanup_unverified']);
@@ -389,6 +406,7 @@ describe('isolation (O1-O8)', () => {
       const reuse = { ...next, scratch: { ...next.scratch, [k]: first.scratch[k] } };
       expect(
         verifyJudgeIsolation(reuse, {
+          ...ctx(),
           usedScratch: used,
           sharedReadOnlyVolumes: [],
           promptSha256: builtPrompt().promptSha256,
@@ -398,6 +416,7 @@ describe('isolation (O1-O8)', () => {
     }
     expect(
       verifyJudgeIsolation(isolationFacts(), {
+        ...ctx(),
         usedScratch: used,
         sharedReadOnlyVolumes: [],
         promptSha256: builtPrompt().promptSha256,
@@ -431,7 +450,40 @@ describe('isolation (O1-O8)', () => {
     expect(mutate({ created: { containers: [], volumes: base.created.volumes } })).toEqual([
       'not_single_call',
     ]);
-    expect(JUDGE_VIOLATIONS.at(-1)).toBe('not_single_call');
+    expect(JUDGE_VIOLATIONS.at(-1)).toBe('config_mismatch');
+  });
+  it('O11 the created image id and config digest must equal the profile; null or different is a mismatch', () => {
+    const p = judgeProfile();
+    const other = 'f'.repeat(64);
+    expect(mutate({ image: { id: `sha256:${other}`, configSha256: p.configSha256 } })).toEqual([
+      'image_mismatch',
+    ]);
+    expect(mutate({ image: { id: null, configSha256: p.configSha256 } })).toEqual([
+      'image_mismatch',
+    ]);
+    expect(mutate({ image: { id: p.imageIdentity, configSha256: other } })).toEqual([
+      'config_mismatch',
+    ]);
+    expect(mutate({ image: { id: p.imageIdentity, configSha256: null } })).toEqual([
+      'config_mismatch',
+    ]);
+  });
+  it('O12 an image or config mismatch settles failed with that exclusion and no vote', () => {
+    const p = judgeProfile();
+    const cases = [
+      ['image_mismatch', { id: `sha256:${'f'.repeat(64)}`, configSha256: p.configSha256 }],
+      ['image_mismatch', { id: null, configSha256: p.configSha256 }],
+      ['config_mismatch', { id: p.imageIdentity, configSha256: 'f'.repeat(64) }],
+      ['config_mismatch', { id: p.imageIdentity, configSha256: null }],
+    ] as const;
+    for (const [code, image] of cases) {
+      const r = settleJudge(
+        settlementInput({ evidence: execEvidence({ isolation: isolationFacts({ image }) }) }),
+      );
+      expect(r.outcome, code).toBe('failed');
+      expect(r.exclusions, code).toEqual([code]);
+      expect(r.votes, code).toBeNull();
+    }
   });
   it('O8 violations are unique and in JUDGE_VIOLATIONS order', () => {
     const base = isolationFacts();
