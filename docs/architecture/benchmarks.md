@@ -1112,7 +1112,7 @@ flag, `transportPolicyRefusal`), never reads a null exit code as a transient fai
 a transport refusal. `replay.ts` re-grades a
 finalized run from its bundle through the store, with no judge, model, auth or network, keyed by a replay identity that
 includes the grader build; a key correction appends the pending `needs_judge` grade superseding the head of its correction
-chain. A member the observation reported cut short (`ObservationEvidence.incomplete`) is published `complete: false` and
+chain (`replayRun` alone never combines; `replayJudgedRun` (S5c C5) is the same replay with a grade port that reads stored judge rows and may append the combined grade). A member the observation reported cut short (`ObservationEvidence.incomplete`) is published `complete: false` and
 replay refuses it `artifact_incomplete`, since grading it would grade the truncation; an apply port whose build differs
 from the identity's refuses `apply_build_mismatch`. The controller never enqueues a task.
 `test/benchmark-runner-db.test.ts` (see [Testing](testing.md)) proves these against real Postgres and Redis.
@@ -1506,6 +1506,118 @@ without a result is never re-sent, so that unit cannot qualify in that experimen
 out. The default stop reacts to a call that is not a clean observation, not to a wrong verdict, so a judge that
 fails the first control still pays for the remaining requests. Cross-experiment reuse needs the caller to load
 the rows (`JudgeStore` has no list-by-identity read). The binding port reads at most `MAX_GRADE_PAGES` (10, injectable as `maxGradePages`) grade pages and labels an
-unknown run cli `unknown`. C5 (the judged-grade combiner and zero-call replay) is not built.
+unknown run cli `unknown`. C5 (the judged-grade combiner and zero-call replay) is built, see S5c C5; C6 wires it.
+
+Rollback: revert the commits. No migration, no stored state and no production caller exist.
+
+## S5c C5: judged-grade combination and zero-call replay
+
+A pending S5a grade (`needs_judge`) becomes final by combining two stored judge observations of its run: no model
+call, no credential resolution, no port that executes. C5 ships the pure combiner, the worker replay that feeds it
+and the closed code set a caller maps to a state. It wires nothing: no CLI command, route, dry plan or approval
+hash calls it (C6).
+
+**Combiner** (`judge/combine.ts`). `combineJudgedGrade({pending, observations, calibration: {key, unit, rows},
+identityEvidence, contestantCli, expectedTargetRunId, map?, judgeOptions?, graderOptions?})` answers
+`{ok: true, grade, evidence}` or `{ok: false, code, detail?}` and is pure and total over stored data (a
+programming fault, `TypeError`/`RangeError`/`ReferenceError`, is the only throw). There is no verdict, qualification
+or eligibility parameter: a caller cannot assert a pass. It reads the two rows, rebuilds the judge configuration
+from them (`{servedModel: identity.servedModel, ...request.dispatch}`), recomputes the pass with `qualify` over the
+calibration rows (key = the rows' declared `calibrationIdentity`), rebuilds the request from the current items
+(`buildJudgePrompt` with the stored seed) and requires it to hash to the stored one, then `reduceObservations` and
+`combineVerdicts`. Reduction: two votes that agree give the verdict, two that differ give `unclear`, and `unclear`
+is neutral (no credit for a positive, no deduction for a penalty). `REDUCTION_VERSION` (`s5c-reduction-v1`) and the
+frozen `REDUCTION_POLICY` name the rule, so a change of rule changes every identity built on them.
+
+Codes (`CombineCode`), each with an optional `detail`:
+
+- `not_pending`: the grade is not `needs_judge` or has no judge items.
+- `observations_invalid`: the rows are not one finalized, clean, seeded pair for this run. Details: `count` (not
+  two), `kind` (not a candidate row), `not_finalized`, `not_dispatched`, `control_id`, `malformed`, `not_completed`,
+  `exclusions`, `incomplete`, `target_run`, `unit`, `fact_order` (not `seeded`), `repeat_index`, `identity_dispatch`
+  (identity cli or adapter differs from the stored dispatch), `pair_mismatch` (experiment, pack, input, cohort or
+  judge policy differ, or one id twice; the pack `keyHash` may differ, that is a weights-only reuse),
+  `request_unreadable` (the canonical codec refuses the stored request), `request_differs`, `calibration_identity`,
+  `votes` (a vote set that does not answer the rebuilt request).
+- `calibration_mismatch`: the qualification key now is not the one the rows were declared with (fact text,
+  polarity, grounding, controls, excerpt policy, protocol, prompt template), or the family map now is not the one
+  they ran under (`family_map`). The old votes can never be reused.
+- `unqualified`: the key matches and the calibration does not pass. `detail` is the first gate failure code
+  (`missing_observation`, `wrong_enum`, ...), `gate_input_<code>` or `corpus_<code>` for an input the gate refuses
+  (so a gate code never reads as a combine code), or `plan_refused`.
+- `prompt_changed`: the rebuilt request is not the stored one (rubric version, protocol version, prompt hash,
+  mapping hash, permutation), for example a changed excerpt.
+- `identity_refused`: the judge configuration, the family separation (judge, contestant and pack author families
+  pairwise different, the Amp rule) or the combination is refused.
+
+`evidence` (`JudgedEvidence`) carries `reductionVersion`, `reductionPolicy`, `observationIds` (repeat 0 then 1, whatever
+order the rows came in), `calibration` (`key`, `provenanceKeyHash`, `corpusVersion`, `requests`, `pass`), `judge`
+(the dispatch configuration, served model, family), `promptSha256` and `verdictSetSha256` (the `{criterionId,
+verdict}` pairs sorted by criterion id, so it does not depend on the seeded order). Nothing in it is a wall-clock
+value. `calibrationSlotId` moved from the worker to the module (`judge/calibration.ts`, pure) so a replay can derive
+the calibration slot ids without loading the executor chain; `judge-calibration.ts` re-exports it unchanged.
+
+**Replay** (`replay.ts`, `grade.ts`). `replayJudgedRun(deps, req)` is `replayRun` with a different grade port.
+`JudgedReplayDeps` is `ReplayDeps` without `grade` plus `judged: {rows, map?, judgeOptions?}`; `rows` is only
+`getObservation` and `getObservationBySlot` of the judge store. `req.judge = {observationIds: [a, b],
+calibrationExperimentId?}`. The result is the `replayRun` result plus `judged: {state, code?}`.
+
+`createJudgedGrade` recomputes the pending S5a grade as `defaultGrade` does, then, in order and never throwing for
+stored data: no `judge` is `needs_judge/no_observations`; an id that is not a uuid or a row that is absent is
+`observation_missing` (no read for a malformed id); an invalid `calibrationExperimentId` is `calibration_unreadable`;
+the pack's control corpus (`controls.calibration`) unreadable is `corpus_invalid`, absent or without the unit is
+`not_calibratable`; a served model of the run with no family is `contestant_unknown`; a pack whose manifest has no
+canonical model-author family (a human-authored pack, or a family string that is not canonical) is
+`author_family_unavailable` (a product decision: such a pack has no fourth-family judge rule to check); then the
+calibration rows are read by deterministic slot id (`calibrationSlotId(rowA.calibrationIdentity, controlId, order)`
+over `calibrationSlotsFor(unit)`, experiment `calibrationExperimentId ?? rowA.experimentId`, a missing row is absent)
+and the combiner decides. States: `not_applicable` (the grade is not pending), `needs_judge` (evidence missing,
+broken or not qualifying), `rejudge_required` (`prompt_changed` or `calibration_mismatch`), `combined`. A state other
+than `combined` returns the pending grade, byte-identical to plain `replayRun` (grade bytes and `gradeIdentity`).
+The qualification is never taken from the caller: replay rebuilds it from the stored rows. The `calibrationExperimentId`
+is a location, not a result: a pass recorded in an earlier experiment is found only when the caller names it.
+
+A combined grade is `toGradeDto(grade)` with `coverage.judged = evidence`, identity `judgedGradeIdentity(base,
+evidence)` (`sha256(canonicalJson({schemaVersion: 1, base, judged: evidence}))`), and `supersedesPending: true`. The
+head computation in `replayRun` runs when `keyHash !== run.keyHash || supersedesPending`, so a combined grade under
+the run's own key supersedes the pending head; the grade store allows this (same run, same key hash, a different
+replay identity; a grade never supersedes itself). Replaying the same rows again is `unchanged`, retimed rows included
+(no wall-clock data is in the identity). A weights-only correction (`req.keyHash` of the pack with only weights
+changed) reuses the stored votes: same observation ids and `verdictSetSha256`, the same calibration key, new key
+hash, superseding the previous head.
+
+**Zero calls.** Neither file imports judge-exec, judge-admission, judge-calibration, judge-request,
+credential-broker or exec-core, directly or through any relative import (an AST scan of the closure in
+`benchmark-replay-judged.test.ts`, with a negative control that follows a chain and refuses an unreadable import);
+the replay tests mock exec-core and credential-broker as must-never-load and assert no call.
+
+**Tests.** `modules/benchmarks/test/judge-combine.test.ts` (scores, `unclear`, evidence, determinism, weights-only
+reuse, every semantic correction, every refusal code and detail, pair binding, purity, never throwing for stored
+data; 44 mutations of `combine.ts`, all killed but three that no stored data can tell apart) and worker
+`benchmark-replay-judged.test.ts` (one control per design item 1-8, plus the stop codes with parity to plain replay,
+the Proxy rows port that counts reads, retimed rows, the slot-id pin).
+
+**Open after C5.**
+
+- Nothing calls `replayJudgedRun` in production. `bench replay` (`bench-commands.ts`) still calls plain `replayRun`:
+  C6 must route it through `replayJudgedRun` whenever judge rows exist, or `bench replay --key-hash K2` appends a
+  pending grade over a combined head (a final grade regresses to pending).
+- C6 must choose the key. A judged replay under the run's own key after a weights correction appends the old-key
+  combined grade over the corrected head; `unchanged` does not mean "this is the head".
+- C6 must replay with the `map`, `judgeOptions` and context admission used; nothing stores them, and a different one
+  reads `rejudge_required` for a healthy pair. A family map bump is `calibration_mismatch/family_map` for every pair.
+- `needs_judge` also covers refusals no judge call repairs (`corpus_invalid`, `not_calibratable`,
+  `author_family_unavailable`, `contestant_unknown`, `identity_refused`, `unqualified`): branch on `code`.
+- A human-authored pack has no author family and is refused (`author_family_unavailable`); the product decision is
+  pending.
+- The fixture store of the replay tests has no constraints and no jsonb round trip. The chain (pending, combined
+  superseding it, a plain K2 correction over the combined head, a judged replay under K1 over the K2 head, a race
+  of two replays) was run once against a scratch Postgres and passed; it is not a committed test, because a new
+  gated row needs a CI row. A DB-backed case next to `benchmark-runner-db.test.ts` is owed when C6 lands.
+- The worker does not bind the rows to the run's experiment (the `benchmark_judge_insert` trigger does).
+- Contestant and pack-author derivation duplicates `createCandidateBindingPort` (`judge-request.ts`): extract a leaf.
+- The calibration plan is blinded with the candidate's contestant identity, so a control excerpt that names that
+  contestant's family labels makes qualification fail closed. Evidence records the calibration key and counts, not
+  the calibration row ids.
 
 Rollback: revert the commits. No migration, no stored state and no production caller exist.
