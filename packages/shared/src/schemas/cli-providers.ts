@@ -1,4 +1,4 @@
-import { splitSecretLikeEnv } from '../constants/secret-env.js';
+import { CLAUDE_USAGE_OAUTH_SECRET, splitSecretLikeEnv } from '../constants/secret-env.js';
 import { isVersionToken, VERSION_TOKEN_REQUIREMENT } from '../tooling/version-token.js';
 import { z } from 'zod';
 
@@ -100,6 +100,15 @@ export const createCliProviderRequestSchema = z.object({
   envVars: z
     .record(z.string(), z.string())
     .superRefine((env, ctx) => {
+      // The worker keeps the usage grant in the encrypted store and strips this name from every
+      // container env, so a typed entry would save and show but do nothing.
+      if (CLAUDE_USAGE_OAUTH_SECRET in env) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [CLAUDE_USAGE_OAUTH_SECRET],
+          message: `${CLAUDE_USAGE_OAUTH_SECRET} is reserved for the usage connection and cannot be set as an environment variable; use Connect usage instead`,
+        });
+      }
       for (const [name, value] of Object.entries(splitSecretLikeEnv(env).secrets)) {
         if (value.trim() === '') {
           ctx.addIssue({

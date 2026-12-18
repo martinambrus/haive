@@ -153,3 +153,13 @@ describe('the conflict unit helpers the web bundle reads', () => {
     expect(manifest.normalizeContent).toBe(leaf.normalizeContent);
   });
 });
+
+describe('the request schemas the web bundle reads', () => {
+  // Client components import @haive/shared/schemas (task-budget.tsx among them), so a schema that
+  // imports a node-only helper breaks the browser build.
+  it('reach no node module, however far down their imports go', () => {
+    const { files, nodeImports } = closureOf('schemas/index.ts');
+    expect(files).toContain('schemas/cli-providers.ts');
+    expect(nodeImports).toEqual([]);
+  });
+});
