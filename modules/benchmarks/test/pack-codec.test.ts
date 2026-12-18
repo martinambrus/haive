@@ -11,6 +11,7 @@ import {
   readPackDirectory,
   PACK_LIMITS,
   assertSafeData,
+  JsonLimitError,
 } from '../src/pack-codec.js';
 import { fixture, hash, secret } from './fixture.js';
 
@@ -274,6 +275,49 @@ describe('pack codec v1', () => {
       await expect(readPackDirectory(root, 'pack')).rejects.toThrow();
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('JsonLimitError', () => {
+  const limitOf = (fn: () => unknown): unknown => {
+    try {
+      fn();
+    } catch (err) {
+      return err;
+    }
+    return undefined;
+  };
+
+  it('marks every JSON limit by class and keeps its message', () => {
+    const cases: [() => unknown, string][] = [
+      [() => canonicalJson({ a: 'x'.repeat(64) }, { jsonBytes: 16 }), 'JSON byte limit'],
+      [() => canonicalJson([[[[1]]]], { depth: 2 }), 'JSON depth limit'],
+      [() => canonicalJson([1, 2, 3], { entries: 2 }), 'JSON entry limit or sparse array'],
+      [() => canonicalJson([1, 2, 3], {}, { '': 2 }), 'JSON entry limit or sparse array'],
+      [() => parseStrictJson(Buffer.from('[1,2,3]'), { jsonBytes: 4 }), 'JSON byte limit'],
+      [() => parseStrictJson(Buffer.from('[[[[1]]]]'), { depth: 2 }), 'JSON depth limit'],
+      [() => parseStrictJson(Buffer.from('[1,2,3]'), { entries: 2 }), 'JSON entry limit'],
+    ];
+    for (const [fn, message] of cases) {
+      const err = limitOf(fn);
+      expect(err).toBeInstanceOf(JsonLimitError);
+      expect((err as Error).message).toBe(message);
+    }
+  });
+
+  it('leaves malformed and non-JSON input a plain error', () => {
+    // eslint-disable-next-line no-sparse-arrays
+    const sparse = [1, , 3];
+    for (const fn of [
+      () => canonicalJson(sparse),
+      () => canonicalJson({ f: () => 1 }),
+      () => canonicalJson(Number.NaN),
+      () => parseStrictJson(Buffer.from('{"a":1,"a":2}')),
+    ]) {
+      const err = limitOf(fn);
+      expect(err).toBeInstanceOf(Error);
+      expect(err).not.toBeInstanceOf(JsonLimitError);
     }
   });
 });

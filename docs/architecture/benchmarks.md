@@ -443,7 +443,11 @@ task proposals, operation reasons, summaries and node fields) available to the
 judge. A marker quoted or refused is not structurally rejected.
 `parsePlanPatch` is worker-only; `applyPlanPatch` is shared but requires SQL. S5b
 must exercise them against disposable versioned state, including existing ancestry,
-edges and concurrency. The pure grade reports that check unmeasured.
+edges and concurrency (S3 PR F's `plan-verify.ts` does). The pure grade reports that
+check unmeasured. The applier accepts a captured node's `parentRef: null` only for an
+unchanged root, so a non-root node restating null, or a node moved and then nulled, is
+rejected; it has no depth check, so `plan-verify.ts` counts a created chain below a
+captured non-root node. A concurrent edit surfaces only as a stale-version conflict.
 
 Implementation consumes trusted recorded public/hidden tests, protected harness
 flags, commands, lint, containment and forbidden observations, actual/reported paths
@@ -1120,8 +1124,8 @@ the cohort must match that unit's manifest fixture and prompt hashes, else `coho
 only with `--phase extra|all`. An experiment is resumed with `--experiment <uuid>`; the first stdout line
 (`{"result":"experiment",...}`) names it, before any slot runs. Exit codes: 0 done, 1 failure, 2 usage, 3 refusal.
 `run` marks the experiment in the artifact root (`experiments/<uuid>`, private, apart from the journal entries) before any slot runs; `recover` refuses `root_mismatch` (exit 3, before it writes anything) under a root without that marker, because it would finalize the stamped runs `unknown` while their entries sit in the other root. Resuming with `--experiment` under a root without the marker refuses `root_mismatch` the same way (exit 3, before the marker or any row is written) while any of the experiment's runs is dispatched and not finalized, since its journal entry may sit only in the other root; with every run finalized or undispatched, the resume marks the new root. The marker only proves the root served the experiment, not that it is live. `bench-names.ts` holds the command list with no imports, so the capture entry (`cli.ts`) reads it without loading the controller; a boundary test walks its static imports. `recover` clears the controller staging first and is safe only with no live controller. `replay` makes no model, auth or
-network call and refuses `parser_unavailable` / `apply_unavailable` until PR F wires the native parser and the apply
-restore.
+network call. PR F wires the native parser; a unit without one still refuses `parser_unavailable`, and an
+implementation unit refuses `apply_unavailable` until the apply restore is composed.
 
 Decision, REPO_STORAGE_ROOT: the real observation (child run/result frames, Docker port, egress gateway, retrieval entry,
 broker lease holder) is not composed in PR E. The controller holds the credential lease, the child spawns the containers,

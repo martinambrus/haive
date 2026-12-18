@@ -54,6 +54,8 @@ export interface BenchDeps {
   port?: ObservationPort;
   loadPack?: RunDeps['loadPack'];
   replay?: Partial<ReplayDeps>;
+  /** Loads production replay ports (the native parsers) on demand; `replay` still overrides them. */
+  loadReplay?: () => Promise<Partial<ReplayDeps>>;
   now?: () => Date;
   monotonic?: () => number;
   stdout?: (line: string) => void;
@@ -549,6 +551,7 @@ async function replay(ctx: Ctx): Promise<number> {
       },
       scratchParent: tmpdir(),
       builds: { apply: null, parser: 'unwired', grader: GRADER_VERSION },
+      ...(deps.loadReplay ? await deps.loadReplay() : {}),
       ...deps.replay,
     };
     const res = await replayRun(replayDeps, {

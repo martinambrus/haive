@@ -28,6 +28,14 @@
       "types": "./dist/contracts.d.ts",
       "import": "./dist/contracts.js"
     },
+    "./control-inputs": {
+      "types": "./dist/control-inputs.d.ts",
+      "import": "./dist/control-inputs.js"
+    },
+    "./control-container": {
+      "types": "./dist/control-container.d.ts",
+      "import": "./dist/control-container.js"
+    },
     "./pack-codec": {
       "types": "./dist/pack-codec.d.ts",
       "import": "./dist/pack-codec.js"
