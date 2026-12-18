@@ -1,9 +1,33 @@
-import type { RecordedResult } from '@haive/module-benchmarks/graders';
+import { z } from 'zod';
+import { gradeSchema } from '@haive/module-benchmarks/contracts';
+import {
+  gradeCandidate,
+  readGradingKey,
+  toGradeDto,
+  type RecordedResult,
+} from '@haive/module-benchmarks/graders';
+import {
+  CalibrationCorpusError,
+  calibrationSlotId,
+  calibrationSlotsFor,
+  calibrationUnit,
+  canonicalFamilySchema,
+  combineJudgedGrade,
+  familyOf,
+  readControlCorpus,
+  type CanonicalFamily,
+  type FamilyMap,
+  type JudgeOptions,
+  type JudgedEvidence,
+} from '@haive/module-benchmarks/judge';
+import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import type { JudgeObservationRow, JudgeStore } from '@haive/module-benchmarks/store';
 import {
   assembleRecordedResult,
   type ChangedFileInput,
   type GradeInputLimits,
 } from './grade-inputs.js';
+import type { JudgedReplayRequest, ReplayGradeInput, ReplayGraded } from './replay.js';
 
 /** What `assembleRecorded` and `runProtectedVerification` both produce. `invalid` is the verifier
  * saying the candidate's own files made a verification impossible (overflow, unsafe tree). */
@@ -89,4 +113,118 @@ export function buildVerifierRecord(input: {
     return { status: 'unavailable', reason: assembled.reason };
   }
   return { status: 'recorded', recorded: assembled.result, omitted: assembled.omitted.length };
+}
+
+export type JudgedState = 'not_applicable' | 'needs_judge' | 'rejudge_required' | 'combined';
+export type JudgedOutcome = { state: JudgedState; code?: string };
+/** The only two reads a judged replay makes; a port with anything else is not handed in. */
+export type JudgedRowsPort = Pick<JudgeStore, 'getObservation' | 'getObservationBySlot'>;
+
+/** The grade identity of a combined grade: the S5a identity plus every constituent of the judged evidence. */
+export const judgedGradeIdentity = (baseIdentity: string, evidence: JudgedEvidence): string =>
+  sha256(canonicalJson({ schemaVersion: 1, base: baseIdentity, judged: evidence }));
+
+const uuid = z.uuid();
+/** A semantic constituent changed, so the stored votes can never be reused. */
+const REJUDGE_CODES: ReadonlySet<string> = new Set(['prompt_changed', 'calibration_mismatch']);
+
+/** A grade port for `replayRun`: it recomputes the pending S5a grade and, only when two stored judge rows and
+ * their calibration rows qualify, combines them. It reads rows and nothing else, and never throws for stored data. */
+export function createJudgedGrade(deps: {
+  rows: JudgedRowsPort;
+  run: { id: string; servedModel: string | null; cli: string };
+  judge?: JudgedReplayRequest['judge'];
+  map?: FamilyMap;
+  judgeOptions?: JudgeOptions;
+}): { grade: (input: ReplayGradeInput) => Promise<ReplayGraded>; outcome(): JudgedOutcome } {
+  let outcome: JudgedOutcome = { state: 'not_applicable' };
+  const grade = async (input: ReplayGradeInput): Promise<ReplayGraded> => {
+    outcome = { state: 'not_applicable' };
+    const key = readGradingKey(input.pack);
+    const candidate = gradeCandidate(
+      key,
+      input.unitId,
+      input.output,
+      (input.recorded ?? undefined) as RecordedResult | undefined,
+    );
+    const pending: ReplayGraded = { grade: toGradeDto(candidate), identity: candidate.identity };
+    if (candidate.status !== 'needs_judge') return pending;
+    const stop = (code: string, state: JudgedState = 'needs_judge'): ReplayGraded => {
+      outcome = { state, code };
+      return pending;
+    };
+
+    const { judge } = deps;
+    if (!judge) return stop('no_observations');
+    const [idA, idB] = judge.observationIds;
+    if (!uuid.safeParse(idA).success || !uuid.safeParse(idB).success)
+      return stop('observation_missing');
+    const experimentId = judge.calibrationExperimentId;
+    if (experimentId !== undefined && !uuid.safeParse(experimentId).success)
+      return stop('calibration_unreadable');
+    const rowA = await deps.rows.getObservation(idA);
+    if (!rowA) return stop('observation_missing');
+    const rowB = await deps.rows.getObservation(idB);
+    if (!rowB) return stop('observation_missing');
+
+    let corpus;
+    try {
+      corpus = readControlCorpus(input.pack);
+    } catch (err) {
+      if (err instanceof CalibrationCorpusError) return stop('corpus_invalid');
+      throw err;
+    }
+    if (corpus === null || !Object.hasOwn(corpus.units, input.unitId))
+      return stop('not_calibratable');
+    const unit = calibrationUnit(corpus, input.unitId);
+
+    const servedModel = deps.run.servedModel;
+    let family: CanonicalFamily;
+    try {
+      if (typeof servedModel !== 'string') return stop('contestant_unknown');
+      family = familyOf(servedModel, deps.map);
+    } catch {
+      return stop('contestant_unknown');
+    }
+    const generator = input.pack.manifest.generator;
+    const author =
+      generator.kind === 'model' ? canonicalFamilySchema.safeParse(generator.family) : null;
+    if (!author?.success) return stop('author_family_unavailable');
+
+    const calibrationExperiment = experimentId ?? rowA.experimentId;
+    const calibrationRows: JudgeObservationRow[] = [];
+    for (const slot of calibrationSlotsFor(unit)) {
+      const row = await deps.rows.getObservationBySlot(
+        calibrationExperiment,
+        calibrationSlotId(rowA.calibrationIdentity, slot.controlId, slot.order),
+      );
+      if (row) calibrationRows.push(row);
+    }
+
+    const res = combineJudgedGrade({
+      pending: candidate,
+      observations: [rowA, rowB],
+      calibration: { key, unit, rows: calibrationRows },
+      identityEvidence: {
+        contestant: { servedModel, family },
+        packAuthorFamily: author.data,
+        runLabels: [],
+      },
+      contestantCli: deps.run.cli,
+      expectedTargetRunId: deps.run.id,
+      ...(deps.map ? { map: deps.map } : {}),
+      ...(deps.judgeOptions ? { judgeOptions: deps.judgeOptions } : {}),
+    });
+    if (!res.ok)
+      return stop(res.code, REJUDGE_CODES.has(res.code) ? 'rejudge_required' : 'needs_judge');
+
+    const dto = toGradeDto(res.grade);
+    outcome = { state: 'combined' };
+    return {
+      grade: gradeSchema.parse({ ...dto, coverage: { ...dto.coverage, judged: res.evidence } }),
+      identity: judgedGradeIdentity(res.grade.identity, res.evidence),
+      supersedesPending: true,
+    };
+  };
+  return { grade, outcome: () => outcome };
 }

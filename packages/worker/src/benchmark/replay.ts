@@ -1,6 +1,7 @@
 import type { Grade, Pack, PackManifest } from '@haive/module-benchmarks/contracts';
 import { gradeInputSchema } from '@haive/module-benchmarks/contracts';
 import { gradeCandidate, readGradingKey, toGradeDto } from '@haive/module-benchmarks/graders';
+import type { FamilyMap, JudgeOptions } from '@haive/module-benchmarks/judge';
 import {
   assertSafeData,
   canonicalJson,
@@ -9,6 +10,7 @@ import {
 } from '@haive/module-benchmarks/pack-codec';
 import type { BenchmarkStore, GradeSummary } from '@haive/module-benchmarks/store';
 import { ArtifactRefusal, type ArtifactStore } from './artifacts.js';
+import { createJudgedGrade, type JudgedOutcome, type JudgedRowsPort } from './grade.js';
 import {
   applyMutationManifest,
   MutationRefusal,
@@ -53,6 +55,13 @@ export interface ReplayGradeInput {
   graderVersion: string;
 }
 
+export interface ReplayGraded {
+  grade: Grade;
+  identity: string;
+  /** The grade completes a pending one of the same key: it supersedes the head even under the run's own key. */
+  supersedesPending?: boolean;
+}
+
 export interface ReplayDeps {
   store: Pick<BenchmarkStore, 'getRun' | 'getPack' | 'getGrade' | 'listGrades' | 'appendGrade'>;
   artifacts: Pick<ArtifactStore, 'getBundle' | 'putBundle' | 'packLocation'>;
@@ -64,7 +73,7 @@ export interface ReplayDeps {
     scratchParent: string,
   ) => Promise<{ anchor: string; release(): Promise<void> }>;
   parseAnswer: (fixture: ReplayFixture, answer: string) => unknown;
-  grade?: (input: ReplayGradeInput) => { grade: Grade; identity: string };
+  grade?: (input: ReplayGradeInput) => ReplayGraded | Promise<ReplayGraded>;
   apply?: {
     build: string;
     run(input: { anchor: string; unitId: string; answer: Buffer }): Promise<{ output: Buffer }>;
@@ -88,7 +97,7 @@ export interface ReplayResult {
 }
 
 /** Default grade port: the pure S5a graders only; a pending grade stays pending, no judge runs. */
-export const defaultGrade = (input: ReplayGradeInput): { grade: Grade; identity: string } => {
+export const defaultGrade = (input: ReplayGradeInput): ReplayGraded => {
   const candidate = gradeCandidate(
     readGradingKey(input.pack),
     input.unitId,
@@ -268,7 +277,7 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
     }
   }
 
-  const graded = (deps.grade ?? defaultGrade)({
+  const graded = await (deps.grade ?? defaultGrade)({
     pack,
     unitId,
     output: deps.parseAnswer(fixture, gradedText.toString('utf8')),
@@ -304,7 +313,7 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
     keyHash: string;
     replayIdentity: string;
   } | null = null;
-  if (keyHash !== run.keyHash) {
+  if (keyHash !== run.keyHash || graded.supersedesPending === true) {
     // The head of the correction chain: the newest grade of this run and grader version that no
     // other grade supersedes, whatever key it was graded under.
     const forVersion: GradeSummary[] = [];
@@ -425,4 +434,35 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
     trees,
     artifactRef,
   };
+}
+
+export type JudgedReplayDeps = Omit<ReplayDeps, 'grade'> & {
+  judged: { rows: JudgedRowsPort; map?: FamilyMap; judgeOptions?: JudgeOptions };
+};
+export type JudgedReplayRequest = ReplayRequest & {
+  judge?: { observationIds: readonly [string, string]; calibrationExperimentId?: string };
+};
+export type JudgedReplayResult = ReplayResult & { judged: JudgedOutcome };
+
+/** Replay with a judged grade: reads stored judge rows, never calls a model, a port that executes or a resolver. */
+export async function replayJudgedRun(
+  deps: JudgedReplayDeps,
+  req: JudgedReplayRequest,
+): Promise<JudgedReplayResult> {
+  const run = await deps.store.getRun(req.runId);
+  const provider = run?.snapshot.providerSnapshot as Record<string, unknown> | null | undefined;
+  const cli = provider?.cli;
+  const port = createJudgedGrade({
+    rows: deps.judged.rows,
+    run: {
+      id: req.runId,
+      servedModel: run?.result?.servedModel ?? null,
+      cli: typeof cli === 'string' && cli !== '' ? cli : 'unknown',
+    },
+    ...(req.judge ? { judge: req.judge } : {}),
+    ...(deps.judged.map ? { map: deps.judged.map } : {}),
+    ...(deps.judged.judgeOptions ? { judgeOptions: deps.judged.judgeOptions } : {}),
+  });
+  const result = await replayRun({ ...deps, grade: port.grade }, req);
+  return { ...result, judged: port.outcome() };
 }
