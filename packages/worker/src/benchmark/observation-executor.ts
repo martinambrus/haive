@@ -1,0 +1,341 @@
+import { createHash } from 'node:crypto';
+import { dashPrefix } from '@haive/shared';
+import { ensureDirNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
+import type { CliCommandSpec } from '../cli-adapters/types.js';
+import type { OwnedCleanupEvidence } from '../cli-executor/execution-control.js';
+import { executePreparedInvocation } from '../queues/cli-exec/invocation-kernel.js';
+import { createSandboxSpawner } from '../queues/cli-exec/exec-core.js';
+import { recheckInvocationToolchain } from '../queues/cli-exec/toolchain-audit.js';
+import type {
+  ExecutionOutcome,
+  PreparedInvocationRuntime,
+} from '../queues/cli-exec/invocation-contracts.js';
+import { DockerPrivateEnvRefusedError, resolvePrivateEnvNames } from '../sandbox/docker-runner.js';
+import { OWNED_CLEANUP_TIMEOUT_MS } from '../sandbox/owned-container.js';
+import { ownedHelperRunner } from '../sandbox/owned-helper-runner.js';
+import {
+  assertOwnedSandboxResources,
+  type OwnedContainerHooks,
+  type OwnedSandboxResources,
+} from '../sandbox/owned-resources.js';
+import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
+import { wrapperWorkerRoot } from '../sandbox/wrapper-paths.js';
+import {
+  CHILD_OUTCOME_FILE,
+  CHILD_OUT_DIR,
+  CHILD_RAW_FILE,
+  CHILD_RESULT_KIND,
+  type ResultFile,
+  type ResultFrame,
+  type RunFrame,
+} from './child-protocol.js';
+import { ResourceRefusal } from './resource-guards.js';
+
+const MAX_RECORDED = 64;
+const HARD_STOP_SLACK_MS = 1000;
+const COMMAND_ENV_KEYS = ['PATH', 'LANG', 'HOME', 'DOCKER_CONFIG'] as const;
+
+export class NamePoolExhaustedError extends Error {
+  readonly code = 'reservation_exhausted';
+  constructor() {
+    super('reservation_exhausted');
+    this.name = 'NamePoolExhaustedError';
+  }
+}
+
+/** `created` and `cleaned` are the OwnedContainerHooks methods, so their records read as `createdList` and `cleanedList`. */
+export interface NamePool extends OwnedContainerHooks {
+  readonly exhausted: boolean;
+  readonly createdList: { name: string; id: string }[];
+  readonly cleanedList: OwnedCleanupEvidence[];
+}
+
+class NamePoolImpl implements NamePool {
+  exhausted = false;
+  private cliTaken = false;
+  private helperIndex = 0;
+  private readonly createdRecords: { name: string; id: string }[] = [];
+  private readonly cleanedRecords: OwnedCleanupEvidence[] = [];
+
+  constructor(private readonly names: RunFrame['names']) {}
+
+  async reserve(role: string): Promise<string> {
+    if (role === 'cli' && !this.cliTaken) {
+      this.cliTaken = true;
+      return this.names.cli;
+    }
+    if (role === 'helper' && this.helperIndex < this.names.helpers.length) {
+      return this.names.helpers[this.helperIndex++]!;
+    }
+    this.exhausted = true;
+    throw new NamePoolExhaustedError();
+  }
+
+  created(name: string, id: string): void {
+    if (this.createdRecords.length < MAX_RECORDED) this.createdRecords.push({ name, id });
+  }
+
+  cleaned(evidence: OwnedCleanupEvidence): void {
+    if (this.cleanedRecords.length < MAX_RECORDED) this.cleanedRecords.push({ ...evidence });
+  }
+
+  get createdList(): { name: string; id: string }[] {
+    return this.createdRecords.map((c) => ({ ...c }));
+  }
+
+  get cleanedList(): OwnedCleanupEvidence[] {
+    return this.cleanedRecords.map((c) => ({ ...c }));
+  }
+}
+
+export function createNamePool(names: RunFrame['names']): NamePool {
+  return new NamePoolImpl(names);
+}
+
+export interface ExecutorContext {
+  installId: string;
+  liveInstallId: string;
+  scopeDir: string;
+  env: Readonly<Record<string, string | undefined>>;
+  signal: AbortSignal;
+  now?: () => number;
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+function specRefusal(spec: RunFrame['spec']): string | undefined {
+  const { command, args, env } = spec;
+  if (typeof command !== 'string' || command === '') return 'spec_invalid';
+  if (!Array.isArray(args) || args.some((a) => typeof a !== 'string')) return 'spec_invalid';
+  if (!isPlainObject(env) || Object.values(env).some((v) => typeof v !== 'string')) {
+    return 'spec_invalid';
+  }
+  if (spec.steerable === true) return 'steerable_unsupported';
+  return undefined;
+}
+
+const done = (status: ResultFrame['status'], code: string, pool?: NamePool): ResultFrame => ({
+  kind: CHILD_RESULT_KIND,
+  status,
+  code,
+  created: pool?.createdList ?? [],
+  cleaned: pool?.cleanedList ?? [],
+});
+
+function mapFailure(error: unknown, pool: NamePool): ResultFrame {
+  if (pool.exhausted) return done('refused', 'reservation_exhausted', pool);
+  if (error instanceof ResourceRefusal) return done('refused', error.code, pool);
+  if (error instanceof DockerPrivateEnvRefusedError) return done('refused', 'env_poison', pool);
+  return done('failed', 'invocation_failed', pool);
+}
+
+const digest = (data: Buffer | string): ResultFile => {
+  const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
+  return { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+};
+
+const OUTCOME_KEYS = [
+  'exitCode',
+  'rawOutput',
+  'errorMessage',
+  'tokenUsage',
+  'requestUsage',
+  'modelIdentity',
+  'toolUsage',
+  'codexAppServer',
+  'transportPolicy',
+  'transportPolicyRefusal',
+  'streamErrorCode',
+  'streamFailureClass',
+] as const;
+
+function outcomeDocument(
+  outcome: ExecutionOutcome,
+  evidence: NonNullable<ExecutionOutcome['evidence']>,
+): string {
+  const doc: Record<string, unknown> = {};
+  for (const key of OUTCOME_KEYS) if (outcome[key] !== undefined) doc[key] = outcome[key];
+  doc.evidence = {
+    ...evidence,
+    raw: {
+      ...evidence.raw,
+      frames: evidence.raw.frames.map((f) => ({ stream: f.stream, length: f.bytes.length })),
+    },
+  };
+  return JSON.stringify(doc);
+}
+
+async function writeOutFiles(
+  scopeDir: string,
+  outcome: ExecutionOutcome,
+  evidence: NonNullable<ExecutionOutcome['evidence']>,
+): Promise<{ outcome: ResultFile; raw: ResultFile }> {
+  const raw = Buffer.concat(evidence.raw.frames.map((f) => f.bytes));
+  const doc = outcomeDocument(outcome, evidence);
+  await ensureDirNoFollow(scopeDir, CHILD_OUT_DIR, { mode: 0o700 });
+  const options = { mode: 'create-exclusive', fileMode: 0o600 } as const;
+  await writeFileNoFollow(scopeDir, `${CHILD_OUT_DIR}/${CHILD_RAW_FILE}`, raw, options);
+  await writeFileNoFollow(scopeDir, `${CHILD_OUT_DIR}/${CHILD_OUTCOME_FILE}`, doc, options);
+  return { outcome: digest(doc), raw: digest(raw) };
+}
+
+/** Runs one prepared invocation through the shared kernel inside the owned sandbox. Never throws. */
+export async function runBenchmarkInvocation(
+  frame: RunFrame,
+  ctx: ExecutorContext,
+): Promise<ResultFrame> {
+  const pool = createNamePool(frame.names);
+  const resources: OwnedSandboxResources = {
+    ...frame.resources,
+    installId: ctx.installId,
+    liveInstallId: ctx.liveInstallId,
+    containers: pool,
+  };
+
+  const specCode = specRefusal(frame.spec);
+  if (specCode) return done('refused', specCode);
+  const prefix = dashPrefix({ HAIVE_INSTALL_ID: ctx.installId });
+  if (![frame.names.cli, ...frame.names.helpers].every((n) => n.startsWith(prefix))) {
+    return done('refused', 'resource_foreign');
+  }
+  try {
+    resolvePrivateEnvNames(frame.leaseEnv, Object.keys(frame.leaseEnv));
+  } catch {
+    return done('refused', 'env_poison');
+  }
+  try {
+    assertOwnedSandboxResources(resources, {
+      image: frame.image,
+      supervisionInstallId: ctx.installId,
+      defaultWrapperWorkerRoot: wrapperWorkerRoot(),
+    });
+  } catch (error) {
+    return error instanceof ResourceRefusal
+      ? done('refused', error.code)
+      : done('refused', 'resources_invalid');
+  }
+
+  const now = ctx.now ?? (() => performance.now());
+  const { timeoutMs, maxRawBytes } = frame.limits;
+  const deadline = { atMs: now() + timeoutMs, now };
+  const hardStop = new AbortController();
+  const signal = AbortSignal.any([ctx.signal, hardStop.signal]);
+  const commandEnv: Record<string, string> = {};
+  for (const key of COMMAND_ENV_KEYS) {
+    const value = ctx.env[key];
+    if (value !== undefined) commandEnv[key] = value;
+  }
+  const supervision = { installId: ctx.installId, maxRawBytes, commandEnv };
+  const helper = ownedHelperRunner(resources, { supervision, deadline, signal });
+  const secrets = { ...frame.leaseEnv };
+
+  let captured: { error: unknown } | undefined;
+  const capture = (error: unknown): never => {
+    captured ??= { error };
+    throw error;
+  };
+  const inner = createSandboxSpawner(
+    null,
+    frame.image,
+    null,
+    SANDBOX_WORKDIR,
+    { mode: 'none', domains: [], ips: [] },
+    [],
+    [],
+    [],
+    null,
+    null,
+    [],
+    null,
+    undefined,
+    false,
+    resources,
+  );
+  const spawner: PreparedInvocationRuntime['spawner'] = Object.assign(
+    (...args: Parameters<typeof inner>) => inner(...args).catch(capture),
+    { capturesRawBytes: true, publishesRawOutput: false },
+  );
+  const runtime: PreparedInvocationRuntime = {
+    image: frame.image,
+    workdir: SANDBOX_WORKDIR,
+    mountRoot: SANDBOX_WORKDIR,
+    secrets,
+    mcpExtraArgs: [],
+    validate: async (spec, image, extra) => {
+      try {
+        const checked = await recheckInvocationToolchain(
+          spec,
+          image,
+          null,
+          helper,
+          undefined,
+          extra,
+        );
+        return { spec: checked.spec, image: checked.image };
+      } catch (error) {
+        return capture(error);
+      }
+    },
+    materializeEnvironment: async () => ({}),
+    config: { promptCaching1h: async () => false },
+    spawner,
+    input: {},
+  };
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const hard = new Promise<'hard'>((resolve) => {
+    timer = setTimeout(
+      () => {
+        hardStop.abort();
+        resolve('hard');
+      },
+      timeoutMs + OWNED_CLEANUP_TIMEOUT_MS + HARD_STOP_SLACK_MS,
+    );
+  });
+  type Settled = { outcome: ExecutionOutcome } | { error: unknown };
+  const kernel: Promise<Settled> = executePreparedInvocation({
+    spec: frame.spec as unknown as CliCommandSpec,
+    runtime,
+    limits: { timeoutMs, deadline },
+    supervision,
+    invocationId: null,
+    signal,
+    sinks: { chunk: async () => {} },
+    fallbackPolicy: 'forbid',
+  }).then(
+    (outcome) => ({ outcome }),
+    (error: unknown) => ({ error }),
+  );
+  let settled: Settled | 'hard';
+  try {
+    settled = await Promise.race([kernel, hard]);
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (settled === 'hard') return done('failed', 'deadline_exceeded', pool);
+  if ('error' in settled) return mapFailure(settled.error, pool);
+  if (captured) return mapFailure(captured.error, pool);
+  const { outcome } = settled;
+  const { evidence } = outcome;
+  if (evidence === undefined) return done('failed', 'no_evidence', pool);
+  let files: { outcome: ResultFile; raw: ResultFile };
+  try {
+    files = await writeOutFiles(ctx.scopeDir, outcome, evidence);
+  } catch {
+    return done('failed', 'out_write_failed', pool);
+  }
+  return {
+    kind: CHILD_RESULT_KIND,
+    status: 'executed',
+    outcome: {
+      exitCode: outcome.exitCode,
+      termination: evidence.termination.cause,
+      rawComplete: evidence.raw.complete,
+      files,
+    },
+    created: pool.createdList,
+    cleaned: pool.cleanedList,
+  };
+}
