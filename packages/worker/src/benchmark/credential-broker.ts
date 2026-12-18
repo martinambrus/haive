@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { getCliProviderMetadata, logger, type CliProviderName } from '@haive/shared';
 import {
   ensureDirNoFollow,
+  lstatNoFollow,
   openFileNoFollow,
   readTextNoFollow,
   removeNoFollow,
@@ -214,6 +215,37 @@ export class CredentialBroker {
     return this.#serial(String(req.credentialRef), () => this.#acquire(req));
   }
 
+  /** Read-only availability of one ref, for a preflight: it opens no secret and runs no docker. The
+   *  entry must be ready, its secret file (when the secret lives on the host) a regular file with no
+   *  group or other permission bit, and no lease live. Refuses with the codes `acquire` uses. */
+  async check(ref: string): Promise<void> {
+    if (!REF.test(ref)) throw new BrokerRefusal('ref_malformed');
+    const entry = (await this.#registry()).entries[ref];
+    if (!entry) throw new BrokerRefusal('ref_unknown');
+    const spec = this.#readySpec(entry);
+    if (spec.env) {
+      const file = await lstatNoFollow(this.#secrets, `${ref}.json`, { strict: true });
+      if (file === null) throw new BrokerRefusal('secret_missing');
+      if (file.kind !== 'file' || (file.stats.mode & 0o077) !== 0)
+        throw new BrokerRefusal('secret_exposed');
+    }
+    if ((await lstatNoFollow(this.#locks, `${ref}.lock`, { strict: true })) !== null)
+      throw new BrokerRefusal('lock_held');
+  }
+
+  /** The entry's spec once it is ready and its recorded shape fits its CLI. */
+  #readySpec(entry: Entry): Spec {
+    if (entry.state !== 'ready') throw new BrokerRefusal('blocked');
+    const spec = SPECS[entry.cli];
+    if (spec.mode !== entry.authMode) throw new BrokerRefusal('auth_mode_mismatch');
+    const names = entry.envNames;
+    const shapeOk = spec.file
+      ? entry.source !== undefined && names.length === 0
+      : !entry.source && names.every((n) => spec.env?.includes(n));
+    if (!shapeOk) throw new BrokerRefusal('registry_invalid');
+    return spec;
+  }
+
   async #acquire(req: AcquireRequest): Promise<Lease> {
     const ref = req.credentialRef;
     if (!REF.test(ref)) throw new BrokerRefusal('ref_malformed');
@@ -224,14 +256,7 @@ export class CredentialBroker {
     if (entry.cli !== req.cli) throw new BrokerRefusal('cli_mismatch');
     if (entry.authMode !== req.authMode) throw new BrokerRefusal('auth_mode_mismatch');
     if (entry.routingHash !== req.routingHash) throw new BrokerRefusal('routing_mismatch');
-    if (entry.state !== 'ready') throw new BrokerRefusal('blocked');
-    const spec = SPECS[entry.cli];
-    if (spec.mode !== entry.authMode) throw new BrokerRefusal('auth_mode_mismatch');
-    const names = entry.envNames;
-    const shapeOk = spec.file
-      ? entry.source !== undefined && names.length === 0
-      : !entry.source && names.every((n) => spec.env?.includes(n));
-    if (!shapeOk) throw new BrokerRefusal('registry_invalid');
+    const spec = this.#readySpec(entry);
 
     await ensureDirNoFollow(this.opts.registryDir, 'locks', { mode: 0o700 });
     const leaseId = this.#newId();
