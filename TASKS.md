@@ -1351,7 +1351,7 @@ Both in `packages/shared/src/credential-scan.ts`, PRE-EXISTING, found by the T84
 
 Parked 2026-12-17 after probing the deployed redactor (`redactCredentialText`, main 53569acb6): item 1 reproduces but over-redacts, the safe direction for a fail-closed scan. Item 2 does not reproduce as described: a credential pair after an `https://` URL is redacted whenever the unquoted-value terminator follows (`schemeNoTrailer`, `schemeTabTrailer`). The one miss found, `GET /a;token=<v> HTTP/1.1`, misses without any scheme too, because `UNQUOTED_ASSIGNMENT` deliberately requires a scalar terminator after the value. Resume on a user report of over-redaction of a real config, or of a missed credential in a request line.
 
-### T860 · FNF[bench-s3-d2-followups] · benchmark S3 D2 and E hardening leftovers (credential broker, retrieval service, seed, owned resources, run controller) (+22)
+### T860 · FNF[bench-s3-d2-followups] · benchmark S3 D2 and E hardening leftovers (credential broker, retrieval service, seed, owned resources, run controller) (+24)
 
 status: open · kind: fix bundle · found: T836 S3 D2 driver + testers 2026-12-18 (report `.claude/tmp/codex-run/SB-PREQ/s3/d2/`) · priority: P3
 
@@ -1387,6 +1387,8 @@ All opt-in benchmark paths; no production caller. Verified against D2 HEAD by th
 - (same) The calibration plan is blinded with the candidate's contestant identity, so a control excerpt naming that contestant's family labels makes qualification fail closed. NEW, low edge.
 - (same) `benchmark-replay.test.ts` ~:495-523: the scan reads only `replay.ts`'s direct specifiers, so its title overstates (the new closure scan covers `grade.ts`). PRE-EXISTING, low: retitle or reuse the closure scan.
 - (T867 PR 1 driver, 2026-12-18, #1513) `restore-unit.ts` ~:52, ~:54, ~:64, ~:89, ~:98-356 throw message-only errors, so replay cannot tell a tampered pack from an environment fault (no git, full disk): both become `restore_unavailable` (`pack-restore.ts` ~:59-62). PRE-EXISTING, low. Fix: typed restore codes; map only the pack-derived ones.
+- (T867 PR 2 driver, 2026-12-18, #1515) `packages/worker/src/benchmark/protected-verify.ts` ~:379: the port's new `started` and `outputLimited` signals are not recorded on the verification evidence row, so a replay cannot tell why a 125-127 exit was or was not a candidate fault. NEW, low. Fix: carry both into the evidence row.
+- (same) `packages/worker/src/sandbox/docker-runner.ts` ~:404-407: `DEBUG_CLI_STREAM_DIR` writes the raw `docker run` output to disk and ignores the new per-command `commandEnv`. PRE-EXISTING, dev-only, low.
 
 ### T861 · FNF[gate3-recheck-lows] · runner leftovers next to the gate 3 tree re-check (T817)
 
@@ -1425,7 +1427,7 @@ status: open · kind: fix bundle · repo: haive-module-translator · found: T767
 - (same) `src/db/term-catalog.ts` ~:191: `termCatalogPage` returns `next === start` when stored rows are fewer than `term_count`; the loader guards it, a second caller would loop. PRE-EXISTING, latent.
 - (same) `src/protocol/term-catalog.ts` ~:127-128: the overflow message hard-codes "8,000 characters" even under an injected bound (tests only). PRE-EXISTING, cosmetic.
 
-### T865 · FNF[bench-s5c-c3-followups] · judge executor leftovers (T836 PR G1, S5c C3) (+11)
+### T865 · FNF[bench-s5c-c3-followups] · judge executor leftovers (T836 PR G1, S5c C3) (+13)
 
 status: open · kind: fix bundle · found: S5c C3 driver 2026-12-18 (ledger `.claude/tmp/codex-run/SB-PREQ/s5c/c3/ledger.md`) · priority: P3
 
@@ -1451,12 +1453,16 @@ All in benchmark code no production run composes yet (the judge port is unwired 
 - (same) `combine.ts` ~:130: `judgeRequestManifestSchema.safeParse` sits outside any try, so pathologically deep stored `tools` JSON would throw RangeError (a fault by the module's rule). NEW, low, store-unreachable (admission bounds depth).
 - (same) `combine.ts`: `pending` is not tied to `calibration.key` (a pending grade of another key still combines; evidence records the calibration key as provenance), and the stored manifest's facts, grounding and excerpt hashes are never compared (implied by the prompt hash). NEW, low; callers derive both from one pack.
 - (same) The C5 worker never checks `rowA.experimentId` against the run's experiment; the `benchmark_judge_insert` trigger (migration 0002) already forces it. NEW, low, defence in depth.
+- (T867 PR 2 driver, 2026-12-18, #1515) `packages/worker/src/benchmark/judge-evidence.ts` ~:39: nothing binds the gateway fact's `network` and `gatewayContainerId` to the `created` ids, so a fact naming a network the call never created verifies clean. NEW, latent until the judge port composes. Fix: require both in `created`.
+- (same) `modules/benchmarks/src/judge/calibration.ts` ~:537-554: the new exclusion codes `host_reachable` and `egress_mismatch` fall to the default `unavailable` class, the same as `network_open`. NEW, low. Fix: explicit rows when the judge port composes.
 
 ### T867 · design · Step benchmark: compose the real observation (wire `bench run` and the judge port)
 
-status: DESIGN APPROVED 2026-12-18 (owner Q&A ~19:05Z, all recommended: private per-observation gateway network with the isolation proven before each run is stamped, `bench credential register` as the only registry writer, retrieval-on cells in the first matrix, T868 first; design `.claude/tmp/codex-run/SB-PREQ/t867/design.md`, analyst notes beside it; PR order: T868, replay half, seams, child frames, gateway, contestant composition, retrieval, judge port; PR 1 replay half MERGED 2026-12-18 as #1513 (`f0daab16f`, pack-only `restoreBaseFromPack`, `restore_unavailable`, private replay scratch; Codex never started, counted passed); PR 2 seams building (worktree T867-S); T868 in review as #1514) · kind: design (new mechanism, then about 7 PRs) · found: benchmark status review 2026-12-18 · priority: P2 · blocks every T836 contestant run and every judge call; schedule after G2, ahead of G3
+status: DESIGN APPROVED 2026-12-18 (owner Q&A ~19:05Z, all recommended: private per-observation gateway network with the isolation proven before each run is stamped, `bench credential register` as the only registry writer, retrieval-on cells in the first matrix, T868 first; design `.claude/tmp/codex-run/SB-PREQ/t867/design.md`, analyst notes beside it; PR order: T868, replay half, seams, child frames, gateway, contestant composition, retrieval, judge port; PR 1 replay half MERGED 2026-12-18 as #1513 (`f0daab16f`, pack-only `restoreBaseFromPack`, `restore_unavailable`, private replay scratch; Codex never started, counted passed); PR 2 seams in review as #1515 (plan record `docs/plans/benchmark-observation-composition.md` added with it); T868 in review as #1514) · kind: design (new mechanism, then about 7 PRs) · found: benchmark status review 2026-12-18 · priority: P2 · blocks every T836 contestant run and every judge call; schedule after G2, ahead of G3
 
 No PR owns it. `docs/architecture/benchmarks.md` "S3 PR E" (~:1131-1138) and "Open after D2" (~:924) list what is not composed: the real `ObservationPort` (child run/result frames, a production Docker port applying `assertDockerSelection`, pre-reserved container names), the private egress gateway, the retrieval service entry, the credential broker's lease holder, and a bind-backed volume for the wrapper directory. Until then `bench run` refuses `runtime_not_wired`, an implementation unit refuses `apply_unavailable` (apply restore not composed, ~:1129), and the S5c C3 `JudgePort` stays unwired (~:1275, ~:1379). The production verification DockerPort T866 needs is part of the same composition. Design first (the egress gateway is the new mechanism: per-observation network, allowlist per pinned transport, no access to the dev stack), then build in reviewable PRs; all zero-spend until the owner-approved matrix gate.
+
+- (composition requirement from PR 2, 2026-12-18) The composition must pass `docker context show` output into `createDockerPort` (`docker-port.ts` ~:59): the factory runs no docker itself, so a context selected only in the client config file is caught only when the composition supplies it.
 
 ### T869 · FNF[egress-gateway-leftovers] · sandbox egress leftovers after T868, led by a per-task egress override that sub-agent calls ignore (+5)
 
@@ -1485,7 +1491,7 @@ Verified by the session on main 1e3455baf.
 
 ### T866 · design · benchmark verification DockerPort: container-started and output-limit signals
 
-status: open · kind: design (new mechanism) · found: T864 driver 2026-12-18 · priority: P3 · build with the production verification DockerPort (none exists in worker src yet)
+status: PARTLY BUILT in T867 PR 2 (#1515, 2026-12-18): `createDockerPort` reports `outputLimited` (item 2 closed when it merges) and a positive-only `started` from the daemon's `start` event for the unique container name; item 1 stays open because the engine keeps only its last 256 events, so an evicted event under churn still lands `unavailable` (a deterministic fix drops `--rm` or adds an exit-status wrapper, `modules/benchmarks/src/control-container.ts` ~:38). Live check owed: the `docker events` JSON field names (`Type`, `Action`) were never seen against a live daemon. · open · kind: design (new mechanism) · found: T864 driver 2026-12-18 · priority: P3 · build with the production verification DockerPort (none exists in worker src yet)
 
 1. `exit(125..127)` is forgeable: a candidate that ends its run with one of docker's own exit codes is graded `unavailable`, escaping the 2026-12-18 owner decision (candidate fault = failed). `verify-run.ts` ~:45 (`NOT_RUN_EXIT_CODES`), ~:275; `protected-verify.ts` ~:346, ~:351. Root cause is third-party: the docker CLI shares 125-127 between its own failures and the container's and has no structured "never started" status. Fix direction: a structured started signal (`docker inspect` State.StartedAt / ExitCode on the cidfile container) or an in-container exit-status wrapper; then 125-127 after a started container is the candidate's.
 2. Output flood lands on `unavailable`: the runner kills on output overflow (`sandbox/docker-runner.ts` ~:421) and the port result is `exitCode: null, timedOut: false`, so it counts as a harness fault. `DockerPort` (`resource-owner.ts` ~:27) has no output-limit flag. Fix direction: add `outputLimited` to the port result and map it to `candidate` at `protected-verify.ts` ~:351.
@@ -2637,7 +2643,7 @@ From #1183 (bounded plan writers 11f/01f), reviews in `.claude/tmp/codex-run/PB5
 20. (#1193) `step-runner-llm.test.ts` ~:160-176: the mock's `insert().values()` is not thenable, so a bare `await db.insert(t).values(row)` records nothing and the assertion cannot see it. Test strength. LOW, parked.
 21. (#1193) The legacy recovery opens a transaction on every advance of 01-plan-chat even when the hook returns null. NIT, parked.
 
-### T674 · FNF[release-bundle-publish] · release bundle publish, read, swap and install lows, after #1180, #1181, #1185 and #1189 (+40)
+### T674 · FNF[release-bundle-publish] · release bundle publish, read, swap and install lows, after #1180, #1181, #1185 and #1189 (+41)
 
 status: parked (items 16, 26, 27 and 34 resolved 2026-11-15 in #1197; the two-install check's forced verify rollback and crash recovery cases are still NOT RUN and owed after #1197; the rest parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change)) · kind: fix · found: #1180 review 2026-11-14 · priority: P4
 
@@ -2687,6 +2693,7 @@ From #1181 (updater reads the bundle), reviews in `.claude/tmp/codex-run/RBR-S/r
 
 - (T864 driver, 2026-12-18) `scripts/test/install-channel.test.mjs` ~:23-28: the gate exceeds `timeout 400` on this machine (each pwsh case starts a docker container; exit 124 twice, no failed assertion; with `HAIVE_INSTALLER_SKIP_PWSH=1` 175 pass in 45 s), and a killed run can leave `Created` containers. PRE-EXISTING. Fix direction: raise the limit or run the pwsh half in CI only.
 - (G2 driver, 2026-12-18) `scripts/test/install-channel.test.mjs` ~:306-330: when the test is killed by its timeout between `docker run --rm` creating and starting a container, the container stays in `Created` state (`--rm` never fires): two `t536-installer-*` containers from 2026-12-17 23:27/23:30 local remain. NEW, low. Fix: create with a label and remove owned leftovers by exact id in an after hook, or use `docker create` + `start` with cleanup. (C5 driver, 2026-12-18: the 400 s timeout again, twice, once on a quiet machine; with `HAIVE_INSTALLER_SKIP_PWSH=1` the file passes, 175 passed and 175 skipped, so the hang is the PowerShell-in-Docker path.)
+- (T867 PR 2 driver, 2026-12-18) Two `t536-installer-*` containers from 2026-12-17 are still present on the dev host (not from this run; no container leaked by the 12-18 `install-channel` run with `HAIVE_INSTALLER_SKIP_PWSH=1`, 175 passed, 175 skipped). Owner call to remove by exact id.
 
 ### T673 · FNF[next-round-cli] · fix-loop next-round CLI choice lows, after #1175 (+9)
 
