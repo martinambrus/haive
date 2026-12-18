@@ -17,6 +17,7 @@ import {
   type BlobReader,
 } from './mutation.js';
 import { openRunBundle, RUN_MEMBER } from './run-bundle.js';
+import { parseVerifierEvidence } from './verifier-evidence.js';
 import { readdirNoFollow } from '@haive/shared/fs-safe';
 
 export type ReplayRefusalCode =
@@ -154,16 +155,23 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
   let answer: Buffer | null;
   let manifestBytes: Buffer | null;
   let verifierBytes: Buffer | null;
+  let evidenceBytes: Buffer | null;
   try {
     answer = await view.answer();
     manifestBytes = await view.mutationManifest();
     verifierBytes = await view.verifier();
+    evidenceBytes = await view.verifierEvidence();
   } catch (err) {
     return refuseArtifact(err);
   }
   if (answer === null) throw new ReplayRefusal('artifact_missing');
   // A truncated capture is not a grading input: grading it would grade the truncation.
-  for (const name of [RUN_MEMBER.answer, RUN_MEMBER.mutationManifest, RUN_MEMBER.verifier])
+  for (const name of [
+    RUN_MEMBER.answer,
+    RUN_MEMBER.mutationManifest,
+    RUN_MEMBER.verifier,
+    RUN_MEMBER.verifierEvidence,
+  ])
     if (view.isComplete(name) === false) throw new ReplayRefusal('artifact_incomplete');
   let recorded: unknown = null;
   if (verifierBytes !== null) {
@@ -172,6 +180,17 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
     } catch {
       throw new ReplayRefusal('artifact_corrupt');
     }
+  }
+  // Evidence is optional (older bundles have none). One that is present must describe exactly this
+  // verifier member, and a candidate fault graded `failed` needs the passing canary that justifies it.
+  if (evidenceBytes !== null) {
+    const evidence = parseVerifierEvidence(evidenceBytes);
+    if (
+      evidence === null ||
+      evidence.recordSha256 !== (verifierBytes === null ? null : sha256(verifierBytes)) ||
+      (evidence.candidateFaults > 0 && evidence.canary.status !== 'passed')
+    )
+      throw new ReplayRefusal('artifact_corrupt');
   }
 
   let gradedText = answer;
@@ -271,6 +290,8 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
       parserBuild: deps.builds.parser,
       graderBuild: deps.builds.grader,
       verifierSha256: verifierBytes === null ? null : sha256(verifierBytes),
+      // Only when the member exists, so a bundle without one keeps the identity it always had.
+      ...(evidenceBytes === null ? {} : { verifierEvidenceSha256: sha256(evidenceBytes) }),
       graderVersion: req.graderVersion,
       keyHash,
     }),
@@ -346,6 +367,7 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
     postApplyHash: result.postApplyHash,
     trees,
     builds: deps.builds,
+    ...(evidenceBytes === null ? {} : { verifierEvidenceSha256: sha256(evidenceBytes) }),
     graderVersion: req.graderVersion,
     keyHash,
   };

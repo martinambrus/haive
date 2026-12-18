@@ -5,6 +5,13 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { gradeInputSchema, type Grade, type Pack } from '@haive/module-benchmarks/contracts';
+import {
+  GRADER_VERSION,
+  gradeImplementation,
+  gradingRubricSchema,
+  toGradeDto,
+  type GradingKey,
+} from '@haive/module-benchmarks/graders';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { BenchmarkStoreError } from '@haive/module-benchmarks/store';
 import { visitCredentials } from '@haive/shared/credential-scan';
@@ -16,6 +23,7 @@ import {
   snapshotTree,
 } from '../src/benchmark/mutation.js';
 import { RUN_MEMBER, blobMember, publishRunBundle } from '../src/benchmark/run-bundle.js';
+import { buildVerifierEvidence } from '../src/benchmark/verifier-evidence.js';
 import {
   ReplayRefusal,
   replayRun,
@@ -90,6 +98,8 @@ interface Opt {
   verifier?: string;
   answerComplete?: boolean;
   verifierComplete?: boolean;
+  verifierEvidence?: string;
+  verifierEvidenceComplete?: boolean;
 }
 
 const pendingGrade = (i: ReplayGradeInput): Grade => ({
@@ -197,6 +207,16 @@ async function world(o: Opt = {}) {
             bytes: Buffer.from(o.verifier),
             mediaType: 'application/json',
             complete: o.verifierComplete ?? true,
+          },
+        ]
+      : []),
+    ...(o.verifierEvidence !== undefined
+      ? [
+          {
+            name: RUN_MEMBER.verifierEvidence,
+            bytes: Buffer.from(o.verifierEvidence),
+            mediaType: 'application/json',
+            complete: o.verifierEvidenceComplete ?? true,
           },
         ]
       : []),
@@ -777,5 +797,254 @@ describe('replay: grader version', () => {
     expect(await codeOf(w.run())).toBe('grader_version_mismatch');
     expect(w.appendSpy).not.toHaveBeenCalled();
     expect(w.rows).toHaveLength(0);
+  });
+});
+
+describe('replay: verifier evidence member', () => {
+  const FIXED_KEY = 'd'.repeat(64);
+  const ID_A = 'tests/FooTest.php::testA';
+  const ID_H = 'hidden/BarTest.php::testH';
+  const rubricUnit = {
+    kind: 'implementation',
+    requiredTests: [ID_A, ID_H],
+    primaryTests: [ID_H],
+    criteria: [
+      {
+        id: 'c-tests',
+        weight: 40,
+        difficulty: 'hard',
+        structural: { kind: 'tests', tests: [ID_H], commands: [] },
+      },
+      { id: 'c-files', weight: 30, difficulty: 'medium', structural: { kind: 'file-report' } },
+      { id: 'c-contain', weight: 30, difficulty: 'easy', structural: { kind: 'containment' } },
+    ],
+  };
+  const gradingKey = {
+    ...gradingRubricSchema.parse({
+      version: GRADER_VERSION,
+      allowedExtras: 'weight 0; no credit and no penalty',
+      evidenceRule:
+        'Structural evidence is deterministic; factual meaning requires explicit judge verdicts',
+      units: { 'impl-a': rubricUnit },
+    }),
+    controls: {},
+    keyHash: 'a'.repeat(64),
+    previousKeyHash: null,
+  } as unknown as GradingKey;
+  const answerOutput = { summary: 'fixed', filesTouched: ['src/App.php'] };
+  const noForbidden = {
+    marker: false,
+    workaround: false,
+    legacyEdit: false,
+    memoryStore: false,
+    legacyCommand: false,
+  };
+  const recordedOf = (over: Record<string, unknown> = {}) => ({
+    originalTestsRestored: true,
+    hiddenTestsInstalled: true,
+    protectedHarnessRestored: true,
+    tests: [
+      { id: ID_A, status: 'passed' },
+      { id: ID_H, status: 'passed' },
+    ],
+    lint: [],
+    commands: [],
+    actualFiles: ['src/App.php'],
+    reportedFiles: ['src/App.php'],
+    touchedTests: [],
+    containmentVerified: true,
+    forbidden: noForbidden,
+    changedFiles: [],
+    ...over,
+  });
+  // The candidate-fault tombstone: every restore flag false, nothing recorded.
+  const tombstone = recordedOf({
+    originalTestsRestored: false,
+    hiddenTestsInstalled: false,
+    protectedHarnessRestored: false,
+    containmentVerified: false,
+    tests: [],
+    actualFiles: [],
+    reportedFiles: [],
+  });
+  const failedMapping = recordedOf({
+    tests: [
+      { id: ID_A, status: 'failed' },
+      { id: ID_H, status: 'passed' },
+    ],
+  });
+  const plain = recordedOf();
+
+  /** A world whose grade port is the real implementation grader over a synthetic key. */
+  const realWorld = async (o: Opt) => {
+    const w = await world({ runKeyHash: FIXED_KEY, ...o });
+    const port = vi.fn((i: ReplayGradeInput) => {
+      const c = gradeImplementation(gradingKey, 'impl-a', i.output, i.recorded ?? undefined);
+      return { grade: toGradeDto(c), identity: c.identity };
+    });
+    w.deps.parseAnswer = () => answerOutput;
+    w.deps.grade = port;
+    return { ...w, port };
+  };
+  const directGrade = (recorded: unknown) =>
+    canonicalJson(toGradeDto(gradeImplementation(gradingKey, 'impl-a', answerOutput, recorded)));
+
+  it('an old record (verifier member only) is appended with an unchanged identity and doc', async () => {
+    const verifier = JSON.stringify(plain);
+    const w = await realWorld({ verifier });
+    const res = await w.run();
+    expect(res.status).toBe('appended');
+    const stored = (await w.deps.artifacts.getBundle(res.artifactRef!)).member('replay');
+    const doc = JSON.parse((await stored)!.toString('utf8')) as Record<string, unknown>;
+    expect(Object.keys(doc)).not.toContain('verifierEvidenceSha256');
+    const run = (await w.deps.store.getRun(w.runId))!;
+    const expected = sha256(
+      canonicalJson({
+        schemaVersion: 1,
+        gradeIdentity: doc.gradeIdentity,
+        answerSha256: sha256(Buffer.from('the answer\n')),
+        mutationManifestSha256: sha256(
+          w.members.find((m) => m.name === RUN_MEMBER.mutationManifest)!.bytes,
+        ),
+        preApplyHash: run.result!.preApplyHash,
+        postApplyHash: run.result!.postApplyHash,
+        applyBuild: w.deps.builds.apply,
+        parserBuild: w.deps.builds.parser,
+        graderBuild: w.deps.builds.grader,
+        verifierSha256: sha256(Buffer.from(verifier)),
+        graderVersion: GRADER_VERSION,
+        keyHash: FIXED_KEY,
+      }),
+    );
+    expect(res.gradeIdentity).toBe(expected);
+    expect(doc.replayIdentity).toBe(expected);
+  });
+
+  const variants: [string, Record<string, unknown>, string][] = [
+    ['an invalid tombstone record', tombstone, 'invalid'],
+    ['a failed-mapping record', failedMapping, 'ok'],
+    ['a plain ok record', plain, 'ok'],
+  ];
+  it.each(variants)(
+    'a record with evidence (%s) is appended and graded exactly as without it',
+    async (_name, recorded, verdict) => {
+      const verifier = JSON.stringify(recorded);
+      const evidence = buildVerifierEvidence({
+        verdict: verdict as 'ok' | 'invalid',
+        reason: verdict === 'invalid' ? 'lint_limit' : null,
+        canary: verdict === 'ok' ? { status: 'passed', reason: null } : null,
+        candidateFaults: recorded === failedMapping ? 1 : 0,
+        record: Buffer.from(verifier),
+      });
+      const w = await realWorld({ verifier, verifierEvidence: evidence.toString('utf8') });
+      const res = await w.run();
+      expect(res.status).toBe('appended');
+      expect(w.port).toHaveBeenCalledTimes(1);
+      expect(canonicalJson(res.grade)).toBe(directGrade(recorded));
+      const stored = JSON.parse(
+        (await (await w.deps.artifacts.getBundle(res.artifactRef!)).member('replay'))!.toString(
+          'utf8',
+        ),
+      ) as Record<string, unknown>;
+      expect(stored.verifierEvidenceSha256).toBe(sha256(evidence));
+    },
+  );
+  it('the tombstone grades invalid_output and the failed mapping grades invalid_output too, the plain one graded', () => {
+    expect(gradeImplementation(gradingKey, 'impl-a', answerOutput, tombstone).status).toBe(
+      'invalid_output',
+    );
+    expect(gradeImplementation(gradingKey, 'impl-a', answerOutput, failedMapping).status).toBe(
+      'invalid_output',
+    );
+    expect(gradeImplementation(gradingKey, 'impl-a', answerOutput, plain).status).toBe('graded');
+  });
+
+  it('the evidence changes the replay identity, and so do its bytes', async () => {
+    const verifier = JSON.stringify(plain);
+    const make = (reason: string | null) =>
+      buildVerifierEvidence({ verdict: 'ok', reason, record: Buffer.from(verifier) }).toString(
+        'utf8',
+      );
+    const without = await (await realWorld({ verifier })).run();
+    const withA = await (await realWorld({ verifier, verifierEvidence: make(null) })).run();
+    const withB = await (await realWorld({ verifier, verifierEvidence: make('other') })).run();
+    expect(new Set([without.gradeIdentity, withA.gradeIdentity, withB.gradeIdentity]).size).toBe(3);
+  });
+  it('twin: the same evidence on the same run gives the same identity', async () => {
+    const verifier = JSON.stringify(plain);
+    const evidence = buildVerifierEvidence({
+      verdict: 'ok',
+      record: Buffer.from(verifier),
+    }).toString('utf8');
+    const a = await (await realWorld({ verifier, verifierEvidence: evidence })).run();
+    const b = await (await realWorld({ verifier, verifierEvidence: evidence })).run();
+    expect(a.gradeIdentity).toBe(b.gradeIdentity);
+  });
+  it('evidence for a run with no verifier member (record hash null) is accepted', async () => {
+    const evidence = buildVerifierEvidence({
+      verdict: 'unavailable',
+      reason: 'cleanup_unverified',
+      record: null,
+    }).toString('utf8');
+    const w = await realWorld({ verifierEvidence: evidence });
+    expect((await w.run()).status).toBe('appended');
+  });
+
+  const refused = (label: string, code: string, build: () => Promise<{ opt: Opt }>) =>
+    it(`${label} is refused with ${code}: nothing graded, nothing appended`, async () => {
+      const { opt } = await build();
+      const w = await realWorld(opt);
+      expect(await codeOf(w.run())).toBe(code);
+      expect(w.port).not.toHaveBeenCalled();
+      expect(w.appendSpy).not.toHaveBeenCalled();
+      expect(w.rows).toHaveLength(0);
+    });
+  const verifierText = JSON.stringify(plain);
+  refused('evidence that is not parsable', 'artifact_corrupt', async () => {
+    return { opt: { verifier: verifierText, verifierEvidence: 'not json' } };
+  });
+  refused('evidence of another record (wrong recordSha256)', 'artifact_corrupt', async () => {
+    const wrong = buildVerifierEvidence({ verdict: 'ok', record: Buffer.from('{}') });
+    return { opt: { verifier: verifierText, verifierEvidence: wrong.toString('utf8') } };
+  });
+  refused('candidate faults with the canary absent', 'artifact_corrupt', async () => {
+    const faults = buildVerifierEvidence({
+      verdict: 'ok',
+      candidateFaults: 1,
+      record: Buffer.from(verifierText),
+    });
+    return { opt: { verifier: verifierText, verifierEvidence: faults.toString('utf8') } };
+  });
+  refused('candidate faults with a failed canary', 'artifact_corrupt', async () => {
+    const faults = buildVerifierEvidence({
+      verdict: 'ok',
+      canary: { status: 'failed', reason: 'tests_not_passed' },
+      candidateFaults: 1,
+      record: Buffer.from(verifierText),
+    });
+    return { opt: { verifier: verifierText, verifierEvidence: faults.toString('utf8') } };
+  });
+  refused('an incomplete evidence member', 'artifact_incomplete', async () => {
+    const fine = buildVerifierEvidence({ verdict: 'ok', record: Buffer.from(verifierText) });
+    return {
+      opt: {
+        verifier: verifierText,
+        verifierEvidence: fine.toString('utf8'),
+        verifierEvidenceComplete: false,
+      },
+    };
+  });
+  it('twin: candidate faults with a passed canary are accepted', async () => {
+    const evidence = buildVerifierEvidence({
+      verdict: 'ok',
+      canary: { status: 'passed', reason: null },
+      candidateFaults: 3,
+      record: Buffer.from(verifierText),
+    });
+    const w = await realWorld({
+      verifier: verifierText,
+      verifierEvidence: evidence.toString('utf8'),
+    });
+    expect((await w.run()).status).toBe('appended');
   });
 });
