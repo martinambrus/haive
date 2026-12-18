@@ -2,6 +2,7 @@ import type { CliCommandSpec } from '../src/cli-adapters/types.js';
 import type { DispatchPlan } from '../src/orchestrator/dispatcher.js';
 import { Writable } from 'node:stream';
 import { Socket } from 'node:net';
+import { unsealPersonaMarkers } from '../src/step-engine/persona-seal.js';
 import { resolveDispatch } from '../src/orchestrator/dispatcher.js';
 import { instructionsNameAgentPath } from '../src/orchestrator/agent-isolation.js';
 import {
@@ -482,7 +483,7 @@ async function example(
       agentId,
       seat,
       readSet: reads,
-      sourcePrompt: prompt,
+      sourcePrompt: unsealPersonaMarkers(prompt),
       adaptedPrompt: withWorktreeGitBoundary(prompt, reads.runtime.worktreeGitBoundary),
       sourceHashes,
       treeBefore: tree,
@@ -504,7 +505,7 @@ async function example(
       agentId,
       seat,
       readSet: reads,
-      sourcePrompt: prompt,
+      sourcePrompt: unsealPersonaMarkers(prompt),
       adaptedPrompt: withWorktreeGitBoundary(prompt, reads.runtime.worktreeGitBoundary),
       sourceHashes,
       treeBefore: tree,
@@ -585,7 +586,7 @@ describe('benchmark frozen reads', () => {
         expect(promptBytes(captured, captured.fixture.finalPrompt)).toBe(
           result.dispatchPlan.effectivePrompt,
         );
-        expect(result.sourcePrompt).toBe(prompt);
+        expect(result.sourcePrompt).toBe(unsealPersonaMarkers(prompt));
         expect(result.dispatchPlan.effectivePrompt?.includes(WORKTREE_GIT_BOUNDARY_MARKER)).toBe(
           reads.runtime.worktreeGitBoundary,
         );
@@ -601,6 +602,11 @@ describe('benchmark frozen reads', () => {
         ).toBe(result.dispatchPlan.effectivePrompt);
         expect(result.phaseArgs.offer?.agentId ?? null).toBe(ref.fixture.agentId);
         if (stepId === '08c-code-review') expect(spec.assignedAgentIds).toEqual(['peer-reviewer']);
+        expect(result.sourcePrompt).not.toMatch(/#[0-9a-f]{32}/);
+        if (stepId === '08c-code-review') {
+          expect(result.sourcePrompt).toContain('[[HAIVE_AGENT_DEFINITION:peer-reviewer]]');
+          expect(result.sourcePrompt).toContain('[[HAIVE_AGENT_DEFINITION_END]]');
+        }
       });
   }
   for (const enabled of [false, true])

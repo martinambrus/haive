@@ -22,6 +22,7 @@ export const CAPTURE_SOURCE_INVENTORY: readonly string[] = [
   'packages/worker/src/step-engine/derived-path.ts',
   'packages/worker/src/step-engine/dispatch-preparation.ts',
   'packages/worker/src/step-engine/dispatch-request.ts',
+  'packages/worker/src/step-engine/persona-seal.ts',
   'packages/worker/src/step-engine/review-dimension-context.ts',
   'packages/worker/src/step-engine/steps/_invariant-citation.ts',
   'packages/worker/src/step-engine/steps/_qa-lenses.ts',

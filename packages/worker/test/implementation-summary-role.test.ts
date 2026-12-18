@@ -21,6 +21,7 @@ import {
   parsePromptDefects,
 } from '../src/step-engine/steps/workflow/_prompt-defect.js';
 import { filterCandidates } from '../src/step-engine/steps/workflow/11e-prompt-guidance.js';
+import { unsealPersonaMarkers } from '../src/step-engine/persona-seal.js';
 import { loadRoleTaskPin } from '../src/step-engine/role-task-pin.js';
 
 // Claim Git/SQL and cancellation have dedicated controls; these contexts model summary roles.
@@ -226,7 +227,9 @@ for (const mode of ['builtin', 'derived'] as const)
     expect(
       JSON.stringify({
         values: detected,
-        prompt: phase8LearningStep.llm!.buildPrompt({ detected, formValues: {} }),
+        prompt: unsealPersonaMarkers(
+          phase8LearningStep.llm!.buildPrompt({ detected, formValues: {} }),
+        ),
       }),
     ).toMatchSnapshot();
     const ids = name === 'dag' ? [dag, single, learning] : [single, learning];

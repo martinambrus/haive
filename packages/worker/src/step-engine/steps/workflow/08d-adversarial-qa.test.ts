@@ -1,5 +1,6 @@
 import { adaptPromptForCliCapabilities } from '../_retrieval-guidance.js';
 import { preReportGate } from '../_pre-report-gate.js';
+import { activePersonaNonce } from '../../persona-seal.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { configService, logger, STEP_MINING_SEATS } from '@haive/shared';
 import {
@@ -1503,8 +1504,12 @@ describe('pre-report gate: 08d', () => {
       expect(prompt).toContain(PRE_REPORT_GATE);
       const at = prompt.indexOf(PRE_REPORT_GATE);
       expect(prompt.split(PRE_REPORT_GATE)).toHaveLength(2);
-      expect(prompt.indexOf('[[HAIVE_AGENT_DEFINITION_END]]')).toBeGreaterThan(0);
-      expect(at).toBeGreaterThan(prompt.indexOf('[[HAIVE_AGENT_DEFINITION_END]]'));
+      expect(
+        prompt.indexOf(`[[HAIVE_AGENT_DEFINITION_END#${activePersonaNonce()}]]`),
+      ).toBeGreaterThan(0);
+      expect(at).toBeGreaterThan(
+        prompt.indexOf(`[[HAIVE_AGENT_DEFINITION_END#${activePersonaNonce()}]]`),
+      );
       expect(at).toBeGreaterThan(prompt.indexOf('When finished emit ONE JSON object'));
       expect(prompt).toContain(
         'Report EVERY finding that passes this gate in full — never just counts.',

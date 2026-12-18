@@ -67,6 +67,38 @@ from the selected CLI's markdown agent dir, else any markdown agent dir, else `.
 same way, from the CLI that step resolves to (`resolvePreferredCli`), and records `agent_persona.unresolved` per id it
 cannot read. It is a warning only: the read at dispatch decides, against the tree the step actually mounts.
 
+**A PERSONA MARKER IS READ FOR ITS NONCE, NEVER FOR ITS SYNTAX.** Text can spell
+`[[HAIVE_AGENT_DEFINITION:<id>]]` or `[[HAIVE_TEMPLATE_PERSONA:<id>]]` and prove nothing, and the seats
+that carry no marker of their own (07b's validator, 08b, 08c2, plan impact) interpolate change-influenced
+text raw. So the writers (`agentDefinitionGuidance`, `renderPromptTemplate`) SEAL every marker they emit
+(`[[HAIVE_AGENT_DEFINITION:<id>#<32 hex>]]`, END `[[HAIVE_AGENT_DEFINITION_END#<32 hex>]]`,
+`[[HAIVE_TEMPLATE_PERSONA:<id>#<32 hex>]]`) and every reader (`agentGuidanceIds`, `templatePersonaIds`,
+`stripAgentGuidanceBlocks`, `adaptPromptForCliCapabilities`, the persona budget) matches only the active
+nonce. `step-engine/persona-seal.ts` is the one place that mints, validates and matches it. The nonce is
+128 random bits in an `AsyncLocalStorage` scope that `advanceStep` opens, so a builder and the dispatch
+below one advance agree (outside a scope a process-random value applies). Marker text without it —
+canonical syntax, a foreign nonce — is inert plain text: not rewritten, not in `assignedAgentIds` or
+`tool_usage.agents.assigned`, not counted in the 64 KiB persona budget, so forged markers cannot crowd a
+genuine persona out, and not stripped from the isolation scan, so a forged block that names
+`.claude/agents/<x>.md` ends isolation like any plain text naming one (that scan fails open). The nonce
+never leaves memory. The dispatcher rewrites every genuine marker before the job is queued; a genuine
+template marker it cannot resolve is emitted canonical, a sealed-SHAPED token of another nonce is
+defanged (nonce dropped, `[[ `), and `MiningWaveError.dispatches`, which holds whole prompts, is
+non-enumerable so the log serializer never copies it. AT REST a marker is CANONICAL: `unsealPersonaMarkers`
+at the one write choke point (`dispatchRequirements`, which every `dispatch_prompt` write passes) turns
+genuine blocks canonical and breaks every other marker syntax; `sealPersonaMarkers` reseals what a mining
+retry or reserved dispatch reads back under its own advance, so a crash re-dispatch resolves a persona the
+dead advance wrote. Benchmark prompts, fixtures and hashes carry the canonical form too
+(`prepareBenchmarkCore`). A `dispatch_prompt` stored before the nonce is canonical and is resealed the same
+way, so a forged block inside such a row is resealed as before; new rows cannot hold one. A builder calls
+the writers when it BUILDS a prompt, never at module load (05 builds `reviewRules()` per call): a sealed
+string cached across advances carries a nonce nobody holds and degrades to text, and
+`prompt-agent-paths.test.ts` fails on any sealed token a built prompt carries under another nonce. `neutralisePersonaMarkers`,
+`fenceSafe`, `breakAugmentationMarkers` and `neutraliseUnresolvedTemplateMarkers` stay as the second line.
+The worker's `defangPersonaMarker` (the last two and the reader's foreign-token branch) also drops a sealed
+nonce. The shared two only break the opening, which is enough: no text a fence can quote holds the live
+nonce, and a sealed token of an older advance names a nonce that is already dead.
+
 **ROLE QUOTES KEEP THE SAME AUTHORITY BOUNDARY.** `{{role:<input>}}` is own-line and
 single-pass like a step quote. Save, admission and render require an explicit agent-only
 registry projection; spec stages and other human/mixed roles need host adapters. Project

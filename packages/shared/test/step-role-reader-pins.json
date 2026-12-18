@@ -441,7 +441,7 @@
   },
   {
     "file": "packages/worker/src/step-engine/step-runner.ts",
-    "symbol": "advanceStep.runPipeline.replacedRole",
+    "symbol": "advanceStepWithinNonce.runPipeline.replacedRole",
     "context": "Object.values",
     "value": "@roles",
     "count": 1,
@@ -3497,7 +3497,7 @@
   },
   {
     "file": "packages/worker/src/step-engine/step-runner.ts",
-    "symbol": "advanceStep",
+    "symbol": "advanceStepWithinNonce",
     "context": "EqualsEqualsEqualsToken",
     "value": "08-phase-5-verify",
     "count": 2,
@@ -3505,7 +3505,7 @@
   },
   {
     "file": "packages/worker/src/step-engine/step-runner.ts",
-    "symbol": "advanceStep.runPipeline",
+    "symbol": "advanceStepWithinNonce.runPipeline",
     "context": "EqualsEqualsEqualsToken",
     "value": "08-phase-5-verify",
     "count": 2,

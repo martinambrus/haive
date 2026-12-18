@@ -13,6 +13,7 @@ vi.mock('./workflow/_insight-batch.js', async (original) => ({
 import { promptNamesAgentPath } from '@haive/shared';
 import { promptStepEntrySchema } from '@haive/shared/modularity';
 import { StepRegistry } from '../registry.js';
+import { mintPersonaNonce, unsealPersonaMarkers, withPersonaNonce } from '../persona-seal.js';
 import { SANDBOX_WORKDIR } from '../../sandbox/sandbox-runner.js';
 import {
   FORK_POINT_PERSONA_IDS,
@@ -2386,7 +2387,7 @@ describe('built-in prompt builders vs agentIsolationApplies', () => {
     }
     // The marker each lens embeds interpolates its own id, so the prompts DO name an agent path before
     // stripping — and come out clean after it. That is the marker path working, not a gap.
-    expect(all).toContain('[[HAIVE_AGENT_DEFINITION:operational-reviewer]]');
+    expect(unsealPersonaMarkers(all)).toContain('[[HAIVE_AGENT_DEFINITION:operational-reviewer]]');
   });
 
   it('puts every persona a built prompt names on one side: the fork point or the worktree', async () => {
@@ -2404,12 +2405,22 @@ describe('built-in prompt builders vs agentIsolationApplies', () => {
       'technical-spec-writer',
       'test-writer',
     ];
+    const nonce = mintPersonaNonce();
     const built = (
-      await Promise.all(
-        promptSources().map(async (source) => builtEntries(source, await source.build())),
+      await withPersonaNonce(nonce, () =>
+        Promise.all(
+          promptSources().map(async (source) => builtEntries(source, await source.build())),
+        ),
       )
     ).flat();
-    const named = new Set(built.flatMap((b) => agentGuidanceIds(b.prompt)));
+    // A marker sealed outside the step advance's scope (a module-level `agentDefinitionGuidance`
+    // call) carries the process nonce, which no dispatch reader trusts.
+    const sealedNonces = built.flatMap((b) =>
+      [...b.prompt.matchAll(/#([0-9a-f]{32})\]\]/g)].map((m) => m[1]),
+    );
+    expect(sealedNonces.length).toBeGreaterThan(0);
+    expect(sealedNonces.filter((n) => n !== nonce)).toEqual([]);
+    const named = new Set(built.flatMap((b) => agentGuidanceIds(b.prompt, nonce)));
     const unclassified = [...named].filter(
       (id) => !FORK_POINT_PERSONA_IDS.includes(id) && !WRITES.includes(id),
     );
@@ -2430,7 +2441,7 @@ describe('built-in prompt builders vs agentIsolationApplies', () => {
     // This is also the only coverage `stripAgentGuidanceBlocks` has anywhere — `_retrieval-guidance.
     // test.ts` does not mention it.
     const marker = (id: string) =>
-      `[[HAIVE_AGENT_DEFINITION:${id}]]\nFollow .claude/agents/${id}.md if it exists.\n[[HAIVE_AGENT_DEFINITION_END]]`;
+      agentDefinitionGuidance(id, `Follow .claude/agents/${id}.md if it exists.`);
     const before = 'Review the diff and report blocking defects only.';
     const between = 'Then score the change against the review dimensions.';
     const after = 'Return one JSON object and nothing else.';

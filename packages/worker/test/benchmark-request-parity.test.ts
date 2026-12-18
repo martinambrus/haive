@@ -17,6 +17,7 @@ import { disabledSelection } from '../src/orchestrator/house-rules.js';
 import { emptyMcpSurface } from '../src/sandbox/mcp-surface.js';
 import { sandboxToolchainBlock } from '../src/sandbox/toolchain-prompt.js';
 import { appendTerseness } from '../src/step-engine/terseness-context.js';
+import { sealPersonaMarkers } from '../src/step-engine/persona-seal.js';
 import {
   augmentSingletonPrompt,
   breakAugmentationMarkers,
@@ -131,8 +132,6 @@ interface Unit {
   houseRules: DispatchRequest['houseRules'];
   /** The detect field that carries free text into the prompt. */
   markerField: string;
-  /** False when the builder itself already breaks markers in every text field it embeds (08c). */
-  rawMarkerChannel: boolean;
 }
 const UNITS: Unit[] = [
   {
@@ -141,7 +140,6 @@ const UNITS: Unit[] = [
     ragOnly: false,
     houseRules: undefined,
     markerField: 'description',
-    rawMarkerChannel: true,
   },
   {
     stepId: '07-phase-2-implement',
@@ -149,7 +147,6 @@ const UNITS: Unit[] = [
     ragOnly: false,
     houseRules: { mode: 'write' },
     markerField: 'taskBrief',
-    rawMarkerChannel: true,
   },
   {
     stepId: '08c-code-review',
@@ -157,7 +154,6 @@ const UNITS: Unit[] = [
     ragOnly: true,
     houseRules: { mode: 'review', findings: true },
     markerField: 'taskBrief',
-    rawMarkerChannel: false,
   },
   {
     stepId: '01-plan-build',
@@ -165,7 +161,6 @@ const UNITS: Unit[] = [
     ragOnly: true,
     houseRules: undefined,
     markerField: 'repoName',
-    rawMarkerChannel: true,
   },
 ];
 const specOf = (u: Unit) =>
@@ -235,11 +230,9 @@ async function oracle(
   const providers = prepared.phaseArgs.request.providers;
   const pid = providers[0]!.id;
   const offer = prepared.phaseArgs.offer;
-  const prompt = await baselineAugmentation(
-    prepared.sourcePrompt,
-    unit.mining,
-    reads.config.terseness,
-  );
+  // The prepared source is at rest (canonical); production hands the resolver the sealed form.
+  const sourcePrompt = sealPersonaMarkers(prepared.sourcePrompt);
+  const prompt = await baselineAugmentation(sourcePrompt, unit.mining, reads.config.terseness);
   const common = {
     stepId: unit.stepId,
     prompt,
@@ -255,7 +248,7 @@ async function oracle(
       })
     : baselineSingletonRequest({
         ...common,
-        basePrompt: prepared.sourcePrompt,
+        basePrompt: sourcePrompt,
         llmSpec: specOf(unit) as unknown as BaselineLlmSpec,
       });
   const houseRules = 'houseRules' in o ? o.houseRules : unit.houseRules;
@@ -355,8 +348,9 @@ describe('benchmark request parity', () => {
       });
       // Not vacuous: the builder really carries both markers into the prompt.
       const broken = (m: string) => m.replace('[[', '[[ ');
-      // (08c breaks every embedded text field itself, so its sourcePrompt holds the broken form.)
-      const visible = unit.rawMarkerChannel ? [real, unknown] : [real, unknown].map(broken);
+      // (The at-rest source prompt holds the broken form for every unit: 08c breaks its text fields
+      // itself, and the unseal breaks the raw channel of the others.)
+      const visible = [real, unknown].map(broken);
       for (const text of visible) expect(prepared.sourcePrompt).toContain(text);
       const survivors = (text: string) =>
         [...text.matchAll(new RegExp(TEMPLATE_PERSONA_MARKER_PATTERN.source, 'g'))].length;
@@ -366,11 +360,11 @@ describe('benchmark request parity', () => {
       expect(survivors(prepared.dispatchPlan.effectivePrompt!)).toBe(0);
       const expected = await oracle(unit, prepared, reads, ctx);
       const raw = await baselineAugmentation(
-        prepared.sourcePrompt,
+        sealPersonaMarkers(prepared.sourcePrompt),
         unit.mining,
         reads.config.terseness,
       );
-      expect(raw).toContain(unit.rawMarkerChannel ? real : broken(real));
+      expect(raw).toContain(broken(real));
       const neutralised = baselineNeutralise({ input: { kind: 'prompt', prompt: raw } as never });
       if (neutralised.kind !== 'prompt') throw new Error('Expected a prompt input');
       expect(neutralised.prompt).toContain(broken(real));

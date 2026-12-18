@@ -1,8 +1,13 @@
 import { KB_DIR } from '@haive/shared/knowledge-paths';
 import {
-  PERSONA_ID_PATTERN_SOURCE,
-  TEMPLATE_PERSONA_MARKER_PATTERN,
-} from '@haive/shared/modularity';
+  activePersonaNonce,
+  agentBlockPattern,
+  canonicalTemplateMarker,
+  defangPersonaMarker,
+  personaReadPattern,
+  sealedAgentBlock,
+  templateMarkerPattern,
+} from '../persona-seal.js';
 
 /** The cold-start tail of the LSP-bearing grounding step, shared by both LSP arms so they cannot
  *  drift. MEASURED: a language server starts on first use and indexes the repository before it can
@@ -150,29 +155,15 @@ const PROMPT_VARIANT_TABLE: ReadonlyArray<
   ],
 ];
 
-const AGENT_GUIDANCE_START = '[[HAIVE_AGENT_DEFINITION:';
-const AGENT_GUIDANCE_END = '[[HAIVE_AGENT_DEFINITION_END]]';
-const AGENT_GUIDANCE_PATTERN = new RegExp(
-  `\\[\\[HAIVE_AGENT_DEFINITION:(${PERSONA_ID_PATTERN_SOURCE})\\]\\]\\n([\\s\\S]*?)\\n\\[\\[HAIVE_AGENT_DEFINITION_END\\]\\]`,
-  'g',
-);
-
-/** Both marker kinds in one pattern, so ONE replace pass rewrites a prompt and neither kind's output
- *  is scanned for the other. Groups: 1-2 a built-in block (id, guidance), 3 a template marker (id). */
-const PERSONA_MARKER_PATTERN = new RegExp(
-  `${AGENT_GUIDANCE_PATTERN.source}|${TEMPLATE_PERSONA_MARKER_PATTERN.source}`,
-  'g',
-);
-
 /** The persona ids a prompt carries as marker blocks — unique, in code-unit order. Read at
  *  DISPATCH, before `adaptPromptForCliCapabilities` rewrites every marker into the pointer
  *  sentence or its fallback line: the stored `cli_invocations.prompt` is the rewritten one, and
  *  MEASURED on the dev install 0 of 3,476 stored prompts hold a marker, so nothing downstream
  *  can recover them. The ids land on the spec as `assignedAgentIds` and are written to
  *  `tool_usage.agents.assigned`, the one record that Haive assigned a persona to a run. */
-export function agentGuidanceIds(prompt: string): string[] {
+export function agentGuidanceIds(prompt: string, nonce: string = activePersonaNonce()): string[] {
   const ids = new Set<string>();
-  for (const match of prompt.matchAll(AGENT_GUIDANCE_PATTERN)) {
+  for (const match of prompt.matchAll(agentBlockPattern(nonce))) {
     if (match[1]) ids.add(match[1]);
   }
   return [...ids].sort();
@@ -181,9 +172,11 @@ export function agentGuidanceIds(prompt: string): string[] {
 /** The persona ids a prompt step's template names, in order of first appearance. A token inside a
  *  built-in marker block is part of that block's span, which the rewrite replaces whole, so it is
  *  not listed. */
-export function templatePersonaIds(prompt: string): string[] {
+export function templatePersonaIds(prompt: string, nonce: string = activePersonaNonce()): string[] {
   const ids = new Set<string>();
-  for (const match of stripAgentGuidanceBlocks(prompt).matchAll(TEMPLATE_PERSONA_MARKER_PATTERN)) {
+  for (const match of stripAgentGuidanceBlocks(prompt, nonce).matchAll(
+    templateMarkerPattern(nonce),
+  )) {
     if (match[1]) ids.add(match[1]);
   }
   return [...ids];
@@ -242,7 +235,7 @@ export const FORK_POINT_PERSONA_IDS: readonly string[] = [
 /** Diagnostic classification of marker text. Never used to route a dispatch: only the step's
  * structured assignments may select a judging seat (`declaredForkPointPersonaIds`). */
 export function promptNamesForkPointSeat(prompt: string): boolean {
-  return FORK_POINT_PERSONA_IDS.some((id) => prompt.includes(`${AGENT_GUIDANCE_START}${id}]]`));
+  return agentGuidanceIds(prompt).some((id) => FORK_POINT_PERSONA_IDS.includes(id));
 }
 
 /** Judging assignments come only from the step's structured declaration, in declaration order. */
@@ -250,17 +243,20 @@ export function declaredForkPointPersonaIds(ids: readonly string[] = []): string
   return [...new Set(ids)].filter((id) => FORK_POINT_PERSONA_IDS.includes(id));
 }
 
-/** The prompt with every Haive persona-marker BLOCK removed.
+/** The prompt with every GENUINE Haive persona-marker block (the active nonce's) removed.
  *
  *  For the agent-path scan that decides isolation: a marker's pointer sentence names
  *  `.claude/agents/<id>.md` by construction, so scanning it would call every persona-bearing
  *  prompt "names an agent path" and isolate nothing. The span removed is exactly the span
- *  `adaptPromptForCliCapabilities` replaces, so text inside a marker-shaped block — even one a user
- *  forged into a task description — never reaches the model and cannot name a file for it to open.
- *  Persona BODIES are scanned separately and verbatim, because a replacer's return value is never
- *  rescanned and a marker block inside a body does reach the model as written. */
-export function stripAgentGuidanceBlocks(prompt: string): string {
-  return prompt.replace(AGENT_GUIDANCE_PATTERN, '');
+ *  `adaptPromptForCliCapabilities` replaces. Marker-shaped text a user or an agent forged is not
+ *  genuine, is not stripped, and reaches the model as plain text, so it is scanned like any other
+ *  text and can name a file for isolation to account for. Persona BODIES are scanned separately and
+ *  verbatim, because a replacer's return value is never rescanned. */
+export function stripAgentGuidanceBlocks(
+  prompt: string,
+  nonce: string = activePersonaNonce(),
+): string {
+  return prompt.replace(agentBlockPattern(nonce), '');
 }
 
 /** Recognises a prompt that already carries a pasted persona body.
@@ -318,7 +314,7 @@ export function agentDefinitionGuidance(agentId: string, guidance: string): stri
   if (!guidance.includes(expectedPath)) {
     throw new Error(`agent guidance for ${agentId} must reference ${expectedPath}`);
   }
-  return `${AGENT_GUIDANCE_START}${agentId}]]\n${guidance}\n${AGENT_GUIDANCE_END}`;
+  return sealedAgentBlock(agentId, guidance);
 }
 
 /** The canonical LSP-capable guidance used by prompt builders. Dispatch adapts
@@ -371,6 +367,7 @@ export function adaptRetrievalProtocol(prompt: string, axes: RetrievalAxes): str
 export function adaptPromptForCliCapabilities(
   prompt: string,
   capabilities: PromptCliCapabilities,
+  nonce: string = activePersonaNonce(),
 ): string {
   const grounding = adaptRetrievalProtocol(prompt, capabilities);
   const declared = new Set(declaredForkPointPersonaIds(capabilities.assignedAgentIds));
@@ -380,21 +377,25 @@ export function adaptPromptForCliCapabilities(
   // the step's own marker follows that prefix. No declared body can be amplified by repeats.
   const last = new Map<string, number>();
   if (forkPoint) {
-    for (const match of grounding.matchAll(AGENT_GUIDANCE_PATTERN))
+    for (const match of grounding.matchAll(agentBlockPattern(nonce)))
       last.set(match[1]!, match.index);
   }
   return grounding.replace(
-    PERSONA_MARKER_PATTERN,
+    personaReadPattern(nonce),
     (
       whole,
       agentId: string | undefined,
       guidance: string,
       templateId: string | undefined,
+      foreign: string | undefined,
       offset: number,
     ) => {
+      if (foreign !== undefined) return defangPersonaMarker(whole);
       if (templateId !== undefined) {
         const template = capabilities.templatePersonas?.[templateId];
-        return template ? pastedPersona(templateId, template.body) : whole;
+        return template
+          ? pastedPersona(templateId, template.body)
+          : canonicalTemplateMarker(templateId);
       }
       if (
         agentId === undefined ||

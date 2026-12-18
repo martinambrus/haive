@@ -1,4 +1,5 @@
 import { TEMPLATE_PERSONA_MARKER_PATTERN } from '@haive/shared/modularity';
+import { defangPersonaMarker } from '../step-engine/persona-seal.js';
 import type { DispatchInput, DispatchRequest } from './dispatcher.js';
 
 /** The decisions a task-aware dispatch reads from the task, one per request field they fill. */
@@ -28,7 +29,7 @@ export function neutraliseUnresolvedTemplateMarkers(req: DispatchRequest): Dispa
   return {
     ...req.input,
     prompt: req.input.prompt.replaceAll(TEMPLATE_PERSONA_MARKER_PATTERN, (marker, id: string) =>
-      allowed.has(id) ? marker : marker.replace('[[', '[[ '),
+      allowed.has(id) ? marker : defangPersonaMarker(marker),
     ),
   };
 }

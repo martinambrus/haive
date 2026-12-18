@@ -255,7 +255,8 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 - [Retrieval protocol](docs/architecture/retrieval-protocol.md): the discover-then-ground block
   and its variants. `_retrieval-guidance.ts`.
 - [Prompt containment](docs/architecture/prompt-containment.md): repo-is-data guards, fences,
-  values on prompt lines. `_untrusted-repo.ts`, `fencedAgentBlock`, `balanceFences`.
+  values on prompt lines, the persona marker nonce. `_untrusted-repo.ts`, `fencedAgentBlock`,
+  `balanceFences`, `persona-seal.ts`.
 - [RAG embedding failures](docs/architecture/rag-embedding-failures.md): no hash vectors, embed
   timeouts, lexical-only repos. `_rag-embed-health.ts`, `ensureRagSchema`.
 - [Identifier search](docs/architecture/identifier-search.md): identifiers indexed whole, IDF

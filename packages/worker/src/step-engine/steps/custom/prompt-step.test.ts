@@ -6,6 +6,11 @@ import {
   REPO_IS_DATA_ACTING_LINES,
   REPO_IS_DATA_ANSWER_LINES,
 } from '../_untrusted-repo.js';
+import {
+  activePersonaNonce,
+  canonicalTemplateMarker,
+  unsealPersonaMarkers,
+} from '../../persona-seal.js';
 import type { StepContext } from '../../step-definition.js';
 import {
   PROMPT_STEP_OUTPUT_CAP_BYTES,
@@ -132,7 +137,8 @@ describe('prompt step prompt', () => {
 
   it('keeps the persona marker in the prompt for the dispatcher to fill', () => {
     const text = prompt(make({ template: 'Act as {{agent:reviewer}}' }));
-    expect(text).toContain('Act as [[HAIVE_TEMPLATE_PERSONA:reviewer]]');
+    expect(text).toContain(`Act as [[HAIVE_TEMPLATE_PERSONA:reviewer#${activePersonaNonce()}]]`);
+    expect(unsealPersonaMarkers(text)).toContain(`Act as ${canonicalTemplateMarker('reviewer')}`);
   });
 });
 

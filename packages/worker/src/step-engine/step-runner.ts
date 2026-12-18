@@ -219,6 +219,12 @@ import {
   templatePersonaIds,
 } from './steps/_retrieval-guidance.js';
 import { fencedAgentBlock, neutralisePersonaMarkers } from './steps/_untrusted-repo.js';
+import {
+  mintPersonaNonce,
+  sealPersonaMarkers,
+  unsealPersonaMarkers,
+  withPersonaNonce,
+} from './persona-seal.js';
 import { ensureArchivesExpanded } from '../attachments/expand-archives.js';
 import { augmentPromptWithAttachments } from './attachments-context.js';
 import { augmentPromptWithLedger, capSummaryForLedger, recordLedgerEntry } from './task-ledger.js';
@@ -1342,7 +1348,7 @@ async function resolveLlmPhase(
       assignedAgentIds: plan.invocation?.spec.assignedAgentIds ?? [],
       limitsSnapshot: limitsSnapshotOf(params.providers, plan.providerId),
       mode,
-      prompt: plan.effectivePrompt ?? prompt,
+      prompt: plan.effectivePrompt ?? unsealPersonaMarkers(prompt),
       truncationRetry: trailingTruncations > 0,
       agentTitle,
       steerable,
@@ -1391,8 +1397,8 @@ async function resolveLlmPhase(
         shape: 'llm',
         agentId: null,
         seat: null,
-        sourcePrompt: basePrompt,
-        adaptedPrompt: plan.effectivePrompt ?? prompt,
+        sourcePrompt: unsealPersonaMarkers(basePrompt),
+        adaptedPrompt: plan.effectivePrompt ?? unsealPersonaMarkers(prompt),
       });
     inPrepareWorkspace = false;
     // First authors and repairs share the same durable pass boundary. The capability
@@ -1682,7 +1688,7 @@ async function resolveAiFixPhase(
       assignedAgentIds: plan.invocation?.spec.assignedAgentIds ?? [],
       limitsSnapshot: limitsSnapshotOf(params.providers, plan.providerId),
       mode: fixMode,
-      prompt: plan.effectivePrompt ?? prompt,
+      prompt: plan.effectivePrompt ?? unsealPersonaMarkers(prompt),
     }),
   );
   if (!invRow) {
@@ -2369,7 +2375,9 @@ function dispatchRequirements(dispatch: RunnerMiningDispatch) {
     roleKey: dispatch.roleKey ?? null,
     capabilities: dispatch.capabilities ?? null,
     preferVision: dispatch.preferVision ?? null,
-    dispatchPrompt: dispatch.replayVerbatim ? null : dispatch.prompt,
+    // At rest in the canonical form: a sealed marker carries this advance's nonce, which no other
+    // advance, process or reader may see, and any other marker syntax is broken here.
+    dispatchPrompt: dispatch.replayVerbatim ? null : unsealPersonaMarkers(dispatch.prompt),
   };
 }
 
@@ -3215,7 +3223,7 @@ async function dispatchMiningAgents(
         assignedAgentIds: plan.invocation?.spec.assignedAgentIds ?? [],
         limitsSnapshot: limitsSnapshotOf(params.providers, plan.providerId),
         mode: 'agent_mining',
-        prompt: plan.effectivePrompt ?? prompt,
+        prompt: plan.effectivePrompt ?? unsealPersonaMarkers(prompt),
         truncationRetry: appendNotice || replaysNotice,
         steerable: plan.invocation.spec.steerable === true,
       });
@@ -3335,8 +3343,8 @@ async function dispatchMiningAgents(
           shape: 'mining',
           agentId: dispatch.agentId,
           seat: dispatch.roleKey ?? 'default',
-          sourcePrompt: dispatch.prompt,
-          adaptedPrompt: plan.effectivePrompt ?? prompt,
+          sourcePrompt: unsealPersonaMarkers(dispatch.prompt),
+          adaptedPrompt: plan.effectivePrompt ?? unsealPersonaMarkers(prompt),
         });
       await params.deps!.enqueueCliInvocation({
         invocationId: invRow.id,
@@ -3597,7 +3605,8 @@ async function dispatchReservedAgents(
     dispatches.push({
       agentId: row.agentId,
       agentTitle: row.agentTitle,
-      prompt,
+      // Stored in the canonical form; sealed again with the nonce this advance trusts.
+      prompt: sealPersonaMarkers(prompt),
       ...recordedRequirements(row),
     });
     targets.set(row.agentId, target);
@@ -3845,7 +3854,14 @@ const AUTH_LEDGER_PRESS_EVENTS = [
  *  upcoming step) there is no row. */
 const AUTH_LEDGER_SWITCH_EVENT = 'step.cli_provider_preference_changed';
 
-export async function advanceStep(params: AdvanceStepParams): Promise<AdvanceStepResult> {
+/** One persona nonce per advance: every prompt this advance builds is sealed with it and every
+ *  dispatch it makes trusts only it (`persona-seal.ts`). It never crosses the queue: the dispatcher
+ *  rewrites a sealed marker before the job is enqueued, and what is stored is the canonical form. */
+export function advanceStep(params: AdvanceStepParams): Promise<AdvanceStepResult> {
+  return withPersonaNonce(mintPersonaNonce(), () => advanceStepWithinNonce(params));
+}
+
+async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<AdvanceStepResult> {
   const { db, stepDef, taskId } = params;
   const meta = stepDef.metadata;
   const round = params.round ?? 0;
@@ -5633,7 +5649,7 @@ async function maybeEnqueueStepSummary(
         effort: plan.effort ?? null,
         assignedAgentIds: plan.invocation?.spec.assignedAgentIds ?? [],
         mode: 'cli',
-        prompt: plan.effectivePrompt ?? prompt,
+        prompt: plan.effectivePrompt ?? unsealPersonaMarkers(prompt),
         agentTitle: 'Step summary',
         haiveBuild: currentBuildStamp(),
       },
@@ -6089,7 +6105,8 @@ async function retryMiningAgents(
         dispatches.push({
           agentId,
           agentTitle: row?.agentTitle ?? null,
-          prompt: dispatchPrompt,
+          // Stored in the canonical form; sealed again with the nonce this advance trusts.
+          prompt: sealPersonaMarkers(dispatchPrompt),
           ...recordedRequirements(row),
         });
         continue;

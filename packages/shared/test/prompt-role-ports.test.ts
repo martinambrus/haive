@@ -5,6 +5,7 @@ vi.mock('../src/step-engine/output-contracts.js', async (original) => {
     await original<typeof import('../src/step-engine/output-contracts.js')>(),
   );
 });
+import { randomBytes } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import {
   promptStepEntrySchema,
@@ -84,13 +85,17 @@ it('requires structured mode for providing one exact host contract', () => {
 });
 it('keeps substituted tokens literal in the single-pass renderer', () => {
   expect(
-    renderPromptTemplate('{{task.description}}', {
-      fields: {},
-      steps: {},
-      integrations: {},
-      taskTitle: '',
-      taskDescription: '{{role:report}}',
-    }),
+    renderPromptTemplate(
+      '{{task.description}}',
+      {
+        fields: {},
+        steps: {},
+        integrations: {},
+        taskTitle: '',
+        taskDescription: '{{role:report}}',
+      },
+      randomBytes(16).toString('hex'),
+    ),
   ).toBe('{{role:report}}');
 });
 

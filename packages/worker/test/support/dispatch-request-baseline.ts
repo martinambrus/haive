@@ -180,7 +180,7 @@ export function baselineNeutralise(
   return {
     ...req.input,
     prompt: req.input.prompt.replaceAll(TEMPLATE_PERSONA_MARKER_PATTERN, (marker, id: string) =>
-      allowed.has(id) ? marker : marker.replace('[[', '[[ '),
+      allowed.has(id) ? marker : marker.replace(/#[0-9a-f]{32}(?=\]\]$)/, '').replace('[[', '[[ '),
     ),
   };
 }

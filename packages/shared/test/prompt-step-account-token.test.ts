@@ -1,15 +1,20 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   PROMPT_STEP_PROBLEM_KINDS,
   TEMPLATE_PERSONA_MARKER_PATTERN,
   parsePinnedCustomSteps,
-  renderPromptTemplate,
+  renderPromptTemplate as renderWithNonce,
   validatePromptStep,
   type PromptStepValidationContext,
   type PromptStepValidationInput,
   type PromptTemplateValues,
 } from '../src/modularity/prompt-steps.js';
 import { checkPromptSteps } from '../src/modularity/task-type-draft.js';
+
+const NONCE = randomBytes(16).toString('hex');
+const renderPromptTemplate = (template: string, values: PromptTemplateValues): string =>
+  renderWithNonce(template, values, NONCE);
 
 // Controls of J6b (task #186): {{integration:<id>.account}} in a prompt-step template. Tags: [C1] is the
 // renderer, [C2] the validator, [C0] passes before and after.
@@ -84,7 +89,7 @@ describe('[C1] renderPromptTemplate: the account token', () => {
       '{{integration:docs.account}}{{agent:x}}',
       values({ docs: '[[' }),
     );
-    expect(out).toBe('[[[[HAIVE_TEMPLATE_PERSONA:x]]');
+    expect(out).toBe(`[[[[HAIVE_TEMPLATE_PERSONA:x#${NONCE}]]`);
     expect(markerIds(out)).toEqual(['x']);
   });
 

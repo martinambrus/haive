@@ -612,11 +612,13 @@ export class MiningRetryError extends Error {
  * none of them. Distinct from MiningRetryError, which re-rolls agents that already ran.
  */
 export class MiningWaveError extends Error {
-  readonly dispatches: AgentMiningDispatch[];
+  declare readonly dispatches: AgentMiningDispatch[];
   constructor(dispatches: AgentMiningDispatch[], message?: string) {
     super(message ?? `second mining wave requested: ${dispatches.length} agent(s)`);
     this.name = 'MiningWaveError';
-    this.dispatches = dispatches;
+    // Not enumerable: the log serializer copies every enumerable property of an error, and these
+    // hold whole prompts, sealed persona markers and their nonce included.
+    Object.defineProperty(this, 'dispatches', { value: dispatches });
   }
 }
 
