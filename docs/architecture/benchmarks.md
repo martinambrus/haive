@@ -1168,21 +1168,27 @@ hidden bytes come from the plan, a restore the candidate deleted is recorded `de
 dropped candidate `.php` file (a test added under a protected dir, an edited restore file) is also copied into `dropped`,
 outside `treeHash`, so lint can read the candidate's own bytes. The written tree is
 re-snapshotted against the plan before it is returned (`treeHash`). A refusal removes the partial root (`leftover` names it
-when that also failed) and `release()` can be retried until it succeeds. No git ref is restored here: the ref a unit needs
+when that also failed) and `release()` can be retried until it succeeds. A refusal carries an `origin` (`MaterializeRefusal.origin`, default
+`harness`): a violation or a limit reading the candidate's own tree, and a limit on the written copy (its size is the
+candidate's, so a candidate at its cap cannot push the copy over it and be called unavailable), are the candidate's; reading
+the vendor tree, the plan, the copy and every IO error are the verifier's. `verdictOfRefusal` maps a refusal to `invalid`
+(`unsafe_tree`, `tree_limit`) or `unavailable` (`materialize_<code>`). `Materialized.planSha256` is the sha256 of the
+canonical validated plan. No git ref is restored here: the ref a unit needs
 is still selected by `restore-unit.ts`.
 
 `verify-run.ts` builds one invocation per suite, lint path and command. A candidate-named lint file is lintable only when it
-passes the same path check; one that does not is recorded as a `failed` lint outcome, and more than 64 dynamic lint paths
-refuse `limit`. A dropped candidate file is linted at `/dropped/<path>`, a read-only mount only those lint invocations get,
+passes the same path check; one that does not is recorded as a `failed` lint outcome, and more than 64 candidate lint paths (safe, or unsafe, each)
+make the verification `invalid` (`lint_limit`) and start no container. A dropped candidate file is linted at `/dropped/<path>`, a read-only mount only those lint invocations get,
 while a path the plan itself lists always lints the verifier's `/candidate` bytes. `verifyDockerArgs` assembles the final
 argv from the module's `phpControlArgs` (`--rm`, uid 65534, all capabilities dropped, `no-new-privileges`,
 `--network none`, `--read-only`, memory, cpu and pid limits, a `/tmp` tmpfs, the candidate and grading trees read-only) plus
 `--pull never`, `--memory-swap`, `--log-driver none`, a per-file `fsize` ulimit, `--entrypoint php`, the required owner and
 install labels and the pinned vendor tree read-only at `/candidate/vendor`. A suite alone gets one writable bind, its own
 fresh `/report/<n>`; a test pins every flag on the final argv. `assembleRecorded`
-maps results to the grader's record: a suite, lint or command that did not run to completion (timeout, abort, exit 125 to
-127, no readable report) is `unavailable`, never `failed`; `touchedTests` lists the expected candidate test files the
-candidate edited or deleted; a record the grader would call invalid or oversized is `unavailable` (`record_too_large`).
+maps results to the grader's record: a suite, lint or command that left no usable result (timeout, abort, exit 125 to 127, no readable report) is
+`unavailable`, unless the candidate's own fault is proven by a passing canary, when it is `failed` (see below); `touchedTests` lists the expected candidate test files the
+candidate edited or deleted; a record over a bound is `invalid` when the plan-owned part still fits on its own (the candidate's files
+overflowed it) and `unavailable` when it does not (`record_too_large`).
 
 `protected-verify.ts` (`runProtectedVerification`) runs the invocations strictly one after another and never throws or
 releases the scratch. Per invocation it reserves a journalled container name, creates a fresh report slot (a slot or cidfile
@@ -1191,20 +1197,41 @@ awaits `cleanupJournalled`, so the container is gone (or `cleanup_unverified` re
 an abort runs the same cleanup while the port promise is pending. Only the runner-owned `junit.xml` is read, with
 `readFileNoFollow` under a size cap. The candidate tree is re-snapshotted last and any difference from the materialized hash
 is `tree_changed`. Accepted residuals, as designed: candidate code shares the PHP process with the runner, so a forged
-well-formed report cannot be told from a real one; and a candidate that crashes, exits early or times out is `unavailable`,
-not `failed` (a health-canary invocation would tell them apart and needs an owner decision). The two record bounds end the
-same way: more than 64 dynamic lint paths, or a record over the grader's 256 entries per array, is `unavailable`, not scored.
+well-formed report cannot be told from a real one.
 Other limits: an abort that lands before the daemon creates the container lets it run until the port's own timeout, and a
 port that ignores `timeoutMs` leaves the run without a deadline of its own. Lint covers `.php` files only, so a key with
 other lint extensions needs them plumbed through, and `actualFiles` must list files that exist in the candidate tree.
+
+Who caused a fault decides its grade (owner decision of 2026-12-18; before it every fault was `unavailable`, which replay stores as no score, so a candidate could break the harness to escape a failing grade). Origin is a field set where the fault is raised, never read from message text: `VerifyRefusal.origin`, `MaterializeRefusal.origin` (`FaultOrigin`, default `harness`) and `InvocationResult.fault` (absent when the invocation left a usable result).
+
+| Fault                                                                                                                                                                                                       | Origin    | Grade                                                |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | ---------------------------------------------------- |
+| violation (symlink, hardlink, FIFO, unsafe name) or limit reading the candidate tree; a limit on the written copy                                                                                           | candidate | `invalid` (`unsafe_tree`, `tree_limit`)              |
+| more than 64 candidate lint paths (safe, or unsafe, each)                                                                                                                                                   | candidate | `invalid` (`lint_limit`)                             |
+| record over a bound while the plan-owned part fits; grade-input byte bounds likewise                                                                                                                        | candidate | `invalid` (`record_too_large`, `metadata_too_large`) |
+| the same bound hit by the plan's own ids or the verifier's data                                                                                                                                             | harness   | `unavailable`                                        |
+| vendor tree, a violation in the written copy, plan, `vendor_mismatch`, copy or remove IO, a read error on the candidate tree                                                                                | harness   | `unavailable` (`materialize_<code>`)                 |
+| docker (exit 125 to 127, a port that throws or returns garbage), abort, journal, cleanup unverified, tree changed, invalid plan, an error reading the report slot other than a planted link or special file | harness   | `unavailable`                                        |
+| timeout of a launched, unaborted run                                                                                                                                                                        | candidate | `failed` after a passing canary, else `unavailable`  |
+| a completed run with no report, a malformed, oversize or non-UTF-8 report, a link or special file planted at `junit.xml`, or a valid report missing an expected id                                          | candidate | `failed` after a passing canary, else `unavailable`  |
+
+The health canary is `runProtectedVerification`'s optional `reference`: a second `Materialized` of the pack's reference tree, built by the caller from the same plan and vendor (a reference with another `planSha256`, or the candidate's own scratch root, is `unavailable` `reference_mismatch` before anything runs; a refusal while materializing the reference is the pack's, never the candidate's). The same invocations run on it first, through the same docker port, journal, signal, image and limits (only mounts, container names and cidfile differ), with `actualFiles` and `reportedFiles` empty. It passes only when the run is `ok`, has at least one test, every test is `passed` and no lint or command is `unavailable`: a broken harness (docker down, exit 125, no or malformed report, a timeout, a failing reference, a report planted in the tree) cannot produce that, because the report is read only from the runner-owned slot. A canary that produced no result is `unavailable` (`no_result`, or the run's own reason), a reference whose tests ran and did not pass is `failed` (`tests_not_passed`); neither lets a candidate fault grade `failed`, and the candidate run proceeds with its faults `unavailable`. An unverified canary cleanup ends the verification `unavailable` (`cleanup_unverified`, retain both scratches) and an abort after it `unavailable` (`aborted`); the candidate's containers never start in either case. The result carries `evidence.canary` (status, reason, one row per invocation, cleanup, `retainScratch`) and `candidateFaults`, the number of outcomes recorded `failed` by this rule. Without a `reference` behaviour is exactly as before. A canary doubles a verification's docker time.
+
+`verifier-evidence.ts` defines the small `verifier.evidence` run-bundle member (`RUN_MEMBER.verifierEvidence`): `recordSha256` (of the verifier member it describes, null when there is none), `verdict`, `reason`, the canary's status and reason, `candidateFaults`. An `unavailable` verdict has no record, any other has one, and only an `ok` verdict counts faults; `buildVerifierEvidence` refuses a document that breaks this. Replay reads the member when present: incomplete is `artifact_incomplete`; unparsable, a `recordSha256` that is not the verifier member's, or `candidateFaults` above 0 without a `passed` canary is `artifact_corrupt`; its sha256 enters the replay identity and the stored replay document as `verifierEvidenceSha256` only when the member exists, so a bundle without it replays to the identity it always had. The writer of the verifier member (the apply port) and the production docker port for verification are not built: the writer must serialize `VerifierRecord.invalid` (the tombstone) and this member, and the port must report an output-limit kill distinctly so it can be blamed on the candidate.
+
+Accepted residuals: the canary proves the harness worked a moment before the candidate ran and exercises only the invocations the plan itself lists, so a daemon that fails between the two (a timeout with cleanup still verified) is blamed on the candidate; exit codes 125 to 127 stay harness faults because docker uses them too, so a candidate that exits with one is `unavailable`; a byte overflow of the grade inputs caused by `lint` entries alone (not by the candidate arrays the check empties) stays `unavailable`; an overflow met while the canary stage ends the verification early (`cleanup_unverified`, `aborted`, `reference_mismatch`) is reported as that fault.
 
 `grade-inputs.ts` builds the trusted `changedFiles` under `GRADE_INPUT_LIMITS` (40 files, 64 KiB per file, 256 KiB of text,
 128 KiB of metadata, a 512 KiB record): code-point path order, a deleted file skipped, an unreadable one counted as
 omitted, a binary or invalid UTF-8 file an
 empty flagged entry, a duplicate path refused, and past a cap files are omitted (the last entry is then flagged truncated),
 never invented. `grade.ts` (`buildVerifierRecord`) joins a verification result with those files: any verifier fault is
-`unavailable`, which the caller hands the grader as no record (graded `unavailable`), never a partial record the grader would
-call `invalid_output`; a file outside `actualFiles` is such a fault. Absent positive text evidence stays unmeasured.
+`unavailable`, and a fault the candidate's own files caused is `invalid`: `Verification` and `VerifierRecord` carry an
+`invalid` variant whose `recorded` is a tombstone (`candidateFaultRecord`: nothing restored, installed or contained, no
+outcomes) that the unchanged grader grades `invalid_output` through its integrity gate; a record over a grade-input byte
+bound is `invalid` when it still assembles with `actualFiles`, `reportedFiles` and `touchedTests` emptied, `unavailable`
+when it does not. An `unavailable` result is what the caller hands the grader as no record (graded `unavailable`), never a partial record the grader would
+call `invalid_output`; a file outside `actualFiles` is a verifier fault. Absent positive text evidence stays unmeasured.
 
 `plan-verify.ts` (`verifyPlanPatch`) runs a candidate's raw plan reply through the production `parsePlanPatch`,
 `assertPlanPatchWithinBreadth` and the shared `applyAgentPatch` once, in a transaction on a seeded copy of the captured plan,
