@@ -256,6 +256,11 @@ export function calibrationSlotsFor(unit: {
     .sort((a, b) => byText(a.controlId, b.controlId) || byText(a.order, b.order));
 }
 
+/** Deterministic, unique per (key, control, order), and independent of the expected vectors. */
+export function calibrationSlotId(key: string, controlId: string, order: FactOrder): string {
+  return `cal:${key.slice(0, 24)}:${sha256(canonicalJson([controlId, order])).slice(0, 24)}`;
+}
+
 const requestIdSchema = z.string().regex(/^q\d{4}$/);
 const planRequestSchema = z.strictObject({
   controlId: idSchema,

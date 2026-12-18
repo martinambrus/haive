@@ -10,6 +10,7 @@ import {
   CalibrationCorpusError,
   CalibrationGateInputError,
   FAMILY_MAP,
+  calibrationSlotId,
   calibrationUnit,
   familyOf,
   judgeConfigIdentitySchema,
@@ -29,7 +30,6 @@ import {
   type PlanCalibrationInput,
   type UnitDigest,
 } from '@haive/module-benchmarks/judge';
-import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import type { JudgeObservationRow } from '@haive/module-benchmarks/store';
 import {
   judgeScratchHistory,
@@ -184,10 +184,7 @@ export function planJudgeCalibration(target: CalibrationTarget): PlanResult {
   }
 }
 
-/** Deterministic, unique per (key, control, order), and independent of the expected vectors. */
-export function calibrationSlotId(key: string, controlId: string, order: FactOrder): string {
-  return `cal:${key.slice(0, 24)}:${sha256(canonicalJson([controlId, order])).slice(0, 24)}`;
-}
+export { calibrationSlotId };
 
 /** The slots to declare in the experiment policy; the policy hash and envelope are the caller's. */
 export function declareCalibrationSlots(
