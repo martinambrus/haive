@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { CLAUDE_USAGE_OAUTH_SECRET } from '../constants/secret-env.js';
 
 /**
  * Claude Code OAuth (Authorization-Code + PKCE) — mints a `user:profile`-scoped
@@ -35,10 +36,9 @@ const CLAUDE_OAUTH_REDIRECT_URI = 'https://platform.claude.com/oauth/code/callba
 const CLAUDE_OAUTH_SCOPE = 'org:create_api_key user:profile user:inference';
 const REQUIRED_USAGE_SCOPE = 'user:profile';
 
-/** cli_provider_secret name holding the JSON-serialized ClaudeOauthTokens minted by
- *  this PKCE flow (distinct from CLAUDE_CODE_OAUTH_TOKEN, the setup-token used to RUN
- *  claude). Shared by the api writer (on connect/refresh) and the worker poller (read). */
-export const CLAUDE_USAGE_OAUTH_SECRET = 'CLAUDE_USAGE_OAUTH';
+// Defined in the browser-safe constants module (the request schema imports it); re-exported here
+// for the api and worker importers of this subpath.
+export { CLAUDE_USAGE_OAUTH_SECRET };
 // Access tokens are short-lived (~8h). Refresh a bit early to absorb clock skew + the
 // poll cadence so a fetch never races the boundary.
 const CLAUDE_TOKEN_REFRESH_SKEW_MS = 5 * 60 * 1000;

@@ -1,5 +1,4 @@
-import { CLAUDE_USAGE_OAUTH_SECRET } from '../cli-providers/claude-oauth.js';
-import { splitSecretLikeEnv } from '../constants/secret-env.js';
+import { CLAUDE_USAGE_OAUTH_SECRET, splitSecretLikeEnv } from '../constants/secret-env.js';
 import { isVersionToken, VERSION_TOKEN_REQUIREMENT } from '../tooling/version-token.js';
 import { z } from 'zod';
 
