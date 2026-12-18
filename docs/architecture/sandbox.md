@@ -757,7 +757,9 @@ removes the credentials from the container's reach; the editor's own authority i
 A task sandbox with network policy `allowlist`, or `none` with CLI egress domains, reaches the internet only through a per-run squid
 gateway (`sandbox/egress-gateway.ts`, config text from `sandbox/squid-config.ts`). `full` builds none. The sandbox gets
 `HTTP(S)_PROXY` pointing at it; `mergeProxyEnv` lists in `NO_PROXY` the hosts it reaches directly (the api, the thinking and
-openrouter proxies, in-stack Ollama, the task's runtime host), which squid never sees.
+openrouter proxies, in-stack Ollama, the task's runtime host), which squid never sees. The policy is the provider's, replaced by
+the task's own `metadata.egress` when it has one (`resolveTaskEgressOverride`, `queues/cli-exec/resolvers.ts`); every
+spawner applies that override, the native and sequential sub-agent spawners in `sub-agent.ts` included (T869).
 
 Resources. Per run: an `--internal` network `<install>-egress-<uuid>` and a container `<install>-squid-<uuid>`, created from the
 image pinned by digest in `DEFAULT_SQUID_IMAGE` (squid 6.13). To bump it, pull the new tag, read `docker image inspect <image>
@@ -789,7 +791,7 @@ and `network rm` then succeeds. A listing or probe that fails is skipped, never 
 carry no label and are left alone.
 
 Squid rules, in order: `deny !Safe_ports` (80, 443, 8080, 8443), `deny CONNECT !SSL_ports`, `allow allowed_ips`, `deny private_dst`,
-`allow allowed_domains`, `allow allowed_domain_regex`, `deny all`.
+`allow allowed_public_ips`, `allow allowed_domains`, `allow allowed_domain_regex`, `deny all`.
 
 - `-n` is the first option on every `dstdomain` and `dstdom_regex` line. Without it squid reverse-resolves an IP-literal request and
   matches the PTR name, so `CONNECT <ip>:443` was allowed whenever the PTR fell under an allowed domain (MEASURED on Docker's
@@ -799,14 +801,17 @@ Squid rules, in order: `deny !Safe_ports` (80, 443, 8080, 8443), `deny CONNECT !
   192.168/16, ::/128, ::1/128, fc00::/7, fe80::/10. 100.64/10 is CGNAT and some clouds' metadata range. It is not
   `egress-guard.ts` BLOCKED_V4, which also holds the TEST-NET ranges the docker row uses as public targets. `dst` matches when ANY
   resolved address is in the list.
-- An operator IP or CIDR (`policy.ips`) is allowed before the deny, so it wins, a broad one included. A domain token that is a
-  strict IPv4 literal (`net.isIPv4`) is routed into the same ACL; looser forms stay domains, because a malformed `dst` value is
-  FATAL in squid.
+- An operator IP or CIDR (`policy.ips`) that overlaps a private range (checked with `net.BlockList`, never a regex) is in
+  `allowed_ips`, before the deny, so it wins, a broad one included. Every other entry, and one that does not parse, is in
+  `allowed_public_ips`, after it. A domain token that is a strict IPv4 literal (`net.isIPv4`) is split the same way; looser forms
+  stay domains, because a malformed `dst` value is FATAL in squid. An IPv4-mapped IPv6 entry (`::ffff:10.0.0.1`) is not matched
+  against the IPv4 ranges, so it lands after the deny.
 - Consequence, deliberate: a hostname that resolves to a private address (split-horizon DNS, `host.docker.internal`, a sinkhole,
   a VPN overlay) is now 403 unless its address is listed in `ips` or typed as an IPv4-literal egress domain. In `none` mode the
   literal is the only handle. Built-in egress domains are all public hosts.
-- Not closed, as before: a name answering a listed IP plus another private address still passes, and DNS rebinding between the ACL
-  check and the connect is not fixable with ACLs.
+- A name answering a listed public IP plus a private address is 403: the public entry sits after the deny (T869). Not closed: a
+  name answering a listed private IP or range plus another private address still passes, and DNS rebinding between the ACL check
+  and the connect is not fixable with ACLs.
 
 Rollback: revert the commits. `SANDBOX_SQUID_IMAGE` and `SANDBOX_SQUID_UPSTREAM_NETWORK` are the escape hatches (the old values
 were `ubuntu/squid:latest` and `bridge`).
