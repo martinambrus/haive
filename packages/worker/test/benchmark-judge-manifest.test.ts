@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import type { JudgeItem } from '@haive/module-benchmarks/graders';
+import { GRADER_VERSION, type JudgeItem } from '@haive/module-benchmarks/graders';
 import {
   JUDGE_PROTOCOL_VERSION,
   buildJudgePrompt,
@@ -154,6 +154,7 @@ describe('M1 positive', () => {
     expect(m.protocolVersion).toBe(JUDGE_PROTOCOL_VERSION);
     expect(m.rubricVersion).toBe('rubric-1');
     expect(m.excerptVersion).toBe(JUDGE_EXCERPT_VERSION);
+    expect(JUDGE_EXCERPT_VERSION).toBe(GRADER_VERSION);
     expect(m.sourcePromptSha256).toBe(base.promptSha256);
     expect(m.finalPromptSha256).toBe(base.promptSha256);
     expect(m.mappingSha256).toBe(base.mappingSha256);

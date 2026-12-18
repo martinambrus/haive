@@ -1,4 +1,4 @@
-import type { JudgeItem } from '@haive/module-benchmarks/graders';
+import { GRADER_VERSION, type JudgeItem } from '@haive/module-benchmarks/graders';
 import {
   criterionMappingHash,
   judgeRequestManifestSchema,
@@ -19,8 +19,8 @@ import { judgeDispatchManifest, type JudgeProfile } from './judge-exec.js';
  * Pure: no store, no artifact IO.
  */
 
-/** The excerpts are produced by the S5a grader at its own version. */
-export const JUDGE_EXCERPT_VERSION = 's5a-v4';
+/** The excerpts are produced by the S5a grader at its own version, so the two cannot drift. */
+export const JUDGE_EXCERPT_VERSION = GRADER_VERSION;
 
 export interface JudgeManifestSources {
   built: BuiltJudgePrompt;
