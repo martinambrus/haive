@@ -1391,7 +1391,7 @@ status: open · kind: fix bundle · found: T817 driver 2026-12-18 (PR #1501) · 
 - `step-runner.ts:4870`: "apply batch completed; reopened step form" is logged for every apply reopen, the gate 3 tree reopen included. PRE-EXISTING, cosmetic.
 - Note (text only): `.haive-data/**` IS staged by gate 3's `git add -A` (`repo/git-stage.ts:12-22`, pinned by `test/git-stage-projection-temp.test.ts`); the T817 brief said otherwise.
 
-### T862 · FNF[term-scan-preflip] · translator term-scan leftovers after the pre-flip slice (T767, module PR #43) (+8)
+### T862 · FNF[term-scan-preflip] · translator term-scan leftovers after the pre-flip slice (T767, module PR #43) (+10)
 
 status: open · kind: fix bundle · repo: haive-module-translator · found: T767 pre-flip driver 2026-12-18 · priority: P4 (all behind `TERM_CATALOG_ACTIVATION = false`)
 
@@ -1410,6 +1410,8 @@ status: open · kind: fix bundle · repo: haive-module-translator · found: T767
 - (same) `test/term-catalog-db.test.mjs` ~:19: 1,000-unit tests hit the 240 s timeout under load once (A1a run), not on rerun. PRE-EXISTING. Fix: injected smaller unit count (testing.md, injectable limits).
 - (same) `src/db/term-activation.ts` ~:150-153: `termScanView` finds a scan only under `TERM_CATALOG_LIMIT`. PRE-EXISTING, latent.
 - (same, tester, low) `src/db/term-approval-final.ts` ~:30 has no `SetupValidationError` wrapper (no known trigger); `src/db/term-approval.ts` ~:77 refuses a manual term equal to a skipped candidate (by design).
+- (T767 approval fix 1, 2026-12-18) Module `src/protocol/term-activation.ts` ~:47, ~:53: the storage park form title stays "More storage needed for the term scan" for `candidates`, `decisions` and `catalog` parks; key it on `TermWait.kind` like the note. NEW (copy), flag-gated.
+- (T767 approval fix 1) `src/protocol/term-activation.ts` ~:59-62 `termResumeForm()` takes no wait: its title and note ("Resume continues the term scan from its checkpoint. Scanned pages are kept") are scan-only whatever the park was for; pass the kind from the caller in `src/steps/tr-setup.ts`. NEW (copy), flag-gated.
 
 ### T865 · FNF[bench-s5c-c3-followups] · judge executor leftovers (T836 PR G1, S5c C3)
 
