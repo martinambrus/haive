@@ -160,6 +160,68 @@ describe('ownedHelperRunner', () => {
     expect(base.run).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['connectNetworks', { connectNetworks: ['n'] }],
+    ['privateEnvNames', { privateEnvNames: ['DOCKER_HOST'] }],
+    ['securityOpt', { securityOpt: ['seccomp=unconfined'] }],
+    ['addHosts', { addHosts: ['h:127.0.0.1'] }],
+    ['guardCreate', { guardCreate: async () => null }],
+    ['capDrop', { capDrop: [] }],
+    ['an unknown key', { somethingNew: true }],
+    ['workdir', { workdir: '/' }],
+    ['interactive', { interactive: true }],
+    ['stdinInitial', { stdinInitial: 'x' }],
+    ['readOnly', { readOnly: false }],
+    ['a tmpfs mount', { mounts: [{ source: '', target: '/t', tmpfs: true as const }] }],
+    ['a subpath mount', { mounts: [{ source: VOLUME, target: '/x', subpath: '../up' }] }],
+    ['a mount target with options', { mounts: [{ source: VOLUME, target: '/x:rw,z' }] }],
+  ])('refuses %s with no reserve, no journal entry and no base call', async (_why, extra) => {
+    const base = fakeDockerRunner({ run: vi.fn() });
+    const runner = ownedHelperRunner(resources, { supervision }, base);
+    await expect(runner.run({ image: 'i', cmd: ['x'], ...extra } as never)).rejects.toMatchObject({
+      name: 'ResourceRefusal',
+    });
+    expect(hooks.reserve).not.toHaveBeenCalled();
+    expect(hooks.created).not.toHaveBeenCalled();
+    expect(order).toEqual([]);
+    expect(base.run).not.toHaveBeenCalled();
+  });
+
+  it('still runs the options the real callers pass', async () => {
+    const base = fakeDockerRunner({
+      run: vi.fn(async () => ({
+        exitCode: 0,
+        stdout: '',
+        stderr: '',
+        durationMs: 1,
+        timedOut: false,
+      })),
+    });
+    const runner = ownedHelperRunner(resources, { supervision }, base);
+    await runner.run({
+      image: 'i',
+      cmd: ['x'],
+      user: 'root',
+      entrypoint: '',
+      pull: 'never',
+      network: 'none',
+      mounts: [{ source: VOLUME, target: '/x', readOnly: true, kind: 'auth' }],
+      env: { HOME: '/h' },
+      timeoutMs: 15_000,
+      maxOutputBytes: 100,
+    });
+    expect(base.run).toHaveBeenCalledWith(
+      expect.objectContaining({
+        user: 'root',
+        entrypoint: '',
+        env: { HOME: '/h' },
+        timeoutMs: 15_000,
+        maxOutputBytes: 100,
+        network: 'none',
+      }),
+    );
+  });
+
   it('refuses a run with no supervision', async () => {
     const base = fakeDockerRunner({ run: vi.fn() });
     const runner = ownedHelperRunner(resources, {}, base);

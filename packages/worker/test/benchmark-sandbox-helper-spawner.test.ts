@@ -12,8 +12,9 @@ vi.mock('../src/sandbox/sandbox-runner.js', async (original) => ({
   runInSandbox: stubs.run,
 }));
 import { GeminiAdapter } from '../src/cli-adapters/gemini.js';
-import type { CliProviderRecord } from '../src/cli-adapters/types.js';
+import type { CliCommandSpec, CliProviderRecord } from '../src/cli-adapters/types.js';
 import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
+import { SANDBOX_CORE_IMAGE } from '../src/sandbox/image-composer.js';
 import type { OwnedSandboxResources } from '../src/sandbox/owned-resources.js';
 
 const storageRoot = await mkdtemp(join(tmpdir(), 'haive-helper-storage-'));
@@ -62,10 +63,16 @@ const resources = (): OwnedSandboxResources => ({
   },
   containers: hooks,
 });
-const spawn = (withResources: boolean, supervised = true) =>
+const spawn = (
+  withResources: boolean,
+  supervised = true,
+  runImage: string | null = null,
+  specOf: () => CliCommandSpec = () =>
+    new GeminiAdapter().buildCliInvocation(provider, 'hello', {}),
+) =>
   createSandboxSpawner(
     image,
-    null,
+    runImage,
     { source: root, target: '/haive/workdir' },
     '/haive/workdir',
     null,
@@ -79,10 +86,7 @@ const spawn = (withResources: boolean, supervised = true) =>
     undefined,
     true,
     ...(withResources ? [resources()] : []),
-  )(
-    new GeminiAdapter().buildCliInvocation(provider, 'hello', {}),
-    supervised ? { supervision: { installId: install } } : {},
-  );
+  )(specOf(), supervised ? { supervision: { installId: install } } : {});
 
 let helperRun: { mock: { calls: Parameters<typeof defaultDockerRunner.run>[] } };
 beforeEach(async () => {
@@ -159,5 +163,37 @@ describe('gemini preparation helpers under owned resources', () => {
     await expect(spawn(true, false)).rejects.toBeDefined();
     expect(helperRun).not.toHaveBeenCalled();
     expect(hooks.reserve).not.toHaveBeenCalled();
+  });
+
+  it('hands the toolchain recheck the owned runner: no build on the default runner', async () => {
+    const build = vi.spyOn(defaultDockerRunner, 'build').mockResolvedValue({
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+      durationMs: 1,
+    } as never);
+    const stamped = () =>
+      ({
+        ...new GeminiAdapter().buildCliInvocation(provider, 'hello', {}),
+        sandboxToolchain: { imageId: `sha256:${'b'.repeat(64)}`, block: 'x' },
+      }) as CliCommandSpec;
+    await spawn(true, true, SANDBOX_CORE_IMAGE, stamped);
+    expect(build).not.toHaveBeenCalled();
+    for (const [opts] of helperRun.mock.calls) {
+      expect(opts.labels).toMatchObject({ 'haive.benchmark.role': 'helper' });
+    }
+  });
+
+  it('runs the claude RTK probe container owned, named and offline', async () => {
+    const claude = () =>
+      ({ command: 'claude', args: ['-p'], env: {} }) as unknown as CliCommandSpec;
+    await spawn(true, true, `local-${randomBytes(6).toString('hex')}`, claude);
+    const probes = helperRun.mock.calls
+      .map(([opts]) => opts)
+      .filter((opts) => opts.cmd.join(' ').includes('rtk hook claude'));
+    expect(probes).toHaveLength(1);
+    expect(probes[0]!.network).toBe('none');
+    expect(probes[0]!.labels).toMatchObject({ 'haive.benchmark.role': 'helper' });
+    expect(probes[0]!.supervision?.containerName).toMatch(new RegExp(`^${install}-helper-`));
   });
 });

@@ -1,6 +1,6 @@
 import type { ExecutionSupervision, MonotonicDeadline } from '../cli-executor/execution-control.js';
 import { ResourceRefusal, assertMounts } from '../benchmark/resource-guards.js';
-import { defaultDockerRunner, type DockerRunner } from './docker-runner.js';
+import { defaultDockerRunner, type DockerRunOpts, type DockerRunner } from './docker-runner.js';
 import { runOwnedHook, type OwnedSandboxResources } from './owned-resources.js';
 
 const foreign = async (): Promise<never> => {
@@ -9,6 +9,39 @@ const foreign = async (): Promise<never> => {
     'an owned helper never builds images or touches volumes',
   );
 };
+
+/** Exactly what the helper callers pass (image probes, gemini settings, auth-volume seeds). */
+const HELPER_OPTIONS: ReadonlySet<string> = new Set([
+  'image',
+  'cmd',
+  'mounts',
+  'entrypoint',
+  'user',
+  'env',
+  'timeoutMs',
+  'maxOutputBytes',
+  'pull',
+  'network',
+  'signal',
+  'onLifecycle',
+]);
+const HELPER_MOUNT_FIELDS: ReadonlySet<string> = new Set(['source', 'target', 'readOnly', 'kind']);
+
+function assertHelperOptions(opts: DockerRunOpts): void {
+  for (const [key, value] of Object.entries(opts)) {
+    if (value !== undefined && !HELPER_OPTIONS.has(key)) {
+      throw new ResourceRefusal('resource_foreign', `an owned helper takes no ${key} option`);
+    }
+  }
+  for (const mount of opts.mounts ?? []) {
+    const extra = Object.entries(mount).some(
+      ([key, value]) => value !== undefined && !HELPER_MOUNT_FIELDS.has(key),
+    );
+    if (extra || /[:,]/.test(mount.target)) {
+      throw new ResourceRefusal('resource_foreign', 'an owned helper takes only plain mounts');
+    }
+  }
+}
 
 /**
  * A DockerRunner for the preparation helpers of an owned run: every container is offline,
@@ -24,6 +57,7 @@ export function ownedHelperRunner(
       if (!ctx.supervision) {
         throw new ResourceRefusal('label_conflict', 'an owned helper needs a supervised run');
       }
+      assertHelperOptions(opts);
       assertMounts(opts.mounts ?? [], {
         ownedVolumes: new Set(resources.owned.volumes),
         bindRoots: resources.owned.bindRoots,
@@ -34,7 +68,14 @@ export function ownedHelperRunner(
       const name = await resources.containers.reserve('helper');
       const { caps } = resources;
       const result = await base.run({
-        ...opts,
+        image: opts.image,
+        cmd: opts.cmd,
+        ...(opts.mounts && { mounts: opts.mounts }),
+        ...(opts.entrypoint !== undefined && { entrypoint: opts.entrypoint }),
+        ...(opts.user !== undefined && { user: opts.user }),
+        ...(opts.env && { env: opts.env }),
+        ...(opts.timeoutMs !== undefined && { timeoutMs: opts.timeoutMs }),
+        ...(opts.maxOutputBytes !== undefined && { maxOutputBytes: opts.maxOutputBytes }),
         network: 'none',
         pull: 'never',
         labels: { ...resources.labels, 'haive.benchmark.role': 'helper' },
