@@ -7,7 +7,12 @@ import { renderSquidConfig } from './squid-config.js';
 
 const log = logger.child({ module: 'egress-gateway' });
 
-const SQUID_IMAGE = process.env.SANDBOX_SQUID_IMAGE ?? 'ubuntu/squid:latest';
+/**
+ * ubuntu/squid:latest as measured 2026-12-18 (squid 6.13). To bump it: pull the new tag, run
+ * `docker image inspect <image> --format '{{json .RepoDigests}}'`, and paste that digest here.
+ */
+export const DEFAULT_SQUID_IMAGE =
+  'ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029';
 const CONFIG_VOLUME =
   process.env.SANDBOX_SQUID_CONFIG_VOLUME ?? volumeName(SHARED_VOLUME.squidConfigs);
 const CONFIG_WORKER_ROOT =
@@ -87,7 +92,7 @@ export async function createEgressGateway(opts: EgressGatewayOptions): Promise<E
       networkName,
       '--mount',
       `type=volume,source=${CONFIG_VOLUME},destination=${CONFIG_SANDBOX_ROOT},volume-subpath=${id},readonly`,
-      SQUID_IMAGE,
+      process.env.SANDBOX_SQUID_IMAGE ?? DEFAULT_SQUID_IMAGE,
       '-N',
       '-d',
       '1',

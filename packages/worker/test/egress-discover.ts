@@ -35,6 +35,7 @@ import { cliAdapterRegistry } from '../src/cli-adapters/registry.js';
 import { resolveSandboxImageTag } from '../src/queues/cli-exec/images.js';
 import { resolveCliAuthMounts } from '../src/sandbox/cli-auth-volume.js';
 import { createSandboxSpawner } from '../src/queues/cli-exec/exec-core.js';
+import { DEFAULT_SQUID_IMAGE } from '../src/sandbox/egress-gateway.js';
 import { SANDBOX_WORKDIR } from '../src/sandbox/sandbox-runner.js';
 import { resolveProviderSecrets } from '../src/secrets/provider-secrets.js';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
@@ -101,7 +102,7 @@ async function startLoggingProxy(): Promise<{
     SANDBOX_NET,
     '--mount',
     `type=volume,source=${CONFIG_VOLUME},destination=/haive/squid-config,volume-subpath=${id},readonly`,
-    process.env.SANDBOX_SQUID_IMAGE ?? 'ubuntu/squid:latest',
+    process.env.SANDBOX_SQUID_IMAGE ?? DEFAULT_SQUID_IMAGE,
     '-N',
     '-d',
     '1',

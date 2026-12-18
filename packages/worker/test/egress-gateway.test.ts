@@ -1,0 +1,100 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const h = vi.hoisted(() => {
+  const log = {
+    warn: vi.fn(),
+    info: vi.fn(),
+    error: vi.fn(),
+    debug: vi.fn(),
+    child: () => log,
+  };
+  type Reply = { code?: number; stdout?: string; stderr?: string };
+  const fake = {
+    calls: [] as string[][],
+    route: (_args: string[]): Reply | undefined => undefined,
+  };
+  return { log, fake };
+});
+
+vi.mock('@haive/shared', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@haive/shared')>()),
+  logger: h.log,
+}));
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const { EventEmitter: Emitter } = await import('node:events');
+  return {
+    ...(await importOriginal<typeof import('node:child_process')>()),
+    spawn: (_cmd: string, args: string[]) => {
+      const stdout = new Emitter();
+      const stderr = new Emitter();
+      const child = Object.assign(new Emitter(), { stdout, stderr, kill: vi.fn() });
+      h.fake.calls.push(args);
+      const reply = h.fake.route(args) ?? defaultReply(args);
+      Promise.resolve().then(() => {
+        if (reply.stdout) stdout.emit('data', Buffer.from(reply.stdout));
+        if (reply.stderr) stderr.emit('data', Buffer.from(reply.stderr));
+        child.emit('close', reply.code ?? 0);
+      });
+      return child;
+    },
+  };
+});
+
+/** A healthy gateway: the container runs, squid listens, the upstream network is the owned one. */
+function defaultReply(args: string[]): { code?: number; stdout?: string; stderr?: string } {
+  if (args[0] === 'inspect') return { stdout: 'true' };
+  if (args[0] === 'logs') return { stdout: 'Accepting HTTP Socket connections at conn1' };
+  return {};
+}
+
+const configRoot = mkdtempSync(join(tmpdir(), 'egress-gateway-test-'));
+process.env.SANDBOX_SQUID_CONFIG_WORKER_PATH = configRoot;
+delete process.env.SANDBOX_SQUID_IMAGE;
+delete process.env.SANDBOX_SQUID_UPSTREAM_NETWORK;
+
+const gw = await import('../src/sandbox/egress-gateway.js');
+
+afterAll(() => {
+  rmSync(configRoot, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  h.fake.calls = [];
+  h.fake.route = () => undefined;
+  vi.clearAllMocks();
+});
+
+const verbs = (): string[] => h.fake.calls.map((a) => a.join(' '));
+const callsOf = (verb: string): string[][] => h.fake.calls.filter((a) => a[0] === verb);
+
+describe('squid image pin (T868 item 3)', () => {
+  it('defaults to a digest reference', () => {
+    expect(gw.DEFAULT_SQUID_IMAGE).toMatch(/^[a-z0-9/._-]+@sha256:[0-9a-f]{64}$/);
+    expect(gw.DEFAULT_SQUID_IMAGE).toBe(
+      'ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029',
+    );
+  });
+
+  it('creates the container from the pinned image', async () => {
+    const g = await gw.createEgressGateway({ domains: ['example.com'], ips: [] });
+    const create = callsOf('create')[0] ?? [];
+    expect(create).toContain(gw.DEFAULT_SQUID_IMAGE);
+    expect(create.join(' ')).not.toContain(':latest');
+    await g.cleanup();
+  });
+
+  it('lets SANDBOX_SQUID_IMAGE override the default', async () => {
+    process.env.SANDBOX_SQUID_IMAGE = 'registry.example/squid@sha256:' + 'a'.repeat(64);
+    try {
+      const g = await gw.createEgressGateway({ domains: [], ips: [] });
+      expect(callsOf('create')[0]).toContain(process.env.SANDBOX_SQUID_IMAGE);
+      await g.cleanup();
+    } finally {
+      delete process.env.SANDBOX_SQUID_IMAGE;
+    }
+  });
+});
