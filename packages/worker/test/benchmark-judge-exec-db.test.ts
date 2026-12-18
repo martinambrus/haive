@@ -5,8 +5,13 @@ import { applyMigrations, loadMigrations } from '@haive/module-benchmarks/ensure
 import teardown from '@haive/module-benchmarks/teardown';
 import * as stores from '@haive/module-benchmarks/store';
 import type { JudgeItem } from '@haive/module-benchmarks/graders';
-import { buildJudgePrompt, type JudgeResult } from '@haive/module-benchmarks/judge';
-import { canonicalJson, sealManifest } from '@haive/module-benchmarks/pack-codec';
+import { GRADER_VERSION } from '@haive/module-benchmarks/graders';
+import {
+  buildJudgePrompt,
+  reduceObservations,
+  type JudgeResult,
+} from '@haive/module-benchmarks/judge';
+import { canonicalJson, sealManifest, sha256 } from '@haive/module-benchmarks/pack-codec';
 import type { ModuleSchemaContext } from '@haive/shared/module-db';
 import { fixture, hash } from './support/benchmark-fixture.js';
 import { storePolicy, judgeSlot, contestantResult } from './support/benchmark-judge-fixture.js';
@@ -18,6 +23,7 @@ import {
   invocationEvidence,
   isolationFacts,
   judgeProfile,
+  SERVED,
   replyFor,
   responseOf,
   row as priceRow,
@@ -25,6 +31,28 @@ import {
   usage as tokenUsage,
 } from './support/benchmark-judge-evidence-fixture.js';
 import { buildJudgeManifest } from '../src/benchmark/judge-manifest.js';
+import {
+  cancelJudgeObservations,
+  recoverJudgeObservations,
+  runJudgeObservation,
+  type JudgeAdmissionDeps,
+  type JudgeHookPoint,
+} from '../src/benchmark/judge-admission.js';
+import {
+  Clock,
+  CrashError,
+  FakeJudgePort,
+  SLOTS,
+  admissionInput,
+  eligibility,
+  envelopeOf,
+  judgeBuilt,
+  judgeExperimentPolicy,
+  judgeItems,
+  openArtifacts,
+  removeArtifactDirs,
+  type Scenario,
+} from './support/benchmark-judge-admission-fixture.js';
 import {
   settleJudge,
   settleJudgeLost,
@@ -645,6 +673,316 @@ describe.skipIf(!url)('judge executor over real SQL', () => {
         code: '23514',
         constraint_name: 'benchmark_admission_policy_check',
       });
+    });
+  });
+
+  describe('B the admission flow over real SQL', () => {
+    const jb = judgeBuilt();
+    interface Opts {
+      policy?: (p: ReturnType<typeof judgeExperimentPolicy>) => void;
+      scenario?: Scenario;
+      target?: 'finalized' | 'open';
+      slots?: Parameters<typeof judgeExperimentPolicy>[0];
+    }
+    async function sqlWorld(o: Opts = {}) {
+      const p = judgeExperimentPolicy(o.slots);
+      p.slots.push({ ...p.slots[0]!, id: 'contestant-2', runIndex: 1 });
+      p.limits.maxCalls = 2;
+      o.policy?.(p);
+      const e = await create(p as never);
+      const run = await store.reserveRun(e.id, 'contestant-1');
+      if (o.target !== 'open') {
+        await store.markRunDispatched(run.id);
+        await store.finalizeRun(run.id, contestantResult);
+      }
+      const clock = new Clock();
+      const port = new FakeJudgePort(jb, { scenario: o.scenario });
+      const w = {
+        e,
+        run,
+        port,
+        crashAt: null as JudgeHookPoint | null,
+        deps: null as unknown as JudgeAdmissionDeps,
+        input: (slotId: string, over: Partial<ReturnType<typeof admissionInput>> = {}) =>
+          admissionInput(e.id, {
+            slotId,
+            targetRunId: slotId === SLOTS.cal ? null : run.id,
+            ...over,
+          }),
+        exec: (slotId: string, over: Partial<ReturnType<typeof admissionInput>> = {}) =>
+          runJudgeObservation(w.deps, w.input(slotId, over)),
+        judgeRows: async () =>
+          (await judge.getAdmissionLedger(e.id)).filter((r) => r.family === 'judge'),
+        observations: async () =>
+          (
+            await pg`SELECT count(*)::int AS n FROM benchmark_judge_observations
+            WHERE experiment_id = ${e.id}`
+          )[0]!.n as number,
+      };
+      w.deps = {
+        judges: judge,
+        runs: store,
+        artifacts: await openArtifacts(),
+        port,
+        familyMap,
+        now: clock.now,
+        monotonic: clock.monotonic,
+        hooks: {
+          at: (point) => {
+            if (w.crashAt === point) throw new CrashError(point);
+          },
+        },
+        sharedReadOnlyVolumes: [],
+      };
+      return w;
+    }
+    afterAll(removeArtifactDirs);
+
+    it('B1 candidate: finalized completed, ledger charged, request equals the manifest', async () => {
+      const w = await sqlWorld();
+      const res = await w.exec(SLOTS.c0);
+      expect(res).toMatchObject({ status: 'finalized', result: { outcome: 'completed' } });
+      const row = (await judge.getObservationBySlot(w.e.id, SLOTS.c0))!;
+      expect(row).toMatchObject({ outcome: 'completed', kind: 'candidate', targetRunId: w.run.id });
+      expect(row.dispatchedAt).not.toBeNull();
+      expect(row.request.artifactRef).toBe(`artifact:blob:sha256:${sha256(jb.prompt)}`);
+      const manifest = buildJudgeManifest({
+        built: jb,
+        items: judgeItems(),
+        profile: judgeProfile(),
+        map: familyMap,
+        rubricVersion: GRADER_VERSION,
+        artifactRef: row.request.artifactRef,
+      });
+      expect(canonicalJson(row.request)).toBe(canonicalJson(manifest));
+      const usage = row.result!.admissionUsage;
+      expect(await w.judgeRows()).toMatchObject([
+        {
+          outcome: 'completed',
+          reservedTokens: '100',
+          reservedUsd: '1',
+          chargedTokens: String(usage.tokens),
+          chargedUsd: String(usage.usd),
+        },
+      ]);
+      expect(w.port.executeCalls).toBe(1);
+    });
+    it('B1 calibration: finalized completed with no target', async () => {
+      const w = await sqlWorld();
+      expect(await w.exec(SLOTS.cal)).toMatchObject({
+        status: 'finalized',
+        result: { outcome: 'completed' },
+      });
+      expect(await judge.getObservationBySlot(w.e.id, SLOTS.cal)).toMatchObject({
+        kind: 'calibration',
+        controlId: 'ideal',
+        targetRunId: null,
+        outcome: 'completed',
+      });
+    });
+
+    const refusals: [
+      string,
+      string,
+      Opts,
+      (w: Awaited<ReturnType<typeof sqlWorld>>) => ReturnType<typeof runJudgeObservation>,
+    ][] = [
+      ['target_missing', 'no target id', {}, (w) => w.exec(SLOTS.c0, { targetRunId: null })],
+      [
+        'target_missing',
+        'an unknown run',
+        {},
+        (w) => w.exec(SLOTS.c0, { targetRunId: randomUUID() }),
+      ],
+      ['target_not_finalized', 'an unfinalized run', { target: 'open' }, (w) => w.exec(SLOTS.c0)],
+      [
+        'target_mismatch',
+        'a run of another slot',
+        {},
+        async (w) => {
+          const other = await store.reserveRun(w.e.id, 'contestant-2');
+          await store.markRunDispatched(other.id);
+          await store.finalizeRun(other.id, contestantResult);
+          return w.exec(SLOTS.c0, { targetRunId: other.id });
+        },
+      ],
+      [
+        'slot_ambiguous',
+        'two slots in one position',
+        { slots: [judgeSlot(SLOTS.c0, 'candidate'), judgeSlot('judge-dup', 'candidate')] },
+        (w) => w.exec(SLOTS.c0),
+      ],
+      [
+        'family_excluded',
+        'the contestant family',
+        {},
+        (w) =>
+          w.exec(SLOTS.c0, {
+            eligibility: {
+              ...eligibility,
+              contestant: {
+                servedModel: 'contestant-zai',
+                cli: 'claude',
+                observedModels: ['contestant-zai'],
+              },
+            },
+          }),
+      ],
+      [
+        'manifest_refused',
+        'a tampered item',
+        {},
+        (w) =>
+          w.exec(SLOTS.c0, {
+            items: judgeItems().map((it, i) => (i === 0 ? { ...it, fact: 'tampered' } : it)),
+          }),
+      ],
+      ['profile_refused', 'a bad profile', {}, (w) => w.exec(SLOTS.c0, { profile: { cli: 1 } })],
+      [
+        'preflight_refused',
+        'a failed preflight',
+        {},
+        (w) => {
+          w.port.preflightResult = { ok: false, code: 'unavailable' };
+          return w.exec(SLOTS.c0);
+        },
+      ],
+    ];
+    it.each(refusals)(
+      'B2 %s (%s) leaves no observation and no judge ledger row',
+      async (code, _n, opts, act) => {
+        const w = await sqlWorld(opts);
+        expect(await act(w)).toMatchObject({ status: 'refused', code });
+        expect(await w.observations()).toBe(0);
+        expect(await w.judgeRows()).toEqual([]);
+        expect(w.port.executeCalls).toBe(0);
+      },
+    );
+
+    it('B3 a judge cap of one call refuses the second slot from SQL and never calls the port', async () => {
+      const w = await sqlWorld({ policy: (p) => void (p.admission!.judge.calls = 1) });
+      expect(await w.exec(SLOTS.c0)).toMatchObject({ status: 'finalized' });
+      expect(await w.exec(SLOTS.c1)).toMatchObject({
+        status: 'refused',
+        code: 'admission_budget_exceeded',
+      });
+      expect(w.port.executeCalls).toBe(1);
+      expect(await w.observations()).toBe(1);
+    });
+    it('B3 an unknown envelope under a finite cap is refused as admission_envelope_unknown', async () => {
+      const w = await sqlWorld({
+        policy: (p) => void (p.admission!.judgeSlots[0]!.envelope = { tokens: null, usd: null }),
+      });
+      expect(await w.exec(SLOTS.c0)).toMatchObject({
+        status: 'refused',
+        code: 'admission_envelope_unknown',
+      });
+      expect(w.port.executeCalls).toBe(0);
+      expect(await w.observations()).toBe(0);
+    });
+
+    it.each(['after_dispatch', 'after_execute'] as const)(
+      'B4/B7 a crash %s stamps the row, a rerun is in_flight, recovery settles unknown with the envelope kept',
+      async (point) => {
+        const w = await sqlWorld();
+        w.crashAt = point;
+        await expect(w.exec(SLOTS.c0)).rejects.toBeInstanceOf(CrashError);
+        w.crashAt = null;
+        const sent = w.port.executeCalls;
+        expect(sent).toBe(point === 'after_dispatch' ? 0 : 1);
+        const stamped = (await judge.getObservationBySlot(w.e.id, SLOTS.c0))!;
+        expect(stamped).toMatchObject({ outcome: null });
+        expect(stamped.dispatchedAt).not.toBeNull();
+        expect(await w.exec(SLOTS.c0)).toMatchObject({ status: 'in_flight' });
+        expect(w.port.executeCalls).toBe(sent);
+        const report = await recoverJudgeObservations(w.deps, { experimentId: w.e.id });
+        expect(report).toMatchObject({ unknown: [stamped.id], skipped: [] });
+        expect(await w.judgeRows()).toMatchObject([
+          { outcome: 'unknown', chargedTokens: '100', chargedUsd: '1' },
+        ]);
+        expect(await w.exec(SLOTS.c0)).toMatchObject({ status: 'already_finalized' });
+        expect(w.port.executeCalls).toBe(sent);
+      },
+    );
+    it('B7 cancelling an unsent reservation releases it and the slot is never sent later', async () => {
+      const w = await sqlWorld();
+      w.crashAt = 'after_reserve';
+      await expect(w.exec(SLOTS.c0)).rejects.toBeInstanceOf(CrashError);
+      w.crashAt = null;
+      const report = await recoverJudgeObservations(w.deps, { experimentId: w.e.id });
+      expect(report.skipped).toHaveLength(1);
+      expect(await cancelJudgeObservations(w.deps, { experimentId: w.e.id })).toEqual({
+        cancelled: 1,
+      });
+      expect(await w.judgeRows()).toMatchObject([
+        { outcome: 'cancelled', chargedTokens: '0', chargedUsd: '0' },
+      ]);
+      expect(await w.exec(SLOTS.c0)).toMatchObject({ status: 'already_finalized' });
+      expect(w.port.executeCalls).toBe(0);
+    });
+
+    it('B5 a second caller on another connection never re-executes a call that is in flight', async () => {
+      let release!: () => void;
+      let entered!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const inside = new Promise<void>((r) => (entered = r));
+      const w = await sqlWorld({
+        scenario: async ({ clean }) => {
+          entered();
+          await gate;
+          return clean;
+        },
+      });
+      const other = postgres(url!, { max: 2, onnotice: () => {} });
+      let first: ReturnType<typeof w.exec> | undefined;
+      try {
+        first = w.exec(SLOTS.c0);
+        await inside;
+        const second = await runJudgeObservation(
+          {
+            ...w.deps,
+            judges: new stores.JudgeStore(other),
+            runs: new stores.BenchmarkStore(other),
+          },
+          w.input(SLOTS.c0),
+        );
+        expect(['in_flight', 'lost_claim']).toContain(second.status);
+        expect(w.port.executeCalls).toBe(1);
+      } finally {
+        release();
+        await first;
+        await other.end({ timeout: 5 });
+      }
+      expect(await first).toMatchObject({ status: 'finalized' });
+      expect(w.port.executeCalls).toBe(1);
+      expect(await w.observations()).toBe(1);
+    });
+
+    it('B6 two repeats are stamped and finalized with identical prompts and C1 accepts them', async () => {
+      // The first call's measured usd (1071.75) exceeds the 10 usd cap: raise it, not the envelope.
+      const w = await sqlWorld({
+        policy: (p) => {
+          for (const caps of [p.admission!.aggregate, p.admission!.judge]) caps.usd = 100000;
+        },
+      });
+      expect(await w.exec(SLOTS.c0)).toMatchObject({ status: 'finalized' });
+      expect(await w.exec(SLOTS.c1)).toMatchObject({ status: 'finalized' });
+      expect(w.port.delivered[0]!.equals(w.port.delivered[1]!)).toBe(true);
+      const rows = await Promise.all(
+        [SLOTS.c0, SLOTS.c1].map((s) => judge.getObservationBySlot(w.e.id, s)),
+      );
+      expect(rows.map((r) => [r!.repeatIndex, r!.outcome])).toEqual([
+        [0, 'completed'],
+        [1, 'completed'],
+      ]);
+      expect(rows.every((r) => r!.dispatchedAt !== null)).toBe(true);
+      const verdicts = reduceObservations(
+        jb,
+        rows.map((r) => envelopeOf(r!, replyFor(jb))),
+        { judge: { servedModel: SERVED, cli: 'claude', observedModels: [SERVED] }, ...eligibility },
+        familyMap,
+      );
+      expect(verdicts).toHaveLength(2);
     });
   });
 });
