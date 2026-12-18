@@ -1293,13 +1293,15 @@ to the profile's (`image_mismatch`, `config_mismatch`; null is a mismatch, the m
 intent), no steering, no MCP. Identity is bound over the WHOLE transcript: zero served
 models is `identity_unknown` and earns no family, more than one distinct served model is
 `mixed_model` even when the last one matches, the single served string must equal the profile's
-(`unknown_model`, `reroute`) and pass `assertJudgeEligible` (`family_excluded`). Tools-off is
+(`unknown_model`, `reroute`; when it does, the identity's `match: differs` only records the
+reviewed requested-to-served binding and is no reroute, in `settle()` either) and pass `assertJudgeEligible` (`family_excluded`). Tools-off is
 proved from the delivered-policy record plus the tool tally (coverage full, no tool, MCP, skill or
 agent event, `loaded.toolCount` 0). Cleanup is owned-only: the verified-absent proof must name a container the
 call created (no id is `cleanup_unverified`, a foreign id `cleanup_foreign`) and nothing else was removed. Settlement reuses `settle()`: an unsent observation is
 always `cancelled` with admission usage `{0,0}` (the store accepts nothing else for an unsent
 row); a sent call never reports a zero; a subscription call reports `usd` null; an unusable
-reply keeps the call as `failed` with its response and usage; a lost call is `unknown` with the
+reply keeps the call as `failed` with its response and usage; a secret-refused result keeps no
+transcript-derived name (`observedModels` and `billedModel` null); a lost call is `unknown` with the
 envelope retained. `completed` needs a succeeded run, no exclusion, a valid reply bound to the
 permutation, a verified identity and an intact published response.
 
@@ -1309,7 +1311,9 @@ the S5a grader version), a FINALIZED target run that succeeded (`target_not_succ
 contestant the caller names (`contestant_mismatch`; a calibration slot takes no target), an already
 aborted signal (`aborted`, nothing reserved), unique (target or unit+control, repeat, order) slots (`ambiguousJudgeSlots`),
 family pre-check (contestant and pack author families, `assertJudgeEligible`), spec, manifest,
-sibling repeat sent identical bytes, `port.preflight`. Then it reserves, stamps (the only
+sibling repeat sent identical bytes (re-checked by `JudgeStore.reserveObservation` under the experiment
+lock, `judge_sibling_mismatch`, so two concurrent repeats cannot both reserve different requests),
+`port.preflight`. Then it reserves, stamps (the only
 authority on "sent"), calls the port exactly once, publishes the reply blob (a secret, oversized or
 unstorable reply is refused and settled without a response), settles and finalizes through `JudgeStore`.
 Redelivery is safe at every point: a finalized slot is `already_finalized` (whatever the status),
