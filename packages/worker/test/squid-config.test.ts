@@ -287,4 +287,37 @@ describe('operator ips versus the private deny', () => {
     expect(cfg).not.toContain('acl allowed_ips');
     expect(cfg).toContain('acl allowed_public_ips dst 93.184.216.34');
   });
+
+  describe('gateway options', () => {
+    const golden = {
+      domains: ['api.anthropic.com', '*.npmjs.org', 'example.*'],
+      ips: ['10.0.0.0/8', '192.168.1.42'],
+    };
+    const plain = renderSquidConfig(golden);
+    const dns = 'dns_v4_first on';
+    const fmt = 'logformat haive_gateway %ts %>a %rm %>rd:%>rP %>Hs %Ss';
+    const log = 'access_log stdio:/dev/stdout haive_gateway';
+
+    it('is byte-identical when both options are absent or false', () => {
+      expect(renderSquidConfig({ ...golden, accessLog: false, dnsV4First: false })).toBe(plain);
+      expect(plain).not.toContain('access_log');
+      expect(plain).not.toContain('dns_v4_first');
+    });
+
+    it('appends dns_v4_first after coredump_dir', () => {
+      expect(renderSquidConfig({ ...golden, dnsV4First: true })).toBe(`${plain}${dns}\n`);
+    });
+
+    it('appends the logformat and access_log after coredump_dir', () => {
+      const cfg = renderSquidConfig({ ...golden, accessLog: true });
+      expect(cfg).toBe(`${plain}${fmt}\n${log}\n`);
+      const head = cfg.slice(0, cfg.indexOf('coredump_dir /tmp'));
+      expect(head).toBe(plain.slice(0, plain.indexOf('coredump_dir /tmp')));
+    });
+
+    it('orders dns_v4_first before the log lines when both are set', () => {
+      const cfg = renderSquidConfig({ ...golden, accessLog: true, dnsV4First: true });
+      expect(cfg).toBe(`${plain}${dns}\n${fmt}\n${log}\n`);
+    });
+  });
 });
