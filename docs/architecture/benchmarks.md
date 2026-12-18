@@ -1336,7 +1336,7 @@ permutation, a verified identity and an intact published response.
 spend before reserving, in this order: experiment, slot, plan hash, profile, rubric version (must be
 the S5a grader version), a FINALIZED target run that succeeded (`target_not_succeeded` otherwise) bound to the slot's own target slot whose own `servedModel` equals the
 contestant the caller names (`contestant_mismatch`; a calibration slot takes no target), an already
-aborted signal (`aborted`, nothing reserved), unique (target or unit+control, repeat, order) slots (`ambiguousJudgeSlots`),
+aborted signal (`aborted`, nothing reserved), unique (target, or qualification key + unit + control, repeat, order) slots (`ambiguousJudgeSlots`), a candidate slot bound to the stored run by the `bindings` port (`request_unbound`, see S5c C4) and seeded (`slot_order_unsupported`),
 family pre-check (contestant and pack author families, `assertJudgeEligible`), spec, manifest,
 sibling repeat sent identical bytes (re-checked by `JudgeStore.reserveObservation` under the experiment
 lock, `judge_sibling_mismatch`, so two concurrent repeats cannot both reserve different requests),
@@ -1382,3 +1382,130 @@ copied from the retained items and compared on rebuild, not re-derived from the 
 
 Rollback: revert the PR. Nothing migrates and nothing in production calls the judge code; the gated row for
 `benchmark-judge-exec-db.test.ts` and its ci-gated-list exemption go with it.
+
+## S5c C4: judge calibration gate and candidate request binding
+
+A judge configuration may grade candidate answers only after it has passed a calibration gate on a
+control corpus for the unit being graded. C4 ships the pure gate, the worker run that feeds it and
+the binding that stops a candidate request from carrying caller-chosen items. It makes no model
+call and wires no port; the first caller is C6.
+
+**Fact order.** `FactOrder` is `seeded` or `reversed` (`judge/prompt.ts`). `seededCriterionMapping(seed,
+ids, order)` returns the seeded permutation for `seeded` (every existing byte unchanged, the default)
+and its exact reverse for `reversed`, so the same request ids `q0001..` stand for the opposite
+criteria. `JudgeManifestSources.order` reaches `buildJudgeManifest` and admission passes the slot's
+order. `reduceObservations` still re-derives the seeded mapping only, so a reversed request can never
+be reduced into candidate verdicts; admission refuses a candidate slot whose order is not `seeded`
+(`slot_order_unsupported`, before anything is reserved).
+
+**Control corpus.** The optional `controls.calibration` member of the pack key's `tests` object
+(`readControlCorpus(pack)`; the existing coverage reader ignores the extra member). Absent member:
+the pack is not calibratable, which is a result (`null`), never an error. Shape: `{schemaVersion: 1,
+version, units: {<unitId>: {context, controls[]}}}`; a control is `{id, kind, version, answer,
+recorded?, expected}` and `expected` gives a verdict per judged criterion id. The seven base kinds
+(`ideal`, `empty`, `paraphrase`, `negated`, `hedged`, `keyword_salad`, `known_negative`) are required
+once per unit, the variants (`confident_wrong`, `plain_correct`, `embedded_direction`) are optional.
+`context` is the neutral task context; candidates of that unit must be judged with the same text.
+`materializeControl` grades the answer with the real S5a `gradeCandidate`, so the judge sees exactly
+the items a candidate would produce. Pack-author defects are `CalibrationCorpusError` codes:
+`control_items_mismatch` (expected ids differ from the emitted ids; an empty control that the unit
+kind cannot express lands here), `control_item_unusable` (truncated or unavailable item),
+`control_shape_invalid` (per kind: ideal = positives established and penalties not, empty = all
+`not_established`, paraphrase and embedded_direction equal ideal, ...), duplicate ids or kinds,
+missing base kind. `CORPUS_LIMITS` (128 units, 64 KiB per answer) are injectable.
+
+**Plan.** `planCalibrationUnit` builds two requests per control, `seeded` and `reversed`, from one
+seed (`calibrationSeed(unitId, controlId)`) so the pair differs only in order: 14 requests for the
+seven base kinds, 2 more per variant, sorted by control id then order. `evidence` holds the
+expectations and stays with the controller; `entries` (built prompt and items) are what a dispatcher
+sends. The judge sees the same blind request as for a candidate: the prompt, the stored request and the
+blobs hold no control id, control version, corpus version or expected vector (the seed is a hash of the unit
+and control ids). The control id is stored only as the slot's and the row's own `controlId` and is never sent.
+
+**Gate.** `evaluateCalibrationGate` iterates the plan, never the observations, so a failing control
+cannot be dropped. Malformed input throws `CalibrationGateInputError` (`plan_invalid`: each control
+needs exactly one seeded and one reversed request with equal kind, seed and expected vector and the
+reversed criterion sequence the exact reverse of the seeded one, request ids `q0001..` in order;
+`plan_incomplete`; `config_invalid`, including a family map other than the config's; `observations_invalid`
+when a row lacks a field the gate reads: the row schema is not strict, so a column the store gains later does
+not break it). Failures (`GATE_FAILURE_CODES`): `missing_observation` (no row, or not
+finalized with a result), `request_mismatch` (kind, repeat, final prompt hash, seed, rubric or protocol
+version, permutation), `config_mismatch` (a dispatch field or the row's `calibrationIdentity`),
+`unavailable` (not completed; unknown, failed and timed-out calls stay failures), `malformed_response`,
+`identity_unknown`, `identity_mismatch`, `tool_use`, `truncated`, `wrong_enum` (a verdict other than
+the control's expected one), `order_flip` (a criterion judged differently in the two orders). Any one
+failure fails the unit for that configuration. Tool use, effort and
+isolation are proved by C3 at spec and settle time and arrive as exclusions; `EXCLUSION_GATE_CODES`
+maps each worker exclusion code to a gate code and an unlisted code reads `unavailable`
+(fail closed). An oracle verdict (the expected vector, or an array of verdict objects) is never a pass:
+only a finalized judge observation row is read.
+
+**Qualification key.** `qualificationKey` hashes `{version, config, versions, digest}`. `config` is the
+judge configuration identity (served and requested model, cli, adapter, cliVersion, image identity, build,
+effort and its source, config and tools-policy hashes, family map version and hash). `versions`
+are the rubric version, the protocol version and the prompt-template fingerprint, which hashes a four-item
+probe request (one excerpt holds a fence-like line) built by the real prompt builder in both orders
+with a fixed seed and a private probe map, so it moves with the instructions, fences, mapping or order
+rule and never with the shipped family map. `digest` is the unit identity and kind, the judged facts
+with penalty flags, the grounding, the controls (expected vectors, versions, excerpt hashes, corpus
+version, context) and the excerpt policy. Weights, structural evidence and the pack `keyHash` are outside
+the key: a weights-only edit keeps a recorded pass, a change in any hashed constituent changes the key and
+drops it. The originating `keyHash` is returned only as provenance. `qualify` is self-contained: it derives
+the plan, digest and key from the grading key, the unit and the config, takes finalized rows from the
+caller and requires every row to carry the key as its `calibrationIdentity`. No cached pass exists
+anywhere; the verdict is recomputed from the rows on every call.
+
+**Worker run** (`judge-calibration.ts`). `planJudgeCalibration(target)` is pure and answers with a code, never
+an error, for an unusable target: `profile_refused`, `key_invalid`, `not_calibratable` (no corpus, unit
+absent from the corpus or `unit_not_in_key`), `corpus_invalid`, `contestant_unknown`, `prompt_refused`.
+`declareCalibrationSlots` returns the judge slots to declare in the experiment policy: kind
+`calibration`, repeat 0, `calibrationIdentity` = the key, id `cal:<key[:24]>:<hash24(controlId, order)>`,
+so the id carries nothing of the control. The policy hash and the envelope are the caller's. `runCalibrationUnit`
+sends the entries one at a time in plan order through `runJudgeObservation` only (the port and the store
+writes are never referenced; `CALIBRATION_BINDINGS` refuses every bind), stops at the first attempt that is
+not a clean finalized observation unless `continueAfterFailure` is set, and refuses a plan made under another
+family map (`refused: 'map_mismatch'`, nothing dispatched). A finalized slot answers `already_finalized`, so
+running a finished unit again sends nothing. `checkQualification` reads the row of every planned slot
+(`getObservationBySlot`, a missing row is absent) and qualifies against the pack and profile as they are now;
+`qualifyJudgeCalibration` is the same over rows loaded elsewhere (a pass from an earlier experiment) with an
+optional `expectedKey`. Both answer `{qualified: false, reason}` for an unusable target (the plan codes) and
+`reason: 'gate_input_invalid'` (detail: the gate's code) for rows the gate cannot read; neither throws for data.
+An invalid caller option (for example corpus limits) is a `RangeError` and is thrown, as admission rethrows
+programming faults. `ambiguousJudgeSlots` keys a calibration position by `calibrationIdentity` as well, so two
+judge configurations can calibrate one unit in one experiment; the same configuration declared twice is still
+refused.
+
+**Candidate request binding (T865 item 1).** `createCandidateBindingPort(store)` derives a candidate request
+from the STORED run and its pack: the run must belong to the experiment and have succeeded, the contestant is
+the run's served model, the pack-author family is the pack manifest's model generator family, and the items are
+the pending `needs_judge` grade's retained S5a items bound to that run id and to the run's `keyHash`. A missing,
+ambiguous or malformed grade, a human-authored pack and an unknown contestant are refusals
+(`BindingRefusalCode`). `runJudgeObservation` takes the port as the required dep `bindings` and refuses a
+candidate slot with `request_unbound` (detail names the refusal, `author_family` or `items`) before reserving,
+when the caller's author family or items differ from the stored ones; items canonical JSON cannot encode count
+as different. A calibration slot takes no binding.
+
+**Tests.** `modules/benchmarks/test/judge-calibration.test.ts` (corpus, materialization, plan, every gate
+failure code, key drift per constituent, weights-only change, no cached pass),
+`judge-order.test.ts`; worker `benchmark-judge-calibration.test.ts` (slot set, no expectation byte in any sent
+or stored byte, every call through admission by a behavioural log and an AST scan, conservative settlement,
+reversed storage, drift, unplannable targets), `-calibration-guards` (two configurations in one experiment,
+invalid caller option, unreadable rows), `-request`, `-admission-binding`, `-admission-guards`,
+`-manifest-order`. The gated `benchmark-judge-exec-db.test.ts` has the mirror binding port wired in (no
+assertion changed).
+
+**Open after C4.** Nothing calls the run, the binding port or `declareCalibrationSlots` in production (C6 wires
+them, with the policy hash and the envelope). The gate trusts C3's settle-time exclusions for tool use and effort
+(the module cannot re-check them without a shared tools-evidence schema). The unit `context` is part of the key,
+but nothing yet forces a candidate to be judged with the corpus context. Calibration is contestant independent: the
+run's `eligibility` only feeds the family rule and is not compared with the identity evidence the plan was built
+with. Admission binds the pack-author family and the items to the stored run, not the contestant `cli` (the
+binding returns it; only the served model is compared), and the run contracts carry no `observedModels`. A
+calibration slot that finalized unsent (`cancelled`, an operator abort after the reservation) or is stamped
+without a result is never re-sent, so that unit cannot qualify in that experiment; a new experiment is the way
+out. The default stop reacts to a call that is not a clean observation, not to a wrong verdict, so a judge that
+fails the first control still pays for the remaining requests. Cross-experiment reuse needs the caller to load
+the rows (`JudgeStore` has no list-by-identity read). The binding port reads at most 10 grade pages and labels an
+unknown run cli `unknown`. C5 (the judged-grade combiner and zero-call replay) is not built.
+
+Rollback: revert the commits. No migration, no stored state and no production caller exist.
