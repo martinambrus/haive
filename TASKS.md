@@ -960,6 +960,8 @@ Follow-ups found by the #1314 driver:
 5. DONE (#1338). `ci-step-independence.test.mjs` ~:290-294: `rowHeadroom` has no default or guard, so a second gated budget without it prints `NaN`. No such budget exists. NEW, latent.
 6. DONE (#1338). Design: shard the postgres-gated job into a matrix. The serial list grows about 3 rows a day and every limit raise lengthens the hung-run bound.
 
+(+1, 2026-12-18, T836 S3 D2 driver) `scripts/test/ci-gated-list.test.mjs`: an opt-in gated test row (D2's real-Docker broker test) again needed both hand-edited lists. PRE-EXISTING design; same fix direction.
+
 ### T743 · FNF[extension-lock-recovery] · the extension's window lock has no stale recovery
 
 status: parked 2026-11-26 (session triage, not owner: low, coverage-only or inputs no current path produces); follow-ups 1-2 remain; main item DONE in #1317 (2026-11-22: the window lock is a lease at the same name; a legacy folder is refused with instructions, never deleted) · kind: fix · found: #1304 driver 2026-11-21 · priority: P4
@@ -1346,6 +1348,21 @@ Both in `packages/shared/src/credential-scan.ts`, PRE-EXISTING, found by the T84
 2. `ASSIGNMENT` / `UNQUOTED_ASSIGNMENT` can start at a URL scheme (`https`) and consume the rest of the line as the value, so a later shape on that line is shadowed. T843's query-parameter pass covers `?` and `&` only. Fix: stop the key match at `://`, then let the URL shapes run.
 
 Parked 2026-12-17 after probing the deployed redactor (`redactCredentialText`, main 53569acb6): item 1 reproduces but over-redacts, the safe direction for a fail-closed scan. Item 2 does not reproduce as described: a credential pair after an `https://` URL is redacted whenever the unquoted-value terminator follows (`schemeNoTrailer`, `schemeTabTrailer`). The one miss found, `GET /a;token=<v> HTTP/1.1`, misses without any scheme too, because `UNQUOTED_ASSIGNMENT` deliberately requires a scalar terminator after the value. Resume on a user report of over-redaction of a real config, or of a missed credential in a request line.
+
+### T860 · FNF[bench-s3-d2-followups] · benchmark S3 D2 hardening leftovers (credential broker, retrieval service, seed, owned resources)
+
+status: open · kind: fix bundle · found: T836 S3 D2 driver + testers 2026-12-18 (report `.claude/tmp/codex-run/SB-PREQ/s3/d2/`) · priority: P3
+
+All opt-in benchmark paths; no production caller. Verified against D2 HEAD by the driver; PR E obligations (exec-core runner, `ownershipLabels`, bind address, restore input) are on T836, not here.
+
+- `worker/src/sandbox/toolchain-prompt.ts:213-215`: under `resources` the owned runner refuses the core-image build and `.catch(() => null)` drops the stamp silently. REGRESSION of the opt-in path. Raise loudly or pre-build.
+- `worker/src/benchmark/credential-broker.ts:319`: `#mutate` serialises registry rewrites in one process only; file lock. `:87-88`: registry volume name checked by shape only; require the owned prefix. `:380-384`: `recover` without a lock returns ok without unblocking a blocked entry. `credential-broker-volume.ts` carry script: a different, under-1 s newer registered copy is overwritten.
+- `worker/src/benchmark/resource-owner.ts:112-148`: `ResourceJournal.restore` drops unknown fields silently; reject. `:168` `created(name, id)` unvalidated (callers validate). `:233-236` `create()` throws on timeout (journal-before-create covers cleanup).
+- `worker/src/benchmark/seed-state.ts:192-207`: mismatched seed fields dropped silently; leak-scan blind spots; defaulted columns unpinned; seed path columns NULL. `seed-reader.ts:84` hard-codes `CAPTURE_RAG_MODE`.
+- `worker/src/benchmark/retrieval-service.ts:142`: path matched after URL normalisation (`//x/rag/search`, `/x/../rag/search` served). `:64-90`: `readBody` has no deadline (stalled bodies hold until `close()` or Node's 300 s). `test/benchmark-retrieval-service.test.ts:513`: structural isolation test misses dynamic `import()`, global `fetch`, bare `'fs'`, `node:net`/`node:http`, computed env; add a runtime spy test. `retrieval-restore.ts:109`: chunk hash never recomputed; the parity control compares against the same shared code and the golden test is thin.
+- `worker/test/benchmark-retrieval-db.test.ts:223-229`: the role recipe leaves PUBLIC TEMP/CONNECT and `lo_create` open (docs say PR E provisioning revokes them).
+- PRE-EXISTING (carry 99 and others): `benchmark/resource-guards.ts:316` `assertDockerSelection` has no non-test caller; `sandbox/owned-resources.ts:98-121` bind roots checked only for `..`/absolute/inside; `sandbox/sandbox-runner.ts:409,460,622-633` `addHosts`/`noProxyHosts` pass through under `resources`; `benchmark/isolated-runtime.ts:29,303` 1 MiB child output cap, `:245` with `child-entry.ts:4-9` `--import tsx` depends on cwd, `:88-97` `policyDigest` ignores `EndpointPolicy.resolve`; `observation-child-main.ts:21,39` `child_failed` not in `REFUSAL_CODES`; `observation-scope.ts:131-134` lstat-then-mkdir TOCTOU, `:185,222` journal entry count uncapped; `private-redis.ts:218-236` redis runs as image default user; `sandbox/task-auth-volume.ts:1128-1137` `imageRunsRtkHook` cached per image+agent regardless of runner; `sandbox/sandbox-core-image.ts:128-140` one shared `inFlight` promise.
+- Third-party, recorded only: postgres.js 4.2.0 parses `?port=` and userinfo at the first `@` oddly (carry 101; D1 guard refuses such URLs).
 
 ### T844 · FNF[HC-P0] · Workflow 01g default RAG scope pre-ticks Haive's own state directories
 
