@@ -15,21 +15,44 @@ import {
   type CandidateTree,
   type MutationLimits,
 } from './mutation.js';
-import { validateVerificationPlan, type VerificationPlan } from './verify-plan.js';
+import {
+  canonicalizePlan,
+  validateVerificationPlan,
+  type FaultOrigin,
+  type VerificationPlan,
+} from './verify-plan.js';
 
 export type MaterializeRefusalCode = 'plan' | 'unsafe_tree' | 'vendor_mismatch' | 'limit' | 'io';
 
 /** The message is fixed display copy: repository paths and bytes never reach it. */
 export class MaterializeRefusal extends Error {
   readonly code: MaterializeRefusalCode;
+  /** `candidate` only when reading the candidate's own tree refused it; every other refusal is the verifier's. */
+  readonly origin: FaultOrigin;
   /** Set when the partial root could not be removed: the caller owns the cleanup. */
   leftover?: string;
-  constructor(code: MaterializeRefusalCode, options?: { cause?: unknown; leftover?: string }) {
+  constructor(
+    code: MaterializeRefusalCode,
+    options?: { cause?: unknown; leftover?: string; origin?: FaultOrigin },
+  ) {
     super(`Materialization refused: ${code}`, options);
     this.name = 'MaterializeRefusal';
     this.code = code;
+    this.origin = options?.origin ?? 'harness';
     if (options?.leftover !== undefined) this.leftover = options.leftover;
   }
+}
+
+/** What a refused materialization means for the grade: invalid when the candidate's own files caused
+ * it, unavailable when the verifier did. */
+export function verdictOfRefusal(
+  err: MaterializeRefusal,
+):
+  | { status: 'invalid'; reason: 'unsafe_tree' | 'tree_limit' }
+  | { status: 'unavailable'; reason: string } {
+  if (err.origin === 'candidate')
+    return { status: 'invalid', reason: err.code === 'limit' ? 'tree_limit' : 'unsafe_tree' };
+  return { status: 'unavailable', reason: `materialize_${err.code}` };
 }
 
 export type Materialized = {
@@ -43,6 +66,9 @@ export type Materialized = {
   droppedFiles: string[];
   touched: { path: string; kind: 'edited' | 'deleted' | 'added' }[];
   treeHash: string;
+  /** sha256 of the canonical validated plan this was materialized from: a canary reference is
+   * refused unless it was built from the same plan as the candidate. */
+  planSha256: string;
   /** The candidate snapshot limits actually used; undefined when the defaults were. */
   snapshotLimits?: Partial<MutationLimits>;
   release(): Promise<void>;
@@ -64,15 +90,29 @@ const fold = (text: string) => text.normalize('NFC').toLowerCase();
 const isUnder = (folded: string, dir: string) => folded === dir || folded.startsWith(`${dir}/`);
 const parentOf = (rel: string) => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '');
 
-async function snapshot(anchor: string, limits: Partial<MutationLimits>): Promise<CandidateTree> {
+/** Who a refusal belongs to, per kind: a read error is always the verifier's. */
+type Owners = { violation: FaultOrigin; limit: FaultOrigin };
+const CANDIDATE_TREE: Owners = { violation: 'candidate', limit: 'candidate' };
+const VENDOR_TREE: Owners = { violation: 'harness', limit: 'harness' };
+/** The copy the verifier wrote: what is in it is the verifier's doing, but how big it is is the
+ * candidate's, since the verifier adds only the plan's few files and the vendor mount point: a
+ * candidate at its own cap must not be able to push the copy over it and be called unavailable. */
+const WRITTEN_COPY: Owners = { violation: 'harness', limit: 'candidate' };
+
+async function snapshot(
+  anchor: string,
+  limits: Partial<MutationLimits>,
+  owners: Owners,
+): Promise<CandidateTree> {
   try {
     const tree = await snapshotTree(anchor, { limits });
-    if (tree.violations.length) throw new MaterializeRefusal('unsafe_tree');
+    if (tree.violations.length)
+      throw new MaterializeRefusal('unsafe_tree', { origin: owners.violation });
     return tree;
   } catch (err) {
     if (err instanceof MaterializeRefusal) throw err;
     if (err instanceof MutationRefusal && err.code === 'limit')
-      throw new MaterializeRefusal('limit', { cause: err });
+      throw new MaterializeRefusal('limit', { cause: err, origin: owners.limit });
     throw new MaterializeRefusal('unsafe_tree', { cause: err });
   }
 }
@@ -109,8 +149,12 @@ export async function materializeVerification(input: {
   const removeFile = input.ports?.remove ?? removeNoFollow;
   const candidateLimits = input.limits?.candidate ?? {};
 
-  const source = await snapshot(input.candidateAnchor, candidateLimits);
-  const vendor = await snapshot(input.vendorAnchor, { ...VENDOR_LIMITS, ...input.limits?.vendor });
+  const source = await snapshot(input.candidateAnchor, candidateLimits, CANDIDATE_TREE);
+  const vendor = await snapshot(
+    input.vendorAnchor,
+    { ...VENDOR_LIMITS, ...input.limits?.vendor },
+    VENDOR_TREE,
+  );
   if (vendor.hash !== plan.vendor.treeSha256) throw new MaterializeRefusal('vendor_mismatch');
   await assertRealDirectory(input.scratchParent);
 
@@ -229,7 +273,7 @@ export async function materializeVerification(input: {
     await write(candidate, plan.restore);
     await write(grading, plan.hidden);
 
-    const made = await snapshot(candidate, candidateLimits);
+    const made = await snapshot(candidate, candidateLimits, WRITTEN_COPY);
     const paths = new Set(made.files.map((file) => file.path));
     if (paths.size !== expected.size) throw new MaterializeRefusal('unsafe_tree');
     for (const file of made.files) {
@@ -259,6 +303,7 @@ export async function materializeVerification(input: {
       droppedFiles: droppedFiles.map((file) => file.path),
       touched,
       treeHash: made.hash,
+      planSha256: sha256(Buffer.from(canonicalizePlan(plan))),
       release: async () => {
         if (released) return;
         await remove();

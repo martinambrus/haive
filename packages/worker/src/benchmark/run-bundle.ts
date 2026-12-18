@@ -19,6 +19,8 @@ export const RUN_MEMBER = Object.freeze({
   evidence: 'evidence',
   apply: 'apply',
   verifier: 'verifier',
+  /** How the verifier reached its verdict; written beside `verifier`, absent from older bundles. */
+  verifierEvidence: 'verifier.evidence',
 });
 
 const FIXED = new Set<string>(Object.values(RUN_MEMBER));
@@ -47,6 +49,7 @@ export interface RunBundleView {
   mutationManifest(): Promise<Buffer | null>;
   blob(sha: string): Promise<Buffer | null>;
   verifier(): Promise<Buffer | null>;
+  verifierEvidence(): Promise<Buffer | null>;
   apply(): Promise<Buffer | null>;
   /** The member's recorded `complete` flag; null when the manifest has no such member. */
   isComplete(name: string): boolean | null;
@@ -59,6 +62,7 @@ export function openRunBundle(bundle: Bundle): RunBundleView {
     answer: () => bundle.member(RUN_MEMBER.answer),
     mutationManifest: () => bundle.member(RUN_MEMBER.mutationManifest),
     verifier: () => bundle.member(RUN_MEMBER.verifier),
+    verifierEvidence: () => bundle.member(RUN_MEMBER.verifierEvidence),
     apply: () => bundle.member(RUN_MEMBER.apply),
     isComplete: (name) => bundle.manifest.members.find((m) => m.name === name)?.complete ?? null,
     blob: async (sha) => {
