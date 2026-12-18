@@ -295,6 +295,20 @@ describe('labels and creation', () => {
     ]);
   });
 
+  it('O1c inhibitHostAddress adds the bridge option once; the default adds none', async () => {
+    const w = await world(undefined, false);
+    await createOwnedNetwork(w.docker.port, w.journal, 'obs');
+    expect(w.docker.calls[0]).not.toContain('--opt');
+    const net = await createOwnedNetwork(w.docker.port, w.journal, 'inh', {
+      inhibitHostAddress: true,
+    });
+    const argv = w.docker.calls[1]!;
+    expect(argv.filter((a) => a === '--opt')).toHaveLength(1);
+    expect(argv[argv.indexOf('--opt') + 1]).toBe('com.docker.network.bridge.inhibit_ipv4=true');
+    expect(argv).toContain('--internal');
+    expect(argv[argv.length - 1]).toBe(net.name);
+  });
+
   it('O1 a failing create leaves the entry intended and rejects', async () => {
     const w = await world(undefined, false);
     w.docker.intercept = () => ({ exitCode: 1, stdout: '', stderr: 'boom', timedOut: false });
