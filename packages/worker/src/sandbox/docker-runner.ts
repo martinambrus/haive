@@ -277,6 +277,8 @@ export async function spawnAndCollect(
     onStderrChunk?: (chunk: string) => void;
     signal?: AbortSignal;
     env?: Record<string, string>;
+    /** Replaces process.env for this command, `env` merged on top; wins over `supervision.commandEnv`. */
+    commandEnv?: Readonly<Record<string, string>>;
     interactive?: boolean;
     stdinInitial?: string;
     /** The prompt when it is too large for argv; written once, then stdin is
@@ -309,11 +311,10 @@ export async function spawnAndCollect(
     // A prompt delivered over stdin needs the pipe just as much as a steerable
     // run does, but for one write rather than a conversation.
     const needsStdin = interactive || typeof opts.stdinPrompt === 'string';
+    const commandEnv = opts.commandEnv ?? opts.supervision?.commandEnv;
     const child = spawn(command, args, {
       stdio: [needsStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-      env: opts.supervision?.commandEnv
-        ? { ...opts.supervision.commandEnv, ...opts.env }
-        : { ...process.env, ...opts.env },
+      env: commandEnv ? { ...commandEnv, ...opts.env } : { ...process.env, ...opts.env },
       ...(opts.supervision ? { detached: true } : {}),
     });
     if (opts.onLifecycle)
