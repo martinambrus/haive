@@ -27,7 +27,16 @@ export type OwnerIdentity = OwnerIdentityLike;
 export type DockerPort = (
   args: string[],
   opts?: { timeoutMs?: number; env?: Readonly<Record<string, string>> },
-) => Promise<{ exitCode: number | null; stdout: string; stderr: string; timedOut: boolean }>;
+) => Promise<{
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  /** The daemon reported the container started; absent means unknown, never "not started". */
+  started?: boolean;
+  /** The port killed the command because its output passed the cap. */
+  outputLimited?: boolean;
+}>;
 
 const JOURNAL_KINDS = ['container', 'volume', 'network', 'database', 'role'] as const;
 const DOCKER_ID = /^[0-9a-f]{64}$/;

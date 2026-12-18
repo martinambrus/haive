@@ -73,6 +73,11 @@ export const HIDDEN_CASES: Case[] = [{ file: 'hidden/BarTest.php', name: 'testH'
 export type Behavior = {
   exit?: number;
   timedOut?: boolean;
+  /** A null exit code without a timeout, as a killed command returns. */
+  nullExit?: boolean;
+  /** Passed through to the port result as given, so a test can hand over a non-boolean. */
+  started?: unknown;
+  outputLimited?: unknown;
   hang?: boolean;
   throws?: boolean;
   garbage?: boolean;
@@ -202,10 +207,14 @@ export class FakeDocker {
     }
     this.settled.push(index);
     return {
-      exitCode: behavior.timedOut ? null : (behavior.exit ?? 0),
+      exitCode: behavior.timedOut || behavior.nullExit ? null : (behavior.exit ?? 0),
       stdout: behavior.stdout ?? '',
       stderr: '',
       timedOut: behavior.timedOut ?? false,
+      ...(behavior.started === undefined ? {} : { started: behavior.started as boolean }),
+      ...(behavior.outputLimited === undefined
+        ? {}
+        : { outputLimited: behavior.outputLimited as boolean }),
     };
   };
 }
