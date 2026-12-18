@@ -275,19 +275,32 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
     replayIdentity: string;
   } | null = null;
   if (keyHash !== run.keyHash) {
-    let latest: GradeSummary | null = null;
+    // The head of the correction chain: the newest grade of this run and grader version that no
+    // other grade supersedes, whatever key it was graded under.
+    const forVersion: GradeSummary[] = [];
+    const superseded = new Set<string>();
+    const chainKey = (version: string, key: string, identity: string) =>
+      `${version}\0${key}\0${identity}`;
     let cursor: string | undefined;
     do {
       const page = await deps.store.listGrades(run.id, { limit: 100, cursor });
-      for (const g of page.items)
-        if (
-          g.graderVersion === req.graderVersion &&
-          g.keyHash === run.keyHash &&
-          (latest === null || newer(g, latest))
-        )
-          latest = g;
+      for (const g of page.items) {
+        if (g.graderVersion !== req.graderVersion) continue;
+        forVersion.push(g);
+        if (g.supersededGraderVersion !== null)
+          superseded.add(
+            chainKey(g.supersededGraderVersion, g.supersededKeyHash!, g.supersededReplayIdentity!),
+          );
+      }
       cursor = page.nextCursor ?? undefined;
     } while (cursor !== undefined);
+    let latest: GradeSummary | null = null;
+    for (const g of forVersion)
+      if (
+        !superseded.has(chainKey(g.graderVersion, g.keyHash, g.replayIdentity)) &&
+        (latest === null || newer(g, latest))
+      )
+        latest = g;
     if (latest)
       supersedes = {
         runId: run.id,

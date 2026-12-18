@@ -263,6 +263,9 @@ async function world(o: Opt = {}) {
         breakdown: g.grade,
         artifactRef: g.artifactRef,
         supersedes: g.supersedes,
+        supersededGraderVersion: g.supersedes?.graderVersion ?? null,
+        supersededKeyHash: g.supersedes?.keyHash ?? null,
+        supersededReplayIdentity: g.supersedes?.replayIdentity ?? null,
         createdAt: String(++tick).padStart(8, '0'),
       });
     },
@@ -605,6 +608,23 @@ describe('replay: semantic key correction', () => {
       replayIdentity: first.gradeIdentity,
     });
     expect(w.judge).not.toHaveBeenCalled();
+  });
+  it('a second correction supersedes the head of the chain, not the original again', async () => {
+    const w = await world();
+    await w.run();
+    const k1 = w.addPack(hex());
+    const second = await w.run({ keyHash: k1 });
+    const k2 = w.addPack(hex());
+    await w.run({ keyHash: k2 });
+    const stored = w.appendSpy.mock.calls.at(-1)![0] as {
+      supersedes: { replayIdentity: string; keyHash: string } | null;
+    };
+    expect(stored.supersedes).toMatchObject({ keyHash: k1, replayIdentity: second.gradeIdentity });
+    const k3 = w.addPack(hex());
+    const fourth = await w.run({ keyHash: k3 });
+    expect(fourth.status).toBe('appended');
+    const last = w.appendSpy.mock.calls.at(-1)![0] as { supersedes: { keyHash: string } | null };
+    expect(last.supersedes?.keyHash).toBe(k2);
   });
   it('negative: a replay under the run own key supersedes nothing', async () => {
     const w = await world();
