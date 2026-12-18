@@ -343,6 +343,51 @@ describe('apply refusals leave the tree untouched', () => {
       'blob_mismatch',
     );
   });
+  it('two entries claiming different lengths for one hash are refused before any write', async () => {
+    const dir = await fresh();
+    const base = await snapshotTree(dir);
+    const body = Buffer.from('new\n');
+    const claim = (path: string, bytes: number) => ({
+      kind: 'file' as const,
+      op: 'add' as const,
+      path,
+      after: { mode: '100644' as const, sha256: sha256(body), bytes },
+    });
+    // The tree the manifest claims to leave, including the wrong length on the first record.
+    const files = [
+      ...base.files,
+      { path: 'new1', mode: '100644', sha256: sha256(body), bytes: 5 },
+      { path: 'new2', mode: '100644', sha256: sha256(body), bytes: body.length },
+    ].sort((a, b) => {
+      const l = a.path.split('/');
+      const r = b.path.split('/');
+      for (let i = 0; i < Math.min(l.length, r.length); i++)
+        if (l[i] !== r[i]) return l[i]! < r[i]! ? -1 : 1;
+      return l.length - r.length;
+    });
+    const manifest: MutationManifest = {
+      schemaVersion: 1,
+      baseTreeHash: base.hash,
+      resultTreeHash: sha256(
+        canonicalJson(
+          { files, directories: base.directories },
+          { entries: 8192, jsonBytes: 8 * 1024 * 1024 },
+        ),
+      ),
+      entries: [claim('new1', 5), claim('new2', body.length)],
+      violations: [],
+      excluded: base.excluded as never,
+    };
+    const before = await snapshotTree(dir);
+    expect(
+      await codeOf(() =>
+        applyMutationManifest(dir, manifest, reader(new Map([[sha256(body), body]]))),
+      ),
+    ).toBe('invalid_manifest');
+    const after = await snapshotTree(dir);
+    expect(after.hash).toBe(before.hash);
+    expect(after.files).toEqual(before.files);
+  });
   it('conflict when an add lands on an existing path', async () => {
     const dir = await fresh();
     const base = await snapshotTree(dir);

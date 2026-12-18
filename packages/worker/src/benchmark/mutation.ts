@@ -425,8 +425,13 @@ export async function applyMutationManifest(
   const manifest = validateMutationManifest(manifestValue);
   const needed = new Map<string, number>();
   for (const entry of manifest.entries)
-    if (entry.kind === 'file' && entry.op !== 'delete')
+    if (entry.kind === 'file' && entry.op !== 'delete') {
+      // One hash, one length: a second claim cannot overwrite the first and slip past the blob check.
+      const claimed = needed.get(entry.after.sha256);
+      if (claimed !== undefined && claimed !== entry.after.bytes)
+        throw new MutationRefusal('invalid_manifest');
       needed.set(entry.after.sha256, entry.after.bytes);
+    }
   const data = new Map<string, Buffer>();
   for (const [hash, bytes] of needed) {
     let body: Buffer;
