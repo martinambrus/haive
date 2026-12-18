@@ -4277,3 +4277,46 @@ describe('approved apply pre-form continuation', () => {
     },
   );
 });
+
+describe('advanceStep tells apply when the runner filled the form itself', () => {
+  /** A step whose apply is a spy, so the test reads the args the runner built. */
+  function spied(opts: StepOpts) {
+    const step = makeStep(opts);
+    const apply = vi.fn(step.apply);
+    step.apply = apply;
+    return { step, apply };
+  }
+  const auto = { id: 'task-1', autoContinue: true };
+
+  it.each([
+    ['a task pre-answer', { ...auto, preAnswers: { 'cfg-step': { action: 'skip' } } }, false],
+    ['autoSubmitDefaults', { ...auto, preAnswers: null }, true],
+  ])('passes autoSubmitted: true for %s', async (_name, taskRow, autoSubmitDefaults) => {
+    const state = freshState();
+    state.taskRow = taskRow;
+    const { step, apply } = spied({ form: () => QUESTION_FORM, autoSubmitDefaults });
+    expect((await run(state, step)).status).toBe('done');
+    expect(apply.mock.calls[0]![1].autoSubmitted).toBe(true);
+  });
+
+  it('passes autoSubmitted: true for a zero-field form', async () => {
+    const state = freshState();
+    state.taskRow = { ...auto, preAnswers: null };
+    // A fresh schema each call: the runner adds fields to the one a form() returns, and
+    // ZERO_FIELD_FORM is shared with tests that reopen it.
+    const { step, apply } = spied({
+      form: () => ({ title: 'Info only', fields: [], submitLabel: 'OK' }),
+    });
+    expect((await run(state, step)).status).toBe('done');
+    expect(apply.mock.calls[0]![1].autoSubmitted).toBe(true);
+  });
+
+  it("passes no such key for a person's submitted values", async () => {
+    const state = freshState();
+    state.taskRow = { ...auto, autoContinue: false, preAnswers: null };
+    const { step, apply } = spied({ form: () => QUESTION_FORM });
+    expect((await run(state, step)).status).toBe('waiting_form');
+    expect((await run(state, step, { action: 'skip', flag: true })).status).toBe('done');
+    expect(apply.mock.calls[0]![1]).not.toHaveProperty('autoSubmitted');
+  });
+});
