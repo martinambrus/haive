@@ -224,4 +224,18 @@ describe('renderSquidConfig', () => {
     expect(cfg).toContain('acl allowed_domains dstdomain -n .1.2.3.4.example.com .256.1.1.1');
     expect(cfg).not.toContain('allowed_ips');
   });
+
+  it('keeps malformed or non-canonical IPv4-looking tokens as dstdomain entries', () => {
+    // A malformed `dst` value is FATAL in squid, so only a canonical IPv4 literal may reach the IP ACL.
+    const cfg = renderSquidConfig({
+      domains: ['010.0.0.1', '999.1.1.1', '1.2.3', '0x7f.1', '*.10.0.0.1', '.10.0.0.1'],
+      ips: [],
+    });
+    const domainLine = cfg.split('\n').find((l) => l.startsWith('acl allowed_domains'));
+    expect(domainLine).toBe(
+      'acl allowed_domains dstdomain -n .010.0.0.1 .0x7f.1 .1.2.3 .10.0.0.1 .999.1.1.1',
+    );
+    expect(cfg).not.toContain('acl allowed_ips');
+    expect(cfg).not.toContain('http_access allow allowed_ips');
+  });
 });
