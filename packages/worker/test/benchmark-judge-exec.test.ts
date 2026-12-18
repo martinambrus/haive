@@ -336,6 +336,12 @@ describe('S5 profile', () => {
       code: 'effort_dropped',
     });
   });
+  it('refuses effort none on an adapter that has an effort scale', () => {
+    expect(checkJudgeProfile({ ...profileFor('claude-code'), effort: 'none' }, MAP)).toEqual({
+      ok: false,
+      code: 'effort_dropped',
+    });
+  });
   it('buildJudgeSpec refuses an effort the adapter scale lacks', () => {
     expect(
       codeOf(() =>

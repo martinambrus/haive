@@ -275,10 +275,13 @@ export function checkJudgeProfile(
   const parsed = profileSchema.safeParse(profile);
   if (!parsed.success) return { ok: false, code: 'invalid_profile' };
   const value: JudgeProfile = parsed.data;
-  if (value.effort !== 'none') {
-    const adapter = adapterOf(value.adapter);
-    if (adapter && !adapter.effortScale?.values.includes(value.effort))
-      return { ok: false, code: 'effort_dropped' };
+  const adapter = adapterOf(value.adapter);
+  if (adapter) {
+    // `none` means no effort level: only an adapter without a scale can deliver it.
+    const scale = adapter.effortScale;
+    const delivered =
+      value.effort === 'none' ? scale === null : scale?.values.includes(value.effort);
+    if (!delivered) return { ok: false, code: 'effort_dropped' };
   }
   try {
     familyOf(value.servedModel, map);
