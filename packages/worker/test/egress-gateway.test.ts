@@ -98,3 +98,13 @@ describe('squid image pin (T868 item 3)', () => {
     }
   });
 });
+
+describe('cleanup removes the anonymous volumes (T868 item 6)', () => {
+  it('removes the gateway container with -v', async () => {
+    const g = await gw.createEgressGateway({ domains: [], ips: [] });
+    await g.cleanup();
+    const rm = callsOf('rm');
+    expect(rm).toHaveLength(1);
+    expect(rm[0]).toEqual(['rm', '-f', '-v', g.proxyHost]);
+  });
+});

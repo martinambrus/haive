@@ -56,7 +56,7 @@ export async function createEgressGateway(opts: EgressGatewayOptions): Promise<E
   const cleanup = async (): Promise<void> => {
     if (stage === 'squid_started' || stage === 'squid_connected' || stage === 'squid_created') {
       try {
-        await runDocker(['rm', '-f', squidName], { ignoreFailure: true });
+        await runDocker(['rm', '-f', '-v', squidName], { ignoreFailure: true });
       } catch (err) {
         log.warn({ err, squidName }, 'failed to remove squid container');
       }
