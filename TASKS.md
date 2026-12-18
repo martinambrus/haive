@@ -1427,7 +1427,14 @@ All in benchmark code no production run composes yet (the judge port is unwired 
 - `cli-executor/tool-usage.ts` ~:394: `toolCount` is 0 for an absent tools array (absent should not read as "no tools"). PRE-EXISTING.
 - Carry 45/48/49 residues: `modules/benchmarks/src/store.ts` ~:257 `finalizeRun` has no dispatched-before-outcome CHECK and throws on redelivery; no BEFORE TRUNCATE guard in migrations 0001/0002; `0002_judge_observations.sql` ~:26-34 quadratic slot scans; the judge-store fixture is duplicated in module and worker test support; lock inversion by a raw-SQL finalizer (documented rule only). PRE-EXISTING.
 
-### T863 · FNF[bench-s3-f-followups] · protected verification and native plan leftovers (T836 S3 PR F) (+2)
+### T866 · design · benchmark verification DockerPort: container-started and output-limit signals
+
+status: open · kind: design (new mechanism) · found: T864 driver 2026-12-18 · priority: P3 · build with the production verification DockerPort (none exists in worker src yet)
+
+1. `exit(125..127)` is forgeable: a candidate that ends its run with one of docker's own exit codes is graded `unavailable`, escaping the 2026-12-18 owner decision (candidate fault = failed). `verify-run.ts` ~:45 (`NOT_RUN_EXIT_CODES`), ~:275; `protected-verify.ts` ~:346, ~:351. Root cause is third-party: the docker CLI shares 125-127 between its own failures and the container's and has no structured "never started" status. Fix direction: a structured started signal (`docker inspect` State.StartedAt / ExitCode on the cidfile container) or an in-container exit-status wrapper; then 125-127 after a started container is the candidate's.
+2. Output flood lands on `unavailable`: the runner kills on output overflow (`sandbox/docker-runner.ts` ~:421) and the port result is `exitCode: null, timedOut: false`, so it counts as a harness fault. `DockerPort` (`resource-owner.ts` ~:27) has no output-limit flag. Fix direction: add `outputLimited` to the port result and map it to `candidate` at `protected-verify.ts` ~:351.
+
+### T863 · FNF[bench-s3-f-followups] · protected verification and native plan leftovers (T836 S3 PR F) (+8)
 
 status: open · kind: fix bundle · found: T836 S3 PR F driver 2026-12-18 (ledger `.claude/tmp/codex-run/SB-PREQ/s3/f/ledger.md`) · priority: P3
 
@@ -1449,6 +1456,12 @@ All in benchmark code no production run composes yet. NEW = added by PR F, nothi
 Design positions recorded by PR F for S3 capture (T836), not fixes: a candidate crash, `exit(0)` or timeout is `unavailable` (a health canary would tell it from a real failure); candidate-caused overflow (more than 64 lint paths, 256 record entries, an unsafe tree) is `unavailable` until capture decides `unavailable` vs `invalid`; a forged well-formed junit report is indistinguishable, since candidate code shares the PHP process with the runner.
 
 - (T812 driver, 2026-12-18) Benchmark capture tests hash the live worktree sources, so a file edited mid-run fails them with "Moving source tree refused" (`packages/worker/src/benchmark/capture.ts` ~:87). Seen once while other agents edited files, not reproduced in two clean runs; cause is a hypothesis. PRE-EXISTING. Fix direction: hash a snapshot or tolerate edits outside the inventory.
+- (T864 driver, 2026-12-18) `protected-verify.ts` ~:351: a timeout after a passing canary can still be a daemon hang between the two runs; it is blamed on the candidate. Accepted residual of the owner decision, documented. PRE-EXISTING design trade-off.
+- (T864 driver) `grade.ts` ~:75: a grade-input byte overflow caused only by candidate `lint` entries stays `unavailable` (the check empties `actualFiles`, `reportedFiles` and `touchedTests`, not `lint`). PRE-EXISTING bound, narrow.
+- (T864 driver) The canary doubles docker time per verification; cache its result per (image, plan hash) once the apply port exists. NEW cost note.
+- (T864 driver) Opt-in `test/benchmark-protected-verify-docker.test.ts` does not exercise `reference` (the canary). NEW coverage gap.
+- (T864 driver) FakeDocker is duplicated in `test/benchmark-protected-verify.test.ts` ~:84 and `test/support/benchmark-verify-kit.ts` ~:101. NEW duplication; merge into the kit.
+- (T864 driver) When the apply port and verifier writer are built (`runProtectedVerification` ~:458 and `buildVerifierRecord` `grade.ts` ~:59 have no src caller): serialize `VerifierRecord.invalid` (the tombstone) and the `verifier.evidence` member, keep both scratches when `canary.retainScratch`, and materialize the reference from the same plan. Requirement for the wiring PR.
 
 ### T864 · design (owner decided) · benchmark: a candidate's own fault grades as failed, with a health canary
 
@@ -2568,7 +2581,7 @@ From #1183 (bounded plan writers 11f/01f), reviews in `.claude/tmp/codex-run/PB5
 20. (#1193) `step-runner-llm.test.ts` ~:160-176: the mock's `insert().values()` is not thenable, so a bare `await db.insert(t).values(row)` records nothing and the assertion cannot see it. Test strength. LOW, parked.
 21. (#1193) The legacy recovery opens a transaction on every advance of 01-plan-chat even when the hook returns null. NIT, parked.
 
-### T674 · FNF[release-bundle-publish] · release bundle publish, read, swap and install lows, after #1180, #1181, #1185 and #1189 (+38)
+### T674 · FNF[release-bundle-publish] · release bundle publish, read, swap and install lows, after #1180, #1181, #1185 and #1189 (+39)
 
 status: parked (items 16, 26, 27 and 34 resolved 2026-11-15 in #1197; the two-install check's forced verify rollback and crash recovery cases are still NOT RUN and owed after #1197; the rest parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change)) · kind: fix · found: #1180 review 2026-11-14 · priority: P4
 
@@ -2615,6 +2628,8 @@ From #1181 (updater reads the bundle), reviews in `.claude/tmp/codex-run/RBR-S/r
 36. (#1197 review) Rollback `--remove-orphans` also removes a service the user added in a compose override that the restored bundle does not name. Document it or scope the removal to services of the target bundle.
 37. (#1197 review) The recovery message names the `upgrade_runs.to_version` journal field, a Postgres table an operator may not reach while the stack is down; also print the value when the updater can read it.
 38. (#1197 review) `shared/test/encryption-key-boot.test.ts` ~:203-206: the "inventory fails" case now rejects the catalog query first, so its name overclaims. Rename or add a case that fails the inventory query itself.
+
+- (T864 driver, 2026-12-18) `scripts/test/install-channel.test.mjs` ~:23-28: the gate exceeds `timeout 400` on this machine (each pwsh case starts a docker container; exit 124 twice, no failed assertion; with `HAIVE_INSTALLER_SKIP_PWSH=1` 175 pass in 45 s), and a killed run can leave `Created` containers. PRE-EXISTING. Fix direction: raise the limit or run the pwsh half in CI only.
 
 ### T673 · FNF[next-round-cli] · fix-loop next-round CLI choice lows, after #1175 (+9)
 
