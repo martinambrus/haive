@@ -9,6 +9,8 @@ import {
   removeNoFollow,
 } from '@haive/shared/fs-safe';
 import { loadAuthoring, type CaptureUnitId } from './authored-inputs.js';
+import { BENCH_COMMANDS } from './bench-names.js';
+import type { BenchDeps } from './bench-commands.js';
 import { runCapture, type CaptureDeps } from './capture-controller.js';
 import type { UnitDerivation } from './derive/types.js';
 import { assertPrivateParent, comparePacks, publishPack } from './publish-pack.js';
@@ -24,6 +26,7 @@ export interface CliDeps {
   /** Public-mode scratch root; defaults to the OS temporary directory. */
   scratchRoot?: string;
   beforeRename?: () => Promise<void>;
+  bench?: BenchDeps;
 }
 
 const USAGE =
@@ -76,6 +79,10 @@ async function withScratch<T>(parent: string, use: (dir: string) => Promise<T>):
 }
 
 export async function main(argv: readonly string[], deps: CliDeps): Promise<number> {
+  if (argv[0] !== undefined && (BENCH_COMMANDS as readonly string[]).includes(argv[0])) {
+    const { runBenchCommand } = await import('./bench-commands.js');
+    return runBenchCommand(argv, deps.bench ?? {});
+  }
   const out = deps.stdout ?? ((line) => void process.stdout.write(`${line}\n`));
   const err = deps.stderr ?? ((line) => void process.stderr.write(`${line}\n`));
   try {

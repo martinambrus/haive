@@ -1,0 +1,605 @@
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { z } from 'zod';
+import {
+  hashSchema,
+  idSchema,
+  resultEventSchema,
+  type PackManifest,
+  type Pack,
+  type RunResult,
+} from '@haive/module-benchmarks/contracts';
+import { checkPackGraderReadiness, GRADER_VERSION } from '@haive/module-benchmarks/graders';
+import { checkPackCaptureReadiness } from '@haive/module-benchmarks/pack-admission';
+import { canonicalJson, readPackDirectory, sha256 } from '@haive/module-benchmarks/pack-codec';
+import {
+  BenchmarkStoreError,
+  type AdmissionLedgerRow,
+  type BenchmarkStore,
+  type ExperimentRow,
+} from '@haive/module-benchmarks/store';
+import { artifactRef, ArtifactRefusal, ArtifactStore } from './artifacts.js';
+import { BENCH_COMMANDS } from './bench-names.js';
+import { buildPlan, PlanRefusal } from './bench-plan.js';
+import { CohortRefusal, isExportable } from './cohort.js';
+import { readObject } from './manifest-inputs.js';
+import { publishPack } from './publish-pack.js';
+import { ReplayRefusal, replayRun, type ReplayDeps } from './replay.js';
+import {
+  cancelExperiment,
+  recoverExperiment,
+  runSlots,
+  type ObservationPort,
+  type RunDeps,
+  type RunSlotResult,
+  type RunStore,
+} from './run.js';
+import { JournalRefusal, RunJournal } from './run-journal.js';
+
+export { BENCH_COMMANDS };
+
+export type BenchStore = RunStore &
+  ReplayDeps['store'] &
+  Pick<BenchmarkStore, 'insertPack' | 'createExperiment' | 'listRuns'>;
+
+export interface BenchStoreHandle {
+  store: BenchStore;
+  getAdmissionLedger(experimentId: string): Promise<AdmissionLedgerRow[]>;
+  close(): Promise<void>;
+}
+
+export interface BenchDeps {
+  openStore?: () => Promise<BenchStoreHandle>;
+  artifactRoot?: string;
+  port?: ObservationPort;
+  loadPack?: RunDeps['loadPack'];
+  replay?: Partial<ReplayDeps>;
+  now?: () => Date;
+  monotonic?: () => number;
+  stdout?: (line: string) => void;
+  stderr?: (line: string) => void;
+  cwd?: string;
+}
+
+export type BenchRefusalCode =
+  | 'runtime_not_wired'
+  | 'database_unavailable'
+  | 'pack_unreadable'
+  | 'pack_not_ready'
+  | 'capture_not_ready'
+  | 'grader_not_ready'
+  | 'input_unreadable'
+  | 'plan_not_approved'
+  | 'account_ref_mismatch'
+  | 'unsafe_root'
+  | 'pack_artifact_conflict'
+  | 'pack_publish_failed'
+  | 'experiment_missing'
+  | 'plan_mismatch'
+  | 'root_mismatch'
+  | 'parser_unavailable';
+
+/** The code is the contract; the message is fixed display copy. */
+export class BenchRefusal extends Error {
+  constructor(readonly code: BenchRefusalCode) {
+    super(`Bench refused: ${code}`);
+    this.name = 'BenchRefusal';
+  }
+}
+
+/** The production replay default: the native extraction lives in step modules and S5a forbids a second repairer. */
+export class ParserUnavailable extends BenchRefusal {
+  constructor() {
+    super('parser_unavailable');
+  }
+}
+
+class UsageError extends Error {}
+
+type Command = (typeof BENCH_COMMANDS)[number];
+const uuid = z.uuid();
+const SPECS: Record<
+  Command,
+  { usage: string; values: string[]; switches: string[]; required: string[] }
+> = {
+  validate: {
+    usage: 'usage: bench validate --pack <dir>',
+    values: ['pack'],
+    switches: [],
+    required: ['pack'],
+  },
+  'dry-plan': {
+    usage: 'usage: bench dry-plan --pack <dir> --input <file>',
+    values: ['pack', 'input'],
+    switches: [],
+    required: ['pack', 'input'],
+  },
+  run: {
+    usage:
+      'usage: bench run --pack <dir> --input <file> --approved-plan-hash <hash> --account-ref <id> --artifact-root <abs dir> [--experiment <uuid>] [--phase primary|extra|all] [--concurrency <n>]',
+    values: [
+      'pack',
+      'input',
+      'approved-plan-hash',
+      'account-ref',
+      'artifact-root',
+      'experiment',
+      'phase',
+      'concurrency',
+    ],
+    switches: [],
+    required: ['pack', 'input', 'approved-plan-hash', 'account-ref', 'artifact-root'],
+  },
+  status: {
+    usage: 'usage: bench status --experiment <uuid>',
+    values: ['experiment'],
+    switches: [],
+    required: ['experiment'],
+  },
+  recover: {
+    usage:
+      'usage: bench recover --experiment <uuid> [--cancel] --artifact-root <abs dir> (only with NO live controller for the experiment)',
+    values: ['experiment', 'artifact-root'],
+    switches: ['cancel'],
+    required: ['experiment', 'artifact-root'],
+  },
+  replay: {
+    usage:
+      'usage: bench replay --run <uuid> --grader-version <id> [--key-hash <hash>] --artifact-root <abs dir>',
+    values: ['run', 'grader-version', 'key-hash', 'artifact-root'],
+    switches: [],
+    required: ['run', 'grader-version', 'artifact-root'],
+  },
+};
+const VALIDATORS: Record<string, (v: string) => boolean> = {
+  experiment: (v) => uuid.safeParse(v).success,
+  run: (v) => uuid.safeParse(v).success,
+  'grader-version': (v) => idSchema.safeParse(v).success,
+  'key-hash': (v) => hashSchema.safeParse(v).success,
+  phase: (v) => ['primary', 'extra', 'all'].includes(v),
+  concurrency: (v) => /^[1-9][0-9]{0,2}$/.test(v),
+};
+
+function parseArgs(command: Command, argv: readonly string[]) {
+  const spec = SPECS[command];
+  const values = new Map<string, string>();
+  const switches = new Set<string>();
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i]!;
+    const name = arg.startsWith('--') ? arg.slice(2) : '';
+    if (spec.switches.includes(name)) {
+      if (switches.has(name)) throw new UsageError(spec.usage);
+      switches.add(name);
+    } else if (spec.values.includes(name)) {
+      const value = argv[++i];
+      if (values.has(name) || value === undefined || value.startsWith('--'))
+        throw new UsageError(spec.usage);
+      if (VALIDATORS[name] && !VALIDATORS[name]!(value)) throw new UsageError(spec.usage);
+      values.set(name, name === 'experiment' || name === 'run' ? value.toLowerCase() : value);
+    } else throw new UsageError(spec.usage);
+  }
+  for (const flag of spec.required) if (!values.has(flag)) throw new UsageError(spec.usage);
+  return { values, switches };
+}
+
+async function readPack(file: string): Promise<Pack> {
+  try {
+    return await readPackDirectory(path.dirname(file), path.basename(file));
+  } catch {
+    throw new BenchRefusal('pack_unreadable');
+  }
+}
+
+async function readJson(file: string): Promise<unknown> {
+  try {
+    const { data } = await readObject(path.dirname(file), path.basename(file), 1024 * 1024);
+    return JSON.parse(data.toString('utf8')) as unknown;
+  } catch {
+    throw new BenchRefusal('input_unreadable');
+  }
+}
+
+/** A port that can send nothing; recovery and cancellation never reach a model. */
+const INERT_PORT: ObservationPort = {
+  preflight: async () => ({ ok: false, code: 'inert' }),
+  execute: async () => {
+    throw new Error('inert port');
+  },
+};
+
+type Ctx = {
+  deps: BenchDeps;
+  out: (obj: unknown) => void;
+  values: Map<string, string>;
+  switches: Set<string>;
+  base: string;
+};
+
+async function openHandle(deps: BenchDeps): Promise<BenchStoreHandle> {
+  if (!deps.openStore) throw new BenchRefusal('database_unavailable');
+  return deps.openStore();
+}
+
+async function openArtifacts(root: string): Promise<ArtifactStore> {
+  if (!path.isAbsolute(root)) throw new BenchRefusal('unsafe_root');
+  return ArtifactStore.open(root);
+}
+
+async function withHandle<T>(
+  deps: BenchDeps,
+  use: (handle: BenchStoreHandle) => Promise<T>,
+): Promise<T> {
+  const handle = await openHandle(deps);
+  try {
+    return await use(handle);
+  } finally {
+    await handle.close();
+  }
+}
+
+const refusedLine = (code: string, extra: Record<string, unknown> = {}) => ({
+  result: 'refused',
+  code,
+  ...extra,
+});
+
+async function validate({ values, out, base }: Ctx): Promise<number> {
+  const pack = await readPack(path.resolve(base, values.get('pack')!));
+  const capture = checkPackCaptureReadiness(pack);
+  if (!capture.runnable) {
+    out(refusedLine('capture_not_ready', { issues: capture.issues.length }));
+    return 3;
+  }
+  const grader = checkPackGraderReadiness(pack);
+  if (!grader.graderReady) {
+    out(refusedLine('grader_not_ready'));
+    return 3;
+  }
+  out({
+    result: 'ready',
+    packId: pack.manifest.packId,
+    units: pack.manifest.inputs.fixtures.length,
+    manifestSha256: sha256(canonicalJson(pack.manifest)),
+  });
+  return 0;
+}
+
+async function loadPlan(ctx: Ctx) {
+  const pack = await readPack(path.resolve(ctx.base, ctx.values.get('pack')!));
+  const input = await readJson(path.resolve(ctx.base, ctx.values.get('input')!));
+  return { pack, ...buildPlan(pack.manifest, input) };
+}
+
+async function dryPlan(ctx: Ctx): Promise<number> {
+  const { plan, planHash } = await loadPlan(ctx);
+  ctx.out({ plan, planHash, exportable: isExportable(plan.cohort) });
+  return 0;
+}
+
+async function registerPack(
+  store: BenchStore,
+  artifacts: ArtifactStore,
+  pack: Pack,
+): Promise<void> {
+  const m: PackManifest = pack.manifest;
+  const manifestSha = sha256(canonicalJson(m));
+  const ref = artifactRef('pack', manifestSha);
+  const row = await store.getPack(m.packId, m.inputHash, m.keyHash);
+  if (row && row.artifactRef !== ref) throw new BenchRefusal('pack_artifact_conflict');
+  try {
+    await publishPack(
+      pack,
+      { parent: path.join(artifacts.root, 'packs'), name: manifestSha },
+      { private: true },
+    );
+  } catch {
+    throw new BenchRefusal('pack_publish_failed');
+  }
+  if (row) return;
+  try {
+    await store.insertPack(pack, ref);
+  } catch (error) {
+    // a concurrent first run won the insert; the row it wrote must be this pack's
+    if (!isUniqueViolation(error)) throw error;
+    const won = await store.getPack(m.packId, m.inputHash, m.keyHash);
+    if (!won || won.artifactRef !== ref) throw new BenchRefusal('pack_artifact_conflict');
+  }
+}
+
+/** The SQLSTATE is the contract (unique_violation); the driver's text is display copy. */
+const isUniqueViolation = (error: unknown) =>
+  typeof error === 'object' && error !== null && (error as { code?: unknown }).code === '23505';
+
+type ResolvedRun = Extract<RunSlotResult, { status: 'finalized' | 'already_finalized' }>;
+
+async function resultEvent(
+  store: BenchStore,
+  exp: ExperimentRow,
+  slotId: string,
+  res: ResolvedRun,
+) {
+  let result: RunResult | null = res.result;
+  let outcome: RunResult['outcome'] | null = result?.outcome ?? null;
+  if (result === null) {
+    const row = await store.getRun(res.runId);
+    result = row?.result ?? null;
+    outcome = row?.outcome ?? null;
+  }
+  const slot = exp.policy.slots.find((s) => s.id === slotId)!;
+  const cell = exp.policy.cells.find((c) => c.id === slot.cellId)!;
+  return resultEventSchema.parse({
+    schemaVersion: 1,
+    experimentId: exp.id,
+    runId: res.runId,
+    slotId,
+    packId: exp.packId,
+    inputHash: exp.inputHash,
+    keyHash: exp.keyHash,
+    fixtureId: cell.snapshot.fixtureId,
+    cohortHash: exp.cohortHash,
+    outcome: outcome ?? 'unknown',
+    exclusions: result?.exclusions ?? [],
+    usage: result?.usage ?? null,
+    cost: result?.cost ?? null,
+    wallMs: result?.durationMs ?? null,
+    gradeState: 'not_run',
+    gradeRef: null,
+    artifactRef: result?.artifactRef ?? null,
+  });
+}
+
+async function run(ctx: Ctx): Promise<number> {
+  const { deps, out, values } = ctx;
+  const { pack, plan, planHash, experimentInput } = await loadPlan(ctx);
+  if (values.get('approved-plan-hash') !== planHash) {
+    out(refusedLine('plan_not_approved'));
+    return 3;
+  }
+  if (values.get('account-ref') !== plan.providerRef) {
+    out(refusedLine('account_ref_mismatch'));
+    return 3;
+  }
+  if (!checkPackCaptureReadiness(pack).runnable) {
+    out(refusedLine('capture_not_ready'));
+    return 3;
+  }
+  const root = values.get('artifact-root')!;
+  if (!path.isAbsolute(root)) {
+    out(refusedLine('unsafe_root'));
+    return 3;
+  }
+  if (!deps.port) {
+    out(refusedLine('runtime_not_wired'));
+    return 3;
+  }
+  const port = deps.port;
+  const artifacts = await openArtifacts(root);
+  const phase = values.get('phase') ?? 'primary';
+  const concurrency = Number(values.get('concurrency') ?? '1');
+  return withHandle(deps, async ({ store }) => {
+    await registerPack(store, artifacts, pack);
+    const given = values.get('experiment');
+    let exp: ExperimentRow | null;
+    if (given) {
+      exp = await store.getExperiment(given);
+      if (!exp) throw new BenchRefusal('experiment_missing');
+      if (exp.policy.admission?.planHash !== planHash) throw new BenchRefusal('plan_mismatch');
+    } else exp = await store.createExperiment(experimentInput);
+    const journal = new RunJournal(artifacts.root);
+    await journal.markExperiment(exp.id);
+    // before any slot runs, so a crash mid-run still leaves the operator the id to resume
+    out({ result: 'experiment', experimentId: exp.id, planHash, created: !given });
+    const slotIds = plan.slots.filter((s) => phase === 'all' || s.phase === phase).map((s) => s.id);
+    const runDeps: RunDeps = {
+      store,
+      journal,
+      artifacts,
+      port,
+      loadPack: deps.loadPack,
+      now: deps.now ?? (() => new Date()),
+      monotonic: deps.monotonic ?? (() => performance.now()),
+      maxInFlight: concurrency,
+    };
+    const { results, notStarted } = await runSlots(runDeps, {
+      experimentId: exp.id,
+      slotIds,
+      concurrency,
+      approvedPlanHash: planHash,
+      accountRef: values.get('account-ref')!,
+    });
+    let code = 0;
+    for (const { slotId, result } of results) {
+      if (result.status === 'finalized' || result.status === 'already_finalized')
+        out(await resultEvent(store, exp, slotId, result));
+      else if (result.status === 'refused') {
+        code = 3;
+        out(
+          refusedLine(result.code, {
+            experimentId: exp.id,
+            slotId,
+            ...(result.detail ? { detail: result.detail } : {}),
+          }),
+        );
+      } else if (result.status === 'in_flight') {
+        code = 3;
+        out(
+          refusedLine('recovery_required', { experimentId: exp.id, slotId, runId: result.runId }),
+        );
+      } else out({ result: 'lost_claim', experimentId: exp.id, slotId, runId: result.runId });
+    }
+    if (notStarted.length) {
+      code = 3;
+      out({ result: 'not_started', experimentId: exp.id, slotIds: notStarted });
+    }
+    return code;
+  });
+}
+
+async function status(ctx: Ctx): Promise<number> {
+  const id = ctx.values.get('experiment')!;
+  return withHandle(ctx.deps, async (handle) => {
+    const exp = await handle.store.getExperiment(id);
+    if (!exp) throw new BenchRefusal('experiment_missing');
+    const outcomes = { succeeded: 0, failed: 0, timed_out: 0, cancelled: 0, unknown: 0 };
+    let unfinalized = 0;
+    let stamped = 0;
+    let runs = 0;
+    let cursor: string | undefined;
+    do {
+      const page = await handle.store.listRuns(id, { limit: 100, cursor });
+      for (const r of page.items) {
+        runs += 1;
+        if (r.outcome === null) {
+          unfinalized += 1;
+          if (r.dispatchedAt !== null) stamped += 1;
+        } else outcomes[r.outcome] += 1;
+      }
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+    const ledger = await handle.getAdmissionLedger(id);
+    ctx.out({
+      result: 'status',
+      experimentId: id,
+      experimentStatus: exp.status,
+      planHash: exp.policy.admission?.planHash ?? null,
+      slots: exp.policy.slots.length,
+      runs,
+      outcomes,
+      unfinalized,
+      stampedUnfinalized: stamped,
+      ledger: ledger.map((r) => ({
+        family: r.family,
+        runId: r.runId,
+        reservedTokens: r.reservedTokens,
+        reservedUsd: r.reservedUsd,
+        chargedTokens: r.chargedTokens,
+        chargedUsd: r.chargedUsd,
+        outcome: r.outcome,
+      })),
+    });
+    return 0;
+  });
+}
+
+async function recover(ctx: Ctx): Promise<number> {
+  const { deps, values, out } = ctx;
+  const experimentId = values.get('experiment')!;
+  const artifacts = await openArtifacts(values.get('artifact-root')!);
+  const journal = new RunJournal(artifacts.root);
+  return withHandle(deps, async ({ store }) => {
+    if (!(await store.getExperiment(experimentId))) throw new BenchRefusal('experiment_missing');
+    // before any write: a root that never served the experiment would finalize its stamped runs unknown
+    if (!(await journal.hasExperiment(experimentId))) throw new BenchRefusal('root_mismatch');
+    // start-only: drops the staging leftovers of a crashed controller (see the usage text)
+    await artifacts.recover();
+    const runDeps: RunDeps = {
+      store,
+      journal,
+      artifacts,
+      port: deps.port ?? INERT_PORT,
+      now: deps.now ?? (() => new Date()),
+      monotonic: deps.monotonic ?? (() => performance.now()),
+    };
+    if (ctx.switches.has('cancel'))
+      out({
+        result: 'cancelled',
+        experimentId,
+        ...(await cancelExperiment(runDeps, { experimentId })),
+      });
+    else
+      out({
+        result: 'recovered',
+        experimentId,
+        ...(await recoverExperiment(runDeps, { experimentId })),
+      });
+    return 0;
+  });
+}
+
+async function replay(ctx: Ctx): Promise<number> {
+  const { deps, values, out } = ctx;
+  const artifacts = await openArtifacts(values.get('artifact-root')!);
+  return withHandle(deps, async ({ store }) => {
+    const replayDeps: ReplayDeps = {
+      store,
+      artifacts,
+      restoreBase: async () => {
+        throw new ReplayRefusal('apply_unavailable');
+      },
+      parseAnswer: () => {
+        throw new ParserUnavailable();
+      },
+      scratchParent: tmpdir(),
+      builds: { apply: null, parser: 'unwired', grader: GRADER_VERSION },
+      ...deps.replay,
+    };
+    const res = await replayRun(replayDeps, {
+      runId: values.get('run')!,
+      graderVersion: values.get('grader-version')!,
+      ...(values.has('key-hash') ? { keyHash: values.get('key-hash')! } : {}),
+    });
+    out({
+      result: 'replayed',
+      runId: values.get('run')!,
+      gradeIdentity: res.gradeIdentity,
+      gradeState: res.grade.status,
+      score: res.grade.score,
+      artifactRef: res.artifactRef,
+    });
+    return 0;
+  });
+}
+
+const HANDLERS: Record<Command, (ctx: Ctx) => Promise<number>> = {
+  validate,
+  'dry-plan': dryPlan,
+  run,
+  status,
+  recover,
+  replay,
+};
+
+/** The stable `code` of a typed refusal, never its message. */
+function refusalCode(error: unknown): string | null {
+  if (error instanceof BenchmarkStoreError) return `store_${error.code}`;
+  if (
+    error instanceof BenchRefusal ||
+    error instanceof PlanRefusal ||
+    error instanceof ReplayRefusal ||
+    error instanceof ArtifactRefusal ||
+    error instanceof JournalRefusal ||
+    error instanceof CohortRefusal
+  )
+    return error.code;
+  return null;
+}
+
+export async function runBenchCommand(argv: readonly string[], deps: BenchDeps): Promise<number> {
+  const stdout = deps.stdout ?? ((line) => void process.stdout.write(`${line}\n`));
+  const stderr = deps.stderr ?? ((line) => void process.stderr.write(`${line}\n`));
+  const command = argv[0] as Command;
+  try {
+    const { values, switches } = parseArgs(command, argv);
+    const base = path.resolve(deps.cwd ?? process.env.INIT_CWD ?? process.cwd());
+    const ctx: Ctx = {
+      deps,
+      values,
+      switches,
+      base,
+      out: (obj) => stdout(JSON.stringify(obj)),
+    };
+    return await HANDLERS[command](ctx);
+  } catch (error) {
+    if (error instanceof UsageError) {
+      stderr(error.message);
+      return 2;
+    }
+    const code = refusalCode(error);
+    if (code !== null) {
+      stdout(JSON.stringify(refusedLine(code)));
+      return 3;
+    }
+    stdout(JSON.stringify({ result: 'failed', code: 'unexpected' }));
+    return 1;
+  }
+}
