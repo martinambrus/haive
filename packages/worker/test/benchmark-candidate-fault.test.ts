@@ -496,6 +496,12 @@ describe('C2b structured port signals', () => {
     expect(faultsOf(r)).toBeGreaterThan(0);
     expect(r.evidence.invocations[0]!.fault).toBe('candidate');
   });
+  it('outputLimited: true with exit 0 and a passing report is still the candidate', async () => {
+    const r = await verdict([{ outputLimited: true }], true);
+    expect(statusOf(r, ID_A)).toEqual(['failed']);
+    expect(faultsOf(r)).toBeGreaterThan(0);
+    expect(r.evidence.invocations[0]!.fault).toBe('candidate');
+  });
   it("outputLimited: 'yes' is ignored", async () => {
     const r = await verdict([{ nullExit: true, outputLimited: 'yes' }], true);
     expect(statusOf(r, ID_A)).toEqual(['unavailable']);

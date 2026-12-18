@@ -365,6 +365,7 @@ async function runPlan(
     const completed =
       argv !== null &&
       !result.timedOut &&
+      !result.outputLimited &&
       !row.aborted &&
       result.exitCode !== null &&
       !NOT_RUN_EXIT_CODES.has(result.exitCode);
