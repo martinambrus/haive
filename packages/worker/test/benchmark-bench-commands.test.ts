@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { resultEventSchema, type Grade } from '@haive/module-benchmarks/contracts';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
@@ -19,6 +19,20 @@ import {
   tempDir,
 } from './support/benchmark-bench-support.js';
 
+// The synthetic pack's grading key never passes the grader gate; a test that exercises the gate
+// itself asks for the real check, every other test runs past it.
+const gate = vi.hoisted(() => ({ real: false }));
+vi.mock('@haive/module-benchmarks/graders', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@haive/module-benchmarks/graders')>();
+  return {
+    ...actual,
+    checkPackGraderReadiness: (...args: Parameters<typeof actual.checkPackGraderReadiness>) =>
+      gate.real ? actual.checkPackGraderReadiness(...args) : { graderReady: true },
+  };
+});
+beforeEach(() => {
+  gate.real = false;
+});
 afterEach(removeTempDirs);
 
 type Line = Record<string, unknown>;
@@ -152,6 +166,7 @@ describe('usage strictness', () => {
 
 describe('validate', () => {
   it('refuses a synthetic pack whose grading key is not ready, with no DB', async () => {
+    gate.real = true;
     const s = await setup();
     const openStore = vi.fn();
     const r = await bench(['validate', '--pack', path.join(s.dir, 'pack')], { openStore });
@@ -273,6 +288,53 @@ describe('run', () => {
       expect(r.lines, code).toEqual([{ result: 'refused', code }]);
     }
     expect(openStore).not.toHaveBeenCalled();
+  });
+
+  it('refuses a pack that fails only the grader gate before any store, registration or experiment', async () => {
+    gate.real = true;
+    const s = await setup();
+    const openStore = vi.fn();
+    const port = new FakePort();
+    const r = await bench(runArgs(s), { openStore, port });
+    expect(r.code).toBe(3);
+    expect(r.lines).toEqual([{ result: 'refused', code: 'grader_not_ready' }]);
+    expect(openStore).not.toHaveBeenCalled();
+    expect(readdirSync(s.root)).toEqual([]);
+  });
+
+  it('refuses a resume under a root that never served a dispatched, unfinalized run, and writes nothing there', async () => {
+    const s = await setup({ k: 4 });
+    const store = new FakeStore();
+    const port = new FakePort();
+    const deps: BenchDeps = { openStore: async () => store.handle(), port };
+    const first = await bench(runArgs(s), deps);
+    const id = first.lines[0]!.experimentId as string;
+    const extra = store.experiments.get(id)!.policy.slots.find((x) => x.phase === 'extra')!;
+    const dispatched = await store.reserveRun(id, extra.id);
+    await store.markRunDispatched(dispatched.id);
+    const other = { ...s, root: tempDir('haive-bench-root-') };
+    const wrong = await bench(runArgs(other, ['--experiment', id]), deps);
+    expect(wrong.code).toBe(3);
+    expect(wrong.lines).toEqual([{ result: 'refused', code: 'root_mismatch' }]);
+    // opening the root lays out its directories; no marker and no pack may follow
+    expect(readdirSync(other.root)).not.toContain('experiments');
+    expect(readdirSync(path.join(other.root, 'packs'))).toEqual([]);
+    const same = await bench(runArgs(s, ['--experiment', id]), deps);
+    expect(same.code).toBe(0);
+  });
+
+  it('resumes under a new root when every run is finalized or undispatched', async () => {
+    const s = await setup({ k: 4 });
+    const store = new FakeStore();
+    const deps: BenchDeps = { openStore: async () => store.handle(), port: new FakePort() };
+    const first = await bench(runArgs(s), deps);
+    const id = first.lines[0]!.experimentId as string;
+    const extra = store.experiments.get(id)!.policy.slots.find((x) => x.phase === 'extra')!;
+    await store.reserveRun(id, extra.id);
+    const other = { ...s, root: tempDir('haive-bench-root-') };
+    const moved = await bench(runArgs(other, ['--experiment', id]), deps);
+    expect(moved.code).toBe(0);
+    expect(readdirSync(path.join(other.root, 'experiments'))).toHaveLength(1);
   });
 
   it('refuses without a port, never touching the store or the artifact root', async () => {

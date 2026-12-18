@@ -348,6 +348,16 @@ async function resultEvent(
   });
 }
 
+async function hasLiveDispatched(store: BenchStore, experimentId: string): Promise<boolean> {
+  let cursor: string | undefined;
+  do {
+    const page = await store.listRuns(experimentId, { limit: 100, cursor });
+    if (page.items.some((r) => r.outcome === null && r.dispatchedAt !== null)) return true;
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor !== undefined);
+  return false;
+}
+
 async function run(ctx: Ctx): Promise<number> {
   const { deps, out, values } = ctx;
   const { pack, plan, planHash, experimentInput } = await loadPlan(ctx);
@@ -361,6 +371,10 @@ async function run(ctx: Ctx): Promise<number> {
   }
   if (!checkPackCaptureReadiness(pack).runnable) {
     out(refusedLine('capture_not_ready'));
+    return 3;
+  }
+  if (!checkPackGraderReadiness(pack).graderReady) {
+    out(refusedLine('grader_not_ready'));
     return 3;
   }
   const root = values.get('artifact-root')!;
@@ -377,15 +391,19 @@ async function run(ctx: Ctx): Promise<number> {
   const phase = values.get('phase') ?? 'primary';
   const concurrency = Number(values.get('concurrency') ?? '1');
   return withHandle(deps, async ({ store }) => {
-    await registerPack(store, artifacts, pack);
+    const journal = new RunJournal(artifacts.root);
     const given = values.get('experiment');
-    let exp: ExperimentRow | null;
+    let exp: ExperimentRow | null = null;
     if (given) {
       exp = await store.getExperiment(given);
       if (!exp) throw new BenchRefusal('experiment_missing');
       if (exp.policy.admission?.planHash !== planHash) throw new BenchRefusal('plan_mismatch');
-    } else exp = await store.createExperiment(experimentInput);
-    const journal = new RunJournal(artifacts.root);
+      // before any write: a run dispatched under another root keeps its journal entry there
+      if (!(await journal.hasExperiment(exp.id)) && (await hasLiveDispatched(store, exp.id)))
+        throw new BenchRefusal('root_mismatch');
+    }
+    await registerPack(store, artifacts, pack);
+    if (!exp) exp = await store.createExperiment(experimentInput);
     await journal.markExperiment(exp.id);
     // before any slot runs, so a crash mid-run still leaves the operator the id to resume
     out({ result: 'experiment', experimentId: exp.id, planHash, created: !given });
