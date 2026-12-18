@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installLabel, networkName } from '@haive/shared';
 
 type Reply = { code?: number; stdout?: string; stderr?: string; error?: Error };
@@ -124,6 +124,38 @@ describe('readiness probes the port, never reads log text (T868 item 5)', () => 
   const PROBE = ['exec', expect.any(String), 'bash', '-c', 'exec 3<>/dev/tcp/127.0.0.1/3128'];
   const small = { readyTimeoutMs: 40, pollMs: 2 };
 
+  // Docker is fully mocked, so the poll and the deadline run on fake time (testing.md "No real waiting").
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /**
+   * Runs the gateway to completion on fake time. Real turns (setImmediate is not faked) let the mocked
+   * docker replies and the config write land; the clock moves only while a fake timer (the poll) is pending.
+   */
+  async function settle<T>(p: Promise<T>): Promise<T> {
+    let done = false;
+    const out = p.then(
+      (v) => {
+        done = true;
+        return v;
+      },
+      (err: unknown) => {
+        done = true;
+        throw err;
+      },
+    );
+    out.catch(() => undefined);
+    while (!done) {
+      await new Promise((resolve) => setImmediate(resolve));
+      if (!done && vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+    }
+    return out;
+  }
+
   it('pins the production limits', () => {
     expect(gw.DEFAULT_SQUID_READY_TIMEOUT_MS).toBe(15_000);
     expect(gw.DEFAULT_SQUID_READY_POLL_MS).toBe(250);
@@ -131,7 +163,7 @@ describe('readiness probes the port, never reads log text (T868 item 5)', () => 
 
   it('is ready when the probe exits 0 although the logs never say so', async () => {
     h.fake.route = (args) => (args[0] === 'logs' ? { stdout: 'nothing useful' } : undefined);
-    const g = await gw.createEgressGateway({ domains: [], ips: [] }, small);
+    const g = await settle(gw.createEgressGateway({ domains: [], ips: [] }, small));
     expect(callsOf('exec')[0]).toEqual(PROBE);
     expect(callsOf('exec')[0]?.[1]).toBe(g.proxyHost);
     expect(callsOf('logs')).toHaveLength(0);
@@ -141,7 +173,7 @@ describe('readiness probes the port, never reads log text (T868 item 5)', () => 
   it('keeps polling until the probe succeeds', async () => {
     let probes = 0;
     h.fake.route = (args) => (args[0] === 'exec' && ++probes < 3 ? { code: 1 } : undefined);
-    const g = await gw.createEgressGateway({ domains: [], ips: [] }, small);
+    const g = await settle(gw.createEgressGateway({ domains: [], ips: [] }, small));
     expect(probes).toBe(3);
     await g.cleanup();
   });
@@ -152,7 +184,7 @@ describe('readiness probes the port, never reads log text (T868 item 5)', () => 
       if (args[0] === 'logs') return { stderr: 'listening on the moon' };
       return undefined;
     };
-    await expect(gw.createEgressGateway({ domains: [], ips: [] }, small)).rejects.toThrow(
+    await expect(settle(gw.createEgressGateway({ domains: [], ips: [] }, small))).rejects.toThrow(
       /not ready after 40ms[\s\S]*listening on the moon/,
     );
     expect(callsOf('rm')).toHaveLength(1);
@@ -178,11 +210,11 @@ describe('readiness probes the port, never reads log text (T868 item 5)', () => 
         if (args[0] === 'exec') return { code: 1 };
         return undefined;
       };
-      await expect(gw.createEgressGateway({ domains: [], ips: [] }, small)).rejects.toThrow(
+      await expect(settle(gw.createEgressGateway({ domains: [], ips: [] }, small))).rejects.toThrow(
         /not ready after/,
       );
       h.fake.route = (args) => (args[0] === 'logs' ? { stdout: text } : undefined);
-      const g = await gw.createEgressGateway({ domains: [], ips: [] }, small);
+      const g = await settle(gw.createEgressGateway({ domains: [], ips: [] }, small));
       await g.cleanup();
     },
   );
