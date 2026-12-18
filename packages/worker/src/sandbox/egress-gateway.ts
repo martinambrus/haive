@@ -226,7 +226,9 @@ async function ensureUpstreamNetwork(): Promise<string> {
 
 /**
  * Ready = the container runs and its squid port accepts a connection. Docker's boolean `Running`
- * and the probe's exit code are the contract; the log tail is only text for the error.
+ * and the probe's exit code are the contract; the log tail is only text for the error. The probe
+ * runs `bash` (`/dev/tcp`) inside the gateway container, so an image set through
+ * SANDBOX_SQUID_IMAGE must contain bash.
  */
 async function waitForSquidReady(
   containerName: string,
