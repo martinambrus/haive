@@ -165,3 +165,23 @@ describe('T748.5 blank secret validation preserves real values', () => {
     expect(updateCliProviderRequestSchema.parse({ envVars }).envVars?.PLAIN).toBe(' \t\n');
   });
 });
+
+describe('provider envVars and the worker-only usage grant name', () => {
+  const value = randomBytes(8).toString('hex');
+  it.each([
+    [
+      'create',
+      (envVars: Record<string, string>) =>
+        createCliProviderRequestSchema.safeParse({ ...BASE_VALID, envVars }),
+    ],
+    [
+      'update',
+      (envVars: Record<string, string>) => updateCliProviderRequestSchema.safeParse({ envVars }),
+    ],
+  ])('%s refuses CLAUDE_USAGE_OAUTH and accepts other names', (_name, parse) => {
+    const refused = parse({ CLAUDE_USAGE_OAUTH: value });
+    expect(refused.success).toBe(false);
+    expect(JSON.stringify(refused.error?.issues)).toContain('CLAUDE_USAGE_OAUTH');
+    expect(parse({ CLAUDE_USAGE_OAUTH_NOTE: value, PLAIN: value }).success).toBe(true);
+  });
+});
