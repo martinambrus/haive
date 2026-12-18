@@ -638,11 +638,11 @@ describe('fix round 1', () => {
     expect(statusOf(r, 'tests/FooTest.php::testA')).toEqual(['passed']);
     expect(runs(fx).length).toBe(3);
   });
-  it('more than 64 dynamic lint paths is unavailable limit and starts no container; 64 is graded', async () => {
+  it('more than 64 dynamic lint paths is invalid lint_limit and starts no container; 64 is graded', async () => {
     const names = (n: number) => Array.from({ length: n }, (_, i) => `src/f${i}.php`);
     const over = await setup();
     const refused = await go(over, { actualFiles: names(65) });
-    expect(refused).toMatchObject({ status: 'unavailable', reason: 'limit' });
+    expect(refused).toMatchObject({ status: 'invalid', reason: 'lint_limit' });
     expect(over.fake.runs).toBe(0);
     const at = await setup();
     const fine = await go(at, { actualFiles: names(64) });

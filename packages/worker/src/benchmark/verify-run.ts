@@ -5,12 +5,14 @@ import {
   recordedResultSchema,
   type RecordedResult,
 } from '@haive/module-benchmarks/graders';
+import type { LimitOverrides } from '@haive/module-benchmarks/pack-codec';
 import { INSTALL_LABEL } from '@haive/shared/naming';
 import { BENCHMARK_LABEL } from './resource-guards.js';
 import {
   VERIFY_LIMITS,
   VerifyRefusal,
   validateVerificationPlan,
+  type FaultOrigin,
   type VerificationPlan,
 } from './verify-plan.js';
 import { outcomesFor, type JunitCase } from './verify-report.js';
@@ -34,6 +36,8 @@ export type InvocationResult = {
   exitCode: number | null;
   /** Null when the report is missing or invalid. */
   cases: JunitCase[] | null;
+  /** Who caused the invocation to leave no usable result; unset when it left one. */
+  fault?: FaultOrigin | null;
 };
 
 const RESERVED_ROOTS = ['.haive', '.haive-data', 'node_modules', 'vendor'];
@@ -48,8 +52,9 @@ function lintPathSafe(path: string): boolean {
   return !first.startsWith('-') && !RESERVED_ROOTS.includes(first);
 }
 
+/** Applied to candidate-named paths only, so a refusal is the candidate's. */
 function checkLintPath(path: string): void {
-  if (!lintPathSafe(path)) throw new VerifyRefusal('unsafe_path');
+  if (!lintPathSafe(path)) throw new VerifyRefusal('unsafe_path', 'candidate');
 }
 
 /** Code point order, the order the grader's canonical JSON sorts in. */
@@ -80,7 +85,7 @@ export function buildInvocations(
   for (const path of lintPaths) checkLintPath(path);
   const planned = new Set(checked.lint);
   if (new Set(lintPaths.filter((path) => !planned.has(path))).size > maxLint)
-    throw new VerifyRefusal('limit');
+    throw new VerifyRefusal('limit', 'candidate');
   const out: Invocation[] = [];
   for (const suite of checked.suites) {
     const mountRoot = suite.mount === 'grading' ? '/grading' : '/candidate';
@@ -227,18 +232,38 @@ export function assembleRecorded(input: {
   hiddenInstalled: boolean;
   /** Candidate-named files the verifier could not lint: the candidate's evidence, recorded failed. */
   rejectedLint?: readonly string[];
+  /** True once the health canary passed: only then is the candidate's own fault recorded `failed`. */
+  canaryPassed?: boolean;
+  /** The record bounds; the grader's own by default, a test injects small ones. */
+  recordBounds?: LimitOverrides;
 }):
-  | { status: 'ok'; recorded: Omit<RecordedResult, 'changedFiles'> }
+  | {
+      status: 'ok';
+      recorded: Omit<RecordedResult, 'changedFiles'>;
+      /** Outcomes recorded `failed` by the canary rule; absent when none. */
+      candidateFaults?: number;
+    }
   | {
       status: 'unavailable';
       reason: 'incomplete_results' | 'cleanup_unverified' | 'tree_changed' | 'record_too_large';
-    } {
+    }
+  | { status: 'invalid'; reason: 'record_too_large' } {
   if (!input.treeVerified) return { status: 'unavailable', reason: 'tree_changed' };
   if (!input.cleanupVerified) return { status: 'unavailable', reason: 'cleanup_unverified' };
 
   const tests: Outcome[] = [];
   const lint: Outcome[] = [];
   const commands: Outcome[] = [];
+  let candidateFaults = 0;
+  // No usable result: the candidate's own fault is `failed` once the canary showed the harness works,
+  // anything else (or no canary) is `unavailable`.
+  const lost = (result: InvocationResult | undefined, candidateCaused = false): Status => {
+    if (input.canaryPassed === true && (candidateCaused || result?.fault === 'candidate')) {
+      candidateFaults++;
+      return 'failed';
+    }
+    return 'unavailable';
+  };
   for (const inv of input.invocations) {
     const matches = input.results.filter((r) => r.kind === inv.kind && r.id === inv.id);
     const result = matches.length === 1 ? matches[0]! : undefined;
@@ -251,18 +276,19 @@ export function assembleRecorded(input: {
     if (inv.kind === 'suite') {
       const cases = ran ? result.cases : null;
       if (cases === null) {
-        for (const id of inv.expect) tests.push({ id, status: 'unavailable' });
+        for (const id of inv.expect) tests.push({ id, status: lost(result) });
         continue;
       }
       const found = outcomesFor(inv.expect, cases);
       for (const id of inv.expect) {
         const hits = found.tests.filter((t) => t.id === id);
-        if (hits.length === 0) tests.push({ id, status: 'unavailable' });
+        // A complete container run whose report lacks an expected id: the same plan reported it on the canary tree.
+        if (hits.length === 0) tests.push({ id, status: lost(result, true) });
         else tests.push(...hits.map((t) => ({ id, status: t.status })));
       }
       continue;
     }
-    const status: Status = !ran ? 'unavailable' : result.exitCode === 0 ? 'passed' : 'failed';
+    const status: Status = !ran ? lost(result) : result.exitCode === 0 ? 'passed' : 'failed';
     (inv.kind === 'lint' ? lint : commands).push({ id: inv.id, status });
   }
 
@@ -309,8 +335,31 @@ export function assembleRecorded(input: {
     forbidden,
   };
   // The grader parses the full record with its default bounds: refuse here what it would call invalid.
+  const fits = (value: unknown) =>
+    recordedResultSchema.safeParse(value).success && bounded(value, input.recordBounds);
   const full = { ...recorded, changedFiles: [] };
-  if (!recordedResultSchema.safeParse(full).success || !bounded(full))
+  if (!fits(full)) {
+    // Over a bound: the candidate caused it when the part the plan owns still fits on its own.
+    const plannedLint = new Set(input.plan.lint);
+    const planOwned = {
+      ...full,
+      tests: input.invocations.flatMap((inv) =>
+        inv.kind === 'suite' ? inv.expect.map((id) => ({ id, status: 'passed' as const })) : [],
+      ),
+      lint: input.invocations
+        .filter((inv) => inv.kind === 'lint' && plannedLint.has(inv.id))
+        .map((inv) => ({ id: inv.id, status: 'passed' as const })),
+      commands: input.invocations
+        .filter((inv) => inv.kind === 'command')
+        .map((inv) => ({ id: inv.id, status: 'passed' as const })),
+      actualFiles: [],
+      reportedFiles: [],
+      touchedTests: [],
+    };
+    if (fits(planOwned)) return { status: 'invalid', reason: 'record_too_large' };
     return { status: 'unavailable', reason: 'record_too_large' };
-  return { status: 'ok', recorded };
+  }
+  return candidateFaults > 0
+    ? { status: 'ok', recorded, candidateFaults }
+    : { status: 'ok', recorded };
 }

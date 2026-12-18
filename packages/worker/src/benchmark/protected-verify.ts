@@ -2,10 +2,12 @@ import { logger } from '@haive/shared';
 import {
   chmodNoFollow,
   ensureDirNoFollow,
+  isPathContainmentError,
   lstatNoFollow,
   readFileNoFollow,
 } from '@haive/shared/fs-safe';
 import type { RecordedResult } from '@haive/module-benchmarks/graders';
+import type { LimitOverrides } from '@haive/module-benchmarks/pack-codec';
 import type { Materialized } from './protected-materialize.js';
 import { snapshotTree } from './mutation.js';
 import {
@@ -16,7 +18,12 @@ import {
   type DockerPort,
   type ResourceJournal,
 } from './resource-owner.js';
-import { VerifyRefusal, type VerificationPlan } from './verify-plan.js';
+import {
+  VERIFY_LIMITS,
+  VerifyRefusal,
+  type FaultOrigin,
+  type VerificationPlan,
+} from './verify-plan.js';
 import { ReportInvalid, parseJunit, type JunitCase } from './verify-report.js';
 import {
   NOT_RUN_EXIT_CODES,
@@ -49,6 +56,21 @@ export type VerificationEvidence = {
   reportBytes?: number;
   /** A fixed code, never report text. */
   reportInvalid?: string;
+  /** Who caused the invocation to leave no usable result; unset when it left one. */
+  fault?: FaultOrigin;
+};
+
+/** The health canary: the same protected plan run on the pack's reference tree before the candidate. */
+export type CanaryEvidence = {
+  /** `passed` only when every expected test reported `passed` from a completed container run;
+   * `failed` when a test ran and did not pass; `unavailable` when the harness produced no result. */
+  status: 'passed' | 'failed' | 'unavailable';
+  /** A fixed code: `tests_not_passed`, `no_result`, or the unavailable reason of the reference run. */
+  reason: string | null;
+  invocations: VerificationEvidence[];
+  cleanup: 'verified' | 'unverified';
+  /** True whenever the canary's cleanup is unverified: its (reference) scratch must NOT be released. */
+  retainScratch: boolean;
 };
 
 export type ProtectedVerifyEvidence = {
@@ -57,14 +79,21 @@ export type ProtectedVerifyEvidence = {
   treeHash: { before: string; after: string | null };
   /** True whenever cleanup is unverified: the caller must then NOT release the scratch. */
   retainScratch: boolean;
+  /** Absent when no reference tree was given. */
+  canary?: CanaryEvidence;
 };
 
+/** `invalid`: the candidate's own fault stopped the verification (see `verdictOfRefusal` for the
+ * materialization refusals that happen before this runs). `unavailable`: the verifier's. */
 export type ProtectedVerifyResult =
   | {
       status: 'ok';
       recorded: Omit<RecordedResult, 'changedFiles'>;
       evidence: ProtectedVerifyEvidence;
+      /** Outcomes recorded `failed` because the candidate's own run faulted after a passing canary. */
+      candidateFaults?: number;
     }
+  | { status: 'invalid'; reason: string; evidence: ProtectedVerifyEvidence }
   | { status: 'unavailable'; reason: string; evidence: ProtectedVerifyEvidence };
 
 /**
@@ -79,9 +108,15 @@ export type ProtectedVerifyResult =
  * EVERY journalled container, network and volume and a foreign unsettled entry makes the run
  * `cleanup_unverified`. A `Materialized` is single use: a second run on it is refused by the
  * pre-existing report slot and cidfile. The caller re-checks its own signal after an `ok`.
+ *
+ * `reference` is a fresh materialization (same plan and vendor) of the tree the pack declares passes
+ * its own tests. When given, the same plan runs on it FIRST as a health canary, with the same image,
+ * limits, docker port, journal and signal: only a passing canary lets a candidate crash, early exit or
+ * timeout be recorded `failed` instead of `unavailable`. Without one nothing changes.
  */
 export type ProtectedVerifyInput = {
   materialized: Materialized;
+  reference?: Materialized;
   vendorAnchor: string;
   plan: VerificationPlan;
   actualFiles: string[];
@@ -92,6 +127,10 @@ export type ProtectedVerifyInput = {
   limits?: {
     runMs?: number;
     reportBytes?: number;
+    /** Candidate-named lint paths, safe and unsafe each; default `VERIFY_LIMITS.lint`. */
+    lint?: number;
+    /** The record bounds; the grader's own by default. */
+    record?: LimitOverrides;
     cleanup?: { commandTimeoutMs?: number; totalMs?: number };
   };
 };
@@ -110,27 +149,38 @@ function sanePortResult(value: unknown): PortResult {
 const cleanupVerified = (report: CleanupReport): boolean =>
   report.unverified.length === 0 && report.refused.length === 0;
 
-/** Only this invocation's own `junit.xml`: a link, a non-regular file or an oversize file is refused. */
+/** Only this invocation's own `junit.xml`: a link, a non-regular file or an oversize file is refused.
+ * `fault` names who left no usable report: the run that wrote it (a missing, malformed, oversize or
+ * planted file) is the candidate's, a read error on the verifier's own path is the verifier's. */
 async function readReport(
   reportRoot: string,
   slot: string,
   invocation: Invocation,
   maxBytes: number,
-): Promise<{ cases: JunitCase[] | null; bytes?: number; invalid?: string }> {
+): Promise<{ cases: JunitCase[] | null; bytes?: number; invalid?: string; fault?: FaultOrigin }> {
   try {
     const read = await readFileNoFollow(reportRoot, `${slot}/junit.xml`, {
       strict: true,
       maxBytes,
     });
-    if (read === null) return { cases: null, invalid: 'missing' };
-    if (read.truncated) return { cases: null, bytes: read.size, invalid: 'limit' };
-    const cases = parseJunit(UTF8_STRICT.decode(read.data), {
-      mountRoot: invocation.mountRoot,
-      maxBytes,
-    });
+    if (read === null) return { cases: null, invalid: 'missing', fault: 'candidate' };
+    if (read.truncated)
+      return { cases: null, bytes: read.size, invalid: 'limit', fault: 'candidate' };
+    let text: string;
+    try {
+      text = UTF8_STRICT.decode(read.data);
+    } catch {
+      return { cases: null, invalid: 'unreadable', fault: 'candidate' };
+    }
+    const cases = parseJunit(text, { mountRoot: invocation.mountRoot, maxBytes });
     return { cases, bytes: read.size };
   } catch (err) {
-    return { cases: null, invalid: err instanceof ReportInvalid ? err.code : 'unreadable' };
+    if (err instanceof ReportInvalid) return { cases: null, invalid: err.code, fault: 'candidate' };
+    return {
+      cases: null,
+      invalid: 'unreadable',
+      fault: isPathContainmentError(err) ? 'candidate' : 'harness',
+    };
   }
 }
 
@@ -144,24 +194,20 @@ async function readContainerId(root: string, file: string): Promise<string | und
   }
 }
 
-/**
- * Runs every invocation of the plan, strictly one after another, each in its own hardened
- * container with its own fresh report directory. Only the runner-owned `junit.xml` of an
- * invocation is read; a report written by candidate code in the same process cannot be told from
- * a real one, which the design accepts. Never throws and never releases the scratch.
- *
- * Ordering on abort: stop launching, `cleanupJournalled` (kills the in-flight container so its
- * docker client exits), await the pending port promise, record the container id the cidfile now
- * holds, a second awaited `cleanupJournalled` that proves absence, then `unavailable('aborted')`.
- * The journal passed in must be dedicated to this run (see `ProtectedVerifyInput`), the
- * `Materialized` is used once, and a caller whose signal aborts after an `ok` result re-checks it.
- * Ordering on timeout: the docker client timeout only kills the CLI, so the container is removed
- * by the same awaited cleanup before the next invocation starts.
- */
-export async function runProtectedVerification(
+type Target = {
+  materialized: Materialized;
+  actualFiles: string[];
+  reportedFiles: string[];
+  canaryPassed: boolean;
+};
+
+async function runPlan(
   input: ProtectedVerifyInput,
+  target: Target,
 ): Promise<ProtectedVerifyResult> {
-  const { materialized, docker, journal, signal } = input;
+  const { docker, journal, signal } = input;
+  const { materialized } = target;
+  const maxLint = input.limits?.lint ?? VERIFY_LIMITS.lint;
   const runMs = input.limits?.runMs ?? DEFAULT_RUN_MS;
   const reportBytes = input.limits?.reportBytes ?? DEFAULT_REPORT_BYTES;
   const cleanupLimits = input.limits?.cleanup ?? {};
@@ -171,20 +217,26 @@ export async function runProtectedVerification(
     treeHash: { before: materialized.treeHash, after: null },
     retainScratch: false,
   };
-  const unavailable = (reason: string): ProtectedVerifyResult => {
+  const settle = (status: 'invalid' | 'unavailable', reason: string): ProtectedVerifyResult => {
     if (evidence.cleanup === 'unverified') evidence.retainScratch = true;
-    return { status: 'unavailable', reason, evidence };
+    return { status, reason, evidence };
   };
+  const unavailable = (reason: string) => settle('unavailable', reason);
 
   let invocations: Invocation[];
   let rejectedLint: string[];
   try {
     const { safe, unsafe } = splitLintPaths(
-      input.actualFiles.filter((file) => file.endsWith('.php')),
+      target.actualFiles.filter((file) => file.endsWith('.php')),
     );
     rejectedLint = unsafe;
-    invocations = buildInvocations(input.plan, safe, new Set(materialized.droppedFiles));
+    invocations = buildInvocations(input.plan, safe, new Set(materialized.droppedFiles), maxLint);
+    // Candidate-named files past the cap, lintable or not: nothing is started for them. After the
+    // plan check, so a plan fault of the verifier's is never reported as the candidate's.
+    if (unsafe.length > maxLint) return settle('invalid', 'lint_limit');
   } catch (err) {
+    if (err instanceof VerifyRefusal && err.origin === 'candidate')
+      return settle('invalid', `lint_${err.code}`);
     return unavailable(err instanceof VerifyRefusal ? err.code : 'invalid_plan');
   }
 
@@ -289,19 +341,29 @@ export async function runProtectedVerification(
       !row.aborted &&
       result.exitCode !== null &&
       !NOT_RUN_EXIT_CODES.has(result.exitCode);
+    // Only a launched, unaborted run that ran out of time is the candidate's; a refusal, an abort,
+    // docker's exit codes and a port that returned nothing are the verifier's.
+    let fault: FaultOrigin | null = completed
+      ? null
+      : argv !== null && !row.aborted && result.timedOut
+        ? 'candidate'
+        : 'harness';
     let cases: JunitCase[] | null = null;
     if (completed && invocation.reportFile !== null) {
       const read = await readReport(materialized.report, slot, invocation, reportBytes);
       cases = read.cases;
       if (read.bytes !== undefined) row.reportBytes = read.bytes;
       if (read.invalid !== undefined) row.reportInvalid = read.invalid;
+      if (cases === null) fault = read.fault ?? 'harness';
     }
+    if (fault !== null) row.fault = fault;
     results.push({
       id: invocation.id,
       kind: invocation.kind,
       completed,
       exitCode: completed ? result.exitCode : null,
       cases,
+      fault,
     });
     log.debug({ index: n, kind: invocation.kind, completed }, 'invocation settled');
     if (stop !== null || aborted) break;
@@ -328,14 +390,98 @@ export async function runProtectedVerification(
     invocations,
     results,
     touched: materialized.touched,
-    actualFiles: input.actualFiles,
-    reportedFiles: input.reportedFiles,
+    actualFiles: target.actualFiles,
+    reportedFiles: target.reportedFiles,
     treeVerified,
     cleanupVerified: true,
     // Materialization wrote every planned hidden file; a plan without any is vacuously installed.
     hiddenInstalled: true,
     rejectedLint,
+    canaryPassed: target.canaryPassed,
+    recordBounds: input.limits?.record,
   });
-  if (assembled.status === 'unavailable') return unavailable(assembled.reason);
-  return { status: 'ok', recorded: assembled.recorded, evidence };
+  if (assembled.status !== 'ok') return settle(assembled.status, assembled.reason);
+  return {
+    status: 'ok',
+    recorded: assembled.recorded,
+    evidence,
+    ...(assembled.candidateFaults === undefined
+      ? {}
+      : { candidateFaults: assembled.candidateFaults }),
+  };
+}
+
+function canaryOf(run: ProtectedVerifyResult): CanaryEvidence {
+  const base = {
+    invocations: run.evidence.invocations,
+    cleanup: run.evidence.cleanup,
+    retainScratch: run.evidence.retainScratch,
+  };
+  if (run.status !== 'ok') return { ...base, status: 'unavailable', reason: run.reason };
+  const { tests, lint, commands } = run.recorded;
+  // An outcome the harness could not produce proves nothing about it; a test that ran and did not
+  // pass says the reference is unhealthy. Only every test `passed` from a completed container run,
+  // with no lint or command missing, is a pass: a broken harness cannot produce that.
+  if (
+    tests.length === 0 ||
+    [...tests, ...lint, ...commands].some((o) => o.status === 'unavailable')
+  )
+    return { ...base, status: 'unavailable', reason: 'no_result' };
+  if (tests.some((t) => t.status !== 'passed'))
+    return { ...base, status: 'failed', reason: 'tests_not_passed' };
+  return { ...base, status: 'passed', reason: null };
+}
+
+/**
+ * Runs every invocation of the plan, strictly one after another, each in its own hardened
+ * container with its own fresh report directory. Only the runner-owned `junit.xml` of an
+ * invocation is read; a report written by candidate code in the same process cannot be told from
+ * a real one, which the design accepts. Never throws and never releases the scratch.
+ *
+ * Ordering on abort: stop launching, `cleanupJournalled` (kills the in-flight container so its
+ * docker client exits), await the pending port promise, record the container id the cidfile now
+ * holds, a second awaited `cleanupJournalled` that proves absence, then `unavailable('aborted')`.
+ * The journal passed in must be dedicated to this run (see `ProtectedVerifyInput`), the
+ * `Materialized` is used once, and a caller whose signal aborts after an `ok` result re-checks it.
+ * Ordering on timeout: the docker client timeout only kills the CLI, so the container is removed
+ * by the same awaited cleanup before the next invocation starts.
+ *
+ * With a `reference` the canary runs first; an unverified canary cleanup or an abort ends the
+ * verification there, the candidate's containers never start. A candidate run that leaves no usable
+ * result by its own fault is `failed` only after a passing canary; everything the verifier caused
+ * (docker, cleanup, abort, journal, its own IO, a changed tree) is `unavailable` whatever the canary says.
+ */
+export async function runProtectedVerification(
+  input: ProtectedVerifyInput,
+): Promise<ProtectedVerifyResult> {
+  const candidate = {
+    materialized: input.materialized,
+    actualFiles: input.actualFiles,
+    reportedFiles: input.reportedFiles,
+  };
+  if (input.reference === undefined) return runPlan(input, { ...candidate, canaryPassed: false });
+  const run = await runPlan(input, {
+    materialized: input.reference,
+    actualFiles: [],
+    reportedFiles: [],
+    canaryPassed: false,
+  });
+  const canary = canaryOf(run);
+  if (canary.cleanup === 'unverified' || input.signal?.aborted) {
+    const unverified = canary.cleanup === 'unverified';
+    return {
+      status: 'unavailable',
+      reason: unverified ? 'cleanup_unverified' : 'aborted',
+      evidence: {
+        invocations: [],
+        cleanup: canary.cleanup,
+        treeHash: { before: input.materialized.treeHash, after: null },
+        retainScratch: unverified,
+        canary,
+      },
+    };
+  }
+  const result = await runPlan(input, { ...candidate, canaryPassed: canary.status === 'passed' });
+  result.evidence.canary = canary;
+  return result;
 }
