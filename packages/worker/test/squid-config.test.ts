@@ -273,6 +273,15 @@ describe('operator ips versus the private deny', () => {
     expect(cfg).toContain('acl allowed_public_ips dst 2001:db8::1');
   });
 
+  it('matches an IPv4-mapped IPv6 entry against the IPv4 ranges', () => {
+    const cfg = renderSquidConfig({
+      domains: [],
+      ips: ['::ffff:10.0.0.1', '::ffff:93.184.216.34'],
+    });
+    expect(cfg).toContain('acl allowed_ips dst ::ffff:10.0.0.1');
+    expect(cfg).toContain('acl allowed_public_ips dst ::ffff:93.184.216.34');
+  });
+
   it('puts a public IPv4 literal domain after the deny', () => {
     const cfg = renderSquidConfig({ domains: ['93.184.216.34'], ips: [] });
     expect(cfg).not.toContain('acl allowed_ips');

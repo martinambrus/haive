@@ -804,8 +804,8 @@ Squid rules, in order: `deny !Safe_ports` (80, 443, 8080, 8443), `deny CONNECT !
 - An operator IP or CIDR (`policy.ips`) that overlaps a private range (checked with `net.BlockList`, never a regex) is in
   `allowed_ips`, before the deny, so it wins, a broad one included. Every other entry, and one that does not parse, is in
   `allowed_public_ips`, after it. A domain token that is a strict IPv4 literal (`net.isIPv4`) is split the same way; looser forms
-  stay domains, because a malformed `dst` value is FATAL in squid. An IPv4-mapped IPv6 entry (`::ffff:10.0.0.1`) is not matched
-  against the IPv4 ranges, so it lands after the deny.
+  stay domains, because a malformed `dst` value is FATAL in squid. An IPv4-mapped IPv6 entry (`::ffff:10.0.0.1`) is
+  matched against the IPv4 ranges, as its IPv4 form is.
 - Consequence, deliberate: a hostname that resolves to a private address (split-horizon DNS, `host.docker.internal`, a sinkhole,
   a VPN overlay) is now 403 unless its address is listed in `ips` or typed as an IPv4-literal egress domain. In `none` mode the
   literal is the only handle. Built-in egress domains are all public hosts.
