@@ -4,6 +4,7 @@ import { GRADER_VERSION } from '@haive/module-benchmarks/graders';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { BENCH_COMMANDS } from '../src/benchmark/bench-names.js';
 import { buildPlan, PlanRefusal } from '../src/benchmark/bench-plan.js';
+import { allowlistIdentity, egressProfile } from '../src/benchmark/egress-profile.js';
 import { isExportable } from '../src/benchmark/cohort.js';
 import { makeCohort, makeInput, makePack } from './support/benchmark-bench-support.js';
 
@@ -229,5 +230,16 @@ describe('bench plan', () => {
       makeInput(pack, { cohort: makeCohort(pack, 'tree:abc') }),
     ).plan.cohort;
     expect(isExportable(local)).toBe(false);
+  });
+
+  it('changes the plan hash with the egress transport and is stable for the same one', () => {
+    const image = `sha256:${'a'.repeat(64)}`;
+    const planFor = (transport: 'claude-code' | 'ollama-claude') => {
+      const cohort = makeCohort(pack);
+      cohort.transport.egressHash = allowlistIdentity(egressProfile(transport), image).hash;
+      return buildPlan(pack.manifest, makeInput(pack, { cohort })).planHash;
+    };
+    expect(planFor('claude-code')).toBe(planFor('claude-code'));
+    expect(planFor('claude-code')).not.toBe(planFor('ollama-claude'));
   });
 });
