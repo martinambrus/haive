@@ -1,0 +1,94 @@
+name: External modules
+
+# Builds each private external module (default branch) against this host revision with
+# scripts/module-ci.sh, so a host change that breaks a module is found before it merges (#1427).
+# Which modules, and the read token, are repository settings; see docs/architecture/modules.md.
+# Never pull_request_target: this runs untrusted PR code next to a token.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  # The shared workflow test parser (scripts/test/workflow.mjs) cannot read an empty trigger, so
+  # this one declares an input; it changes nothing.
+  workflow_dispatch:
+    inputs:
+      note:
+        description: 'Free-text label for the run; ignored'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: external-modules-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  setup:
+    name: Select modules
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.matrix.outputs.run }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Checkout haive
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - name: Parse the module list
+        id: matrix
+        env:
+          HAIVE_EXTERNAL_MODULES: ${{ vars.HAIVE_EXTERNAL_MODULES }}
+          # Only whether the secret exists, never its value.
+          HAS_TOKEN: ${{ secrets.HAIVE_MODULES_READ_TOKEN != '' }}
+        run: node scripts/external-modules-matrix.mjs
+
+  check:
+    name: Module ${{ matrix.id }}
+    needs: setup
+    if: needs.setup.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    steps:
+      - name: Checkout haive
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - name: Checkout the module at its default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ matrix.repo }}
+          token: ${{ secrets.HAIVE_MODULES_READ_TOKEN }}
+          path: modules/${{ matrix.id }}
+          persist-credentials: false
+
+      - name: Install, build, typecheck, test and prove the haive tree stays clean
+        env:
+          MODULE_ID: ${{ matrix.id }}
+        run: |
+          HAIVE_REF=$(git rev-parse HEAD)
+          bash scripts/module-ci.sh "$MODULE_ID" "$HAIVE_REF"

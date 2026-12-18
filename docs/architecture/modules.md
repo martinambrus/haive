@@ -430,8 +430,30 @@ range and host versions. A second copy of one of these packages fails the module
 exactly against the host's `^4.2.0` (about 10 minutes down). Exact, `^`, `~`, `*` and `workspace:*`
 ranges are read; any other form is refused as unsupported rather than guessed.
 `HAIVE_SKIP_MODULE_PIN_CHECK=1` skips the check for one run, and a host without `node` skips it with
-a notice. Host CI never sees external modules (they are private repositories), so a host PR that
-moves one of these packages names, in its body, the external modules it was checked against.
+a notice. The `External modules` workflow (`.github/workflows/external-modules.yml`) runs the same kind of
+break through CI: for each configured private module it checks out the module's default branch into
+`modules/<id>` next to the host PR head (the merge commit on `pull_request`) and runs
+`scripts/module-ci.sh <id> <HEAD>` on a fresh runner per module. The pin check above still guards
+local runs; a PR that moves one of these packages need not name modules by hand once the job is
+configured.
+
+### External modules CI configuration
+
+- Secret `HAIVE_MODULES_READ_TOKEN`: a fine-grained personal access token with Contents read-only on
+  the module repositories. It appears only in the module checkout step's `with.token`.
+- Repository variable `HAIVE_EXTERNAL_MODULES`: space-separated `<id>=<owner>/<repo>` entries, for
+  example `<id>=<owner>/<repo> <id2>=<owner2>/<repo2>`. `scripts/external-modules-matrix.mjs`
+  validates it (module-ci id rule, repo `^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`, no duplicates, no empty
+  entries) and a malformed value fails the run. Do not configure an empty module repository: its
+  build fails.
+- Either one absent: the run succeeds with a `::notice::` saying the check was skipped. That covers
+  forks, runs before the setup, and Dependabot runs. The check is not a required status until both exist.
+- Dependabot: its runs get only Dependabot secrets, not Actions secrets (GitHub Docs, "Troubleshooting
+  Dependabot on GitHub Actions"), so the token must also be added as a Dependabot secret of the same
+  name to check Dependabot PRs. The GitHub docs read for this task do not say whether `vars` reaches
+  Dependabot runs; if it does not, those runs skip with the same notice.
+- The workflow names no module: the private ids and repositories live only in these settings, since
+  `scripts/check-public-modules.mjs` rejects them in tracked workflows and scripts.
 
 Turbo reads on-disk manifests rather than pnpm hooks. Root build/test/typecheck commands therefore
 build the external workspace closure first, then exclude those external packages from the Turbo
