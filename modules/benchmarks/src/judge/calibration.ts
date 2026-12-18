@@ -80,7 +80,7 @@ export function makeControlCorpusSchema(options: CorpusOptions = {}) {
     !Number.isSafeInteger(maxAnswerBytes) ||
     maxAnswerBytes < 1
   )
-    throw new Error('Invalid corpus limits');
+    throw new RangeError('Invalid corpus limits');
   const limits = judgeLimits(options.judge);
   const bounded = (value: unknown) => {
     try {
@@ -577,8 +577,9 @@ export type CalibrationGate = {
   failures: GateFailure[];
 };
 const idText = z.string().min(1);
+// Not strict: the gate reads the fields below and a column the store gains later must not break it.
 const observationRowSchema = z
-  .strictObject({
+  .object({
     id: idText,
     experimentId: idText,
     slotId: idText,

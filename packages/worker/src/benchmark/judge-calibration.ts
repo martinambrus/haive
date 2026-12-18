@@ -8,6 +8,7 @@ import {
 } from '@haive/module-benchmarks/graders';
 import {
   CalibrationCorpusError,
+  CalibrationGateInputError,
   FAMILY_MAP,
   calibrationUnit,
   familyOf,
@@ -286,24 +287,33 @@ export async function runCalibrationUnit(
 
 export type QualificationCheck =
   | ({ reason?: undefined } & ReturnType<typeof qualify>)
-  | { qualified: false; reason: CalibrationPlanCode };
+  | { qualified: false; reason: CalibrationPlanCode | 'gate_input_invalid'; detail?: string };
 
+/** Rows the gate cannot read are not a qualification: the answer is `gate_input_invalid`, with the
+ *  gate's own code as the detail, never a throw. */
 const qualifyPlan = (
   plan: CalibrationPlan,
   target: CalibrationTarget,
   rows: readonly JudgeObservationRow[],
   expectedKey: string | undefined,
-): QualificationCheck =>
-  qualify({
-    ...plan.basis,
-    unitId: plan.unitId,
-    config: plan.config,
-    observations: rows,
-    ...(expectedKey === undefined ? {} : { expectedKey }),
-    ...(target.map ? { map: target.map } : {}),
-    ...(target.judgeOptions ? { judgeOptions: target.judgeOptions } : {}),
-    ...(target.graderOptions ? { graderOptions: target.graderOptions } : {}),
-  });
+): QualificationCheck => {
+  try {
+    return qualify({
+      ...plan.basis,
+      unitId: plan.unitId,
+      config: plan.config,
+      observations: rows,
+      ...(expectedKey === undefined ? {} : { expectedKey }),
+      ...(target.map ? { map: target.map } : {}),
+      ...(target.judgeOptions ? { judgeOptions: target.judgeOptions } : {}),
+      ...(target.graderOptions ? { graderOptions: target.graderOptions } : {}),
+    });
+  } catch (e) {
+    if (e instanceof CalibrationGateInputError)
+      return { qualified: false, reason: 'gate_input_invalid', detail: e.code };
+    throw e;
+  }
+};
 
 /** Pure over already loaded rows (a pass recorded in an earlier experiment). The verdict is
  *  recomputed from the finalized observations on every call. */

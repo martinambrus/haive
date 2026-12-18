@@ -504,7 +504,12 @@ describe('gate negative controls', () => {
     }));
     expect(() => gate(oracle)).toThrow(CalibrationGateInputError);
     expect(() => gate({})).toThrow(CalibrationGateInputError);
-    expect(() => gate([{ ...rows()[0]!, extra: 1 }])).toThrow(CalibrationGateInputError);
+  });
+  it('ignores a column the store gained and refuses a row that lacks one it reads', () => {
+    expect(gate(rows().map((r) => ({ ...r, addedLater: 1 }))).pass).toBe(true);
+    const lacking: Record<string, unknown> = { ...rows()[0] };
+    delete lacking.slotId;
+    expect(() => gate([lacking])).toThrow(CalibrationGateInputError);
   });
   it('refuses a plan that dropped a control or an order', () => {
     const dropped = structuredClone(BASE_PLAN.evidence);
@@ -567,7 +572,7 @@ describe('control corpus', () => {
   it('refuses unknown members and over-limit shapes', () => {
     refused({ ...corpusOf(), extra: 1 }, 'corpus_malformed');
     refused({ ...corpusOf(), schemaVersion: 2 }, 'corpus_malformed');
-    expect(() => parseControlCorpus(corpusOf(), { maxUnits: 0 })).toThrow();
+    expect(() => parseControlCorpus(corpusOf(), { maxUnits: 0 })).toThrow(RangeError);
     const big = FIX.unit();
     big.controls[0]!.answer = {
       recommended: ROUTE,

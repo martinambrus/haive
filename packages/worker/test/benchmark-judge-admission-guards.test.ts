@@ -72,4 +72,13 @@ describe('judge admission guards', () => {
     expect(r).toMatchObject({ status: 'refused', code: 'request_unbound', detail: 'items' });
     expect(w.store.rows.size).toBe(0);
   });
+
+  it('rethrows a programming fault raised while comparing items, it is not a refusal', async () => {
+    const w = await judgeWorld(judgeBuilt(), { policy: policyWith('seeded') });
+    const input = w.input({ slotId: SLOTS.c0 });
+    // Sorting the items by criterion reads a member of a null: a caller bug, not an unbound request.
+    const items = [null, null] as never;
+    await expect(runJudgeObservation(w.deps, { ...input, items })).rejects.toThrow(TypeError);
+    expect(w.store.rows.size).toBe(0);
+  });
 });

@@ -140,16 +140,17 @@ export function buildBlindJudgePrompt(
 }
 
 /** Ids of declared judge slots that share their position with another: candidate slots key
- *  (targetSlotId, repeatIndex, order), calibration slots (unitId, controlId, repeatIndex, order).
- *  The policy schema checks ids and targets but not this, and two such slots would let one target
- *  be judged twice in the same position. Empty means unambiguous. */
+ *  (targetSlotId, repeatIndex, order), calibration slots (calibrationIdentity, unitId, controlId,
+ *  repeatIndex, order): the identity is the qualification key, so two judge configurations may
+ *  calibrate one unit in one experiment. The policy schema checks ids and targets but not this, and
+ *  two such slots would let one target be judged twice in the same position. Empty means unambiguous. */
 export function ambiguousJudgeSlots(policy: ExperimentRow['policy']): string[] {
   const groups = new Map<string, string[]>();
   for (const s of policy.admission?.judgeSlots ?? []) {
     const key = JSON.stringify(
       s.kind === 'candidate'
         ? ['candidate', s.targetSlotId, s.repeatIndex, s.order]
-        : ['calibration', s.unitId, s.controlId, s.repeatIndex, s.order],
+        : ['calibration', s.calibrationIdentity, s.unitId, s.controlId, s.repeatIndex, s.order],
     );
     groups.set(key, [...(groups.get(key) ?? []), s.id]);
   }
@@ -321,8 +322,15 @@ export async function runJudgeObservation(
     let sameItems = false;
     try {
       sameItems = sameJson(byCriterion(input.items), byCriterion(bound.binding.items));
-    } catch {
-      // a value canonical JSON cannot encode is not the bound items
+    } catch (e) {
+      // A value canonical JSON cannot encode is not the bound items; a programming fault is not a refusal.
+      if (
+        !(e instanceof Error) ||
+        e instanceof TypeError ||
+        e instanceof RangeError ||
+        e instanceof ReferenceError
+      )
+        throw e;
     }
     if (!sameItems) return refused('request_unbound', { detail: 'items' });
   } else if (input.targetRunId !== null) return refused('target_unexpected');
