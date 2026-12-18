@@ -414,6 +414,7 @@ describe('launchObservationChild (fake collect)', () => {
       exitCode: null,
       timedOut: false,
       stderrTail: '',
+      outputLimited: false,
     });
   });
 

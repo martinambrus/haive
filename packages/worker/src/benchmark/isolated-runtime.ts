@@ -7,9 +7,16 @@ import {
   CHILD_ENV_KEYS,
   CHILD_READY_KIND,
   CHILD_REFUSED_KIND,
+  CHILD_RESULT_KIND,
+  FrameCodecError,
+  encodeRunFrame,
   isScopeRepoRoot,
   parseFrameLine,
+  parseResultFrame,
+  type ChildFrame,
   type ReadyFrame,
+  type ResultFrame,
+  type RunFrame,
 } from './child-protocol.js';
 import {
   HARNESS_ENV_ALLOWLIST,
@@ -27,7 +34,7 @@ export { CHILD_ENV_KEYS };
 const DEFAULT_PATH = '/usr/local/bin:/usr/bin:/bin';
 const DEFAULT_LANG = 'C.UTF-8';
 const STDERR_TAIL_BYTES = 4096;
-const MAX_CHILD_OUTPUT_BYTES = 1024 * 1024;
+export const MAX_CHILD_OUTPUT_BYTES = 1024 * 1024;
 
 export interface ChildEnvInput {
   installId: string;
@@ -179,6 +186,30 @@ export interface ChildResult {
   exitCode: number | null;
   timedOut: boolean;
   stderrTail: string;
+  outputLimited: boolean;
+}
+
+export type ChildRunErrorCode =
+  | 'child_run_state'
+  | 'child_run_invalid'
+  | 'child_run_timeout'
+  | 'child_run_aborted'
+  | 'child_run_exited'
+  | 'child_output_limit'
+  | 'child_result_invalid';
+
+export class ChildRunError extends Error {
+  readonly code: ChildRunErrorCode;
+  constructor(code: ChildRunErrorCode) {
+    super(code);
+    this.name = 'ChildRunError';
+    this.code = code;
+  }
+}
+
+export interface ChildRunOutcome {
+  frame: ResultFrame;
+  exit: ChildResult;
 }
 
 export interface LaunchInput {
@@ -192,12 +223,14 @@ export interface LaunchInput {
   deadlines: { ready: MonotonicDeadline; run: MonotonicDeadline };
   signal?: AbortSignal;
   killGraceMs?: number;
+  maxOutputBytes?: number;
   collect?: typeof spawnAndCollect;
 }
 
 export interface LaunchedChild {
   ready: Promise<ReadyFrame>;
   result: Promise<ChildResult>;
+  send(frame: RunFrame): Promise<ChildRunOutcome>;
   stop(): Promise<ChildResult>;
 }
 
@@ -247,6 +280,10 @@ export function launchObservationChild(input: LaunchInput): LaunchedChild {
     );
   }
 
+  const maxOutputBytes = input.maxOutputBytes ?? MAX_CHILD_OUTPUT_BYTES;
+  if (!Number.isSafeInteger(maxOutputBytes) || maxOutputBytes <= 0) {
+    throw new RangeError('maxOutputBytes must be a positive safe integer');
+  }
   const collect = input.collect ?? spawnAndCollect;
   const killGraceMs = input.killGraceMs ?? OWNED_KILL_GRACE_MS;
   const own = new AbortController();
@@ -255,6 +292,9 @@ export function launchObservationChild(input: LaunchInput): LaunchedChild {
   let stdin: NodeJS.WritableStream | undefined;
   let buffered = '';
   let frameSettled = false;
+  let readyOk = false;
+  let outputLimited = false;
+  let onResult: ((frame: ChildFrame) => void) | undefined;
   let readyTimer: ReturnType<typeof setTimeout> | undefined;
   let rejectReady: (e: ChildLaunchError) => void = () => {};
   let resolveReady: (f: ReadyFrame) => void = () => {};
@@ -290,8 +330,15 @@ export function launchObservationChild(input: LaunchInput): LaunchedChild {
       } catch (e) {
         failure = e as ChildLaunchError;
       }
-      settleReady(() => (valid ? resolveReady(valid) : rejectReady(failure!)));
+      settleReady(() => {
+        if (valid) {
+          readyOk = true;
+          resolveReady(valid);
+        } else rejectReady(failure!);
+      });
       if (failure) void stop();
+    } else if (frame.kind === CHILD_RESULT_KIND) {
+      onResult?.(frame);
     }
   };
   const onChunk = (chunk: string): void => {
@@ -309,7 +356,7 @@ export function launchObservationChild(input: LaunchInput): LaunchedChild {
     collected = collect(process.execPath, args, {
       timeoutMs: remainingRun,
       deadline: input.deadlines.run,
-      maxOutputBytes: MAX_CHILD_OUTPUT_BYTES,
+      maxOutputBytes,
       interactive: true,
       stdinInitial: `${JSON.stringify(input.launchConfig)}\n`,
       signal,
@@ -318,6 +365,9 @@ export function launchObservationChild(input: LaunchInput): LaunchedChild {
         stdin = w;
       },
       onStdoutChunk: onChunk,
+      onLifecycle: (event) => {
+        if (event.type === 'overflow') outputLimited = true;
+      },
     });
   } catch (e) {
     collected = Promise.reject(e);
@@ -327,8 +377,9 @@ export function launchObservationChild(input: LaunchInput): LaunchedChild {
       exitCode: r.exitCode,
       timedOut: r.timedOut,
       stderrTail: r.stderr.slice(-STDERR_TAIL_BYTES),
+      outputLimited,
     }),
-    () => ({ exitCode: null, timedOut: false, stderrTail: '' }),
+    () => ({ exitCode: null, timedOut: false, stderrTail: '', outputLimited }),
   );
   void result.then((r) =>
     settleReady(() =>
@@ -358,6 +409,88 @@ export function launchObservationChild(input: LaunchInput): LaunchedChild {
     return stopping;
   };
 
+  let exited = false;
+  void result.then(() => {
+    exited = true;
+  });
+  let sendCalled = false;
+  const send = (runFrame: RunFrame): Promise<ChildRunOutcome> => {
+    const refuse = (code: ChildRunErrorCode) => Promise.reject(new ChildRunError(code));
+    if (sendCalled || !readyOk || exited || !stdin) return refuse('child_run_state');
+    let line: string;
+    try {
+      line = encodeRunFrame(runFrame);
+    } catch (e) {
+      if (e instanceof FrameCodecError) return refuse('child_run_invalid');
+      throw e;
+    }
+    sendCalled = true;
+    const writable = stdin;
+    return new Promise<ChildRunOutcome>((resolve, reject) => {
+      let frame: ResultFrame | undefined;
+      let done = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let graceTimer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = (): void => {
+        done = true;
+        clearTimeout(timer);
+        clearTimeout(graceTimer);
+        input.signal?.removeEventListener('abort', onAbort);
+        onResult = undefined;
+      };
+      const fail = (code: ChildRunErrorCode): void => {
+        if (done) return;
+        cleanup();
+        reject(new ChildRunError(code));
+        void stop();
+      };
+      const succeed = (exit: ChildResult): void => {
+        if (done) return;
+        cleanup();
+        resolve({ frame: frame!, exit });
+      };
+      function onAbort(): void {
+        if (!frame) fail('child_run_aborted');
+      }
+      if (input.signal?.aborted) {
+        fail('child_run_aborted');
+        return;
+      }
+      input.signal?.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(
+        () => {
+          if (!frame) return fail('child_run_timeout');
+          succeed({ exitCode: null, timedOut: true, stderrTail: '', outputLimited });
+          void stop();
+        },
+        Math.max(0, input.deadlines.run.atMs - input.deadlines.run.now()),
+      );
+      void result.then((exit) => {
+        if (done) return;
+        if (frame) return succeed(exit);
+        fail(
+          exit.outputLimited
+            ? 'child_output_limit'
+            : exit.timedOut
+              ? 'child_run_timeout'
+              : 'child_run_exited',
+        );
+      });
+      onResult = (raw) => {
+        onResult = undefined;
+        const parsed = parseResultFrame(raw);
+        if (!parsed.ok) return fail('child_result_invalid');
+        frame = parsed.frame;
+        graceTimer = setTimeout(() => void stop(), killGraceMs);
+      };
+      try {
+        writable.write(`${line}\n`);
+      } catch {
+        fail('child_run_exited');
+      }
+    });
+  };
+
   readyTimer = setTimeout(
     () => {
       settleReady(() => rejectReady(new ChildLaunchError('child_ready_timeout')));
@@ -367,5 +500,5 @@ export function launchObservationChild(input: LaunchInput): LaunchedChild {
   );
   void result.then(() => clearTimeout(readyTimer));
 
-  return { ready, result, stop };
+  return { ready, result, send, stop };
 }
