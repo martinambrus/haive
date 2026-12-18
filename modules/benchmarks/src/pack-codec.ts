@@ -23,6 +23,14 @@ export const PACK_LIMITS = Object.freeze({
   jsonBytes: 512 * 1024,
 });
 export type PackLimits = { [K in keyof typeof PACK_LIMITS]: number };
+/** A JSON size, depth, entry or field limit was exceeded. The class, not the message, tells a
+ * limit from malformed or non-JSON input; the messages are unchanged. */
+export class JsonLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'JsonLimitError';
+  }
+}
 export type LimitOverrides = Partial<PackLimits>;
 const limitsOf = (overrides: LimitOverrides): PackLimits => {
   const limits = { ...PACK_LIMITS, ...overrides };
@@ -63,18 +71,18 @@ function encodeCanonicalJson(
   let usedBytes = 0;
   const charge = (token: string): string => {
     usedBytes += Buffer.byteLength(token);
-    if (usedBytes > limits.jsonBytes) throw new Error('JSON byte limit');
+    if (usedBytes > limits.jsonBytes) throw new JsonLimitError('JSON byte limit');
     return token;
   };
   const quote = (text: string): string => {
     validString(text);
     if (text.length > limits.jsonBytes || Buffer.byteLength(text) > limits.jsonBytes)
-      throw new Error('JSON byte limit');
+      throw new JsonLimitError('JSON byte limit');
     visitString?.(text);
     return charge(JSON.stringify(text));
   };
   const encode = (v: unknown, depth: number, path: string): string => {
-    if (depth > limits.depth) throw new Error('JSON depth limit');
+    if (depth > limits.depth) throw new JsonLimitError('JSON depth limit');
     if (v === null) return charge('null');
     if (typeof v === 'string') return quote(v);
     if (typeof v === 'boolean') return charge(JSON.stringify(v));
@@ -83,10 +91,9 @@ function encodeCanonicalJson(
     seen.add(v);
     try {
       if (Array.isArray(v)) {
-        if (
-          v.length > (Object.hasOwn(arrayEntries, path) ? arrayEntries[path]! : limits.entries) ||
-          Reflect.ownKeys(v).length !== v.length + 1
-        )
+        if (v.length > (Object.hasOwn(arrayEntries, path) ? arrayEntries[path]! : limits.entries))
+          throw new JsonLimitError('JSON entry limit or sparse array');
+        if (Reflect.ownKeys(v).length !== v.length + 1)
           throw new Error('JSON entry limit or sparse array');
         const parts = [charge('[')];
         for (let i = 0; i < v.length; i++) {
@@ -102,7 +109,7 @@ function encodeCanonicalJson(
         throw new Error('Non-JSON object');
       const keys = Object.keys(v).sort(compareKeys);
       if (keys.length > limits.entries || Reflect.ownKeys(v).length !== keys.length)
-        throw new Error('JSON field limit');
+        throw new JsonLimitError('JSON field limit');
       return (
         charge('{') +
         keys
@@ -128,14 +135,14 @@ function encodeCanonicalJson(
     }
   };
   const result = encode(value, 0, '');
-  if (Buffer.byteLength(result) > limits.jsonBytes) throw new Error('JSON byte limit');
+  if (Buffer.byteLength(result) > limits.jsonBytes) throw new JsonLimitError('JSON byte limit');
   return result;
 }
 
 /** A bounded JSON reader: JSON.parse alone silently accepts duplicate (including escaped) keys. */
 export function parseStrictJson(bytes: Buffer, overrides: LimitOverrides = {}): unknown {
   const limits = limitsOf(overrides);
-  if (bytes.length > limits.jsonBytes) throw new Error('JSON byte limit');
+  if (bytes.length > limits.jsonBytes) throw new JsonLimitError('JSON byte limit');
   const text = decodeUtf8Strict(bytes);
   if (text === null || text.charCodeAt(0) === 0xfeff) throw new Error('Invalid UTF-8/BOM');
   let pos = 0;
@@ -152,7 +159,7 @@ export function parseStrictJson(bytes: Buffer, overrides: LimitOverrides = {}): 
     throw new Error('Unclosed JSON string');
   };
   const read = (depth: number): unknown => {
-    if (depth > limits.depth) throw new Error('JSON depth limit');
+    if (depth > limits.depth) throw new JsonLimitError('JSON depth limit');
     ws();
     const ch = text[pos];
     if (ch === '"') return string();
@@ -170,7 +177,7 @@ export function parseStrictJson(bytes: Buffer, overrides: LimitOverrides = {}): 
         return object ? out : arr;
       }
       while (pos < text.length) {
-        if (++entries > limits.entries) throw new Error('JSON entry limit');
+        if (++entries > limits.entries) throw new JsonLimitError('JSON entry limit');
         ws();
         if (object) {
           if (text[pos] !== '"') throw new Error('JSON key expected');

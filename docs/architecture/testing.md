@@ -157,6 +157,9 @@ synthetic lexical snapshot into two scratch databases, serves one over loopback 
 `packages/worker/test/benchmark-credential-broker-docker.test.ts` is opt-in, not a GATED row
 (`BENCHMARK_BROKER_DOCKER_TEST=1` plus `BENCHMARK_BROKER_IMAGE_ID`, an image already present locally): it runs the
 broker's helper scripts with `--pull never` and removes every volume and container it created by exact name.
+`packages/worker/test/benchmark-plan-verify-db.test.ts` (`BENCHMARK_PLAN_VERIFY_TEST_URL`, database
+`benchmark_plan_verify_test`, any other name throws) runs the real plan applier through `verifyPlanPatch`, each
+verification in a transaction that is rolled back; it calls no Docker and no model.
 
 The CI setup steps are not repeated: run `pnpm install`, build `@haive/shared`, `@haive/database` and
 `@haive/web-kit`, build the modules and, for api and worker rows, run `node scripts/gen-modules.mjs` (see Running

@@ -5,6 +5,14 @@ import { stripNodeRefPrefix } from '@haive/shared/plan';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** The breadth guard's own refusal, so a caller tells it from a database error by class. */
+export class PlanBreadthError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PlanBreadthError';
+  }
+}
+
 export interface PatchBreadthViolation {
   parentRef: string;
   existingChildren: number;
@@ -112,5 +120,5 @@ export async function assertPlanPatchWithinBreadth(
         `${violation.parentRef}: ${violation.existingChildren} existing + ${violation.newChildren} new = ${violation.totalChildren}`,
     )
     .join('; ');
-  throw new Error(`breadth cap ${maxChildren} exceeded (${details})`);
+  throw new PlanBreadthError(`breadth cap ${maxChildren} exceeded (${details})`);
 }

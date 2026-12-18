@@ -30,5 +30,8 @@ async function openProductionStore(): Promise<BenchStoreHandle> {
 
 /** No observation port: `run` refuses with `runtime_not_wired` until a real one is wired. */
 export function productionBenchDeps(): BenchDeps {
-  return { openStore: openProductionStore };
+  return {
+    openStore: openProductionStore,
+    loadReplay: async () => (await import('./native-replay.js')).nativeReplayDeps(),
+  };
 }
