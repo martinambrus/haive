@@ -6,7 +6,7 @@ import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { gate3CommitStep } from './10-gate-3-commit.js';
 import * as treeModule from './_gate3-tree.js';
 import { readChangedFiles } from '../../../orchestrator/house-rules-dispatch.js';
@@ -85,9 +85,8 @@ const put = async (repo: string, rel: string, body = rand()) => {
 };
 
 /** main holds a.txt and a .gitignore; branch `task` holds one more commit, so HEAD is past the fork point. */
-async function seedTaskRepo(): Promise<string> {
-  const repo = await mkdtemp(path.join(tmpdir(), 'gate3-tree-'));
-  dirs.push(repo);
+async function buildTaskRepo(): Promise<string> {
+  const repo = await mkdtemp(path.join(tmpdir(), 'gate3-tree-seed-'));
   await git(repo, ['init', '-q', '-b', 'main']);
   await put(repo, '.gitignore', 'cache/\n.env\n');
   await put(repo, 'a.txt');
@@ -97,6 +96,22 @@ async function seedTaskRepo(): Promise<string> {
   await put(repo, 't.txt');
   await git(repo, ['add', '-A']);
   await git(repo, ['commit', '-q', '-m', 'task work']);
+  return repo;
+}
+
+let template: string;
+beforeAll(async () => {
+  template = await buildTaskRepo();
+});
+afterAll(async () => {
+  await rm(template, { recursive: true, force: true });
+});
+
+/** A fresh copy of the seed repository: each test writes, so none shares one. */
+async function seedTaskRepo(): Promise<string> {
+  const repo = await mkdtemp(path.join(tmpdir(), 'gate3-tree-'));
+  dirs.push(repo);
+  await exec('cp', ['-a', `${template}/.`, repo]);
   return repo;
 }
 
@@ -230,6 +245,33 @@ describe('C2 what must keep committing', () => {
     await git(repo, args);
     const out = await submit(repo, detected);
     expect(out.message).toBe('feat: x');
+  });
+});
+
+describe('C2b a staged removal after the form parked', () => {
+  /** Tracked under an ignored directory, then modified: the parked state of the issue. */
+  const trackedIgnoredDirty = async (r: string) => {
+    await put(r, 'cache/k.txt');
+    await git(r, ['add', '-f', 'cache/k.txt']);
+    await git(r, ['commit', '-q', '-m', 'track ignored']);
+    await put(r, 'cache/k.txt');
+  };
+
+  it('reopens naming the path when the file leaves the index with its bytes unchanged', async () => {
+    const { repo, detected } = await parked(trackedIgnoredDirty);
+    expect(detected.tree!.files).toHaveProperty(['cache/k.txt']);
+    const before = await head(repo);
+    await git(repo, ['rm', '-q', '--cached', 'cache/k.txt']);
+    const err = await rejection(submit(repo, detected));
+    expect(err.notice).toBe(true);
+    expect(err.message).toContain('cache/k.txt');
+    expect(await head(repo)).toBe(before);
+  });
+
+  it('control: the same parked tree with the index untouched still commits', async () => {
+    const { repo, detected } = await parked(trackedIgnoredDirty);
+    const out = await submit(repo, detected);
+    expect(out.committed).toBe(true);
   });
 });
 
@@ -381,5 +423,56 @@ describe('C7 a Stop interrupts the re-check', () => {
     handed!();
     expect(poll).toHaveBeenCalledTimes(1);
     recheck.mockRestore();
+  });
+});
+
+describe('C8 limits are injectable', () => {
+  const read = async (n: number, limits: Parameters<typeof treeModule.readGate3Tree>[3]) => {
+    const repo = await seedTaskRepo();
+    for (let i = 0; i < n; i++) await put(repo, `g${i}.txt`);
+    return { repo, tree: await treeModule.readGate3Tree(repo, 'main', undefined, limits) };
+  };
+  const limits = { filesMaxPaths: 4, filesMaxKeyBytes: 1024, noticeMaxPaths: 2 };
+
+  it('lists the paths at the limit and not one over', async () => {
+    // t.txt is the branch's own change, so the limit counts it too.
+    expect(Object.keys((await read(3, limits)).tree.files ?? {})).toHaveLength(4);
+    expect((await read(4, limits)).tree.files).toBeUndefined();
+  });
+
+  it('applies the key byte limit', async () => {
+    const tight = { ...limits, filesMaxKeyBytes: 'g0.txt'.length + 't.txt'.length };
+    expect((await read(1, tight)).tree.files).toBeDefined();
+    expect(
+      (await read(1, { ...tight, filesMaxKeyBytes: tight.filesMaxKeyBytes - 1 })).tree.files,
+    ).toBeUndefined();
+  });
+
+  it('says too large to name past the limit and caps the notice with "and N more"', async () => {
+    const big = await read(4, limits);
+    expect(big.tree.files).toBeUndefined();
+    await put(big.repo, 'g0.txt');
+    const tooLarge = await rejection(
+      treeModule.assertGate3TreeUnchanged(big.repo, big.tree, undefined, limits),
+    );
+    expect(tooLarge.message).toContain('too large to name');
+
+    const small = await read(3, limits);
+    for (let i = 0; i < 3; i++) await put(small.repo, `g${i}.txt`);
+    const capped = await rejection(
+      treeModule.assertGate3TreeUnchanged(small.repo, small.tree, undefined, limits),
+    );
+    expect(capped.message.match(/g\d\.txt/g)).toHaveLength(2);
+    expect(capped.message).toContain('- and 1 more');
+  });
+
+  it('pins the production constants', async () => {
+    const { tree } = await read(0, undefined);
+    expect(tree.files).toBeDefined();
+    expect(treeModule.GATE3_TREE_LIMITS).toEqual({
+      filesMaxPaths: 100,
+      filesMaxKeyBytes: 16 * 1024,
+      noticeMaxPaths: 8,
+    });
   });
 });
