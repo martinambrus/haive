@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { request } from 'node:http';
+import { request, type IncomingMessage, type ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
+import { PassThrough } from 'node:stream';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type postgres from 'postgres';
@@ -29,6 +30,7 @@ function fakeStore(
   const calls: Call[] = [];
   const opens: { url: string; options: Record<string, unknown> }[] = [];
   const ended = { n: 0 };
+  const begins: unknown[] = [];
   const unsafe = async (sql: string, params: unknown[] = []) => {
     calls.push({ sql, params });
     const err = fail?.(sql);
@@ -41,14 +43,24 @@ function fakeStore(
   const connectPg = (url: string, options: Record<string, unknown>) => {
     opens.push({ url, options });
     return {
-      begin: async (cb: (tx: unknown) => unknown) => cb({ unsafe }),
+      begin: async (a: unknown, b?: (tx: unknown) => unknown) => {
+        const cb = (typeof a === 'function' ? a : b) as (tx: unknown) => unknown;
+        begins.push(typeof a === 'function' ? undefined : a);
+        return cb({ unsafe });
+      },
       unsafe,
       end: async () => {
         ended.n++;
       },
     } as unknown as postgres.Sql;
   };
-  return { calls, opens, ended, connectPg: connectPg as RetrievalServiceConfig['connectPg'] };
+  return {
+    calls,
+    opens,
+    ended,
+    begins,
+    connectPg: connectPg as RetrievalServiceConfig['connectPg'],
+  };
 }
 const row = (id: number, rrf: number) => ({
   source_path: `f${id}.ts`,
@@ -309,6 +321,112 @@ describe('retrieval service failures', () => {
       expect(r.text).not.toContain(queryCanary);
     }
     expect(JSON.stringify(logCalls)).not.toContain(queryCanary);
+  });
+
+  it('answers 500 and never a fallback ranking when the identifier statistics fail', async () => {
+    const canary = hex(8);
+    const { server } = await serve(
+      {},
+      fakeStore([row(1, 0.01)], (sql) =>
+        sql.includes('unnest($1::text[])')
+          ? Object.assign(new Error(`stats ${canary}`), { code: 'XX000' })
+          : undefined,
+      ),
+    );
+    const r = await search(server.address.port, { query: 'find foo_bar now' });
+    expect(r.status).toBe(500);
+    expect(r.json()).toEqual({ error: 'rag search failed', code: null });
+    expect(server.stats()).toEqual({ served: 0, denied: 0, failed: 1 });
+    expect(r.text).not.toContain(canary);
+    expect(JSON.stringify(logCalls)).not.toContain(canary);
+  });
+
+  it('reads inside a read only transaction', async () => {
+    const { server, store } = await serve();
+    await search(server.address.port, { query: 'hello world' });
+    expect(store.begins).toEqual(['read only']);
+  });
+
+  it('answers 400 for a NUL in the query without opening a store or counting a failure', async () => {
+    const { server, store } = await serve();
+    const r = await search(server.address.port, { query: 'bad\u0000query' });
+    expect(r.status).toBe(400);
+    expect(r.json()).toEqual({ error: 'query must not contain NUL', code: null });
+    expect(store.opens).toEqual([]);
+    expect(server.stats()).toEqual({ served: 0, denied: 0, failed: 0 });
+    const ok = await search(server.address.port, { query: 'hello world' });
+    expect(ok.status).toBe(200);
+    expect(server.stats().served).toBe(1);
+  });
+
+  it('counts nothing when the client hangs up mid-body, and still counts a store failure', async () => {
+    const store = fakeStore([row(1, 0.01)], () => new Error('boom'));
+    const handler = createRetrievalHandler({
+      storeUrl: `postgres://reader@store.invalid/${hex(4)}`,
+      settings,
+      repositoryId,
+      signingKey,
+      taskId,
+      connectPg: store.connectPg,
+      log,
+    });
+    const req = Object.assign(new PassThrough(), {
+      url: '/rag/search',
+      method: 'POST',
+      headers: { 'content-length': '100' },
+    });
+    const res = {
+      destroyed: true,
+      headersSent: false,
+      destroy: vi.fn(),
+      writeHead: vi.fn(),
+      end: vi.fn(),
+    };
+    handler(req as unknown as IncomingMessage, res as unknown as ServerResponse);
+    req.write('{"query":');
+    req.destroy(new Error('aborted'));
+    await vi.waitFor(() => expect(res.destroy).toHaveBeenCalledTimes(1));
+    expect(handler.stats().failed).toBe(0);
+    expect(res.writeHead).not.toHaveBeenCalled();
+
+    const { server } = await serve({}, store);
+    const r = await search(server.address.port, { query: 'hello world' });
+    expect(r.status).toBe(500);
+    expect(server.stats().failed).toBe(1);
+  });
+
+  it('still counts an unexpected throw after a request that completed normally', async () => {
+    const handler = createRetrievalHandler({
+      storeUrl: `postgres://reader@store.invalid/${hex(4)}`,
+      settings,
+      repositoryId,
+      signingKey,
+      taskId,
+      connectPg: fakeStore().connectPg,
+      log,
+    });
+    const body = '{"query":"hello world"}';
+    const req = Object.assign(new PassThrough(), {
+      url: '/rag/search',
+      method: 'POST',
+      headers: { 'content-length': String(body.length) },
+    });
+    req.end(body);
+    const res = {
+      destroyed: false,
+      headersSent: false,
+      destroy: vi.fn(),
+      writeHead: vi.fn().mockImplementationOnce(() => {
+        throw new Error('write failed');
+      }),
+      end: vi.fn(),
+    };
+    handler(req as unknown as IncomingMessage, res as unknown as ServerResponse);
+    await vi.waitFor(() => expect(res.end).toHaveBeenCalledTimes(1));
+    expect(handler.stats().failed).toBe(1);
+    expect(res.writeHead).toHaveBeenCalledTimes(2);
+    expect(res.writeHead.mock.calls[1]![0]).toBe(500);
+    expect(res.destroy).not.toHaveBeenCalled();
   });
 
   it('answers 500 when the pool cannot even be opened', async () => {

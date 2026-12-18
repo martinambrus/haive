@@ -114,13 +114,18 @@ export function createRetrievalHandler(cfg: RetrievalServiceConfig) {
     };
     try {
       const hits = await withinDeadline(conn, (store) =>
-        store.pg.begin(async (tx) => {
+        store.pg.begin('read only', async (tx) => {
           await tx.unsafe(`SET LOCAL statement_timeout = '${RAG_SEARCH_STATEMENT_TIMEOUT_MS}ms'`);
           return ragHybridSearch(
             { ...store, pg: tx as unknown as RagConnection['pg'] },
             [],
             query,
-            { ...cfg.settings, lexicalOnly: true, ...(topK ? { topK } : {}) },
+            {
+              ...cfg.settings,
+              lexicalOnly: true,
+              strictIdentifierStats: true,
+              ...(topK ? { topK } : {}),
+            },
             undefined,
             cfg.repositoryId,
           );
@@ -153,6 +158,8 @@ export function createRetrievalHandler(cfg: RetrievalServiceConfig) {
     }
     const parsed = parseRagSearchRequest(body.value);
     if (!parsed) return send(res, 400, { error: 'query is required', code: null });
+    if (parsed.query.includes('\0'))
+      return send(res, 400, { error: 'query must not contain NUL', code: null });
     try {
       const hits = await search(parsed.query, parsed.topK);
       stats.served++;
@@ -168,6 +175,7 @@ export function createRetrievalHandler(cfg: RetrievalServiceConfig) {
   return Object.assign(
     (req: IncomingMessage, res: ServerResponse): void => {
       handle(req, res).catch(() => {
+        if (req.readableAborted || res.destroyed) return void res.destroy();
         stats.failed++;
         if (!res.headersSent) send(res, 500, { error: 'rag search failed', code: null });
         else res.destroy();

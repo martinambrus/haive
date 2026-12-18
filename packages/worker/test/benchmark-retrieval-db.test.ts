@@ -7,7 +7,11 @@ import { ensureRagSchema } from '../src/step-engine/steps/onboarding/_rag-connec
 import { recipeSourceHash } from '../src/benchmark/corpus-export.js';
 import { decodeLexicalCorpus, type LexicalCorpus } from '../src/benchmark/payloads.js';
 import { lexicalRepositoryId, restoreLexicalStore } from '../src/benchmark/retrieval-restore.js';
-import { mintRetrievalToken, startRetrievalServer } from '../src/benchmark/retrieval-service.js';
+import {
+  mintRetrievalToken,
+  startRetrievalServer,
+  type RetrievalServiceConfig,
+} from '../src/benchmark/retrieval-service.js';
 
 const url = process.env.BENCHMARK_RETRIEVAL_TEST_URL;
 if (url && new URL(url).pathname !== '/benchmark_retrieval_test')
@@ -228,7 +232,11 @@ describe.skipIf(!url)('benchmark retrieval store and service', () => {
     }
     return { role, password };
   }
-  async function serve(db: string, creds?: { role: string; password: string }) {
+  async function serve(
+    db: string,
+    creds?: { role: string; password: string },
+    connectPg?: RetrievalServiceConfig['connectPg'],
+  ) {
     const signingKey = hex(32);
     const taskId = `bench:${randomUUID()}:unit`;
     const server = await startRetrievalServer(
@@ -238,6 +246,7 @@ describe.skipIf(!url)('benchmark retrieval store and service', () => {
         repositoryId,
         signingKey,
         taskId,
+        ...(connectPg ? { connectPg } : {}),
       },
       { host: '127.0.0.1', port: 0 },
     );
@@ -470,6 +479,79 @@ describe.skipIf(!url)('benchmark retrieval store and service', () => {
     expect(r.body.hits).toBeUndefined();
     expect(r.body.error).toBe('rag search failed');
     expect(svc.server.stats().failed).toBe(1);
+  });
+
+  it('reads inside a read only transaction even with a write-capable role', async () => {
+    const seen: unknown[] = [];
+    const connectPg: RetrievalServiceConfig['connectPg'] = (u, o) => {
+      const pg = postgres(u, o);
+      const realBegin = pg.begin.bind(pg) as (...a: unknown[]) => Promise<unknown>;
+      return new Proxy(pg, {
+        get(t, k) {
+          if (k !== 'begin') return Reflect.get(t, k);
+          return (a: unknown, b?: unknown) => {
+            const cb = (typeof a === 'function' ? a : b) as (tx: postgres.Sql) => unknown;
+            const run = (tx: postgres.Sql) => {
+              let probed = false;
+              return cb(
+                new Proxy(tx, {
+                  get(t2, k2) {
+                    if (k2 !== 'unsafe') return Reflect.get(t2, k2);
+                    return async (...args: Parameters<postgres.Sql['unsafe']>) => {
+                      if (!probed) {
+                        probed = true;
+                        const rows = await tx.unsafe('SHOW transaction_read_only');
+                        seen.push(rows[0]!.transaction_read_only);
+                      }
+                      return tx.unsafe(...args);
+                    };
+                  },
+                }),
+              );
+            };
+            return typeof a === 'function' ? realBegin(run) : realBegin(a, run);
+          };
+        },
+      });
+    };
+    const svc = await serve(primary.name, undefined, connectPg);
+    expect((await svc.post({ query: 'render_invoice_pdf' })).status).toBe(200);
+    expect(seen).toEqual(['on']);
+  });
+
+  it('answers 500 and counts it when only the identifier statistics fail', async () => {
+    const owner = postgres(urlFor(primary.name), { max: 1, onnotice: () => {} });
+    const fn = `bench_rls_probe_${hex()}`;
+    const policy = `bench_rls_policy_${hex()}`;
+    try {
+      await owner.unsafe(
+        `CREATE FUNCTION ${fn}() RETURNS boolean LANGUAGE plpgsql AS $f$ BEGIN
+           IF position('AS t(term)' in current_query()) > 0 THEN
+             RAISE EXCEPTION 'statistics refused';
+           END IF;
+           RETURN true;
+         END $f$`,
+      );
+      await owner.unsafe(
+        `CREATE POLICY ${policy} ON ai_rag_embeddings FOR SELECT TO ${reader.role} USING (${fn}())`,
+      );
+      await owner.unsafe('ALTER TABLE ai_rag_embeddings ENABLE ROW LEVEL SECURITY');
+      const svc = await serve(primary.name, reader);
+      const plain = await svc.post({ query: 'invoice render' });
+      expect(plain.status).toBe(200);
+      const r = await svc.post({ query: 'render_invoice_pdf' });
+      expect(r.status).toBe(500);
+      expect(r.body.hits).toBeUndefined();
+      expect(r.body.error).toBe('rag search failed');
+      expect(svc.server.stats()).toMatchObject({ served: 1, failed: 1 });
+    } finally {
+      await owner
+        .unsafe('ALTER TABLE ai_rag_embeddings DISABLE ROW LEVEL SECURITY')
+        .catch(() => {});
+      await owner.unsafe(`DROP POLICY IF EXISTS ${policy} ON ai_rag_embeddings`).catch(() => {});
+      await owner.unsafe(`DROP FUNCTION IF EXISTS ${fn}()`).catch(() => {});
+      await owner.end({ timeout: 1 });
+    }
   });
 
   describe('restore refusals', () => {
