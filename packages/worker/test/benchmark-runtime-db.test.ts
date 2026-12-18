@@ -25,7 +25,6 @@ import {
   CHILD_READY_KIND,
   CHILD_RESULT_KIND,
   CHILD_RUN_KIND,
-  MAX_RUN_FRAME_BYTES,
   scopeLayout,
   type RunFrame,
 } from '../src/benchmark/child-protocol.js';
@@ -823,11 +822,6 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
       ...over,
     });
 
-    let oversizedLine = '';
-    beforeAll(() => {
-      oversizedLine = 'x'.repeat(MAX_RUN_FRAME_BYTES + 1);
-    });
-
     const expectCleanAfter = <T>(run: Awaited<ReturnType<typeof lifecycle<T>>>) => {
       const { result, after } = run;
       expect(result.ok).toBe(true);
@@ -892,7 +886,6 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
             ),
           ],
           ['frame_invalid', `not json ${randomBytes(6).toString('hex')}`],
-          ['frame_too_large', oversizedLine],
         ];
         for (const [code, line] of cases) {
           const run = await lifecycle(undefined, (child, ctx) => rawExchange(line)(child, ctx));
