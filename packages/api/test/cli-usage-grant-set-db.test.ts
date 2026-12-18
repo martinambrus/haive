@@ -1238,34 +1238,18 @@ describe.skipIf(!url)('every writer of the Claude usage connection covers the lo
       await expectSeeded(rows.D.id, from, 5);
     });
 
-    it('a settings save that joins and types an env entry named like the grant keeps it as plaintext', async () => {
-      // B holds the newest login and the newest grant, so any seed names the same member.
-      await stampGrant('A', new Date('2021-01-01T00:00:00Z'));
-      await stampGrant('B', new Date('2024-01-01T00:00:00Z'));
-      await stampGrant('C', new Date('2022-01-01T00:00:00Z'));
-      for (const [key, at] of [
-        ['A', '2020-01-01T00:00:00Z'],
-        ['B', '2024-01-01T00:00:00Z'],
-      ] as const)
-        await db
-          .update(schema.cliProviderSecrets)
-          .set({ updatedAt: new Date(at) })
-          .where(
-            and(
-              eq(schema.cliProviderSecrets.providerId, rows[key].id),
-              eq(schema.cliProviderSecrets.secretName, TOKEN),
-            ),
-          );
-      const typed = rnd();
+    it('a settings save that joins and types an env entry named like the grant is refused and changes nothing', async () => {
+      // The grant lives only in the encrypted store, so a typed entry of that name is refused at save
+      // (T721 item 10) rather than kept as inert plaintext; the refused save must not join either.
+      const before = await provider(rows.D.id);
       const res = await call('PATCH', `/${rows.D.id}`, {
         isolateAuth: false,
-        envVars: { [USAGE]: typed },
+        envVars: { [USAGE]: rnd() },
       });
-      expect(res.status).toBe(200);
+      expect(res.status).toBe(400);
       const d = await provider(rows.D.id);
-      expect(d.envVars).toEqual({ [USAGE]: typed });
-      expect(d.authGeneration).toBe(rows.B.authGeneration);
-      await expectSeeded(rows.D.id, 'B', 5);
+      expect(d.envVars).toEqual(before.envVars);
+      expect(d.authGeneration).toBe(before.authGeneration);
     });
   });
 
