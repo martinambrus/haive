@@ -89,6 +89,7 @@ export function makeJudgeRequestManifestSchema(options: JudgeStorageOptions = {}
         toolsPolicySha256: hashSchema,
         familyMapVersion: text,
         familyMapSha256: hashSchema,
+        egressHash: hashSchema.optional(),
       }),
     })
     .refine((r) => {

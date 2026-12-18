@@ -373,6 +373,7 @@ export const judgeConfigIdentitySchema = z.strictObject({
   toolsPolicySha256: hashSchema,
   familyMapVersion: text,
   familyMapSha256: hashSchema,
+  egressHash: hashSchema.optional(),
 });
 export type JudgeConfigIdentity = z.infer<typeof judgeConfigIdentitySchema>;
 export const qualificationVersionsSchema = z.strictObject({
@@ -512,7 +513,12 @@ export function diffQualification(a: QualificationParts, b: QualificationParts):
   return (['config', 'versions', 'digest'] as const).flatMap((group) => {
     const names = new Set([...Object.keys(left[group]!), ...Object.keys(right[group]!)]);
     return [...names]
-      .filter((n) => canonicalJson(left[group]![n]) !== canonicalJson(right[group]![n]))
+      .filter((n) => {
+        // An optional field (egressHash) may be absent on one side only.
+        const l = left[group]![n];
+        const r = right[group]![n];
+        return l === undefined || r === undefined ? l !== r : canonicalJson(l) !== canonicalJson(r);
+      })
       .sort()
       .map((n) => `${group}.${n}`);
   });
@@ -623,6 +629,7 @@ const dispatchFields = [
   'toolsPolicySha256',
   'familyMapVersion',
   'familyMapSha256',
+  'egressHash',
 ] as const;
 export type CalibrationGateInput = {
   plan: CalibrationPlanEvidence;

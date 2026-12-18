@@ -359,6 +359,8 @@ export function judgeDispatchManifest(
     toolsPolicySha256: judgeToolsPolicySha256(profile),
     familyMapVersion: map.version,
     familyMapSha256: map.sha256,
+    // Part of the qualification identity only when set, so a profile without one keeps its key.
+    ...(profile.egressHash === undefined ? {} : { egressHash: profile.egressHash }),
   };
 }
 

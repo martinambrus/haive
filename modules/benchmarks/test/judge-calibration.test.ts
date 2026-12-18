@@ -806,6 +806,11 @@ describe('qualification key', () => {
     v: typeof versions = versions,
   ) => qualificationKey({ config, digest, versions: v });
   const BASE_KEY = keyOf();
+  it('two egress allowlists give two keys', () => {
+    const a = keyOf(digestOf(), { ...CONFIG, egressHash: sha256('egress-a') });
+    const b = keyOf(digestOf(), { ...CONFIG, egressHash: sha256('egress-b') });
+    expect(a).not.toBe(b);
+  });
   it('is stable and defaults versions', () => {
     expect(keyOf()).toBe(BASE_KEY);
     expect(qualificationKey({ config: CONFIG, digest: digestOf() })).toBe(BASE_KEY);
@@ -822,6 +827,7 @@ describe('qualification key', () => {
     ['imageIdentity', { imageIdentity: 'image-2' }],
     ['configSha256', { configSha256: sha256('config-2') }],
     ['toolsPolicySha256', { toolsPolicySha256: sha256('tools-2') }],
+    ['egressHash', { egressHash: sha256('egress-2') }],
   ])('a changed %s changes the key', (_name, patch) => {
     const other = keyOf(digestOf(), { ...CONFIG, ...patch });
     expect(other).not.toBe(BASE_KEY);
