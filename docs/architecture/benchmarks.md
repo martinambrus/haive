@@ -920,9 +920,12 @@ Open after D2, for the controller (PR E): the private egress gateway, a producti
 applies `assertDockerSelection`, the process and container entry points that start the retrieval
 service and the broker's lease users, and a bind-backed local volume for the wrapper directory (a
 host-process child writes it by path, so the Docker volume the CLI container mounts must be backed
-by that directory). Two caveats: `spawnAndCollect` kills a supervised child that writes more than
-the launcher's 1 MiB output cap, so a long-lived child must keep logs off stdout, and
-`--import tsx` resolves from the working directory (the source layout needs `packages/worker`).
+by that directory). Three caveats: `spawnAndCollect` kills a supervised child that writes more than
+the launcher's 1 MiB output cap, so a long-lived child must keep logs off stdout, `--import tsx`
+resolves from the working directory (the source layout needs `packages/worker`), and the controller
+must build `OwnedSandboxResources.labels` from `ownershipLabels(identity, role)`: `cleanupJournalled`
+refuses a container that lacks the owner, experiment and observation labels, so a container created
+with fewer labels is left behind (no source builds an `OwnedSandboxResources` yet).
 
 Rollback: revert the D1 commits in reverse order. Nothing migrates or changes production behavior:
 every new option is opt-in, and no benchmark resource exists outside a running observation. After a
@@ -955,7 +958,11 @@ protection, the Gemini settings preparation and the first toolchain recheck run 
 `ownedHelperRunner` (`sandbox/owned-helper-runner.ts`): the mounts are checked against the owned set
 before anything is reserved or created, the container is offline, capped, labelled with the owner labels,
 supervised and named by the owner (role `helper`) and always `--pull never`, and image builds and volume
-operations are refused. Without `resources` every call keeps its old shape. Two edges stay open for
+operations are refused. The run options are a closed list (`image`, `cmd`, `mounts`, `entrypoint`, `user`,
+`env`, the time and output limits, `signal`, `onLifecycle`; a mount carries only its source, target,
+read-only flag and kind): any other option, such as `connectNetworks`, `privateEnvNames` or `securityOpt`,
+is refused with `resource_foreign` before the name is reserved, so a later caller cannot widen the helper.
+Without `resources` every call keeps its old shape. Two edges stay open for
 PR E: the `validate` hook of `executeSandboxInvocation` (`exec-core.ts`) calls
 `recheckInvocationToolchain` with no runner, and that production kernel path has no `resources` option
 yet; and under `resources` a missing core image is not built, because the owned runner refuses the
@@ -989,13 +996,18 @@ foreign-key order (users, repositories, cli_providers, tasks, task_steps, cli_in
 `assertRagModeMatchesTooling` proves the frozen runtime ragMode agrees with the seeded onboarding tooling
 (carry 31, which preparation already freezes). `SEED_ALLOWLIST` names the Drizzle properties the builder
 may set; every other column stays NULL or at its default, except the dangerous defaults it overrides
-(network policy none, no egress domains, rtk off, broad audit off). The user's email and password hash
+(network policy none, no egress domains, rtk off, broad audit off, no PR workflow, no summary LLM, no
+auto-continue). The user's email and password hash
 are inert placeholders that are neither a ciphertext nor a usable hash, and the path columns stay NULL:
 the child has no `REPO_STORAGE_ROOT`, so the worker's root would default to the live repo root, and PR E
 decides the mount shape (risk R1). `SEED_EMPTY_TABLES` lists 17 tables that hold a secret, owner state or
 priced data and must stay empty; no plan nodes, step CLI choices or events are seeded because the
-invocation path reads none of them. `seedObservationCore` proves the six tables empty and inserts in one
-transaction. `test/benchmark-seed-db.test.ts` (gated by `BENCHMARK_SEED_TEST_URL`, database
+invocation path reads none of them. `seedObservationCore` runs in one transaction that first takes an
+advisory lock (two concurrent seeds cannot both pass the proof), proves the six tables and the 17 empty
+tables empty, inserts, and proves the 17 empty again before it commits, so a trigger or default that
+writes into one of them rolls the seed back. The leak scan misses a value that is split, encoded,
+reversed or numeric, and the defaulted columns of the six tables beyond the overrides are not pinned: a
+golden list would fail every migration that touches them. `test/benchmark-seed-db.test.ts` (gated by `BENCHMARK_SEED_TEST_URL`, database
 `benchmark_seed_test`) seeds a freshly migrated database next to a decoy owner database holding 40+
 distinct values, shows that none of them and no owner id appears in the private one, and flags a
 deliberately leaky variant with the same scan.
