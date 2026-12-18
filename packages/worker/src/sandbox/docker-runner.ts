@@ -5,7 +5,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { mkdirSync, createWriteStream, type WriteStream } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { CONTAINER_FAMILY, containerName, installLabel } from '@haive/shared';
+import { CONTAINER_FAMILY, containerName, installLabel, SECRET_LIKE_ENV_NAME } from '@haive/shared';
 
 export interface DockerBuildOpts {
   contextDir: string;
@@ -84,6 +84,49 @@ export function buildMountArgs(mounts: readonly DockerVolumeMount[]): string[] {
     }
   }
   return args;
+}
+
+/** Names the docker client process reads for itself. A private value travels in that process's own
+ *  environment, so one of these would redirect or reconfigure the client (daemon address, config
+ *  and credential-helper lookup, TLS, PATH, proxy, ssh transport, loader) instead of reaching the
+ *  container. Prefix and exact lists are the documented client environment plus the process-level
+ *  names it inherits behaviour from; proxy names are matched without case. */
+const DOCKER_CLIENT_ENV_PREFIX = /^(DOCKER_|XDG_|LD_)/;
+const DOCKER_CLIENT_ENV_EXACT = new Set([
+  'PATH',
+  'HOME',
+  'TMPDIR',
+  'SSH_AUTH_SOCK',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'ALL_PROXY',
+]);
+const isDockerClientEnvName = (name: string): boolean =>
+  DOCKER_CLIENT_ENV_PREFIX.test(name) || DOCKER_CLIENT_ENV_EXACT.has(name.toUpperCase());
+
+export class DockerPrivateEnvRefusedError extends Error {
+  readonly code = 'DOCKER_PRIVATE_ENV_REFUSED';
+  constructor(readonly names: readonly string[]) {
+    super(
+      `Refused to start a container: ${names.join(', ')} would be passed privately but the docker client reads that name itself`,
+    );
+    this.name = 'DockerPrivateEnvRefusedError';
+  }
+}
+
+/** The names whose values travel in the docker client's environment rather than its argv: every
+ *  secret-like name, so a provider key cannot be leaked by a caller that forgot to mark it, plus
+ *  the caller's own list. Refuses, before any spawn, a name the docker client reads itself. */
+export function resolvePrivateEnvNames(
+  env: Record<string, string> | undefined,
+  explicit: readonly string[] | undefined,
+): Set<string> {
+  const names = new Set(explicit ?? []);
+  for (const key of Object.keys(env ?? {})) if (SECRET_LIKE_ENV_NAME.test(key)) names.add(key);
+  const refused = [...names].filter(isDockerClientEnvName);
+  if (refused.length > 0) throw new DockerPrivateEnvRefusedError(refused);
+  return names;
 }
 
 export interface DockerRunOpts extends ExecutionControl {
@@ -568,7 +611,7 @@ export const defaultDockerRunner: DockerRunner = {
     if (opts.entrypoint !== undefined) {
       flagArgs.push('--entrypoint', opts.entrypoint ?? '');
     }
-    const privateNames = new Set(opts.privateEnvNames ?? []);
+    const privateNames = resolvePrivateEnvNames(opts.env, opts.privateEnvNames);
     const privateEnv: Record<string, string> = Object.create(null);
     if (opts.env) {
       for (const [key, value] of Object.entries(opts.env)) {
@@ -597,7 +640,13 @@ export const defaultDockerRunner: DockerRunner = {
       flagArgs.push('--pids-limit', String(opts.pidsLimit));
     }
 
-    if (opts.supervision) return runOwnedContainer(opts, flagArgs, spawnAndCollect);
+    if (opts.supervision) {
+      return runOwnedContainer(
+        { ...opts, privateEnvNames: [...privateNames] },
+        flagArgs,
+        spawnAndCollect,
+      );
+    }
 
     // SIGKILL/SIGTERM on the docker CLI client doesn't propagate to the
     // dockerd-side container; --rm only fires when the container itself exits.
