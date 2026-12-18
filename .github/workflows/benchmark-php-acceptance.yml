@@ -1,0 +1,87 @@
+# Opt-in acceptance of the protected PHP verifier against a real container.
+#
+# Never part of the default run: workflow_dispatch only, with no push, pull_request or schedule
+# trigger, and ci.yml neither calls this workflow nor runs its test
+# (scripts/test/benchmark-php-acceptance.test.mjs pins both). The control builds a synthetic
+# candidate and a tiny PHPUnit-shaped vendor tree on the runner, so no pack object, model,
+# provider or credential is involved. The one input is the PHP CLI image, which must be pinned by
+# digest: the job preloads it, resolves it to its immutable image id and the test runs it with
+# `--pull never`.
+name: Benchmark PHP acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: 'PHP CLI image pinned by digest (name@sha256:<64 hex>)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  php-verifier:
+    name: Protected PHP verifier in Docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BENCHMARK_PROTECTED_VERIFY_DOCKER_TEST: '1'
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        timeout-minutes: 2
+        with:
+          version: 10.34.5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        timeout-minutes: 2
+        with:
+          node-version: 26
+          cache: pnpm
+
+      - name: Install dependencies
+        timeout-minutes: 5
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared + database
+        timeout-minutes: 3
+        run: |
+          pnpm --filter @haive/database build
+          pnpm --filter @haive/shared build
+
+      - name: Build web-kit + modules and generate registrations
+        timeout-minutes: 5
+        run: |
+          pnpm --filter @haive/web-kit build
+          pnpm --filter './modules/*' build
+          node scripts/gen-modules.mjs
+
+      - name: Preload the pinned image
+        timeout-minutes: 5
+        env:
+          IMAGE: ${{ inputs.image }}
+          IMAGE_PATTERN: '^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$'
+        run: |
+          set -euo pipefail
+          if [[ ! "$IMAGE" =~ $IMAGE_PATTERN ]]; then
+            echo '::error::the image must be pinned by digest'
+            exit 1
+          fi
+          docker pull "$IMAGE"
+          id="$(docker image inspect --format '{{.Id}}' "$IMAGE")"
+          echo "BENCHMARK_PROTECTED_VERIFY_IMAGE=$id" >> "$GITHUB_ENV"
+
+      # A skipped control passes vitest, so the report must show tests run and none skipped.
+      - name: Run the opt-in control
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/php-acceptance.json"
+          pnpm --filter @haive/worker exec vitest run test/benchmark-protected-verify-docker.test.ts --reporter=json --outputFile="$report"
+          node -e 'const r = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); if (!(r.numPassedTests > 0 && r.numFailedTests === 0 && r.numPendingTests === 0 && r.numTodoTests === 0)) { console.error("::error::the control did not run to completion"); process.exit(1); }' "$report"

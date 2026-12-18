@@ -96,6 +96,8 @@ const exemptions = {
     'manual opt-in: needs a locally present image ID; CI has no preloaded benchmark image, the same checks run with an injected inspector in benchmark-runtime-evidence.test.ts.',
   'packages/worker/test/benchmark-credential-broker-docker.test.ts':
     'manual opt-in: needs a locally present helper image ID and creates labelled throwaway volumes and containers; CI has no preloaded benchmark image, the same flows run against a fake docker port in benchmark-credential-broker.test.ts.',
+  'packages/worker/test/benchmark-protected-verify-docker.test.ts':
+    'manual opt-in (BENCHMARK_PROTECTED_VERIFY_DOCKER_TEST=1): CI runs it only through the workflow_dispatch-only benchmark-php-acceptance.yml with a digest-pinned PHP image; it creates labelled throwaway containers removed by exact id, and the same flows run against a fake docker port in benchmark-protected-verify.test.ts.',
 };
 
 const gated = readGated();

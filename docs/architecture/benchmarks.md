@@ -463,7 +463,8 @@ points. Missing nonblank trusted text leaves positive implementation facts unmea
 even with verdicts; a verifier's truncated prefix keeps all its judge items
 unmeasured. The recorded result accepts no semantic `facts` or stance-bearing claims.
 S5b owns protected verification with restored tests/config/bootstrap/dependencies,
-execution limits and write-path checks. Synthetic controls are not PHP execution.
+execution limits and write-path checks (S3 PR F builds it). Synthetic controls are not
+PHP execution; only PR F's opt-in container control is.
 
 Readiness uses synthetic oracle verdicts to grade every ideal, empty output and
 hardest-two omission control. It verifies nonempty judged facts and structural
@@ -1124,7 +1125,7 @@ the cohort must match that unit's manifest fixture and prompt hashes, else `coho
 only with `--phase extra|all`. An experiment is resumed with `--experiment <uuid>`; the first stdout line
 (`{"result":"experiment",...}`) names it, before any slot runs. Exit codes: 0 done, 1 failure, 2 usage, 3 refusal.
 `run` marks the experiment in the artifact root (`experiments/<uuid>`, private, apart from the journal entries) before any slot runs; `recover` refuses `root_mismatch` (exit 3, before it writes anything) under a root without that marker, because it would finalize the stamped runs `unknown` while their entries sit in the other root. Resuming with `--experiment` under a root without the marker refuses `root_mismatch` the same way (exit 3, before the marker or any row is written) while any of the experiment's runs is dispatched and not finalized, since its journal entry may sit only in the other root; with every run finalized or undispatched, the resume marks the new root. The marker only proves the root served the experiment, not that it is live. `bench-names.ts` holds the command list with no imports, so the capture entry (`cli.ts`) reads it without loading the controller; a boundary test walks its static imports. `recover` clears the controller staging first and is safe only with no live controller. `replay` makes no model, auth or
-network call. PR F wires the native parser; a unit without one still refuses `parser_unavailable`, and an
+network call. PR F wires the native parser (see S3 PR F); a unit without one still refuses `parser_unavailable`, and an
 implementation unit refuses `apply_unavailable` until the apply restore is composed.
 
 Decision, REPO_STORAGE_ROOT: the real observation (child run/result frames, Docker port, egress gateway, retrieval entry,
@@ -1138,3 +1139,103 @@ CLI-driven end-to-end run.
 
 Rollback: PR E landed as two squash commits, E1 (#1503, the run library) and E2 (the controller, settlement and the `bench`
 commands); revert E2, then E1. Nothing migrates, and the gated row and its Redis variable go with E2.
+
+## S3 PR F: protected verification and native plan application
+
+PR F is the verification half of S5b, as worker code in `packages/worker/src/benchmark/`. It is composed into no run: there
+is no observation port, no real pack and no model or provider call in it, and every control builds its own synthetic pack,
+plan and tree. Refusals are fixed codes (`VerifyRefusal`, `ReportInvalid`, `MaterializeRefusal`), never repository, plan or
+report text.
+
+`verify-plan.ts` validates the strict `VerificationPlan` before anything is written: `schemaVersion` 1, an image pinned as
+`sha256:<64 hex>`, `restore` and `hidden` files as path to inline text, `protectedDirs`, the pinned `vendor` tree hash, a
+`runner` under `vendor/`, `lint`, `suites` (a candidate or grading mount, a target and the exact expected test ids),
+`commands` and `forbidden`. Paths pass the grader's `pathSchema` with no `%`, no leading `-` and no `.haive`, `.haive-data` or
+`node_modules` root; two planned paths that collide after NFC and case folding, or one that is another's ancestor, are
+`path_collision`; a candidate-mount suite target is a restore key or a protected dir and a command entry point is `vendor/`
+bytes or a restore key, never a candidate-owned file. `VERIFY_LIMITS` bounds files (512, 1 MiB each, 8 MiB in all),
+suites, expected ids (256, the grader's array bound), lint paths (64), commands and argv. `verify-report.ts` reads a JUnit
+subset strictly (`parseJunit`): UTF-8 only, no DTD, processing instruction or custom entity, bounded size, depth and case
+count, a `testcase` only as a direct child of a `testsuite` and a `testsuite` only at the root or under another suite,
+its `file` inside the mount root. `outcomesFor` reports a
+missing, skipped or duplicated expected test as such, never as passed.
+
+`protected-materialize.ts` copies a stopped candidate into four fresh private roots (`candidate`, `grading`, `report`,
+`dropped`) under a scratch parent through `@haive/shared/fs-safe`. Every read and check precedes the first write: the
+candidate snapshot must have no violation and the pinned vendor tree must hash to the plan's `treeSha256`. The candidate's
+own files at a restore, hidden or protected path (or below one, case-folded) and its `vendor` are dropped; the restored and
+hidden bytes come from the plan, a restore the candidate deleted is recorded `deleted`, and vendor is a mount point only. A
+dropped candidate `.php` file (a test added under a protected dir, an edited restore file) is also copied into `dropped`,
+outside `treeHash`, so lint can read the candidate's own bytes. The written tree is
+re-snapshotted against the plan before it is returned (`treeHash`). A refusal removes the partial root (`leftover` names it
+when that also failed) and `release()` can be retried until it succeeds. No git ref is restored here: the ref a unit needs
+is still selected by `restore-unit.ts`.
+
+`verify-run.ts` builds one invocation per suite, lint path and command. A candidate-named lint file is lintable only when it
+passes the same path check; one that does not is recorded as a `failed` lint outcome, and more than 64 dynamic lint paths
+refuse `limit`. A dropped candidate file is linted at `/dropped/<path>`, a read-only mount only those lint invocations get,
+while a path the plan itself lists always lints the verifier's `/candidate` bytes. `verifyDockerArgs` assembles the final
+argv from the module's `phpControlArgs` (`--rm`, uid 65534, all capabilities dropped, `no-new-privileges`,
+`--network none`, `--read-only`, memory, cpu and pid limits, a `/tmp` tmpfs, the candidate and grading trees read-only) plus
+`--pull never`, `--memory-swap`, `--log-driver none`, a per-file `fsize` ulimit, `--entrypoint php`, the required owner and
+install labels and the pinned vendor tree read-only at `/candidate/vendor`. A suite alone gets one writable bind, its own
+fresh `/report/<n>`; a test pins every flag on the final argv. `assembleRecorded`
+maps results to the grader's record: a suite, lint or command that did not run to completion (timeout, abort, exit 125 to
+127, no readable report) is `unavailable`, never `failed`; `touchedTests` lists the expected candidate test files the
+candidate edited or deleted; a record the grader would call invalid or oversized is `unavailable` (`record_too_large`).
+
+`protected-verify.ts` (`runProtectedVerification`) runs the invocations strictly one after another and never throws or
+releases the scratch. Per invocation it reserves a journalled container name, creates a fresh report slot (a slot or cidfile
+that already exists is `path_collision`), runs docker through the injected `DockerPort` with a timeout, reads the cidfile and
+awaits `cleanupJournalled`, so the container is gone (or `cleanup_unverified` retains the scratch) before the next starts;
+an abort runs the same cleanup while the port promise is pending. Only the runner-owned `junit.xml` is read, with
+`readFileNoFollow` under a size cap. The candidate tree is re-snapshotted last and any difference from the materialized hash
+is `tree_changed`. Accepted residuals, as designed: candidate code shares the PHP process with the runner, so a forged
+well-formed report cannot be told from a real one; and a candidate that crashes, exits early or times out is `unavailable`,
+not `failed` (a health-canary invocation would tell them apart and needs an owner decision). The two record bounds end the
+same way: more than 64 dynamic lint paths, or a record over the grader's 256 entries per array, is `unavailable`, not scored.
+Other limits: an abort that lands before the daemon creates the container lets it run until the port's own timeout, and a
+port that ignores `timeoutMs` leaves the run without a deadline of its own. Lint covers `.php` files only, so a key with
+other lint extensions needs them plumbed through, and `actualFiles` must list files that exist in the candidate tree.
+
+`grade-inputs.ts` builds the trusted `changedFiles` under `GRADE_INPUT_LIMITS` (40 files, 64 KiB per file, 256 KiB of text,
+128 KiB of metadata, a 512 KiB record): code-point path order, a deleted file skipped, an unreadable one counted as
+omitted, a binary or invalid UTF-8 file an
+empty flagged entry, a duplicate path refused, and past a cap files are omitted (the last entry is then flagged truncated),
+never invented. `grade.ts` (`buildVerifierRecord`) joins a verification result with those files: any verifier fault is
+`unavailable`, which the caller hands the grader as no record (graded `unavailable`), never a partial record the grader would
+call `invalid_output`; a file outside `actualFiles` is such a fault. Absent positive text evidence stays unmeasured.
+
+`plan-verify.ts` (`verifyPlanPatch`) runs a candidate's raw plan reply through the production `parsePlanPatch`,
+`assertPlanPatchWithinBreadth` and the shared `applyAgentPatch` once, in a transaction on a seeded copy of the captured plan,
+and rolls back. The injected database must be disposable (captured node ids are seeded as primary keys); captured edges are
+seeded and captured code links are not, since the applier reads nodes and edges only. The outcome is `applied` (created,
+updated, deleted and dropped counts and a measure), `rejected` (`parse`, `invalid`, `conflict`, `not_found`, `dropped`,
+`nodes`, `depth`, `breadth`) or `unavailable` (`bad_state`, `busy`, `repository_gone`, `db`), decided by
+`PlanPatchError.kind` and SQLSTATE class (22 and 23 reject the patch), never by message. The agent-mode applier silently
+drops what it cannot apply, so `dropped > 0` rejects. `maxNodes` counts created plus updated nodes; depth is absolute below
+the plan root through the captured ancestry (the pure grader counts below the expansion root) and breadth counts children
+per parent, and each rejects only what the patch newly crosses or worsens against the captured state, per node and per
+parent. `test/benchmark-plan-verify-db.test.ts` runs the real applier against a scratch database (see [Testing](testing.md)).
+
+`native-replay.ts` supplies `parseNativeAnswer` and `NATIVE_PARSER_BUILD` to replay through `BenchDeps.loadReplay`, which
+`productionBenchDeps()` loads dynamically so `bench-runtime.ts` keeps no static value import (a boundary test walks them).
+The step parsers decide acceptance (`parseTriageOutput`, `parsePlanPatch`, `parsePeerReview`, `parseImplementOutput`); the
+value handed to the strict grader is the candidate object the model wrote, and text extraction stays with the step modules.
+Bump `NATIVE_PARSER_BUILD` with any change to what the function returns; the replay identity carries it.
+
+Opt-in acceptance: `test/benchmark-protected-verify-docker.test.ts` (`BENCHMARK_PROTECTED_VERIFY_DOCKER_TEST=1`) runs a
+synthetic candidate through the real supervisor and Docker with a stand-in runner and a tiny vendor tree, from an image
+already present locally (`BENCHMARK_PROTECTED_VERIFY_IMAGE`, `--pull never`).
+`.github/workflows/benchmark-php-acceptance.yml` runs it by `workflow_dispatch` only, with a digest-pinned image input;
+`scripts/test/benchmark-php-acceptance.test.mjs` pins that it has no other trigger, that `ci.yml` neither calls it nor runs
+the test, and that a skipped control fails the job.
+
+Not built in PR F: the implementation apply port (restore the answer's tree, run the verifier, write the verifier member), an
+authored-input flag for `bench replay`, a production disposable plan database, the real observation port, a vendor tree hash
+scheme for a real pack (the plan's `treeSha256` is the `snapshotTree` hash, which refuses a vendor tree with links and
+covers at most 8192 entries) and any real-pack capture or verification. The `/report` bind has no quota beyond one file's
+size and the run timeout, and a root worker must remove the uid 65534 files in it.
+
+Rollback: revert the PR F commits. Nothing migrates; the gated row for `benchmark-plan-verify-db.test.ts`, the workflow and
+its guard test go with them.
