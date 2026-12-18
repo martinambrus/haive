@@ -21,7 +21,6 @@ import {
 import { FAMILY_MAP, familyOf, type FamilyMap } from './policy.js';
 import {
   buildJudgePrompt,
-  renderJudgeRequest,
   type BuiltJudgePrompt,
   type FactOrder,
   type JudgePromptInput,
@@ -384,23 +383,58 @@ export type UnitDigest = {
   controlsSha256: string;
   excerptPolicySha256: string;
 };
-const PROBE_REQUEST = Object.freeze({
-  context: 'Probe context.',
-  items: [
-    {
-      criterionId: 'q0001',
-      fact: 'Probe fact.',
-      grounding: { paths: ['probe/path'], identifiers: ['probe_identifier'] },
-      excerpt: 'Probe excerpt.',
-    },
-  ],
+const PROBE_ITEMS: JudgeItem[] = [
+  ['q-fact-a', 'Probe fact alpha.', 'Probe excerpt alpha.'],
+  ['q-fact-b', 'Probe fact beta.', 'Probe excerpt beta.'],
+  ['q-fact-c', 'Probe fact gamma.', 'Probe excerpt with a fence-like line:\n```\nnot a fence\n```'],
+  ['q-fact-d', 'Probe fact delta.', 'Probe excerpt delta.'],
+].map(([criterionId, fact, excerpt]) => ({
+  criterionId: criterionId!,
+  fact: fact!,
+  penalty: false,
+  grounding: { paths: ['probe/path'], identifiers: ['probe_identifier'] },
+  excerpt: excerpt!,
+  truncated: false,
+  originalChars: excerpt!.length,
+  sourceSha256: sha256(excerpt!),
+  fields: [],
+}));
+/** A private family map, so the fingerprint never depends on which models the shipped map lists. */
+const PROBE_MODELS = Object.freeze({ 'probe-contestant-model': 'anthropic' } as const);
+const PROBE_MAP: FamilyMap = Object.freeze({
+  version: 'probe',
+  models: PROBE_MODELS,
+  sha256: sha256(canonicalJson({ version: 'probe', models: PROBE_MODELS })),
 });
-/** The prompt template hash renders a constant request, so any instruction edit changes it. */
+const PROBE_IDENTITY: JudgePromptInput['identityEvidence'] = {
+  contestant: { servedModel: 'probe-contestant-model', family: 'anthropic' },
+  packAuthorFamily: 'openai',
+  runLabels: [],
+};
+/** The template hash covers the real prompt builder: instructions, fences, mapping and both orders. */
 export function defaultQualificationVersions(): QualificationVersions {
+  const built = ORDERS.map((order) =>
+    buildJudgePrompt(
+      {
+        context: 'Probe context.',
+        items: PROBE_ITEMS,
+        seed: 'probe-seed',
+        order,
+        identityEvidence: PROBE_IDENTITY,
+      },
+      {},
+      PROBE_MAP,
+    ),
+  );
   return {
     rubricVersion: GRADER_VERSION,
     protocolVersion: JUDGE_PROTOCOL_VERSION,
-    promptTemplateSha256: sha256(renderJudgeRequest(PROBE_REQUEST)),
+    promptTemplateSha256: sha256(
+      canonicalJson({
+        prompts: built.map((b) => b.promptSha256),
+        mappings: built.map((b) => b.mappingSha256),
+      }),
+    ),
   };
 }
 export type DigestOptions = { graderOptions?: GraderOptions; judgeOptions?: JudgeOptions };
@@ -445,6 +479,13 @@ export function unitDigest(
     ),
   };
 }
+const unitDigestSchema = z.strictObject({
+  unitSha256: hashSchema,
+  factsSha256: hashSchema,
+  groundingSha256: hashSchema,
+  controlsSha256: hashSchema,
+  excerptPolicySha256: hashSchema,
+});
 export type QualificationParts = {
   config: JudgeConfigIdentity;
   digest: UnitDigest;
@@ -453,7 +494,7 @@ export type QualificationParts = {
 const resolved = (parts: QualificationParts) => ({
   config: judgeConfigIdentitySchema.parse(parts.config),
   versions: qualificationVersionsSchema.parse(parts.versions ?? defaultQualificationVersions()),
-  digest: parts.digest,
+  digest: unitDigestSchema.parse(parts.digest),
 });
 /** The originating full key hash is provenance and is never hashed in. */
 export function qualificationKey(parts: QualificationParts): string {
@@ -584,6 +625,7 @@ export type CalibrationGateInput = {
   rubricVersion?: string;
   map?: FamilyMap;
   calibrationIdentity?: string;
+  protocolVersion?: string;
 };
 /** Iterates the plan, never the observations, so a failing control cannot be dropped. */
 export function evaluateCalibrationGate(input: CalibrationGateInput): CalibrationGate {
@@ -603,10 +645,26 @@ export function evaluateCalibrationGate(input: CalibrationGateInput): Calibratio
       !sameSet(
         r.permutation.map((p) => p.criterionId),
         Object.keys(r.expected),
-      )
+      ) ||
+      r.permutation.some((p, i) => p.requestId !== `q${String(i + 1).padStart(4, '0')}`)
     )
       throw new CalibrationGateInputError('plan_invalid', slot);
     seen.add(slot);
+  }
+  for (const controlId of new Set(plan.requests.map((r) => r.controlId))) {
+    const seeded = plan.requests.find((r) => r.controlId === controlId && r.order === 'seeded');
+    const reversed = plan.requests.find((r) => r.controlId === controlId && r.order === 'reversed');
+    if (!seeded || !reversed)
+      throw new CalibrationGateInputError('plan_invalid', `${controlId}: one order only`);
+    const forward = seeded.permutation.map((p) => p.criterionId);
+    const backward = reversed.permutation.map((p) => p.criterionId);
+    if (
+      seeded.kind !== reversed.kind ||
+      seeded.seed !== reversed.seed ||
+      canonicalJson(seeded.expected) !== canonicalJson(reversed.expected) ||
+      canonicalJson(forward) !== canonicalJson([...backward].reverse())
+    )
+      throw new CalibrationGateInputError('plan_invalid', `${controlId}: orders differ`);
   }
   for (const kind of BASE_CONTROL_KINDS)
     for (const order of ORDERS)
@@ -614,6 +672,9 @@ export function evaluateCalibrationGate(input: CalibrationGateInput): Calibratio
         throw new CalibrationGateInputError('plan_incomplete', `${kind}/${order}`);
   const rubric = input.rubricVersion ?? GRADER_VERSION;
   const map = input.map ?? FAMILY_MAP;
+  const protocol = input.protocolVersion ?? JUDGE_PROTOCOL_VERSION;
+  if (config.data.familyMapVersion !== map.version || config.data.familyMapSha256 !== map.sha256)
+    throw new CalibrationGateInputError('config_invalid', 'family map differs from the config');
   let family: string | null = null;
   try {
     family = familyOf(config.data.servedModel, map);
@@ -655,6 +716,9 @@ export function evaluateCalibrationGate(input: CalibrationGateInput): Calibratio
         mismatch('request_mismatch', 'repeatIndex', '0', String(row.repeatIndex));
       if (row.request.finalPromptSha256 !== req.finalPromptSha256)
         mismatch('request_mismatch', 'finalPromptSha256');
+      if (row.request.seed !== req.seed) mismatch('request_mismatch', 'seed');
+      if (row.request.rubricVersion !== rubric) mismatch('request_mismatch', 'rubricVersion');
+      if (row.request.protocolVersion !== protocol) mismatch('request_mismatch', 'protocolVersion');
       if (canonicalJson(row.request.permutation) !== canonicalJson(req.permutation))
         mismatch('request_mismatch', 'permutation');
       for (const f of dispatchFields)
@@ -746,26 +810,48 @@ export function evaluateCalibrationGate(input: CalibrationGateInput): Calibratio
 }
 
 export type QualifyInput = {
-  plan: CalibrationPlanEvidence;
-  digest: UnitDigest;
+  key: GradingKey;
+  unitId: string;
+  unit: CalibrationUnit;
   config: JudgeConfigIdentity;
+  identityEvidence: JudgePromptInput['identityEvidence'];
+  hiddenLabels?: readonly string[];
   observations: readonly JudgeObservationRow[];
   expectedKey?: string;
-  provenance: { keyHash: string };
   versions?: QualificationVersions;
   map?: FamilyMap;
+  judgeOptions?: JudgeOptions;
+  graderOptions?: GraderOptions;
+  build?: JudgePromptBuilder;
 };
-/** Observed rows must carry the key as their calibration identity; the pass is recomputed every call. */
+/** The plan and digest are derived here from the key and unit, never taken from the caller. Observed
+ * rows must carry the key as their calibration identity; the pass is recomputed every call. */
 export function qualify(input: QualifyInput) {
   const versions = qualificationVersionsSchema.parse(
     input.versions ?? defaultQualificationVersions(),
   );
-  const key = qualificationKey({ config: input.config, digest: input.digest, versions });
+  const planned = planCalibrationUnit({
+    key: input.key,
+    unitId: input.unitId,
+    unit: input.unit,
+    identityEvidence: input.identityEvidence,
+    ...(input.hiddenLabels ? { hiddenLabels: input.hiddenLabels } : {}),
+    ...(input.judgeOptions ? { judgeOptions: input.judgeOptions } : {}),
+    ...(input.graderOptions ? { graderOptions: input.graderOptions } : {}),
+    ...(input.map ? { map: input.map } : {}),
+    ...(input.build ? { build: input.build } : {}),
+  });
+  const digest = unitDigest(input.key, input.unitId, input.unit, {
+    ...(input.graderOptions ? { graderOptions: input.graderOptions } : {}),
+    ...(input.judgeOptions ? { judgeOptions: input.judgeOptions } : {}),
+  });
+  const key = qualificationKey({ config: input.config, digest, versions });
   const gate = evaluateCalibrationGate({
-    plan: input.plan,
+    plan: planned.evidence,
     config: input.config,
     observations: input.observations,
     rubricVersion: versions.rubricVersion,
+    protocolVersion: versions.protocolVersion,
     calibrationIdentity: key,
     ...(input.map ? { map: input.map } : {}),
   });
@@ -775,6 +861,6 @@ export function qualify(input: QualifyInput) {
     key,
     keyMatches,
     gate,
-    provenance: input.provenance,
+    provenance: { keyHash: input.key.keyHash },
   };
 }

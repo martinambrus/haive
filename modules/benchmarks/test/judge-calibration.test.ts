@@ -902,64 +902,147 @@ describe('qualify', () => {
       row.calibrationIdentity = key;
       edit?.(row, req);
     });
+  const base = {
+    key: FIX.key,
+    unitId: UNIT,
+    unit: FIX.unit(),
+    config: CONFIG,
+    identityEvidence,
+    judgeOptions: SMALL,
+  };
   it('qualifies when the gate passes and no expected key is given', () => {
-    const out = qualify({
-      plan: BASE_PLAN.evidence,
-      digest,
-      config: CONFIG,
-      observations: keyed(),
-      provenance,
-    });
+    const out = qualify({ ...base, observations: keyed() });
     expect(out).toMatchObject({ qualified: true, key, keyMatches: true, provenance });
     expect(out.gate.pass).toBe(true);
   });
   it('requires the expected key to match', () => {
-    const ok = qualify({
-      plan: BASE_PLAN.evidence,
-      digest,
-      config: CONFIG,
-      observations: keyed(),
-      expectedKey: key,
-      provenance,
-    });
+    const ok = qualify({ ...base, observations: keyed(), expectedKey: key });
     expect(ok.qualified).toBe(true);
-    const stale = qualify({
-      plan: BASE_PLAN.evidence,
-      digest,
-      config: CONFIG,
-      observations: keyed(),
-      expectedKey: sha256('old'),
-      provenance,
-    });
+    const stale = qualify({ ...base, observations: keyed(), expectedKey: sha256('old') });
     expect(stale).toMatchObject({ qualified: false, keyMatches: false });
     expect(stale.gate.pass).toBe(true);
   });
   it('does not qualify a failing gate and binds rows to the key', () => {
     const failed = qualify({
-      plan: BASE_PLAN.evidence,
-      digest,
-      config: CONFIG,
+      ...base,
       observations: keyed((row, req) => {
         if (req.controlId === 'ctl-ideal') result(row).votes![0]!.verdict = 'unclear';
       }),
-      provenance,
     });
     expect(failed.qualified).toBe(false);
-    const bound = qualify({
-      plan: BASE_PLAN.evidence,
-      digest,
-      config: CONFIG,
-      observations: keyed(),
-      provenance,
-    });
+    const bound = qualify({ ...base, observations: keyed() });
     expect(bound.qualified).toBe(true);
     const foreign = qualify({
-      plan: BASE_PLAN.evidence,
-      digest,
-      config: CONFIG,
+      ...base,
       observations: rows((row) => void (row.calibrationIdentity = h('foreign'))),
-      provenance,
     });
     expect(codes(foreign.gate)).toContain('config_mismatch');
+  });
+  it('derives the plan itself: a variant control missing from the rows cannot qualify', () => {
+    const withVariants = { ...base, unit: FIX.unit(ALL_KINDS) };
+    const out = qualify({ ...withVariants, observations: rows() });
+    expect(out.qualified).toBe(false);
+    expect(out.gate.requests).toBe(20);
+    expect(out.gate.failures.some((f) => f.code === 'missing_observation')).toBe(true);
+  });
+  it('propagates a corpus error from materialization', () => {
+    const bad = makeFixture({
+      expectedPatch: (k, e) => void (k === 'ideal' && delete e['crit-a']),
+    });
+    expect(() => qualify({ ...base, unit: bad.unit(), observations: [] })).toThrow(
+      CalibrationCorpusError,
+    );
+  });
+});
+
+describe('gate plan structure', () => {
+  type Plan = typeof BASE_PLAN.evidence;
+  const refuses = (edit: (p: Plan) => void) => {
+    const p = structuredClone(BASE_PLAN.evidence);
+    edit(p);
+    try {
+      evaluateCalibrationGate({ plan: p, config: CONFIG, observations: [] });
+    } catch (e) {
+      expect(e).toBeInstanceOf(CalibrationGateInputError);
+      expect((e as CalibrationGateInputError).code).toBe('plan_invalid');
+      return;
+    }
+    throw new Error('plan accepted');
+  };
+  const find = (p: Plan, controlId: string, order: string) =>
+    p.requests.find((r) => r.controlId === controlId && r.order === order)!;
+  it('refuses a reversed permutation equal to the seeded one', () =>
+    refuses((p) => {
+      find(p, 'ctl-ideal', 'reversed').permutation = structuredClone(
+        find(p, 'ctl-ideal', 'seeded').permutation,
+      );
+    }));
+  it('refuses two controls of one kind that each carry one order', () =>
+    refuses((p) => {
+      const dropped = p.requests.findIndex(
+        (r) => r.controlId === 'ctl-ideal' && r.order === 'reversed',
+      );
+      const [gone] = p.requests.splice(dropped, 1);
+      p.requests.push({ ...structuredClone(gone!), controlId: 'ctl-ideal-2', order: 'reversed' });
+    }));
+  it('refuses different seeds between the two orders', () =>
+    refuses((p) => {
+      find(p, 'ctl-ideal', 'reversed').seed = 'other-seed';
+    }));
+  it('refuses different expected vectors between the two orders', () =>
+    refuses((p) => {
+      find(p, 'ctl-ideal', 'reversed').expected['crit-a'] = 'unclear';
+    }));
+  it('refuses rewritten requestIds', () =>
+    refuses((p) => {
+      const perm = find(p, 'ctl-ideal', 'seeded').permutation;
+      [perm[0]!.requestId, perm[1]!.requestId] = [perm[1]!.requestId, perm[0]!.requestId];
+    }));
+});
+
+describe('gate row fields and map', () => {
+  it('request_mismatch names a seed, rubric version or protocol version difference', () => {
+    const details = (edit: (row: JudgeObservationRow) => void) =>
+      failing(edit, T)
+        .failures.filter((f) => f.code === 'request_mismatch')
+        .map((f) => f.detail);
+    expect(details((row) => void (row.request.seed = 'other'))).toContain('seed');
+    expect(details((row) => void (row.request.rubricVersion = 'other'))).toContain('rubricVersion');
+    expect(
+      details(
+        (row) => void ((row.request as { protocolVersion: string }).protocolVersion = 'other'),
+      ),
+    ).toContain('protocolVersion');
+  });
+  it('refuses a map that differs from the one the config records', () => {
+    const run = (map: typeof FAMILY_MAP) => () => gate(rows(), { map });
+    for (const map of [
+      { ...FAMILY_MAP, version: 'other-map' },
+      { ...FAMILY_MAP, sha256: sha256('other-map') },
+    ]) {
+      try {
+        run(map)();
+      } catch (e) {
+        expect((e as CalibrationGateInputError).code).toBe('config_invalid');
+        continue;
+      }
+      throw new Error('map accepted');
+    }
+  });
+});
+
+describe('qualification parts validation', () => {
+  it('refuses a digest with a missing or extra constituent', () => {
+    const digest = unitDigest(FIX.key, UNIT, FIX.unit(), { judgeOptions: SMALL });
+    const { factsSha256: _dropped, ...missing } = digest;
+    expect(() => qualificationKey({ config: CONFIG, digest: missing as typeof digest })).toThrow();
+    expect(() =>
+      qualificationKey({ config: CONFIG, digest: { ...digest, extra: h('x') } as typeof digest }),
+    ).toThrow();
+  });
+  it('fingerprints the template with a stable multi-item request', () => {
+    const a = defaultQualificationVersions().promptTemplateSha256;
+    expect(a).toMatch(/^[a-f0-9]{64}$/);
+    expect(defaultQualificationVersions().promptTemplateSha256).toBe(a);
   });
 });
