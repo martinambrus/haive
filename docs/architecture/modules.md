@@ -454,6 +454,13 @@ configured.
   Dependabot runs; if it does not, those runs skip with the same notice.
 - The workflow names no module: the private ids and repositories live only in these settings, since
   `scripts/check-public-modules.mjs` rejects them in tracked workflows and scripts.
+- Trust boundary: a same-repository PR runs its own workflow file and scripts with the repository's
+  secrets, so anyone who can push a branch to haive can read this token and the module sources it
+  checks out. A check inside the workflow cannot stop that, because the PR can delete it. Fork PRs get
+  no secrets. Before granting write access to someone who must not see the private modules, move
+  `HAIVE_MODULES_READ_TOKEN` into a protected environment with required reviewers (an environment
+  secret is released only after approval, which a PR cannot remove), and add `environment:` to the
+  check job.
 
 Turbo reads on-disk manifests rather than pnpm hooks. Root build/test/typecheck commands therefore
 build the external workspace closure first, then exclude those external packages from the Turbo
