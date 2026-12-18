@@ -274,6 +274,13 @@ describe('C2b a staged removal after the form parked', () => {
     expect(out.committed).toBe(true);
   });
 
+  it('a removal the add undoes (a file no ignore rule covers) commits', async () => {
+    const { repo, detected } = await parked();
+    await git(repo, ['rm', '-q', '--cached', 'a.txt']);
+    const out = await submit(repo, detected);
+    expect(out.committed).toBe(true);
+  });
+
   it('a file already deleted on disk commits after the removal is staged', async () => {
     const { repo, detected } = await parked(async (r) => {
       await put(r, 'gone.txt');

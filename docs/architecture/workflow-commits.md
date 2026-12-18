@@ -271,7 +271,8 @@ changed since the fork point (`readChangedFiles`, the same union as the stamps).
 `.*.haive-alias-*` artifacts never count; gate 3's own `.haive/gate3-diff.json` is left out by name
 (untracked it is listed by status, staged it is listed by the fork-point diff). `.haive-data/**`
 is staged by `git add -A`, so it counts. Each path on disk also records whether the index removes it from
-HEAD (`git diff --cached --diff-filter=D`, same pathspec): `git rm --cached` of a tracked file that an
+HEAD while an ignore rule covers it (`git diff --cached --diff-filter=D` with the same pathspec, then
+`git check-ignore`): `git rm --cached` of a tracked file that an
 ignore rule covers leaves its bytes unchanged, yet `git add -A` keeps the removal and the commit deletes
 it. Every other index state is overwritten by the add, so staging or committing in the terminal between
 park and submit does not change the fingerprint. `changeFingerprint` (the stamp fingerprint) is untouched:

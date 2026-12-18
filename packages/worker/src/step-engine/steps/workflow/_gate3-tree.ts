@@ -45,8 +45,8 @@ export interface Gate3Tree {
 const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 
 /**
- * Paths the index removes from HEAD (`git rm --cached`). `git add -A` keeps such a removal for a path it
- * will not re-add (one an ignore rule covers), so the commit deletes a file the preview showed as
+ * Paths the index removes from HEAD (`git rm --cached`) that an ignore rule covers. `git add -A` keeps
+ * such a removal because it will not re-add the path, so the commit deletes a file the preview showed as
  * modified while its bytes are unchanged. Nothing else the index holds can differ from what the add
  * writes: it restages every tracked path from the working tree. A diff of the index against HEAD, limited
  * by the add's own pathspec, is one read for the whole change and stays stable when a person stages
@@ -71,7 +71,16 @@ async function readStagedRemovals(workspace: string): Promise<Set<string> | null
     { timeout: CHANGE_READ_GIT_TIMEOUT_MS },
   );
   if (res.code !== 0) return null;
-  return new Set(res.stdout.split('\0').filter(Boolean));
+  const removed = res.stdout.split('\0').filter(Boolean);
+  if (removed.length === 0) return new Set();
+  // The add re-adds a removed path no ignore rule covers, so only an ignored one keeps its removal.
+  const ignored = await gitRun(workspace, ['check-ignore', '-z', '--stdin'], undefined, {
+    input: Buffer.from(removed.join('\0')),
+    timeout: CHANGE_READ_GIT_TIMEOUT_MS,
+  });
+  if (ignored.code === 1) return new Set();
+  if (ignored.code !== 0) return null;
+  return new Set(ignored.stdout.split('\0').filter(Boolean));
 }
 
 async function readDigests(
