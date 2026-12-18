@@ -30,12 +30,13 @@ const reversed = buildJudgePrompt(
   {},
   familyMap,
 );
+// judgeSlot() types `order` as the literal 'seeded'; the policy schema accepts both.
 const policyWith = (order: 'seeded' | 'reversed') =>
   experimentPolicySchema.parse(
     storePolicy([
       { ...judgeSlot(SLOTS.c0, 'candidate'), order },
       judgeSlot(SLOTS.cal, 'calibration'),
-    ]),
+    ] as never),
   );
 
 describe('judge admission guards', () => {
@@ -53,7 +54,7 @@ describe('judge admission guards', () => {
       storePolicy([
         judgeSlot(SLOTS.c0, 'candidate'),
         { ...judgeSlot(SLOTS.cal, 'calibration'), order: 'reversed' as const },
-      ]),
+      ] as never),
     );
     const w = await judgeWorld(reversed, { policy });
     const r = await runJudgeObservation(w.deps, w.input({ slotId: SLOTS.cal }));
