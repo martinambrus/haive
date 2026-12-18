@@ -1413,13 +1413,13 @@ status: open · kind: fix bundle · repo: haive-module-translator · found: T767
 - (T767 approval fix 1, 2026-12-18) Module `src/protocol/term-activation.ts` ~:47, ~:53: the storage park form title stays "More storage needed for the term scan" for `candidates`, `decisions` and `catalog` parks; key it on `TermWait.kind` like the note. NEW (copy), flag-gated.
 - (T767 approval fix 1) `src/protocol/term-activation.ts` ~:59-62 `termResumeForm()` takes no wait: its title and note ("Resume continues the term scan from its checkpoint. Scanned pages are kept") are scan-only whatever the park was for; pass the kind from the caller in `src/steps/tr-setup.ts`. NEW (copy), flag-gated.
 
-### T865 · FNF[bench-s5c-c3-followups] · judge executor leftovers (T836 PR G1, S5c C3)
+### T865 · FNF[bench-s5c-c3-followups] · judge executor leftovers (T836 PR G1, S5c C3) (+8)
 
 status: open · kind: fix bundle · found: S5c C3 driver 2026-12-18 (ledger `.claude/tmp/codex-run/SB-PREQ/s5c/c3/ledger.md`) · priority: P3
 
 All in benchmark code no production run composes yet (the judge port is unwired until an egress gateway exists).
 
-- `judge-admission.ts` ~:299-300: `packAuthorFamily` is caller-supplied and the judged items are not bound to `targetRunId`. NEW (medium). Fix: the C5 plan builder derives both from the run and the pack, with a run-id check.
+- `judge-admission.ts` ~:299-300: `packAuthorFamily` is caller-supplied and the judged items are not bound to `targetRunId`. NEW (medium). FIXED in G2 (#1511, `createCandidateBindingPort`, `request_unbound`); drop on merge. Fix: the C5 plan builder derives both from the run and the pack, with a run-id check.
 - `judge-evidence.ts` ~:60 and `test/support/benchmark-judge-admission-fixture.ts` ~:209: prompt hash, image and config facts are runtime-attested, so the fake is circular. NEW (low). Fix: a divergent-spawn conformance case when the real port lands.
 - `modules/benchmarks/src/judge/prompt.ts` ~:106, ~:162-169, ~:202: C1 throws a plain `Error` for the unblinded refusal, so C3 cannot split it from other prompt refusals (carry 40). PRE-EXISTING. Fix: a typed C1 refusal with a code.
 - `modules/benchmarks/src/judge/prompt.ts` ~:49, ~:84: label-scanner trade-offs (carry 42). PRE-EXISTING.
@@ -1428,6 +1428,14 @@ All in benchmark code no production run composes yet (the judge port is unwired 
 - `cli-adapters/transport-policy.ts` ~:72: `CLAUDE_PINNED` is 2.1.347 while the pinned sandbox image ships 2.1.348. PRE-EXISTING. Fix: align the pin with the image and test the pair.
 - `cli-executor/tool-usage.ts` ~:394: `toolCount` is 0 for an absent tools array (absent should not read as "no tools"). PRE-EXISTING.
 - Carry 45/48/49 residues: `modules/benchmarks/src/store.ts` ~:257 `finalizeRun` has no dispatched-before-outcome CHECK and throws on redelivery; no BEFORE TRUNCATE guard in migrations 0001/0002; `0002_judge_observations.sql` ~:26-34 quadratic slot scans; the judge-store fixture is duplicated in module and worker test support; lock inversion by a raw-SQL finalizer (documented rule only). PRE-EXISTING.
+- (G2 driver, 2026-12-18) `judge-calibration.ts` ~:240 `isClean`: the default stop reacts only to an unclean call, not to a wrong verdict, so a judge failing its first control still pays 13-19 more calls. NEW, low. Fix: stop on the first `wrong_enum`/`order_flip` unless `continueAfterFailure`.
+- (same) `judge-admission.ts` ~:314-326: the contestant `cli` is not bound to the stored run (only the served model is compared) and the run contracts carry no `observedModels`. NEW, low.
+- (same) `judge-calibration.ts` ~:274: the run's `eligibility` is not compared with the identity evidence the plan was built with. NEW, low.
+- (same) A calibration slot finalized unsent (`cancelled`) or stamped without a result is never re-sent, so that unit cannot qualify in that experiment (a new experiment is the way out). NEW, by design today; revisit with C6.
+- (same) `judge-request.ts` ~:50, ~:128: `MAX_GRADE_PAGES = 10` is a fixed constant (testing.md: injectable limit with a pinned default); a human-authored pack has no author family (refused); an unknown run cli is labelled `unknown`. NEW, low.
+- (same) `modules/benchmarks/src/judge/calibration.ts` ~:532: `EXCLUSION_GATE_CODES` copies the worker's exclusion codes (drift risk; an unlisted code fails closed as `unavailable`). NEW, low. Fix: a parity test against the worker list.
+- (same) `test/support/benchmark-judge-fixture.ts` ~:34: `judgeSlot()` types `order` as the literal `'seeded'`. PRE-EXISTING.
+- (same) `benchmark-judge-calibration.test.ts` runs about 6.2 s, over the testing.md 5 s per-file budget. NEW, low.
 
 ### T867 · design · Step benchmark: compose the real observation (wire `bench run` and the judge port)
 
@@ -2589,7 +2597,7 @@ From #1183 (bounded plan writers 11f/01f), reviews in `.claude/tmp/codex-run/PB5
 20. (#1193) `step-runner-llm.test.ts` ~:160-176: the mock's `insert().values()` is not thenable, so a bare `await db.insert(t).values(row)` records nothing and the assertion cannot see it. Test strength. LOW, parked.
 21. (#1193) The legacy recovery opens a transaction on every advance of 01-plan-chat even when the hook returns null. NIT, parked.
 
-### T674 · FNF[release-bundle-publish] · release bundle publish, read, swap and install lows, after #1180, #1181, #1185 and #1189 (+39)
+### T674 · FNF[release-bundle-publish] · release bundle publish, read, swap and install lows, after #1180, #1181, #1185 and #1189 (+40)
 
 status: parked (items 16, 26, 27 and 34 resolved 2026-11-15 in #1197; the two-install check's forced verify rollback and crash recovery cases are still NOT RUN and owed after #1197; the rest parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change)) · kind: fix · found: #1180 review 2026-11-14 · priority: P4
 
@@ -2638,6 +2646,7 @@ From #1181 (updater reads the bundle), reviews in `.claude/tmp/codex-run/RBR-S/r
 38. (#1197 review) `shared/test/encryption-key-boot.test.ts` ~:203-206: the "inventory fails" case now rejects the catalog query first, so its name overclaims. Rename or add a case that fails the inventory query itself.
 
 - (T864 driver, 2026-12-18) `scripts/test/install-channel.test.mjs` ~:23-28: the gate exceeds `timeout 400` on this machine (each pwsh case starts a docker container; exit 124 twice, no failed assertion; with `HAIVE_INSTALLER_SKIP_PWSH=1` 175 pass in 45 s), and a killed run can leave `Created` containers. PRE-EXISTING. Fix direction: raise the limit or run the pwsh half in CI only.
+- (G2 driver, 2026-12-18) `scripts/test/install-channel.test.mjs` ~:306-330: when the test is killed by its timeout between `docker run --rm` creating and starting a container, the container stays in `Created` state (`--rm` never fires): two `t536-installer-*` containers from 2026-12-17 23:27/23:30 local remain. NEW, low. Fix: create with a label and remove owned leftovers by exact id in an after hook, or use `docker create` + `start` with cleanup.
 
 ### T673 · FNF[next-round-cli] · fix-loop next-round CLI choice lows, after #1175 (+9)
 
