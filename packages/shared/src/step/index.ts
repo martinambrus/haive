@@ -528,6 +528,9 @@ export interface MergeResolveSpec {
 export interface StepApplyArgs<TDetect = unknown> {
   detected: TDetect;
   formValues: FormValues;
+  /** Set by the runner only when it filled the form itself (task pre-answer, prior-task values,
+   *  zero fields, step defaults); a person's submit never carries it. */
+  autoSubmitted?: true;
   llmOutput?: unknown;
   /** The cli_invocation `llmOutput` came from, for steps that record review findings and
    *  need to attribute them durably. Undefined on the bypass-stub path and on steps whose

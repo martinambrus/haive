@@ -127,7 +127,8 @@ Haive already does these; no phase rebuilds them.
   `_gate-house-rules.ts` turns the row PARTIAL, which blocks gate-2 approval, but only when a house
   rule was in play). The outputs of 08, 08b, 08c, 08c2 and 08d carry no fingerprint and are never
   invalidated; only the 08e insight path re-runs 08 and review. A manual edit after gate 2 is not
-  detected: gate 3 re-reads `git status` and stages everything at submit.
+  detected: gate 3 re-reads `git status` and stages everything at submit (since T817 a submit that
+  finds the tree changed since its form was built reopens the form instead).
 - **F6. A commit does not record how it was verified.** `10-gate-3-commit.ts` builds the message
   from the diff only and tells the model "do not invent work, verification results". No trailer, no
   column; `tasks.commit_sha` is the only commit field. Verification results live only as JSON in
@@ -302,8 +303,10 @@ D1.
 completion, as hidden `verification.tree` events (`_verification-stamps.ts`); the gate compares the current tree
 with the completion stamp. A check that changes the tree itself shows "changed during the check" rather than stale,
 a null fingerprint shows "unknown", and a check that finished before the deploy has no stamp and shows nothing. 08c's House rules fingerprint stays completion-time and
-independent of the stamps. Gate 3's rows are frozen at detect, so an edit made while gate 3 is parked is recorded at
-submit as data only; showing it is T817. Fingerprint limits: T816. Topic: `docs/architecture/global-kb.md`.
+independent of the stamps. Gate 3's rows are frozen at detect, so gate 3 also stores the tree its form was built from and
+re-checks it at submit: an edit made while it is parked reopens the form once with a notice (T817,
+2026-12-18; `docs/architecture/workflow-commits.md`), while the submit stamp stays data only. Fingerprint
+limits: T816. Topic: `docs/architecture/global-kb.md`.
 
 ### P3. A verification stamp on every commit, and gate modes
 

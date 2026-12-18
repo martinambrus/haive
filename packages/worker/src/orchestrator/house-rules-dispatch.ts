@@ -35,7 +35,12 @@ export async function readChangedFiles(
   tree: string,
   baseBranch: string | null,
   gitTimeoutMs = CHANGE_READ_GIT_TIMEOUT_MS,
-  options: { ignoreSubmodules?: 'none'; resolvedBase?: string | null } = {},
+  options: {
+    ignoreSubmodules?: 'none';
+    resolvedBase?: string | null;
+    /** Limits the status read only (not the fork-point diff), as `git add -A -- <pathspec>` would. */
+    pathspec?: readonly string[];
+  } = {},
 ): Promise<string[] | null> {
   const status = await gitRun(
     tree,
@@ -46,6 +51,7 @@ export async function readChangedFiles(
       '-z',
       '--untracked-files=all',
       ...(options.ignoreSubmodules === 'none' ? ['--ignore-submodules=none'] : []),
+      ...(options.pathspec ? ['--', ...options.pathspec] : []),
     ],
     undefined,
     { timeout: gitTimeoutMs },

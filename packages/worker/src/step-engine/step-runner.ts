@@ -4432,6 +4432,7 @@ export async function advanceStep(params: AdvanceStepParams): Promise<AdvanceSte
       // The row holds the owner's accepted answers, including across a stalled-sweep redrive.
       // A redelivered job must never strip or replace those durable human-only decisions.
       let formValues = current.formValues as FormValues | null;
+      let autoSubmitted = false;
       if (formValues) {
         const normalized = normalizeStepFormValues(meta.id, formValues);
         if (!normalized.success) throw new Error(normalized.issues.join('; '));
@@ -4513,6 +4514,7 @@ export async function advanceStep(params: AdvanceStepParams): Promise<AdvanceSte
               : expanded;
             if (validation.success) {
               formValues = answersForPersistence(validation.data, candidate);
+              autoSubmitted = true;
               current = await updateRow(db, current.id, { formValues, status: 'running' });
               ctx.logger.info(
                 {
@@ -4707,6 +4709,7 @@ export async function advanceStep(params: AdvanceStepParams): Promise<AdvanceSte
       const applyArgs: StepApplyArgs = {
         detected,
         formValues: formValues ?? {},
+        ...(autoSubmitted ? { autoSubmitted: true as const } : {}),
         llmOutput,
         llmInvocationId,
         agentMiningResults,
