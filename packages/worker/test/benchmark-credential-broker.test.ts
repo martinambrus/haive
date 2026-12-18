@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
@@ -930,6 +930,28 @@ describe('T6 an unproven outcome keeps the token and blocks the ref', () => {
     const { ref } = await codexRef(w, hex(8));
     expect(await w.broker.recover(ref)).toEqual({ ok: true, carried: false, generation: 0 });
   });
+
+  // An unreadable state file is not an absent one: recover must fail closed and keep both files.
+  for (const file of ['lock', 'journal.json']) {
+    it.skipIf(process.getuid?.() === 0)(
+      `an unreadable ${file} fails recover closed and keeps the lease's files`,
+      async () => {
+        const w = await world();
+        const { ref, req } = await codexRef(w, hex(8));
+        const lease = await w.broker.acquire(req);
+        const target = join(w.dir, 'locks', `${ref}.${file}`);
+        await chmod(target, 0o000);
+        try {
+          await expect(w.broker.recover(ref)).rejects.toThrow();
+        } finally {
+          await chmod(target, 0o600);
+        }
+        expect((await readLock(w, ref)).leaseId).toBe(lease.leaseId);
+        await readFile(join(w.dir, 'locks', `${ref}.journal.json`), 'utf8');
+        expect((await w.broker.recover(ref)).ok).toBe(true);
+      },
+    );
+  }
 });
 
 describe('T6b settle after a transient error and under concurrency', () => {

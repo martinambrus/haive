@@ -120,8 +120,10 @@ type Registry = z.infer<typeof registrySchema>;
 type Entry = z.infer<typeof entrySchema>;
 type Lock = z.infer<typeof lockSchema>;
 
+/** Only absence reads as undefined: an I/O error or a link throws (strict), so a settle never mistakes
+ *  an unread lock or journal for none and clears a lease it could not verify. */
 async function readJson<T>(dir: string, rel: string, schema: z.ZodType<T>): Promise<T | undefined> {
-  const text = await readTextNoFollow(dir, rel);
+  const text = await readTextNoFollow(dir, rel, { strict: true });
   if (text === null || text === '') return undefined;
   try {
     return schema.parse(JSON.parse(text));
