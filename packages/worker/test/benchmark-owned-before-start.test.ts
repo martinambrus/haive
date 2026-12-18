@@ -124,22 +124,58 @@ describe('beforeStart on an owned container', () => {
     expect(out.cleanup).toMatchObject({ status: 'verified-absent', id: ID });
   });
 
+  // Real turns until the run has entered the hook, so each test exercises the pending-hook race.
+  const untilEntered = async (entered: () => boolean) => {
+    for (let i = 0; i < 500 && !entered(); i += 1)
+      await new Promise((resolve) => setImmediate(resolve));
+    expect(entered()).toBe(true);
+  };
+
   it('a hook that never settles is bounded by the deadline: nothing starts and the container goes', async () => {
-    const out = await run({ timeoutMs: 40, beforeStart: () => new Promise<void>(() => {}) });
-    expect(verbs()).not.toContain('start');
-    expect(out.exitCode).toBeNull();
-    expect(out.timedOut).toBe(true);
-    expect(verbs()).toContain('rm');
-    expect(out.cleanup).toMatchObject({ status: 'verified-absent', id: ID });
-  }, 3000);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      let entered = false;
+      const pending = run({
+        timeoutMs: 60_000,
+        beforeStart: () => {
+          entered = true;
+          return new Promise<void>(() => {});
+        },
+      });
+      let settled = false;
+      void pending.then(() => {
+        settled = true;
+      });
+      await untilEntered(() => entered);
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_001);
+      for (let i = 0; i < 500 && !settled; i += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+        if (!settled && vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+      }
+      const out = await pending;
+      expect(verbs()).not.toContain('start');
+      expect(out.exitCode).toBeNull();
+      expect(out.timedOut).toBe(true);
+      expect(verbs()).toContain('rm');
+      expect(out.cleanup).toMatchObject({ status: 'verified-absent', id: ID });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('an abort unblocks a hook that never settles: nothing starts and the container goes', async () => {
     const controller = new AbortController();
+    let entered = false;
     const pending = run({
       signal: controller.signal,
-      beforeStart: () => new Promise<void>(() => {}),
+      beforeStart: () => {
+        entered = true;
+        return new Promise<void>(() => {});
+      },
     });
-    await settle();
+    await untilEntered(() => entered);
     controller.abort();
     const out = await pending;
     expect(verbs()).not.toContain('start');
