@@ -16,7 +16,7 @@ import {
   validateMutationManifest,
   type BlobReader,
 } from './mutation.js';
-import { openRunBundle } from './run-bundle.js';
+import { openRunBundle, RUN_MEMBER } from './run-bundle.js';
 import { readdirNoFollow } from '@haive/shared/fs-safe';
 
 export type ReplayRefusalCode =
@@ -24,6 +24,7 @@ export type ReplayRefusalCode =
   | 'run_not_finalized'
   | 'artifact_missing'
   | 'artifact_corrupt'
+  | 'artifact_incomplete'
   | 'pack_mismatch'
   | 'tree_mismatch'
   | 'key_missing'
@@ -161,6 +162,9 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
     return refuseArtifact(err);
   }
   if (answer === null) throw new ReplayRefusal('artifact_missing');
+  // A truncated capture is not a grading input: grading it would grade the truncation.
+  for (const name of [RUN_MEMBER.answer, RUN_MEMBER.mutationManifest, RUN_MEMBER.verifier])
+    if (view.isComplete(name) === false) throw new ReplayRefusal('artifact_incomplete');
   let recorded: unknown = null;
   if (verifierBytes !== null) {
     try {

@@ -88,6 +88,8 @@ interface Opt {
   finalized?: boolean;
   noArtifact?: boolean;
   verifier?: string;
+  answerComplete?: boolean;
+  verifierComplete?: boolean;
 }
 
 const pendingGrade = (i: ReplayGradeInput): Grade => ({
@@ -134,7 +136,14 @@ async function world(o: Opt = {}) {
   const members = [
     ...(o.noAnswer
       ? []
-      : [{ name: RUN_MEMBER.answer, bytes: answer, mediaType: 'text/plain', complete: true }]),
+      : [
+          {
+            name: RUN_MEMBER.answer,
+            bytes: answer,
+            mediaType: 'text/plain',
+            complete: o.answerComplete ?? true,
+          },
+        ]),
     ...(o.withMutation === false
       ? []
       : [
@@ -157,7 +166,7 @@ async function world(o: Opt = {}) {
             name: RUN_MEMBER.verifier,
             bytes: Buffer.from(o.verifier),
             mediaType: 'application/json',
-            complete: true,
+            complete: o.verifierComplete ?? true,
           },
         ]
       : []),
@@ -481,6 +490,21 @@ describe('replay: refusals never recapture', () => {
     const w = await world({ noArtifact: true });
     expect(await codeOf(w.run())).toBe('artifact_missing');
     expect(w.appendSpy).not.toHaveBeenCalled();
+  });
+  it('a truncated answer or verifier is artifact_incomplete and grades nothing', async () => {
+    const answer = await world({ answerComplete: false });
+    expect(await codeOf(answer.run())).toBe('artifact_incomplete');
+    expect(answer.restored).toHaveLength(0);
+    expect(answer.gradePort).not.toHaveBeenCalled();
+    expect(answer.appendSpy).not.toHaveBeenCalled();
+    const verifier = await world({ verifier: '{"passed":true}', verifierComplete: false });
+    expect(await codeOf(verifier.run())).toBe('artifact_incomplete');
+    expect(verifier.gradePort).not.toHaveBeenCalled();
+    expect(verifier.appendSpy).not.toHaveBeenCalled();
+  });
+  it('negative: complete members of the same shape replay', async () => {
+    const w = await world({ verifier: '{"passed":true}' });
+    expect((await w.run()).status).toBe('appended');
   });
   it('a missing answer is artifact_missing', async () => {
     const w = await world({ noAnswer: true });

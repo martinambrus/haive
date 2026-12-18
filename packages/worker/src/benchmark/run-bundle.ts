@@ -48,6 +48,8 @@ export interface RunBundleView {
   blob(sha: string): Promise<Buffer | null>;
   verifier(): Promise<Buffer | null>;
   apply(): Promise<Buffer | null>;
+  /** The member's recorded `complete` flag; null when the manifest has no such member. */
+  isComplete(name: string): boolean | null;
 }
 
 /** Typed getters over a run bundle: null when a member is absent, `corrupt` when its bytes do not
@@ -58,6 +60,7 @@ export function openRunBundle(bundle: Bundle): RunBundleView {
     mutationManifest: () => bundle.member(RUN_MEMBER.mutationManifest),
     verifier: () => bundle.member(RUN_MEMBER.verifier),
     apply: () => bundle.member(RUN_MEMBER.apply),
+    isComplete: (name) => bundle.manifest.members.find((m) => m.name === name)?.complete ?? null,
     blob: async (sha) => {
       const data = await bundle.member(blobMember(sha));
       if (data !== null && sha256(data) !== sha) throw new ArtifactRefusal('corrupt');
