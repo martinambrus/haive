@@ -173,7 +173,8 @@ describe('dev.sh runs the pin check before it builds or recreates anything', () 
     const log = join(base, 'docker.log');
     writeFileSync(
       join(bin, 'docker'),
-      '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$STUB_DOCKER_LOG"\nexit 0\n',
+      // Drain the piped SQL as psql does: an early exit races dev.sh's printf under pipefail.
+      '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$STUB_DOCKER_LOG"\ncase " $* " in *\' exec -T postgres \'*) cat >/dev/null ;; esac\nexit 0\n',
       {
         mode: 0o755,
       },
