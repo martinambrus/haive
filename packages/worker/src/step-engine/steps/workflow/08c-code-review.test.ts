@@ -1,5 +1,6 @@
 import { adaptPromptForCliCapabilities } from '../_retrieval-guidance.js';
 import { preReportGate } from '../_pre-report-gate.js';
+import { activePersonaNonce } from '../../persona-seal.js';
 vi.mock('./_check-tamper-store.js', () => ({ loadTamperHistory: vi.fn(async () => undefined) }));
 import { loadTamperHistory } from './_check-tamper-store.js';
 import { TAMPER_CLASSES } from './_check-tamper.js';
@@ -514,7 +515,7 @@ describe('test-quality-reviewer', () => {
     } as never);
     const agent = agents.find((a) => a.agentId === id);
     expect(agent).toMatchObject({ agentId: id, agentTitle: title, roleKey: id, personaIds: [id] });
-    expect(agent!.prompt).toContain(`[[HAIVE_AGENT_DEFINITION:${id}]]`);
+    expect(agent!.prompt).toContain(`[[HAIVE_AGENT_DEFINITION:${id}#${activePersonaNonce()}]]`);
     expect(agent!.prompt).toContain('No-throw-only assertions');
     expect(agent!.prompt).not.toContain('DIMENSION SCOPE FOR THIS RUN');
   });
@@ -3383,8 +3384,12 @@ describe('pre-report gate: 08c', () => {
     expect(prompt).not.toContain('the URL you tested');
     const at = prompt.indexOf(PRE_REPORT_GATE);
     expect(prompt.split(PRE_REPORT_GATE)).toHaveLength(2);
-    expect(prompt.indexOf('[[HAIVE_AGENT_DEFINITION_END]]')).toBeGreaterThan(0);
-    expect(at).toBeGreaterThan(prompt.indexOf('[[HAIVE_AGENT_DEFINITION_END]]'));
+    expect(
+      prompt.indexOf(`[[HAIVE_AGENT_DEFINITION_END#${activePersonaNonce()}]]`),
+    ).toBeGreaterThan(0);
+    expect(at).toBeGreaterThan(
+      prompt.indexOf(`[[HAIVE_AGENT_DEFINITION_END#${activePersonaNonce()}]]`),
+    );
     expect(at).toBeGreaterThan(prompt.indexOf('When finished emit ONE JSON object'));
     expect(at).toBeGreaterThan(prompt.indexOf('Severity decides what happens next:'));
     expect(prompt).toContain(

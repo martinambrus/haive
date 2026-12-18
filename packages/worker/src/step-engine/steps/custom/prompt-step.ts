@@ -17,6 +17,7 @@ import {
   safeParseStepOutput,
   stepOutputJsonSchema,
 } from '@haive/shared/step-outputs';
+import { activePersonaNonce } from '../../persona-seal.js';
 import { loadPromptRoleInputs, type PromptRoleRead } from '../../prompt-role-input.js';
 import { parsePromptRoleOutput } from '../../prompt-role-output.js';
 import type { StepDefinition } from '../../step-definition.js';
@@ -176,14 +177,18 @@ function renderTemplate(
           );
     }
   }
-  const rendered = renderPromptTemplate(entry.template, {
-    fields,
-    taskTitle: capStepOutput(text(detected.taskTitle), perValue),
-    taskDescription: capStepOutput(text(detected.taskDescription), perValue),
-    steps,
-    roles,
-    integrations: accounts,
-  });
+  const rendered = renderPromptTemplate(
+    entry.template,
+    {
+      fields,
+      taskTitle: capStepOutput(text(detected.taskTitle), perValue),
+      taskDescription: capStepOutput(text(detected.taskDescription), perValue),
+      steps,
+      roles,
+      integrations: accounts,
+    },
+    activePersonaNonce(),
+  );
   return { rendered, quoted: Object.keys(steps).length > 0 || Object.keys(roles).length > 0 };
 }
 

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   composableStepEntrySchema,
@@ -15,7 +16,7 @@ import {
   parsePromptTemplate,
   promptStepEntrySchema,
   promptStepId,
-  renderPromptTemplate,
+  renderPromptTemplate as renderWithNonce,
   TEMPLATE_PERSONA_MARKER_PATTERN,
   validatePromptStep,
   type PromptStepValidationContext,
@@ -23,6 +24,10 @@ import {
   type PromptTemplateValues,
 } from '../src/modularity/prompt-steps.js';
 import { parsePromptSteps } from '../src/modularity/task-type-draft.js';
+
+const NONCE = randomBytes(16).toString('hex');
+const renderPromptTemplate = (template: string, values: PromptTemplateValues): string =>
+  renderWithNonce(template, values, NONCE);
 
 const values = (over: Partial<PromptTemplateValues> = {}): PromptTemplateValues => ({
   fields: {},
@@ -81,7 +86,7 @@ describe('renderPromptTemplate: one pass, values stay inert', () => {
 
   it('renders the template persona token as exactly one marker', () => {
     const out = renderPromptTemplate('Use {{agent:code-reviewer}} here.', values());
-    expect(out).toBe('Use [[HAIVE_TEMPLATE_PERSONA:code-reviewer]] here.');
+    expect(out).toBe(`Use [[HAIVE_TEMPLATE_PERSONA:code-reviewer#${NONCE}]] here.`);
     expect(markerIds(out)).toEqual(['code-reviewer']);
   });
 

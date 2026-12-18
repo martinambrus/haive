@@ -1,4 +1,5 @@
 import { StepSupersededError } from '../src/step-engine/step-ownership.js';
+import { sealPersonaMarkers } from '../src/step-engine/persona-seal.js';
 const observeSwitch = vi.hoisted(() => ({ enabled: true }));
 vi.mock('../src/step-engine/steps/workflow/_check-tamper.js', async (original) => ({
   ...(await original<object>()),
@@ -2074,7 +2075,7 @@ describe('advanceStep LLM phase', () => {
       step.llm = {
         ...step.llm!,
         ...(optional ? { optional: true } : {}),
-        buildPrompt: () => 'Act as [[HAIVE_TEMPLATE_PERSONA:reviewer]].',
+        buildPrompt: () => sealPersonaMarkers('Act as [[HAIVE_TEMPLATE_PERSONA:reviewer]].'),
       };
       const result = await advanceStep({
         db: makeMockDb(state),

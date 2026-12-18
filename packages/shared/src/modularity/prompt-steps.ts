@@ -11,6 +11,7 @@ import {
   isPersonaId,
   parseStepId,
   PERSONA_ID_PATTERN_SOURCE,
+  PERSONA_NONCE_PATTERN_SOURCE,
   REPOSITORY_BOUND_CATEGORIES,
   REPOSITORY_TOKEN,
   type ComposableStepEntry,
@@ -39,7 +40,7 @@ const RESERVED_MARKER_OPEN = '[[HAIVE_';
 const PREAMBLE_OPEN = '<haive_';
 
 export const TEMPLATE_PERSONA_MARKER_PATTERN = new RegExp(
-  `\\[\\[HAIVE_TEMPLATE_PERSONA:(${PERSONA_ID_PATTERN_SOURCE})\\]\\]`,
+  `\\[\\[HAIVE_TEMPLATE_PERSONA:(${PERSONA_ID_PATTERN_SOURCE})(?:#${PERSONA_NONCE_PATTERN_SOURCE})?\\]\\]`,
   'g',
 );
 
@@ -303,7 +304,18 @@ function neutralise(text: string, dynamic: ReadonlyArray<readonly [number, numbe
   return out;
 }
 
-export function renderPromptTemplate(template: string, values: PromptTemplateValues): string {
+const PERSONA_NONCE = new RegExp(`^${PERSONA_NONCE_PATTERN_SOURCE}$`);
+
+/** `personaNonce` seals each persona marker it emits; only the dispatch reader holding the same
+ *  nonce resolves it (docs/architecture/prompt-containment.md). */
+export function renderPromptTemplate(
+  template: string,
+  values: PromptTemplateValues,
+  personaNonce: string,
+): string {
+  if (!PERSONA_NONCE.test(personaNonce)) {
+    throw new Error('a persona nonce is 32 lowercase hex characters');
+  }
   const { tokens } = scanTemplate(template);
   const dynamic: Array<[number, number]> = [];
   let out = '';
@@ -314,7 +326,7 @@ export function renderPromptTemplate(template: string, values: PromptTemplateVal
     if (token.kind === 'agent') {
       if (!isPersonaId(token.id))
         throw new PromptTemplateRenderError('persona-id-invalid', token.raw);
-      out += `[[HAIVE_TEMPLATE_PERSONA:${token.id}]]`;
+      out += `[[HAIVE_TEMPLATE_PERSONA:${token.id}#${personaNonce}]]`;
       continue;
     }
     const value = tokenValue(token, values);

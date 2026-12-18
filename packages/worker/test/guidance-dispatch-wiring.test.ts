@@ -152,6 +152,6 @@ describe('learned guidance reaches the singleton dispatch it records', () => {
     expect(insert.arguments[2]!.getText(source)).toBe(IDENTITY.taskStepId);
     const row = props(insert.arguments[4], source);
     expect(row.taskStepId).toBe(IDENTITY.taskStepId);
-    expect(row.prompt).toBe('plan.effectivePrompt ?? prompt');
+    expect(row.prompt).toBe('plan.effectivePrompt ?? unsealPersonaMarkers(prompt)');
   });
 });

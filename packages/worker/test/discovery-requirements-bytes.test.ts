@@ -12,6 +12,11 @@ import { humanizeRequirementsStep } from '../src/step-engine/steps/workflow/03b2
 import { businessRequirementsReviewStep } from '../src/step-engine/steps/workflow/03c-business-requirements-review.js';
 import { phase0bPrePlanningStep } from '../src/step-engine/steps/workflow/04-phase-0b-pre-planning.js';
 import { rolePin } from './step-role-fixtures.js';
+import { unsealPersonaMarkers } from '../src/step-engine/persona-seal.js';
+
+// Sealed markers carry a per-process nonce; the bytes are compared in the at-rest form.
+const unsealed = (prompt: string | undefined) =>
+  prompt === undefined ? undefined : unsealPersonaMarkers(prompt);
 vi.mock('../src/step-engine/review-dimension-context.js', () => ({
   resolveTaskReviewDimensions: async () => ({ enabled: [] }),
   dimensionScopeLines: () => [],
@@ -127,7 +132,7 @@ it.each(['builtin', 'derived-v1', 'derived-v2'])(
           iteration: 0,
           previousIterations: [],
         };
-        const prompt = step.llm?.buildPrompt(args as never);
+        const prompt = unsealed(step.llm?.buildPrompt(args as never));
         captures.push({
           case: c.name,
           step: step.metadata.id,
@@ -165,11 +170,13 @@ it.each(['builtin', 'derived-v1', 'derived-v2'])(
           ]),
         });
         const pinnedDetected = await step.detect!(pinnedCtx);
-        const pinnedPrompt = step.llm?.buildPrompt({
-          ...args,
-          detected: pinnedDetected,
-          ctx: pinnedCtx,
-        } as never);
+        const pinnedPrompt = unsealed(
+          step.llm?.buildPrompt({
+            ...args,
+            detected: pinnedDetected,
+            ctx: pinnedCtx,
+          } as never),
+        );
         expect({
           detected: hash(pinnedDetected),
           form: hash(await step.form!(pinnedCtx, pinnedDetected)),

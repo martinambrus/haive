@@ -343,8 +343,9 @@ export function agentIsolationApplies(req: DispatchRequest, injectedRules?: stri
   // A scan that matched OR could not be completed. Both end isolation.
   if (req.instructionsNameAgentPath === true) return false;
   // Haive's own marker pointers name `.claude/agents/<id>.md` by construction, so they are removed
-  // before the scan; a user-forged marker-shaped block is removed with them and never reaches the
-  // model. Bodies are scanned as they are, because they DO reach it unrewritten. A re-fed prompt's
+  // before the scan; only blocks carrying the active nonce are read, so marker-shaped text without it
+  // is plain text that DOES reach the model and stays scanned. Bodies are scanned as they are,
+  // because they DO reach it unrewritten. A re-fed prompt's
   // stored rules blocks go too: `adaptPrompt` drops them, and the current ones are scanned below.
   if (
     promptNamesAgentPath(

@@ -42,6 +42,7 @@ import {
   type PreparedDispatchObserver,
 } from '../step-engine/dispatch-preparation.js';
 import { appendTerseness } from '../step-engine/terseness-context.js';
+import { unsealPersonaMarkers } from '../step-engine/persona-seal.js';
 import { assertBenchmarkUnit, IMPLEMENTATION_UNIT_STEP_ID } from './capabilities.js';
 import {
   frozenDatabase,
@@ -431,7 +432,9 @@ export async function prepareBenchmarkCore(seed: PreparationSeed, ctx: PrepareCo
     }),
   );
   return {
-    sourcePrompt,
+    // The canonical form, which is what a fixture stores and hashes: a sealed marker carries a
+    // nonce that exists only in this process.
+    sourcePrompt: unsealPersonaMarkers(sourcePrompt),
     dispatchPlan,
     phaseArgs: { detected, formValues, offer, request },
     fingerprint,

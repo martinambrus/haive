@@ -25,6 +25,7 @@ import { triageStep } from '../../src/step-engine/steps/workflow/00-triage.js';
 import { phase2ImplementStep } from '../../src/step-engine/steps/workflow/07-phase-2-implement.js';
 import { codeReviewStep } from '../../src/step-engine/steps/workflow/08c-code-review.js';
 import { buildPlanExpansionOffer } from '../../src/step-engine/steps/plan/01-plan-build.js';
+import { unsealPersonaMarkers } from '../../src/step-engine/persona-seal.js';
 import type { StepContext } from '../../src/step-engine/step-definition.js';
 
 export const tree: TreeSnapshot = {
@@ -334,6 +335,8 @@ export async function example(
       1,
     ).prompt;
   }
+  // A captured prompt is at rest, in the canonical form the production capture sites store.
+  prompt = unsealPersonaMarkers(prompt);
   const ref = await capturePreparedDispatch(
     {
       packId: 'authored-test',

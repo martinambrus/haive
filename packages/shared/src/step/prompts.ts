@@ -10,7 +10,7 @@ export const UNTRUSTED_CLOSE = '===== END UNTRUSTED AGENT TEXT =====';
  * One space breaks recognition without concealing what was quoted. */
 export const neutralisePersonaMarkers = (s: string): string =>
   s.replace(
-    /\[\[(HAIVE_AGENT_DEFINITION:|HAIVE_AGENT_DEFINITION_END\]\]|HAIVE_PASTED_PERSONA:|HAIVE_TEMPLATE_PERSONA:)/g,
+    /\[\[(HAIVE_AGENT_DEFINITION:|HAIVE_AGENT_DEFINITION_END|HAIVE_PASTED_PERSONA:|HAIVE_TEMPLATE_PERSONA:)/g,
     '[[ $1',
   );
 

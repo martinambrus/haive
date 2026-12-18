@@ -181,7 +181,7 @@ export interface CliCommandSpec {
     execTransportPolicy?: TransportPolicyStamp;
   };
   /** The persona ids Haive assigned to this run: every `[[HAIVE_AGENT_DEFINITION:<id>]]`
-   *  marker the dispatch prompt carried BEFORE the rewrite, unioned with the ids a mining
+   *  marker the dispatch prompt carried with the active nonce BEFORE the rewrite, unioned with the ids a mining
    *  dispatch names explicitly (`AgentMiningDispatch.personaIds`). Read at the completion write
    *  into `tool_usage.agents.assigned`; never sent to the CLI. Absent when none. */
   assignedAgentIds?: string[];

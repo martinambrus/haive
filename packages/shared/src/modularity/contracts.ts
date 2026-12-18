@@ -31,6 +31,8 @@ export const INTEGRATION_ID_PATTERN = new RegExp(
   `^[a-z][a-z0-9-]{0,${INTEGRATION_ID_MAX_LENGTH - 1}}$`,
 );
 export const PERSONA_ID_PATTERN_SOURCE = '[a-z0-9-]+';
+/** The per-dispatch nonce of a sealed persona marker: 128 random bits as lowercase hex. */
+export const PERSONA_NONCE_PATTERN_SOURCE = '[0-9a-f]{32}';
 const PERSONA_ID_PATTERN = new RegExp(`^${PERSONA_ID_PATTERN_SOURCE}$`);
 const TASK_TYPE_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
 const MODULE_TASK_TYPE_SLUG_PATTERN = /^([a-z0-9][a-z0-9-]*)__[a-z0-9][a-z0-9_-]*$/;

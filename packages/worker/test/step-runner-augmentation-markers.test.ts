@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { sealPersonaMarkers } from '../src/step-engine/persona-seal.js';
 import { breakAugmentationMarkers } from '../src/step-engine/step-runner.js';
 
 const M = '[[HAIVE_TEMPLATE_PERSONA:reviewer]]';
@@ -26,6 +27,14 @@ describe('breakAugmentationMarkers', () => {
   it('breaks the whole result when the template is not where its side says', () => {
     expect(breakAugmentationMarkers(template, `x ${template} ${M}`, 'after')).toBe(
       `x Act as ${BROKEN}. ${BROKEN}`,
+    );
+  });
+
+  it('drops the nonce of a sealed template marker in an augmentation block', () => {
+    const sealed = sealPersonaMarkers(M);
+    expect(sealed).toMatch(/#[0-9a-f]{32}\]\]$/);
+    expect(breakAugmentationMarkers(template, `files: ${sealed}\n\n${template}`, 'before')).toBe(
+      `files: ${BROKEN}\n\n${template}`,
     );
   });
 });

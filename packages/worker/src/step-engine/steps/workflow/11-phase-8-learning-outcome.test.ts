@@ -4,6 +4,7 @@ import {
   parseLearningRecord,
   renderLearningRecord,
 } from '@haive/shared/learning-provenance';
+import { unsealPersonaMarkers } from '../../persona-seal.js';
 import type { StepApplyArgs, StepContext } from '../../step-definition.js';
 
 const io = vi.hoisted(() => ({
@@ -720,7 +721,7 @@ describe('behavior fixture', () => {
       expect(call[3]).toEqual({ signal: s.ctx.signal });
     }
     const fixture = {
-      prompt,
+      prompt: unsealPersonaMarkers(prompt),
       form,
       output,
       // P1.2 adds a separately tested footer. Keep the original P1.1 content snapshot intact.

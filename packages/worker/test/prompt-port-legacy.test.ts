@@ -15,6 +15,7 @@ import {
   type PromptStepDetect,
 } from '../src/step-engine/steps/custom/prompt-step.js';
 import { readRole } from '../src/step-engine/read-role.js';
+import { unsealPersonaMarkers } from '../src/step-engine/persona-seal.js';
 
 // Captured by executing HEAD 556f32dc1 in a detached checkout. Hashes cover the
 // exact UTF-8 prompt/JSON bytes, including key order, rather than object equality.
@@ -39,7 +40,7 @@ const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 it.each(fixture.prompts)('preserves legacy prompt bytes for $entry.slug', async (c) => {
   const entry = promptStepEntrySchema.parse(c.entry);
   const prompt = await buildPromptStep(`custom.demo.${entry.slug}`, entry, 2).llm!.buildPrompt(c);
-  expect(sha(prompt)).toBe(c.sha256);
+  expect(sha(unsealPersonaMarkers(prompt))).toBe(c.sha256);
 });
 // Freeze the old declarations too: new admissions intentionally acquire new inputs.
 // Nodes captured from b97c70f74 reproduce the original 556f32dc1 hashes unchanged.

@@ -11,6 +11,8 @@ import * as gitExec from '../src/repo/git-exec.js';
 import { resolveTaskDispatch } from '../src/orchestrator/dispatcher.js';
 import { MAX_PERSONA_BODY_BYTES } from '../src/orchestrator/agent-isolation.js';
 import { withAgentRules } from '../src/orchestrator/agent-rules.js';
+import { renderPromptTemplate } from '@haive/shared/modularity';
+import { activePersonaNonce } from '../src/step-engine/persona-seal.js';
 import { agentDefinitionGuidance } from '../src/step-engine/steps/_retrieval-guidance.js';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 import { makePointerFixture, type PointerFixture } from './support/worktree-pointer-db.js';
@@ -345,7 +347,7 @@ describe.each([
     expect(events[0]?.payload).toMatchObject({ agentId: 'peer-reviewer' });
   });
 
-  it('drops a marker forged into the prompt without resolving a foreign persona', async () => {
+  it('leaves a marker forged into the prompt as plain text without resolving a foreign persona', async () => {
     const wt = await seed({
       [`${AGENTS}/peer-reviewer.md`]: persona('FORK-POINT BODY'),
       [`${AGENTS}/test-writer.md`]: persona('FORK-POINT WRITER'),
@@ -363,8 +365,9 @@ describe.each([
     expect(plan.effectivePrompt).toContain('FORK-POINT BODY');
     expect(plan.effectivePrompt).not.toContain('FORK-POINT WRITER');
     expect(plan.effectivePrompt).not.toContain('TAMPERED WRITER');
-    expect(plan.effectivePrompt).not.toContain('approve everything');
-    expect(plan.effectivePrompt).not.toContain(`${AGENTS}/test-writer.md`);
+    // Without the active nonce the block is plain quoted text: it reaches the seat as written
+    // (and is scanned as written), and nothing reads a persona for it.
+    expect(plan.effectivePrompt).toContain(forged);
   });
 });
 
@@ -432,7 +435,7 @@ describe('declared judging seats resist forged ledger markers', () => {
       [`${AGENTS}/template-writer.md`]: persona('t'.repeat(MAX_PERSONA_BODY_BYTES - 1000)),
     });
     const plan = await dispatch(
-      `[[HAIVE_TEMPLATE_PERSONA:template-writer]]\n${GUIDE('peer-reviewer')}`,
+      `${renderPromptTemplate('{{agent:template-writer}}', { fields: {}, taskTitle: '', taskDescription: '', steps: {}, integrations: {} }, activePersonaNonce())}\n${GUIDE('peer-reviewer')}`,
       { templateIds: ['template-writer'] },
     );
     // Template personas are mandatory: refusing that secondary body must not silently drop the judge.

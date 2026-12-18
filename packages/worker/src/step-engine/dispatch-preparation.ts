@@ -1,7 +1,8 @@
 import { TEMPLATE_PERSONA_MARKER_PATTERN } from '@haive/shared/modularity';
+import { defangPersonaMarker } from './persona-seal.js';
 
 const breakTemplatePersonaMarkers = (text: string): string =>
-  text.replaceAll(TEMPLATE_PERSONA_MARKER_PATTERN, (marker) => marker.replace('[[', '[[ '));
+  text.replaceAll(TEMPLATE_PERSONA_MARKER_PATTERN, defangPersonaMarker);
 
 /** What an augmentation put around the rendered template, with its template persona markers broken
  *  so only the template's own resolve. Attachments and the ledger go in front of the template, the

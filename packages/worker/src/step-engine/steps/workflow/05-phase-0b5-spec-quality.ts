@@ -470,13 +470,6 @@ function formatPriorFindings(previous: StepLoopPassRecord[]): string {
 }
 
 const REVIEW_RULES = [
-  agentDefinitionGuidance(
-    'spec-quality-reviewer',
-    [
-      'If a `.claude/agents/spec-quality-reviewer.md` agent definition exists in the repo, follow it;',
-      'otherwise follow the protocol below.',
-    ].join('\n'),
-  ),
   'You are the REVIEW phase of a spec quality workflow. A SEPARATE corrector agent',
   'applies the fixes — your job is ONLY to review, never to amend the spec.',
   'Review the draft specification as a senior engineer would before a human approves it.',
@@ -541,6 +534,19 @@ const REVIEW_RULES = [
   'Score reflects overall readiness for gate 1. Cite a concrete spec section or file:line in',
   'every finding.',
 ] as const;
+
+/** The persona block is sealed with the nonce of the advance that builds the prompt, so it is built
+ *  per call and never at import (`persona-seal.ts`). */
+const reviewRules = () => [
+  agentDefinitionGuidance(
+    'spec-quality-reviewer',
+    [
+      'If a `.claude/agents/spec-quality-reviewer.md` agent definition exists in the repo, follow it;',
+      'otherwise follow the protocol below.',
+    ].join('\n'),
+  ),
+  ...REVIEW_RULES,
+];
 
 const CORRECT_RULES = [
   'You are the CORRECTION phase of a spec quality workflow. A SEPARATE reviewer agent',
@@ -690,9 +696,9 @@ export const phase0b5SpecQualityStep: StepDefinition<SpecQualityDetect, SpecQual
       const detected = args.detected as SpecQualityDetect;
       const values = args.formValues as { focusAreas?: string };
       return [
-        ...REVIEW_RULES,
+        ...reviewRules(),
         // Last word on scope, against the repo's own spec-quality-reviewer.md — which
-        // the clause inside REVIEW_RULES tells this agent to follow and which names
+        // the clause inside reviewRules() tells this agent to follow and which names
         // all fourteen code dimensions. Empty when nothing is excluded.
         ...dimensionScopeLines(detected.reviewDimensionIds),
         '',
@@ -764,7 +770,7 @@ export const phase0b5SpecQualityStep: StepDefinition<SpecQualityDetect, SpecQual
         ].join('\n');
       }
       return [
-        ...REVIEW_RULES,
+        ...reviewRules(),
         '',
         'Re-review the corrected spec below; assess only — amend nothing.',
         '',
