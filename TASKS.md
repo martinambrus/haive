@@ -1364,6 +1364,15 @@ All opt-in benchmark paths; no production caller. Verified against D2 HEAD by th
 - PRE-EXISTING (carry 99 and others): `benchmark/resource-guards.ts:316` `assertDockerSelection` has no non-test caller; `sandbox/owned-resources.ts:98-121` bind roots checked only for `..`/absolute/inside; `sandbox/sandbox-runner.ts:409,460,622-633` `addHosts`/`noProxyHosts` pass through under `resources`; `benchmark/isolated-runtime.ts:29,303` 1 MiB child output cap, `:245` with `child-entry.ts:4-9` `--import tsx` depends on cwd, `:88-97` `policyDigest` ignores `EndpointPolicy.resolve`; `observation-child-main.ts:21,39` `child_failed` not in `REFUSAL_CODES`; `observation-scope.ts:131-134` lstat-then-mkdir TOCTOU, `:185,222` journal entry count uncapped; `private-redis.ts:218-236` redis runs as image default user; `sandbox/task-auth-volume.ts:1128-1137` `imageRunsRtkHook` cached per image+agent regardless of runner; `sandbox/sandbox-core-image.ts:128-140` one shared `inFlight` promise.
 - Third-party, recorded only: postgres.js 4.2.0 parses `?port=` and userinfo at the first `@` oddly (carry 101; D1 guard refuses such URLs).
 
+### T861 · FNF[gate3-recheck-lows] · runner leftovers next to the gate 3 tree re-check (T817)
+
+status: open · kind: fix bundle · found: T817 driver 2026-12-18 (PR #1501) · priority: P4
+
+- `worker/src/step-engine/step-runner.ts:4367` and `:4851`: the runner mutates the schema `form()` returns (`fields.unshift` of notice fields), so a step returning a shared constant form keeps notice fields across calls. It broke a zero-field runner control until the test built a fresh schema; production exposure unverified. PRE-EXISTING. Fix: copy before injecting.
+- `step-runner.ts:4435` (T817): `autoSubmitted` lives only in the job pass, so a crash-redelivered auto-submitted gate 3 can reopen once instead of committing. REGRESSION, bounded to one reopen. Fix if it shows: persist the flag with the row's form values.
+- `step-runner.ts:4870`: "apply batch completed; reopened step form" is logged for every apply reopen, the gate 3 tree reopen included. PRE-EXISTING, cosmetic.
+- Note (text only): `.haive-data/**` IS staged by gate 3's `git add -A` (`repo/git-stage.ts:12-22`, pinned by `test/git-stage-projection-temp.test.ts`); the T817 brief said otherwise.
+
 ### T844 · FNF[HC-P0] · Workflow 01g default RAG scope pre-ticks Haive's own state directories
 
 status: open [parked: diminishing returns 2026-12-17] · kind: fix · found: HC-P0 A1 (2026-12-16) · priority: P4
@@ -1509,7 +1518,7 @@ status: open · kind: test · repo: haive-module-translator · found: T803 CI di
 
 ### T817 · design · gate 3 shows a tree change made while it is parked
 
-status: APPROVED 2026-12-18, BUILDING (owner Q&A: re-check at submit; if the tree differs from what the parked form showed, reopen the form once with the new change list and a notice; nested Sonnet driver, branch fix/t817-gate3-recheck-at-submit, brief .claude/tmp/codex-run/T817/drive.md) · kind: design · found: VL-P2 review 1 (D2) 2026-12-13 · priority: P3
+status: PR #1501 IN REVIEW 2026-12-18 (5 commits; leftovers T861). APPROVED 2026-12-18 (owner Q&A: re-check at submit; if the tree differs from what the parked form showed, reopen the form once with the new change list and a notice; nested Sonnet driver, branch fix/t817-gate3-recheck-at-submit, brief .claude/tmp/codex-run/T817/drive.md) · kind: design · found: VL-P2 review 1 (D2) 2026-12-13 · priority: P3
 
 Gate 3's "changed since gate 2" row (VL-P2) is computed in `detect` (`worker/src/step-engine/steps/workflow/10-gate-3-commit.ts` ~:306-322) and frozen into the parked `form_schema`; detect runs seconds after gate 2's apply, so a manual edit made while gate 3 waits for the person is not shown until a re-detect (Retry, insight page flip), although gate 3 stages everything at submit (plan `docs/plans/verification-lessons.md` F5). VL-P2 records the tree at gate-3 submit as observation data only. Decide whether submit re-compares and reopens the form with a notice (`ReopenStepFormError` pattern), which changes gate flow and belongs with the plan's open decisions D1/D5, or whether the form re-reads live.
 
