@@ -322,7 +322,7 @@ export class ArtifactStore {
   }
 
   private async existingMatches(hex: string, bytes: Buffer): Promise<boolean> {
-    const existing = await this.readBlob(hex, this.limits.blobBytes).catch((err: unknown) => {
+    const existing = await this.readBlob(hex, bytes.length).catch((err: unknown) => {
       if (err instanceof ArtifactRefusal && err.code === 'missing') return null;
       throw err;
     });

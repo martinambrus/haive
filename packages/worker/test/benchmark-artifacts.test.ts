@@ -292,6 +292,12 @@ describe('directory durability', () => {
 });
 
 describe('bundles', () => {
+  it('re-publishing a bundle under small injected blob limits returns the same ref', async () => {
+    const store = await ArtifactStore.open(tempDir(), { limits: { blobBytes: 8 } });
+    stores.push(store);
+    const ref = await store.putBundle(subject, [member('a', 'one')]);
+    expect(await store.putBundle(subject, [member('a', 'one')])).toBe(ref);
+  });
   it('round trips members and is deterministic', async () => {
     const { store } = await openStore();
     const ref = await store.putBundle(subject, [member('b', 'two'), member('a', 'one')]);
