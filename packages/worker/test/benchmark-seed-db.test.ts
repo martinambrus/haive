@@ -372,6 +372,13 @@ describe.skipIf(!url)('benchmark observation core seed', () => {
       false,
     );
     expect((await client.unsafe(`SELECT broad_audit FROM tasks`))[0]!.broad_audit).toBe(false);
+    expect(
+      (await client.unsafe(`SELECT pr_workflow_enabled FROM repositories`))[0]!.pr_workflow_enabled,
+    ).toBe(false);
+    const taskFlags = (
+      await client.unsafe(`SELECT summary_llm_enabled, auto_continue FROM tasks`)
+    )[0]!;
+    expect([taskFlags.summary_llm_enabled, taskFlags.auto_continue]).toEqual([false, false]);
     const linked = await client.unsafe(
       `SELECT (SELECT cli_provider_id::text FROM tasks) AS t,
               (SELECT cli_provider_id::text FROM cli_invocations) AS i`,
@@ -386,6 +393,81 @@ describe.skipIf(!url)('benchmark observation core seed', () => {
     );
     expect(await counts(names.priv)).toEqual(before);
   });
+
+  it(
+    'lets exactly one of two concurrent seeds through',
+    async () => {
+      for (let round = 0; round < 5; round++) {
+        const database = `bench_seed_race_${suffix}_${round}`;
+        await provisionScratch(database);
+        const db = open(database);
+        const results = await Promise.allSettled([
+          seedObservationCore(db, seedInput()),
+          seedObservationCore(db, seedInput()),
+        ]);
+        const ok = results.filter((r) => r.status === 'fulfilled');
+        const refused = results.filter(
+          (r) => r.status === 'rejected' && r.reason instanceof SeedRefusal,
+        );
+        expect([ok.length, refused.length], `round ${round}`).toEqual([1, 1]);
+        expect((await counts(database)).users, `round ${round}`).toBe(1);
+      }
+    },
+    5 * MINUTE,
+  );
+
+  it(
+    'refuses a database whose user_secrets already holds a row',
+    async () => {
+      const database = `bench_seed_secret_${suffix}`;
+      await provisionScratch(database);
+      const db = open(database);
+      const client = sql(database);
+      for (const fk of await client.unsafe(
+        `SELECT conname FROM pg_constraint WHERE conrelid = 'user_secrets'::regclass AND contype = 'f'`,
+      )) {
+        await client.unsafe(
+          `ALTER TABLE user_secrets DROP CONSTRAINT ${quote(String(fk.conname))}`,
+        );
+      }
+      await client.unsafe(
+        `INSERT INTO user_secrets (user_id, key_name, encrypted_value, encrypted_dek, fingerprint)
+       VALUES ('${randomUUID()}', '${tok()}', '${tok()}', '${tok()}', '${tok()}')`,
+      );
+      await expect(seedObservationCore(db, seedInput())).rejects.toBeInstanceOf(SeedRefusal);
+      const after = await counts(database);
+      for (const table of SIX) expect(after[table], table).toBe(0);
+    },
+    5 * MINUTE,
+  );
+
+  it(
+    'rolls the seed back when a trigger writes into a forbidden table',
+    async () => {
+      const database = `bench_seed_trigger_${suffix}`;
+      await provisionScratch(database);
+      const client = sql(database);
+      const cols = await client.unsafe(
+        `SELECT column_name, data_type FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'system_secrets'
+         AND is_nullable = 'NO' AND column_default IS NULL`,
+      );
+      expect(cols.map((c) => String(c.column_name)).sort()).toEqual(['encrypted_value', 'key']);
+      await client.unsafe(
+        `CREATE FUNCTION bench_seed_leak() RETURNS trigger LANGUAGE plpgsql AS $$
+       BEGIN INSERT INTO system_secrets (key, encrypted_value) VALUES ('${tok()}', '${tok()}'); RETURN NEW; END $$`,
+      );
+      await client.unsafe(
+        `CREATE TRIGGER bench_seed_leak AFTER INSERT ON users FOR EACH ROW EXECUTE FUNCTION bench_seed_leak()`,
+      );
+      await expect(seedObservationCore(open(database), seedInput())).rejects.toBeInstanceOf(
+        SeedRefusal,
+      );
+      const after = await counts(database);
+      for (const table of [...SIX, ...SEED_EMPTY_TABLES]) expect(after[table], table).toBe(0);
+    },
+    5 * MINUTE,
+  );
 
   it('detects a deliberately leaky seed (control)', async () => {
     const leaked = decoys[0]!;

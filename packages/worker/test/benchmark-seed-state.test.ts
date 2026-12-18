@@ -155,6 +155,9 @@ describe('buildSeedRows', () => {
     expect(rows.cli_providers.egressDomains).toEqual([]);
     expect(rows.repositories.rtkEnabled).toBe(false);
     expect(rows.tasks.broadAudit).toBe(false);
+    expect(rows.repositories.prWorkflowEnabled).toBe(false);
+    expect(rows.tasks.summaryLlmEnabled).toBe(false);
+    expect(rows.tasks.autoContinue).toBe(false);
   });
 
   it('keeps one provider id across the rows and generates the secret-shaped columns', () => {

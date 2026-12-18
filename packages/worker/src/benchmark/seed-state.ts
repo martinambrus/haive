@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { count } from 'drizzle-orm';
+import { count, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { assertRagModeMatchesTooling } from '../sandbox/rag-mode.js';
 import type { BenchmarkProvider } from './payloads.js';
@@ -45,6 +45,7 @@ export const SEED_ALLOWLIST: Readonly<Record<SeedTable, readonly string[]>> = {
     'onboardingTooling',
     'checksInImplementation',
     'rtkEnabled',
+    'prWorkflowEnabled',
     'createdAt',
     'updatedAt',
   ],
@@ -78,6 +79,8 @@ export const SEED_ALLOWLIST: Readonly<Record<SeedTable, readonly string[]>> = {
     'currentStepIndex',
     'worktreeBranch',
     'broadAudit',
+    'summaryLlmEnabled',
+    'autoContinue',
     'createdAt',
     'updatedAt',
   ],
@@ -126,6 +129,9 @@ export const SEED_EMPTY_TABLES: readonly string[] = [
   'task_step_cli_choices',
 ];
 
+// A transaction-scoped advisory lock needs no privilege and no table ownership, so it works for any role that can connect.
+const SEED_LOCK_KEY = 8351964027;
+
 export class SeedRefusal extends Error {}
 
 const SEED_ORDER: readonly SeedTable[] = [
@@ -172,6 +178,7 @@ export function buildSeedRows(input: SeedInput): SeedRows {
       onboardingTooling: seeds.repository.onboardingTooling,
       checksInImplementation: seeds.repository.checksInImplementation,
       rtkEnabled: false,
+      prWorkflowEnabled: false,
       ...stamps,
     },
     cli_providers: {
@@ -203,6 +210,8 @@ export function buildSeedRows(input: SeedInput): SeedRows {
       currentStepIndex: step.stepIndex,
       worktreeBranch: seeds.mount.worktreeGitBoundary ? `bench-${seeds.unitId}` : null,
       broadAudit: false,
+      summaryLlmEnabled: false,
+      autoContinue: false,
       ...stamps,
     },
     task_steps: {
@@ -235,16 +244,27 @@ export async function seedObservationCore(
 ): Promise<{ ids: Record<SeedTable, string> }> {
   const rows = buildSeedRows(input);
   return await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${sql.raw(String(SEED_LOCK_KEY))})`);
+    const assertForbiddenEmpty = async (phase: string) => {
+      for (const table of SEED_EMPTY_TABLES) {
+        const [row] = await tx.execute<{ n: number }>(
+          sql`SELECT count(*)::int AS n FROM ${sql.identifier(table)}`,
+        );
+        if (row!.n !== 0) throw new SeedRefusal(`seed refused: ${table} is not empty ${phase}`);
+      }
+    };
     for (const table of SEED_ORDER) {
       const [row] = await tx.select({ n: count() }).from(TABLE_OBJECTS[table]);
       if (row!.n !== 0) throw new SeedRefusal(`seed refused: ${table} is not empty`);
     }
+    await assertForbiddenEmpty('before the seed');
     await tx.insert(schema.users).values(rows.users);
     await tx.insert(schema.repositories).values(rows.repositories);
     await tx.insert(schema.cliProviders).values(rows.cli_providers);
     await tx.insert(schema.tasks).values(rows.tasks);
     await tx.insert(schema.taskSteps).values(rows.task_steps);
     await tx.insert(schema.cliInvocations).values(rows.cli_invocations);
+    await assertForbiddenEmpty('after the seed');
     return {
       ids: Object.fromEntries(SEED_ORDER.map((t) => [t, rows[t].id])) as Record<SeedTable, string>,
     };
