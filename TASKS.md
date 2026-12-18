@@ -1404,7 +1404,7 @@ status: open · kind: fix bundle · repo: haive-module-translator · found: T767
 - `test/term-storage-counter-db.test.mjs` (counter slice, module PR #44): no control for concurrent writers on one task, a TRUNCATE of one term table, or a trigger-bypassing load (`session_replication_role=replica`, `pg_restore --disable-triggers`); term writers serialize under the owner lock (`src/db/retention.ts:188-286`), and re-running the 0022 backfill rebuilds the counter. Connected, low.
 - Host `packages/web/src/app/(app)/tasks/[id]/page.tsx` ~:4341-4360 renders a `submitAction: retry` form as title, description and one button only, so the module's note fields on retry-mode forms (`src/protocol/storage-form.ts`, `storageResumeForm` ~:33, `termResumeForm` in `src/protocol/term-activation.ts` ~:53) are never shown. PRE-EXISTING. Fix: move the remedy into `description` (as #44 did for the document cap), or a host change to render notes on retry forms.
 
-### T863 · FNF[bench-s3-f-followups] · protected verification and native plan leftovers (T836 S3 PR F) (+1)
+### T863 · FNF[bench-s3-f-followups] · protected verification and native plan leftovers (T836 S3 PR F) (+2)
 
 status: open · kind: fix bundle · found: T836 S3 PR F driver 2026-12-18 (ledger `.claude/tmp/codex-run/SB-PREQ/s3/f/ledger.md`) · priority: P3
 
@@ -1424,6 +1424,8 @@ All in benchmark code no production run composes yet. NEW = added by PR F, nothi
 - `grade-inputs.ts` `assembleRecordedResult`: the final `bounded(result)` uses the grader's default limits, not `used.maxRecordBytes`, so a custom record limit above 512 KiB is still refused as `schema`. NEW, latent (no caller raises it).
 
 Design positions recorded by PR F for S3 capture (T836), not fixes: a candidate crash, `exit(0)` or timeout is `unavailable` (a health canary would tell it from a real failure); candidate-caused overflow (more than 64 lint paths, 256 record entries, an unsafe tree) is `unavailable` until capture decides `unavailable` vs `invalid`; a forged well-formed junit report is indistinguishable, since candidate code shares the PHP process with the runner.
+
+- (T812 driver, 2026-12-18) Benchmark capture tests hash the live worktree sources, so a file edited mid-run fails them with "Moving source tree refused" (`packages/worker/src/benchmark/capture.ts` ~:87). Seen once while other agents edited files, not reproduced in two clean runs; cause is a hypothesis. PRE-EXISTING. Fix direction: hash a snapshot or tolerate edits outside the inventory.
 
 ### T864 · design (owner decided) · benchmark: a candidate's own fault grades as failed, with a health canary
 
@@ -1645,7 +1647,7 @@ status: open, OWNER DECIDED 2026-12-18 (Q&A): per-dispatch nonce on Haive-writte
 
 Persona markers are rewritten syntactically, and no scrubber tells a Haive-written marker from one forged in change text (`worker/src/step-engine/steps/_retrieval-guidance.ts` ~:155-163, rewrite ~:366-408). #1428 closes the path for every prompt whose opening marker names a judging seat (fork-point mode for the whole prompt); prompts of seats with no marker of their own still carry change-influenced text (07b validator via `fencedAgentBlock`, 08b and 08c2 spec, `planImpact` and hints un-neutralised). Forged markers can also crowd the shared 64 KiB persona budget in marker order (`orchestrator/fork-point-personas.ts`; worst case the embedded protocol, never worktree text). PRE-EXISTING. Needs a design: an unforgeable marker (per-dispatch nonce) or neutralising marker syntax in every untrusted block.
 
-### T811 · FNF[VL-P0] · fork-point persona reads: lows and leftovers after #1428 (+9)
+### T811 · FNF[VL-P0] · fork-point persona reads: lows and leftovers after #1428 (+12)
 
 status: open · kind: fix · found: VL-P0 reviews and PR #1428 gate (2026-11-28 to 2026-12-13) · priority: P4
 
@@ -1660,6 +1662,10 @@ status: open · kind: fix · found: VL-P0 reviews and PR #1428 gate (2026-11-28 
 7. Edge cases: a tag-ambiguous base-branch name for `merge-base`; a fork point read after the task was reopened post-merge; root mode inferred from a missing base-branch row. LOW.
 8. Tests: the oversize control does not pin each bound alone (add a fork-only and a working-copy-only oversize control); snapshot churn in `09-gate-2` (vitest re-wraps its formatting on every run). LOW.
 9. Docs: `docs/architecture/agent-isolation.md` ~:7 names only a missing fork point for NOT CHECKED, not a failed persona tree read or a thrown error.
+
+- (T812 driver, 2026-12-18) Legacy canonical `dispatch_prompt` rows are resealed on read (`step-runner.ts` ~:3609, ~:6109 after T812), so a forged block in a row stored before the T812 deploy still resolves on a later retry. PRE-EXISTING, bounded to rows written before deploy. Recommend accepting it (the pre-T812 behaviour, shrinking as old rows age out); the alternative is a numbered data migration that defangs stored markers.
+- (T812 driver) `promptCarriesPastedPersona` reads the pasted-persona opening by syntax alone (`_retrieval-guidance.ts` ~:271, caller `step-runner.ts` ~:6123): a forged `[[HAIVE_PASTED_PERSONA:` in unfenced change text that lands in the stored prompt makes a mining retry skip that agent. Availability only; code read, not run. PRE-EXISTING. Fix: record "pasted" structurally (a column or plan field), not by prompt syntax.
+- (T812 driver) `resolveDispatch` trusts caller-supplied `agentBodies` and echoes its keys into `pastedPersonaPaths` (`dispatcher.ts` ~:1122). The only producer derives ids from the nonce-aware reader (~:690-752), so safe today. PRE-EXISTING, latent. Fix: derive the keys inside `resolveDispatch` or validate them against the sealed reader.
 
 ### T810 · FNF[T803] · host radio groups have no group semantics
 
