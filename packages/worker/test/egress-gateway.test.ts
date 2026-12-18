@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installLabel, networkName } from '@haive/shared';
 
+type Reply = { code?: number; stdout?: string; stderr?: string; error?: Error };
+
 const h = vi.hoisted(() => {
   const log = {
     warn: vi.fn(),
@@ -12,7 +14,6 @@ const h = vi.hoisted(() => {
     debug: vi.fn(),
     child: () => log,
   };
-  type Reply = { code?: number; stdout?: string; stderr?: string; error?: Error };
   const fake = {
     calls: [] as string[][],
     route: (_args: string[]): Reply | undefined => undefined,
@@ -52,7 +53,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 const UPSTREAM = networkName('egress-upstream');
 
 /** A healthy gateway: the container runs, squid listens, the upstream network is the owned one. */
-function defaultReply(args: string[]): { code?: number; stdout?: string; stderr?: string } {
+function defaultReply(args: string[]): Reply {
   if (args[0] === 'inspect') return { stdout: 'true' };
   if (args[0] === 'network' && args[1] === 'ls') return { stdout: `${UPSTREAM}\n` };
   if (args[0] === 'network' && args[1] === 'inspect') {
@@ -79,7 +80,6 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-const verbs = (): string[] => h.fake.calls.map((a) => a.join(' '));
 const callsOf = (verb: string): string[][] => h.fake.calls.filter((a) => a[0] === verb);
 
 describe('squid image pin (T868 item 3)', () => {
