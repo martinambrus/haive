@@ -136,6 +136,9 @@ function readCandidateRow(
   if (row.unitId !== unitId) return 'unit';
   if (row.factOrder !== 'seeded') return 'fact_order';
   if (row.repeatIndex !== identity.repeatIndex) return 'repeat_index';
+  const { dispatch } = request.data;
+  if (identity.cli !== dispatch.cli || identity.adapter !== dispatch.adapter)
+    return 'identity_dispatch';
   return {
     id: row.id,
     row,
@@ -294,7 +297,11 @@ export function combineJudgedGrade(input: CombineInput): CombineResult {
       },
       promptSha256: built.promptSha256,
       verdictSetSha256: sha256(
-        canonicalJson(verdicts.map(({ criterionId, verdict }) => ({ criterionId, verdict }))),
+        canonicalJson(
+          verdicts
+            .map(({ criterionId, verdict }) => ({ criterionId, verdict }))
+            .sort((a, b) => (a.criterionId < b.criterionId ? -1 : 1)),
+        ),
       ),
     },
   };

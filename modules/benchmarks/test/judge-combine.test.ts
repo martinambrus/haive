@@ -479,22 +479,26 @@ describe('combineJudgedGrade evidence', () => {
     expect(r.evidence.judge.family).toBe('alibaba');
     expect(r.evidence.promptSha256).toBe(request.finalPromptSha256);
   });
-  it('hashes the verdict set in the seeded order', () => {
+  it('hashes the verdict set by criterion id, whatever the seeded order is', () => {
     const r = run();
-    const seeded = buildJudgePrompt(
-      {
-        context: BASE.fixture.unit.context,
-        items: BASE.pending.judgeItems,
-        seed: 'seed-1',
-        identityEvidence,
-      },
-      SMALL,
-    ).permutation.map((p) => p.criterionId);
-    const byId = new Map(r.grade.verdicts.map((v) => [v.criterionId, v]));
     const expected = sha256(
-      canonicalJson(seeded.map((id) => ({ criterionId: id, verdict: byId.get(id)!.verdict }))),
+      canonicalJson(
+        Object.entries(IDEAL)
+          .sort(([a], [b]) => (a < b ? -1 : 1))
+          .map(([criterionId, verdict]) => ({ criterionId, verdict })),
+      ),
     );
     expect(r.evidence.verdictSetSha256).toBe(expected);
+    const other = okOf(
+      combine(
+        inputOf(BASE, [
+          candidateRow(BASE, 0, IDEAL, 'seed-2'),
+          candidateRow(BASE, 1, IDEAL, 'seed-2'),
+        ]),
+      ),
+    );
+    expect(other.evidence.promptSha256).not.toBe(r.evidence.promptSha256);
+    expect(other.evidence.verdictSetSha256).toBe(r.evidence.verdictSetSha256);
   });
 });
 
@@ -596,6 +600,15 @@ describe('combineJudgedGrade refusals', () => {
   it('refuses a reversed fact order', () => {
     const r = fresh(BASE, (rows) => void (rows[0]!.factOrder = 'reversed'));
     expect(r).toMatchObject({ code: 'observations_invalid', detail: 'fact_order' });
+  });
+  it('refuses a row whose identity differs from its dispatch', () => {
+    const adapter = fresh(
+      BASE,
+      (rows) => void (rows[0]!.result!.identity!.adapter = 'other-adapter'),
+    );
+    expect(adapter).toMatchObject({ code: 'observations_invalid', detail: 'identity_dispatch' });
+    const cli = fresh(BASE, (rows) => void (rows[1]!.result!.identity!.cli = 'other-cli'));
+    expect(cli).toMatchObject({ code: 'observations_invalid', detail: 'identity_dispatch' });
   });
   it('refuses a row of another run', () => {
     const r = fresh(BASE, (rows) => void (rows[1]!.targetRunId = OTHER_TARGET));
