@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildCandidateJudgeRequest,
   createCandidateBindingPort,
+  MAX_GRADE_PAGES,
 } from '../src/benchmark/judge-request.js';
 import { JudgeRefusalTally } from '../src/benchmark/judge-admission.js';
 import { familyMap, judgeItems } from './support/benchmark-judge-admission-fixture.js';
@@ -140,6 +141,28 @@ describe('candidate binding derivation', () => {
       pendingGrade(),
     ];
     expect(await refusal(t.bind())).toBe('ok');
+  });
+  it('maxGradePages bounds the page loop, and its default is pinned', async () => {
+    expect(MAX_GRADE_PAGES).toBe(10);
+    const t = setup();
+    t.store.pageSize = 1;
+    t.store.grades = [pendingGrade({ status: 'graded' as never }), pendingGrade()];
+    const bindWith = (maxGradePages?: number) =>
+      refusal(
+        createCandidateBindingPort(
+          t.store,
+          familyMap,
+          maxGradePages === undefined ? undefined : { maxGradePages },
+        ).bind({ experimentId: t.experimentId, targetRunId: t.run.id }),
+      );
+    expect(await bindWith(1)).toBe('grade_ambiguous');
+    expect(await bindWith(2)).toBe('ok');
+    expect(await bindWith()).toBe('ok');
+    for (const bad of [0, -1, 1.5, Number.NaN]) {
+      expect(() => createCandidateBindingPort(t.store, familyMap, { maxGradePages: bad })).toThrow(
+        RangeError,
+      );
+    }
   });
 });
 

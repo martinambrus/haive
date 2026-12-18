@@ -47,7 +47,7 @@ export type CandidateBindingProvider = {
 export type BindingStore = Pick<BenchmarkStore, 'getRun' | 'getPack' | 'listGrades' | 'getGrade'>;
 
 const GRADE_PAGE = 100;
-const MAX_GRADE_PAGES = 10;
+export const MAX_GRADE_PAGES = 10;
 
 const text = z.string();
 const field = z.strictObject({
@@ -95,7 +95,11 @@ const pendingCoverageSchema = z.object({
 export function createCandidateBindingPort(
   store: BindingStore,
   map?: FamilyMap,
+  limits: { maxGradePages?: number } = {},
 ): CandidateBindingProvider {
+  const maxGradePages = limits.maxGradePages ?? MAX_GRADE_PAGES;
+  if (!Number.isInteger(maxGradePages) || maxGradePages < 1)
+    throw new RangeError('maxGradePages must be a positive integer');
   const refuse = (code: BindingRefusalCode): BindingResult => ({ ok: false, code });
   return {
     async bind({ experimentId, targetRunId }) {
@@ -125,7 +129,7 @@ export function createCandidateBindingPort(
       const pending: { replayIdentity: string; items: JudgeItem[]; unitId: string }[] = [];
       let cursor: string | undefined;
       for (let pageNo = 0; ; pageNo++) {
-        if (pageNo === MAX_GRADE_PAGES) return refuse('grade_ambiguous');
+        if (pageNo === maxGradePages) return refuse('grade_ambiguous');
         const page = await store.listGrades(run.id, { limit: GRADE_PAGE, cursor });
         for (const g of page.items) {
           if (g.graderVersion !== GRADER_VERSION || g.keyHash !== run.keyHash) continue;
