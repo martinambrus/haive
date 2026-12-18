@@ -1425,6 +1425,12 @@ All in benchmark code no production run composes yet. NEW = added by PR F, nothi
 
 Design positions recorded by PR F for S3 capture (T836), not fixes: a candidate crash, `exit(0)` or timeout is `unavailable` (a health canary would tell it from a real failure); candidate-caused overflow (more than 64 lint paths, 256 record entries, an unsafe tree) is `unavailable` until capture decides `unavailable` vs `invalid`; a forged well-formed junit report is indistinguishable, since candidate code shares the PHP process with the runner.
 
+### T864 · design (owner decided) · benchmark: a candidate's own fault grades as failed, with a health canary
+
+status: open, OWNER DECIDED 2026-12-18 (Q&A ~13:50Z) · kind: design · found: T836 S3 PR F driver 2026-12-18 · priority: P2 (before real captures)
+
+Today the protected verifier (S3 PR F, `protected-verify.ts`, `verify-run.ts`, `protected-materialize.ts`) records `unavailable` for every fault, which replay stores as no score, so a candidate can escape a failing grade. Decision: overflow the candidate causes (more than 64 dynamic lint paths, more than 256 record entries, an unsafe tree or symlink, a materialize limit refusal) grades `invalid`; a crash, `exit(0)` or timeout grades failed once a health canary (the protected tests run against the reference tree first) proves the harness works. Only verifier and infrastructure faults stay `unavailable`. Needs: a fault origin on every refusal, the canary run and its evidence member, the grader mapping, docs (benchmarks.md S3 PR F section) and controls per class.
+
 ### T844 · FNF[HC-P0] · Workflow 01g default RAG scope pre-ticks Haive's own state directories
 
 status: open [parked: diminishing returns 2026-12-17] · kind: fix · found: HC-P0 A1 (2026-12-16) · priority: P4
@@ -2295,7 +2301,7 @@ Left from #1231 reviews (lows, parked under the owner rule):
 
 ### T691 · Owner's `gpt-5.5` codex provider rows fail with model_not_found; transport pin regex too broad
 
-status: open (item 1 DONE 2026-11-16 on the owner's decision: the four rows now pass `--model gpt-5.6-sol`, edited through the provider API; their labels still say 5.5, left for the owner) · kind: fix · found: message-threads measurement 2026-11-16 (#1230) · priority: P3
+status: open (item 1 DONE 2026-11-16 on the owner's decision: the four rows now pass `--model gpt-5.6-sol`, edited through the provider API; labels checked 2026-12-18: every codex row already reads 5.6 or Astra, nothing renamed) · kind: fix · found: message-threads measurement 2026-11-16 (#1230) · priority: P3
 
 1. The four dev-install codex rows labelled "OpenAI Codex 5.5 Low/Med/High/xhigh" pass `--model gpt-5.5`, which codex 0.152.0 refuses on a ChatGPT-account login: `400 invalid_request_error` "The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account." (`model_not_found`). Any task step dispatched to them fails at the first turn. These are owner rows: the owner decides whether to repoint them (e.g. to `gpt-5.6-sol`) or disable them; never edit them on the owner's behalf.
 2. Low: `packages/worker/test/adapter-transport.test.ts` ~:23-25 matches any codex override containing `transport`, so a legitimate future `-c mcp_servers.<name>.transport=...` would trip it with a misleading "must not override its incremental transport" message. Narrow it to the model-provider transport keys (e.g. `model_providers\.[^=]*transport`) when touched.
