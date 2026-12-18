@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -21,10 +21,20 @@ import {
   verifyPrivateRedis,
 } from '../src/benchmark/private-redis.js';
 import { assertDockerSelection } from '../src/benchmark/resource-guards.js';
+import {
+  CHILD_READY_KIND,
+  CHILD_RESULT_KIND,
+  CHILD_RUN_KIND,
+  MAX_RUN_FRAME_BYTES,
+  scopeLayout,
+  type RunFrame,
+} from '../src/benchmark/child-protocol.js';
 import { resolveChildEntry } from '../src/benchmark/child-entry.js';
 import {
   ChildLaunchError,
   launchObservationChild,
+  type LaunchedChild,
+  type PreparedChildEnv,
   planObservationDeadlines,
   prepareChildEnv,
 } from '../src/benchmark/isolated-runtime.js';
@@ -42,6 +52,7 @@ import {
   type DockerPort,
   type OwnerIdentity,
 } from '../src/benchmark/resource-owner.js';
+import type { ObservationScope } from '../src/benchmark/observation-scope.js';
 import { spawnAndCollect } from '../src/sandbox/docker-runner.js';
 
 const url = process.env.BENCHMARK_RUNTIME_TEST_URL;
@@ -565,8 +576,19 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
       resolve: async () => [] as string[],
     });
 
-    /** One whole observation: stores, child, stop, cleanup. `tamper` edits the launch config. */
-    async function lifecycle(tamper?: (c: { db: { nonce: string } }) => void) {
+    interface ExchangeContext {
+      scope: ObservationScope;
+      identity: OwnerIdentity;
+      childEnv: PreparedChildEnv;
+      stdinWritable: () => NodeJS.WritableStream;
+      stdout: () => string[];
+    }
+
+    /** One whole observation: stores, child, stop, cleanup. `tamper` edits the launch config; `exchange` runs between ready and stop. */
+    async function lifecycle<T = undefined>(
+      tamper?: (c: { db: { nonce: string } }) => void,
+      exchange?: (child: LaunchedChild, ctx: ExchangeContext) => Promise<T>,
+    ) {
       const identity = newIdentity();
       const docker = dockerFor(identity);
       const parent = mkdtempSync(join(tmpdir(), 'bench-obs-parent-'));
@@ -599,12 +621,15 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
             });
             await migratePrivateDatabase(db, { installId: identity.installId });
             const endpoints = { database: policy(0), redis: policy(companionPort) };
+            let rawStdout = '';
+            let stdinWritable: NodeJS.WritableStream | undefined;
             const childEnv = await prepareChildEnv({
               installId: identity.installId,
               liveInstallId: LIVE,
               home: scope.home,
               databaseUrl: db.url,
               redisUrl: redis.url,
+              repoStorageRoot: scopeLayout(scope.home).repos,
               endpoints,
             });
             const launchConfig = {
@@ -626,6 +651,18 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
               env: childEnv,
               endpoints,
               launchConfig,
+              collect: (cmd, args, opts) =>
+                spawnAndCollect(cmd, args, {
+                  ...opts,
+                  onStdoutChunk: (chunk) => {
+                    rawStdout += chunk;
+                    opts.onStdoutChunk?.(chunk);
+                  },
+                  onStdinWritable: (w) => {
+                    stdinWritable = w;
+                    opts.onStdinWritable?.(w);
+                  },
+                }),
               deadlines: planObservationDeadlines({
                 totalMs: 100_000,
                 readyMs: 60_000,
@@ -639,8 +676,33 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
             } catch (e) {
               readyError = e;
             }
+            let exchanged: T | undefined;
+            let exchangeError: unknown;
+            if (ready && exchange) {
+              try {
+                exchanged = await exchange(child, {
+                  scope,
+                  identity,
+                  childEnv,
+                  stdinWritable: () => stdinWritable!,
+                  stdout: () => rawStdout.split('\n').filter((l) => l !== ''),
+                });
+              } catch (e) {
+                exchangeError = e;
+              }
+            }
             const stopped = await child.stop();
-            return { ready, readyError, stopped, envKeys: Object.keys(childEnv) };
+            return {
+              ready,
+              readyError,
+              stopped,
+              envKeys: Object.keys(childEnv),
+              repoRoot: childEnv.REPO_STORAGE_ROOT,
+              expectedRepoRoot: join(scope.dir, 'repos'),
+              exchanged,
+              exchangeError,
+              stdout: rawStdout.split('\n').filter((l) => l !== ''),
+            };
           },
         );
         const after = {
@@ -725,6 +787,8 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
           if (!result.ok) return;
           const keys = result.value.ready?.envKeys;
           expect(keys).toEqual([...result.value.envKeys].sort());
+          expect(keys).toContain('REPO_STORAGE_ROOT');
+          expect(result.value.repoRoot).toBe(result.value.expectedRepoRoot);
           expect(keys).not.toContain('ANTHROPIC_API_KEY');
           expect(keys).not.toContain('PGPASSWORD');
           expect(keys).not.toContain('NODE_OPTIONS');
@@ -734,6 +798,161 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
             else process.env[n] = v;
           }
         }
+      },
+      MINUTE,
+    );
+
+    const frameLine = (
+      over: Partial<RunFrame> & { leaseEnv?: Record<string, string> },
+    ): RunFrame => ({
+      kind: CHILD_RUN_KIND,
+      spec: { command: 'tool', args: ['-p', 'x'], env: {}, steerable: false },
+      image: `sha256:${randomBytes(32).toString('hex')}`,
+      names: { cli: 'foreign-cli', helpers: [] },
+      leaseEnv: { CLAUDE_CODE_OAUTH_TOKEN: randomBytes(16).toString('hex') },
+      limits: { timeoutMs: 60_000, maxRawBytes: 1024 },
+      resources: {
+        labels: { 'haive.benchmark.owner': OWNER },
+        wrappers: { volume: 'vol-1', workerPath: '/w/path', sandboxPath: '/s/path' },
+        npmCacheVolume: 'npm-vol',
+        networks: {},
+        caps: { memoryMb: 512, cpus: 1, pidsLimit: 256 },
+        tmpfsBytes: 1024,
+        owned: { volumes: [], networks: [], bindRoots: [] },
+      },
+      ...over,
+    });
+
+    let oversizedLine = '';
+    beforeAll(() => {
+      oversizedLine = 'x'.repeat(MAX_RUN_FRAME_BYTES + 1);
+    });
+
+    const expectCleanAfter = <T>(run: Awaited<ReturnType<typeof lifecycle<T>>>) => {
+      const { result, after } = run;
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error('scope failed');
+      expect(result.value.exchangeError).toBeUndefined();
+      expect(result.cleanup.report.unverified).toEqual([]);
+      expect(result.cleanup.report.refused).toEqual([]);
+      expect(result.cleanup.extra).toEqual([{ name: 'database', status: 'verified' }]);
+      expect(result.cleanup.scratch).toBe('removed');
+      expect(after.db).toEqual({ database: 0, role: 0 });
+      expect(after.containers).toEqual([]);
+      return { value: result.value };
+    };
+
+    const kinds = (lines: string[]): unknown[] =>
+      lines.map((l) => (JSON.parse(l) as { kind?: unknown }).kind);
+
+    /** Writes one raw line, bypassing the controller codec, and waits for the child to finish. */
+    const rawExchange = (line: string) => async (child: LaunchedChild, ctx: ExchangeContext) => {
+      ctx.stdinWritable().write(`${line}\n`);
+      const exit = await child.result;
+      return { exit, lines: ctx.stdout() };
+    };
+
+    it(
+      'E6 answers a run frame with exactly one result frame and nothing else on stdout',
+      async () => {
+        const run = await lifecycle(undefined, (child) => child.send(frameLine({})));
+        const { exchanged, stdout } = expectCleanAfter(run).value;
+        expect(exchanged?.frame).toMatchObject({
+          kind: CHILD_RESULT_KIND,
+          status: 'refused',
+          code: 'resource_foreign',
+          created: [],
+          cleaned: [],
+        });
+        expect(exchanged?.exit).toMatchObject({
+          exitCode: 0,
+          outputLimited: false,
+          timedOut: false,
+          stderrTail: '',
+        });
+        expect(kinds(stdout)).toEqual([CHILD_READY_KIND, CHILD_RESULT_KIND]);
+      },
+      MINUTE,
+    );
+
+    it(
+      'E7 refuses a poisoned, garbled or oversized raw frame in the real child without running it',
+      async () => {
+        const poison = randomBytes(12).toString('hex');
+        const cases: Array<[string, string]> = [
+          [
+            'env_poison',
+            JSON.stringify(
+              frameLine({
+                leaseEnv: {
+                  CLAUDE_CODE_OAUTH_TOKEN: randomBytes(8).toString('hex'),
+                  NODE_OPTIONS: poison,
+                },
+              }),
+            ),
+          ],
+          ['frame_invalid', `not json ${randomBytes(6).toString('hex')}`],
+          ['frame_too_large', oversizedLine],
+        ];
+        for (const [code, line] of cases) {
+          const run = await lifecycle(undefined, (child, ctx) => rawExchange(line)(child, ctx));
+          const { exchanged, stdout } = expectCleanAfter(run).value;
+          expect(exchanged?.exit).toMatchObject({
+            exitCode: 0,
+            outputLimited: false,
+            timedOut: false,
+          });
+          expect(kinds(stdout)).toEqual([CHILD_READY_KIND, CHILD_RESULT_KIND]);
+          expect(JSON.parse(stdout[1]!)).toMatchObject({
+            kind: CHILD_RESULT_KIND,
+            status: 'refused',
+            code,
+            created: [],
+            cleaned: [],
+          });
+          expect(stdout.join('\n')).not.toContain(poison);
+          expect(exchanged?.exit.stderrTail).not.toContain(poison);
+        }
+      },
+      MINUTE * 3,
+    );
+
+    it(
+      'E8 never echoes the lease value, and the scan can see a planted marker',
+      async () => {
+        const lease = randomBytes(24).toString('hex');
+        const marker = randomBytes(24).toString('hex');
+        const run = await lifecycle(undefined, async (child, ctx) => {
+          const sent = await child.send(
+            frameLine({ leaseEnv: { CLAUDE_CODE_OAUTH_TOKEN: lease } }),
+          );
+          const journal = readFileSync(join(ctx.scope.dir, 'journal.json'), 'utf8');
+          return { sent, journal, stdout: ctx.stdout() };
+        });
+        const { exchanged } = expectCleanAfter(run).value;
+        const seen: Array<[string, string]> = [
+          ['stdout', exchanged!.stdout.join('\n')],
+          ['stderr', exchanged!.sent.exit.stderrTail],
+          ['result', JSON.stringify(exchanged!.sent.frame)],
+          ['journal', exchanged!.journal],
+        ];
+        const leaks = (needle: string, hay: Array<[string, string]>) =>
+          hay.filter(([, text]) => text.includes(needle)).map(([name]) => name);
+        expect(exchanged!.journal).not.toBe('');
+        expect(leaks(lease, seen)).toEqual([]);
+        expect(leaks(marker, [...seen, ['planted', `x${marker}x`]])).toEqual(['planted']);
+      },
+      MINUTE,
+    );
+
+    it(
+      'E9 ends 0 on stop when no run frame was ever sent',
+      async () => {
+        const run = await lifecycle(undefined, async (_child, ctx) => ctx.stdout());
+        const { ready, stopped, exchanged } = expectCleanAfter(run).value;
+        expect(ready?.node.version).toBe(process.version);
+        expect(stopped).toMatchObject({ exitCode: 0, outputLimited: false, timedOut: false });
+        expect(kinds(exchanged!)).toEqual([CHILD_READY_KIND]);
       },
       MINUTE,
     );
