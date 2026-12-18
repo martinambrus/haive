@@ -1461,7 +1461,7 @@ absent from the corpus or `unit_not_in_key`), `corpus_invalid`, `contestant_unkn
 `declareCalibrationSlots` returns the judge slots to declare in the experiment policy: kind
 `calibration`, repeat 0, `calibrationIdentity` = the key, id `cal:<key[:24]>:<hash24(controlId, order)>`,
 so the id carries nothing of the control. The policy hash and the envelope are the caller's. `runCalibrationUnit`
-sends the entries one at a time in plan order through `runJudgeObservation` only (the port and the store
+sends the entries one at a time in plan order, all through one admission deps object whose scratch history (`judgeScratchHistory`, shared with candidate calls made through the same caller deps) carries across entries and calls, so a reused cwd, home or session is `scratch_reused`, through `runJudgeObservation` only (the port and the store
 writes are never referenced; `CALIBRATION_BINDINGS` refuses every bind), stops at the first attempt that is
 not a clean finalized observation unless `continueAfterFailure` is set, and refuses a plan made under another
 family map (`refused: 'map_mismatch'`, nothing dispatched). A finalized slot answers `already_finalized`, so
@@ -1505,7 +1505,7 @@ calibration slot that finalized unsent (`cancelled`, an operator abort after the
 without a result is never re-sent, so that unit cannot qualify in that experiment; a new experiment is the way
 out. The default stop reacts to a call that is not a clean observation, not to a wrong verdict, so a judge that
 fails the first control still pays for the remaining requests. Cross-experiment reuse needs the caller to load
-the rows (`JudgeStore` has no list-by-identity read). The binding port reads at most 10 grade pages and labels an
+the rows (`JudgeStore` has no list-by-identity read). The binding port reads at most `MAX_GRADE_PAGES` (10, injectable as `maxGradePages`) grade pages and labels an
 unknown run cli `unknown`. C5 (the judged-grade combiner and zero-call replay) is not built.
 
 Rollback: revert the commits. No migration, no stored state and no production caller exist.
