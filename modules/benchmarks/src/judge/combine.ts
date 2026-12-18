@@ -38,8 +38,8 @@ export const REDUCTION_POLICY = Object.freeze({
 
 /** `not_pending`: nothing to combine. `observations_invalid`: the two rows are not one finalized, clean,
  * seeded pair for this run. `calibration_mismatch`: the qualification key now is not the one the rows were
- * declared with (a semantic constituent changed). `unqualified`: the key matches and the calibration does not
- * pass. `prompt_changed`: the request the stored votes answered is not the request the current evidence makes.
+ * declared with, or the family map now is not the one they ran under (a semantic constituent changed).
+ * `unqualified`: the key matches and the calibration does not pass. `prompt_changed`: the request the stored votes answered is not the request the current evidence makes.
  * `identity_refused`: the reduction or the combination refused the identities. */
 export type CombineCode =
   | 'not_pending'
@@ -215,7 +215,9 @@ export function combineJudgedGrade(input: CombineInput): CombineResult {
     });
   } catch (e) {
     if (e instanceof CalibrationGateInputError)
-      return refuse('unqualified', `gate_input_${e.code}`);
+      return e.code === 'config_invalid'
+        ? refuse('calibration_mismatch', 'family_map')
+        : refuse('unqualified', `gate_input_${e.code}`);
     if (e instanceof CalibrationCorpusError) return refuse('unqualified', `corpus_${e.code}`);
     if (isFault(e)) throw e;
     return refuse('unqualified', 'plan_refused');

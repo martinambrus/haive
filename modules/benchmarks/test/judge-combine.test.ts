@@ -855,15 +855,15 @@ describe('combineJudgedGrade calibration rows', () => {
     ];
     okOf(combine(input));
   });
-  it('refuses a changed family map as unqualified by its gate input', () => {
+  it('refuses a changed family map as a calibration mismatch', () => {
     const version = 's5c-family-v2';
     const models = FAMILY_MAP.models;
     const map = { version, models, sha256: sha256(canonicalJson({ version, models })) };
     const input = inputOf(BASE);
     input.map = map;
     expect(refused(combine(input))).toMatchObject({
-      code: 'unqualified',
-      detail: 'gate_input_config_invalid',
+      code: 'calibration_mismatch',
+      detail: 'family_map',
     });
   });
   it('refuses a changed excerpt policy as a calibration mismatch', () => {
