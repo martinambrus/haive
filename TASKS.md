@@ -961,6 +961,7 @@ Follow-ups found by the #1314 driver:
 6. DONE (#1338). Design: shard the postgres-gated job into a matrix. The serial list grows about 3 rows a day and every limit raise lengthens the hung-run bound.
 
 (+1, 2026-12-18, T836 S3 D2 driver) `scripts/test/ci-gated-list.test.mjs`: an opt-in gated test row (D2's real-Docker broker test) again needed both hand-edited lists. PRE-EXISTING design; same fix direction.
+(+1, 2026-12-18, T836 S3 E driver) a gated row with its own Redis URL also needs a hand-written `delete step.env?.<NAME>` line in `scripts/test/ci-step-independence.test.mjs` ~:1002. Derive it from the row.
 
 ### T743 · FNF[extension-lock-recovery] · the extension's window lock has no stale recovery
 
@@ -1349,7 +1350,7 @@ Both in `packages/shared/src/credential-scan.ts`, PRE-EXISTING, found by the T84
 
 Parked 2026-12-17 after probing the deployed redactor (`redactCredentialText`, main 53569acb6): item 1 reproduces but over-redacts, the safe direction for a fail-closed scan. Item 2 does not reproduce as described: a credential pair after an `https://` URL is redacted whenever the unquoted-value terminator follows (`schemeNoTrailer`, `schemeTabTrailer`). The one miss found, `GET /a;token=<v> HTTP/1.1`, misses without any scheme too, because `UNQUOTED_ASSIGNMENT` deliberately requires a scalar terminator after the value. Resume on a user report of over-redaction of a real config, or of a missed credential in a request line.
 
-### T860 · FNF[bench-s3-d2-followups] · benchmark S3 D2 hardening leftovers (credential broker, retrieval service, seed, owned resources)
+### T860 · FNF[bench-s3-d2-followups] · benchmark S3 D2 and E hardening leftovers (credential broker, retrieval service, seed, owned resources, run controller) (+13)
 
 status: open · kind: fix bundle · found: T836 S3 D2 driver + testers 2026-12-18 (report `.claude/tmp/codex-run/SB-PREQ/s3/d2/`) · priority: P3
 
@@ -1363,6 +1364,20 @@ All opt-in benchmark paths; no production caller. Verified against D2 HEAD by th
 - `worker/test/benchmark-retrieval-db.test.ts:223-229`: the role recipe leaves PUBLIC TEMP/CONNECT and `lo_create` open (docs say PR E provisioning revokes them).
 - PRE-EXISTING (carry 99 and others): `benchmark/resource-guards.ts:316` `assertDockerSelection` has no non-test caller; `sandbox/owned-resources.ts:98-121` bind roots checked only for `..`/absolute/inside; `sandbox/sandbox-runner.ts:409,460,622-633` `addHosts`/`noProxyHosts` pass through under `resources`; `benchmark/isolated-runtime.ts:29,303` 1 MiB child output cap, `:245` with `child-entry.ts:4-9` `--import tsx` depends on cwd, `:88-97` `policyDigest` ignores `EndpointPolicy.resolve`; `observation-child-main.ts:21,39` `child_failed` not in `REFUSAL_CODES`; `observation-scope.ts:131-134` lstat-then-mkdir TOCTOU, `:185,222` journal entry count uncapped; `private-redis.ts:218-236` redis runs as image default user; `sandbox/task-auth-volume.ts:1128-1137` `imageRunsRtkHook` cached per image+agent regardless of runner; `sandbox/sandbox-core-image.ts:128-140` one shared `inFlight` promise.
 - Third-party, recorded only: postgres.js 4.2.0 parses `?port=` and userinfo at the first `@` oddly (carry 101; D1 guard refuses such URLs).
+- S3 E (PR E driver 2026-12-18, report `.claude/tmp/codex-run/SB-PREQ/s3/e-ctl/`; new code, none a regression; the run/settlement/CLI lines land with E2):
+  - MEDIUM `worker/src/benchmark/run.ts:450` and `bench-commands.ts` `recover`: no liveness guard; usage says "only with NO live controller", a misused recover finalizes in-flight runs `unknown` keeping the envelope. Lease or heartbeat in the journal root.
+  - `run.ts:317`: no controller wall-clock watchdog (`wallMs` only reaches the port); design wants a hard deadline with verified death. Add with the real port supervisor.
+  - `run.ts:462-488`: a missing published bundle settles `unknown` but the journal keeps the old `intended`/`bundleRef` (audit only). `run.ts:216`: bundle members always `complete: true`.
+  - `bench-commands.ts:505`, `run.ts:500`: nothing completes an experiment; `recover --cancel` on a closed one prints `cancelled` with zeros. `:420` port `detail` printed unvalidated; `:160` `--concurrency` up to 999, clamped by `maxInFlight` at `:401`.
+  - `replay.ts:107,271-292`: only the latest grade is superseded in an A to B to C key chain; the store error is matched by `err.name`.
+  - `settlement.ts:116`: exit-0 empty answer becomes `failed` + `environment_unverifiable`; `:246-256` unstamped uncancelled run settles `failed` (unreachable from the controller); `:342` `settleSafely` maps every `assertSafeData` failure to `secret_refused`.
+  - `cohort.ts:151`: `verifyChildRuntime` trusts the child's reported strings.
+  - `artifacts.ts:245,257,306`: a reader racing the no-replace rename can see nlink 2 and read `corrupt`; `:308-314` fan-out dir parent not fsynced; `:112-134` `open` does not refuse a root inside a candidate, broker or repo tree; member names and media types not secret-scanned.
+  - `mutation.ts:420-474`: an fs error mid-apply can leave a partial tree; same-name file/dir swap and directory chmod not representable in manifest v1.
+  - `run-journal.ts:62-72`: a rejected open promise is cached for the object's life.
+  - `bench-plan.ts:121,154`: `fixtureHash` has no other producer; the real cohort producer must share it.
+  - Tests: no hook/DB test for the crash window between `markRunDispatched` and the journal write (`run.ts:380`); dead scaffolding `test/benchmark-replay.test.ts:283,305`. CLI: no SIGINT wiring; `run` prints only at the end (`bench-commands.ts:403`); no experiment lookup by plan hash.
+  - PRE-EXISTING related: `manifest-inputs.ts:218-244` mode keeps only the exec bit (setuid/setgid/sticky invisible), `:183` `inspectTree` defaults (128 KiB, 256 entries) cannot hash a real candidate tree; `queues/cli-exec/invocation-contracts.ts:36` `ExecutionOutcome` has no "result observed" flag (add in the exec-core PR); `modules/benchmarks/src/store.ts:222-237` `markRunDispatched` throws `experiment_not_open` after the reservation exists (release in the same tx); `modules/benchmarks/src/pack-codec.ts:332` code-less `Error('Missing pack directory')`, `canonicalJson` bound errors carry no codes; `capture-controller.ts:220` compares one mirror with itself (carry 91); carry 95 (hashed-source flake `benchmark-capture-controller.test.ts:214`, inert `BenchmarkProvider.model`, `baselineProfile` includes provider and user id).
 
 ### T861 · FNF[gate3-recheck-lows] · runner leftovers next to the gate 3 tree re-check (T817)
 
