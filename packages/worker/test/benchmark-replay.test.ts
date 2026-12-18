@@ -422,6 +422,15 @@ describe('replay: identical twice', () => {
     const b = await world({ answer: 'other\n' });
     expect((await a.run()).gradeIdentity).not.toBe((await b.run()).gradeIdentity);
   });
+  it('a new grader build with the same grade is a second record, not unchanged', async () => {
+    const w = await world({ post: true });
+    const first = await w.run();
+    w.deps.builds.grader = 'grader-2';
+    const second = await w.run();
+    expect(first.status).toBe('appended');
+    expect(second.status).toBe('appended');
+    expect(w.rows).toHaveLength(2);
+  });
 });
 
 describe('replay: pre versus post apply', () => {

@@ -269,6 +269,7 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
       postApplyHash: result.postApplyHash,
       applyBuild: deps.builds.apply,
       parserBuild: deps.builds.parser,
+      graderBuild: deps.builds.grader,
       verifierSha256: verifierBytes === null ? null : sha256(verifierBytes),
       graderVersion: req.graderVersion,
       keyHash,
