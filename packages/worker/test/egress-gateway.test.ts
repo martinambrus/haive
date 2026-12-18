@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installLabel, networkName } from '@haive/shared';
 
 const h = vi.hoisted(() => {
   const log = {
@@ -44,9 +45,15 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
+const UPSTREAM = networkName('egress-upstream');
+
 /** A healthy gateway: the container runs, squid listens, the upstream network is the owned one. */
 function defaultReply(args: string[]): { code?: number; stdout?: string; stderr?: string } {
   if (args[0] === 'inspect') return { stdout: 'true' };
+  if (args[0] === 'network' && args[1] === 'ls') return { stdout: `${UPSTREAM}\n` };
+  if (args[0] === 'network' && args[1] === 'inspect') {
+    return { stdout: `false|upstream|${installLabel().split('=')[1]}` };
+  }
   if (args[0] === 'logs') return { stdout: 'Accepting HTTP Socket connections at conn1' };
   return {};
 }
@@ -175,4 +182,126 @@ describe('readiness probes the port, never reads log text (T868 item 5)', () => 
       await g.cleanup();
     },
   );
+});
+
+describe('owned upstream network (T868 item 4)', () => {
+  const netCalls = (sub: string): string[][] =>
+    h.fake.calls.filter((a) => a[0] === 'network' && a[1] === sub);
+  const rolesIn = (reply: string) => (args: string[]) =>
+    args[0] === 'network' && args[1] === 'inspect' ? { stdout: reply } : undefined;
+
+  it('creates it, labelled and not internal, when it is absent', async () => {
+    let listed = 0;
+    h.fake.route = (args) =>
+      args[0] === 'network' && args[1] === 'ls' && listed++ === 0 ? { stdout: '' } : undefined;
+    const g = await gw.createEgressGateway({ domains: [], ips: [] });
+    const create = netCalls('create').find((a) => a.includes(UPSTREAM));
+    expect(create).toEqual([
+      'network',
+      'create',
+      '--label',
+      installLabel(),
+      '--label',
+      'haive.egress=upstream',
+      UPSTREAM,
+    ]);
+    expect(netCalls('connect')[0]).toEqual(['network', 'connect', UPSTREAM, g.proxyHost]);
+    await g.cleanup();
+  });
+
+  it('keeps the per-run network internal', async () => {
+    const g = await gw.createEgressGateway({ domains: [], ips: [] });
+    const perRun = netCalls('create').find((a) => a.includes(g.networkName));
+    expect(perRun).toContain('--internal');
+    await g.cleanup();
+  });
+
+  it('reuses an existing owned network without creating it', async () => {
+    const g = await gw.createEgressGateway({ domains: [], ips: [] });
+    expect(netCalls('create').filter((a) => a.includes(UPSTREAM))).toHaveLength(0);
+    expect(netCalls('inspect')[0]).toEqual([
+      'network',
+      'inspect',
+      UPSTREAM,
+      '--format',
+      '{{.Internal}}|{{index .Labels "haive.egress"}}|{{index .Labels "haive.install"}}',
+    ]);
+    await g.cleanup();
+  });
+
+  it('adopts the network a concurrent run created first', async () => {
+    let listed = 0;
+    h.fake.route = (args) => {
+      if (args[0] === 'network' && args[1] === 'ls')
+        return { stdout: listed++ === 0 ? '' : UPSTREAM };
+      if (args[0] === 'network' && args[1] === 'create' && args.includes(UPSTREAM)) {
+        return { code: 1, stderr: 'network with name exists' };
+      }
+      return undefined;
+    };
+    const g = await gw.createEgressGateway({ domains: [], ips: [] });
+    expect(netCalls('connect')[0]?.[2]).toBe(UPSTREAM);
+    await g.cleanup();
+  });
+
+  it('compares the name exactly, not as the filter substring', async () => {
+    let listed = 0;
+    h.fake.route = (args) =>
+      args[0] === 'network' && args[1] === 'ls' && listed++ === 0
+        ? { stdout: `${UPSTREAM}-old\n` }
+        : undefined;
+    const g = await gw.createEgressGateway({ domains: [], ips: [] });
+    expect(netCalls('create').some((a) => a.includes(UPSTREAM))).toBe(true);
+    await g.cleanup();
+  });
+
+  it('throws when creation fails and it still does not exist', async () => {
+    h.fake.route = (args) => {
+      if (args[0] === 'network' && args[1] === 'ls') return { stdout: '' };
+      if (args[0] === 'network' && args[1] === 'create' && args.includes(UPSTREAM)) {
+        return { code: 1, stderr: 'daemon said no' };
+      }
+      return undefined;
+    };
+    await expect(gw.createEgressGateway({ domains: [], ips: [] })).rejects.toThrow(
+      new RegExp(`${UPSTREAM}[\\s\\S]*daemon said no`),
+    );
+  });
+
+  const own = installLabel().split('=')[1];
+  it.each([
+    ['internal', `true|upstream|${own}`],
+    ['unlabelled', 'false||'],
+    ['wrong role', `false|net|${own}`],
+    ['another install', 'false|upstream|someone-else'],
+  ])('refuses a %s network and creates no per-run resource', async (_name, shape) => {
+    h.fake.route = rolesIn(shape);
+    await expect(gw.createEgressGateway({ domains: [], ips: [] })).rejects.toThrow(
+      new RegExp(UPSTREAM),
+    );
+    expect(netCalls('create')).toHaveLength(0);
+    expect(callsOf('create')).toHaveLength(0);
+    expect(callsOf('rm')).toHaveLength(0);
+    expect(netCalls('rm')).toHaveLength(0);
+  });
+
+  it('uses SANDBOX_SQUID_UPSTREAM_NETWORK verbatim and checks nothing', async () => {
+    process.env.SANDBOX_SQUID_UPSTREAM_NETWORK = 'my-own-net';
+    try {
+      const g = await gw.createEgressGateway({ domains: [], ips: [] });
+      expect(netCalls('ls')).toHaveLength(0);
+      expect(netCalls('inspect')).toHaveLength(0);
+      expect(netCalls('create').some((a) => a.includes('my-own-net'))).toBe(false);
+      expect(netCalls('connect')[0]).toEqual(['network', 'connect', 'my-own-net', g.proxyHost]);
+      await g.cleanup();
+    } finally {
+      delete process.env.SANDBOX_SQUID_UPSTREAM_NETWORK;
+    }
+  });
+
+  it('never removes the upstream network on cleanup', async () => {
+    const g = await gw.createEgressGateway({ domains: [], ips: [] });
+    await g.cleanup();
+    expect(netCalls('rm')).toEqual([['network', 'rm', g.networkName]]);
+  });
 });

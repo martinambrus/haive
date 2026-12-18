@@ -2,7 +2,17 @@ import { spawn } from 'node:child_process';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { CONTAINER_FAMILY, SHARED_VOLUME, containerName, logger, volumeName } from '@haive/shared';
+import {
+  CONTAINER_FAMILY,
+  SHARED_VOLUME,
+  containerName,
+  INSTALL_LABEL,
+  installLabel,
+  logger,
+  networkName as sharedNetworkName,
+  ownsLabelValue,
+  volumeName,
+} from '@haive/shared';
 import { renderSquidConfig } from './squid-config.js';
 
 const log = logger.child({ module: 'egress-gateway' });
@@ -22,7 +32,9 @@ const SQUID_PORT = 3128;
 export const DEFAULT_SQUID_READY_TIMEOUT_MS = 15_000;
 export const DEFAULT_SQUID_READY_POLL_MS = 250;
 const SQUID_PROBE_TIMEOUT_MS = 5_000;
-const SQUID_UPSTREAM_NETWORK = process.env.SANDBOX_SQUID_UPSTREAM_NETWORK ?? 'bridge';
+
+export const EGRESS_LABEL = 'haive.egress';
+export type EgressRole = 'gateway' | 'net' | 'upstream';
 
 export interface EgressGatewayOptions {
   domains: string[];
@@ -91,6 +103,8 @@ export async function createEgressGateway(
     await writeFile(configWorkerPath, config, 'utf8');
     stage = 'config_written';
 
+    const upstreamNetwork = await ensureUpstreamNetwork();
+
     await runDocker(['network', 'create', '--internal', networkName]);
     stage = 'network_created';
 
@@ -111,7 +125,7 @@ export async function createEgressGateway(
     ]);
     stage = 'squid_created';
 
-    await runDocker(['network', 'connect', SQUID_UPSTREAM_NETWORK, squidName]);
+    await runDocker(['network', 'connect', upstreamNetwork, squidName]);
     stage = 'squid_connected';
 
     await runDocker(['start', squidName]);
@@ -139,6 +153,53 @@ export async function createEgressGateway(
     await cleanup();
     throw err;
   }
+}
+
+/**
+ * The shared, owned, non-internal network the gateways reach the internet through. Created lazily,
+ * never removed per run and never reaped. SANDBOX_SQUID_UPSTREAM_NETWORK names one verbatim.
+ */
+async function ensureUpstreamNetwork(): Promise<string> {
+  const override = process.env.SANDBOX_SQUID_UPSTREAM_NETWORK;
+  if (override) return override;
+  const name = sharedNetworkName('egress-upstream');
+  const listed = async (): Promise<boolean> => {
+    const ls = await runDocker([
+      'network',
+      'ls',
+      '--filter',
+      `name=${name}`,
+      '--format',
+      '{{.Name}}',
+    ]);
+    return ls.stdout.split('\n').some((line) => line.trim() === name);
+  };
+  if (!(await listed())) {
+    const created = await runDocker(
+      ['network', 'create', '--label', installLabel(), '--label', `${EGRESS_LABEL}=upstream`, name],
+      { ignoreFailure: true },
+    );
+    if (created.exitCode === 0) return name;
+    if (!(await listed())) {
+      throw new Error(
+        `could not create the egress upstream network ${name}: ${tail(created.stderr, 300)}`,
+      );
+    }
+  }
+  const inspect = await runDocker([
+    'network',
+    'inspect',
+    name,
+    '--format',
+    `{{.Internal}}|{{index .Labels "${EGRESS_LABEL}"}}|{{index .Labels "${INSTALL_LABEL}"}}`,
+  ]);
+  const [internal, role, owner] = inspect.stdout.trim().split('|');
+  if (internal !== 'false' || role !== 'upstream' || !ownsLabelValue(owner)) {
+    throw new Error(
+      `network ${name} exists but is not this install's egress upstream (internal=${internal}, role=${role}, install=${owner}); refusing to use or modify it`,
+    );
+  }
+  return name;
 }
 
 /**
