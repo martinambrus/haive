@@ -68,6 +68,7 @@ export type JudgeRefusalCode =
   | 'target_unexpected'
   | 'contestant_mismatch'
   | 'request_unbound'
+  | 'slot_order_unsupported'
   | 'aborted'
   | 'family_excluded'
   | 'spec_refused'
@@ -296,6 +297,9 @@ export async function runJudgeObservation(
     return refused('manifest_refused', { detail: 'rubric_version' });
 
   if (slot.kind === 'candidate') {
+    // Only calibration is judged in the reversed order: reduceObservations re-derives the seeded
+    // mapping, so a reversed candidate observation could be paid for but never used.
+    if (slot.order !== 'seeded') return refused('slot_order_unsupported');
     if (input.targetRunId === null) return refused('target_missing');
     const run = await deps.runs.getRun(input.targetRunId);
     if (!run) return refused('target_missing');
@@ -314,8 +318,13 @@ export async function runJudgeObservation(
     if (!bound.ok) return refused('request_unbound', { detail: bound.code });
     if (input.eligibility.packAuthorFamily !== bound.binding.packAuthorFamily)
       return refused('request_unbound', { detail: 'author_family' });
-    if (!sameJson(byCriterion(input.items), byCriterion(bound.binding.items)))
-      return refused('request_unbound', { detail: 'items' });
+    let sameItems = false;
+    try {
+      sameItems = sameJson(byCriterion(input.items), byCriterion(bound.binding.items));
+    } catch {
+      // a value canonical JSON cannot encode is not the bound items
+    }
+    if (!sameItems) return refused('request_unbound', { detail: 'items' });
   } else if (input.targetRunId !== null) return refused('target_unexpected');
 
   if (ambiguousJudgeSlots(exp.policy).includes(slot.id)) return refused('slot_ambiguous');
