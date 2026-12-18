@@ -131,7 +131,7 @@ async function startLoggingProxy(): Promise<{
     host: name,
     url: `http://${name}:3128`,
     stop: async () => {
-      await docker(['rm', '-f', name]);
+      await docker(['rm', '-f', '-v', name]);
       await rm(dir, { recursive: true, force: true });
     },
   };
