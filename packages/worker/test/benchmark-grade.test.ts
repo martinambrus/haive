@@ -5,6 +5,7 @@ import {
   type GradingKey,
   type RecordedResult,
 } from '@haive/module-benchmarks/graders';
+import { canonicalJson } from '@haive/module-benchmarks/pack-codec';
 import { describe, expect, it } from 'vitest';
 import { buildVerifierRecord } from '../src/benchmark/grade.js';
 import type { ChangedFileInput } from '../src/benchmark/grade-inputs.js';
@@ -265,5 +266,128 @@ describe('composition with the protected verification result', () => {
     const r = buildVerifierRecord({ verification: bad, files });
     expect(r).toEqual({ status: 'unavailable', reason: 'cleanup_unverified' });
     expect(grade(r.status === 'recorded' ? r.recorded : undefined).status).toBe('unavailable');
+  });
+});
+
+describe('candidate-fault verification: invalid, never unavailable', () => {
+  const invalidOf = (reason: string) => ({ status: 'invalid', reason }) as unknown as Verification;
+  const withCandidateArrays = () =>
+    ok({
+      touchedTests: Array.from({ length: 40 }, (_, i) => `tests/t${i}.php`),
+      actualFiles: [
+        'src/a.php',
+        'src/b.php',
+        ...Array.from({ length: 20 }, (_, i) => `src/g${i}.php`),
+      ],
+    });
+  // The same record with the candidate-supplied arrays emptied: the plan-owned skeleton.
+  const emptied = (v: Verification) => {
+    if (v.status !== 'ok') throw new Error('expected ok');
+    return { ...v.recorded, actualFiles: [], reportedFiles: [], touchedTests: [] };
+  };
+  const metadataBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  const recordBytes = (value: unknown) =>
+    Buffer.byteLength(canonicalJson({ ...(value as object), changedFiles: [] }));
+
+  it('an invalid verification is a tombstone record the grader grades invalid_output, score 0', () => {
+    const r = buildVerifierRecord({ verification: invalidOf('lint_limit'), files });
+    expect(r).toMatchObject({
+      status: 'invalid',
+      reason: 'lint_limit',
+      recorded: {
+        originalTestsRestored: false,
+        hiddenTestsInstalled: false,
+        protectedHarnessRestored: false,
+        containmentVerified: false,
+        tests: [],
+        lint: [],
+        commands: [],
+        actualFiles: [],
+        reportedFiles: [],
+        touchedTests: [],
+        forbidden: { ...noForbidden },
+      },
+    });
+    const recorded = (r as { recorded?: unknown }).recorded;
+    for (const unit of ['scored', 'judged']) {
+      const g = grade(recorded, unit);
+      expect(g.status).toBe('invalid_output');
+      expect(g.score).toBe(0);
+    }
+  });
+  it('twin: an ok verification of the same shape is a recorded result, not invalid', () => {
+    const r = buildVerifierRecord({ verification: ok(), files });
+    expect(r.status).toBe('recorded');
+    expect(grade(recordOf(ok())).status).toBe('graded');
+  });
+  it('twin: an unavailable verification is still unavailable, not invalid', () => {
+    const r = buildVerifierRecord({
+      verification: { status: 'unavailable', reason: 'tree_changed' },
+      files,
+    });
+    expect(r).toEqual({ status: 'unavailable', reason: 'tree_changed' });
+  });
+
+  it('candidate arrays alone over maxMetadataBytes are invalid metadata_too_large', () => {
+    const big = withCandidateArrays();
+    const room = metadataBytes(emptied(big)) + 10;
+    expect(metadataBytes((big as { recorded: unknown }).recorded)).toBeGreaterThan(room);
+    const r = buildVerifierRecord({ verification: big, files, limits: { maxMetadataBytes: room } });
+    expect(r).toMatchObject({ status: 'invalid', reason: 'metadata_too_large' });
+    const recorded = (r as { recorded?: unknown }).recorded;
+    expect(grade(recorded).status).toBe('invalid_output');
+    expect(grade(recorded, 'judged').score).toBe(0);
+  });
+  it('twin: the same record with room for its arrays is recorded', () => {
+    const big = withCandidateArrays();
+    const room = metadataBytes((big as { recorded: unknown }).recorded) + 10;
+    const r = buildVerifierRecord({ verification: big, files, limits: { maxMetadataBytes: room } });
+    expect(r.status).toBe('recorded');
+  });
+  it('a limit so small that even the emptied record does not fit is unavailable', () => {
+    const r = buildVerifierRecord({
+      verification: withCandidateArrays(),
+      files,
+      limits: { maxMetadataBytes: 10 },
+    });
+    expect(r).toEqual({ status: 'unavailable', reason: 'metadata_too_large' });
+  });
+
+  it('candidate arrays alone over maxRecordBytes are invalid record_too_large', () => {
+    const big = withCandidateArrays();
+    const room = recordBytes(emptied(big)) + 20;
+    expect(recordBytes((big as { recorded: unknown }).recorded)).toBeGreaterThan(room);
+    const r = buildVerifierRecord({ verification: big, files, limits: { maxRecordBytes: room } });
+    expect(r).toMatchObject({ status: 'invalid', reason: 'record_too_large' });
+    expect(grade((r as { recorded?: unknown }).recorded).status).toBe('invalid_output');
+  });
+  it('twin: the same record with room for its arrays is recorded', () => {
+    const big = withCandidateArrays();
+    const room = recordBytes((big as { recorded: unknown }).recorded) + 20;
+    const r = buildVerifierRecord({ verification: big, files, limits: { maxRecordBytes: room } });
+    expect(r.status).toBe('recorded');
+  });
+  it('a record bound so small that even the emptied record does not fit is unavailable', () => {
+    const r = buildVerifierRecord({
+      verification: withCandidateArrays(),
+      files,
+      limits: { maxRecordBytes: 10 },
+    });
+    expect(r).toEqual({ status: 'unavailable', reason: 'record_too_large' });
+  });
+  it('a plan-owned array over the bound is not a candidate fault: unavailable', () => {
+    const planOwned = ok({
+      tests: Array.from({ length: 40 }, (_, i) => ({
+        id: `tests/p${i}`,
+        status: 'passed' as const,
+      })),
+    });
+    const room = metadataBytes(emptied(planOwned)) - 10;
+    const r = buildVerifierRecord({
+      verification: planOwned,
+      files,
+      limits: { maxMetadataBytes: room },
+    });
+    expect(r).toEqual({ status: 'unavailable', reason: 'metadata_too_large' });
   });
 });

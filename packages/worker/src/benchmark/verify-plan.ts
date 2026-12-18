@@ -23,13 +23,19 @@ export type VerifyLimits = { [K in keyof typeof VERIFY_LIMITS]: number };
 export type VerifyRefusalCode =
   'invalid_plan' | 'unsafe_path' | 'path_collision' | 'unsafe_name' | 'unknown_ref' | 'limit';
 
+/** Whose input produced a fault: the candidate's own files, or the verifier's (plan, image, docker,
+ * its own IO). Decided where the fault is raised from which input it came from, never from text. */
+export type FaultOrigin = 'candidate' | 'harness';
+
 /** The message never carries plan text: the plan is repository-derived data. */
 export class VerifyRefusal extends Error {
   readonly code: VerifyRefusalCode;
-  constructor(code: VerifyRefusalCode) {
+  readonly origin: FaultOrigin;
+  constructor(code: VerifyRefusalCode, origin: FaultOrigin = 'harness') {
     super(`Verification refused: ${code}`);
     this.name = 'VerifyRefusal';
     this.code = code;
+    this.origin = origin;
   }
 }
 

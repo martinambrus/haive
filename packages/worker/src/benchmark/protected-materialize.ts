@@ -15,21 +15,43 @@ import {
   type CandidateTree,
   type MutationLimits,
 } from './mutation.js';
-import { validateVerificationPlan, type VerificationPlan } from './verify-plan.js';
+import {
+  validateVerificationPlan,
+  type FaultOrigin,
+  type VerificationPlan,
+} from './verify-plan.js';
 
 export type MaterializeRefusalCode = 'plan' | 'unsafe_tree' | 'vendor_mismatch' | 'limit' | 'io';
 
 /** The message is fixed display copy: repository paths and bytes never reach it. */
 export class MaterializeRefusal extends Error {
   readonly code: MaterializeRefusalCode;
+  /** `candidate` only when reading the candidate's own tree refused it; every other refusal is the verifier's. */
+  readonly origin: FaultOrigin;
   /** Set when the partial root could not be removed: the caller owns the cleanup. */
   leftover?: string;
-  constructor(code: MaterializeRefusalCode, options?: { cause?: unknown; leftover?: string }) {
+  constructor(
+    code: MaterializeRefusalCode,
+    options?: { cause?: unknown; leftover?: string; origin?: FaultOrigin },
+  ) {
     super(`Materialization refused: ${code}`, options);
     this.name = 'MaterializeRefusal';
     this.code = code;
+    this.origin = options?.origin ?? 'harness';
     if (options?.leftover !== undefined) this.leftover = options.leftover;
   }
+}
+
+/** What a refused materialization means for the grade: invalid when the candidate's own files caused
+ * it, unavailable when the verifier did. */
+export function verdictOfRefusal(
+  err: MaterializeRefusal,
+):
+  | { status: 'invalid'; reason: 'unsafe_tree' | 'tree_limit' }
+  | { status: 'unavailable'; reason: string } {
+  if (err.origin === 'candidate')
+    return { status: 'invalid', reason: err.code === 'limit' ? 'tree_limit' : 'unsafe_tree' };
+  return { status: 'unavailable', reason: `materialize_${err.code}` };
 }
 
 export type Materialized = {
@@ -64,15 +86,20 @@ const fold = (text: string) => text.normalize('NFC').toLowerCase();
 const isUnder = (folded: string, dir: string) => folded === dir || folded.startsWith(`${dir}/`);
 const parentOf = (rel: string) => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '');
 
-async function snapshot(anchor: string, limits: Partial<MutationLimits>): Promise<CandidateTree> {
+/** `origin` names who owns the tree: a violation or a limit in it is that owner's; a read error is the verifier's. */
+async function snapshot(
+  anchor: string,
+  limits: Partial<MutationLimits>,
+  origin: FaultOrigin,
+): Promise<CandidateTree> {
   try {
     const tree = await snapshotTree(anchor, { limits });
-    if (tree.violations.length) throw new MaterializeRefusal('unsafe_tree');
+    if (tree.violations.length) throw new MaterializeRefusal('unsafe_tree', { origin });
     return tree;
   } catch (err) {
     if (err instanceof MaterializeRefusal) throw err;
     if (err instanceof MutationRefusal && err.code === 'limit')
-      throw new MaterializeRefusal('limit', { cause: err });
+      throw new MaterializeRefusal('limit', { cause: err, origin });
     throw new MaterializeRefusal('unsafe_tree', { cause: err });
   }
 }
@@ -109,8 +136,12 @@ export async function materializeVerification(input: {
   const removeFile = input.ports?.remove ?? removeNoFollow;
   const candidateLimits = input.limits?.candidate ?? {};
 
-  const source = await snapshot(input.candidateAnchor, candidateLimits);
-  const vendor = await snapshot(input.vendorAnchor, { ...VENDOR_LIMITS, ...input.limits?.vendor });
+  const source = await snapshot(input.candidateAnchor, candidateLimits, 'candidate');
+  const vendor = await snapshot(
+    input.vendorAnchor,
+    { ...VENDOR_LIMITS, ...input.limits?.vendor },
+    'harness',
+  );
   if (vendor.hash !== plan.vendor.treeSha256) throw new MaterializeRefusal('vendor_mismatch');
   await assertRealDirectory(input.scratchParent);
 
@@ -229,7 +260,7 @@ export async function materializeVerification(input: {
     await write(candidate, plan.restore);
     await write(grading, plan.hidden);
 
-    const made = await snapshot(candidate, candidateLimits);
+    const made = await snapshot(candidate, candidateLimits, 'harness');
     const paths = new Set(made.files.map((file) => file.path));
     if (paths.size !== expected.size) throw new MaterializeRefusal('unsafe_tree');
     for (const file of made.files) {
