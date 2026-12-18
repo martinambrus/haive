@@ -93,7 +93,9 @@ async function readDigests(
       maxBytes: FINGERPRINT_READ_BYTES,
     });
     const hash = createHash('sha256').update(
-      JSON.stringify([file, read === null ? null : read.size, removed.has(file)]),
+      // A removal counts only while the file is on disk: with the file gone, the add stages the same
+      // deletion whether or not the index already holds it.
+      JSON.stringify([file, read === null ? null : read.size, read !== null && removed.has(file)]),
     );
     if (read !== null) hash.update(read.data);
     out.set(file, hash.digest('hex'));

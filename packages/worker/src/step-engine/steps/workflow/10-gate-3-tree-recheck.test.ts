@@ -273,6 +273,19 @@ describe('C2b a staged removal after the form parked', () => {
     const out = await submit(repo, detected);
     expect(out.committed).toBe(true);
   });
+
+  it('a file already deleted on disk commits after the removal is staged', async () => {
+    const { repo, detected } = await parked(async (r) => {
+      await put(r, 'gone.txt');
+      await git(r, ['add', 'gone.txt']);
+      await git(r, ['commit', '-q', '-m', 'track gone']);
+      await rm(path.join(r, 'gone.txt'));
+    });
+    expect(detected.tree!.files).toHaveProperty(['gone.txt']);
+    await git(repo, ['add', '-A']);
+    const out = await submit(repo, detected);
+    expect(out.committed).toBe(true);
+  });
 });
 
 describe('C3 files gate 3 never stages do not count', () => {
