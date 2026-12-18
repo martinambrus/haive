@@ -1056,8 +1056,9 @@ framework-free `node:http` handler in the worker package that shares only the tr
 not a route of the production worker: it is meant to run inside an observation's own process or
 container. `restoreLexicalStore` restores exactly one frozen `s4b-lexical-v1` snapshot into a
 caller-owned scratch store through the production RAG schema, text-config and identifier-sentinel
-helpers, after binding the snapshot to the unit's tree and the recipe to the running collector and
-chunker source hashes, and proves every row round-trips; the vectors are inert placeholders.
+helpers, after binding the snapshot to the unit's tree and the recipe to the collector and chunker
+source hashes pinned in `recipe-hashes.ts` (constants, since a compiled worker has no `.ts` sources to
+hash; a test pins them to the files), and proves every row round-trips; the vectors are inert placeholders.
 `createRetrievalHandler` serves `/rag/search` with `ragHybridSearch` in lexical-only mode for arbitrary
 queries, a per-observation signing key and a unit-bound `rag` token, one connection per request, no
 embedding and no global knowledge base. Every search runs in a `read only` transaction the service opens

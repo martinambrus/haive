@@ -8,7 +8,7 @@ import {
   type RagConnection,
 } from '@haive/shared/rag';
 import { ensureRagSchema } from '../step-engine/steps/onboarding/_rag-connection.js';
-import { recipeSourceHash } from './corpus-export.js';
+import { RECIPE_SOURCE_HASHES } from './recipe-hashes.js';
 import { assertCorpusSnapshot, type LexicalCorpus } from './payloads.js';
 
 type Tree = Parameters<typeof assertCorpusSnapshot>[2];
@@ -54,10 +54,7 @@ export async function restoreLexicalStore(input: {
   } catch (err) {
     return refuse('snapshot binding', err instanceof Error ? err.message : undefined);
   }
-  const hashes = input.hashes ?? {
-    collector: await recipeSourceHash('_rag-collect.ts'),
-    chunker: await recipeSourceHash('_rag-chunkers.ts'),
-  };
+  const hashes = input.hashes ?? RECIPE_SOURCE_HASHES;
   if (corpus.recipe.collectorSourceHash !== hashes.collector) refuse('collector source hash');
   if (corpus.recipe.chunkerSourceHash !== hashes.chunker) refuse('chunker source hash');
 
