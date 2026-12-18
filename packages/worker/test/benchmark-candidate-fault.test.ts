@@ -708,6 +708,26 @@ describe('C4 the health canary', () => {
     expect(r).toMatchObject({ status: 'unavailable', reason: 'aborted' });
     expect(runsUnder(fx, fx.mat.root)).toHaveLength(0);
   });
+  it('an abort during the canary wins over a candidate lint overflow', async () => {
+    const fx = await setup();
+    await addReference(fx);
+    const ac = new AbortController();
+    fx.fake.onRm = (n) => {
+      if (n === 2) ac.abort();
+    };
+    const r = await goRef(fx, { signal: ac.signal, actualFiles: names(3), limits: { lint: 2 } });
+    expect(r).toMatchObject({ status: 'unavailable', reason: 'aborted' });
+    expect(runsUnder(fx, fx.mat.root)).toHaveLength(0);
+    expect(r.evidence.canary).toBeDefined();
+  });
+  it('an already aborted signal without a reference wins over a candidate lint overflow', async () => {
+    const fx = await setup();
+    const ac = new AbortController();
+    ac.abort();
+    const r = await go(fx, { signal: ac.signal, actualFiles: names(3), limits: { lint: 2 } });
+    expect(r).toMatchObject({ status: 'unavailable', reason: 'aborted' });
+    expect(fx.fake.runs).toBe(0);
+  });
   it('twin: a signal that never aborts changes nothing', async () => {
     const fx = await setup();
     await addReference(fx);

@@ -226,6 +226,9 @@ async function runPlan(
   };
   const unavailable = (reason: string) => settle('unavailable', reason);
 
+  // An abort is the verifier's: it wins over a candidate-fault verdict below. Nothing has started.
+  if (signal?.aborted) return unavailable('aborted');
+
   let invocations: Invocation[];
   let rejectedLint: string[];
   try {
