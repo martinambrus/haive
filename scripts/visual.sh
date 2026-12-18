@@ -19,7 +19,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Volatile by nature: bump WITH @playwright/test, never on its own.
-readonly PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright:v1.63.0-noble"
+readonly PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright:v1.66.0-noble"
 
 say() { echo "[visual] $*"; }
 
