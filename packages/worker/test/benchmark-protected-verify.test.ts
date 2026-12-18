@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { JournalEntry } from '../src/benchmark/resource-owner.js';
 import { INSTALL_LABEL } from '@haive/shared/naming';
 import {
@@ -181,6 +181,28 @@ class FakeDocker {
   };
 }
 
+const BASE_CANDIDATE: Record<string, string> = {
+  'composer.json': '{}\n',
+  'src/App.php': php('app'),
+  'tests/FooTest.php': FOO,
+  'tests/BarTest.php': BAR,
+  'tests/bootstrap.php': BOOT,
+};
+let templates: { candidate: string; vendor: string };
+beforeAll(async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'bench-pv-tpl-'));
+  templates = { candidate: path.join(root, 'cand'), vendor: path.join(root, 'vend') };
+  for (const [rel, text] of Object.entries(BASE_CANDIDATE)) {
+    await mkdir(path.dirname(path.join(templates.candidate, rel)), { recursive: true });
+    await writeFile(path.join(templates.candidate, rel), text);
+  }
+  await mkdir(path.join(templates.vendor, 'phpunit'), { recursive: true });
+  await writeFile(path.join(templates.vendor, 'autoload.php'), php('autoload'));
+});
+afterAll(async () => {
+  await rm(path.dirname(templates.candidate), { recursive: true, force: true });
+});
+
 interface Fixture {
   candidate: string;
   vendor: string;
@@ -198,21 +220,17 @@ async function setup(
   const candidate = await tmp('cand');
   const vendor = await tmp('vend');
   const scratch = await tmp('scratch');
-  const files = {
-    'composer.json': '{}\n',
-    'src/App.php': php('app'),
-    'tests/FooTest.php': FOO,
-    'tests/BarTest.php': BAR,
-    'tests/bootstrap.php': BOOT,
-    ...candidateFiles,
-  };
-  for (const [rel, text] of Object.entries(files)) {
-    if (text === null) continue;
-    await mkdir(path.dirname(path.join(candidate, rel)), { recursive: true });
-    await writeFile(path.join(candidate, rel), text);
+  await cp(templates.candidate, candidate, { recursive: true });
+  await cp(templates.vendor, vendor, { recursive: true });
+  for (const [rel, text] of Object.entries(candidateFiles)) {
+    const abs = path.join(candidate, rel);
+    if (text === null) {
+      await rm(abs, { force: true });
+      continue;
+    }
+    await mkdir(path.dirname(abs), { recursive: true });
+    await writeFile(abs, text);
   }
-  await mkdir(path.join(vendor, 'phpunit'), { recursive: true });
-  await writeFile(path.join(vendor, 'autoload.php'), php('autoload'));
   const tree = await snapshotTree(vendor);
   const plan = validateVerificationPlan({
     schemaVersion: 1,

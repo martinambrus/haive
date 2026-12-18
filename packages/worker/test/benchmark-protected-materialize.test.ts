@@ -9,12 +9,13 @@ import {
   stat,
   readdir,
   readFile,
+  cp,
 } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { copyFileNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
 import { sha256 } from '@haive/module-benchmarks/pack-codec';
 import { snapshotTree } from '../src/benchmark/mutation.js';
@@ -68,6 +69,17 @@ const CANDIDATE: Spec = {
   'tests/Gone.php': ORIG_GONE,
 };
 
+let templates: { candidate: string; vendor: string };
+beforeAll(async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'bench-mat-tpl-'));
+  templates = { candidate: path.join(root, 'cand'), vendor: path.join(root, 'vend') };
+  await put(templates.candidate, CANDIDATE);
+  await put(templates.vendor, VENDOR);
+});
+afterAll(async () => {
+  await rm(path.dirname(templates.candidate), { recursive: true, force: true });
+});
+
 interface Fixture {
   candidate: string;
   vendor: string;
@@ -75,14 +87,15 @@ interface Fixture {
   plan: VerificationPlan;
 }
 async function fixture(
-  candidateSpec: Spec = CANDIDATE,
+  candidateSpec: Spec | undefined = undefined,
   planPatch: Partial<Record<string, unknown>> = {},
 ): Promise<Fixture> {
   const candidate = await tmp('cand');
   const vendor = await tmp('vend');
   const scratch = await tmp('scratch');
-  await put(candidate, candidateSpec);
-  await put(vendor, VENDOR);
+  if (candidateSpec) await put(candidate, candidateSpec);
+  else await cp(templates.candidate, candidate, { recursive: true });
+  await cp(templates.vendor, vendor, { recursive: true });
   const tree = await snapshotTree(vendor);
   const plan = validateVerificationPlan({
     schemaVersion: 1,

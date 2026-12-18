@@ -1,7 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { bounded, recordedResultSchema } from '@haive/module-benchmarks/graders';
-import { VerifyRefusal, validateVerificationPlan } from '../src/benchmark/verify-plan.js';
+import {
+  VERIFY_LIMITS,
+  VerifyRefusal,
+  validateVerificationPlan,
+} from '../src/benchmark/verify-plan.js';
 import type { JunitCase } from '../src/benchmark/verify-report.js';
 import {
   assembleRecorded,
@@ -140,17 +144,24 @@ describe('buildInvocations', () => {
     ]);
   });
 
-  it('refuses more than 64 dynamic lint paths not already in the plan; 64 pass', () => {
+  it('refuses more than the injected dynamic lint paths not already in the plan', () => {
     const paths = (n: number) => Array.from({ length: n }, (_, i) => `src/g${i}.php`);
-    expect(() => buildInvocations(plan, paths(64))).not.toThrow();
-    expect(() => buildInvocations(plan, [...paths(64), 'src/Foo.php'])).not.toThrow();
+    const limit = 2;
+    expect(() => buildInvocations(plan, paths(2), new Set(), limit)).not.toThrow();
+    expect(() =>
+      buildInvocations(plan, [...paths(2), 'src/Foo.php'], new Set(), limit),
+    ).not.toThrow();
     try {
-      buildInvocations(plan, paths(65));
+      buildInvocations(plan, paths(3), new Set(), limit);
       expect.unreachable();
     } catch (err) {
       expect(err).toBeInstanceOf(VerifyRefusal);
       expect((err as VerifyRefusal).code).toBe('limit');
     }
+  });
+
+  it('keeps the default dynamic lint limit at 64', () => {
+    expect(VERIFY_LIMITS.lint).toBe(64);
   });
 
   it('re-validates the plan', () => {

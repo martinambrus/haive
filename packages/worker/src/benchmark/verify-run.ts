@@ -74,11 +74,12 @@ export function buildInvocations(
   plan: VerificationPlan,
   lintPaths: readonly string[],
   dropped: ReadonlySet<string> = new Set(),
+  maxLint: number = VERIFY_LIMITS.lint,
 ): Invocation[] {
   const checked = validateVerificationPlan(plan);
   for (const path of lintPaths) checkLintPath(path);
   const planned = new Set(checked.lint);
-  if (new Set(lintPaths.filter((path) => !planned.has(path))).size > VERIFY_LIMITS.lint)
+  if (new Set(lintPaths.filter((path) => !planned.has(path))).size > maxLint)
     throw new VerifyRefusal('limit');
   const out: Invocation[] = [];
   for (const suite of checked.suites) {
