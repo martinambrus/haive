@@ -1,0 +1,384 @@
+import type { Grade, Pack, PackManifest } from '@haive/module-benchmarks/contracts';
+import { gradeInputSchema } from '@haive/module-benchmarks/contracts';
+import { gradeCandidate, readGradingKey, toGradeDto } from '@haive/module-benchmarks/graders';
+import {
+  assertSafeData,
+  canonicalJson,
+  readPackDirectory,
+  sha256,
+} from '@haive/module-benchmarks/pack-codec';
+import type { BenchmarkStore, GradeSummary } from '@haive/module-benchmarks/store';
+import { ArtifactRefusal, type ArtifactStore } from './artifacts.js';
+import {
+  applyMutationManifest,
+  MutationRefusal,
+  snapshotTree,
+  validateMutationManifest,
+  type BlobReader,
+} from './mutation.js';
+import { openRunBundle } from './run-bundle.js';
+import { readdirNoFollow } from '@haive/shared/fs-safe';
+
+export type ReplayRefusalCode =
+  | 'run_missing'
+  | 'run_not_finalized'
+  | 'artifact_missing'
+  | 'artifact_corrupt'
+  | 'pack_mismatch'
+  | 'tree_mismatch'
+  | 'key_missing'
+  | 'apply_unavailable'
+  | 'identity_conflict'
+  | 'grader_version_mismatch'
+  | 'secret_refused';
+
+/** The code is the contract; the message is fixed display copy and never carries stored bytes. */
+export class ReplayRefusal extends Error {
+  constructor(readonly code: ReplayRefusalCode) {
+    super(`Replay refused: ${code}`);
+    this.name = 'ReplayRefusal';
+  }
+}
+
+export type ReplayFixture = PackManifest['inputs']['fixtures'][number];
+
+export interface ReplayGradeInput {
+  pack: Pack;
+  unitId: string;
+  output: unknown;
+  recorded: unknown;
+  graderVersion: string;
+}
+
+export interface ReplayDeps {
+  store: Pick<BenchmarkStore, 'getRun' | 'getPack' | 'getGrade' | 'listGrades' | 'appendGrade'>;
+  artifacts: Pick<ArtifactStore, 'getBundle' | 'putBundle' | 'packLocation'>;
+  loadPack?: (location: { anchor: string; rel: string }) => Promise<Pack>;
+  /** A fresh private copy of the pack's base tree; `release` removes it. */
+  restoreBase: (
+    pack: Pack,
+    unitId: string,
+    scratchParent: string,
+  ) => Promise<{ anchor: string; release(): Promise<void> }>;
+  parseAnswer: (fixture: ReplayFixture, answer: string) => unknown;
+  grade?: (input: ReplayGradeInput) => { grade: Grade; identity: string };
+  apply?: {
+    build: string;
+    run(input: { anchor: string; unitId: string; answer: Buffer }): Promise<{ output: Buffer }>;
+  };
+  scratchParent: string;
+  builds: { apply: string | null; parser: string; grader: string };
+}
+
+export interface ReplayRequest {
+  runId: string;
+  graderVersion: string;
+  keyHash?: string;
+}
+
+export interface ReplayResult {
+  status: 'appended' | 'unchanged';
+  gradeIdentity: string;
+  grade: Grade;
+  trees: { base: string; pre: string; post: string | null } | null;
+  artifactRef: string | null;
+}
+
+/** Default grade port: the pure S5a graders only; a pending grade stays pending, no judge runs. */
+export const defaultGrade = (input: ReplayGradeInput): { grade: Grade; identity: string } => {
+  const candidate = gradeCandidate(
+    readGradingKey(input.pack),
+    input.unitId,
+    input.output,
+    input.recorded ?? undefined,
+  );
+  return { grade: toGradeDto(candidate), identity: candidate.identity };
+};
+
+const refuseArtifact = (err: unknown): never => {
+  if (err instanceof ReplayRefusal) throw err;
+  if (err instanceof ArtifactRefusal)
+    throw new ReplayRefusal(err.code === 'missing' ? 'artifact_missing' : 'artifact_corrupt');
+  throw err;
+};
+
+const isStoreError = (err: unknown, code: string): boolean =>
+  err instanceof Error &&
+  err.name === 'BenchmarkStoreError' &&
+  (err as { code?: unknown }).code === code;
+
+const newer = (a: GradeSummary, b: GradeSummary): boolean =>
+  a.createdAt !== b.createdAt ? a.createdAt > b.createdAt : a.replayIdentity > b.replayIdentity;
+
+export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<ReplayResult> {
+  const run = await deps.store.getRun(req.runId);
+  if (!run) throw new ReplayRefusal('run_missing');
+  if (run.outcome === null || run.result === null) throw new ReplayRefusal('run_not_finalized');
+  const result = run.result;
+  if (result.artifactRef === null) throw new ReplayRefusal('artifact_missing');
+  const keyHash = req.keyHash ?? run.keyHash;
+
+  let view: ReturnType<typeof openRunBundle>;
+  try {
+    const bundle = await deps.artifacts.getBundle(result.artifactRef);
+    if (bundle.manifest.subject.kind !== 'run' || bundle.manifest.subject.id !== run.id)
+      throw new ReplayRefusal('artifact_corrupt');
+    view = openRunBundle(bundle);
+  } catch (err) {
+    return refuseArtifact(err);
+  }
+
+  const row = await deps.store.getPack(run.packId, run.inputHash, keyHash);
+  if (!row) throw new ReplayRefusal('key_missing');
+  let pack: Pack;
+  const location = deps.artifacts.packLocation(row.artifactRef);
+  try {
+    const load = deps.loadPack ?? ((l) => readPackDirectory(l.anchor, l.rel));
+    pack = await load(location);
+  } catch (err) {
+    if (err instanceof ArtifactRefusal) return refuseArtifact(err);
+    // The pack reader names an absent directory by message only; the held-descriptor listing
+    // answers structurally (null when the directory is not there).
+    if ((await readdirNoFollow(location.anchor, location.rel)) === null)
+      throw new ReplayRefusal('artifact_missing');
+    throw new ReplayRefusal('artifact_corrupt');
+  }
+  if (canonicalJson(pack.manifest) !== canonicalJson(row.manifest))
+    throw new ReplayRefusal('pack_mismatch');
+  const unitId = run.snapshot.unitId;
+  const fixture = pack.manifest.inputs.fixtures.find((f) => f.unitId === unitId);
+  if (!fixture) throw new ReplayRefusal('pack_mismatch');
+
+  let answer: Buffer | null;
+  let manifestBytes: Buffer | null;
+  let verifierBytes: Buffer | null;
+  try {
+    answer = await view.answer();
+    manifestBytes = await view.mutationManifest();
+    verifierBytes = await view.verifier();
+  } catch (err) {
+    return refuseArtifact(err);
+  }
+  if (answer === null) throw new ReplayRefusal('artifact_missing');
+  let recorded: unknown = null;
+  if (verifierBytes !== null) {
+    try {
+      recorded = JSON.parse(verifierBytes.toString('utf8'));
+    } catch {
+      throw new ReplayRefusal('artifact_corrupt');
+    }
+  }
+
+  let gradedText = answer;
+  let trees: ReplayResult['trees'] = null;
+  if (fixture.applyMode === 'isolated-once') {
+    if (manifestBytes === null) {
+      if (result.preApplyHash !== null || result.postApplyHash !== null)
+        throw new ReplayRefusal('artifact_missing');
+    } else {
+      if (result.postApplyHash !== null && !deps.apply)
+        throw new ReplayRefusal('apply_unavailable');
+      const scratch = await deps.restoreBase(pack, unitId, deps.scratchParent);
+      let thrown: { err: unknown } | null = null;
+      try {
+        let manifest;
+        try {
+          manifest = validateMutationManifest(JSON.parse(manifestBytes.toString('utf8')));
+        } catch {
+          throw new ReplayRefusal('artifact_corrupt');
+        }
+        const base = await snapshotTree(scratch.anchor);
+        if (base.violations.length || base.hash !== manifest.baseTreeHash)
+          throw new ReplayRefusal('tree_mismatch');
+        let blobFailure: ArtifactRefusal | null = null;
+        const blobs: BlobReader = {
+          get: async (sha) => {
+            try {
+              const data = await view.blob(sha);
+              if (data === null) throw new ArtifactRefusal('missing');
+              return data;
+            } catch (err) {
+              if (err instanceof ArtifactRefusal) blobFailure = err;
+              throw err;
+            }
+          },
+        };
+        let pre;
+        try {
+          pre = await applyMutationManifest(scratch.anchor, manifest, blobs);
+        } catch (err) {
+          if (blobFailure) return refuseArtifact(blobFailure);
+          if (err instanceof MutationRefusal) {
+            if (err.code === 'base_mismatch' || err.code === 'result_mismatch')
+              throw new ReplayRefusal('tree_mismatch');
+            if (err.code === 'blob_missing') throw new ReplayRefusal('artifact_missing');
+            throw new ReplayRefusal('artifact_corrupt');
+          }
+          throw err;
+        }
+        if (pre.hash !== result.preApplyHash) throw new ReplayRefusal('tree_mismatch');
+        let post: string | null = null;
+        if (result.postApplyHash !== null) {
+          const applied = await deps.apply!.run({ anchor: scratch.anchor, unitId, answer });
+          const after = await snapshotTree(scratch.anchor);
+          if (after.violations.length || after.hash !== result.postApplyHash)
+            throw new ReplayRefusal('tree_mismatch');
+          post = after.hash;
+          gradedText = applied.output;
+        }
+        trees = { base: base.hash, pre: pre.hash, post };
+      } catch (err) {
+        thrown = { err };
+        throw err;
+      } finally {
+        // A release failure never replaces the error that is already in flight.
+        try {
+          await scratch.release();
+        } catch (releaseErr) {
+          if (!thrown) throw releaseErr;
+        }
+      }
+    }
+  }
+
+  const graded = (deps.grade ?? defaultGrade)({
+    pack,
+    unitId,
+    output: deps.parseAnswer(fixture, gradedText.toString('utf8')),
+    recorded,
+    graderVersion: req.graderVersion,
+  });
+  // The grade port stamps the grader's own version; a request for another one cannot be honoured.
+  if (graded.grade.graderVersion !== req.graderVersion)
+    throw new ReplayRefusal('grader_version_mismatch');
+  const replayIdentity = sha256(
+    canonicalJson({
+      schemaVersion: 1,
+      gradeIdentity: graded.identity,
+      answerSha256: sha256(answer),
+      mutationManifestSha256: manifestBytes === null ? null : sha256(manifestBytes),
+      preApplyHash: result.preApplyHash,
+      postApplyHash: result.postApplyHash,
+      applyBuild: deps.builds.apply,
+      parserBuild: deps.builds.parser,
+      verifierSha256: verifierBytes === null ? null : sha256(verifierBytes),
+      graderVersion: req.graderVersion,
+      keyHash,
+    }),
+  );
+  const gradeJson = canonicalJson(graded.grade);
+
+  let supersedes: {
+    runId: string;
+    graderVersion: string;
+    keyHash: string;
+    replayIdentity: string;
+  } | null = null;
+  if (keyHash !== run.keyHash) {
+    let latest: GradeSummary | null = null;
+    let cursor: string | undefined;
+    do {
+      const page = await deps.store.listGrades(run.id, { limit: 100, cursor });
+      for (const g of page.items)
+        if (
+          g.graderVersion === req.graderVersion &&
+          g.keyHash === run.keyHash &&
+          (latest === null || newer(g, latest))
+        )
+          latest = g;
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+    if (latest)
+      supersedes = {
+        runId: run.id,
+        graderVersion: latest.graderVersion,
+        keyHash: latest.keyHash,
+        replayIdentity: latest.replayIdentity,
+      };
+  }
+
+  const settle = async (): Promise<ReplayResult | null> => {
+    const existing = await deps.store.getGrade(run.id, req.graderVersion, keyHash, replayIdentity);
+    if (!existing) return null;
+    if (canonicalJson(existing.breakdown) !== gradeJson)
+      throw new ReplayRefusal('identity_conflict');
+    return {
+      status: 'unchanged',
+      gradeIdentity: replayIdentity,
+      grade: graded.grade,
+      trees,
+      artifactRef: existing.artifactRef,
+    };
+  };
+  const already = await settle();
+  if (already) return already;
+
+  let artifactRef: string;
+  const replayDoc = {
+    schemaVersion: 1,
+    gradeIdentity: graded.identity,
+    replayIdentity,
+    answerSha256: sha256(answer),
+    mutationManifestSha256: manifestBytes === null ? null : sha256(manifestBytes),
+    preApplyHash: result.preApplyHash,
+    postApplyHash: result.postApplyHash,
+    trees,
+    builds: deps.builds,
+    graderVersion: req.graderVersion,
+    keyHash,
+  };
+  const input = {
+    runId: run.id,
+    graderVersion: req.graderVersion,
+    keyHash,
+    replayIdentity,
+    grade: graded.grade,
+    applyBuild: deps.builds.apply,
+    graderBuild: deps.builds.grader,
+    supersedes,
+    artifactRef: null as string | null,
+  };
+  try {
+    assertSafeData(input);
+    assertSafeData(replayDoc);
+  } catch {
+    throw new ReplayRefusal('secret_refused');
+  }
+  try {
+    artifactRef = await deps.artifacts.putBundle({ kind: 'grade', id: run.id }, [
+      {
+        name: 'replay',
+        bytes: Buffer.from(canonicalJson(replayDoc)),
+        mediaType: 'application/json',
+        complete: true,
+      },
+      {
+        name: 'grade',
+        bytes: Buffer.from(gradeJson),
+        mediaType: 'application/json',
+        complete: true,
+      },
+    ]);
+  } catch (err) {
+    if (err instanceof ArtifactRefusal && err.code === 'secret')
+      throw new ReplayRefusal('secret_refused');
+    return refuseArtifact(err);
+  }
+  input.artifactRef = artifactRef;
+  gradeInputSchema.parse(input);
+  try {
+    await deps.store.appendGrade(input);
+  } catch (err) {
+    if (!isStoreError(err, 'grade_exists')) throw err;
+    const raced = await settle();
+    if (!raced) throw err;
+    return raced;
+  }
+  return {
+    status: 'appended',
+    gradeIdentity: replayIdentity,
+    grade: graded.grade,
+    trees,
+    artifactRef,
+  };
+}
