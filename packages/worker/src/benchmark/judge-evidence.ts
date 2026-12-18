@@ -398,7 +398,8 @@ export function settleJudge(
     votes: completed ? votes : null,
     exclusions,
     identity: completed ? identity : null,
-    billedModel: billedModel !== undefined && fits(billedModel) ? billedModel : null,
+    billedModel:
+      billedModel !== undefined && !e.secretRefused && fits(billedModel) ? billedModel : null,
     observedModels: outcome && !e.secretRefused ? models.filter(fits) : null,
     effortDecision: run.effortDecision,
     tools:

@@ -6,6 +6,7 @@ import {
   type JudgeResult,
 } from '@haive/module-benchmarks/judge';
 import { idSchema } from '@haive/module-benchmarks/contracts';
+import { assertSafeData } from '@haive/module-benchmarks/pack-codec';
 import {
   JUDGE_VIOLATIONS,
   type JudgeIsolationFacts,
@@ -906,6 +907,26 @@ describe('settlement (R1-R13)', () => {
     expect(safe.rawResponse).toBeNull();
     expect(JSON.stringify(safe)).not.toContain(credential);
     expect(settleJudgeSafely(settlementInput()).outcome).toBe('completed');
+  });
+  it('R11c a credential-shaped single billed model degrades to a result assertSafeData accepts', () => {
+    const credential = 'gh' + 'p_' + randomBytes(18).toString('hex');
+    const e = settlementInput({
+      evidence: execEvidence({
+        outcome: cleanOutcome({
+          modelIdentity: {
+            requested: SERVED,
+            served: SERVED,
+            billed: [credential],
+            source: 'stream-json',
+            match: 'exact',
+          },
+        }),
+      }),
+    });
+    const safe = settleJudgeSafely(e);
+    expect(() => assertSafeData(safe)).not.toThrow();
+    expect(parsed(safe).billedModel).toBeNull();
+    expect(safe.exclusions).toContain('secret_refused');
   });
   it('R12 an observed CLI version that differs is version_mismatch and not completed', () => {
     const r = parsed(
