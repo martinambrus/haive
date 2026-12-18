@@ -1,6 +1,11 @@
 import type { AuthMode, CacheTtl, LivePriceRow } from '@haive/shared';
 import type { PackManifest, RunResult } from '@haive/module-benchmarks/contracts';
-import { canonicalJson, readPackDirectory, sha256 } from '@haive/module-benchmarks/pack-codec';
+import {
+  canonicalJson,
+  readPackDirectory,
+  sha256,
+  type LimitOverrides,
+} from '@haive/module-benchmarks/pack-codec';
 import {
   BenchmarkStoreError,
   type BenchmarkStore,
@@ -106,6 +111,8 @@ export interface RunDeps {
   monotonic(): number;
   hooks?: { at(point: RunHookPoint): void | Promise<void> };
   maxInFlight?: number;
+  /** Smaller codec bounds for the evidence member in a test; production uses the codec defaults. */
+  evidenceLimits?: LimitOverrides;
 }
 
 export type RunSlotResult =
@@ -221,7 +228,10 @@ const member = (
   complete = true,
 ) => ({ name, bytes, mediaType, complete }) satisfies BundleMemberInput;
 
-function bundleMembers(ev: ObservationEvidence): {
+function bundleMembers(
+  ev: ObservationEvidence,
+  evidenceLimits?: LimitOverrides,
+): {
   members: BundleMemberInput[];
   postModelFailure: 'apply' | null;
   preApplyHash: string | null;
@@ -258,12 +268,14 @@ function bundleMembers(ev: ObservationEvidence): {
     );
   let evidenceBytes: Buffer;
   try {
-    evidenceBytes = Buffer.from(canonicalJson(ev.evidenceJson));
+    evidenceBytes = Buffer.from(canonicalJson(ev.evidenceJson, evidenceLimits));
   } catch {
     // The codec throws plain errors with no code: any failure to encode is a bounds refusal.
     throw new ArtifactRefusal('too_large');
   }
-  members.push(member(RUN_MEMBER.evidence, evidenceBytes, 'application/json'));
+  members.push(
+    member(RUN_MEMBER.evidence, evidenceBytes, 'application/json', whole(RUN_MEMBER.evidence)),
+  );
   let postModelFailure: 'apply' | null = null;
   let preApplyHash: string | null = null;
   if (ev.candidate) {
@@ -412,7 +424,7 @@ export async function runSlot(deps: RunDeps, input: RunSlotInput): Promise<RunSl
   let preApplyHash: string | null = null;
   if (ev) {
     try {
-      const built = bundleMembers(ev);
+      const built = bundleMembers(ev, deps.evidenceLimits);
       postModelFailure = built.postModelFailure;
       preApplyHash = built.preApplyHash;
       ref = await publishRunBundle(deps.artifacts, { runId: stamped.id, members: built.members });

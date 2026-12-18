@@ -5,11 +5,11 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { CliTokenUsage, LivePriceRow } from '@haive/shared';
 import { runResultSchema, type RunResult } from '@haive/module-benchmarks/contracts';
-import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import { canonicalJson, PACK_LIMITS, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { BenchmarkStoreError, type RunRow } from '@haive/module-benchmarks/store';
 import { visitCredentials } from '@haive/shared/credential-scan';
 import type { InvocationEvidence } from '../src/queues/cli-exec/invocation-evidence.js';
-import { ArtifactRefusal, ArtifactStore } from '../src/benchmark/artifacts.js';
+import { ARTIFACT_LIMITS, ArtifactRefusal, ArtifactStore } from '../src/benchmark/artifacts.js';
 import { replayRun } from '../src/benchmark/replay.js';
 import { RunJournal } from '../src/benchmark/run-journal.js';
 import { openRunBundle, RUN_MEMBER } from '../src/benchmark/run-bundle.js';
@@ -661,6 +661,17 @@ describe('(e) a secret in the answer', () => {
 });
 
 describe('(e2) a truncated answer', () => {
+  it('publishes an incomplete evidence member incomplete', async () => {
+    const w = world(
+      new FakePort({ execute: () => okEvidence({ incomplete: [RUN_MEMBER.evidence] }) }),
+    );
+    const d = await deps(w);
+    const r = await runSlot(d, input(w));
+    const view = openRunBundle(await d.artifacts.getBundle(finalizedResult(r).artifactRef!));
+    expect(view.isComplete(RUN_MEMBER.evidence)).toBe(false);
+    expect(view.isComplete(RUN_MEMBER.answer)).toBe(true);
+  });
+
   it('publishes the answer member incomplete and replay refuses artifact_incomplete', async () => {
     const w = world(
       new FakePort({
@@ -955,14 +966,27 @@ it('a controller clock behind the database stamp still finalizes, with the stamp
 });
 
 describe('fix round 2', () => {
-  const MIB = 1024 * 1024;
   const journalDir = async (w: World) =>
     path.join((await ArtifactStore.open(w.root)).root, 'journal');
 
   describe('A1 an output no artifact can hold still finalizes', () => {
-    const settled = async (over: Partial<ObservationEvidence>) => {
+    // small injected bounds reach the refusal branches; the production values are pinned apart
+    const SMALL = 1024;
+    it('pins the production bounds the injected ones stand in for', () => {
+      expect(ARTIFACT_LIMITS.blobBytes).toBe(16 * 1024 * 1024);
+      expect(PACK_LIMITS.jsonBytes).toBe(512 * 1024);
+    });
+    const settled = async (over: Partial<ObservationEvidence>, small: 'blob' | 'evidence') => {
       const w = world(new FakePort({ execute: () => okEvidence(over) }));
-      const r = await runSlot(await deps(w), input(w));
+      const r = await runSlot(
+        await deps(
+          w,
+          small === 'blob'
+            ? { artifacts: await ArtifactStore.open(w.root, { limits: { blobBytes: SMALL } }) }
+            : { evidenceLimits: { jsonBytes: SMALL } },
+        ),
+        input(w),
+      );
       return { w, r };
     };
     const refusedShape = async (w: World, r: Awaited<ReturnType<typeof runSlot>>) => {
@@ -976,13 +1000,13 @@ describe('fix round 2', () => {
       expect(entry?.bundleRef).toBeNull();
       expect(entry?.phase).toBe('finalized');
     };
-    it('a 17 MiB answer', async () => {
-      const { w, r } = await settled({ answer: Buffer.alloc(17 * MIB, 'a') });
+    it('an answer over the blob bound', async () => {
+      const { w, r } = await settled({ answer: Buffer.alloc(SMALL + 1, 'a') }, 'blob');
       await refusedShape(w, r);
       expect(w.port.executeCalls).toBe(1);
     });
     it('an evidence object over the codec bound', async () => {
-      const { w, r } = await settled({ evidenceJson: { big: 'x'.repeat(600 * 1024) } });
+      const { w, r } = await settled({ evidenceJson: { big: 'x'.repeat(SMALL + 1) } }, 'evidence');
       await refusedShape(w, r);
     });
     it('any other artifact refusal is an infrastructure failure: it throws and recovery settles unknown', async () => {
