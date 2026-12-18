@@ -999,6 +999,7 @@ describe('gated Redis isolation', () => {
   // The runtime test's companion Redis lives in the postgres-gated service, which the per-job
   // check above still holds to its own databases.
   for (const step of job.steps) delete step.env?.BENCHMARK_RUNTIME_REDIS_URL;
+  for (const step of job.steps) delete step.env?.BENCHMARK_RUNNER_REDIS_URL;
   for (const [id, actual] of [
     ['smokes', smokeJob],
     ['postgres-gated', postgresJob],
