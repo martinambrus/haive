@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { renderSquidConfig } from '../src/sandbox/squid-config.js';
+import { PRIVATE_DESTINATIONS, renderSquidConfig } from '../src/sandbox/squid-config.js';
 
 describe('renderSquidConfig', () => {
   it('emits default port and deny-all when no allowlist', () => {
@@ -14,14 +14,14 @@ describe('renderSquidConfig', () => {
     const cfg = renderSquidConfig({ domains: ['api.anthropic.com'], ips: [] });
     // Leading-dot only: squid's `.api.anthropic.com` matches the apex AND every
     // subdomain, and also emitting the bare form is a FATAL overlap squid rejects.
-    expect(cfg).toContain('acl allowed_domains dstdomain .api.anthropic.com');
-    expect(cfg).not.toContain('dstdomain .api.anthropic.com api.anthropic.com');
+    expect(cfg).toContain('acl allowed_domains dstdomain -n .api.anthropic.com');
+    expect(cfg).not.toContain('dstdomain -n .api.anthropic.com api.anthropic.com');
     expect(cfg).toContain('http_access allow allowed_domains');
   });
 
   it('preserves leading-dot domains as-is without duplication', () => {
     const cfg = renderSquidConfig({ domains: ['.internal.example'], ips: [] });
-    expect(cfg).toContain('acl allowed_domains dstdomain .internal.example');
+    expect(cfg).toContain('acl allowed_domains dstdomain -n .internal.example');
     expect(cfg).not.toContain('.internal.example .internal.example');
   });
 
@@ -51,7 +51,7 @@ describe('renderSquidConfig', () => {
       ips: ['10.0.0.2', '10.0.0.1', '10.0.0.1'],
     });
     const domainLine = cfg.split('\n').find((l) => l.startsWith('acl allowed_domains'));
-    expect(domainLine).toBe('acl allowed_domains dstdomain .a.com .b.com');
+    expect(domainLine).toBe('acl allowed_domains dstdomain -n .a.com .b.com');
     const ipLine = cfg.split('\n').find((l) => l.startsWith('acl allowed_ips'));
     expect(ipLine).toBe('acl allowed_ips dst 10.0.0.1 10.0.0.2');
   });
@@ -73,14 +73,14 @@ describe('renderSquidConfig', () => {
 
   it('translates *.example.com into the leading-dot dstdomain form', () => {
     const cfg = renderSquidConfig({ domains: ['*.example.com'], ips: [] });
-    expect(cfg).toContain('acl allowed_domains dstdomain .example.com');
+    expect(cfg).toContain('acl allowed_domains dstdomain -n .example.com');
     expect(cfg).toContain('http_access allow allowed_domains');
     expect(cfg).not.toContain('dstdom_regex');
   });
 
   it('translates example.* into a dstdom_regex ACL', () => {
     const cfg = renderSquidConfig({ domains: ['example.*'], ips: [] });
-    expect(cfg).toContain('acl allowed_domain_regex dstdom_regex ^example\\.[^.]+$');
+    expect(cfg).toContain('acl allowed_domain_regex dstdom_regex -n ^example\\.[^.]+$');
     expect(cfg).toContain('http_access allow allowed_domain_regex');
     expect(cfg).not.toContain('acl allowed_domains dstdomain');
   });
@@ -91,9 +91,9 @@ describe('renderSquidConfig', () => {
       ips: [],
     });
     const dstLine = cfg.split('\n').find((l) => l.startsWith('acl allowed_domains'));
-    expect(dstLine).toBe('acl allowed_domains dstdomain .api.anthropic.com .npmjs.org');
+    expect(dstLine).toBe('acl allowed_domains dstdomain -n .api.anthropic.com .npmjs.org');
     const regexLine = cfg.split('\n').find((l) => l.startsWith('acl allowed_domain_regex'));
-    expect(regexLine).toBe('acl allowed_domain_regex dstdom_regex ^example\\.[^.]+$');
+    expect(regexLine).toBe('acl allowed_domain_regex dstdom_regex -n ^example\\.[^.]+$');
     expect(cfg).toContain('http_access allow allowed_domains');
     expect(cfg).toContain('http_access allow allowed_domain_regex');
   });
@@ -115,6 +115,113 @@ describe('renderSquidConfig', () => {
   it('does not duplicate the dstdomain form when *.example.com and example.com are both listed', () => {
     const cfg = renderSquidConfig({ domains: ['example.com', '*.example.com'], ips: [] });
     const dstLine = cfg.split('\n').find((l) => l.startsWith('acl allowed_domains'));
-    expect(dstLine).toBe('acl allowed_domains dstdomain .example.com');
+    expect(dstLine).toBe('acl allowed_domains dstdomain -n .example.com');
+  });
+
+  it('puts -n before the patterns on every dstdomain and dstdom_regex line', () => {
+    const cfg = renderSquidConfig({
+      domains: ['api.anthropic.com', '*.npmjs.org', 'example.*'],
+      ips: [],
+    });
+    const lines = cfg.split('\n').filter((l) => /^acl \S+ (dstdomain|dstdom_regex) /.test(l));
+    expect(lines).toHaveLength(2);
+    for (const l of lines) expect(l).toMatch(/^acl \S+ (dstdomain|dstdom_regex) -n \S/);
+  });
+
+  it('orders operator ip allow, private deny, then domain allows', () => {
+    const cfg = renderSquidConfig({
+      domains: ['api.anthropic.com', 'example.*'],
+      ips: ['10.0.0.0/8'],
+    });
+    const lines = cfg.split('\n');
+    const ipAllow = lines.indexOf('http_access allow allowed_ips');
+    const deny = lines.indexOf('http_access deny private_dst');
+    const domAllow = lines.indexOf('http_access allow allowed_domains');
+    const rxAllow = lines.indexOf('http_access allow allowed_domain_regex');
+    expect(ipAllow).toBeGreaterThan(-1);
+    expect(ipAllow).toBeLessThan(deny);
+    expect(deny).toBeLessThan(domAllow);
+    expect(deny).toBeLessThan(rxAllow);
+    lines.forEach((l, i) => {
+      if (l.startsWith('http_access allow') && l !== 'http_access allow allowed_ips') {
+        expect(i).toBeGreaterThan(deny);
+      }
+    });
+  });
+
+  it('pins the private destination ranges and denies them even with no allowlist', () => {
+    expect(PRIVATE_DESTINATIONS).toEqual([
+      '0.0.0.0/8',
+      '10.0.0.0/8',
+      '100.64.0.0/10',
+      '127.0.0.0/8',
+      '169.254.0.0/16',
+      '172.16.0.0/12',
+      '192.168.0.0/16',
+      '::/128',
+      '::1/128',
+      'fc00::/7',
+      'fe80::/10',
+    ]);
+    const cfg = renderSquidConfig({ domains: [], ips: [] });
+    expect(cfg).toContain(`acl private_dst dst ${PRIVATE_DESTINATIONS.join(' ')}`);
+    expect(cfg).toContain('http_access deny private_dst');
+  });
+
+  it('renders the golden config', () => {
+    const cfg = renderSquidConfig({
+      domains: ['api.anthropic.com', '*.npmjs.org', 'example.*'],
+      ips: ['10.0.0.0/8', '192.168.1.42'],
+    });
+    expect(cfg).toBe(
+      [
+        'http_port 3128',
+        '',
+        'acl SSL_ports port 443',
+        'acl Safe_ports port 80',
+        'acl Safe_ports port 443',
+        'acl Safe_ports port 8080',
+        'acl Safe_ports port 8443',
+        'acl CONNECT method CONNECT',
+        '',
+        'acl allowed_domains dstdomain -n .api.anthropic.com .npmjs.org',
+        'acl allowed_domain_regex dstdom_regex -n ^example\\.[^.]+$',
+        'acl allowed_ips dst 10.0.0.0/8 192.168.1.42',
+        'acl private_dst dst 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 ::/128 ::1/128 fc00::/7 fe80::/10',
+        '',
+        'http_access deny !Safe_ports',
+        'http_access deny CONNECT !SSL_ports',
+        'http_access allow allowed_ips',
+        'http_access deny private_dst',
+        'http_access allow allowed_domains',
+        'http_access allow allowed_domain_regex',
+        'http_access deny all',
+        '',
+        'cache deny all',
+        'pid_filename none',
+        'coredump_dir /tmp',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('routes an IPv4-literal domain token to the ip ACL, deduped against ips', () => {
+    const cfg = renderSquidConfig({
+      domains: ['192.168.1.5', 'good.example'],
+      ips: ['192.168.1.5', '10.0.0.1'],
+    });
+    const lines = cfg.split('\n');
+    expect(lines).toContain('acl allowed_ips dst 10.0.0.1 192.168.1.5');
+    expect(lines).toContain('acl allowed_domains dstdomain -n .good.example');
+    expect(cfg).not.toContain('.192.168.1.5');
+  });
+
+  it('keeps names that only look numeric as domains', () => {
+    const cfg = renderSquidConfig({
+      domains: ['1.2.3.4.example.com', '256.1.1.1'],
+      ips: [],
+    });
+    expect(cfg).toContain('acl allowed_domains dstdomain -n .1.2.3.4.example.com .256.1.1.1');
+    expect(cfg).not.toContain('allowed_ips');
   });
 });
