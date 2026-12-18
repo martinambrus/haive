@@ -583,6 +583,22 @@ describe('D storage', () => {
       expect(r.rawResponse).toBeNull();
     });
   });
+  it('D a reply store failure that is not a refusal still settles the paid observation', async () => {
+    const real = await openArtifacts();
+    let calls = 0;
+    const flaky = {
+      putBlob: async (bytes: Buffer) => {
+        calls += 1;
+        if (calls > 1) throw new Error('disk gone');
+        return real.putBlob(bytes);
+      },
+    } as unknown as typeof real;
+    const w = await world(undefined, { deps: { artifacts: flaky } });
+    const r = finalized(await run(w));
+    expect(r.exclusions).toContain('output_overflow');
+    expect(r.rawResponse).toBeNull();
+    expect(only(w)[0]!.result).not.toBeNull();
+  });
   it('D the credential reference appears nowhere in what is stored, sent or published', async () => {
     const credentialRef = `ref-${randomBytes(16).toString('hex')}`;
     const artifacts = await openArtifacts();

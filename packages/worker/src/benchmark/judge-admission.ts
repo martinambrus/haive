@@ -452,9 +452,10 @@ export async function runJudgeObservation(
     try {
       response = { artifactRef: await deps.artifacts.putBlob(bytes), sha256: sha256(bytes) };
     } catch (e) {
+      // The call is paid and stamped: whatever else the store raised, the reply is recorded as
+      // refused output and the observation settles.
       if (e instanceof ArtifactRefusal && e.code === 'secret') secretRefused = true;
-      else if (e instanceof ArtifactRefusal && e.code === 'too_large') outputRefused = true;
-      else throw e;
+      else outputRefused = true;
     }
   }
   await deps.hooks?.at('after_publish');
