@@ -109,6 +109,8 @@ const lockSchema = z.strictObject({
   source: sourceSchema.optional(),
   preFp: z.string().optional(),
   carried: z.boolean().optional(),
+  /** The carry decision (carried, not newer or home absent) is final; later settles never touch the auth home again. */
+  carryDone: z.boolean().optional(),
 });
 const journalSchema = z.array(
   z.custom<JournalEntry>((v) => typeof (v as JournalEntry | null)?.name === 'string'),
@@ -184,6 +186,7 @@ export class CredentialBroker {
   readonly #secrets: string;
   readonly #newId: () => string;
   #chain: Promise<unknown> = Promise.resolve();
+  readonly #refChains = new Map<string, Promise<unknown>>();
 
   constructor(private readonly opts: BrokerOptions) {
     if (!path.isAbsolute(opts.registryDir)) throw new BrokerRefusal('registry_invalid');
@@ -194,7 +197,22 @@ export class CredentialBroker {
     this.#newId = opts.newId ?? randomUUID;
   }
 
-  async acquire(req: AcquireRequest): Promise<Lease> {
+  /** One acquire, finish or recover per ref at a time. Single-process only: cross-process locking is T860. */
+  #serial<T>(ref: string, fn: () => Promise<T>): Promise<T> {
+    const run = (this.#refChains.get(ref) ?? Promise.resolve()).then(fn);
+    const tail = run.catch(() => undefined);
+    this.#refChains.set(ref, tail);
+    void tail.then(() => {
+      if (this.#refChains.get(ref) === tail) this.#refChains.delete(ref);
+    });
+    return run;
+  }
+
+  acquire(req: AcquireRequest): Promise<Lease> {
+    return this.#serial(String(req.credentialRef), () => this.#acquire(req));
+  }
+
+  async #acquire(req: AcquireRequest): Promise<Lease> {
     const ref = req.credentialRef;
     if (!REF.test(ref)) throw new BrokerRefusal('ref_malformed');
     if (!UUID.test(req.observationId)) throw new BrokerRefusal('observation_mismatch');
@@ -222,7 +240,7 @@ export class CredentialBroker {
       state: 'held',
       source: entry.source,
     };
-    const journal = new ResourceJournal(this.#identity, this.#persist(ref));
+    const journal = new ResourceJournal(this.#identity, this.#persist(ref, leaseId));
     let fh: Awaited<ReturnType<typeof openFileNoFollow>>;
     try {
       fh = await openFileNoFollow(this.#locks, lockName, 'create-exclusive', { fileMode: 0o600 });
@@ -265,27 +283,33 @@ export class CredentialBroker {
       if (rep.unverified.length > 0 || rep.refused.length > 0) {
         await putJson(this.#locks, lockName, { ...lock, state: 'blocked' }).catch(() => undefined);
       } else {
-        await this.#dropFiles(ref);
+        await this.#dropFiles(ref, leaseId).catch(() => undefined);
       }
       throw e;
     }
   }
 
   finish(lease: Lease): Promise<BrokerOutcome> {
-    return this.#settle(lease.credentialRef, lease.leaseId);
+    return this.#serial(lease.credentialRef, () =>
+      this.#settle(lease.credentialRef, lease.leaseId),
+    );
   }
 
   async recover(ref: string): Promise<BrokerOutcome> {
     if (!REF.test(ref)) throw new BrokerRefusal('ref_malformed');
-    return this.#settle(ref);
+    return this.#serial(ref, () => this.#settle(ref));
   }
 
-  #persist(ref: string): (entries: readonly JournalEntry[]) => Promise<void> {
-    return (e) => putJson(this.#locks, `${ref}.journal.json`, e).then(() => undefined);
+  /** A journal write refuses when another lease took the lock, so a stale settle cannot overwrite the newer journal. */
+  #persist(ref: string, leaseId: string): (entries: readonly JournalEntry[]) => Promise<void> {
+    return async (e) => {
+      if (!(await this.#holds(ref, leaseId))) throw new BrokerRefusal('lease_mismatch');
+      await putJson(this.#locks, `${ref}.journal.json`, e);
+    };
   }
 
   /** Loads the saved journal verbatim and refuses every entry the broker itself could not have written. */
-  #restoreJournal(ref: string, saved: unknown): ResourceJournal {
+  #restoreJournal(ref: string, leaseId: string, saved: unknown): ResourceJournal {
     const id = this.#identity.installId.replace(/[^\w]/g, '\\$&');
     const shapes = {
       authhome: { kind: 'volume', name: new RegExp(`^${id}_authhome_[0-9a-f]{32}$`) },
@@ -293,7 +317,7 @@ export class CredentialBroker {
     } as const;
     let journal: ResourceJournal;
     try {
-      journal = ResourceJournal.restore(this.#identity, saved, this.#persist(ref));
+      journal = ResourceJournal.restore(this.#identity, saved, this.#persist(ref, leaseId));
     } catch {
       throw new BrokerRefusal('registry_invalid');
     }
@@ -350,8 +374,22 @@ export class CredentialBroker {
     return out;
   }
 
-  #dropFiles(ref: string): Promise<unknown> {
-    return Promise.all([
+  /** False when the lock on disk holds another lease: a settle that read an older lock must leave that lease's files alone. */
+  async #holds(ref: string, leaseId: string): Promise<boolean> {
+    const lock = await readJson(this.#locks, `${ref}.lock`, lockSchema);
+    return !lock || lock.leaseId === leaseId;
+  }
+
+  /** A settle's lock write refuses when another lease took the lock meanwhile. */
+  async #putLock(ref: string, lock: Lock): Promise<void> {
+    if (!(await this.#holds(ref, lock.leaseId))) throw new BrokerRefusal('lease_mismatch');
+    await putJson(this.#locks, `${ref}.lock`, lock);
+  }
+
+  /** Deletes the lock and journal only while the lock still holds this settle's lease; another lease's files are left alone. */
+  async #dropFiles(ref: string, leaseId: string): Promise<void> {
+    if (!(await this.#holds(ref, leaseId))) return;
+    await Promise.all([
       removeNoFollow(this.#locks, `${ref}.lock`),
       removeNoFollow(this.#locks, `${ref}.journal.json`),
     ]);
@@ -363,7 +401,7 @@ export class CredentialBroker {
     reason: BlockReason,
     retained: string[],
   ): Promise<BrokerOutcome> {
-    await putJson(this.#locks, `${ref}.lock`, { ...lock, state: 'blocked' });
+    await this.#putLock(ref, { ...lock, state: 'blocked' });
     await this.#mutate(ref, (e) => {
       e.state = 'blocked';
       e.blocked = { reason, leaseId: lock.leaseId };
@@ -385,7 +423,7 @@ export class CredentialBroker {
     if (leaseId !== undefined && lock.leaseId !== leaseId)
       throw new BrokerRefusal('lease_mismatch');
     const saved = (await readJson(this.#locks, `${ref}.journal.json`, journalSchema)) ?? [];
-    const journal = this.#restoreJournal(ref, saved);
+    const journal = this.#restoreJournal(ref, lock.leaseId, saved);
     const homes = saved
       .filter((e) => e.kind === 'volume' && e.role === 'authhome')
       .map((e) => e.name);
@@ -395,7 +433,7 @@ export class CredentialBroker {
     const spec = SPECS[entry.cli];
     let carried = lock.carried === true;
     const src = lock.source;
-    if (spec.file && entry.source && src && !carried) {
+    if (spec.file && entry.source && src && !carried && lock.carryDone !== true) {
       if (entry.source.volume !== src.volume || entry.source.generation !== src.generation) {
         return this.#block(ref, lock, 'carry_unverified', homes);
       }
@@ -405,7 +443,7 @@ export class CredentialBroker {
       if (fp.exitCode !== 0 || now === '') return this.#block(ref, lock, 'carry_unverified', homes);
       if (lock.preFp === undefined) {
         lock = { ...lock, state: 'carrying', preFp: now };
-        await putJson(this.#locks, `${ref}.lock`, lock);
+        await this.#putLock(ref, lock);
       } else if (now !== lock.preFp) {
         carried = true;
       }
@@ -418,15 +456,17 @@ export class CredentialBroker {
         else if (r.exitCode !== EXIT.notNewer && r.exitCode !== EXIT.homeAbsent)
           return this.#block(ref, lock, 'carry_unverified', homes);
       }
+      // Checkpoint before cleanup deletes the home: a later settle must not mount it again (Docker would recreate it empty and unlabelled).
+      lock = { ...lock, carryDone: true, ...(carried ? { carried: true } : {}) };
+      await this.#putLock(ref, lock);
     }
     if (carried) {
-      lock = { ...lock, carried: true };
-      await putJson(this.#locks, `${ref}.lock`, lock);
       const from = src?.generation;
       await this.#mutate(ref, (e) => {
         if (e.source && e.source.generation === from) e.source.generation += 1;
       });
     }
+    if (!(await this.#holds(ref, lock.leaseId))) throw new BrokerRefusal('lease_mismatch');
     const rep = await cleanupJournalled(journal, this.opts.docker);
     if (rep.unverified.length > 0 || rep.refused.length > 0) {
       return this.#block(
@@ -440,7 +480,7 @@ export class CredentialBroker {
       e.state = 'ready';
       delete e.blocked;
     });
-    await this.#dropFiles(ref);
+    await this.#dropFiles(ref, lock.leaseId);
     const generation = (await this.#registry()).entries[ref]?.source?.generation ?? 0;
     return { ok: true, carried, generation };
   }

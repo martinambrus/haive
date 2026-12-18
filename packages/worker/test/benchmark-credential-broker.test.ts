@@ -932,6 +932,96 @@ describe('T6 an unproven outcome keeps the token and blocks the ref', () => {
   });
 });
 
+describe('T6b settle after a transient error and under concurrency', () => {
+  it('a listing that fails once after the cleanup rm never makes recover mount the deleted home', async () => {
+    let removed = false;
+    let failed = false;
+    const w = await world((port) => async (args, opts) => {
+      if (removed && !failed && args[0] === 'volume' && args[1] === 'ls') {
+        failed = true;
+        return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
+      }
+      const out = await port(args, opts);
+      if (args[0] === 'volume' && args[1] === 'rm') removed = true;
+      return out;
+    });
+    const { ref, req } = await codexRef(w, hex(8));
+    const lease = await w.broker.acquire(req);
+    const home = lease.ownedVolumes[0]!;
+    expect(await w.broker.finish(lease)).toMatchObject({ ok: false, reason: 'cleanup_unverified' });
+    expect(failed).toBe(true);
+    const callsBefore = w.fake.calls.length;
+    const helpersBefore = w.fake.helpers.length;
+    expect(await w.broker.recover(ref)).toEqual({ ok: true, carried: false, generation: 0 });
+    expect(
+      w.fake.helpers.slice(helpersBefore).filter((h) => h.src === home || h.dst === home),
+    ).toEqual([]);
+    expect(
+      w.fake.calls
+        .slice(callsBefore)
+        .filter((c) => c.args[0] === 'volume' && c.args[1] === 'create'),
+    ).toEqual([]);
+    expect(w.fake.vols.has(home)).toBe(false);
+    expect(await lockFiles(w)).toEqual([]);
+    expect(await entryOf(w, ref)).toMatchObject({ state: 'ready' });
+  });
+
+  it.each([
+    ['one broker serializes the ref', false],
+    ['a second broker on the same registry is stopped by the lease re-check', true],
+  ])('a settle that lost the race never deletes a newer lease: %s', async (_name, other) => {
+    let labelPs = 0;
+    const leaseOf = { id: '' };
+    const gate = Promise.withResolvers<void>();
+    const writerListing = (args: string[]): boolean =>
+      args[0] === 'ps' && args.some((a) => a === `label=${LEASE_LABEL}=${leaseOf.id}`);
+    // One broker: park the second settle's writer listing. Two brokers: park every listing of the rival's docker.
+    const hold =
+      (port: DockerPort): DockerPort =>
+      async (args, opts) => {
+        if (writerListing(args)) {
+          labelPs += 1;
+          if (other || labelPs === 2) await gate.promise;
+        }
+        return port(args, opts);
+      };
+    const w = await world(other ? undefined : hold);
+    const { ref, req } = await codexRef(w, hex(8));
+    const lease1 = await w.broker.acquire(req);
+    leaseOf.id = lease1.leaseId;
+    const first = w.broker.finish(lease1);
+    const rival = other
+      ? new CredentialBroker({
+          registryDir: w.dir,
+          docker: hold(w.fake.port),
+          liveInstallId: LIVE,
+          helperImageId: HELPER,
+          identity: w.identity,
+        })
+      : w.broker;
+    const second = rival.recover(ref);
+    // Unserialized, the second settle parks on its listing while the first finishes; serialized, it never starts until the first is done.
+    await Promise.race([first, second]);
+    const lease2 = await w.broker.acquire({ ...req, observationId: randomUUID() });
+    gate.resolve();
+    const [done1, done2] = await Promise.allSettled([first, second]);
+    expect(done1.status).toBe('fulfilled');
+    if (other) {
+      expect(done2).toMatchObject({ status: 'rejected', reason: { code: 'lease_mismatch' } });
+    } else {
+      expect(done2.status).toBe('fulfilled');
+    }
+    expect((await readLock(w, ref)).leaseId).toBe(lease2.leaseId);
+    const journal = JSON.parse(
+      await readFile(join(w.dir, 'locks', `${ref}.journal.json`), 'utf8'),
+    ) as { name: string }[];
+    for (const v of lease2.ownedVolumes) expect(journal.some((e) => e.name === v)).toBe(true);
+    expect(await codeOf(w.broker.acquire({ ...req, observationId: randomUUID() }))).toBe(
+      'lock_held',
+    );
+  });
+});
+
 describe('T7 unwind', () => {
   it.each(['env', 'file'] as const)(
     'a failure at every docker call of a %s acquire leaves nothing behind',
