@@ -5,6 +5,7 @@ import {
   renderJudgeRequest,
   seededCriterionMapping,
   type BuiltJudgePrompt,
+  type FactOrder,
   type FamilyMap,
   type JudgeRequestManifest,
 } from '@haive/module-benchmarks/judge';
@@ -31,6 +32,8 @@ export interface JudgeManifestSources {
   rubricVersion: string;
   /** Opaque reference of the already published request artifact (the exact prompt bytes). */
   artifactRef: string;
+  /** The slot's declared fact order; default 'seeded'. */
+  order?: FactOrder;
 }
 
 export type JudgeManifestRefusalCode =
@@ -71,7 +74,7 @@ function authenticate(s: JudgeManifestSources): Map<string, JudgeItem> {
   if (built.request.items.length !== items.length || built.permutation.length !== items.length)
     refuse('prompt_mismatch');
   try {
-    const derived = seededCriterionMapping(built.seed, [...byId.keys()]);
+    const derived = seededCriterionMapping(built.seed, [...byId.keys()], s.order);
     if (
       !same(derived, built.permutation) ||
       built.mappingSha256 !==

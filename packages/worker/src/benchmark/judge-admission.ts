@@ -67,6 +67,8 @@ export type JudgeRefusalCode =
   | 'target_mismatch'
   | 'target_unexpected'
   | 'contestant_mismatch'
+  | 'request_unbound'
+  | 'slot_order_unsupported'
   | 'aborted'
   | 'family_excluded'
   | 'spec_refused'
@@ -138,25 +140,42 @@ export function buildBlindJudgePrompt(
 }
 
 /** Ids of declared judge slots that share their position with another: candidate slots key
- *  (targetSlotId, repeatIndex, order), calibration slots (unitId, controlId, repeatIndex, order).
- *  The policy schema checks ids and targets but not this, and two such slots would let one target
- *  be judged twice in the same position. Empty means unambiguous. */
+ *  (targetSlotId, repeatIndex, order), calibration slots (calibrationIdentity, unitId, controlId,
+ *  repeatIndex, order): the identity is the qualification key, so two judge configurations may
+ *  calibrate one unit in one experiment. The policy schema checks ids and targets but not this, and
+ *  two such slots would let one target be judged twice in the same position. Empty means unambiguous. */
 export function ambiguousJudgeSlots(policy: ExperimentRow['policy']): string[] {
   const groups = new Map<string, string[]>();
   for (const s of policy.admission?.judgeSlots ?? []) {
     const key = JSON.stringify(
       s.kind === 'candidate'
         ? ['candidate', s.targetSlotId, s.repeatIndex, s.order]
-        : ['calibration', s.unitId, s.controlId, s.repeatIndex, s.order],
+        : ['calibration', s.calibrationIdentity, s.unitId, s.controlId, s.repeatIndex, s.order],
     );
     groups.set(key, [...(groups.get(key) ?? []), s.id]);
   }
   return [...groups.values()].filter((ids) => ids.length > 1).flat();
 }
 
+/** What a candidate request must equal: derived from the stored run and its pack, see
+ *  judge-request.ts. Declared here so this file takes no new import. */
+export interface CandidateBindingPort {
+  bind(input: { experimentId: string; targetRunId: string }): Promise<
+    | {
+        ok: true;
+        binding: {
+          packAuthorFamily: JudgeEligibilityInput['packAuthorFamily'];
+          items: readonly JudgeItem[];
+        };
+      }
+    | { ok: false; code: string }
+  >;
+}
+
 export interface JudgeAdmissionDeps {
   judges: JudgeStorePort;
   runs: JudgeRunsPort;
+  bindings: CandidateBindingPort;
   /** Only `putBlob`: the request prompt and the raw reply are published as content-addressed blobs. */
   artifacts: Pick<ArtifactStore, 'putBlob'>;
   port: JudgePort;
@@ -198,6 +217,10 @@ export type JudgeObservationResult =
   | { status: 'refused'; code: JudgeRefusalCode; detail?: string; observationId?: string };
 
 const sameJson = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
+export const byCriterion = (items: readonly JudgeItem[]): JudgeItem[] =>
+  [...items].sort((a, b) =>
+    a.criterionId < b.criterionId ? -1 : a.criterionId > b.criterionId ? 1 : 0,
+  );
 const storeCode = (e: unknown): string | null => (e instanceof BenchmarkStoreError ? e.code : null);
 const refused = (
   code: JudgeRefusalCode,
@@ -206,6 +229,15 @@ const refused = (
 
 /** One scratch-id set per deps object, so two runs through the same deps cannot share an id. */
 const defaultScratch = new WeakMap<object, Set<string>>();
+/** The fallback scratch history of one deps object (created on first use). */
+export function judgeScratchHistory(deps: object): Set<string> {
+  let used = defaultScratch.get(deps);
+  if (!used) {
+    used = new Set<string>();
+    defaultScratch.set(deps, used);
+  }
+  return used;
+}
 
 type Existing = JudgeObservationResult | { resume: JudgeObservationRow };
 function classifyExisting(row: JudgeObservationRow): Existing {
@@ -275,6 +307,9 @@ export async function runJudgeObservation(
     return refused('manifest_refused', { detail: 'rubric_version' });
 
   if (slot.kind === 'candidate') {
+    // Only calibration is judged in the reversed order: reduceObservations re-derives the seeded
+    // mapping, so a reversed candidate observation could be paid for but never used.
+    if (slot.order !== 'seeded') return refused('slot_order_unsupported');
     if (input.targetRunId === null) return refused('target_missing');
     const run = await deps.runs.getRun(input.targetRunId);
     if (!run) return refused('target_missing');
@@ -286,6 +321,27 @@ export async function runJudgeObservation(
     const served = run.result?.servedModel;
     if (typeof served !== 'string' || served !== input.eligibility.contestant.servedModel)
       return refused('contestant_mismatch');
+    const bound = await deps.bindings.bind({
+      experimentId: input.experimentId,
+      targetRunId: input.targetRunId,
+    });
+    if (!bound.ok) return refused('request_unbound', { detail: bound.code });
+    if (input.eligibility.packAuthorFamily !== bound.binding.packAuthorFamily)
+      return refused('request_unbound', { detail: 'author_family' });
+    let sameItems = false;
+    try {
+      sameItems = sameJson(byCriterion(input.items), byCriterion(bound.binding.items));
+    } catch (e) {
+      // A value canonical JSON cannot encode is not the bound items; a programming fault is not a refusal.
+      if (
+        !(e instanceof Error) ||
+        e instanceof TypeError ||
+        e instanceof RangeError ||
+        e instanceof ReferenceError
+      )
+        throw e;
+    }
+    if (!sameItems) return refused('request_unbound', { detail: 'items' });
   } else if (input.targetRunId !== null) return refused('target_unexpected');
 
   if (ambiguousJudgeSlots(exp.policy).includes(slot.id)) return refused('slot_ambiguous');
@@ -330,6 +386,7 @@ export async function runJudgeObservation(
       map,
       rubricVersion: input.rubricVersion,
       artifactRef,
+      order: slot.order,
     });
   } catch (e) {
     if (e instanceof JudgeManifestRefusal) return refused('manifest_refused', { detail: e.code });
@@ -463,8 +520,7 @@ export async function runJudgeObservation(
   }
   await deps.hooks?.at('after_publish');
 
-  const used = deps.usedScratch ?? defaultScratch.get(deps) ?? new Set<string>();
-  defaultScratch.set(deps, used);
+  const used = deps.usedScratch ?? judgeScratchHistory(deps);
   const result = settleJudgeSafely(
     {
       dispatchedAt: stamped.dispatchedAt,

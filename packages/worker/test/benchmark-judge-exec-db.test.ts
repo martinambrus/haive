@@ -49,6 +49,7 @@ import {
   judgeBuilt,
   judgeExperimentPolicy,
   judgeItems,
+  mirroredCandidates,
   openArtifacts,
   removeArtifactDirs,
   type Scenario,
@@ -731,6 +732,7 @@ describe.skipIf(!url)('judge executor over real SQL', () => {
         });
       }
       const clock = new Clock();
+      const candidates = mirroredCandidates();
       const port = new FakeJudgePort(jb, { scenario: o.scenario });
       const w = {
         e,
@@ -739,11 +741,13 @@ describe.skipIf(!url)('judge executor over real SQL', () => {
         crashAt: null as JudgeHookPoint | null,
         deps: null as unknown as JudgeAdmissionDeps,
         input: (slotId: string, over: Partial<ReturnType<typeof admissionInput>> = {}) =>
-          admissionInput(e.id, {
-            slotId,
-            targetRunId: slotId === SLOTS.cal ? null : run.id,
-            ...over,
-          }),
+          candidates.mirror(
+            admissionInput(e.id, {
+              slotId,
+              targetRunId: slotId === SLOTS.cal ? null : run.id,
+              ...over,
+            }),
+          ),
         exec: (slotId: string, over: Partial<ReturnType<typeof admissionInput>> = {}) =>
           runJudgeObservation(w.deps, w.input(slotId, over)),
         judgeRows: async () =>
@@ -757,6 +761,7 @@ describe.skipIf(!url)('judge executor over real SQL', () => {
       w.deps = {
         judges: judge,
         runs: store,
+        bindings: candidates.port,
         artifacts: await openArtifacts(),
         port,
         familyMap,

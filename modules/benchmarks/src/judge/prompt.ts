@@ -28,6 +28,8 @@ export type JudgePromptInput = {
   context: string;
   items: readonly JudgeItem[];
   seed: string;
+  /** Default 'seeded'. 'reversed' is for calibration requests; a candidate reduction refuses it. */
+  order?: FactOrder;
   /** Controller evidence, never sent to the judge. Originals are never scrubbed. */
   identityEvidence: {
     contestant: { servedModel: string; family: CanonicalFamily };
@@ -100,23 +102,29 @@ function containsIdentity(text: string, label: string): boolean {
   }
   return false;
 }
+/** The presentation order of the judged facts: the seeded order, or exactly its reverse (calibration only). */
+export type FactOrder = 'seeded' | 'reversed';
 /** One deterministic mapping implementation for construction and replay verification. */
-export function seededCriterionMapping(seed: string, ids: readonly string[]) {
+export function seededCriterionMapping(
+  seed: string,
+  ids: readonly string[],
+  order: FactOrder = 'seeded',
+) {
   if (!seed.trim() || seed.length > 256 || !seed.isWellFormed())
     throw new Error('Invalid shuffle seed');
   if (new Set(ids).size !== ids.length) throw new Error('Duplicate source criterion');
-  return ids
+  const seeded = ids
     .map((criterionId) => ({
       criterionId: idSchema.parse(criterionId),
       rank: sha256(canonicalJson([seed, criterionId])),
     }))
     .sort((a, b) =>
       a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : a.criterionId < b.criterionId ? -1 : 1,
-    )
-    .map(({ criterionId }, i) => ({
-      criterionId,
-      requestId: `q${String(i + 1).padStart(4, '0')}`,
-    }));
+    );
+  return (order === 'reversed' ? seeded.reverse() : seeded).map(({ criterionId }, i) => ({
+    criterionId,
+    requestId: `q${String(i + 1).padStart(4, '0')}`,
+  }));
 }
 export function criterionMappingHash(
   seed: string,
@@ -171,6 +179,7 @@ export function buildJudgePrompt(
   const permutation = seededCriterionMapping(
     input.seed,
     input.items.map((i) => i.criterionId),
+    input.order,
   );
   const byId = new Map(input.items.map((item) => [item.criterionId, item]));
   const ordered = permutation.map((p) => byId.get(p.criterionId)!);
