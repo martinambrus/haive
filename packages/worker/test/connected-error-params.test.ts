@@ -42,7 +42,10 @@ vi.mock('../src/repo/git-push.js', async (original) => ({
   originGitRun: async () => ({ code: 0, stdout: '', stderr: '' }),
   buildCredentialHelper: async () => ({ argv: [], env: {}, secret: h.credentialSecret }),
 }));
-vi.mock('../src/secrets/provider-secrets.js', () => ({ resolveProviderSecrets: async () => ({}) }));
+vi.mock('../src/secrets/provider-secrets.js', async (original) => ({
+  ...(await original<object>()),
+  resolveProviderSecrets: async () => ({}),
+}));
 vi.mock('../src/sandbox/docker-runner.js', () => ({
   defaultDockerRunner: { inspect: async () => ({ exists: false, imageId: null }) },
 }));
