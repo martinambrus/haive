@@ -449,8 +449,9 @@ function canaryOf(run: ProtectedVerifyResult): CanaryEvidence {
  * Ordering on timeout: the docker client timeout only kills the CLI, so the container is removed
  * by the same awaited cleanup before the next invocation starts.
  *
- * With a `reference` the canary runs first; an unverified canary cleanup or an abort ends the
- * verification there, the candidate's containers never start. A candidate run that leaves no usable
+ * With a `reference` the canary runs first; an unverified canary cleanup ends the verification
+ * there, and an abort stops the candidate run before it launches anything (the signal is checked
+ * before every invocation): the candidate's containers never start. A candidate run that leaves no usable
  * result by its own fault is `failed` only after a passing canary; everything the verifier caused
  * (docker, cleanup, abort, journal, its own IO, a changed tree) is `unavailable` whatever the canary says.
  */
@@ -491,7 +492,6 @@ export async function runProtectedVerification(
   });
   const canary = canaryOf(run);
   if (canary.cleanup === 'unverified') return ended('cleanup_unverified', canary);
-  if (input.signal?.aborted) return ended('aborted', canary);
   const result = await runPlan(input, { ...candidate, canaryPassed: canary.status === 'passed' });
   result.evidence.canary = canary;
   return result;
