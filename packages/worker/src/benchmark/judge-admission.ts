@@ -495,6 +495,14 @@ export async function runJudgeObservation(
   return { status: 'finalized', observationId: stamped.id, result: fin.row.result! };
 }
 
+/** `recoverJudgeObservations` was given a `stampedBefore` that is not a date. */
+export class JudgeRecoveryInputError extends Error {
+  constructor() {
+    super('stampedBefore is not a valid date');
+    this.name = 'JudgeRecoveryInputError';
+  }
+}
+
 export interface JudgeRecoveryReport {
   finalized: string[];
   unknown: string[];
@@ -514,6 +522,8 @@ export async function recoverJudgeObservations(
 ): Promise<JudgeRecoveryReport> {
   const report: JudgeRecoveryReport = { finalized: [], unknown: [], skipped: [], live: [] };
   const cutoff = input.stampedBefore === undefined ? null : Date.parse(input.stampedBefore);
+  // NaN makes every `>=` false and would silently turn the cutoff off.
+  if (cutoff !== null && Number.isNaN(cutoff)) throw new JudgeRecoveryInputError();
   for (const row of await deps.judges.listUnfinalizedObservations(input.experimentId)) {
     if (row.dispatchedAt === null) {
       report.skipped.push(row.id);

@@ -6,6 +6,7 @@ import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { experimentPolicySchema } from '@haive/module-benchmarks/contracts';
 import {
   JUDGE_LABEL_LIMIT,
+  JudgeRecoveryInputError,
   JudgeRefusalTally,
   ambiguousJudgeSlots,
   buildBlindJudgePrompt,
@@ -756,6 +757,16 @@ describe('E redelivery, crash and recovery', () => {
     });
     expect(later).toEqual({ finalized: [], unknown: [row.id], skipped: [], live: [] });
     expect(resultOf(w).outcome).toBe('unknown');
+  });
+  it('E recovery refuses a malformed cutoff before reading any row', async () => {
+    const w = await world();
+    await crash(w, 'after_dispatch');
+    for (const stampedBefore of ['', 'not-a-date']) {
+      await expect(
+        recoverJudgeObservations(w.deps, { experimentId: w.store.experimentId, stampedBefore }),
+      ).rejects.toBeInstanceOf(JudgeRecoveryInputError);
+    }
+    expect(only(w)[0]!.outcome).toBeNull();
   });
   it('E cancel finalizes only unstamped rows as cancelled {0,0} and leaves the experiment open', async () => {
     const w = await world();
