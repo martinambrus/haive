@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -301,6 +302,35 @@ describe('child run phase: abort after the line', () => {
       expect(h.lines).toHaveLength(1);
     });
   }
+});
+
+describe('child run phase: stream ends with the line', () => {
+  it.each([['end'], ['close']])(
+    'reaches execute already aborted when %s follows the line in the same tick',
+    async (event) => {
+      const stdin = Object.assign(new EventEmitter(), {
+        setEncoding: () => stdin,
+        resume: () => stdin,
+      });
+      const seen: boolean[] = [];
+      const phase = runChildRunPhase({
+        stdin: stdin as unknown as NodeJS.ReadableStream,
+        writeLine: async () => undefined,
+        onTerminate: () => () => undefined,
+        execute: async (_frame, signal) => {
+          seen.push(signal.aborted);
+          return result();
+        },
+      });
+      stdin.emit('data', `${JSON.stringify(runFrame())}\n`);
+      stdin.emit(event);
+      expect(await phase).toBe('answered');
+      expect(seen).toEqual([true]);
+      expect(['data', 'end', 'close', 'error'].map((e) => stdin.listenerCount(e))).toEqual([
+        0, 0, 0, 0,
+      ]);
+    },
+  );
 });
 
 describe('silenceChildLogs', () => {

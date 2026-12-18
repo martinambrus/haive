@@ -38,7 +38,7 @@ const bare = (status: 'refused' | 'failed', code: string): ResultFrame => ({
 
 type Intake = { line: string } | { refused: FrameRefusalCode } | 'idle';
 
-function readLine(deps: RunPhaseDeps, max: number): Promise<Intake> {
+function readLine(deps: RunPhaseDeps, max: number, abort: () => void): Promise<Intake> {
   const { stdin } = deps;
   return new Promise<Intake>((resolve) => {
     let pending = '';
@@ -59,6 +59,7 @@ function readLine(deps: RunPhaseDeps, max: number): Promise<Intake> {
       stdin.off('end', onEnd);
       stdin.off('close', onEnd);
       stdin.off('error', onEnd);
+      if (typeof outcome === 'object' && 'line' in outcome) listenForEnd(stdin, abort);
       stopTerminate();
       pending = '';
       resolve(outcome);
@@ -72,15 +73,21 @@ function readLine(deps: RunPhaseDeps, max: number): Promise<Intake> {
   });
 }
 
-async function execute(deps: RunPhaseDeps, frame: RunFrame): Promise<ResultFrame> {
-  const { stdin } = deps;
-  const controller = new AbortController();
-  const abort = (): void => controller.abort();
-  const discard = (): void => undefined;
-  stdin.on('data', discard);
+function listenForEnd(stdin: NodeJS.ReadableStream, abort: () => void): void {
   stdin.once('end', abort);
   stdin.once('close', abort);
   stdin.once('error', abort);
+}
+
+async function execute(
+  deps: RunPhaseDeps,
+  frame: RunFrame,
+  controller: AbortController,
+  abort: () => void,
+): Promise<ResultFrame> {
+  const { stdin } = deps;
+  const discard = (): void => undefined;
+  stdin.on('data', discard);
   const stopTerminate = deps.onTerminate(abort);
   try {
     return await deps.execute(frame, controller.signal);
@@ -88,17 +95,28 @@ async function execute(deps: RunPhaseDeps, frame: RunFrame): Promise<ResultFrame
     return bare('failed', 'child_failed');
   } finally {
     stdin.off('data', discard);
-    stdin.off('end', abort);
-    stdin.off('close', abort);
-    stdin.off('error', abort);
     stopTerminate();
   }
 }
 
 export async function runChildRunPhase(deps: RunPhaseDeps): Promise<'idle' | 'answered'> {
-  const intake = await readLine(deps, deps.maxFrameBytes ?? MAX_RUN_FRAME_BYTES);
+  const controller = new AbortController();
+  const abort = (): void => controller.abort();
+  const intake = await readLine(deps, deps.maxFrameBytes ?? MAX_RUN_FRAME_BYTES, abort);
   if (intake === 'idle') return 'idle';
+  try {
+    return await answer(deps, intake, controller, abort);
+  } finally {
+    for (const e of ['end', 'close', 'error']) deps.stdin.off(e, abort);
+  }
+}
 
+async function answer(
+  deps: RunPhaseDeps,
+  intake: Exclude<Intake, 'idle'>,
+  controller: AbortController,
+  abort: () => void,
+): Promise<'answered'> {
   let result: ResultFrame;
   if ('refused' in intake) {
     result = bare('refused', intake.refused);
@@ -108,7 +126,9 @@ export async function runChildRunPhase(deps: RunPhaseDeps): Promise<'idle' | 'an
       deps.maxFrameBytes ?? MAX_RUN_FRAME_BYTES,
       deps.maxHelperNames ?? MAX_RUN_HELPER_NAMES,
     );
-    result = parsed.ok ? await execute(deps, parsed.frame) : bare('refused', parsed.code);
+    result = parsed.ok
+      ? await execute(deps, parsed.frame, controller, abort)
+      : bare('refused', parsed.code);
   }
 
   let encoded: string;
