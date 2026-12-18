@@ -137,6 +137,25 @@ describe('A exact bytes, one call', () => {
     expect(w.port.executeCalls).toBe(1);
     expect(only(w)).toHaveLength(1);
   });
+  it('A3b a sibling reserved with other bytes after the pre-check refuses sibling_mismatch', async () => {
+    const w = await world();
+    const other = judgeBuilt(judgeItems(), 'seed-2');
+    w.port.know(other);
+    // The sibling slips in between this call's sibling read and its reservation.
+    const preflight = w.port.preflight.bind(w.port);
+    let raced = false;
+    w.port.preflight = async (req) => {
+      if (!raced) {
+        raced = true;
+        await run(w, { slotId: SLOTS.c0, built: other });
+      }
+      return preflight(req);
+    };
+    const res = await run(w, { slotId: SLOTS.c1 });
+    expect(res).toMatchObject({ status: 'refused', code: 'sibling_mismatch' });
+    expect(only(w).map((r) => r.slotId)).toEqual([SLOTS.c0]);
+    expect(w.port.executeCalls).toBe(1);
+  });
   it('A4 ambiguousJudgeSlots groups exactly the colliding slots', () => {
     const cand = (id: string, repeatIndex: 0 | 1, order: 'seeded' | 'reversed') => ({
       ...judgeSlot(id, 'candidate'),

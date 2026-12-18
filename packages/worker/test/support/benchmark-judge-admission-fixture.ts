@@ -289,6 +289,25 @@ export class FakeJudgeStore implements JudgeStorePort, JudgeRunsPort {
     if (!slot) throw new BenchmarkStoreError('judge_slot_undeclared');
     if ([...this.rows.values()].some((r) => r.slotId === slot.id))
       throw new BenchmarkStoreError('judge_slot_taken');
+    // Mirrors JudgeStore.reserveObservation: a sibling repeat holding other request bytes refuses.
+    const siblings = (this.policy.admission?.judgeSlots ?? []).filter(
+      (s) =>
+        s.id !== slot.id &&
+        s.kind === slot.kind &&
+        s.order === slot.order &&
+        s.targetSlotId === slot.targetSlotId &&
+        s.unitId === slot.unitId &&
+        s.controlId === slot.controlId &&
+        s.repeatIndex !== slot.repeatIndex,
+    );
+    if (
+      [...this.rows.values()].some(
+        (r) =>
+          siblings.some((s) => s.id === r.slotId) &&
+          canonicalJson(r.request) !== canonicalJson(input.request),
+      )
+    )
+      throw new BenchmarkStoreError('judge_sibling_mismatch');
     const row: JudgeObservationRow = {
       id: randomUUID(),
       experimentId: this.experimentId,

@@ -75,6 +75,26 @@ export class JudgeStore {
         const policy = e.policy as ExperimentInput['policy'];
         const slot = policy.admission?.judgeSlots.find((s) => s.id === input.slotId);
         if (!slot) throw new BenchmarkStoreError('judge_slot_undeclared');
+        // Both repeats of one position hold the same request bytes. The experiment row lock
+        // serializes reservations, so this read sees every sibling already reserved.
+        const siblingIds = (policy.admission?.judgeSlots ?? [])
+          .filter(
+            (s) =>
+              s.id !== slot.id &&
+              s.kind === slot.kind &&
+              s.order === slot.order &&
+              s.targetSlotId === slot.targetSlotId &&
+              s.unitId === slot.unitId &&
+              s.controlId === slot.controlId &&
+              s.repeatIndex !== slot.repeatIndex,
+          )
+          .map((s) => s.id);
+        if (siblingIds.length > 0) {
+          const [differing] = await tx`SELECT 1 AS found FROM benchmark_judge_observations
+            WHERE experiment_id = ${e.id} AND slot_id IN ${tx(siblingIds)}
+            AND request <> ${tx.json(input.request)}::jsonb LIMIT 1`;
+          if (differing) throw new BenchmarkStoreError('judge_sibling_mismatch');
+        }
         const rows = await tx`INSERT INTO benchmark_judge_observations
         (id,experiment_id,slot_id,kind,target_run_id,unit_id,pack_id,input_hash,key_hash,cohort_hash,control_id,repeat_index,fact_order,judge_policy_hash,calibration_identity,request)
         VALUES (${randomUUID()},${e.id},${slot.id},${slot.kind},${input.targetRunId},${slot.unitId},${e.pack_id},${e.input_hash},${e.key_hash},${e.cohort_hash},${slot.controlId},${slot.repeatIndex},${slot.order},${slot.judgePolicyHash},${slot.calibrationIdentity},${this.sql.json(input.request)}) RETURNING *`;

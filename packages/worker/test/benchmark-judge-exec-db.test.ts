@@ -521,6 +521,36 @@ describe.skipIf(!url)('judge executor over real SQL', () => {
     });
   });
 
+  describe('sibling repeats hold one request', () => {
+    const repeatPolicy = () =>
+      storePolicy([judgeSlot('judge-1'), { ...judgeSlot('judge-2'), repeatIndex: 1 as never }]);
+    const other = () => ({ ...manifestOf(), seed: 'seed-2' });
+    it('refuses concurrent sibling reservations with different requests, exactly one wins', async () => {
+      const e = await create(repeatPolicy());
+      const settledBoth = await Promise.allSettled([
+        reserve(e.id, 'judge-1', manifestOf()),
+        reserve(e.id, 'judge-2', other()),
+      ]);
+      const won = settledBoth.filter((r) => r.status === 'fulfilled');
+      const lost = settledBoth.filter((r) => r.status === 'rejected');
+      expect(won).toHaveLength(1);
+      expect(lost).toHaveLength(1);
+      expect((lost[0] as PromiseRejectedResult).reason).toMatchObject({
+        code: 'judge_sibling_mismatch',
+      });
+      const rows =
+        await pg`SELECT slot_id FROM benchmark_judge_observations WHERE experiment_id = ${e.id}`;
+      expect(rows).toHaveLength(1);
+    });
+    it('accepts a sibling with the same request', async () => {
+      const e = await create(repeatPolicy());
+      await reserve(e.id, 'judge-1', manifestOf());
+      await expect(reserve(e.id, 'judge-2', manifestOf())).resolves.toMatchObject({
+        slotId: 'judge-2',
+      });
+    });
+  });
+
   describe('A5 contestant admission usage through BenchmarkStore', () => {
     async function twoRuns() {
       const p = storePolicy();

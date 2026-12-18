@@ -382,7 +382,8 @@ export async function runJudgeObservation(
         if (!('resume' in verdict)) return verdict;
         if (!sameReservation(verdict.resume)) return refused('conflict');
         reserved = verdict.resume;
-      } else if (
+      } else if (code === 'judge_sibling_mismatch') return refused('sibling_mismatch');
+      else if (
         code === 'admission_budget_exceeded' ||
         code === 'admission_envelope_unknown' ||
         code === 'experiment_not_open' ||

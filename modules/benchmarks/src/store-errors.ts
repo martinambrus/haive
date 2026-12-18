@@ -14,6 +14,7 @@ export type BenchmarkStoreErrorCode =
   | 'judge_missing'
   | 'judge_slot_taken'
   | 'judge_slot_undeclared'
+  | 'judge_sibling_mismatch'
   | 'judge_binding_mismatch'
   | 'judge_already_finalized'
   | 'judge_already_dispatched'
