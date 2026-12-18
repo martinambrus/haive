@@ -390,4 +390,33 @@ describe('candidate-fault verification: invalid, never unavailable', () => {
     });
     expect(r).toEqual({ status: 'unavailable', reason: 'metadata_too_large' });
   });
+  it('repeated report entries for one expected id are the candidate fault: invalid', () => {
+    const id = `tests/${'x'.repeat(550)}`;
+    const repeated = ok({
+      tests: Array.from({ length: 250 }, () => ({ id, status: 'passed' as const })),
+    });
+    const room = metadataBytes({ ...emptied(repeated), tests: [{ id, status: 'passed' }] }) + 50;
+    const r = buildVerifierRecord({
+      verification: repeated,
+      files,
+      limits: { maxMetadataBytes: room },
+    });
+    expect(r).toMatchObject({ status: 'invalid', reason: 'metadata_too_large' });
+  });
+  it('twin: the plan own distinct ids overflowing the same bound stay unavailable', () => {
+    const distinct = ok({
+      tests: Array.from({ length: 250 }, (_, i) => ({
+        id: `tests/${i}${'x'.repeat(550)}`,
+        status: 'passed' as const,
+      })),
+    });
+    const id = `tests/${'x'.repeat(550)}`;
+    const room = metadataBytes({ ...emptied(distinct), tests: [{ id, status: 'passed' }] }) + 50;
+    const r = buildVerifierRecord({
+      verification: distinct,
+      files,
+      limits: { maxMetadataBytes: room },
+    });
+    expect(r).toEqual({ status: 'unavailable', reason: 'metadata_too_large' });
+  });
 });

@@ -71,9 +71,14 @@ export function buildVerifierRecord(input: {
   if (!assembled.ok) {
     // Over a size bound: the candidate caused it when the record still assembles without the
     // arrays only candidate files fill; one that does not is the plan's or the verifier's own.
+    // The plan owns one outcome per test id: the report can repeat an entry, so only the first counts.
     if (assembled.reason === 'metadata_too_large' || assembled.reason === 'record_too_large') {
+      const seen = new Set<string>();
       const planOwned = {
         ...verification.recorded,
+        tests: verification.recorded.tests.filter(
+          (test) => !seen.has(test.id) && seen.add(test.id),
+        ),
         actualFiles: [],
         reportedFiles: [],
         touchedTests: [],
