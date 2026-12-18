@@ -2,8 +2,10 @@ import {
   CHILD_READY_KIND,
   CHILD_REFUSED_KIND,
   CHILD_REFUSED_EXIT_CODE,
+  scopeLayout,
   type ChildLaunchConfig,
 } from './child-protocol.js';
+import { processRunIo, runChildRunPhase, silenceChildLogs } from './observation-child-run.js';
 import {
   StoreVerificationError,
   openSqlRunner,
@@ -50,12 +52,19 @@ export async function runObservationChild(
     envKeys: Object.keys(env).sort(),
   });
 
-  await new Promise<void>((resolve) => {
-    process.once('SIGTERM', resolve);
-    process.stdin.once('end', resolve);
-    process.stdin.once('close', resolve);
-    process.stdin.once('error', resolve);
-    process.stdin.resume();
+  await runChildRunPhase({
+    ...processRunIo(),
+    execute: async (runFrame, signal) => {
+      await silenceChildLogs();
+      const { runBenchmarkInvocation } = await import('./observation-executor.js');
+      return runBenchmarkInvocation(runFrame, {
+        installId: env.HAIVE_INSTALL_ID ?? '',
+        liveInstallId: config.liveInstallId,
+        scopeDir: scopeLayout(env.HOME ?? '').dir,
+        env,
+        signal,
+      });
+    },
   });
   await sql.end().catch(() => undefined);
   return 0;
