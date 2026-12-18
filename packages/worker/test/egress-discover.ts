@@ -35,7 +35,12 @@ import { cliAdapterRegistry } from '../src/cli-adapters/registry.js';
 import { resolveSandboxImageTag } from '../src/queues/cli-exec/images.js';
 import { resolveCliAuthMounts } from '../src/sandbox/cli-auth-volume.js';
 import { createSandboxSpawner } from '../src/queues/cli-exec/exec-core.js';
-import { DEFAULT_SQUID_IMAGE } from '../src/sandbox/egress-gateway.js';
+import {
+  DEFAULT_SQUID_IMAGE,
+  DEFAULT_SQUID_READY_POLL_MS,
+  DEFAULT_SQUID_READY_TIMEOUT_MS,
+  waitForSquidReady,
+} from '../src/sandbox/egress-gateway.js';
 import { SANDBOX_WORKDIR } from '../src/sandbox/sandbox-runner.js';
 import { resolveProviderSecrets } from '../src/secrets/provider-secrets.js';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
@@ -114,19 +119,7 @@ async function startLoggingProxy(): Promise<{
   if (connected.code !== 0) throw new Error(`discovery squid net connect failed: ${connected.out}`);
   const started = await docker(['start', name]);
   if (started.code !== 0) throw new Error(`discovery squid start failed: ${started.out}`);
-  let ready = false;
-  for (let i = 0; i < 60; i++) {
-    const logs = await docker(['logs', name]);
-    if (/Accepting\s+HTTP\s+Socket\s+connections/i.test(logs.out)) {
-      ready = true;
-      break;
-    }
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  if (!ready) {
-    const logs = await docker(['logs', name]);
-    throw new Error(`discovery squid never became ready:\n${logs.out.slice(-800)}`);
-  }
+  await waitForSquidReady(name, DEFAULT_SQUID_READY_TIMEOUT_MS, DEFAULT_SQUID_READY_POLL_MS);
   return {
     host: name,
     url: `http://${name}:3128`,

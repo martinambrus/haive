@@ -230,7 +230,7 @@ async function ensureUpstreamNetwork(): Promise<string> {
  * runs `bash` (`/dev/tcp`) inside the gateway container, so an image set through
  * SANDBOX_SQUID_IMAGE must contain bash.
  */
-async function waitForSquidReady(
+export async function waitForSquidReady(
   containerName: string,
   timeoutMs: number,
   pollMs: number,
