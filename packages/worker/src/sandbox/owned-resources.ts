@@ -1,11 +1,21 @@
 import { posix } from 'node:path';
 import { DEFAULT_INSTALL_ID, INSTALL_LABEL } from '@haive/shared/naming';
+import type { OwnedCleanupEvidence } from '../cli-executor/execution-control.js';
 import {
   ResourceRefusal,
   assertBenchmarkInstall,
   assertNetwork,
   assertVolumeSource,
 } from '../benchmark/resource-guards.js';
+
+export interface OwnedContainerHooks {
+  /** Mints the exact container name for one container of `role` ('cli' | 'helper'), journals it as intended BEFORE docker create, returns it. A rejection refuses the create. */
+  reserve(role: string): Promise<string>;
+  /** docker create returned the id. Best effort: errors are swallowed. */
+  created(name: string, id: string): void | Promise<void>;
+  /** The supervisor's final cleanup evidence for that container. Best effort: errors are swallowed. */
+  cleaned(evidence: OwnedCleanupEvidence): void | Promise<void>;
+}
 
 /**
  * Opt-in ownership of every resource a sandboxed CLI run touches. Absent, the sandbox runs on
@@ -34,6 +44,17 @@ export interface OwnedSandboxResources {
     networks: readonly string[];
     bindRoots: readonly string[];
   };
+  /** The owner names and journals every container before it is created. */
+  containers: OwnedContainerHooks;
+}
+
+/** Runs a best-effort journal hook: a throw or rejection never reaches the run. */
+export async function runOwnedHook(hook: () => void | Promise<void>): Promise<void> {
+  try {
+    await hook();
+  } catch {
+    // The journal is advisory after create; the supervisor's own cleanup does not depend on it.
+  }
 }
 
 const RESERVED_LABELS: readonly string[] = [INSTALL_LABEL, 'haive.task.id', 'haive.invocation.id'];
@@ -128,6 +149,14 @@ export function assertOwnedSandboxResources(
     throw new RangeError('memoryMb and pidsLimit must be positive integers');
   }
   if (!Number.isFinite(cpus) || cpus <= 0) throw new RangeError('cpus must be positive');
+  const hooks = resources.containers;
+  if (
+    typeof hooks?.reserve !== 'function' ||
+    typeof hooks.created !== 'function' ||
+    typeof hooks.cleaned !== 'function'
+  ) {
+    throw new RangeError('containers needs reserve, created and cleaned functions');
+  }
   if (!isPositiveInteger(resources.tmpfsBytes)) {
     throw new RangeError('tmpfsBytes must be a positive integer');
   }

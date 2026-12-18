@@ -257,6 +257,9 @@ const readyFrame = (extra: Record<string, unknown> = {}) =>
     ...extra,
   });
 
+const launchEndpoints = { database: policy, redis: policy };
+const preparedEnv = await prepareChildEnv({ ...baseInput(), endpoints: launchEndpoints });
+
 const clockState = { v: 0 };
 const launchInput = (over: Partial<LaunchInput> = {}): LaunchInput => {
   const now = () => clockState.v;
@@ -264,7 +267,8 @@ const launchInput = (over: Partial<LaunchInput> = {}): LaunchInput => {
     installId: BENCH,
     liveInstallId: LIVE,
     entry: '/abs/child.ts',
-    env: buildChildEnv(baseInput()),
+    env: preparedEnv,
+    endpoints: launchEndpoints,
     launchConfig: { a: 1, b: 'x' },
     deadlines: { ready: { atMs: 5000, now }, run: { atMs: 60_000, now } },
     killGraceMs: 200,
@@ -431,12 +435,22 @@ describe('launchObservationChild (fake collect)', () => {
     ['live install', { installId: LIVE }, 'install_live'],
     [
       'foreign env key',
-      { env: { ...buildChildEnv(baseInput()), NODE_OPTIONS: '--require x' } },
+      {
+        env: {
+          ...buildChildEnv(baseInput()),
+          NODE_OPTIONS: '--require x',
+        } as unknown as LaunchInput['env'],
+      },
       'env_poison',
     ],
     [
       'env naming another install',
-      { env: { ...buildChildEnv(baseInput()), HAIVE_INSTALL_ID: `bench_${hex(6)}` } },
+      {
+        env: {
+          ...buildChildEnv(baseInput()),
+          HAIVE_INSTALL_ID: `bench_${hex(6)}`,
+        } as unknown as LaunchInput['env'],
+      },
       'identity_invalid',
     ],
   ])('refuses %s without spawning', (_n, patch, code) => {
@@ -447,9 +461,13 @@ describe('launchObservationChild (fake collect)', () => {
     expect(f.calls).toHaveLength(0);
   });
 
-  it('allows harness settings in the child env', () => {
+  it('allows harness settings in the child env', async () => {
     const f = fakeCollect();
-    const env = buildChildEnv({ ...baseInput(), settings: { LOG_LEVEL: 'info' } });
+    const env = await prepareChildEnv({
+      ...baseInput(),
+      settings: { LOG_LEVEL: 'info' },
+      endpoints: launchEndpoints,
+    });
     launchObservationChild(launchInput({ env, collect: f.collect }));
     expect(f.calls).toHaveLength(1);
   });
@@ -463,10 +481,12 @@ describe('launchObservationChild (fake collect)', () => {
 
 describe('launchObservationChild (real children)', () => {
   let dir: string;
+  let dirEnv: Awaited<ReturnType<typeof prepareChildEnv>>;
   let unhandled: unknown[];
   const onUnhandled = (e: unknown) => unhandled.push(e);
-  beforeEach(() => {
+  beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'iso-runtime-'));
+    dirEnv = await prepareChildEnv({ ...baseInput(), home: dir, endpoints: launchEndpoints });
     unhandled = [];
     process.on('unhandledRejection', onUnhandled);
   });
@@ -480,12 +500,13 @@ describe('launchObservationChild (real children)', () => {
     writeFileSync(file, body, { mode: 0o600 });
     return file;
   };
-  const realInput = (entry: string, env = buildChildEnv({ ...baseInput(), home: dir })) =>
+  const realInput = (entry: string, env = dirEnv) =>
     ({
       installId: BENCH,
       liveInstallId: LIVE,
       entry,
       env,
+      endpoints: launchEndpoints,
       launchConfig: { n: 1 },
       deadlines: {
         ready: { atMs: performance.now() + 20_000, now: () => performance.now() },

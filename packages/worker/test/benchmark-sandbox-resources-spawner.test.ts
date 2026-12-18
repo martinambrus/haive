@@ -76,6 +76,11 @@ const resources: OwnedSandboxResources = {
   npmCacheVolume: `${install}_npm_${randomBytes(4).toString('hex')}`,
   networks: {},
   caps: { memoryMb: 512, cpus: 1, pidsLimit: 64 },
+  containers: {
+    reserve: async (role) => `${install}-${role}-${randomBytes(4).toString('hex')}`,
+    created: () => {},
+    cleaned: () => {},
+  },
   tmpfsBytes: 1024,
   owned: { volumes: [`${install}_w`], networks: [], bindRoots: ['/tmp/w'] },
 };

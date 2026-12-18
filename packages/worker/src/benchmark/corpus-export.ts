@@ -88,7 +88,7 @@ export async function exportLexicalSnapshot(input: {
   return snapshot;
 }
 
-async function recipeSourceHash(name: string): Promise<string> {
+export async function recipeSourceHash(name: string): Promise<string> {
   const read = await readFileNoFollow(ONBOARDING_DIR, name);
   if (!read) throw new Error('Corpus recipe needs a source checkout');
   return sha256(read.data);

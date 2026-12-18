@@ -400,6 +400,34 @@ describe('ragHybridSearch identifier statistics', () => {
     },
   );
 
+  it.each([
+    ['inside a transaction', true],
+    ['outside one', false],
+  ])(
+    'rejects with the statistics error when strictIdentifierStats is set %s',
+    async (_where, transaction) => {
+      const { conn, calls } = fakeStore({ transaction, statisticsFail: true });
+
+      await expect(
+        ragHybridSearch(conn, VEC, QUERY, { strictIdentifierStats: true }),
+      ).rejects.toMatchObject({ code: '22012' });
+
+      expect(mainStatement(calls)).toBeUndefined();
+      expect(h.warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it('gives the same hits with strictIdentifierStats when the statistics are healthy', async () => {
+    const plain = fakeStore({ transaction: true, statisticsFail: false });
+    const strict = fakeStore({ transaction: true, statisticsFail: false });
+
+    const expected = await ragHybridSearch(plain.conn, VEC, QUERY);
+    const hits = await ragHybridSearch(strict.conn, VEC, QUERY, { strictIdentifierStats: true });
+
+    expect(hits).toEqual(expected);
+    expect(mainStatement(strict.calls)).toContain('ident AS (');
+  });
+
   it('logs one warning carrying the SQLSTATE and nothing of the query', async () => {
     const { conn } = fakeStore({ transaction: false, statisticsFail: true });
 

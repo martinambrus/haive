@@ -10,7 +10,7 @@ import {
 } from '@haive/shared';
 import { isPathContainmentError } from '@haive/shared/fs-safe';
 import { defaultDockerRunner } from '../../sandbox/docker-runner.js';
-import type { DockerVolumeMount } from '../../sandbox/docker-runner.js';
+import type { DockerRunner, DockerVolumeMount } from '../../sandbox/docker-runner.js';
 import type { SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
 import { probeProjectSettings } from './project-settings.js';
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
@@ -73,6 +73,7 @@ export async function protectClaudeProjectSettings(
     invocationId?: string | null;
     snapshot?: boolean;
   } = {},
+  runner?: DockerRunner,
 ): Promise<{ args: string[]; files: SandboxExtraFile[]; image?: string }> {
   const unchanged = { args, files: [] };
   if (!claudeFamily || !repoMount) return unchanged;
@@ -93,10 +94,16 @@ export async function protectClaudeProjectSettings(
     const deny = managedClaudeSettingsDenies(cwd);
     const managed = {
       ...(rtkEnabled &&
-      (await imageRunsRtkHook(
-        sandboxImage ?? process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
-        'claude',
-      ))
+      (await (runner
+        ? imageRunsRtkHook(
+            sandboxImage ?? process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
+            'claude',
+            runner,
+          )
+        : imageRunsRtkHook(
+            sandboxImage ?? process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
+            'claude',
+          )))
         ? JSON.parse(buildClaudeSettingsJson())
         : {}),
       permissions: { deny },
@@ -105,7 +112,7 @@ export async function protectClaudeProjectSettings(
     const settings = await replayProjectTooling(database, taskId, probe, 'claude', managed, {
       ...consent,
       imageEnv: async () => {
-        const inspected = await defaultDockerRunner.inspect(
+        const inspected = await (runner ?? defaultDockerRunner).inspect(
           sandboxImage ?? process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
         );
         if (

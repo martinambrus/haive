@@ -1,6 +1,6 @@
 import { buildGeminiSettingsJson } from '@haive/shared';
 import { safeErrorDetails } from '@haive/shared/logger';
-import { defaultDockerRunner, type DockerVolumeMount } from './docker-runner.js';
+import { defaultDockerRunner, type DockerRunner, type DockerVolumeMount } from './docker-runner.js';
 import { SANDBOX_GID, SANDBOX_UID, SANDBOX_USER_HOME } from './sandbox-identity.js';
 
 /** Image/helper and owned-file failures need worker repair, not repository edits. */
@@ -89,11 +89,12 @@ export async function prepareGeminiSettings(
   selectedPath: string | undefined,
   authMounts: DockerVolumeMount[],
   rtk: boolean,
+  runner: DockerRunner = defaultDockerRunner,
 ): Promise<string> {
   const mounts = rtk ? authMounts.filter((m) => m.target === `${SANDBOX_USER_HOME}/.gemini`) : [];
   if (rtk && mounts.length !== 1) throw new Error('Gemini user settings mount unavailable');
   const work = async () => {
-    const result = await defaultDockerRunner.run({
+    const result = await runner.run({
       image,
       cmd: ['node', '-e', GEMINI_SETTINGS_PREPARE_SCRIPT],
       user: 'root',

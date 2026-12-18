@@ -100,6 +100,11 @@ const baseResources = (over: Partial<OwnedSandboxResources>): OwnedSandboxResour
   npmCacheVolume: `${INSTALL}_npm_${hex(4)}`,
   networks: {},
   caps: { memoryMb: 2048, cpus: 1, pidsLimit: 128 },
+  containers: {
+    reserve: async (role) => `${INSTALL}-${role}-${randomBytes(4).toString('hex')}`,
+    created: () => {},
+    cleaned: () => {},
+  },
   tmpfsBytes: 64 * 1024 * 1024,
   ...over,
 });
@@ -340,7 +345,10 @@ describe('Q2 a valid resources object shapes the single docker run', () => {
     expect(run.mounts!.find((m) => m.target === '/tmp')!.tmpfsSizeBytes).toBe(r.tmpfsBytes);
     expect(run.mounts!.find((m) => m.target === '/ro')!.tmpfsSizeBytes).toBeUndefined();
     expect(run.mounts!.find((m) => m.target === '/sized')!.tmpfsSizeBytes).toBe(5);
-    expect(run.supervision).toEqual({ installId: INSTALL });
+    expect(run.supervision).toEqual({
+      installId: INSTALL,
+      containerName: expect.stringMatching(new RegExp(`^${INSTALL}-cli-[0-9a-f]{8}$`)),
+    });
     expect(stubs.resolveRunnerCaps).not.toHaveBeenCalled();
   });
 

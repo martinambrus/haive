@@ -94,6 +94,9 @@ export interface RagSearchConfig {
    *  So an exact identifier match is worth a couple of slots, not the right to
    *  rewrite the ranking — the same bargain `knowledgeReserve` strikes. */
   identifierCandidates: number;
+  /** A caller that must never answer with a ranking the healthy store would not give:
+   *  a failed identifier-statistics read rejects the search instead of dropping the ranker. */
+  strictIdentifierStats?: boolean;
 }
 
 export const DEFAULT_RAG_SEARCH_CONFIG: RagSearchConfig = {
@@ -356,6 +359,7 @@ async function identifierIdfs(
   terms: string[],
   facetFilter: RagFacetFilter | undefined,
   repositoryId: string | undefined,
+  strict = false,
 ): Promise<number[]> {
   // Own numbering: $1 is the term array, facet params follow, repository_id last.
   const fc = facetFilter ? buildFacetClause(facetFilter, 2) : null;
@@ -400,6 +404,7 @@ async function identifierIdfs(
       return Math.max(Math.log(stat.total / stat.df), IDENTIFIER_IDF_FLOOR);
     });
   } catch (err) {
+    if (strict) throw err;
     const code = (err as { code?: unknown } | null)?.code;
     log.warn({ code: typeof code === 'string' ? code : undefined }, 'identifier statistics failed');
     // A store predating the identifier lexemes answers this fine (every df is 0),
@@ -421,7 +426,9 @@ async function planIdentifierRanker(
   const terms =
     cfg.identifierSearch && cfg.identifierCandidates > 0 ? extractIdentifiers(queryText) : [];
   const query = identifierTsQuery(terms);
-  const idfs = query ? await identifierIdfs(conn, terms, filter, repositoryId) : [];
+  const idfs = query
+    ? await identifierIdfs(conn, terms, filter, repositoryId, cfg.strictIdentifierStats === true)
+    : [];
   return { terms, idfs, query, use: query !== null && idfs.some((v: number) => v > 0) };
 }
 
