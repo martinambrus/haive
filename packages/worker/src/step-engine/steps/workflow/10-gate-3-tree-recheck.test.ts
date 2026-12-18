@@ -1,0 +1,327 @@
+vi.mock('./_check-tamper-store.js', () => ({ loadTamperHistory: vi.fn(async () => undefined) }));
+vi.mock('./_fix-test-store.js', () => ({ loadFixTestRecords: vi.fn(async () => []) }));
+import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { gate3CommitStep } from './10-gate-3-commit.js';
+import { readChangedFiles } from '../../../orchestrator/house-rules-dispatch.js';
+import { FS_RECOVERY_EXCLUDES } from '../../../repo/git-stage.js';
+import { ReopenStepFormError } from '../../step-definition.js';
+import type { StepContext } from '../../step-definition.js';
+
+const exec = promisify(execFile);
+const GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: 'T',
+  GIT_AUTHOR_EMAIL: 't@haive.local',
+  GIT_COMMITTER_NAME: 'T',
+  GIT_COMMITTER_EMAIL: 't@haive.local',
+};
+async function git(dir: string, args: string[]): Promise<string> {
+  const { stdout } = await exec('git', args, { cwd: dir, env: GIT_ENV });
+  return stdout.toString();
+}
+
+const logger = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
+
+/** A db that answers each query with the next queued row set (the first is 01-worktree-setup). */
+function queuedDb(results: unknown[][]) {
+  const next = () => Promise.resolve(results.shift() ?? []);
+  const chain: Record<string, unknown> = {};
+  Object.assign(chain, {
+    from: () => chain,
+    innerJoin: () => chain,
+    where: () => chain,
+    orderBy: () => chain,
+    limit: () => next(),
+    then: (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) =>
+      next().then(resolve, reject),
+  });
+  return {
+    select: () => chain,
+    query: {
+      tasks: {
+        findFirst: async () => ({
+          type: 'workflow',
+          runListSnapshot: null,
+          repositoryId: null,
+          changedPaths: [],
+        }),
+      },
+      users: { findFirst: async () => undefined },
+    },
+    update: () => ({ set: () => ({ where: async () => undefined }) }),
+  };
+}
+
+function mkCtx(workspacePath: string, results: unknown[][] = []): StepContext {
+  return {
+    repoPath: workspacePath,
+    workspacePath,
+    sandboxWorkdir: workspacePath,
+    userId: 'u1',
+    taskId: 't1',
+    taskStepId: 'step1',
+    throwIfCancelled() {},
+    db: queuedDb(results),
+    logger,
+  } as unknown as StepContext;
+}
+
+const dirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
+
+const rand = () => `${randomBytes(8).toString('hex')}\n`;
+const put = async (repo: string, rel: string, body = rand()) => {
+  await mkdir(path.dirname(path.join(repo, rel)), { recursive: true });
+  await writeFile(path.join(repo, rel), body);
+};
+
+/** main holds a.txt and a .gitignore; branch `task` holds one more commit, so HEAD is past the fork point. */
+async function seedTaskRepo(): Promise<string> {
+  const repo = await mkdtemp(path.join(tmpdir(), 'gate3-tree-'));
+  dirs.push(repo);
+  await git(repo, ['init', '-q', '-b', 'main']);
+  await put(repo, '.gitignore', 'cache/\n.env\n');
+  await put(repo, 'a.txt');
+  await git(repo, ['add', '-A']);
+  await git(repo, ['commit', '-q', '-m', 'seed']);
+  await git(repo, ['checkout', '-q', '-b', 'task']);
+  await put(repo, 't.txt');
+  await git(repo, ['add', '-A']);
+  await git(repo, ['commit', '-q', '-m', 'task work']);
+  return repo;
+}
+
+const detectCtx = (repo: string) =>
+  mkCtx(repo, [[{ output: { worktreePath: repo, baseBranch: 'main' } }]]);
+
+/** The parked state of the issue: a.txt tracked and dirty, b.txt untracked. */
+async function parked(extra: (repo: string) => Promise<void> = async () => {}) {
+  const repo = await seedTaskRepo();
+  await put(repo, 'a.txt');
+  await put(repo, 'b.txt');
+  await extra(repo);
+  const detected = await gate3CommitStep.detect!(detectCtx(repo));
+  return { repo, detected };
+}
+
+type Detected = Awaited<ReturnType<NonNullable<typeof gate3CommitStep.detect>>>;
+const submit = (
+  repo: string,
+  detected: Detected,
+  extra: Record<string, unknown> = {},
+  formValues: Record<string, unknown> = { commit: true, commitMessage: 'feat: x' },
+) =>
+  gate3CommitStep.apply(mkCtx(repo), {
+    detected,
+    formValues,
+    llmOutput: { commitMessage: 'fix: generated' },
+    iteration: 0,
+    previousIterations: [],
+    ...extra,
+  } as never);
+
+const head = (repo: string) => git(repo, ['rev-parse', 'HEAD']);
+const staged = (repo: string) => git(repo, ['diff', '--cached', '--name-only']);
+const committedFiles = async (repo: string) =>
+  (await git(repo, ['show', '--name-only', '--format=', 'HEAD'])).split('\n').filter(Boolean);
+
+async function rejection(promise: Promise<unknown>): Promise<ReopenStepFormError> {
+  const err = await promise.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect(err).toBeInstanceOf(ReopenStepFormError);
+  return err as ReopenStepFormError;
+}
+
+describe('C0 detect records the tree', () => {
+  it('names the base and a fingerprint when a worktree is known, nothing otherwise', async () => {
+    const { detected } = await parked();
+    expect(detected.tree).toEqual({
+      base: 'main',
+      fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/),
+      files: expect.any(Object),
+    });
+    const repo = await seedTaskRepo();
+    expect((await gate3CommitStep.detect!(mkCtx(repo))).tree).toBeUndefined();
+  });
+});
+
+describe('C1 an edit after the form parked reopens it', () => {
+  it('rejects with the notice shape, names only the changed path, stages nothing, then commits the fresh form', async () => {
+    const { repo, detected } = await parked();
+    const before = await head(repo);
+    const edited = rand();
+    await put(repo, 'b.txt', edited);
+    const err = await rejection(submit(repo, detected));
+    expect(err.name).toBe('ReopenStepFormError');
+    expect(err.notice).toBe(true);
+    expect(err.reuseFormValues).toBe(true);
+    expect(err.newAttempt).toBe(false);
+    expect(err.rerunPreForm).toBe(false);
+    expect(err.message).toContain('b.txt');
+    expect(err.message).not.toContain('a.txt');
+    expect(await head(repo)).toBe(before);
+    expect(await staged(repo)).toBe('');
+
+    const fresh = await gate3CommitStep.detect!(detectCtx(repo));
+    const out = await submit(repo, fresh);
+    expect(out.committed).toBe(true);
+    expect(await git(repo, ['show', 'HEAD:b.txt'])).toBe(edited);
+  });
+
+  it('names at most 8 of 12 edited paths and stays short', async () => {
+    const names = Array.from({ length: 12 }, (_, i) => `f${String(i).padStart(2, '0')}.txt`);
+    const { repo, detected } = await parked(async (r) => {
+      for (const n of names) await put(r, n);
+    });
+    for (const n of names) await put(repo, n);
+    const err = await rejection(submit(repo, detected));
+    expect(err.message.match(/f\d\d\.txt/g)?.length).toBeLessThanOrEqual(8);
+    expect(err.message).toMatch(/\b4\b/);
+    expect(err.message.length).toBeLessThan(1500);
+  });
+
+  it('never repeats a hostile file name raw', async () => {
+    const hostile = 'x`[l](http://e.example)\nz.txt';
+    const { repo, detected } = await parked();
+    await put(repo, hostile);
+    const err = await rejection(submit(repo, detected));
+    expect(err.message).not.toContain(hostile);
+    expect(err.message).not.toContain('\nz.txt');
+  });
+});
+
+describe('C2 what must keep committing', () => {
+  it('commits an unchanged tree with exactly the known output keys, with no .haive/ exclude entry', async () => {
+    const { repo, detected } = await parked();
+    const out = await submit(repo, detected);
+    expect(Object.keys(out).sort()).toEqual([
+      'commitSha',
+      'committed',
+      'credentialScan',
+      'message',
+    ]);
+    expect(out.committed).toBe(true);
+  });
+
+  it.each([
+    ['staging everything', ['add', '-A']],
+    ['committing b.txt in the terminal', ['commit', '-q', '-m', 'terminal', '--', 'b.txt']],
+  ])('does not reopen after %s', async (_name, args) => {
+    const { repo, detected } = await parked();
+    if (args[0] === 'commit') await git(repo, ['add', 'b.txt']);
+    await git(repo, args);
+    const out = await submit(repo, detected);
+    expect(out.message).toBe('feat: x');
+  });
+});
+
+describe('C3 files gate 3 never stages do not count', () => {
+  const artifacts = [
+    'cache/x.log',
+    '.env',
+    '.haive/state.json',
+    '.a.txt.haive-park-1',
+    'sub/.b.txt.haive-tmp-2',
+    '.c.haive-alias-3',
+  ];
+  const withExclude = async (repo: string) =>
+    appendFile(path.join(repo, '.git', 'info', 'exclude'), '.haive/\n');
+
+  it.each(['created', 'changed', 'removed'] as const)(
+    'commits without reopening when they are %s after detect',
+    async (how) => {
+      const { repo, detected } = await parked(async (r) => {
+        await withExclude(r);
+        if (how !== 'created') for (const f of artifacts) await put(r, f);
+      });
+      for (const f of artifacts) {
+        if (how === 'removed') await rm(path.join(repo, f));
+        else await put(repo, f);
+      }
+      const out = await submit(repo, detected);
+      expect(out.committed).toBe(true);
+      expect((await committedFiles(repo)).sort()).toEqual(['a.txt', 'b.txt']);
+    },
+  );
+
+  it('contrast: a new .haive-data file is staged, so it reopens', async () => {
+    const { repo, detected } = await parked();
+    await put(repo, '.haive-data/knowledge_base/k.md');
+    const err = await rejection(submit(repo, detected));
+    expect(err.message).toContain('.haive-data/knowledge_base/k.md');
+  });
+
+  it('readChangedFiles omits the artifacts with the pathspec and lists them without it', async () => {
+    const repo = await seedTaskRepo();
+    for (const f of artifacts.slice(3)) await put(repo, f);
+    await put(repo, 'b.txt');
+    const plain = await readChangedFiles(repo, 'main');
+    expect(plain).toEqual(expect.arrayContaining(artifacts.slice(3)));
+    const scoped = await readChangedFiles(repo, 'main', undefined, {
+      pathspec: ['.', ...FS_RECOVERY_EXCLUDES],
+    });
+    expect([...scoped!].sort()).toEqual(['b.txt', 't.txt']);
+  });
+});
+
+describe('C4 parks that carry no usable tree commit as before', () => {
+  it.each([
+    ['a legacy park', (d: Detected) => ({ ...d, tree: undefined })],
+    [
+      'an unknown-at-form park',
+      (d: Detected) => ({ ...d, tree: { base: 'main', fingerprint: null } }),
+    ],
+  ])('%s', async (_name, shape) => {
+    const { repo, detected } = await parked();
+    await put(repo, 'b.txt');
+    const out = await submit(repo, shape(detected) as Detected);
+    expect(out.committed).toBe(true);
+  });
+});
+
+describe('C5 unknown at submit while known at form time', () => {
+  it('reopens with the notice shape and stages nothing', async () => {
+    const { repo, detected } = await parked();
+    const before = await head(repo);
+    const broken = { ...detected, tree: { ...detected.tree, base: 'no-such-branch' } } as Detected;
+    const err = await rejection(submit(repo, broken));
+    expect(err.notice).toBe(true);
+    expect(err.reuseFormValues).toBe(true);
+    expect(await head(repo)).toBe(before);
+    expect(await staged(repo)).toBe('');
+  });
+});
+
+describe('C6 unattended submit paths', () => {
+  it('commits an edited tree when the runner filled the form, and rejects the same call from a person', async () => {
+    const { repo, detected } = await parked();
+    await put(repo, 'b.txt');
+    await rejection(submit(repo, detected));
+    const out = await submit(repo, detected, { autoSubmitted: true });
+    expect(out.committed).toBe(true);
+  });
+
+  it('skips the commit after an edit without reopening', async () => {
+    const { repo, detected } = await parked();
+    await put(repo, 'b.txt');
+    const out = await submit(repo, detected, {}, { commit: false });
+    expect(out.message).toBe('commit skipped');
+  });
+
+  // A task pre-answer is the one unattended source gate 3 can receive: none of these opt-ins exist.
+  it('declares no auto-submit metadata', () => {
+    const meta = gate3CommitStep.metadata as unknown as Record<string, unknown>;
+    for (const key of ['autoSubmitDefaults', 'reuseLastCompletedFormValues', 'alwaysWaitForUser'])
+      expect(meta[key]).toBeUndefined();
+  });
+});

@@ -1,0 +1,108 @@
+import { createHash } from 'node:crypto';
+import { readFileNoFollow } from '@haive/shared/fs-safe';
+import {
+  CHANGE_READ_GIT_TIMEOUT_MS,
+  FINGERPRINT_READ_BYTES,
+  readChangedFiles,
+} from '../../../orchestrator/house-rules-dispatch.js';
+import { stagePathspec } from '../../../repo/git-stage.js';
+import { workspaceAnchor } from '../../../repo/worktree-paths.js';
+import { ReopenStepFormError } from '../../step-definition.js';
+import { attentionPath } from './_gate-attention.js';
+import { COMMIT_DIFF_ARTIFACT_NAME } from './_commit-diff.js';
+
+/*
+ * The tree gate 3 parked a form for, so a submit can tell an edit made while it was parked.
+ * A change is what `git add -A` would stage: git's dirty/untracked list and the branch's work against
+ * its fork point (the read the house-rules stamps use), limited by the add's own pathspec so recovery
+ * artifacts and excluded repositories do not count, plus the bytes of each such file. Gate 3's own
+ * diff artifact is left out by name: detect writes it after this read, and a repository without the
+ * `.haive/` exclude entry would otherwise reopen on its own file.
+ */
+
+/** Keys of `files` are shipped to the web with the parked row, so they stay small. */
+const FILES_MAX_PATHS = 100;
+const FILES_MAX_KEY_BYTES = 16 * 1024;
+const NOTICE_MAX_PATHS = 8;
+/** Gate 3's own artifact: listed by status when untracked, and by the fork-point diff once staged. */
+const OWN_ARTIFACT = `.haive/${COMMIT_DIFF_ARTIFACT_NAME}`;
+
+export interface Gate3Tree {
+  base: string | null;
+  /** Null when the change could not be read at form time: nothing to compare then. */
+  fingerprint: string | null;
+  /** Path to the first 8 hex of its digest; absent when the change is too large to list. */
+  files?: Record<string, string>;
+}
+
+const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
+
+async function readDigests(
+  workspace: string,
+  base: string | null,
+): Promise<Map<string, string> | null> {
+  const changed = await readChangedFiles(workspace, base, CHANGE_READ_GIT_TIMEOUT_MS, {
+    pathspec: stagePathspec(),
+  });
+  if (changed === null) return null;
+  const { anchor, prefix } = workspaceAnchor(workspace);
+  const out = new Map<string, string>();
+  for (const file of changed.filter((f) => f !== OWN_ARTIFACT).sort()) {
+    const read = await readFileNoFollow(anchor, `${prefix}${file}`, {
+      maxBytes: FINGERPRINT_READ_BYTES,
+    });
+    const hash = createHash('sha256').update(
+      JSON.stringify([file, read === null ? null : read.size]),
+    );
+    if (read !== null) hash.update(read.data);
+    out.set(file, hash.digest('hex'));
+  }
+  return out;
+}
+
+const fingerprintOf = (digests: Map<string, string>) =>
+  sha([...digests].map(([file, d]) => `${JSON.stringify(file)}:${d}\n`).join(''));
+
+export async function readGate3Tree(workspace: string, base: string | null): Promise<Gate3Tree> {
+  const digests = await readDigests(workspace, base);
+  if (digests === null) return { base, fingerprint: null };
+  const keyBytes = [...digests.keys()].reduce((n, k) => n + Buffer.byteLength(k), 0);
+  const listed = digests.size <= FILES_MAX_PATHS && keyBytes <= FILES_MAX_KEY_BYTES;
+  return {
+    base,
+    fingerprint: fingerprintOf(digests),
+    ...(listed
+      ? { files: Object.fromEntries([...digests].map(([f, d]) => [f, d.slice(0, 8)])) }
+      : {}),
+  };
+}
+
+function notice(stored: Gate3Tree, now: Map<string, string> | null): string {
+  const head = 'Nothing was committed: the working tree changed after this form was built.';
+  if (now === null) {
+    return `${head} The tree could not be read just now, so nothing was staged. The form is refreshed; submit again to retry.`;
+  }
+  const tail =
+    ' The change list below is refreshed. Your commit message is kept; the suggested one was not regenerated.';
+  if (!stored.files) return `${head}${tail} The set of changes differs; it is too large to name.`;
+  const lines: string[] = [];
+  for (const [file, d] of now) {
+    if (!(file in stored.files)) lines.push(`- added ${attentionPath(file)}`);
+    else if (stored.files[file] !== d.slice(0, 8)) lines.push(`- modified ${attentionPath(file)}`);
+  }
+  for (const file of Object.keys(stored.files))
+    if (!now.has(file)) lines.push(`- removed ${attentionPath(file)}`);
+  const shown = lines.slice(0, NOTICE_MAX_PATHS);
+  const more = lines.length - shown.length;
+  return [`${head}${tail}`, ...shown, ...(more > 0 ? [`- and ${more} more`] : [])].join('\n');
+}
+
+/** Throws a notice reopen when the tree is no longer the one `stored` describes. */
+export async function assertGate3TreeUnchanged(
+  workspace: string,
+  stored: Gate3Tree,
+): Promise<void> {
+  const now = await readDigests(workspace, stored.base);
+  if (now !== null && fingerprintOf(now) === stored.fingerprint) return;
+  throw new ReopenStepFormError(notice(stored, now), { notice: true, reuseFormValues: true });
+}

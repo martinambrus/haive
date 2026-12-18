@@ -7,14 +7,17 @@ export const FS_RECOVERY_EXCLUDES = [
   ':(top,exclude,glob)**/.*.haive-park-*',
 ];
 
-/** Shared by the real add and scratch-index checks of what it would stage. */
-export function stageAllArgs(excluded: readonly string[] = []): string[] {
+/** The pathspec `git add -A` stages through: everything, minus recovery artifacts and the excluded
+ *  repositories. A status read given the same list shows exactly what an add would stage. */
+export function stagePathspec(excluded: readonly string[] = []): string[] {
   return [
-    'add',
-    '-A',
-    '--',
     '.',
     ...FS_RECOVERY_EXCLUDES,
     ...excluded.map((p) => `:(top,exclude,literal)${p.slice(0, -1)}`),
   ];
+}
+
+/** Shared by the real add and scratch-index checks of what it would stage. */
+export function stageAllArgs(excluded: readonly string[] = []): string[] {
+  return ['add', '-A', '--', ...stagePathspec(excluded)];
 }

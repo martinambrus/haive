@@ -35,6 +35,7 @@ import {
   type FixTestRecord,
 } from './_fix-test-edits.js';
 import { assertDependencyCommitSafe } from './_dependency-policy.js';
+import { assertGate3TreeUnchanged, readGate3Tree, type Gate3Tree } from './_gate3-tree.js';
 import type { FormSchema } from '@haive/shared';
 import type { CommitDiffArtifact } from '@haive/shared/commit-diff-artifact';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
@@ -136,6 +137,9 @@ interface CommitGateDetect {
   credentialBase?: string | null;
   /** Nested repositories the commit would record as a gitlink with no registered url. Optional because this payload is persisted. */
   unregisteredGitlinks?: string[];
+  /** The tree this form was built from, re-checked at a person's submit. Absent on a park from
+   *  before this field existed: no check. */
+  tree?: Gate3Tree;
 }
 
 interface CommitGateApply {
@@ -384,6 +388,14 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
         houseRules,
       };
     }
+    // Read before the status and the diff artifact: an edit after it only causes a harmless extra
+    // reopen at submit, never a missed one.
+    const tree = worktreeOutput?.worktreePath
+      ? await readGate3Tree(
+          workspacePath,
+          typeof worktreeOutput.baseBranch === 'string' ? worktreeOutput.baseBranch : null,
+        )
+      : undefined;
     const status = await gitRun(workspacePath, [
       '--no-optional-locks',
       'status',
@@ -486,6 +498,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       diffSummary: summary,
       dirtyFiles,
       excludedRepositories,
+      ...(tree ? { tree } : {}),
       diffArtifactPath,
       changedFileCount,
       diffArtifactTruncated,
@@ -767,6 +780,10 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     await assertDependencyCommitSafe(ctx, workspace, excludedRepositories);
     const orphans = await unregisteredGitlinks(workspace, status.stdout, excludedRepositories);
     if (orphans.length) throw new Error(unregisteredGitlinksMessage(orphans));
+    // Skipped: a park from before the tree was recorded (legacy), one whose tree was unreadable at
+    // form time (unknown), and a form the runner filled itself (unattended, nobody to re-ask).
+    if (!args.autoSubmitted && args.detected.tree?.fingerprint != null)
+      await assertGate3TreeUnchanged(workspace, args.detected.tree);
     const add = await gitRun(workspace, stageAllArgs(excludedRepositories));
     if (add.code !== 0) {
       throw new Error(`git add failed: ${add.stderr || add.stdout}`);

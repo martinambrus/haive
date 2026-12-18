@@ -118,6 +118,35 @@ describe('PR5 gate-3 insight controls', () => {
       continuation: { batchId: 'batch', mode: 'gate3', stage: 'apply' },
     });
   });
+  it('a pick routes before the tree re-check, whatever tree the parked form recorded', async () => {
+    const run = vi.spyOn(git, 'gitRun').mockRejectedValue(new Error('git must not run'));
+    vi.spyOn(batches, 'ensureInsightIntent').mockImplementation(
+      async (_ctx, selected, mode) =>
+        ({
+          version: 1,
+          protocolVersion: 1,
+          mode,
+          batchId: 'batch',
+          sourceStepRowId: 'gate',
+          generation: 0,
+          stage: 'intent',
+          selected,
+          items: [],
+          notes: '',
+          miningId: null,
+          invocationId: null,
+        }) as never,
+    );
+    const out = await gate3CommitStep.apply(ctx, {
+      detected: { ...detected, tree: { base: 'main', fingerprint: 'f'.repeat(64) } },
+      formValues: { commit: true, commitMessage: 'feat: x', selectedInsights: ['nit'] },
+      llmOutput: null,
+    } as never);
+    expect(run).not.toHaveBeenCalled();
+    expect(gate3CommitStep.reviseLoop?.evaluate(out)).toMatchObject({
+      targetStepId: '08e-insights-triage',
+    });
+  });
   it('empty pick preserves the skip result byte for byte', async () => {
     expect(
       await gate3CommitStep.apply(ctx, {
