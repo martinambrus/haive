@@ -248,6 +248,49 @@ files. Existing repository files and Git contents are unchanged. The ordinary
 worktree/editor/archive endpoints still serve actual files; these are separate from
 the named diff artifacts. Existing artifact files are rechecked on serve, not backfilled.
 
+## Tree re-check at submit
+
+Gate 3's change list, diff preview and freshness rows are what `detect` saw when the form was
+built, while `apply` stages everything (`stageAllArgs`), so an edit made while the form was parked
+used to be committed unseen. `detect` now stores `tree` (`_gate3-tree.ts`): `base`, a sha256
+`fingerprint`, and `files` (8-hex digest per path, kept only for at most 100 paths and 16 KiB of
+path text because the row is shipped to the web). It is read BEFORE the status read and the diff
+artifact, so an edit after it can only cause an extra reopen, never a missed one. At a person's
+submit `apply` reads the same scope again immediately before `git add`; a different fingerprint
+throws `ReopenStepFormError` (`notice`, `reuseFormValues`). The runner re-detects, re-parks with
+the new change list and a warning note that says nothing was committed and names at most 8
+changed paths (added, removed or modified, JSON-quoted code spans), and re-offers the person's
+`commit` and `commitMessage`; the suggested message is not regenerated. Nothing is staged,
+committed or pushed on the refused submit, and the next submit compares with the refreshed `tree`.
+A file that keeps changing therefore blocks the commit until it stops; the notice names it.
+
+What counts is what `git add -A` would stage: the paths and bytes (first 8 MiB, plus the size) of
+`git status` read with the `stageAllArgs` pathspec (`stagePathspec`), unioned with the files
+changed since the fork point (`readChangedFiles`, the same union as the stamps). Ignored files,
+`.haive/` (through `.git/info/exclude`) and the `.*.haive-park-*`, `.*.haive-tmp-*` and
+`.*.haive-alias-*` artifacts never count; gate 3's own `.haive/gate3-diff.json` is left out by name
+(untracked it is listed by status, staged it is listed by the fork-point diff). `.haive-data/**`
+is staged by `git add -A`, so it counts. Staging or committing in the terminal between park and
+submit does not change the fingerprint. `changeFingerprint` (the stamp fingerprint) is untouched:
+it also lists the park, tmp and alias artifacts, so the re-check is a separate read.
+
+No check, committing as before: a park from before the field (no `tree`), a form-time read that
+failed (`fingerprint: null`), an unattended submit, an unchecked `commit`, a page flip and a pick
+of insights (the last three return before staging). Unattended means the runner filled the form
+itself and passes `autoSubmitted: true` to `apply` (task pre-answer, prior-task values, zero
+fields, step defaults, all one branch of `step-runner.ts`). Gate 3 declares no
+`autoSubmitDefaults`, `reuseLastCompletedFormValues` or `alwaysWaitForUser`, so
+`tasks.preAnswers['10-gate-3-commit']` is the only source it can receive. A reopen of an
+unattended gate would park a form nobody reads, so it never reopens; a redelivery after a crash
+loses the flag and can reopen at most once. Fail closed: known at form
+time and unreadable at submit refuses with a notice and commits nothing; if the refreshed
+detect cannot read either, it stores `fingerprint: null` and the next submit proceeds.
+
+Limits: the fingerprint's own (content past 8 MiB, mode-only edits, a symlink target, what a
+nested repository holds: T816), the window between the re-check and `git add`, and one more full
+change read per gate-3 detect and per submit. `recordGate3Tree` still writes its observation stamp
+at the start of every apply, a refused submit included.
+
 ## Sensitive-path attention at the gates
 
 Gates 2 and 3 each show one fixed **Sensitive paths** status row for CI workflows,
@@ -316,6 +359,7 @@ These are patch-byte limits, so a large single added line can be unavailable. Pa
 at 500 Unicode code points and JSON-quoted inside CommonMark code spans whose delimiters are sized to
 the path. No new location or match data is included in agent prompts. New detect/output keys
 are optional: pre-deploy detection still applies, and already parked forms stay frozen. Edits
-made after the preview can therefore be reported only by the actual-index scan's counts and
-warnings; they never block or reopen the gate. There is no credential validity check and the
+made after the preview reopen the form at submit (Tree re-check at submit); what the actual-index
+scan finds in the staged files is reported by its counts and warnings and never blocks or reopens
+the gate. There is no credential validity check and the
 shared scanner's placeholder exclusions and lexical blind spots still apply.
