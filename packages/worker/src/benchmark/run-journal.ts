@@ -62,7 +62,14 @@ const sameJson = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(
 export class RunJournal {
   private ready: Promise<string> | undefined;
 
-  constructor(private readonly root: string) {}
+  private readonly syncDirectory: (anchor: string, rel: string) => Promise<void>;
+
+  constructor(
+    private readonly root: string,
+    opts: { syncDirectory?: (anchor: string, rel: string) => Promise<void> } = {},
+  ) {
+    this.syncDirectory = opts.syncDirectory ?? syncDirectoryNoFollow;
+  }
 
   private anchor(): Promise<string> {
     this.ready ??= ArtifactStore.open(this.root).then((s) => s.root);
@@ -114,26 +121,33 @@ export class RunJournal {
     return true;
   }
 
-  /** Idempotent. Proves only that the root served the experiment, not that it is live. */
+  /** Idempotent. Proves only that the root served the experiment, not that it is live. Every call,
+   *  an existing marker's included, flushes the marker and its directories before returning, so a
+   *  flush an earlier call failed is redone rather than acknowledged unflushed. */
   async markExperiment(experimentId: string): Promise<void> {
-    if (await this.hasExperiment(experimentId)) return;
     const anchor = await this.anchor();
-    try {
+    if (!(await this.hasExperiment(experimentId))) {
       await ensureDirNoFollow(anchor, 'experiments', { mode: 0o700 });
-      const fh = await openFileNoFollow(anchor, markerOf(experimentId), 'create-exclusive', {
-        fileMode: 0o600,
-      });
       try {
-        await fh.sync();
-      } finally {
+        const fh = await openFileNoFollow(anchor, markerOf(experimentId), 'create-exclusive', {
+          fileMode: 0o600,
+        });
         await fh.close();
+      } catch (error) {
+        // only a concurrent creation of the same marker is the same outcome
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== 'EEXIST' || !(await this.hasExperiment(experimentId))) throw error;
       }
-      await syncDirectoryNoFollow(anchor, 'experiments');
-    } catch (error) {
-      // a concurrent marker for the same experiment is the same outcome
-      if (await this.hasExperiment(experimentId)) return;
-      throw error;
     }
+    const fh = await openFileNoFollow(anchor, markerOf(experimentId), 'read', { strict: true });
+    if (!fh) throw new JournalRefusal('corrupt');
+    try {
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    await this.syncDirectory(anchor, 'experiments');
+    await this.syncDirectory(anchor, '');
   }
 
   async write(input: JournalEntry): Promise<void> {
@@ -166,7 +180,7 @@ export class RunJournal {
       }
       await renameNoFollow(anchor, staging, relOf(entry.runId));
       renamed = true;
-      await syncDirectoryNoFollow(anchor, 'journal');
+      await this.syncDirectory(anchor, 'journal');
     } finally {
       if (!renamed) await removeNoFollow(anchor, staging).catch(() => false);
     }

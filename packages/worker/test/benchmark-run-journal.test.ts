@@ -108,6 +108,23 @@ describe('RunJournal', () => {
       code: 'invalid_entry',
     });
   });
+  it('a retry after a failed marker flush redoes the flushes instead of acknowledging', async () => {
+    const exp = randomUUID();
+    let failing = true;
+    const calls: string[] = [];
+    const journal = new RunJournal(tempDir(), {
+      syncDirectory: async (_anchor, rel) => {
+        calls.push(rel);
+        if (failing && rel === 'experiments') throw new Error('flush failed');
+      },
+    });
+    await expect(journal.markExperiment(exp)).rejects.toThrow('flush failed');
+    failing = false;
+    calls.length = 0;
+    await journal.markExperiment(exp);
+    expect(calls).toEqual(['experiments', '']);
+    expect(await journal.hasExperiment(exp)).toBe(true);
+  });
   it('round trips and reports an absent run as null', async () => {
     const root = tempDir();
     const journal = new RunJournal(root);
