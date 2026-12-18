@@ -1,11 +1,13 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readdirSync } from 'node:fs';
+import { mkdirSync, readdirSync, statSync } from 'node:fs';
+import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Grade } from '@haive/module-benchmarks/contracts';
 import { sha256 } from '@haive/module-benchmarks/pack-codec';
 import { ArtifactStore } from '../src/benchmark/artifacts.js';
 import { runBenchCommand, type BenchDeps } from '../src/benchmark/bench-commands.js';
 import { mutationManifestJson } from '../src/benchmark/mutation.js';
+import { restoreBaseFromPack } from '../src/benchmark/pack-restore.js';
 import { ReplayRefusal } from '../src/benchmark/replay.js';
 import { RUN_MEMBER, blobMember, publishRunBundle } from '../src/benchmark/run-bundle.js';
 import { FakeStore, removeTempDirs, tempDir } from './support/benchmark-bench-support.js';
@@ -53,6 +55,7 @@ async function world(
     withMutation?: boolean;
     postApplyHash?: string | null;
     pack?: PackOptions;
+    viaRoot?: boolean;
   } = {},
 ) {
   const source = o.oracle ?? oracle;
@@ -120,11 +123,12 @@ async function world(
   } as never);
   const deps = (restoreBase?: NonNullable<BenchDeps['replay']>['restoreBase']): BenchDeps => ({
     openStore: async () => store.handle(),
+    ...(o.viaRoot ? { scratchRoot: scratchParent } : {}),
     replay: {
       loadPack: async () => pack,
       parseAnswer: () => ({ parsed: true }),
       grade: () => ({ grade, identity: sha256('identity') }),
-      scratchParent,
+      ...(o.viaRoot ? {} : { scratchParent }),
       ...(restoreBase ? { restoreBase } : {}),
     },
   });
@@ -188,5 +192,46 @@ describe('bench replay restores the base from the pack alone', () => {
     expect(r.lines).toEqual([{ result: 'refused', code: 'restore_unavailable' }]);
     expect(w.store.grades.size).toBe(0);
     expect(readdirSync(w.scratchParent)).toEqual([]);
+  });
+
+  describe('the restore parent is private to the invocation', () => {
+    const spied = () => {
+      const seen: { parent: string; mode: number; entries: string[] }[] = [];
+      const restore: NonNullable<BenchDeps['replay']>['restoreBase'] = async (p, u, parent) => {
+        seen.push({
+          parent,
+          mode: statSync(parent).mode & 0o777,
+          entries: readdirSync(parent),
+        });
+        return restoreBaseFromPack(p, u, parent);
+      };
+      return { seen, restore };
+    };
+
+    it('P1 hands the restore a fresh 0700 directory under the scratch root, removed afterwards', async () => {
+      for (const o of [{}, { oracle: oracleNoOverlay }]) {
+        const w = await world({ ...o, viaRoot: true });
+        const { seen, restore } = spied();
+        const r = await w.run(w.deps(restore));
+        expect(r.code).toBe('oracle' in o ? 3 : 0);
+        expect(seen).toHaveLength(1);
+        expect(seen[0]!.parent).not.toBe(w.scratchParent);
+        expect(path.dirname(seen[0]!.parent)).toBe(w.scratchParent);
+        expect(seen[0]!.mode).toBe(0o700);
+        expect(readdirSync(w.scratchParent)).toEqual([]);
+      }
+    });
+
+    it('P2 never uses or writes into a replay directory planted in the scratch root', async () => {
+      const w = await world({ viaRoot: true });
+      const planted = path.join(w.scratchParent, 'replay-planted');
+      mkdirSync(planted);
+      const { seen, restore } = spied();
+      const r = await w.run(w.deps(restore));
+      expect(r.code).toBe(0);
+      expect(seen[0]!.parent).not.toBe(planted);
+      expect(readdirSync(planted)).toEqual([]);
+      expect(readdirSync(w.scratchParent)).toEqual(['replay-planted']);
+    });
   });
 });
