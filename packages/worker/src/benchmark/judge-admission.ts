@@ -330,6 +330,7 @@ export async function runJudgeObservation(
       map,
       rubricVersion: input.rubricVersion,
       artifactRef,
+      order: slot.order,
     });
   } catch (e) {
     if (e instanceof JudgeManifestRefusal) return refused('manifest_refused', { detail: e.code });
