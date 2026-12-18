@@ -35,6 +35,38 @@ const ordered = (found: Iterable<JudgeViolation>): JudgeViolation[] => {
   return JUDGE_VIOLATIONS.filter((v) => set.has(v));
 };
 
+const HEX64 = /^[a-f0-9]{64}$/;
+const isGatewayFact = (n: Record<string, unknown>): boolean => {
+  const env = n.proxyEnv;
+  return (
+    typeof n.network === 'string' &&
+    n.network.length > 0 &&
+    typeof n.internal === 'boolean' &&
+    (n.hostAddress === 'inhibited' || n.hostAddress === 'present') &&
+    typeof n.gatewayContainerId === 'string' &&
+    HEX64.test(n.gatewayContainerId) &&
+    typeof n.allowlistHash === 'string' &&
+    HEX64.test(n.allowlistHash) &&
+    typeof env === 'object' &&
+    env !== null &&
+    !Array.isArray(env) &&
+    Object.values(env).every((v) => typeof v === 'string')
+  );
+};
+
+/** The network fact is untrusted data: anything but a valid fact is `network_open`. */
+function networkViolations(network: unknown, egressHash: string | undefined): JudgeViolation[] {
+  if (typeof network !== 'object' || network === null) return ['network_open'];
+  const n = network as Record<string, unknown>;
+  if (n.mode === 'none') return [];
+  if (n.mode !== 'gateway' || !isGatewayFact(n)) return ['network_open'];
+  const found: JudgeViolation[] = [];
+  if (n.internal !== true) found.push('network_open');
+  if (n.hostAddress !== 'inhibited') found.push('host_reachable');
+  if (egressHash === undefined || n.allowlistHash !== egressHash) found.push('egress_mismatch');
+  return found;
+}
+
 /** Pure check of the runtime's isolation facts; an empty result means isolated. Null facts are
  *  `isolation_missing`; an image id or config digest that is null or not the profile's is
  *  `image_mismatch` / `config_mismatch`. Mounts are an allow-list: only tmpfs, a volume the call created, or a
@@ -42,7 +74,7 @@ const ordered = (found: Iterable<JudgeViolation>): JudgeViolation[] => {
 export function verifyJudgeIsolation(
   facts: JudgeIsolationFacts | null,
   ctx: {
-    profile: Pick<JudgeProfile, 'imageIdentity' | 'configSha256'>;
+    profile: Pick<JudgeProfile, 'imageIdentity' | 'configSha256' | 'egressHash'>;
     usedScratch: ReadonlySet<string>;
     sharedReadOnlyVolumes: readonly string[];
     promptSha256: string;
@@ -53,7 +85,7 @@ export function verifyJudgeIsolation(
   const { steerable, stdinInitial, interactive } = facts.steering;
   if (steerable || stdinInitial || interactive) found.add('steering_present');
   if (facts.mcp.configured.length > 0) found.add('mcp_not_empty');
-  if (facts.network !== 'none') found.add('network_open');
+  for (const v of networkViolations(facts.network, ctx.profile.egressHash)) found.add(v);
   if (!facts.scratch.empty) found.add('scratch_not_empty');
   const { cwd, home, session } = facts.scratch;
   if ([cwd, home, session].some((id) => ctx.usedScratch.has(id))) found.add('scratch_reused');
@@ -211,12 +243,14 @@ export function verifyJudgeCleanup(
     else if (!created.containers.includes(id)) found.add('cleanup_foreign');
     if (
       removed.containers.some((c) => !created.containers.includes(c)) ||
-      removed.volumes.some((v) => !created.volumes.includes(v))
+      removed.volumes.some((v) => !created.volumes.includes(v)) ||
+      (removed.networks ?? []).some((n) => !(created.networks ?? []).includes(n))
     )
       found.add('cleanup_foreign');
     if (
       created.containers.some((c) => !removed.containers.includes(c)) ||
-      created.volumes.some((v) => !removed.volumes.includes(v))
+      created.volumes.some((v) => !removed.volumes.includes(v)) ||
+      (created.networks ?? []).some((n) => !(removed.networks ?? []).includes(n))
     )
       found.add('cleanup_unverified');
   }

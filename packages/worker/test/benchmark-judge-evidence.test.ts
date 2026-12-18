@@ -9,6 +9,7 @@ import { idSchema } from '@haive/module-benchmarks/contracts';
 import { assertSafeData } from '@haive/module-benchmarks/pack-codec';
 import {
   JUDGE_VIOLATIONS,
+  checkJudgeProfile,
   type JudgeIsolationFacts,
   type JudgeViolation,
 } from '../src/benchmark/judge-exec.js';
@@ -407,7 +408,7 @@ describe('isolation (O1-O8)', () => {
   });
   it('O4 configured mcp is mcp_not_empty and an open network is network_open', () => {
     expect(mutate({ mcp: { configured: ['s'] } })).toEqual(['mcp_not_empty']);
-    expect(mutate({ network: 'bridge' })).toEqual(['network_open']);
+    expect(mutate({ network: 'bridge' as never })).toEqual(['network_open']);
   });
   it('O5 a non-empty scratch is scratch_not_empty', () => {
     const base = isolationFacts();
@@ -465,7 +466,7 @@ describe('isolation (O1-O8)', () => {
     expect(mutate({ created: { containers: [], volumes: base.created.volumes } })).toEqual([
       'not_single_call',
     ]);
-    expect(JUDGE_VIOLATIONS.at(-1)).toBe('config_mismatch');
+    expect(JUDGE_VIOLATIONS.at(-1)).toBe('host_reachable');
   });
   it('O11 the created image id and config digest must equal the profile; null or different is a mismatch', () => {
     const p = judgeProfile();
@@ -504,7 +505,7 @@ describe('isolation (O1-O8)', () => {
     const base = isolationFacts();
     const r = verifyJudgeIsolation(
       isolationFacts({
-        network: 'host',
+        network: 'host' as never,
         mcp: { configured: ['s'] },
         steering: { steerable: true, stdinInitial: true, interactive: true },
         scratch: { ...base.scratch, empty: false },
@@ -528,6 +529,96 @@ describe('isolation (O1-O8)', () => {
           JUDGE_VIOLATIONS.indexOf(b as JudgeViolation),
       ),
     );
+  });
+});
+
+describe('gateway network fact (G1-G5)', () => {
+  const hex = () => randomBytes(32).toString('hex');
+  const egressHash = hex();
+  const gateway = (over: Record<string, unknown> = {}) => ({
+    mode: 'gateway' as const,
+    network: 'judge-net-1',
+    internal: true,
+    hostAddress: 'inhibited' as const,
+    gatewayContainerId: hex(),
+    allowlistHash: egressHash,
+    proxyEnv: { HTTPS_PROXY: 'http://gw:3128' },
+    ...over,
+  });
+  const gctx = (profile = judgeProfile({ egressHash })) => ({ ...ctx(), profile });
+  const verify = (network: unknown, c = gctx()) =>
+    verifyJudgeIsolation(isolationFacts({ network: network as never }), c);
+  it('G1 a correct gateway fact and mode none verify clean', () => {
+    expect(verify(gateway())).toEqual([]);
+    expect(verify({ mode: 'none' })).toEqual([]);
+  });
+  it('G2 each weak or malformed network fact gives exactly its code', () => {
+    expect(verify(gateway({ internal: false }))).toEqual(['network_open']);
+    expect(verify(gateway({ hostAddress: 'present' }))).toEqual(['host_reachable']);
+    expect(verify(gateway({ allowlistHash: hex() }))).toEqual(['egress_mismatch']);
+    expect(verify(gateway(), gctx(judgeProfile()))).toEqual(['egress_mismatch']);
+    expect(verify('bridge')).toEqual(['network_open']);
+    expect(verify('none')).toEqual(['network_open']);
+    expect(verify(null)).toEqual(['network_open']);
+    expect(verify({ mode: 'other' })).toEqual(['network_open']);
+    const { gatewayContainerId: _omitted, ...missing } = gateway();
+    expect(verify(missing)).toEqual(['network_open']);
+  });
+  it.each([
+    ['an empty network name', { network: '' }],
+    ['a non-boolean internal', { internal: 'yes' }],
+    ['an unknown hostAddress', { hostAddress: 'maybe' }],
+    ['a gateway id that is not a sha256 hex', { gatewayContainerId: 'gw-1' }],
+    ['an allowlist hash that is not a sha256 hex', { allowlistHash: 'abc' }],
+    ['a proxyEnv value that is not a string', { proxyEnv: { HTTPS_PROXY: 1 } }],
+    ['a proxyEnv that is an array', { proxyEnv: [] }],
+    ['a proxyEnv that is null', { proxyEnv: null }],
+    ['an unknown mode with every field present', { mode: 'tunnel' }],
+  ])('G2b %s is network_open', (_name, over) => {
+    expect(verify(gateway(over))).toEqual(['network_open']);
+  });
+  it('G3 created and removed networks follow the container and volume rules', () => {
+    const base = isolationFacts();
+    const kept = isolationFacts({ created: { ...base.created, networks: ['net-1'] } });
+    expect(verifyJudgeCleanup(cleanOutcome(), kept)).toEqual(['cleanup_unverified']);
+    const foreign = isolationFacts({ removed: { ...base.removed, networks: ['net-1'] } });
+    expect(verifyJudgeCleanup(cleanOutcome(), foreign)).toEqual(['cleanup_foreign']);
+    const both = isolationFacts({
+      created: { ...base.created, networks: ['net-1'] },
+      removed: { ...base.removed, networks: ['net-1'] },
+    });
+    expect(verifyJudgeCleanup(cleanOutcome(), both)).toEqual([]);
+    expect(verifyJudgeCleanup(cleanOutcome(), base)).toEqual([]);
+  });
+  it('G4 through settleJudge an open gateway fails and a clean one adds no exclusion', () => {
+    const run = (network: unknown) =>
+      parsed(
+        settleJudge(
+          settlementInput({
+            profile: judgeProfile({ egressHash }),
+            evidence: execEvidence({ isolation: isolationFacts({ network: network as never }) }),
+          }),
+        ),
+      );
+    const open = run(gateway({ internal: false }));
+    expect(open.outcome).toBe('failed');
+    expect(open.exclusions).toContain('network_open');
+    const clean = run(gateway());
+    expect(clean.exclusions).not.toContain('network_open');
+    expect(clean.exclusions).not.toContain('host_reachable');
+    expect(clean.exclusions).not.toContain('egress_mismatch');
+  });
+  it('G5 the profile validator accepts a valid egressHash, refuses a malformed one', () => {
+    const base = judgeProfile();
+    expect(checkJudgeProfile({ ...base, egressHash }, familyMap)).toEqual({
+      ok: true,
+      profile: { ...base, egressHash },
+    });
+    expect(checkJudgeProfile({ ...base, egressHash: 'abc' }, familyMap)).toEqual({
+      ok: false,
+      code: 'invalid_profile',
+    });
+    expect(checkJudgeProfile(base, familyMap)).toEqual({ ok: true, profile: base });
   });
 });
 
@@ -810,7 +901,7 @@ describe('settlement (R1-R13)', () => {
         'mixed_model',
         inputWith({ evidence: invocationEvidence({ models: served('judge-served-b', SERVED) }) }),
       ],
-      ['network_open', withIso({ network: 'bridge' })],
+      ['network_open', withIso({ network: 'bridge' as never })],
       [
         'mount_forbidden',
         withIso({ mounts: [{ kind: 'bind', source: '/srv/keys', target: '/k', readOnly: true }] }),
@@ -944,7 +1035,7 @@ describe('settlement (R1-R13)', () => {
             evidence: invocationEvidence({ models: served('judge-served-b', SERVED) }),
             toolUsage: { ...cleanToolUsage(), tools: { Read: 1 } } as never,
           },
-          { isolation: isolationFacts({ network: 'bridge' }) },
+          { isolation: isolationFacts({ network: 'bridge' as never }) },
         ),
       ),
     );

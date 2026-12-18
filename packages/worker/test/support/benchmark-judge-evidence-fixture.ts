@@ -173,7 +173,7 @@ export function isolationFacts(over: Partial<JudgeIsolationFacts> = {}): JudgeIs
     scratch: { cwd: `cwd-${id}`, home: `home-${id}`, session: `session-${id}`, empty: true },
     steering: { steerable: false, stdinInitial: false, interactive: false },
     mcp: { configured: [] },
-    network: 'none',
+    network: { mode: 'none' },
     mounts: [
       { kind: 'tmpfs', source: null, target: '/tmp', readOnly: false },
       { kind: 'volume', source: 'lease-vol-1', target: '/home/judge', readOnly: false },
