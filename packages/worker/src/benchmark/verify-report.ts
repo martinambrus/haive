@@ -224,7 +224,8 @@ export function parseJunit(xml: string, opts: JunitOptions): JunitCase[] {
         status: statusOf(frame.children),
       });
       for (const outer of stack) outer.cases += 1;
-    } else if (frame.name === 'testsuite') {
+    } else if (frame.name === 'testsuite' || frame.name === 'testsuites') {
+      // The root's aggregate count is checked like a suite's: both frames count every nested case.
       const declared = frame.attrs.get('tests');
       if (declared !== undefined) {
         if (!/^[0-9]{1,9}$/.test(declared)) fail('malformed');

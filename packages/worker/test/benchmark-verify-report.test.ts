@@ -74,6 +74,15 @@ describe('status mapping', () => {
     const xml = doc(suite(suite(tc('a') + tc('b'), ' tests="2"') + tc('c'), ' tests="3"'));
     expect(parse(xml)).toHaveLength(3);
   });
+  it('checks a declared count on the root testsuites like on a testsuite', () => {
+    const root = (inner: string, attrs: string) =>
+      `${DECL}<testsuites${attrs}>${inner}</testsuites>`;
+    const one = suite(tc('a'), ' tests="1"');
+    expect(code(root(one, ' tests="2"'))).toBe('incomplete');
+    expect(code(root(one, ' tests="x"'))).toBe('malformed');
+    expect(parse(root(one, ' tests="1"'))).toHaveLength(1);
+    expect(parse(root(one, ''))).toHaveLength(1);
+  });
   it('accepts a testcase only as a direct child of a testsuite', () => {
     const inner = tc('inner');
     expect(parse(doc(suite(tc('a') + suite(inner, ' tests="1"'), ' tests="2"')))).toHaveLength(2);
