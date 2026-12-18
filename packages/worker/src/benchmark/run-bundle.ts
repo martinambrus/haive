@@ -21,6 +21,8 @@ export const RUN_MEMBER = Object.freeze({
   verifier: 'verifier',
   /** How the verifier reached its verdict; written beside `verifier`, absent from older bundles. */
   verifierEvidence: 'verifier.evidence',
+  /** Measured facts of the proven scope, written only after the stamp. */
+  isolation: 'isolation',
 });
 
 const FIXED = new Set<string>(Object.values(RUN_MEMBER));

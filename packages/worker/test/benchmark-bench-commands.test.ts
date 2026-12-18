@@ -7,6 +7,7 @@ import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { BENCH_COMMANDS } from '../src/benchmark/bench-names.js';
 import { buildPlan } from '../src/benchmark/bench-plan.js';
 import { runBenchCommand, type BenchDeps } from '../src/benchmark/bench-commands.js';
+import { productionBenchDeps } from '../src/benchmark/bench-runtime.js';
 import { main } from '../src/benchmark/cli.js';
 import { publishPack } from '../src/benchmark/publish-pack.js';
 import {
@@ -345,6 +346,17 @@ describe('run', () => {
     expect(r.lines).toEqual([{ result: 'refused', code: 'runtime_not_wired' }]);
     expect(openStore).not.toHaveBeenCalled();
     expect(readdirSync(s.root)).toEqual([]);
+  });
+
+  it('the production deps wire no observation port and no judge port, so run stays refused', async () => {
+    const prod = productionBenchDeps();
+    expect(Object.keys(prod).sort()).toEqual(['loadReplay', 'openStore']);
+    const s = await setup();
+    const openStore = vi.fn();
+    const r = await bench(runArgs(s), { ...prod, openStore });
+    expect(r.code).toBe(3);
+    expect(r.lines).toEqual([{ result: 'refused', code: 'runtime_not_wired' }]);
+    expect(openStore).not.toHaveBeenCalled();
   });
 
   it('refuses without a database opener', async () => {

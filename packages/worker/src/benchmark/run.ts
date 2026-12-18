@@ -43,6 +43,7 @@ export type RunRefusalCode =
   | 'account_ref_missing'
   | 'pack_unavailable'
   | 'preflight_refused'
+  | 'proof_refused'
   | 'admission_budget_exceeded'
   | 'admission_envelope_unknown'
   | 'finalize_refused'
@@ -62,6 +63,25 @@ export type RunStore = Pick<
   | 'finalizeRun'
   | 'finishExperiment'
 >;
+
+export const PROOF_REFUSAL_DETAILS = [
+  'network_create_failed',
+  'network_not_isolated',
+  'host_reachable',
+  'member_set_mismatch',
+  'egress_mismatch',
+  'proxy_env_mismatch',
+  'image_mismatch',
+  'store_unreachable',
+  'lease_unavailable',
+  'reservation_exhausted',
+] as const;
+export type ProofRefusalDetail = (typeof PROOF_REFUSAL_DETAILS)[number];
+
+export interface ObservationProof {
+  /** Tears down what prove built and returns its lease; idempotent, and a correct port never rejects. */
+  release(): Promise<void>;
+}
 
 export interface ObservationRequest {
   experiment: ExperimentRow;
@@ -90,6 +110,11 @@ export interface ObservationEvidence {
   };
   postApplyHash: string | null;
   apply: Buffer | null;
+  /** The verifier's recorded result and how it was reached, and the measured isolation facts of the
+   *  proven scope: published as their own members when present. */
+  verifier?: Buffer | null;
+  verifierEvidence?: Buffer | null;
+  isolation?: Buffer | null;
   /** Names of the members above that were cut short; each is published `complete: false`. */
   incomplete?: readonly string[];
 }
@@ -97,8 +122,18 @@ export interface ObservationEvidence {
 export interface ObservationPort {
   /** Profile, runtime, auth availability and transport acceptance; never a model call. */
   preflight(req: ObservationRequest): Promise<{ ok: true } | { ok: false; code: string }>;
+  /** Builds and measures the scope and takes the credential lease, after the reservation and before
+   *  the dispatch stamp, so every fallible step costs nothing. A refusal leaves the run reserved and
+   *  unstamped (the slot resumes on the next run; `cancel` settles it). A port without `prove` runs as before. */
+  prove?(
+    req: ObservationRequest,
+    opts: { signal?: AbortSignal },
+  ): Promise<{ ok: true; proof: ObservationProof } | { ok: false; code: ProofRefusalDetail }>;
   /** The single send: called only after the dispatch claim was won, never retried. */
-  execute(req: ObservationRequest, opts: { signal?: AbortSignal }): Promise<ObservationEvidence>;
+  execute(
+    req: ObservationRequest,
+    opts: { signal?: AbortSignal; proof?: ObservationProof },
+  ): Promise<ObservationEvidence>;
 }
 
 export interface RunDeps {
@@ -266,6 +301,23 @@ function bundleMembers(
     members.push(
       member(RUN_MEMBER.apply, ev.apply, 'application/octet-stream', whole(RUN_MEMBER.apply)),
     );
+  if (ev.verifier)
+    members.push(
+      member(RUN_MEMBER.verifier, ev.verifier, 'application/json', whole(RUN_MEMBER.verifier)),
+    );
+  if (ev.verifierEvidence)
+    members.push(
+      member(
+        RUN_MEMBER.verifierEvidence,
+        ev.verifierEvidence,
+        'application/json',
+        whole(RUN_MEMBER.verifierEvidence),
+      ),
+    );
+  if (ev.isolation)
+    members.push(
+      member(RUN_MEMBER.isolation, ev.isolation, 'application/json', whole(RUN_MEMBER.isolation)),
+    );
   let evidenceBytes: Buffer;
   try {
     evidenceBytes = Buffer.from(canonicalJson(ev.evidenceJson, evidenceLimits));
@@ -383,35 +435,64 @@ export async function runSlot(deps: RunDeps, input: RunSlotInput): Promise<RunSl
   const reserved: RunRow = run;
   await deps.hooks?.at('after_reserve');
 
-  if (input.signal?.aborted) {
+  const abortedResult = async (): Promise<RunSlotResult | null> => {
+    if (!input.signal?.aborted) return null;
     const fin = await cancelUnsent(deps, reserved);
     if (!fin.ok) return refused(fin.code, { runId: reserved.id });
     return { status: 'finalized', runId: reserved.id, result: fin.row.result! };
+  };
+  const aborted = await abortedResult();
+  if (aborted) return aborted;
+
+  let proof: ObservationProof | null = null;
+  if (port.prove) {
+    const proven = await port.prove(req(reserved), { signal: input.signal });
+    if (!proven.ok) return refused('proof_refused', { detail: proven.code, runId: reserved.id });
+    proof = proven.proof;
   }
+  const release = async () => {
+    try {
+      await proof?.release();
+    } catch {
+      // A correct port never rejects; a rejection must not change the run's result.
+    }
+  };
 
   let stamped: RunRow;
-  try {
-    stamped = await store.markRunDispatched(reserved.id);
-  } catch (e) {
-    const code = storeCode(e);
-    if (code === 'run_already_dispatched') return { status: 'lost_claim', runId: reserved.id };
-    if (code === 'run_already_finalized') {
-      const row = await store.getRun(reserved.id);
-      return { status: 'already_finalized', runId: reserved.id, result: row?.result ?? null };
-    }
-    if (code === 'experiment_not_open')
-      return refused('experiment_not_open', { runId: reserved.id });
-    throw e;
-  }
-  await advance(deps, stamped, 'dispatched');
-  await deps.hooks?.at('after_dispatch');
-
-  const t0 = deps.monotonic();
   let ev: ObservationEvidence | null;
+  let t0: number;
   try {
-    ev = await port.execute(req(stamped), { signal: input.signal });
-  } catch {
-    ev = null;
+    if (proof) {
+      const lateAbort = await abortedResult();
+      if (lateAbort) return lateAbort;
+    }
+    try {
+      stamped = await store.markRunDispatched(reserved.id);
+    } catch (e) {
+      const code = storeCode(e);
+      if (code === 'run_already_dispatched') return { status: 'lost_claim', runId: reserved.id };
+      if (code === 'run_already_finalized') {
+        const row = await store.getRun(reserved.id);
+        return { status: 'already_finalized', runId: reserved.id, result: row?.result ?? null };
+      }
+      if (code === 'experiment_not_open')
+        return refused('experiment_not_open', { runId: reserved.id });
+      throw e;
+    }
+    await advance(deps, stamped, 'dispatched');
+    await deps.hooks?.at('after_dispatch');
+
+    t0 = deps.monotonic();
+    try {
+      ev = await port.execute(
+        req(stamped),
+        proof ? { signal: input.signal, proof } : { signal: input.signal },
+      );
+    } catch {
+      ev = null;
+    }
+  } finally {
+    await release();
   }
   const durationMs = Math.max(0, deps.monotonic() - t0);
   const endedAt = deps.now().toISOString();
@@ -558,6 +639,7 @@ const STOPPING = new Set<RunRefusalCode>([
   'admission_budget_exceeded',
   'admission_envelope_unknown',
   'experiment_not_open',
+  'proof_refused',
 ]);
 
 /** The error's string code, else its class name; never the message. */

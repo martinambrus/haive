@@ -530,7 +530,7 @@ describe('D storage', () => {
       ending('deadline'),
       ending('cancel'),
       ending('overflow'),
-      withFacts({ network: 'host' }),
+      withFacts({ network: 'host' as never }),
       ({ clean }) => ({ ...clean, provider: { ...clean.provider, chosen: null } }),
       () => {
         throw new Error('port down');

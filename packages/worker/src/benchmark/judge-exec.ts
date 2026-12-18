@@ -76,6 +76,8 @@ export interface JudgeProfile {
   /** Opaque reference the runtime resolves into one fresh credential lease per call. Never a secret. */
   credentialRef: string;
   limits: JudgeExecLimits;
+  /** sha256 of the allowlist profile the call must run through; compared with the measured `allowlistHash`. */
+  egressHash?: string;
 }
 
 export type JudgeProfileRefusalCode =
@@ -101,6 +103,20 @@ export interface JudgePreflightRequest {
   observationId: string | null;
 }
 
+/** Every field is what the runtime MEASURED (inspect), not what it intended; `internal` and
+ *  `hostAddress` are reported as observed so a weak scope can be named. */
+export interface JudgeGatewayNetwork {
+  mode: 'gateway';
+  network: string;
+  internal: boolean;
+  hostAddress: 'inhibited' | 'present';
+  gatewayContainerId: string;
+  allowlistHash: string;
+  proxyEnv: Readonly<Record<string, string>>;
+}
+
+export type JudgeNetworkFact = { mode: 'none' } | JudgeGatewayNetwork;
+
 /** Facts of the one call that the spec alone cannot prove; filled by the runtime from what it
  *  actually created (docker options, lease volumes, container ids), never from what it intended. */
 export interface JudgeIsolationFacts {
@@ -109,8 +125,8 @@ export interface JudgeIsolationFacts {
   steering: { steerable: boolean; stdinInitial: boolean; interactive: boolean };
   /** MCP servers present in the final delivered configuration. */
   mcp: { configured: readonly string[] };
-  /** Docker network mode the container ran with. */
-  network: string;
+  /** Docker network the container ran with. */
+  network: JudgeNetworkFact;
   mounts: readonly {
     kind: 'volume' | 'bind' | 'tmpfs';
     source: string | null;
@@ -121,8 +137,16 @@ export interface JudgeIsolationFacts {
    *  bytes), measured from the spawn it made; null = not measured. */
   delivered: { promptSha256: string | null };
   /** Exact ids the call created and exact ids it removed: nothing else may be removed. */
-  created: { containers: readonly string[]; volumes: readonly string[] };
-  removed: { containers: readonly string[]; volumes: readonly string[] };
+  created: {
+    containers: readonly string[];
+    volumes: readonly string[];
+    networks?: readonly string[];
+  };
+  removed: {
+    containers: readonly string[];
+    volumes: readonly string[];
+    networks?: readonly string[];
+  };
   /** Measured by the runtime from the created container's image id and the digest of the config
    *  it mounted; null = not measured. Compared with the profile, never taken from it. */
   image: { id: string | null; configSha256: string | null };
@@ -173,6 +197,8 @@ export const JUDGE_VIOLATIONS = Object.freeze([
   'not_single_call',
   'image_mismatch',
   'config_mismatch',
+  'egress_mismatch',
+  'host_reachable',
 ] as const);
 export type JudgeViolation = (typeof JUDGE_VIOLATIONS)[number];
 
@@ -258,6 +284,7 @@ const profileSchema = z.strictObject({
     timeoutMs: z.number().int().positive().max(MAX_TIMEOUT_MS),
     maxOutputBytes: z.number().int().positive().max(MAX_OUTPUT_BYTES),
   }),
+  egressHash: hash.optional(),
 });
 
 /** Strict parse of an untrusted profile; unknown keys (raw args, env, wrapper or executable
@@ -332,6 +359,8 @@ export function judgeDispatchManifest(
     toolsPolicySha256: judgeToolsPolicySha256(profile),
     familyMapVersion: map.version,
     familyMapSha256: map.sha256,
+    // Part of the qualification identity only when set, so a profile without one keeps its key.
+    ...(profile.egressHash === undefined ? {} : { egressHash: profile.egressHash }),
   };
 }
 

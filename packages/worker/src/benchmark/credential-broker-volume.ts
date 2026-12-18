@@ -19,6 +19,7 @@ export const BROKER_REFUSAL_CODES = [
   'blocked',
   'registry_invalid',
   'secret_missing',
+  'secret_exposed',
   'secret_blank',
   'secret_placeholder',
   'secret_ambiguous',

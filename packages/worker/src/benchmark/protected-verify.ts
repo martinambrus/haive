@@ -137,15 +137,31 @@ export type ProtectedVerifyInput = {
   };
 };
 
-type PortResult = { exitCode: number | null; timedOut: boolean };
+type PortResult = {
+  exitCode: number | null;
+  timedOut: boolean;
+  started: boolean;
+  outputLimited: boolean;
+};
 
 /** A port that rejects or returns garbage proves nothing: the run did not complete. */
 function sanePortResult(value: unknown): PortResult {
-  const v = value as { exitCode?: unknown; timedOut?: unknown } | null;
-  if (v === null || typeof v !== 'object') return { exitCode: null, timedOut: false };
+  const v = value as {
+    exitCode?: unknown;
+    timedOut?: unknown;
+    started?: unknown;
+    outputLimited?: unknown;
+  } | null;
+  if (v === null || typeof v !== 'object')
+    return { exitCode: null, timedOut: false, started: false, outputLimited: false };
   const exitCode =
     typeof v.exitCode === 'number' && Number.isInteger(v.exitCode) ? v.exitCode : null;
-  return { exitCode, timedOut: v.timedOut === true };
+  return {
+    exitCode,
+    timedOut: v.timedOut === true,
+    started: v.started === true,
+    outputLimited: v.outputLimited === true,
+  };
 }
 
 const cleanupVerified = (report: CleanupReport): boolean =>
@@ -300,7 +316,12 @@ async function runPlan(
       log.debug({ index: n, code: err instanceof VerifyRefusal ? err.code : 'io' }, 'not started');
     }
 
-    let result: PortResult = { exitCode: null, timedOut: false };
+    let result: PortResult = {
+      exitCode: null,
+      timedOut: false,
+      started: false,
+      outputLimited: false,
+    };
     const kill: { run: Promise<CleanupReport> | null } = { run: null };
     const onAbort = () => {
       kill.run ??= cleanup();
@@ -311,7 +332,7 @@ async function runPlan(
         try {
           return sanePortResult(await docker(argv, { timeoutMs: runMs }));
         } catch {
-          return { exitCode: null, timedOut: false };
+          return { exitCode: null, timedOut: false, started: false, outputLimited: false };
         }
       })();
       result = await pending;
@@ -344,14 +365,20 @@ async function runPlan(
     const completed =
       argv !== null &&
       !result.timedOut &&
+      !result.outputLimited &&
       !row.aborted &&
       result.exitCode !== null &&
       !NOT_RUN_EXIT_CODES.has(result.exitCode);
-    // Only a launched, unaborted run that ran out of time is the candidate's; a refusal, an abort,
-    // docker's exit codes and a port that returned nothing are the verifier's.
+    // Only a launched, unaborted run that ran out of time, flooded its output or exited with docker's
+    // codes after the daemon reported it started is the candidate's; a refusal, an abort and a port
+    // that returned nothing are the verifier's.
     let fault: FaultOrigin | undefined = completed
       ? undefined
-      : argv !== null && !row.aborted && result.timedOut
+      : argv !== null &&
+          !row.aborted &&
+          (result.timedOut ||
+            result.outputLimited ||
+            (result.started && result.exitCode !== null && NOT_RUN_EXIT_CODES.has(result.exitCode)))
         ? 'candidate'
         : 'harness';
     let cases: JunitCase[] | null = null;

@@ -55,6 +55,20 @@ describe('spawnAndCollect environment', () => {
     expect(Object.keys(env)).not.toContain(SENTINEL);
   });
 
+  it('replaces process.env with a per-command commandEnv that needs no supervision, and it wins over the supervision one', async () => {
+    const commandEnv = { PATH: '/usr/bin', LANG: 'C' };
+    const own = { PRIVATE_NAME: randomBytes(8).toString('hex') };
+    await spawnAndCollect('docker', ['ps'], { timeoutMs: 1000, env: own, commandEnv });
+    expect(shared.calls[0]!.options.env).toEqual({ ...commandEnv, ...own });
+    expect(Object.keys(shared.calls[0]!.options.env!)).not.toContain(SENTINEL);
+    await spawnAndCollect('docker', ['ps'], {
+      timeoutMs: 1000,
+      commandEnv,
+      supervision: { installId: 'bench_t2a', commandEnv: { PATH: '/other' } },
+    });
+    expect(shared.calls[1]!.options.env).toEqual(commandEnv);
+  });
+
   it.each([
     ['supervision without commandEnv', { supervision: { installId: 'bench_t2a' } }],
     ['no supervision', {}],

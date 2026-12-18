@@ -452,6 +452,77 @@ describe('C2 candidate faults after a passing canary', () => {
   });
 });
 
+describe('C2b structured port signals', () => {
+  const NOT_RUN = [125, 126, 127];
+  const verdict = async (script: Behavior[], reference: boolean, signal?: AbortSignal) => {
+    const fx = await setup();
+    if (reference) await addReference(fx);
+    fx.fake.script = script;
+    const extra = signal === undefined ? {} : { signal };
+    return reference ? goRef(fx, extra) : go(fx, extra);
+  };
+  it.each(NOT_RUN)(
+    'exit %i with started: true is the candidate, failed behind a canary',
+    async (exit) => {
+      const r = await verdict([{ exit, started: true }], true);
+      expect(statusOf(r, ID_A)).toEqual(['failed']);
+      expect(faultsOf(r)).toBeGreaterThan(0);
+      expect(r.evidence.invocations[0]!.fault).toBe('candidate');
+    },
+  );
+  it.each(NOT_RUN)('exit %i with started: true and no canary stays unavailable', async (exit) => {
+    const r = await verdict([{ exit, started: true }], false);
+    expect(statusOf(r, ID_A)).toEqual(['unavailable']);
+    expect(faultsOf(r)).toBe(0);
+  });
+  const notStarted: [string, unknown][] = [
+    ['absent', undefined],
+    ['false', false],
+    ["the string 'true'", 'true'],
+    ['the number 1', 1],
+  ];
+  it.each(NOT_RUN.flatMap((exit) => notStarted.map(([n, v]) => [exit, n, v] as const)))(
+    'exit %i with started %s stays the harness and unavailable',
+    async (exit, _name, started) => {
+      const r = await verdict([{ exit, started }], true);
+      expect(statusOf(r, ID_A)).toEqual(['unavailable']);
+      expect(faultsOf(r)).toBe(0);
+      expect(r.evidence.invocations[0]!.fault).toBe('harness');
+    },
+  );
+  it('outputLimited: true with a null exit is the candidate, failed behind a canary', async () => {
+    const r = await verdict([{ nullExit: true, outputLimited: true }], true);
+    expect(statusOf(r, ID_A)).toEqual(['failed']);
+    expect(faultsOf(r)).toBeGreaterThan(0);
+    expect(r.evidence.invocations[0]!.fault).toBe('candidate');
+  });
+  it('outputLimited: true with exit 0 and a passing report is still the candidate', async () => {
+    const r = await verdict([{ outputLimited: true }], true);
+    expect(statusOf(r, ID_A)).toEqual(['failed']);
+    expect(faultsOf(r)).toBeGreaterThan(0);
+    expect(r.evidence.invocations[0]!.fault).toBe('candidate');
+  });
+  it("outputLimited: 'yes' is ignored", async () => {
+    const r = await verdict([{ nullExit: true, outputLimited: 'yes' }], true);
+    expect(statusOf(r, ID_A)).toEqual(['unavailable']);
+    expect(faultsOf(r)).toBe(0);
+  });
+  it("an aborted run with started: true is still the verifier's", async () => {
+    const fx = await setup();
+    await addReference(fx);
+    const ac = new AbortController();
+    fx.fake.script = [{ exit: 125, started: true, onStart: () => ac.abort() }];
+    const r = await goRef(fx, { signal: ac.signal });
+    expect(r).toMatchObject({ status: 'unavailable', reason: 'aborted' });
+    expect(faultsOf(r)).toBe(0);
+  });
+  it('a normal exit 0 with started: true is unchanged', async () => {
+    const r = await verdict([{ started: true }], true);
+    expect(statusOf(r, ID_A)).toEqual(['passed']);
+    expect(faultsOf(r)).toBe(0);
+  });
+});
+
 interface HarnessFault {
   name: string;
   script?: (fx: Fixture, ac: AbortController) => Behavior[];

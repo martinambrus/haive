@@ -27,7 +27,16 @@ export type OwnerIdentity = OwnerIdentityLike;
 export type DockerPort = (
   args: string[],
   opts?: { timeoutMs?: number; env?: Readonly<Record<string, string>> },
-) => Promise<{ exitCode: number | null; stdout: string; stderr: string; timedOut: boolean }>;
+) => Promise<{
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  /** The daemon reported the container started; absent means unknown, never "not started". */
+  started?: boolean;
+  /** The port killed the command because its output passed the cap. */
+  outputLimited?: boolean;
+}>;
 
 const JOURNAL_KINDS = ['container', 'volume', 'network', 'database', 'role'] as const;
 const DOCKER_ID = /^[0-9a-f]{64}$/;
@@ -248,10 +257,12 @@ export async function createOwnedVolume(
   return name;
 }
 
+/** `inhibitHostAddress` gives the bridge no host-side IPv4 address, so an internal network cannot reach the host through its own gateway. */
 export async function createOwnedNetwork(
   docker: DockerPort,
   journal: ResourceJournal,
   role: string,
+  opts: { inhibitHostAddress?: boolean } = {},
 ): Promise<{ name: string; id: string }> {
   const name = `${journal.identity.installId}-${role}-${randomBytes(16).toString('hex')}`;
   await journal.intend('network', name, role);
@@ -259,6 +270,7 @@ export async function createOwnedNetwork(
     'network',
     'create',
     '--internal',
+    ...(opts.inhibitHostAddress ? ['--opt', 'com.docker.network.bridge.inhibit_ipv4=true'] : []),
     ...labelArgs(journal.identity, role),
     name,
   ]);

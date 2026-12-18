@@ -188,6 +188,10 @@ export interface DockerRunOpts extends ExecutionControl {
   /** Wraps the `docker create` call; null from it means nothing was created and nothing runs. Forces
    *  the create -> start flow, because `docker run` creates inside the call that outlives the run. */
   guardCreate?: (create: () => Promise<DockerRunResult>) => Promise<DockerRunResult | null>;
+  /** Awaited after the container is created and its networks are connected, before `docker start`:
+   *  the one point where Docker's own record of what was created can be read before the CLI runs.
+   *  A rejection starts nothing and the container is removed. Owned (supervised) runs only. */
+  beforeStart?: (container: { id: string; name: string }) => Promise<void>;
 }
 
 export interface DockerRunResult {
@@ -273,6 +277,8 @@ export async function spawnAndCollect(
     onStderrChunk?: (chunk: string) => void;
     signal?: AbortSignal;
     env?: Record<string, string>;
+    /** Replaces process.env for this command, `env` merged on top; wins over `supervision.commandEnv`. */
+    commandEnv?: Readonly<Record<string, string>>;
     interactive?: boolean;
     stdinInitial?: string;
     /** The prompt when it is too large for argv; written once, then stdin is
@@ -305,11 +311,10 @@ export async function spawnAndCollect(
     // A prompt delivered over stdin needs the pipe just as much as a steerable
     // run does, but for one write rather than a conversation.
     const needsStdin = interactive || typeof opts.stdinPrompt === 'string';
+    const commandEnv = opts.commandEnv ?? opts.supervision?.commandEnv;
     const child = spawn(command, args, {
       stdio: [needsStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-      env: opts.supervision?.commandEnv
-        ? { ...opts.supervision.commandEnv, ...opts.env }
-        : { ...process.env, ...opts.env },
+      env: commandEnv ? { ...commandEnv, ...opts.env } : { ...process.env, ...opts.env },
       ...(opts.supervision ? { detached: true } : {}),
     });
     if (opts.onLifecycle)
@@ -588,6 +593,8 @@ export const defaultDockerRunner: DockerRunner = {
   async run(opts) {
     if (opts.deadline && !opts.supervision)
       throw new Error('Docker deadlines require explicit owned supervision');
+    if (opts.beforeStart && !opts.supervision)
+      throw new Error('Docker beforeStart requires explicit owned supervision');
     const name = containerName(CONTAINER_FAMILY.cli, randomUUID());
     // Every container this install creates carries its install label, because the reapers select
     // by LABEL far more often than by name — and `haive.task.id` is identical in every install.

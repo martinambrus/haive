@@ -402,24 +402,35 @@ describe('S6 dispatch manifest and policy', () => {
       excerptStartByte: 0,
       excerptEndByte: 1,
     };
-    expect(
-      judgeRequestManifestSchema.safeParse({
-        schemaVersion: 1,
-        protocolVersion: 'p1',
-        rubricVersion: 'r1',
-        excerptVersion: 'e1',
-        sourcePromptSha256: h,
-        finalPromptSha256: h,
-        factsSha256: h,
-        groundingSha256: h,
-        mappingSha256: h,
-        seed: 's',
-        permutation: [{ criterionId: 'c1', requestId: 'q0001' }],
-        excerpts: [{ criterionId: 'c1', sourceSha256: h, excerptSha256: h, spans: [span] }],
-        artifactRef: 'artifact:a1',
-        dispatch: d,
-      }).success,
-    ).toBe(true);
+    for (const dispatch of [
+      d,
+      judgeDispatchManifest({ ...profile, egressHash: 'e'.repeat(64) }, MAP),
+    ])
+      expect(
+        judgeRequestManifestSchema.safeParse({
+          schemaVersion: 1,
+          protocolVersion: 'p1',
+          rubricVersion: 'r1',
+          excerptVersion: 'e1',
+          sourcePromptSha256: h,
+          finalPromptSha256: h,
+          factsSha256: h,
+          groundingSha256: h,
+          mappingSha256: h,
+          seed: 's',
+          permutation: [{ criterionId: 'c1', requestId: 'q0001' }],
+          excerpts: [{ criterionId: 'c1', sourceSha256: h, excerptSha256: h, spans: [span] }],
+          artifactRef: 'artifact:a1',
+          dispatch,
+        }).success,
+      ).toBe(true);
+  });
+  it('carries the egress hash when the profile has one, and no key when it has none', () => {
+    const egressHash = 'e'.repeat(64);
+    const withHash = judgeDispatchManifest({ ...profile, egressHash }, MAP);
+    expect(withHash.egressHash).toBe(egressHash);
+    expect(judgeDispatchManifest(profile, MAP)).not.toHaveProperty('egressHash');
+    expect(canonicalJson(withHash)).not.toBe(canonicalJson(judgeDispatchManifest(profile, MAP)));
   });
   it('policy is exact and toolsPolicySha256 is the canonical hash of it', () => {
     const expected = {
