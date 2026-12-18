@@ -202,26 +202,33 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
+/** The one canonical form of a plan under the limits validation uses; materialization hashes with
+ * it too, so a plan that validates can always be hashed. */
+export function canonicalizePlan(raw: unknown, limits: Partial<VerifyLimits> = {}): string {
+  const max: VerifyLimits = { ...VERIFY_LIMITS, ...limits };
+  return canonicalJson(raw, {
+    jsonBytes: max.jsonBytes,
+    depth: max.depth,
+    entries: Math.max(
+      32,
+      max.files,
+      max.ids,
+      max.lint,
+      max.suites,
+      max.commands,
+      max.argv,
+      max.protectedDirs,
+    ),
+  });
+}
+
 export function validateVerificationPlan(
   raw: unknown,
   limits: Partial<VerifyLimits> = {},
 ): VerificationPlan {
   const max: VerifyLimits = { ...VERIFY_LIMITS, ...limits };
   try {
-    canonicalJson(raw, {
-      jsonBytes: max.jsonBytes,
-      depth: max.depth,
-      entries: Math.max(
-        32,
-        max.files,
-        max.ids,
-        max.lint,
-        max.suites,
-        max.commands,
-        max.argv,
-        max.protectedDirs,
-      ),
-    });
+    canonicalizePlan(raw, max);
   } catch (err) {
     return refuse(err instanceof JsonLimitError ? 'limit' : 'invalid_plan');
   }

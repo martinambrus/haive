@@ -169,6 +169,18 @@ async function expectRefusal(fx: Fixture, code: string, extra: Record<string, un
   expect(await readdir(fx.scratch)).toEqual([]);
 }
 
+describe('protected materialization: plan hash', () => {
+  it('a valid plan beyond the codec default entry bound is materialized with a stable hash', async () => {
+    const restore: Record<string, string> = { 'tests/UnitTest.php': ORIG_TEST };
+    for (let i = 0; i < 300; i++) restore[`tests/r${i}.php`] = php(`r${i}`);
+    const fx = await fixture(undefined, { restore });
+    const first = await run(fx);
+    const second = await run(fx);
+    expect(first.planSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(second.planSha256).toBe(first.planSha256);
+  });
+});
+
 describe('protected materialization: tampering', () => {
   it('restores an edited test, a deleted test and removes added tests, recording them first', async () => {
     const fx = await fixture({

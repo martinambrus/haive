@@ -8,7 +8,7 @@ import {
   removeNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
-import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import { sha256 } from '@haive/module-benchmarks/pack-codec';
 import {
   MutationRefusal,
   snapshotTree,
@@ -16,6 +16,7 @@ import {
   type MutationLimits,
 } from './mutation.js';
 import {
+  canonicalizePlan,
   validateVerificationPlan,
   type FaultOrigin,
   type VerificationPlan,
@@ -302,7 +303,7 @@ export async function materializeVerification(input: {
       droppedFiles: droppedFiles.map((file) => file.path),
       touched,
       treeHash: made.hash,
-      planSha256: sha256(Buffer.from(canonicalJson(plan))),
+      planSha256: sha256(Buffer.from(canonicalizePlan(plan))),
       release: async () => {
         if (released) return;
         await remove();
