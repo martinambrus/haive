@@ -8,11 +8,12 @@ import {
   chmod,
   stat,
   readdir,
+  cp,
 } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { inspectTree } from '../src/benchmark/manifest-inputs.js';
 import {
@@ -91,21 +92,38 @@ const codeOf = async (run: () => unknown) => {
   }
   return 'none';
 };
-const prepared = async () => {
-  const baseDir = await scratch();
-  const resultDir = await scratch();
-  await makeBase(baseDir);
-  await makeBase(resultDir);
-  await mutate(resultDir);
-  const base = await snapshotTree(baseDir);
-  const result = await snapshotTree(resultDir);
-  const blobs = await readTreeBlobs(resultDir, result.files);
-  const manifest = buildMutationManifest(base, result);
-  return { base, result, blobs, manifest, baseDir, resultDir };
+// The base tree and the mutated tree are built once; each test that writes gets its own copy.
+let baseTemplate = '';
+let mutatedTemplate = '';
+let preparedOnce: {
+  base: Awaited<ReturnType<typeof snapshotTree>>;
+  result: Awaited<ReturnType<typeof snapshotTree>>;
+  blobs: Map<string, Buffer>;
+  manifest: MutationManifest;
 };
+beforeAll(async () => {
+  baseTemplate = await mkdtemp(path.join(os.tmpdir(), 'bench-mutation-base-'));
+  mutatedTemplate = await mkdtemp(path.join(os.tmpdir(), 'bench-mutation-mutated-'));
+  await makeBase(baseTemplate);
+  await makeBase(mutatedTemplate);
+  await mutate(mutatedTemplate);
+  const base = await snapshotTree(baseTemplate);
+  const result = await snapshotTree(mutatedTemplate);
+  preparedOnce = {
+    base,
+    result,
+    blobs: await readTreeBlobs(mutatedTemplate, result.files),
+    manifest: buildMutationManifest(base, result),
+  };
+});
+afterAll(async () => {
+  for (const dir of [baseTemplate, mutatedTemplate])
+    await rm(dir, { recursive: true, force: true });
+});
+const prepared = async () => preparedOnce;
 const fresh = async () => {
   const dir = await scratch();
-  await makeBase(dir);
+  await cp(baseTemplate, dir, { recursive: true, preserveTimestamps: true });
   return dir;
 };
 const dirModes = async (root: string, snap: Awaited<ReturnType<typeof snapshotTree>>) =>

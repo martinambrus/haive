@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { gradeInputSchema, type Grade, type Pack } from '@haive/module-benchmarks/contracts';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
@@ -105,30 +105,60 @@ const pendingGrade = (i: ReplayGradeInput): Grade => ({
   touchedTests: [],
 });
 
+// The base and result trees are built once per variant; a world only reads them.
+interface Trees {
+  baseDir: string;
+  resultDir: string;
+  result: Awaited<ReturnType<typeof snapshotTree>>;
+  manifest: ReturnType<typeof buildMutationManifest>;
+  blobs: Map<string, Buffer>;
+  postHash: string;
+}
+const templates: string[] = [];
+const treesByVariant = new Map<boolean, Trees>();
+beforeAll(async () => {
+  for (const extra of [false, true]) {
+    const baseDir = await mkdtemp(path.join(os.tmpdir(), 'bench-replay-base-'));
+    const resultDir = await mkdtemp(path.join(os.tmpdir(), 'bench-replay-result-'));
+    const postDir = await mkdtemp(path.join(os.tmpdir(), 'bench-replay-post-'));
+    templates.push(baseDir, resultDir, postDir);
+    await makeBase(baseDir);
+    await makeBase(resultDir);
+    await mutate(resultDir, extra);
+    const base = await snapshotTree(baseDir);
+    const result = await snapshotTree(resultDir);
+    await cp(resultDir, postDir, { recursive: true, preserveTimestamps: true });
+    await writeFile(path.join(postDir, 'applied.txt'), 'applied');
+    treesByVariant.set(extra, {
+      baseDir,
+      resultDir,
+      result,
+      manifest: buildMutationManifest(base, result),
+      blobs: await readTreeBlobs(resultDir, result.files),
+      postHash: (await snapshotTree(postDir)).hash,
+    });
+  }
+});
+afterAll(async () => {
+  for (const dir of templates.splice(0)) await rm(dir, { recursive: true, force: true });
+});
+
 async function world(o: Opt = {}) {
   const root = await tmp('bench-replay-root-');
   const artifacts = await ArtifactStore.open(root);
-  const baseDir = await tmp();
-  const resultDir = await tmp();
-  await makeBase(baseDir);
-  await makeBase(resultDir);
-  await mutate(resultDir, o.extraEdit);
-  const base = await snapshotTree(baseDir);
-  const result = await snapshotTree(resultDir);
-  const manifest = buildMutationManifest(base, result);
-  const blobs = await readTreeBlobs(resultDir, result.files);
-  let postHash: string | null = null;
+  const {
+    baseDir,
+    result,
+    manifest,
+    blobs,
+    postHash: appliedHash,
+  } = treesByVariant.get(o.extraEdit === true)!;
+  const postHash: string | null = o.post ? appliedHash : null;
   const applyScratch: string[] = [];
   const applyWrite = async (anchor: string, text: string) => {
     applyScratch.push(anchor);
     await writeFile(path.join(anchor, 'applied.txt'), text);
   };
-  if (o.post) {
-    const copy = await tmp();
-    await cp(resultDir, copy, { recursive: true, preserveTimestamps: true });
-    await writeFile(path.join(copy, 'applied.txt'), 'applied');
-    postHash = (await snapshotTree(copy)).hash;
-  }
   const answer = Buffer.from(o.answer ?? 'the answer\n');
   const needed = new Set<string>();
   for (const e of manifest.entries)
