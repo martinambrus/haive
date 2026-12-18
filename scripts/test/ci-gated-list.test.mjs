@@ -96,6 +96,8 @@ const exemptions = {
     'manual opt-in: needs a locally present image ID; CI has no preloaded benchmark image, the same checks run with an injected inspector in benchmark-runtime-evidence.test.ts.',
   'packages/worker/test/benchmark-credential-broker-docker.test.ts':
     'manual opt-in: needs a locally present helper image ID and creates labelled throwaway volumes and containers; CI has no preloaded benchmark image, the same flows run against a fake docker port in benchmark-credential-broker.test.ts.',
+  'packages/worker/test/benchmark-judge-tools-off-docker.test.ts':
+    'manual opt-in (BENCHMARK_JUDGE_TOOLS_OFF_DOCKER_TEST=1): needs a locally present pinned claude image and creates labelled throwaway containers removed by exact id; never pulls or builds, uses no credentials and no network; CI has no preloaded benchmark image, the argv it runs is pinned by benchmark-judge-exec.test.ts.',
   'packages/worker/test/benchmark-protected-verify-docker.test.ts':
     'manual opt-in (BENCHMARK_PROTECTED_VERIFY_DOCKER_TEST=1): CI runs it only through the workflow_dispatch-only benchmark-php-acceptance.yml with a digest-pinned PHP image; it creates labelled throwaway containers removed by exact id, and the same flows run against a fake docker port in benchmark-protected-verify.test.ts.',
 };
@@ -390,6 +392,7 @@ describe('the environment-gated list in ci.yml', () => {
           'packages/worker/test/exec-core-boundary-mounts.test.ts',
           'packages/worker/test/benchmark-runtime-evidence-docker.test.ts',
           'packages/worker/test/benchmark-credential-broker-docker.test.ts',
+          'packages/worker/test/benchmark-judge-tools-off-docker.test.ts',
         ].includes(file),
     )) {
       const [, pkg, ...rel] = file.split('/');

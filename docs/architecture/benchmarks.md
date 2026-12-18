@@ -968,7 +968,7 @@ operations are refused. The run options are a closed list (`image`, `cmd`, `moun
 read-only flag and kind): any other option, such as `connectNetworks`, `privateEnvNames` or `securityOpt`,
 is refused with `resource_foreign` before the name is reserved, so a later caller cannot widen the helper.
 Without `resources` every call keeps its old shape. Two edges stay open for
-PR E: the `validate` hook of `executeSandboxInvocation` (`exec-core.ts`) calls
+PR E: the `validate` hook `executeCliSpec` (`exec-core.ts`) passes to `executePreparedInvocation` calls
 `recheckInvocationToolchain` with no runner, and that production kernel path has no `resources` option
 yet; and under `resources` a missing core image is not built, because the owned runner refuses the
 build and `recheckSandboxToolchain` (`toolchain-prompt.ts`) swallows the refusal in its `.catch`.
@@ -1266,3 +1266,119 @@ size and the run timeout, and a root worker must remove the uid 65534 files in i
 
 Rollback: revert the PR F commits. Nothing migrates; the gated row for `benchmark-plan-verify-db.test.ts`, the workflow and
 its guard test go with them.
+
+## S5c C3: isolated tools-off judge executor and admission
+
+Worker files `benchmark/judge-exec.ts`, `judge-manifest.ts`, `judge-evidence.ts` and
+`judge-admission.ts` implement the controller side of one judge observation. They start no
+process, open no store of their own and make no model call: the single CLI call goes through a
+`JudgePort`, the seam where S3's observation runtime plugs in. **The port is not wired in
+production.** Owned runs force network `none` and refuse egress (`sandbox-runner.ts`, "no private
+egress gateway exists yet"), so a funded judge call cannot run until that gateway exists; the
+controller, its contracts and a fake controller are what C3 ships. The runtime composes
+`executePreparedInvocation` with `createSandboxSpawner(..., resources)`, one credential lease per
+repeat, and a `CredentialBroker` built with the observation's own identity.
+
+**Delivered-bytes invariant.** `sourcePromptSha256 == finalPromptSha256 == built.promptSha256`
+and the CLI receives `built.prompt` byte-identical. `resolveDispatch` is not used: it adapts the
+prompt (strips preambles, rewrites `[[HAIVE_*]]` markers, prepends an MCP-surface block). The spec
+is built through `cliAdapterRegistry.get(adapter).buildCliInvocation(provider, prompt,
+{transportPolicy})` from a synthetic provider record (no wrapper, executable, raw args or env),
+then checked by `assertPolicyStamped` and `verifyDeliveredPolicy` (tools off, native web denied,
+empty MCP, exact model and effort). The prompt travels in argv up to 65,536 bytes, otherwise as
+`stdinPrompt`. `assertJudgeSpec` refuses a changed byte or hash, a prompt in both places, a prompt
+file, steering (`steerable`, `stdinInitial`, `steerFlag`), a cwd, a raw override, a credential
+shaped value and any defined key outside `JUDGE_SPEC_KEYS` (`spec_field`: the keys both adapters set,
+so a field a future adapter starts setting is refused until reviewed). Only `claude-code` and `ollama-claude` have a verified tools-off mechanism
+(`JUDGE_TRANSPORTS`, pinned against `TRANSPORT_MECHANISMS`). The runtime must run the CLI as a
+non-root user: the pinned claude binary refuses `--dangerously-skip-permissions` as root.
+
+**Profile.** `JudgeProfile` is the reviewed pin of one configuration: transport, cli/adapter,
+requested model, the ONE exact served string the CLI must report (the reviewed
+requested-to-served binding of a wrapper or gateway, which must be in the family map), effort,
+immutable image id, config hash, an opaque `credentialRef` (resolved by the runtime into one
+fresh lease per call; never in the spec, manifest, result or blobs) and the call limits
+(`timeoutMs`, `maxOutputBytes`). `checkJudgeProfile` is a strict parse: unknown keys (raw args,
+env, wrapper, executable) are refused, and an effort the adapter's scale does not offer, `none` on an
+adapter that has a scale included, is `effort_dropped`.
+
+**Request manifest.** `buildJudgeManifest` derives the C2 request from the retained S5a items and
+authenticates them first: prompt hash and rendering, the seeded mapping re-derived from the item
+ids, each request item against the source item it maps to, excerpt hashes and spans. This closes
+what `reduceObservations` cannot (it re-derives the permutation but not which source criterion a
+request id stands for). `factsSha256` and `groundingSha256` hash the source items sorted by
+criterion id; excerpts are listed in permutation order under their source ids;
+`excerptVersion` is the S5a grader version. `verifyJudgeManifest` rebuilds and compares.
+
+**Evidence and settlement** (`judge-evidence.ts`, pure). Isolation facts come from what the
+runtime created, never from what it intended: mounts are an allow-list (tmpfs, a volume the call
+created, or a declared shared cache volume read-only; any bind or other volume is
+`mount_forbidden`), network `none`, empty fresh scratch ids never used before, exactly one
+created container (`not_single_call`), the delivered prompt hash equal to the built one
+(`prompt_mismatch`), the created image id and mounted config digest measured by the runtime and equal
+to the profile's (`image_mismatch`, `config_mismatch`; null is a mismatch, the manifest values are
+intent), no steering, no MCP. Identity is bound over the WHOLE transcript: zero served
+models is `identity_unknown` and earns no family, more than one distinct served model is
+`mixed_model` even when the last one matches, the single served string must equal the profile's
+(`unknown_model`, `reroute`; when it does, the identity's `match: differs` only records the
+reviewed requested-to-served binding and is no reroute, in `settle()` either) and pass `assertJudgeEligible` (`family_excluded`). Tools-off is
+proved from the delivered-policy record plus the tool tally (coverage full, no tool, MCP, skill or
+agent event, `loaded.toolCount` 0). Cleanup is owned-only: the verified-absent proof must name a container the
+call created (no id is `cleanup_unverified`, a foreign id `cleanup_foreign`) and nothing else was removed. Settlement reuses `settle()`: an unsent observation is
+always `cancelled` with admission usage `{0,0}` (the store accepts nothing else for an unsent
+row); a sent call never reports a zero; a subscription call reports `usd` null; an unusable
+reply keeps the call as `failed` with its response and usage; a secret-refused result keeps no
+transcript-derived name (`observedModels` and `billedModel` null); a lost call is `unknown` with the
+envelope retained. `completed` needs a succeeded run, no exclusion, a valid reply bound to the
+permutation, a verified identity and an intact published response.
+
+**Admission** (`judge-admission.ts`). `runJudgeObservation` refuses everything that needs no
+spend before reserving, in this order: experiment, slot, plan hash, profile, rubric version (must be
+the S5a grader version), a FINALIZED target run that succeeded (`target_not_succeeded` otherwise) bound to the slot's own target slot whose own `servedModel` equals the
+contestant the caller names (`contestant_mismatch`; a calibration slot takes no target), an already
+aborted signal (`aborted`, nothing reserved), unique (target or unit+control, repeat, order) slots (`ambiguousJudgeSlots`),
+family pre-check (contestant and pack author families, `assertJudgeEligible`), spec, manifest,
+sibling repeat sent identical bytes (re-checked by `JudgeStore.reserveObservation` under the experiment
+lock, `judge_sibling_mismatch`, so two concurrent repeats cannot both reserve different requests),
+`port.preflight`. Then it reserves, stamps (the only
+authority on "sent"), calls the port exactly once, publishes the reply blob (a secret, oversized or
+unstorable reply is refused and settled without a response), settles and finalizes through `JudgeStore`.
+Redelivery is safe at every point: a finalized slot is `already_finalized` (whatever the status),
+a stamped row is `in_flight` and never re-sent, a lost claim is `lost_claim`, and an unstamped
+reservation is resumed only when it holds the same manifest AND the same target. A port that throws
+settles `unknown`, never retried. `recoverJudgeObservations` settles a stamped, unfinalized row
+`unknown` with the envelope retained and never re-dispatches (an optional `stampedBefore` cutoff leaves
+a row stamped at or after it to its runner and lists it `live`; the no-cutoff form is for worker boot,
+when no runner is alive; a malformed cutoff throws `JudgeRecoveryInputError` before any row is read); `cancelJudgeObservations` releases
+unsent reservations as `cancelled {0,0}`. There is no judge journal: a controller lost between the
+call and the finalize loses that vote, never the budget. `buildBlindJudgePrompt` wraps C1 behind a
+controller-owned label bound (`JUDGE_LABEL_LIMIT` 64, injectable) and tallies every C1 prompt refusal
+per matrix cell (`JudgeRefusalTally`); C1 throws a plain `Error` for the unblinded refusal, so C3
+counts all of them as `prompt_refused` and never reads message text.
+
+**Tests.** `benchmark-judge-exec.test.ts` (profile, spec, delivered bytes incl. the stdin path),
+`-manifest` (derivation and authentication), `-evidence` (isolation, identity, tools, cleanup and
+settlement shapes), `-admission` (order of effects, crash hooks, recovery, concurrency, carry 40 and
+42 helpers) with the fake port and fake store in `test/support/benchmark-judge-admission-fixture.ts`;
+`-conformance` runs a table of port faults through the controller (`describeJudgeControllerConformance`:
+a real runtime port is run through the same table via its `makePort`); `-boundary` pins by AST that
+the four files import only reviewed specifiers, use no process, fs, network, console, sandbox spawner
+or fallback, and that `.execute(` appears once, inside `runJudgeObservation`, in no loop, catch or
+callback, and that execute, preflight and markObservationDispatched are reached by no element access
+or destructuring. The gated file `benchmark-judge-exec-db.test.ts` (`BENCHMARK_JUDGE_EXEC_TEST_URL`,
+scratch database `benchmark_judge_exec_test` only; its own variable because every gated file tears
+its schema down, and one GATED row in `ci.yml`) runs the settlement shapes, the manifest, the
+request and admission-policy CHECK branches C2 did not pin and the whole admission flow over the real
+JudgeStore and BenchmarkStore. The opt-in `benchmark-judge-tools-off-docker.test.ts`
+(`BENCHMARK_JUDGE_TOOLS_OFF_DOCKER_TEST=1`, a locally present pinned image through
+`BENCHMARK_JUDGE_TOOLS_OFF_IMAGE`, `--pull never`, `--network none`, no credential, run as uid 1000
+because the claude binary refuses `--dangerously-skip-permissions` as root) shows the delivered argv
+exposes no tool and no MCP server before any authentication; it never pulls or builds and removes
+its labelled containers by exact id.
+
+**Open after C3.** The port is not wired (no egress gateway yet); there is no judge journal; the
+identity rules have not been checked against a live authenticated transcript; manifest spans are
+copied from the retained items and compared on rebuild, not re-derived from the excerpt bytes.
+
+Rollback: revert the PR. Nothing migrates and nothing in production calls the judge code; the gated row for
+`benchmark-judge-exec-db.test.ts` and its ci-gated-list exemption go with it.

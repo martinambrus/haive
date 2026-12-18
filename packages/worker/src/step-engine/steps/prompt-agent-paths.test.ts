@@ -1071,6 +1071,8 @@ const NOT_A_DISPATCHED_PROMPT: Record<string, string> = {
     'validates owned blocks in an adapted capture; builds no prompt and performs no dispatch',
   'benchmark/capture.ts#promptBytes':
     'decodes a hash-checked captured prompt object; builds no prompt and performs no dispatch',
+  'benchmark/judge-admission.ts#buildBlindJudgePrompt':
+    'wraps the C1 blind judge request sent byte-identical through a JudgePort (tools off, no repository, no agent persona); never passes resolveDispatch or agent isolation',
   'step-engine/dispatch-preparation.ts#augmentSingletonPrompt':
     'orders injected augmentation readers around the registered step builder; byte parity is covered by dispatch-preparation and benchmark-capture tests',
   'step-engine/dispatch-preparation.ts#augmentMiningPrompt':

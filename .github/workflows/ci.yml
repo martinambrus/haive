@@ -654,6 +654,7 @@ jobs:
           done <<'GATED'
           worker test/benchmark-store-db.test.ts BENCHMARK_STORE_TEST_URL benchmark_store_test pg
           worker test/benchmark-judge-store-db.test.ts BENCHMARK_JUDGE_STORE_TEST_URL benchmark_judge_store_test pg
+          worker test/benchmark-judge-exec-db.test.ts BENCHMARK_JUDGE_EXEC_TEST_URL benchmark_judge_exec_test pg
           worker test/benchmark-runtime-db.test.ts BENCHMARK_RUNTIME_TEST_URL benchmark_runtime_test pg
           worker test/benchmark-runner-db.test.ts BENCHMARK_RUNNER_TEST_URL benchmark_runner_test pg
           worker test/benchmark-seed-db.test.ts BENCHMARK_SEED_TEST_URL benchmark_seed_test pg
