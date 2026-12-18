@@ -76,6 +76,7 @@ const SPECS: Record<BrokerCli, Spec> = {
 const PLACEHOLDER = 'ollama';
 const REF = /^cred_[a-z0-9]{8,32}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const LEASE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const HASH = /^[0-9a-f]{64}$/;
 const DEFAULT_IDENTITY = {
   owner: 'credential-broker',
@@ -95,15 +96,15 @@ const entrySchema = z.strictObject({
   envNames: z.array(z.string()),
   source: sourceSchema.optional(),
   state: z.enum(['ready', 'blocked']),
-  blocked: z.strictObject({ reason: z.string(), leaseId: z.string() }).optional(),
+  blocked: z.strictObject({ reason: z.string(), leaseId: z.string().regex(LEASE_ID) }).optional(),
 });
 const registrySchema = z.strictObject({
   version: z.literal(1),
   entries: z.record(z.string(), entrySchema),
 });
 const lockSchema = z.strictObject({
-  leaseId: z.string(),
-  observationId: z.string(),
+  leaseId: z.string().regex(LEASE_ID),
+  observationId: z.string().regex(UUID),
   state: z.enum(['held', 'carrying', 'blocked']),
   source: sourceSchema.optional(),
   preFp: z.string().optional(),
@@ -243,6 +244,7 @@ export class CredentialBroker {
           dst: home,
         });
         if (r.exitCode === EXIT.absent) throw new BrokerRefusal('secret_missing');
+        if (r.exitCode === EXIT.emptyHome) throw new BrokerRefusal('secret_blank');
         if (r.exitCode !== 0) throw new BrokerRefusal('helper_failed');
       }
       const targets = paths.map((p) =>

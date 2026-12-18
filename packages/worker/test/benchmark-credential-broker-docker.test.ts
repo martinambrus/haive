@@ -9,6 +9,7 @@ import {
   resolveIdentity,
   type DockerPort,
 } from '../src/benchmark/resource-owner.js';
+import { EXIT, scripts } from '../src/benchmark/credential-broker-volume.js';
 import { spawnAndCollect } from '../src/sandbox/docker-runner.js';
 
 const IMAGE = process.env.BENCHMARK_BROKER_IMAGE_ID ?? '';
@@ -172,6 +173,88 @@ describe.skipIf(process.env.BENCHMARK_BROKER_DOCKER_TEST !== '1')(
       });
       expect(await broker.finish(lease)).toEqual({ ok: true, carried: false, generation: 0 });
       expect(await sum(source)).toBe(md5(v1));
+    });
+
+    it('a home file with the same mtime as the registered copy but different content is carried', async () => {
+      const v1 = hex(16);
+      const source = await seedVolume({ 'auth.json': v1 });
+      const { req } = await addCodex(source);
+      const lease = await broker.acquire(req);
+      const home = lease.ownedVolumes[0]!;
+      const v2 = hex(16);
+      await sh('printf %s "$NEW" > /h/auth.json; touch -d @1800000000 /h/auth.json', home, {
+        user: '1000:1000',
+        env: { NEW: v2 },
+      });
+      await sh('touch -d @1800000000 /h/auth.json', source);
+      expect(await broker.finish(lease)).toEqual({ ok: true, carried: true, generation: 1 });
+      expect(await sum(source)).toBe(md5(v2));
+    });
+
+    it('a registered copy strictly newer than the home file is kept', async () => {
+      const v1 = hex(16);
+      const source = await seedVolume({ 'auth.json': v1 });
+      const { req } = await addCodex(source);
+      const lease = await broker.acquire(req);
+      const home = lease.ownedVolumes[0]!;
+      await sh('printf %s "$NEW" > /h/auth.json; touch -d @1800000000 /h/auth.json', home, {
+        user: '1000:1000',
+        env: { NEW: hex(16) },
+      });
+      await sh('touch -d @1800000005 /h/auth.json', source);
+      expect(await broker.finish(lease)).toEqual({ ok: true, carried: false, generation: 0 });
+      expect(await sum(source)).toBe(md5(v1));
+    });
+
+    it('a home file with equal content is not carried', async () => {
+      const v1 = hex(16);
+      const source = await seedVolume({ 'auth.json': v1 });
+      const { req } = await addCodex(source);
+      const lease = await broker.acquire(req);
+      const home = lease.ownedVolumes[0]!;
+      await sh('touch -d @1800000000 /h/auth.json', home, { user: '1000:1000' });
+      expect(await broker.finish(lease)).toEqual({ ok: true, carried: false, generation: 0 });
+      expect(await sum(source)).toBe(md5(v1));
+    });
+
+    it('a 0-byte source file is refused as secret_blank and nothing is left behind', async () => {
+      const source = await seedVolume({ 'auth.json': '' });
+      const { ref, req } = await addCodex(source);
+      const before = new Set(volumes);
+      const err = await broker.acquire(req).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(BrokerRefusal);
+      expect((err as BrokerRefusal).code).toBe('secret_blank');
+      for (const v of volumes) if (!before.has(v)) expect(await volumeExists(v)).toBe(false);
+      expect(await lockFiles(ref)).toEqual([]);
+    });
+
+    it('a 0-byte source copy-in creates no file in the destination', async () => {
+      const source = await seedVolume({ 'auth.json': '' });
+      const dst = `${owner.installId}_credsrc_${hex(8)}`;
+      expect((await docker(['volume', 'create', ...labels('credsrc'), dst])).exitCode).toBe(0);
+      volumes.add(dst);
+      const r = await docker([
+        'run',
+        '--rm',
+        '--pull',
+        'never',
+        '--network',
+        'none',
+        '--name',
+        `${owner.installId}-probe-${hex(6)}`,
+        ...labels('probe'),
+        '--entrypoint',
+        'sh',
+        '-v',
+        `${source}:/src:ro`,
+        '-v',
+        `${dst}:/dst`,
+        IMAGE,
+        '-c',
+        scripts.copyIn('auth.json'),
+      ]);
+      expect(r.exitCode).toBe(EXIT.emptyHome);
+      expect(await listing(dst)).toBe('');
     });
 
     it('a Created (never started) container pinning the home blocks the finish until it is gone', async () => {

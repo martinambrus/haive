@@ -51,16 +51,17 @@ export const scripts = {
     const t = `${shellQuote(`/dst/${rel}.tmp.`)}$$`;
     return (
       `set -e; f=${f}; if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then exit ${EXIT.notRegular}; fi; ` +
-      `[ -f "$f" ] || exit ${EXIT.absent}; chown ${OWNER} /dst; t=${t}; ` +
+      `[ -f "$f" ] || exit ${EXIT.absent}; [ -s "$f" ] || exit ${EXIT.emptyHome}; chown ${OWNER} /dst; t=${t}; ` +
       `install -m 600 -o ${SANDBOX_UID} -g ${SANDBOX_GID} "$f" "$t"; mv "$t" ${shellQuote(`/dst/${rel}`)}`
     );
   },
+  /** busybox -nt has one-second resolution, so a same-second rewrite with other content must still carry. */
   carry: (rel: string, id: string): string =>
     `set -e; f=${shellQuote(`/src/${rel}`)}; d=${shellQuote(`/dst/${rel}`)}; ` +
     `if [ -L "$d" ] || { [ -e "$d" ] && [ ! -f "$d" ]; }; then exit ${EXIT.notRegular}; fi; ` +
     `if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then exit ${EXIT.emptyHome}; fi; ` +
     `[ -e "$f" ] || exit ${EXIT.homeAbsent}; [ -s "$f" ] || exit ${EXIT.emptyHome}; ` +
-    `if [ -e "$d" ]; then if [ ! "$f" -nt "$d" ] || cmp -s "$f" "$d"; then exit ${EXIT.notNewer}; fi; fi; ` +
+    `if [ -e "$d" ]; then if cmp -s "$f" "$d" || [ "$d" -nt "$f" ]; then exit ${EXIT.notNewer}; fi; fi; ` +
     `t=${shellQuote(`/dst/${rel}.haive-tmp-${id}`)}; trap 'rm -f -- "$t"' EXIT; ` +
     `cp "$f" "$t"; chown ${OWNER} "$t"; chmod 600 "$t"; mv "$t" "$d"`,
   fingerprint: (rel: string): string =>

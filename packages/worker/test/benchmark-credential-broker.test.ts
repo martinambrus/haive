@@ -1388,3 +1388,57 @@ describe('D3 recover, lease mounts and helper hardening', () => {
     expect(pair('--memory', '128m')).toBe(true);
   });
 });
+
+describe('D4 shaped lock and registry ids, empty credential source', () => {
+  const badIds = ['a\nb', '$(id)', '`id`', '--rm', '', 'a'.repeat(65), '-x', 'a b'];
+
+  it.each(['leaseId', 'observationId'] as const)(
+    'a stored %s outside its shape is refused by recover with no docker call and keeps the lock',
+    async (field) => {
+      for (const bad of field === 'leaseId' ? badIds : [...badIds, hex(8)]) {
+        const w = await world();
+        const { ref, req } = await codexRef(w, hex(8));
+        await w.broker.acquire(req);
+        const file = join(w.dir, 'locks', `${ref}.lock`);
+        const lock = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>;
+        await writeFile(file, JSON.stringify({ ...lock, [field]: bad }));
+        const before = w.fake.calls.length;
+        expect(await codeOf(w.broker.recover(ref))).toBe('registry_invalid');
+        expect(w.fake.calls.length).toBe(before);
+        expect(await lockFiles(w)).toContain(`${ref}.lock`);
+      }
+    },
+  );
+
+  it('a registry blocked.leaseId outside its shape is refused with no docker call', async () => {
+    for (const bad of badIds) {
+      const w = await world();
+      const { ref } = await codexRef(w, hex(8));
+      w.reg.entries[ref] = {
+        ...w.reg.entries[ref]!,
+        state: 'blocked',
+        blocked: { reason: 'carry_unverified', leaseId: bad },
+      };
+      await flushReg(w);
+      expect(await codeOf(w.broker.recover(ref))).toBe('registry_invalid');
+      expect(w.fake.calls).toEqual([]);
+    }
+  });
+
+  it('a UUID lease id still recovers', async () => {
+    const w = await world();
+    const { ref, req } = await codexRef(w, hex(8));
+    await w.broker.acquire(req);
+    expect(await w.broker.recover(ref)).toMatchObject({ ok: true });
+  });
+
+  it('an empty credential source (copy-in exit 6) is secret_blank, cleaned up and still ready', async () => {
+    const w = await world();
+    const { ref, req } = await codexRef(w, hex(8));
+    w.fake.exits.copyin = EXIT.emptyHome;
+    expect(await codeOf(w.broker.acquire(req))).toBe('secret_blank');
+    expect([...w.fake.vols.keys()].filter((v) => v.includes('authhome'))).toEqual([]);
+    expect(await lockFiles(w)).toEqual([]);
+    expect(await entryOf(w, ref)).toMatchObject({ state: 'ready' });
+  });
+});
