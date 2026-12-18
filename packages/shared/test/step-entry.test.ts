@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import * as step from '@haive/shared/step';
+import { serializeError } from '../src/logger/errors.js';
 
 describe('public step entry', () => {
   it('exports only the ten runtime constructors', () => {
@@ -58,6 +60,14 @@ describe('public step entry', () => {
       rerunPreForm: false,
     });
     expect(new step.ReopenStepFormError('Next batch', { notice: true }).notice).toBe(true);
+  });
+
+  it('keeps the wave prompts out of the serialized error the logger writes', () => {
+    const prompt = `wave prompt ${randomBytes(16).toString('hex')}`;
+    const err = new step.MiningWaveError([{ agentId: 'reviewer', agentTitle: null, prompt }]);
+    expect(err.dispatches[0]?.prompt).toBe(prompt);
+    expect(Object.keys(err)).not.toContain('dispatches');
+    expect(JSON.stringify(serializeError(err))).not.toContain(prompt);
   });
 
   it.each([
