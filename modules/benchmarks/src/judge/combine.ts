@@ -125,6 +125,8 @@ function readCandidateRow(
 ): CleanRow | string {
   if (row.kind !== 'candidate') return 'kind';
   if (row.outcome === null || row.result === null) return 'not_finalized';
+  if (row.dispatchedAt === null || row.endedAt === null) return 'not_dispatched';
+  if (row.controlId !== null) return 'control_id';
   const request = judgeRequestManifestSchema.safeParse(row.request);
   const result = judgeResultSchema.safeParse(row.result);
   if (!request.success || !result.success) return 'malformed';
@@ -171,8 +173,24 @@ export function combineJudgedGrade(input: CombineInput): CombineResult {
   const [first, second] = ordered as [CleanRow, CleanRow];
   if (first.identity.repeatIndex !== 0 || second.identity.repeatIndex !== 1)
     return refuse('observations_invalid', 'repeat_index');
-  if (canonicalJson(first.request) !== canonicalJson(second.request))
-    return refuse('observations_invalid', 'request_differs');
+  const [a, b] = [first, second];
+  if (
+    a.id === b.id ||
+    a.row.experimentId !== b.row.experimentId ||
+    a.row.packId !== b.row.packId ||
+    a.row.inputHash !== b.row.inputHash ||
+    a.row.cohortHash !== b.row.cohortHash ||
+    a.row.judgePolicyHash !== b.row.judgePolicyHash
+  )
+    return refuse('observations_invalid', 'pair_mismatch');
+  let sameRequest: boolean;
+  try {
+    sameRequest = canonicalJson(a.request) === canonicalJson(b.request);
+  } catch (e) {
+    if (isFault(e)) throw e;
+    return refuse('observations_invalid', 'request_unreadable');
+  }
+  if (!sameRequest) return refuse('observations_invalid', 'request_differs');
   if (first.row.calibrationIdentity !== second.row.calibrationIdentity)
     return refuse('observations_invalid', 'calibration_identity');
 
@@ -196,13 +214,14 @@ export function combineJudgedGrade(input: CombineInput): CombineResult {
       ...(input.graderOptions ? { graderOptions: input.graderOptions } : {}),
     });
   } catch (e) {
-    if (e instanceof CalibrationGateInputError || e instanceof CalibrationCorpusError)
-      return refuse('unqualified', e.code);
+    if (e instanceof CalibrationGateInputError)
+      return refuse('unqualified', `gate_input_${e.code}`);
+    if (e instanceof CalibrationCorpusError) return refuse('unqualified', `corpus_${e.code}`);
     if (isFault(e)) throw e;
     return refuse('unqualified', 'plan_refused');
   }
   if (!qualification.keyMatches) return refuse('calibration_mismatch');
-  if (!qualification.qualified) return refuse('unqualified');
+  if (!qualification.qualified) return refuse('unqualified', qualification.gate.failures[0]?.code);
 
   let built: BuiltJudgePrompt;
   try {

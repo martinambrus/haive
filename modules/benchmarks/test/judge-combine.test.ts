@@ -23,6 +23,7 @@ import {
   type CombineInput,
   type CombineResult,
   type JudgeConfigIdentity,
+  type JudgeOptions,
 } from '../src/judge/index.js';
 import { canonicalJson, sha256 } from '../src/pack-codec.js';
 
@@ -570,6 +571,12 @@ describe('combineJudgedGrade corrections', () => {
     expect(r.ok).toBe(false);
     expect(refused(r).code).toBe('prompt_changed');
   });
+  it('refuses a stored prompt hash that is not the rebuilt one even when the mapping hash is', () => {
+    const rows = pair(BASE);
+    for (const row of rows)
+      (row.request as { finalPromptSha256: string }).finalPromptSha256 = h('another-prompt');
+    expect(refused(combine(inputOf(BASE, rows))).code).toBe('prompt_changed');
+  });
   it('refuses another rubric version as a changed prompt', () => {
     const rows = pair(BASE);
     for (const row of rows) (row.request as { rubricVersion: string }).rubricVersion = 'rubric-x';
@@ -682,5 +689,202 @@ describe('combineJudgedGrade purity', () => {
     expect(typeof (out as { then?: unknown }).then).toBe('undefined');
     expect(out.ok).toBe(true);
     expect(input).toEqual(snapshot);
+  });
+});
+
+type Row = JudgeObservationRow;
+const asAny = (v: unknown) => v as Record<string, unknown>;
+
+describe('combineJudgedGrade stored data never throws', () => {
+  it('refuses a request that cannot be canonicalised', () => {
+    const rows = pair(BASE);
+    for (const row of rows) asAny(row.request).seed = 'seed-\ud800';
+    let out: CombineResult | undefined;
+    expect(() => void (out = combine(inputOf(BASE, rows)))).not.toThrow();
+    expect(refused(out!)).toMatchObject({
+      code: 'observations_invalid',
+      detail: 'request_unreadable',
+    });
+  });
+});
+
+describe('combineJudgedGrade stored request fields and faults', () => {
+  it('refuses a stored mapping hash that is not the rebuilt one', () => {
+    const rows = pair(BASE);
+    for (const row of rows) asAny(row.request).mappingSha256 = h('another-mapping');
+    expect(refused(combine(inputOf(BASE, rows))).code).toBe('prompt_changed');
+  });
+  it('refuses another protocol version as a changed prompt', () => {
+    const rows = pair(BASE);
+    for (const row of rows) asAny(row.request).protocolVersion = 'protocol-x';
+    expect(refused(combine(inputOf(BASE, rows))).code).toBe('prompt_changed');
+  });
+  it('refuses a contestant on the Amp CLI whose model is not an OpenAI one', () => {
+    const input = inputOf(BASE);
+    input.contestantCli = 'amp';
+    expect(refused(combine(input)).code).toBe('identity_refused');
+  });
+  it('rethrows a programming fault of the calibration run', () => {
+    const input = inputOf(BASE);
+    input.calibration.unit = null as never;
+    expect(() => combineJudgedGrade(input)).toThrow(TypeError);
+  });
+  it('prefixes a corpus error so it cannot read as a combine code', () => {
+    const input = inputOf(BASE);
+    const unit = structuredClone(input.calibration.unit);
+    const expected = unit.controls[0]!.expected as Record<string, unknown>;
+    delete expected[Object.keys(expected)[0]!];
+    input.calibration.unit = unit;
+    expect(refused(combine(input)).detail).toMatch(/^corpus_/);
+  });
+});
+
+describe('combineJudgedGrade readable refusals', () => {
+  it('names the gate failure of a flipped calibration vote', () => {
+    const input = inputOf(BASE);
+    input.calibration.rows = structuredClone(BASE.calibrationRows);
+    const votes = input.calibration.rows[0]!.result!.votes!;
+    votes[0]!.verdict = votes[0]!.verdict === 'established' ? 'not_established' : 'established';
+    expect(refused(combine(input))).toMatchObject({ code: 'unqualified', detail: 'wrong_enum' });
+  });
+  it('names a missing calibration row', () => {
+    const input = inputOf(BASE);
+    input.calibration.rows = BASE.calibrationRows.slice(1);
+    expect(refused(combine(input))).toMatchObject({
+      code: 'unqualified',
+      detail: 'missing_observation',
+    });
+  });
+  it('prefixes a gate input error so it cannot read as a combine code', () => {
+    const input = inputOf(BASE);
+    input.calibration.rows = structuredClone(BASE.calibrationRows);
+    asAny(input.calibration.rows[0]!.result).extra = 1;
+    expect(refused(combine(input))).toMatchObject({
+      code: 'unqualified',
+      detail: 'gate_input_observations_invalid',
+    });
+  });
+});
+
+describe('combineJudgedGrade pair binding', () => {
+  it.each(['experimentId', 'packId', 'inputHash', 'cohortHash', 'judgePolicyHash'] as const)(
+    'refuses rows whose %s differs',
+    (field) => {
+      const r = fresh(BASE, (rows) => void (rows[1]![field] = h(`other-${field}`)));
+      expect(r).toMatchObject({ code: 'observations_invalid', detail: 'pair_mismatch' });
+    },
+  );
+  it('refuses two rows with one id', () => {
+    const r = fresh(BASE, (rows) => void (rows[1]!.id = rows[0]!.id));
+    expect(r).toMatchObject({ code: 'observations_invalid', detail: 'pair_mismatch' });
+  });
+  it('accepts rows whose key hash differs (weights-only reuse)', () => {
+    const rows = pair(BASE);
+    rows[1]!.keyHash = h('key-other');
+    okOf(combine(inputOf(BASE, rows)));
+  });
+});
+
+describe('combineJudgedGrade strict candidate reader', () => {
+  it.each(['dispatchedAt', 'endedAt'] as const)('refuses a row with a null %s', (field) => {
+    const r = fresh(BASE, (rows) => void (rows[0]![field] = null));
+    expect(r).toMatchObject({ code: 'observations_invalid', detail: 'not_dispatched' });
+  });
+  it('refuses a candidate row with a control id', () => {
+    const r = fresh(BASE, (rows) => void (rows[0]!.controlId = 'ctl-ideal'));
+    expect(r).toMatchObject({ code: 'observations_invalid', detail: 'control_id' });
+  });
+});
+
+describe('combineJudgedGrade row branches', () => {
+  const detail = (edit: (rows: Row[]) => void, code = 'observations_invalid') => {
+    const r = fresh(BASE, edit);
+    expect(r.code).toBe(code);
+    return r.detail;
+  };
+  it('refuses a result with an extra field as malformed', () => {
+    expect(detail((rows) => void (asAny(rows[0]!.result).extra = 1))).toBe('malformed');
+  });
+  it('refuses a request lacking a field as malformed', () => {
+    expect(detail((rows) => void delete asAny(rows[0]!.request).seed)).toBe('malformed');
+  });
+  it('refuses a vote naming an unknown request id', () => {
+    expect(detail((rows) => void (rows[0]!.result!.votes![0]!.criterionId = 'q9999'))).toBe(
+      'votes',
+    );
+  });
+  it('refuses a missing vote', () => {
+    expect(detail((rows) => void rows[0]!.result!.votes!.pop())).toBe('votes');
+  });
+  it('refuses a completed row without observed models as incomplete', () => {
+    expect(detail((rows) => void (rows[0]!.result!.observedModels = null))).toBe('incomplete');
+  });
+  it('refuses a completed row without votes as malformed', () => {
+    expect(detail((rows) => void (rows[0]!.result!.votes = null))).toBe('malformed');
+  });
+  it('refuses a row of another unit', () => {
+    expect(detail((rows) => void (rows[0]!.unitId = 'other-unit'))).toBe('unit');
+  });
+  it('refuses a row whose repeat index differs from its identity', () => {
+    expect(detail((rows) => void (rows[1]!.repeatIndex = 0))).toBe('repeat_index');
+  });
+  it.each(['invalid_output', 'unavailable'] as const)(
+    'refuses a %s pending grade as not pending',
+    (status) => {
+      const input = inputOf(BASE);
+      input.pending.status = status;
+      expect(refused(combine(input)).code).toBe('not_pending');
+    },
+  );
+});
+
+describe('combineJudgedGrade calibration rows', () => {
+  it('does not qualify on the rows of another judge configuration', () => {
+    const other = scenario({ config: { ...CONFIG, cliVersion: '2.0.0' } });
+    expect(other.qkey).not.toBe(BASE.qkey);
+    const input = inputOf(BASE);
+    input.calibration.rows = other.calibrationRows;
+    expect(refused(combine(input)).code).toBe('unqualified');
+  });
+  it('ignores duplicates of the right rows and candidate rows mixed in', () => {
+    const input = inputOf(BASE);
+    input.calibration.rows = [
+      ...BASE.calibrationRows,
+      ...structuredClone(BASE.calibrationRows),
+      ...pair(BASE),
+    ];
+    okOf(combine(input));
+  });
+  it('refuses a changed family map as unqualified by its gate input', () => {
+    const version = 's5c-family-v2';
+    const models = FAMILY_MAP.models;
+    const map = { version, models, sha256: sha256(canonicalJson({ version, models })) };
+    const input = inputOf(BASE);
+    input.map = map;
+    expect(refused(combine(input))).toMatchObject({
+      code: 'unqualified',
+      detail: 'gate_input_config_invalid',
+    });
+  });
+  it('refuses a changed excerpt policy as a calibration mismatch', () => {
+    const input = inputOf(BASE);
+    const judgeOptions: JudgeOptions = { ...SMALL, maxExcerptChars: 4096 };
+    input.judgeOptions = judgeOptions;
+    expect(refused(combine(input)).code).toBe('calibration_mismatch');
+  });
+});
+
+describe('combineJudgedGrade determinism beyond timestamps', () => {
+  it('gives byte-equal grade and evidence for rows in reverse order', () => {
+    const rows = pair(BASE);
+    const a = okOf(combine(inputOf(BASE, rows)));
+    const b = okOf(combine(inputOf(BASE, [rows[1]!, rows[0]!])));
+    expect(canonicalJson(b.grade)).toBe(canonicalJson(a.grade));
+    expect(canonicalJson(b.evidence)).toBe(canonicalJson(a.evidence));
+  });
+  it('gives different prompt hashes for different seeds', () => {
+    const one = candidateRow(BASE, 0, IDEAL, 'seed-1').request as { finalPromptSha256: string };
+    const two = candidateRow(BASE, 0, IDEAL, 'seed-2').request as { finalPromptSha256: string };
+    expect(two.finalPromptSha256).not.toBe(one.finalPromptSha256);
   });
 });
