@@ -44,6 +44,7 @@ import { reconcileDeadTasks, retryHeldRevivals } from './queues/dead-task-boot.j
 import { defaultDeps, redriveStalledTasks, StalledTaskSweeper } from './queues/stalled-redrive.js';
 import { closeRedis } from './redis.js';
 import { reapAllCliSandboxes, SHUTDOWN_REAP_BUDGET_MS } from './sandbox/cli-container-reaper.js';
+import { reapOrphanedEgress } from './sandbox/egress-reaper.js';
 import { reapOrphanedAuthVolumes } from './sandbox/auth-volume-reaper.js';
 import { reapOrphanEnvTemplates } from './sandbox/env-template-reaper.js';
 import { reapStaleComposedImages } from './sandbox/composed-image-reaper.js';
@@ -100,6 +101,9 @@ async function main(): Promise<void> {
   // re-spawn fresh containers without name/state collisions.
   await reapAllCliSandboxes('worker boot').catch((err) => {
     logger.warn({ err }, 'cli sandbox reap on boot failed');
+  });
+  await reapOrphanedEgress().catch((err) => {
+    logger.warn({ err }, 'egress gateway reap on boot failed');
   });
   // Reap private files left by the prior worker after its container cleanup.
   // A failed removal or listing is logged, but cannot prevent worker recovery.

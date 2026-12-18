@@ -166,6 +166,14 @@ it runs the real supervisor and `--pull never` containers over a synthetic candi
 by exact id through the journal. An enabled run without its image fails, it never skips. CI runs it only from the
 `workflow_dispatch` workflow `benchmark-php-acceptance.yml`, which preloads a digest-pinned image and fails when the
 control did not run to completion (`scripts/test/benchmark-php-acceptance.test.mjs` pins that).
+`packages/worker/test/egress-gateway-docker.test.ts` is opt-in, not a GATED row (`EGRESS_GATEWAY_DOCKER_TEST=1`; the digest-pinned
+squid image must already be present locally, an enabled run without it fails instead of skipping): it drives the real
+`createEgressGateway`, `renderSquidConfig` and `reapOrphanedEgress` over `--internal` docker networks, fully offline, with
+`--pull never`, under a nondefault `HAIVE_INSTALL_ID` and an owner label, and removes everything it created by exact id (anonymous
+volumes by exact name). Its negative controls run raw squid containers on the frozen legacy config and on the new config with `-n`
+or the private deny stripped, so each probe is proven able to fail; its preflight fails before any docker resource exists when the
+new exports are missing. The same flows run against fake docker ports in `egress-gateway.test.ts` and `egress-reaper.test.ts`, and
+the config text is pinned by `squid-config.test.ts`.
 
 The CI setup steps are not repeated: run `pnpm install`, build `@haive/shared`, `@haive/database` and
 `@haive/web-kit`, build the modules and, for api and worker rows, run `node scripts/gen-modules.mjs` (see Running

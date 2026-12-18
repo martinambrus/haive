@@ -1560,7 +1560,9 @@ export function CliProviderForm({
               <p className="mt-1 text-xs text-neutral-500">
                 One hostname per line. Wildcards: <code className="font-mono">*.example.com</code>{' '}
                 matches all subdomains, <code className="font-mono">example.*</code> matches any
-                single-label TLD.
+                single-label TLD. A name that resolves to a private or internal address (for example{' '}
+                <code className="font-mono">host.docker.internal</code>) is blocked: list its IP
+                under Allowed IPs instead.
               </p>
             </div>
             <div>
@@ -1600,7 +1602,8 @@ export function CliProviderForm({
             <p className="mt-1 text-xs text-neutral-500">
               Extra hosts the CLI needs for its own model/auth servers (e.g. a custom base URL), on
               top of the built-in defaults. Routed through the proxy so the agent&apos;s LLM works
-              under No network / Allowlist. One hostname per line; same wildcard rules as above.
+              under No network / Allowlist. One hostname per line; same wildcard rules as above. A
+              host on a private or internal address is reached only when typed as its IPv4 address.
             </p>
           </div>
         )}

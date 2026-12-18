@@ -1,3 +1,5 @@
+import { isIPv4 } from 'node:net';
+
 export interface SquidConfigInput {
   domains: string[];
   ips: string[];
@@ -5,6 +7,22 @@ export interface SquidConfigInput {
 }
 
 const DEFAULT_PORT = 3128;
+
+// Loopback, private, link-local, ULA and unspecified ranges, denied before the
+// domain allows. An operator IP/CIDR allow still wins because it is ordered first.
+export const PRIVATE_DESTINATIONS: readonly string[] = [
+  '0.0.0.0/8',
+  '10.0.0.0/8',
+  '100.64.0.0/10',
+  '127.0.0.0/8',
+  '169.254.0.0/16',
+  '172.16.0.0/12',
+  '192.168.0.0/16',
+  '::/128',
+  '::1/128',
+  'fc00::/7',
+  'fe80::/10',
+];
 
 const DOMAIN_TOKEN = /^[A-Za-z0-9*.-]+$/;
 const IP_TOKEN = /^[0-9a-fA-F:./]+$/;
@@ -64,8 +82,11 @@ function classifyDomain(domain: string): DomainClassification {
 
 export function renderSquidConfig(input: SquidConfigInput): string {
   const port = input.port ?? DEFAULT_PORT;
-  const domains = sanitizeDomains(input.domains);
-  const ips = sanitizeIps(input.ips);
+  const allDomains = sanitizeDomains(input.domains);
+  // An IPv4 literal is not a name: route it to the IP ACL so squid never has to
+  // reverse-resolve it (and so the private deny cannot silently break it).
+  const domains = allDomains.filter((d) => !isIPv4(d));
+  const ips = sanitizeIps([...input.ips, ...allDomains.filter((d) => isIPv4(d))]);
   const lines: string[] = [];
 
   const dstDomainSet = new Set<string>();
@@ -89,21 +110,23 @@ export function renderSquidConfig(input: SquidConfigInput): string {
   lines.push('');
 
   if (dstDomainList.length > 0) {
-    lines.push(`acl allowed_domains dstdomain ${dstDomainList.join(' ')}`);
+    lines.push(`acl allowed_domains dstdomain -n ${dstDomainList.join(' ')}`);
   }
   if (dstRegexList.length > 0) {
-    lines.push(`acl allowed_domain_regex dstdom_regex ${dstRegexList.join(' ')}`);
+    lines.push(`acl allowed_domain_regex dstdom_regex -n ${dstRegexList.join(' ')}`);
   }
   if (ips.length > 0) {
     lines.push(`acl allowed_ips dst ${ips.join(' ')}`);
   }
+  lines.push(`acl private_dst dst ${PRIVATE_DESTINATIONS.join(' ')}`);
   lines.push('');
 
   lines.push('http_access deny !Safe_ports');
   lines.push('http_access deny CONNECT !SSL_ports');
+  if (ips.length > 0) lines.push('http_access allow allowed_ips');
+  lines.push('http_access deny private_dst');
   if (dstDomainList.length > 0) lines.push('http_access allow allowed_domains');
   if (dstRegexList.length > 0) lines.push('http_access allow allowed_domain_regex');
-  if (ips.length > 0) lines.push('http_access allow allowed_ips');
   lines.push('http_access deny all');
   lines.push('');
 

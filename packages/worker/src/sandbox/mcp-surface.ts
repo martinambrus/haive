@@ -94,7 +94,8 @@ export function emptyMcpSurface(): McpSurface {
 /** Sandbox -> API base URL. Defaults to the compose service name; override via
  *  RAG_API_INTERNAL_URL when the sandbox reaches the API by another route
  *  (e.g. host.docker.internal). Under networkPolicy 'allowlist' this host must
- *  be allowlisted; under 'none' the proxy cannot reach the API and rag_search
+ *  be allowlisted, by IP when it resolves to a private address (squid denies
+ *  private destinations to a name); under 'none' the proxy cannot reach the API and rag_search
  *  will report a request failure (agents then fall through to KB/LSP/GREP). */
 export function internalApiUrl(): string {
   return process.env.RAG_API_INTERNAL_URL || 'http://api:3001';

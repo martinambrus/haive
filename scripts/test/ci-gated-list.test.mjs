@@ -98,6 +98,8 @@ const exemptions = {
     'manual opt-in: needs a locally present helper image ID and creates labelled throwaway volumes and containers; CI has no preloaded benchmark image, the same flows run against a fake docker port in benchmark-credential-broker.test.ts.',
   'packages/worker/test/benchmark-judge-tools-off-docker.test.ts':
     'manual opt-in (BENCHMARK_JUDGE_TOOLS_OFF_DOCKER_TEST=1): needs a locally present pinned claude image and creates labelled throwaway containers removed by exact id; never pulls or builds, uses no credentials and no network; CI has no preloaded benchmark image, the argv it runs is pinned by benchmark-judge-exec.test.ts.',
+  'packages/worker/test/egress-gateway-docker.test.ts':
+    'manual opt-in (EGRESS_GATEWAY_DOCKER_TEST=1): needs the digest-pinned squid image already present locally and runs fully offline; never pulls or builds, creates labelled throwaway containers, networks and volumes removed by exact id, and an enabled run without the image fails; CI has no preloaded squid image, the same flows run against fake docker ports in egress-gateway.test.ts and egress-reaper.test.ts and the config text is pinned by squid-config.test.ts.',
   'packages/worker/test/benchmark-protected-verify-docker.test.ts':
     'manual opt-in (BENCHMARK_PROTECTED_VERIFY_DOCKER_TEST=1): CI runs it only through the workflow_dispatch-only benchmark-php-acceptance.yml with a digest-pinned PHP image; it creates labelled throwaway containers removed by exact id, and the same flows run against a fake docker port in benchmark-protected-verify.test.ts.',
 };
@@ -393,6 +395,7 @@ describe('the environment-gated list in ci.yml', () => {
           'packages/worker/test/benchmark-runtime-evidence-docker.test.ts',
           'packages/worker/test/benchmark-credential-broker-docker.test.ts',
           'packages/worker/test/benchmark-judge-tools-off-docker.test.ts',
+          'packages/worker/test/egress-gateway-docker.test.ts',
         ].includes(file),
     )) {
       const [, pkg, ...rel] = file.split('/');
