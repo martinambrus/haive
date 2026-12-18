@@ -334,6 +334,32 @@ describe('D. conservative settlement', () => {
   });
 });
 
+describe('D2. scratch history is shared between calibration calls', () => {
+  const reusing: Scenario = (ctx) => {
+    const r = answering(BASE)(ctx) as Awaited<ReturnType<Scenario>>;
+    return {
+      ...r,
+      isolation: { ...r.isolation!, scratch: { ...r.isolation!.scratch, cwd: 'cwd-shared' } },
+    };
+  };
+  const excl = (a: { result: { status: string } }) =>
+    (a.result as { result?: { exclusions: string[] } }).result?.exclusions ?? [];
+  it('a port that reuses a cwd across controls is excluded on the second, without usedScratch', async () => {
+    const w = await setup(BASE, reusing);
+    const r = await run(w, BASE, { continueAfterFailure: true });
+    expect(excl(r.attempts[0]!)).not.toContain('scratch_reused');
+    expect(excl(r.attempts[1]!)).toContain('scratch_reused');
+    expect(qualifyJudgeCalibration(target(), rowsOf(w)).qualified).toBe(false);
+  });
+  it('two calls through one deps object share the history', async () => {
+    const w = await setup(BASE, reusing);
+    const first = { ...BASE, entries: BASE.entries.slice(0, 1) };
+    await run(w, first);
+    const r = await run(w, BASE, { continueAfterFailure: true });
+    expect(excl(r.attempts[1]!)).toContain('scratch_reused');
+  });
+});
+
 describe('E. reversed slot', () => {
   it('stores the exact reverse permutation, a different prompt and the shared seed', async () => {
     const w = await setup(BASE);

@@ -229,6 +229,15 @@ const refused = (
 
 /** One scratch-id set per deps object, so two runs through the same deps cannot share an id. */
 const defaultScratch = new WeakMap<object, Set<string>>();
+/** The fallback scratch history of one deps object (created on first use). */
+export function judgeScratchHistory(deps: object): Set<string> {
+  let used = defaultScratch.get(deps);
+  if (!used) {
+    used = new Set<string>();
+    defaultScratch.set(deps, used);
+  }
+  return used;
+}
 
 type Existing = JudgeObservationResult | { resume: JudgeObservationRow };
 function classifyExisting(row: JudgeObservationRow): Existing {
@@ -511,8 +520,7 @@ export async function runJudgeObservation(
   }
   await deps.hooks?.at('after_publish');
 
-  const used = deps.usedScratch ?? defaultScratch.get(deps) ?? new Set<string>();
-  defaultScratch.set(deps, used);
+  const used = deps.usedScratch ?? judgeScratchHistory(deps);
   const result = settleJudgeSafely(
     {
       dispatchedAt: stamped.dispatchedAt,

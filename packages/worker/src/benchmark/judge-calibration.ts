@@ -32,6 +32,7 @@ import {
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import type { JudgeObservationRow } from '@haive/module-benchmarks/store';
 import {
+  judgeScratchHistory,
   runJudgeObservation,
   type CandidateBindingPort,
   type JudgeAdmissionDeps,
@@ -259,23 +260,27 @@ export async function runCalibrationUnit(
     return { attempts: [], stoppedAt: null, refused: 'map_mismatch' };
   const attempts: CalibrationAttempt[] = [];
   let stoppedAt: string | null = null;
+  // One deps object for every entry, so the scratch history is shared across entries and, through
+  // the caller's deps, across calls.
+  const admission = {
+    ...deps,
+    bindings: CALIBRATION_BINDINGS,
+    usedScratch: deps.usedScratch ?? judgeScratchHistory(deps),
+  };
   for (const entry of plan.entries) {
     const slotId = calibrationSlotId(plan.key, entry.controlId, entry.order);
-    const result = await runJudgeObservation(
-      { ...deps, bindings: CALIBRATION_BINDINGS },
-      {
-        experimentId: input.experimentId,
-        slotId,
-        approvedPlanHash: input.approvedPlanHash,
-        profile: plan.profile,
-        built: entry.built,
-        items: entry.items,
-        rubricVersion: GRADER_VERSION,
-        eligibility: input.eligibility,
-        targetRunId: null,
-        ...(input.signal ? { signal: input.signal } : {}),
-      },
-    );
+    const result = await runJudgeObservation(admission, {
+      experimentId: input.experimentId,
+      slotId,
+      approvedPlanHash: input.approvedPlanHash,
+      profile: plan.profile,
+      built: entry.built,
+      items: entry.items,
+      rubricVersion: GRADER_VERSION,
+      eligibility: input.eligibility,
+      targetRunId: null,
+      ...(input.signal ? { signal: input.signal } : {}),
+    });
     attempts.push({ controlId: entry.controlId, order: entry.order, slotId, result });
     if (!isClean(result) && !input.continueAfterFailure) {
       stoppedAt = slotId;
