@@ -1637,7 +1637,7 @@ Done 2026-12-17 (#1495): `scripts/check-module-pins.mjs` runs first in `dev.sh` 
 
 ### T807 · Held dependency bumps from the 2026-12-13 sweep
 
-status: open for item 1 only (item 2 done 2026-12-18, #1497 `630f5aada`, deployed with `pnpm docker rebuild`) · kind: chore · found: DEPS-1213 (#1427) · priority: P3
+status: DONE 2026-12-18 (item 1 #1502 `049e39f8a`: Playwright 1.66.0, not 1.66.1 which was under a day old; the visual project passed 6/6 against the committed baselines in the v1.66.0-noble image, so no baseline changed; deployed with `pnpm docker rebuild`. Item 2 #1497 `630f5aada`.) · kind: chore · found: DEPS-1213 (#1427) · priority: P3
 
 1. Playwright 1.65.2: the visual-test image (`visual.sh`) and its baselines move with it; regenerate baselines in the pinned image, review the diffs, land together. Dependabot #1424 closed with a note.
 2. DONE 2026-12-18 (#1497): web-tree-sitter 0.27.3. The premise did not hold: `@vscode/tree-sitter-wasm` 0.3.1 is still the latest grammar package, and all 16 of its grammars (ABI 14 and 15) load and parse under 0.27.3, so no grammar rebuild was needed. `CHANGE_SIZE_DEPENDENCIES.runtimeVersion` follows the pin.
