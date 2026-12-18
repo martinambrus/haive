@@ -478,3 +478,98 @@ describe('constants and scope layout', () => {
     expect(isScopeRepoRoot('/', '/repos')).toBe(false);
   });
 });
+
+describe('frame codec anchors, bounds and byte sizes', () => {
+  const runImageCode = (image: string): string | undefined => {
+    const f = runFrame();
+    f.image = image;
+    return code(f);
+  };
+
+  it('anchors the image digest at both ends', () => {
+    const d = id64();
+    expect(runImageCode(`sha256:${d}`)).toBeUndefined();
+    for (const bad of [
+      `sha256:${d}x`,
+      `sha256:${d}\n`,
+      `sha256:${d.slice(1)}`,
+      `sha256:${d}0`,
+      `xsha256:${d}`,
+      ` sha256:${d}`,
+    ]) {
+      expect(runImageCode(bad), JSON.stringify(bad)).toBe('frame_invalid');
+    }
+  });
+
+  it('anchors every result hex id at the end', () => {
+    const places: Array<[string, (f: Record<string, any>, v: string) => void]> = [
+      ['created id', (f, v) => (f.created[0].id = v)],
+      ['cleaned id', (f, v) => (f.cleaned[0].id = v)],
+      ['outcome sha256', (f, v) => (f.outcome.files.outcome.sha256 = v)],
+      ['raw sha256', (f, v) => (f.outcome.files.raw.sha256 = v)],
+    ];
+    for (const [label, set] of places) {
+      const ok = resultFrame();
+      set(ok, id64());
+      expect(rcode(ok), label).toBeUndefined();
+      for (const bad of [`${id64()}x`, `${id64()}0`, `${id64()}\n`]) {
+        const f = resultFrame();
+        set(f, bad);
+        expect(rcode(f), `${label} ${JSON.stringify(bad.slice(64))}`).toBe('frame_invalid');
+      }
+    }
+  });
+
+  it('refuses a label key with upper case', () => {
+    for (const key of ['UPPER', 'Mixed.Key']) {
+      const f = runFrame();
+      f.resources.labels = { [key]: 'v' };
+      expect(code(f), key).toBe('frame_invalid');
+    }
+  });
+
+  it('bounds every resource name at 512', () => {
+    const setters: Array<[string, (r: Record<string, any>, v: string) => void]> = [
+      ['wrappers.volume', (r, v) => (r.wrappers.volume = v)],
+      ['wrappers.workerPath', (r, v) => (r.wrappers.workerPath = v)],
+      ['wrappers.sandboxPath', (r, v) => (r.wrappers.sandboxPath = v)],
+      ['networks.sandbox', (r, v) => (r.networks.sandbox = v)],
+      ['owned.volumes', (r, v) => (r.owned.volumes = [v])],
+      ['owned.networks', (r, v) => (r.owned.networks = [v])],
+      ['owned.bindRoots', (r, v) => (r.owned.bindRoots = [v])],
+    ];
+    const t = (set: (r: Record<string, any>, v: string) => void, v: string): string | undefined => {
+      const f = runFrame();
+      set(f.resources, v);
+      return code(f);
+    };
+    for (const [label, set] of setters) {
+      expect(t(set, 'x'.repeat(512)), `${label} 512`).toBeUndefined();
+      expect(t(set, 'x'.repeat(513)), `${label} 513`).toBe('frame_invalid');
+      expect(t(set, ''), `${label} empty`).toBe('frame_invalid');
+    }
+  });
+
+  it('measures the run frame cap in bytes, not characters', () => {
+    const f = runFrame();
+    f.spec = { text: '€'.repeat(200) };
+    const text = line(f);
+    const bytes = Buffer.byteLength(text);
+    expect(text.length).toBeLessThan(bytes);
+    expect(parseRunFrameLine(text, text.length)).toEqual({ ok: false, code: 'frame_too_large' });
+    expect(parseRunFrameLine(text, bytes).ok).toBe(true);
+  });
+
+  it('measures the result frame cap in bytes, not characters', () => {
+    const f = resultFrame();
+    f.cleaned[0].reason = '€'.repeat(256);
+    const parsed = parseResultFrame(f);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const text = JSON.stringify(parsed.frame);
+    const bytes = Buffer.byteLength(text);
+    expect(text.length).toBeLessThan(bytes);
+    expect(rcode(f, text.length)).toBe('frame_too_large');
+    expect(rcode(f, bytes)).toBeUndefined();
+  });
+});
