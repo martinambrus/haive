@@ -406,6 +406,15 @@ describe('replay: pre versus post apply', () => {
     expect(w.restored).toHaveLength(0);
     expect(w.appendSpy).not.toHaveBeenCalled();
   });
+  it('an apply port whose build differs from the recorded build is refused before it runs', async () => {
+    const w = await world({ post: true });
+    w.deps.apply!.build = 'apply-other';
+    expect(await codeOf(w.run())).toBe('apply_build_mismatch');
+    expect(w.restored).toHaveLength(0);
+    expect(w.apply).not.toHaveBeenCalled();
+    expect(w.appendSpy).not.toHaveBeenCalled();
+    expect(w.rows).toHaveLength(0);
+  });
   it('negative: no recorded post hash runs no apply', async () => {
     const w = await world();
     await w.run();

@@ -28,6 +28,7 @@ export type ReplayRefusalCode =
   | 'tree_mismatch'
   | 'key_missing'
   | 'apply_unavailable'
+  | 'apply_build_mismatch'
   | 'identity_conflict'
   | 'grader_version_mismatch'
   | 'secret_refused';
@@ -178,6 +179,9 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
     } else {
       if (result.postApplyHash !== null && !deps.apply)
         throw new ReplayRefusal('apply_unavailable');
+      // The identity and the stored record name `builds.apply`; the port that runs must be it.
+      if (result.postApplyHash !== null && deps.apply!.build !== deps.builds.apply)
+        throw new ReplayRefusal('apply_build_mismatch');
       const scratch = await deps.restoreBase(pack, unitId, deps.scratchParent);
       let thrown: { err: unknown } | null = null;
       try {
