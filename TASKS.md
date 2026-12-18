@@ -1460,7 +1460,7 @@ No PR owns it. `docs/architecture/benchmarks.md` "S3 PR E" (~:1131-1138) and "Op
 
 ### T869 · FNF[egress-gateway-leftovers] · sandbox egress leftovers after T868, led by a per-task egress override that sub-agent calls ignore (+5)
 
-status: open · kind: fix bundle · priority: P2 (item 1 is a security gap) · found: T868 driver 2026-12-18; item 1 re-verified by the session on 1eec99e32
+status: BUILDING (light builder, worktree T869 from 015aaaa46, brief `.claude/tmp/codex-run/T869/brief.md`) · open · kind: fix bundle · priority: P2 (item 1 is a security gap) · found: T868 driver 2026-12-18; item 1 re-verified by the session on 1eec99e32
 
 - `packages/worker/src/queues/cli-exec/sub-agent.ts` ~:46, ~:115, ~:149, ~:196: the sub-agent path loads the provider row itself and passes `provider.networkPolicy`, never `resolveTaskEgressOverride` (`queues/cli-exec/resolvers.ts` ~:165-177), so a task whose `metadata.egress` says `none` or `allowlist` runs its sub-agent CLI calls under the provider's own policy (`full` on every live row; 8 live tasks carry an override, 7 of them `none`). PRE-EXISTING, SECURITY. Fix: resolve the provider through `resolveProviderRuntime` (or call the override resolver) in both sub-agent spawns; control: a task with `metadata.egress.mode = none` hands the sub-agent spawner `none`.
 - `packages/worker/src/sandbox/squid-config.ts`: operator `ips` are allowed before `deny private_dst`, and `dst` matches when ANY resolved address is listed, so a name answering a listed public IP plus a private address still passes. PRE-EXISTING (documented as open in sandbox.md "Egress gateway"). Fix: operator entries overlapping `PRIVATE_DESTINATIONS` stay before the deny, the rest go after it.
@@ -1471,7 +1471,7 @@ status: open · kind: fix bundle · priority: P2 (item 1 is a security gap) · f
 
 ### T868 · FNF[sandbox-egress-gateway] · production egress gateway: allowlist bypass by IP literal, leaked networks, mutable image (+7)
 
-status: IN REVIEW as PR #1514 (2026-12-18 ~21:40Z; 13 commits, all six items plus an opt-in real-squid docker row; live inventory read-only: 78 providers all `full`, 8 task overrides, none names a private host) · open, owner approved fixing it FIRST (before the T867 gateway PR, 2026-12-18 ~19:05Z); the 14 leaked networks were removed by exact id 2026-12-18 · kind: fix bundle · found: T867 egress analysis 2026-12-18 (notes `.claude/tmp/codex-run/SB-PREQ/t867/analysis/egress.md`) · priority: P2 · production: every task run with allowlist egress
+status: DONE 2026-12-18: MERGED as #1514 (`015aaaa46`), deployed ~20:49Z (worker reloaded, ready, 0 errors; the boot reaper found nothing to reap). Codex no findings, Greptile 5 after the fake-timer fix, CI 23 passed. Live check owed: the next task under `allowlist` or `none` builds a gateway on the new image pin and upstream network (check `docker network ls` for `<install>-egress-upstream` and that the per-run network and container are gone after the run). Leftovers moved to T869. Earlier: (2026-12-18 ~21:40Z; 13 commits, all six items plus an opt-in real-squid docker row; live inventory read-only: 78 providers all `full`, 8 task overrides, none names a private host) · open, owner approved fixing it FIRST (before the T867 gateway PR, 2026-12-18 ~19:05Z); the 14 leaked networks were removed by exact id 2026-12-18 · kind: fix bundle · found: T867 egress analysis 2026-12-18 (notes `.claude/tmp/codex-run/SB-PREQ/t867/analysis/egress.md`) · priority: P2 · production: every task run with allowlist egress
 
 Verified by the session on main 1e3455baf.
 
