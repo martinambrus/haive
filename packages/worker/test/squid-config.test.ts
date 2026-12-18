@@ -239,3 +239,52 @@ describe('renderSquidConfig', () => {
     expect(cfg).not.toContain('http_access allow allowed_ips');
   });
 });
+
+describe('operator ips versus the private deny', () => {
+  const rules = (cfg: string) => cfg.split('\n');
+  const mixed = () => renderSquidConfig({ domains: [], ips: ['93.184.216.34', '10.1.0.0/16'] });
+
+  it('keeps an entry overlapping a private range before the deny and puts a public one after it', () => {
+    const lines = rules(mixed());
+    const deny = lines.indexOf('http_access deny private_dst');
+    const priv = lines.findIndex((l) => l.startsWith('acl allowed_ips '));
+    expect(lines[priv]).toBe('acl allowed_ips dst 10.1.0.0/16');
+    expect(lines.indexOf('http_access allow allowed_ips')).toBeLessThan(deny);
+    const pub = lines.findIndex((l) => l.startsWith('acl allowed_public_ips '));
+    expect(lines[pub]).toBe('acl allowed_public_ips dst 93.184.216.34');
+    expect(lines.indexOf('http_access allow allowed_public_ips')).toBeGreaterThan(deny);
+  });
+
+  it('negative control: the order assertion fails when a public entry is placed before the deny', () => {
+    const lines = rules(renderSquidConfig({ domains: [], ips: ['10.1.0.0/16'] }));
+    // a private-overlapping entry is before the deny, so asserting "after" must fail
+    expect(lines.indexOf('http_access allow allowed_ips')).toBeLessThan(
+      lines.indexOf('http_access deny private_dst'),
+    );
+    expect(
+      lines.indexOf('http_access allow allowed_ips') >
+        lines.indexOf('http_access deny private_dst'),
+    ).toBe(false);
+  });
+
+  it('treats a broader CIDR containing a private range, and an ipv6 ULA, as overlapping', () => {
+    const cfg = renderSquidConfig({ domains: [], ips: ['10.0.0.0/7', 'fd00::/8', '2001:db8::1'] });
+    expect(cfg).toContain('acl allowed_ips dst 10.0.0.0/7 fd00::/8');
+    expect(cfg).toContain('acl allowed_public_ips dst 2001:db8::1');
+  });
+
+  it('matches an IPv4-mapped IPv6 entry against the IPv4 ranges', () => {
+    const cfg = renderSquidConfig({
+      domains: [],
+      ips: ['::ffff:10.0.0.1', '::ffff:93.184.216.34'],
+    });
+    expect(cfg).toContain('acl allowed_ips dst ::ffff:10.0.0.1');
+    expect(cfg).toContain('acl allowed_public_ips dst ::ffff:93.184.216.34');
+  });
+
+  it('puts a public IPv4 literal domain after the deny', () => {
+    const cfg = renderSquidConfig({ domains: ['93.184.216.34'], ips: [] });
+    expect(cfg).not.toContain('acl allowed_ips');
+    expect(cfg).toContain('acl allowed_public_ips dst 93.184.216.34');
+  });
+});

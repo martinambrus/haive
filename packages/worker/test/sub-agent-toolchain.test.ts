@@ -17,6 +17,7 @@ vi.mock('../src/queues/cli-exec/images.js', () => ({
 vi.mock('../src/queues/cli-exec/resolvers.js', () => ({
   resolveAuthMounts: async () => [],
   resolveEffectiveEgressDomains: () => [],
+  resolveTaskEgressOverride: async (_db: unknown, _t: unknown, policy: unknown) => policy,
   resolveMcpExtraFiles: async () => ({ files: [], extraArgs: [] }),
 }));
 vi.mock('../src/queues/cli-exec/app-reach.js', () => ({ resolveAppReach: async () => null }));
