@@ -1351,7 +1351,7 @@ Both in `packages/shared/src/credential-scan.ts`, PRE-EXISTING, found by the T84
 
 Parked 2026-12-17 after probing the deployed redactor (`redactCredentialText`, main 53569acb6): item 1 reproduces but over-redacts, the safe direction for a fail-closed scan. Item 2 does not reproduce as described: a credential pair after an `https://` URL is redacted whenever the unquoted-value terminator follows (`schemeNoTrailer`, `schemeTabTrailer`). The one miss found, `GET /a;token=<v> HTTP/1.1`, misses without any scheme too, because `UNQUOTED_ASSIGNMENT` deliberately requires a scalar terminator after the value. Resume on a user report of over-redaction of a real config, or of a missed credential in a request line.
 
-### T860 · FNF[bench-s3-d2-followups] · benchmark S3 D2 and E hardening leftovers (credential broker, retrieval service, seed, owned resources, run controller) (+15)
+### T860 · FNF[bench-s3-d2-followups] · benchmark S3 D2 and E hardening leftovers (credential broker, retrieval service, seed, owned resources, run controller) (+16)
 
 status: open · kind: fix bundle · found: T836 S3 D2 driver + testers 2026-12-18 (report `.claude/tmp/codex-run/SB-PREQ/s3/d2/`) · priority: P3
 
@@ -1380,6 +1380,7 @@ All opt-in benchmark paths; no production caller. Verified against D2 HEAD by th
   - Tests: no hook/DB test for the crash window between `markRunDispatched` and the journal write (`run.ts:380`); dead scaffolding `test/benchmark-replay.test.ts:283,305`. CLI: no SIGINT wiring; `run` prints only at the end (`bench-commands.ts:403`); no experiment lookup by plan hash.
   - PRE-EXISTING related: `manifest-inputs.ts:218-244` mode keeps only the exec bit (setuid/setgid/sticky invisible), `:183` `inspectTree` defaults (128 KiB, 256 entries) cannot hash a real candidate tree; `queues/cli-exec/invocation-contracts.ts:36` `ExecutionOutcome` has no "result observed" flag (add in the exec-core PR); `modules/benchmarks/src/store.ts:222-237` `markRunDispatched` throws `experiment_not_open` after the reservation exists (release in the same tx); `modules/benchmarks/src/pack-codec.ts:332` code-less `Error('Missing pack directory')`, `canonicalJson` bound errors carry no codes; `capture-controller.ts:220` compares one mirror with itself (carry 91); carry 95 (hashed-source flake `benchmark-capture-controller.test.ts:214`, inert `BenchmarkProvider.model`, `baselineProfile` includes provider and user id).
   - PRE-EXISTING, widened by S3 PR F: `resource-owner.ts` ~:380 `cleanupJournalled` skips entries already marked `removed`. An abort that lands before the daemon creates a container lets it run until the port's `runMs` (120 s for protected verification), and a worker SIGKILL in that window leaves it behind. Fix: a cadenced cleanup, and never persist `removed` while the client may still create.
+- (S5c C3 driver, 2026-12-18) `benchmark/run.ts` ~:137 `NO_PROVIDER` is duplicated at `judge-evidence.ts` ~:30 (PR G1). PRE-EXISTING pattern. Fix: export one constant.
 
 ### T861 · FNF[gate3-recheck-lows] · runner leftovers next to the gate 3 tree re-check (T817)
 
@@ -1409,6 +1410,22 @@ status: open · kind: fix bundle · repo: haive-module-translator · found: T767
 - (same) `test/term-catalog-db.test.mjs` ~:19: 1,000-unit tests hit the 240 s timeout under load once (A1a run), not on rerun. PRE-EXISTING. Fix: injected smaller unit count (testing.md, injectable limits).
 - (same) `src/db/term-activation.ts` ~:150-153: `termScanView` finds a scan only under `TERM_CATALOG_LIMIT`. PRE-EXISTING, latent.
 - (same, tester, low) `src/db/term-approval-final.ts` ~:30 has no `SetupValidationError` wrapper (no known trigger); `src/db/term-approval.ts` ~:77 refuses a manual term equal to a skipped candidate (by design).
+
+### T865 · FNF[bench-s5c-c3-followups] · judge executor leftovers (T836 PR G1, S5c C3)
+
+status: open · kind: fix bundle · found: S5c C3 driver 2026-12-18 (ledger `.claude/tmp/codex-run/SB-PREQ/s5c/c3/ledger.md`) · priority: P3
+
+All in benchmark code no production run composes yet (the judge port is unwired until an egress gateway exists).
+
+- `judge-admission.ts` ~:299-300: `packAuthorFamily` is caller-supplied and the judged items are not bound to `targetRunId`. NEW (medium). Fix: the C5 plan builder derives both from the run and the pack, with a run-id check.
+- `judge-evidence.ts` ~:60 and `test/support/benchmark-judge-admission-fixture.ts` ~:209: prompt hash, image and config facts are runtime-attested, so the fake is circular. NEW (low). Fix: a divergent-spawn conformance case when the real port lands.
+- `modules/benchmarks/src/judge/prompt.ts` ~:106, ~:162-169, ~:202: C1 throws a plain `Error` for the unblinded refusal, so C3 cannot split it from other prompt refusals (carry 40). PRE-EXISTING. Fix: a typed C1 refusal with a code.
+- `modules/benchmarks/src/judge/prompt.ts` ~:49, ~:84: label-scanner trade-offs (carry 42). PRE-EXISTING.
+- `modules/benchmarks/src/graders/common.ts` ~:229-262: manifest spans are copied from the retained items and compared on rebuild, never re-derived from the excerpt bytes. PRE-EXISTING.
+- `cli-adapters/ollama.ts` ~:132-134: hard-coded `'ollama'` placeholder token; C3 excludes it by value (`judge-exec.ts` ~:338, ~:464). PRE-EXISTING. Fix: one exported constant.
+- `cli-adapters/transport-policy.ts` ~:72: `CLAUDE_PINNED` is 2.1.347 while the pinned sandbox image ships 2.1.348. PRE-EXISTING. Fix: align the pin with the image and test the pair.
+- `cli-executor/tool-usage.ts` ~:394: `toolCount` is 0 for an absent tools array (absent should not read as "no tools"). PRE-EXISTING.
+- Carry 45/48/49 residues: `modules/benchmarks/src/store.ts` ~:257 `finalizeRun` has no dispatched-before-outcome CHECK and throws on redelivery; no BEFORE TRUNCATE guard in migrations 0001/0002; `0002_judge_observations.sql` ~:26-34 quadratic slot scans; the judge-store fixture is duplicated in module and worker test support; lock inversion by a raw-SQL finalizer (documented rule only). PRE-EXISTING.
 
 ### T863 · FNF[bench-s3-f-followups] · protected verification and native plan leftovers (T836 S3 PR F) (+2)
 
