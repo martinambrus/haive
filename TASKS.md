@@ -962,6 +962,7 @@ Follow-ups found by the #1314 driver:
 
 (+1, 2026-12-18, T836 S3 D2 driver) `scripts/test/ci-gated-list.test.mjs`: an opt-in gated test row (D2's real-Docker broker test) again needed both hand-edited lists. PRE-EXISTING design; same fix direction.
 (+1, 2026-12-18, T836 S3 E driver) a gated row with its own Redis URL also needs a hand-written `delete step.env?.<NAME>` line in `scripts/test/ci-step-independence.test.mjs` ~:1002. Derive it from the row.
+(+1, 2026-12-18, T836 S3 F driver) third opt-in case: `benchmark-protected-verify-docker.test.ts` needed a data exemption row in `scripts/test/ci-gated-list.test.mjs`, since the guard has no opt-in category.
 
 ### T743 · FNF[extension-lock-recovery] · the extension's window lock has no stale recovery
 
@@ -1350,7 +1351,7 @@ Both in `packages/shared/src/credential-scan.ts`, PRE-EXISTING, found by the T84
 
 Parked 2026-12-17 after probing the deployed redactor (`redactCredentialText`, main 53569acb6): item 1 reproduces but over-redacts, the safe direction for a fail-closed scan. Item 2 does not reproduce as described: a credential pair after an `https://` URL is redacted whenever the unquoted-value terminator follows (`schemeNoTrailer`, `schemeTabTrailer`). The one miss found, `GET /a;token=<v> HTTP/1.1`, misses without any scheme too, because `UNQUOTED_ASSIGNMENT` deliberately requires a scalar terminator after the value. Resume on a user report of over-redaction of a real config, or of a missed credential in a request line.
 
-### T860 · FNF[bench-s3-d2-followups] · benchmark S3 D2 and E hardening leftovers (credential broker, retrieval service, seed, owned resources, run controller) (+14)
+### T860 · FNF[bench-s3-d2-followups] · benchmark S3 D2 and E hardening leftovers (credential broker, retrieval service, seed, owned resources, run controller) (+15)
 
 status: open · kind: fix bundle · found: T836 S3 D2 driver + testers 2026-12-18 (report `.claude/tmp/codex-run/SB-PREQ/s3/d2/`) · priority: P3
 
@@ -1378,6 +1379,7 @@ All opt-in benchmark paths; no production caller. Verified against D2 HEAD by th
   - `bench-plan.ts:121,154`: `fixtureHash` has no other producer; the real cohort producer must share it.
   - Tests: no hook/DB test for the crash window between `markRunDispatched` and the journal write (`run.ts:380`); dead scaffolding `test/benchmark-replay.test.ts:283,305`. CLI: no SIGINT wiring; `run` prints only at the end (`bench-commands.ts:403`); no experiment lookup by plan hash.
   - PRE-EXISTING related: `manifest-inputs.ts:218-244` mode keeps only the exec bit (setuid/setgid/sticky invisible), `:183` `inspectTree` defaults (128 KiB, 256 entries) cannot hash a real candidate tree; `queues/cli-exec/invocation-contracts.ts:36` `ExecutionOutcome` has no "result observed" flag (add in the exec-core PR); `modules/benchmarks/src/store.ts:222-237` `markRunDispatched` throws `experiment_not_open` after the reservation exists (release in the same tx); `modules/benchmarks/src/pack-codec.ts:332` code-less `Error('Missing pack directory')`, `canonicalJson` bound errors carry no codes; `capture-controller.ts:220` compares one mirror with itself (carry 91); carry 95 (hashed-source flake `benchmark-capture-controller.test.ts:214`, inert `BenchmarkProvider.model`, `baselineProfile` includes provider and user id).
+  - PRE-EXISTING, widened by S3 PR F: `resource-owner.ts` ~:380 `cleanupJournalled` skips entries already marked `removed`. An abort that lands before the daemon creates a container lets it run until the port's `runMs` (120 s for protected verification), and a worker SIGKILL in that window leaves it behind. Fix: a cadenced cleanup, and never persist `removed` while the client may still create.
 
 ### T861 · FNF[gate3-recheck-lows] · runner leftovers next to the gate 3 tree re-check (T817)
 
@@ -1401,6 +1403,26 @@ status: open · kind: fix bundle · repo: haive-module-translator · found: T767
 - `test/support/parent-6548634/accounting.ts:29`: the frozen parent copy lacks the 0021 table. PRE-EXISTING snapshot; refresh it with the next compat base.
 - `test/term-storage-counter-db.test.mjs` (counter slice, module PR #44): no control for concurrent writers on one task, a TRUNCATE of one term table, or a trigger-bypassing load (`session_replication_role=replica`, `pg_restore --disable-triggers`); term writers serialize under the owner lock (`src/db/retention.ts:188-286`), and re-running the 0022 backfill rebuilds the counter. Connected, low.
 - Host `packages/web/src/app/(app)/tasks/[id]/page.tsx` ~:4341-4360 renders a `submitAction: retry` form as title, description and one button only, so the module's note fields on retry-mode forms (`src/protocol/storage-form.ts`, `storageResumeForm` ~:33, `termResumeForm` in `src/protocol/term-activation.ts` ~:53) are never shown. PRE-EXISTING. Fix: move the remedy into `description` (as #44 did for the document cap), or a host change to render notes on retry forms.
+
+### T863 · FNF[bench-s3-f-followups] · protected verification and native plan leftovers (T836 S3 PR F)
+
+status: open · kind: fix bundle · found: T836 S3 PR F driver 2026-12-18 (ledger `.claude/tmp/codex-run/SB-PREQ/s3/f/ledger.md`) · priority: P3
+
+All in benchmark code no production run composes yet. NEW = added by PR F, nothing earlier regressed.
+
+- `verify-run.ts` ~:45-49 `lintPathSafe` refuses `%` and a leading `-` in candidate-named lint files, so such a candidate file is never linted. NEW. Fix: allow both for candidate-named files (argv already ends options).
+- `verify-report.ts` ~:114-116: one testcase `file` outside the mount root makes the whole report malformed. NEW.
+- `verify-plan.ts` ~:85 `checkPath` is not exported and `verify-run.ts` ~:45 re-implements the rule. NEW.
+- `verify-plan.ts` ~:185-188: an `expect` id is not checked against its suite target (fails safe as `unavailable`). NEW.
+- `protected-verify.ts` ~:180-185, :337: `rejectedLint` ids are uncapped in evidence. NEW, low.
+- `verify-run.ts` ~:313: reason `record_too_large` also names a schema-invalid record. NEW.
+- `grade.ts` ~:9-11: `Verification` is a structural union, so any object shaped `{status: 'ok'}` is accepted as verified. NEW. Fix: brand the type so only `runProtectedVerification`/`assembleRecorded` produce it.
+- `protected-verify.ts`: lint covers `.php` only versus the key's `lintExtensions`; `actualFiles` must list existing files; `hiddenInstalled` is constant true; no supervisor deadline if the port ignores `timeoutMs`; real-Docker kill and failure paths untested. NEW, documented in benchmarks.md.
+- The `/report` bind has only a per-file fsize ulimit, no total quota. NEW. Fix: a tmpfs report dir plus `docker cp`.
+- PRE-EXISTING related: `mutation.ts` ~:23, :92 `TREE_JSON_LIMITS` allows 8,192 entries, so a larger vendor tree makes `treeHash` throw `limit`, and composer symlinks refuse `unsafe_tree`.
+- PRE-EXISTING related: `applyAgentPatch` silently drops unresolvable ops; `plan-verify.ts` counts `dropped > 0` as rejected.
+
+Design positions recorded by PR F for S3 capture (T836), not fixes: a candidate crash, `exit(0)` or timeout is `unavailable` (a health canary would tell it from a real failure); candidate-caused overflow (more than 64 lint paths, 256 record entries, an unsafe tree) is `unavailable` until capture decides `unavailable` vs `invalid`; a forged well-formed junit report is indistinguishable, since candidate code shares the PHP process with the runner.
 
 ### T844 · FNF[HC-P0] · Workflow 01g default RAG scope pre-ticks Haive's own state directories
 
