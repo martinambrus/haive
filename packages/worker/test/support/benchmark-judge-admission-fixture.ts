@@ -23,6 +23,7 @@ import {
 import { assertJudgeSpec } from '../../src/benchmark/judge-exec.js';
 import {
   runJudgeObservation,
+  type CandidateBindingPort,
   type JudgeAdmissionDeps,
   type JudgeHookPoint,
   type JudgeObservationInput,
@@ -147,6 +148,24 @@ export function admissionInput(
     targetRunId: null,
     ...over,
   };
+}
+
+/** A candidate binding port that answers what the last request built by `mirror` carries, so a
+ *  test that is not about the binding passes the admission check with the items and pack-author
+ *  family it chose. The binding itself is covered by benchmark-judge-admission-binding. */
+export function mirroredCandidates() {
+  let bound: {
+    items: readonly JudgeItem[];
+    packAuthorFamily: JudgeObservationInput['eligibility']['packAuthorFamily'];
+  } = { items: judgeItems(), packAuthorFamily: eligibility.packAuthorFamily };
+  const port: CandidateBindingPort = {
+    bind: async () => ({ ok: true, binding: bound }),
+  };
+  const mirror = (input: JudgeObservationInput): JudgeObservationInput => {
+    bound = { items: input.items, packAuthorFamily: input.eligibility.packAuthorFamily };
+    return input;
+  };
+  return { port, mirror };
 }
 
 export type Scenario = (ctx: {
@@ -612,9 +631,11 @@ export async function judgeWorld(
   const port = new FakeJudgePort(built, { log, scenario: opts.scenario });
   const artifacts = opts.artifacts ?? (await openArtifacts());
   const w = { clock, log, store, port, crashAt: null } as unknown as World;
+  const candidates = mirroredCandidates();
   const make = (over: Partial<JudgeAdmissionDeps> = {}): JudgeAdmissionDeps => ({
     judges: store,
     runs: store,
+    bindings: candidates.port,
     artifacts,
     port,
     familyMap,
@@ -635,7 +656,9 @@ export async function judgeWorld(
   w.input = (over = {}) => {
     const slotId = over.slotId ?? SLOTS.c0;
     const targetRunId = slotId === SLOTS.cal ? null : w.target;
-    return admissionInput(store.experimentId, { built, slotId, targetRunId, ...over });
+    return candidates.mirror(
+      admissionInput(store.experimentId, { built, slotId, targetRunId, ...over }),
+    );
   };
   return w;
 }

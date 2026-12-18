@@ -67,6 +67,7 @@ export type JudgeRefusalCode =
   | 'target_mismatch'
   | 'target_unexpected'
   | 'contestant_mismatch'
+  | 'request_unbound'
   | 'aborted'
   | 'family_excluded'
   | 'spec_refused'
@@ -154,9 +155,25 @@ export function ambiguousJudgeSlots(policy: ExperimentRow['policy']): string[] {
   return [...groups.values()].filter((ids) => ids.length > 1).flat();
 }
 
+/** What a candidate request must equal: derived from the stored run and its pack, see
+ *  judge-request.ts. Declared here so this file takes no new import. */
+export interface CandidateBindingPort {
+  bind(input: { experimentId: string; targetRunId: string }): Promise<
+    | {
+        ok: true;
+        binding: {
+          packAuthorFamily: JudgeEligibilityInput['packAuthorFamily'];
+          items: readonly JudgeItem[];
+        };
+      }
+    | { ok: false; code: string }
+  >;
+}
+
 export interface JudgeAdmissionDeps {
   judges: JudgeStorePort;
   runs: JudgeRunsPort;
+  bindings: CandidateBindingPort;
   /** Only `putBlob`: the request prompt and the raw reply are published as content-addressed blobs. */
   artifacts: Pick<ArtifactStore, 'putBlob'>;
   port: JudgePort;
@@ -198,6 +215,10 @@ export type JudgeObservationResult =
   | { status: 'refused'; code: JudgeRefusalCode; detail?: string; observationId?: string };
 
 const sameJson = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
+export const byCriterion = (items: readonly JudgeItem[]): JudgeItem[] =>
+  [...items].sort((a, b) =>
+    a.criterionId < b.criterionId ? -1 : a.criterionId > b.criterionId ? 1 : 0,
+  );
 const storeCode = (e: unknown): string | null => (e instanceof BenchmarkStoreError ? e.code : null);
 const refused = (
   code: JudgeRefusalCode,
@@ -286,6 +307,15 @@ export async function runJudgeObservation(
     const served = run.result?.servedModel;
     if (typeof served !== 'string' || served !== input.eligibility.contestant.servedModel)
       return refused('contestant_mismatch');
+    const bound = await deps.bindings.bind({
+      experimentId: input.experimentId,
+      targetRunId: input.targetRunId,
+    });
+    if (!bound.ok) return refused('request_unbound', { detail: bound.code });
+    if (input.eligibility.packAuthorFamily !== bound.binding.packAuthorFamily)
+      return refused('request_unbound', { detail: 'author_family' });
+    if (!sameJson(byCriterion(input.items), byCriterion(bound.binding.items)))
+      return refused('request_unbound', { detail: 'items' });
   } else if (input.targetRunId !== null) return refused('target_unexpected');
 
   if (ambiguousJudgeSlots(exp.policy).includes(slot.id)) return refused('slot_ambiguous');
