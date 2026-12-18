@@ -274,7 +274,8 @@ is staged by `git add -A`, so it counts. Staging or committing in the terminal b
 submit does not change the fingerprint. `changeFingerprint` (the stamp fingerprint) is untouched:
 it also lists the park, tmp and alias artifacts, so the re-check is a separate read.
 
-No check, committing as before: a park from before the field (no `tree`), a form-time read that
+No check, committing as before: a park from before the field (no `tree`), a task with no worktree
+(root mode: no `tree` is recorded, as `taskChangeFingerprint` reads none), a form-time read that
 failed (`fingerprint: null`), an unattended submit, an unchecked `commit`, a page flip and a pick
 of insights (the last three return before staging). Unattended means the runner filled the form
 itself and passes `autoSubmitted: true` to `apply` (task pre-answer, prior-task values, zero
