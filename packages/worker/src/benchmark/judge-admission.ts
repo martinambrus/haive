@@ -63,6 +63,7 @@ export type JudgeRefusalCode =
   | 'slot_ambiguous'
   | 'target_missing'
   | 'target_not_finalized'
+  | 'target_not_succeeded'
   | 'target_mismatch'
   | 'target_unexpected'
   | 'contestant_mismatch'
@@ -280,6 +281,7 @@ export async function runJudgeObservation(
     if (run.experimentId !== input.experimentId || run.slotId !== slot.targetSlotId)
       return refused('target_mismatch');
     if (run.outcome === null) return refused('target_not_finalized');
+    if (run.outcome !== 'succeeded') return refused('target_not_succeeded');
     // The contestant is caller intent: the run itself says which model served it.
     const served = run.result?.servedModel;
     if (typeof served !== 'string' || served !== input.eligibility.contestant.servedModel)

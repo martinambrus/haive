@@ -193,12 +193,16 @@ describe('A exact bytes, one call', () => {
     const other = w.store.addRun({ slotId: 'someone-else' });
     const foreign = w.store.addRun({ experimentId: randomUUID() });
     const running = w.store.addRun({ outcome: null });
+    const cancelled = w.store.addRun({ outcome: 'cancelled' });
+    const failed = w.store.addRun({ outcome: 'failed' });
     const table: [string, string | null, string][] = [
       ['null target', null, 'target_missing'],
       ['unknown run', randomUUID(), 'target_missing'],
       ['other slot', other.id, 'target_mismatch'],
       ['other experiment', foreign.id, 'target_mismatch'],
       ['not finalized', running.id, 'target_not_finalized'],
+      ['cancelled', cancelled.id, 'target_not_succeeded'],
+      ['failed', failed.id, 'target_not_succeeded'],
     ];
     for (const [, targetRunId, expected] of table) {
       expect(code(await run(w, { targetRunId }))).toBe(expected);
