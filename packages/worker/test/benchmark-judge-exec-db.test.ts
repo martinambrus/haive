@@ -682,6 +682,8 @@ describe.skipIf(!url)('judge executor over real SQL', () => {
       policy?: (p: ReturnType<typeof judgeExperimentPolicy>) => void;
       scenario?: Scenario;
       target?: 'finalized' | 'open';
+      /** What the finalized target run records as its served model. */
+      servedModel?: string | null;
       slots?: Parameters<typeof judgeExperimentPolicy>[0];
     }
     async function sqlWorld(o: Opts = {}) {
@@ -693,7 +695,10 @@ describe.skipIf(!url)('judge executor over real SQL', () => {
       const run = await store.reserveRun(e.id, 'contestant-1');
       if (o.target !== 'open') {
         await store.markRunDispatched(run.id);
-        await store.finalizeRun(run.id, contestantResult);
+        await store.finalizeRun(run.id, {
+          ...contestantResult,
+          servedModel: o.servedModel === undefined ? CONTESTANT : o.servedModel,
+        });
       }
       const clock = new Clock();
       const port = new FakeJudgePort(jb, { scenario: o.scenario });
@@ -802,9 +807,27 @@ describe.skipIf(!url)('judge executor over real SQL', () => {
         async (w) => {
           const other = await store.reserveRun(w.e.id, 'contestant-2');
           await store.markRunDispatched(other.id);
-          await store.finalizeRun(other.id, contestantResult);
+          await store.finalizeRun(other.id, { ...contestantResult, servedModel: CONTESTANT });
           return w.exec(SLOTS.c0, { targetRunId: other.id });
         },
+      ],
+      [
+        'contestant_mismatch',
+        'a run served by another model',
+        {},
+        (w) =>
+          w.exec(SLOTS.c0, {
+            eligibility: {
+              ...eligibility,
+              contestant: { ...eligibility.contestant, servedModel: 'someone-else' },
+            },
+          }),
+      ],
+      [
+        'contestant_mismatch',
+        'a run with no served model',
+        { servedModel: null },
+        (w) => w.exec(SLOTS.c0),
       ],
       [
         'slot_ambiguous',
@@ -815,7 +838,7 @@ describe.skipIf(!url)('judge executor over real SQL', () => {
       [
         'family_excluded',
         'the contestant family',
-        {},
+        { servedModel: 'contestant-zai' },
         (w) =>
           w.exec(SLOTS.c0, {
             eligibility: {

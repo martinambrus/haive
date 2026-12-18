@@ -177,6 +177,17 @@ describe('A exact bytes, one call', () => {
       expect(await run(w, { slotId })).toMatchObject({ status: 'refused', code: 'slot_ambiguous' });
     refusedBeforeSpend(w);
   });
+  it('A5b the target run must have been served by the contestant the caller names', async () => {
+    const w = await world();
+    const differs = w.store.addRun({ result: { servedModel: 'another-model' } as never });
+    const unserved = w.store.addRun({ result: { servedModel: null } as never });
+    const noResult = w.store.addRun({ result: null as never });
+    for (const targetRunId of [differs.id, unserved.id, noResult.id]) {
+      expect(code(await run(w, { targetRunId }))).toBe('contestant_mismatch');
+      refusedBeforeSpend(w);
+    }
+    expect(finalized(await run(w)).outcome).toBe('completed');
+  });
   it('A5 a candidate needs a finalized run of its own target; a calibration slot needs none', async () => {
     const w = await world();
     const other = w.store.addRun({ slotId: 'someone-else' });
@@ -311,7 +322,9 @@ describe('B identity, tools and isolation through the flow', () => {
   });
   it('B a contestant of the judge family is refused before any reservation', async () => {
     const w = await world();
+    const sameFamily = w.store.addRun({ result: { servedModel: 'judge-same-family' } as never });
     const res = await run(w, {
+      targetRunId: sameFamily.id,
       eligibility: {
         contestant: {
           servedModel: 'judge-same-family',
@@ -397,16 +410,31 @@ describe('C bounds', () => {
     notZero(r);
     expect(w.port.executeCalls).toBe(1);
   });
-  it('C a signal aborted before dispatch -> cancelled {0,0}, execute never called', async () => {
+  it('C a signal aborted after the reservation -> cancelled {0,0}, execute never called', async () => {
     const ac = new AbortController();
-    ac.abort();
-    const w = await world();
+    const w = await world(undefined, {
+      deps: {
+        hooks: {
+          at: (p) => {
+            if (p === 'after_reserve') ac.abort();
+          },
+        },
+      },
+    });
     const r = finalized(await run(w, { signal: ac.signal }));
     expect(r.outcome).toBe('cancelled');
     expect(r.admissionUsage).toEqual({ tokens: 0, usd: 0 });
     expect(w.port.executeCalls).toBe(0);
     expect(only(w)[0]!.dispatchedAt).toBeNull();
     expect(w.log).not.toContain('dispatch');
+  });
+  it('C a signal aborted before the call -> refused aborted, no row, no preflight, no execute', async () => {
+    const ac = new AbortController();
+    ac.abort();
+    const w = await world();
+    expect(code(await run(w, { signal: ac.signal }))).toBe('aborted');
+    refusedBeforeSpend(w);
+    expect(w.port.preflightCalls).toBe(0);
   });
 });
 
@@ -675,7 +703,12 @@ describe('E redelivery, crash and recovery', () => {
     const w = await world();
     await crash(w, 'after_reserve');
     const report = await recoverJudgeObservations(w.deps, { experimentId: w.store.experimentId });
-    expect(report).toEqual({ finalized: [], unknown: [], skipped: [only(w)[0]!.id] });
+    expect(report).toEqual({
+      finalized: [],
+      unknown: [],
+      skipped: [only(w)[0]!.id],
+      live: [],
+    });
     expect(w.log).not.toContain('dispatch');
     expect(only(w)[0]!.outcome).toBeNull();
     const racing = await world();
@@ -686,6 +719,23 @@ describe('E redelivery, crash and recovery', () => {
     });
     expect(rep.finalized).toEqual([only(racing)[0]!.id]);
     expect(rep.unknown).toEqual([]);
+  });
+  it('E recovery with a cutoff leaves a row stamped at or after it to its runner', async () => {
+    const w = await world();
+    await crash(w, 'after_dispatch');
+    const row = only(w)[0]!;
+    const report = await recoverJudgeObservations(w.deps, {
+      experimentId: w.store.experimentId,
+      stampedBefore: row.dispatchedAt!,
+    });
+    expect(report).toEqual({ finalized: [], unknown: [], skipped: [], live: [row.id] });
+    expect(only(w)[0]!.outcome).toBeNull();
+    const later = await recoverJudgeObservations(w.deps, {
+      experimentId: w.store.experimentId,
+      stampedBefore: new Date(Date.parse(row.dispatchedAt!) + 1).toISOString(),
+    });
+    expect(later).toEqual({ finalized: [], unknown: [row.id], skipped: [], live: [] });
+    expect(resultOf(w).outcome).toBe('unknown');
   });
   it('E cancel finalizes only unstamped rows as cancelled {0,0} and leaves the experiment open', async () => {
     const w = await world();

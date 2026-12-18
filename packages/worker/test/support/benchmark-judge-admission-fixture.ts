@@ -255,6 +255,7 @@ export class FakeJudgeStore implements JudgeStorePort, JudgeRunsPort {
       experimentId: this.experimentId,
       slotId: TARGET_SLOT,
       outcome: 'succeeded',
+      result: { servedModel: CONTESTANT },
       ...over,
     } as RunRow;
     this.runs.set(run.id, run);

@@ -52,6 +52,7 @@ const FORBIDDEN_IDS = new Set([
   'providers',
   'candidates',
 ]);
+const GUARDED_CALLS = new Set(['execute', 'preflight', 'markObservationDispatched']);
 const LOOPS = new Set([
   ts.SyntaxKind.ForStatement,
   ts.SyntaxKind.WhileStatement,
@@ -100,6 +101,33 @@ function scan(fileName: string, text: string): string[] {
       n.name.text === 'env'
     )
       out.push('process.env');
+    // The call count only sees `.name(`: another way to reach the same method must not pass.
+    if (
+      ts.isElementAccessExpression(n) &&
+      ts.isStringLiteralLike(n.argumentExpression) &&
+      GUARDED_CALLS.has(n.argumentExpression.text)
+    )
+      out.push(`element access ['${n.argumentExpression.text}']`);
+    if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)) {
+      const name = n.propertyName ?? n.name;
+      if (ts.isIdentifier(name) && GUARDED_CALLS.has(name.text))
+        out.push(`destructured ${name.text}`);
+    }
+    if (
+      ts.isShorthandPropertyAssignment(n) &&
+      GUARDED_CALLS.has(n.name.text) &&
+      ts.isBinaryExpression(n.parent.parent) &&
+      n.parent.parent.left === n.parent
+    )
+      out.push(`destructured ${n.name.text}`);
+    if (
+      ts.isPropertyAssignment(n) &&
+      ts.isIdentifier(n.name) &&
+      GUARDED_CALLS.has(n.name.text) &&
+      ts.isBinaryExpression(n.parent.parent) &&
+      n.parent.parent.left === n.parent
+    )
+      out.push(`destructured ${n.name.text}`);
     ts.forEachChild(n, visit);
   };
   visit(sf);
@@ -160,60 +188,166 @@ describe('controls: the scanner bites on synthetic violations', () => {
   });
 
   it.each([
-    ['forbidden import', "import { spawn as s } from 'node:child_process';\nexport const a = s;"],
+    [
+      'forbidden import',
+      "import { spawn as s } from 'node:child_process';\nexport const a = s;",
+      'forbidden import node:child_process',
+    ],
     [
       'forbidden fs import',
       "import { readFileSync } from 'node:fs';\nexport const a = readFileSync;",
+      'forbidden import node:fs',
     ],
-    ['SDK import', "import { A } from '@anthropic-ai/sdk';\nexport const a = A;"],
+    [
+      'SDK import',
+      "import { A } from '@anthropic-ai/sdk';\nexport const a = A;",
+      'forbidden import @anthropic-ai/sdk',
+    ],
     [
       'unlisted allowed-looking import',
       `import { x } from '${MB}/store-extra';\nexport const a = x;`,
+      `unlisted import ${MB}/store-extra`,
     ],
-    ['unlisted sibling', "import { x } from './judge-other.js';\nexport const a = x;"],
-    ['value import of shared', "import { logger } from '@haive/shared';\nexport const a = logger;"],
-    ['dynamic import', "export const a = import('node:net');"],
-    ['require', "export const a = require('undici');"],
-  ])('control: %s is reported (judge-manifest.ts)', (_n, src) => {
-    expect(scan('judge-manifest.ts', src)).not.toEqual([]);
+    [
+      'unlisted sibling',
+      "import { x } from './judge-other.js';\nexport const a = x;",
+      'unlisted import ./judge-other.js',
+    ],
+    [
+      'value import of shared',
+      "import { logger } from '@haive/shared';\nexport const a = logger;",
+      'unlisted import @haive/shared',
+    ],
+    ['dynamic import', "export const a = import('node:net');", 'forbidden import node:net'],
+    ['require', "export const a = require('undici');", 'forbidden import undici'],
+  ])('control: %s is reported (judge-manifest.ts)', (_n, src, violation) => {
+    expect(scan('judge-manifest.ts', src)).toContain(violation);
   });
 
   it.each([
-    ['second .execute( call', body(`${exec}\n  await deps.other.execute(2);`)],
-    ['execute in a for loop', body('  for (const i of [1]) { await deps.port.execute(i); }')],
+    [
+      'second .execute( call',
+      body(`${exec}\n  await deps.other.execute(2);`),
+      '.execute( called 2 times, want 1',
+    ],
+    [
+      'execute in a for loop',
+      body('  for (const i of [1]) { await deps.port.execute(i); }'),
+      'execute inside ForOfStatement',
+    ],
     [
       'execute in a forEach callback',
       body('  [1].forEach(async (i) => { await deps.port.execute(i); });'),
+      'execute inside a callback',
     ],
-    ['execute in a catch clause', body(`  try { x(); } catch { await deps.port.execute(1); }`)],
-    ['execute in a while loop', body('  while (true) { await deps.port.execute(1); break; }')],
-    ['no execute call', body('')],
-    ['second preflight', body(`${exec}\n  await deps.port.preflight(2);`)],
+    [
+      'execute in a catch clause',
+      body(`  try { x(); } catch { await deps.port.execute(1); }`),
+      'execute inside CatchClause',
+    ],
+    [
+      'execute in a while loop',
+      body('  while (true) { await deps.port.execute(1); break; }'),
+      'execute inside WhileStatement',
+    ],
+    ['no execute call', body(''), '.execute( called 0 times, want 1'],
+    [
+      'second preflight',
+      body(`${exec}\n  await deps.port.preflight(2);`),
+      '.preflight( called 2 times, want 1',
+    ],
     [
       'second markObservationDispatched',
       body(`${exec}\n  await deps.j.markObservationDispatched(2);`),
+      '.markObservationDispatched( called 2 times, want 1',
     ],
     [
       'execute outside runJudgeObservation',
       clean + `export async function other(deps: any) { await deps.port.execute(1); }`,
+      'execute outside runJudgeObservation',
     ],
-    ['execute in a differently named function', clean.replace('runJudgeObservation', 'other')],
-    ['process.env', body(exec, '', '  const k = process.env.X;')],
-    ['fetch( call', body(exec, '', "  await fetch('x');")],
-    ['XMLHttpRequest', body(exec, '', '  const r = new XMLHttpRequest();')],
-    ['WebSocket', body(exec, '', "  const r = new WebSocket('x');")],
-    ['console.', body(exec, '', "  console.log('x');")],
-    ['identifier fallback', body(exec, '', '  const fallback = 1;')],
-    ['identifier providers', body(exec, '', '  const providers = [];')],
-    ['identifier resolveDispatch', body(exec, '', '  resolveDispatch();')],
-    ['identifier spawn', body(exec, '', '  spawn();')],
-  ])('control: %s is reported (judge-admission.ts)', (_n, src) => {
-    expect(scan(adm, src)).not.toEqual([]);
+    [
+      'execute in a differently named function',
+      clean.replace('runJudgeObservation', 'other'),
+      'execute outside runJudgeObservation',
+    ],
+    ['process.env', body(exec, '', '  const k = process.env.X;'), 'process.env'],
+    ['fetch( call', body(exec, '', "  await fetch('x');"), 'forbidden identifier fetch'],
+    [
+      'XMLHttpRequest',
+      body(exec, '', '  const r = new XMLHttpRequest();'),
+      'forbidden identifier XMLHttpRequest',
+    ],
+    [
+      'WebSocket',
+      body(exec, '', "  const r = new WebSocket('x');"),
+      'forbidden identifier WebSocket',
+    ],
+    ['console.', body(exec, '', "  console.log('x');"), 'forbidden identifier console'],
+    [
+      'identifier fallback',
+      body(exec, '', '  const fallback = 1;'),
+      'forbidden identifier fallback',
+    ],
+    [
+      'identifier providers',
+      body(exec, '', '  const providers = [];'),
+      'forbidden identifier providers',
+    ],
+    [
+      'identifier resolveDispatch',
+      body(exec, '', '  resolveDispatch();'),
+      'forbidden identifier resolveDispatch',
+    ],
+    ['identifier spawn', body(exec, '', '  spawn();'), 'forbidden identifier spawn'],
+    [
+      'element access execute',
+      body(exec, '', "  await deps.port['execute'](2);"),
+      "element access ['execute']",
+    ],
+    [
+      'element access preflight',
+      body(exec, '', "  await deps.port['preflight'](2);"),
+      "element access ['preflight']",
+    ],
+    [
+      'element access markObservationDispatched',
+      body(exec, '', "  await deps.judges['markObservationDispatched'](2);"),
+      "element access ['markObservationDispatched']",
+    ],
+    [
+      'destructured execute',
+      body(exec, '', '  const { execute } = deps.port;'),
+      'destructured execute',
+    ],
+    [
+      'destructured preflight with a rename',
+      body(exec, '', '  const { preflight: p } = deps.port;'),
+      'destructured preflight',
+    ],
+    [
+      'destructuring assignment of markObservationDispatched',
+      body(exec, '', '  let m; ({ markObservationDispatched: m } = deps.judges);'),
+      'destructured markObservationDispatched',
+    ],
+    [
+      'shorthand destructuring assignment of execute',
+      body(exec, '', '  let execute; ({ execute } = deps.port);'),
+      'destructured execute',
+    ],
+  ])('control: %s is reported (judge-admission.ts)', (_n, src, violation) => {
+    expect(scan(adm, src)).toContain(violation);
+  });
+
+  it('control: other destructuring and element access stay clean', () => {
+    expect(
+      scan(adm, body(exec, '', "  const { other } = deps.port; await deps.port['other'](1);")),
+    ).toEqual([]);
   });
 
   it('control: execute in judge-exec.ts or judge-evidence.ts is reported', () => {
-    expect(
-      scan('judge-evidence.ts', 'export const a = (d: any) => d.port.execute(1);'),
-    ).not.toEqual([]);
+    expect(scan('judge-evidence.ts', 'export const a = (d: any) => d.port.execute(1);')).toContain(
+      '.execute( called 1 times, want 0',
+    );
   });
 });

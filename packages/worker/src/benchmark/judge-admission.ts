@@ -65,6 +65,8 @@ export type JudgeRefusalCode =
   | 'target_not_finalized'
   | 'target_mismatch'
   | 'target_unexpected'
+  | 'contestant_mismatch'
+  | 'aborted'
   | 'family_excluded'
   | 'spec_refused'
   | 'manifest_refused'
@@ -278,6 +280,10 @@ export async function runJudgeObservation(
     if (run.experimentId !== input.experimentId || run.slotId !== slot.targetSlotId)
       return refused('target_mismatch');
     if (run.outcome === null) return refused('target_not_finalized');
+    // The contestant is caller intent: the run itself says which model served it.
+    const served = run.result?.servedModel;
+    if (typeof served !== 'string' || served !== input.eligibility.contestant.servedModel)
+      return refused('contestant_mismatch');
   } else if (input.targetRunId !== null) return refused('target_unexpected');
 
   if (ambiguousJudgeSlots(exp.policy).includes(slot.id)) return refused('slot_ambiguous');
@@ -349,6 +355,7 @@ export async function runJudgeObservation(
   }
   if (reserved && !sameReservation(reserved)) return refused('conflict');
 
+  if (input.signal?.aborted) return refused('aborted');
   const pre = await deps.port.preflight({
     profile,
     repeatIndex: slot.repeatIndex,
@@ -489,18 +496,28 @@ export interface JudgeRecoveryReport {
   finalized: string[];
   unknown: string[];
   skipped: string[];
+  /** Stamped at or after `stampedBefore`: its runner may still be awaiting execute; left alone. */
+  live: string[];
 }
 
 /** Settles every stamped-but-unfinalized observation of the experiment as `unknown` with its
- *  envelope retained (never re-dispatching); an unstamped one is skipped. */
+ *  envelope retained (never re-dispatching); an unstamped one is skipped. With `stampedBefore`
+ *  (ISO) a row stamped at or after it is left alone and listed `live`, so a recovery run beside a
+ *  live runner cannot pre-empt its paid vote. Without it every stamped row is settled: only use
+ *  that form when no runner of the experiment is alive (worker boot). */
 export async function recoverJudgeObservations(
   deps: Pick<JudgeAdmissionDeps, 'judges' | 'now'>,
-  input: { experimentId: string },
+  input: { experimentId: string; stampedBefore?: string },
 ): Promise<JudgeRecoveryReport> {
-  const report: JudgeRecoveryReport = { finalized: [], unknown: [], skipped: [] };
+  const report: JudgeRecoveryReport = { finalized: [], unknown: [], skipped: [], live: [] };
+  const cutoff = input.stampedBefore === undefined ? null : Date.parse(input.stampedBefore);
   for (const row of await deps.judges.listUnfinalizedObservations(input.experimentId)) {
     if (row.dispatchedAt === null) {
       report.skipped.push(row.id);
+      continue;
+    }
+    if (cutoff !== null && Date.parse(row.dispatchedAt) >= cutoff) {
+      report.live.push(row.id);
       continue;
     }
     const ended = Math.max(deps.now().getTime(), Date.parse(row.dispatchedAt));
