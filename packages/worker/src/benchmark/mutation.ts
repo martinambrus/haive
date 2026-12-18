@@ -384,7 +384,7 @@ export function buildMutationManifest(
 }
 
 /** The tree the manifest would leave, computed without touching the disk. */
-function simulate(base: CandidateTree, manifest: MutationManifest): string {
+function simulate(base: CandidateTree, manifest: MutationManifest, limits: MutationLimits): string {
   const files = new Map(base.files.map((f) => [f.path, f]));
   const dirs = new Set(base.directories);
   const same = (a: CandidateFile, b: { mode: string; sha256: string; bytes: number }) =>
@@ -412,6 +412,11 @@ function simulate(base: CandidateTree, manifest: MutationManifest): string {
     const parent = parentOf(path);
     if (parent && !dirs.has(parent)) throw new MutationRefusal('conflict');
   }
+  // The result must fit the same budget a snapshot enforces, before anything is written.
+  let total = 0;
+  for (const f of files.values()) total += f.bytes;
+  if (files.size + dirs.size > limits.entries || total > limits.totalBytes)
+    throw new MutationRefusal('limit');
   return treeHash(
     [...files.values()].sort((a, b) => compareRel(a.path, b.path)),
     [...dirs].sort(compareRel),
@@ -453,7 +458,7 @@ export async function applyMutationManifest(
   const base = await snapshotTree(anchor, opts);
   if (base.violations.length) throw new MutationRefusal('unsafe');
   if (base.hash !== manifest.baseTreeHash) throw new MutationRefusal('base_mismatch');
-  if (simulate(base, manifest) !== manifest.resultTreeHash)
+  if (simulate(base, manifest, { ...MUTATION_LIMITS, ...opts.limits }) !== manifest.resultTreeHash)
     throw new MutationRefusal('result_mismatch');
   try {
     const added = manifest.entries.filter((e) => e.kind === 'directory' && e.op === 'add');

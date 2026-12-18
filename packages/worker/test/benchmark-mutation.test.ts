@@ -8,6 +8,7 @@ import {
   chmod,
   stat,
   readdir,
+  readFile,
   cp,
 } from 'node:fs/promises';
 import path from 'node:path';
@@ -328,6 +329,25 @@ describe('apply refusals leave the tree untouched', () => {
       () => applyMutationManifest(dir, manifest, reader(blobs)),
       'base_mismatch',
     );
+  });
+  it.each([
+    ['totalBytes', { totalBytes: 1 }],
+    ['entries', { entries: 1 }],
+  ])('a result tree over the %s limit is refused before the first write', async (_n, limits) => {
+    const dir = await scratch();
+    await put(dir, 'a', 'x');
+    const target = await scratch();
+    await put(target, 'a', 'x');
+    await put(target, 'b', 'y');
+    const base = await snapshotTree(dir);
+    const result = await snapshotTree(target);
+    const manifest = buildMutationManifest(base, result);
+    const blobs = await readTreeBlobs(target, result.files);
+    expect(
+      await codeOf(() => applyMutationManifest(dir, manifest, reader(blobs), { limits })),
+    ).toBe('limit');
+    expect((await readdir(dir)).sort()).toEqual(['a']);
+    expect(await readFile(path.join(dir, 'a'), 'utf8')).toBe('x');
   });
   it('result_mismatch before the first write when resultTreeHash is wrong', async () => {
     const { manifest, blobs } = await prepared();
