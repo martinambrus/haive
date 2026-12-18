@@ -10,6 +10,8 @@ import { describe, expect, it } from 'vitest';
 // member), exactly, so a new decrypt site lands where a reviewer sees it and the baseline cannot
 // drift stale in either direction. The primitives are the shared envelope opener, the two it is
 // built from, and node:crypto's own decipher, since any of them can open a provider secret row.
+// The two shared wrappers that open other envelopes are pinned too: neither reads
+// cli_provider_secrets, but each is one more place a worker file opens an envelope.
 
 const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'src');
 const NAMES = new Set([
@@ -18,6 +20,8 @@ const NAMES = new Set([
   'decrypt',
   'tryDecrypt',
   'createDecipheriv',
+  'decryptCliLoginCandidate',
+  'decryptConnectionTokens',
 ]);
 const SOURCE = /\.[cm]?tsx?$/;
 const TEST_FILE = /\.test\.[cm]?tsx?$/;
@@ -31,6 +35,9 @@ const PINNED: Record<string, number> = {
   // Repository credential rows: their own table and data key, never a provider secret. Two
   // imports, the data-key decrypt and the two field decrypts.
   'repo/credentials.ts': 5,
+  // The import and the login candidate's decrypt in the probe. The candidate is a transported
+  // login token, not a provider secret row, and reaches only the probe's own env.
+  'queues/cli-exec/handlers.ts': 2,
 };
 
 function countNamed(fileName: string, text: string): number {
@@ -65,6 +72,11 @@ describe('provider secret decrypt sites', () => {
     expect(count(`import { decrypt as open } from '@haive/shared';\nopen(v, k);`)).toBe(1);
     expect(count(`const open = shared['tryDecrypt'];`)).toBe(1);
     expect(count(`import { createDecipheriv } from 'node:crypto';`)).toBe(1);
+    expect(
+      count(
+        `import { decryptCliLoginCandidate, decryptConnectionTokens } from '@haive/shared';\ndecryptCliLoginCandidate(c, u, p, k);\ndecryptConnectionTokens(t, k);`,
+      ),
+    ).toBe(4);
     expect(count(`// decrypt is not called here\nconst note = 'no envelopeDecrypt';`)).toBe(0);
   });
 
