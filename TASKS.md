@@ -1427,7 +1427,7 @@ Design positions recorded by PR F for S3 capture (T836), not fixes: a candidate 
 
 ### T864 · design (owner decided) · benchmark: a candidate's own fault grades as failed, with a health canary
 
-status: open, OWNER DECIDED 2026-12-18 (Q&A ~13:50Z) · kind: design · found: T836 S3 PR F driver 2026-12-18 · priority: P2 (before real captures)
+status: open, OWNER DECIDED 2026-12-18 (Q&A ~12:30Z) · kind: design · found: T836 S3 PR F driver 2026-12-18 · priority: P2 (before real captures)
 
 Today the protected verifier (S3 PR F, `protected-verify.ts`, `verify-run.ts`, `protected-materialize.ts`) records `unavailable` for every fault, which replay stores as no score, so a candidate can escape a failing grade. Decision: overflow the candidate causes (more than 64 dynamic lint paths, more than 256 record entries, an unsafe tree or symlink, a materialize limit refusal) grades `invalid`; a crash, `exit(0)` or timeout grades failed once a health canary (the protected tests run against the reference tree first) proves the harness works. Only verifier and infrastructure faults stay `unavailable`. Needs: a fault origin on every refusal, the canary run and its evidence member, the grader mapping, docs (benchmarks.md S3 PR F section) and controls per class.
 
