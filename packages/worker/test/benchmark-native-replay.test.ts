@@ -64,25 +64,25 @@ describe('native parsers as the replay parser port', () => {
     expect(parseNativeAnswer(TRIAGE, fence(triageObj))).toEqual(triageObj);
     expect(parseNativeAnswer(PLAN, fence(planObj))).toEqual(planObj);
     expect(parseNativeAnswer(REVIEW, fence(reviewObj))).toEqual(reviewObj);
-    expect(parseNativeAnswer(IMPL, fence(implObj))).toEqual({
-      summary: 'did it',
-      filesTouched: ['src/a.ts'],
-    });
+    expect(parseNativeAnswer(IMPL, fence(implObj))).toEqual(implObj);
   });
 
   it('reads plain unfenced JSON and prose around a fence', () => {
     expect(parseNativeAnswer(TRIAGE, JSON.stringify(triageObj))).toEqual(triageObj);
     expect(parseNativeAnswer(PLAN, JSON.stringify(planObj))).toEqual(planObj);
     expect(parseNativeAnswer(REVIEW, JSON.stringify(reviewObj))).toEqual(reviewObj);
-    expect(parseNativeAnswer(IMPL, JSON.stringify(implObj))).toEqual({
-      summary: 'did it',
-      filesTouched: ['src/a.ts'],
-    });
+    expect(parseNativeAnswer(IMPL, JSON.stringify(implObj))).toEqual(implObj);
     const wrap = (o: unknown) => `Here is my answer.\n\n${fence(o)}\n\nHope that helps.`;
     expect(parseNativeAnswer(TRIAGE, wrap(triageObj))).toEqual(triageObj);
     expect(parseNativeAnswer(PLAN, wrap(planObj))).toEqual(planObj);
     expect(parseNativeAnswer(REVIEW, wrap(reviewObj))).toEqual(reviewObj);
     expect(parseNativeAnswer(IMPL, wrap(implObj))).toMatchObject({ filesTouched: ['src/a.ts'] });
+  });
+
+  it('keeps every field of an accepted implementation answer', () => {
+    const rich = { ...implObj, environmentFindings: 'env', extra: { k: 1 } };
+    expect(parseNativeAnswer(IMPL, fence(rich))).toEqual(rich);
+    expect(parseNativeAnswer(IMPL, fence({ notes: 'no summary' }))).toBeNull();
   });
 
   it('takes the LAST patch-shaped block for the plan', () => {
@@ -129,8 +129,8 @@ describe('native parsers as the replay parser port', () => {
     ];
     const digest = sha256(canonicalJson(corpus.map(([f, a]) => parseNativeAnswer(f, a))));
     // Bump this constant TOGETHER with NATIVE_PARSER_BUILD on any parse-behaviour change.
-    expect(NATIVE_PARSER_BUILD).toBe('native-parsers-v1');
-    expect(digest).toBe('789bc2c16d54f0f79d6289b8ba541790a1207817835961e468f285e70e8cc08d');
+    expect(NATIVE_PARSER_BUILD).toBe('native-parsers-v2');
+    expect(digest).toBe('4a712fce4a76483051c556ca64b6b10b95f1b7b60b704e866234d2e920742d5d');
   });
 
   it('nativeReplayDeps carries the parser, the build identity and no apply port', () => {

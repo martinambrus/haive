@@ -12,8 +12,9 @@ export const GRADE_INPUT_LIMITS = Object.freeze({
   maxRecordBytes: 512 * 1024,
 });
 export type GradeInputLimits = { [K in keyof typeof GRADE_INPUT_LIMITS]: number };
-/** `bytes: null` is a deleted or unreadable file. */
-export type ChangedFileInput = { path: string; bytes: Uint8Array | null };
+/** `bytes: null` is a deleted file; `unreadable: true` (with `bytes: null`) is a file that exists
+ * but could not be read, which counts as omitted coverage, never as a deletion. */
+export type ChangedFileInput = { path: string; bytes: Uint8Array | null; unreadable?: true };
 export type ChangedFileText = { path: string; text: string; truncated?: boolean };
 
 export class GradeInputRefusal extends Error {
@@ -76,6 +77,10 @@ function select(
   let remaining = used.maxTextBytes;
   const sorted = [...files].sort((a, b) => compareCodePoints(a.path, b.path));
   for (const f of sorted) {
+    if (f.unreadable) {
+      omitted.push(f.path);
+      continue;
+    }
     if (f.bytes === null) continue;
     if (entries.length >= used.maxFiles) {
       omitted.push(f.path);
@@ -101,7 +106,7 @@ function select(
   return { entries, omitted };
 }
 
-/** Sorted, bounded, well-formed changed-file text. Deleted files (`bytes: null`) are skipped. */
+/** Sorted, bounded, well-formed changed-file text. Deleted files (`bytes: null`) are skipped; unreadable ones are omitted. */
 export function selectChangedFiles(
   files: readonly ChangedFileInput[],
   limits?: Partial<GradeInputLimits>,
@@ -142,7 +147,9 @@ export function assembleRecordedResult(
     return { ok: false, reason: 'schema' };
   }
   const actual = new Set(base.actualFiles);
-  const foreign = files.filter((f) => f.bytes !== null && !actual.has(f.path)).map((f) => f.path);
+  const foreign = files
+    .filter((f) => (f.bytes !== null || f.unreadable) && !actual.has(f.path))
+    .map((f) => f.path);
   const eligible = files.filter((f) => actual.has(f.path));
   for (let budget = used.maxTextBytes; ; budget = Math.floor(budget / 2)) {
     const picked = select(eligible, { ...used, maxTextBytes: budget }, foreign);

@@ -1,4 +1,4 @@
-import { canonicalJson } from '@haive/module-benchmarks/pack-codec';
+import { canonicalJson, PACK_LIMITS } from '@haive/module-benchmarks/pack-codec';
 import { bounded, recordedResultSchema } from '@haive/module-benchmarks/graders';
 import type { RecordedResult } from '@haive/module-benchmarks/graders';
 import { randomBytes } from 'node:crypto';
@@ -170,6 +170,27 @@ describe('selectChangedFiles', () => {
     expect(r.omitted).toEqual([]);
   });
 
+  it('counts an unreadable file as omitted and flags the last readable entry', () => {
+    const r = selectChangedFiles([
+      file('a', 'a'),
+      { path: 'b', bytes: null, unreadable: true },
+      file('c', 'c'),
+    ]);
+    expect(r.omitted).toEqual(['b']);
+    expect(r.entries).toEqual([
+      { path: 'a', text: 'a' },
+      { path: 'c', text: 'c', truncated: true },
+    ]);
+  });
+
+  it('reports an unreadable file as omitted when no readable entry exists, a deletion not', () => {
+    const r = selectChangedFiles([
+      { path: 'gone', bytes: null },
+      { path: 'x', bytes: null, unreadable: true },
+    ]);
+    expect(r).toEqual({ entries: [], omitted: ['x'] });
+  });
+
   it('flags nothing when every entry fits and omitted is empty', () => {
     const r = selectChangedFiles([file('a', 'a')], { maxTextBytes: 1 });
     expect(r).toEqual({ entries: [{ path: 'a', text: 'a' }], omitted: [] });
@@ -249,14 +270,20 @@ describe('assembleRecordedResult', () => {
     expect(run()).toEqual(run());
   });
 
-  it('real defaults: a 64 KiB control-character file never produces an oversized record', () => {
-    const files = ['a', 'b', 'c', 'd'].map((n) => file(n, '\u0002'.repeat(60 * 1024)));
-    const r = assembleRecordedResult(base(['a', 'b', 'c', 'd']), files);
+  it('a file at its per-file cap of control characters never produces an oversized record', () => {
+    const limits = { maxFileBytes: 60, maxTextBytes: 240, maxRecordBytes: 1500 };
+    const names = ['a', 'b', 'c', 'd'];
+    const files = names.map((n) => file(n, '\u0002'.repeat(60)));
+    const r = assembleRecordedResult(base(names), files, limits);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(canonicalJson(r.result).length).toBeLessThanOrEqual(512 * 1024);
-    expect(bounded(r.result)).toBe(true);
+    expect(canonicalJson(r.result).length).toBeLessThanOrEqual(limits.maxRecordBytes);
+    expect(bounded(r.result, { jsonBytes: limits.maxRecordBytes })).toBe(true);
     expect(r.result.changedFiles!.some((e) => e.truncated === true)).toBe(true);
+  });
+
+  it('the record envelope default equals the codec default the grader enforces', () => {
+    expect(GRADE_INPUT_LIMITS.maxRecordBytes).toBe(PACK_LIMITS.jsonBytes);
   });
 
   it('returns record_too_large when even zero text cannot fit', () => {
@@ -285,6 +312,15 @@ describe('assembleRecordedResult', () => {
     const r = assembleRecordedResult(base(['a']), [file('x', 'x')]);
     expect(r).toMatchObject({ ok: true, omitted: ['x'] });
     if (r.ok) expect(r.result.changedFiles).toEqual([]);
+  });
+
+  it('an unreadable actual file is omitted and flags the last entry', () => {
+    const r = assembleRecordedResult(base(['a', 'b']), [
+      file('a', 'x'),
+      { path: 'b', bytes: null, unreadable: true },
+    ]);
+    expect(r).toMatchObject({ ok: true, omitted: ['b'] });
+    if (r.ok) expect(r.result.changedFiles).toEqual([{ path: 'a', text: 'x', truncated: true }]);
   });
 
   it('keeps a deleted path in actualFiles without a changedFiles entry', () => {
@@ -352,23 +388,25 @@ describe('assembleRecordedResult', () => {
   // End to end through gradeCandidate needs a valid GradingKey (well over 40 lines of
   // synthetic pack material), so this checks the grader's own gates directly: the same
   // recordedResultSchema and bounded() calls gradeImplementation makes on a record.
-  it('negative control: the old way (40 x 131072 code points) is invalid to bounded', () => {
-    const names = Array.from({ length: 40 }, (_, i) => `f${String(i).padStart(2, '0')}`);
+  it('negative control: text past the record envelope is invalid to bounded, the assembler fits it', () => {
+    const names = ['f0', 'f1', 'f2', 'f3'];
+    const limits = { maxFileBytes: 400, maxTextBytes: 1600, maxRecordBytes: 1000 };
     const old = {
       ...base(names),
-      changedFiles: names.map((path) => ({ path, text: 'x'.repeat(131072) })),
+      changedFiles: names.map((path) => ({ path, text: 'x'.repeat(400) })),
     };
-    expect(bounded(old)).toBe(false);
-    // the assembler, fed the same material, yields a record the grader accepts
+    expect(bounded(old, { jsonBytes: limits.maxRecordBytes })).toBe(false);
+    // the assembler, fed the same material, yields a record within the envelope
     const r = assembleRecordedResult(
       base(names),
-      names.map((n) => file(n, 'x'.repeat(131072))),
+      names.map((n) => file(n, 'x'.repeat(400))),
+      limits,
     );
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(bounded(r.result)).toBe(true);
+    expect(bounded(r.result, { jsonBytes: limits.maxRecordBytes })).toBe(true);
     expect(recordedResultSchema.safeParse(r.result).success).toBe(true);
-    expect(r.result.changedFiles!.every((e) => [...e.text].length <= 131072)).toBe(true);
-    expect(r.result.changedFiles!.length).toBeLessThanOrEqual(40);
+    expect(r.result.changedFiles!.every((e) => [...e.text].length <= 400)).toBe(true);
+    expect(r.result.changedFiles!.length).toBeLessThanOrEqual(names.length);
   });
 });

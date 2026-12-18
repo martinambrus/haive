@@ -101,6 +101,18 @@ describe('status mapping', () => {
     for (const wrapper of ['system-out', 'system-err', 'properties', 'other'])
       expect(code(nested(wrapper))).toBe('malformed');
     expect(code(doc(`<other>${suite(inner)}</other>`))).toBe('malformed');
+    for (const wrapper of ['system-out', 'properties'])
+      expect(
+        code(
+          doc(
+            suite(
+              tc('a') + `<${wrapper}><testsuites>${suite(inner)}</testsuites></${wrapper}>`,
+              ' tests="1"',
+            ),
+          ),
+        ),
+      ).toBe('malformed');
+    expect(code(doc(`<testsuites>${suite(inner)}</testsuites>`))).toBe('malformed');
     expect(parse(doc(suite(suite(inner, ' tests="1"'), ' tests="1"')))).toHaveLength(1);
     expect(parse(doc(suite(inner) + suite(inner)))).toHaveLength(2);
     expect(parse(suite(inner))).toHaveLength(1);

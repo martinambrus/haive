@@ -194,12 +194,11 @@ export function parseJunit(xml: string, opts: JunitOptions): JunitCase[] {
         if (rootSeen) fail('malformed');
         rootSeen = true;
       }
-      // A suite counts only at the root or under another suite: in output or properties it is text.
-      if (
-        name === 'testsuite' &&
-        stack.length > 0 &&
-        !SUITE_PARENTS.has(stack[stack.length - 1]!.name)
-      )
+      // A suite counts only at the root or under another suite, `testsuites` only as the root:
+      // in output or properties either is text.
+      const parent = stack[stack.length - 1]?.name;
+      if (name === 'testsuites' && stack.length > 0) fail('malformed');
+      if (name === 'testsuite' && parent !== undefined && !SUITE_PARENTS.has(parent))
         fail('malformed');
       if (stack.length + 1 > maxDepth) fail('limit');
       stack[stack.length - 1]?.children.push(name!);

@@ -14,7 +14,7 @@ import type { ReplayDeps, ReplayFixture } from './replay.js';
  * Names the native parse behaviour in the replay identity (`builds.parser`). Bump it with any
  * change to what `parseNativeAnswer` returns; the pin test fails until both move together.
  */
-export const NATIVE_PARSER_BUILD = 'native-parsers-v1';
+export const NATIVE_PARSER_BUILD = 'native-parsers-v2';
 
 /**
  * The native step parser is the acceptance test; the value handed to the strict grader is the
@@ -33,9 +33,9 @@ export function parseNativeAnswer(fixture: ReplayFixture, answer: string): unkno
     case STEP_ROLES.codeReview:
       return parseAgentJson(answer, (c) => (parsePeerReview(c) ? c : null));
     case IMPLEMENTATION_UNIT_STEP_ID: {
-      // The grader consumes the reported files with the summary that made the reply a report.
-      const parsed = parseImplementOutput(answer);
-      return parsed ? { summary: parsed.summary, filesTouched: parsed.filesTouched } : null;
+      // The step reads the first block (parseJsonLoose) and accepts it through parseImplementOutput.
+      const candidate = parseJsonLoose(answer);
+      return parseImplementOutput(candidate) ? candidate : null;
     }
     default:
       throw new ParserUnavailable();
