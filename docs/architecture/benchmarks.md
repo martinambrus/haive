@@ -1979,7 +1979,7 @@ refs to the node ids its captured prompt shows. An authored rubric names `plan.p
 that fixture's captured `readSet.plan` (`uuid_not_shown`) and the parent's must be its `targetId` (`root_not_target`). The tool rewrites `parentRef`, sets each
 rebound `existing` entry to the captured version, and rebinds the same refs (and an `expectedVersion` equal to the old version) in the unit's `ideal` and
 `hardTrapMiss` control answers and in `ideals[unitId]`, which the readiness check grades and requires equal to the ideal answer; criteria, scores, other units and
-facts are untouched. The input must be grader-ready (`pack_invalid`) and the output must stay ready with every unit ready (`controls_changed`), so the declared
+facts are untouched. A judge calibration corpus (`tests.controls.calibration`) is graded by the same grader, so the unit's calibration answers are rebound too; they must materialize on the input (`pack_invalid`) and on the output (`controls_changed`). The input must be grader-ready (`pack_invalid`) and the output must stay ready with every unit ready (`controls_changed`), so the declared
 control scores are the oracle that nothing else moved. One correction-log entry `plan refs rebound to captured node ids by <author>`; out-dir rules, publishing and
 refusal shape are key-verification's. It prints `{ result: 'written', keyHash, previousKeyHash, inputHash, units, refsRebound, versionsChanged,
 controlOpsRewritten }`.
