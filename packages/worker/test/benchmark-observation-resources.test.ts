@@ -199,7 +199,7 @@ describe('buildOwnedSandboxResources', () => {
     const secret = hex(24);
     const withSecret = `http://bench:${secret}@10.0.0.2:3128`;
     w.proven.scope.proxyEnv.HTTP_PROXY = withSecret;
-    w.proven.proof.fact.proxyEnv.HTTP_PROXY = withSecret;
+    (w.proven.proof.fact.proxyEnv as Record<string, string>).HTTP_PROXY = withSecret;
     await w.build();
     const flat = w.fake.calls.flat().join('\n');
     expect(flat).not.toContain(secret);
