@@ -13,6 +13,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dashPrefix } from '@haive/shared';
 import { BrokerRefusal } from '../src/benchmark/credential-broker.js';
+import { allowlistIdentity } from '../src/benchmark/egress-profile.js';
 import { buildEgressScope } from '../src/benchmark/egress-scope.js';
 import { observationIdentity, SCOPES_DIR } from '../src/benchmark/observation-identity.js';
 import {
@@ -131,7 +132,7 @@ describe('crash at every create point', () => {
               internal: true as const,
               hostAddress: 'inhibited' as const,
               gatewayContainerId: egress.gateway.id,
-              allowlistHash: hex(32),
+              allowlistHash: allowlistIdentity(PROFILE, GATEWAY_IMAGE).hash,
               proxyEnv: { ...proxyEnv },
             },
           },
@@ -142,6 +143,7 @@ describe('crash at every create point', () => {
           containers: scope.containers,
           proven,
           profile: PROFILE,
+          gatewayImageId: GATEWAY_IMAGE,
           image: SANDBOX_IMAGE,
           scopeDir: scope.dir,
           liveInstallId: LIVE,

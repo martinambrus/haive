@@ -29,6 +29,8 @@ import {
   type ResultFrame,
   type RunFrame,
 } from './child-protocol.js';
+import { assertEndpointAllowlisted } from './egress-endpoint.js';
+import { EgressRefusal } from './egress-refusal.js';
 import { ResourceRefusal } from './resource-guards.js';
 
 export const MAX_RECORDED = 64;
@@ -172,13 +174,31 @@ function outcomeDocument(
   return JSON.stringify(doc);
 }
 
+/** Every lease value in the two forms a document can carry it: as bytes and JSON-escaped. */
+function sealed(secrets: Readonly<Record<string, string>>, raw: Buffer, doc: string): boolean {
+  const docBytes = Buffer.from(doc, 'utf8');
+  for (const value of Object.values(secrets)) {
+    const forms = [value, JSON.stringify(value).slice(1, -1)];
+    for (const form of forms) {
+      const needle = Buffer.from(form, 'utf8');
+      if (raw.includes(needle) || docBytes.includes(needle)) return false;
+    }
+  }
+  return true;
+}
+
+class SecretInOutputError extends Error {}
+
 async function writeOutFiles(
   scopeDir: string,
   outcome: ExecutionOutcome,
   evidence: NonNullable<ExecutionOutcome['evidence']>,
+  secrets: Readonly<Record<string, string>>,
 ): Promise<{ outcome: ResultFile; raw: ResultFile }> {
   const raw = Buffer.concat(evidence.raw.frames.map((f) => f.bytes));
   const doc = outcomeDocument(outcome, evidence);
+  // Nothing is created before this: a hit leaves no file a later stage could copy out.
+  if (!sealed(secrets, raw, doc)) throw new SecretInOutputError();
   await ensureDirNoFollow(scopeDir, CHILD_OUT_DIR, { mode: 0o700 });
   const options = { mode: 'create-exclusive', fileMode: 0o600 } as const;
   await writeFileNoFollow(scopeDir, `${CHILD_OUT_DIR}/${CHILD_RAW_FILE}`, raw, options);
@@ -222,6 +242,22 @@ export async function runBenchmarkInvocation(
       : done('refused', 'resources_invalid');
   }
 
+  if (frame.repo && frame.repo.target !== SANDBOX_WORKDIR) {
+    return done('refused', 'mount_bind_arbitrary');
+  }
+  if (frame.resources.egress) {
+    try {
+      // The final environment: a lease variable overrides the spec's, so it is checked as well.
+      assertEndpointAllowlisted(
+        { ...(frame.spec.env as Record<string, string>), ...frame.leaseEnv },
+        frame.resources.egress.domains,
+      );
+    } catch (error) {
+      if (error instanceof EgressRefusal) return done('refused', error.code);
+      throw error;
+    }
+  }
+
   const now = ctx.now ?? (() => performance.now());
   const { timeoutMs, maxRawBytes } = frame.limits;
   const deadline = { atMs: now() + timeoutMs, now };
@@ -241,15 +277,24 @@ export async function runBenchmarkInvocation(
     captured ??= { error };
     throw error;
   };
+  const repoMount = frame.repo
+    ? { source: frame.repo.source, target: frame.repo.target, readOnly: false }
+    : null;
+  const authMounts = (frame.authMounts ?? []).map((m) => ({
+    source: m.source,
+    target: m.target,
+    readOnly: false,
+    kind: 'auth' as const,
+  }));
   const inner = createSandboxSpawner(
     null,
     frame.image,
-    null,
+    repoMount,
     SANDBOX_WORKDIR,
     { mode: 'none', domains: [], ips: [] },
     [...(resources.egress?.domains ?? [])],
     [],
-    [],
+    authMounts,
     null,
     null,
     [],
@@ -328,9 +373,11 @@ export async function runBenchmarkInvocation(
   if (evidence === undefined) return done('failed', 'no_evidence', pool);
   let files: { outcome: ResultFile; raw: ResultFile };
   try {
-    files = await writeOutFiles(ctx.scopeDir, outcome, evidence);
-  } catch {
-    return done('failed', 'out_write_failed', pool);
+    files = await writeOutFiles(ctx.scopeDir, outcome, evidence, frame.leaseEnv);
+  } catch (error) {
+    return error instanceof SecretInOutputError
+      ? done('failed', 'secret_in_output', pool)
+      : done('failed', 'out_write_failed', pool);
   }
   return {
     kind: CHILD_RESULT_KIND,
