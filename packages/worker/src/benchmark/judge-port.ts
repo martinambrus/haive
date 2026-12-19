@@ -411,6 +411,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         const network = resources.networks.sandbox;
         const frame: RunFrame = {
           kind: CHILD_RUN_KIND,
+          projectSettingsPolicy: 'benchmark-managed',
           spec: req.spec as unknown as Record<string, unknown>,
           image: profile.imageIdentity,
           names: { cli: cliName, helpers: [] },

@@ -1,3 +1,4 @@
+import type { ProjectSettingsPolicy } from './project-settings.js';
 import type { PreparedInvocation, PreparedInvocationSpawner } from './invocation-contracts.js';
 import { executePreparedInvocation } from './invocation-kernel.js';
 export {
@@ -874,6 +875,7 @@ export function createSandboxSpawner(
   publishOutput = true,
   /** Opt-in owned sandbox resources (benchmark observations); absent, nothing changes. */
   resources?: OwnedSandboxResources,
+  projectSettingsPolicy?: ProjectSettingsPolicy,
 ): CliSpawner & PreparedInvocationSpawner & { readonly publishesRawOutput: boolean } {
   const spawnBounded = async (
     spec: CliCommandSpec,
@@ -978,6 +980,7 @@ export function createSandboxSpawner(
           }),
           invocationId,
           snapshot: Boolean(spec.planSnapshot),
+          projectSettingsPolicy,
         },
         ...(helper ? [helper] : []),
       ),
@@ -999,6 +1002,7 @@ export function createSandboxSpawner(
             ...spec.env,
           }),
           snapshot: Boolean(spec.planSnapshot),
+          projectSettingsPolicy,
         },
         ...(helper ? [helper] : []),
       ),

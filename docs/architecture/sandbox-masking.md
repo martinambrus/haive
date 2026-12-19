@@ -86,7 +86,12 @@ on a read-only mount. The lookup and bind are not atomic; closing this window is
 one global kill switch; admin GET/PUT `/admin/config/claude-project-settings-protection`
 and the Execution tab's **Claude project settings protection** card control it. Off preserves
 the previous argv and mounts exactly; it restores repository RTK settings too. Changes reach
-new processes through the existing ~30-second config cache; a running process is unchanged.
+new processes through the existing ~30-second config cache; a running process is unchanged. It covers task runs
+only: a Claude-family benchmark spawn with a repository mount, from a frame carrying
+`projectSettingsPolicy: 'benchmark-managed'`, is always protected with the managed settings alone (no
+task, no consent replay, no RTK), whatever the switch says, so an operator cannot turn the protection
+off for a benchmark run ([Benchmarks](benchmarks.md)). The judge frame carries the policy too, but a
+judge has no repository mount today, so nothing is probed for it.
 
 ### File-writing seats without Bash
 
@@ -128,7 +133,9 @@ calls for marker checks. No dev-stack or live-provider check was performed for t
 its toggle shares the Execution tab's CLI project settings protection card with Claude's.
 Off contributes no arguments, environment changes, preparation or mounts: new dispatches use
 previous argv/env/mounts byte for byte, including the previous project RTK hook loading.
-The existing config cache means a change takes roughly 30 seconds to reach new processes.
+Task runs only: a Gemini-family benchmark spawn with a repository mount, from a frame carrying
+`projectSettingsPolicy: 'benchmark-managed'`, is protected whatever the switch says, with no task
+lookup, consent replay or RTK hook (see the Claude switch above). The existing config cache means a change takes roughly 30 seconds to reach new processes.
 
 The Gemini adapter declares its executable family, including a custom executable. The last
 `createSandboxSpawner` seam also recognizes old queued Gemini output specs and `gemini` commands.

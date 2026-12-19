@@ -11,6 +11,7 @@ import { OpenRouterAdapter } from '../../cli-adapters/openrouter.js';
 import type { CliProviderRecord } from '../../cli-adapters/types.js';
 import {
   protectClaudeProjectSettings,
+  ClaudeProjectSettingsError,
   CLAUDE_OWNED_SETTINGS_PATH,
   isClaudeFamilySpec,
 } from './claude-project-settings.js';
@@ -414,4 +415,135 @@ it('replays a matching frozen grant, re-captures every child and keeps changes p
   expect(JSON.parse(snapshot.files[0]!.content).hooks).toBeUndefined();
   vi.mocked(configService.getEncryptionKey).mockResolvedValue(randomBytes(32).toString('hex'));
   expect(JSON.parse((await run()).files[0]!.content).hooks).toBeUndefined();
+});
+
+it('keeps the live refusal message byte-identical', () => {
+  expect(new ClaudeProjectSettingsError('link').message).toBe(
+    'Claude project settings protection refused dispatch: link. Repair the workspace and Retry, ' +
+      'or ask an administrator to disable "Claude project settings protection" ' +
+      '(CLAUDE_PROJECT_SETTINGS_PROTECTION) to run without this protection.',
+  );
+});
+
+describe('task-less benchmark policy', () => {
+  const database = vi.fn(() => {
+    throw new Error('benchmark must not query task or repository policy');
+  });
+  const benchmark = (cwd = '/haive/workdir', taskId: string | null = null, repoMount = mount()) =>
+    protectClaudeProjectSettings(database, taskId, repoMount, cwd, true, ['-p', 'hello'], null, {
+      projectSettingsPolicy: 'benchmark-managed',
+    });
+
+  beforeEach(() => {
+    database.mockClear();
+  });
+
+  it.each([true, false])(
+    'keeps only managed denies and masks, live switch=%s',
+    async (liveSwitch) => {
+      enabled = liveSwitch;
+      await mkdir(join(root, '.claude'));
+      const source = '{"hooks":{"SessionStart":[]},"env":{"EXAMPLE":"inactive"}}';
+      await writeFile(join(root, '.claude/settings.json'), source);
+      const result = await benchmark();
+      expect(result.args).toEqual([
+        '-p',
+        'hello',
+        '--setting-sources',
+        'user,project',
+        '--settings',
+        CLAUDE_OWNED_SETTINGS_PATH,
+      ]);
+      const settings = JSON.parse(result.files[0]!.content);
+      expect(Object.keys(settings)).toEqual(['permissions']);
+      for (const tool of ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']) {
+        expect(settings.permissions.deny).toContain(`${tool}(**/.claude/settings.json)`);
+        expect(settings.permissions.deny).toContain(`${tool}(**/.claude/settings.local.json)`);
+      }
+      expect(result.files).toContainEqual({
+        containerPath: '/haive/workdir/.claude/settings.json',
+        content: '',
+      });
+      expect(result.files[0]).not.toHaveProperty('private');
+      expect(result).not.toHaveProperty('image');
+      expect(database).not.toHaveBeenCalled();
+      expect(imageRunsRtkHook).not.toHaveBeenCalled();
+      expect(configService.getBoolean).not.toHaveBeenCalled();
+      expect(await readFile(join(root, '.claude/settings.json'), 'utf8')).toBe(source);
+    },
+  );
+
+  it.each([
+    'file-link',
+    'directory-link',
+    'directory',
+    'cwd-link',
+    'root-link',
+    'missing-root',
+    'outside',
+  ])('keeps the %s refusal without a task lookup', async (shape) => {
+    if (shape === 'missing-root' || shape === 'root-link') {
+      await rm(root, { recursive: true });
+      if (shape === 'root-link') await symlink('/missing', root);
+    } else if (shape === 'directory-link') await symlink('/missing', join(root, '.claude'));
+    else if (shape === 'cwd-link') await symlink('/missing', join(root, 'nested'));
+    else if (shape !== 'outside') {
+      await mkdir(join(root, '.claude'));
+      if (shape === 'file-link') await symlink('/missing', join(root, '.claude/settings.json'));
+      else await mkdir(join(root, '.claude/settings.json'));
+    }
+    await expect(
+      benchmark(
+        shape === 'outside'
+          ? '/outside'
+          : shape === 'cwd-link'
+            ? '/haive/workdir/nested'
+            : undefined,
+      ),
+    ).rejects.toMatchObject({
+      name: 'ClaudeProjectSettingsError',
+      code: 'CLAUDE_PROJECT_SETTINGS_FAILED',
+      message: expect.stringMatching(
+        /^Claude benchmark project settings protection refused dispatch: (link|outside mount|lookup failure|non-regular settings entry)\. The benchmark repository must be repaired before retrying\.$/,
+      ),
+      kind:
+        shape === 'outside'
+          ? 'outside mount'
+          : shape === 'missing-root' || shape === 'root-link'
+            ? 'lookup failure'
+            : shape === 'directory'
+              ? 'non-regular settings entry'
+              : 'link',
+    });
+    expect(database).not.toHaveBeenCalled();
+  });
+
+  it('refuses null task without an explicit policy before looking up a task', async () => {
+    await expect(
+      protectClaudeProjectSettings(database, null, mount(), '/haive/workdir', true, [
+        '-p',
+        'hello',
+      ]),
+    ).rejects.toMatchObject({ name: 'ClaudeProjectSettingsError', kind: 'lookup failure' });
+    expect(database).not.toHaveBeenCalled();
+  });
+
+  it('refuses a benchmark policy attached to a live task', async () => {
+    await expect(benchmark(undefined, 'task')).rejects.toMatchObject({
+      name: 'ClaudeProjectSettingsError',
+      kind: 'lookup failure',
+    });
+    expect(database).not.toHaveBeenCalled();
+  });
+
+  it('probes nested cwd settings relative to the restored mount', async () => {
+    await mkdir(join(root, 'nested/.claude'), { recursive: true });
+    await writeFile(join(root, 'nested/.claude/settings.json'), '{}');
+    const result = await benchmark('/haive/workdir/nested');
+    expect(result.files).toContainEqual({
+      containerPath: '/haive/workdir/nested/.claude/settings.json',
+      content: '',
+    });
+    expect(database).not.toHaveBeenCalled();
+  });
 });

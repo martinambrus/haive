@@ -12,7 +12,7 @@ import { isPathContainmentError } from '@haive/shared/fs-safe';
 import { defaultDockerRunner } from '../../sandbox/docker-runner.js';
 import type { DockerRunner, DockerVolumeMount } from '../../sandbox/docker-runner.js';
 import type { SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
-import { probeProjectSettings } from './project-settings.js';
+import { probeProjectSettings, type ProjectSettingsPolicy } from './project-settings.js';
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { log } from './_shared.js';
@@ -33,11 +33,15 @@ export class ClaudeProjectSettingsError extends Error {
     readonly kind:
       'link' | 'outside mount' | 'lookup failure' | 'non-regular settings entry' = 'lookup failure',
     cause?: unknown,
+    policy?: ProjectSettingsPolicy,
   ) {
     super(
-      `Claude project settings protection refused dispatch: ${kind}. Repair the workspace and Retry, ` +
-        'or ask an administrator to disable "Claude project settings protection" ' +
-        '(CLAUDE_PROJECT_SETTINGS_PROTECTION) to run without this protection.',
+      policy === 'benchmark-managed'
+        ? `Claude benchmark project settings protection refused dispatch: ${kind}. ` +
+            'The benchmark repository must be repaired before retrying.'
+        : `Claude project settings protection refused dispatch: ${kind}. Repair the workspace and Retry, ` +
+            'or ask an administrator to disable "Claude project settings protection" ' +
+            '(CLAUDE_PROJECT_SETTINGS_PROTECTION) to run without this protection.',
       // Preserve class/code, never a path, query parameter or credential from the cause's text.
       cause === undefined ? undefined : { cause: safeErrorDetails(cause) },
     );
@@ -72,13 +76,18 @@ export async function protectClaudeProjectSettings(
     finalEnv?: Record<string, string>;
     invocationId?: string | null;
     snapshot?: boolean;
+    projectSettingsPolicy?: ProjectSettingsPolicy;
   } = {},
   runner?: DockerRunner,
 ): Promise<{ args: string[]; files: SandboxExtraFile[]; image?: string }> {
   const unchanged = { args, files: [] };
   if (!claudeFamily || !repoMount) return unchanged;
   try {
-    if (!(await configService.getBoolean(CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION, true)))
+    const benchmark = consent.projectSettingsPolicy === 'benchmark-managed';
+    if (
+      !benchmark &&
+      !(await configService.getBoolean(CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION, true))
+    )
       return unchanged;
     const probe = await probeProjectSettings(
       database,
@@ -86,7 +95,8 @@ export async function protectClaudeProjectSettings(
       repoMount,
       cwd,
       [PROJECT_SETTINGS_REL],
-      (kind, cause) => new ClaudeProjectSettingsError(kind, cause),
+      (kind, cause) => new ClaudeProjectSettingsError(kind, cause, consent.projectSettingsPolicy),
+      consent.projectSettingsPolicy,
     );
     const { rtkEnabled, files } = probe;
     // These are the file-writing native tools listed by 2.1.332, plus legacy MultiEdit.
@@ -109,23 +119,25 @@ export async function protectClaudeProjectSettings(
       permissions: { deny },
     };
     let pinnedImage: string | undefined;
-    const settings = await replayProjectTooling(database, taskId, probe, 'claude', managed, {
-      ...consent,
-      imageEnv: async () => {
-        const inspected = await (runner ?? defaultDockerRunner).inspect(
-          sandboxImage ?? process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
-        );
-        if (
-          !inspected.exists ||
-          !inspected.imageId ||
-          !/^sha256:[a-f0-9]{64}$/.test(inspected.imageId) ||
-          !inspected.environmentNames
-        )
-          throw new Error('Image environment unavailable');
-        pinnedImage = inspected.imageId;
-        return Object.fromEntries(inspected.environmentNames.map((n) => [n, '']));
-      },
-    });
+    const settings = benchmark
+      ? managed
+      : await replayProjectTooling(database, taskId, probe, 'claude', managed, {
+          ...consent,
+          imageEnv: async () => {
+            const inspected = await (runner ?? defaultDockerRunner).inspect(
+              sandboxImage ?? process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
+            );
+            if (
+              !inspected.exists ||
+              !inspected.imageId ||
+              !/^sha256:[a-f0-9]{64}$/.test(inspected.imageId) ||
+              !inspected.environmentNames
+            )
+              throw new Error('Image environment unavailable');
+            pinnedImage = inspected.imageId;
+            return Object.fromEntries(inspected.environmentNames.map((n) => [n, '']));
+          },
+        });
     return {
       ...(settings !== managed && pinnedImage ? { image: pinnedImage } : {}),
       args: [
@@ -151,6 +163,7 @@ export async function protectClaudeProjectSettings(
         : new ClaudeProjectSettingsError(
             isPathContainmentError(cause, 'link') ? 'link' : 'lookup failure',
             cause,
+            consent.projectSettingsPolicy,
           );
     log.warn(
       { taskId, kind: error.kind, cause: error.cause },

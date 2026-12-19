@@ -75,6 +75,17 @@ const rcode = (f: unknown, max?: number): string | undefined => {
 };
 
 describe('run frame codec', () => {
+  it('round trips the explicit benchmark settings policy', () => {
+    const frame = { ...runFrame(), projectSettingsPolicy: 'benchmark-managed' };
+    const parsed = parseRunFrameLine(encodeRunFrame(frame as never));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(parsed.frame.projectSettingsPolicy).toBe('benchmark-managed');
+  });
+
+  it.each([null, false, {}, 'task', ''])('refuses an invalid settings policy %j', (policy) => {
+    expect(code({ ...runFrame(), projectSettingsPolicy: policy })).toBe('frame_invalid');
+  });
+
   it('round trips with a null-prototype leaseEnv', () => {
     const f = runFrame();
     const text = encodeRunFrame(f as never);

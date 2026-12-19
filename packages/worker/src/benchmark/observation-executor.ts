@@ -302,6 +302,7 @@ export async function runBenchmarkInvocation(
     undefined,
     false,
     resources,
+    frame.projectSettingsPolicy,
   );
   const spawner: PreparedInvocationRuntime['spawner'] = Object.assign(
     (...args: Parameters<typeof inner>) => inner(...args).catch(capture),

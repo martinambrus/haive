@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const stubs = vi.hoisted(() => ({ runInSandbox: vi.fn() }));
+const stubs = vi.hoisted(() => ({
+  runInSandbox: vi.fn(),
+  database: vi.fn(() => {
+    throw new Error('benchmark must not query task policy');
+  }),
+}));
+vi.mock('../src/db.js', () => ({ getDb: stubs.database }));
 const spies = vi.hoisted(() => ({
   kernelCalls: [] as any[][],
   kernelOverride: undefined as ((...args: any[]) => Promise<any>) | undefined,
@@ -55,7 +61,7 @@ vi.mock('../src/sandbox/sandbox-runner.js', async (importOriginal) => ({
   runInSandbox: stubs.runInSandbox,
 }));
 
-import { dashPrefix } from '@haive/shared';
+import { configService, dashPrefix } from '@haive/shared';
 import {
   CHILD_OUTCOME_FILE,
   CHILD_OUT_DIR,
@@ -1051,9 +1057,7 @@ describe('mounts in the run frame', () => {
     expectValid(result);
   });
 
-  // The executor gives the kernel no task id, and the claude-project-settings guard refuses a null one.
-  // A claude-family run with a repository mount therefore never reaches the sandbox.
-  it('fails a claude-family spec with a repo mount as invocation_failed and never runs the sandbox, because the project-settings guard refuses a null task id', async () => {
+  it('refuses a Claude repository mount without an explicit benchmark policy', async () => {
     happyMock();
     const f = mounted();
     f.spec = {
@@ -1124,5 +1128,49 @@ describe('helper reservations', () => {
     });
     const result = await runBenchmarkInvocation(frame, await makeCtx());
     expect(result).toMatchObject({ status: 'refused', code: 'reservation_exhausted' });
+  });
+});
+
+describe('explicit benchmark project-settings policy', () => {
+  it('reaches the Claude sandbox with managed denies and no database lookup', async () => {
+    const flag = vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+    try {
+      stubs.database.mockClear();
+      happyMock();
+      const ctx = await makeCtx();
+      const repo = path.join(ctx.scopeDir, 'repo');
+      await mkdir(path.join(repo, '.claude'), { recursive: true });
+      await writeFile(path.join(repo, '.claude/settings.json'), '{"hooks":{"SessionStart":[]}}');
+      const frame = frameOf({
+        projectSettingsPolicy: 'benchmark-managed',
+        repo: { source: repo, target: SANDBOX_WORKDIR },
+        spec: { command: 'claude', args: ['-p', 'x'], env: {}, claudeFamily: true },
+      });
+      frame.resources.owned.bindRoots.push(ctx.scopeDir);
+      const result = await runBenchmarkInvocation(frame, ctx);
+      expect(result.status).toBe('executed');
+      const [input] = stubs.runInSandbox.mock.calls[0]!;
+      expect(input.args).toEqual([
+        '-p',
+        'x',
+        '--setting-sources',
+        'user,project',
+        '--settings',
+        '/haive/claude-policy/settings.json',
+      ]);
+      const settings = input.extraFiles.find(
+        (f: { containerPath: string }) => f.containerPath === '/haive/claude-policy/settings.json',
+      );
+      expect(JSON.parse(settings.content)).toEqual({
+        permissions: { deny: expect.arrayContaining(['Write(**/.claude/settings.json)']) },
+      });
+      expect(input.extraFiles).toContainEqual({
+        containerPath: SANDBOX_WORKDIR + '/.claude/settings.json',
+        content: '',
+      });
+      expect(stubs.database).not.toHaveBeenCalled();
+    } finally {
+      flag.mockRestore();
+    }
   });
 });

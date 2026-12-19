@@ -365,6 +365,7 @@ describe('C2 the frame and the fake docker contract', () => {
     const { w } = await happy();
     expect(w.child.calls).toHaveLength(1);
     const { frame } = w.child.calls[0]!;
+    expect(frame.projectSettingsPolicy).toBe('benchmark-managed');
     expect(frame.repo).toBeUndefined();
     expect(frame.names.helpers).toEqual([]);
     const network = frame.resources.networks.sandbox;
