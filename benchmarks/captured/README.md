@@ -34,6 +34,12 @@ change is made by re-running the tools and committing their output, and a key ch
    and the untouched base fails at least one expected test. One Claude judge reviewed the plan and the reference
    (verdict codes only); its J1 finding (incomplete reference documentation) was fixed by the author, rechecked
    and passed.
+4. Both packs: `bench key-plan-refs --author mechanical-root-binding` rebound the `plan-expand-c` rubric's root ref
+   from the authored placeholder to the node id the captured prompt shows (one correction-log entry; new `keyHash`,
+   same `inputHash`), so a plan citing the shown id instead of `self` grades like one citing `self`. The map is
+   forced: the root is the unit's only plan ref and the tool requires it to equal the captured target id, so no
+   author chooses anything (owner decision 2026-12-19). Grader readiness, the gemini-v1 verification plan and
+   `bench capture --check` are unchanged.
 
 ## Checking them
 
