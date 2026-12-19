@@ -20,6 +20,7 @@ import { drizzle } from 'drizzle-orm/pg-proxy';
 import { schema, type Database } from '@haive/database';
 import { logger } from '@haive/shared';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import type { ObjectRef } from '@haive/module-benchmarks/contracts';
 import {
   capturePreparedDispatch as captureV2,
   createCapturedPack,
@@ -55,7 +56,7 @@ import {
   LEGACY_RECAPTURE_DIAGNOSTIC,
   WORKSPACE_SENTINEL,
 } from '../src/benchmark/preparation-payload.js';
-import { DEFAULT_RAG_SEARCH_CONFIG } from '@haive/shared/rag';
+import { emptySnapshot, lexicalIndex, putCorpus } from './support/benchmark-corpus-objects.js';
 import { baselineSingleton, baselineMining } from './support/dispatch-baseline.js';
 
 async function baselineAugmentation(source: string, mining: boolean, terseness: string) {
@@ -202,36 +203,16 @@ const environment = {
 
 function corpusObjects(snapshot: TreeSnapshot = tree) {
   const objects = new Map<string, Buffer>();
-  const corpus = putObject(objects, {
-    version: 1,
-    recipe: {
-      version: 's4b-lexical-v1',
-      collectorSourceHash: sha256('collector'),
-      chunkerSourceHash: sha256('chunker'),
-      textConfig: 'haive_english_verbatim_v1',
-      postgresMajor: 18,
-    },
-    settings: { ...DEFAULT_RAG_SEARCH_CONFIG, lexicalOnly: true },
-    snapshots: {
-      unit: {
-        role: 'initial',
-        commit: 'a'.repeat(40),
-        gitTree: 'b'.repeat(40),
-        sourceTreeHash: snapshot.hash,
-        files: [],
-        chunks: [],
-      },
-    },
-  });
-  return { objects, corpus };
+  return { objects, ...putCorpus(objects, emptySnapshot(snapshot.hash)) };
 }
 // All inherited S2 controls deliberately replay the strict legacy format. New v2 controls below
 // exercise first capture and exact baseline adaptation without guessed prompt scaffolding.
 async function capturePreparedDispatch(
   args: Omit<
     Parameters<typeof captureV2>[0],
-    'baselineDispatch' | 'hostPathBindings' | 'deliveryHash'
-  >,
+    'baselineDispatch' | 'hostPathBindings' | 'deliveryHash' | 'retrievalSnapshot'
+  > &
+    Partial<Pick<Parameters<typeof captureV2>[0], 'retrievalSnapshot'>>,
   context: Parameters<typeof captureV2>[1],
 ) {
   const ctx = { ...prepareCtx(), ...context };
@@ -241,6 +222,7 @@ async function capturePreparedDispatch(
       baselineDispatch: dispatchProfile(ctx),
       hostPathBindings: [],
       deliveryHash: sha256('legacy-only test'),
+      retrievalSnapshot: args.retrievalSnapshot ?? corpusObjects().snapshot,
     },
     ctx,
   );
@@ -510,6 +492,7 @@ async function example(
       sourceHashes,
       treeBefore: tree,
       environment,
+      retrievalSnapshot: corpusObjects().snapshot,
     },
   };
 }
@@ -702,7 +685,8 @@ describe('benchmark frozen reads', () => {
       };
       const sources = await inspectSources(anchor, ['worker.ts']);
       const snapshot = await inspectTree(anchor);
-      const objects = corpusObjects(snapshot).objects;
+      const corpus = corpusObjects(snapshot);
+      const objects = corpus.objects;
       const key = putObject(objects, { answer: gradingOnly });
       const context = {
         ...prepareCtx(),
@@ -710,7 +694,8 @@ describe('benchmark frozen reads', () => {
         frozenObjects: objects,
       };
       const captureArgs = { ...args, sourceHashes: sources, treeBefore: snapshot };
-      captureArgs.readSet.retrieval.corpus = corpusObjects(snapshot).corpus;
+      captureArgs.readSet.retrieval.corpus = corpus.corpus;
+      captureArgs.retrievalSnapshot = corpus.snapshot;
       const ref = await capturePreparedDispatch(captureArgs, context);
       const observed = vi.fn();
       const result = await prepareBenchmarkUnit(ref, { ...context, captureSink: observed });
@@ -878,6 +863,7 @@ describe('benchmark frozen reads', () => {
         ...args,
         sourceHashes: await inspectSources(anchor, ['worker.ts']),
         treeBefore: capturedTree,
+        retrievalSnapshot: corpus.snapshot,
       },
       context,
     );
@@ -926,6 +912,7 @@ describe('benchmark frozen reads', () => {
         ...args,
         sourceHashes: await inspectSources(anchor, ['worker.ts']),
         treeBefore: capturedTree,
+        retrievalSnapshot: corpus.snapshot,
       },
       context,
     );
@@ -1047,7 +1034,7 @@ describe('benchmark frozen reads', () => {
   it('requires and captures the referenced corpus without copying grading objects', async () => {
     const { args } = await example();
     const gradingCanary = randomUUID();
-    const { objects: inputs, corpus } = corpusObjects();
+    const { objects: inputs, corpus, snapshot } = corpusObjects();
     const grading = putObject(inputs, { hiddenAnswer: gradingCanary });
     args.readSet.retrieval.corpus = corpus;
     await expect(
@@ -1055,6 +1042,8 @@ describe('benchmark frozen reads', () => {
     ).rejects.toThrow('Missing/corrupt');
     const ref = await capturePreparedDispatch(args, { ...prepareCtx(), frozenObjects: inputs });
     expect(ref.objects.has(corpus.sha256)).toBe(true);
+    expect(ref.fixture.retrievalSnapshot).toEqual(snapshot);
+    expect(ref.objects.has(snapshot.sha256)).toBe(true);
     expect(ref.objects.has(grading.sha256)).toBe(false);
     expect([...ref.objects.values()].every((value) => !value.includes(gradingCanary))).toBe(true);
     await expect(prepareBenchmarkUnit(ref, prepareCtx())).resolves.toMatchObject({
@@ -1081,6 +1070,7 @@ describe('S4b first capture and strict v2 replay', () => {
           agentId: args.agentId,
           seat: args.seat,
         },
+        retrievalSnapshot: args.retrievalSnapshot,
       },
       prepareCtx(),
     );
@@ -1106,6 +1096,7 @@ describe('S4b first capture and strict v2 replay', () => {
         sourceHashes,
         treeBefore: tree,
         environment,
+        retrievalSnapshot: args.retrievalSnapshot,
         identity: {
           unitId: args.unitId,
           stepId,
@@ -1221,6 +1212,7 @@ describe('S4b first capture and strict v2 replay', () => {
           sourceHashes,
           treeBefore: tree,
           environment,
+          retrievalSnapshot: args.retrievalSnapshot,
         },
         context,
       );
@@ -1416,6 +1408,7 @@ describe('S4b typed workspace binding', () => {
       treeBefore: tree,
       environment,
       hostPathBindings: ['/detect/worktreePath'],
+      retrievalSnapshot: args.retrievalSnapshot,
       identity: {
         unitId: args.unitId,
         stepId: args.stepId,
@@ -1464,5 +1457,134 @@ describe('S4b typed workspace binding', () => {
     await bound('/proc/self/fd/14');
     expect(seen.at(-1)).toBe('/proc/self/fd/14');
     expect(seen).not.toContain(WORKSPACE_SENTINEL);
+  });
+});
+
+describe('retrieval snapshot refusals at every entry point (control K3)', () => {
+  type Refs = { corpus: ObjectRef; snapshot: ObjectRef | undefined };
+  const absent = { sha256: sha256('absent snapshot'), bytes: 15 };
+  const cases: [string, (objects: Map<string, Buffer>, base: Refs) => Refs, string][] = [
+    [
+      'a missing ref',
+      (_o, base) => ({ ...base, snapshot: undefined }),
+      'Missing corpus snapshot ref',
+    ],
+    [
+      'a ref to an absent object',
+      (_o, base) => ({ ...base, snapshot: absent }),
+      'Missing/corrupt corpus snapshot object',
+    ],
+    [
+      'an object of the wrong shape',
+      (o, base) => ({ ...base, snapshot: putObject(o, { not: 'a snapshot' }) }),
+      'ZodError',
+    ],
+    [
+      'a snapshot of another tree',
+      (o, base) => ({ ...base, snapshot: putObject(o, emptySnapshot(sha256('another tree'))) }),
+      'Mixed/missing corpus snapshot or source',
+    ],
+    [
+      'a v1 index',
+      (o, base) => ({
+        ...base,
+        corpus: putObject(o, {
+          ...lexicalIndex(),
+          version: 1,
+          snapshots: { unit: emptySnapshot(tree.hash) },
+        }),
+      }),
+      'ZodError',
+    ],
+  ];
+  const identityOf = (args: {
+    unitId: string;
+    stepId: string;
+    shape: 'llm' | 'mining';
+    agentId: string | null;
+    seat: string | null;
+  }) => ({
+    unitId: args.unitId,
+    stepId: args.stepId,
+    shape: args.shape,
+    agentId: args.agentId,
+    seat: args.seat,
+  });
+  const entries: Record<
+    string,
+    (mutate: (objects: Map<string, Buffer>, base: Refs) => Refs) => Promise<unknown>
+  > = {
+    capturePreparedDispatch: async (mutate) => {
+      const { args } = await example();
+      const { objects, corpus, snapshot } = corpusObjects();
+      const refs = mutate(objects, { corpus, snapshot });
+      args.readSet.retrieval.corpus = refs.corpus;
+      const ctx = { ...prepareCtx(), frozenObjects: objects };
+      return captureV2(
+        {
+          ...args,
+          retrievalSnapshot: refs.snapshot as never,
+          baselineDispatch: dispatchProfile(ctx),
+          hostPathBindings: [],
+          deliveryHash: sha256('delivery'),
+        },
+        ctx,
+      );
+    },
+    captureBenchmarkUnit: async (mutate) => {
+      const { args } = await example();
+      const { objects, corpus, snapshot } = corpusObjects();
+      const refs = mutate(objects, { corpus, snapshot });
+      args.readSet.retrieval.corpus = refs.corpus;
+      return captureBenchmarkUnit(
+        {
+          packId: args.packId,
+          provenance: args.provenance,
+          identity: identityOf(args),
+          readSet: args.readSet,
+          sourceHashes,
+          treeBefore: tree,
+          environment,
+          ...(refs.snapshot ? { retrievalSnapshot: refs.snapshot } : {}),
+        } as Parameters<typeof captureBenchmarkUnit>[0],
+        { ...prepareCtx(), frozenObjects: objects },
+      );
+    },
+    prepareBenchmarkUnit: async (mutate) => {
+      const { args } = await example();
+      const { ref } = await captureBenchmarkUnit(
+        {
+          packId: args.packId,
+          provenance: args.provenance,
+          identity: identityOf(args),
+          readSet: args.readSet,
+          sourceHashes,
+          treeBefore: tree,
+          environment,
+          retrievalSnapshot: args.retrievalSnapshot,
+        },
+        prepareCtx(),
+      );
+      const reads = structuredClone(readPreparation(ref).readSet);
+      const refs = mutate(ref.objects, {
+        corpus: reads.retrieval.corpus,
+        snapshot: ref.fixture.retrievalSnapshot,
+      });
+      reads.retrieval.corpus = refs.corpus;
+      replaceReads(ref, reads);
+      if (refs.snapshot) ref.fixture.retrievalSnapshot = refs.snapshot;
+      else delete ref.fixture.retrievalSnapshot;
+      return prepareBenchmarkUnit(ref, prepareCtx());
+    },
+  };
+  for (const [entry, run] of Object.entries(entries))
+    it.each(cases)(`${entry} refuses %s`, async (_name, mutate, message) => {
+      const refusal = expect(run(mutate)).rejects;
+      if (message === 'ZodError') await refusal.toMatchObject({ name: 'ZodError' });
+      else await refusal.toThrow(message);
+    });
+  it('accepts the unmodified refs through the same entry points', async () => {
+    for (const run of Object.values(entries))
+      await expect(run((_o, base) => base)).resolves.toBeTruthy();
   });
 });

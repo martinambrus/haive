@@ -53,6 +53,9 @@ const fixtureSchema = z
     stepSourceHash: hashSchema,
     environment: objectRefSchema,
     applyMode: z.enum(['none', 'isolated-once']),
+    // The unit's lexical snapshot pack object. Optional so an uncaptured slot stays valid;
+    // capture admission requires it, and identical snapshots share one object by content address.
+    retrievalSnapshot: objectRefSchema.optional(),
   })
   .refine(
     (f) => f.shape !== 'mining' || (f.agentId !== null && f.seat !== null),

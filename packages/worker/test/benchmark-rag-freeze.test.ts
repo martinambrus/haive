@@ -129,6 +129,7 @@ async function v2Capture(
       provenance: args.provenance,
       readSet: withRagMode(args.readSet, mode, force),
       sourceHashes,
+      retrievalSnapshot: args.retrievalSnapshot,
       treeBefore: tree,
       environment,
       identity: {

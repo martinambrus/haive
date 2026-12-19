@@ -196,6 +196,7 @@ describe('capture end to end with the seven real derivations', () => {
       const prep = readJson(pack, fixture.preparation);
       expect(prep.readSet.retrieval.corpus).toEqual(pack.manifest.inputs.retrieval);
       expect(prep.readSet.retrieval.settings.snapshotId).toBe(fixture.unitId);
+      expect(pack.objects.has(fixture.retrievalSnapshot!.sha256)).toBe(true);
     }
   }, 240_000);
 

@@ -13,6 +13,7 @@ import {
   idSchema,
   objectRefSchema,
   pathSchema,
+  type ObjectRef,
 } from '@haive/module-benchmarks/contracts';
 
 export const CAPTURE_LIMITS = Object.freeze({
@@ -175,8 +176,30 @@ const sourceType = z.enum(['code', 'kb', 'runbook']);
 // Repo-local production chunks have no metadata/facet columns. This cohort excludes global KB;
 // a future exporter must version this projection before adding those store-specific fields.
 const metadata = z.strictObject({});
+/** One unit's frozen snapshot: its own pack object, addressed by the fixture's `retrievalSnapshot`. */
+export const lexicalSnapshotSchema = z.strictObject({
+  role: z.enum(['initial', 'review']),
+  commit: gitHash,
+  gitTree: gitHash,
+  sourceTreeHash: hashSchema,
+  files: z.array(objectRefSchema.extend({ path: pathSchema, sourceType }).strict()),
+  chunks: z.array(
+    z.strictObject({
+      id: idSchema,
+      sourcePath: pathSchema,
+      sectionId: z.string(),
+      chunkIndex: z.int().nonnegative(),
+      sourceType,
+      content: z.string(),
+      chunkHash: hashSchema,
+      metadata,
+    }),
+  ),
+});
+export type LexicalSnapshot = z.infer<typeof lexicalSnapshotSchema>;
+/** The corpus index (`inputs.retrieval`): recipe and settings only. The snapshots are separate pack objects. */
 export const lexicalCorpusSchema = z.strictObject({
-  version: z.literal(1),
+  version: z.literal(2),
   recipe: z.strictObject({
     version: z.literal('s4b-lexical-v1'),
     collectorSourceHash: hashSchema,
@@ -199,28 +222,6 @@ export const lexicalCorpusSchema = z.strictObject({
     identifierSearch: z.boolean(),
     identifierCandidates: z.int().nonnegative(),
   }),
-  snapshots: z.record(
-    idSchema,
-    z.strictObject({
-      role: z.enum(['initial', 'review']),
-      commit: gitHash,
-      gitTree: gitHash,
-      sourceTreeHash: hashSchema,
-      files: z.array(objectRefSchema.extend({ path: pathSchema, sourceType }).strict()),
-      chunks: z.array(
-        z.strictObject({
-          id: idSchema,
-          sourcePath: pathSchema,
-          sectionId: z.string(),
-          chunkIndex: z.int().nonnegative(),
-          sourceType,
-          content: z.string(),
-          chunkHash: hashSchema,
-          metadata,
-        }),
-      ),
-    }),
-  ),
 });
 export type LexicalCorpus = z.infer<typeof lexicalCorpusSchema>;
 export const captureRuntimeSchema = z.strictObject({
@@ -382,35 +383,50 @@ export function decodeCaptureState(value: unknown, limits: CaptureLimits = {}): 
   return s;
 }
 export function decodeLexicalCorpus(value: unknown, limits: LimitOverrides = {}): LexicalCorpus {
-  const c = lexicalCorpusSchema.parse(boundedPayload(value, limits));
-  if (!Object.keys(c.snapshots).length) throw new Error('Missing corpus snapshots');
-  for (const snapshot of Object.values(c.snapshots)) {
-    const files = new Map(snapshot.files.map((f) => [f.path, f]));
-    if (files.size !== snapshot.files.length) throw new Error('Duplicate corpus source');
-    if (
-      new Set(snapshot.chunks.map((ch) => ch.id)).size !== snapshot.chunks.length ||
-      new Set(
-        snapshot.chunks.map((ch) => canonicalJson([ch.sourcePath, ch.sectionId, ch.chunkIndex])),
-      ).size !== snapshot.chunks.length
+  return lexicalCorpusSchema.parse(boundedPayload(value, limits));
+}
+export function decodeLexicalSnapshot(
+  value: unknown,
+  limits: LimitOverrides = {},
+): LexicalSnapshot {
+  const snapshot = lexicalSnapshotSchema.parse(boundedPayload(value, limits));
+  const files = new Map(snapshot.files.map((f) => [f.path, f]));
+  if (files.size !== snapshot.files.length) throw new Error('Duplicate corpus source');
+  if (
+    new Set(snapshot.chunks.map((ch) => ch.id)).size !== snapshot.chunks.length ||
+    new Set(
+      snapshot.chunks.map((ch) => canonicalJson([ch.sourcePath, ch.sectionId, ch.chunkIndex])),
+    ).size !== snapshot.chunks.length
+  )
+    throw new Error('Duplicate corpus chunk');
+  assertSourceFiles(
+    snapshot.files.map((f) => ({ ...f, mode: '100644' })),
+    limits,
+  );
+  if (
+    snapshot.files.some(
+      (f) => f.bytes > 0 && !snapshot.chunks.some((ch) => ch.sourcePath === f.path),
     )
-      throw new Error('Duplicate corpus chunk');
-    assertSourceFiles(
-      snapshot.files.map((f) => ({ ...f, mode: '100644' })),
-      limits,
-    );
-    if (
-      snapshot.files.some(
-        (f) => f.bytes > 0 && !snapshot.chunks.some((ch) => ch.sourcePath === f.path),
-      )
-    )
-      throw new Error('Missing corpus source chunks');
-    for (const chunk of snapshot.chunks) {
-      if (chunk.chunkHash !== sha256(chunk.content)) throw new Error('Corrupt corpus chunk hash');
-      if (files.get(chunk.sourcePath)?.sourceType !== chunk.sourceType)
-        throw new Error('Missing/mixed corpus source');
-    }
+  )
+    throw new Error('Missing corpus source chunks');
+  for (const chunk of snapshot.chunks) {
+    if (chunk.chunkHash !== sha256(chunk.content)) throw new Error('Corrupt corpus chunk hash');
+    if (files.get(chunk.sourcePath)?.sourceType !== chunk.sourceType)
+      throw new Error('Missing/mixed corpus source');
   }
-  return c;
+  return snapshot;
+}
+/** The unit's snapshot through the fixture's own ref: an absent ref or object and a wrong shape are refused. */
+export function readLexicalSnapshot(
+  ref: ObjectRef | undefined,
+  objects: ReadonlyMap<string, Buffer>,
+  limits: LimitOverrides = {},
+): LexicalSnapshot {
+  if (!ref) throw new Error('Missing corpus snapshot ref');
+  const data = objects.get(ref.sha256);
+  if (!data || data.length !== ref.bytes || sha256(data) !== ref.sha256)
+    throw new Error('Missing/corrupt corpus snapshot object');
+  return decodeLexicalSnapshot(data, limits);
 }
 export function decodeCaptureRuntime(value: unknown, limits: LimitOverrides = {}): CaptureRuntime {
   const r = captureRuntimeSchema.parse(boundedPayload(value, limits));
@@ -428,16 +444,13 @@ export function decodeCaptureRuntime(value: unknown, limits: LimitOverrides = {}
   return r;
 }
 
-/** Bind only the selected snapshot to the verified checkout; other catalog units stay controller data. */
+/** Bind the unit's snapshot to the verified checkout. */
 export function assertCorpusSnapshot(
-  corpus: LexicalCorpus,
-  snapshotId: unknown,
+  snapshot: LexicalSnapshot,
   tree: { hash: string; files: { path: string; sha256: string; bytes: number }[] },
 ) {
-  const snapshot = typeof snapshotId === 'string' ? corpus.snapshots[snapshotId] : undefined;
   const files = new Map(tree.files.map((f) => [f.path, f]));
   if (
-    !snapshot ||
     snapshot.sourceTreeHash !== tree.hash ||
     snapshot.files.some((f) => {
       const source = files.get(f.path);

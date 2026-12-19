@@ -47,6 +47,38 @@ describe('capture admission independent of S1 transport/store validity', () => {
     p.objects.delete(ref.sha256);
     expect(checkPackCaptureReadiness(p).runnable).toBe(false);
   });
+  describe('retrievalSnapshot', () => {
+    it('is admitted when present and stored', () => {
+      expect(checkPackCaptureReadiness(captured())).toEqual({ runnable: true, issues: [] });
+    });
+    it('is refused when the fixture lacks it', () => {
+      const p = captured();
+      delete p.manifest.inputs.fixtures[0]!.retrievalSnapshot;
+      expect(checkPackCaptureReadiness(p)).toEqual({
+        runnable: false,
+        issues: [{ unitId: 'triage-a', field: 'retrievalSnapshot', reason: 'missing-object' }],
+      });
+    });
+    it('is refused when its object is absent from the pack', () => {
+      const p = captured();
+      p.objects.delete(p.manifest.inputs.fixtures[0]!.retrievalSnapshot!.sha256);
+      expect(checkPackCaptureReadiness(p)).toEqual({
+        runnable: false,
+        issues: [{ unitId: 'triage-a', field: 'retrievalSnapshot', reason: 'missing-object' }],
+      });
+    });
+    it.each([UNCAPTURED_OBJECT_REF, { sha256: UNCAPTURED_SOURCE_HASH, bytes: 0 }])(
+      'is refused at an uncaptured sentinel %j',
+      (ref) => {
+        const p = captured();
+        p.manifest.inputs.fixtures[0]!.retrievalSnapshot = ref;
+        expect(checkPackCaptureReadiness(p)).toEqual({
+          runnable: false,
+          issues: [{ unitId: 'triage-a', field: 'retrievalSnapshot', reason: 'sentinel' }],
+        });
+      },
+    );
+  });
   it.each(['{}', '[]', 'null'])('admits genuine absence encoded as nonempty JSON %s', (json) => {
     const p = captured();
     const bytes = Buffer.from(json);

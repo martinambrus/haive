@@ -1,6 +1,7 @@
 import { STEP_ROLES } from '@haive/shared/step-outputs';
 import { getCliProviderMetadata, logger, type FormValues } from '@haive/shared';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import type { ObjectRef } from '@haive/module-benchmarks/contracts';
 import { VERIFICATION_TREE_EVENT } from '../step-engine/steps/workflow/_verification-stamps.js';
 import { triageStep } from '../step-engine/steps/workflow/00-triage.js';
 import { phase2ImplementStep } from '../step-engine/steps/workflow/07-phase-2-implement.js';
@@ -56,6 +57,7 @@ import {
   benchmarkProviderSchema,
   boundedPayload,
   decodeLexicalCorpus,
+  readLexicalSnapshot,
   assertSourceFiles,
   assertCorpusSnapshot,
   type BaselineDispatch,
@@ -99,6 +101,8 @@ export interface PreparationSeed {
   preparation: CapturedPreparationV2 | LegacyPreparation;
   environment: CaptureEnvironment;
   objects: ReadonlyMap<string, Buffer>;
+  /** The unit's snapshot pack object; required by a v2 preparation, unused by a legacy one. */
+  retrievalSnapshot?: ObjectRef;
 }
 export function dispatchProfile(ctx: PrepareContext): BaselineDispatch {
   return baselineDispatchSchema.parse(
@@ -205,8 +209,8 @@ export async function prepareBenchmarkCore(seed: PreparationSeed, ctx: PrepareCo
   // The lexical corpus is an explicit frozen object, even when empty.
   const corpus = getObject(seed.objects, reads.retrieval.corpus);
   if (preparation.schemaVersion === 2) {
-    const catalog = decodeLexicalCorpus(corpus);
-    assertCorpusSnapshot(catalog, reads.retrieval.settings.snapshotId, treeBefore);
+    decodeLexicalCorpus(corpus);
+    assertCorpusSnapshot(readLexicalSnapshot(seed.retrievalSnapshot, seed.objects), treeBefore);
   }
   if (reads.runtime.image !== environment.imageIdentity) throw new Error('Mixed runtime image');
   if (reads.runtime.toolchain && reads.runtime.toolchain.imageId !== reads.runtime.image)
@@ -447,7 +451,13 @@ export async function prepareBenchmarkUnit(ref: FixtureRef, ctx: PrepareContext)
   const schema = preparation.schemaVersion === 2 ? environmentSchema : legacyEnvironmentSchema;
   const environment = schema.parse(getObject(ref.objects, ref.fixture.environment));
   const result = await prepareBenchmarkCore(
-    { identity: ref.fixture, preparation, environment, objects: ref.objects },
+    {
+      identity: ref.fixture,
+      preparation,
+      environment,
+      objects: ref.objects,
+      retrievalSnapshot: ref.fixture.retrievalSnapshot,
+    },
     ctx,
   );
   if (result.sourcePrompt !== promptBytes(ref, ref.fixture.sourcePrompt))
@@ -487,6 +497,7 @@ export async function captureBenchmarkUnit(
     treeBefore: TreeSnapshot;
     environment: CaptureEnvironment;
     hostPathBindings?: string[];
+    retrievalSnapshot: ObjectRef;
   },
   ctx: PrepareContext,
 ) {
@@ -501,6 +512,7 @@ export async function captureBenchmarkUnit(
     'treeBefore',
     'environment',
     'hostPathBindings',
+    'retrievalSnapshot',
   ]);
   if (Object.keys(args).some((key) => !allowed.has(key)))
     throw new Error('Unsupported first-capture input (prompt overrides are forbidden)');
@@ -523,6 +535,7 @@ export async function captureBenchmarkUnit(
       preparation,
       environment: args.environment,
       objects: ctx.frozenObjects ?? new Map(),
+      retrievalSnapshot: args.retrievalSnapshot,
     },
     ctx,
   );
@@ -541,6 +554,7 @@ export async function captureBenchmarkUnit(
       hostPathBindings: preparation.hostPathBindings,
       deliveryHash: deliveryHash(prepared.dispatchPlan),
       instructionScans: preparation.instructionScans,
+      retrievalSnapshot: args.retrievalSnapshot,
     },
     ctx,
   );

@@ -8,7 +8,6 @@ import { drizzle } from 'drizzle-orm/pg-proxy';
 import { schema, type Database } from '@haive/database';
 import { logger } from '@haive/shared';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
-import { DEFAULT_RAG_SEARCH_CONFIG } from '@haive/shared/rag';
 import {
   capturePreparedDispatch as captureV2,
   readPreparation,
@@ -20,6 +19,7 @@ import {
   type FrozenReadSet,
   type TreeSnapshot,
 } from '../../src/benchmark/manifest-inputs.js';
+import { emptySnapshot, putCorpus } from './benchmark-corpus-objects.js';
 import { withWorktreeGitBoundary } from '../../src/repo/worktree-git-boundary.js';
 import { triageStep } from '../../src/step-engine/steps/workflow/00-triage.js';
 import { phase2ImplementStep } from '../../src/step-engine/steps/workflow/07-phase-2-implement.js';
@@ -59,36 +59,16 @@ export const environment = {
 
 export function corpusObjects(snapshot: TreeSnapshot = tree) {
   const objects = new Map<string, Buffer>();
-  const corpus = putObject(objects, {
-    version: 1,
-    recipe: {
-      version: 's4b-lexical-v1',
-      collectorSourceHash: sha256('collector'),
-      chunkerSourceHash: sha256('chunker'),
-      textConfig: 'haive_english_verbatim_v1',
-      postgresMajor: 18,
-    },
-    settings: { ...DEFAULT_RAG_SEARCH_CONFIG, lexicalOnly: true },
-    snapshots: {
-      unit: {
-        role: 'initial',
-        commit: 'a'.repeat(40),
-        gitTree: 'b'.repeat(40),
-        sourceTreeHash: snapshot.hash,
-        files: [],
-        chunks: [],
-      },
-    },
-  });
-  return { objects, corpus };
+  return { objects, ...putCorpus(objects, emptySnapshot(snapshot.hash)) };
 }
 // All inherited S2 controls deliberately replay the strict legacy format. New v2 controls below
 // exercise first capture and exact baseline adaptation without guessed prompt scaffolding.
 export async function capturePreparedDispatch(
   args: Omit<
     Parameters<typeof captureV2>[0],
-    'baselineDispatch' | 'hostPathBindings' | 'deliveryHash'
-  >,
+    'baselineDispatch' | 'hostPathBindings' | 'deliveryHash' | 'retrievalSnapshot'
+  > &
+    Partial<Pick<Parameters<typeof captureV2>[0], 'retrievalSnapshot'>>,
   context: Parameters<typeof captureV2>[1],
 ) {
   const ctx = { ...prepareCtx(), ...context };
@@ -98,6 +78,7 @@ export async function capturePreparedDispatch(
       baselineDispatch: dispatchProfile(ctx),
       hostPathBindings: [],
       deliveryHash: sha256('legacy-only test'),
+      retrievalSnapshot: args.retrievalSnapshot ?? corpusObjects().snapshot,
     },
     ctx,
   );
@@ -374,6 +355,7 @@ export async function example(
       sourceHashes,
       treeBefore: tree,
       environment,
+      retrievalSnapshot: corpusObjects().snapshot,
     },
   };
 }

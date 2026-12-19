@@ -5,7 +5,11 @@ import { sha256 } from '@haive/module-benchmarks/pack-codec';
 import { DEFAULT_RAG_SEARCH_CONFIG, ragHybridSearch, type RagConnection } from '@haive/shared/rag';
 import { ensureRagSchema } from '../src/step-engine/steps/onboarding/_rag-connection.js';
 import { recipeSourceHash } from '../src/benchmark/corpus-export.js';
-import { decodeLexicalCorpus, type LexicalCorpus } from '../src/benchmark/payloads.js';
+import {
+  decodeLexicalCorpus,
+  decodeLexicalSnapshot,
+  type LexicalCorpus,
+} from '../src/benchmark/payloads.js';
 import { resolveIdentity } from '../src/benchmark/resource-owner.js';
 import { lexicalRepositoryId, restoreLexicalStore } from '../src/benchmark/retrieval-restore.js';
 import {
@@ -30,7 +34,6 @@ const settings = { ...DEFAULT_RAG_SEARCH_CONFIG, lexicalOnly: true } as const;
 const hex = (n = 6) => randomBytes(n).toString('hex');
 const DIMS = 8;
 const MAIN = 'snap-main';
-const OTHER = 'snap-other';
 const CANARY = `canary${hex(5)}zz`;
 
 /* ---------------------------- synthetic corpus ---------------------------- */
@@ -176,7 +179,7 @@ async function buildCorpus(textConfig: LexicalCorpus['recipe']['textConfig']) {
     'other',
   );
   const corpus = decodeLexicalCorpus({
-    version: 1,
+    version: 2,
     recipe: {
       version: 's4b-lexical-v1',
       collectorSourceHash: await recipeSourceHash('_rag-collect.ts'),
@@ -185,9 +188,14 @@ async function buildCorpus(textConfig: LexicalCorpus['recipe']['textConfig']) {
       postgresMajor: 18,
     },
     settings,
-    snapshots: { [MAIN]: main, [OTHER]: other },
   });
-  return { corpus, tree: treeOf(main), chunks: main.chunks.length };
+  return {
+    corpus,
+    snapshot: decodeLexicalSnapshot(main),
+    otherSnapshot: decodeLexicalSnapshot(other),
+    tree: treeOf(main),
+    chunks: main.chunks.length,
+  };
 }
 
 /* ------------------------------- harness ---------------------------------- */
@@ -293,7 +301,7 @@ describe.skipIf(!url)('benchmark retrieval store and service', () => {
       restoreLexicalStore({
         admin: s.conn,
         corpus: built.corpus,
-        snapshotId: MAIN,
+        snapshot: built.snapshot,
         treeBefore: built.tree,
         repositoryId,
       });
@@ -560,6 +568,42 @@ describe.skipIf(!url)('benchmark retrieval store and service', () => {
     }
   });
 
+  describe('restore of the main snapshot', () => {
+    it('K4 writes the rows v1 wrote for the same snapshot', async () => {
+      const s = await scratch();
+      await restoreLexicalStore({
+        admin: s.conn,
+        corpus: built.corpus,
+        snapshot: built.snapshot,
+        treeBefore: built.tree,
+        repositoryId,
+      });
+      const rows = [
+        ...(await s.pg.unsafe(
+          `SELECT source_path, section_id, chunk_index, source_type, chunk_hash, content, repository_id::text AS repository_id, task_id::text AS task_id FROM ai_rag_embeddings ORDER BY source_path, chunk_index, section_id`,
+        )),
+      ];
+      expect(rows.length).toBe(62);
+      expect(rows.every((r) => r.task_id === null)).toBe(true);
+      expect(sha256(JSON.stringify(rows))).toBe(
+        '0fe01243adf428506a4624dde20d6ac60c7c1a3a11bc1d55c87571af299c652f',
+      );
+    });
+
+    it('K4b refuses a snapshot bound to another tree', async () => {
+      const s = await scratch();
+      await expect(
+        restoreLexicalStore({
+          admin: s.conn,
+          corpus: built.corpus,
+          snapshot: built.snapshot,
+          treeBefore: { ...built.tree, hash: sha256('another tree') },
+          repositoryId,
+        }),
+      ).rejects.toThrow(/snapshot binding/);
+    });
+  });
+
   describe('restore refusals', () => {
     const hashes = async () => ({
       collector: await recipeSourceHash('_rag-collect.ts'),
@@ -572,7 +616,7 @@ describe.skipIf(!url)('benchmark retrieval store and service', () => {
       restoreLexicalStore({
         admin: s.conn,
         corpus: built.corpus,
-        snapshotId: MAIN,
+        snapshot: built.snapshot,
         treeBefore: built.tree,
         repositoryId,
         ...over,
@@ -582,9 +626,11 @@ describe.skipIf(!url)('benchmark retrieval store and service', () => {
       return n as number;
     };
 
-    it('refuses a wrong snapshot id and a tree mismatch', async () => {
+    it('refuses a snapshot of another unit and a tree mismatch', async () => {
       const s = await scratch();
-      await expect(attempt(s, { snapshotId: 'snap-missing' })).rejects.toThrow(/snapshot binding/);
+      await expect(attempt(s, { snapshot: built.otherSnapshot })).rejects.toThrow(
+        /snapshot binding/,
+      );
       await expect(
         attempt(s, { treeBefore: { ...built.tree, hash: sha256('moved') } }),
       ).rejects.toThrow(/snapshot binding/);
@@ -664,7 +710,7 @@ describe.skipIf(!url)('benchmark retrieval store and service', () => {
         disposableServer: true,
         endpointPolicy: { forbidden: [], resolve: async () => [] },
         corpus: built.corpus,
-        snapshotId: MAIN,
+        snapshot: built.snapshot,
         treeBefore: built.tree,
         repositoryId,
         openDatabase: ragConnectionOpener(url!),

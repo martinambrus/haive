@@ -13,8 +13,8 @@ import {
   type ContestantDeps,
   type ContestantProfile,
 } from '../src/benchmark/contestant-composition.js';
-import { decodeLexicalCorpus } from '../src/benchmark/payloads.js';
-import { getObject } from '../src/benchmark/manifest-inputs.js';
+import { decodeLexicalCorpus, readLexicalSnapshot } from '../src/benchmark/payloads.js';
+import { getObject, putObject } from '../src/benchmark/manifest-inputs.js';
 import { promptBytes, readPreparation, type FixtureRef } from '../src/benchmark/capture.js';
 import { buildMutationManifest, type CandidateTree } from '../src/benchmark/mutation.js';
 import { lexicalRepositoryId } from '../src/benchmark/retrieval-restore.js';
@@ -260,17 +260,40 @@ describe('retrieval material (P3)', () => {
     const reads = readPreparation(ex.ref).readSet;
     const m = prepared.retrieval!;
     expect(Object.keys(m).sort()).toEqual(
-      ['corpus', 'lspAvailable', 'repositoryId', 'settings', 'snapshotId', 'treeBefore'].sort(),
+      ['corpus', 'lspAvailable', 'repositoryId', 'settings', 'snapshot', 'treeBefore'].sort(),
     );
     expect(m.corpus).toEqual(
       decodeLexicalCorpus(getObject(ex.ref.objects, reads.retrieval.corpus)),
     );
     expect(m.settings).toEqual(m.corpus.settings);
-    expect(m.snapshotId).toBe(reads.retrieval.settings.snapshotId);
-    expect(m.snapshotId).toBe('unit');
-    expect(m.repositoryId).toBe(lexicalRepositoryId(m.snapshotId));
+    expect(m.snapshot).toEqual(
+      readLexicalSnapshot(ex.ref.fixture.retrievalSnapshot, ex.ref.objects),
+    );
+    expect(m).not.toHaveProperty('snapshotId');
+    // The id in the read set still names the restore row; it is no longer a lookup key.
+    expect(reads.retrieval.settings.snapshotId).toBe('unit');
+    expect(m.repositoryId).toBe(lexicalRepositoryId('unit'));
     expect(m.treeBefore).toEqual(tree);
     expect(m.lspAvailable).toBe(false);
+  });
+
+  it("reads the unit's own snapshot, not the first fixture of a multi-fixture pack", async () => {
+    const ex = await example('00-triage');
+    replaceReads(ex.ref, {
+      ...ex.reads,
+      runtime: { ...ex.reads.runtime, ragMode: 'internal' as const },
+    });
+    const own = readLexicalSnapshot(ex.ref.fixture.retrievalSnapshot, ex.ref.objects);
+    const decoyRef = putObject(ex.ref.objects, { ...own, role: 'review' });
+    const decoyFixture = { ...ex.ref.fixture, unitId: 'decoy-unit', retrievalSnapshot: decoyRef };
+    const pack = {
+      manifest: { packId: ex.ref.packId, inputs: { fixtures: [decoyFixture, ex.ref.fixture] } },
+      objects: ex.ref.objects,
+    } as unknown as Pack;
+    const { contestant } = build(ex, { pack });
+    const prepared = await contestant.prepare(requestFor(ex), ctxFor('/repo'));
+    expect(prepared.retrieval!.snapshot).toEqual(own);
+    expect(prepared.retrieval!.snapshot.role).not.toBe('review');
   });
 
   it('on by default for a preparation without a rag mode', async () => {
@@ -286,6 +309,43 @@ describe('retrieval material (P3)', () => {
     const { contestant } = build(ex);
     const prepared = await contestant.prepare(requestFor(ex), ctxFor('/repo'));
     expect(prepared.retrieval).toBeNull();
+  });
+
+  it('off: null without reading the snapshot', async () => {
+    const ex = await example('00-triage');
+    replaceReads(ex.ref, { ...ex.reads, runtime: { ...ex.reads.runtime, ragMode: 'none' } });
+    delete ex.ref.fixture.retrievalSnapshot;
+    const { contestant } = build(ex);
+    const prepared = await contestant.prepare(requestFor(ex), ctxFor('/repo'));
+    expect(prepared.retrieval).toBeNull();
+  });
+
+  it.each([
+    [
+      'missing ref',
+      (ex: Example) => {
+        delete ex.ref.fixture.retrievalSnapshot;
+      },
+    ],
+    [
+      'absent object',
+      (ex: Example) => {
+        ex.ref.objects.delete(ex.ref.fixture.retrievalSnapshot!.sha256);
+      },
+    ],
+    [
+      'wrong-shape object',
+      (ex: Example) => {
+        ex.ref.fixture.retrievalSnapshot = putObject(ex.ref.objects, { not: 'a snapshot' });
+      },
+    ],
+  ])('on: refuses %s with retrieval_material_invalid', async (_name, corrupt) => {
+    const ex = await example('00-triage');
+    corrupt(ex);
+    const { contestant, prepareUnit } = build(ex);
+    const e = await refusal(contestant.prepare(requestFor(ex), ctxFor('/repo')));
+    expect(e.message).toBe('retrieval_material_invalid');
+    expect(prepareUnit).toHaveBeenCalled();
   });
 });
 

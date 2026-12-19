@@ -1,4 +1,4 @@
-import { sealManifest } from '@haive/module-benchmarks/pack-codec';
+import { sealManifest, type LimitOverrides } from '@haive/module-benchmarks/pack-codec';
 import type { ObjectRef, Pack } from '@haive/module-benchmarks/contracts';
 import { replaceCapturedFixtures, type SelectedTreeContext } from './assemble-pack.js';
 import { CAPTURE_UNIT_IDS, type CaptureUnitId, type LoadedAuthoring } from './authored-inputs.js';
@@ -8,9 +8,11 @@ import {
   decodeCaptureRuntime,
   decodeCaptureState,
   decodeLexicalCorpus,
+  decodeLexicalSnapshot,
   type CaptureRuntime,
   type CaptureState,
   type LexicalCorpus,
+  type LexicalSnapshot,
 } from './payloads.js';
 import { restoreSelectedUnit, selectAuthoredUnit } from './restore-unit.js';
 
@@ -82,6 +84,15 @@ export function buildCaptureState(
 /** Every read set carries the catalog ref, so it is stored before the first unit is captured. */
 export function putCatalog(objects: Map<string, Buffer>, corpus: LexicalCorpus): ObjectRef {
   return putObject(objects, decodeLexicalCorpus(corpus));
+}
+
+/** One content-addressed object per snapshot, so units with equal snapshots share it. */
+export function putSnapshot(
+  objects: Map<string, Buffer>,
+  snapshot: LexicalSnapshot,
+  limits?: LimitOverrides,
+): ObjectRef {
+  return putObject(objects, decodeLexicalSnapshot(snapshot, limits));
 }
 
 /** `replaceCapturedFixtures` stays the verifier: this only points the pack at the new objects. */

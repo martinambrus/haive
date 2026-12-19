@@ -5,6 +5,8 @@ import {
   CAPTURE_LIMITS,
   decodeCaptureState,
   decodeLexicalCorpus,
+  decodeLexicalSnapshot,
+  readLexicalSnapshot,
   decodeCaptureRuntime,
   assertCorpusSnapshot,
 } from '../src/benchmark/payloads.js';
@@ -14,7 +16,7 @@ const image = `sha256:${hash}`;
 const files = [{ path: 'a.php', mode: '100644', sha256: hash, bytes: 9 }];
 const clock = '2026-12-16T00:00:00.000Z';
 const corpus = () => ({
-  version: 1,
+  version: 2,
   recipe: {
     version: 's4b-lexical-v1',
     collectorSourceHash: hash,
@@ -23,27 +25,25 @@ const corpus = () => ({
     postgresMajor: 18,
   },
   settings: { ...DEFAULT_RAG_SEARCH_CONFIG, lexicalOnly: true },
-  snapshots: {
-    unit: {
-      role: 'initial',
-      commit: 'a'.repeat(40),
-      gitTree: 'b'.repeat(40),
-      sourceTreeHash: hash,
-      files: [{ path: 'a.php', sha256: hash, bytes: 9, sourceType: 'code' }],
-      chunks: [
-        {
-          id: 'chunk-0',
-          sourcePath: 'a.php',
-          sectionId: 'file',
-          chunkIndex: 0,
-          sourceType: 'code',
-          content: 'synthetic',
-          chunkHash: hash,
-          metadata: {},
-        },
-      ],
+});
+const snapshot = () => ({
+  role: 'initial',
+  commit: 'a'.repeat(40),
+  gitTree: 'b'.repeat(40),
+  sourceTreeHash: hash,
+  files: [{ path: 'a.php', sha256: hash, bytes: 9, sourceType: 'code' }],
+  chunks: [
+    {
+      id: 'chunk-0',
+      sourcePath: 'a.php',
+      sectionId: 'file',
+      chunkIndex: 0,
+      sourceType: 'code',
+      content: 'synthetic',
+      chunkHash: hash,
+      metadata: {},
     },
-  },
+  ],
 });
 const state = () => ({
   version: 's4b-state-v1',
@@ -102,7 +102,8 @@ const runtime = () => ({
 
 for (const [name, sample, decode, required] of [
   ['state', state, decodeCaptureState, 'authored'],
-  ['corpus', corpus, decodeLexicalCorpus, 'snapshots'],
+  ['corpus', corpus, decodeLexicalCorpus, 'recipe'],
+  ['snapshot', snapshot, decodeLexicalSnapshot, 'chunks'],
   ['runtime', runtime, decodeCaptureRuntime, 'capture'],
 ] as const) {
   describe(`${name} bounded strict payload`, () => {
@@ -153,13 +154,23 @@ describe('capture-specific budgets and integrity', () => {
     s.authored.plan = [{}] as never;
     expect(() => decodeCaptureState(s, { planNodes: 0 })).toThrow('plan');
   });
-  it('refuses corpus hash, source and snapshot corruption', () => {
-    const c = corpus();
-    c.snapshots.unit.chunks[0]!.chunkHash = sha256('different');
-    expect(() => decodeLexicalCorpus(c)).toThrow('chunk');
-    c.snapshots.unit.chunks[0]!.chunkHash = hash;
-    c.snapshots.unit.chunks[0]!.sourcePath = 'missing.php';
-    expect(() => decodeLexicalCorpus(c)).toThrow('source');
+  it('refuses snapshot hash and source corruption', () => {
+    const c = snapshot();
+    c.chunks[0]!.chunkHash = sha256('different');
+    expect(() => decodeLexicalSnapshot(c)).toThrow('chunk');
+    c.chunks[0]!.chunkHash = hash;
+    c.chunks[0]!.sourcePath = 'missing.php';
+    expect(() => decodeLexicalSnapshot(c)).toThrow('source');
+  });
+  it('refuses a v1 corpus and an index carrying snapshots', () => {
+    expect(decodeLexicalCorpus(corpus()).version).toBe(2);
+    expect(() => decodeLexicalCorpus({ ...corpus(), version: 1 })).toThrow();
+    expect(() =>
+      decodeLexicalCorpus({ ...corpus(), version: 1, snapshots: { unit: snapshot() } }),
+    ).toThrow();
+    expect(() => decodeLexicalCorpus({ ...corpus(), snapshots: { unit: snapshot() } })).toThrow(
+      'snapshots',
+    );
   });
   it.each(['php:8.3', `php@sha256:${hash}`, hash, `sha256:${sha256('invented')}`])(
     'refuses a runtime image without matching inspection proof: %s',
@@ -186,15 +197,41 @@ describe('capture-specific budgets and integrity', () => {
       }
     }
   });
-  it('refuses duplicate corpus chunks, missing chunks and invented metadata', () => {
-    const c = corpus();
-    c.snapshots.unit.chunks.push(c.snapshots.unit.chunks[0]!);
-    expect(() => decodeLexicalCorpus(c)).toThrow('Duplicate');
-    c.snapshots.unit.chunks = [];
-    expect(() => decodeLexicalCorpus(c)).toThrow('Missing');
-    c.snapshots.unit.chunks = corpus().snapshots.unit.chunks;
-    c.snapshots.unit.chunks[0]!.metadata = { fabricated: true };
-    expect(() => decodeLexicalCorpus(c)).toThrow();
+  it('refuses duplicate snapshot chunks, missing chunks, mixed source types and invented metadata', () => {
+    const c = snapshot();
+    c.chunks.push(c.chunks[0]!);
+    expect(() => decodeLexicalSnapshot(c)).toThrow('Duplicate');
+    c.chunks = [];
+    expect(() => decodeLexicalSnapshot(c)).toThrow('Missing');
+    c.chunks = snapshot().chunks;
+    c.chunks[0]!.sourceType = 'kb';
+    expect(() => decodeLexicalSnapshot(c)).toThrow('mixed');
+    c.chunks = snapshot().chunks;
+    c.chunks[0]!.metadata = { fabricated: true } as never;
+    expect(() => decodeLexicalSnapshot(c)).toThrow();
+    const duplicateSource = snapshot();
+    duplicateSource.files.push(duplicateSource.files[0]!);
+    expect(() => decodeLexicalSnapshot(duplicateSource)).toThrow('Duplicate');
+  });
+  it('reads a snapshot through its ref and refuses an absent, corrupt or misshapen one', () => {
+    const put = (objects: Map<string, Buffer>, value: unknown) => {
+      const data = Buffer.from(canonicalJson(value));
+      const ref = { sha256: sha256(data), bytes: data.length };
+      objects.set(ref.sha256, data);
+      return ref;
+    };
+    const objects = new Map<string, Buffer>();
+    const ref = put(objects, snapshot());
+    expect(readLexicalSnapshot(ref, objects)).toEqual(snapshot());
+    expect(() => readLexicalSnapshot(undefined, objects)).toThrow('Missing corpus snapshot ref');
+    expect(() => readLexicalSnapshot(ref, new Map())).toThrow('Missing/corrupt');
+    expect(() => readLexicalSnapshot({ ...ref, bytes: ref.bytes + 1 }, objects)).toThrow(
+      'Missing/corrupt',
+    );
+    objects.set(ref.sha256, Buffer.from(canonicalJson({ ...snapshot(), role: 'review' })));
+    expect(() => readLexicalSnapshot(ref, objects)).toThrow('Missing/corrupt');
+    expect(() => readLexicalSnapshot(put(objects, corpus()), objects)).toThrow();
+    expect(() => readLexicalSnapshot(put(objects, { not: 'a snapshot' }), objects)).toThrow();
   });
   it('enforces assembled source count/bytes and overlay path collisions', () => {
     const s = state();
@@ -233,14 +270,11 @@ describe('capture-specific budgets and integrity', () => {
     ] as never;
     expect(() => decodeCaptureState(s)).toThrow('target');
   });
-  it('binds only the requested corpus snapshot and refuses foreign source identity', () => {
-    const c = decodeLexicalCorpus(corpus());
+  it('binds the unit snapshot and refuses foreign source identity', () => {
+    const c = decodeLexicalSnapshot(snapshot());
     const tree = { hash, files };
-    expect(() => assertCorpusSnapshot(c, 'unit', tree)).not.toThrow();
-    expect(() => assertCorpusSnapshot(c, 'missing', tree)).toThrow('snapshot');
-    expect(() => assertCorpusSnapshot(c, 'unit', { hash: sha256('wrong'), files })).toThrow(
-      'snapshot',
-    );
-    expect(() => assertCorpusSnapshot(c, 'unit', { hash, files: [] })).toThrow('source');
+    expect(() => assertCorpusSnapshot(c, tree)).not.toThrow();
+    expect(() => assertCorpusSnapshot(c, { hash: sha256('wrong'), files })).toThrow('snapshot');
+    expect(() => assertCorpusSnapshot(c, { hash, files: [] })).toThrow('source');
   });
 });

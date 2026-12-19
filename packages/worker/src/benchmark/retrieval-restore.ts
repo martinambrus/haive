@@ -9,9 +9,9 @@ import {
 } from '@haive/shared/rag';
 import { ensureRagSchema } from '../step-engine/steps/onboarding/_rag-connection.js';
 import { RECIPE_SOURCE_HASHES } from './recipe-hashes.js';
-import { assertCorpusSnapshot, type LexicalCorpus } from './payloads.js';
+import { assertCorpusSnapshot, type LexicalCorpus, type LexicalSnapshot } from './payloads.js';
 
-type Tree = Parameters<typeof assertCorpusSnapshot>[2];
+type Tree = Parameters<typeof assertCorpusSnapshot>[1];
 type Row = {
   source_path: string;
   section_id: string;
@@ -42,15 +42,15 @@ export function lexicalRepositoryId(snapshotId: string): string {
 export async function restoreLexicalStore(input: {
   admin: RagConnection;
   corpus: LexicalCorpus;
-  snapshotId: string;
+  snapshot: LexicalSnapshot;
   treeBefore: Tree;
   repositoryId: string;
   hashes?: { collector: string; chunker: string };
 }): Promise<{ textConfig: LexicalCorpus['recipe']['textConfig']; rows: number }> {
   const { admin, corpus, repositoryId } = input;
-  let snapshot: ReturnType<typeof assertCorpusSnapshot>;
+  let snapshot: LexicalSnapshot;
   try {
-    snapshot = assertCorpusSnapshot(corpus, input.snapshotId, input.treeBefore);
+    snapshot = assertCorpusSnapshot(input.snapshot, input.treeBefore);
   } catch (err) {
     return refuse('snapshot binding', err instanceof Error ? err.message : undefined);
   }

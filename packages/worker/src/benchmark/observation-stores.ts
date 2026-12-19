@@ -1,5 +1,5 @@
 import type { ChildLaunchConfig } from './child-protocol.js';
-import type { LexicalCorpus } from './payloads.js';
+import type { LexicalCorpus, LexicalSnapshot } from './payloads.js';
 import type { OwnerIdentity, DockerPort, ResourceJournal } from './resource-owner.js';
 import type { EndpointPolicy } from './resource-guards.js';
 import type { RetrievalStore, provisionRetrievalStore } from './retrieval-store.js';
@@ -8,7 +8,7 @@ import type { RetrievalStore, provisionRetrievalStore } from './retrieval-store.
 export interface RetrievalMaterial {
   corpus: LexicalCorpus;
   settings: LexicalCorpus['settings'];
-  snapshotId: string;
+  snapshot: LexicalSnapshot;
   treeBefore: Parameters<typeof provisionRetrievalStore>[0]['treeBefore'];
   repositoryId: string;
   lspAvailable: boolean;

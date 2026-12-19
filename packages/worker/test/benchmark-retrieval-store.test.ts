@@ -141,7 +141,7 @@ async function run(s: Setup = {}) {
       disposableServer: s.disposableServer ?? false,
       endpointPolicy: s.endpointPolicy ?? policy,
       corpus: { corpus: true } as never,
-      snapshotId: 'snap-main',
+      snapshot: { snapshot: true } as never,
       treeBefore: { hash: 'tree' } as never,
       repositoryId: 'repo-1',
       openDatabase: async (database) => {
@@ -289,7 +289,7 @@ describe('provisionRetrievalStore', () => {
       disposableServer: false,
       endpointPolicy: policy,
       corpus: {} as never,
-      snapshotId: 's',
+      snapshot: {} as never,
       treeBefore: {} as never,
       repositoryId: 'r',
       openDatabase: async () => h.connection.conn,
@@ -373,7 +373,7 @@ describe('provisionRetrievalStore', () => {
     expect(h.restoreArgs[0]).toEqual({
       admin: h.connection.conn,
       corpus: { corpus: true },
-      snapshotId: 'snap-main',
+      snapshot: { snapshot: true },
       treeBefore: { hash: 'tree' },
       repositoryId: 'repo-1',
     });
