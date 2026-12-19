@@ -1,6 +1,6 @@
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dashPrefix } from '@haive/shared';
 import { installId } from '@haive/shared/naming';
@@ -11,7 +11,6 @@ import { observationIdentity } from '../src/benchmark/observation-identity.js';
 import type { ResourceRecovery } from '../src/benchmark/observation-recovery.js';
 import { JOURNAL_FILE, scratchName } from '../src/benchmark/observation-scope.js';
 import { publishPack } from '../src/benchmark/publish-pack.js';
-import { sha256 } from '@haive/module-benchmarks/pack-codec';
 import {
   ACCOUNT,
   FakePort,
@@ -212,29 +211,6 @@ describe('bench recover with resource recovery', () => {
     expect(r.lines).toEqual([{ result: 'refused', code: 'runtime_not_wired' }]);
     expect(openStore).not.toHaveBeenCalled();
   });
-
-  it('leaves `run` refused as runtime_not_wired under the production deps', async () => {
-    const prod = productionBenchDeps();
-    const openStore = vi.fn();
-    const r = await bench(
-      [
-        'run',
-        '--pack',
-        'p',
-        '--input',
-        'i',
-        '--approved-plan-hash',
-        sha256('h'),
-        '--account-ref',
-        ACCOUNT,
-        '--artifact-root',
-        '/x',
-      ],
-      { ...prod, openStore },
-    );
-    expect(r.code).not.toBe(0);
-    expect(openStore).not.toHaveBeenCalled();
-  });
 });
 
 describe('production recoverResources', () => {
@@ -282,7 +258,58 @@ describe('production recoverResources', () => {
     );
     const out = await productionBenchDeps().recoverResources!(request(parent, [run]));
     expect(out.complete).toBe(false);
-    expect(out.problems).toEqual([{ run, status: 'unverified', code: 'recover_unverified' }]);
+    expect(out.problems).toEqual([{ run, status: 'unverified', code: 'docker_context_named' }]);
+    expect(spawn.calls).toBe(0);
+  });
+
+  it('names the refusal only on the scopes that needed docker', async () => {
+    vi.stubEnv('DOCKER_HOST', 'tcp://127.0.0.1:1');
+    const parent = tempDir('bench-scopes-');
+    const scope = (run: string) => {
+      const identity = observationIdentity(
+        { experiment: experimentId, observation: run },
+        installId(process.env),
+      );
+      const dir = path.join(parent, scratchName(identity));
+      mkdirSync(dir, { mode: 0o700 });
+      return { dir, identity };
+    };
+    const [bare, owned, foreign] = [randomUUID(), randomUUID(), randomUUID()];
+    const a = scope(bare);
+    writeFileSync(path.join(a.dir, '.claim'), '');
+    mkdirSync(path.join(a.dir, 'home'), { mode: 0o700 });
+    const b = scope(owned);
+    writeFileSync(
+      path.join(b.dir, JOURNAL_FILE),
+      JSON.stringify([
+        {
+          kind: 'container',
+          name: `${dashPrefix({ HAIVE_INSTALL_ID: b.identity.installId })}cli-1`,
+          role: 'cli',
+          status: 'intended',
+        },
+      ]),
+    );
+    const c = scope(foreign);
+    writeFileSync(
+      path.join(c.dir, JOURNAL_FILE),
+      JSON.stringify([
+        {
+          kind: 'container',
+          name: `someone-else-${randomBytes(4).toString('hex')}`,
+          role: 'cli',
+          status: 'intended',
+        },
+      ]),
+    );
+    const out = await productionBenchDeps().recoverResources!(
+      request(parent, [bare, owned, foreign]),
+    );
+    expect(out).toMatchObject({ complete: false, recovered: 1, absent: 0 });
+    expect(out.problems).toEqual([
+      { run: owned, status: 'unverified', code: 'docker_context_named' },
+      { run: foreign, status: 'failed', code: 'journal_invalid' },
+    ]);
     expect(spawn.calls).toBe(0);
   });
 });

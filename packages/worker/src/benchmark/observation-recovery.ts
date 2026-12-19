@@ -12,6 +12,8 @@ import { StoreVerificationError } from './private-database.js';
 import { ResourceRefusal } from './resource-guards.js';
 import type { DockerPort } from './resource-owner.js';
 
+const UNVERIFIED = 'recover_unverified';
+
 /** One scope, or the credential: a docker call and a journal write get this long together. */
 export const RECOVERY_SCOPE_MS = OWNED_LOCAL_DEADLINE_MS + OWNED_CLEANUP_TIMEOUT_MS;
 
@@ -107,7 +109,7 @@ async function recoverScope(input: RecoveryInput, run: string): Promise<ScopeOut
         });
         return cleanup.scratch === 'removed'
           ? 'recovered'
-          : { status: 'unverified', code: 'recover_unverified' };
+          : { status: 'unverified', code: UNVERIFIED };
       },
     );
   } catch (e) {
@@ -174,13 +176,31 @@ export async function recoverExperimentResources(input: RecoveryInput): Promise<
 /**
  * What `bench recover` runs: the real docker, the live install id, and no credential broker yet.
  * Docker is asked for on the first call only, so a recovery with no scope on disk never needs it and
- * a refused selection surfaces as an unverified scope, not a crash.
+ * a refused selection surfaces as an unverified scope, not a crash, and the refusal's code is
+ * reported in place of `recover_unverified`.
  */
 export async function recoverProductionResources(
   request: RecoveryRequest,
 ): Promise<ResourceRecovery> {
   let port: Promise<DockerPort> | undefined;
-  const docker: DockerPort = async (args, opts) =>
-    (await (port ??= productionDockerPort()))(args, opts);
-  return recoverExperimentResources({ ...request, docker, liveInstallId: installId(process.env) });
+  let refusal: string | undefined;
+  const docker: DockerPort = async (args, opts) => {
+    let ready: DockerPort;
+    try {
+      ready = await (port ??= productionDockerPort());
+    } catch (e) {
+      if (e instanceof ResourceRefusal) refusal = e.code;
+      throw e;
+    }
+    return ready(args, opts);
+  };
+  const report = await recoverExperimentResources({
+    ...request,
+    docker,
+    liveInstallId: installId(process.env),
+  });
+  if (refusal !== undefined) {
+    for (const p of report.problems) if (p.code === UNVERIFIED) p.code = refusal;
+  }
+  return report;
 }
