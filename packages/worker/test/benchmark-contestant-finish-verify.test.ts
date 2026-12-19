@@ -474,7 +474,7 @@ describe('an unreadable candidate does not cost the run its answer', () => {
   };
 
   it.skipIf(rootUser).each(['file', 'dir'] as const)(
-    'an unreadable %s: answer and candidate kept, no verifier member, candidate_unreadable',
+    'an unreadable %s is the candidate fault: answer and candidate kept, invalid unsafe_tree',
     async (kind) => {
       const r = await unreadable(kind);
       const done = await r.finish();
@@ -483,16 +483,11 @@ describe('an unreadable candidate does not cost the run its answer', () => {
       expect(done.candidate!.result.violations).toEqual([
         { path: kind === 'file' ? 'src/Other.php' : 'lib', code: 'unreadable' },
       ]);
-      expect(done.verifier ?? null).toBeNull();
-      expect(evidenceOf(done)).toMatchObject({
-        verdict: 'unavailable',
-        reason: 'candidate_unreadable',
-      });
-      expect('incomplete' in done).toBe(false);
+      expect(evidenceOf(done)).toMatchObject({ verdict: 'invalid', reason: 'unsafe_tree' });
       expect(r.fake.calls).toEqual([]);
       const res = await replay(done);
       expect(res.status).toBe('appended');
-      expect(res.grade.status).toBe('unavailable');
+      expect(res.grade.status).not.toBe('unavailable');
     },
   );
 
@@ -510,8 +505,19 @@ describe('an unreadable candidate does not cost the run its answer', () => {
     },
   );
 
-  it('a tree past the depth limit (a thrown snapshot): answer kept, no candidate, candidate_unreadable', async () => {
+  it('a tree past the depth limit is the candidate fault: answer kept, invalid tree_limit', async () => {
     const r = await rig({ edits: { [`${'d/'.repeat(16)}d/x.txt`]: 'x' } });
+    const done = await r.finish();
+    expect(done.answer).toEqual(Buffer.from(ANSWER));
+    expect('candidate' in done).toBe(false);
+    expect(evidenceOf(done)).toMatchObject({ verdict: 'invalid', reason: 'tree_limit' });
+    expect(r.fake.calls).toEqual([]);
+  });
+
+  it('a non-limit read failure stays the harness fault: unavailable candidate_unreadable', async () => {
+    const r = await rig();
+    await rm(r.repoPath, { recursive: true, force: true });
+    await writeFile(r.repoPath, 'not a directory');
     const done = await r.finish();
     expect(done.answer).toEqual(Buffer.from(ANSWER));
     expect('candidate' in done).toBe(false);

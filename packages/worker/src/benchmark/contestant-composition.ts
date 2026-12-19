@@ -9,7 +9,7 @@ import { readPreparation } from './capture.js';
 import { getObject } from './manifest-inputs.js';
 import { ensureDirNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { reportedFilesOf } from './implementation-answer.js';
-import { readTreeBlobs, snapshotTree, type CandidateFile } from './mutation.js';
+import { MutationRefusal, readTreeBlobs, snapshotTree, type CandidateFile } from './mutation.js';
 import { decodeLexicalCorpus } from './payloads.js';
 import {
   prepareBenchmarkUnit,
@@ -368,7 +368,8 @@ export function createContestant(
       if (base !== null) {
         // An unreadable candidate costs the candidate members, never the answer.
         let read: { changed: CandidateFile[]; blobs: Map<string, Buffer> } | null = null;
-        let unreadable = false;
+        // A tree past the snapshot limits is the candidate's own doing, never the harness's.
+        let limited = false;
         try {
           const result = await snapshotTree(repoPath);
           const baseByPath = new Map(base.files.map((f) => [f.path, `${f.sha256}:${f.mode}`]));
@@ -378,10 +379,10 @@ export function createContestant(
           );
           const blobs = await readTreeBlobs(repoPath, changed);
           done.candidate = { base, result, blobs };
-          unreadable = result.violations.some((v) => v.code === 'unreadable');
           read = { changed, blobs };
-        } catch {
+        } catch (err) {
           read = null;
+          limited = err instanceof MutationRefusal && err.code === 'limit';
         }
         const state = verification as PreparedVerificationState | null | undefined;
         if (!state || !deps.verification) {
@@ -389,11 +390,17 @@ export function createContestant(
           done.incomplete = [RUN_MEMBER.verifier];
         } else {
           const members =
-            read === null || unreadable
-              ? unavailableMembers(
-                  VERIFICATION_EVIDENCE_REASON.candidateUnreadable,
-                  state.source.planSha256,
-                )
+            read === null
+              ? limited
+                ? buildVerifierMembers({
+                    result: { status: 'invalid', reason: 'tree_limit' },
+                    files: [],
+                    planSha256: state.source.planSha256,
+                  })
+                : unavailableMembers(
+                    VERIFICATION_EVIDENCE_REASON.candidateUnreadable,
+                    state.source.planSha256,
+                  )
               : !scope
                 ? unavailableMembers(
                     VERIFICATION_EVIDENCE_REASON.scopeUnavailable,
