@@ -30,6 +30,7 @@ import {
   tempDir,
 } from './support/benchmark-bench-support.js';
 import type { ProbeCheck } from '../src/benchmark/egress-probe.js';
+import { drive, pump, reached } from './support/real-io.js';
 
 const reservations = vi.hoisted(() => ({ roles: [] as string[], failAt: null as number | null }));
 vi.mock('../src/benchmark/resource-owner.js', async (importOriginal) => {
@@ -78,35 +79,6 @@ afterEach(() => {
   vi.useRealTimers();
   removeTempDirs();
 });
-
-/** A real 1 ms wait of the event loop, so file io can settle, kept before the fake clock replaces it. */
-const realTurn = (
-  (fn) => () =>
-    new Promise<void>((resolve) => fn(resolve, 1))
-)(setTimeout);
-
-/** Drives a promise on the fake clock, yielding to real file io, until it settles. */
-async function drive<T>(p: Promise<T>): Promise<T> {
-  let done = false;
-  p.then(
-    () => (done = true),
-    () => (done = true),
-  );
-  for (let i = 0; i < 6000 && !done; i += 1) {
-    await realTurn();
-    await vi.advanceTimersByTimeAsync(0);
-  }
-  if (!done) throw new Error('the promise never settled');
-  return p;
-}
-async function reached(predicate: () => boolean): Promise<void> {
-  for (let i = 0; i < 6000; i += 1) {
-    if (predicate()) return;
-    await realTurn();
-    await vi.advanceTimersByTimeAsync(0);
-  }
-  throw new Error('the awaited point was never reached');
-}
 
 const outcomeOf = (c: ProbeCheck): string => {
   if (c.id.startsWith('pos-')) {
@@ -605,10 +577,7 @@ describe('judge controls: what acquire is asked for and a restore given up on', 
     });
     await reached(() => started);
     controller.abort();
-    for (let i = 0; i < 40; i += 1) {
-      await realTurn();
-      await vi.advanceTimersByTimeAsync(0);
-    }
+    await pump(40);
     // The refusal is decided, but the scope is not cleaned while the restore may still create files.
     expect(settled).toBe(false);
     expect(released).toEqual([]);
@@ -872,7 +841,7 @@ describe('P9 prepare', () => {
     const p = prove(w);
     await reached(() => entered === 1);
     await vi.advanceTimersByTimeAsync(10_001);
-    for (let i = 0; i < 20; i += 1) await realTurn();
+    await pump(20);
     // the deadline fired and the prepare is still running: nothing was released or removed
     expect(w.events).not.toContain('restore.release');
     expect(scopeDirs(w)).not.toEqual([]);

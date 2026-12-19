@@ -46,7 +46,6 @@ import {
   leaks,
   never,
   reached,
-  realTurn,
   removalTargets,
   seedForeign,
   settled,
@@ -54,6 +53,7 @@ import {
   type ChildMode,
   type JudgeWorldOver,
 } from './support/benchmark-judge-port-support.js';
+import { quiet as quietOn } from './support/real-io.js';
 
 const hooks = vi.hoisted(() => ({
   roles: [] as string[],
@@ -172,16 +172,8 @@ const HANG_DEADLINES = [
 ];
 
 /** Waits, in real turns, until nothing new reached docker, the broker or the child: the port is parked on a timer. */
-async function quiet(w: World, turns = 12): Promise<void> {
-  const activity = () => w.events.length + w.fake.calls.length;
-  let last = activity();
-  for (let calm = 0; calm < turns;) {
-    await realTurn();
-    await vi.advanceTimersByTimeAsync(0);
-    const now = activity();
-    calm = now === last ? calm + 1 : 0;
-    last = now;
-  }
+async function quiet(w: World, turns = 2000): Promise<void> {
+  await quietOn(() => w.events.length + w.fake.calls.length, turns);
 }
 
 /**
@@ -662,6 +654,12 @@ describe('C3 exit paths: the lease is finished once when taken and never otherwi
     pending.settle(w.lease);
     await reached(() => w.broker.finishCalls.length === 1);
     await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
+    await reached(
+      () =>
+        createdTargets(w.fake).containers.length > 0 &&
+        removalTargets(w.fake).containers.length === createdTargets(w.fake).containers.length &&
+        scopeDirs(w).length === 0,
+    );
     expect(w.broker.finishCalls).toEqual([w.lease]);
     expect(w.child.calls).toEqual([]);
     expectClean(w, { finished: 1 });

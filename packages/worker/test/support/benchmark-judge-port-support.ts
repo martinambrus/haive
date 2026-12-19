@@ -1,7 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { vi } from 'vitest';
 import { sha256 } from '@haive/module-benchmarks/pack-codec';
 import { ensureDirNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import type { CliCommandSpec } from '../../src/cli-adapters/types.js';
@@ -42,6 +41,7 @@ import {
   type FakeVolume,
 } from './benchmark-egress-fake-docker.js';
 import { judgeProfile } from './benchmark-judge-evidence-fixture.js';
+import { drive, reached } from './real-io.js';
 
 export const hex = (n = 16): string => randomBytes(n).toString('hex');
 export const sha = (b: Buffer | string): string => createHash('sha256').update(b).digest('hex');
@@ -78,34 +78,7 @@ const outcomeOf = (c: ProbeCheck): string => {
   return { tcp: 'closed', dns: 'unresolved', connect: 'http-403', get: 'http-403' }[c.kind]!;
 };
 
-/** A real 1 ms wait of the event loop, so file io can settle, kept before the fake clock replaces it. */
-export const realTurn = (
-  (fn) => () =>
-    new Promise<void>((resolve) => fn(resolve, 1))
-)(setTimeout);
-
-/** Drives a promise on the fake clock, yielding to real file io, until it settles. No time passes. */
-export async function drive<T>(p: Promise<T>): Promise<T> {
-  let done = false;
-  p.then(
-    () => (done = true),
-    () => (done = true),
-  );
-  for (let i = 0; i < 6000 && !done; i += 1) {
-    await realTurn();
-    await vi.advanceTimersByTimeAsync(0);
-  }
-  if (!done) throw new Error('the promise never settled');
-  return p;
-}
-export async function reached(predicate: () => boolean): Promise<void> {
-  for (let i = 0; i < 6000; i += 1) {
-    if (predicate()) return;
-    await realTurn();
-    await vi.advanceTimersByTimeAsync(0);
-  }
-  throw new Error('the awaited point was never reached');
-}
+export { drive, reached };
 export const settled = <T>(p: Promise<T>) =>
   p.then(
     (v) => ({ v }),
