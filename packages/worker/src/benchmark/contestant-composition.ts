@@ -16,7 +16,15 @@ import {
 } from './prepare-unit.js';
 import { lexicalRepositoryId } from './retrieval-restore.js';
 import { RUN_MEMBER } from './run-bundle.js';
-import type { ObservationPortOptions } from './observation-port.js';
+import type { ObservationPortOptions, PreparedVerification } from './observation-port.js';
+import { VENDOR_LIMITS } from './protected-materialize.js';
+import type { ReplayDeps } from './replay.js';
+import type { DockerPort } from './resource-owner.js';
+import {
+  loadVerificationSource,
+  VerificationSourceRefusal,
+  type VerificationSource,
+} from './verification-source.js';
 import type { ObservationRequest } from './run.js';
 import type { RetrievalMaterial } from './observation-stores.js';
 
@@ -38,12 +46,21 @@ export const CONTESTANT_REFUSAL_CODES = [
   'cli_version_mismatch',
   'effort_mismatch',
   'retrieval_material_invalid',
+  'verification_missing',
+  'verification_invalid',
+  'verification_image_mismatch',
+  'verification_hidden_mismatch',
+  'verification_image_absent',
+  'verification_vendor_mismatch',
 ] as const;
 export type ContestantRefusalCode = (typeof CONTESTANT_REFUSAL_CODES)[number];
 
 function refuse(code: ContestantRefusalCode): never {
   throw new Error(code);
 }
+
+/** VOLATILE: how long the local image inspect may take before the image counts as absent. */
+export const VERIFICATION_INSPECT_TIMEOUT_MS = 30_000;
 
 /** What the owner chose for this contestant; nothing of it is invented here. */
 export interface ContestantProfile {
@@ -60,6 +77,49 @@ export interface ContestantDeps {
   sourceAnchor?: string;
   prepareUnit?: typeof prepareBenchmarkUnit;
   inspect?: PrepareContext['inspect'];
+  /** When set, an isolated-once unit is verified: its plan is loaded and checked in `prepare`. */
+  verification?: {
+    vendorDir: string;
+    docker: DockerPort;
+    /** Used by `finish`. */
+    restoreBase?: ReplayDeps['restoreBase'];
+  };
+}
+
+/** What `prepare` hands `finish` for a verified unit; `pack` is the one `prepare` loaded and is never reloaded. */
+export interface PreparedVerificationState extends PreparedVerification {
+  source: VerificationSource;
+  pack: Pack;
+  unitId: string;
+}
+
+async function imagePresent(docker: DockerPort, image: string): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const timedOut = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), VERIFICATION_INSPECT_TIMEOUT_MS);
+  });
+  try {
+    const seen = await Promise.race([
+      docker(['image', 'inspect', '--format', '{{.Id}}', image], {
+        timeoutMs: VERIFICATION_INSPECT_TIMEOUT_MS,
+      }),
+      timedOut,
+    ]);
+    return seen !== null && seen.exitCode === 0 && !seen.timedOut && seen.stdout.trim() === image;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function vendorMatches(vendorDir: string, treeSha256: string): Promise<boolean> {
+  try {
+    const tree = await snapshotTree(vendorDir, { limits: VENDOR_LIMITS });
+    return tree.violations.length === 0 && tree.hash === treeSha256;
+  } catch {
+    return false;
+  }
 }
 
 /** The verifier member while no verifier is wired: published incomplete so replay refuses to grade it. */
@@ -84,6 +144,29 @@ export function createContestant(
         pack.manifest.inputs.fixtures.find((f) => f.unitId === snapshot.unitId) ??
         refuse('fixture_missing');
       const ref = { packId: pack.manifest.packId, fixture, objects: pack.objects };
+
+      // Every check that can refuse a verification runs before anything is spent or created.
+      let verification: PreparedVerificationState | null = null;
+      if (deps.verification && fixture.applyMode === 'isolated-once') {
+        let source: VerificationSource;
+        try {
+          source = loadVerificationSource(pack);
+        } catch (err) {
+          if (err instanceof VerificationSourceRefusal) return refuse(err.code);
+          throw err;
+        }
+        if (!(await imagePresent(deps.verification.docker, source.image)))
+          refuse('verification_image_absent');
+        if (!(await vendorMatches(deps.verification.vendorDir, source.plan.vendor.treeSha256)))
+          refuse('verification_vendor_mismatch');
+        verification = {
+          image: source.image,
+          verifierHash: source.verifierHash,
+          source,
+          pack,
+          unitId: snapshot.unitId,
+        };
+      }
 
       let prepared: Awaited<ReturnType<typeof prepareBenchmarkUnit>>;
       try {
@@ -156,6 +239,7 @@ export function createContestant(
         observedCliVersion: null,
         retrieval,
         preRunTree,
+        ...(verification ? { verification } : {}),
       };
     },
 

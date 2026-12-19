@@ -75,7 +75,7 @@ export type Materialized = {
 };
 
 /** A pinned dependency tree is far larger than a candidate. */
-const VENDOR_LIMITS: MutationLimits = {
+export const VENDOR_LIMITS: MutationLimits = {
   entries: 200_000,
   fileBytes: 64 * 1024 * 1024,
   totalBytes: 2 * 1024 * 1024 * 1024,

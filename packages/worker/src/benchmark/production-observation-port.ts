@@ -20,6 +20,7 @@ import type { ObservationPort, ObservationRequest, RunStore } from './run.js';
 export const PRODUCTION_PORT_REFUSAL_CODES = [
   'artifact_root_invalid',
   'registry_dir_invalid',
+  'verification_dir_invalid',
   'image_id_invalid',
   'image_missing',
   'transport_unknown',
@@ -69,6 +70,8 @@ export interface ProductionPortInput {
   transport: string;
   images: ProductionPortImages;
   limits: ObservationLimits;
+  /** The pinned vendor tree an isolated-once unit is verified against; absent, no unit is verified. */
+  verification?: { vendorDir: string };
   contestant(req: ObservationRequest): Promise<ContestantProfile>;
   priceDb: Parameters<typeof loadLivePrices>[0];
   env?: NodeJS.ProcessEnv;
@@ -133,6 +136,8 @@ export async function buildProductionOptions(
 
   if (!absolute(artifacts.root)) throw new ProductionPortRefusal('artifact_root_invalid');
   if (!absolute(input.registryDir)) throw new ProductionPortRefusal('registry_dir_invalid');
+  if (input.verification && !absolute(input.verification.vendorDir))
+    throw new ProductionPortRefusal('verification_dir_invalid');
   for (const key of IMAGE_KEYS) {
     if (typeof images[key] !== 'string' || !IMAGE_ID.test(images[key]))
       throw new ProductionPortRefusal('image_id_invalid', key);
@@ -199,6 +204,9 @@ export async function buildProductionOptions(
   const { prepare, finish } = (deps.createContestant ?? createContestant)({
     loadPack,
     contestant: input.contestant,
+    ...(input.verification
+      ? { verification: { vendorDir: input.verification.vendorDir, docker } }
+      : {}),
   });
   const livePrices = deps.loadLivePrices ?? loadLivePrices;
 

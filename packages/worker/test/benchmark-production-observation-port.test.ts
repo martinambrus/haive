@@ -21,6 +21,7 @@ import {
   createPackLoader,
   createProductionObservationPort,
   PackLoadError,
+  PRODUCTION_PORT_REFUSAL_CODES,
   ProductionPortRefusal,
   type ProductionPortDeps,
   type ProductionPortInput,
@@ -158,6 +159,11 @@ describe('A1 refusals before any docker call', () => {
       label: 'a relative registry dir',
       over: () => ({ registryDir: 'registry' }),
       code: 'registry_dir_invalid',
+    },
+    {
+      label: 'a relative verification dir',
+      over: () => ({ verification: { vendorDir: 'vendor' } }),
+      code: 'verification_dir_invalid',
     },
     { label: 'unknown transport', over: () => ({ transport: 'nope' }), code: 'transport_unknown' },
     {
@@ -327,6 +333,35 @@ describe('A4 every seam is production', () => {
     const got = vi.mocked(startObservationStores).mock.calls[0]![0];
     expect(got).toMatchObject({ marker: (start as { marker: string }).marker });
     expect(got.images).toEqual({ postgres: IMAGES.postgres, redis: IMAGES.redis });
+  });
+
+  it('a verification dir reaches createContestant with the port docker; absent adds no key', async () => {
+    const vendorDir = tempDir('prod-port-vendor-');
+    const opts = await buildProductionOptions(
+      input({ verification: { vendorDir } }),
+      gateDeps(fakeCollect()),
+    );
+    const given = vi.mocked(createContestant).mock.calls[0]![0];
+    expect(given.verification).toEqual({ vendorDir, docker: opts.docker });
+
+    vi.mocked(createContestant).mockClear();
+    await buildProductionOptions(input(), gateDeps(fakeCollect()));
+    expect('verification' in vi.mocked(createContestant).mock.calls[0]![0]).toBe(false);
+  });
+
+  it('pins the closed refusal codes', () => {
+    expect([...PRODUCTION_PORT_REFUSAL_CODES]).toEqual([
+      'artifact_root_invalid',
+      'registry_dir_invalid',
+      'verification_dir_invalid',
+      'image_id_invalid',
+      'image_missing',
+      'transport_unknown',
+      'limits_invalid',
+      'install_id_invalid',
+      'docker_unavailable',
+      'prices_unavailable',
+    ]);
   });
 
   it('deps.options are merged over the assembled options', async () => {
