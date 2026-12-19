@@ -17,6 +17,7 @@ import {
   type ResultFrame,
   type RunFrame,
 } from './child-protocol.js';
+import { within, settleWithin } from './bounded-wait.js';
 import { cohortSchema } from './cohort.js';
 import {
   BROKER_SPECS,
@@ -30,7 +31,7 @@ import { assertEndpointAllowlisted } from './egress-endpoint.js';
 import type { ProbeRunner } from './egress-probe-runner.js';
 import { allowlistIdentity, egressProfile, type EgressProfile } from './egress-profile.js';
 import { provenEgressScope, type ProvenEgressLimits } from './egress-prove.js';
-import { EgressRefusal, EGRESS_REFUSAL_CODES, toProofDetail } from './egress-refusal.js';
+import { EgressRefusal } from './egress-refusal.js';
 import { makeInflight, makeStop, type Inflight } from './egress-scope.js';
 import type { JudgeGatewayNetwork } from './judge-exec.js';
 import { observationIdentity, SCOPES_DIR } from './observation-identity.js';
@@ -43,9 +44,9 @@ import {
 import { parseOutcomeDocument } from './observation-outcome.js';
 import {
   buildOwnedSandboxResources,
+  resourcesProofDetail,
   SandboxResourcesFailure,
   toRunResources,
-  type SandboxResourcesCode,
 } from './observation-resources.js';
 import { withObservationScope, type ObservationScope } from './observation-scope.js';
 import type { ReplayDeps } from './replay.js';
@@ -166,65 +167,10 @@ const FINISH_MEMBERS = [
 /** A wait the port gave up on; the message is the whole code. */
 class GaveUp extends Error {}
 
-/** The value, or `ok: false` when the work fails, hangs past `ms` or is aborted. Never rejects. `track` keeps the work referenced until it settles. */
-async function within<T>(
-  work: () => Promise<T>,
-  ms: number,
-  signal?: AbortSignal,
-  track?: Inflight,
-): Promise<{ ok: true; value: T } | { ok: false }> {
-  let timer: NodeJS.Timeout | undefined;
-  let onAbort: (() => void) | undefined;
-  const running = Promise.resolve().then(work);
-  track?.track(running);
-  try {
-    return await Promise.race([
-      running.then(
-        (value) => ({ ok: true as const, value }),
-        () => ({ ok: false as const }),
-      ),
-      new Promise<{ ok: false }>((resolve) => {
-        timer = setTimeout(() => resolve({ ok: false }), ms);
-        onAbort = () => resolve({ ok: false });
-        if (signal?.aborted) onAbort();
-        else signal?.addEventListener('abort', onAbort, { once: true });
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-    if (onAbort) signal?.removeEventListener('abort', onAbort);
-  }
-}
-
 /** A refusal that is already a proof detail; the code is the whole message. */
 class Refused extends Error {
   constructor(readonly detail: ProofRefusalDetail) {
     super(detail);
-  }
-}
-
-const EGRESS_CODES: ReadonlySet<string> = new Set(EGRESS_REFUSAL_CODES);
-
-function resourcesDetail(code: SandboxResourcesCode): ProofRefusalDetail {
-  if (EGRESS_CODES.has(code)) return toProofDetail(code as (typeof EGRESS_REFUSAL_CODES)[number]);
-  return code === 'network_unowned' ? 'network_not_isolated' : 'network_create_failed';
-}
-
-/** Resolves when `p` settles or after `ms`; never rejects. */
-async function settleWithin(p: Promise<unknown>, ms: number): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    await Promise.race([
-      p.then(
-        () => undefined,
-        () => undefined,
-      ),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -460,7 +406,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
             }),
           (e) =>
             e instanceof SandboxResourcesFailure
-              ? resourcesDetail(e.code)
+              ? resourcesProofDetail(e.code)
               : 'network_create_failed',
           true,
         );

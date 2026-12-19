@@ -9,7 +9,12 @@ import {
 import { wrapperWorkerRoot } from '../sandbox/wrapper-paths.js';
 import type { RunResources } from './child-protocol.js';
 import { allowlistIdentity, canonicalDomains, type EgressProfile } from './egress-profile.js';
-import { EgressRefusal, type EgressRefusalCode } from './egress-refusal.js';
+import {
+  EGRESS_REFUSAL_CODES,
+  EgressRefusal,
+  toProofDetail,
+  type EgressRefusalCode,
+} from './egress-refusal.js';
 import type { EgressTeardown } from './egress-scope.js';
 import type { JudgeGatewayNetwork } from './judge-exec.js';
 import { ownedCall, type OwnedCallLimits } from './owned-call.js';
@@ -20,11 +25,20 @@ import {
   type DockerPort,
   type ResourceJournal,
 } from './resource-owner.js';
+import type { ProofRefusalDetail } from './run.js';
 
 /** The sandbox resources of one observation, over an egress scope that was already proven: the two owned volumes and the structure the runtime guard checks. */
 
 export const WRAPPERS_SANDBOX_PATH = '/haive/wrappers';
 const RESERVED_LABELS: readonly string[] = [INSTALL_LABEL, 'haive.task.id', 'haive.invocation.id'];
+
+const EGRESS_CODES: ReadonlySet<string> = new Set(EGRESS_REFUSAL_CODES);
+
+/** The proof detail a sandbox resources failure is reported as. */
+export function resourcesProofDetail(code: SandboxResourcesCode): ProofRefusalDetail {
+  if (EGRESS_CODES.has(code)) return toProofDetail(code as (typeof EGRESS_REFUSAL_CODES)[number]);
+  return code === 'network_unowned' ? 'network_not_isolated' : 'network_create_failed';
+}
 
 /** What a real ProvenEgressScope offers: the proven network, its proxy variables, and the measured fact. */
 export interface ProvenForResources {
@@ -68,6 +82,8 @@ export interface BuildSandboxResourcesInput {
   tmpfsBytes: number;
   signal?: AbortSignal;
   limits?: OwnedCallLimits;
+  /** No host path backs the wrappers volume and no repos root is owned: for a run with no repository. */
+  bindless?: boolean;
 }
 
 const sameList = (a: readonly string[], b: readonly string[]): boolean =>
@@ -143,12 +159,14 @@ export async function buildOwnedSandboxResources(
   try {
     const wrappersDir = posix.join(scopeDir, 'wrappers');
     // Public wrapper scripts the sandbox reads; the scope directory above stays private.
-    await stage(() => ensureDirNoFollow(scopeDir, 'wrappers', { mode: 0o755 }), { track: false });
+    if (!input.bindless) {
+      await stage(() => ensureDirNoFollow(scopeDir, 'wrappers', { mode: 0o755 }), { track: false });
+    }
     // A journal write creates no docker object, so a hung one must not hold the teardown (untracked).
     const journalStage = <T>(write: () => Promise<T>) => stage(write, { track: false });
     const wrappers = await stage(() =>
       createOwnedVolume(call.docker, journal, 'wrappers', {
-        bind: { device: wrappersDir, root: scopeDir },
+        ...(input.bindless ? {} : { bind: { device: wrappersDir, root: scopeDir } }),
         journalStage,
       }),
     );
@@ -175,7 +193,7 @@ export async function buildOwnedSandboxResources(
       owned: {
         volumes: [wrappers, npmCacheVolume],
         networks: [network],
-        bindRoots: [wrappersDir, posix.join(scopeDir, 'repos')],
+        bindRoots: input.bindless ? [wrappersDir] : [wrappersDir, posix.join(scopeDir, 'repos')],
       },
       containers: input.containers,
     };
