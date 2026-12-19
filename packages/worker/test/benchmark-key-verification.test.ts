@@ -5,6 +5,7 @@ import { assertSafeData, readPackDirectory } from '@haive/module-benchmarks/pack
 import { loadVerificationSource } from '../src/benchmark/verification-source.js';
 import {
   AUTHOR,
+  NOW,
   NOW_DAY,
   PRIOR_LOG_DATE,
   SECTION_LABELS,
@@ -537,6 +538,20 @@ describe('bench key-verification', () => {
     expect((await ws.run()).code).toBe(0);
     expect(await hashTree(ws.packDir)).toBe(before);
     expect(await readPackDirectory(ws.root, 'pack')).toEqual(await readPackAt(ws.packDir));
+  });
+
+  it('K1b dates the log entry by the UTC day of now in any time zone', async () => {
+    // 23:30 UTC is already the next day at UTC+14; the process time zone is switched at run time.
+    const before = process.env.TZ;
+    process.env.TZ = 'Pacific/Kiritimati';
+    try {
+      expect(NOW.getDate()).not.toBe(NOW.getUTCDate());
+      const ws = await workspace();
+      await runWritten(ws, `verification plan added by ${AUTHOR}`);
+    } finally {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
+    }
   });
 
   it('K6 accepts an existing empty out directory and fills it', async () => {
