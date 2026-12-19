@@ -86,7 +86,10 @@ on a read-only mount. The lookup and bind are not atomic; closing this window is
 one global kill switch; admin GET/PUT `/admin/config/claude-project-settings-protection`
 and the Execution tab's **Claude project settings protection** card control it. Off preserves
 the previous argv and mounts exactly; it restores repository RTK settings too. Changes reach
-new processes through the existing ~30-second config cache; a running process is unchanged.
+new processes through the existing ~30-second config cache; a running process is unchanged. It covers task runs
+only: a benchmark observation or judge frame carrying `projectSettingsPolicy: 'benchmark-managed'` is
+always protected with the managed settings alone (no task, no consent replay, no RTK), whatever the
+switch says, so an operator cannot turn the protection off for a benchmark run ([Benchmarks](benchmarks.md)).
 
 ### File-writing seats without Bash
 
