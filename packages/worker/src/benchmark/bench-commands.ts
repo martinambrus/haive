@@ -180,7 +180,11 @@ const VALIDATORS: Record<string, (v: string) => boolean> = {
 };
 /** `run` compares its account ref with the plan's instead, so only `recover` checks the shape. */
 const COMMAND_VALIDATORS: Partial<Record<Command, Record<string, (v: string) => boolean>>> = {
-  recover: { 'account-ref': (v) => idSchema.safeParse(v).success },
+  // a registry directory the broker would refuse must refuse here, before recovery writes anything
+  recover: {
+    'account-ref': (v) => idSchema.safeParse(v).success,
+    'registry-dir': (v) => path.isAbsolute(v),
+  },
 };
 
 function parseArgs(command: Command, argv: readonly string[]) {

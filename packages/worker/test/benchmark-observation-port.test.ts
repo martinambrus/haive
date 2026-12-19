@@ -532,6 +532,8 @@ describe('P3 lease', () => {
     const p = prove(w, controller.signal);
     await reached(() => entered === 1);
     controller.abort();
+    // the cleanup waits one release grace for the prepare it gave up on
+    await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
     expect(await p).toEqual({ ok: false, code: 'prepare_failed' });
     expectClean(w, { acquired: false });
     expect(w.broker.acquireCalls).toHaveLength(0);
@@ -756,9 +758,12 @@ describe('P7 no leak', () => {
     expect(scan(dir, w.secret)).toEqual([planted]);
     rmSync(planted);
     expect(scan(dir, w.secret)).toEqual([]);
+    // the proof holds a release function and no data field, so no serializer can reach a lease value in it
+    expect(Object.keys(out.proof)).toEqual(['release']);
+    expect(JSON.stringify({ ...out.proof, planted: w.secret })).toContain(w.secret);
     expect(JSON.stringify(out)).not.toContain(w.secret);
     const released = await drive(out.proof.release());
-    expect(JSON.stringify(released ?? null)).not.toContain(w.secret);
+    expect(released).toBeUndefined();
 
     const codes: unknown[] = [];
     for (const c of ['lock_held', 'blocked'] as const) {
@@ -769,9 +774,31 @@ describe('P7 no leak', () => {
       });
       codes.push(await prove(r), await drive(r.port.preflight(r.req)));
     }
-    const text = JSON.stringify(codes);
-    expect(text).not.toContain(w.secret);
+    expect(JSON.stringify(codes)).not.toContain(w.secret);
     expect(w.events.join()).not.toContain(w.secret);
+  });
+
+  it('a broker error that carries the secret never reaches a code, the journal or an event', async () => {
+    let seeded = '';
+    const w = world({
+      acquireImpl: async () => {
+        throw new Error(`broker said ${seeded}`);
+      },
+      checkImpl: async () => {
+        throw new Error(`broker said ${seeded}`);
+      },
+    });
+    seeded = w.secret;
+    const refusal = await prove(w);
+    const verdict = await drive(w.port.preflight(w.req));
+    // the codes are fixed words of the port, whatever the broker's error text says
+    expect(refusal).toEqual({ ok: false, code: 'lease_unavailable' });
+    expect(verdict).toEqual({ ok: false, code: 'credentials_unavailable' });
+    expect(JSON.stringify([refusal, verdict])).not.toContain(seeded);
+    // positive control: the same check finds the secret when it is there
+    expect(JSON.stringify([refusal, verdict, seeded])).toContain(seeded);
+    expect(w.events.join()).not.toContain(seeded);
+    expectClean(w, { acquired: false });
   });
 });
 
@@ -815,10 +842,45 @@ describe('P9 prepare', () => {
     const p = prove(w);
     await reached(() => entered === 1);
     await vi.advanceTimersByTimeAsync(10_001);
+    // the cleanup waits for the prepare it gave up on, for one release grace and no longer
+    await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
     expect(await p).toEqual({ ok: false, code: 'prepare_failed' });
     expect(w.fake.created).toEqual([]);
     expectClean(w, { acquired: false });
     expect(w.broker.acquireCalls).toHaveLength(0);
+  });
+
+  it('waits for a prepare it gave up on before the restore is released and the scope removed', async () => {
+    let settle!: () => void;
+    let entered = 0;
+    let w!: World;
+    w = world({
+      prepare: async () => {
+        entered += 1;
+        await new Promise<void>((resolve) => (settle = resolve));
+        w.events.push('prepare.settled');
+        return {
+          spec: { env: {} },
+          prompts: { source: Buffer.from('s'), final: Buffer.from('f') },
+          delivery: null,
+          effortDecision: null,
+          provider: { name: null, authMode: 'api_key', cacheTtl: '5m', modelKey: null },
+        };
+      },
+      timeouts: { proveMs: 10_000 },
+    });
+    const p = prove(w);
+    await reached(() => entered === 1);
+    await vi.advanceTimersByTimeAsync(10_001);
+    for (let i = 0; i < 20; i += 1) await realTurn();
+    // the deadline fired and the prepare is still running: nothing was released or removed
+    expect(w.events).not.toContain('restore.release');
+    expect(scopeDirs(w)).not.toEqual([]);
+    settle();
+    expect(await p).toEqual({ ok: false, code: 'prepare_failed' });
+    expect(w.events.indexOf('prepare.settled')).toBeGreaterThanOrEqual(0);
+    expect(w.events.indexOf('prepare.settled')).toBeLessThan(w.events.indexOf('restore.release'));
+    expectClean(w, { acquired: false });
   });
 });
 

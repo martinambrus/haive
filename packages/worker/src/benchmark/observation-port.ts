@@ -127,6 +127,7 @@ export interface ObservationPortOptions {
   ): Promise<ResultFrame>;
   /** The live price rows of one (provider, model key); a failure or a hang prices nothing. */
   priceRows?(providerName: string, modelKey: string): Promise<LivePriceRow[]>;
+  /** The admin's feed switch and preferred feed; without it nothing is priced (a default would ignore the switch). */
   priceGate?: { autoUpdateEnabled: boolean; preferredFeed: PriceFeed | null };
   /** Builds the answer, candidate, apply and verifier members from the settled outcome. */
   finish?(
@@ -148,9 +149,10 @@ interface ProofState {
   /** Work the scope cleanup waits for. */
   inflight: Inflight;
   executed: boolean;
+  /** Set by the first `release()`: the lease is finished and the scope removed, nothing may run on this proof. */
+  released: boolean;
 }
 
-const FEED_GATE = { autoUpdateEnabled: true, preferredFeed: null } as const;
 const OUTCOME_MAX_BYTES = 1024 * 1024;
 /** Members `finish` would have filled: all are published incomplete when it fails. */
 const FINISH_MEMBERS = [
@@ -352,6 +354,8 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     const ready = deferred();
     const hold = deferred();
     let state: ProofState | undefined;
+    /** Work the port gave up on: the cleanup waits for it before it lists or removes anything. */
+    const inflight = makeInflight();
 
     /** Races one stage against the stop; any failure of it becomes the stage's own detail. */
     const stage = async <T>(
@@ -363,7 +367,10 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     ): Promise<T> => {
       try {
         if (stop.reason()) throw new Refused(code);
-        return own ? await fn() : await Promise.race([fn(), stop.promise]);
+        if (own) return await fn();
+        const work = fn();
+        inflight.track(work);
+        return await Promise.race([work, stop.promise]);
       } catch (e) {
         if (e instanceof Refused) throw e;
         throw new Refused(
@@ -375,7 +382,6 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     const work = async (
       scope: ObservationScope,
     ): Promise<{ ok: true } | { ok: false; code: ProofRefusalDetail }> => {
-      const inflight = makeInflight();
       let restore: Awaited<ReturnType<typeof restoreIntoScope>> | undefined;
       let lease: Lease | undefined;
       let outcome: { ok: true } | { ok: false; code: ProofRefusalDetail } = { ok: true };
@@ -517,6 +523,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
           fact: proven.proof.fact,
           inflight,
           executed: false,
+          released: false,
         };
         disarm();
         ready.resolve();
@@ -549,6 +556,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     const proof: ObservationProof = {
       release: () =>
         (released ??= (async () => {
+          state!.released = true;
           hold.resolve();
           await scopeDone;
         })()),
@@ -564,6 +572,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     if (!opts.runChild) throw new Error('execute_unwired');
     const state = proof ? proofs.get(proof) : undefined;
     if (!state) throw new Error('proof_unknown');
+    if (state.released) throw new Error('proof_released');
     if (state.executed) throw new Error('execute_twice');
     state.executed = true;
     const { scope, lease, prepared, inflight } = state;
@@ -655,9 +664,10 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     const { provider } = prepared;
     const modelKey = costModelKey(outcome.modelIdentity, provider.modelKey);
     let chosen: LivePriceRow | null = null;
-    if (opts.priceRows && provider.name !== null && modelKey !== null) {
+    const { priceGate } = opts;
+    if (opts.priceRows && priceGate && provider.name !== null && modelKey !== null) {
       const rows = await within(() => opts.priceRows!(provider.name!, modelKey), t.checkMs, signal);
-      if (rows.ok) chosen = chooseLivePrice(rows.value, opts.priceGate ?? FEED_GATE);
+      if (rows.ok) chosen = chooseLivePrice(rows.value, priceGate);
     }
     const finished = opts.finish
       ? await within(

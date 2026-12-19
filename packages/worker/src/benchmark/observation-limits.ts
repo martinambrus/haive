@@ -1,5 +1,10 @@
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
-import { MAX_RUN_HELPER_NAMES } from './child-protocol.js';
+import {
+  MAX_RUN_CPUS,
+  MAX_RUN_HELPER_NAMES,
+  MAX_RUN_RAW_BYTES,
+  MAX_RUN_TIMEOUT_MS,
+} from './child-protocol.js';
 
 /** Everything that bounds one observation run; a cohort pins its hash as `implementation.limitsHash`. */
 export interface ObservationLimits {
@@ -22,19 +27,24 @@ export class LimitsRefusal extends Error {
   }
 }
 
-const positive = (v: number): boolean => Number.isFinite(v) && v > 0;
+/** The run frame codec takes these as integers in [1, max]; a limit it refuses must never reach a pinned hash. */
+const whole = (v: number, max = Number.MAX_SAFE_INTEGER): boolean =>
+  Number.isInteger(v) && v >= 1 && v <= max;
 
 export function limitsIdentity(l: ObservationLimits): {
   hash: string;
   payload: ObservationLimits & { version: number };
 } {
   const ok =
-    positive(l.timeoutMs) &&
-    positive(l.maxRawBytes) &&
-    positive(l.caps.memoryMb) &&
-    positive(l.caps.cpus) &&
-    positive(l.caps.pidsLimit) &&
-    positive(l.tmpfsBytes) &&
+    whole(l.timeoutMs, MAX_RUN_TIMEOUT_MS) &&
+    whole(l.maxRawBytes, MAX_RUN_RAW_BYTES) &&
+    whole(l.caps.memoryMb) &&
+    // cpus may be fractional
+    Number.isFinite(l.caps.cpus) &&
+    l.caps.cpus > 0 &&
+    l.caps.cpus <= MAX_RUN_CPUS &&
+    whole(l.caps.pidsLimit) &&
+    whole(l.tmpfsBytes) &&
     Number.isInteger(l.helperCount) &&
     l.helperCount >= 0 &&
     l.helperCount <= MAX_RUN_HELPER_NAMES;

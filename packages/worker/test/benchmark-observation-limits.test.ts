@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_RUN_HELPER_NAMES } from '../src/benchmark/child-protocol.js';
+import {
+  CHILD_RUN_KIND,
+  MAX_RUN_HELPER_NAMES,
+  parseRunFrameLine,
+} from '../src/benchmark/child-protocol.js';
 import {
   LimitsRefusal,
   assertLimitsPinned,
@@ -72,11 +76,73 @@ describe('limitsIdentity', () => {
     ['fractional helperCount', (l) => void (l.helperCount = 1.5)],
     ['negative helperCount', (l) => void (l.helperCount = -1)],
     ['helperCount above the bound', (l) => void (l.helperCount = MAX_RUN_HELPER_NAMES + 1)],
+    // What the run frame codec refuses: a pinned limit it would refuse burns the single send after the lease.
+    ['fractional timeout', (l) => void (l.timeoutMs = 1500.5)],
+    ['timeout above the frame bound', (l) => void (l.timeoutMs = 86_400_001)],
+    ['fractional maxRawBytes', (l) => void (l.maxRawBytes = 10.5)],
+    ['maxRawBytes above the frame bound', (l) => void (l.maxRawBytes = 268_435_457)],
+    ['fractional memory', (l) => void (l.caps.memoryMb = 512.5)],
+    ['fractional pids', (l) => void (l.caps.pidsLimit = 64.5)],
+    ['fractional tmpfs', (l) => void (l.tmpfsBytes = 1024.5)],
+    ['cpus above the frame bound', (l) => void (l.caps.cpus = 1025)],
+    ['memory above the safe integers', (l) => void (l.caps.memoryMb = Number.MAX_SAFE_INTEGER + 2)],
   ];
   it.each(invalid)('refuses %s', (_n, mutate) => {
     const l = base();
     mutate(l);
     expect(code(() => limitsIdentity(l))).toBe('limits_invalid');
+  });
+
+  it('accepts nothing the run frame codec refuses, and both take the same edges', () => {
+    const frame = (l: ObservationLimits) =>
+      JSON.stringify({
+        kind: CHILD_RUN_KIND,
+        spec: {},
+        image: `sha256:${'a'.repeat(64)}`,
+        names: { cli: 'cli-one', helpers: [] },
+        leaseEnv: {},
+        limits: { timeoutMs: l.timeoutMs, maxRawBytes: l.maxRawBytes },
+        resources: {
+          labels: {},
+          wrappers: { volume: 'v1', workerPath: '/w', sandboxPath: '/s' },
+          npmCacheVolume: 'n1',
+          networks: {},
+          caps: l.caps,
+          tmpfsBytes: l.tmpfsBytes,
+          owned: { volumes: [], networks: [], bindRoots: [] },
+        },
+      });
+    const accepted = (l: ObservationLimits): boolean => code(() => limitsIdentity(l)) === undefined;
+    const edges: Array<(l: ObservationLimits) => void> = [
+      () => undefined,
+      (l) => void (l.timeoutMs = 1),
+      (l) => void (l.timeoutMs = 86_400_000),
+      (l) => void (l.timeoutMs = 86_400_001),
+      (l) => void (l.timeoutMs = 1.5),
+      (l) => void (l.maxRawBytes = 1),
+      (l) => void (l.maxRawBytes = 268_435_456),
+      (l) => void (l.maxRawBytes = 268_435_457),
+      (l) => void (l.caps.cpus = 0.5),
+      (l) => void (l.caps.cpus = 1024),
+      (l) => void (l.caps.cpus = 1025),
+      (l) => void (l.caps.memoryMb = 1),
+      (l) => void (l.caps.memoryMb = 1.5),
+      (l) => void (l.caps.pidsLimit = 1.5),
+      (l) => void (l.tmpfsBytes = 1),
+      (l) => void (l.tmpfsBytes = 0.5),
+    ];
+    let both = 0;
+    for (const edge of edges) {
+      const l = base();
+      edge(l);
+      const codec = parseRunFrameLine(frame(l)).ok;
+      if (accepted(l)) {
+        expect(codec).toBe(true);
+        both += 1;
+      }
+    }
+    // the edges the identity takes are many, so the check above cannot pass by refusing everything
+    expect(both).toBeGreaterThanOrEqual(9);
   });
 
   it('pins the helper bound to MAX_RUN_HELPER_NAMES', () => {

@@ -259,6 +259,7 @@ function fakeLease(secret: string): Lease {
   } as unknown as Lease;
 }
 
+const FEED_ON = { autoUpdateEnabled: true, preferredFeed: null };
 const priceRow = (source: LivePriceRow['source']): LivePriceRow => ({
   id: `row-${source}`,
   provider: 'claude-code',
@@ -677,7 +678,7 @@ describe('E5 out files', () => {
 
 describe('E6 evidence', () => {
   it('maps every member and keeps the isolation facts free of names and paths', async () => {
-    const w = world({ priceRows: async () => [priceRow('litellm')] });
+    const w = world({ priceRows: async () => [priceRow('litellm')], priceGate: FEED_ON });
     const proof = await proven(w);
     const dir = scopeDir(w);
     const ev = await drive(w.port.execute(w.req, { proof }));
@@ -755,6 +756,7 @@ describe('E6 evidence', () => {
     const rows = [priceRow('litellm'), priceRow('manual')];
     const w = world({
       priceRows: async (...a) => (asked.push(a), rows),
+      priceGate: FEED_ON,
     });
     const ev = await run(w);
     expect(asked).toEqual([['claude-code', MODEL]]);
@@ -770,7 +772,7 @@ describe('E6 evidence', () => {
       priceGate: off,
     });
     expect((await run(both)).provider.chosen!.source).toBe('manual');
-    const on = world({ priceRows: async () => [priceRow('litellm')] });
+    const on = world({ priceRows: async () => [priceRow('litellm')], priceGate: FEED_ON });
     expect((await run(on)).provider.chosen!.source).toBe('litellm');
   });
 
@@ -779,6 +781,7 @@ describe('E6 evidence', () => {
       priceRows: async () => {
         throw new Error('db down');
       },
+      priceGate: FEED_ON,
     });
     expect((await run(failing)).provider.chosen).toBeNull();
     let asked = false;
@@ -787,6 +790,7 @@ describe('E6 evidence', () => {
         asked = true;
         return new Promise(() => undefined);
       },
+      priceGate: FEED_ON,
     });
     const proof = await proven(hanging);
     const call = hanging.port.execute(hanging.req, { proof });
@@ -847,7 +851,7 @@ describe('E7 leak scan', () => {
   });
 
   it('keeps the lease value out of every member, message, result and the journal', async () => {
-    const w = world({ priceRows: async () => [priceRow('litellm')] });
+    const w = world({ priceRows: async () => [priceRow('litellm')], priceGate: FEED_ON });
     const proof = await proven(w);
     const ev = await drive(w.port.execute(w.req, { proof }));
     expect(leaks(ev, w.secret)).toBe(false);
@@ -951,6 +955,34 @@ describe('judge controls: single send under concurrency, given-up finish, versio
     expect((await run(w)).observedCliVersion).toBeNull();
     const w2 = world({ prepared: (p) => ({ ...p, observedCliVersion: null }) });
     expect((await run(w2)).observedCliVersion).toBeNull();
+  });
+});
+
+describe('R1 controls: a released proof and the price gate', () => {
+  it('refuses an execute on a proof that was already released: no child call, one lease finish', async () => {
+    const w = world();
+    const proof = await proven(w);
+    await drive(proof.release());
+    const r = await drive(settled(w.port.execute(w.req, { proof })));
+    expect('e' in r && r.e.message).toBe('proof_released');
+    expect(w.child.calls).toHaveLength(0);
+    expect(w.broker.finishCalls).toHaveLength(1);
+  });
+
+  it('prices nothing when a price lookup is given without the feed gate', async () => {
+    let asked = 0;
+    const w = world({
+      priceRows: async () => {
+        asked += 1;
+        return [priceRow('litellm')];
+      },
+    });
+    const ev = await run(w);
+    expect(ev.provider.chosen).toBeNull();
+    // never asked: the admin's automatic-update switch could not be honoured
+    expect(asked).toBe(0);
+    const gated = world({ priceRows: async () => [priceRow('litellm')], priceGate: FEED_ON });
+    expect((await run(gated)).provider.chosen!.source).toBe('litellm');
   });
 });
 
@@ -1098,7 +1130,7 @@ describe('E8 runSlot with the real port', () => {
   }
 
   it('prove, stamp, execute, release, publish, finalize: the lease is taken before the stamp and finished once', async () => {
-    const w = world({ priceRows: async () => [priceRow('litellm')] });
+    const w = world({ priceRows: async () => [priceRow('litellm')], priceGate: FEED_ON });
     const { store, done } = await slot(w);
     expect(done.status).toBe('finalized');
     if (done.status !== 'finalized') return;

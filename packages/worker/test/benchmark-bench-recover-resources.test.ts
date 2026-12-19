@@ -212,6 +212,8 @@ describe('bench recover with resource recovery', () => {
       ['--registry-dir', '/reg/dir', '--helper-image', HELPER],
       ['--helper-image', HELPER],
       ['--registry-dir', '/reg/dir'],
+      // a relative directory refuses here, before the experiment is touched
+      ['--account-ref', 'cred_ab', '--registry-dir', 'rel/dir', '--helper-image', HELPER],
     ]) {
       const r = await bench([...base, ...extra], { ...w.deps, recoverResources });
       expect(r.code, extra.join(' ')).toBe(2);

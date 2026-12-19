@@ -9,6 +9,10 @@ export const CHILD_RESULT_KIND = 'haive.benchmark.child.result';
 
 export const MAX_RUN_FRAME_BYTES = 1024 * 1024;
 export const MAX_RUN_HELPER_NAMES = 16;
+/** The bounds the run frame codec holds a frame's limits to; the limits identity refuses what these refuse. */
+export const MAX_RUN_TIMEOUT_MS = 86_400_000;
+export const MAX_RUN_RAW_BYTES = 268_435_456;
+export const MAX_RUN_CPUS = 1024;
 export const MAX_RESULT_FRAME_BYTES = 64 * 1024;
 
 export const CHILD_OUT_DIR = 'out';
@@ -245,8 +249,8 @@ function checkRun(value: unknown, maxHelpers: number): RunFrame {
 
   const lim = record(top.limits, ['timeoutMs', 'maxRawBytes']);
   const limits = {
-    timeoutMs: int(lim.timeoutMs, 1, 86_400_000),
-    maxRawBytes: int(lim.maxRawBytes, 0, 268_435_456),
+    timeoutMs: int(lim.timeoutMs, 1, MAX_RUN_TIMEOUT_MS),
+    maxRawBytes: int(lim.maxRawBytes, 0, MAX_RUN_RAW_BYTES),
   };
 
   const r = record(
@@ -269,7 +273,12 @@ function checkRun(value: unknown, maxHelpers: number): RunFrame {
   const networks: { sandbox?: string } =
     n.sandbox === undefined ? {} : { sandbox: str(n.sandbox, 1, 512) };
   const c = record(r.caps, ['memoryMb', 'cpus', 'pidsLimit']);
-  if (typeof c.cpus !== 'number' || !Number.isFinite(c.cpus) || c.cpus <= 0 || c.cpus > 1024)
+  if (
+    typeof c.cpus !== 'number' ||
+    !Number.isFinite(c.cpus) ||
+    c.cpus <= 0 ||
+    c.cpus > MAX_RUN_CPUS
+  )
     invalid();
   const caps = {
     memoryMb: int(c.memoryMb, 1, Number.MAX_SAFE_INTEGER),
