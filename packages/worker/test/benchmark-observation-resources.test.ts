@@ -56,13 +56,16 @@ const PROXY_NAMES = [
 ];
 
 const flush = () => vi.advanceTimersByTimeAsync(0);
+/** A real 1 ms wait of the event loop, so file io can settle, kept before the fake clock replaces it. */
+const realTurn = (
+  (fn) => () =>
+    new Promise<void>((resolve) => fn(resolve, 1))
+)(setTimeout);
 /** Real file work is not on the fake clock: yield to the io loop until the awaited point is observed. */
 async function reached(predicate: () => boolean): Promise<void> {
-  for (let i = 0; i < 1000; i += 1) {
+  for (let i = 0; i < 6000; i += 1) {
     if (predicate()) return;
-    statSync('/');
-    await Promise.resolve();
-    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    await realTurn();
     await flush();
   }
   throw new Error('the awaited point was never reached');

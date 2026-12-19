@@ -29,6 +29,8 @@ export interface OwnedCall {
   /** The docker entries journalled since the call started, read when asked. */
   own(): JournalEntry[];
   teardown(): Promise<EgressTeardown>;
+  /** Resolves once every call the race gave up on has settled. */
+  settled(): Promise<void>;
   /** A once-teardown over exactly the entries `own()` holds now. */
   freeze(): () => Promise<EgressTeardown>;
   end(): void;
@@ -79,6 +81,7 @@ export function ownedCall(input: {
     },
     own,
     teardown,
+    settled: () => inflight.idle(),
     freeze() {
       const names = new Set(own().map((e) => e.name));
       return once(() => journal.entries().filter((e) => names.has(e.name)));

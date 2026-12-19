@@ -12,6 +12,12 @@ const LEAVES = [
   'docker-context.ts',
   'observation-identity.ts',
   'observation-recovery.ts',
+  'retrieval-config.ts',
+  'retrieval-store.ts',
+  'retrieval-scope.ts',
+  'retrieval-delivery.ts',
+  'retrieval-run.ts',
+  'retrieval-main.ts',
 ];
 const FORBIDDEN_IMPORT =
   /exec-core|invocation-kernel|cli-adapters|dispatcher|step-engine|(^|\/)judge-[a-z-]+\.js$/;
