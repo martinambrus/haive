@@ -1512,7 +1512,9 @@ check 10 s, the lease acquire 120 s, the lease finish and each local release ste
   echoed. The child's created and cleaned containers are fed to the scope for every valid result, a late one included. For an
   executed result the two out files are read through `@haive/shared/fs-safe` (strict, size caps), compared with the child's
   byte count and sha256 (`out_digest_mismatch`, `out_too_large`, `out_unreadable`) and `parseOutcomeDocument`
-  (`observation-outcome.ts`, the inverse of the executor's `outcomeDocument`) rebuilds the settled outcome (`outcome_invalid`).
+  (`observation-outcome.ts`, the inverse of the executor's `outcomeDocument`) rebuilds the settled outcome. It checks every
+  field settlement, `judge-evidence.ts` and `run.ts` read, by type and allowed value, and refuses an unknown key at the top,
+  in `evidence` or in `evidence.raw`, so a malformed child document is `outcome_invalid` and never reaches settlement.
 - Evidence. `outcome`, `observedCliVersion` (`prepared.observedCliVersion`, else null: settlement then excludes the run as
   `environment_unverifiable`), effort, prompts and delivery from `prepared`; `provider {name, authMode, cacheTtl, chosen}` with
   `cacheTtl` from the contestant's provider (not global config) and `chosen = chooseLivePrice(priceRows(name, costModelKey(...)), gate)`
