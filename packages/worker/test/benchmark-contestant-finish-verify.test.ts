@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { chmod, cp, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -474,12 +474,15 @@ describe('an unreadable candidate does not cost the run its answer', () => {
   };
 
   it.skipIf(rootUser).each(['file', 'dir'] as const)(
-    'an unreadable %s: answer kept, no candidate, candidate_unreadable',
+    'an unreadable %s: answer and candidate kept, no verifier member, candidate_unreadable',
     async (kind) => {
       const r = await unreadable(kind);
       const done = await r.finish();
       expect(done.answer).toEqual(Buffer.from(ANSWER));
-      expect('candidate' in done).toBe(false);
+      expect(done.candidate!.base).toBe(r.base);
+      expect(done.candidate!.result.violations).toEqual([
+        { path: kind === 'file' ? 'src/Other.php' : 'lib', code: 'unreadable' },
+      ]);
       expect(done.verifier ?? null).toBeNull();
       expect(evidenceOf(done)).toMatchObject({
         verdict: 'unavailable',
@@ -487,16 +490,44 @@ describe('an unreadable candidate does not cost the run its answer', () => {
       });
       expect('incomplete' in done).toBe(false);
       expect(r.fake.calls).toEqual([]);
+      const res = await replay(done);
+      expect(res.status).toBe('appended');
+      expect(res.grade.status).toBe('unavailable');
     },
   );
 
-  it.skipIf(rootUser)('unwired: answer kept, no candidate, the unwired record stays', async () => {
-    const r = await unreadable('file');
-    const done = await r.finish({ verification: false });
+  it.skipIf(rootUser)(
+    'unwired: answer and candidate kept, the unwired record and incomplete marker stay',
+    async () => {
+      const r = await unreadable('file');
+      const done = await r.finish({ verification: false });
+      expect(done.answer).toEqual(Buffer.from(ANSWER));
+      expect(done.candidate!.result.violations).toEqual([
+        { path: 'src/Other.php', code: 'unreadable' },
+      ]);
+      expect(done.verifier).toEqual(Buffer.from(VERIFIER_UNWIRED_RECORD));
+      expect(done.incomplete).toEqual([RUN_MEMBER.verifier]);
+    },
+  );
+
+  it('a tree past the depth limit (a thrown snapshot): answer kept, no candidate, candidate_unreadable', async () => {
+    const r = await rig({ edits: { [`${'d/'.repeat(16)}d/x.txt`]: 'x' } });
+    const done = await r.finish();
     expect(done.answer).toEqual(Buffer.from(ANSWER));
     expect('candidate' in done).toBe(false);
-    expect(done.verifier).toEqual(Buffer.from(VERIFIER_UNWIRED_RECORD));
-    expect(done.incomplete).toEqual([RUN_MEMBER.verifier]);
+    expect(evidenceOf(done)).toMatchObject({
+      verdict: 'unavailable',
+      reason: 'candidate_unreadable',
+    });
+    expect(r.fake.calls).toEqual([]);
+  });
+
+  it('another violation is unchanged: a symlink still reaches materialization as invalid unsafe_tree', async () => {
+    const r = await rig();
+    await symlink('src/App.php', path.join(r.repoPath, 'link'));
+    const done = await r.finish();
+    expect(done.candidate!.result.violations).toEqual([{ path: 'link', code: 'link' }]);
+    expect(evidenceOf(done)).toMatchObject({ verdict: 'invalid', reason: 'unsafe_tree' });
   });
 });
 

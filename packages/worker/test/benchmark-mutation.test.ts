@@ -460,6 +460,63 @@ describe('apply refusals leave the tree untouched', () => {
   });
 });
 
+describe('an unreadable entry is a recorded violation', () => {
+  const rootUser = process.getuid?.() === 0;
+  const undo: (() => Promise<void>)[] = [];
+  afterEach(async () => {
+    for (const fn of undo.splice(0)) await fn().catch(() => undefined);
+  });
+  const lock = async (target: string, mode: number, restore: number) => {
+    await chmod(target, mode);
+    undo.push(() => chmod(target, restore));
+  };
+  it.skipIf(rootUser)(
+    'an unreadable file and directory are recorded as unreadable and left out of the hash',
+    async () => {
+      const dir = await scratch();
+      await put(dir, 'a.txt', 'a\n');
+      const without = await snapshotTree(dir);
+      await put(dir, 'locked.txt', 'x\n');
+      await put(dir, 'dir/inner.txt', 'y\n');
+      await lock(path.join(dir, 'locked.txt'), 0o000, 0o644);
+      await lock(path.join(dir, 'dir'), 0o000, 0o755);
+      const snap = await snapshotTree(dir);
+      expect(snap.violations).toEqual([
+        { path: 'dir', code: 'unreadable' },
+        { path: 'locked.txt', code: 'unreadable' },
+      ]);
+      expect(snap.files.map((f) => f.path)).toEqual(['a.txt']);
+      expect(snap.directories).not.toContain('dir');
+      expect(snap.directoryModes.map((d) => d.path)).not.toContain('dir');
+      expect(snap.hash).toBe(without.hash);
+      const manifest = buildMutationManifest(without, snap);
+      expect(validateMutationManifest(manifest).violations).toEqual(snap.violations);
+    },
+  );
+  it.skipIf(rootUser)(
+    'a listable directory whose children cannot be statted does not throw',
+    async () => {
+      const dir = await scratch();
+      await put(dir, 'a.txt', 'a\n');
+      await put(dir, 'half/one.txt', '1\n');
+      await put(dir, 'half/two.txt', '2\n');
+      await lock(path.join(dir, 'half'), 0o600, 0o755);
+      const snap = await snapshotTree(dir);
+      expect(snap.violations).toEqual([
+        { path: 'half/one.txt', code: 'unreadable' },
+        { path: 'half/two.txt', code: 'unreadable' },
+      ]);
+      expect(snap.files.map((f) => f.path)).toEqual(['a.txt']);
+    },
+  );
+  it.skipIf(rootUser)('an unreadable root still throws a refusal', async () => {
+    const dir = await scratch();
+    await put(dir, 'a.txt', 'a\n');
+    await lock(dir, 0o000, 0o755);
+    expect(await codeOf(() => snapshotTree(dir))).toBe('unsafe');
+  });
+});
+
 describe('manifest validation', () => {
   const file = (p: string, op: 'add' | 'delete' = 'add') => {
     const info = { mode: '100644' as const, sha256: sha256(p), bytes: 1 };

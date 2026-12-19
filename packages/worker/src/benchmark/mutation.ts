@@ -51,6 +51,7 @@ export const VIOLATION_CODES = [
   'hardlink',
   'setuid_setgid_sticky',
   'oversize',
+  'unreadable',
 ] as const;
 export type ViolationCode = (typeof VIOLATION_CODES)[number];
 export interface TreeViolation {
@@ -152,15 +153,17 @@ export async function snapshotTree(
     if (violations.length >= limits.entries) throw new MutationRefusal('limit');
     violations.push({ path, code });
   };
-  const walk = async (dir: string): Promise<void> => {
-    const entries = await readdirNoFollow(anchor, dir, {
+  const list = (dir: string) =>
+    readdirNoFollow(anchor, dir, {
       strict: true,
       strictNames: true,
       maxEntries: limits.entries,
       onInvalidName: () => violate(dir || '.', 'invalid_name'),
     });
-    if (!entries) throw new MutationRefusal('unsafe');
-    for (const entry of entries.sort((a, b) => byName(a.name, b.name))) {
+  const denied = (err: unknown) => (err as { code?: unknown } | null)?.code === 'EACCES';
+  const walk = async (dir: string, listed: Awaited<ReturnType<typeof list>>): Promise<void> => {
+    if (!listed) throw new MutationRefusal('unsafe');
+    for (const entry of listed.sort((a, b) => byName(a.name, b.name))) {
       const info =
         dir === '' && entry.name === '.git'
           ? await lstatNoFollow(anchor, '.git', { strict: true })
@@ -176,15 +179,39 @@ export async function snapshotTree(
         violate(rel, 'forbidden_name');
         continue;
       }
-      const stat = info ?? (await lstatNoFollow(anchor, rel, { strict: true }));
+      let stat = info;
+      if (!stat) {
+        try {
+          stat = await lstatNoFollow(anchor, rel, { strict: true });
+        } catch (err) {
+          if (!denied(err)) throw err;
+          violate(rel, 'unreadable');
+          continue;
+        }
+      }
       if (!stat) throw new MutationRefusal('unsafe');
       if (stat.kind === 'directory') {
+        let children;
+        try {
+          children = await list(rel);
+        } catch (err) {
+          if (!denied(err)) throw err;
+          violate(rel, 'unreadable');
+          continue;
+        }
         directories.push(rel);
         if (stat.stats.mode & 0o7000) violate(rel, 'setuid_setgid_sticky');
         directoryModes.push({ path: rel, mode: octal(stat.stats.mode) });
-        await walk(rel);
+        await walk(rel, children);
       } else if (stat.kind === 'file') {
-        const read = await readRegular(anchor, rel, limits.fileBytes);
+        let read: Regular;
+        try {
+          read = await readRegular(anchor, rel, limits.fileBytes);
+        } catch (err) {
+          if (!denied(err)) throw err;
+          violate(rel, 'unreadable');
+          continue;
+        }
         if (!read.ok) {
           violate(rel, read.code);
           continue;
@@ -201,7 +228,7 @@ export async function snapshotTree(
     }
   };
   try {
-    await walk('');
+    await walk('', await list(''));
     return {
       files,
       directories,

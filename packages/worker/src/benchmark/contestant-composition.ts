@@ -368,6 +368,7 @@ export function createContestant(
       if (base !== null) {
         // An unreadable candidate costs the candidate members, never the answer.
         let read: { changed: CandidateFile[]; blobs: Map<string, Buffer> } | null = null;
+        let unreadable = false;
         try {
           const result = await snapshotTree(repoPath);
           const baseByPath = new Map(base.files.map((f) => [f.path, `${f.sha256}:${f.mode}`]));
@@ -377,6 +378,7 @@ export function createContestant(
           );
           const blobs = await readTreeBlobs(repoPath, changed);
           done.candidate = { base, result, blobs };
+          unreadable = result.violations.some((v) => v.code === 'unreadable');
           read = { changed, blobs };
         } catch {
           read = null;
@@ -387,7 +389,7 @@ export function createContestant(
           done.incomplete = [RUN_MEMBER.verifier];
         } else {
           const members =
-            read === null
+            read === null || unreadable
               ? unavailableMembers(
                   VERIFICATION_EVIDENCE_REASON.candidateUnreadable,
                   state.source.planSha256,
