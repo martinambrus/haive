@@ -79,7 +79,8 @@ export const runtimeDocumentSchema = z
       allowUnbounded: z
         .array(z.enum(['tokens', 'usd']))
         .max(2)
-        .default([]),
+        .default([])
+        .transform((values) => [...new Set(values)].sort()),
     }),
   })
   .superRefine((value, ctx) => {

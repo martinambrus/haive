@@ -21,6 +21,25 @@ async function setup() {
 }
 describe('approved runtime plan', () => {
   it.each([
+    [
+      ['usd', 'tokens'],
+      ['tokens', 'usd'],
+    ],
+    [['tokens', 'tokens'], ['tokens']],
+  ])('normalizes runtime allowances %j before hashing', async (allow, expected) => {
+    const s = await setup();
+    const raw: any = structuredClone(s.runtime);
+    raw.admission.allowUnbounded = allow;
+    const first = await buildRuntimePlan(s.pack, s.input, raw, s.vendorDir);
+    raw.admission.allowUnbounded = expected;
+    const normalized = await buildRuntimePlan(s.pack, s.input, raw, s.vendorDir);
+    expect(first.plan.runtime!.admission.allowUnbounded).toEqual(expected);
+    expect(first.plan.admission.allowUnbounded).toEqual(expected);
+    expect(first.planHash).toBe(normalized.planHash);
+    expect(first.plan.cohort.compositionHash).toBe(normalized.plan.cohort.compositionHash);
+  });
+
+  it.each([
     ['family_excluded', 'judge-anthropic', 'high'],
     ['profile_refused', 'judge-served-a', 'none'],
   ] as const)('retains the closed judge refusal detail %s', async (detail, model, effort) => {
