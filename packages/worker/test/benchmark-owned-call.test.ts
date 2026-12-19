@@ -231,6 +231,28 @@ describe('ownedCall own, freeze and teardown', () => {
     c.end();
   });
 
+  it('settled stays pending while a call the race gave up on is unsettled', async () => {
+    const w = world();
+    const c = w.call({ limits: { commandTimeoutMs: 1_000 } });
+    await expect(c.settled()).resolves.toBeUndefined();
+    const hook = { match: (a: string[]) => a[0] === 'create', action: 'late' as const };
+    w.fake.hooks.push(hook);
+    const given = c.docker(['create', '--name', `${w.identity.installId}-x-${hex(8)}`, 'img']);
+    await flush();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(given).resolves.toMatchObject({ timedOut: true });
+    let done = false;
+    void c.settled().then(() => {
+      done = true;
+    });
+    await flush();
+    expect(done).toBe(false);
+    (hook as { release?: () => void }).release!();
+    await flush();
+    expect(done).toBe(true);
+    c.end();
+  });
+
   it('freeze snapshots the names now: a later entry of other code is never touched', async () => {
     const w = world();
     const c = w.call();

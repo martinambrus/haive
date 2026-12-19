@@ -193,7 +193,7 @@ const record = (v: unknown): Inspected | undefined =>
 
 const invalid = (detail: string) => new EgressRefusal('egress_construction_invalid', detail);
 
-async function inspectOne(docker: DockerPort, args: string[]): Promise<Inspected> {
+export async function inspectOne(docker: DockerPort, args: string[]): Promise<Inspected> {
   const r = await docker(args);
   if (r.exitCode !== 0 || r.timedOut) throw invalid('inspect');
   let parsed: unknown;

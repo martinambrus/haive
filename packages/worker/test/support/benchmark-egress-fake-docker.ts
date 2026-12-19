@@ -38,6 +38,8 @@ export interface ParsedCreate {
   publish: string[];
   cpus?: string;
   envNames: string[];
+  /** `--network-alias` values: they apply to the `--network` the container was created on. */
+  aliases: string[];
 }
 
 export interface FakeVolume {
@@ -56,6 +58,8 @@ export interface FakeContainer {
   networks: string[];
   ips: Record<string, string>;
   running: boolean;
+  /** The aliases each network knows this container by (`--network-alias`, `network connect --alias`). */
+  aliases: Record<string, string[]>;
   /** Values of `-e NAME` flags, taken from the call's opts.env and never from argv. */
   envValues: Record<string, string>;
   /** The host port a `-p 127.0.0.1::<port>` publish was given. */
@@ -113,6 +117,7 @@ const parseCreate = (args: string[]): ParsedCreate => {
     cmd: [],
     publish: [],
     envNames: [],
+    aliases: [],
   };
   let i = 1;
   for (; i < args.length; i += 1) {
@@ -126,6 +131,7 @@ const parseCreate = (args: string[]): ParsedCreate => {
     const v = args[(i += 1)]!;
     if (a === '-p') f.publish.push(v);
     else if (a === '-e') f.envNames.push(v);
+    else if (a === '--network-alias') f.aliases.push(v);
     else if (a === '--cpus') f.cpus = v;
     else if (a === '--pull') f.pull = v;
     else if (a === '--name') f.name = v;
@@ -234,14 +240,21 @@ export class FakeEgressDocker {
       if (b === 'ls') return this.listing(args, this.networks, (n, f) => `name=^${n.name}$` === f);
       if (b === 'inspect') return this.networkInspect(args[2]!);
       if (b === 'rm') return this.networkRm(args[2]!);
+      if (b === 'connect' && args[2] === '--alias') {
+        return this.networkConnect(args[4]!, args[5]!, args[3]);
+      }
       if (b === 'connect') return this.networkConnect(args[2]!, args[3]!);
+      if (b === 'disconnect') {
+        const rest = args.slice(2).filter((x) => x !== '--force');
+        return this.networkDisconnect(rest[0]!, rest[1]!);
+      }
     }
     if (a === 'volume') {
       if (b === 'create') return this.volumeCreate(args);
       if (b === 'ls') return this.listing(args, this.volumes, (v, f) => `name=${v.name}` === f);
       if (b === 'rm') return this.volumeRm(args[2]!);
     }
-    if (a === 'create') return this.containerCreate(args);
+    if (a === 'create') return this.containerCreate(args, opts);
     if (a === 'run') return this.containerRun(args, opts);
     if (a === 'start' && b === '-a') return this.startAttached(args[2]!);
     if (a === 'start') return this.start(args[1]!);
@@ -364,12 +377,23 @@ export class FakeEgressDocker {
     return ok();
   }
 
-  private networkConnect(netName: string, id: string): FakeResult {
+  private networkConnect(netName: string, id: string, alias?: string): FakeResult {
     const n = this.networks.find((x) => x.name === netName);
     const c = this.containers.find((x) => x.id === id);
     if (!n || !c || c.networks.includes(netName)) return bad();
     c.networks.push(netName);
+    if (alias !== undefined) c.aliases[netName] = [alias];
     if (c.running) this.assignIp(c, n);
+    return ok();
+  }
+
+  private networkDisconnect(net: string, id: string): FakeResult {
+    const n = this.networks.find((x) => x.id === net || x.name === net);
+    const c = this.containers.find((x) => x.id === id);
+    if (!n || !c || !c.networks.includes(n.name)) return bad();
+    c.networks = c.networks.filter((x) => x !== n.name);
+    delete c.ips[n.name];
+    delete c.aliases[n.name];
     return ok();
   }
 
@@ -409,13 +433,9 @@ export class FakeEgressDocker {
 
   /** `run -d`: a create and a start in one call; env values come from opts.env, never argv. */
   private containerRun(args: string[], opts?: Parameters<DockerPort>[1]): FakeResult {
-    const created = this.containerCreate(args);
+    const created = this.containerCreate(args, opts);
     if (created.exitCode !== 0) return created;
     const c = this.containers[this.containers.length - 1]!;
-    for (const name of c.flags.envNames) {
-      const value = opts?.env?.[name];
-      if (value !== undefined) c.envValues[name] = value;
-    }
     if (c.flags.publish.some((p) => /^127\.0\.0\.1::\d+$/.test(p))) {
       c.hostPort = this.nextHostPort++;
     }
@@ -423,7 +443,7 @@ export class FakeEgressDocker {
     return created;
   }
 
-  private containerCreate(args: string[]): FakeResult {
+  private containerCreate(args: string[], opts?: Parameters<DockerPort>[1]): FakeResult {
     const flags = parseCreate(args);
     if (!flags.name || this.containers.some((c) => c.name === flags.name)) return bad();
     if (flags.network && !this.networks.some((n) => n.name === flags.network)) return bad();
@@ -436,7 +456,12 @@ export class FakeEgressDocker {
       ips: {},
       running: false,
       envValues: {},
+      aliases: flags.network && flags.aliases.length > 0 ? { [flags.network]: flags.aliases } : {},
     };
+    for (const name of flags.envNames) {
+      const value = opts?.env?.[name];
+      if (value !== undefined) c.envValues[name] = value;
+    }
     this.containers.push(c);
     this.created.push({ kind: 'container', id: c.id, name: c.name });
     return ok(`${c.id}\n`);
@@ -474,13 +499,14 @@ export class FakeEgressDocker {
     const f = c.flags;
     const nets: Record<
       string,
-      { IPAddress: string; GlobalIPv6Address: string; NetworkID: string }
+      { IPAddress: string; GlobalIPv6Address: string; NetworkID: string; Aliases: string[] | null }
     > = {};
     for (const name of c.networks) {
       nets[name] = {
         IPAddress: c.ips[name] ?? '',
         GlobalIPv6Address: '',
         NetworkID: this.networks.find((n) => n.name === name)?.id ?? '',
+        Aliases: c.aliases[name] ?? null,
       };
     }
     const tmpfs: Record<string, string> = {};
