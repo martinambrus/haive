@@ -254,6 +254,109 @@ const evidenceOf = (r: Awaited<ReturnType<typeof runWith>>): JudgeExecEvidence =
 const isProofDetail = (code: string): boolean =>
   (PROOF_REFUSAL_DETAILS as readonly string[]).includes(code);
 
+describe('production judge proof', () => {
+  it('proves and acquires before execute, consumes once, and does not repeat the stages', async () => {
+    const w = makeWorld();
+    expect(w.port.prove).toBeTypeOf('function');
+    const proven = await drive(w.port.prove!(w.req, {}));
+    if (!proven.ok) throw new Error(proven.code);
+    expect(w.broker.acquireCalls).toHaveLength(1);
+    expect(w.child.calls).toHaveLength(0);
+    expect(w.broker.finishCalls).toHaveLength(0);
+    const proofCalls = [...w.fake.calls];
+    const result = await drive(w.port.execute(w.req, { proof: proven.proof }));
+    expect(result.outcome).not.toBeNull();
+    expect(w.broker.acquireCalls).toHaveLength(1);
+    expect(w.fake.calls.filter((a) => a[0] === 'image' && a[1] === 'inspect')).toEqual(
+      proofCalls.filter((a) => a[0] === 'image' && a[1] === 'inspect'),
+    );
+    expect(w.child.calls).toHaveLength(1);
+    await expect(w.port.execute(w.req, { proof: proven.proof })).rejects.toMatchObject({
+      code: 'proof_consumed',
+    });
+    await drive(proven.proof.release());
+    await drive(proven.proof.release());
+    expectClean(w, { finished: 1 });
+  });
+
+  it('releases an unused proof once without a child call', async () => {
+    const w = makeWorld();
+    expect(w.port.prove).toBeTypeOf('function');
+    const proven = await drive(w.port.prove!(w.req, {}));
+    if (!proven.ok) throw new Error(proven.code);
+    await drive(Promise.all([proven.proof.release(), proven.proof.release()]));
+    expect(w.child.calls).toHaveLength(0);
+    await expect(w.port.execute(w.req, { proof: proven.proof })).rejects.toMatchObject({
+      code: 'proof_released',
+    });
+    expectClean(w, { finished: 1 });
+  });
+
+  it('refuses foreign, forged and changed-request proofs without sending', async () => {
+    const w = makeWorld();
+    const other = makeWorld();
+    const proven = await drive(w.port.prove!(w.req, {}));
+    if (!proven.ok) throw new Error(proven.code);
+    await expect(other.port.execute(other.req, { proof: proven.proof })).rejects.toMatchObject({
+      code: 'proof_unknown',
+    });
+    await expect(
+      w.port.execute(w.req, { proof: { release: async () => undefined } }),
+    ).rejects.toMatchObject({ code: 'proof_unknown' });
+    await expect(
+      w.port.execute({ ...w.req, observationId: other.req.observationId }, { proof: proven.proof }),
+    ).rejects.toMatchObject({ code: 'proof_mismatch' });
+    expect(w.child.calls).toHaveLength(0);
+    expect(other.child.calls).toHaveLength(0);
+    await drive(proven.proof.release());
+    expectClean(w, { finished: 1 });
+    expectClean(other, { finished: 0 });
+  });
+
+  it('bounds an unused proof hold and cleans it without sending', async () => {
+    const w = makeWorld();
+    const proven = await drive(w.port.prove!(w.req, {}));
+    if (!proven.ok) throw new Error(proven.code);
+    await parked();
+    await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
+    await drive(proven.proof.release());
+    expect(w.child.calls).toHaveLength(0);
+    expectClean(w, { finished: 1 });
+  });
+
+  it.each(['image', 'egress', 'lease', 'limits', 'unwired', 'arbitrary'] as const)(
+    'returns only a closed proof refusal for %s',
+    async (failure) => {
+      const w = makeWorld({
+        ...(failure === 'unwired' ? { withoutRunChild: true } : {}),
+        ...(failure === 'lease'
+          ? {
+              acquireImpl: async () => {
+                throw new Error('/private/value');
+              },
+            }
+          : {}),
+      });
+      if (failure === 'image') w.fake.images.delete(SANDBOX);
+      if (failure === 'egress') hooks.allowlistHash = hex(32);
+      if (failure === 'limits') w.req.limits = { ...w.req.limits, timeoutMs: 1 };
+      if (failure === 'arbitrary') w.req.spec.args = [];
+      expect(w.port.prove).toBeTypeOf('function');
+      const proven = await drive(w.port.prove!(w.req, {}));
+      expect(proven.ok).toBe(false);
+      if (proven.ok) {
+        await drive(proven.proof.release());
+        throw new Error('proof accepted');
+      }
+      expect(isProofDetail(proven.code)).toBe(true);
+      expect(JSON.stringify(proven)).not.toContain('/private/value');
+      expect(w.child.calls).toHaveLength(0);
+      expect(w.broker.acquireCalls).toHaveLength(failure === 'lease' ? 1 : 0);
+      expectClean(w, { finished: 0 });
+    },
+  );
+});
+
 const gatewayFact = (allowlistHash: string): JudgeGatewayNetwork => ({
   mode: 'gateway',
   network: 'sandbox-net',

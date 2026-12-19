@@ -99,6 +99,7 @@ describe('judge proof before the stamp', () => {
     expect(await run(w)).toMatchObject({ status: 'already_finalized' });
     expect(prove).toHaveBeenCalledTimes(1);
     expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute.mock.calls[0]![1].proof).toBe(proof);
     expect(proof.release).toHaveBeenCalledTimes(1);
   });
 
