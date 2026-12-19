@@ -388,6 +388,26 @@ describe('P2 order and release', () => {
       docker: 'none',
     },
     {
+      name: 'app-server pick prepared as exec',
+      over: () => ({ transport: 'codex-app-server' }),
+      code: 'prepare_failed',
+      docker: 'none',
+    },
+    {
+      name: 'exec pick prepared as app-server',
+      over: () => ({
+        prepare: async () => ({
+          spec: { env: {}, outputFormat: 'codex-app-server' },
+          prompts: { source: Buffer.from('s'), final: Buffer.from('f') },
+          delivery: null,
+          effortDecision: null,
+          provider: { name: null, authMode: 'api_key', cacheTtl: '5m', modelKey: null },
+        }),
+      }),
+      code: 'prepare_failed',
+      docker: 'none',
+    },
+    {
       name: 'prepare foreign endpoint',
       over: () => ({
         prepare: async () => ({

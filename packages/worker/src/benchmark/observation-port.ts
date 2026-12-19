@@ -436,6 +436,13 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
           if (
             opts.retrievalImageId === undefined ||
             !IMAGE_ID.test(opts.retrievalImageId) ||
+        // The spec must run on the transport the cohort pinned: an app-server pick prepared as exec is refused here.
+        if (
+          (opts.transport === 'codex-app-server') !==
+          (prepared.spec.outputFormat === 'codex-app-server')
+        ) {
+          throw new Refused('prepare_failed');
+        }
             !opts.startStores
           ) {
             throw new Refused('prepare_failed');
