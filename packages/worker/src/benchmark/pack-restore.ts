@@ -42,9 +42,10 @@ export const restoreBaseFromPack: ReplayDeps['restoreBase'] = async (
       unit.repository.gitTree !== manifest.repository.tree
     )
       return refuse();
+    const directory = `replay-${randomUUID()}`;
     const restored = await restoreSelectedUnit(bundle, {
       parentAnchor: scratchParent,
-      directory: `replay-${randomUUID()}`,
+      directory,
       gitTree: unit.repository.gitTree,
       forbiddenCommit: reviews[0]!.repository.commit,
       overlay: unit.overlay,
@@ -55,7 +56,7 @@ export const restoreBaseFromPack: ReplayDeps['restoreBase'] = async (
       await restored.discard();
       return refuse();
     }
-    return { anchor: restored.repositoryAnchor, release: restored.discard };
+    return { anchor: restored.repositoryAnchor, directory, release: restored.discard };
   } catch (err) {
     if (err instanceof ReplayRefusal) throw err;
     throw new ReplayRefusal('restore_unavailable');

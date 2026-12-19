@@ -408,6 +408,44 @@ describe('happy path', () => {
     expect(options.resources.liveInstallId).toBe(LIVE);
   });
 
+  it('passes the frame egress domains to the sandbox and keeps [] for a frame without egress', async () => {
+    happyMock();
+    const network = `${INSTALL}-sandbox-${hex(4)}`;
+    const names = [
+      'HTTP_PROXY',
+      'HTTPS_PROXY',
+      'NO_PROXY',
+      'http_proxy',
+      'https_proxy',
+      'no_proxy',
+    ];
+    const frame = frameOf();
+    frame.resources.networks = { sandbox: network };
+    frame.resources.owned.networks = [network];
+    frame.resources.egress = {
+      network,
+      domains: ['api.example.com', 'b.example.com'],
+      proxyEnv: Object.fromEntries(names.map((n) => [n, `http://10.0.0.2:3128`])),
+    };
+    const result = await runBenchmarkInvocation(frame, await makeCtx());
+    expect(result.status).toBe('executed');
+    expect(stubs.runInSandbox.mock.calls[0]![1].egressDomains).toEqual([
+      'api.example.com',
+      'b.example.com',
+    ]);
+    expect(stubs.runInSandbox.mock.calls[0]![1].networkPolicy).toEqual({
+      mode: 'none',
+      domains: [],
+      ips: [],
+    });
+
+    stubs.runInSandbox.mockClear();
+    happyMock();
+    const plain = await runBenchmarkInvocation(frameOf(), await makeCtx());
+    expect(plain.status).toBe('executed');
+    expect(stubs.runInSandbox.mock.calls[0]![1].egressDomains ?? []).toEqual([]);
+  });
+
   it('picks only the commandEnv keys that exist', async () => {
     happyMock();
     const ctx = await makeCtx({ env: { PATH: '/usr/bin', DATABASE_URL: 'x', OTHER: 'y' } });

@@ -350,7 +350,9 @@ describe('run', () => {
 
   it('the production deps wire no observation port and no judge port, so run stays refused', async () => {
     const prod = productionBenchDeps();
-    expect(Object.keys(prod).sort()).toEqual(['loadReplay', 'openStore']);
+    expect(Object.keys(prod).sort()).toEqual(['loadReplay', 'openStore', 'recoverResources']);
+    expect('port' in prod).toBe(false);
+    expect(Object.keys(prod).some((k) => /judge/i.test(k))).toBe(false);
     const s = await setup();
     const openStore = vi.fn();
     const r = await bench(runArgs(s), { ...prod, openStore });

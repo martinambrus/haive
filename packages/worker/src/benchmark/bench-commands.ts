@@ -24,6 +24,7 @@ import { buildPlan, PlanRefusal } from './bench-plan.js';
 import { CohortRefusal, isExportable } from './cohort.js';
 import { readObject } from './manifest-inputs.js';
 import { restoreBaseFromPack } from './pack-restore.js';
+import type { RecoveryRequest, ResourceRecovery } from './observation-recovery.js';
 import { publishPack } from './publish-pack.js';
 import { ReplayRefusal, replayRun, type ReplayDeps } from './replay.js';
 import {
@@ -58,6 +59,8 @@ export interface BenchDeps {
   replay?: Partial<ReplayDeps>;
   /** Loads production replay ports (the native parsers) on demand; `replay` still overrides them. */
   loadReplay?: () => Promise<Partial<ReplayDeps>>;
+  /** Recovers an experiment's observation resources for `bench recover`; absent, the command only recovers runs. */
+  recoverResources?: (input: RecoveryRequest) => Promise<ResourceRecovery>;
   now?: () => Date;
   monotonic?: () => number;
   stdout?: (line: string) => void;
@@ -144,8 +147,8 @@ const SPECS: Record<
   },
   recover: {
     usage:
-      'usage: bench recover --experiment <uuid> [--cancel] --artifact-root <abs dir> (only with NO live controller for the experiment)',
-    values: ['experiment', 'artifact-root'],
+      'usage: bench recover --experiment <uuid> [--cancel] [--account-ref <id>] --artifact-root <abs dir> (only with NO live controller for the experiment)',
+    values: ['experiment', 'artifact-root', 'account-ref'],
     switches: ['cancel'],
     required: ['experiment', 'artifact-root'],
   },
@@ -165,6 +168,10 @@ const VALIDATORS: Record<string, (v: string) => boolean> = {
   phase: (v) => ['primary', 'extra', 'all'].includes(v),
   concurrency: (v) => /^[1-9][0-9]{0,2}$/.test(v),
 };
+/** `run` compares its account ref with the plan's instead, so only `recover` checks the shape. */
+const COMMAND_VALIDATORS: Partial<Record<Command, Record<string, (v: string) => boolean>>> = {
+  recover: { 'account-ref': (v) => idSchema.safeParse(v).success },
+};
 
 function parseArgs(command: Command, argv: readonly string[]) {
   const spec = SPECS[command];
@@ -180,7 +187,8 @@ function parseArgs(command: Command, argv: readonly string[]) {
       const value = argv[++i];
       if (values.has(name) || value === undefined || value.startsWith('--'))
         throw new UsageError(spec.usage);
-      if (VALIDATORS[name] && !VALIDATORS[name]!(value)) throw new UsageError(spec.usage);
+      const check = COMMAND_VALIDATORS[command]?.[name] ?? VALIDATORS[name];
+      if (check && !check(value)) throw new UsageError(spec.usage);
       values.set(name, name === 'experiment' || name === 'run' ? value.toLowerCase() : value);
     } else throw new UsageError(spec.usage);
   }
@@ -364,6 +372,17 @@ async function hasLiveDispatched(store: BenchStore, experimentId: string): Promi
   return false;
 }
 
+async function listRunIds(store: BenchStore, experimentId: string): Promise<string[]> {
+  const ids: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await store.listRuns(experimentId, { limit: 100, cursor });
+    for (const r of page.items) ids.push(r.id);
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor !== undefined);
+  return ids;
+}
+
 async function run(ctx: Ctx): Promise<number> {
   const { deps, out, values } = ctx;
   const { pack, plan, planHash, experimentInput } = await loadPlan(ctx);
@@ -508,6 +527,10 @@ async function status(ctx: Ctx): Promise<number> {
 async function recover(ctx: Ctx): Promise<number> {
   const { deps, values, out } = ctx;
   const experimentId = values.get('experiment')!;
+  const accountRef = values.get('account-ref');
+  // never silently skipped: a credential ref nothing can recover refuses before any write
+  if (accountRef !== undefined && !deps.recoverResources)
+    throw new BenchRefusal('runtime_not_wired');
   const artifacts = await openArtifacts(values.get('artifact-root')!);
   const journal = new RunJournal(artifacts.root);
   return withHandle(deps, async ({ store }) => {
@@ -536,7 +559,25 @@ async function recover(ctx: Ctx): Promise<number> {
         experimentId,
         ...(await recoverExperiment(runDeps, { experimentId })),
       });
-    return 0;
+    if (!deps.recoverResources) return 0;
+    const { complete, checked, absent, recovered, problems, credential } =
+      await deps.recoverResources({
+        experimentId,
+        runIds: await listRunIds(store, experimentId),
+        scopesParent: path.join(artifacts.root, 'scopes'),
+        ...(accountRef === undefined ? {} : { accountRef }),
+      });
+    out({
+      result: 'resources',
+      experimentId,
+      complete,
+      checked,
+      absent,
+      recovered,
+      problems,
+      credential,
+    });
+    return complete ? 0 : 3;
   });
 }
 

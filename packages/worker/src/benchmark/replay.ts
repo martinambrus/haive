@@ -72,7 +72,12 @@ export interface ReplayDeps {
     pack: Pack,
     unitId: string,
     scratchParent: string,
-  ) => Promise<{ anchor: string; release(): Promise<void> }>;
+  ) => Promise<{
+    anchor: string;
+    /** The directory name directly under `scratchParent` that holds the tree. */
+    directory?: string;
+    release(): Promise<void>;
+  }>;
   parseAnswer: (fixture: ReplayFixture, answer: string) => unknown;
   grade?: (input: ReplayGradeInput) => ReplayGraded | Promise<ReplayGraded>;
   apply?: {

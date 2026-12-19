@@ -8,6 +8,7 @@ import {
   ResourceRefusal,
   assertBenchmarkInstall,
   assertExistingResourceOwned,
+  assertVolumeDevice,
   type OwnerIdentityLike,
 } from './resource-guards.js';
 
@@ -245,15 +246,35 @@ async function create(docker: DockerPort, args: string[]): Promise<string> {
   return r.stdout.trim();
 }
 
+/** With `bind` the volume is a local-driver bind of an absolute host directory inside `bind.root`; the device is checked before anything is journalled. */
 export async function createOwnedVolume(
   docker: DockerPort,
   journal: ResourceJournal,
   role: string,
+  opts: {
+    bind?: { device: string; root: string };
+    /** Wraps each journal write, so a caller can race it apart from the docker call it must still wait for. */
+    journalStage?: <T>(write: () => Promise<T>) => Promise<T>;
+  } = {},
 ): Promise<string> {
+  if (opts.bind) assertVolumeDevice(opts.bind.device, opts.bind.root);
   const name = `${journal.identity.installId}_${role}_${randomBytes(16).toString('hex')}`;
-  await journal.intend('volume', name, role);
-  await create(docker, ['volume', 'create', ...labelArgs(journal.identity, role), name]);
-  await journal.created(name);
+  const written = opts.journalStage ?? (<T>(write: () => Promise<T>) => write());
+  await written(() => journal.intend('volume', name, role));
+  const bind = opts.bind
+    ? [
+        '--driver',
+        'local',
+        '--opt',
+        'type=none',
+        '--opt',
+        'o=bind',
+        '--opt',
+        `device=${opts.bind.device}`,
+      ]
+    : [];
+  await create(docker, ['volume', 'create', ...bind, ...labelArgs(journal.identity, role), name]);
+  await written(() => journal.created(name));
   return name;
 }
 

@@ -48,6 +48,7 @@ describe('restoreBaseFromPack', () => {
     const b = await restoreBaseFromPack(pack, 'implement-a', parent);
     try {
       expect(a.anchor).not.toBe(b.anchor);
+      expect(a.directory).toMatch(/^replay-[0-9a-f-]{36}$/);
       expect((await snapshotTree(a.anchor)).hash).toBe(oracle.baseHash);
       await writeFile(path.join(a.anchor, 'scratch-only.txt'), 'only in a');
       expect((await snapshotTree(b.anchor)).hash).toBe(oracle.baseHash);

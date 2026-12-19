@@ -247,7 +247,7 @@ export async function runBenchmarkInvocation(
     null,
     SANDBOX_WORKDIR,
     { mode: 'none', domains: [], ips: [] },
-    [],
+    [...(resources.egress?.domains ?? [])],
     [],
     [],
     null,

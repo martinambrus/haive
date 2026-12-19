@@ -11,6 +11,7 @@ import {
   assertExistingResourceOwned,
   assertMounts,
   assertNetwork,
+  assertVolumeDevice,
   assertVolumeSource,
   type EndpointPolicy,
   type RefusalCode,
@@ -557,6 +558,34 @@ describe('refusal hygiene and completeness', () => {
         expect(text).not.toContain(`${c.user}:${c.pw}`);
         expect(text).not.toContain(raw);
       }
+    }
+  });
+
+  it('G5 a volume device is an absolute path strictly inside its root, in a safe alphabet', () => {
+    const root = `/tmp/bench-${hex(4)}`;
+    expect(() => assertVolumeDevice(`${root}/wrappers`, root)).not.toThrow();
+    expect(() => assertVolumeDevice(`${root}/a/b_c-d.e`, root)).not.toThrow();
+    const refused: Array<[string, string, string]> = [
+      ['relative device', 'wrappers', root],
+      ['relative root', `${root}/w`, 'tmp/x'],
+      ['outside the root', '/tmp/other/wrappers', root],
+      ['a sibling sharing the root prefix', `${root}x/w`, root],
+      ['the root itself', root, root],
+      ['the root with a trailing slash', `${root}/`, root],
+      ['a trailing slash trick', `${root}/w/`, root],
+      ['dot dot', `${root}/../etc`, root],
+      ['dot dot inside', `${root}/a/../b`, root],
+      ['a dot segment', `${root}/./w`, root],
+      ['a doubled slash', `${root}//w`, root],
+      ['a comma', `${root}/a,b`, root],
+      ['a space', `${root}/a b`, root],
+      ['an equals sign', `${root}/a=b`, root],
+      ['a newline', `${root}/a\nb`, root],
+      ['the filesystem root as root', '/etc/x', '/'],
+      ['empty', '', root],
+    ];
+    for (const [, device, base] of refused) {
+      expectCode(() => assertVolumeDevice(device, base), 'mount_bind_arbitrary');
     }
   });
 

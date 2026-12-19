@@ -28,10 +28,12 @@ async function openProductionStore(): Promise<BenchStoreHandle> {
   };
 }
 
-/** No observation port: `run` refuses with `runtime_not_wired` until a real one is wired. */
+/** No observation port: `run` refuses with `runtime_not_wired` until a real one is wired. `recover` also frees an observation's resources. */
 export function productionBenchDeps(): BenchDeps {
   return {
     openStore: openProductionStore,
     loadReplay: async () => (await import('./native-replay.js')).nativeReplayDeps(),
+    recoverResources: async (input) =>
+      (await import('./observation-recovery.js')).recoverProductionResources(input),
   };
 }
