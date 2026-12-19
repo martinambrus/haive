@@ -7,6 +7,7 @@ import { runtimeDocumentSchema } from '../src/benchmark/runtime-document.js';
 import { loadVerificationSource } from '../src/benchmark/verification-source.js';
 import { limitsIdentity } from '../src/benchmark/observation-limits.js';
 import { allowlistIdentity, egressProfile } from '../src/benchmark/egress-profile.js';
+import { judgeEgressHash } from '../src/benchmark/judge-port.js';
 import { image, runtimeFixture } from './support/benchmark-runtime-plan-fixture.js';
 
 const dirs: string[] = [];
@@ -19,6 +20,26 @@ async function setup() {
   return s;
 }
 describe('approved runtime plan', () => {
+  it('refuses a judge adapter that differs from its transport', async () => {
+    const s = await setup();
+    s.runtime.judge.profile.adapter = 'ollama';
+    await expect(buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir)).rejects.toMatchObject({
+      code: 'runtime_mismatch',
+    });
+  });
+
+  it('derives the judge egress pin through the port and checks an explicit pin', async () => {
+    const s = await setup();
+    const expected = judgeEgressHash(s.runtime.judge.profile.transport, s.runtime.images.gateway);
+    s.runtime.judge.profile.egressHash = expected;
+    const result = await buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir);
+    expect(result.plan.runtime!.judge.profile.egressHash).toBe(expected);
+    s.runtime.judge.profile.egressHash = sha256('wrong egress');
+    await expect(buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir)).rejects.toMatchObject({
+      code: 'runtime_mismatch',
+    });
+  });
+
   it.each([
     ['scale_max', null, undefined, null, 'max'],
     ['provider', 'medium', undefined, null, 'medium'],

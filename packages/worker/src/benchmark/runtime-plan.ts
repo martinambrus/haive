@@ -7,6 +7,7 @@ import { buildCohort } from './cohort.js';
 import { allowlistIdentity, egressProfile } from './egress-profile.js';
 import { planJudgeCalibration } from './judge-calibration.js';
 import { CANDIDATE_SEED_RECIPE, declarePlanJudgeSlots } from './judge-plan-slots.js';
+import { judgeEgressHash } from './judge-port.js';
 import { judgingPolicyHash } from './judging-policy.js';
 import type { MutationLimits } from './mutation.js';
 import { limitsIdentity } from './observation-limits.js';
@@ -52,10 +53,9 @@ export async function buildRuntimePlan(
   )
     throw new RuntimePlanRefusal('runtime_mismatch');
 
-  const judgeEgress = allowlistIdentity(
-    egressProfile(runtime.judge.profile.transport),
-    runtime.images.gateway,
-  ).hash;
+  if (runtime.judge.profile.adapter !== egressProfile(runtime.judge.profile.transport).adapter)
+    throw new RuntimePlanRefusal('runtime_mismatch');
+  const judgeEgress = judgeEgressHash(runtime.judge.profile.transport, runtime.images.gateway);
   if (
     runtime.judge.profile.egressHash !== undefined &&
     runtime.judge.profile.egressHash !== judgeEgress
