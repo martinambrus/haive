@@ -286,7 +286,7 @@ const hash = z.string().regex(/^[a-f0-9]{64}$/);
 /** Sane ceilings so a profile cannot ask for an unbounded call. */
 const MAX_TIMEOUT_MS = 3_600_000;
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
-const profileSchema = z.strictObject({
+export const judgeProfileSchema = z.strictObject({
   transport: z.enum(JUDGE_TRANSPORTS),
   cli: text,
   adapter: text,
@@ -318,7 +318,7 @@ export function checkJudgeProfile(
       : undefined;
   if (typeof transport === 'string' && !(JUDGE_TRANSPORTS as readonly string[]).includes(transport))
     return { ok: false, code: 'unsupported_transport' };
-  const parsed = profileSchema.safeParse(profile);
+  const parsed = judgeProfileSchema.safeParse(profile);
   if (!parsed.success) return { ok: false, code: 'invalid_profile' };
   const value: JudgeProfile = parsed.data;
   const adapter = adapterOf(value.adapter);
