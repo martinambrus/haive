@@ -103,6 +103,27 @@ describe('usage strictness', () => {
     ['validate', '--pack', 'p', '--unknown', 'x'],
     ['validate', '--pack=p'],
     ['dry-plan', '--pack', 'p'],
+    ...['dry-plan', 'run'].flatMap((command) => {
+      const base = [
+        command,
+        '--pack',
+        '/p',
+        '--input',
+        '/i',
+        ...(command === 'run'
+          ? ['--approved-plan-hash', 'h', '--account-ref', 'a', '--artifact-root', '/artifacts']
+          : []),
+      ];
+      return [
+        [...base, '--runtime', '/runtime'],
+        [...base, '--vendor-dir', '/vendor'],
+        [...base, '--runtime', 'relative', '--vendor-dir', '/vendor'],
+        [...base, '--runtime', '/runtime', '--vendor-dir', 'relative'],
+        ...(command === 'run'
+          ? [[...base, '--runtime', '/runtime', '--vendor-dir', '/vendor', '--concurrency', '2']]
+          : []),
+      ];
+    }),
     ['run', '--pack', 'p', '--input', 'i'],
     ['run', '--pack', 'p', '--input', 'i', '--approved-plan-hash', 'h', '--account-ref', 'a'],
     ['status'],

@@ -20,6 +20,130 @@ async function setup() {
   return s;
 }
 describe('approved runtime plan', () => {
+  type Setup = Awaited<ReturnType<typeof setup>>;
+  const mismatches: [string, (s: Setup) => void][] = [
+    [
+      'transport adapter',
+      (s) => {
+        s.runtime.contestant.provider.name = 'codex';
+      },
+    ],
+    [
+      'provider model',
+      (s) => {
+        s.runtime.contestant.provider.model = 'other-model';
+      },
+    ],
+    [
+      'CLI version',
+      (s) => {
+        s.runtime.contestant.provider.cliVersion = 'other-version';
+      },
+    ],
+    [
+      'sandbox image',
+      (s) => {
+        Object.assign(s.input, { imageIdentity: image('1') });
+      },
+    ],
+    [
+      'policy model',
+      (s) => {
+        s.runtime.contestant.transportPolicy.model = 'other-model';
+      },
+    ],
+    [
+      'policy effort on a scaleless adapter',
+      (s) => {
+        s.runtime.transport = 'gemini';
+        s.runtime.contestant.provider.name = 'gemini';
+        s.runtime.contestant.provider.effortLevel = null as never;
+        delete (s.runtime.contestant as Partial<typeof s.runtime.contestant>).effortLevel;
+        s.input.effort = 'none';
+        s.input.effortSource = 'none';
+      },
+    ],
+    [
+      'resolved effort level',
+      (s) => {
+        s.runtime.contestant.transportPolicy.effort = null as never;
+        s.runtime.contestant.effortLevel = 'medium';
+      },
+    ],
+    [
+      'retrieval decision',
+      (s) => {
+        s.runtime.retrieval = true;
+      },
+    ],
+    [
+      'unsupported explicit effort',
+      (s) => {
+        s.runtime.transport = 'gemini';
+        s.runtime.contestant.provider.name = 'gemini';
+        s.runtime.contestant.transportPolicy.effort = null as never;
+        s.input.effort = 'none';
+        s.input.effortSource = 'none';
+      },
+    ],
+  ];
+  it.each(mismatches)('refuses an isolated runtime mismatch: %s', async (_label, edit) => {
+    const s = await setup();
+    edit(s);
+    await expect(buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir)).rejects.toMatchObject({
+      code: 'runtime_mismatch',
+    });
+  });
+
+  it('refuses a model author outside the canonical family set', async () => {
+    const s = await setup();
+    s.pack.manifest.generator.family = 'unknown-family';
+    await expect(buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir)).rejects.toMatchObject({
+      code: 'author_family_unavailable',
+    });
+  });
+
+  it('counts k=4 extra slots in judge declarations and every admission budget', async () => {
+    const s = await setup();
+    s.input.k = 4;
+    s.runtime.admission.aggregate = { calls: 26, tokens: 22200, usd: 6.2 };
+    s.runtime.admission.judge = { calls: 22, tokens: 2200, usd: 2.2 };
+    const { plan } = await buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir);
+    expect(plan.slots.map((slot) => slot.phase)).toEqual(['primary', 'primary', 'extra', 'extra']);
+    expect(plan.judgeSlots!.filter((slot) => slot.kind === 'calibration')).toHaveLength(14);
+    expect(plan.judgeSlots!.filter((slot) => slot.kind === 'candidate')).toHaveLength(8);
+    for (const slot of plan.slots)
+      expect(
+        plan
+          .judgeSlots!.filter((judge) => judge.targetSlotId === slot.id)
+          .map((judge) => judge.repeatIndex),
+      ).toEqual([0, 1]);
+    for (const [role, field, below] of [
+      ['aggregate', 'calls', 25],
+      ['judge', 'calls', 21],
+      ['aggregate', 'tokens', 22199],
+      ['judge', 'tokens', 2199],
+      ['aggregate', 'usd', 6.199999999999999],
+      ['judge', 'usd', 2.1999999999999997],
+    ] as const) {
+      const runtime = structuredClone(s.runtime);
+      runtime.admission[role][field] = below;
+      await expect(
+        buildRuntimePlan(s.pack, s.input, runtime, s.vendorDir),
+        `${role}.${field}`,
+      ).rejects.toMatchObject({ code: 'invalid_plan' });
+    }
+  });
+
+  it('refuses a secret-looking value in a known free-text field', async () => {
+    const s = await setup();
+    s.runtime.contestant.provider.rulesContent = 'sk-' + 'Z'.repeat(40);
+    expect(runtimeDocumentSchema.safeParse(s.runtime).success).toBe(false);
+    await expect(buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir)).rejects.toMatchObject({
+      code: 'runtime_invalid',
+    });
+  });
+
   it.each([
     [
       ['usd', 'tokens'],
