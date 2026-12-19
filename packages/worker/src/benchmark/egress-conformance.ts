@@ -29,7 +29,6 @@ const DIRECTIVES = new Set([
   'coredump_dir',
   'logformat',
   'access_log',
-  'dns_v4_first',
 ]);
 const ACL_TYPES = new Set(['port', 'method', 'dstdomain', 'dstdom_regex', 'dst']);
 const SAFE_PORTS = new Set(['80', '443', '8080', '8443']);

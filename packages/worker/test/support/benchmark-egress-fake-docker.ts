@@ -25,6 +25,8 @@ export interface ParsedCreate {
   securityOpt: string[];
   memory?: string;
   pidsLimit?: string;
+  user?: string;
+  ulimits: string[];
   sysctls: string[];
   logDriver?: string;
   logOpts: string[];
@@ -83,6 +85,7 @@ const parseCreate = (args: string[]): ParsedCreate => {
     capDrop: [],
     capAdd: [],
     securityOpt: [],
+    ulimits: [],
     sysctls: [],
     logOpts: [],
     env: [],
@@ -108,6 +111,8 @@ const parseCreate = (args: string[]): ParsedCreate => {
     else if (a === '--security-opt') f.securityOpt.push(v);
     else if (a === '--memory') f.memory = v;
     else if (a === '--pids-limit') f.pidsLimit = v;
+    else if (a === '--user') f.user = v;
+    else if (a === '--ulimit') f.ulimits.push(v);
     else if (a === '--sysctl') f.sysctls.push(v);
     else if (a === '--log-driver') f.logDriver = v;
     else if (a === '--log-opt') f.logOpts.push(v);
@@ -139,6 +144,10 @@ export class FakeEgressDocker {
   readyAfterPolls = 0;
   /** A started container exits at once. */
   exitOnStart = false;
+  /** What `start -a <id>` prints and exits with; the container has exited afterwards. */
+  attach?: (c: FakeContainer) => { stdout: string; exitCode?: number };
+  /** What `exec <id> cat <path>` prints (the gateway access log file); stderr is ignored. */
+  logsOf?: (id: string) => { stdout: string; stderr?: string };
   private probes = 0;
   private nextNetwork = 1;
   private nextHost = new Map<string, number>();
@@ -181,6 +190,7 @@ export class FakeEgressDocker {
       if (b === 'connect') return this.networkConnect(args[2]!, args[3]!);
     }
     if (a === 'create') return this.containerCreate(args);
+    if (a === 'start' && b === '-a') return this.startAttached(args[2]!);
     if (a === 'start') return this.start(args[1]!);
     if (a === 'inspect' && b === '--format') {
       const c = this.containers.find((x) => x.id === args[3]);
@@ -193,6 +203,10 @@ export class FakeEgressDocker {
     if (a === 'exec') {
       const c = this.containers.find((x) => x.id === args[1]);
       if (!c?.running) return bad(126);
+      if (args[2] === 'cat') {
+        const l = this.logsOf?.(c.id) ?? { stdout: 'squid log\n' };
+        return ok(l.stdout);
+      }
       this.probes += 1;
       return this.probes > this.readyAfterPolls ? ok() : bad();
     }
@@ -202,7 +216,6 @@ export class FakeEgressDocker {
       this.containers = this.containers.filter((c) => c.id !== args[3]);
       return this.containers.length < before ? ok() : bad();
     }
-    if (a === 'logs') return ok('squid log\n');
     return bad(125);
   }
 
@@ -273,7 +286,14 @@ export class FakeEgressDocker {
           EnableIPv6: false,
           Options: n.options,
           Labels: n.labels,
-          IPAM: { Config: [{ Subnet: `172.30.${n.index}.0/24`, Gateway: `172.30.${n.index}.1` }] },
+          // Docker Desktop lists no Gateway on a network created with inhibit_ipv4.
+          IPAM: {
+            Config: [
+              n.options['com.docker.network.bridge.inhibit_ipv4'] === 'true'
+                ? { Subnet: `172.30.${n.index}.0/24` }
+                : { Subnet: `172.30.${n.index}.0/24`, Gateway: `172.30.${n.index}.1` },
+            ],
+          },
           Containers: members,
         },
       ]),
@@ -332,6 +352,16 @@ export class FakeEgressDocker {
     return ok(`${id}\n`);
   }
 
+  private startAttached(id: string): FakeResult {
+    const c = this.containers.find((x) => x.id === id);
+    if (!c) return bad();
+    const started = this.start(id);
+    if (started.exitCode !== 0) return started;
+    const out = this.attach?.(c) ?? { stdout: '' };
+    c.running = false;
+    return { exitCode: out.exitCode ?? 0, stdout: out.stdout, stderr: '', timedOut: false };
+  }
+
   private containerInspect(c: FakeContainer): Record<string, unknown> {
     const f = c.flags;
     const nets: Record<
@@ -356,13 +386,14 @@ export class FakeEgressDocker {
       Config: {
         Labels: f.labels,
         Env: f.env,
+        User: f.user ?? '',
         Entrypoint: f.entrypoint === undefined ? null : [f.entrypoint],
         Cmd: f.cmd,
       },
       HostConfig: {
         ReadonlyRootfs: f.readOnly,
         CapDrop: f.capDrop,
-        CapAdd: f.capAdd,
+        CapAdd: f.capAdd.length === 0 ? null : f.capAdd,
         Privileged: false,
         PidMode: '',
         IpcMode: 'private',
@@ -376,14 +407,19 @@ export class FakeEgressDocker {
         Tmpfs: tmpfs,
         ExtraHosts: null,
         Dns: [],
-        NetworkMode: f.network ?? 'default',
+        NetworkMode: this.networks.find((n) => n.name === f.network)?.id ?? 'default',
         Memory: toBytes(f.memory),
         PidsLimit: Number(f.pidsLimit ?? 0),
         SecurityOpt: f.securityOpt,
         Sysctls: sysctls,
+        Ulimits: f.ulimits.map((u) => ({
+          Name: u.slice(0, u.indexOf('=')),
+          Soft: Number(u.slice(u.indexOf('=') + 1).split(':')[0]),
+          Hard: Number(u.slice(u.indexOf('=') + 1).split(':')[1]),
+        })),
       },
       Mounts: [],
-      NetworkSettings: { Networks: nets, Ports: {} },
+      NetworkSettings: { Networks: nets, Ports: { '3128/tcp': null } },
       State: { Running: c.running },
     };
   }

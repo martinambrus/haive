@@ -4,12 +4,12 @@ export interface SquidConfigInput {
   domains: string[];
   ips: string[];
   port?: number;
-  /** Log every request to stdout. Only for a gateway whose entrypoint does not tail the log files:
-   *  the production entrypoint dies with FATAL on this path. */
+  /** Log every request to GATEWAY_ACCESS_LOG_PATH, a file the squid user owns. stdio:/dev/stdout
+   *  is FATAL for that user. */
   accessLog?: boolean;
-  /** Prefer A records, for a gateway on a network with no IPv6 route. */
-  dnsV4First?: boolean;
 }
+
+export const GATEWAY_ACCESS_LOG_PATH = '/var/log/squid/access.log';
 
 const DEFAULT_PORT = 3128;
 
@@ -187,10 +187,9 @@ export function renderSquidConfig(input: SquidConfigInput): string {
   lines.push('cache deny all');
   lines.push('pid_filename none');
   lines.push('coredump_dir /tmp');
-  if (input.dnsV4First) lines.push('dns_v4_first on');
   if (input.accessLog) {
     lines.push('logformat haive_gateway %ts %>a %rm %>rd:%>rP %>Hs %Ss');
-    lines.push('access_log stdio:/dev/stdout haive_gateway');
+    lines.push(`access_log stdio:${GATEWAY_ACCESS_LOG_PATH} haive_gateway`);
   }
   lines.push('');
 

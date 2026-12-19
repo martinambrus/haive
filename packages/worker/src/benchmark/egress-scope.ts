@@ -15,8 +15,8 @@ export const GATEWAY_PORT = 3128;
 export const GATEWAY_ENTRYPOINT = '/bin/sh';
 export const GATEWAY_SCRIPT =
   'printf "%s\\n" "$HAIVE_SQUID_CONF" > /tmp/squid.conf && exec squid -N -d 1 -f /tmp/squid.conf';
-/** The start set; a docker measurement decides the true minimum. */
-export const GATEWAY_CAP_ADD = ['SETUID', 'SETGID'] as const;
+/** The image's squid account (proxy). Measured: it runs with no capabilities at all. */
+export const GATEWAY_USER = '13:13';
 export const GATEWAY_ENV = 'HAIVE_SQUID_CONF';
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
@@ -28,7 +28,14 @@ const LOOPBACK_BYPASS = ['localhost', '127.0.0.1', '::1'];
 const EXTRA_HOST = /^[A-Za-z0-9][A-Za-z0-9.-]*$/;
 const DOCKER_ID = /^[0-9a-f]{64}$/;
 const READY_PROBE = ['bash', '-c', `exec 3<>/dev/tcp/127.0.0.1/${GATEWAY_PORT}`];
-const TMPFS = ['/tmp', '/var/log/squid', '/var/spool/squid'];
+const [GATEWAY_UID, GATEWAY_GID] = GATEWAY_USER.split(':');
+const TMPFS_BASE = 'rw,noexec,nosuid,size=16m';
+const TMPFS = [
+  `/tmp:${TMPFS_BASE}`,
+  ...['/var/log/squid', '/var/spool/squid'].map(
+    (path) => `${path}:${TMPFS_BASE},uid=${GATEWAY_UID},gid=${GATEWAY_GID}`,
+  ),
+];
 
 export type Inspected = Record<string, unknown>;
 
@@ -98,13 +105,13 @@ export function gatewayProxyEnv(
   };
 }
 
-interface Stop {
+export interface Stop {
   promise: Promise<never>;
   reason(): EgressRefusal | undefined;
   abort(reason: EgressRefusal): void;
 }
 
-function makeStop(): Stop {
+export function makeStop(): Stop {
   let reject!: (e: EgressRefusal) => void;
   let why: EgressRefusal | undefined;
   const promise = new Promise<never>((_, r) => {
@@ -123,7 +130,7 @@ function makeStop(): Stop {
 }
 
 /** Each call is raced against its own timer and the stop signal, so no peer can hold the run. */
-function bounded(docker: DockerPort, commandTimeoutMs: number, stop: Stop): DockerPort {
+export function bounded(docker: DockerPort, commandTimeoutMs: number, stop: Stop): DockerPort {
   return async (args, opts) => {
     const stopped = stop.reason();
     if (stopped) throw stopped;
@@ -168,7 +175,7 @@ async function inspectOne(docker: DockerPort, args: string[]): Promise<Inspected
   return one;
 }
 
-async function runTeardown(
+export async function teardownEntries(
   docker: DockerPort,
   journal: ResourceJournal,
   entries: JournalEntry[],
@@ -234,7 +241,7 @@ export async function buildEgressScope(input: EgressScopeInput): Promise<EgressS
       .map((e) => (e.id === undefined && ids.has(e.name) ? { ...e, id: ids.get(e.name) } : e));
   const teardownOf = (entries: JournalEntry[]): (() => Promise<EgressTeardown>) => {
     let once: Promise<EgressTeardown> | undefined;
-    return () => (once ??= runTeardown(input.docker, journal, entries, limits.cleanup));
+    return () => (once ??= teardownEntries(input.docker, journal, entries, limits.cleanup));
   };
 
   const stage = async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
@@ -281,16 +288,19 @@ export async function buildEgressScope(input: EgressScopeInput): Promise<EgressS
         network.name,
         ...labels,
         '--read-only',
-        ...TMPFS.flatMap((t) => ['--tmpfs', `${t}:rw,noexec,nosuid,size=16m`]),
+        '--user',
+        GATEWAY_USER,
+        ...TMPFS.flatMap((t) => ['--tmpfs', t]),
         '--cap-drop',
         'ALL',
-        ...GATEWAY_CAP_ADD.flatMap((c) => ['--cap-add', c]),
         '--security-opt',
         'no-new-privileges',
         '--memory',
         '256m',
         '--pids-limit',
         '128',
+        '--ulimit',
+        'nofile=4096:4096',
         '--sysctl',
         'net.ipv6.conf.all.disable_ipv6=1',
         '--log-driver',

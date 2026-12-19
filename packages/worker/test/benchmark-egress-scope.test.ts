@@ -3,11 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EgressRefusal } from '../src/benchmark/egress-refusal.js';
 import {
   EgressBuildFailure,
-  GATEWAY_CAP_ADD,
   GATEWAY_ENTRYPOINT,
   GATEWAY_ENV,
   GATEWAY_PORT,
   GATEWAY_SCRIPT,
+  GATEWAY_USER,
   buildEgressScope,
   gatewayProxyEnv,
   type EgressScope,
@@ -154,24 +154,24 @@ describe('buildEgressScope happy path', () => {
       scope.network.name,
       ...labels,
       '--read-only',
+      '--user',
+      GATEWAY_USER,
       '--tmpfs',
       '/tmp:rw,noexec,nosuid,size=16m',
       '--tmpfs',
-      '/var/log/squid:rw,noexec,nosuid,size=16m',
+      '/var/log/squid:rw,noexec,nosuid,size=16m,uid=13,gid=13',
       '--tmpfs',
-      '/var/spool/squid:rw,noexec,nosuid,size=16m',
+      '/var/spool/squid:rw,noexec,nosuid,size=16m,uid=13,gid=13',
       '--cap-drop',
       'ALL',
-      '--cap-add',
-      'SETUID',
-      '--cap-add',
-      'SETGID',
       '--security-opt',
       'no-new-privileges',
       '--memory',
       '256m',
       '--pids-limit',
       '128',
+      '--ulimit',
+      'nofile=4096:4096',
       '--sysctl',
       'net.ipv6.conf.all.disable_ipv6=1',
       '--log-driver',
@@ -210,7 +210,7 @@ describe('buildEgressScope happy path', () => {
   it('pins the exported gateway constants', () => {
     expect(GATEWAY_PORT).toBe(3128);
     expect(GATEWAY_ENTRYPOINT).toBe('/bin/sh');
-    expect(GATEWAY_CAP_ADD).toEqual(['SETUID', 'SETGID']);
+    expect(GATEWAY_USER).toBe('13:13');
     expect(GATEWAY_ENV).toBe('HAIVE_SQUID_CONF');
     expect(GATEWAY_SCRIPT).toBe(
       'printf "%s\\n" "$HAIVE_SQUID_CONF" > /tmp/squid.conf && exec squid -N -d 1 -f /tmp/squid.conf',

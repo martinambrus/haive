@@ -7,7 +7,7 @@ import { EgressRefusal } from './egress-refusal.js';
 
 export const EGRESS_PROFILE_VERSION = 1;
 export const EGRESS_ACL_POLICY_VERSION = 1;
-export const GATEWAY_RENDER_OPTIONS = { accessLog: true, dnsV4First: true } as const;
+export const GATEWAY_RENDER_OPTIONS = { accessLog: true } as const;
 
 export interface EgressProfile {
   version: number;

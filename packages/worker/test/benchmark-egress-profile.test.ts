@@ -110,7 +110,6 @@ describe('egress profile', () => {
       { aclPolicyVersion: EGRESS_ACL_POLICY_VERSION + 1 },
       { profileVersion: payload.profileVersion + 1 },
       { renderOptions: { ...GATEWAY_RENDER_OPTIONS, accessLog: false } },
-      { renderOptions: { ...GATEWAY_RENDER_OPTIONS, dnsV4First: false } },
     ];
     for (const change of mutations) {
       expect(sha256(canonicalJson({ ...payload, ...change }))).not.toBe(original);

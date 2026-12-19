@@ -6,7 +6,6 @@ const good = renderSquidConfig({
   domains: ['api.anthropic.com', '*.ollama.com'],
   ips: [],
   accessLog: true,
-  dnsV4First: true,
 });
 
 const codesOf = (config: string): string[] => {
@@ -27,6 +26,7 @@ describe('checkSquidConformance', () => {
 
   const rows: [string, string, (c: string) => string][] = [
     ['directive_unknown', 'cache_peer', (c) => `${c}cache_peer evil.example parent 3128 0\n`],
+    ['directive_unknown', 'dns_v4_first', (c) => `${c}dns_v4_first on\n`],
     ['http_port_count', 'second http_port', (c) => `${c}http_port 3129\n`],
     [
       'http_port_form',
