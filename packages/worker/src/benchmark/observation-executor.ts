@@ -158,7 +158,7 @@ const OUTCOME_KEYS = [
   'streamFailureClass',
 ] as const;
 
-function outcomeDocument(
+export function outcomeDocument(
   outcome: ExecutionOutcome,
   evidence: NonNullable<ExecutionOutcome['evidence']>,
 ): string {

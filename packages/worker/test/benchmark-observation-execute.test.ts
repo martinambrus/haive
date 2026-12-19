@@ -1,0 +1,945 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LivePriceRow } from '@haive/shared';
+import type { Pack } from '@haive/module-benchmarks/contracts';
+import type { ExperimentRow, RunRow } from '@haive/module-benchmarks/store';
+import type { Lease } from '../src/benchmark/credential-broker.js';
+import {
+  CHILD_RESULT_KIND,
+  encodeRunFrame,
+  parseRunFrameLine,
+  type ResultFrame,
+  type RunFrame,
+} from '../src/benchmark/child-protocol.js';
+import { allowlistIdentity, egressProfile } from '../src/benchmark/egress-profile.js';
+import type { ProbeCheck } from '../src/benchmark/egress-probe.js';
+import type { ProbeRunner } from '../src/benchmark/egress-probe-runner.js';
+import { outcomeDocument } from '../src/benchmark/observation-executor.js';
+import { limitsIdentity, type ObservationLimits } from '../src/benchmark/observation-limits.js';
+import { parseOutcomeDocument } from '../src/benchmark/observation-outcome.js';
+import {
+  createObservationPort,
+  type ObservationPortOptions,
+  type PreparedContestant,
+} from '../src/benchmark/observation-port.js';
+import type { ResourceJournal } from '../src/benchmark/resource-owner.js';
+import type { ObservationEvidence, ObservationRequest } from '../src/benchmark/run.js';
+import type { ExecutionOutcome } from '../src/queues/cli-exec/invocation-contracts.js';
+import { SANDBOX_WORKDIR } from '../src/sandbox/sandbox-runner.js';
+import { FakeEgressDocker } from './support/benchmark-egress-fake-docker.js';
+import {
+  makeCohort,
+  makePack,
+  removeTempDirs,
+  tempDir,
+} from './support/benchmark-bench-support.js';
+
+const log = vi.hoisted(() => ({
+  events: [] as string[],
+  created: [] as Array<[string, string]>,
+  cleaned: [] as unknown[],
+}));
+vi.mock('../src/benchmark/resource-owner.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/benchmark/resource-owner.js')>();
+  return {
+    ...actual,
+    containerReservations: (journal: ResourceJournal) => {
+      const real = actual.containerReservations(journal);
+      return {
+        ...real,
+        created(name: string, id: string) {
+          log.created.push([name, id]);
+          log.events.push('fed');
+          real.created(name, id);
+        },
+        cleaned(evidence: never) {
+          log.cleaned.push(evidence);
+          real.cleaned(evidence);
+        },
+      };
+    },
+  };
+});
+
+const hex = (n = 16) => randomBytes(n).toString('hex');
+const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
+const GATEWAY = `sha256:${hex(32)}`;
+const SANDBOX = `sha256:${hex(32)}`;
+const PROFILE = egressProfile('claude-code');
+const HOST = PROFILE.domains.find((d) => !d.startsWith('*'))!;
+const LIMITS: ObservationLimits = {
+  timeoutMs: 600_000,
+  maxRawBytes: 1 << 20,
+  caps: { memoryMb: 512, cpus: 2, pidsLimit: 128 },
+  tmpfsBytes: 64 << 20,
+  helperCount: 2,
+};
+const TIMEOUTS = { proveMs: 3_600_000, checkMs: 7_000, leaseMs: 5_000, releaseMs: 4_000 };
+const DEADLINE = LIMITS.timeoutMs + TIMEOUTS.releaseMs;
+const GOOD_LOG =
+  [
+    `1700000000.100 172.30.1.5 CONNECT ${HOST}:443 200 TCP_TUNNEL`,
+    '1700000000.200 172.30.1.5 CONNECT example.com:443 403 TCP_TUNNEL',
+  ].join('\n') + '\n';
+const MODEL = 'claude-sonnet-5';
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  log.events = [];
+  log.created = [];
+  log.cleaned = [];
+});
+afterEach(() => {
+  vi.useRealTimers();
+  removeTempDirs();
+});
+
+const realTurn = (
+  (fn) => () =>
+    new Promise<void>((resolve) => fn(resolve, 1))
+)(setTimeout);
+
+async function drive<T>(p: Promise<T>): Promise<T> {
+  let done = false;
+  p.then(
+    () => (done = true),
+    () => (done = true),
+  );
+  for (let i = 0; i < 6000 && !done; i += 1) {
+    await realTurn();
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  if (!done) throw new Error('the promise never settled');
+  return p;
+}
+async function reached(predicate: () => boolean): Promise<void> {
+  for (let i = 0; i < 6000; i += 1) {
+    if (predicate()) return;
+    await realTurn();
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  throw new Error('the awaited point was never reached');
+}
+
+const outcomeOf = (c: ProbeCheck): string => {
+  if (c.id.startsWith('pos-')) {
+    return { tcp: 'open', dns: 'resolved', connect: 'http-200', get: 'http-200' }[c.kind]!;
+  }
+  return { tcp: 'closed', dns: 'unresolved', connect: 'http-403', get: 'http-403' }[c.kind]!;
+};
+
+// ---- a representative child outcome ----
+const rawFrames = () => [
+  { stream: 'stdout' as const, bytes: Buffer.from('the model said hello\n') },
+  { stream: 'stderr' as const, bytes: Buffer.from('a warning\n') },
+];
+function repOutcome(): {
+  outcome: ExecutionOutcome;
+  evidence: NonNullable<ExecutionOutcome['evidence']>;
+} {
+  const frames = rawFrames();
+  const evidence = {
+    raw: {
+      frames,
+      retainedBytes: frames.reduce((n, f) => n + f.bytes.length, 0),
+      observedBytes: frames.reduce((n, f) => n + f.bytes.length, 0),
+      complete: true,
+    },
+    termination: { cause: 'exit' as const, phase: 'after-create' as const },
+    send: { stdinWritten: true, stdinClosed: true, turnSent: false, turnAccepted: false },
+    models: [{ channel: 'served' as const, model: MODEL, source: 'stream-json' as const }],
+    cleanup: { status: 'verified-absent' as const },
+    cleanupChecks: [],
+    cleanupFailures: [],
+  };
+  const outcome = {
+    exitCode: 0,
+    rawOutput: 'answer',
+    errorMessage: null,
+    tokenUsage: {
+      inputTokens: 100,
+      outputTokens: 50,
+      totalTokens: 150,
+      cacheReadTokens: 10,
+      cacheCreationTokens: 5,
+    },
+    modelIdentity: {
+      requested: MODEL,
+      served: MODEL,
+      billed: [],
+      source: 'stream-json',
+      match: 'exact',
+    },
+    toolUsage: { tools: { Read: 2 }, coverage: 'full' },
+    evidence,
+  } as unknown as ExecutionOutcome;
+  return { outcome, evidence };
+}
+
+const digest = (b: Buffer | string) => {
+  const bytes = typeof b === 'string' ? Buffer.from(b) : b;
+  return { bytes: bytes.length, sha256: sha(bytes) };
+};
+
+interface OutOpts {
+  raw?: Buffer;
+  /** Bytes put on disk in place of the digested ones (same or different length). */
+  onDisk?: { raw?: Buffer; doc?: string };
+  link?: 'raw';
+  skip?: 'outcome';
+}
+/** What the real child does: writes <scopeDir>/out/{raw.bin,outcome.json} and reports their digests. */
+function executedFrame(scopeDir: string, names: RunFrame['names'], o: OutOpts = {}): ResultFrame {
+  const { outcome, evidence } = repOutcome();
+  const raw = o.raw ?? Buffer.concat(evidence.raw.frames.map((f) => f.bytes));
+  const doc = outcomeDocument(outcome, evidence);
+  const out = path.join(scopeDir, 'out');
+  mkdirSync(out, { mode: 0o700 });
+  if (o.link === 'raw') {
+    writeFileSync(path.join(scopeDir, 'elsewhere.bin'), raw);
+    symlinkSync(path.join(scopeDir, 'elsewhere.bin'), path.join(out, 'raw.bin'));
+  } else writeFileSync(path.join(out, 'raw.bin'), o.onDisk?.raw ?? raw, { mode: 0o600 });
+  if (o.skip !== 'outcome') {
+    writeFileSync(path.join(out, 'outcome.json'), o.onDisk?.doc ?? doc, { mode: 0o600 });
+  }
+  const id = hex(32);
+  return {
+    kind: CHILD_RESULT_KIND,
+    status: 'executed',
+    outcome: {
+      exitCode: 0,
+      termination: 'exit',
+      rawComplete: true,
+      files: { outcome: digest(doc), raw: digest(raw) },
+    },
+    created: [{ name: names.cli, id }],
+    cleaned: [{ status: 'verified-absent', id, name: names.cli }],
+  };
+}
+const refusedFrame = (
+  names: RunFrame['names'],
+  status: 'refused' | 'failed',
+  code: string,
+): ResultFrame => {
+  const id = hex(32);
+  return {
+    kind: CHILD_RESULT_KIND,
+    status,
+    code,
+    created: [{ name: names.cli, id }],
+    cleaned: [{ status: 'verified-absent', id, name: names.cli }],
+  };
+};
+
+function fakeLease(secret: string): Lease {
+  const volume = `haive-auth-${hex(6)}`;
+  return {
+    credentialRef: 'cred_abcdefgh',
+    leaseId: 'lease-1',
+    ownedVolumes: [volume],
+    mounts: [{ source: volume, target: '/home/node/.claude', readOnly: false, kind: 'auth' }],
+    delivery: () => ({
+      env: Object.assign(Object.create(null), { [`TOK${'EN'}_VALUE`]: secret }),
+      privateEnvNames: [`TOK${'EN'}_VALUE`],
+    }),
+    toJSON: () => ({ leaseId: 'lease-1' }),
+  } as unknown as Lease;
+}
+
+const priceRow = (source: LivePriceRow['source']): LivePriceRow => ({
+  id: `row-${source}`,
+  provider: 'claude-code',
+  modelKey: MODEL,
+  source,
+  rates: { inputRate: 3, outputRate: 15, cacheReadRate: 0.3, cacheWriteRate: 3.75 } as never,
+  effectiveFrom: new Date('2026-01-01'),
+});
+
+interface Over {
+  prepared?: (p: PreparedContestant) => PreparedContestant;
+  priceRows?: ObservationPortOptions['priceRows'];
+  priceGate?: ObservationPortOptions['priceGate'];
+  finish?: ObservationPortOptions['finish'];
+  withoutFinish?: boolean;
+}
+
+function world(over: Over = {}) {
+  const secret = hex(24);
+  const events: string[] = [];
+  log.events = events;
+  const root = tempDir('bench-exec-');
+  const fake = new FakeEgressDocker();
+  fake.addImage(GATEWAY);
+  fake.logsOf = () => ({ stdout: GOOD_LOG });
+  const docker: ObservationPortOptions['docker'] = (args, o) => fake.port(args, o);
+  const probe: ProbeRunner = async (run) => ({
+    stdout: run.checks.map((c: ProbeCheck) => `${c.id}\t${outcomeOf(c)}`).join('\n') + '\n',
+  });
+  const cohort = makeCohort(makePack()) as Record<string, any>;
+  cohort.images.agent = SANDBOX;
+  cohort.transport.egressHash = allowlistIdentity(PROFILE, GATEWAY).hash;
+  cohort.implementation.limitsHash = limitsIdentity(LIMITS).hash;
+  const experiment = { id: randomUUID(), cohort } as unknown as ExperimentRow;
+  const run = { id: randomUUID(), snapshot: { unitId: 'triage-a' } } as unknown as RunRow;
+  const req: ObservationRequest = {
+    experiment,
+    run,
+    snapshot: run.snapshot,
+    accountRef: 'cred_abcdefgh',
+    wallMs: 1000,
+  };
+  const lease = fakeLease(secret);
+  const broker = {
+    finishCalls: [] as Lease[],
+    check: async () => undefined,
+    acquire: async () => {
+      events.push('acquire');
+      return lease;
+    },
+    finish: async (l: Lease) => {
+      broker.finishCalls.push(l);
+      events.push('finish');
+    },
+  };
+  const child = {
+    calls: [] as Array<{
+      frame: RunFrame;
+      ctx: { signal: AbortSignal; scopeDir: string; deadlineMs: number };
+    }>,
+    impl: async (frame: RunFrame, ctx: { scopeDir: string }): Promise<ResultFrame> =>
+      executedFrame(ctx.scopeDir, frame.names),
+  };
+  const prepared = (): PreparedContestant => ({
+    spec: { command: 'claude', args: ['-p'], env: {} },
+    prompts: { source: Buffer.from('s'), final: Buffer.from('f') },
+    delivery: Buffer.from('d'),
+    effortDecision: { level: 'high', source: 'step' } as never,
+    provider: { name: 'claude-code', authMode: 'api_key', cacheTtl: '5m', modelKey: MODEL },
+    observedCliVersion: '2.1.0',
+  });
+  const finishArg = { calls: [] as unknown[] };
+  const options: ObservationPortOptions = {
+    artifactRoot: root,
+    liveInstallId: 'live_a',
+    transport: 'claude-code',
+    docker,
+    broker: broker as never,
+    gatewayImageId: GATEWAY,
+    sandboxImage: SANDBOX,
+    limits: LIMITS,
+    callLimits: { sleep: async () => undefined },
+    probe,
+    loadPack: async () => ({}) as Pack,
+    prepare: async () => (over.prepared ? over.prepared(prepared()) : prepared()),
+    restoreBase: async (_pack, _unit, parent) => {
+      await mkdir(path.join(parent, 'repo'));
+      return {
+        anchor: parent,
+        directory: 'repo',
+        release: async () => {
+          events.push('restore.release');
+        },
+      };
+    },
+    timeouts: TIMEOUTS,
+    runChild: (frame, ctx) => {
+      child.calls.push({ frame, ctx });
+      return child.impl(frame, ctx);
+    },
+    priceRows: over.priceRows,
+    priceGate: over.priceGate,
+    finish: over.withoutFinish
+      ? undefined
+      : (over.finish ??
+        (async (...args) => {
+          finishArg.calls.push(args);
+          return {};
+        })),
+  };
+  const port = createObservationPort(options);
+  return {
+    secret,
+    events,
+    root,
+    scopes: path.join(root, 'scopes'),
+    fake,
+    broker,
+    lease,
+    req,
+    port,
+    child,
+    finishArg,
+  };
+}
+type World = ReturnType<typeof world>;
+
+async function proven(w: World) {
+  const out = await drive(w.port.prove!(w.req, {}));
+  if (!out.ok) throw new Error(`prove refused: ${out.code}`);
+  // The scope's own gateway was fed during prove; only the child's records are of interest.
+  log.created = [];
+  log.cleaned = [];
+  return out.proof;
+}
+const settled = <T>(p: Promise<T>) =>
+  p.then(
+    (v) => ({ v }),
+    (e: Error) => ({ e }),
+  );
+const scopeDir = (w: World): string => {
+  const [name] = readdirSync(w.scopes);
+  return path.join(w.scopes, name!);
+};
+const journalNames = (w: World, role: string): string[] =>
+  (
+    JSON.parse(readFileSync(path.join(scopeDir(w), 'journal.json'), 'utf8')) as Array<{
+      kind: string;
+      name: string;
+      role: string;
+    }>
+  )
+    .filter((e) => e.kind === 'container' && e.role === role)
+    .map((e) => e.name);
+async function run(w: World): Promise<ObservationEvidence> {
+  const proof = await proven(w);
+  const ev = await drive(w.port.execute(w.req, { proof }));
+  await drive(proof.release());
+  return ev;
+}
+async function thrown(w: World): Promise<string> {
+  const proof = await proven(w);
+  const r = await drive(settled(w.port.execute(w.req, { proof })));
+  await drive(proof.release());
+  if (!('e' in r)) throw new Error('execute did not throw');
+  return r.e.message;
+}
+
+const text = (v: unknown): string =>
+  JSON.stringify(v, (_k, x) =>
+    x && typeof x === 'object' && (x as { type?: string }).type === 'Buffer'
+      ? Buffer.from((x as { data: number[] }).data).toString('utf8')
+      : x,
+  );
+const leaks = (v: unknown, secret: string): boolean => {
+  const s = text(v);
+  return s.includes(secret) || s.includes(JSON.stringify(secret).slice(1, -1));
+};
+
+describe('E1 the frame', () => {
+  it('carries exactly what prove reserved and held, and survives the codec', async () => {
+    const w = world();
+    const proof = await proven(w);
+    const ev = await drive(w.port.execute(w.req, { proof }));
+    expect(ev.outcome).not.toBeNull();
+    expect(w.child.calls).toHaveLength(1);
+    const { frame, ctx } = w.child.calls[0]!;
+    expect(frame.names.cli).toBe(journalNames(w, 'cli')[0]);
+    expect(frame.names.helpers).toEqual(journalNames(w, 'helper'));
+    expect(frame.names.helpers).toHaveLength(LIMITS.helperCount);
+    expect(frame.image).toBe(SANDBOX);
+    expect(frame.limits).toEqual({ timeoutMs: LIMITS.timeoutMs, maxRawBytes: LIMITS.maxRawBytes });
+    expect({ ...frame.leaseEnv }).toEqual({ [`TOK${'EN'}_VALUE`]: w.secret });
+    // The lease value lives in leaseEnv and nowhere else (positive control: leaseEnv has it).
+    expect(leaks({ leaseEnv: frame.leaseEnv }, w.secret)).toBe(true);
+    expect(leaks({ ...frame, leaseEnv: undefined }, w.secret)).toBe(false);
+    expect(frame.repo).toEqual({
+      source: expect.stringMatching(/repo$/),
+      target: SANDBOX_WORKDIR,
+    });
+    const lease = w.lease;
+    expect(frame.authMounts).toEqual(
+      lease.mounts.map((m) => ({ source: m.source, target: m.target })),
+    );
+    for (const v of lease.ownedVolumes) expect(frame.resources.owned.volumes).toContain(v);
+    expect(frame.resources.owned.volumes.length).toBe(2 + lease.ownedVolumes.length);
+    expect(ctx.scopeDir).toBe(scopeDir(w));
+    expect(ctx.deadlineMs).toBe(DEADLINE);
+    const parsed = parseRunFrameLine(encodeRunFrame(frame));
+    expect(parsed.ok).toBe(true);
+    await drive(proof.release());
+  });
+});
+
+describe('E2 single send', () => {
+  it('refuses a second execute on the same proof and an unknown proof', async () => {
+    const w = world();
+    const proof = await proven(w);
+    await drive(w.port.execute(w.req, { proof }));
+    const again = await drive(settled(w.port.execute(w.req, { proof })));
+    expect('e' in again && again.e.message).toBe('execute_twice');
+    expect(w.child.calls).toHaveLength(1);
+    const stranger = await drive(
+      settled(w.port.execute(w.req, { proof: { release: async () => undefined } })),
+    );
+    expect('e' in stranger && stranger.e.message).toBe('proof_unknown');
+    const none = await drive(settled(w.port.execute(w.req, {})));
+    expect('e' in none && none.e.message).toBe('proof_unknown');
+    expect(w.child.calls).toHaveLength(1);
+    await drive(proof.release());
+    expect(w.broker.finishCalls).toHaveLength(1);
+  });
+
+  it('a prove refusal leaves nothing to execute', async () => {
+    const w = world();
+    (w.req.experiment.cohort as Record<string, any>).images.agent = `sha256:${hex(32)}`;
+    const out = await drive(w.port.prove!(w.req, {}));
+    expect(out.ok).toBe(false);
+    const r = await drive(settled(w.port.execute(w.req, {})));
+    expect('e' in r).toBe(true);
+    expect(w.child.calls).toHaveLength(0);
+  });
+});
+
+describe('E3 refusals', () => {
+  it.each([
+    ['refused', 'mount_bind_arbitrary', 'child_refused:mount_bind_arbitrary'],
+    ['failed', 'invocation_failed', 'child_failed:invocation_failed'],
+  ] as const)('%s throws its code and still feeds the scope', async (status, code, message) => {
+    const w = world();
+    let sent: ResultFrame | undefined;
+    w.child.impl = async (frame) => (sent = refusedFrame(frame.names, status, code));
+    expect(await thrown(w)).toBe(message);
+    expect(log.created).toEqual(sent!.created.map((c) => [c.name, c.id]));
+    expect(log.cleaned).toEqual(sent!.cleaned);
+    expect(w.broker.finishCalls).toEqual([w.lease]);
+    expect(w.fake.isEmpty()).toBe(true);
+    expect(readdirSync(w.scopes)).toEqual([]);
+    expect(w.events.filter((e) => e === 'finish')).toHaveLength(1);
+  });
+
+  it('never echoes a code that is not code shaped, nor the text of a throw', async () => {
+    const w = world();
+    w.child.impl = async (frame) => refusedFrame(frame.names, 'refused', `Bad Code ${w.secret}`);
+    expect(await thrown(w)).toBe('child_result_invalid');
+    const v = world();
+    v.child.impl = async () => {
+      throw new Error(`boom ${v.secret}`);
+    };
+    const message = await thrown(v);
+    expect(message).toBe('child_error');
+    expect(leaks(message, v.secret)).toBe(false);
+  });
+});
+
+describe('E4 deadline', () => {
+  it('ends at the deadline, still feeds the late result and waits for it in cleanup', async () => {
+    const w = world();
+    const proof = await proven(w);
+    let late!: (r: ResultFrame) => void;
+    w.child.impl = () => new Promise<ResultFrame>((resolve) => (late = resolve));
+    let state: 'pending' | 'done' = 'pending';
+    const call = settled(w.port.execute(w.req, { proof }));
+    void call.then(() => (state = 'done'));
+    await reached(() => w.child.calls.length === 1);
+    await vi.advanceTimersByTimeAsync(DEADLINE - 1);
+    expect(state).toBe('pending');
+    await vi.advanceTimersByTimeAsync(1);
+    const r = await call;
+    expect('e' in r && r.e.message).toBe('child_deadline');
+    expect(w.child.calls[0]!.ctx.signal.aborted).toBe(true);
+    expect(log.created).toEqual([]);
+
+    const releasing = proof.release();
+    let released = false;
+    void releasing.then(() => (released = true));
+    // The child may still hold the lease's volumes: the lease is not finished while its call is pending.
+    for (let i = 0; i < 40; i += 1) {
+      await realTurn();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(w.events).not.toContain('finish');
+    expect(released).toBe(false);
+    late(refusedFrame(w.child.calls[0]!.frame.names, 'refused', 'resource_foreign'));
+    await drive(releasing);
+    expect(log.created).toHaveLength(1);
+    expect(w.events.indexOf('fed')).toBeGreaterThan(-1);
+    expect(w.events.indexOf('fed')).toBeLessThan(w.events.indexOf('finish'));
+    expect(w.fake.isEmpty()).toBe(true);
+    expect(readdirSync(w.scopes)).toEqual([]);
+  });
+
+  it('ends at an abort', async () => {
+    const w = world();
+    const proof = await proven(w);
+    w.child.impl = () => new Promise<ResultFrame>(() => undefined);
+    const ctl = new AbortController();
+    const call = settled(w.port.execute(w.req, { proof, signal: ctl.signal }));
+    await reached(() => w.child.calls.length === 1);
+    ctl.abort();
+    const r = await drive(call);
+    expect('e' in r && r.e.message).toBe('child_aborted');
+    expect(w.child.calls[0]!.ctx.signal.aborted).toBe(true);
+    // A child that never settles holds the lease finish and the cleanup for the release bound only.
+    const releasing = proof.release();
+    for (let i = 0; i < 40; i += 1) {
+      await realTurn();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(w.events).not.toContain('finish');
+    await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
+    await drive(releasing);
+    expect(w.broker.finishCalls).toHaveLength(1);
+    expect(w.events.indexOf('finish')).toBeLessThan(w.events.indexOf('restore.release'));
+  });
+});
+
+describe('E5 out files', () => {
+  const cases: Array<[string, OutOpts, string]> = [
+    [
+      'a raw file that differs from its digest',
+      { onDisk: { raw: Buffer.from('x'.repeat(31)) } },
+      'out_digest_mismatch',
+    ],
+    [
+      'a raw file of the digested length with other bytes',
+      { onDisk: { raw: Buffer.alloc(31, 7) } },
+      'out_digest_mismatch',
+    ],
+    [
+      'an outcome document that differs from its digest',
+      { onDisk: { doc: '{}' } },
+      'out_digest_mismatch',
+    ],
+    ['a raw file over the cap', { raw: Buffer.alloc(LIMITS.maxRawBytes + 1, 1) }, 'out_too_large'],
+    ['a symlinked raw file', { link: 'raw' }, 'out_unreadable'],
+    ['a missing outcome file', { skip: 'outcome' }, 'out_unreadable'],
+  ];
+  it.each(cases)('throws on %s', async (_name, o, message) => {
+    const w = world();
+    w.child.impl = async (frame, ctx) => executedFrame(ctx.scopeDir, frame.names, o);
+    expect(await thrown(w)).toBe(message);
+    expect(w.broker.finishCalls).toHaveLength(1);
+  });
+
+  it('maps a clean pair onto the settled outcome', async () => {
+    const w = world();
+    const ev = await run(w);
+    const { outcome, evidence } = repOutcome();
+    expect(ev.outcome).toEqual({ ...outcome, evidence });
+    expect(ev.outcome!.evidence!.raw.frames.map((f) => f.bytes.toString())).toEqual(
+      rawFrames().map((f) => f.bytes.toString()),
+    );
+  });
+
+  it('round-trips outcomeDocument through parseOutcomeDocument', () => {
+    const { outcome, evidence } = repOutcome();
+    const raw = Buffer.concat(evidence.raw.frames.map((f) => f.bytes));
+    const back = parseOutcomeDocument(outcomeDocument(outcome, evidence), raw);
+    expect(back).toEqual({
+      exitCode: 0,
+      rawOutput: 'answer',
+      errorMessage: null,
+      tokenUsage: outcome.tokenUsage,
+      modelIdentity: outcome.modelIdentity,
+      toolUsage: outcome.toolUsage,
+      evidence,
+    });
+    expect(back.evidence!.cleanup).toEqual({ status: 'verified-absent' });
+    expect(back.evidence!.raw.frames).toHaveLength(2);
+  });
+
+  it('refuses documents that are not outcomes', () => {
+    const { outcome, evidence } = repOutcome();
+    const raw = Buffer.concat(evidence.raw.frames.map((f) => f.bytes));
+    const doc = JSON.parse(outcomeDocument(outcome, evidence));
+    const withFrames = (frames: unknown) =>
+      JSON.stringify({
+        ...doc,
+        evidence: { ...doc.evidence, raw: { ...doc.evidence.raw, frames } },
+      });
+    const bad = [
+      'not json',
+      '[]',
+      'null',
+      JSON.stringify({ ...doc, evidence: undefined }),
+      withFrames([{ stream: 'stdin', length: 3 }]),
+      withFrames([{ stream: 'stdout', length: -1 }]),
+      withFrames([{ stream: 'stdout', length: 1.5 }]),
+      withFrames([{ stream: 'stdout', length: 3 }]),
+      withFrames([{ stream: 'stdout', length: raw.length + 1 }]),
+    ];
+    for (const d of bad) expect(() => parseOutcomeDocument(d, raw)).toThrow('outcome_invalid');
+  });
+});
+
+describe('E6 evidence', () => {
+  it('maps every member and keeps the isolation facts free of names and paths', async () => {
+    const w = world({ priceRows: async () => [priceRow('litellm')] });
+    const proof = await proven(w);
+    const dir = scopeDir(w);
+    const ev = await drive(w.port.execute(w.req, { proof }));
+    const { frame } = w.child.calls[0]!;
+    expect(ev.observedCliVersion).toBe('2.1.0');
+    expect(ev.effortDecision).toEqual({ level: 'high', source: 'step' });
+    expect(ev.prompts).toEqual({ source: Buffer.from('s'), final: Buffer.from('f') });
+    expect(ev.delivery).toEqual(Buffer.from('d'));
+    expect([ev.answer, ev.parse, ev.candidate, ev.apply, ev.postApplyHash]).toEqual([
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]);
+    expect(ev.provider).toEqual({
+      name: 'claude-code',
+      authMode: 'api_key',
+      cacheTtl: '5m',
+      chosen: priceRow('litellm'),
+    });
+    const files = {
+      rawSha256: ev.evidenceJson.files && (ev.evidenceJson.files as any).rawSha256,
+      outcomeSha256: (ev.evidenceJson.files as any).outcomeSha256,
+    };
+    expect(ev.evidenceJson).toEqual({
+      schema: 1,
+      status: 'executed',
+      exitCode: 0,
+      termination: 'exit',
+      rawComplete: true,
+      files,
+      limitsHash: limitsIdentity(LIMITS).hash,
+    });
+    expect(files.rawSha256).toBe(sha(readFileSync(path.join(dir, 'out', 'raw.bin'))));
+    expect(files.outcomeSha256).toBe(sha(readFileSync(path.join(dir, 'out', 'outcome.json'))));
+
+    const iso = JSON.parse(ev.isolation!.toString('utf8'));
+    expect(iso.network).toEqual({
+      mode: 'gateway',
+      internal: true,
+      hostAddress: expect.stringMatching(/^(inhibited|present)$/),
+      allowlistHash: allowlistIdentity(PROFILE, GATEWAY).hash,
+    });
+    expect(iso.image).toBe(SANDBOX);
+    expect(iso.limitsHash).toBe(limitsIdentity(LIMITS).hash);
+    expect(iso.helperCount).toBe(2);
+    expect(iso.mounts).toEqual([
+      { kind: 'bind', target: SANDBOX_WORKDIR },
+      { kind: 'volume', target: '/home/node/.claude' },
+    ]);
+    expect(iso.containers.created).toEqual(log.created.map(([, id]) => id));
+    expect(iso.containers.created).toHaveLength(1);
+    expect(iso.containers.removed).toEqual(iso.containers.created);
+    const isoText = ev.isolation!.toString('utf8');
+    for (const forbidden of [
+      w.secret,
+      frame.repo!.source,
+      dir,
+      w.root,
+      ...w.lease.ownedVolumes,
+      frame.resources.wrappers.volume,
+      frame.resources.npmCacheVolume,
+      frame.names.cli,
+    ]) {
+      expect(isoText).not.toContain(forbidden);
+    }
+    // positive control: the scan would find a planted name
+    expect(`${isoText}${w.lease.ownedVolumes[0]}`).toContain(w.lease.ownedVolumes[0]);
+    await drive(proof.release());
+  });
+
+  it('chooses the price for (provider name, model key)', async () => {
+    const asked: unknown[][] = [];
+    const rows = [priceRow('litellm'), priceRow('manual')];
+    const w = world({
+      priceRows: async (...a) => (asked.push(a), rows),
+    });
+    const ev = await run(w);
+    expect(asked).toEqual([['claude-code', MODEL]]);
+    expect(ev.provider.chosen!.source).toBe('manual');
+  });
+
+  it('takes manual rows only when automatic updates are off', async () => {
+    const off = { autoUpdateEnabled: false, preferredFeed: null };
+    const only = world({ priceRows: async () => [priceRow('litellm')], priceGate: off });
+    expect((await run(only)).provider.chosen).toBeNull();
+    const both = world({
+      priceRows: async () => [priceRow('litellm'), priceRow('manual')],
+      priceGate: off,
+    });
+    expect((await run(both)).provider.chosen!.source).toBe('manual');
+    const on = world({ priceRows: async () => [priceRow('litellm')] });
+    expect((await run(on)).provider.chosen!.source).toBe('litellm');
+  });
+
+  it('prices nothing, and never throws, when the price lookup fails or hangs', async () => {
+    const failing = world({
+      priceRows: async () => {
+        throw new Error('db down');
+      },
+    });
+    expect((await run(failing)).provider.chosen).toBeNull();
+    let asked = false;
+    const hanging = world({
+      priceRows: () => {
+        asked = true;
+        return new Promise(() => undefined);
+      },
+    });
+    const proof = await proven(hanging);
+    const call = hanging.port.execute(hanging.req, { proof });
+    await reached(() => asked);
+    await vi.advanceTimersByTimeAsync(TIMEOUTS.checkMs);
+    expect((await drive(call)).provider.chosen).toBeNull();
+    await drive(proof.release());
+  });
+
+  it('spreads what finish returns, gives it the outcome and repo, and reports its failure as incomplete', async () => {
+    const w = world({
+      finish: async () => ({
+        answer: Buffer.from('a'),
+        parse: Buffer.from('{}'),
+        postApplyHash: 'h'.repeat(64),
+        verifier: Buffer.from('v'),
+      }),
+    });
+    const ev = await run(w);
+    expect(ev.answer).toEqual(Buffer.from('a'));
+    expect(ev.parse).toEqual(Buffer.from('{}'));
+    expect(ev.postApplyHash).toBe('h'.repeat(64));
+    expect(ev.verifier).toEqual(Buffer.from('v'));
+    expect(ev.incomplete).toBeUndefined();
+
+    const seen: unknown[] = [];
+    const watching = world({
+      finish: async (_req, ctx) => (seen.push(ctx), {}),
+    });
+    await run(watching);
+    expect(seen).toEqual([
+      {
+        outcome: expect.objectContaining({ exitCode: 0 }),
+        repoPath: expect.stringMatching(/repo$/),
+      },
+    ]);
+
+    const none = await run(world({ withoutFinish: true }));
+    expect([none.answer, none.parse, none.apply, none.candidate]).toEqual([null, null, null, null]);
+
+    const broken = world({
+      finish: async () => {
+        throw new Error(`nope ${'x'}`);
+      },
+    });
+    const bad = await run(broken);
+    expect(bad.outcome).not.toBeNull();
+    expect(bad.incomplete).toEqual(['answer', 'parse', 'apply', 'verifier', 'verifier.evidence']);
+  });
+});
+
+describe('E7 leak scan', () => {
+  it('finds a planted value (positive control)', () => {
+    const s = hex(12);
+    expect(leaks({ a: Buffer.from(`x${s}`) }, s)).toBe(true);
+    expect(leaks({ a: JSON.stringify(`"${s}`) }, s)).toBe(true);
+    expect(leaks({ a: 'clean' }, s)).toBe(false);
+  });
+
+  it('keeps the lease value out of every member, message, result and the journal', async () => {
+    const w = world({ priceRows: async () => [priceRow('litellm')] });
+    const proof = await proven(w);
+    const ev = await drive(w.port.execute(w.req, { proof }));
+    expect(leaks(ev, w.secret)).toBe(false);
+    const journal = readFileSync(path.join(scopeDir(w), 'journal.json'), 'utf8');
+    expect(leaks(journal, w.secret)).toBe(false);
+    expect(readFileSync(path.join(scopeDir(w), 'out', 'outcome.json'), 'utf8')).not.toContain(
+      w.secret,
+    );
+    const released = await drive(proof.release());
+    expect(released).toBeUndefined();
+
+    for (const make of [
+      () => async (f: RunFrame) => refusedFrame(f.names, 'failed', 'invocation_failed'),
+      (v: World) => async () => {
+        throw new Error(`boom ${v.secret} ${JSON.stringify(v.secret)}`);
+      },
+    ]) {
+      const x = world();
+      x.child.impl = make(x) as never;
+      const message = await thrown(x);
+      expect(leaks(message, x.secret)).toBe(false);
+    }
+  });
+});
+
+describe('judge controls: single send under concurrency, given-up finish, version fallback', () => {
+  it('two executes started in the same tick send exactly once', async () => {
+    const w = world();
+    const proof = await proven(w);
+    const a = settled(w.port.execute(w.req, { proof }));
+    const b = settled(w.port.execute(w.req, { proof }));
+    const results = await drive(Promise.all([a, b]));
+    const failed = results.filter((r): r is { e: Error } => 'e' in r);
+    expect(failed.map((r) => r.e.message)).toEqual(['execute_twice']);
+    expect(w.child.calls).toHaveLength(1);
+    await drive(proof.release());
+    expect(w.broker.finishCalls).toHaveLength(1);
+  });
+
+  it('a finish the port gave up on is waited for before the lease and the scope are finished', async () => {
+    let settleFinish!: () => void;
+    let asked = false;
+    const w = world({
+      finish: () => {
+        asked = true;
+        return new Promise((resolve) => (settleFinish = () => resolve({})));
+      },
+    });
+    const proof = await proven(w);
+    const call = w.port.execute(w.req, { proof });
+    await reached(() => asked);
+    await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
+    const ev = await drive(call);
+    expect(ev.incomplete).toEqual(['answer', 'parse', 'apply', 'verifier', 'verifier.evidence']);
+    const releasing = proof.release();
+    let released = false;
+    void releasing.then(() => (released = true));
+    for (let i = 0; i < 40; i += 1) {
+      await realTurn();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(w.events).not.toContain('finish');
+    expect(released).toBe(false);
+    settleFinish();
+    await drive(releasing);
+    expect(w.events.filter((e) => e !== 'acquire' && e !== 'fed')).toEqual([
+      'finish',
+      'restore.release',
+    ]);
+    expect(w.fake.isEmpty()).toBe(true);
+    expect(readdirSync(w.scopes)).toEqual([]);
+  });
+
+  it('a finish that never settles holds the release for its bound only', async () => {
+    let asked = false;
+    const w = world({
+      finish: () => {
+        asked = true;
+        return new Promise(() => undefined);
+      },
+    });
+    const proof = await proven(w);
+    const call = w.port.execute(w.req, { proof });
+    await reached(() => asked);
+    await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
+    await drive(call);
+    const releasing = proof.release();
+    for (let i = 0; i < 40; i += 1) {
+      await realTurn();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(w.events).not.toContain('finish');
+    await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
+    await drive(releasing);
+    expect(w.broker.finishCalls).toHaveLength(1);
+    expect(readdirSync(w.scopes)).toEqual([]);
+  });
+
+  it('reports no observed version when the contestant has none (settlement excludes it)', async () => {
+    const w = world({ prepared: (p) => ({ ...p, observedCliVersion: undefined }) });
+    expect((await run(w)).observedCliVersion).toBeNull();
+    const w2 = world({ prepared: (p) => ({ ...p, observedCliVersion: null }) });
+    expect((await run(w2)).observedCliVersion).toBeNull();
+  });
+});

@@ -63,21 +63,12 @@ export async function resolveInvocationCost(
   // Which model to price. `served` is what actually answered and is preferred over
   // `requested`; the provider's configured model is the last resort, and the ONLY
   // channel codex has — it reports no model at all (see the ModelIdentity doc).
-  const modelKey = canonicalModelKey(
-    modelIdentity?.served ?? modelIdentity?.requested ?? provider?.model ?? null,
-  );
+  const modelKey = costModelKey(modelIdentity, provider?.model);
 
   const cacheTtl = await resolveCacheTtl(providerName, authMode);
   const candidates = modelKey ? await loadLivePrices(db, providerName, modelKey) : [];
   const feedGate = await loadFeedGate(db, providerName);
-  // `auto_update_enabled = false` means this provider's rates are admin-owned, so its
-  // synced feed rows are ignored here even though they are still stored. Enforced at
-  // LOOKUP rather than only at sync time so flipping the toggle takes effect on the
-  // next invocation instead of at the next 12-hourly refresh.
-  const usable = feedGate.autoUpdateEnabled
-    ? candidates
-    : candidates.filter((row) => row.source === 'manual');
-  const chosen = pickLivePrice(usable, feedGate.preferredFeed);
+  const chosen = chooseLivePrice(candidates, feedGate);
 
   return calculateInvocationCost({
     ...input,
@@ -87,6 +78,30 @@ export async function resolveInvocationCost(
     cacheTtl,
     chosen,
   });
+}
+
+/** The model key to price: what answered, else what was asked, else the provider's configured model. */
+export function costModelKey(
+  modelIdentity: ModelIdentity | null | undefined,
+  providerModel: string | null | undefined,
+): string | null {
+  return canonicalModelKey(
+    modelIdentity?.served ?? modelIdentity?.requested ?? providerModel ?? null,
+  );
+}
+
+/** `auto_update_enabled = false` means this provider's rates are admin-owned, so its
+ *  synced feed rows are ignored here even though they are still stored. Enforced at
+ *  LOOKUP rather than only at sync time so flipping the toggle takes effect on the
+ *  next invocation instead of at the next 12-hourly refresh. */
+export function chooseLivePrice(
+  candidates: LivePriceRow[],
+  feedGate: { autoUpdateEnabled: boolean; preferredFeed: PriceFeed | null },
+): LivePriceRow | null {
+  const usable = feedGate.autoUpdateEnabled
+    ? candidates
+    : candidates.filter((row) => row.source === 'manual');
+  return pickLivePrice(usable, feedGate.preferredFeed);
 }
 
 /** Live rates for this model: the provider's own rows plus any vendor-wide manual row

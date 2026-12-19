@@ -1,6 +1,22 @@
-import type { AuthMode, CacheTtl } from '@haive/shared';
+import { createHash } from 'node:crypto';
+import type { AuthMode, CacheTtl, LivePriceRow, PriceFeed } from '@haive/shared';
 import type { Pack } from '@haive/module-benchmarks/contracts';
-import { ensureDirNoFollow, lstatNoFollow } from '@haive/shared/fs-safe';
+import { canonicalJson } from '@haive/module-benchmarks/pack-codec';
+import { ensureDirNoFollow, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
+import { chooseLivePrice, costModelKey } from '../queues/cli-exec/invocation-cost.js';
+import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
+import type { OwnedSandboxResources } from '../sandbox/owned-resources.js';
+import {
+  CHILD_OUT_DIR,
+  CHILD_RUN_KIND,
+  CHILD_OUTCOME_FILE,
+  CHILD_RAW_FILE,
+  encodeRunFrame,
+  parseResultFrame,
+  type ResultFile,
+  type ResultFrame,
+  type RunFrame,
+} from './child-protocol.js';
 import { cohortSchema } from './cohort.js';
 import {
   BROKER_SPECS,
@@ -15,12 +31,20 @@ import type { ProbeRunner } from './egress-probe-runner.js';
 import { allowlistIdentity, egressProfile, type EgressProfile } from './egress-profile.js';
 import { provenEgressScope, type ProvenEgressLimits } from './egress-prove.js';
 import { EgressRefusal, EGRESS_REFUSAL_CODES, toProofDetail } from './egress-refusal.js';
-import { makeInflight, makeStop } from './egress-scope.js';
+import { makeInflight, makeStop, type Inflight } from './egress-scope.js';
+import type { JudgeGatewayNetwork } from './judge-exec.js';
 import { observationIdentity, SCOPES_DIR } from './observation-identity.js';
-import { assertLimitsPinned, LimitsRefusal, type ObservationLimits } from './observation-limits.js';
+import {
+  assertLimitsPinned,
+  limitsIdentity,
+  LimitsRefusal,
+  type ObservationLimits,
+} from './observation-limits.js';
+import { parseOutcomeDocument } from './observation-outcome.js';
 import {
   buildOwnedSandboxResources,
   SandboxResourcesFailure,
+  toRunResources,
   type SandboxResourcesCode,
 } from './observation-resources.js';
 import { withObservationScope, type ObservationScope } from './observation-scope.js';
@@ -33,8 +57,9 @@ import type {
   ObservationRequest,
   ProofRefusalDetail,
 } from './run.js';
+import { RUN_MEMBER } from './run-bundle.js';
 import { restoreIntoScope } from './scope-repo.js';
-import type { SettlementEvidence } from './settlement.js';
+import type { SettledOutcome, SettlementEvidence } from './settlement.js';
 
 /** The deadline of each phase of the port, in ms. VOLATILE tuning, pinned together by one test. */
 export const OBSERVATION_PORT_TIMEOUTS = {
@@ -60,7 +85,22 @@ export interface PreparedContestant {
     cacheTtl: CacheTtl;
     modelKey: string | null;
   };
+  observedCliVersion?: string | null;
 }
+
+type FinishedMembers = Partial<
+  Pick<
+    ObservationEvidence,
+    | 'answer'
+    | 'parse'
+    | 'candidate'
+    | 'postApplyHash'
+    | 'apply'
+    | 'verifier'
+    | 'verifierEvidence'
+    | 'incomplete'
+  >
+>;
 
 export interface ObservationPortOptions {
   artifactRoot: string;
@@ -80,16 +120,78 @@ export interface ObservationPortOptions {
     ctx: { repoPath: string; scopeHome: string },
   ): Promise<PreparedContestant>;
   restoreBase?: ReplayDeps['restoreBase'];
+  /** Runs the frame in the isolated child (production) or in process (a test). Never given a lease. */
+  runChild?(
+    frame: RunFrame,
+    ctx: { signal: AbortSignal; scopeDir: string; deadlineMs: number },
+  ): Promise<ResultFrame>;
+  /** The live price rows of one (provider, model key); a failure or a hang prices nothing. */
+  priceRows?(providerName: string, modelKey: string): Promise<LivePriceRow[]>;
+  priceGate?: { autoUpdateEnabled: boolean; preferredFeed: PriceFeed | null };
+  /** Builds the answer, candidate, apply and verifier members from the settled outcome. */
+  finish?(
+    req: ObservationRequest,
+    ctx: { outcome: SettledOutcome | null; repoPath: string },
+  ): Promise<FinishedMembers>;
   timeouts?: Partial<Record<keyof typeof OBSERVATION_PORT_TIMEOUTS, number>>;
 }
 
-/** What `execute` (a later task) reads from a held proof. */
+/** What `execute` reads from a held proof. */
 interface ProofState {
   scope: ObservationScope;
   names: { cli: string; helpers: string[] };
   repoPath: string;
   prepared: PreparedContestant;
   lease: Lease;
+  resources: OwnedSandboxResources;
+  fact: JudgeGatewayNetwork;
+  /** Work the scope cleanup waits for. */
+  inflight: Inflight;
+  executed: boolean;
+}
+
+const FEED_GATE = { autoUpdateEnabled: true, preferredFeed: null } as const;
+const OUTCOME_MAX_BYTES = 1024 * 1024;
+/** Members `finish` would have filled: all are published incomplete when it fails. */
+const FINISH_MEMBERS = [
+  RUN_MEMBER.answer,
+  RUN_MEMBER.parse,
+  RUN_MEMBER.apply,
+  RUN_MEMBER.verifier,
+  RUN_MEMBER.verifierEvidence,
+];
+
+/** A wait the port gave up on; the message is the whole code. */
+class GaveUp extends Error {}
+
+/** The value, or `ok: false` when the work fails, hangs past `ms` or is aborted. Never rejects. `track` keeps the work referenced until it settles. */
+async function within<T>(
+  work: () => Promise<T>,
+  ms: number,
+  signal?: AbortSignal,
+  track?: Inflight,
+): Promise<{ ok: true; value: T } | { ok: false }> {
+  let timer: NodeJS.Timeout | undefined;
+  let onAbort: (() => void) | undefined;
+  const running = Promise.resolve().then(work);
+  track?.track(running);
+  try {
+    return await Promise.race([
+      running.then(
+        (value) => ({ ok: true as const, value }),
+        () => ({ ok: false as const }),
+      ),
+      new Promise<{ ok: false }>((resolve) => {
+        timer = setTimeout(() => resolve({ ok: false }), ms);
+        onAbort = () => resolve({ ok: false });
+        if (signal?.aborted) onAbort();
+        else signal?.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
+  }
 }
 
 /** A refusal that is already a proof detail; the code is the whole message. */
@@ -332,7 +434,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
           (e) => (e instanceof EgressRefusal ? e.proof : 'network_create_failed'),
           true,
         );
-        await stage(
+        const built = await stage(
           'network_create_failed',
           () =>
             buildOwnedSandboxResources({
@@ -411,6 +513,10 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
           repoPath: restore.path,
           prepared,
           lease,
+          resources: built.resources,
+          fact: proven.proof.fact,
+          inflight,
+          executed: false,
         };
         disarm();
         ready.resolve();
@@ -418,10 +524,11 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       } catch (e) {
         outcome = { ok: false, code: e instanceof Refused ? e.detail : 'store_unreachable' };
       }
-      // The lease first, then the restored repository, then the scope's own cleanup.
+      // Work given up on first (a child may still hold the lease's volumes: finishing the lease under it
+      // would block the credential), then the lease, then the restored repository, then the scope's cleanup.
+      await settleWithin(inflight.idle(), t.releaseMs);
       if (lease) await finishLease(lease);
       if (restore) await settleWithin(restore.release(), t.releaseMs);
-      await settleWithin(inflight.idle(), t.releaseMs);
       return outcome;
     };
 
@@ -450,11 +557,180 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     return { ok: true, proof };
   }
 
+  async function execute(
+    req: ObservationRequest,
+    { signal, proof }: { signal?: AbortSignal; proof?: ObservationProof } = {},
+  ): Promise<ObservationEvidence> {
+    if (!opts.runChild) throw new Error('execute_unwired');
+    const state = proof ? proofs.get(proof) : undefined;
+    if (!state) throw new Error('proof_unknown');
+    if (state.executed) throw new Error('execute_twice');
+    state.executed = true;
+    const { scope, lease, prepared, inflight } = state;
+    if (signal?.aborted) throw new GaveUp('child_aborted');
+
+    const resources = toRunResources(state.resources);
+    resources.owned.volumes.push(...lease.ownedVolumes);
+    const frame: RunFrame = {
+      kind: CHILD_RUN_KIND,
+      spec: prepared.spec,
+      image: opts.sandboxImage,
+      names: { cli: state.names.cli, helpers: [...state.names.helpers] },
+      leaseEnv: { ...lease.delivery().env },
+      limits: { timeoutMs: opts.limits.timeoutMs, maxRawBytes: opts.limits.maxRawBytes },
+      resources,
+      repo: { source: state.repoPath, target: SANDBOX_WORKDIR },
+      authMounts: lease.mounts.map((m) => ({ source: m.source, target: m.target })),
+    };
+    try {
+      encodeRunFrame(frame);
+    } catch {
+      throw new Error('frame_invalid');
+    }
+
+    const deadlineMs = opts.limits.timeoutMs + t.releaseMs;
+    const stop = new AbortController();
+    const fed = Promise.resolve()
+      .then(() =>
+        opts.runChild!(frame, {
+          signal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
+          scopeDir: scope.dir,
+          deadlineMs,
+        }),
+      )
+      .then((raw) => {
+        const parsed = parseResultFrame(raw);
+        if (!parsed.ok) return null;
+        // Even a refused or failed run: the scope cleanup must know what the child created.
+        for (const c of parsed.frame.created) scope.containers.created(c.name, c.id);
+        for (const c of parsed.frame.cleaned) scope.containers.cleaned(c);
+        return parsed.frame;
+      });
+    // A call the race gives up on stays tracked: its late result is fed before the cleanup lists.
+    inflight.track(fed);
+    let timer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
+    let result: ResultFrame | null;
+    try {
+      result = await Promise.race([
+        fed,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new GaveUp('child_deadline')), deadlineMs);
+          onAbort = () => reject(new GaveUp('child_aborted'));
+          signal?.addEventListener('abort', onAbort, { once: true });
+        }),
+      ]);
+    } catch (e) {
+      stop.abort();
+      throw e instanceof GaveUp ? e : new Error('child_error');
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+    }
+    if (result === null) throw new Error('child_result_invalid');
+    if (result.status !== 'executed') throw new Error(`child_${result.status}:${result.code}`);
+    const executed = result.outcome!;
+
+    const readOut = async (name: string, cap: number, want: ResultFile): Promise<Buffer> => {
+      if (want.bytes > cap) throw new Error('out_too_large');
+      const read = await within(
+        () =>
+          readFileNoFollow(scope.dir, `${CHILD_OUT_DIR}/${name}`, { strict: true, maxBytes: cap }),
+        t.releaseMs,
+        signal,
+      );
+      if (!read.ok || read.value === null) throw new Error('out_unreadable');
+      const { data, truncated } = read.value;
+      if (truncated) throw new Error('out_too_large');
+      const sha256 = createHash('sha256').update(data).digest('hex');
+      if (data.length !== want.bytes || sha256 !== want.sha256) {
+        throw new Error('out_digest_mismatch');
+      }
+      return data;
+    };
+    const raw = await readOut(CHILD_RAW_FILE, opts.limits.maxRawBytes, executed.files.raw);
+    const doc = await readOut(CHILD_OUTCOME_FILE, OUTCOME_MAX_BYTES, executed.files.outcome);
+    const outcome = parseOutcomeDocument(doc.toString('utf8'), raw);
+
+    const { provider } = prepared;
+    const modelKey = costModelKey(outcome.modelIdentity, provider.modelKey);
+    let chosen: LivePriceRow | null = null;
+    if (opts.priceRows && provider.name !== null && modelKey !== null) {
+      const rows = await within(() => opts.priceRows!(provider.name!, modelKey), t.checkMs, signal);
+      if (rows.ok) chosen = chooseLivePrice(rows.value, opts.priceGate ?? FEED_GATE);
+    }
+    const finished = opts.finish
+      ? await within(
+          () => opts.finish!(req, { outcome, repoPath: state.repoPath }),
+          t.releaseMs,
+          signal,
+          inflight,
+        )
+      : null;
+
+    const limitsHash = limitsIdentity(opts.limits).hash;
+    const { fact } = state;
+    const isolation = canonicalJson({
+      schema: 1,
+      network: {
+        mode: fact.mode,
+        internal: fact.internal,
+        hostAddress: fact.hostAddress,
+        allowlistHash: fact.allowlistHash,
+      },
+      image: opts.sandboxImage,
+      limitsHash,
+      helperCount: state.names.helpers.length,
+      // Kinds and targets only: no host path and no volume name is published.
+      mounts: [
+        { kind: 'bind', target: SANDBOX_WORKDIR },
+        ...lease.mounts.map((m) => ({ kind: 'volume', target: m.target })),
+      ],
+      containers: {
+        created: result.created.map((c) => c.id),
+        removed: result.cleaned
+          .filter((c) => c.status === 'verified-absent' && c.id)
+          .map((c) => c.id),
+      },
+    });
+    return {
+      outcome,
+      observedCliVersion: prepared.observedCliVersion ?? null,
+      effortDecision: prepared.effortDecision,
+      prompts: prepared.prompts,
+      delivery: prepared.delivery,
+      answer: null,
+      parse: null,
+      candidate: null,
+      evidenceJson: {
+        schema: 1,
+        status: result.status,
+        exitCode: executed.exitCode,
+        termination: executed.termination,
+        rawComplete: executed.rawComplete,
+        files: {
+          rawSha256: executed.files.raw.sha256,
+          outcomeSha256: executed.files.outcome.sha256,
+        },
+        limitsHash,
+      },
+      provider: {
+        name: provider.name,
+        authMode: provider.authMode,
+        cacheTtl: provider.cacheTtl,
+        chosen,
+      },
+      postApplyHash: null,
+      apply: null,
+      isolation: Buffer.from(isolation),
+      ...(finished?.ok ? finished.value : {}),
+      ...(finished && !finished.ok ? { incomplete: FINISH_MEMBERS } : {}),
+    };
+  }
+
   return {
     preflight,
     prove,
-    async execute(): Promise<ObservationEvidence> {
-      throw new Error('execute_unwired');
-    },
+    execute,
   };
 }
