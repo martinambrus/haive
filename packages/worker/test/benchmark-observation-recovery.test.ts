@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -312,6 +313,27 @@ describe('scope states', () => {
       input(w, path.join(tempDir('bench-recover-'), SCOPES_DIR), fake.port, { runIds: [w.run] }),
     );
     expect(report).toMatchObject({ complete: true, absent: 1 });
+  });
+
+  it('reports an unreadable scopes directory as failed, never absent', async () => {
+    const w = ids();
+    const parent = tempDir('bench-recover-');
+    mkdirSync(dirOf(parent, w), { mode: 0o700 });
+    chmodSync(parent, 0o000);
+    try {
+      const fake = new FakeEgressDocker();
+      const report = await recoverExperimentResources(
+        input(w, parent, fake.port, { runIds: [w.run] }),
+      );
+      expect(report).toMatchObject({
+        complete: false,
+        absent: 0,
+        problems: [{ run: w.run, status: 'failed' }],
+      });
+      expect(fake.calls).toEqual([]);
+    } finally {
+      chmodSync(parent, 0o700);
+    }
   });
 
   it('refuses a journal naming a foreign resource and makes no docker call', async () => {

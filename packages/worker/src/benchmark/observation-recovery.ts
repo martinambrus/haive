@@ -86,11 +86,14 @@ async function recoverScope(input: RecoveryInput, run: string): Promise<ScopeOut
           input.liveInstallId,
         );
         const name = scratchName(identity);
-        const found = await lstatNoFollow(input.scopesParent, name);
+        const found = await lstatNoFollow(input.scopesParent, name, { strict: true });
         if (found === null) return 'absent';
         const dir = path.join(input.scopesParent, name);
         // A crash before the first intent wrote no journal, and by the intend-before-create rule created nothing.
-        if (found.kind === 'directory' && (await lstatNoFollow(dir, JOURNAL_FILE)) === null) {
+        if (
+          found.kind === 'directory' &&
+          (await lstatNoFollow(dir, JOURNAL_FILE, { strict: true })) === null
+        ) {
           await writeFileNoFollow(dir, JOURNAL_FILE, '[]\n', {
             mode: 'create-exclusive',
             fileMode: 0o600,
