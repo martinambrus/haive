@@ -1264,7 +1264,11 @@ anywhere after the build tears the scope down before the refusal leaves. The res
 plus a hashed evidence record (`buildEvidenceRecord`, `verifyEvidenceRecord`). When the proof deadline or the caller's
 signal stops a run during the probe, the signal is handed to the probe runner and the proof waits, bounded by `settleMs`
 (30 s by default), for the runner to remove its own container before the scope goes, so network N is not removed under a
-container still on it.
+container still on it. The probe runner (`dockerProbeRunner`) follows the scope's rules: its name reservation is raced
+against the stop signal, every docker call it gives up on is tracked (`makeInflight`), and its cleanup waits for those
+calls before it lists, then covers every probe container journalled since it started, so a create or an intent that lands
+late is still removed; one still unsettled at the cleanup deadline is `egress_cleanup_unverified`. It assumes one probe at a
+time per journal. `extraNoProxy` reaches both the scope and the gateway check, so the proven proxy env carries it.
 
 Probe. `PROBE_SCRIPT` (`egress-probe.ts`) is one fixed bash script run in a throwaway container on N (`--cap-drop ALL`,
 read-only, `/dev/tcp`, `getent`, `timeout`); its checks come in an environment variable and its source hash is part of the
