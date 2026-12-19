@@ -82,11 +82,25 @@ describe('approved runtime plan', () => {
         s.runtime.transport = 'gemini';
         s.runtime.contestant.provider.name = 'gemini';
         s.runtime.contestant.transportPolicy.effort = null as never;
+        s.runtime.contestant.transportPolicy.nativeWebDenied = false;
+        s.runtime.contestant.transportPolicy.mcp = 'inherit';
         s.input.effort = 'none';
         s.input.effortSource = 'none';
       },
     ],
   ];
+  it.each([
+    ['conflicting explicit effort', 'medium', 'high'],
+    ['out-of-scale policy effort', 'ultra', 'ultra'],
+  ] as const)('refuses %s through the adapter policy resolver', async (_label, step, policy) => {
+    const s = await setup();
+    s.runtime.contestant.effortLevel = step;
+    s.runtime.contestant.transportPolicy.effort = policy;
+    s.input.effort = policy;
+    await expect(buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir)).rejects.toMatchObject({
+      code: 'runtime_mismatch',
+    });
+  });
   it.each(mismatches)('refuses an isolated runtime mismatch: %s', async (_label, edit) => {
     const s = await setup();
     edit(s);

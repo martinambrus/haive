@@ -155,7 +155,7 @@ export abstract class BaseCliAdapter {
    *  requested. A level in `opts.effortLevel` that differs from the policy's is refused: one value
    *  must not have two sources. A new adapter that never calls this leaves the spec unstamped, which
    *  the dispatcher refuses: a policy an adapter ignored must not look honoured. */
-  protected resolvePolicy(
+  resolvePolicy(
     transport: PolicyTransport,
     opts: InvokeOpts,
     ownEnv?: Record<string, string>,
