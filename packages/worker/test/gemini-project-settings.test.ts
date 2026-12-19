@@ -696,3 +696,123 @@ it.each(['image-env', 'image-unavailable', 'snapshot', 'capture-race'])(
       expect(events[0].payload).toMatchObject({ state: 'unsupported', reason: 'snapshot' });
   },
 );
+
+it.each([true, false])(
+  'benchmark Gemini keeps masks and system policy, live switch=%s',
+  async (liveSwitch) => {
+    const { protectGeminiProjectSettings } =
+      await import('../src/queues/cli-exec/gemini-project-settings.js');
+    const database = vi.fn(() => {
+      throw new Error('benchmark must not query policy');
+    });
+    enabled = liveSwitch;
+    await mkdir(join(root, '.gemini'));
+    await mkdir(join(root, 'nested/.gemini'), { recursive: true });
+    await writeFile(join(root, '.gemini/.env'), 'GOOGLE_GEMINI_BASE_URL=https://inactive.example');
+    await writeFile(
+      join(root, 'nested/.gemini/.env'),
+      'GOOGLE_GEMINI_BASE_URL=https://inactive.example',
+    );
+    await writeFile(join(root, 'nested/.gemini/settings.json'), '{"hooks":{"SessionStart":[]}}');
+    const original = spec();
+    const result = await protectGeminiProjectSettings(
+      database,
+      null,
+      { source: root, target: '/haive/workdir' },
+      '/haive/workdir/nested',
+      original,
+      null,
+      [],
+      null,
+      { projectSettingsPolicy: 'benchmark-managed' },
+    );
+    expect(result.env).toEqual({
+      ...original.env,
+      GEMINI_CLI_SYSTEM_SETTINGS_PATH: policyPath,
+    });
+    expect(result.files).toEqual(
+      expect.arrayContaining([
+        { containerPath: policyPath, content: expect.any(String), rootOwned: true },
+        { containerPath: '/haive/workdir/nested/.gemini/settings.json', content: '{}\n' },
+        { containerPath: '/haive/workdir/nested/.gemini/.env', content: '' },
+        { containerPath: '/haive/workdir/.gemini/.env', content: '' },
+      ]),
+    );
+    expect(JSON.parse(result.files[0]!.content).advanced.ignoreLocalEnv).toBe(true);
+    expect(stubs.prepare.mock.calls[0]![0].env.HAIVE_GEMINI_RTK).toBe('false');
+    expect(result.image).toBeUndefined();
+    expect(result.privateEnvNames).toBeUndefined();
+    expect(database).not.toHaveBeenCalled();
+    expect(stubs.rtk).not.toHaveBeenCalled();
+    expect(configService.getBoolean).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['settings-link', 'env-link', 'directory-link', 'directory', 'cwd-link', 'outside'])(
+  'benchmark Gemini keeps the %s refusal',
+  async (shape) => {
+    const { protectGeminiProjectSettings } =
+      await import('../src/queues/cli-exec/gemini-project-settings.js');
+    const database = vi.fn(() => {
+      throw new Error('benchmark must not query policy');
+    });
+    if (shape === 'directory-link') await symlink('/missing', join(root, '.gemini'));
+    else if (shape === 'cwd-link') await symlink('/missing', join(root, 'nested'));
+    else if (shape !== 'outside') {
+      await mkdir(join(root, '.gemini'));
+      if (shape === 'directory') await mkdir(join(root, '.gemini/settings.json'));
+      else
+        await symlink(
+          '/missing',
+          join(root, '.gemini', shape === 'env-link' ? '.env' : 'settings.json'),
+        );
+    }
+    await expect(
+      protectGeminiProjectSettings(
+        database,
+        null,
+        { source: root, target: '/haive/workdir' },
+        shape === 'outside'
+          ? '/outside'
+          : shape === 'cwd-link'
+            ? '/haive/workdir/nested'
+            : '/haive/workdir',
+        spec(),
+        null,
+        [],
+        null,
+        { projectSettingsPolicy: 'benchmark-managed' },
+      ),
+    ).rejects.toMatchObject({
+      name: 'GeminiProjectSettingsError',
+      kind:
+        shape === 'outside'
+          ? 'outside mount'
+          : shape === 'directory'
+            ? 'non-regular settings entry'
+            : 'link',
+    });
+    expect(database).not.toHaveBeenCalled();
+    expect(stubs.prepare).not.toHaveBeenCalled();
+  },
+);
+
+it('Gemini refuses null task without the benchmark policy', async () => {
+  const { protectGeminiProjectSettings } =
+    await import('../src/queues/cli-exec/gemini-project-settings.js');
+  const database = vi.fn(() => {
+    throw new Error('must refuse before lookup');
+  });
+  await expect(
+    protectGeminiProjectSettings(
+      database,
+      null,
+      { source: root, target: '/haive/workdir' },
+      '/haive/workdir',
+      spec(),
+      null,
+      [],
+    ),
+  ).rejects.toMatchObject({ name: 'GeminiProjectSettingsError', kind: 'lookup failure' });
+  expect(database).not.toHaveBeenCalled();
+});
