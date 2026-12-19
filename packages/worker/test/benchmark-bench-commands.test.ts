@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { resultEventSchema, type Grade } from '@haive/module-benchmarks/contracts';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
@@ -11,7 +11,7 @@ import { buildPlan } from '../src/benchmark/bench-plan.js';
 import { runBenchCommand, type BenchDeps } from '../src/benchmark/bench-commands.js';
 import { productionBenchDeps } from '../src/benchmark/bench-runtime.js';
 import { main } from '../src/benchmark/cli.js';
-import { runtimeFixture } from './support/benchmark-runtime-plan-fixture.js';
+import { removeRuntimeTemplate, runtimeFixture } from './support/benchmark-runtime-plan-fixture.js';
 import { rm } from 'node:fs/promises';
 import { publishPack } from '../src/benchmark/publish-pack.js';
 import {
@@ -40,6 +40,7 @@ beforeEach(() => {
   gate.real = false;
 });
 afterEach(removeTempDirs);
+afterAll(removeRuntimeTemplate);
 
 type Line = Record<string, unknown>;
 async function bench(argv: string[], deps: BenchDeps) {

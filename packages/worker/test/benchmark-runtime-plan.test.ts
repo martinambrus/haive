@@ -1,5 +1,6 @@
-import { cp, rm } from 'node:fs/promises';
-import { afterEach, describe, expect, it } from 'vitest';
+import { appendFile, cp, rm } from 'node:fs/promises';
+import path from 'node:path';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { experimentInputSchema } from '@haive/module-benchmarks/contracts';
 import { buildRuntimePlan } from '../src/benchmark/runtime-plan.js';
@@ -8,12 +9,17 @@ import { loadVerificationSource } from '../src/benchmark/verification-source.js'
 import { limitsIdentity } from '../src/benchmark/observation-limits.js';
 import { allowlistIdentity, egressProfile } from '../src/benchmark/egress-profile.js';
 import { judgeEgressHash } from '../src/benchmark/judge-port.js';
-import { image, runtimeFixture } from './support/benchmark-runtime-plan-fixture.js';
+import {
+  image,
+  removeRuntimeTemplate,
+  runtimeFixture,
+} from './support/benchmark-runtime-plan-fixture.js';
 
 const dirs: string[] = [];
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
+afterAll(removeRuntimeTemplate);
 async function setup() {
   const s = await runtimeFixture();
   dirs.push(s.vendorDir);
@@ -402,6 +408,7 @@ describe('approved runtime plan', () => {
   it('refuses vendor content or verifier image mismatches', async () => {
     const s = await setup();
     const other = await setup();
+    await appendFile(path.join(other.vendorDir, 'autoload.php'), '// changed\n');
     await expect(
       buildRuntimePlan(s.pack, s.input, s.runtime, other.vendorDir),
     ).rejects.toMatchObject({ code: 'vendor_mismatch' });
