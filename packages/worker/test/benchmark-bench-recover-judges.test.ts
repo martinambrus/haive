@@ -123,6 +123,7 @@ describe('bench recover judges', () => {
     ]);
     expect(result.code).toBe(0);
     expect(result.lines.slice(1).map((line) => line.role)).toEqual(['contestant', 'judge']);
+    expect(result.lines[0]!.judges).not.toHaveProperty('credential');
     expect(x.broker.recover.mock.calls).toEqual([['contestant'], ['judge']]);
     expect(x.requests[1]!.runIds).toEqual([]);
   });
@@ -183,6 +184,48 @@ describe('bench recover judges', () => {
       role: 'judge',
       complete: true,
       credential: { ref: 'judge', status: 'recovered' },
+    });
+  });
+
+  it.each([[], ['--cancel']].map((flags) => [flags]))(
+    'reports an unrecovered judge credential without its account ref: %j',
+    async (flags) => {
+      const x = await world();
+      const result = await x.bench(flags);
+      expect(result.code).toBe(0);
+      expect(result.lines[0]).toMatchObject({
+        judges: {
+          credential: { status: 'not_recovered', reason: 'judge_account_ref_missing' },
+        },
+      });
+      expect(x.broker.recover).not.toHaveBeenCalled();
+    },
+  );
+
+  it('reports the missing judge ref even when a contestant credential is recovered', async () => {
+    const x = await world();
+    const result = await x.bench([
+      '--account-ref',
+      'contestant',
+      '--registry-dir',
+      '/synthetic/registry',
+      '--helper-image',
+      helper,
+    ]);
+    expect(result.code).toBe(0);
+    expect(result.lines[0]).toMatchObject({
+      judges: { credential: { status: 'not_recovered', reason: 'judge_account_ref_missing' } },
+    });
+    expect(x.broker.recover.mock.calls).toEqual([['contestant']]);
+  });
+
+  it('reports the missing judge ref when resource recovery is unavailable', async () => {
+    const x = await world();
+    const result = await x.bench([], { recoverResources: undefined });
+    expect(result.code).toBe(0);
+    expect(result.lines).toHaveLength(1);
+    expect(result.lines[0]).toMatchObject({
+      judges: { credential: { status: 'not_recovered', reason: 'judge_account_ref_missing' } },
     });
   });
 

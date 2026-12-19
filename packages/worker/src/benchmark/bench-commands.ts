@@ -680,6 +680,9 @@ async function recover(ctx: Ctx): Promise<number> {
               ? await cancelJudgeObservations(judgeDeps, { experimentId })
               : {}),
             ...(await recoverJudgeObservations(judgeDeps, { experimentId })),
+            ...(judgeAccountRef === undefined
+              ? { credential: { status: 'not_recovered', reason: 'judge_account_ref_missing' } }
+              : {}),
           }
         : undefined;
     if (ctx.switches.has('cancel'))
