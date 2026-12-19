@@ -7,7 +7,7 @@ import {
   type ProbeCheck,
 } from './egress-probe.js';
 import { EgressRefusal } from './egress-refusal.js';
-import { bounded, makeStop, teardownEntries } from './egress-scope.js';
+import { bounded, makeInflight, makeStop, teardownEntries } from './egress-scope.js';
 import {
   ownershipLabels,
   type ContainerReservations,
@@ -56,6 +56,8 @@ export function dockerProbeRunner(input: DockerProbeRunnerInput): ProbeRunner {
   return async (run) => {
     const checks = serializeChecks(run.checks);
     const stop = makeStop();
+    const inflight = makeInflight();
+    const known = new Set(journal.entries().map((e) => e.name));
     const timer = setTimeout(
       () => stop.abort(new EgressRefusal('egress_deadline', 'probe')),
       limits.probeMs ?? DEFAULT_PROBE_MS,
@@ -67,6 +69,7 @@ export function dockerProbeRunner(input: DockerProbeRunnerInput): ProbeRunner {
       input.docker,
       limits.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS,
       stop,
+      inflight,
     );
     let name: string | undefined;
     let id: string | undefined;
@@ -77,9 +80,11 @@ export function dockerProbeRunner(input: DockerProbeRunnerInput): ProbeRunner {
       const stopped = stop.reason();
       if (stopped) throw stopped;
       try {
-        name = await containers.reserve('probe');
-      } catch {
-        throw unavailable('reserve');
+        const reserving = containers.reserve('probe');
+        inflight.track(reserving);
+        name = await Promise.race([reserving, stop.promise]);
+      } catch (e) {
+        throw e instanceof EgressRefusal ? e : unavailable('reserve');
       }
       const labels = Object.entries(ownershipLabels(journal.identity, 'probe')).flatMap(
         ([k, v]) => ['--label', `${k}=${v}`],
@@ -142,13 +147,15 @@ export function dockerProbeRunner(input: DockerProbeRunnerInput): ProbeRunner {
       limits.signal?.removeEventListener('abort', onAbort);
       run.signal?.removeEventListener('abort', onAbort);
     }
-    if (name !== undefined) {
-      const entry = journal.entries().find((e) => e.name === name);
-      if (entry) {
-        const td = await teardownEntries(input.docker, journal, [entry], limits.cleanup);
-        if (td.status !== 'verified-absent') {
-          throw new EgressRefusal('egress_cleanup_unverified', 'probe');
-        }
+    // Read after the wait for abandoned calls: an intent or create that lands late is still cleaned up.
+    const owned = () =>
+      journal
+        .entries()
+        .filter((e) => e.kind === 'container' && e.role === 'probe' && !known.has(e.name));
+    if (owned().length > 0) {
+      const td = await teardownEntries(input.docker, journal, owned, limits.cleanup, inflight);
+      if (td.status !== 'verified-absent') {
+        throw new EgressRefusal('egress_cleanup_unverified', 'probe');
       }
     }
     if (failure !== undefined) throw failure;

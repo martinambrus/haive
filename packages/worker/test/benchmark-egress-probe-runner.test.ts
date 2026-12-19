@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PROBE_ENV_CHECKS,
   PROBE_ENV_PROXY,
@@ -12,16 +12,21 @@ import { dockerProbeRunner } from '../src/benchmark/egress-probe-runner.js';
 import { EgressRefusal } from '../src/benchmark/egress-refusal.js';
 import { buildEgressScope, type EgressScope } from '../src/benchmark/egress-scope.js';
 import {
+  type JournalEntry,
   ResourceJournal,
   containerReservations,
   ownershipLabels,
   resolveIdentity,
 } from '../src/benchmark/resource-owner.js';
-import { FakeEgressDocker } from './support/benchmark-egress-fake-docker.js';
+import { FakeEgressDocker, type FakeHook } from './support/benchmark-egress-fake-docker.js';
 
 const IMAGE = `sha256:${randomBytes(32).toString('hex')}`;
 const SANDBOX = `sha256:${randomBytes(32).toString('hex')}`;
 const CONFIG = 'http_port 3128\nacl allowed dstdomain .example.test\n';
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
 
 afterEach(() => {
   vi.useRealTimers();
@@ -30,12 +35,12 @@ afterEach(() => {
 const isStartAttached = (a: string[]) => a[0] === 'start' && a[1] === '-a';
 const isRm = (a: string[]) => a[0] === 'rm';
 
-async function world() {
+async function world(persist?: (e: readonly JournalEntry[]) => Promise<void>) {
   const identity = resolveIdentity(
     { owner: 't867g-test', experiment: randomUUID(), observation: randomUUID() },
     'live_a',
   );
-  const journal = new ResourceJournal(identity);
+  const journal = new ResourceJournal(identity, persist);
   const fake = new FakeEgressDocker();
   fake.addImage(IMAGE);
   const containers = containerReservations(journal);
@@ -183,16 +188,22 @@ describe('dockerProbeRunner', () => {
     onlyScopeStands(w);
   });
 
-  it('a hanging start ends at its call timer and the container is removed', async () => {
-    vi.useFakeTimers();
-    const w = await world();
-    w.fake.hooks.push({ match: isStartAttached, action: 'hang' });
-    const p = failed(w.runner({ commandTimeoutMs: 1_000 })(w.run()));
-    for (let i = 0; i < 20 && !w.fake.calls.some(isStartAttached); i += 1) {
+  const isCreate = (a: string[]) => a[0] === 'create';
+  const calledBy = (w: World, match: (a: string[]) => boolean) => async () => {
+    for (let i = 0; i < 50 && !w.fake.calls.slice(w.before).some(match); i += 1) {
       await vi.advanceTimersByTimeAsync(0);
     }
-    expect(w.fake.calls.some(isStartAttached)).toBe(true);
+    expect(w.fake.calls.slice(w.before).some(match)).toBe(true);
+  };
+
+  it('a hanging start ends at its call timer and the container is removed', async () => {
+    const w = await world();
+    const hook: FakeHook = { match: isStartAttached, action: 'late' };
+    w.fake.hooks.push(hook);
+    const p = failed(w.runner({ commandTimeoutMs: 1_000 })(w.run()));
+    await calledBy(w, isStartAttached)();
     await vi.advanceTimersByTimeAsync(1_000);
+    hook.release!();
     const err = await p;
     expect([err.code, err.detail]).toEqual(['egress_probe_unavailable', 'start']);
     expect(w.probeEntries().map((e) => e.status)).toEqual(['removed']);
@@ -200,14 +211,13 @@ describe('dockerProbeRunner', () => {
   });
 
   it('the total probe timer ends a hanging start with egress_deadline', async () => {
-    vi.useFakeTimers();
     const w = await world();
-    w.fake.hooks.push({ match: isStartAttached, action: 'hang' });
+    const hook: FakeHook = { match: isStartAttached, action: 'late' };
+    w.fake.hooks.push(hook);
     const p = failed(w.runner({ commandTimeoutMs: 60_000, probeMs: 2_000 })(w.run()));
-    for (let i = 0; i < 20 && !w.fake.calls.some(isStartAttached); i += 1) {
-      await vi.advanceTimersByTimeAsync(0);
-    }
+    await calledBy(w, isStartAttached)();
     await vi.advanceTimersByTimeAsync(2_000);
+    hook.release!();
     expect((await p).code).toBe('egress_deadline');
     expect(w.probeEntries().map((e) => e.status)).toEqual(['removed']);
     onlyScopeStands(w);
@@ -215,17 +225,86 @@ describe('dockerProbeRunner', () => {
 
   it('the caller signal ends a hanging start and the container is removed', async () => {
     const w = await world();
-    w.fake.hooks.push({ match: isStartAttached, action: 'hang' });
+    const hook: FakeHook = { match: isStartAttached, action: 'late' };
+    w.fake.hooks.push(hook);
     const ac = new AbortController();
     const p = failed(w.runner({ signal: ac.signal })(w.run()));
-    for (let i = 0; i < 50 && !w.fake.calls.some(isStartAttached); i += 1) {
-      await new Promise((r) => setImmediate(r));
-    }
-    expect(w.fake.calls.some(isStartAttached)).toBe(true);
+    await calledBy(w, isStartAttached)();
     ac.abort();
+    hook.release!();
     expect((await p).code).toBe('egress_deadline');
     expect(w.probeEntries().map((e) => e.status)).toEqual(['removed']);
     onlyScopeStands(w);
+  });
+
+  it('a create that settles after the abort is removed before cleanup says absent', async () => {
+    const w = await world();
+    const hook: FakeHook = { match: isCreate, action: 'late' };
+    w.fake.hooks.push(hook);
+    const ac = new AbortController();
+    const p = failed(w.runner({ signal: ac.signal })(w.run()));
+    await calledBy(w, isCreate)();
+    ac.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    hook.release!();
+    const err = await p;
+    expect(err.code).toBe('egress_deadline');
+    expect(w.probeEntries().map((e) => e.status)).toEqual(['removed']);
+    onlyScopeStands(w);
+  });
+
+  it('a create that never settles leaves the probe unverified at the cleanup deadline', async () => {
+    const w = await world();
+    w.fake.hooks.push({ match: isCreate, action: 'hang' });
+    const ac = new AbortController();
+    const p = failed(w.runner({ signal: ac.signal, cleanup: { totalMs: 3_000 } })(w.run()));
+    await calledBy(w, isCreate)();
+    ac.abort();
+    await vi.advanceTimersByTimeAsync(3_000);
+    const err = await p;
+    expect([err.code, err.detail]).toEqual(['egress_cleanup_unverified', 'probe']);
+    expect(w.probeEntries().map((e) => e.status)).not.toContain('removed');
+  });
+
+  describe('a reserve whose journal write never resolves', () => {
+    const stalled = async () => {
+      let hang = false;
+      const w = await world(() => (hang ? new Promise<void>(() => undefined) : Promise.resolve()));
+      hang = true;
+      return w;
+    };
+    const watch = (p: Promise<unknown>) => {
+      const out: { settled?: unknown } = {};
+      p.then(
+        () => (out.settled = 'resolved'),
+        (e: unknown) => (out.settled = e),
+      );
+      return out;
+    };
+
+    it('rejects after the probe deadline, unverified, and creates nothing', async () => {
+      const w = await stalled();
+      const out = watch(w.runner({ probeMs: 2_000, cleanup: { totalMs: 3_000 } })(w.run()));
+      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(out.settled).toBeInstanceOf(EgressRefusal);
+      // The write may still land: the probe is not provably absent, so the refusal says so.
+      expect((out.settled as EgressRefusal).code).toBe('egress_cleanup_unverified');
+      expect(w.fake.calls.slice(w.before).some(isCreate)).toBe(false);
+    });
+
+    it('rejects after the signal, unverified, and creates nothing', async () => {
+      const w = await stalled();
+      const ac = new AbortController();
+      const out = watch(w.runner({ signal: ac.signal, cleanup: { totalMs: 3_000 } })(w.run()));
+      await vi.advanceTimersByTimeAsync(0);
+      ac.abort();
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(out.settled).toBeInstanceOf(EgressRefusal);
+      // The write may still land: the probe is not provably absent, so the refusal says so.
+      expect((out.settled as EgressRefusal).code).toBe('egress_cleanup_unverified');
+      expect(w.fake.calls.slice(w.before).some(isCreate)).toBe(false);
+    });
   });
 
   it('an unverified removal wins over the probe error and the entry stays unverified', async () => {
