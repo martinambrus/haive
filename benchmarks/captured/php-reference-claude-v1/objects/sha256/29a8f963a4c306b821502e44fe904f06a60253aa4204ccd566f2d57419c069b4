@@ -1,0 +1,17 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Tests;
+
+final class ReturnTwiceTest extends DeskTestCase
+{
+    public function testSecondReturnIsRefused(): void
+    {
+        $this->run_('loan:return', ['loan' => '2']);
+        $again = $this->run_('loan:return', ['loan' => '2']);
+
+        self::assertSame(1, $again->getStatusCode());
+        self::assertStringContainsString('already back', $again->getDisplay());
+    }
+}

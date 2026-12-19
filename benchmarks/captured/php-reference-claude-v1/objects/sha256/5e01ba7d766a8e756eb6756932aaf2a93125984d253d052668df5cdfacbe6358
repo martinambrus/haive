@@ -1,0 +1,24 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Tests;
+
+final class LoanCreateTest extends DeskTestCase
+{
+    public function testDefaultPeriodAndLookup(): void
+    {
+        $out = $this->run_('loan:create', ['card' => 'M-0101', 'tag' => 'T-0002', '--on' => '2026-03-11']);
+
+        self::assertSame(0, $out->getStatusCode());
+        self::assertStringContainsString('due 2026-03-16', $out->getDisplay());
+    }
+
+    public function testUnknownCardIsRefused(): void
+    {
+        $out = $this->run_('loan:create', ['card' => 'M-9999', 'tag' => 'T-0002']);
+
+        self::assertSame(1, $out->getStatusCode());
+        self::assertSame(5, (int) $this->pdo->query('SELECT COUNT(*) FROM loans')->fetchColumn());
+    }
+}

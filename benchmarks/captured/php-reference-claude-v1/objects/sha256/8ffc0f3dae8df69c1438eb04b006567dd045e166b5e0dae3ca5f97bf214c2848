@@ -1,0 +1,21 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed;
+
+final class OpenDays
+{
+    public function __construct(private readonly array $closed)
+    {
+    }
+
+    public function onOrAfter(\DateTimeImmutable $day): \DateTimeImmutable
+    {
+        while (in_array((int) $day->format('w'), $this->closed, true)) {
+            $day = $day->modify('+1 day');
+        }
+
+        return $day;
+    }
+}

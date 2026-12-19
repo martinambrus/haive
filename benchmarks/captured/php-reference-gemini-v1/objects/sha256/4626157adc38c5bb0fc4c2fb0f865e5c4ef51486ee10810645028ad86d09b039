@@ -1,0 +1,11 @@
+<?php
+
+declare(strict_types=1);
+
+return [
+    'db_path' => 'var/water.sqlite',
+    'tier1_limit_m3' => 15,
+    'tier1_rate_cents' => 210,
+    'tier2_rate_cents' => 340,
+    'service_fee_cents' => 650,
+];

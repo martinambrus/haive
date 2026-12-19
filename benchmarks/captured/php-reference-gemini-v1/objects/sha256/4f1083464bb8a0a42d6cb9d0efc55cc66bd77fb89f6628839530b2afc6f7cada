@@ -1,0 +1,20 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Domain;
+
+final readonly class BillingStatement
+{
+    public function __construct(
+        public int $id,
+        public int $accountId,
+        public string $periodMonth,
+        public int $volumeM3,
+        public int $chargeCents,
+        public int $serviceFeeCents,
+        public int $totalCents,
+        public string $issuedAt,
+    ) {
+    }
+}

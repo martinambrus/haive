@@ -1,0 +1,30 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Console;
+
+use Symfony\Component\Console\Input\InputArgument;
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
+use Symfony\Component\Console\Output\OutputInterface;
+use Toolshed\Clock;
+use Toolshed\Service\LoanService;
+
+final class LoanCreateCommand extends BaseCommand
+{
+    public function __construct(private readonly LoanService $service, private readonly Clock $clock)
+    {
+        parent::__construct('loan:create');
+        $this->addArgument('card', InputArgument::REQUIRED)->addArgument('tag', InputArgument::REQUIRED);
+        $this->addOption('on', null, InputOption::VALUE_REQUIRED)->addOption('days', null, InputOption::VALUE_REQUIRED);
+    }
+
+    protected function handle(InputInterface $input, OutputInterface $output): void
+    {
+        $on = $input->getOption('on') ? new \DateTimeImmutable($input->getOption('on') . ' 00:00:00', new \DateTimeZone('UTC')) : $this->clock->today();
+        $days = $input->getOption('days') !== null ? (int) $input->getOption('days') : null;
+        $loan = $this->service->lend($input->getArgument('card'), $input->getArgument('tag'), $on, $days);
+        $output->writeln(sprintf('Loan #%d: %s borrowed by %s, due %s', $loan['id'], $loan['tool'], $loan['member'], $loan['due']));
+    }
+}

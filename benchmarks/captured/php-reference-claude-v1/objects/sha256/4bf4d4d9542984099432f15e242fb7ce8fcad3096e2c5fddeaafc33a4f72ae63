@@ -1,0 +1,17 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed;
+
+final class Clock
+{
+    public function __construct(private readonly ?string $fixed = null)
+    {
+    }
+
+    public function today(): \DateTimeImmutable
+    {
+        return new \DateTimeImmutable(($this->fixed ?? 'now') . ' 00:00:00', new \DateTimeZone('UTC'));
+    }
+}

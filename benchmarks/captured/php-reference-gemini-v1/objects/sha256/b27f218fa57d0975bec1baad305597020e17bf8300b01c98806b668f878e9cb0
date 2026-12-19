@@ -1,0 +1,81 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Storage;
+
+use Psr\Clock\ClockInterface;
+use WaterLedger\Domain\MeterReading;
+
+final class MeterReadingRepository
+{
+    public function __construct(
+        private readonly SqliteGateway $gateway,
+        private readonly ClockInterface $clock,
+    ) {
+    }
+
+    public function findLatest(int $accountId): ?MeterReading
+    {
+        $rows = $this->gateway->query(
+            'SELECT id, account_id, meter_value, delta_m3, recorded_at
+             FROM meter_readings
+             WHERE account_id = :account_id
+             ORDER BY recorded_at DESC, id DESC
+             LIMIT 1',
+            [':account_id' => $accountId]
+        );
+        if ($rows === []) {
+            return null;
+        }
+
+        return $this->hydrate($rows[0]);
+    }
+
+    public function record(int $accountId, int $meterValue, int $deltaM3, ?string $recordedAt = null): MeterReading
+    {
+        $timestamp = $recordedAt ?? $this->clock->now()->format('Y-m-d\TH:i:s\Z');
+        $id = $this->gateway->write(static function (SqliteGateway $tx) use ($accountId, $meterValue, $deltaM3, $timestamp): int {
+            return $tx->executeWrite(
+                'INSERT INTO meter_readings (account_id, meter_value, delta_m3, recorded_at)
+                 VALUES (:account_id, :meter_value, :delta_m3, :recorded_at)',
+                [
+                    ':account_id' => $accountId,
+                    ':meter_value' => $meterValue,
+                    ':delta_m3' => $deltaM3,
+                    ':recorded_at' => $timestamp,
+                ]
+            );
+        });
+
+        return new MeterReading($id, $accountId, $meterValue, $deltaM3, $timestamp);
+    }
+
+    /** @return list<MeterReading> */
+    public function findBetween(int $accountId, string $startIso, string $endIso): array
+    {
+        $rows = $this->gateway->query(
+            'SELECT id, account_id, meter_value, delta_m3, recorded_at
+             FROM meter_readings
+             WHERE account_id = :account_id
+               AND recorded_at >= :start
+               AND recorded_at <= :end
+             ORDER BY recorded_at ASC, id ASC',
+            [':account_id' => $accountId, ':start' => $startIso, ':end' => $endIso]
+        );
+
+        return array_map(fn (array $row): MeterReading => $this->hydrate($row), $rows);
+    }
+
+    /** @param array<string, mixed> $row */
+    private function hydrate(array $row): MeterReading
+    {
+        return new MeterReading(
+            (int) $row['id'],
+            (int) $row['account_id'],
+            (int) $row['meter_value'],
+            (int) $row['delta_m3'],
+            (string) $row['recorded_at'],
+        );
+    }
+}

@@ -1,0 +1,7 @@
+# Water Ledger
+
+Command-line ledger for municipal water meter readings and monthly billing statements.
+
+## Setup
+
+Install dependencies with Composer and run tests with PHPUnit.

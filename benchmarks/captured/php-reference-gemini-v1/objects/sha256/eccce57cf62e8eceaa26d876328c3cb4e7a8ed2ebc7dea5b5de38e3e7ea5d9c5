@@ -1,0 +1,31 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Domain;
+
+use InvalidArgumentException;
+
+final class TariffCalculator
+{
+    public function calculateCharge(int $volumeM3, TariffSchedule $schedule): int
+    {
+        if ($volumeM3 < 0) {
+            throw new InvalidArgumentException('Volume must be non-negative.');
+        }
+
+        if ($volumeM3 <= $schedule->tier1LimitM3) {
+            return $volumeM3 * $schedule->tier1RateCents;
+        }
+
+        $tier1Cents = $schedule->tier1LimitM3 * $schedule->tier1RateCents;
+        $tier2Cents = ($volumeM3 - $schedule->tier1LimitM3) * $schedule->tier2RateCents;
+
+        return $tier1Cents + $tier2Cents;
+    }
+
+    public function calculateTotal(int $volumeM3, TariffSchedule $schedule): int
+    {
+        return $this->calculateCharge($volumeM3, $schedule) + $schedule->serviceFeeCents;
+    }
+}

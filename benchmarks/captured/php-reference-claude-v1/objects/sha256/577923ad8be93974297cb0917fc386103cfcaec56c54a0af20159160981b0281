@@ -1,0 +1,13 @@
+<?php
+
+declare(strict_types=1);
+
+return [
+    'desk_name' => 'Eastside Toolshed',
+    'grace_days' => 1,
+    'loan_days' => 7,
+    'max_loan_days' => 14,
+    'closed_weekdays' => [0],
+    'max_renewals' => 1,
+    'renewal_days' => 7,
+];

@@ -1,0 +1,13 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use Toolshed\Db;
+use Toolshed\Kernel;
+
+require __DIR__ . '/../vendor/autoload.php';
+
+$root = dirname(__DIR__);
+@mkdir($root . '/var');
+Kernel::boot($root, Db::open('sqlite:' . $root . '/var/toolshed.sqlite', $root))->run();

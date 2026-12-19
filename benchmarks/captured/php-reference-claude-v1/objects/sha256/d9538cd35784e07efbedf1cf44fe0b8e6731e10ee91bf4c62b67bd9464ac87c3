@@ -1,0 +1,33 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Tests;
+
+use PHPUnit\Framework\TestCase;
+use Symfony\Component\Console\Application;
+use Symfony\Component\Console\Tester\CommandTester;
+use Toolshed\Clock;
+use Toolshed\Db;
+use Toolshed\Kernel;
+
+abstract class DeskTestCase extends TestCase
+{
+    protected \PDO $pdo;
+    protected Application $app;
+
+    protected function setUp(): void
+    {
+        $root = dirname(__DIR__);
+        $this->pdo = Db::open('sqlite::memory:', $root);
+        $this->app = Kernel::boot($root, $this->pdo, new Clock('2026-03-10'));
+    }
+
+    protected function run_(string $name, array $input): CommandTester
+    {
+        $tester = new CommandTester($this->app->find($name));
+        $tester->execute($input);
+
+        return $tester;
+    }
+}

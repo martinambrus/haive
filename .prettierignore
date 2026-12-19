@@ -19,6 +19,10 @@ orchestration.zip
 # subject. Excluded here so formatting never rewrites a body. See docs/plans/README.md.
 docs/plans
 
+# Captured benchmark packs and their capture inputs are tool output, checked byte for byte by
+# `bench capture --check` (documents and authoring.json are capture inputs): never reformat them.
+benchmarks/captured
+
 # Nested git worktrees are SEPARATE CHECKOUTS, usually on another branch. The root scripts glob
 # `**/*.{ts,tsx,js,jsx,json,md}`, so without these `pnpm format` rewrites files that belong to a
 # different branch and a different working tree — MEASURED at 80 files with one worktree present.

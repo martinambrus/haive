@@ -151,6 +151,12 @@ Antigravity CLI, S4g, `BENCHMARK_GEMINI_PACK`), on which OpenAI and Anthropic co
 compared directly and Google contestants are excluded. `benchmarks/packs/README.md` records each
 pack's generator, role and validation commands.
 
+The runnable (captured) forms live in `benchmarks/captured/<packId>/` (T867, owner decision 2026-12-19): each is the
+authored pack with strict runtime pins, captured by `bench capture`, plus for gemini-v1 the agy-authored verification
+plan as a key correction. The authored packs and their tests stay untouched. The capture inputs (`upstream/<packId>/`,
+`runtime-evidence.json`) are tracked beside them, so `bench capture --check` re-runs from the repository; the
+directory is tool output, prettier-ignored, and its README records the producer commit and the commands.
+
 Every capture slot is non-runnable: source hashes use all zeros, while refs use
 zero bytes and the standard empty-byte digest so S1 hash integrity still holds.
 `checkPackCaptureReadiness` (`@haive/module-benchmarks/pack-admission`) is the pure
