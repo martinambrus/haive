@@ -11,7 +11,12 @@ import {
 } from '@haive/module-benchmarks/contracts';
 import { checkPackGraderReadiness, GRADER_VERSION } from '@haive/module-benchmarks/graders';
 import { checkPackCaptureReadiness } from '@haive/module-benchmarks/pack-admission';
-import { canonicalJson, readPackDirectory, sha256 } from '@haive/module-benchmarks/pack-codec';
+import {
+  canonicalJson,
+  JsonLimitError,
+  readPackDirectory,
+  sha256,
+} from '@haive/module-benchmarks/pack-codec';
 import {
   BenchmarkStoreError,
   type AdmissionLedgerRow,
@@ -106,6 +111,7 @@ export interface BenchDeps {
 }
 
 export type BenchRefusalCode =
+  | 'json_limit'
   | 'runtime_not_wired'
   | 'database_unavailable'
   | 'pack_unreadable'
@@ -921,6 +927,7 @@ const HANDLERS: Record<Command, (ctx: Ctx) => Promise<number>> = {
 
 /** The stable `code` of a typed refusal, never its message. */
 function refusalCode(error: unknown): string | null {
+  if (error instanceof JsonLimitError) return 'json_limit' satisfies BenchRefusalCode;
   if (error instanceof BenchmarkStoreError) return `store_${error.code}`;
   if (
     error instanceof BenchRefusal ||
@@ -961,7 +968,11 @@ export async function runBenchCommand(argv: readonly string[], deps: BenchDeps):
     }
     const code = refusalCode(error);
     if (code !== null) {
-      stdout(JSON.stringify(refusedLine(code)));
+      const extra =
+        error instanceof RuntimePlanRefusal && error.detail !== undefined
+          ? { detail: error.detail }
+          : {};
+      stdout(JSON.stringify(refusedLine(code, extra)));
       return 3;
     }
     stdout(JSON.stringify({ result: 'failed', code: 'unexpected' }));

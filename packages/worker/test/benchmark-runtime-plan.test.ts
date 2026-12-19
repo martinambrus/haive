@@ -20,6 +20,19 @@ async function setup() {
   return s;
 }
 describe('approved runtime plan', () => {
+  it.each([
+    ['family_excluded', 'judge-anthropic', 'high'],
+    ['profile_refused', 'judge-served-a', 'none'],
+  ] as const)('retains the closed judge refusal detail %s', async (detail, model, effort) => {
+    const s = await setup();
+    s.runtime.judge.profile.servedModel = model;
+    s.runtime.judge.profile.effort = effort;
+    await expect(buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir)).rejects.toMatchObject({
+      code: 'judge_plan_refused',
+      detail,
+    });
+  });
+
   it('refuses a judge adapter that differs from its transport', async () => {
     const s = await setup();
     s.runtime.judge.profile.adapter = 'ollama';

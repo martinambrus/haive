@@ -9,6 +9,7 @@ import {
 } from './child-protocol.js';
 import { judgeProfileSchema } from './judge-exec.js';
 import { judgingPolicySchema } from './judging-policy.js';
+import type { CalibrationPlanCode } from './judge-calibration.js';
 import { benchmarkProviderSchema } from './payloads.js';
 
 const positive = z.number().int().positive().safe();
@@ -98,7 +99,10 @@ export type RuntimeRefusalCode =
   | 'author_family_unavailable';
 
 export class RuntimePlanRefusal extends Error {
-  constructor(readonly code: RuntimeRefusalCode) {
+  constructor(
+    readonly code: RuntimeRefusalCode,
+    readonly detail?: CalibrationPlanCode | 'family_excluded',
+  ) {
     super(code);
     this.name = 'RuntimePlanRefusal';
   }

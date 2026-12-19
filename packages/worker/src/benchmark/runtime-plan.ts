@@ -82,7 +82,7 @@ export async function buildRuntimePlan(
       runtime.judgingPolicy.familyMap,
     );
   } catch {
-    throw new RuntimePlanRefusal('judge_plan_refused');
+    throw new RuntimePlanRefusal('judge_plan_refused', 'family_excluded');
   }
 
   const calibration = planJudgeCalibration({
@@ -95,7 +95,7 @@ export async function buildRuntimePlan(
     graderOptions: runtime.judgingPolicy.graderOptions,
     corpusOptions: { ...runtime.judgingPolicy.corpus, judge: runtime.judgingPolicy.judgeOptions },
   });
-  if (!calibration.ok) throw new RuntimePlanRefusal('judge_plan_refused');
+  if (!calibration.ok) throw new RuntimePlanRefusal('judge_plan_refused', calibration.code);
   const policyHash = judgingPolicyHash(runtime.judgingPolicy);
   const judging = {
     context: calibration.plan.basis.unit.context,

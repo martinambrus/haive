@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { resultEventSchema, type Grade } from '@haive/module-benchmarks/contracts';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import * as packCodec from '@haive/module-benchmarks/pack-codec';
 import { buildVerifierEvidence } from '../src/benchmark/verifier-evidence.js';
 import { BENCH_COMMANDS } from '../src/benchmark/bench-names.js';
 import { buildPlan } from '../src/benchmark/bench-plan.js';
@@ -939,6 +940,64 @@ describe('source boundaries of the new files', () => {
 });
 
 describe('runtime planning command boundary', () => {
+  it.each(['family_excluded', 'profile_refused', 'json_limit'] as const)(
+    'prints a closed runtime refusal for %s before store access',
+    async (detail) => {
+      const s = await runtimeFixture();
+      const canonical = packCodec.canonicalJson;
+      let limited: ReturnType<typeof vi.spyOn> | undefined;
+      try {
+        const dir = tempDir();
+        await publishPack(s.pack, { parent: dir, name: 'pack' }, { private: true });
+        if (detail === 'family_excluded') s.runtime.judge.profile.servedModel = 'judge-anthropic';
+        if (detail === 'profile_refused') s.runtime.judge.profile.effort = 'none';
+        if (detail === 'json_limit') {
+          expect(packCodec.PACK_LIMITS.jsonBytes).toBe(512 * 1024);
+          limited = vi
+            .spyOn(packCodec, 'canonicalJson')
+            .mockImplementation((value, overrides, arrays) => {
+              const plan = value as { runtime?: unknown; cells?: unknown } | null;
+              return canonical(
+                value,
+                plan?.runtime && plan?.cells ? { jsonBytes: 64 } : overrides,
+                arrays,
+              );
+            });
+        }
+        const inputFile = path.join(dir, 'input.json');
+        const runtimeFile = path.join(dir, 'runtime.json');
+        writeFileSync(inputFile, JSON.stringify(s.input));
+        writeFileSync(runtimeFile, JSON.stringify(s.runtime));
+        const openStore = vi.fn();
+        const result = await bench(
+          [
+            'dry-plan',
+            '--pack',
+            path.join(dir, 'pack'),
+            '--input',
+            inputFile,
+            '--runtime',
+            runtimeFile,
+            '--vendor-dir',
+            s.vendorDir,
+          ],
+          { openStore },
+        );
+        expect(result.code).toBe(3);
+        expect(result.err).toEqual([]);
+        expect(result.lines).toEqual([
+          detail === 'json_limit'
+            ? { result: 'refused', code: 'json_limit' }
+            : { result: 'refused', code: 'judge_plan_refused', detail },
+        ]);
+        expect(openStore).not.toHaveBeenCalled();
+      } finally {
+        limited?.mockRestore();
+        await rm(s.vendorDir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('dry-plans without store or port access and run keeps its refusal order', async () => {
     const s = await runtimeFixture();
     try {
