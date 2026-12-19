@@ -90,6 +90,10 @@ export const OBSERVATION_PORT_TIMEOUTS = {
   releaseMs: 60_000,
   /** The finish seam (answer, apply, verifier). VOLATILE: the verifier of the next PR may raise it. */
   finishMs: 300_000,
+  /** The isolated child's startup budget: it must be ready within this, and the run window starts after it. */
+  childReadyMs: 60_000,
+  /** The isolated child's teardown reserve after its run window. */
+  childCleanupMs: 30_000,
 } as const;
 
 export interface PreparedContestant {
@@ -107,12 +111,12 @@ export interface PreparedContestant {
   observedCliVersion?: string | null;
   /** Present exactly when the unit retrieves: what the observation's retrieval store is built from. */
   retrieval?: RetrievalMaterial | null;
+  /** The pre-run tree of an isolated-once unit (the model edits the restored repository in place); handed back to `finish`. */
+  preRunTree?: CandidateTree | null;
 }
 
 type FinishedMembers = Partial<
   Pick<
-  /** The pre-run tree of an isolated-once unit (the model edits the restored repository in place); handed back to `finish`. */
-  preRunTree?: CandidateTree | null;
     ObservationEvidence,
     | 'answer'
     | 'parse'
@@ -152,7 +156,12 @@ export interface ObservationPortOptions {
     ctx: {
       signal: AbortSignal;
       scopeDir: string;
+      /** The run window: it starts when the child is ready and excludes startup and cleanup. */
       deadlineMs: number;
+      /** The startup budget before the run window. */
+      readyMs: number;
+      /** The teardown reserve after the run window. */
+      cleanupMs: number;
       home: string;
       identity: OwnerIdentity;
       stores?: ChildStores;
@@ -200,7 +209,7 @@ interface ProofState {
   released: boolean;
 }
 
-/** The retrieval token outlives the child's deadline by this much (seconds). */
+/** The retrieval token outlives the child's whole span (startup, run, cleanup) by this much (seconds). */
 const RETRIEVAL_TOKEN_SLACK_SECONDS = 300;
 /** A placeholder the dry delivery check signs nothing with; it only has to be a valid, non-empty token. */
 const DRY_DELIVERY_TOKEN = 'dry-delivery-check';
@@ -427,6 +436,13 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
         const prepared = await stage('prepare_failed', () =>
           opts.prepare(req, { repoPath: restore!.path, scopeHome: scope.home }),
         );
+        // The spec must run on the transport the cohort pinned: an app-server pick prepared as exec is refused here.
+        if (
+          (opts.transport === 'codex-app-server') !==
+          (prepared.spec.outputFormat === 'codex-app-server')
+        ) {
+          throw new Refused('prepare_failed');
+        }
         // Retrieval is on exactly when prepare returned material; the cohort's pins must say the same.
         const material = prepared.retrieval ?? undefined;
         const pins = cohortSchema.safeParse(req.experiment.cohort);
@@ -436,13 +452,6 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
           if (
             opts.retrievalImageId === undefined ||
             !IMAGE_ID.test(opts.retrievalImageId) ||
-        // The spec must run on the transport the cohort pinned: an app-server pick prepared as exec is refused here.
-        if (
-          (opts.transport === 'codex-app-server') !==
-          (prepared.spec.outputFormat === 'codex-app-server')
-        ) {
-          throw new Refused('prepare_failed');
-        }
             !opts.startStores
           ) {
             throw new Refused('prepare_failed');
@@ -720,13 +729,15 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     const resources = toRunResources(state.resources);
     resources.owned.volumes.push(...lease.ownedVolumes);
     const deadlineMs = opts.limits.timeoutMs + t.releaseMs;
+    // The outer bound covers startup, the run window and cleanup of the child.
+    const spanMs = t.childReadyMs + deadlineMs + t.childCleanupMs;
     // The url and token go into a copy for the frame only: the frozen spec, and the delivery it hashes to, stay as prepared.
     let spec = prepared.spec;
     if (state.retrieval && state.material) {
       try {
         spec = withRetrievalDelivery(
           prepared.spec as unknown as CliCommandSpec,
-          state.retrieval.delivery(Math.ceil(deadlineMs / 1000) + RETRIEVAL_TOKEN_SLACK_SECONDS),
+          state.retrieval.delivery(Math.ceil(spanMs / 1000) + RETRIEVAL_TOKEN_SLACK_SECONDS),
           {
             cli: egressProfile(opts.transport).adapter as CliProviderName,
             ragEnabled: true,
@@ -761,6 +772,8 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
           signal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
           scopeDir: scope.dir,
           deadlineMs,
+          readyMs: t.childReadyMs,
+          cleanupMs: t.childCleanupMs,
           home: scope.home,
           identity: state.identity,
           stores: state.stores?.child,
@@ -783,7 +796,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       result = await Promise.race([
         fed,
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new GaveUp('child_deadline')), deadlineMs);
+          timer = setTimeout(() => reject(new GaveUp('child_deadline')), spanMs);
           onAbort = () => reject(new GaveUp('child_aborted'));
           signal?.addEventListener('abort', onAbort, { once: true });
         }),

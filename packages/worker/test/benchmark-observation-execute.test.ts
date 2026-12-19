@@ -115,8 +115,13 @@ const TIMEOUTS = {
   leaseMs: 5_000,
   releaseMs: 4_000,
   finishMs: 4_000,
+  childReadyMs: 1_000,
+  childCleanupMs: 500,
 };
+/** The run window, which starts when the child is ready. */
 const DEADLINE = LIMITS.timeoutMs + TIMEOUTS.releaseMs;
+/** The outer bound: startup, run window and cleanup. */
+const SPAN = TIMEOUTS.childReadyMs + DEADLINE + TIMEOUTS.childCleanupMs;
 const GOOD_LOG =
   [
     `1700000000.100 172.30.1.5 CONNECT ${HOST}:443 200 TCP_TUNNEL`,
@@ -335,7 +340,13 @@ function world(over: Over = {}) {
   const child = {
     calls: [] as Array<{
       frame: RunFrame;
-      ctx: { signal: AbortSignal; scopeDir: string; deadlineMs: number };
+      ctx: {
+        signal: AbortSignal;
+        scopeDir: string;
+        deadlineMs: number;
+        readyMs: number;
+        cleanupMs: number;
+      };
     }>,
     impl: async (frame: RunFrame, ctx: { scopeDir: string }): Promise<ResultFrame> =>
       executedFrame(ctx.scopeDir, frame.names),
@@ -486,6 +497,7 @@ describe('E1 the frame', () => {
     expect(frame.resources.owned.volumes.length).toBe(2 + lease.ownedVolumes.length);
     expect(ctx.scopeDir).toBe(scopeDir(w));
     expect(ctx.deadlineMs).toBe(DEADLINE);
+    expect([ctx.readyMs, ctx.cleanupMs]).toEqual([TIMEOUTS.childReadyMs, TIMEOUTS.childCleanupMs]);
     const parsed = parseRunFrameLine(encodeRunFrame(frame));
     expect(parsed.ok).toBe(true);
     await drive(proof.release());
@@ -563,7 +575,8 @@ describe('E4 deadline', () => {
     const call = settled(w.port.execute(w.req, { proof }));
     void call.then(() => (state = 'done'));
     await reached(() => w.child.calls.length === 1);
-    await vi.advanceTimersByTimeAsync(DEADLINE - 1);
+    // The outer race starts at the send and covers startup, the run window and cleanup.
+    await vi.advanceTimersByTimeAsync(SPAN - 1);
     expect(state).toBe('pending');
     await vi.advanceTimersByTimeAsync(1);
     const r = await call;
@@ -935,6 +948,7 @@ describe('E6 evidence', () => {
       {
         outcome: expect.objectContaining({ exitCode: 0 }),
         repoPath: expect.stringMatching(/repo$/),
+        preRunTree: null,
       },
     ]);
 
@@ -948,7 +962,6 @@ describe('E6 evidence', () => {
     });
     const bad = await run(broken);
     expect(bad.outcome).not.toBeNull();
-        preRunTree: null,
     expect(bad.incomplete).toEqual(['answer', 'parse', 'apply', 'verifier', 'verifier.evidence']);
   });
 });

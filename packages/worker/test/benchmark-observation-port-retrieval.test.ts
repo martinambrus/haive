@@ -50,7 +50,14 @@ const LIMITS: ObservationLimits = {
   tmpfsBytes: 64 << 20,
   helperCount: 2,
 };
-const TIMEOUTS = { proveMs: 3_600_000, checkMs: 7_000, leaseMs: 5_000, releaseMs: 4_000 };
+const TIMEOUTS = {
+  proveMs: 3_600_000,
+  checkMs: 7_000,
+  leaseMs: 5_000,
+  releaseMs: 4_000,
+  childReadyMs: 5_000,
+  childCleanupMs: 3_000,
+};
 const SMALL = { sleep: async () => undefined };
 const MODEL = 'claude-sonnet-5';
 
@@ -607,6 +614,19 @@ describe('R4 the delivery', () => {
     const off = await executeOnce(world({ retrieval: false }));
     expect('retrieval' in JSON.parse(off.evidence.isolation!.toString())).toBe(false);
     expect('retrievalImage' in (off.evidence.evidenceJson as Record<string, unknown>)).toBe(false);
+  });
+
+  it('the token outlives startup, the run window and cleanup', async () => {
+    const w = world();
+    const startSec = Math.floor(Date.now() / 1000);
+    const { call } = await executeOnce(w);
+    const token = ragServerOf(call.frame).server.env.RAG_TASK_TOKEN as string;
+    const { exp } = JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8')) as {
+      exp: number;
+    };
+    const spanMs =
+      TIMEOUTS.childReadyMs + LIMITS.timeoutMs + TIMEOUTS.releaseMs + TIMEOUTS.childCleanupMs;
+    expect(exp).toBeGreaterThanOrEqual(startSec + Math.ceil(spanMs / 1000) + 300);
   });
 
   it('delivers nothing with retrieval off', async () => {

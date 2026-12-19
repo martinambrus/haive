@@ -25,8 +25,7 @@ const home = `/tmp/scope-${hex(4)}/home`;
 const KILL_GRACE = 50;
 const READY = 100;
 const CLEANUP = 200;
-const TOTAL = 1_000;
-const RUN_AT = TOTAL - CLEANUP;
+const RUN = 800;
 
 const leaseKey = ['CLAUDE', 'CODE', 'OAUTH', 'TOKEN'].join('_');
 const lease = hex(16);
@@ -129,14 +128,14 @@ const runner = (f: ReturnType<typeof fakeCollect>) =>
     liveInstallId: LIVE,
     collect: f.collect,
     resolveEntry: entry,
-    readyMs: READY,
-    cleanupMs: CLEANUP,
     killGraceMs: KILL_GRACE,
   });
 const ctx = (over: Record<string, unknown> = {}) => ({
   signal: new AbortController().signal,
   scopeDir: '/tmp/scope',
-  deadlineMs: TOTAL,
+  deadlineMs: RUN,
+  readyMs: READY,
+  cleanupMs: CLEANUP,
   home,
   identity,
   stores,
@@ -209,7 +208,7 @@ describe('createChildRunner', () => {
     const run = outcome(runner(f)(frame(), ctx()));
     await tick();
     f.chunk(readyLine);
-    await tick(RUN_AT - 1);
+    await tick(RUN - 1);
     expect(run.done).toBe(false);
     await tick(1);
     expect(f.stdin.end).toHaveBeenCalled();
@@ -293,7 +292,7 @@ describe('createChildRunner', () => {
   });
 
   it.each([1_000, 660_000])(
-    'K6: the default deadline plan does not throw for %i ms',
+    'K6: the process bound is the ready budget plus a %i ms run window',
     async (ms) => {
       const f = fakeCollect();
       const controller = new AbortController();
@@ -302,13 +301,14 @@ describe('createChildRunner', () => {
         collect: f.collect,
         resolveEntry: entry,
         killGraceMs: KILL_GRACE,
-      })(frame(), ctx({ deadlineMs: ms, signal: controller.signal }));
+      })(
+        frame(),
+        ctx({ deadlineMs: ms, readyMs: 60_000, cleanupMs: 30_000, signal: controller.signal }),
+      );
       const settled = outcome(run);
       await tick();
       expect(f.calls).toHaveLength(1);
-      const timeoutMs = f.calls[0]![2].timeoutMs as number;
-      expect(timeoutMs).toBeGreaterThan(0);
-      expect(timeoutMs).toBeLessThan(ms);
+      expect(f.calls[0]![2].timeoutMs).toBe(60_000 + ms);
       f.chunk(readyLine);
       await tick();
       controller.abort();
@@ -316,4 +316,27 @@ describe('createChildRunner', () => {
       expect(settled.error).toMatchObject({ code: 'child_run_aborted' });
     },
   );
+
+  it('K7: a child ready late still gets its full run window', async () => {
+    const f = fakeCollect();
+    const run = outcome(runner(f)(frame(), ctx()));
+    await tick(READY - 10);
+    f.chunk(readyLine);
+    await tick(RUN - 1);
+    expect(run.done).toBe(false);
+    await tick(1);
+    await tick(KILL_GRACE);
+    expect(run.error).toMatchObject({ code: 'child_run_timeout' });
+  });
+
+  it('K8: a child that never becomes ready ends at the ready budget', async () => {
+    const f = fakeCollect();
+    const run = outcome(runner(f)(frame(), ctx()));
+    await tick(READY - 1);
+    expect(run.done).toBe(false);
+    await tick(1);
+    await tick(KILL_GRACE);
+    expect(run.error).toMatchObject({ code: 'child_ready_timeout' });
+    expect(f.state.aborted).toBe(true);
+  });
 });

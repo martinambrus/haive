@@ -713,6 +713,8 @@ describe('P5 pins and identity', () => {
       leaseMs: 120_000,
       releaseMs: 60_000,
       finishMs: 300_000,
+      childReadyMs: 60_000,
+      childCleanupMs: 30_000,
     });
     expect(PROOF_REFUSAL_DETAILS).toEqual(
       expect.arrayContaining(['limits_mismatch', 'prepare_failed', 'lease_unavailable']),
