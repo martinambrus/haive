@@ -2,6 +2,7 @@ import path from 'node:path';
 import { installId } from '@haive/shared/naming';
 import type { Pack } from '@haive/module-benchmarks/contracts';
 import { canonicalJson, readPackDirectory } from '@haive/module-benchmarks/pack-codec';
+import type { CliProviderName } from '../cli-adapters/types.js';
 import { loadFeedGate, loadLivePrices } from '../queues/cli-exec/invocation-cost.js';
 import type { spawnAndCollect } from '../sandbox/docker-runner.js';
 import type { ArtifactStore } from './artifacts.js';
@@ -175,7 +176,10 @@ export async function buildProductionOptions(
 
   let priceGate: NonNullable<ObservationPortOptions['priceGate']>;
   try {
-    priceGate = await (deps.loadFeedGate ?? loadFeedGate)(input.priceDb, adapter as never);
+    priceGate = await (deps.loadFeedGate ?? loadFeedGate)(
+      input.priceDb,
+      adapter as CliProviderName,
+    );
   } catch {
     throw new ProductionPortRefusal('prices_unavailable');
   }
@@ -214,7 +218,7 @@ export async function buildProductionOptions(
       }),
     runChild: (deps.createChildRunner ?? createChildRunner)({ liveInstallId }),
     priceRows: (providerName, modelKey) =>
-      livePrices(input.priceDb, providerName as never, modelKey),
+      livePrices(input.priceDb, providerName as CliProviderName, modelKey),
     priceGate,
     ...deps.options,
   };
