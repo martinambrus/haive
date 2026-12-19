@@ -12,7 +12,7 @@ import { isPathContainmentError } from '@haive/shared/fs-safe';
 import { defaultDockerRunner } from '../../sandbox/docker-runner.js';
 import type { DockerRunner, DockerVolumeMount } from '../../sandbox/docker-runner.js';
 import type { SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
-import { probeProjectSettings } from './project-settings.js';
+import { probeProjectSettings, type ProjectSettingsPolicy } from './project-settings.js';
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { log } from './_shared.js';
@@ -72,13 +72,18 @@ export async function protectClaudeProjectSettings(
     finalEnv?: Record<string, string>;
     invocationId?: string | null;
     snapshot?: boolean;
+    projectSettingsPolicy?: ProjectSettingsPolicy;
   } = {},
   runner?: DockerRunner,
 ): Promise<{ args: string[]; files: SandboxExtraFile[]; image?: string }> {
   const unchanged = { args, files: [] };
   if (!claudeFamily || !repoMount) return unchanged;
   try {
-    if (!(await configService.getBoolean(CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION, true)))
+    const benchmark = consent.projectSettingsPolicy === 'benchmark-managed';
+    if (
+      !benchmark &&
+      !(await configService.getBoolean(CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION, true))
+    )
       return unchanged;
     const probe = await probeProjectSettings(
       database,
@@ -87,6 +92,7 @@ export async function protectClaudeProjectSettings(
       cwd,
       [PROJECT_SETTINGS_REL],
       (kind, cause) => new ClaudeProjectSettingsError(kind, cause),
+      consent.projectSettingsPolicy,
     );
     const { rtkEnabled, files } = probe;
     // These are the file-writing native tools listed by 2.1.332, plus legacy MultiEdit.
@@ -109,23 +115,25 @@ export async function protectClaudeProjectSettings(
       permissions: { deny },
     };
     let pinnedImage: string | undefined;
-    const settings = await replayProjectTooling(database, taskId, probe, 'claude', managed, {
-      ...consent,
-      imageEnv: async () => {
-        const inspected = await (runner ?? defaultDockerRunner).inspect(
-          sandboxImage ?? process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
-        );
-        if (
-          !inspected.exists ||
-          !inspected.imageId ||
-          !/^sha256:[a-f0-9]{64}$/.test(inspected.imageId) ||
-          !inspected.environmentNames
-        )
-          throw new Error('Image environment unavailable');
-        pinnedImage = inspected.imageId;
-        return Object.fromEntries(inspected.environmentNames.map((n) => [n, '']));
-      },
-    });
+    const settings = benchmark
+      ? managed
+      : await replayProjectTooling(database, taskId, probe, 'claude', managed, {
+          ...consent,
+          imageEnv: async () => {
+            const inspected = await (runner ?? defaultDockerRunner).inspect(
+              sandboxImage ?? process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
+            );
+            if (
+              !inspected.exists ||
+              !inspected.imageId ||
+              !/^sha256:[a-f0-9]{64}$/.test(inspected.imageId) ||
+              !inspected.environmentNames
+            )
+              throw new Error('Image environment unavailable');
+            pinnedImage = inspected.imageId;
+            return Object.fromEntries(inspected.environmentNames.map((n) => [n, '']));
+          },
+        });
     return {
       ...(settings !== managed && pinnedImage ? { image: pinnedImage } : {}),
       args: [

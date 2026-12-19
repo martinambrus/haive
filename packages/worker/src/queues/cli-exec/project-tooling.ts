@@ -43,7 +43,7 @@ export async function replayProjectTooling(
     imageEnv?: () => Promise<Record<string, string>>;
   } = {},
 ): Promise<ClaudeProjection> {
-  if (!probe.task.repositoryId) return managed;
+  if (!probe.task?.repositoryId) return managed;
   const payload: ToolingPolicyPayload = {
     state: 'missing',
     reason: 'no_grant',
