@@ -20,10 +20,11 @@ async function openProductionStore(): Promise<BenchStoreHandle> {
   } finally {
     await db.$client.end({ timeout: 5 });
   }
+  const judges = new JudgeStore(moduleDb.sql);
   return {
     store: new BenchmarkStore(moduleDb.sql),
-    getAdmissionLedger: (experimentId) =>
-      new JudgeStore(moduleDb.sql).getAdmissionLedger(experimentId),
+    judges,
+    getAdmissionLedger: (experimentId) => judges.getAdmissionLedger(experimentId),
     close: () => moduleDb.close(),
   };
 }

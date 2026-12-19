@@ -17,6 +17,7 @@ import {
   type JudgeIsolationFacts,
 } from '../src/benchmark/judge-exec.js';
 import { verifyJudgeCleanup, verifyJudgeIsolation } from '../src/benchmark/judge-evidence.js';
+import { runJudgeObservation } from '../src/benchmark/judge-admission.js';
 import {
   JudgePortRefusal,
   judgeConfigSha256,
@@ -28,6 +29,11 @@ import { PROOF_REFUSAL_DETAILS } from '../src/benchmark/run.js';
 import { NPM_CACHE_BASE_DIR } from '../src/sandbox/npm-cache.js';
 import { removeTempDirs } from './support/benchmark-bench-support.js';
 import { isolationFacts } from './support/benchmark-judge-evidence-fixture.js';
+import {
+  judgeBuilt,
+  judgeWorld as admissionWorld,
+  removeArtifactDirs,
+} from './support/benchmark-judge-admission-fixture.js';
 import {
   BrokerRefusal,
   CALL_LIMITS,
@@ -144,6 +150,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   removeTempDirs();
+  removeArtifactDirs();
 });
 
 /** A world with foreign docker objects seeded and the reserve step on the ordered log. */
@@ -253,6 +260,155 @@ const evidenceOf = (r: Awaited<ReturnType<typeof runWith>>): JudgeExecEvidence =
 };
 const isProofDetail = (code: string): boolean =>
   (PROOF_REFUSAL_DETAILS as readonly string[]).includes(code);
+
+describe('production judge proof', () => {
+  it('proves and acquires before execute, consumes once, and does not repeat the stages', async () => {
+    const w = makeWorld();
+    expect(w.port.prove).toBeTypeOf('function');
+    const proven = await drive(w.port.prove!(w.req, {}));
+    if (!proven.ok) throw new Error(proven.code);
+    expect(w.broker.acquireCalls).toHaveLength(1);
+    expect(w.child.calls).toHaveLength(0);
+    expect(w.broker.finishCalls).toHaveLength(0);
+    const proofCalls = [...w.fake.calls];
+    const result = await drive(w.port.execute(w.req, { proof: proven.proof }));
+    expect(result.outcome).not.toBeNull();
+    expect(w.broker.acquireCalls).toHaveLength(1);
+    expect(w.fake.calls.filter((a) => a[0] === 'image' && a[1] === 'inspect')).toEqual(
+      proofCalls.filter((a) => a[0] === 'image' && a[1] === 'inspect'),
+    );
+    expect(w.child.calls).toHaveLength(1);
+    await expect(w.port.execute(w.req, { proof: proven.proof })).rejects.toMatchObject({
+      code: 'proof_consumed',
+    });
+    await drive(proven.proof.release());
+    await drive(proven.proof.release());
+    expectClean(w, { finished: 1 });
+  });
+
+  it('releases an unused proof once without a child call', async () => {
+    const w = makeWorld();
+    expect(w.port.prove).toBeTypeOf('function');
+    const proven = await drive(w.port.prove!(w.req, {}));
+    if (!proven.ok) throw new Error(proven.code);
+    await drive(Promise.all([proven.proof.release(), proven.proof.release()]));
+    expect(w.child.calls).toHaveLength(0);
+    await expect(w.port.execute(w.req, { proof: proven.proof })).rejects.toMatchObject({
+      code: 'proof_released',
+    });
+    expectClean(w, { finished: 1 });
+  });
+
+  it('refuses foreign, forged and changed-request proofs without sending', async () => {
+    const w = makeWorld();
+    const other = makeWorld();
+    const proven = await drive(w.port.prove!(w.req, {}));
+    if (!proven.ok) throw new Error(proven.code);
+    await expect(other.port.execute(other.req, { proof: proven.proof })).rejects.toMatchObject({
+      code: 'proof_unknown',
+    });
+    await expect(
+      w.port.execute(w.req, { proof: { release: async () => undefined } }),
+    ).rejects.toMatchObject({ code: 'proof_unknown' });
+    await expect(
+      w.port.execute({ ...w.req, observationId: other.req.observationId }, { proof: proven.proof }),
+    ).rejects.toMatchObject({ code: 'proof_mismatch' });
+    expect(w.child.calls).toHaveLength(0);
+    expect(other.child.calls).toHaveLength(0);
+    await drive(proven.proof.release());
+    expectClean(w, { finished: 1 });
+    expectClean(other, { finished: 0 });
+  });
+
+  it('bounds an unused proof hold and cleans it without sending', async () => {
+    const w = makeWorld();
+    const proven = await drive(w.port.prove!(w.req, {}));
+    if (!proven.ok) throw new Error(proven.code);
+    await parked();
+    await vi.advanceTimersByTimeAsync(TIMEOUTS.holdMs - 1);
+    expect(w.broker.finishCalls).toHaveLength(0);
+    expect(scopeDirs(w)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await reached(() => w.broker.finishCalls.length === 1 && scopeDirs(w).length === 0);
+    await drive(proven.proof.release());
+    await drive(proven.proof.release());
+    expect(w.child.calls).toHaveLength(0);
+    expectClean(w, { finished: 1 });
+  });
+
+  it.each([
+    ['slow stamp', TIMEOUTS.releaseMs + 1, false],
+    ['stamp after hold expiry', TIMEOUTS.holdMs, true],
+  ] as const)(
+    '%s preserves the send boundary and finishes the lease once',
+    async (_name, delay, expired) => {
+      const built = judgeBuilt();
+      const w = makeWorld({ prompt: built.prompt });
+      const admission = await admissionWorld(built, { deps: { port: w.port } });
+      const stamp = late<void>();
+      let stamping = false;
+      const mark = admission.store.markObservationDispatched.bind(admission.store);
+      admission.store.markObservationDispatched = async (id) => {
+        stamping = true;
+        await stamp.promise;
+        return mark(id);
+      };
+      const done = runJudgeObservation(admission.deps, admission.input({ profile: w.profile }));
+      await reached(() => stamping);
+      expect([...admission.store.rows.values()][0]!.dispatchedAt).toBeNull();
+      await parked();
+      await vi.advanceTimersByTimeAsync(delay);
+      expect(w.child.calls).toHaveLength(0);
+      if (expired)
+        await reached(() => w.broker.finishCalls.length === 1 && scopeDirs(w).length === 0);
+      else expect(w.broker.finishCalls).toHaveLength(0);
+      stamp.settle();
+      const result = await drive(done);
+      expect(result.status).toBe('finalized');
+      const row = [...admission.store.rows.values()][0]!;
+      expect(row.dispatchedAt).not.toBeNull();
+      expect(row.outcome === 'unknown').toBe(expired);
+      expect(w.child.calls).toHaveLength(expired ? 0 : 1);
+      expect(
+        await drive(runJudgeObservation(admission.deps, admission.input({ profile: w.profile }))),
+      ).toMatchObject({ status: 'already_finalized' });
+      expect(w.child.calls).toHaveLength(expired ? 0 : 1);
+      expectClean(w, { finished: 1 });
+    },
+  );
+
+  it.each(['image', 'egress', 'lease', 'limits', 'unwired', 'arbitrary'] as const)(
+    'returns only a closed proof refusal for %s',
+    async (failure) => {
+      const w = makeWorld({
+        ...(failure === 'unwired' ? { withoutRunChild: true } : {}),
+        ...(failure === 'lease'
+          ? {
+              acquireImpl: async () => {
+                throw new Error('/private/value');
+              },
+            }
+          : {}),
+      });
+      if (failure === 'image') w.fake.images.delete(SANDBOX);
+      if (failure === 'egress') hooks.allowlistHash = hex(32);
+      if (failure === 'limits') w.req.limits = { ...w.req.limits, timeoutMs: 1 };
+      if (failure === 'arbitrary') w.req.spec.args = [];
+      expect(w.port.prove).toBeTypeOf('function');
+      const proven = await drive(w.port.prove!(w.req, {}));
+      expect(proven.ok).toBe(false);
+      if (proven.ok) {
+        await drive(proven.proof.release());
+        throw new Error('proof accepted');
+      }
+      expect(isProofDetail(proven.code)).toBe(true);
+      expect(JSON.stringify(proven)).not.toContain('/private/value');
+      expect(w.child.calls).toHaveLength(0);
+      expect(w.broker.acquireCalls).toHaveLength(failure === 'lease' ? 1 : 0);
+      expectClean(w, { finished: 0 });
+    },
+  );
+});
 
 const gatewayFact = (allowlistHash: string): JudgeGatewayNetwork => ({
   mode: 'gateway',

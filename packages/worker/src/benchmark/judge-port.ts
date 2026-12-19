@@ -34,6 +34,7 @@ import { bounded, makeInflight, makeStop } from './egress-scope.js';
 import {
   assertJudgeSpec,
   JUDGE_TRANSPORTS,
+  JUDGE_PROOF_RELEASE_MS,
   JudgeSpecRefusal,
   type JudgeExecEvidence,
   type JudgeExecRequest,
@@ -42,6 +43,7 @@ import {
   type JudgePort,
   type JudgePreflightRequest,
   type JudgeProfile,
+  type JudgeProof,
   type JudgeTransport,
 } from './judge-exec.js';
 import { observationIdentity, SCOPES_DIR } from './observation-identity.js';
@@ -55,6 +57,7 @@ import {
 import { withObservationScope, type ObservationScope } from './observation-scope.js';
 import type { DockerPort, JournalEntry } from './resource-owner.js';
 import type { SettledOutcome } from './settlement.js';
+import { PROOF_REFUSAL_DETAILS, type ProofRefusalDetail } from './run.js';
 
 /** The deadline of each phase of the port, in ms. VOLATILE tuning, pinned together by one test. */
 export const JUDGE_PORT_TIMEOUTS = {
@@ -64,8 +67,10 @@ export const JUDGE_PORT_TIMEOUTS = {
   proveMs: 300_000,
   /** The broker acquire. */
   leaseMs: 120_000,
+  /** The dispatch stamp may be slow; an unused proof still expires after five minutes. */
+  holdMs: 300_000,
   /** The lease finish, and each local release step. */
-  releaseMs: 60_000,
+  releaseMs: JUDGE_PROOF_RELEASE_MS,
 } as const;
 
 export const JUDGE_OUTCOME_MAX_BYTES = 1024 * 1024;
@@ -168,6 +173,97 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
   const outcomeMax = opts.outcomeMaxBytes ?? JUDGE_OUTCOME_MAX_BYTES;
   /** Given-up acquires that may still settle with a lease: kept referenced, finished when they do. */
   const late = new Set<Promise<void>>();
+  const proofs = new WeakMap<
+    JudgeProof,
+    {
+      binding: string;
+      controller: AbortController;
+      send(value: boolean): void;
+      result: Promise<JudgeExecEvidence>;
+      executed: boolean;
+      released: boolean;
+    }
+  >();
+
+  const bindingOf = (req: JudgeExecRequest): string => sha256(JSON.stringify(req));
+
+  async function prove(
+    req: JudgeExecRequest,
+    { signal }: { signal?: AbortSignal } = {},
+  ): Promise<{ ok: true; proof: JudgeProof } | { ok: false; code: ProofRefusalDetail }> {
+    let snapshot: JudgeExecRequest;
+    let binding: string;
+    try {
+      snapshot = structuredClone(req);
+      binding = bindingOf(snapshot);
+    } catch {
+      return { ok: false, code: 'prepare_failed' };
+    }
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
+    let ready!: () => void;
+    const prepared = new Promise<'ready'>((resolve) => {
+      ready = () => resolve('ready');
+    });
+    let send!: (value: boolean) => void;
+    const decision = new Promise<boolean>((resolve) => {
+      send = resolve;
+    });
+    const result = perform(snapshot, { signal: controller.signal }, { ready, decision }).finally(
+      () => signal?.removeEventListener('abort', abort),
+    );
+    const first = await Promise.race([
+      prepared,
+      result.then(
+        () => ({ ok: false as const, code: 'prepare_failed' as const }),
+        (e: unknown) => ({
+          ok: false as const,
+          code:
+            e instanceof JudgePortRefusal &&
+            (PROOF_REFUSAL_DETAILS as readonly string[]).includes(e.code)
+              ? (e.code as ProofRefusalDetail)
+              : ('prepare_failed' as const),
+        }),
+      ),
+    ]);
+    if (first !== 'ready') return first;
+    const state = { binding, controller, send, result, executed: false, released: false };
+    let released: Promise<void> | undefined;
+    const proof: JudgeProof = {
+      release: () =>
+        (released ??= (async () => {
+          state.released = true;
+          send(false);
+          await settleWithin(result, t.releaseMs);
+        })()),
+    };
+    proofs.set(proof, state);
+    return { ok: true, proof };
+  }
+
+  async function execute(
+    req: JudgeExecRequest,
+    { signal, proof }: { signal?: AbortSignal; proof?: JudgeProof } = {},
+  ): Promise<JudgeExecEvidence> {
+    if (proof === undefined) return perform(req, { signal });
+    const state = proofs.get(proof);
+    if (!state) throw new JudgePortRefusal('proof_unknown');
+    if (state.released) throw new JudgePortRefusal('proof_released');
+    if (state.executed) throw new JudgePortRefusal('proof_consumed');
+    if (state.binding !== bindingOf(req)) throw new JudgePortRefusal('proof_mismatch');
+    state.executed = true;
+    const abort = () => state.controller.abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
+    state.send(true);
+    try {
+      return await state.result;
+    } finally {
+      signal?.removeEventListener('abort', abort);
+    }
+  }
 
   /** True only when the broker returned `ok: true`; a throw, hang, malformed or `ok: false` result is false. */
   const finishBounded = async (lease: Lease): Promise<boolean> => {
@@ -251,9 +347,10 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
     throw new JudgePortRefusal('prompt_not_delivered');
   }
 
-  async function execute(
+  async function perform(
     req: JudgeExecRequest,
     { signal }: { signal?: AbortSignal } = {},
+    handoff?: { ready(): void; decision: Promise<boolean> },
   ): Promise<JudgeExecEvidence> {
     if (!opts.runChild) throw new JudgePortRefusal('execute_unwired');
     if (signal?.aborted) throw new JudgePortRefusal('aborted');
@@ -501,6 +598,11 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         } catch {
           throw new JudgePortRefusal('frame_invalid');
         }
+        if (handoff) {
+          handoff.ready();
+          const decision = await within(() => handoff.decision, t.holdMs, signal);
+          if (!decision.ok || !decision.value) throw new JudgePortRefusal('proof_released');
+        }
         if (signal?.aborted) throw new JudgePortRefusal('child_aborted');
 
         const deadlineMs = profile.limits.timeoutMs + t.releaseMs;
@@ -704,5 +806,5 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
     };
   }
 
-  return { preflight, execute };
+  return { preflight, prove, execute };
 }
