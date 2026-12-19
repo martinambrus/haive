@@ -294,7 +294,8 @@ function checkResult(value: unknown): ResultFrame {
     return { name: match(e.name, NAME), id: match(e.id, HEX64) };
   });
   const cleaned = list(top.cleaned, 64, (v) => {
-    const e = record(v, ['status'], ['id', 'name', 'installId', 'reason']);
+    // status is required: the CLEAN_STATUSES check below refuses it when absent.
+    const e = record(v, [], ['id', 'name', 'installId', 'reason', 'status']);
     const st = e.status;
     if (!CLEAN_STATUSES.includes(st as never)) invalid();
     const out: ResultFrame['cleaned'][number] = { status: st as (typeof CLEAN_STATUSES)[number] };

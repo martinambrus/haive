@@ -388,6 +388,7 @@ describe('result frame codec', () => {
       (f) => (f.created[0].id = 'xyz'),
       (f) => (f.created[0].name = '-bad'),
       (f) => (f.cleaned[0].status = 'gone'),
+      (f) => delete f.cleaned[0].status,
       (f) => (f.cleaned[0].id = 'xyz'),
       (f) => (f.cleaned[0].installId = 'x'.repeat(129)),
       (f) => (f.cleaned[0].reason = 'x'.repeat(257)),
