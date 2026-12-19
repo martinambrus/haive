@@ -107,7 +107,10 @@ async function snapshot(
   try {
     const tree = await snapshotTree(anchor, { limits });
     if (tree.violations.length)
-      throw new MaterializeRefusal('unsafe_tree', { origin: owners.violation });
+      // An unreadable entry means the tree cannot be fully read: never the candidate's fault.
+      throw new MaterializeRefusal('unsafe_tree', {
+        origin: tree.violations.some((v) => v.code === 'unreadable') ? 'harness' : owners.violation,
+      });
     return tree;
   } catch (err) {
     if (err instanceof MaterializeRefusal) throw err;
