@@ -62,7 +62,7 @@ function world(opts: { persist?: (n: number, e: readonly JournalEntry[]) => Prom
   };
   const runners: Runner[] = [];
   const urls: string[] = [];
-  const probe = { failConnects: 0, failQuery: false };
+  const probe = { failConnects: 0, failQuery: false, hangQuery: false, slowQueryMs: 0 };
   const connect = async (url: string): Promise<SqlRunner> => {
     urls.push(url);
     if (probe.failConnects > 0) {
@@ -75,6 +75,10 @@ function world(opts: { persist?: (n: number, e: readonly JournalEntry[]) => Prom
       unsafe: async (text) => {
         r.queries.push(text);
         if (probe.failQuery) throw new Error('not ready');
+        if (probe.hangQuery) await new Promise<void>(() => undefined);
+        if (probe.slowQueryMs > 0) {
+          await new Promise<void>((done) => setTimeout(done, probe.slowQueryMs));
+        }
         return [{ '?column?': 1 }];
       },
       end: async () => {
@@ -405,6 +409,34 @@ describe('startPrivatePostgres readiness expiry', () => {
     expect(f.cleanup.status).toBe('verified-absent');
     expect(vi.getTimerCount()).toBe(0);
     expectNoLeak(w, f);
+  });
+
+  it('fails postgres_unready at readyMs when a probe query never settles', async () => {
+    const w = world();
+    w.probe.hangQuery = true;
+    const p = refusal(w, { limits: { readyMs: 1_000, pollMs: 250 } });
+    for (let i = 0; i < 1000 && w.runners.length === 0; i += 1) await flush();
+    expect(w.runners).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const f = await p;
+    expect(f.code).toBe('postgres_unready');
+    expect(w.fake.isEmpty()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('fails postgres_unready at readyMs when a probe succeeds only after it', async () => {
+    const w = world();
+    w.probe.slowQueryMs = 5_000;
+    const p = refusal(w, { limits: { readyMs: 1_000, pollMs: 250 } });
+    await flush();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const f = await p;
+    expect(f.code).toBe('postgres_unready');
+    expect(w.fake.isEmpty()).toBe(true);
+    // the late probe still ends its runner once it settles
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(w.runners.every((r) => r.ended)).toBe(true);
+    expect(w.runners.length).toBeGreaterThanOrEqual(1);
   });
 
   it('fails postgres_unready when connects never succeed', async () => {

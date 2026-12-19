@@ -224,10 +224,16 @@ async function waitReady(
   limits: NonNullable<PrivatePostgresInput['limits']>,
 ): Promise<void> {
   const pollMs = limits.pollMs ?? POSTGRES_POLL_MS;
-  let expired = false;
-  const timer = setTimeout(() => {
-    expired = true;
-  }, limits.readyMs ?? POSTGRES_READY_MS);
+  let timer: NodeJS.Timeout | undefined;
+  let t: NodeJS.Timeout | undefined;
+  // Every probe and every sleep is raced against this, so one that hangs or runs long cannot outlast readyMs.
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Refusal('postgres_unready')),
+      limits.readyMs ?? POSTGRES_READY_MS,
+    );
+  });
+  deadline.catch(() => undefined);
   // The runner is ended by the attempt itself, so a connect that settles after the stage was abandoned is still closed.
   const attempt = async (): Promise<boolean> => {
     let runner: SqlRunner | undefined;
@@ -241,28 +247,22 @@ async function waitReady(
       await runner?.end().catch(() => undefined);
     }
   };
-  const sleep = async (): Promise<void> => {
-    let t: NodeJS.Timeout | undefined;
-    try {
-      await call.stage(
-        () =>
-          limits.sleep?.(pollMs) ??
-          new Promise<void>((done) => {
-            t = setTimeout(done, pollMs);
-          }),
-        { track: false },
-      );
-    } finally {
-      clearTimeout(t);
-    }
-  };
+  const sleep = (): Promise<void> =>
+    call.stage(
+      () =>
+        limits.sleep?.(pollMs) ??
+        new Promise<void>((done) => {
+          t = setTimeout(done, pollMs);
+        }),
+      { track: false },
+    );
   try {
     for (;;) {
-      if (await call.stage(attempt, { track: false })) return;
-      if (expired) throw new Refusal('postgres_unready');
-      await sleep();
+      if (await Promise.race([call.stage(attempt, { track: false }), deadline])) return;
+      await Promise.race([sleep(), deadline]);
     }
   } finally {
     clearTimeout(timer);
+    clearTimeout(t);
   }
 }
