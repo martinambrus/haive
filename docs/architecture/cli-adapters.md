@@ -212,7 +212,9 @@ through the mount root become empty. A root-owned, read-only system-settings mer
 `advanced.ignoreLocalEnv=true` while preserving Haive's existing agent, update and skill policy.
 RTK's generated hook is carried into user settings only when the repository and execution image
 permit it; auth and MCP keys stay intact. The global default-on switch has an audited admin
-GET/PUT and shares Claude's Execution card. Off preserves prior argv, env and mounts exactly.
+GET/PUT and shares Claude's Execution card. Off preserves prior argv, env and mounts exactly
+for task runs; a benchmark spawn whose frame carries `projectSettingsPolicy: 'benchmark-managed'`
+stays protected whatever the switch says.
 Repository-free auth/version probes are unchanged. See
 [Gemini masks and measured limits](sandbox-masking.md#gemini-project-settings-and-dotenv-ecc-p0b-pr2),
 including why Gemini 0.73.0 requires `{}` rather than zero bytes for the project JSON mask.
