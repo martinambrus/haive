@@ -53,7 +53,7 @@ export interface ObservationScope {
   containers: ContainerReservations;
 }
 
-const JOURNAL_FILE = 'journal.json';
+export const JOURNAL_FILE = 'journal.json';
 const CLAIM_FILE = '.claim';
 
 const persistTo =
@@ -64,7 +64,7 @@ const persistTo =
     });
   };
 
-const scratchName = (identity: OwnerIdentity): string =>
+export const scratchName = (identity: OwnerIdentity): string =>
   `obs-${identity.observation.replace(/-/g, '').slice(0, 20)}`;
 
 /** The extra steps, then the journal cleanup; the scratch goes only when every entry is removed and every step verified. */
