@@ -28,7 +28,7 @@ const ADAPTER_BY_TRANSPORT: Record<string, CliProviderName> = {
 const HOSTNAME = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 
-const canonicalDomains = (domains: readonly string[]): string[] =>
+export const canonicalDomains = (domains: readonly string[]): string[] =>
   Array.from(new Set(domains.map((d) => d.toLowerCase()))).sort();
 
 export function assertEgressProfile(profile: EgressProfile): void {
