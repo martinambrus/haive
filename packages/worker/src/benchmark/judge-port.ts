@@ -445,7 +445,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         } catch {
           throw new JudgePortRefusal('frame_invalid');
         }
-        disarm();
+        clearTimeout(timer);
 
         // THE LEASE IS TAKEN LAST. After it: pure frame assembly, encodeRunFrame, the one send.
         const acquiring = Promise.resolve().then(() =>
@@ -625,6 +625,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
       },
       work,
     ).catch(() => null);
+    disarm();
     if (run === null || !run.ok) throw new JudgePortRefusal('store_unreachable');
     const done = run.value;
     if (done.code !== null) throw new JudgePortRefusal(done.code);

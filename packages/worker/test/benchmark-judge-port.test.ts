@@ -1,9 +1,13 @@
 import { randomBytes } from 'node:crypto';
-import { readdirSync } from 'node:fs';
+import { mkdirSync, readdirSync } from 'node:fs';
+import { getEventListeners } from 'node:events';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import type { CliCommandSpec } from '../src/cli-adapters/types.js';
 import type { Lease } from '../src/benchmark/credential-broker.js';
+import { observationIdentity } from '../src/benchmark/observation-identity.js';
+import { scratchName } from '../src/benchmark/observation-scope.js';
 import { routingHashFor } from '../src/benchmark/credential-registry.js';
 import { allowlistIdentity, egressProfile } from '../src/benchmark/egress-profile.js';
 import {
@@ -623,6 +627,42 @@ describe('C3 exit paths: the lease is finished once when taken and never otherwi
     expectClean(w, { finished: 1 });
   });
 
+  it('a scope that cannot be made leaves no prove timer and no listener on the caller signal', async () => {
+    const w = makeWorld();
+    const identity = observationIdentity(
+      { experiment: w.options.experimentId, observation: w.req.observationId },
+      w.options.liveInstallId,
+    );
+    mkdirSync(path.join(w.scopes, scratchName(identity)), { recursive: true, mode: 0o700 });
+    const abort = new AbortController();
+    expect(vi.getTimerCount()).toBe(0);
+    const refusal = await refusalOf(w, abort.signal);
+    expect(refusal.code).toBe('store_unreachable');
+    expect(vi.getTimerCount()).toBe(0);
+    expect(getEventListeners(abort.signal, 'abort')).toHaveLength(0);
+    expect(w.fake.calls).toEqual([]);
+    expect(w.broker.acquireCalls).toEqual([]);
+  });
+
+  it('an abort while the lease is pending refuses at once, and the late lease is finished once', async () => {
+    const pending = late<Lease>();
+    const w = makeWorld({ acquireImpl: () => pending.promise });
+    const refusal = refusedWith(
+      await runWith(w, {
+        reach: () => w.broker.acquireCalls.length === 1,
+        abort: new AbortController(),
+      }),
+    );
+    expect(refusal.code).toBe('lease_unavailable');
+    expect(w.child.calls).toEqual([]);
+    expect(w.broker.finishCalls).toEqual([]);
+    pending.settle(w.lease);
+    await reached(() => w.broker.finishCalls.length === 1);
+    await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
+    expect(w.broker.finishCalls).toEqual([w.lease]);
+    expectClean(w, { finished: 1 });
+  });
+
   it('a child that rejects: child_error, the lease finished once, text of the throw never echoed', async () => {
     const w = makeWorld({ childMode: 'reject' });
     const refusal = refusedWith(await runWith(w));
@@ -645,7 +685,12 @@ describe('C3 exit paths: the lease is finished once when taken and never otherwi
     await vi.advanceTimersByTimeAsync(1);
     // The child may still hold the lease's volumes: its finish waits one release grace for the call.
     await quiet(w);
-    await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
+    expect(w.broker.finishCalls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs - 1);
+    expect(w.broker.finishCalls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    await quiet(w);
+    expect(w.broker.finishCalls).toEqual([w.lease]);
     const refusal = refusedWith(await drive(p));
     expect(refusal.code).toBe('child_deadline');
     expect(w.events).not.toContain('runChild.settled');
@@ -1075,6 +1120,7 @@ describe('C7 the evidence', () => {
     };
     expect(verifyJudgeIsolation(iso, ctx)).toEqual([]);
     expect(verifyJudgeCleanup(ev.outcome, iso)).toEqual([]);
+    expect(leaks(ev, w.secret)).toBe(false);
 
     expect(ev.outcome).not.toBeNull();
     expect(ev.observedCliVersion).toBe('2.1.0');
