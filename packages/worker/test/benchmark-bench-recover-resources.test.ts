@@ -132,6 +132,7 @@ describe('bench recover with resource recovery', () => {
       JSON.stringify({
         result: 'resources',
         experimentId: w.id,
+        role: 'contestant',
         complete: true,
         checked: w.runIds.length,
         absent: 3,

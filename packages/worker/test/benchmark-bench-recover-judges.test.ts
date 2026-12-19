@@ -111,18 +111,18 @@ describe('bench recover judges', () => {
 
   it('recovers both distinct account refs through the existing bounded resource path', async () => {
     const x = await world();
-    expect(
-      await x.bench([
-        '--account-ref',
-        'contestant',
-        '--judge-account-ref',
-        'judge',
-        '--registry-dir',
-        '/synthetic/registry',
-        '--helper-image',
-        helper,
-      ]),
-    ).toMatchObject({ code: 0 });
+    const result = await x.bench([
+      '--account-ref',
+      'contestant',
+      '--judge-account-ref',
+      'judge',
+      '--registry-dir',
+      '/synthetic/registry',
+      '--helper-image',
+      helper,
+    ]);
+    expect(result.code).toBe(0);
+    expect(result.lines.slice(1).map((line) => line.role)).toEqual(['contestant', 'judge']);
     expect(x.broker.recover.mock.calls).toEqual([['contestant'], ['judge']]);
     expect(x.requests[1]!.runIds).toEqual([]);
   });
@@ -189,12 +189,30 @@ describe('bench recover judges', () => {
   it('accepts a judge-only ref and deduplicates a shared ref', async () => {
     const x = await world();
     const flags = ['--registry-dir', '/synthetic/registry', '--helper-image', helper];
-    expect(await x.bench(['--judge-account-ref', 'judge', ...flags])).toMatchObject({ code: 0 });
+    const judgeOnly = await x.bench(['--judge-account-ref', 'judge', ...flags]);
+    expect(judgeOnly.code).toBe(0);
+    expect(judgeOnly.lines[1]).toEqual({
+      result: 'resources',
+      experimentId: x.w.store.experimentId,
+      role: 'judge',
+      complete: true,
+      checked: 2,
+      absent: 2,
+      recovered: 0,
+      problems: [],
+      credential: { ref: 'judge', status: 'recovered' },
+    });
     expect(x.broker.recover.mock.calls).toEqual([['judge']]);
     x.broker.recover.mockClear();
-    expect(
-      await x.bench(['--account-ref', 'shared', '--judge-account-ref', 'shared', ...flags]),
-    ).toMatchObject({ code: 0 });
+    const shared = await x.bench([
+      '--account-ref',
+      'shared',
+      '--judge-account-ref',
+      'shared',
+      ...flags,
+    ]);
+    expect(shared.code).toBe(0);
+    expect(shared.lines.slice(1).map((line) => line.role)).toEqual(['contestant']);
     expect(x.broker.recover.mock.calls).toEqual([['shared']]);
   });
 

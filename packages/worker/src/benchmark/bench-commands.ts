@@ -712,7 +712,10 @@ async function recover(ctx: Ctx): Promise<number> {
       out({
         result: 'resources',
         experimentId,
-        ...(index > 0 ? { role: 'judge' } : {}),
+        role:
+          ref !== undefined && ref === judgeAccountRef && ref !== accountRef
+            ? 'judge'
+            : 'contestant',
         complete: report.complete,
         checked,
         absent,
