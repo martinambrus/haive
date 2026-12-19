@@ -68,6 +68,34 @@ describe('buildChildEnv', () => {
     });
   });
 
+  it('adds REPO_STORAGE_ROOT after DOCKER_CONFIG only when it is the scope repos dir', () => {
+    const env = buildChildEnv({
+      ...baseInput(),
+      home: '/s/scope-x/home',
+      dockerConfig: '/s/scope-x/home/.docker',
+      repoStorageRoot: '/s/scope-x/repos',
+    });
+    expect(env.REPO_STORAGE_ROOT).toBe('/s/scope-x/repos');
+    const keys = Object.keys(env);
+    expect(keys.indexOf('REPO_STORAGE_ROOT')).toBe(keys.indexOf('DOCKER_CONFIG') + 1);
+    expect('REPO_STORAGE_ROOT' in buildChildEnv(baseInput())).toBe(false);
+  });
+
+  it.each(['relative/repos', '/', '/s/scope-x/repos/', '/s/other/repos', `${HOME}/repos`])(
+    'refuses repoStorageRoot %s as env_poison',
+    (root) => {
+      expect(() => buildChildEnv({ ...baseInput(), repoStorageRoot: root })).toThrow(
+        expect.objectContaining({ code: 'env_poison' }),
+      );
+    },
+  );
+
+  it('refuses REPO_STORAGE_ROOT as a setting', () => {
+    expect(() => buildChildEnv({ ...baseInput(), settings: { REPO_STORAGE_ROOT: '/x' } })).toThrow(
+      expect.objectContaining({ code: 'env_poison' }),
+    );
+  });
+
   it.each([
     ['unknown setting', { settings: { NODE_OPTIONS: '--require x' } }],
     ['lower-case setting', { settings: { log_level: 'warn' } }],
@@ -386,6 +414,7 @@ describe('launchObservationChild (fake collect)', () => {
       exitCode: null,
       timedOut: false,
       stderrTail: '',
+      outputLimited: false,
     });
   });
 

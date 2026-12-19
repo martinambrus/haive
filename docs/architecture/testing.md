@@ -175,6 +175,8 @@ or the private deny stripped, so each probe is proven able to fail; its prefligh
 new exports are missing. The same flows run against fake docker ports in `egress-gateway.test.ts` and `egress-reaper.test.ts`, and
 the config text is pinned by `squid-config.test.ts`.
 
+`benchmark-child-run-docker.test.ts` (`BENCHMARK_CHILD_RUN_DOCKER_TEST=1`) joins the egress-gateway row as a manual opt-in docker row: a local stub image, network none, no model, no credential, no pull, every resource labelled and removed by exact id, an enabled run without its image fails in `beforeAll` rather than skipping, and `scripts/test/ci-gated-list.test.mjs` carries its exemption twice (the `exemptions` map and the manual-row exclusion).
+
 The CI setup steps are not repeated: run `pnpm install`, build `@haive/shared`, `@haive/database` and
 `@haive/web-kit`, build the modules and, for api and worker rows, run `node scripts/gen-modules.mjs` (see Running
 one package). Docker must be running.

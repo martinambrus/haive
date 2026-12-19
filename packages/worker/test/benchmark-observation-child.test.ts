@@ -131,6 +131,28 @@ describe('observation child preflight', () => {
     expect(late.exitCode).toBe(CHILD_REFUSED_EXIT_CODE);
   });
 
+  it('C10 refuses a REPO_STORAGE_ROOT that is not the scope repos dir, and lets the right one pass', async () => {
+    const scope = mkdtempSync(join(tmpdir(), 'bench-scope-'));
+    try {
+      const scopeHome = join(scope, 'home');
+      const good = join(scope, 'repos');
+      const withRoot = (root: string) => ({
+        ...baseEnv(),
+        HOME: scopeHome,
+        REPO_STORAGE_ROOT: root,
+      });
+      for (const bad of ['relative/repos', '/', join(scope, 'other'), `${good}/`]) {
+        expect(await refused(withRoot(bad)), bad).toBe('env_poison');
+      }
+      const late = await runChild(withRoot(good));
+      expect(late.lines).toHaveLength(1);
+      expect(late.frame?.code).toBe('child_failed');
+      expect(late.exitCode).toBe(CHILD_REFUSED_EXIT_CODE);
+    } finally {
+      rmSync(scope, { recursive: true, force: true });
+    }
+  });
+
   it('keeps the allowed key set in one place', () => {
     expect([...CHILD_ENV_KEYS]).toContain('HAIVE_INSTALL_ID');
   });
