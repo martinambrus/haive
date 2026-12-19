@@ -1174,6 +1174,9 @@ print and compare the same hash:
   its transport refuses like the judge preflight's `adapter_unsupported`).
 - The contestant's effort level and source come from the adapter's own `resolvePolicy` and `effortDecision`, the rule
   preparation enforces, so a plan whose effort preparation would refuse is refused here (`runtime_mismatch`).
+  With retrieval on, a contestant policy that resolves to a flag retrieval delivery owns (`--strict-mcp-config` from
+  `mcp: 'none'` or `toolsOff: true`) is refused the same way, through delivery's own `isRetrievalOwnedFlag`, so the
+  owner never approves a plan delivery would refuse as `delivery_conflict`.
 - The judging policy is hashed canonically (`judgingPolicyHash`) into `cohort.judge.policyHash` and every declared judge
   slot. The cohort gains `images.retrieval` and `compositionHash`; both are optional in `cohortSchema`, so legacy cohorts
   and plans hash exactly as before (pinned by `bench-plan.test.ts`), and required for runtime plans.
