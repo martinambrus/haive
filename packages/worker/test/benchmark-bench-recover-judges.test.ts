@@ -195,7 +195,7 @@ describe('bench recover judges', () => {
       expect(result.code).toBe(0);
       expect(result.lines[0]).toMatchObject({
         judges: {
-          credential: { status: 'not_recovered', reason: 'judge_account_ref_missing' },
+          credential: { status: 'not_recovered', code: 'judge_account_ref_missing' },
         },
       });
       expect(x.broker.recover).not.toHaveBeenCalled();
@@ -214,7 +214,7 @@ describe('bench recover judges', () => {
     ]);
     expect(result.code).toBe(0);
     expect(result.lines[0]).toMatchObject({
-      judges: { credential: { status: 'not_recovered', reason: 'judge_account_ref_missing' } },
+      judges: { credential: { status: 'not_recovered', code: 'judge_account_ref_missing' } },
     });
     expect(x.broker.recover.mock.calls).toEqual([['contestant']]);
   });
@@ -225,7 +225,7 @@ describe('bench recover judges', () => {
     expect(result.code).toBe(0);
     expect(result.lines).toHaveLength(1);
     expect(result.lines[0]).toMatchObject({
-      judges: { credential: { status: 'not_recovered', reason: 'judge_account_ref_missing' } },
+      judges: { credential: { status: 'not_recovered', code: 'judge_account_ref_missing' } },
     });
   });
 

@@ -681,7 +681,7 @@ async function recover(ctx: Ctx): Promise<number> {
               : {}),
             ...(await recoverJudgeObservations(judgeDeps, { experimentId })),
             ...(judgeAccountRef === undefined
-              ? { credential: { status: 'not_recovered', reason: 'judge_account_ref_missing' } }
+              ? { credential: { status: 'not_recovered', code: 'judge_account_ref_missing' } }
               : {}),
           }
         : undefined;
