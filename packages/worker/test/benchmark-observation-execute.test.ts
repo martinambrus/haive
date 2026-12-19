@@ -25,6 +25,7 @@ import { limitsIdentity, type ObservationLimits } from '../src/benchmark/observa
 import { OutcomeInvalidError, parseOutcomeDocument } from '../src/benchmark/observation-outcome.js';
 import {
   createObservationPort,
+  outcomeReadCap,
   type ObservationPortOptions,
   type PreparedContestant,
 } from '../src/benchmark/observation-port.js';
@@ -46,6 +47,26 @@ import {
   removeTempDirs,
   tempDir,
 } from './support/benchmark-bench-support.js';
+
+const readHook = vi.hoisted(() => ({
+  hang: null as null | { started: boolean; release?: () => void },
+}));
+vi.mock('@haive/shared/fs-safe', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@haive/shared/fs-safe')>();
+  return {
+    ...actual,
+    readFileNoFollow: ((...args: Parameters<typeof actual.readFileNoFollow>) => {
+      const h = readHook.hang;
+      if (h && !h.started && String(args[1]).endsWith('raw.bin')) {
+        h.started = true;
+        return new Promise((resolve, reject) => {
+          h.release = () => void actual.readFileNoFollow(...args).then(resolve, reject);
+        });
+      }
+      return actual.readFileNoFollow(...args);
+    }) as typeof actual.readFileNoFollow,
+  };
+});
 
 const log = vi.hoisted(() => ({
   events: [] as string[],
@@ -87,7 +108,13 @@ const LIMITS: ObservationLimits = {
   tmpfsBytes: 64 << 20,
   helperCount: 2,
 };
-const TIMEOUTS = { proveMs: 3_600_000, checkMs: 7_000, leaseMs: 5_000, releaseMs: 4_000 };
+const TIMEOUTS = {
+  proveMs: 3_600_000,
+  checkMs: 7_000,
+  leaseMs: 5_000,
+  releaseMs: 4_000,
+  finishMs: 4_000,
+};
 const DEADLINE = LIMITS.timeoutMs + TIMEOUTS.releaseMs;
 const GOOD_LOG =
   [
@@ -288,6 +315,8 @@ interface Over {
   withoutFinish?: boolean;
   /** Limits in place of LIMITS; the cohort pins their hash, so the port accepts them. */
   limits?: ObservationLimits;
+  timeouts?: ObservationPortOptions['timeouts'];
+  readLimits?: ObservationPortOptions['readLimits'];
 }
 
 function world(over: Over = {}) {
@@ -369,7 +398,8 @@ function world(over: Over = {}) {
         },
       };
     },
-    timeouts: TIMEOUTS,
+    timeouts: { ...TIMEOUTS, ...over.timeouts },
+    readLimits: over.readLimits,
     runChild: (frame, ctx) => {
       child.calls.push({ frame, ctx });
       return child.impl(frame, ctx);
@@ -647,6 +677,31 @@ describe('E5 out files', () => {
     expect(await thrown(w)).toBe('out_too_large');
     expect(w.broker.finishCalls).toHaveLength(1);
     expect(LIMITS.maxRawBytes).toBe(1 << 20);
+  });
+
+  it('caps the outcome document by maxRawBytes and the injected overhead', async () => {
+    const { outcome, evidence } = repOutcome();
+    const base = outcomeDocument(outcome, evidence);
+    const maxRawBytes = 100;
+    const overhead = Math.max(0, Buffer.byteLength(base) + 10 - 6 * maxRawBytes);
+    const cap = outcomeReadCap(maxRawBytes, overhead);
+    expect(cap).toBeGreaterThanOrEqual(Buffer.byteLength(base) + 10);
+    expect(cap).toBeLessThan(4096);
+    const padded = (n: number) => base + ' '.repeat(n - Buffer.byteLength(base));
+    const attempt = async (raw: number, doc: string) => {
+      const w = world({
+        limits: { ...LIMITS, maxRawBytes: raw },
+        readLimits: { outcomeOverheadBytes: overhead },
+      });
+      w.child.impl = async (frame, ctx) => executedFrame(ctx.scopeDir, frame.names, { doc });
+      return w;
+    };
+    const ok = await attempt(maxRawBytes, padded(cap));
+    expect((await run(ok)).outcome).not.toBeNull();
+    expect(await thrown(await attempt(maxRawBytes, padded(cap + 1)))).toBe('out_too_large');
+    // the same document is accepted once maxRawBytes grows the cap
+    const grown = await attempt(maxRawBytes + 1, padded(cap + 1));
+    expect((await run(grown)).outcome).not.toBeNull();
   });
 
   it('maps a clean pair onto the settled outcome', async () => {
@@ -929,6 +984,38 @@ describe('E6 evidence', () => {
   });
 });
 
+describe('a given-up out file read', () => {
+  it('is waited for before the scope cleanup lists docker objects', async () => {
+    const hook: NonNullable<typeof readHook.hang> = { started: false };
+    readHook.hang = hook;
+    try {
+      const w = world();
+      const proof = await proven(w);
+      const call = settled(w.port.execute(w.req, { proof }));
+      await reached(() => hook.started);
+      await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
+      const r = await drive(call);
+      expect('e' in r && r.e.message).toBe('out_unreadable');
+      const before = w.fake.calls.length;
+      const releasing = proof.release();
+      let released = false;
+      void releasing.then(() => (released = true));
+      for (let i = 0; i < 40; i += 1) {
+        await realTurn();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(w.fake.calls.length).toBe(before);
+      expect(released).toBe(false);
+      hook.release!();
+      await drive(releasing);
+      expect(w.fake.calls.length).toBeGreaterThan(before);
+      expect(readdirSync(w.scopes)).toEqual([]);
+    } finally {
+      readHook.hang = null;
+    }
+  });
+});
+
 describe('E7 leak scan', () => {
   it('finds a planted value (positive control)', () => {
     const s = hex(12);
@@ -1035,6 +1122,34 @@ describe('judge controls: single send under concurrency, given-up finish, versio
     await drive(releasing);
     expect(w.broker.finishCalls).toHaveLength(1);
     expect(readdirSync(w.scopes)).toEqual([]);
+  });
+
+  it('bounds finish by finishMs, not by the release bound', async () => {
+    let asked = false;
+    const w = world({
+      timeouts: { finishMs: 9_000, releaseMs: 4_000 },
+      finish: () => {
+        asked = true;
+        return new Promise(() => undefined);
+      },
+    });
+    const proof = await proven(w);
+    const call = w.port.execute(w.req, { proof });
+    let done = false;
+    void call.then(() => (done = true));
+    await reached(() => asked);
+    await vi.advanceTimersByTimeAsync(4_001);
+    for (let i = 0; i < 40; i += 1) {
+      await realTurn();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(4_999);
+    const ev = await drive(call);
+    expect(ev.incomplete).toEqual(['answer', 'parse', 'apply', 'verifier', 'verifier.evidence']);
+    const releasing = proof.release();
+    await vi.advanceTimersByTimeAsync(4_000);
+    await drive(releasing);
   });
 
   it('reports no observed version when the contestant has none (settlement excludes it)', async () => {

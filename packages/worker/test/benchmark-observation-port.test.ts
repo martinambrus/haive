@@ -13,6 +13,9 @@ import { limitsIdentity, type ObservationLimits } from '../src/benchmark/observa
 import {
   createObservationPort,
   OBSERVATION_PORT_TIMEOUTS,
+  OUTCOME_EXPANSION,
+  OUTCOME_OVERHEAD_BYTES,
+  outcomeReadCap,
   type ObservationPortOptions,
   type PreparedContestant,
 } from '../src/benchmark/observation-port.js';
@@ -559,7 +562,46 @@ describe('P3 lease', () => {
   });
 });
 
+describe('outcome read cap', () => {
+  it('pins the expansion, the default overhead and the formula', () => {
+    expect(OUTCOME_EXPANSION).toBe(6);
+    expect(OUTCOME_OVERHEAD_BYTES).toBe(1024 * 1024);
+    expect(outcomeReadCap(100, 50)).toBe(650);
+    expect(outcomeReadCap(100)).toBe(600 + 1024 * 1024);
+  });
+});
+
 describe('judge controls: what acquire is asked for and a restore given up on', () => {
+  it('starts no acquire when an abort landed during the last awaited stage, and still cleans up', async () => {
+    const controller = new AbortController();
+    // The first read of timeoutMs in prove is the pin check right after the resources stage.
+    let reads = 0;
+    const limits: ObservationLimits = {
+      ...LIMITS,
+      get timeoutMs() {
+        reads += 1;
+        controller.abort();
+        return LIMITS.timeoutMs;
+      },
+    };
+    const w = world({ limits });
+    const out = await prove(w, controller.signal);
+    expect(out).toEqual({ ok: false, code: 'lease_unavailable' });
+    expect(reads).toBeGreaterThan(0);
+    expect(w.broker.acquireCalls).toHaveLength(0);
+    expect(w.broker.finishCalls).toHaveLength(0);
+    expect(w.fake.isEmpty()).toBe(true);
+    expect(scopeDirs(w)).toEqual([]);
+  });
+
+  it('starts the acquire once when nothing aborts (positive control)', async () => {
+    const w = world();
+    const out = await prove(w);
+    if (!out.ok) throw new Error(out.code);
+    expect(w.broker.acquireCalls).toHaveLength(1);
+    await drive(out.proof.release());
+  });
+
   it('asks the broker for exactly this run, this cli, its auth mode and the transport routing hash', async () => {
     const w = world();
     const out = await prove(w);
@@ -681,6 +723,7 @@ describe('P5 pins and identity', () => {
       checkMs: 10_000,
       leaseMs: 120_000,
       releaseMs: 60_000,
+      finishMs: 300_000,
     });
     expect(PROOF_REFUSAL_DETAILS).toEqual(
       expect.arrayContaining(['limits_mismatch', 'prepare_failed', 'lease_unavailable']),

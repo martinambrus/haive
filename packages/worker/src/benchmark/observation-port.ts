@@ -71,6 +71,8 @@ export const OBSERVATION_PORT_TIMEOUTS = {
   leaseMs: 120_000,
   /** The lease finish, and each local release step. */
   releaseMs: 60_000,
+  /** The finish seam (answer, apply, verifier). VOLATILE: the verifier of the next PR may raise it. */
+  finishMs: 300_000,
 } as const;
 
 export interface PreparedContestant {
@@ -135,6 +137,7 @@ export interface ObservationPortOptions {
     ctx: { outcome: SettledOutcome | null; repoPath: string },
   ): Promise<FinishedMembers>;
   timeouts?: Partial<Record<keyof typeof OBSERVATION_PORT_TIMEOUTS, number>>;
+  readLimits?: { outcomeOverheadBytes?: number };
 }
 
 /** What `execute` reads from a held proof. */
@@ -153,7 +156,16 @@ interface ProofState {
   released: boolean;
 }
 
-const OUTCOME_MAX_BYTES = 1024 * 1024;
+/** JSON escaping turns one raw byte into up to six (`\u00XX`). */
+export const OUTCOME_EXPANSION = 6;
+export const OUTCOME_OVERHEAD_BYTES = 1024 * 1024;
+/** The outcome document carries the model's whole raw output, escaped. */
+export function outcomeReadCap(
+  maxRawBytes: number,
+  overheadBytes: number = OUTCOME_OVERHEAD_BYTES,
+): number {
+  return OUTCOME_EXPANSION * maxRawBytes + overheadBytes;
+}
 /** Members `finish` would have filled: all are published incomplete when it fails. */
 const FINISH_MEMBERS = [
   RUN_MEMBER.answer,
@@ -480,6 +492,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
         clearTimeout(timer);
 
         // The lease is the last thing taken: nothing above can fail after it.
+        if (stop.reason()) throw new Refused('lease_unavailable');
         const cli = profile.adapter as BrokerCli;
         const acquiring = Promise.resolve().then(() =>
           opts.broker.acquire({
@@ -647,6 +660,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
           readFileNoFollow(scope.dir, `${CHILD_OUT_DIR}/${name}`, { strict: true, maxBytes: cap }),
         t.releaseMs,
         signal,
+        inflight,
       );
       if (!read.ok || read.value === null) throw new Error('out_unreadable');
       const { data, truncated } = read.value;
@@ -658,7 +672,11 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       return data;
     };
     const raw = await readOut(CHILD_RAW_FILE, opts.limits.maxRawBytes, executed.files.raw);
-    const doc = await readOut(CHILD_OUTCOME_FILE, OUTCOME_MAX_BYTES, executed.files.outcome);
+    const doc = await readOut(
+      CHILD_OUTCOME_FILE,
+      outcomeReadCap(opts.limits.maxRawBytes, opts.readLimits?.outcomeOverheadBytes),
+      executed.files.outcome,
+    );
     const outcome = parseOutcomeDocument(doc.toString('utf8'), raw);
 
     const { provider } = prepared;
@@ -672,7 +690,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     const finished = opts.finish
       ? await within(
           () => opts.finish!(req, { outcome, repoPath: state.repoPath }),
-          t.releaseMs,
+          t.finishMs,
           signal,
           inflight,
         )

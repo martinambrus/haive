@@ -1188,6 +1188,36 @@ describe('T867 prove seam', () => {
   };
   const passing = (proof: ObservationProof) => async () => ({ ok: true as const, proof });
 
+  it('stops duration and end time at execute, before the proof release', async () => {
+    let mono = 0;
+    let wall = Date.UTC(2026, 0, 1);
+    let afterExecute = 0;
+    const proof = {
+      release: async () => {
+        mono += 1_000_000;
+        wall += 3_600_000;
+      },
+    };
+    const w = world(
+      new FakePort({
+        prove: passing(proof),
+        execute: () => {
+          mono += 40;
+          wall += 5_000;
+          afterExecute = wall;
+          return okEvidence();
+        },
+      }),
+    );
+    const d = await deps(w, {
+      now: () => new Date((wall += 1_000)),
+      monotonic: () => (mono += 7),
+    });
+    const result = finalizedResult(await runSlot(d, input(w)));
+    expect(result.durationMs).toBe(47);
+    expect(result.endedAt).toBe(new Date(afterExecute + 1_000).toISOString());
+  });
+
   describe('C3 a refused proof leaves the run reserved', () => {
     it('refuses, stays unstamped, resumes on a passing port and stops runSlots', async () => {
       const w = world(
