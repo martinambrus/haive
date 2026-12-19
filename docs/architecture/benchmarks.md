@@ -1204,8 +1204,9 @@ Gateway config. `renderSquidConfig` gained one opt-in option, `accessLog`, rende
 %rm %>rd:%>rP %>Hs %Ss` and `access_log stdio:/var/log/squid/access.log haive_gateway` (`GATEWAY_ACCESS_LOG_PATH`). The
 default output is byte-identical. `checkSquidConformance` (`egress-conformance.ts`) parses a rendered config and refuses
 (`egress_config_nonconforming`, detail = a violation code) a forbidden ACL type, a `dstdomain` without `-n`, an unknown
-ACL reference, a `private_dst` deny after any allow, a missing `!Safe_ports` or `CONNECT !SSL_ports` gate, a wide port
-ACL, an unconditional allow or a final rule that is not `deny all`. Nothing in PR 4a calls it: the isolation proof
+ACL reference, a `private_dst` deny after any allow, a missing `!Safe_ports` or `CONNECT !SSL_ports` gate, a `CONNECT`
+ACL that is not defined exactly once as `method CONNECT`, a `Safe_ports` or `SSL_ports` ACL of a type other than `port`, a
+wide port ACL, an unconditional allow or a final rule that is not `deny all`. Nothing in PR 4a calls it: the isolation proof
 (PR 4b) runs it as step S0, before any docker call, and `buildEgressScope` does not run it.
 
 Scope. `buildEgressScope` (`egress-scope.ts`) journals and creates, through the D1 journal and exact ids: an upstream
@@ -1219,7 +1220,11 @@ inspect returns the exact config and no bind or volume exists. Readiness is a bo
 The proxy env is derived from the measured address of G on N and carries none of the production NO_PROXY extras
 (`gatewayProxyEnv`). Teardown removes G, then U, then N by exact id (U is created before N so the order is fixed) and
 reports `verified-absent` or `egress_cleanup_unverified`, which is never swallowed: a build failure rethrows as
-`EgressBuildFailure` with the cleanup result attached. Every docker call is bounded by `commandTimeoutMs` and the whole
+`EgressBuildFailure` with the cleanup result attached. Before it lists anything, a teardown waits, within its own
+deadline, for every docker call or stage the build gave up on (`makeInflight`): a create that lands late is then found and
+removed, and one still unsettled at the deadline makes the result `egress_cleanup_unverified`. Stages and journal marks
+are raced against the stop signal, so a stalled journal write cannot hold the build or the teardown. The journal is
+shared with later work (probes, the run's sandbox), so the success-path teardown owns only the entries its build wrote. Every docker call is bounded by `commandTimeoutMs` and the whole
 build by `totalMs` and the caller's signal (`bounded`, `makeStop`).
 
 Runner seam. `OwnedSandboxResources` gained an optional `egress` (`OwnedEgressScope`: the scope network, its sorted
