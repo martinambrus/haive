@@ -98,6 +98,8 @@ export interface RunResources {
   caps: { memoryMb: number; cpus: number; pidsLimit: number };
   tmpfsBytes: number;
   owned: { volumes: string[]; networks: string[]; bindRoots: string[] };
+  /** The proven private egress scope the run may use instead of network none. */
+  egress?: { network: string; domains: string[]; proxyEnv: Record<string, string> };
 }
 
 export interface RunFrame {
@@ -147,6 +149,7 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const IMAGE = /^sha256:[0-9a-f]{64}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const LEASE_KEY = /^[A-Z][A-Z0-9_]{0,63}$/;
+const PROXY_KEY = /^[A-Za-z_]{1,32}$/;
 const LABEL_KEY = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 const RESULT_CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
@@ -222,15 +225,11 @@ function checkRun(value: unknown, maxHelpers: number): RunFrame {
     maxRawBytes: int(lim.maxRawBytes, 0, 268_435_456),
   };
 
-  const r = record(top.resources, [
-    'labels',
-    'wrappers',
-    'npmCacheVolume',
-    'networks',
-    'caps',
-    'tmpfsBytes',
-    'owned',
-  ]);
+  const r = record(
+    top.resources,
+    ['labels', 'wrappers', 'npmCacheVolume', 'networks', 'caps', 'tmpfsBytes', 'owned'],
+    ['egress'],
+  );
   const labels: Record<string, string> = {};
   for (const [key, v] of entries(r.labels, 16)) {
     labels[match(key, LABEL_KEY)] = str(v, 0, 256);
@@ -261,6 +260,20 @@ function checkRun(value: unknown, maxHelpers: number): RunFrame {
     bindRoots: list(o.bindRoots, 64, (v) => str(v, 1, 512)),
   };
 
+  let egress: RunResources['egress'];
+  if (r.egress !== undefined) {
+    const e = record(r.egress, ['network', 'domains', 'proxyEnv']);
+    const proxyEnv: Record<string, string> = Object.create(null);
+    for (const [key, v] of entries(e.proxyEnv, 6)) {
+      proxyEnv[match(key, PROXY_KEY)] = str(v, 1, 1024);
+    }
+    egress = {
+      network: str(e.network, 1, 512),
+      domains: list(e.domains, 64, (v) => str(v, 1, 253)),
+      proxyEnv,
+    };
+  }
+
   return {
     kind: CHILD_RUN_KIND,
     spec: spec,
@@ -268,7 +281,16 @@ function checkRun(value: unknown, maxHelpers: number): RunFrame {
     names: { cli, helpers },
     leaseEnv,
     limits,
-    resources: { labels, wrappers, npmCacheVolume, networks, caps, tmpfsBytes, owned },
+    resources: {
+      labels,
+      wrappers,
+      npmCacheVolume,
+      networks,
+      caps,
+      tmpfsBytes,
+      owned,
+      ...(egress ? { egress } : {}),
+    },
   };
 }
 
