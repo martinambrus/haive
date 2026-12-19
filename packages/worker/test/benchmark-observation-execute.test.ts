@@ -22,7 +22,7 @@ import type { ProbeCheck } from '../src/benchmark/egress-probe.js';
 import type { ProbeRunner } from '../src/benchmark/egress-probe-runner.js';
 import { outcomeDocument } from '../src/benchmark/observation-executor.js';
 import { limitsIdentity, type ObservationLimits } from '../src/benchmark/observation-limits.js';
-import { parseOutcomeDocument } from '../src/benchmark/observation-outcome.js';
+import { OutcomeInvalidError, parseOutcomeDocument } from '../src/benchmark/observation-outcome.js';
 import {
   createObservationPort,
   type ObservationPortOptions,
@@ -183,7 +183,16 @@ function repOutcome(): {
       source: 'stream-json',
       match: 'exact',
     },
-    toolUsage: { tools: { Read: 2 }, coverage: 'full' },
+    toolUsage: {
+      source: 'stream',
+      coverage: 'full',
+      tools: { Read: 2 },
+      mcp: [],
+      subagents: [],
+      skills: { invoked: [], read: [] },
+      agents: { assigned: [], read: [] },
+      loaded: null,
+    },
     evidence,
   } as unknown as ExecutionOutcome;
   return { outcome, evidence };
@@ -196,6 +205,8 @@ const digest = (b: Buffer | string) => {
 
 interface OutOpts {
   raw?: Buffer;
+  /** The outcome document the child writes and digests, in place of the real one. */
+  doc?: string;
   /** Bytes put on disk in place of the digested ones (same or different length). */
   onDisk?: { raw?: Buffer; doc?: string };
   link?: 'raw';
@@ -205,7 +216,7 @@ interface OutOpts {
 function executedFrame(scopeDir: string, names: RunFrame['names'], o: OutOpts = {}): ResultFrame {
   const { outcome, evidence } = repOutcome();
   const raw = o.raw ?? Buffer.concat(evidence.raw.frames.map((f) => f.bytes));
-  const doc = outcomeDocument(outcome, evidence);
+  const doc = o.doc ?? outcomeDocument(outcome, evidence);
   const out = path.join(scopeDir, 'out');
   mkdirSync(out, { mode: 0o700 });
   if (o.link === 'raw') {
@@ -651,6 +662,69 @@ describe('E5 out files', () => {
     expect(back.evidence!.cleanup).toEqual({ status: 'verified-absent' });
     expect(back.evidence!.raw.frames).toHaveLength(2);
   });
+
+  const without = (path: string[]) => {
+    const { outcome, evidence } = repOutcome();
+    const doc = JSON.parse(outcomeDocument(outcome, evidence));
+    let at = doc;
+    for (const k of path.slice(0, -1)) at = at[k];
+    delete at[path.at(-1)!];
+    return JSON.stringify(doc);
+  };
+  const withValue = (path: string[], value: unknown) => {
+    const { outcome, evidence } = repOutcome();
+    const doc = JSON.parse(outcomeDocument(outcome, evidence));
+    let at = doc;
+    for (const k of path.slice(0, -1)) at = at[k];
+    at[path.at(-1)!] = value;
+    return JSON.stringify(doc);
+  };
+  const malformed: Array<[string, string]> = [
+    ['no exitCode', without(['exitCode'])],
+    ['no rawOutput', without(['rawOutput'])],
+    ['no errorMessage', without(['errorMessage'])],
+    ['no evidence.termination', without(['evidence', 'termination'])],
+    ['a string termination', withValue(['evidence', 'termination'], 'exit')],
+    ['an unknown termination cause', withValue(['evidence', 'termination', 'cause'], 'vanished')],
+    ['no evidence.raw.complete', without(['evidence', 'raw', 'complete'])],
+    ['no evidence.send', without(['evidence', 'send'])],
+    ['no evidence.models', without(['evidence', 'models'])],
+    [
+      'a model with an unknown channel',
+      withValue(['evidence', 'models'], [{ channel: 'x', model: 'm', source: 'stream-json' }]),
+    ],
+    ['no evidence.cleanupChecks', without(['evidence', 'cleanupChecks'])],
+    ['no evidence.cleanupFailures', without(['evidence', 'cleanupFailures'])],
+    ['an unknown cleanup failure', withValue(['evidence', 'cleanupFailures'], ['other'])],
+    ['an unknown cleanup status', withValue(['evidence', 'cleanup'], { status: 'gone' })],
+    ['a string exitCode', withValue(['exitCode'], '0')],
+    ['a string token count', withValue(['tokenUsage', 'inputTokens'], '1')],
+    ['a tool usage without coverage', without(['toolUsage', 'coverage'])],
+    ['a tool usage without skills', without(['toolUsage', 'skills'])],
+    ['an unknown top-level key', withValue(['extra'], 1)],
+    ['an unknown evidence key', withValue(['evidence', 'extra'], 1)],
+    ['no evidence at all', without(['evidence'])],
+    ['the empty shape', JSON.stringify({ evidence: { raw: { frames: [] } } })],
+  ];
+  const rawOf = () => Buffer.concat(repOutcome().evidence.raw.frames.map((f) => f.bytes));
+  it.each(malformed)('refuses %s with outcome_invalid', (_name, doc) => {
+    expect(() => parseOutcomeDocument(doc, rawOf())).toThrow(OutcomeInvalidError);
+  });
+  it('accepts the unmodified document (positive control)', () => {
+    const { outcome, evidence } = repOutcome();
+    expect(() => parseOutcomeDocument(outcomeDocument(outcome, evidence), rawOf())).not.toThrow();
+  });
+  it.each(malformed)(
+    'execute throws outcome_invalid, never reaching settlement, on %s',
+    async (_n, doc) => {
+      const w = world();
+      // The empty shape carries no frames, so its raw file is empty to match.
+      const raw = doc.includes('"frames":[]') ? Buffer.alloc(0) : undefined;
+      w.child.impl = async (frame, ctx) => executedFrame(ctx.scopeDir, frame.names, { doc, raw });
+      expect(await thrown(w)).toBe('outcome_invalid');
+      expect(w.broker.finishCalls).toHaveLength(1);
+    },
+  );
 
   it('refuses documents that are not outcomes', () => {
     const { outcome, evidence } = repOutcome();
