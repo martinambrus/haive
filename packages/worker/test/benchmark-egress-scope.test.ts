@@ -19,7 +19,7 @@ import {
   resolveIdentity,
   type JournalEntry,
 } from '../src/benchmark/resource-owner.js';
-import { FakeEgressDocker } from './support/benchmark-egress-fake-docker.js';
+import { FakeEgressDocker, type FakeHook } from './support/benchmark-egress-fake-docker.js';
 
 const LIVE = 'live_a';
 const IMAGE = `sha256:${randomBytes(32).toString('hex')}`;
@@ -507,7 +507,7 @@ describe('buildEgressScope failures', () => {
   it('a total deadline ends a hanging build with egress_deadline and an empty world', async () => {
     vi.useFakeTimers();
     const w = world();
-    const hook = { match: isStart, action: 'late' as const };
+    const hook: FakeHook = { match: isStart, action: 'late' };
     w.fake.hooks.push(hook);
     const settled = buildEgressScope(
       w.input({ limits: { commandTimeoutMs: 500_000, totalMs: 2_000 } }),
@@ -528,7 +528,7 @@ describe('buildEgressScope failures', () => {
 
   it('an abort signal ends a hanging build with egress_deadline and an empty world', async () => {
     const w = world();
-    const hook = { match: isStart, action: 'late' as const };
+    const hook: FakeHook = { match: isStart, action: 'late' };
     w.fake.hooks.push(hook);
     const ac = new AbortController();
     const settled = buildEgressScope(w.input({ signal: ac.signal })).then(
@@ -660,7 +660,7 @@ describe('calls and persists that outlive their caller', () => {
   it('a create that lands after the deadline is listed and removed before the teardown says absent', async () => {
     vi.useFakeTimers();
     const w = world();
-    const hook = { match: isNetCreate, nth: 1, action: 'late' as const };
+    const hook: FakeHook = { match: isNetCreate, nth: 1, action: 'late' };
     w.fake.hooks.push(hook);
     const settled = settle(
       buildEgressScope(w.input({ limits: { totalMs: 2_000, cleanup: { totalMs: 60_000 } } })),
