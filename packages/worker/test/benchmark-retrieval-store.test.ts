@@ -75,6 +75,7 @@ const roleRules = (names: { database: string; role: string }, over: Rule[] = [])
   },
   { match: /datallowconn/, rows: [] },
   { match: /has_table_privilege/, rows: [goodPrivileges] },
+  { match: /has_function_privilege/, rows: [] },
 ];
 
 function fakeRunner(tag: string, order: string[], rules: Rule[]): SqlRunner & { log: string[] } {
@@ -350,6 +351,9 @@ describe('provisionRetrievalStore', () => {
     expect(h.connection.runner.log).toEqual([
       `GRANT USAGE ON SCHEMA public TO "${h.names.role}"`,
       `GRANT SELECT ON ai_rag_embeddings TO "${h.names.role}"`,
+      'REVOKE EXECUTE ON FUNCTION pg_catalog.lo_create(pg_catalog.oid) FROM PUBLIC',
+      'REVOKE EXECUTE ON FUNCTION pg_catalog.lo_creat(pg_catalog.int4) FROM PUBLIC',
+      'REVOKE EXECUTE ON FUNCTION pg_catalog.lo_from_bytea(pg_catalog.oid, pg_catalog.bytea) FROM PUBLIC',
     ]);
     expect(all.some((s) => /DEFAULT PRIVILEGES|\bALL\b.*TO "bench_rag_ro/.test(s))).toBe(false);
     const at = (needle: string) => h.order.findIndex((s) => s.includes(needle));
@@ -467,6 +471,14 @@ describe('provisionRetrievalStore', () => {
     expect(h.order.at(-1)).toBe('role|end');
   });
 
+  it('refuses a role that can still execute a large-object creator', async () => {
+    const h = await run({
+      roleRulesOver: [{ match: /has_function_privilege/, rows: [{ f: 'pg_catalog.lo_creat' }] }],
+    });
+    expect((await failureOf(h.call())).code).toBe('store_not_read_only');
+    expect(h.order.at(-1)).toBe('role|end');
+  });
+
   it('leaks neither the password, the admin url nor sql text in any failure', async () => {
     const adminUrl = `postgres://postgres:${MARK}@127.0.0.1:1/postgres`;
     const sqlText = `SELECT ${MARK} FROM secrets`;
@@ -576,6 +588,13 @@ describe('verifyRetrievalStoreRole', () => {
   ])('names store_not_read_only when %s is wrong', async (key) => {
     const rows = [{ ...goodPrivileges, [key]: key === 'sel' ? false : true }];
     expect((await failureOf(verify([{ match: /has_table_privilege/, rows }]))).code).toBe(
+      'store_not_read_only',
+    );
+  });
+
+  it('names store_not_read_only when the role can execute a large-object creator', async () => {
+    const rows = [{ f: 'pg_catalog.lo_create(pg_catalog.oid)' }];
+    expect((await failureOf(verify([{ match: /has_function_privilege/, rows }]))).code).toBe(
       'store_not_read_only',
     );
   });

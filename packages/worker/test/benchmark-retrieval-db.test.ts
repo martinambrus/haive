@@ -8,7 +8,11 @@ import { recipeSourceHash } from '../src/benchmark/corpus-export.js';
 import { decodeLexicalCorpus, type LexicalCorpus } from '../src/benchmark/payloads.js';
 import { resolveIdentity } from '../src/benchmark/resource-owner.js';
 import { lexicalRepositoryId, restoreLexicalStore } from '../src/benchmark/retrieval-restore.js';
-import { provisionRetrievalStore, ragConnectionOpener } from '../src/benchmark/retrieval-store.js';
+import {
+  provisionRetrievalStore,
+  ragConnectionOpener,
+  verifyRetrievalStoreRole,
+} from '../src/benchmark/retrieval-store.js';
 import {
   mintRetrievalToken,
   startRetrievalServer,
@@ -647,7 +651,7 @@ describe.skipIf(!url)('benchmark retrieval store and service', () => {
   });
 
   describe('provisioned retrieval store', () => {
-    it('serves through the provisioned role and holds the read-only boundary', async () => {
+    const provision = async () => {
       const address = { host: new URL(url!).hostname, port: Number(new URL(url!).port) };
       const store = await provisionRetrievalStore({
         admin: { unsafe: async (text) => await admin.unsafe(text), end: async () => {} },
@@ -667,6 +671,54 @@ describe.skipIf(!url)('benchmark retrieval store and service', () => {
       });
       databases.push(store.database);
       roles.push(store.role);
+      return { store, address };
+    };
+
+    it('refuses large-object creation through the provisioned role', async () => {
+      const { store } = await provision();
+      const ro = postgres(urlFor(store.database, store.role, store.password), {
+        max: 1,
+        onnotice: () => {},
+      });
+      try {
+        for (const text of [
+          'SELECT lo_create(0)',
+          'SELECT lo_creat(-1)',
+          `SELECT lo_from_bytea(0, '\\x00'::bytea)`,
+        ]) {
+          await expect(ro.unsafe(text)).rejects.toMatchObject({ code: '42501' });
+        }
+      } finally {
+        await ro.end({ timeout: 1 });
+      }
+    }, 120_000);
+
+    it('fails verification when the role regains a large-object creator', async () => {
+      const { store } = await provision();
+      const owner = postgres(urlFor(store.database), { max: 1, onnotice: () => {} });
+      try {
+        await owner.unsafe(`GRANT EXECUTE ON FUNCTION pg_catalog.lo_creat(int4) TO ${store.role}`);
+      } finally {
+        await owner.end({ timeout: 1 });
+      }
+      const ro = postgres(urlFor(store.database, store.role, store.password), {
+        max: 1,
+        onnotice: () => {},
+      });
+      try {
+        await expect(
+          verifyRetrievalStoreRole(
+            { unsafe: async (text) => await ro.unsafe(text), end: async () => {} },
+            { database: store.database, role: store.role },
+          ),
+        ).rejects.toMatchObject({ code: 'store_not_read_only' });
+      } finally {
+        await ro.end({ timeout: 1 });
+      }
+    }, 120_000);
+
+    it('serves through the provisioned role and holds the read-only boundary', async () => {
+      const { store, address } = await provision();
       expect(store.rows).toBe(built.chunks);
       expect(new URL(store.storeUrl(address)).password).toBe('');
 

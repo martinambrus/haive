@@ -88,6 +88,17 @@ async function phase<T>(code: RetrievalStoreCode, run: () => Promise<T>): Promis
   }
 }
 
+/**
+ * The built-in large-object creators PostgreSQL leaves executable by PUBLIC. `lo_put`, `lowrite`,
+ * `lo_open` and `lo_unlink` are not listed: they need an existing object, which a fresh role neither
+ * owns nor holds a grant on. `lo_import` and `lo_export` are not PUBLIC-executable.
+ */
+const LARGE_OBJECT_CREATORS = [
+  'pg_catalog.lo_create(pg_catalog.oid)',
+  'pg_catalog.lo_creat(pg_catalog.int4)',
+  'pg_catalog.lo_from_bytea(pg_catalog.oid, pg_catalog.bytea)',
+] as const;
+
 const flagsOk = (f: Record<string, unknown> | undefined): boolean =>
   !!f &&
   f.rolsuper === false &&
@@ -153,6 +164,13 @@ export async function verifyRetrievalStoreRole(
   for (const [key, value] of Object.entries(wanted)) {
     if (!p || p[key] !== value) throw new RetrievalStoreError('store_not_read_only');
   }
+  const creators = await phase('store_not_read_only', () =>
+    sql.unsafe(
+      `SELECT f FROM (VALUES ${LARGE_OBJECT_CREATORS.map((f) => `(${lit(f)})`).join(', ')}) AS t(f) ` +
+        `WHERE pg_catalog.has_function_privilege(current_user, t.f, 'EXECUTE')`,
+    ),
+  );
+  if (creators.length > 0) throw new RetrievalStoreError('store_not_read_only');
 }
 
 /** Every failure is a `RetrievalStoreError`; no statement runs before the names and endpoint pass. */
@@ -235,6 +253,10 @@ export async function provisionRetrievalStore(opts: {
     await phase('store_provision_failed', async () => {
       await conn.pg.unsafe(`GRANT USAGE ON SCHEMA public TO ${quote(role)}`);
       await conn.pg.unsafe(`GRANT SELECT ON ${RAG_TABLE} TO ${quote(role)}`);
+      // PUBLIC may create large objects; the read-only role must not fill the scratch database.
+      for (const fn of LARGE_OBJECT_CREATORS) {
+        await conn.pg.unsafe(`REVOKE EXECUTE ON FUNCTION ${fn} FROM PUBLIC`);
+      }
     });
   } finally {
     await conn.close().catch(() => undefined);
