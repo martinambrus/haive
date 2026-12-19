@@ -18,7 +18,11 @@ vi.mock('postgres', () => ({ default: services.database }));
 vi.mock('ioredis', () => ({ default: services.redis, Redis: services.redis }));
 import { buildLexicalCorpus, exportLexicalSnapshot } from '../src/benchmark/corpus-export.js';
 import { inspectTree } from '../src/benchmark/manifest-inputs.js';
-import { assertCorpusSnapshot, decodeLexicalCorpus } from '../src/benchmark/payloads.js';
+import {
+  assertCorpusSnapshot,
+  decodeLexicalCorpus,
+  decodeLexicalSnapshot,
+} from '../src/benchmark/payloads.js';
 import {
   capChunks,
   chunkSection,
@@ -103,29 +107,34 @@ describe('lexical corpus export', () => {
     root = await checkout();
   });
 
+  it('builds the index only, with no snapshot inside', async () => {
+    const corpus = await buildLexicalCorpus({ textConfig: 'haive_english_unaccent_v1' });
+    expect(Object.keys(corpus).sort()).toEqual(['recipe', 'settings', 'version']);
+    expect(corpus.version).toBe(2);
+    expect(corpus.recipe.textConfig).toBe('haive_english_unaccent_v1');
+    expect(() => decodeLexicalCorpus({ ...corpus, snapshots: { 'unit-a': {} } })).toThrow(
+      'snapshots',
+    );
+  });
+
   it('binds a snapshot to its own tree and refuses a wrong or changed one', async () => {
     const tree = await inspectTree(root);
     const snapshot = await exportUnit(root);
-    const corpus = await buildLexicalCorpus({
-      snapshots: { 'unit-a': snapshot },
-      textConfig: 'haive_english_unaccent_v1',
-    });
-    expect(assertCorpusSnapshot(corpus, 'unit-a', tree)).toBe(corpus.snapshots['unit-a']);
-    expect(() => assertCorpusSnapshot(corpus, 'unit-a', { ...tree, hash: 'f'.repeat(64) })).toThrow(
+    expect(assertCorpusSnapshot(snapshot, tree)).toBe(snapshot);
+    expect(() => assertCorpusSnapshot(snapshot, { ...tree, hash: 'f'.repeat(64) })).toThrow(
       /Mixed\/missing/,
     );
-    expect(() => assertCorpusSnapshot(corpus, 'unit-b', tree)).toThrow(/Mixed\/missing/);
     const changed = tree.files.map((f) =>
       f.path === 'src/Ledger.php' ? { ...f, sha256: 'e'.repeat(64) } : f,
     );
-    expect(() => assertCorpusSnapshot(corpus, 'unit-a', { ...tree, files: changed })).toThrow(
+    expect(() => assertCorpusSnapshot(snapshot, { ...tree, files: changed })).toThrow(
       /Mixed\/missing/,
     );
     await writeFile(path.join(root, 'src/Ledger.php'), `${PHP}// edited\n`);
     try {
-      expect(() => assertCorpusSnapshot(corpus, 'unit-a', tree)).not.toThrow();
+      expect(() => assertCorpusSnapshot(snapshot, tree)).not.toThrow();
       const edited = await inspectTree(root);
-      expect(() => assertCorpusSnapshot(corpus, 'unit-a', edited)).toThrow(/Mixed\/missing/);
+      expect(() => assertCorpusSnapshot(snapshot, edited)).toThrow(/Mixed\/missing/);
     } finally {
       await writeFile(path.join(root, 'src/Ledger.php'), PHP);
     }
@@ -133,49 +142,17 @@ describe('lexical corpus export', () => {
 
   it('refuses a source whose chunks were dropped and a corrupt chunk hash', async () => {
     const snapshot = await exportUnit(root);
-    const corpusOf = (s: typeof snapshot) => ({
-      version: 1,
-      recipe: {
-        version: 's4b-lexical-v1',
-        collectorSourceHash: 'c'.repeat(64),
-        chunkerSourceHash: 'd'.repeat(64),
-        textConfig: 'haive_english_unaccent_v1',
-        postgresMajor: 18,
-      },
-      settings: {
-        candidatePool: 50,
-        rrfK: 60,
-        denseFloor: 0.3,
-        codeDenseFloor: 0.2,
-        topK: 8,
-        denseWeight: 0.7,
-        lexWeight: 0.3,
-        runbookBoost: 1,
-        lexicalOnly: true,
-        knowledgeReserve: 2,
-        knowledgeReserveRatio: 0.75,
-        identifierSearch: true,
-        identifierCandidates: 3,
-      },
-      snapshots: { 'unit-a': s },
-    });
-    expect(() => decodeLexicalCorpus(corpusOf(snapshot))).not.toThrow();
+    expect(() => decodeLexicalSnapshot(snapshot)).not.toThrow();
     const tiny = snapshot.chunks.filter((c) => c.sourcePath === 'src/Tiny.php');
     expect(tiny).toHaveLength(1);
     expect(() =>
-      decodeLexicalCorpus(
-        corpusOf({ ...snapshot, chunks: snapshot.chunks.filter((c) => c !== tiny[0]) }),
-      ),
+      decodeLexicalSnapshot({ ...snapshot, chunks: snapshot.chunks.filter((c) => c !== tiny[0]) }),
     ).toThrow(/Missing corpus source chunks/);
     expect(() =>
-      decodeLexicalCorpus(
-        corpusOf({
-          ...snapshot,
-          chunks: snapshot.chunks.map((c, i) =>
-            i === 0 ? { ...c, chunkHash: '0'.repeat(64) } : c,
-          ),
-        }),
-      ),
+      decodeLexicalSnapshot({
+        ...snapshot,
+        chunks: snapshot.chunks.map((c, i) => (i === 0 ? { ...c, chunkHash: '0'.repeat(64) } : c)),
+      }),
     ).toThrow(/Corrupt corpus chunk hash/);
   });
 
@@ -186,11 +163,10 @@ describe('lexical corpus export', () => {
     roots.push(keyDir);
     await writeFile(path.join(keyDir, 'key.bin'), Buffer.from(keyCanary));
     const repo = await checkout(checkoutCanary);
-    const corpus = await buildLexicalCorpus({
-      snapshots: { 'unit-a': await exportUnit(repo) },
-      textConfig: 'haive_english_verbatim_v1',
-    });
-    const bytes = canonicalJson(corpus);
+    const bytes = canonicalJson([
+      await buildLexicalCorpus({ textConfig: 'haive_english_verbatim_v1' }),
+      await exportUnit(repo),
+    ]);
     expect(bytes).toContain(checkoutCanary);
     expect(bytes).not.toContain(keyCanary);
   });
@@ -245,12 +221,10 @@ describe('lexical corpus export', () => {
   it('is byte-identical across two fresh copies', async () => {
     const make = async () => {
       const copy = await checkout();
-      return canonicalJson(
-        await buildLexicalCorpus({
-          snapshots: { 'unit-a': await exportUnit(copy) },
-          textConfig: 'haive_english_unaccent_v1',
-        }),
-      );
+      return canonicalJson([
+        await buildLexicalCorpus({ textConfig: 'haive_english_unaccent_v1' }),
+        await exportUnit(copy),
+      ]);
     };
     expect(await make()).toBe(await make());
   });
@@ -261,10 +235,8 @@ describe('lexical corpus export', () => {
       throw new Error('Forbidden socket');
     });
     try {
-      await buildLexicalCorpus({
-        snapshots: { 'unit-a': await exportUnit(root) },
-        textConfig: 'haive_english_unaccent_v1',
-      });
+      await buildLexicalCorpus({ textConfig: 'haive_english_unaccent_v1' });
+      await exportUnit(root);
       expect(fetch).not.toHaveBeenCalled();
       expect(connect).not.toHaveBeenCalled();
       for (const service of Object.values(services)) expect(service).not.toHaveBeenCalled();

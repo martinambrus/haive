@@ -8,7 +8,11 @@ import {
 import { checkPackCaptureReadiness } from '@haive/module-benchmarks/pack-admission';
 import type { Pack, PackManifest } from '@haive/module-benchmarks/contracts';
 import { DEFAULT_RAG_SEARCH_CONFIG } from '@haive/shared/rag';
-import { appendCapturedFixture, replaceCapturedFixtures } from '../src/benchmark/assemble-pack.js';
+import {
+  appendCapturedFixture,
+  createCapturedPack,
+  replaceCapturedFixtures,
+} from '../src/benchmark/assemble-pack.js';
 import {
   putObject,
   type TreeSnapshot,
@@ -129,8 +133,19 @@ function synthetic() {
     seed: 'synthetic',
     units,
   });
+  const snapshotOf = (id: string) => ({
+    role: units[id]!.repository.role,
+    commit: units[id]!.repository.commit,
+    gitTree: units[id]!.repository.gitTree,
+    sourceTreeHash: overlaid(id === 'peer-review-c' ? review : base).hash,
+    files: [],
+    chunks: [],
+  });
+  const snapshotRefs = Object.fromEntries(
+    ids.map((id) => [id, putObject(objects, snapshotOf(id))]),
+  );
   const retrieval = putObject(objects, {
-    version: 1,
+    version: 2,
     recipe: {
       version: 's4b-lexical-v1',
       collectorSourceHash: sha256('collector'),
@@ -139,19 +154,6 @@ function synthetic() {
       postgresMajor: 18,
     },
     settings: { ...DEFAULT_RAG_SEARCH_CONFIG, lexicalOnly: true },
-    snapshots: Object.fromEntries(
-      ids.map((id) => [
-        id,
-        {
-          role: units[id]!.repository.role,
-          commit: units[id]!.repository.commit,
-          gitTree: units[id]!.repository.gitTree,
-          sourceTreeHash: overlaid(id === 'peer-review-c' ? review : base).hash,
-          files: [],
-          chunks: [],
-        },
-      ]),
-    ),
   });
   const runtime = putObject(objects, {
     image,
@@ -251,6 +253,7 @@ function synthetic() {
         }),
         stepSourceHash: sha256(canonicalJson(sourceHashes)),
         applyMode: id.startsWith('implement-') ? 'isolated-once' : 'none',
+        retrievalSnapshot: snapshotRefs[id]!,
       },
     };
   });
@@ -304,7 +307,7 @@ function synthetic() {
       };
     },
   );
-  return { pack, refs, verifySelectedTree, review, superseded };
+  return { pack, refs, verifySelectedTree, review, superseded, snapshotOf, retrieval };
 }
 
 describe('selected-unit captured pack replacement', () => {
@@ -316,6 +319,11 @@ describe('selected-unit captured pack replacement', () => {
     expect(result.manifest.inputs.fixtures.map((f) => f.unitId)).toEqual(ids);
     expect(new Set(result.manifest.inputs.fixtures.map((f) => f.unitId)).size).toBe(7);
     expect(checkPackCaptureReadiness(result).runnable).toBe(true);
+    // The five initial units hold identical snapshots, so they share one object; the review unit has its own.
+    const snapshotHashes = result.manifest.inputs.fixtures.map((f) => f.retrievalSnapshot!.sha256);
+    expect(new Set(snapshotHashes).size).toBe(2);
+    expect(new Set(snapshotHashes.filter((_, i) => ids[i] !== 'peer-review-c')).size).toBe(1);
+    for (const h of snapshotHashes) expect(result.objects.has(h)).toBe(true);
     expect(result.manifest.inputs.files).toEqual(pack.manifest.inputs.files);
     expect(result.manifest.keyHash).toBe(pack.manifest.keyHash);
     expect(result.manifest.key).toEqual(pack.manifest.key);
@@ -429,4 +437,87 @@ describe('selected-unit captured pack replacement', () => {
       replaceCapturedFixtures(pack, [...refs.slice(1), refs[1]!], { verifySelectedTree }),
     ).rejects.toThrow('replacement');
   });
+});
+
+type Ctx = ReturnType<typeof synthetic>;
+type Method = 'replace' | 'append' | 'create';
+const assemble = (method: Method, ctx: Ctx, ref: FixtureRef, absent?: string) => {
+  const { pack, refs, verifySelectedTree } = ctx;
+  if (method === 'replace') return replaceCapturedFixtures(pack, refs, { verifySelectedTree });
+  if (method === 'append') return appendCapturedFixture(pack, ref, { verifySelectedTree });
+  const { fixtures: _f, ...inputs } = pack.manifest.inputs;
+  const { inputHash: _i, keyHash: _k, ...body } = pack.manifest;
+  // The shared objects must not hide an object the corruption removed from the unit's own set.
+  const objects = new Map([...pack.objects].filter(([h]) => h !== absent));
+  return createCapturedPack({ ...body, inputs }, objects, ref, { verifySelectedTree });
+};
+const wrongShape = (ref: FixtureRef, value: unknown) => {
+  ref.fixture.retrievalSnapshot = putObject(ref.objects, value);
+};
+type Corrupt = (ctx: ReturnType<typeof synthetic>, ref: FixtureRef) => void;
+const corruptions: [string, string, Corrupt][] = [
+  [
+    'missing ref',
+    'Missing corpus snapshot ref',
+    (_c, ref) => {
+      delete ref.fixture.retrievalSnapshot;
+    },
+  ],
+  [
+    'absent object',
+    'Missing/corrupt corpus snapshot object',
+    (_c, ref) => {
+      ref.objects.delete(ref.fixture.retrievalSnapshot!.sha256);
+    },
+  ],
+  ['wrong-shape object', 'ZodError', (_c, ref) => wrongShape(ref, { not: 'a snapshot' })],
+  [
+    'snapshot of another role',
+    'Mixed/missing selected corpus snapshot',
+    (c, ref) => wrongShape(ref, { ...c.snapshotOf(ref.fixture.unitId), role: 'review' }),
+  ],
+  [
+    'snapshot of another commit',
+    'Mixed/missing selected corpus snapshot',
+    (c, ref) => wrongShape(ref, { ...c.snapshotOf(ref.fixture.unitId), commit: 'e'.repeat(40) }),
+  ],
+  [
+    'snapshot of another gitTree',
+    'Mixed/missing selected corpus snapshot',
+    (c, ref) => wrongShape(ref, { ...c.snapshotOf(ref.fixture.unitId), gitTree: 'e'.repeat(40) }),
+  ],
+];
+describe('corpus snapshot verification', () => {
+  for (const method of ['replace', 'append', 'create'] as const)
+    it.each(corruptions)(`${method} refuses %s`, async (_name, message, corrupt) => {
+      const ctx = synthetic();
+      const { refs } = ctx;
+      const ref = refs.find((r) => r.fixture.unitId === 'triage-a')!;
+      const original = ref.fixture.retrievalSnapshot!.sha256;
+      corrupt(ctx, ref);
+      const refusal = expect(
+        assemble(method, ctx, ref, ref.objects.has(original) ? undefined : original),
+      ).rejects;
+      if (message === 'ZodError') await refusal.toMatchObject({ name: 'ZodError' });
+      else await refusal.toThrow(message);
+    });
+  for (const method of ['replace', 'append', 'create'] as const)
+    it(`${method} refuses a v1 index`, async () => {
+      const ctx = synthetic();
+      const { pack, refs } = ctx;
+      const v1 = putObject(refs[0]!.objects, { version: 1, snapshots: {} });
+      for (const r of refs) {
+        const preparation = readPreparation(r);
+        preparation.readSet.retrieval.corpus = v1;
+        r.fixture.preparation = putObject(r.objects, preparation);
+      }
+      const { inputHash: _i, keyHash: _k, ...body } = pack.manifest;
+      const manifest = sealManifest({ ...body, inputs: { ...body.inputs, retrieval: v1 } });
+      const objects = new Map([
+        ...[...pack.objects].filter(([h]) => h !== pack.manifest.inputs.retrieval.sha256),
+        [v1.sha256, refs[0]!.objects.get(v1.sha256)!],
+      ]);
+      ctx.pack = validatePack({ manifest, objects });
+      await expect(assemble(method, ctx, refs[0]!)).rejects.toMatchObject({ name: 'ZodError' });
+    });
 });

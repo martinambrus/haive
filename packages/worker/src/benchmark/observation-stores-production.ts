@@ -131,7 +131,7 @@ export async function startObservationStores(
           disposableServer: true,
           endpointPolicy,
           corpus: m.corpus,
-          snapshotId: m.snapshotId,
+          snapshot: m.snapshot,
           treeBefore: m.treeBefore,
           repositoryId: m.repositoryId,
           openDatabase: openRag(pg.adminUrl),

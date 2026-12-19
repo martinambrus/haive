@@ -12,11 +12,11 @@ import {
 import { checkPackCaptureReadiness } from '@haive/module-benchmarks/pack-admission';
 import { selectContestantBundle } from '@haive/module-benchmarks/contestant-bundle';
 import type { Pack, PackManifest } from '@haive/module-benchmarks/contracts';
-import { DEFAULT_RAG_SEARCH_CONFIG } from '@haive/shared/rag';
 import {
   assembleCapturePack,
   buildCaptureState,
   putCatalog,
+  putSnapshot,
   selectedTreeVerifier,
   type CapturedUnit,
 } from '../src/benchmark/capture-assembly.js';
@@ -28,7 +28,13 @@ import {
 } from '../src/benchmark/manifest-inputs.js';
 import type { FixtureRef } from '../src/benchmark/capture.js';
 import { readPreparation } from '../src/benchmark/capture.js';
-import { decodeCaptureRuntime, type LexicalCorpus } from '../src/benchmark/payloads.js';
+import {
+  decodeCaptureRuntime,
+  type LexicalCorpus,
+  type LexicalSnapshot,
+} from '../src/benchmark/payloads.js';
+
+import { emptySnapshot, lexicalIndex } from './support/benchmark-corpus-objects.js';
 
 const ids = [...CAPTURE_UNIT_IDS];
 const uuid = '11111111-1111-4111-8111-111111111111';
@@ -115,29 +121,25 @@ function build(variant: { collector?: string } = {}) {
     files: (id === 'peer-review-c' ? review : base).files,
   });
   const corpus: LexicalCorpus = {
-    version: 1,
+    ...lexicalIndex(),
     recipe: {
-      version: 's4b-lexical-v1',
+      ...lexicalIndex().recipe,
       collectorSourceHash: sha256(variant.collector ?? 'collector'),
-      chunkerSourceHash: sha256('chunker'),
-      textConfig: 'haive_english_verbatim_v1',
-      postgresMajor: 18,
     },
-    settings: { ...DEFAULT_RAG_SEARCH_CONFIG, lexicalOnly: true },
-    snapshots: Object.fromEntries(
-      ids.map((id) => [
-        id,
-        {
+  } as LexicalCorpus;
+  const snapshots = Object.fromEntries(
+    ids.map((id) => [
+      id,
+      putSnapshot(
+        objects,
+        emptySnapshot(overlaid(id === 'peer-review-c' ? review : base).hash, {
           role: repository(id).role,
           commit: repository(id).commit,
           gitTree: repository(id).gitTree,
-          sourceTreeHash: overlaid(id === 'peer-review-c' ? review : base).hash,
-          files: [],
-          chunks: [],
-        },
-      ]),
-    ),
-  } as LexicalCorpus;
+        }) as LexicalSnapshot,
+      ),
+    ]),
+  );
   const retrieval = putCatalog(objects, corpus);
 
   const authored = {
@@ -245,6 +247,7 @@ function build(variant: { collector?: string } = {}) {
         }),
         stepSourceHash: sha256(canonicalJson(sourceHashes)),
         applyMode: id.startsWith('implement-') ? 'isolated-once' : 'none',
+        retrievalSnapshot: snapshots[id],
       },
     };
   });
@@ -402,7 +405,23 @@ describe('capture state, catalog and pack assembly', () => {
     const ref = putCatalog(objects, b.corpus);
     expect(ref).toEqual(readPreparation(b.refs[0]!).readSet.retrieval.corpus);
     expect(objects.get(ref.sha256)).toEqual(Buffer.from(canonicalJson(b.corpus)));
-    expect(() => putCatalog(objects, { ...b.corpus, snapshots: {} })).toThrow('snapshots');
+    expect(() => putCatalog(objects, { ...b.corpus, snapshots: {} } as never)).toThrow('snapshots');
+    expect(() => putCatalog(objects, { ...b.corpus, version: 1 } as never)).toThrow();
+  });
+
+  it('putSnapshot stores equal snapshots as one object and refuses a corrupt one', () => {
+    const objects = new Map<string, Buffer>();
+    const value = emptySnapshot(sha256('tree')) as LexicalSnapshot;
+    const a = putSnapshot(objects, value);
+    const again = putSnapshot(objects, structuredClone(value));
+    const other = putSnapshot(objects, emptySnapshot(sha256('another tree')) as LexicalSnapshot);
+    expect(again).toEqual(a);
+    expect(other).not.toEqual(a);
+    expect(objects.size).toBe(2);
+    expect(objects.get(a.sha256)).toEqual(Buffer.from(canonicalJson(value)));
+    expect(() => putSnapshot(objects, { ...value, role: 'other' } as never)).toThrow();
+    expect(() => putSnapshot(objects, { ...value, unitId: 'triage-a' } as never)).toThrow();
+    expect(() => putSnapshot(objects, value, { jsonBytes: 10 })).toThrow('JSON byte limit');
   });
 
   it('refuses refs built against another catalog, naming the corpus', async () => {

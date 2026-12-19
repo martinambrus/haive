@@ -77,6 +77,9 @@ export function sealedPack(opts: SealedPackOptions): Pack {
   const data: ObjectRef = base.manifest.inputs.tasks[0]!;
   objects.set(data.sha256, base.objects.get(data.sha256)!);
   const first = base.manifest.inputs.fixtures[0]!;
+  // Both units copy the base fixture, so its lexical snapshot object stays referenced.
+  const snapshot = first.retrievalSnapshot!;
+  objects.set(snapshot.sha256, base.objects.get(snapshot.sha256)!);
   const mode: Record<string, string | undefined> = {
     [IMPLEMENT_UNIT]: 'isolated-once',
     [TRIAGE_UNIT]: 'none',

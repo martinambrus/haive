@@ -4,6 +4,7 @@ import {
   boundedPayload,
   inspectedImageIdSchema,
   decodeLexicalCorpus,
+  readLexicalSnapshot,
   type BaselineDispatch,
   assertSourceFiles,
   assertCorpusSnapshot,
@@ -60,7 +61,7 @@ export interface InspectionContext {
   sourceAnchor: string;
   /** IDs returned by the controller's actual Docker inspection, never author-provided assertions. */
   inspectedImageIds?: ReadonlySet<string>;
-  /** Authored pack input objects; capture reads only the referenced lexical corpus. */
+  /** Authored pack input objects; capture reads only the referenced lexical corpus index and snapshot. */
   frozenObjects?: ReadonlyMap<string, Buffer>;
   /** Deterministic I/O seam; production callers omit it. No model or live-store capability. */
   inspect?: (
@@ -122,6 +123,8 @@ export async function capturePreparedDispatch(
     baselineDispatch: BaselineDispatch;
     hostPathBindings: string[];
     deliveryHash: string;
+    /** The unit's snapshot pack object, stored by the controller in the frozen objects. */
+    retrievalSnapshot: ObjectRef;
     /** When capture follows the shared core, this is the scan used for adaptation. */
     instructionScans?: CapturedPreparationV2['instructionScans'];
   },
@@ -189,20 +192,18 @@ export async function capturePreparedDispatch(
     stepSourceHash: sha256(canonicalJson(sourceHashes)),
     environment: putObject(objects, environment),
     applyMode: args.stepId === IMPLEMENTATION_UNIT_STEP_ID ? 'isolated-once' : 'none',
+    retrievalSnapshot: args.retrievalSnapshot,
   };
-  if (!objects.has(reads.retrieval.corpus.sha256)) {
-    const inputs = ctx.frozenObjects ?? new Map<string, Buffer>();
-    getObject(inputs, reads.retrieval.corpus);
-    objects.set(
-      reads.retrieval.corpus.sha256,
-      Buffer.from(inputs.get(reads.retrieval.corpus.sha256)!),
-    );
+  const inputs = ctx.frozenObjects ?? new Map<string, Buffer>();
+  const snapshot = readLexicalSnapshot(args.retrievalSnapshot, inputs);
+  // The index and the unit's snapshot are controller data; copy both next to the fixture.
+  for (const ref of [reads.retrieval.corpus, args.retrievalSnapshot]) {
+    if (objects.has(ref.sha256)) continue;
+    getObject(inputs, ref);
+    objects.set(ref.sha256, Buffer.from(inputs.get(ref.sha256)!));
   }
-  assertCorpusSnapshot(
-    decodeLexicalCorpus(getObject(objects, reads.retrieval.corpus)),
-    reads.retrieval.settings.snapshotId,
-    tree,
-  );
+  decodeLexicalCorpus(getObject(objects, reads.retrieval.corpus));
+  assertCorpusSnapshot(snapshot, tree);
   readPreparation({ packId: args.packId, fixture, objects });
   assertUnchanged(sourceHashes, tree, await inspectInputs(ctx, Object.keys(sourceHashes)));
   return { packId: args.packId, fixture, objects };

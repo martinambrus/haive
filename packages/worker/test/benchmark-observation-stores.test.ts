@@ -114,7 +114,7 @@ function build(opts: { failAt?: Phase; hungEnd?: boolean; abortAt?: Phase } = {}
 
 const material = {
   corpus: { marker: hex(4) },
-  snapshotId: hex(4),
+  snapshot: { marker: hex(4), files: [{ path: 'a.ts' }] },
   treeBefore: { marker: hex(4) },
   repositoryId: hex(4),
 } as unknown as RetrievalMaterial;
@@ -278,11 +278,12 @@ describe('startObservationStores', () => {
       endpoint: h.pg.endpoint,
       disposableServer: true,
       corpus: (material as unknown as { corpus: unknown }).corpus,
-      snapshotId: material.snapshotId,
+      snapshot: material.snapshot,
       treeBefore: material.treeBefore,
       repositoryId: material.repositoryId,
       openDatabase: h.opener,
     });
+    expect(given.snapshot).toEqual(material.snapshot);
     const policy = given.endpointPolicy as { forbidden: unknown[] };
     expect(policy.forbidden).toEqual([]);
     expect('journal' in given).toBe(false);

@@ -255,7 +255,7 @@ function world(over: Over = {}) {
   const material: RetrievalMaterial = {
     corpus: { files: [] } as never,
     settings: { lexicalOnly: true, topK: 5 } as never,
-    snapshotId: randomUUID(),
+    snapshot: { files: [] } as never,
     treeBefore: {} as never,
     repositoryId: randomUUID(),
     lspAvailable: false,

@@ -154,7 +154,8 @@ pack's generator, role and validation commands.
 Every capture slot is non-runnable: source hashes use all zeros, while refs use
 zero bytes and the standard empty-byte digest so S1 hash integrity still holds.
 `checkPackCaptureReadiness` (`@haive/module-benchmarks/pack-admission`) is the pure
-S2/S5 admission gate for these sentinels, missing payloads and `TODO_S4b` state; it
+S2/S5 admission gate for these sentinels, missing payloads and `TODO_S4b` state (a fixture without `retrievalSnapshot`
+is `{unitId, field: 'retrievalSnapshot', reason: 'missing-object'}`; a present one is inspected like the other refs); it
 does not change S1 storage or replace later runtime/grader admission. No real detect/form,
 upstream, preparation, prompt, source hash, spec/KB/plan/form rows or retrieval
 snapshot has been fabricated. S1 validity is transport validity only. S4b supplies
@@ -185,8 +186,8 @@ assembles the first fixture; `appendCapturedFixture` adds or replaces a unit in 
 Both are asynchronous because v2 verifies the selected bundle tree; they use S1's codec
 and retain the independent key hash. The legacy S2 form requires the
 base file manifest and corpus to match; v2 uses the selected-bundle verifier described below.
-Capture reads only that corpus from `inspectionContext.frozenObjects`, refusing an absent/corrupt object; it never
-copies grading objects from that map. Nothing publishes files automatically.
+Capture reads only the corpus index and the unit's own snapshot object (the fixture's `retrievalSnapshot`) from
+`inspectionContext.frozenObjects`, refusing an absent/corrupt object; it never copies grading objects from that map. Nothing publishes files automatically.
 
 `prepareBenchmarkUnit(fixtureRef, context)` returns `{ sourcePrompt, dispatchPlan,
 phaseArgs, fingerprint, diagnostics }`. It never calls general task advance, apply or an executor. `sourcePrompt` carries the CANONICAL persona markers (`unsealPersonaMarkers` in `prepareBenchmarkCore`): the sealed form is a per-advance, in-memory spelling that never reaches a fixture, a hash or an observation ([Prompt containment](prompt-containment.md)). The `request` in `phaseArgs` still holds the sealed prompt `resolveDispatch` read, valid in this process only: never persist it.
@@ -207,7 +208,7 @@ the baseline profile, leaving independently verified comparison-cell versions to
 The preparation payload is a strict, versioned frozen-read set. Every optional group is
 explicit: absent is an error, while an empty array records known absence. V1 supports
 known-empty attachments, ledger, learned guidance and global KB; lexical retrieval has an
-explicit corpus object and settings. Browser, DDEV, integrations, custom MCP, LSP, DAG and
+explicit corpus index object, settings and the unit's snapshot object named by the fixture's `retrievalSnapshot`. Browser, DDEV, integrations, custom MCP, LSP, DAG and
 fix passes refuse. Rules, approvals, skills/personas, runtime image, seeds, the production
 worktree-boundary decision (false for a repository-root dispatch such as triage before
 01-worktree-setup) and the sandbox toolchain fact for the frozen image (null when production
@@ -269,8 +270,13 @@ Known absence uses explicit nonempty JSON, not an empty-byte transport object.
 
 State embeds authored task/document/plan seeds, logical IDs/clock/seed and each unit's
 repository role/commit/tree/file inventory, explicit overlay, projections and decisions.
-The lexical catalog embeds a production recipe/configuration, complete lexical search
-settings and selected snapshots with source identities and hashed chunks. Repo-local
+The lexical corpus (version 2) is an index with the production recipe/configuration and complete lexical search
+settings, plus one pack object per distinct snapshot (role, commit, tree, source identities, hashed chunks). A snapshot
+object carries no unit id, so units with equal snapshots share one object, and each fixture names its own in
+`retrievalSnapshot`. The 512 KiB JSON cap bounds one snapshot, not the corpus: v1 kept every unit's snapshot in one
+object and php-reference-gemini-v1's reached 543,536 B (five of its seven snapshots identical); in v2 it is four objects
+of 76-85 KB. The v1 form (one object with a `snapshots` map) is refused everywhere and never migrated; no published pack
+holds one. Repo-local
 production chunks have no metadata columns; this cohort accepts only `{}` metadata and
 excludes global KB. A later corpus projection needs an explicit version change.
 Verification-image/package/vendor pins remain intact. `runtime.capture` separately records
@@ -319,8 +325,8 @@ base `inputs.files` and key refs/bytes/hash, and prunes superseded unreferenced 
 It selects each unit's bundle with `selectContestantBundle` and requires the trusted
 `verifySelectedTree` controller callback to inspect that bundle's commit/tree/files. The
 captured checkout must equal this verified selected tree plus its explicit overlay; review
-additions/deletions are independent of the base manifest. State projections, corpus snapshot
-and runtime/baseline pins must agree. Legacy create/append remain strict about the base tree;
+additions/deletions are independent of the base manifest. State projections, the corpus snapshot (the
+fixture's `retrievalSnapshot`, resolved through the fixture's own objects) and runtime/baseline pins must agree. Legacy create/append remain strict about the base tree;
 v2 cannot use them without the same selected-tree verifier.
 
 T2 supplies actual selected-ref restoration, authored loader/seed recorder, corpus export,
@@ -763,9 +769,11 @@ outside its binding.
 
 `corpus-export.ts` exports per-unit lexical snapshots with the production chunkers
 (`chunkFileText`, `isCodePathEligible`, `KB_COLLECT_DEPTH` and `CODE_COLLECT_DEPTH`, exported from
-the onboarding RAG modules by behavior-neutral extractions) and builds one catalog that is stored
-before any unit is captured. Every read set's `retrieval.corpus` is the pack's `inputs.retrieval`
-ref and its `settings.snapshotId` is the unit id. The catalog text search configuration is the
+the onboarding RAG modules by behavior-neutral extractions) and `buildLexicalCorpus` builds the index;
+the controller stores the index and each unit's snapshot (`putCatalog`, `putSnapshot`) before any unit is captured.
+Every read set's `retrieval.corpus` is the pack's `inputs.retrieval` ref (the index) and its `settings.snapshotId` is
+still the unit id (it feeds `lexicalRepositoryId`, so restored rows are unchanged); the unit's snapshot is
+`fixture.retrievalSnapshot`. The catalog text search configuration is the
 pinned `haive_english_unaccent_v1` (`CAPTURE_TEXT_CONFIG`); a test guards it against the
 production SQL constant, and S3 must instantiate that configuration to query the corpus.
 `runtime-evidence.ts` checks both image ids against a fresh local `docker image inspect` (never a
@@ -775,7 +783,7 @@ arm64, the running Node version and a clean commit stamp equal to `--producer-bu
 ### Capture controller and publication
 
 `capture-controller.ts` (`runCapture`) attests the producer and verifies both images before any
-restoration, restores the seven units, exports the catalog, derives each unit and captures it only
+restoration, restores the seven units, exports the index and one snapshot per unit, derives each unit and captures it only
 through `captureBenchmarkUnit` (a scan test pins that `capturePreparedDispatch` is reachable only
 from `prepare-unit.ts` and `captureBenchmarkUnit` only from `prepare-unit.ts` and the
 controller). It then restores every unit again into a second scratch directory and replays it: a
@@ -1061,8 +1069,10 @@ effects unchanged, and a legacy-reference table pins 42 inputs. The design asked
 factory; the worker image carries no api dist (`packages/worker/Dockerfile`), so the service is a
 framework-free `node:http` handler in the worker package that shares only the transport helpers. It is
 not a route of the production worker: it is meant to run inside an observation's own process or
-container. `restoreLexicalStore` restores exactly one frozen `s4b-lexical-v1` snapshot into a
-caller-owned scratch store through the production RAG schema, text-config and identifier-sentinel
+container. `restoreLexicalStore` restores exactly one frozen `s4b-lexical-v1` snapshot (the index decoded by
+`decodeLexicalCorpus`, the unit's snapshot by `readLexicalSnapshot` through the fixture's `retrievalSnapshot`, which
+refuses a missing ref, an absent or corrupt object and a wrong shape; rows for one snapshot are byte-identical to
+v1, pinned by a 62-row golden in `benchmark-retrieval-db.test.ts`) into a caller-owned scratch store through the production RAG schema, text-config and identifier-sentinel
 helpers, after binding the snapshot to the unit's tree and the recipe to the collector and chunker
 source hashes pinned in `recipe-hashes.ts` (constants, since a compiled worker has no `.ts` sources to
 hash; a test pins them to the files), and proves every row round-trips; the vectors are inert placeholders.
@@ -1645,7 +1655,8 @@ Stores. `startStores` is always supplied by the factory, retrieval or not: `star
 
 Child. `createChildRunner({liveInstallId})` (`observation-child-runner.ts`) launches `observation-child` (the `.ts` under tsx in dev and tests, the built `.js` otherwise) as a host child on the private stores' urls and endpoints. The lease reaches it only in the stdin `run` frame; its env and launch line never carry it. The child gets three budgets: startup (`childReadyMs`, 60 s), the run window (`deadlineMs` = `timeoutMs + releaseMs`, which starts when the child is ready, through `isolated-runtime.ts` `runWindowMs`, so a slow start never shortens it) and cleanup (`childCleanupMs`, 30 s); a child that never becomes ready ends `child_ready_timeout`. The port's outer race (`child_deadline`) and the retrieval token cover startup + run + cleanup. `child.stop()` always runs; it waits `killGraceMs`, so a `runChild` rejection lands at the end of its span plus the grace.
 
-Contestant. `createContestant({loadPack, contestant, ...})` (`contestant-composition.ts`) gives `prepare` and `finish`. Prepare builds the spec from the frozen run (plan spec without `cwd`; delivery is the canonical JSON of that spec), refuses with a closed code set (`CONTESTANT_REFUSAL_CODES`: prompt, model, CLI version and effort mismatches, `plan_not_cli`, `retrieval_material_invalid` and others) and, for a unit that retrieves, derives the `RetrievalMaterial` from the frozen read set (`ragMcpWired(reads.runtime.ragMode ?? CAPTURE_RAG_MODE)`, the corpus settings and snapshot id, `lspAvailable` from `reads.runtime.lsp`). For an `isolated-once` unit it snapshots the repository tree before the run and returns it on the prepared value, which the port hands back to `finish` (no state outlives the observation). After prepare, and before any docker object, the port refuses `prepare_failed` when the prepared spec's transport is not the selected one (`codex-app-server` versus `codex-exec`, the one pair that shares an adapter). `finish` returns the answer (the outcome's raw output), and for `isolated-once` units a candidate (base, result, blobs of the files whose path, hash or mode changed) plus, without a verification value, the pinned `VERIFIER_UNWIRED_RECORD` published `complete: false`, so replay refuses to grade a run whose verifier never ran (the wired path and its six refusal codes are in the 5c-2c section). `finishMs` (900 s, volatile) bounds `finish` and `verifyMs` (600 s, volatile) the verification inside it; a failed or late finish publishes the answer, parse, apply, verifier and verifier-evidence members incomplete.
+Contestant. `createContestant({loadPack, contestant, ...})` (`contestant-composition.ts`) gives `prepare` and `finish`. Prepare builds the spec from the frozen run (plan spec without `cwd`; delivery is the canonical JSON of that spec), refuses with a closed code set (`CONTESTANT_REFUSAL_CODES`: prompt, model, CLI version and effort mismatches, `plan_not_cli`, `retrieval_material_invalid` and others) and, for a unit that retrieves, derives the `RetrievalMaterial` from the frozen read set (`ragMcpWired(reads.runtime.ragMode ?? CAPTURE_RAG_MODE)`, the corpus settings and the unit's decoded snapshot, `lspAvailable` from `reads.runtime.lsp`; a missing, absent or
+misshapen snapshot object is `retrieval_material_invalid`). For an `isolated-once` unit it snapshots the repository tree before the run and returns it on the prepared value, which the port hands back to `finish` (no state outlives the observation). After prepare, and before any docker object, the port refuses `prepare_failed` when the prepared spec's transport is not the selected one (`codex-app-server` versus `codex-exec`, the one pair that shares an adapter). `finish` returns the answer (the outcome's raw output), and for `isolated-once` units a candidate (base, result, blobs of the files whose path, hash or mode changed) plus, without a verification value, the pinned `VERIFIER_UNWIRED_RECORD` published `complete: false`, so replay refuses to grade a run whose verifier never ran (the wired path and its six refusal codes are in the 5c-2c section). `finishMs` (900 s, volatile) bounds `finish` and `verifyMs` (600 s, volatile) the verification inside it; a failed or late finish publishes the answer, parse, apply, verifier and verifier-evidence members incomplete.
 
 Retrieval wiring. Retrieval is on exactly when prepare returns material; the port refuses `prepare_failed` when that differs from `cohort.retrieval.snapshotHash !== null`. A dry `withRetrievalDelivery` with a placeholder token runs after prepare, before any docker object (a non-Claude CLI with retrieval on fails there). `buildRetrievalScope` runs on the proven network after the stores; the port then checks that the network's members are exactly the gateway and the retrieval container (`member_set_mismatch`). The real token is minted in `execute` (`retrieval.delivery(ttl)`, ttl = the child's whole span in seconds + 300) and applied to a copy of the spec for the frame only; the published delivery member keeps the frozen bytes. The isolation member and the evidence carry the retrieval image id only when retrieval is on. Release order: retrieval teardown, stores close, restore release, scope cleanup. The cohort has no retrieval image pin (gap for G3). The executor's output seal covers only the lease env, so the retrieval token (minted for the deadline plus 300 s, valid only on the observation's private network and torn down with it) is not matched in published output (T860).
 

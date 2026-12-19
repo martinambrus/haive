@@ -10,7 +10,7 @@ import { getObject } from './manifest-inputs.js';
 import { ensureDirNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { reportedFilesOf } from './implementation-answer.js';
 import { MutationRefusal, readTreeBlobs, snapshotTree, type CandidateFile } from './mutation.js';
-import { decodeLexicalCorpus } from './payloads.js';
+import { decodeLexicalCorpus, readLexicalSnapshot } from './payloads.js';
 import {
   prepareBenchmarkUnit,
   type BenchmarkProvider,
@@ -326,12 +326,19 @@ export function createContestant(
       if (ragMcpWired(reads.runtime.ragMode ?? CAPTURE_RAG_MODE)) {
         const snapshotId = reads.retrieval.settings.snapshotId;
         if (typeof snapshotId !== 'string') return refuse('retrieval_material_invalid');
-        const corpus = decodeLexicalCorpus(getObject(pack.objects, reads.retrieval.corpus));
+        let corpus: ReturnType<typeof decodeLexicalCorpus>;
+        let snapshot: ReturnType<typeof readLexicalSnapshot>;
+        try {
+          corpus = decodeLexicalCorpus(getObject(pack.objects, reads.retrieval.corpus));
+          snapshot = readLexicalSnapshot(fixture.retrievalSnapshot, pack.objects);
+        } catch {
+          return refuse('retrieval_material_invalid');
+        }
         retrieval = {
           corpus,
+          snapshot,
           // The search settings the retrieval service runs with live in the corpus; the read set carries only the snapshot id.
           settings: corpus.settings,
-          snapshotId,
           treeBefore: preparation.treeBefore,
           repositoryId: lexicalRepositoryId(snapshotId),
           lspAvailable: reads.runtime.lsp,

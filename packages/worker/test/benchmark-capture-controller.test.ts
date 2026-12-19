@@ -30,6 +30,7 @@ vi.mock('../src/queues/cli-exec/exec-core.js', () => ({
 
 import {
   canonicalJson,
+  readPackDirectory,
   sealManifest,
   sha256,
   validatePack,
@@ -53,6 +54,7 @@ import { capturePreparedDispatch, promptBytes } from '../src/benchmark/capture.j
 import { deriveTriage } from '../src/benchmark/derive/triage.js';
 import type { UnitDerivation } from '../src/benchmark/derive/types.js';
 import { captureBenchmarkUnit, dispatchProfile } from '../src/benchmark/prepare-unit.js';
+import { publishPack } from '../src/benchmark/publish-pack.js';
 import { withWorktreeGitBoundary } from '../src/repo/worktree-git-boundary.js';
 import {
   attestDeps,
@@ -149,6 +151,7 @@ const hybridCapture: NonNullable<CaptureDeps['captureUnit']> = async (args, ctx)
       baselineDispatch: dispatchProfile(ctx),
       hostPathBindings: args.hostPathBindings ?? [],
       deliveryHash: sha256(`delivery ${unitId}`),
+      retrievalSnapshot: args.retrievalSnapshot,
     },
     ctx,
   );
@@ -422,4 +425,88 @@ describe('capture slot identity', () => {
       /slot identity|singleton/i,
     );
   }, 120_000);
+});
+
+describe('per-snapshot corpus objects', () => {
+  const parseJson = (bytes: Buffer): Record<string, unknown> | null => {
+    try {
+      const v = JSON.parse(bytes.toString('utf8'));
+      return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+    } catch {
+      return null;
+    }
+  };
+  const SNAPSHOT_KEYS = ['chunks', 'commit', 'files', 'gitTree', 'role', 'sourceTreeHash'];
+  const isSnapshot = (v: Record<string, unknown> | null) =>
+    v !== null && Object.keys(v).sort().join() === SNAPSHOT_KEYS.join();
+  const refOf = (f: unknown) =>
+    (f as { retrievalSnapshot?: { sha256: string; bytes: number } }).retrievalSnapshot;
+  const indexOf = (pack: Pack) =>
+    parseJson(pack.objects.get(pack.manifest.inputs.retrieval.sha256)!)!;
+  /** unit -> snapshot value, from the per-unit refs (v2) or the index map (v1). */
+  const snapshotsOf = (pack: Pack): Record<string, unknown> => {
+    const index = indexOf(pack);
+    if (index.snapshots) return index.snapshots as Record<string, unknown>;
+    return Object.fromEntries(
+      pack.manifest.inputs.fixtures.map((f) => [
+        f.unitId,
+        parseJson(pack.objects.get(refOf(f)!.sha256)!),
+      ]),
+    );
+  };
+  it('stores one object per distinct snapshot, shared by units with equal snapshots (control K1)', async () => {
+    const { pack } = await runCapture(request(await scratchParent()), deps());
+    validatePack(pack);
+    const fixtures = pack.manifest.inputs.fixtures;
+    for (const f of fixtures) expect(refOf(f), f.unitId).toBeDefined();
+    const refs = fixtures.map((f) => refOf(f)!);
+    const distinct = new Set(refs.map((r) => r.sha256));
+    const snapshotObjects = [...pack.objects.values()].filter((b) => isSnapshot(parseJson(b)));
+    expect(snapshotObjects.length).toBe(distinct.size);
+    expect(distinct.size).toBeGreaterThanOrEqual(2);
+    expect(distinct.size).toBeLessThan(fixtures.length);
+    const values = snapshotsOf(pack);
+    for (const a of fixtures)
+      for (const b of fixtures)
+        expect(refOf(a)!.sha256 === refOf(b)!.sha256).toBe(
+          canonicalJson(values[a.unitId]) === canonicalJson(values[b.unitId]),
+        );
+    const index = indexOf(pack);
+    expect(Object.keys(index).sort()).toEqual(['recipe', 'settings', 'version']);
+    expect(index.version).toBe(2);
+  }, 120_000);
+
+  it('captures when the v1 single-object form is too big and every snapshot fits (control K2)', async () => {
+    // A padded source file makes each snapshot larger than any other pack object, so a limit exists
+    // that admits every object of the v2 form and refuses the v1 form's single object.
+    const padded = await buildCaptureFixture(await mkdtemp(path.join(scratch, 'padded-')), {
+      sourcePadLines: 120,
+    });
+    const asked = (parent: string, over: Partial<CaptureRequest> = {}) =>
+      request(parent, { pack: padded.fixturePack, authored: padded.authored, ...over });
+    const full = await runCapture(asked(await scratchParent()), deps());
+    const snapshots = snapshotsOf(full.pack);
+    const index = indexOf(full.pack);
+    const v1Bytes = Buffer.byteLength(
+      canonicalJson({ version: 1, recipe: index.recipe, settings: index.settings, snapshots }),
+    );
+    const largest = Math.max(
+      ...[...full.pack.objects.values()]
+        .filter((b) => parseJson(b) !== null && !('snapshots' in parseJson(b)!))
+        .map((b) => b.length),
+    );
+    const maxSnapshotBytes = Math.max(
+      ...Object.values(snapshots).map((s) => Buffer.byteLength(canonicalJson(s))),
+    );
+    expect(largest).toBeGreaterThanOrEqual(maxSnapshotBytes);
+    expect(largest + 1).toBeLessThan(v1Bytes);
+    const limits = { jsonBytes: largest + 1 };
+    const { pack } = await runCapture(asked(await scratchParent()), deps({ limits }));
+    validatePack(pack);
+    const parent = await scratchParent();
+    expect(await publishPack(pack, { parent, name: 'out' })).toBe('published');
+    const read = await readPackDirectory(parent, 'out');
+    expect(canonicalJson(read.manifest)).toBe(canonicalJson(pack.manifest));
+    expect(objectHashes(read)).toEqual(objectHashes(pack));
+  }, 240_000);
 });

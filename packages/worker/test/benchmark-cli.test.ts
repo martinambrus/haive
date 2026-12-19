@@ -136,6 +136,7 @@ const hybridCapture: NonNullable<CaptureDeps['captureUnit']> = async (args, ctx)
         args.readSet.runtime.worktreeGitBoundary,
       ),
       sourceHashes: args.sourceHashes,
+      retrievalSnapshot: args.retrievalSnapshot,
       treeBefore: args.treeBefore,
       environment: args.environment,
       baselineDispatch: dispatchProfile(ctx),

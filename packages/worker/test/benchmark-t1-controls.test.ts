@@ -102,6 +102,7 @@ function seeds(args: Example['args']) {
     provenance: args.provenance,
     readSet: args.readSet,
     sourceHashes,
+    retrievalSnapshot: args.retrievalSnapshot,
     treeBefore: tree,
     environment,
     identity: {

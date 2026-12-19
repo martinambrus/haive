@@ -72,12 +72,16 @@ export const identityOf = (unitId: string, planTarget: string = uuid) => ({
 /** A miniature two-commit repository, its bundles and a sealed pack whose fixture slots still hold the capture placeholder. */
 export async function buildCaptureFixture(
   scratch: string,
-  options: { realPlanTarget?: boolean } = {},
+  options: { realPlanTarget?: boolean; sourcePadLines?: number } = {},
 ) {
+  const indexPhp = `<?php // baseline\n${Array.from(
+    { length: options.sourcePadLines ?? 0 },
+    (_, i) => `// Padding line ${i} for a larger corpus snapshot.\n`,
+  ).join('')}`;
   const source = path.join(scratch, 'source');
   await mkdir(path.join(source, 'src'), { recursive: true });
   git(source, 'init', '-q');
-  await writeFile(path.join(source, 'src/index.php'), '<?php // baseline\n');
+  await writeFile(path.join(source, 'src/index.php'), indexPhp);
   await writeFile(path.join(source, 'README.md'), '# Synthetic\n\nA tiny app.\n');
   git(source, 'add', '.');
   git(source, 'commit', '-qm', 'Initial');
@@ -108,7 +112,7 @@ export async function buildCaptureFixture(
   };
   const files = [
     ['README.md', '# Synthetic\n\nA tiny app.\n'],
-    ['src/index.php', '<?php // baseline\n'],
+    ['src/index.php', indexPhp],
   ].map(([file, text]) => ({ path: file!, mode: '100644' as const, ...put(text!) }));
   const bundleObject = put(initialBytes);
   const facts = put({

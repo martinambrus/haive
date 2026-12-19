@@ -15,6 +15,7 @@ import {
   decodeCaptureState,
   decodeCaptureRuntime,
   decodeLexicalCorpus,
+  readLexicalSnapshot,
   type CaptureLimits,
 } from './payloads.js';
 
@@ -78,10 +79,8 @@ async function verifyCapturedUnit(pack: Pack, ref: FixtureRef, ctx?: SelectedTre
   }
   if (!ctx) throw new Error('V2 capture requires a selected bundle tree verifier');
   const state = decodeCaptureState(getObject(pack.objects, pack.manifest.inputs.state), ctx.limits);
-  const corpus = decodeLexicalCorpus(
-    getObject(pack.objects, pack.manifest.inputs.retrieval),
-    ctx.limits,
-  );
+  // The index is decoded as a statement: a v1 index (snapshots map, version 1) is refused here.
+  decodeLexicalCorpus(getObject(pack.objects, pack.manifest.inputs.retrieval), ctx.limits);
   const runtime = decodeCaptureRuntime(
     getObject(pack.objects, pack.manifest.inputs.runtime),
     ctx.limits,
@@ -124,10 +123,9 @@ async function verifyCapturedUnit(pack: Pack, ref: FixtureRef, ctx?: SelectedTre
       throw new Error('Mixed selected unit projection');
   if (reads.seeds.clock !== state.clock || reads.seeds.seed !== state.seed)
     throw new Error('Mixed selected unit seeds');
-  const snapshotId = reads.retrieval.settings.snapshotId;
-  const snapshot = typeof snapshotId === 'string' ? corpus.snapshots[snapshotId] : undefined;
+  // ref.objects, not pack.objects: a replacement is verified before its objects are merged into the pack.
+  const snapshot = readLexicalSnapshot(ref.fixture.retrievalSnapshot, ref.objects, ctx.limits);
   if (
-    !snapshot ||
     snapshot.role !== expectedRole ||
     snapshot.commit !== selected.commit ||
     snapshot.gitTree !== verified.gitTree ||

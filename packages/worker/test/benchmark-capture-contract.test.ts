@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { sha256, canonicalJson } from '@haive/module-benchmarks/pack-codec';
-import { DEFAULT_RAG_SEARCH_CONFIG } from '@haive/shared/rag';
 import { capturePreparedDispatch } from '../src/benchmark/capture.js';
-import { putObject, type FrozenReadSet } from '../src/benchmark/manifest-inputs.js';
+import { type FrozenReadSet } from '../src/benchmark/manifest-inputs.js';
+import { emptySnapshot, putCorpus } from './support/benchmark-corpus-objects.js';
 import { WORKTREE_GIT_BOUNDARY_PROMPT } from '../src/repo/worktree-git-boundary.js';
 import { withSandboxToolchain } from '../src/sandbox/toolchain-prompt.js';
 vi.mock('../src/orchestrator/agent-isolation.js', () => ({
@@ -18,27 +18,7 @@ function sample() {
   };
   const sourceHashes = { 'worker.ts': sha256('worker') };
   const objects = new Map<string, Buffer>();
-  const corpus = putObject(objects, {
-    version: 1,
-    recipe: {
-      version: 's4b-lexical-v1',
-      collectorSourceHash: sha256('collector'),
-      chunkerSourceHash: sha256('chunker'),
-      textConfig: 'haive_english_verbatim_v1',
-      postgresMajor: 18,
-    },
-    settings: { ...DEFAULT_RAG_SEARCH_CONFIG, lexicalOnly: true },
-    snapshots: {
-      unit: {
-        role: 'initial',
-        commit: 'a'.repeat(40),
-        gitTree: 'b'.repeat(40),
-        sourceTreeHash: tree.hash,
-        files: [],
-        chunks: [],
-      },
-    },
-  });
+  const { corpus, snapshot } = putCorpus(objects, emptySnapshot(tree.hash));
   const readSet: FrozenReadSet = {
     schemaVersion: 1,
     detect: {
@@ -116,6 +96,7 @@ function sample() {
       },
       hostPathBindings: [],
       deliveryHash: sha256('delivery'),
+      retrievalSnapshot: snapshot,
     },
     ctx: {
       repositoryAnchor: '/synthetic',
@@ -169,7 +150,10 @@ describe('capture choke-point regressions', () => {
   );
   it('refuses a wrong corpus snapshot at the capture boundary', async () => {
     const { args, ctx } = sample();
-    args.readSet.retrieval.settings.snapshotId = 'wrong';
+    args.retrievalSnapshot = putCorpus(
+      ctx.frozenObjects,
+      emptySnapshot(sha256('another tree')),
+    ).snapshot;
     await expect(capturePreparedDispatch(args, ctx)).rejects.toThrow('corpus snapshot');
   });
   it.each(['php:8.3', `php@sha256:${sha256('image')}`, sha256('image')])(

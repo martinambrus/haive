@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sha256, validatePack } from '@haive/module-benchmarks/pack-codec';
-import type { Pack } from '@haive/module-benchmarks/contracts';
+import type { ObjectRef, Pack } from '@haive/module-benchmarks/contracts';
 import { checkPackCaptureReadiness } from '@haive/module-benchmarks/pack-admission';
 import {
   CAPTURE_UNIT_IDS,
@@ -13,6 +13,7 @@ import {
   assembleCapturePack,
   buildCaptureState,
   putCatalog,
+  putSnapshot,
   selectedTreeVerifier,
   type CapturedUnit,
 } from './capture-assembly.js';
@@ -151,9 +152,11 @@ export async function runCapture(
   try {
     const open = new Map<CaptureUnitId, Restored>();
     for (const unitId of CAPTURE_UNIT_IDS) open.set(unitId, await restore(unitId, unitId));
-    const snapshots: LexicalCorpus['snapshots'] = {};
-    for (const [unitId, r] of open)
-      snapshots[unitId] = await exportLexicalSnapshot({
+    const corpus = await buildLexicalCorpus({ textConfig: CAPTURE_TEXT_CONFIG, limits });
+    const catalog = putCatalog(frozenObjects, corpus);
+    const snapshotRefs = new Map<CaptureUnitId, ObjectRef>();
+    for (const [unitId, r] of open) {
+      const snapshot = await exportLexicalSnapshot({
         anchor: r.repositoryAnchor,
         unitId,
         role: authored.units[unitId].role,
@@ -162,12 +165,8 @@ export async function runCapture(
         tree: r.tree,
         limits,
       });
-    const corpus = await buildLexicalCorpus({
-      snapshots,
-      textConfig: CAPTURE_TEXT_CONFIG,
-      limits,
-    });
-    const catalog = putCatalog(frozenObjects, corpus);
+      snapshotRefs.set(unitId, putSnapshot(frozenObjects, snapshot, limits));
+    }
 
     const refs: FixtureRef[] = [];
     const captured: CapturedUnit[] = [];
@@ -243,6 +242,7 @@ export async function runCapture(
           treeBefore: seen.tree,
           environment,
           hostPathBindings: derived.hostPathBindings,
+          retrievalSnapshot: snapshotRefs.get(unitId)!,
         },
         ctx,
       );

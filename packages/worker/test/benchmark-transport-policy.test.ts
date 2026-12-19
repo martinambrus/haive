@@ -131,6 +131,7 @@ async function firstClaude(stepId = '00-triage') {
       provenance: args.provenance,
       readSet: withRagInternal(args.readSet),
       sourceHashes,
+      retrievalSnapshot: args.retrievalSnapshot,
       treeBefore: tree,
       environment: { ...environment, cliVersion: claude.cliVersion },
       identity: {
@@ -255,6 +256,7 @@ describe('[control 7] a policy makes the replay non-baseline', () => {
           provenance: args.provenance,
           readSet: withRagInternal(args.readSet),
           sourceHashes,
+          retrievalSnapshot: args.retrievalSnapshot,
           treeBefore: tree,
           environment: { ...environment, cliVersion: claude.cliVersion },
           identity: {

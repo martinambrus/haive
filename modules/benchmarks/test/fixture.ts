@@ -5,6 +5,8 @@ export function fixture() {
   const data = Buffer.from('synthetic input\n');
   const answer = Buffer.from('synthetic answer\n');
   const ref = { sha256: hash(data), bytes: data.length };
+  const snapshot = Buffer.from('{"synthetic":"snapshot"}');
+  const snapshotRef = { sha256: hash(snapshot), bytes: snapshot.length };
   const keyRef = { sha256: hash(answer), bytes: answer.length };
   const manifest = {
     schemaVersion: 1 as const,
@@ -32,6 +34,7 @@ export function fixture() {
           stepSourceHash: hash('step'),
           environment: ref,
           applyMode: 'none' as const,
+          retrievalSnapshot: snapshotRef,
         },
       ],
       files: [{ ...ref, path: 'src/main.php', mode: '100644' as const }],
@@ -46,6 +49,7 @@ export function fixture() {
     objects: new Map([
       [ref.sha256, data],
       [keyRef.sha256, answer],
+      [snapshotRef.sha256, snapshot],
     ]),
   };
 }

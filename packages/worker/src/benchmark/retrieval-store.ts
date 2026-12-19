@@ -181,7 +181,7 @@ export async function provisionRetrievalStore(opts: {
   disposableServer: boolean;
   endpointPolicy: EndpointPolicy;
   corpus: Parameters<typeof restoreLexicalStore>[0]['corpus'];
-  snapshotId: string;
+  snapshot: Parameters<typeof restoreLexicalStore>[0]['snapshot'];
   treeBefore: Parameters<typeof restoreLexicalStore>[0]['treeBefore'];
   repositoryId: string;
   openDatabase: (database: string) => Promise<RagConnection>;
@@ -243,7 +243,7 @@ export async function provisionRetrievalStore(opts: {
       const restored = await restore({
         admin: conn,
         corpus: opts.corpus,
-        snapshotId: opts.snapshotId,
+        snapshot: opts.snapshot,
         treeBefore: opts.treeBefore,
         repositoryId: opts.repositoryId,
       });

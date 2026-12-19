@@ -60,6 +60,10 @@ export function checkPackCaptureReadiness(pack: Pack): {
     if (hasTodo(fixture))
       issues.push({ unitId: fixture.unitId, field: 'fixture', reason: 'TODO_S4b' });
     for (const field of captureFields) inspect(fixture.unitId, field, fixture[field]);
+    if (fixture.retrievalSnapshot)
+      inspect(fixture.unitId, 'retrievalSnapshot', fixture.retrievalSnapshot);
+    else
+      issues.push({ unitId: fixture.unitId, field: 'retrievalSnapshot', reason: 'missing-object' });
   }
   for (const field of ['state', 'retrieval', 'runtime'] as const)
     inspect(null, field, pack.manifest.inputs[field]);

@@ -11,9 +11,9 @@ import {
   isCodePathEligible,
 } from '../step-engine/steps/onboarding/_rag-collect.js';
 import { readObject, type TreeSnapshot } from './manifest-inputs.js';
-import { decodeLexicalCorpus, type LexicalCorpus } from './payloads.js';
+import { decodeLexicalCorpus, type LexicalCorpus, type LexicalSnapshot } from './payloads.js';
 
-export type LexicalSnapshot = LexicalCorpus['snapshots'][string];
+export type { LexicalSnapshot };
 type SourceType = 'code' | 'kb';
 
 const CODE_EXTENSION_SET: ReadonlySet<string> = new Set(Object.keys(CODE_EXTENSIONS));
@@ -95,14 +95,13 @@ export async function recipeSourceHash(name: string): Promise<string> {
 }
 
 export async function buildLexicalCorpus(input: {
-  snapshots: Record<string, LexicalSnapshot>;
   textConfig: LexicalCorpus['recipe']['textConfig'];
   limits?: LimitOverrides;
 }): Promise<LexicalCorpus> {
   const s = DEFAULT_RAG_SEARCH_CONFIG;
   return decodeLexicalCorpus(
     {
-      version: 1,
+      version: 2,
       recipe: {
         version: 's4b-lexical-v1',
         collectorSourceHash: await recipeSourceHash('_rag-collect.ts'),
@@ -125,7 +124,6 @@ export async function buildLexicalCorpus(input: {
         identifierSearch: s.identifierSearch,
         identifierCandidates: s.identifierCandidates,
       },
-      snapshots: input.snapshots,
     },
     input.limits,
   );
