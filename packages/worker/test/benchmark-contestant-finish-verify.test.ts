@@ -487,7 +487,8 @@ describe('an unreadable candidate does not cost the run its answer', () => {
       expect(r.fake.calls).toEqual([]);
       const res = await replay(done);
       expect(res.status).toBe('appended');
-      expect(res.grade.status).not.toBe('unavailable');
+      // The grade a candidate fault gets (as a planted link does), never the no-score `unavailable`.
+      expect(res.grade.status).toBe('invalid_output');
     },
   );
 
