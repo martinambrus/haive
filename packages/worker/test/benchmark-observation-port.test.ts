@@ -13,6 +13,9 @@ import { limitsIdentity, type ObservationLimits } from '../src/benchmark/observa
 import {
   createObservationPort,
   OBSERVATION_PORT_TIMEOUTS,
+  OUTCOME_EXPANSION,
+  OUTCOME_OVERHEAD_BYTES,
+  outcomeReadCap,
   type ObservationPortOptions,
   type PreparedContestant,
 } from '../src/benchmark/observation-port.js';
@@ -385,6 +388,26 @@ describe('P2 order and release', () => {
       docker: 'none',
     },
     {
+      name: 'app-server pick prepared as exec',
+      over: () => ({ transport: 'codex-app-server' }),
+      code: 'prepare_failed',
+      docker: 'none',
+    },
+    {
+      name: 'exec pick prepared as app-server',
+      over: () => ({
+        prepare: async () => ({
+          spec: { env: {}, outputFormat: 'codex-app-server' },
+          prompts: { source: Buffer.from('s'), final: Buffer.from('f') },
+          delivery: null,
+          effortDecision: null,
+          provider: { name: null, authMode: 'api_key', cacheTtl: '5m', modelKey: null },
+        }),
+      }),
+      code: 'prepare_failed',
+      docker: 'none',
+    },
+    {
       name: 'prepare foreign endpoint',
       over: () => ({
         prepare: async () => ({
@@ -531,7 +554,46 @@ describe('P3 lease', () => {
   });
 });
 
+describe('outcome read cap', () => {
+  it('pins the expansion, the default overhead and the formula', () => {
+    expect(OUTCOME_EXPANSION).toBe(6);
+    expect(OUTCOME_OVERHEAD_BYTES).toBe(1024 * 1024);
+    expect(outcomeReadCap(100, 50)).toBe(650);
+    expect(outcomeReadCap(100)).toBe(600 + 1024 * 1024);
+  });
+});
+
 describe('judge controls: what acquire is asked for and a restore given up on', () => {
+  it('starts no acquire when an abort landed during the last awaited stage, and still cleans up', async () => {
+    const controller = new AbortController();
+    // The first read of timeoutMs in prove is the pin check right after the resources stage.
+    let reads = 0;
+    const limits: ObservationLimits = {
+      ...LIMITS,
+      get timeoutMs() {
+        reads += 1;
+        controller.abort();
+        return LIMITS.timeoutMs;
+      },
+    };
+    const w = world({ limits });
+    const out = await prove(w, controller.signal);
+    expect(out).toEqual({ ok: false, code: 'lease_unavailable' });
+    expect(reads).toBeGreaterThan(0);
+    expect(w.broker.acquireCalls).toHaveLength(0);
+    expect(w.broker.finishCalls).toHaveLength(0);
+    expect(w.fake.isEmpty()).toBe(true);
+    expect(scopeDirs(w)).toEqual([]);
+  });
+
+  it('starts the acquire once when nothing aborts (positive control)', async () => {
+    const w = world();
+    const out = await prove(w);
+    if (!out.ok) throw new Error(out.code);
+    expect(w.broker.acquireCalls).toHaveLength(1);
+    await drive(out.proof.release());
+  });
+
   it('asks the broker for exactly this run, this cli, its auth mode and the transport routing hash', async () => {
     const w = world();
     const out = await prove(w);
@@ -650,6 +712,9 @@ describe('P5 pins and identity', () => {
       checkMs: 10_000,
       leaseMs: 120_000,
       releaseMs: 60_000,
+      finishMs: 300_000,
+      childReadyMs: 60_000,
+      childCleanupMs: 30_000,
     });
     expect(PROOF_REFUSAL_DETAILS).toEqual(
       expect.arrayContaining(['limits_mismatch', 'prepare_failed', 'lease_unavailable']),
@@ -859,7 +924,25 @@ describe('P8 boundaries', () => {
     await expect(w.port.execute(w.req, {})).rejects.toThrow('execute_unwired');
   });
 
-  it('observation-port.ts imports no bench-*.ts and no production file imports it', () => {
+  // a whole `import type ... from '...';` statement is erased first (multi-line aware); an
+  // inline `import { type X }` stays a runtime import
+  const importsPortAtRuntime = (text: string): boolean =>
+    /observation-port(\.js)?['"]/.test(
+      text.replace(/^[ \t]*import\s+type\b[^;]*?from\s*['"][^'"]*['"];?/gm, ''),
+    );
+
+  it('the runtime-import check flags a runtime import and not a type-only one', () => {
+    expect(
+      importsPortAtRuntime(`import { createObservationPort } from './observation-port.js';`),
+    ).toBe(true);
+    expect(
+      importsPortAtRuntime(
+        `import type {\n  ObservationPortOptions,\n} from './observation-port.js';`,
+      ),
+    ).toBe(false);
+  });
+
+  it('observation-port.ts imports no bench-*.ts and only the production factory imports it at runtime', () => {
     const src = path.resolve(import.meta.dirname, '../src');
     const self = readFileSync(path.join(src, 'benchmark/observation-port.ts'), 'utf8');
     expect(self).not.toMatch(/from\s+['"][^'"]*bench-[a-z-]+\.js['"]/);
@@ -872,12 +955,15 @@ describe('P8 boundaries', () => {
       }
     };
     walk(src);
-    const importers = files.filter(
-      (f) =>
-        !f.endsWith('benchmark/observation-port.ts') &&
-        /observation-port(\.js)?['"]/.test(readFileSync(f, 'utf8')),
-    );
-    expect(importers).toEqual([]);
+    const allowed = ['benchmark/production-observation-port.ts'];
+    const importers = files
+      .filter(
+        (f) =>
+          !f.endsWith('benchmark/observation-port.ts') &&
+          importsPortAtRuntime(readFileSync(f, 'utf8')),
+      )
+      .map((f) => path.relative(src, f).split(path.sep).join('/'));
+    expect(importers.filter((f) => !allowed.includes(f))).toEqual([]);
     expect(files.length).toBeGreaterThan(100);
   });
 });

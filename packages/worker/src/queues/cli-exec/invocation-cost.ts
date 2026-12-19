@@ -107,7 +107,7 @@ export function chooseLivePrice(
 /** Live rates for this model: the provider's own rows plus any vendor-wide manual row
  *  (`provider IS NULL`). Ordering between them is `pickLivePrice`'s job, not the
  *  query's. */
-async function loadLivePrices(
+export async function loadLivePrices(
   db: Database,
   providerName: CliProviderName,
   modelKey: string,
@@ -135,7 +135,7 @@ async function loadLivePrices(
   }));
 }
 
-async function loadFeedGate(
+export async function loadFeedGate(
   db: Database,
   providerName: CliProviderName,
 ): Promise<{

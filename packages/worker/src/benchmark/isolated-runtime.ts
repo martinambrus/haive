@@ -221,6 +221,8 @@ export interface LaunchInput {
   endpoints: EndpointPolicies;
   launchConfig: unknown;
   deadlines: { ready: MonotonicDeadline; run: MonotonicDeadline };
+  /** When set, a frame's run window is this long from the moment the child was ready, so a late start does not shorten it; `deadlines.run` stays the process-level bound. */
+  runWindowMs?: number;
   signal?: AbortSignal;
   killGraceMs?: number;
   maxOutputBytes?: number;
@@ -293,6 +295,7 @@ export function launchObservationChild(input: LaunchInput): LaunchedChild {
   let buffered = '';
   let frameSettled = false;
   let readyOk = false;
+  let readyAt: number | undefined;
   let outputLimited = false;
   let onResult: ((frame: ChildFrame) => void) | undefined;
   let readyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -333,6 +336,7 @@ export function launchObservationChild(input: LaunchInput): LaunchedChild {
       settleReady(() => {
         if (valid) {
           readyOk = true;
+          readyAt = input.deadlines.run.now();
           resolveReady(valid);
         } else rejectReady(failure!);
       });
@@ -463,7 +467,12 @@ export function launchObservationChild(input: LaunchInput): LaunchedChild {
           succeed({ exitCode: null, timedOut: true, stderrTail: '', outputLimited });
           void stop();
         },
-        Math.max(0, input.deadlines.run.atMs - input.deadlines.run.now()),
+        Math.max(
+          0,
+          (input.runWindowMs !== undefined && readyAt !== undefined
+            ? readyAt + input.runWindowMs
+            : input.deadlines.run.atMs) - input.deadlines.run.now(),
+        ),
       );
       void result.then((exit) => {
         if (done) return;

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { AuthMode, CacheTtl, LivePriceRow, PriceFeed } from '@haive/shared';
+import type { CliCommandSpec, CliProviderName } from '../cli-adapters/types.js';
 import type { Pack } from '@haive/module-benchmarks/contracts';
 import { canonicalJson } from '@haive/module-benchmarks/pack-codec';
 import { ensureDirNoFollow, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
@@ -28,11 +29,11 @@ import {
 } from './credential-broker.js';
 import { routingHashFor } from './credential-registry.js';
 import { assertEndpointAllowlisted } from './egress-endpoint.js';
-import type { ProbeRunner } from './egress-probe-runner.js';
+import { dockerProbeRunner, type ProbeRunner } from './egress-probe-runner.js';
 import { allowlistIdentity, egressProfile, type EgressProfile } from './egress-profile.js';
 import { provenEgressScope, type ProvenEgressLimits } from './egress-prove.js';
 import { EgressRefusal } from './egress-refusal.js';
-import { makeInflight, makeStop, type Inflight } from './egress-scope.js';
+import { bounded, inspectOne, makeInflight, makeStop, type Inflight } from './egress-scope.js';
 import type { JudgeGatewayNetwork } from './judge-exec.js';
 import { observationIdentity, SCOPES_DIR } from './observation-identity.js';
 import {
@@ -49,8 +50,23 @@ import {
   toRunResources,
 } from './observation-resources.js';
 import { withObservationScope, type ObservationScope } from './observation-scope.js';
+import type {
+  ChildStores,
+  ObservationStores,
+  RetrievalMaterial,
+  StartStoresInput,
+} from './observation-stores.js';
+import type { CandidateTree } from './mutation.js';
 import type { ReplayDeps } from './replay.js';
-import type { DockerPort } from './resource-owner.js';
+import type { DockerPort, OwnerIdentity } from './resource-owner.js';
+import { RETRIEVAL_ALIAS, RETRIEVAL_URL } from './retrieval-config.js';
+import { withRetrievalDelivery } from './retrieval-delivery.js';
+import {
+  buildRetrievalScope,
+  RetrievalScopeFailure,
+  type RetrievalScope,
+  type RetrievalScopeInput,
+} from './retrieval-scope.js';
 import type {
   ObservationEvidence,
   ObservationPort,
@@ -72,6 +88,12 @@ export const OBSERVATION_PORT_TIMEOUTS = {
   leaseMs: 120_000,
   /** The lease finish, and each local release step. */
   releaseMs: 60_000,
+  /** The finish seam (answer, apply, verifier). VOLATILE: the verifier of the next PR may raise it. */
+  finishMs: 300_000,
+  /** The isolated child's startup budget: it must be ready within this, and the run window starts after it. */
+  childReadyMs: 60_000,
+  /** The isolated child's teardown reserve after its run window. */
+  childCleanupMs: 30_000,
 } as const;
 
 export interface PreparedContestant {
@@ -87,6 +109,10 @@ export interface PreparedContestant {
     modelKey: string | null;
   };
   observedCliVersion?: string | null;
+  /** Present exactly when the unit retrieves: what the observation's retrieval store is built from. */
+  retrieval?: RetrievalMaterial | null;
+  /** The pre-run tree of an isolated-once unit (the model edits the restored repository in place); handed back to `finish`. */
+  preRunTree?: CandidateTree | null;
 }
 
 type FinishedMembers = Partial<
@@ -113,7 +139,10 @@ export interface ObservationPortOptions {
   sandboxImage: string;
   limits: ObservationLimits;
   callLimits?: ProvenEgressLimits;
-  probe: ProbeRunner;
+  /** A fixed runner (a test); without it `probeImageId` builds the docker runner inside `prove`, on the scope's own journal. */
+  probe?: ProbeRunner;
+  /** The image the docker probe runner starts its container from: the SANDBOX image (it has bash, getent and timeout). */
+  probeImageId?: string;
   loadPack(req: ObservationRequest): Promise<Pack>;
   /** Everything about the contestant that needs no docker and no lease; runs on the restored repository. */
   prepare(
@@ -124,8 +153,25 @@ export interface ObservationPortOptions {
   /** Runs the frame in the isolated child (production) or in process (a test). Never given a lease. */
   runChild?(
     frame: RunFrame,
-    ctx: { signal: AbortSignal; scopeDir: string; deadlineMs: number },
+    ctx: {
+      signal: AbortSignal;
+      scopeDir: string;
+      /** The run window: it starts when the child is ready and excludes startup and cleanup. */
+      deadlineMs: number;
+      /** The startup budget before the run window. */
+      readyMs: number;
+      /** The teardown reserve after the run window. */
+      cleanupMs: number;
+      home: string;
+      identity: OwnerIdentity;
+      stores?: ChildStores;
+    },
   ): Promise<ResultFrame>;
+  /** The retrieval container's image (`sha256:<64 hex>`); required when a unit retrieves. */
+  retrievalImageId?: string;
+  /** Starts the observation's private stores; required when a unit retrieves. */
+  startStores?(input: StartStoresInput): Promise<ObservationStores>;
+  retrievalLimits?: RetrievalScopeInput['limits'];
   /** The live price rows of one (provider, model key); a failure or a hang prices nothing. */
   priceRows?(providerName: string, modelKey: string): Promise<LivePriceRow[]>;
   /** The admin's feed switch and preferred feed; without it nothing is priced (a default would ignore the switch). */
@@ -133,9 +179,14 @@ export interface ObservationPortOptions {
   /** Builds the answer, candidate, apply and verifier members from the settled outcome. */
   finish?(
     req: ObservationRequest,
-    ctx: { outcome: SettledOutcome | null; repoPath: string },
+    ctx: {
+      outcome: SettledOutcome | null;
+      repoPath: string;
+      preRunTree: CandidateTree | null;
+    },
   ): Promise<FinishedMembers>;
   timeouts?: Partial<Record<keyof typeof OBSERVATION_PORT_TIMEOUTS, number>>;
+  readLimits?: { outcomeOverheadBytes?: number };
 }
 
 /** What `execute` reads from a held proof. */
@@ -147,6 +198,10 @@ interface ProofState {
   lease: Lease;
   resources: OwnedSandboxResources;
   fact: JudgeGatewayNetwork;
+  identity: OwnerIdentity;
+  retrieval: RetrievalScope | undefined;
+  stores: ObservationStores | undefined;
+  material: RetrievalMaterial | undefined;
   /** Work the scope cleanup waits for. */
   inflight: Inflight;
   executed: boolean;
@@ -154,7 +209,23 @@ interface ProofState {
   released: boolean;
 }
 
-const OUTCOME_MAX_BYTES = 1024 * 1024;
+/** The retrieval token outlives the child's whole span (startup, run, cleanup) by this much (seconds). */
+const RETRIEVAL_TOKEN_SLACK_SECONDS = 300;
+/** A placeholder the dry delivery check signs nothing with; it only has to be a valid, non-empty token. */
+const DRY_DELIVERY_TOKEN = 'dry-delivery-check';
+const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
+const DEFAULT_MEMBER_CHECK_MS = 30_000;
+
+/** JSON escaping turns one raw byte into up to six (`\u00XX`). */
+export const OUTCOME_EXPANSION = 6;
+export const OUTCOME_OVERHEAD_BYTES = 1024 * 1024;
+/** The outcome document carries the model's whole raw output, escaped. */
+export function outcomeReadCap(
+  maxRawBytes: number,
+  overheadBytes: number = OUTCOME_OVERHEAD_BYTES,
+): number {
+  return OUTCOME_EXPANSION * maxRawBytes + overheadBytes;
+}
 /** Members `finish` would have filled: all are published incomplete when it fails. */
 const FINISH_MEMBERS = [
   RUN_MEMBER.answer,
@@ -183,6 +254,7 @@ function deferred(): { promise: Promise<void>; resolve(): void } {
 }
 
 export function createObservationPort(opts: ObservationPortOptions): ObservationPort {
+  if (!opts.probe && opts.probeImageId === undefined) throw new Error('probe_unwired');
   const t = { ...OBSERVATION_PORT_TIMEOUTS, ...opts.timeouts };
   const proofs = new WeakMap<ObservationProof, ProofState>();
   /** Work the port gave up on that may still hold a lease: kept referenced until it settles. */
@@ -329,6 +401,8 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       scope: ObservationScope,
     ): Promise<{ ok: true } | { ok: false; code: ProofRefusalDetail }> => {
       let restore: Awaited<ReturnType<typeof restoreIntoScope>> | undefined;
+      let stores: ObservationStores | undefined;
+      let retrieval: RetrievalScope | undefined;
       let lease: Lease | undefined;
       let outcome: { ok: true } | { ok: false; code: ProofRefusalDetail } = { ok: true };
       try {
@@ -362,6 +436,41 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
         const prepared = await stage('prepare_failed', () =>
           opts.prepare(req, { repoPath: restore!.path, scopeHome: scope.home }),
         );
+        // The spec must run on the transport the cohort pinned: an app-server pick prepared as exec is refused here.
+        if (
+          (opts.transport === 'codex-app-server') !==
+          (prepared.spec.outputFormat === 'codex-app-server')
+        ) {
+          throw new Refused('prepare_failed');
+        }
+        // Retrieval is on exactly when prepare returned material; the cohort's pins must say the same.
+        const material = prepared.retrieval ?? undefined;
+        const pins = cohortSchema.safeParse(req.experiment.cohort);
+        const pinned = pins.success && pins.data.retrieval.snapshotHash !== null;
+        if ((material !== undefined) !== pinned) throw new Refused('prepare_failed');
+        if (material) {
+          if (
+            opts.retrievalImageId === undefined ||
+            !IMAGE_ID.test(opts.retrievalImageId) ||
+            !opts.startStores
+          ) {
+            throw new Refused('prepare_failed');
+          }
+          // A dry run of the delivery the child will get: a CLI that cannot take it is refused before any docker object.
+          try {
+            withRetrievalDelivery(
+              prepared.spec as unknown as CliCommandSpec,
+              { url: RETRIEVAL_URL, token: DRY_DELIVERY_TOKEN },
+              {
+                cli: profile.adapter as CliProviderName,
+                ragEnabled: true,
+                lspAvailable: material.lspAvailable,
+              },
+            );
+          } catch {
+            throw new Refused('prepare_failed');
+          }
+        }
         await stage('egress_mismatch', async () =>
           assertEndpointAllowlisted(
             (prepared.spec.env ?? {}) as Record<string, string>,
@@ -379,13 +488,91 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
               gatewayImageId: opts.gatewayImageId,
               profile,
               plan: { allowedHost },
-              probe: opts.probe,
+              probe:
+                opts.probe ??
+                dockerProbeRunner({
+                  docker: opts.docker,
+                  journal: scope.journal,
+                  containers: scope.containers,
+                  imageId: opts.probeImageId!,
+                  limits: {
+                    ...(opts.callLimits?.commandTimeoutMs === undefined
+                      ? {}
+                      : { commandTimeoutMs: opts.callLimits.commandTimeoutMs }),
+                    ...(opts.callLimits?.cleanup === undefined
+                      ? {}
+                      : { cleanup: opts.callLimits.cleanup }),
+                  },
+                }),
               signal: controller.signal,
               limits: opts.callLimits,
+              ...(material ? { extraNoProxy: [RETRIEVAL_ALIAS] } : {}),
             }),
           (e) => (e instanceof EgressRefusal ? e.proof : 'network_create_failed'),
           true,
         );
+        if (opts.startStores) {
+          let starting: Promise<ObservationStores> | undefined;
+          try {
+            stores = await stage(
+              'store_unreachable',
+              () =>
+                (starting = Promise.resolve().then(() =>
+                  opts.startStores!({
+                    docker: opts.docker,
+                    journal: scope.journal,
+                    identity,
+                    signal: controller.signal,
+                  }),
+                )),
+            );
+          } catch (e) {
+            // A start given up on may still settle with stores: close them when it does.
+            if (starting) inflight.track(starting.then((s) => s.close()));
+            throw e;
+          }
+        }
+        if (material) {
+          retrieval = await stage(
+            'network_create_failed',
+            () =>
+              buildRetrievalScope({
+                docker: opts.docker,
+                journal: scope.journal,
+                image: opts.retrievalImageId!,
+                network: proven.scope.network,
+                proxyEnv: proven.scope.proxyEnv,
+                postgres: stores!.postgres,
+                provision: () => stores!.provisionRetrieval(material),
+                repositoryId: material.repositoryId,
+                settings: material.settings,
+                taskId: run.id,
+                signal: controller.signal,
+                limits: opts.retrievalLimits,
+              }),
+            (e) => (e instanceof RetrievalScopeFailure ? e.proofDetail : 'network_create_failed'),
+            true,
+          );
+          // The retrieval container must be the only thing beside the gateway on the observation network.
+          const members = retrieval;
+          await stage('member_set_mismatch', async () => {
+            const inspect = bounded(
+              opts.docker,
+              opts.callLimits?.commandTimeoutMs ?? DEFAULT_MEMBER_CHECK_MS,
+              stop,
+            );
+            const net = await inspectOne(inspect, ['network', 'inspect', proven.scope.network.id]);
+            const listed = net.Containers;
+            const ids =
+              typeof listed === 'object' && listed !== null && !Array.isArray(listed)
+                ? Object.keys(listed).sort()
+                : [];
+            const want = [proven.scope.gateway.id, members.container.id].sort();
+            if (ids.length !== want.length || ids.some((id, i) => id !== want[i])) {
+              throw new Refused('member_set_mismatch');
+            }
+          });
+        }
         const built = await stage(
           'network_create_failed',
           () =>
@@ -426,6 +613,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
         clearTimeout(timer);
 
         // The lease is the last thing taken: nothing above can fail after it.
+        if (stop.reason()) throw new Refused('lease_unavailable');
         const cli = profile.adapter as BrokerCli;
         const acquiring = Promise.resolve().then(() =>
           opts.broker.acquire({
@@ -467,6 +655,10 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
           lease,
           resources: built.resources,
           fact: proven.proof.fact,
+          identity,
+          retrieval,
+          stores,
+          material,
           inflight,
           executed: false,
           released: false,
@@ -481,6 +673,16 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       // would block the credential), then the lease, then the restored repository, then the scope's cleanup.
       await settleWithin(inflight.idle(), t.releaseMs);
       if (lease) await finishLease(lease);
+      if (retrieval)
+        await settleWithin(
+          Promise.resolve().then(() => retrieval!.teardown()),
+          t.releaseMs,
+        );
+      if (stores)
+        await settleWithin(
+          Promise.resolve().then(() => stores!.close()),
+          t.releaseMs,
+        );
       if (restore) await settleWithin(restore.release(), t.releaseMs);
       return outcome;
     };
@@ -526,9 +728,29 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
 
     const resources = toRunResources(state.resources);
     resources.owned.volumes.push(...lease.ownedVolumes);
+    const deadlineMs = opts.limits.timeoutMs + t.releaseMs;
+    // The outer bound covers startup, the run window and cleanup of the child.
+    const spanMs = t.childReadyMs + deadlineMs + t.childCleanupMs;
+    // The url and token go into a copy for the frame only: the frozen spec, and the delivery it hashes to, stay as prepared.
+    let spec = prepared.spec;
+    if (state.retrieval && state.material) {
+      try {
+        spec = withRetrievalDelivery(
+          prepared.spec as unknown as CliCommandSpec,
+          state.retrieval.delivery(Math.ceil(spanMs / 1000) + RETRIEVAL_TOKEN_SLACK_SECONDS),
+          {
+            cli: egressProfile(opts.transport).adapter as CliProviderName,
+            ragEnabled: true,
+            lspAvailable: state.material.lspAvailable,
+          },
+        ) as unknown as Record<string, unknown>;
+      } catch {
+        throw new Error('retrieval_delivery_failed');
+      }
+    }
     const frame: RunFrame = {
       kind: CHILD_RUN_KIND,
-      spec: prepared.spec,
+      spec,
       image: opts.sandboxImage,
       names: { cli: state.names.cli, helpers: [...state.names.helpers] },
       leaseEnv: { ...lease.delivery().env },
@@ -543,7 +765,6 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       throw new Error('frame_invalid');
     }
 
-    const deadlineMs = opts.limits.timeoutMs + t.releaseMs;
     const stop = new AbortController();
     const fed = Promise.resolve()
       .then(() =>
@@ -551,6 +772,11 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
           signal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
           scopeDir: scope.dir,
           deadlineMs,
+          readyMs: t.childReadyMs,
+          cleanupMs: t.childCleanupMs,
+          home: scope.home,
+          identity: state.identity,
+          stores: state.stores?.child,
         }),
       )
       .then((raw) => {
@@ -570,7 +796,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       result = await Promise.race([
         fed,
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new GaveUp('child_deadline')), deadlineMs);
+          timer = setTimeout(() => reject(new GaveUp('child_deadline')), spanMs);
           onAbort = () => reject(new GaveUp('child_aborted'));
           signal?.addEventListener('abort', onAbort, { once: true });
         }),
@@ -593,6 +819,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
           readFileNoFollow(scope.dir, `${CHILD_OUT_DIR}/${name}`, { strict: true, maxBytes: cap }),
         t.releaseMs,
         signal,
+        inflight,
       );
       if (!read.ok || read.value === null) throw new Error('out_unreadable');
       const { data, truncated } = read.value;
@@ -604,7 +831,11 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       return data;
     };
     const raw = await readOut(CHILD_RAW_FILE, opts.limits.maxRawBytes, executed.files.raw);
-    const doc = await readOut(CHILD_OUTCOME_FILE, OUTCOME_MAX_BYTES, executed.files.outcome);
+    const doc = await readOut(
+      CHILD_OUTCOME_FILE,
+      outcomeReadCap(opts.limits.maxRawBytes, opts.readLimits?.outcomeOverheadBytes),
+      executed.files.outcome,
+    );
     const outcome = parseOutcomeDocument(doc.toString('utf8'), raw);
 
     const { provider } = prepared;
@@ -617,8 +848,13 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     }
     const finished = opts.finish
       ? await within(
-          () => opts.finish!(req, { outcome, repoPath: state.repoPath }),
-          t.releaseMs,
+          () =>
+            opts.finish!(req, {
+              outcome,
+              repoPath: state.repoPath,
+              preRunTree: prepared.preRunTree ?? null,
+            }),
+          t.finishMs,
           signal,
           inflight,
         )
@@ -635,6 +871,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
         allowlistHash: fact.allowlistHash,
       },
       image: opts.sandboxImage,
+      ...(state.retrieval ? { retrieval: { image: opts.retrievalImageId } } : {}),
       limitsHash,
       helperCount: state.names.helpers.length,
       // Kinds and targets only: no host path and no volume name is published.
@@ -669,6 +906,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
           outcomeSha256: executed.files.outcome.sha256,
         },
         limitsHash,
+        ...(state.retrieval ? { retrievalImage: opts.retrievalImageId } : {}),
       },
       provider: {
         name: provider.name,
