@@ -286,6 +286,8 @@ interface Over {
   priceGate?: ObservationPortOptions['priceGate'];
   finish?: ObservationPortOptions['finish'];
   withoutFinish?: boolean;
+  /** Limits in place of LIMITS; the cohort pins their hash, so the port accepts them. */
+  limits?: ObservationLimits;
 }
 
 function world(over: Over = {}) {
@@ -303,7 +305,8 @@ function world(over: Over = {}) {
   const cohort = makeCohort(makePack()) as Record<string, any>;
   cohort.images.agent = SANDBOX;
   cohort.transport.egressHash = allowlistIdentity(PROFILE, GATEWAY).hash;
-  cohort.implementation.limitsHash = limitsIdentity(LIMITS).hash;
+  const limits = over.limits ?? LIMITS;
+  cohort.implementation.limitsHash = limitsIdentity(limits).hash;
   const experiment = { id: randomUUID(), cohort } as unknown as ExperimentRow;
   const run = { id: randomUUID(), snapshot: { unitId: 'triage-a' } } as unknown as RunRow;
   const req: ObservationRequest = {
@@ -351,7 +354,7 @@ function world(over: Over = {}) {
     broker: broker as never,
     gatewayImageId: GATEWAY,
     sandboxImage: SANDBOX,
-    limits: LIMITS,
+    limits,
     callLimits: { sleep: async () => undefined },
     probe,
     loadPack: async () => ({}) as Pack,
@@ -625,7 +628,6 @@ describe('E5 out files', () => {
       { onDisk: { doc: '{}' } },
       'out_digest_mismatch',
     ],
-    ['a raw file over the cap', { raw: Buffer.alloc(LIMITS.maxRawBytes + 1, 1) }, 'out_too_large'],
     ['a symlinked raw file', { link: 'raw' }, 'out_unreadable'],
     ['a missing outcome file', { skip: 'outcome' }, 'out_unreadable'],
   ];
@@ -634,6 +636,17 @@ describe('E5 out files', () => {
     w.child.impl = async (frame, ctx) => executedFrame(ctx.scopeDir, frame.names, o);
     expect(await thrown(w)).toBe(message);
     expect(w.broker.finishCalls).toHaveLength(1);
+  });
+
+  it('throws on a raw file one byte over the cap, and the production cap is unchanged', async () => {
+    const maxRawBytes = 64;
+    const raw = Buffer.alloc(maxRawBytes + 1, 1);
+    expect(raw.length).toBeLessThan(1024);
+    const w = world({ limits: { ...LIMITS, maxRawBytes } });
+    w.child.impl = async (frame, ctx) => executedFrame(ctx.scopeDir, frame.names, { raw });
+    expect(await thrown(w)).toBe('out_too_large');
+    expect(w.broker.finishCalls).toHaveLength(1);
+    expect(LIMITS.maxRawBytes).toBe(1 << 20);
   });
 
   it('maps a clean pair onto the settled outcome', async () => {
