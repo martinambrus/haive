@@ -1119,8 +1119,8 @@ replay refuses it `artifact_incomplete`, since grading it would grade the trunca
 from the identity's refuses `apply_build_mismatch`. The controller never enqueues a task.
 `test/benchmark-runner-db.test.ts` (see [Testing](testing.md)) proves these against real Postgres and Redis.
 
-The six `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`) are `validate`, `dry-plan`, `run`, `status`,
-`recover` and `replay`. A plan is one experiment for the cohort's one unit (`units`, when given, must name exactly it) and
+The seven `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`) are `validate`, `dry-plan`, `run`, `status`,
+`recover`, `replay` and `credential register` (the owner-only registry writer, see "T867 PR 5b"). A plan is one experiment for the cohort's one unit (`units`, when given, must name exactly it) and
 the cohort must match that unit's manifest fixture and prompt hashes, else `cohort_mismatch`. `run` applies both of `validate`'s gates (`capture_not_ready`, `grader_not_ready`) before it registers the pack, needs
 `--approved-plan-hash`, `--account-ref` equal to the plan's providerRef and an absolute `--artifact-root`, and refuses
 `runtime_not_wired` (exit 3, before any database write) because no observation port is wired in production. Extra slots run
@@ -1147,7 +1147,7 @@ commands); revert E2, then E1. Nothing migrates, and the gated row and its Redis
 
 The seams the real observation composes, none of them composed yet (board T867, design PR order item 2).
 
-Proof before the stamp. An observation port may implement the optional `prove(req)`. `runSlot` calls it after the reservation and the `after_reserve` hook and the first abort check, before the dispatch stamp. It builds and measures the isolated scope and takes the credential lease, and returns `{ ok: true, proof }` or `{ ok: false, code }` with one of `PROOF_REFUSAL_DETAILS` (`network_create_failed`, `network_not_isolated`, `host_reachable`, `member_set_mismatch`, `egress_mismatch`, `proxy_env_mismatch`, `image_mismatch`, `store_unreachable`, `lease_unavailable`, `reservation_exhausted`). A refusal returns the run refusal `proof_refused` (it joins `STOPPING`, so `runSlots` stops its lanes) with the detail, and the run stays reserved and unstamped: it is never `cancelUnsent`, because one docker flake would otherwise permanently hole an approved matrix. `classifyExisting` resumes it on the next run (it has `dispatchedAt === null`) and `cancelExperiment` settles it cancelled `{0,0}` like any unsent run. The handle `prove` returns (`ObservationProof.release()`, idempotent, a correct port never rejects) is released on every exit between `prove` and `execute` (a second abort check that still goes to `cancelUnsent`, a lost claim, a closed experiment, any throw) and once more after `execute` returns; `execute` receives it as `opts.proof`. A rejecting `release` is swallowed and never changes the run's result. A `prove` that throws propagates out of `runSlot` like a throwing `preflight` (the run stays reserved and unstamped and resumes), so `prove` itself must tear down whatever it built before it throws. A port without `prove` sees exactly the calls it saw before.
+Proof before the stamp. An observation port may implement the optional `prove(req)`. `runSlot` calls it after the reservation and the `after_reserve` hook and the first abort check, before the dispatch stamp. It builds and measures the isolated scope and takes the credential lease, and returns `{ ok: true, proof }` or `{ ok: false, code }` with one of `PROOF_REFUSAL_DETAILS` (`network_create_failed`, `network_not_isolated`, `host_reachable`, `member_set_mismatch`, `egress_mismatch`, `proxy_env_mismatch`, `image_mismatch`, `store_unreachable`, `lease_unavailable`, `reservation_exhausted`, `limits_mismatch`, `prepare_failed`). A refusal returns the run refusal `proof_refused` (it joins `STOPPING`, so `runSlots` stops its lanes) with the detail, and the run stays reserved and unstamped: it is never `cancelUnsent`, because one docker flake would otherwise permanently hole an approved matrix. `classifyExisting` resumes it on the next run (it has `dispatchedAt === null`) and `cancelExperiment` settles it cancelled `{0,0}` like any unsent run. The handle `prove` returns (`ObservationProof.release()`, idempotent, a correct port never rejects) is released on every exit between `prove` and `execute` (a second abort check that still goes to `cancelUnsent`, a lost claim, a closed experiment, any throw) and once more after `execute` returns; `execute` receives it as `opts.proof`. A rejecting `release` is swallowed and never changes the run's result. A `prove` that throws propagates out of `runSlot` like a throwing `preflight` (the run stays reserved and unstamped and resumes), so `prove` itself must tear down whatever it built before it throws. A port without `prove` sees exactly the calls it saw before.
 
 Bundle members. `ObservationEvidence` carries optional `verifier`, `verifierEvidence` and `isolation` buffers; `bundleMembers` publishes each present one as an `application/json` member (`RUN_MEMBER.verifier`, `RUN_MEMBER.verifierEvidence`, new `RUN_MEMBER.isolation`, the measured facts of the proven scope), honouring `incomplete` like the other members. `replay.ts` already reads the first two (`artifact_incomplete`, and `artifact_corrupt` when `recordSha256` is not the verifier bytes' hash); nothing reads `isolation` yet.
 
@@ -1189,7 +1189,7 @@ Docker row and gated row. `benchmark-child-run-docker.test.ts` is an opt-in dock
 
 The per-observation egress gateway's allowlist profile, its config checks, the scope builder and the runner seam, as worker
 code in `packages/worker/src/benchmark/`. Composed into no run: `bench run` still refuses `runtime_not_wired`,
-`gateway_unwired` stays until PR 5, the judge port is unwired and nothing in `run.ts` builds a scope. No model or provider
+the judge port is unwired and nothing in `run.ts` builds a scope. No model or provider
 call exists in it. Every refusal is a fixed `EgressRefusal` code (`egress-refusal.ts`), never a docker or squid message;
 `toProofDetail()` maps each onto `PROOF_REFUSAL_DETAILS`. The isolation proof that makes a scope usable is PR 4b, below.
 
@@ -1319,7 +1319,7 @@ no run: `bench run` still refuses `runtime_not_wired`, the judge port is unwired
 or provider call exists in it. The preflight refusals `gateway_unwired` and `retrieval_unwired` are not added: nothing
 here reaches preflight, so a code nothing can raise would be dead; `benchmark-observation-leaves.test.ts` pins their
 absence together with the import and call boundaries of the new files. The lease, the check, prove and execute stages,
-evidence mapping, the price chooser, verifier execution and `bench credential register` are PR 5b.
+evidence mapping, the price chooser and `bench credential register` are PR 5b ("T867 PR 5b", below).
 
 Owned call. `ownedCall` (`owned-call.ts`) packages the PR 4a bounding rules for new builders. Every docker call is
 bounded by `commandTimeoutMs` (30 s) and raced against the stop; the whole call by `totalMs` (`OWNED_LOCAL_DEADLINE_MS`,
@@ -1402,8 +1402,8 @@ and stopped with it, so a given-up call makes no further call. A scope that coul
 carries codes and counts only (23 runs print in under 200 characters). `productionDockerPort` is requested on the first docker call
 only, so a recovery with no scope on disk never needs docker; a refused selection is reported as the refusal's code on an
 `unverified` scope. The credential: `broker.recover(ref)` runs only when a ref is given and a broker is injected, under the
-same deadline. Production has no broker yet (PR 5b registers one with `bench credential register`), so a given ref reports
-`credentials_unwired` (failed, exit 3) instead of being skipped. The ref is a flag because nothing recoverable stores it.
+same deadline. Since PR 5b production builds the real broker for a given ref; `--account-ref`, `--registry-dir <abs dir>` and
+`--helper-image <sha256 id>` come together or not at all. The ref is a flag because nothing recoverable stores it.
 Worst case for one recovery is the number of scopes found on disk times 135 s; scopes the crash never created cost nothing.
 
 Controls (synthetic data; each red on base, then green; `benchmark-observation-recovery.test.ts` and friends): a crash is
@@ -1419,20 +1419,162 @@ and `benchmark-observation-docker.test.ts` (`BENCHMARK_OBSERVATION_DOCKER_TEST=1
 and removed by exact id; the observation row's recovery case abandons a real scope (internal network, bind-backed volume,
 Postgres, intent-only stub) and `recoverExperimentResources` removes it all by id and name.
 
-PR 5b (not here): the credential lease and its release; `check`, `prove` and `execute` on `ObservationPort` (`prove` builds the
-scope under `withObservationScope` with `observationIdentity`, calls the restore handle's `release()` before the scope
-finishes, and takes the lease after reservation and before the dispatch stamp); evidence mapping; the price chooser; verifier
-execution; `bench credential register` (registry directory and helper image); sealing or scrubbing `out/raw.bin` and
-`out/outcome.json` (`observation-executor.ts`); reserving exactly the helper count and binding `limits` and `resources.caps`
-into the observation identity hash; one gated end-to-end executed child case for `observation-child-main.ts`;
-`egress_endpoint_not_allowlisted` (the CLI's final endpoint host against the egress profile before spend,
-`sandbox-runner.ts`); recomputing `allowlistIdentity(profile, gatewayImageId)` against the proof's `allowlistHash` in
-`assertResourcesMatchProof`; measuring sandbox-uid access to a restored `repos/replay-<uuid>` bind (the restored directory is
-0700, owner uid 1000).
-
 Rollback. Revert the PR: nothing migrates and no schema changes. Docker objects a failed run leaves carry
 `haive.benchmark.owner` and a `bench_<20 hex>` install label and are removed by exact journal id (`bench recover`), never by
 filter.
+
+## T867 PR 5b: contestant composition, second half
+
+The credential registry writer, the executor's seal and endpoint checks, the limits identity and the observation port
+(`preflight`, `prove` with the lease, `execute`) as worker code in `packages/worker/src/benchmark/`. `bench run` still
+refuses `runtime_not_wired`: retrieval (PR 6) and the judge port (PR 7) are unwired, so no production path builds the port and
+no model or provider call exists in it. `gateway_unwired` and `retrieval_unwired` are still not added (the composition does
+not reach bench preflight), and `benchmark-observation-leaves.test.ts` still pins their absence. Production wiring of the
+port's seams (`prepare`, `runChild`, `priceRows`, `finish`, the gateway and probe), the verifier execution and the
+answer/candidate/apply composition are a later PR; this one fixes the contracts they plug into.
+
+Credential registry. `bench credential register --registry-dir <abs dir> --ref <id> --transport <name> [--label <text>]`
+(`credential-registry.ts`) is the only writer of the registry the broker reads. The secret is read from stdin only
+(`readStdinSecret`: a terminal is refused, 4096 bytes plus one newline, 30 s, strict UTF-8, one trailing newline dropped),
+never from argv or the environment; an unknown flag, `--secret` included, is a usage error (exit 2). Every refusal is a fixed
+code on one line and exit 3 (`ref_malformed`, `transport_unknown`, `cli_unsupported` for the file-backed CLIs,
+`registry_dir_invalid`, `registry_dir_exposed`, `label_invalid`, `secret_blank`, `secret_malformed`, `secret_too_large`,
+`secret_placeholder` for the literal `ollama`, `registry_locked`, `registry_invalid`, `ref_exists`, `write_failed`,
+`stdin_is_tty`, `secret_timeout`, `stdin_failed`); no value travels in a code, a message or the success line
+(`{result:'registered', ref, transport, cli, authMode, label}`). Layout: `<registry-dir>` (created 0700 when absent; an existing
+directory with a group or other bit is refused), `registry.json` (0600, the broker's `registrySchema`:
+`{version:1, entries:{<ref>:{cli, authMode, label, routingHash, envNames, state:'ready'}}}`), `secrets/<ref>.json` (0600,
+`{<ENV_NAME>: <secret>}`, create-exclusive). `routingHash` is `routingHashFor(transport)`, the canonical hash of the transport's
+egress profile, which the broker compares at acquire and the port passes. A concurrent second register of the same ref cannot
+succeed: `registry.lock` is create-exclusive (`registry_locked`), the ref is re-checked under it, and the secret file is
+create-exclusive (`ref_exists`); an existing ref is refused with registry and secret untouched, and a failed registry write
+removes the secret it just created. Known limit: a SIGKILL between the secret write and the registry write leaves
+`registry.lock` behind (never cleared by age); remove it by hand. The broker's own `registry.json` rewrites (a lease marking
+state) are not coordinated with the register lock (T860, cross-process locking).
+
+Recovery with a credential. `bench recover --experiment <uuid> --account-ref <ref> --registry-dir <abs dir> --helper-image
+<sha256 id>` takes the three flags together or none (`--registry-dir` must be absolute: a usage error, exit 2, before any write). Production now builds a real `CredentialBroker` over the same docker port
+and live install id (`recoverProductionResources`) and runs `broker.recover(ref)` under the existing scope deadline, so
+`credentials_unwired` is no longer reachable from the command line (only from a caller that injects no broker).
+
+Executor seal. Before any out file exists, `observation-executor.ts` scans the raw bytes and the outcome document for every
+`leaseEnv` value, as bytes and JSON-escaped (`sealed`); a hit ends the frame `failed/secret_in_output` and nothing is written.
+Known limit: a secret handed JSON-escaped inside `errorMessage` is double escaped by the outcome document and is not matched
+there (`raw.bin` still is).
+
+Executor mounts and endpoint. The run frame carries `repo {source, target}` and `authMounts [{source, target}]` (at most 4;
+strict codec: absolute paths, no `..`, no `,` or `:`). The executor refuses a repo target other than `SANDBOX_WORKDIR`
+(`mount_bind_arbitrary`), builds the repo mount read-write and the auth mounts as `kind: 'auth'`, and passes both to the sandbox
+spawner (they were literal `null` and `[]` before); the runtime guard still requires every named volume to be in
+`owned.volumes` and every bind inside `owned.bindRoots`. When the frame carries an egress scope, the executor checks the final
+environment (`{...spec.env, ...leaseEnv}`: a lease variable overrides the spec's) before the kernel starts:
+`assertEndpointAllowlisted` (`egress-endpoint.ts`) takes `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `OPENAI_API_BASE`,
+`GOOGLE_GEMINI_BASE_URL` and `GEMINI_BASE_URL` where present and refuses a value that is not an http(s) URL, a host that is an IP
+literal, or a host the gateway's own matcher (`classifyDomain`, now exported from `squid-config.ts`) would not let through
+(`egress_endpoint_not_allowlisted`, mapped to proof detail `egress_mismatch`; the refusal detail is the variable name, never
+the URL). Absent variables mean the CLI default, which the profile domains cover. Known limit: only these five variables are inspected; an endpoint given by a CLI flag or a config file is not (the gateway still refuses the connection). `assertResourcesMatchProof` now also
+recomputes `allowlistIdentity(profile, gatewayImageId).hash` and compares it with the proof's `allowlistHash`.
+
+Limits identity. `observation-limits.ts` defines `ObservationLimits {timeoutMs, maxRawBytes, caps{memoryMb, cpus, pidsLimit},
+tmpfsBytes, helperCount}` and `limitsIdentity` (sha256 of the canonical JSON with `LIMITS_VERSION`); the cohort pins it as
+`implementation.limitsHash` and `assertLimitsPinned` refuses a difference (`limits_mismatch`). Changing any one of the five
+fields, `caps` members included, or the helper count changes the hash. The identity takes only what the run frame codec takes
+(integers within `MAX_RUN_TIMEOUT_MS`, `MAX_RUN_RAW_BYTES`; `cpus` up to `MAX_RUN_CPUS` and possibly fractional, all exported
+from `child-protocol.ts`), so a pinned cohort cannot reach a `frame_invalid` at execute after the lease and the dispatch stamp.
+
+Observation port. `createObservationPort` (`observation-port.ts`) returns an `ObservationPort` with `preflight`, `prove` and
+`execute`. Its options are the docker port, the broker (`check`, `acquire`, `finish`), the gateway and sandbox image ids, the
+limits, the probe runner, a pack loader and the seams `prepare` (everything about the contestant that needs no docker and no
+lease, run on the restored repository), `runChild`, `priceRows`/`priceGate` and `finish`. Production builds none of it yet.
+Timeouts (`OBSERVATION_PORT_TIMEOUTS`, volatile, pinned together by one test): the stages before the lease 300 s, one broker
+check 10 s, the lease acquire 120 s, the lease finish and each local release step 60 s.
+
+- `preflight` is read-only and makes no docker call: transport known, cohort parses and pins this gateway image's egress hash
+  (`egress_pin_mismatch`), the limits hash (`limits_mismatch`), the agent image (`image_mismatch`), then
+  `broker.check(accountRef)` under its deadline. A broker refusal code passes through (`ref_unknown`, `blocked`, `lock_held`,
+  `secret_exposed`, ...); a check that never settles ends as `credentials_unavailable`.
+- `prove` creates `<artifact-root>/scopes` (0700; a group or other bit refuses `store_unreachable` before any docker call) and
+  runs everything inside `withObservationScope` with `observationIdentity`, holding the scope open until the proof's
+  `release()`. Stage order: reserve exactly one cli name and `helperCount` helper names; restore the repository
+  (`restoreIntoScope`); run `prepare` on the restored path (a failure or deadline is `prepare_failed`; the endpoint host is
+  checked against the egress profile here, before any spend: `egress_mismatch`); prove the egress scope; build the owned
+  resources; compare the pins (egress allowlist hash, limits hash, agent image); acquire the lease LAST, raced against its
+  deadline and the stop. A given-up acquire is tracked and its lease finished when it settles; so is a stage the deadline or an
+  abort gave up on (name reservation, restore, `prepare`): the cleanup waits for it, up to the release grace, before it releases
+  the restore handle or lists the scope. New proof refusal details:
+  `limits_mismatch`, `prepare_failed` (the closed list in `run.ts`).
+- `execute(req, {signal, proof})` takes the held proof once (`proof_unknown`, `proof_released` after `release()`, `execute_twice`; the flag
+  is set before the first await, so two calls in one tick send once). It builds the run frame from what prove reserved and held: the cli and helper names,
+  a plain copy of the lease env, the repo bind at the workdir, the lease's auth mounts, the lease's volumes added to the owned
+  volumes, the limits. `runChild` is raced against `limits.timeoutMs` plus the 60 s release grace and the caller's abort
+  (`child_deadline`, `child_aborted`; the child call is told to stop); a throw is `child_error`, a result the codec rejects
+  `child_result_invalid`, a refused or failed child `child_refused:<code>` or `child_failed:<code>`; no child text is ever
+  echoed. The child's created and cleaned containers are fed to the scope for every valid result, a late one included. For an
+  executed result the two out files are read through `@haive/shared/fs-safe` (strict, size caps), compared with the child's
+  byte count and sha256 (`out_digest_mismatch`, `out_too_large`, `out_unreadable`) and `parseOutcomeDocument`
+  (`observation-outcome.ts`, the inverse of the executor's `outcomeDocument`) rebuilds the settled outcome (`outcome_invalid`).
+- Evidence. `outcome`, `observedCliVersion` (`prepared.observedCliVersion`, else null: settlement then excludes the run as
+  `environment_unverifiable`), effort, prompts and delivery from `prepared`; `provider {name, authMode, cacheTtl, chosen}` with
+  `cacheTtl` from the contestant's provider (not global config) and `chosen = chooseLivePrice(priceRows(name, costModelKey(...)), gate)`
+  (a failing or hanging lookup, bounded by the check deadline, prices nothing; pricing needs both `priceRows` and `priceGate`,
+  the admin's automatic-update switch and preferred feed, and with no gate nothing is priced); `evidenceJson` (status, exit code,
+  termination, raw completeness, the two sha256 digests, the limits hash); `isolation` (canonical JSON: gateway network facts
+  and allowlist hash, image, limits hash, helper count, mount kinds and targets, created and removed container ids; no host
+  path, volume name or lease value). `costModelKey` and `chooseLivePrice` live in `queues/cli-exec/invocation-cost.ts` and
+  `resolveInvocationCost` itself uses them, so the benchmark and a task price a model the same way. `finish(req, {outcome,
+repoPath})` is the bounded seam for the answer, candidate, apply and verifier members; when it fails or hangs the members it
+  would have filled are listed in `incomplete`.
+- Release order, memoized and bounded stage by stage: wait for work the port gave up on (a child call, a finish), finish the
+  lease, release the restore handle, then the scope cleans up by exact id. The order matters: `broker.finish` blocks the credential
+  (`writer_alive`, needs `bench recover`) when the CLI container still holds the auth volume, and an abort hands the run to
+  `release()` at once. The restore handle is released before the scope finishes on every path. `release()` returns nothing: when
+  `broker.finish` answers `ok: false` (`writer_alive`, ...), the broker has logged `credential lease blocked` and persisted the
+  state, and the next preflight refuses `blocked` until `bench recover --account-ref`.
+
+Measured on Docker Desktop 29.10.1 (WSL2), local images only. A bind of a 0700 directory owned by uid 1000 is readable and
+writable by the sandbox uid (`SANDBOX_UID` 1000) and denied to uid 1001; a controller running as root would need a chown to
+`SANDBOX_UID` (not implemented). Bind host paths must be visible to the daemon (under the WSL home, not `/tmp`), so the controller
+runs on the host or in WSL, not inside the `haive-worker` container. A fresh named volume mounted read-write at the auth target is
+not writable by the sandbox uid until the broker's helper chowns it (it does, for a real lease).
+
+Controls (synthetic data, each red on base and then green; mutations asserted applied). `benchmark-credential-register.test.ts`:
+stdin-only secret, argv and env refused, modes and directory exposure, existing ref refused untouched, concurrent register,
+no secret in any output. `benchmark-observation-executor.test.ts`, `benchmark-egress-endpoint.test.ts`,
+`benchmark-observation-limits.test.ts`: the seal with a seeded value in raw and JSON-escaped form, the endpoint check on the
+final environment, the identity hash for each limit field and the helper count, the mounts. `benchmark-observation-port.test.ts`:
+stage order with the lease last, release order, a crash or failure injected at each stage ends clean with its detail code, a
+never-settling acquire, finish, check, prepare, a given-up restore and an abort (fake timers; the awaited point is observed
+first), exactly the helper count of names, the pins, no secret in a code, a journal or a scope file.
+`benchmark-observation-execute.test.ts`: frame contents (the lease value only in `leaseEnv`), single send also under
+concurrency, refusals feed the scope, deadline and abort with a late result, out-file digest, size and link refusals, evidence
+members and isolation without names or paths, price choice with and without automatic updates, a failing or hanging lookup,
+`finish`, a released proof refused, no price without the feed gate, and the seeded leak scan with a positive control (the broker's
+error text carries the secret in the port's no-leak control). `benchmark-observation-limits.test.ts` also pins that the identity
+accepts nothing the run frame codec refuses. Opt-in rows (flag, never in CI, exempt in `ci-gated-list.test.mjs`):
+`benchmark-observation-exec-docker.test.ts` (`BENCHMARK_OBSERVATION_EXEC_DOCKER_TEST=1`): the real executor against the real
+docker for the repo bind and the auth volume as the sandbox uid, the endpoint refusal before docker is asked for any container,
+the seal leaving no out file; and a whole observation: a private Postgres and Redis in one scope, the real child process
+(`observation-child-main.ts`) executing a stub CLI in a real sandbox and returning `executed`, the out files 0600 in a 0700 dir
+with counts and digests equal to the frame's, a leak scan with a planted positive control over raw output, outcome document,
+child stdout and stderr, journal and result frame, and the scope cleanup leaving nothing under the observation label. The row
+needs the node, pgvector and redis images locally and fails, never skips, when one is absent.
+
+Known limit. `execute` reads `out/outcome.json` with a 1 MiB cap and the document carries the model's answer text, so a run whose
+answer outgrows it ends `out_too_large` after its single send; the wiring PR should derive the cap from `limits.maxRawBytes`.
+
+Remaining work. Production wiring of `prepare`, `runChild` (the isolated child with its private Postgres and Redis), `priceRows`
+(the feed gate), `finish`, and the gateway, probe and docker selection into `bench run`; verifier execution and the answer,
+candidate and apply members; a real-docker run of the port with the real broker and gateway. PR 6 (retrieval) adds a container on
+the observation's network and its alias in `noProxyHosts`, which the proof's member and probe expectations must then cover; PR 7
+(the judge port) must give the judge profile `egressHash = allowlistIdentity(profile, gatewayImageId).hash`: `judge-evidence.ts`
+refuses a gateway network fact as `egress_mismatch` when the profile carries none. `claude-project-settings.ts`
+now runs in the child for a Claude-family spec with a repo mount (it reads config through the database and fails closed with a
+`ClaudeProjectSettingsError`): the real Claude-family observation must be checked against the child's private database.
+
+Rollback. Revert the PR: nothing migrates and no schema changes. A registry directory written by `bench credential register`
+stays on disk and is read by the broker as before (remove a ref by deleting its entry and its `secrets/<ref>.json`). Docker objects
+a failed run leaves carry `haive.benchmark.owner` and a `bench_<20 hex>` install label and are removed by exact journal id
+(`bench recover`), never by filter; a credential left blocked is cleared by `bench recover --account-ref`.
 
 ## S3 PR F: protected verification and native plan application
 
