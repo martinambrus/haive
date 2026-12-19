@@ -1,0 +1,268 @@
+import { cp, rm } from 'node:fs/promises';
+import { afterEach, describe, expect, it } from 'vitest';
+import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import { experimentInputSchema } from '@haive/module-benchmarks/contracts';
+import { buildRuntimePlan } from '../src/benchmark/runtime-plan.js';
+import { runtimeDocumentSchema } from '../src/benchmark/runtime-document.js';
+import { loadVerificationSource } from '../src/benchmark/verification-source.js';
+import { limitsIdentity } from '../src/benchmark/observation-limits.js';
+import { allowlistIdentity, egressProfile } from '../src/benchmark/egress-profile.js';
+import { image, runtimeFixture } from './support/benchmark-runtime-plan-fixture.js';
+
+const dirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
+async function setup() {
+  const s = await runtimeFixture();
+  dirs.push(s.vendorDir);
+  return s;
+}
+describe('approved runtime plan', () => {
+  it('is deterministic, derives pins and binds the normalized policy without publishing it', async () => {
+    const s = await setup();
+    const a = await buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir);
+    const b = await buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir);
+    expect(a).toEqual(b);
+    expect(a.plan.cohort.images).toEqual({
+      agent: image('b'),
+      verifier: s.plan.image,
+      retrieval: image('c'),
+    });
+    expect(a.plan.cohort.implementation.verifierHash).toBe(
+      loadVerificationSource(s.pack).verifierHash,
+    );
+    expect(a.plan.cohort.implementation.limitsHash).toBe(limitsIdentity(s.runtime.limits).hash);
+    expect(a.plan.cohort.transport.egressHash).toBe(
+      allowlistIdentity(egressProfile('claude-code'), image('a')).hash,
+    );
+    expect(a.plan.cohort.judge.policyHash).toBe(
+      sha256(canonicalJson(a.plan.runtime!.judgingPolicy)),
+    );
+    expect(a.plan.cohort.compositionHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(experimentInputSchema.parse(a.experimentInput).cohort).toEqual(a.plan.cohort);
+  });
+
+  it('normalizes defaults and binds vendor contents rather than their directory', async () => {
+    const s = await setup();
+    const other = await setup();
+    await cp(s.vendorDir, other.vendorDir, { recursive: true, force: true });
+    const first = await buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir);
+    const relocated = await buildRuntimePlan(s.pack, s.input, first.plan.runtime, other.vendorDir);
+    expect(relocated.planHash).toBe(first.planHash);
+    expect(first.plan.judging!.context).toBe('Neutral task context.');
+    expect(JSON.stringify(first.plan)).not.toContain(s.vendorDir);
+  });
+
+  it('records normalized grader options and label recipes in the policy identity', async () => {
+    const s = await setup();
+    const first = await buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir);
+    const policy = first.plan.runtime!.judgingPolicy;
+    expect(policy).toHaveProperty('graderOptions.maxExcerptChars', 16384);
+    expect(policy).toHaveProperty('labels.candidateRecipe', 'target-run-and-slot-v1');
+    const changed: any = structuredClone(s.runtime);
+    changed.judgingPolicy.graderOptions = { maxExcerptChars: 8192 };
+    const next = await buildRuntimePlan(s.pack, s.input, changed, s.vendorDir);
+    expect(next.plan.cohort.judge.policyHash).not.toBe(first.plan.cohort.judge.policyHash);
+    expect(next.plan.cohort.judge.calibrationHash).not.toBe(
+      first.plan.cohort.judge.calibrationHash,
+    );
+    changed.judgingPolicy.graderOptions = { maxClaims: 129 };
+    await expect(buildRuntimePlan(s.pack, s.input, changed, s.vendorDir)).rejects.toMatchObject({
+      code: 'runtime_invalid',
+    });
+  });
+
+  it('refuses changed family-map contents and human-authored lineage', async () => {
+    const s = await setup();
+    const r = structuredClone(s.runtime);
+    r.judgingPolicy.familyMap = { ...r.judgingPolicy.familyMap, sha256: 'a'.repeat(64) };
+    await expect(buildRuntimePlan(s.pack, s.input, r, s.vendorDir)).rejects.toMatchObject({
+      code: 'runtime_invalid',
+    });
+    s.pack.manifest.generator = { kind: 'human', family: null, model: null };
+    await expect(buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir)).rejects.toMatchObject({
+      code: 'author_family_unavailable',
+    });
+  });
+
+  it('changes approval for every image, limit, profile, account, budget and policy change', async () => {
+    const s = await setup();
+    const hash = (runtime: unknown) =>
+      buildRuntimePlan(s.pack, s.input, runtime, s.vendorDir).then((r) => r.planHash);
+    const original = await hash(s.runtime);
+    const edits: ((r: typeof s.runtime) => void)[] = [
+      ...Object.keys(s.runtime.images).map((k) => (r: typeof s.runtime) => {
+        r.images[k as keyof typeof r.images] = image('1');
+      }),
+      (r) => {
+        r.limits.caps.memoryMb++;
+      },
+      (r) => {
+        r.judge.profile.cliVersion = '2.1.1';
+      },
+      (r) => {
+        r.judge.profile.credentialRef = 'ref:judge-b';
+      },
+      (r) => {
+        r.judge.caps.memoryMb++;
+      },
+      (r) => {
+        r.contestant.cacheTtl = '1h';
+      },
+      (r) => {
+        r.admission.candidateEnvelope.tokens++;
+      },
+      (r) => {
+        r.admission.aggregate.usd++;
+      },
+      (r) => {
+        r.judgingPolicy.judgeOptions = { maxContextChars: 4095 };
+      },
+      (r) => {
+        r.judgingPolicy.corpus = { maxAnswerBytes: 1024 };
+      },
+    ];
+    for (const edit of edits) {
+      const r = structuredClone(s.runtime);
+      edit(r);
+      expect(await hash(r)).not.toBe(original);
+    }
+  });
+
+  it('supports retrieval-on plans with a bound image and coherent retrieval pins', async () => {
+    const s = await setup();
+    s.runtime.retrieval = true;
+    s.runtime.contestant.transportPolicy.mcp = 'inherit';
+    Object.assign(s.input.cohort.retrieval, {
+      snapshotHash: sha256('snapshot'),
+      chunkerHash: sha256('chunker'),
+      indexHash: sha256('index'),
+      textConfig: 'simple',
+    });
+    const result = await buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir);
+    expect(result.plan.cohort.images.retrieval).toBe(s.runtime.images.retrieval);
+    expect(result.plan.runtime!.retrieval).toBe(true);
+  });
+
+  it('refuses vendor content or verifier image mismatches', async () => {
+    const s = await setup();
+    const other = await setup();
+    await expect(
+      buildRuntimePlan(s.pack, s.input, s.runtime, other.vendorDir),
+    ).rejects.toMatchObject({ code: 'vendor_mismatch' });
+    s.input.cohort.images.verifier = image('1') as never;
+    await expect(buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir)).rejects.toMatchObject({
+      code: 'verification_image_mismatch',
+    });
+  });
+
+  it('refuses retrieval requested without an image, or without matching retrieval pins', async () => {
+    const s = await setup();
+    s.runtime.retrieval = true;
+    const r = structuredClone(s.runtime);
+    delete (r.images as Partial<typeof r.images>).retrieval;
+    await expect(buildRuntimePlan(s.pack, s.input, r, s.vendorDir)).rejects.toMatchObject({
+      code: 'runtime_invalid',
+    });
+    await expect(buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir)).rejects.toMatchObject({
+      code: 'runtime_mismatch',
+    });
+  });
+
+  it('declares calibration plus two seeded candidate calls per contestant slot', async () => {
+    const s = await setup();
+    const { plan, experimentInput } = await buildRuntimePlan(
+      s.pack,
+      s.input,
+      s.runtime,
+      s.vendorDir,
+    );
+    const slots = plan.judgeSlots!;
+    expect(slots.filter((x) => x.kind === 'calibration')).toHaveLength(14);
+    expect(slots.filter((x) => x.kind === 'candidate')).toHaveLength(2 * plan.slots.length);
+    for (const slot of plan.slots)
+      expect(
+        slots.filter((x) => x.targetSlotId === slot.id).map((x) => [x.repeatIndex, x.order]),
+      ).toEqual([
+        [0, 'seeded'],
+        [1, 'seeded'],
+      ]);
+    expect(new Set(slots.map((x) => x.id)).size).toBe(18);
+    expect(slots.every((x) => x.judgePolicyHash === plan.cohort.judge.policyHash)).toBe(true);
+    expect(experimentInput.policy.admission!.judgeSlots).toEqual(slots);
+    expect(plan.runtime!.judgingPolicy.context.recipe).toBe('calibration-neutral-v1');
+  });
+
+  it.each([
+    'aggregate.calls',
+    'judge.calls',
+    'aggregate.tokens',
+    'judge.tokens',
+    'aggregate.usd',
+    'judge.usd',
+  ])('refuses underfunded %s', async (dimension) => {
+    const s = await setup();
+    const [role, field] = dimension.split('.') as [
+      'aggregate' | 'judge',
+      'calls' | 'tokens' | 'usd',
+    ];
+    s.runtime.admission[role][field] = 0;
+    await expect(buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir)).rejects.toMatchObject({
+      code: 'invalid_plan',
+    });
+  });
+
+  it('admits exact token and decimal USD boundaries and refuses the next lower cap', async () => {
+    const s = await setup();
+    s.runtime.admission.judge = { calls: 18, tokens: 1800, usd: 1.8 };
+    s.runtime.admission.aggregate = { calls: 20, tokens: 11800, usd: 3.8 };
+    await expect(buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir)).resolves.toHaveProperty(
+      'planHash',
+    );
+    s.runtime.admission.aggregate.usd = 3.7999999999999994;
+    await expect(buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir)).rejects.toMatchObject({
+      code: 'invalid_plan',
+    });
+  });
+
+  it('requires explicit unbounded caps but finite envelopes', async () => {
+    const s = await setup();
+    const r = structuredClone(s.runtime) as any;
+    r.admission.judge.tokens = null;
+    await expect(buildRuntimePlan(s.pack, s.input, r, s.vendorDir)).rejects.toMatchObject({
+      code: 'unbounded_unacknowledged',
+    });
+    r.admission.allowUnbounded = ['tokens'];
+    await expect(buildRuntimePlan(s.pack, s.input, r, s.vendorDir)).resolves.toHaveProperty(
+      'planHash',
+    );
+    r.admission.calibrationEnvelope.tokens = null;
+    await expect(buildRuntimePlan(s.pack, s.input, r, s.vendorDir)).rejects.toMatchObject({
+      code: 'runtime_invalid',
+    });
+  });
+
+  it('refuses unknown secret-looking fields at every structured level', async () => {
+    const s = await setup();
+    for (const path of [
+      [],
+      ['images'],
+      ['contestant'],
+      ['contestant', 'provider'],
+      ['contestant', 'transportPolicy'],
+      ['judge'],
+      ['judge', 'profile'],
+      ['judgingPolicy'],
+      ['judgingPolicy', 'corpus'],
+      ['judgingPolicy', 'context'],
+      ['admission'],
+    ]) {
+      const raw: any = structuredClone(s.runtime);
+      let node = raw;
+      for (const key of path) node = node[key];
+      node.apiKey = 'synthetic-secret';
+      expect(runtimeDocumentSchema.safeParse(raw).success).toBe(false);
+    }
+  });
+});

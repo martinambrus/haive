@@ -11,6 +11,9 @@ import {
 import { GRADER_VERSION } from '@haive/module-benchmarks/graders';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { deterministicCaptureId } from './authored-inputs.js';
+import { coversReservations } from './plan-budget.js';
+import type { RuntimeDocument } from './runtime-document.js';
+import type { PlannedJudgeSlot } from './judge-plan-slots.js';
 import { buildCohort, CohortRefusal, type Cohort } from './cohort.js';
 
 export { BENCH_COMMANDS } from './bench-names.js';
@@ -60,6 +63,12 @@ export const planInputSchema = z.strictObject({
 });
 export type PlanInput = z.infer<typeof planInputSchema>;
 
+export type RuntimePlanBinding = {
+  document: RuntimeDocument;
+  judgeSlots: PlannedJudgeSlot[];
+  judging: { context: string; seedRecipe: string };
+};
+
 export type BenchPlan = {
   schemaVersion: 1;
   pack: { packId: string; inputHash: string; keyHash: string };
@@ -75,6 +84,9 @@ export type BenchPlan = {
     contestantEnvelope: PlanInput['admission']['contestantEnvelope'];
     allowUnbounded: ('tokens' | 'usd')[];
   };
+  runtime?: RuntimeDocument;
+  judgeSlots?: PlannedJudgeSlot[];
+  judging?: RuntimePlanBinding['judging'];
   cells: NonNullable<ExperimentInput['policy']['cells']>;
   slots: { id: string; cellId: string; phase: 'primary' | 'extra'; runIndex: number }[];
 };
@@ -88,6 +100,7 @@ export function parsePlanInput(value: unknown): PlanInput {
 export function buildPlan(
   manifest: PackManifest,
   rawInput: unknown,
+  runtime?: RuntimePlanBinding,
 ): { plan: BenchPlan; planHash: string; experimentInput: ExperimentInput } {
   const input = parsePlanInput(rawInput);
   let built: { cohort: Cohort; hash: string };
@@ -174,6 +187,22 @@ export function buildPlan(
   // the experiment schema bounds slots by limits.maxCalls only; an uncovered slot would die mid-run
   if (aggregate.calls < slots.length) throw new PlanRefusal('invalid_plan');
 
+  if (runtime) {
+    if (!cohort.images.retrieval || !cohort.compositionHash) throw new PlanRefusal('invalid_plan');
+    const judges = runtime.judgeSlots;
+    if (judge.calls < judges.length || aggregate.calls < slots.length + judges.length)
+      throw new PlanRefusal('invalid_plan');
+    for (const key of UNBOUNDED) {
+      const judgeCosts = judges.map((s) => s.envelope[key]);
+      const allCosts = [...judgeCosts, ...slots.map(() => contestantEnvelope[key])];
+      if (
+        !coversReservations(judge[key], judgeCosts) ||
+        !coversReservations(aggregate[key], allCosts)
+      )
+        throw new PlanRefusal('invalid_plan');
+    }
+  }
+
   const plan: BenchPlan = {
     schemaVersion: 1,
     pack,
@@ -186,6 +215,9 @@ export function buildPlan(
     admission: { aggregate, judge, contestantEnvelope, allowUnbounded: [...allow].sort() },
     cells,
     slots,
+    ...(runtime
+      ? { runtime: runtime.document, judgeSlots: runtime.judgeSlots, judging: runtime.judging }
+      : {}),
   };
   const planHash = sha256(canonicalJson(plan));
   const experimentInput: ExperimentInput = {
@@ -202,7 +234,7 @@ export function buildPlan(
         aggregate,
         judge,
         contestantEnvelope,
-        judgeSlots: [],
+        judgeSlots: runtime?.judgeSlots ?? [],
       },
     },
   };

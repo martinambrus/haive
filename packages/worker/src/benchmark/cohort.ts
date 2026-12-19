@@ -56,7 +56,12 @@ export const cohortSchema = z.strictObject({
     platform: z.string().min(1).max(64),
     arch: z.string().min(1).max(64),
   }),
-  images: z.strictObject({ agent: imageId, verifier: imageId.nullable() }),
+  images: z.strictObject({
+    agent: imageId,
+    verifier: imageId.nullable(),
+    retrieval: imageId.optional(),
+  }),
+  compositionHash: hash.optional(),
   frozen: z.strictObject({
     configHash: hash,
     rulesHash: hash,

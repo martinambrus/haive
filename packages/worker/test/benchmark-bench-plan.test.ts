@@ -19,6 +19,12 @@ const refusal = (fn: () => unknown): string | null => {
 };
 
 describe('bench plan', () => {
+  it('keeps the approved legacy canonical hash', () => {
+    expect(buildPlan(pack.manifest, makeInput(pack)).planHash).toBe(
+      'f4a22e7cd42caabeaaab1a77fff1768eaeab7a3a9fa2c6c0f8ad9d1bae18a992',
+    );
+  });
+
   it('lists the twelve commands', () => {
     expect([...BENCH_COMMANDS]).toEqual([
       'validate',
