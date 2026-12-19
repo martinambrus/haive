@@ -7,6 +7,7 @@ export const BENCH_COMMANDS = [
   'recover',
   'replay',
   'credential',
+  'runtime-pins',
   'vendor-hash',
   'key-verification',
   'verify-canary',

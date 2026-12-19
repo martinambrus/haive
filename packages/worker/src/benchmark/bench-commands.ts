@@ -27,6 +27,7 @@ import { readObject } from './manifest-inputs.js';
 import { restoreBaseFromPack } from './pack-restore.js';
 import type { RecoveryRequest, ResourceRecovery } from './observation-recovery.js';
 import { publishPack } from './publish-pack.js';
+import { RuntimePinsRefusal, writeRuntimePins } from './runtime-pins.js';
 import type { DockerPort } from './resource-owner.js';
 import { ReplayRefusal, replayRun, type PlanDriftMode, type ReplayDeps } from './replay.js';
 import {
@@ -67,6 +68,8 @@ export interface BenchDeps {
   recoverResources?: (input: RecoveryRequest) => Promise<ResourceRecovery>;
   /** The secret of `bench credential register`, read from stdin only; absent, the command refuses. */
   readSecret?: () => Promise<string>;
+  /** Seams of `bench runtime-pins`; absent, the checkout root and the production docker port. */
+  runtimePins?: { repoRoot?: string; docker?: () => Promise<DockerPort> };
   now?: () => Date;
   monotonic?: () => number;
   stdout?: (line: string) => void;
@@ -182,6 +185,13 @@ const SPECS: Record<
     switches: [],
     required: ['run', 'grader-version', 'artifact-root'],
   },
+  'runtime-pins': {
+    usage:
+      'usage: bench runtime-pins --pack <abs dir> --vendor-dir <abs dir> --composer-image <sha256:id> --out <abs dir>',
+    values: ['pack', 'vendor-dir', 'composer-image', 'out'],
+    switches: [],
+    required: ['pack', 'vendor-dir', 'composer-image', 'out'],
+  },
   'vendor-hash': {
     usage: 'usage: bench vendor-hash --dir <abs dir>',
     values: ['dir'],
@@ -218,6 +228,7 @@ const VALIDATORS: Record<string, (v: string) => boolean> = {
   author: (v) => idSchema.safeParse(v).success,
   unit: (v) => idSchema.safeParse(v).success,
   'helper-image': (v) => /^sha256:[0-9a-f]{64}$/.test(v),
+  'composer-image': (v) => /^sha256:[0-9a-f]{64}$/.test(v),
   phase: (v) => ['primary', 'extra', 'all'].includes(v),
   'plan-drift': (v) => v === 'refuse' || v === 'regrade',
   concurrency: (v) => /^[1-9][0-9]{0,2}$/.test(v),
@@ -228,6 +239,11 @@ const COMMAND_VALIDATORS: Partial<Record<Command, Record<string, (v: string) => 
   recover: {
     'account-ref': (v) => idSchema.safeParse(v).success,
     'registry-dir': (v) => path.isAbsolute(v),
+  },
+  'runtime-pins': {
+    pack: (v) => path.isAbsolute(v),
+    'vendor-dir': (v) => path.isAbsolute(v),
+    out: (v) => path.isAbsolute(v),
   },
   'vendor-hash': { dir: (v) => path.isAbsolute(v) },
   'key-verification': {
@@ -718,6 +734,22 @@ async function credential({ deps, values, out }: Ctx): Promise<number> {
   }
 }
 
+async function runtimePins({ deps, values, out }: Ctx): Promise<number> {
+  const pack = await readPack(values.get('pack')!);
+  const report = await writeRuntimePins({
+    pack,
+    vendorDir: values.get('vendor-dir')!,
+    composerImage: values.get('composer-image')!,
+    out: values.get('out')!,
+    repoRoot: deps.runtimePins?.repoRoot,
+    scratchRoot: deps.scratchRoot ?? tmpdir(),
+    docker: deps.runtimePins?.docker,
+    vendorLimits: deps.vendorLimits,
+  });
+  out(report);
+  return 0;
+}
+
 /** The hash `plan.vendor.treeSha256` pins: the materializer's own vendor walk, so what is printed is what `vendor_mismatch` compares. */
 async function vendorHash({ deps, values, out }: Ctx): Promise<number> {
   const tree = await snapshotVendor(values.get('dir')!, deps.vendorLimits);
@@ -775,6 +807,7 @@ const HANDLERS: Record<Command, (ctx: Ctx) => Promise<number>> = {
   recover,
   replay,
   credential,
+  'runtime-pins': runtimePins,
   'vendor-hash': vendorHash,
   'key-verification': keyVerification,
   'verify-canary': verifyCanary,
@@ -790,6 +823,7 @@ function refusalCode(error: unknown): string | null {
     error instanceof ArtifactRefusal ||
     error instanceof JournalRefusal ||
     error instanceof CohortRefusal ||
+    error instanceof RuntimePinsRefusal ||
     error instanceof MaterializeRefusal ||
     error instanceof AuthoringRefusal
   )

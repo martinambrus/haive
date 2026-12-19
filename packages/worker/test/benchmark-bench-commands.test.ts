@@ -916,7 +916,7 @@ describe('source boundaries of the new files', () => {
   });
 
   it('keeps the command list in one place', () => {
-    expect(BENCH_COMMANDS).toHaveLength(10);
+    expect(BENCH_COMMANDS).toHaveLength(11);
     expect(canonicalJson(BENCH_COMMANDS)).toBe(
       canonicalJson([
         'validate',
@@ -926,6 +926,7 @@ describe('source boundaries of the new files', () => {
         'recover',
         'replay',
         'credential',
+        'runtime-pins',
         'vendor-hash',
         'key-verification',
         'verify-canary',

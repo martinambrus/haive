@@ -9,6 +9,7 @@ import {
   baselineDispatchSchema,
   boundedPayload,
   captureRuntimeSchema,
+  runtimePinsSchema,
   decodeCaptureRuntime,
   inspectedImageIdSchema,
   toolchainSchema,
@@ -83,8 +84,7 @@ export function buildCaptureRuntime(
     const value = (existing as Record<string, unknown>)[key];
     if (!containsTodo(value)) pins[key] = value;
   }
-  const { capture: _capture, ...pinSchema } = captureRuntimeSchema.shape;
-  if (!z.strictObject(pinSchema).safeParse(pins).success)
+  if (!runtimePinsSchema.safeParse(pins).success)
     throw new Error('Existing runtime pins incomplete');
   if (checked.verificationImageId !== pins.image)
     throw new Error('Verification image differs from the pack runtime pin');
