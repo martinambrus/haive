@@ -273,6 +273,27 @@ export interface MountLike {
   tmpfs?: true;
 }
 
+const DEVICE_CHARS = /^[A-Za-z0-9._/-]+$/;
+
+/** The host path a bind-backed volume points at: strictly inside its root, in an alphabet docker's comma-separated mount options cannot be split by. */
+export function assertVolumeDevice(device: string, root: string): void {
+  const refuse = (rule: string): never => {
+    throw new ResourceRefusal('mount_bind_arbitrary', rule);
+  };
+  if (!posix.isAbsolute(device) || !posix.isAbsolute(root))
+    refuse('a volume device that is not absolute');
+  if (!DEVICE_CHARS.test(device)) refuse('a volume device with a character outside the safe set');
+  const base = posix.normalize(root).replace(/\/+$/, '');
+  if (base === '' || base.split('/').includes('..'))
+    refuse('a volume device root that is not private');
+  if (posix.normalize(device) !== device || device.split('/').includes('..')) {
+    refuse('a volume device that is not normalised');
+  }
+  if (device.endsWith('/') || !device.startsWith(`${base}/`)) {
+    refuse('a volume device outside its root');
+  }
+}
+
 export function assertMounts(
   mounts: readonly MountLike[],
   policy: { ownedVolumes: ReadonlySet<string>; bindRoots: readonly string[] },

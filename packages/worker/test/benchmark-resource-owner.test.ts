@@ -278,6 +278,55 @@ describe('labels and creation', () => {
     expect(w.journal.entries()).toMatchObject([{ kind: 'volume', name, status: 'created' }]);
   });
 
+  it('O1 createOwnedVolume with bind adds the local-driver bind options and journals created', async () => {
+    const w = await world(undefined, false);
+    const root = `/tmp/bench-${hex(4)}`;
+    const device = `${root}/wrappers`;
+    const name = await createOwnedVolume(w.docker.port, w.journal, 'wrappers', {
+      bind: { device, root },
+    });
+    const argv = w.docker.calls[0]!;
+    expect(argv.slice(0, 8)).toEqual([
+      'volume',
+      'create',
+      '--driver',
+      'local',
+      '--opt',
+      'type=none',
+      '--opt',
+      'o=bind',
+    ]);
+    expect(argv.slice(8, 10)).toEqual(['--opt', `device=${device}`]);
+    expect(argv[argv.length - 1]).toBe(name);
+    const pairs = argv.flatMap((a, i) => (argv[i - 1] === '--label' ? [a] : []));
+    for (const [k, v] of Object.entries(ownershipLabels(w.identity, 'wrappers'))) {
+      expect(pairs).toContain(`${k}=${v}`);
+    }
+    expect(w.journal.entries()).toMatchObject([{ kind: 'volume', name, status: 'created' }]);
+  });
+
+  it.each([
+    ['a relative device', 'wrappers'],
+    ['a device outside the root', '/tmp/elsewhere/w'],
+    ['a dot dot device', '/tmp/bench-root/../etc'],
+    ['a comma', '/tmp/bench-root/a,b'],
+    ['a space', '/tmp/bench-root/a b'],
+    ['the root itself', '/tmp/bench-root'],
+  ])(
+    'O1 createOwnedVolume refuses %s with no docker call and no journal entry',
+    async (_n, device) => {
+      const w = await world(undefined, false);
+      await expect(
+        createOwnedVolume(w.docker.port, w.journal, 'wrappers', {
+          bind: { device, root: '/tmp/bench-root' },
+        }),
+      ).rejects.toMatchObject({ code: 'mount_bind_arbitrary' });
+      expect(w.docker.calls).toEqual([]);
+      expect(w.journal.entries()).toEqual([]);
+      expect(w.persisted).toEqual([]);
+    },
+  );
+
   it('O1 createOwnedNetwork is internal, labelled and journals the returned id', async () => {
     const w = await world(undefined, false);
     const net = await createOwnedNetwork(w.docker.port, w.journal, 'obs');
