@@ -1351,7 +1351,7 @@ Both in `packages/shared/src/credential-scan.ts`, PRE-EXISTING, found by the T84
 
 Parked 2026-12-17 after probing the deployed redactor (`redactCredentialText`, main 53569acb6): item 1 reproduces but over-redacts, the safe direction for a fail-closed scan. Item 2 does not reproduce as described: a credential pair after an `https://` URL is redacted whenever the unquoted-value terminator follows (`schemeNoTrailer`, `schemeTabTrailer`). The one miss found, `GET /a;token=<v> HTTP/1.1`, misses without any scheme too, because `UNQUOTED_ASSIGNMENT` deliberately requires a scalar terminator after the value. Resume on a user report of over-redaction of a real config, or of a missed credential in a request line.
 
-### T860 · FNF[bench-s3-d2-followups] · benchmark S3 D2 and E hardening leftovers (credential broker, retrieval service, seed, owned resources, run controller) (+36)
+### T860 · FNF[bench-s3-d2-followups] · benchmark S3 D2 and E hardening leftovers (credential broker, retrieval service, seed, owned resources, run controller) (+44)
 
 status: open · kind: fix bundle · found: T836 S3 D2 driver + testers 2026-12-18 (report `.claude/tmp/codex-run/SB-PREQ/s3/d2/`) · priority: P3
 
@@ -1401,6 +1401,15 @@ All opt-in benchmark paths; no production caller. Verified against D2 HEAD by th
 - (T867 PR 4b fixer, 2026-12-19, #1519) `protected-verify.ts` ~:289: `reservations.reserve('verify')` is not raced against the run's stop and is not tracked as in-flight, so a stalled journal write holds verification past its deadline and an intent that lands late may escape cleanup (the egress scope and probe runner got this in #1518/#1519). PRE-EXISTING. Fix: the `makeInflight` and stop-race pattern from `egress-scope.ts`.
 - (same) `egress-prove.ts` ~:212: the `bounded` port in `readAccessLog` has no in-flight tracker; it only runs `exec cat`, so nothing can leak. PRE-EXISTING (4b), low.
 - (same) `egress-probe-runner.ts` cleanup takes every probe-role container journalled since the runner started, so two runners sharing one journal concurrently would clean up each other's probe; no caller does that today (one probe per proof, the docker row runs them in sequence), and docs say one probe at a time per journal. NEW, low. Fix if PR 5 ever runs probes concurrently: have `reserve` return the name before its persist settles.
+
+- (T867 PR 5a driver, 2026-12-19, #1520) `egress-scope.ts` ~:223, ~:244-250: `teardownEntries` attempts no removal once its in-flight wait hits the cleanup deadline. PRE-EXISTING. Fix: attempt the exact-id removals after the wait times out, still bounded.
+- (same) `observation-scope.ts` ~:223: a missing `journal.json` throws a plain `Error`. PRE-EXISTING. Fix: typed refusal (5a's recovery writes an empty journal first to avoid it).
+- (same) `observation-recovery.ts` (`recoverExperimentResources`): `bench recover` has no total deadline; the worst case is scopes found on disk times `RECOVERY_SCOPE_MS` (135 s). NEW (5a), low: each scope is bounded and the command is operator-run.
+- (same) `bench-commands.ts` (`listRunIds`): scopes are found only through `store.listRuns`, so a scope directory whose run row is gone is never swept. NEW (5a), low. Fix: also list `<artifact-root>/scopes` entries that match the install's scratch names.
+- (same) `observation-recovery.ts` `recoverScope` catch: a symlinked scope directory and every fs-safe refusal report `journal_invalid`. NEW (5a), cosmetic. Fix: map the fs-safe refusal code.
+- (same) `observation-resources.ts` ~:26 `WRAPPERS_SANDBOX_PATH` duplicates `sandbox-runner.ts` ~:48 `DEFAULT_WRAPPER_SANDBOX_PATH`; drift would mount the wrappers where the PATH does not look. NEW (5a), low. Not deduplicated in 5a because the leaves test pins the new files' imports away from `sandbox-runner`; fix: move the constant to a leaf module both import.
+- (same) `observation-resources.ts` ~:82 (called ~:171) binds domains only to the caller's profile, not to the proof's allowlist. NEW (5a), PR 5b item (recompute `allowlistIdentity` against the proof's `allowlistHash`).
+- (same) `private-redis.ts` ~:193: `startPrivateRedis` has no bounded call, in-flight tracking or stop handling (5a's `ownedCall` now offers them). PRE-EXISTING. Fix: build it on `ownedCall` like `startPrivatePostgres`.
 
 ### T861 · FNF[gate3-recheck-lows] · runner leftovers next to the gate 3 tree re-check (T817)
 
@@ -1728,7 +1737,7 @@ status: open · kind: fnf · found: VL-P2 codex-1 and review 1 2026-12-13 · pri
 9. No control for `recordGate3Tree` when `readTree` fails or a cancel lands during the read (only the write failure is tested). Test gap.
 10. `worker/src/step-engine/steps/workflow/_verification-stamps.ts:33-40` `CHECKS` hand-duplicates the six wrapped check ids that `stampVerificationStep` already knows (`definition.metadata.id`, ~:239); a seventh wrapped check would have its stamps dropped silently by `parse` (~:133, returns null without a warning). REGRESSION (low, maintenance). Fix: derive the set from the wrapped definitions or warn on an unknown wrapped id; the step-role ratchet pins (`packages/shared/test/step-role-reader-pins.json`) change in the same commit. Found: #1434 CI-fix review.
 
-### T815 · Flaky tests: egress guard timing reads the wall clock (+2)
+### T815 · Flaky tests: egress guard timing reads the wall clock (+3)
 
 status: open for items 2 and 3 (item 1 done 2026-12-18, #1498 `fe0280569`: all 20 measurement sites read `performance.now()`; red check with a stepping-back `Date.now()` failed 2 of 483 before, 0 after) · kind: test · found: CTC-1 fix-2 full shared suite 2026-12-13 · priority: P4
 
@@ -1737,6 +1746,8 @@ status: open for items 2 and 3 (item 1 done 2026-12-18, #1498 `fe0280569`: all 2
 2. `packages/worker/test/cancel-sandbox-fence.test.ts:443` (gated, `CANCEL_FENCE_TEST_URL`): failed once in CTC-1 fix-3's green run (202/1/0) with the two fix-test records in reverse order (`records[0]` held the later pass's patch); the rerun passed 203/0/0. `loadFixTestRecords` (`_fix-test-store.ts`) orders by a value two quick inserts can tie on. PRE-EXISTING, unverified cause. Fix direction: order by a strict sequence (or the insert order the store already records) and assert on that, not on wall-clock ties.
 
 3. Worker real-git tests timed out on CI once (PR #1459, run 49726495673, "Unit tests (worker 2/2)"): `00a-sync-base.test.ts` "a task found working there on the round after a rewritten file halts it and puts the first round back (resolving)" and `12-worktree-cleanup.test.ts` "a claim lost during fetch leaves shared refs and FETCH_HEAD untouched" each hit the 20 s per-test timeout, and the next test in that file, "(d) origin not advanced → pushes directly, no base-sync round", then failed `expected [ 1, +0 ] to deeply equal [ +0 ]`, which suggests state left behind by the timed-out test. The PR touched neither file (prompt text only); both files passed 232/232 locally at the same head and the failed-job rerun passed. Fix direction: make a timed-out real-git test clean up its repository and claims (or give these tests their own fixture per test) so one slow git call cannot fail its neighbour; then size their timeout from measured runner latency.
+
+4. `packages/worker/test/global-kb-context-bounds.test.ts` ~:170 ("refused" after `server.stop()`): got `timeout` instead of `refused` once in a loaded whole-suite run (T867 PR 5a driver, 2026-12-19); passes alone and in the final run. Likely the freed port was taken by another listener before the dial. Fix: dial a port held closed for the test (bind, close, assert nothing re-listened) or accept only the refused path from a reserved port.
 
 Item 2 note (2026-12-18): `task_events` has no sequence column, so a strict order needs a migration or a payload field (for example the pass number); not a light fix.
 
