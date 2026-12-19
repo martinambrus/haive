@@ -52,6 +52,7 @@ export interface RuntimePinsInput {
   vendorDir: string;
   composerImage: string;
   out: string;
+  inputDirs: readonly string[];
   repoRoot?: string;
   scratchRoot: string;
   docker?: () => Promise<DockerPort>;
@@ -82,11 +83,16 @@ const member = (from: Record<string, unknown>, name: string): unknown =>
   Object.hasOwn(from, name) ? from[name] : undefined;
 const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 
-async function checkOut(out: string, repoRoot: string) {
+async function checkOut(out: string, repoRoot: string, inputDirs: readonly string[]) {
   const abs = path.resolve(out);
   const root = path.resolve(repoRoot);
   if (abs === root || abs.startsWith(root + path.sep) || root.startsWith(abs + path.sep))
     throw new RuntimePinsRefusal('out_inside_repo');
+  const inside = (dir: string) => {
+    const base = path.resolve(dir);
+    return abs === base || abs.startsWith(base + path.sep);
+  };
+  if (inputDirs.some(inside)) throw new RuntimePinsRefusal('out_unusable');
   const parent = path.dirname(abs);
   const name = path.basename(abs);
   try {
@@ -284,7 +290,7 @@ const defaultDocker = async (): Promise<DockerPort> =>
 
 export async function writeRuntimePins(input: RuntimePinsInput): Promise<RuntimePinsReport> {
   const { pack } = input;
-  const target = await checkOut(input.out, input.repoRoot ?? CHECKOUT_ROOT);
+  const target = await checkOut(input.out, input.repoRoot ?? CHECKOUT_ROOT, input.inputDirs);
 
   const { old, image, lockHash, pins, previousVendorSha256 } = readOldRuntime(pack);
   const lock = readLock(pack);

@@ -652,6 +652,66 @@ describe('refusals decided before docker', () => {
       },
     ],
     [
+      'out inside the input pack directory',
+      'out_unusable',
+      async () => {
+        const e = await mk();
+        return {
+          e,
+          o: { argv: argvOf(e, { out: path.join(e.built.dir, 'sub') }) },
+          watch: (env) => [env.built.dir],
+        };
+      },
+    ],
+    [
+      'out inside the vendor directory',
+      'out_unusable',
+      async () => {
+        const e = await mk();
+        return {
+          e,
+          o: { argv: argvOf(e, { out: path.join(e.vendor, 'sub') }) },
+          watch: (env) => [env.vendor],
+        };
+      },
+    ],
+    [
+      'out equal to the pack directory',
+      'out_unusable',
+      async () => {
+        const e = await mk();
+        return {
+          e,
+          o: { argv: argvOf(e, { out: e.built.dir }) },
+          watch: (env) => [env.built.dir],
+        };
+      },
+    ],
+    [
+      'out equal to the vendor directory',
+      'out_unusable',
+      async () => {
+        const e = await mk();
+        return {
+          e,
+          o: { argv: argvOf(e, { out: e.vendor }) },
+          watch: (env) => [env.vendor],
+        };
+      },
+    ],
+    [
+      'out deeper inside the input pack',
+      'out_unusable',
+      async () => {
+        const e = await mk();
+        return {
+          e,
+          o: { argv: argvOf(e, { out: path.join(e.built.dir, 'objects', 'sha256', 'x') }) },
+          watch: (env) => [env.built.dir],
+        };
+      },
+    ],
+    [
       'an out leaf name with a space',
       'out_unusable',
       async () => {
@@ -684,6 +744,19 @@ describe('refusals decided before docker', () => {
       expect(got.code).toBe(0);
     } finally {
       await rm(sibling, { recursive: true, force: true });
+    }
+  });
+
+  it('C5 a sibling whose name only starts like the input pack or vendor directory is outside it', async () => {
+    const e = await mk();
+    const packSibling = `${e.built.dir}-sibling`;
+    const vendorSibling = `${e.vendor}-sibling`;
+    try {
+      await expectSuccess(e, '8.3.36', { argv: argvOf(e, { out: packSibling }) });
+      await expectSuccess(e, '8.3.36', { argv: argvOf(e, { out: vendorSibling }) });
+    } finally {
+      await rm(packSibling, { recursive: true, force: true });
+      await rm(vendorSibling, { recursive: true, force: true });
     }
   });
 

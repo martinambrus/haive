@@ -741,6 +741,7 @@ async function runtimePins({ deps, values, out }: Ctx): Promise<number> {
     vendorDir: values.get('vendor-dir')!,
     composerImage: values.get('composer-image')!,
     out: values.get('out')!,
+    inputDirs: [values.get('pack')!, values.get('vendor-dir')!],
     repoRoot: deps.runtimePins?.repoRoot,
     scratchRoot: deps.scratchRoot ?? tmpdir(),
     docker: deps.runtimePins?.docker,
