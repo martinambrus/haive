@@ -28,7 +28,7 @@ import {
 } from './credential-broker.js';
 import { routingHashFor } from './credential-registry.js';
 import { assertEndpointAllowlisted } from './egress-endpoint.js';
-import type { ProbeRunner } from './egress-probe-runner.js';
+import { dockerProbeRunner, type ProbeRunner } from './egress-probe-runner.js';
 import { allowlistIdentity, egressProfile, type EgressProfile } from './egress-profile.js';
 import { provenEgressScope, type ProvenEgressLimits } from './egress-prove.js';
 import { EgressRefusal, EGRESS_REFUSAL_CODES, toProofDetail } from './egress-refusal.js';
@@ -131,7 +131,10 @@ export interface ObservationPortOptions {
   sandboxImage: string;
   limits: ObservationLimits;
   callLimits?: ProvenEgressLimits;
-  probe: ProbeRunner;
+  /** A fixed runner (a test); without it `probeImageId` builds the docker runner inside `prove`, on the scope's own journal. */
+  probe?: ProbeRunner;
+  /** The image the docker probe runner starts its container from: the SANDBOX image (it has bash, getent and timeout). */
+  probeImageId?: string;
   loadPack(req: ObservationRequest): Promise<Pack>;
   /** Everything about the contestant that needs no docker and no lease; runs on the restored repository. */
   prepare(
@@ -289,6 +292,7 @@ function deferred(): { promise: Promise<void>; resolve(): void } {
 }
 
 export function createObservationPort(opts: ObservationPortOptions): ObservationPort {
+  if (!opts.probe && opts.probeImageId === undefined) throw new Error('probe_unwired');
   const t = { ...OBSERVATION_PORT_TIMEOUTS, ...opts.timeouts };
   const proofs = new WeakMap<ObservationProof, ProofState>();
   /** Work the port gave up on that may still hold a lease: kept referenced until it settles. */
@@ -515,7 +519,22 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
               gatewayImageId: opts.gatewayImageId,
               profile,
               plan: { allowedHost },
-              probe: opts.probe,
+              probe:
+                opts.probe ??
+                dockerProbeRunner({
+                  docker: opts.docker,
+                  journal: scope.journal,
+                  containers: scope.containers,
+                  imageId: opts.probeImageId!,
+                  limits: {
+                    ...(opts.callLimits?.commandTimeoutMs === undefined
+                      ? {}
+                      : { commandTimeoutMs: opts.callLimits.commandTimeoutMs }),
+                    ...(opts.callLimits?.cleanup === undefined
+                      ? {}
+                      : { cleanup: opts.callLimits.cleanup }),
+                  },
+                }),
               signal: controller.signal,
               limits: opts.callLimits,
               ...(material ? { extraNoProxy: [RETRIEVAL_ALIAS] } : {}),

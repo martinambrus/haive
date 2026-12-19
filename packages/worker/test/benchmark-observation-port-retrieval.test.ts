@@ -27,6 +27,7 @@ import { startPrivatePostgres } from '../src/benchmark/private-postgres.js';
 import { RETRIEVAL_ALIAS, RETRIEVAL_URL } from '../src/benchmark/retrieval-config.js';
 import type { ObservationRequest, ProofRefusalDetail } from '../src/benchmark/run.js';
 import type { ExecutionOutcome } from '../src/queues/cli-exec/invocation-contracts.js';
+import { drive, until } from './support/benchmark-event-loop.js';
 import { FakeEgressDocker } from './support/benchmark-egress-fake-docker.js';
 import {
   makeCohort,
@@ -60,33 +61,6 @@ afterEach(() => {
   vi.useRealTimers();
   removeTempDirs();
 });
-
-const realTurn = (
-  (fn) => () =>
-    new Promise<void>((resolve) => fn(resolve, 1))
-)(setTimeout);
-
-async function drive<T>(p: Promise<T>): Promise<T> {
-  let done = false;
-  p.then(
-    () => (done = true),
-    () => (done = true),
-  );
-  for (let i = 0; i < 6000 && !done; i += 1) {
-    await realTurn();
-    await vi.advanceTimersByTimeAsync(0);
-  }
-  if (!done) throw new Error('the promise never settled');
-  return p;
-}
-async function reached(predicate: () => boolean): Promise<void> {
-  for (let i = 0; i < 6000; i += 1) {
-    if (predicate()) return;
-    await realTurn();
-    await vi.advanceTimersByTimeAsync(0);
-  }
-  throw new Error('the awaited point was never reached');
-}
 
 const outcomeOf = (c: ProbeCheck): string => {
   if (c.id.startsWith('pos-')) {
@@ -716,7 +690,7 @@ describe('R7 the stores lifecycle', () => {
     const w = world({ startGate: gate });
     const abort = new AbortController();
     const proving = w.port.prove!(w.req, { signal: abort.signal });
-    await reached(() => w.stores.starts === 1);
+    await until(() => w.stores.starts === 1);
     abort.abort();
     open();
     const out = await drive(proving);

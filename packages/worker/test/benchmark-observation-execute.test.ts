@@ -40,6 +40,7 @@ import {
 } from '../src/benchmark/run.js';
 import type { ExecutionOutcome } from '../src/queues/cli-exec/invocation-contracts.js';
 import { SANDBOX_WORKDIR } from '../src/sandbox/sandbox-runner.js';
+import { quietTurns } from './support/benchmark-event-loop.js';
 import { FakeEgressDocker } from './support/benchmark-egress-fake-docker.js';
 import {
   makeCohort,
@@ -1000,10 +1001,7 @@ describe('a given-up out file read', () => {
       const releasing = proof.release();
       let released = false;
       void releasing.then(() => (released = true));
-      for (let i = 0; i < 40; i += 1) {
-        await realTurn();
-        await vi.advanceTimersByTimeAsync(0);
-      }
+      await quietTurns();
       expect(w.fake.calls.length).toBe(before);
       expect(released).toBe(false);
       hook.release!();
@@ -1139,10 +1137,7 @@ describe('judge controls: single send under concurrency, given-up finish, versio
     void call.then(() => (done = true));
     await reached(() => asked);
     await vi.advanceTimersByTimeAsync(4_001);
-    for (let i = 0; i < 40; i += 1) {
-      await realTurn();
-      await vi.advanceTimersByTimeAsync(0);
-    }
+    await quietTurns();
     expect(done).toBe(false);
     await vi.advanceTimersByTimeAsync(4_999);
     const ev = await drive(call);

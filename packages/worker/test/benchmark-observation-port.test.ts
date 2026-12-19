@@ -933,7 +933,25 @@ describe('P8 boundaries', () => {
     await expect(w.port.execute(w.req, {})).rejects.toThrow('execute_unwired');
   });
 
-  it('observation-port.ts imports no bench-*.ts and no production file imports it', () => {
+  // a whole `import type ... from '...';` statement is erased first (multi-line aware); an
+  // inline `import { type X }` stays a runtime import
+  const importsPortAtRuntime = (text: string): boolean =>
+    /observation-port(\.js)?['"]/.test(
+      text.replace(/^[ \t]*import\s+type\b[^;]*?from\s*['"][^'"]*['"];?/gm, ''),
+    );
+
+  it('the runtime-import check flags a runtime import and not a type-only one', () => {
+    expect(
+      importsPortAtRuntime(`import { createObservationPort } from './observation-port.js';`),
+    ).toBe(true);
+    expect(
+      importsPortAtRuntime(
+        `import type {\n  ObservationPortOptions,\n} from './observation-port.js';`,
+      ),
+    ).toBe(false);
+  });
+
+  it('observation-port.ts imports no bench-*.ts and only the production factory imports it at runtime', () => {
     const src = path.resolve(import.meta.dirname, '../src');
     const self = readFileSync(path.join(src, 'benchmark/observation-port.ts'), 'utf8');
     expect(self).not.toMatch(/from\s+['"][^'"]*bench-[a-z-]+\.js['"]/);
@@ -946,12 +964,15 @@ describe('P8 boundaries', () => {
       }
     };
     walk(src);
-    const importers = files.filter(
-      (f) =>
-        !f.endsWith('benchmark/observation-port.ts') &&
-        /observation-port(\.js)?['"]/.test(readFileSync(f, 'utf8')),
-    );
-    expect(importers).toEqual([]);
+    const allowed = ['benchmark/production-observation-port.ts'];
+    const importers = files
+      .filter(
+        (f) =>
+          !f.endsWith('benchmark/observation-port.ts') &&
+          importsPortAtRuntime(readFileSync(f, 'utf8')),
+      )
+      .map((f) => path.relative(src, f).split(path.sep).join('/'));
+    expect(importers.filter((f) => !allowed.includes(f))).toEqual([]);
     expect(files.length).toBeGreaterThan(100);
   });
 });
