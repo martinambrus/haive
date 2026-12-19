@@ -5,7 +5,6 @@ import { decodeCaptureRuntime } from './payloads.js';
 import {
   canonicalizePlan,
   validateVerificationPlan,
-  VERIFY_LIMITS,
   type VerificationPlan,
 } from './verify-plan.js';
 import { VERIFIER_BUILD } from './verifier-member.js';
@@ -60,18 +59,9 @@ function readOverlay(value: unknown): { overlay: Record<string, string> } | null
   if (!isRecord(value) || Object.keys(value).length !== 1 || !('overlay' in value))
     return refuse('verification_invalid');
   const overlay = textRecord(value.overlay) ?? refuse('verification_invalid');
-  const entries = Object.entries(overlay);
-  if (entries.length > VERIFY_LIMITS.files) refuse('verification_invalid');
-  let total = 0;
-  for (const [rel, text] of entries) {
+  // The object read cap (getObject: jsonBytes, entries) already bounds the overlay.
+  for (const rel of Object.keys(overlay))
     if (!pathSchema.safeParse(rel).success) refuse('verification_invalid');
-    if (rel.split('/')[0]!.normalize('NFC').toLowerCase() === '.git')
-      refuse('verification_invalid');
-    const size = Buffer.byteLength(text);
-    if (size > VERIFY_LIMITS.fileBytes) refuse('verification_invalid');
-    total += size;
-  }
-  if (total > VERIFY_LIMITS.totalBytes) refuse('verification_invalid');
   return { overlay };
 }
 

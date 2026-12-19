@@ -598,8 +598,10 @@ describe('verification pre-spend checks (R2)', () => {
   });
 
   it('a valid run carries image, hash and the loaded pack; docker saw exactly one inspect', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const w = await wired();
     const prepared = await w.contestant.prepare(requestFor(implement), ctxFor(repo()));
+    expect(vi.getTimerCount()).toBe(0);
     const source = loadVerificationSource(w.pack);
     expect(prepared.verification).toMatchObject({
       image: w.plan.image,

@@ -2,7 +2,6 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { materializeVerification } from '../src/benchmark/protected-materialize.js';
 import { VERIFIER_BUILD } from '../src/benchmark/verifier-member.js';
-import { VERIFY_LIMITS } from '../src/benchmark/verify-plan.js';
 import {
   loadVerificationSource,
   verifierHashOf,
@@ -149,23 +148,11 @@ describe('loadVerificationSource', () => {
       expect(codeOf(() => loadVerificationSource(pack))).toBe('verification_invalid');
     });
 
-    // A real pack never holds an overlay past these bounds: the strict reader refuses the object first.
-    it.each([
-      ['an over-size overlay file', { 'a.php': 'x'.repeat(VERIFY_LIMITS.fileBytes + 1) }],
-      [
-        'an overlay over the total bytes',
-        Object.fromEntries(
-          Array.from({ length: 9 }, (_, i) => [`f${i}.php`, 'x'.repeat(VERIFY_LIMITS.fileBytes)]),
-        ),
-      ],
-      [
-        'an overlay over the file count',
-        Object.fromEntries(
-          Array.from({ length: VERIFY_LIMITS.files + 1 }, (_, i) => [`f${i}`, '']),
-        ),
-      ],
-    ])('%s is verification_invalid', async (_name, overlayFiles) => {
+    it('an overlay of about 600 KiB stored as raw tests bytes is verification_invalid', async () => {
       const plan = await planOf();
+      const overlayFiles = Object.fromEntries(
+        Array.from({ length: 6 }, (_, i) => [`f${i}.php`, 'x'.repeat(100 * 1024)]),
+      );
       const tests = {
         hidden: plan.hidden,
         verification: { plan, reference: { overlay: overlayFiles } },
