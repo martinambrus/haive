@@ -280,10 +280,11 @@ export async function buildEgressScope(input: EgressScopeInput): Promise<EgressS
       .entries()
       .filter((e) => !known.has(e.name) && (e.kind === 'network' || e.kind === 'container'))
       .map((e) => (e.id === undefined && ids.has(e.name) ? { ...e, id: ids.get(e.name) } : e));
-  const teardownOf = (): (() => Promise<EgressTeardown>) => {
+  // Read when the teardown runs, so an intent an abandoned stage journals late is covered.
+  const teardownOf = (entries: () => JournalEntry[]): (() => Promise<EgressTeardown>) => {
     let once: Promise<EgressTeardown> | undefined;
     return () =>
-      (once ??= teardownEntries(input.docker, journal, scopeEntries, limits.cleanup, inflight));
+      (once ??= teardownEntries(input.docker, journal, entries, limits.cleanup, inflight));
   };
 
   const stage = async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
@@ -391,18 +392,20 @@ export async function buildEgressScope(input: EgressScopeInput): Promise<EgressS
     if (typeof address !== 'string' || !isIPv4(address)) throw invalid('gateway.address');
     const proxyEnv = gatewayProxyEnv(address, input.extraNoProxy);
 
+    const mine = new Set(scopeEntries().map((e) => e.name));
     return {
       network,
       upstream,
       gateway: { id: gatewayId, name, address },
       proxyEnv,
       inspect,
-      teardown: teardownOf(),
+      // The journal is shared with later work (probes, the run's sandbox): own only what this build wrote.
+      teardown: teardownOf(() => scopeEntries().filter((e) => mine.has(e.name))),
     };
   } catch (e) {
     const original =
       e instanceof EgressRefusal ? e : new EgressRefusal('egress_network_create_failed');
-    const cleanup = await teardownOf()();
+    const cleanup = await teardownOf(scopeEntries)();
     throw new EgressBuildFailure(original, cleanup);
   } finally {
     clearTimeout(totalTimer);

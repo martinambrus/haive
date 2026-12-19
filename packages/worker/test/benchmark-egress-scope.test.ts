@@ -265,6 +265,23 @@ describe('buildEgressScope happy path', () => {
     expect(w.journal.entries().every((e) => e.status === 'removed')).toBe(true);
   });
 
+  it('owns only the entries its build journalled, not a later network or container in the same journal', async () => {
+    const w = world();
+    const scope = await buildEgressScope(w.input());
+    await w.journal.intend('container', 'later-probe', 'probe');
+    await w.journal.intend('network', 'later-net', 'probe');
+    const before = w.fake.calls.length;
+    const result = await scope.teardown();
+    expect(result).toEqual({
+      status: 'verified-absent',
+      removed: [scope.upstream.name, scope.network.name, scope.gateway.name],
+      unverified: [],
+    });
+    expect(w.fake.calls.slice(before).flat()).not.toContain('later-probe');
+    expect(w.fake.calls.slice(before).flat().join(' ')).not.toContain('later-net');
+    expect(w.journal.entries().find((e) => e.name === 'later-probe')?.status).toBe('intended');
+  });
+
   it('keeps the production extras out and puts the given extras in NO_PROXY', async () => {
     const w = world();
     const scope = await buildEgressScope(w.input({ extraNoProxy: ['broker'] }));
