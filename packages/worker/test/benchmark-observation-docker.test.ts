@@ -1,0 +1,191 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { INSTALL_LABEL } from '@haive/shared';
+import { createDockerPort } from '../src/benchmark/docker-port.js';
+import { openSqlRunner } from '../src/benchmark/private-database.js';
+import { startPrivatePostgres, type PrivatePostgres } from '../src/benchmark/private-postgres.js';
+import {
+  ResourceJournal,
+  cleanupJournalled,
+  createOwnedNetwork,
+  ownershipLabels,
+  resolveIdentity,
+  type DockerPort,
+  type OwnerIdentity,
+} from '../src/benchmark/resource-owner.js';
+
+/**
+ * Opt-in, manual: the per-observation container shapes the contestant composition relies on,
+ * measured against the local docker. Never pulls or builds, never touches the dev stack. Every
+ * object it creates carries the owner labels and a nondefault install label and is removed by its
+ * exact id. An enabled run without the images FAILS: it never skips.
+ */
+const enabled = process.env.BENCHMARK_OBSERVATION_DOCKER_TEST === '1';
+const OWNER = 't867p5-test';
+const POSTGRES_REF = 'pgvector/pgvector:pg18';
+const PEER_REF = 'alpine:3';
+const STEP_TIMEOUT_MS = 300_000;
+const COMMAND_MS = 30_000;
+const FULL_ID = /^[0-9a-f]{64}$/;
+const IMAGE_ID_FORMAT = /^sha256:[0-9a-f]{64}$/;
+
+describe.skipIf(!enabled)('benchmark observation shapes against the local docker', () => {
+  let identity!: OwnerIdentity;
+  let installId = '';
+  let journal!: ResourceJournal;
+  let port!: DockerPort;
+  let postgresId = '';
+  let peerId = '';
+  const ledger: { kind: 'container' | 'network'; id: string }[] = [];
+  const measured: Record<string, unknown> = {};
+
+  const dk = (args: string[]) => port(args, { timeoutMs: COMMAND_MS });
+  const measure = (question: string, observed: unknown): void => {
+    measured[question] = observed;
+  };
+  async function imageIdOf(ref: string): Promise<string> {
+    const r = await dk(['image', 'inspect', '--format', '{{.Id}}', ref]);
+    const id = r.stdout.trim();
+    if (r.exitCode !== 0 || !IMAGE_ID_FORMAT.test(id)) {
+      throw new Error(`the image is not present locally: ${ref}`);
+    }
+    return id;
+  }
+
+  beforeAll(async () => {
+    identity = resolveIdentity(
+      { owner: OWNER, experiment: randomUUID(), observation: randomUUID() },
+      'haive',
+    );
+    installId = identity.installId;
+    journal = new ResourceJournal(identity);
+    port = createDockerPort();
+    postgresId = await imageIdOf(POSTGRES_REF);
+    peerId = await imageIdOf(PEER_REF);
+  }, STEP_TIMEOUT_MS);
+
+  afterAll(async () => {
+    const problems: string[] = [];
+    for (const [question, observed] of Object.entries(measured)) {
+      process.stdout.write(`measured ${question}: ${JSON.stringify(observed)}\n`);
+    }
+    for (const kind of ['container', 'network'] as const) {
+      for (const entry of ledger.filter((e) => e.kind === kind)) {
+        const args =
+          kind === 'container' ? ['rm', '-f', '-v', entry.id] : ['network', 'rm', entry.id];
+        const r = await dk(args);
+        const gone = await dk([kind, 'inspect', entry.id]);
+        if (gone.exitCode === 0)
+          problems.push(`could not remove ${kind} ${entry.id}: ${r.stderr.slice(-200)}`);
+      }
+    }
+    try {
+      const report = await cleanupJournalled(journal, port);
+      if (report.unverified.length > 0 || report.refused.length > 0) {
+        problems.push('journal cleanup left unverified or refused entries');
+      }
+    } catch (e) {
+      problems.push(`journal cleanup threw: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    const filter = `label=${INSTALL_LABEL}=${installId}`;
+    const left = [
+      await dk(['ps', '-a', '--no-trunc', '--filter', filter, '--format', '{{.ID}}']),
+      await dk(['network', 'ls', '--no-trunc', '--filter', filter, '--format', '{{.ID}}']),
+      await dk(['volume', 'ls', '--filter', filter, '--format', '{{.Name}}']),
+    ];
+    for (const r of left) {
+      if (r.exitCode !== 0 || r.timedOut) problems.push('leftover listing failed');
+      else if (r.stdout.trim() !== '') problems.push(`leftover objects: ${r.stdout.trim()}`);
+    }
+    if (problems.length > 0) throw new Error(problems.join('; '));
+  }, STEP_TIMEOUT_MS);
+
+  it(
+    'two-leg port: a published postgres joined to an internal inhibit_ipv4 network',
+    async () => {
+      const pg: PrivatePostgres = await startPrivatePostgres({
+        docker: port,
+        journal,
+        image: postgresId,
+      });
+      ledger.push({ kind: 'container', id: pg.id });
+      expect(pg.id).toMatch(FULL_ID);
+      const net = await createOwnedNetwork(port, journal, 'obs-n', { inhibitHostAddress: true });
+      ledger.push({ kind: 'network', id: net.id });
+
+      const connect = await dk(['network', 'connect', net.name, pg.id]);
+      measure('network-connect-exit-code', connect.exitCode);
+
+      const ports = await dk(['inspect', '--format', '{{json .NetworkSettings.Ports}}', pg.id]);
+      const parsed = JSON.parse(ports.stdout) as Record<
+        string,
+        { HostIp: string; HostPort: string }[] | null
+      >;
+      measure('ports-after-connect', parsed);
+      const bindings = parsed['5432/tcp'] ?? [];
+
+      const loopback = await openSqlRunner(pg.adminUrl).then(
+        async (runner) => {
+          try {
+            await runner.unsafe('SELECT 1');
+            return true;
+          } catch {
+            return false;
+          } finally {
+            await runner.end().catch(() => undefined);
+          }
+        },
+        () => false,
+      );
+      measure('loopback-select-after-connect', loopback);
+
+      const ipOut = await dk([
+        'inspect',
+        '--format',
+        `{{(index .NetworkSettings.Networks "${net.name}").IPAddress}}`,
+        pg.id,
+      ]);
+      const ip = ipOut.stdout.trim();
+      measure('postgres-ip-on-network', ip);
+      if (/^\d+\.\d+\.\d+\.\d+$/.test(ip)) {
+        const labels = Object.entries(ownershipLabels(identity, 'obs-peer')).flatMap(([k, v]) => [
+          '--label',
+          `${k}=${v}`,
+        ]);
+        const created = await dk([
+          'create',
+          '--pull',
+          'never',
+          '--name',
+          `${installId}-obs-peer-${randomBytes(8).toString('hex')}`,
+          ...labels,
+          '--network',
+          net.name,
+          '--cap-drop',
+          'ALL',
+          peerId,
+          'nc',
+          '-z',
+          '-w',
+          '3',
+          ip,
+          '5432',
+        ]);
+        const peer = created.stdout.trim();
+        expect(peer).toMatch(FULL_ID);
+        ledger.push({ kind: 'container', id: peer });
+        const ran = await dk(['start', '-a', peer]);
+        measure('peer-nc-exit-code', ran.exitCode);
+        measure('peer-reaches-postgres-5432', ran.exitCode === 0);
+      } else {
+        measure('peer-skipped', 'the postgres container has no address on the network');
+      }
+
+      expect(loopback).toBe(true);
+      expect(bindings).toHaveLength(1);
+      expect(bindings[0]!.HostIp).toBe('127.0.0.1');
+      expect(Number.isInteger(Number(bindings[0]!.HostPort))).toBe(true);
+    },
+    STEP_TIMEOUT_MS,
+  );
+});
