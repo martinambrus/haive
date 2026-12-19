@@ -7,4 +7,5 @@ export const BENCH_COMMANDS = [
   'recover',
   'replay',
   'credential',
+  'vendor-hash',
 ] as const;

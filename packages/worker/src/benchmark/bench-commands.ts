@@ -37,6 +37,8 @@ import {
   type RunStore,
 } from './run.js';
 import { JournalRefusal, RunJournal } from './run-journal.js';
+import type { MutationLimits } from './mutation.js';
+import { MaterializeRefusal, snapshotVendor } from './protected-materialize.js';
 import { withScratch } from './scratch.js';
 
 export { BENCH_COMMANDS };
@@ -70,6 +72,8 @@ export interface BenchDeps {
   cwd?: string;
   /** Parent of the replay's private scratch directory; defaults to the OS temporary directory. */
   scratchRoot?: string;
+  /** Raises or lowers the `vendor-hash` walk limits; a test injects small ones. */
+  vendorLimits?: Partial<MutationLimits>;
 }
 
 export type BenchRefusalCode =
@@ -161,6 +165,12 @@ const SPECS: Record<
     switches: [],
     required: ['run', 'grader-version', 'artifact-root'],
   },
+  'vendor-hash': {
+    usage: 'usage: bench vendor-hash --dir <abs dir>',
+    values: ['dir'],
+    switches: [],
+    required: ['dir'],
+  },
   credential: {
     usage:
       'usage: bench credential register --registry-dir <abs dir> --ref <id> --transport <name> [--label <text>] (the secret is read from stdin)',
@@ -185,6 +195,7 @@ const COMMAND_VALIDATORS: Partial<Record<Command, Record<string, (v: string) => 
     'account-ref': (v) => idSchema.safeParse(v).success,
     'registry-dir': (v) => path.isAbsolute(v),
   },
+  'vendor-hash': { dir: (v) => path.isAbsolute(v) },
 };
 
 function parseArgs(command: Command, argv: readonly string[]) {
@@ -659,6 +670,17 @@ async function credential({ deps, values, out }: Ctx): Promise<number> {
   }
 }
 
+/** The hash `plan.vendor.treeSha256` pins: the materializer's own vendor walk, so what is printed is what `vendor_mismatch` compares. */
+async function vendorHash({ deps, values, out }: Ctx): Promise<number> {
+  const tree = await snapshotVendor(values.get('dir')!, deps.vendorLimits);
+  out({
+    treeSha256: tree.hash,
+    entries: tree.files.length + tree.directories.length,
+    bytes: tree.files.reduce((sum, file) => sum + file.bytes, 0),
+  });
+  return 0;
+}
+
 const HANDLERS: Record<Command, (ctx: Ctx) => Promise<number>> = {
   validate,
   'dry-plan': dryPlan,
@@ -667,6 +689,7 @@ const HANDLERS: Record<Command, (ctx: Ctx) => Promise<number>> = {
   recover,
   replay,
   credential,
+  'vendor-hash': vendorHash,
 };
 
 /** The stable `code` of a typed refusal, never its message. */
@@ -678,7 +701,8 @@ function refusalCode(error: unknown): string | null {
     error instanceof ReplayRefusal ||
     error instanceof ArtifactRefusal ||
     error instanceof JournalRefusal ||
-    error instanceof CohortRefusal
+    error instanceof CohortRefusal ||
+    error instanceof MaterializeRefusal
   )
     return error.code;
   return null;
