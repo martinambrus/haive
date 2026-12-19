@@ -1132,7 +1132,7 @@ from the identity's refuses `apply_build_mismatch`. The controller never enqueue
 The eleven `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`) are `validate`, `dry-plan`, `run`, `status`,
 `recover`, `replay` (`--key-hash`, `--plan-drift refuse|regrade`, default refuse), `credential register` (the owner-only registry writer, see "T867 PR 5b"), `runtime-pins` (see "Runtime pins" under protected PHP verification), `vendor-hash` (see
 "Vendor tree" under protected PHP verification), `key-verification` and `verify-canary` (see "Verification authoring" under protected PHP verification). A plan is one experiment for the cohort's one unit (`units`, when given, must name exactly it) and
-the cohort must match that unit's manifest fixture and prompt hashes, else `cohort_mismatch`. `run` applies both of `validate`'s gates (`capture_not_ready`, `grader_not_ready`) before it registers the pack, needs
+the cohort must match that unit's manifest fixture and prompt hashes, else `cohort_mismatch`. `dry-plan` and `run` also take `--runtime <abs file> --vendor-dir <abs dir>` (both or neither; `run` also takes an absolute `--registry-dir` it does not read yet, and `--concurrency` must be 1 with a runtime document), see "T867 G3-1" below. `run` applies both of `validate`'s gates (`capture_not_ready`, `grader_not_ready`) before it registers the pack, needs
 `--approved-plan-hash`, `--account-ref` equal to the plan's providerRef and an absolute `--artifact-root`, and refuses
 `runtime_not_wired` (exit 3, before any database write) because no observation port is wired in production. Extra slots run
 only with `--phase extra|all`. An experiment is resumed with `--experiment <uuid>`; the first stdout line
@@ -1153,6 +1153,46 @@ CLI-driven end-to-end run.
 
 Rollback: PR E landed as two squash commits, E1 (#1503, the run library) and E2 (the controller, settlement and the `bench`
 commands); revert E2, then E1. Nothing migrates, and the gated row and its Redis variable go with E2.
+
+## T867 G3-1: the runtime document and the effective plan
+
+`--runtime` names a secret-free JSON document (`runtime-document.ts`, `schemaVersion: 1`, strict at every level, every
+value through `assertSafeData`): the six image ids (`gateway`, `sandbox`, `retrieval`, `helper`, `postgres`, `redis`),
+the transport, `retrieval`, the observation limits (timeout, raw bytes, caps, tmpfs, helper count), the contestant
+(provider record, served model, optional effort level, transport policy, cache TTL, steering), the judge (profile with
+its `credentialRef`, caps, tmpfs), the judging policy, and admission (aggregate and judge caps, the contestant,
+calibration and candidate envelopes, `allowUnbounded`, deduplicated and sorted). A path in it or on the command line is
+a locator only: `vendorDir` never enters the plan, its tree hash does.
+
+`buildRuntimePlan` (`runtime-plan.ts`) derives the effective plan before the approval hash, so `dry-plan` and `run`
+print and compare the same hash:
+
+- Verifier image and verifier hash come from `loadVerificationSource(pack)`; the vendor tree hash must equal the
+  verification plan's (`vendor_mismatch`), and a cohort verifier image that differs refuses
+  `verification_image_mismatch`. Limits and egress identities use the formulas the port compares at run time
+  (`limitsIdentity`, `allowlistIdentity`; the judge's through `judgeEgressHash`, and a judge adapter that does not match
+  its transport refuses like the judge preflight's `adapter_unsupported`).
+- The contestant's effort level and source come from the adapter's own `resolvePolicy` and `effortDecision`, the rule
+  preparation enforces, so a plan whose effort preparation would refuse is refused here (`runtime_mismatch`).
+- The judging policy is hashed canonically (`judgingPolicyHash`) into `cohort.judge.policyHash` and every declared judge
+  slot. The cohort gains `images.retrieval` and `compositionHash`; both are optional in `cohortSchema`, so legacy cohorts
+  and plans hash exactly as before (pinned by `bench-plan.test.ts`), and required for runtime plans.
+- Judge slots: one per calibration plan entry plus two seeded candidate slots per contestant slot (primary and extra
+  phases, recipe name `contestant-slot-v1`). They count in the aggregate and judge call budgets and in the per-dimension
+  reservations with exact decimal comparison (`plan-budget.ts`); an unbounded dimension still needs `allowUnbounded`.
+- Refusals: `runtime_invalid`, `runtime_mismatch`, `vendor_mismatch`, `verification_image_mismatch`,
+  `judge_plan_refused` (with the eligibility or calibration code as `detail`), `author_family_unavailable`, and
+  `json_limit` for a plan over the canonical size cap. `dry-plan` opens no store and builds no port.
+
+In runtime mode the input file's `admission`, `providerSnapshot`, `imageIdentity` and the cohort's agent image, limits,
+verifier, egress, tool-policy and judge pins are replaced by the derived values without comparison: read the effective
+plan `dry-plan` prints, not the input file. Not read at run time yet (G3-5 and G3-6 add the comparisons):
+`cohort.images.retrieval`, `cohort.compositionHash`, `transport.toolPolicyHash`, the judge pins, and the recipes the
+policy names. Run time reads a frozen snapshot's CLI through `snapshotCli` (`cli`, else `name`, else `unknown`), the
+same value planning uses.
+
+Rollback: revert the PR; nothing migrates. A plan approved from a runtime document then needs regeneration and
+re-approval.
 
 ## T867 PR 2: observation seams
 
