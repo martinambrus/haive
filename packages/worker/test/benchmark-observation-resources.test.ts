@@ -512,6 +512,32 @@ describe('deadline and crash', () => {
     expect(w.fake.volumes).toEqual([]);
   });
 
+  it('a journal created-write that never settles does not hold the teardown off the created volume', async () => {
+    const w = world();
+    class HungCreated extends ResourceJournal {
+      override created(): Promise<void> {
+        return new Promise<void>(() => undefined);
+      }
+    }
+    const journal = new HungCreated(w.identity);
+    const p = caught(
+      w.build({
+        journal,
+        limits: { totalMs: 5_000, cleanup: { totalMs: 60_000, commandTimeoutMs: 5_000 } },
+      }),
+    );
+    await reached(() => w.fake.volumes.length === 1);
+    const name = w.fake.volumes[0]!.name;
+    await vi.advanceTimersByTimeAsync(5_000);
+    await flush();
+    const e = (await p) as SandboxResourcesFailure;
+    expect(e).toBeInstanceOf(SandboxResourcesFailure);
+    expect(e.code).toBe('resources_deadline');
+    expect(e.cleanup.status).toBe('verified-absent');
+    expect(e.cleanup.removed).toEqual([name]);
+    expect(w.fake.volumes).toEqual([]);
+  });
+
   it('a hanging volume rm yields egress_cleanup_unverified and the call still settles', async () => {
     const w = world();
     const built = await w.build({ limits: { cleanup: { totalMs: 2_000, commandTimeoutMs: 500 } } });

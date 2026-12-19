@@ -138,12 +138,17 @@ export async function buildOwnedSandboxResources(
     const wrappersDir = posix.join(scopeDir, 'wrappers');
     // Public wrapper scripts the sandbox reads; the scope directory above stays private.
     await stage(() => ensureDirNoFollow(scopeDir, 'wrappers', { mode: 0o755 }), { track: false });
+    // A journal write creates no docker object, so a hung one must not hold the teardown (untracked).
+    const journalStage = <T>(write: () => Promise<T>) => stage(write, { track: false });
     const wrappers = await stage(() =>
       createOwnedVolume(call.docker, journal, 'wrappers', {
         bind: { device: wrappersDir, root: scopeDir },
+        journalStage,
       }),
     );
-    const npmCacheVolume = await stage(() => createOwnedVolume(call.docker, journal, 'npm'));
+    const npmCacheVolume = await stage(() =>
+      createOwnedVolume(call.docker, journal, 'npm', { journalStage }),
+    );
     const network = proven.scope.network.name;
     const labels = ownershipLabels(journal.identity, 'sandbox');
     delete labels[INSTALL_LABEL];

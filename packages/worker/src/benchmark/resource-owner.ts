@@ -251,11 +251,16 @@ export async function createOwnedVolume(
   docker: DockerPort,
   journal: ResourceJournal,
   role: string,
-  opts: { bind?: { device: string; root: string } } = {},
+  opts: {
+    bind?: { device: string; root: string };
+    /** Wraps each journal write, so a caller can race it apart from the docker call it must still wait for. */
+    journalStage?: <T>(write: () => Promise<T>) => Promise<T>;
+  } = {},
 ): Promise<string> {
   if (opts.bind) assertVolumeDevice(opts.bind.device, opts.bind.root);
   const name = `${journal.identity.installId}_${role}_${randomBytes(16).toString('hex')}`;
-  await journal.intend('volume', name, role);
+  const written = opts.journalStage ?? (<T>(write: () => Promise<T>) => write());
+  await written(() => journal.intend('volume', name, role));
   const bind = opts.bind
     ? [
         '--driver',
@@ -269,7 +274,7 @@ export async function createOwnedVolume(
       ]
     : [];
   await create(docker, ['volume', 'create', ...bind, ...labelArgs(journal.identity, role), name]);
-  await journal.created(name);
+  await written(() => journal.created(name));
   return name;
 }
 
