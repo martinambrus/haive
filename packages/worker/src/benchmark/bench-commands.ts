@@ -79,11 +79,11 @@ export interface BenchDeps {
   scratchRoot?: string;
   /** Raises or lowers the `vendor-hash` walk limits; a test injects small ones. */
   vendorLimits?: Partial<MutationLimits>;
-  /** Seams of `key-verification` and `verify-canary`; production leaves them out. */
+  /** Seams of `key-verification`, `key-plan-refs` and `verify-canary`; production leaves them out. */
   authoring?: {
     /** `--out` and `--detail-file` must lie outside it; defaults to this checkout. */
     repoRoot?: string;
-    /** Read bound of the `--section` file; defaults to `SECTION_MAX_BYTES`. */
+    /** Read bound of the `--section` and `--map` files; defaults to `SECTION_MAX_BYTES` and `MAP_MAX_BYTES`. */
     sectionMaxBytes?: number;
     /** The docker port `verify-canary` runs on; defaults to the production port. */
     docker?: () => Promise<DockerPort>;
@@ -212,6 +212,13 @@ const SPECS: Record<
     switches: [],
     required: ['pack', 'section', 'out', 'author'],
   },
+  'key-plan-refs': {
+    usage:
+      'usage: bench key-plan-refs --pack <abs dir> --map <abs file> --out <abs dir> --author <id>',
+    values: ['pack', 'map', 'out', 'author'],
+    switches: [],
+    required: ['pack', 'map', 'out', 'author'],
+  },
   'verify-canary': {
     usage:
       'usage: bench verify-canary --pack <abs dir> --unit <unitId> --vendor-dir <abs dir> [--detail-file <abs file>]',
@@ -249,6 +256,11 @@ const COMMAND_VALIDATORS: Partial<Record<Command, Record<string, (v: string) => 
   'key-verification': {
     pack: (v) => path.isAbsolute(v),
     section: (v) => path.isAbsolute(v),
+    out: (v) => path.isAbsolute(v),
+  },
+  'key-plan-refs': {
+    pack: (v) => path.isAbsolute(v),
+    map: (v) => path.isAbsolute(v),
     out: (v) => path.isAbsolute(v),
   },
   'verify-canary': {
@@ -778,6 +790,22 @@ async function keyVerification({ deps, values, out }: Ctx): Promise<number> {
   return 0;
 }
 
+/** Writes the pack with its plan units' refs rebound to captured node ids; prints hashes and counts only. */
+async function keyPlanRefs({ deps, values, out }: Ctx): Promise<number> {
+  const { writeKeyPlanRefs } = await import('./key-plan-refs.js');
+  const report = await writeKeyPlanRefs({
+    pack: await readPack(values.get('pack')!),
+    mapFile: values.get('map')!,
+    author: values.get('author')!,
+    now: (deps.now ?? (() => new Date()))(),
+    out: values.get('out')!,
+    repoRoot: deps.authoring?.repoRoot ?? CHECKOUT_ROOT,
+    mapMaxBytes: deps.authoring?.sectionMaxBytes,
+  });
+  out({ result: 'written', ...report });
+  return 0;
+}
+
 /** Runs the pack's plan on its reference and on the untouched base; prints codes and counts only. */
 async function verifyCanary({ deps, values, out }: Ctx): Promise<number> {
   const { runVerifyCanary } = await import('./verify-canary.js');
@@ -811,6 +839,7 @@ const HANDLERS: Record<Command, (ctx: Ctx) => Promise<number>> = {
   'runtime-pins': runtimePins,
   'vendor-hash': vendorHash,
   'key-verification': keyVerification,
+  'key-plan-refs': keyPlanRefs,
   'verify-canary': verifyCanary,
 };
 

@@ -8,7 +8,12 @@ import { describe, expect, it } from 'vitest';
 // import no execution family; a runtime hygiene control cannot see a `console` call (vitest owns it),
 // so the source is pinned here.
 const dir = path.resolve(import.meta.dirname, '../src/benchmark');
-const AUTHORING = ['authoring-shared.ts', 'key-verification.ts', 'verify-canary.ts'];
+const AUTHORING = [
+  'authoring-shared.ts',
+  'key-verification.ts',
+  'key-plan-refs.ts',
+  'verify-canary.ts',
+];
 const FORBIDDEN_IMPORT =
   /exec-core|invocation-kernel|cli-adapters|credential-broker|\/sandbox\/|\/queues\/|dispatcher|step-engine|^postgres$|^ioredis$/;
 
@@ -57,9 +62,9 @@ describe('authoring commands: source boundaries', () => {
       expect(spec, `${file}: ${spec}`).not.toMatch(FORBIDDEN_IMPORT);
   });
 
-  it('bench-commands reaches the two modules only through a dynamic import', () => {
+  it('bench-commands reaches the authoring modules only through a dynamic import', () => {
     const { imports } = scan('bench-commands.ts');
-    for (const spec of ['./key-verification.js', './verify-canary.js']) {
+    for (const spec of ['./key-verification.js', './key-plan-refs.js', './verify-canary.js']) {
       const found = imports.filter((i) => i.spec === spec);
       expect(found.length, spec).toBeGreaterThan(0);
       expect(
