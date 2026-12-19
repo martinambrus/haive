@@ -788,6 +788,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     }
     const frame: RunFrame = {
       kind: CHILD_RUN_KIND,
+      projectSettingsPolicy: 'benchmark-managed',
       spec,
       image: opts.sandboxImage,
       names: { cli: state.names.cli, helpers: [...state.names.helpers] },

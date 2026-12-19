@@ -114,6 +114,7 @@ export interface RunFrame {
   leaseEnv: Record<string, string>;
   limits: { timeoutMs: number; maxRawBytes: number };
   resources: RunResources;
+  projectSettingsPolicy?: 'benchmark-managed';
   /** The restored repository bind (host path); the executor fixes its target, mode and kind. */
   repo?: { source: string; target: string };
   /** The lease's auth volumes (names); the executor marks them kind auth, read-write. */
@@ -227,7 +228,7 @@ function checkRun(value: unknown, maxHelpers: number): RunFrame {
   const top = record(
     value,
     ['kind', 'spec', 'image', 'names', 'leaseEnv', 'limits', 'resources'],
-    ['repo', 'authMounts'],
+    ['repo', 'authMounts', 'projectSettingsPolicy'],
   );
   if (top.kind !== CHILD_RUN_KIND) invalid();
   if (typeof top.spec !== 'object' || top.spec === null || Array.isArray(top.spec)) invalid();
@@ -307,6 +308,9 @@ function checkRun(value: unknown, maxHelpers: number): RunFrame {
     };
   }
 
+  if (top.projectSettingsPolicy !== undefined && top.projectSettingsPolicy !== 'benchmark-managed')
+    invalid();
+  const projectSettingsPolicy = top.projectSettingsPolicy as RunFrame['projectSettingsPolicy'];
   const repo = top.repo === undefined ? undefined : checkMount(top.repo, 512, 256, false);
   const authMounts =
     top.authMounts === undefined
@@ -330,6 +334,7 @@ function checkRun(value: unknown, maxHelpers: number): RunFrame {
       owned,
       ...(egress ? { egress } : {}),
     },
+    ...(projectSettingsPolicy ? { projectSettingsPolicy } : {}),
     ...(repo ? { repo } : {}),
     ...(authMounts ? { authMounts } : {}),
   };

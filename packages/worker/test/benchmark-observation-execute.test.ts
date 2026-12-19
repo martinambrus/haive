@@ -504,6 +504,7 @@ describe('E1 the frame', () => {
     const parsed = parseRunFrameLine(encodeRunFrame(frame));
     expect(parsed.ok).toBe(true);
     await drive(proof.release());
+    expect(frame.projectSettingsPolicy).toBe('benchmark-managed');
   });
 });
 
