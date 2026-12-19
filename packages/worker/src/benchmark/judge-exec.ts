@@ -26,6 +26,7 @@ import type {
 } from '../cli-adapters/types.js';
 import { verifyDeliveredPolicy } from '../queues/cli-exec/transport-policy-verify.js';
 import type { SettledOutcome } from './settlement.js';
+import type { ProofRefusalDetail } from './run.js';
 
 /**
  * S5c C3: the contracts of the isolated, tools-off judge executor. One judge observation is
@@ -166,11 +167,24 @@ export interface JudgeExecEvidence {
   isolation: JudgeIsolationFacts | null;
 }
 
+export const JUDGE_PROOF_RELEASE_MS = 60_000;
+
+export interface JudgeProof {
+  release(): Promise<void>;
+}
+
 export interface JudgePort {
   /** Runtime, auth availability and transport acceptance; never a model call, never writes. */
   preflight(req: JudgePreflightRequest): Promise<{ ok: true } | { ok: false; code: string }>;
+  prove?(
+    req: JudgeExecRequest,
+    opts: { signal?: AbortSignal },
+  ): Promise<{ ok: true; proof: JudgeProof } | { ok: false; code: ProofRefusalDetail }>;
   /** The single send: called only after the dispatch claim was won, never retried. */
-  execute(req: JudgeExecRequest, opts: { signal?: AbortSignal }): Promise<JudgeExecEvidence>;
+  execute(
+    req: JudgeExecRequest,
+    opts: { signal?: AbortSignal; proof?: JudgeProof },
+  ): Promise<JudgeExecEvidence>;
 }
 
 /** Codes that exclude an otherwise finished call from counting as a judge vote. */

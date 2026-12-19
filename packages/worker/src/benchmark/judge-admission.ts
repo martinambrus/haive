@@ -18,13 +18,16 @@ import {
   type JudgeStore,
 } from '@haive/module-benchmarks/store';
 import { ArtifactRefusal, type ArtifactStore } from './artifacts.js';
+import { settleWithin } from './bounded-wait.js';
 import {
   buildJudgeSpec,
   checkJudgeProfile,
   JudgeSpecRefusal,
+  JUDGE_PROOF_RELEASE_MS,
   type JudgeEligibilityInput,
   type JudgePort,
   type JudgeProfile,
+  type JudgeProof,
 } from './judge-exec.js';
 import { settleJudgeLost, settleJudgeSafely, settleJudgeUnsent } from './judge-evidence.js';
 import { buildJudgeManifest, JudgeManifestRefusal } from './judge-manifest.js';
@@ -75,6 +78,7 @@ export type JudgeRefusalCode =
   | 'manifest_refused'
   | 'prompt_refused'
   | 'preflight_refused'
+  | 'proof_refused'
   | 'admission_budget_exceeded'
   | 'admission_envelope_unknown'
   | 'finalize_refused'
@@ -190,6 +194,7 @@ export interface JudgeAdmissionDeps {
   sharedReadOnlyVolumes?: readonly string[];
   /** Smaller reply bounds for a test; production uses the C1 defaults. */
   replyLimits?: JudgeOptions;
+  releaseMs?: number;
 }
 
 export interface JudgeObservationInput {
@@ -454,7 +459,8 @@ export async function runJudgeObservation(
   const row: JudgeObservationRow = reserved;
   await deps.hooks?.at('after_reserve');
 
-  if (input.signal?.aborted) {
+  const abortedResult = async (): Promise<JudgeObservationResult | null> => {
+    if (!input.signal?.aborted) return null;
     const fin = await finalize(
       deps,
       row.id,
@@ -462,45 +468,69 @@ export async function runJudgeObservation(
     );
     if (!fin.ok) return fin.refusal;
     return { status: 'finalized', observationId: row.id, result: fin.row.result! };
+  };
+  const aborted = await abortedResult();
+  if (aborted) return aborted;
+
+  const request = {
+    observationId: row.id,
+    slotId: slot.id,
+    repeatIndex: slot.repeatIndex,
+    profile,
+    spec,
+    promptSha256: built.promptSha256,
+    limits: profile.limits,
+  };
+  let proof: JudgeProof | undefined;
+  if (deps.port.prove) {
+    const proven = await deps.port.prove(request, { signal: input.signal });
+    if (!proven.ok) return refused('proof_refused', { detail: proven.code, observationId: row.id });
+    proof = proven.proof;
   }
 
   let stamped: JudgeObservationRow;
-  try {
-    stamped = await deps.judges.markObservationDispatched(row.id);
-  } catch (e) {
-    const code = storeCode(e);
-    if (code === 'judge_already_dispatched') return { status: 'lost_claim', observationId: row.id };
-    if (code === 'judge_already_finalized') {
-      const done = await deps.judges.getObservationBySlot(input.experimentId, slot.id);
-      return { status: 'already_finalized', observationId: row.id, result: done?.result ?? null };
-    }
-    if (code === 'experiment_not_open')
-      return refused('experiment_not_open', { observationId: row.id });
-    throw e;
-  }
-  await deps.hooks?.at('after_dispatch');
-
-  const t0 = deps.monotonic();
   let evidence: Awaited<ReturnType<JudgePort['execute']>> | null;
+  let durationMs: number;
+  let endedAt: string;
   try {
-    evidence = await deps.port.execute(
-      {
-        observationId: stamped.id,
-        slotId: slot.id,
-        repeatIndex: slot.repeatIndex,
-        profile,
-        spec,
-        promptSha256: built.promptSha256,
-        limits: profile.limits,
-      },
-      { signal: input.signal },
-    );
-  } catch {
-    // The call may have been sent: it settles unknown and is never retried.
-    evidence = null;
+    if (proof) {
+      const lateAbort = await abortedResult();
+      if (lateAbort) return lateAbort;
+    }
+    try {
+      stamped = await deps.judges.markObservationDispatched(row.id);
+    } catch (e) {
+      const code = storeCode(e);
+      if (code === 'judge_already_dispatched')
+        return { status: 'lost_claim', observationId: row.id };
+      if (code === 'judge_already_finalized') {
+        const done = await deps.judges.getObservationBySlot(input.experimentId, slot.id);
+        return { status: 'already_finalized', observationId: row.id, result: done?.result ?? null };
+      }
+      if (code === 'experiment_not_open')
+        return refused('experiment_not_open', { observationId: row.id });
+      throw e;
+    }
+    await deps.hooks?.at('after_dispatch');
+    const t0 = deps.monotonic();
+    try {
+      evidence = await deps.port.execute(
+        request,
+        proof ? { signal: input.signal, proof } : { signal: input.signal },
+      );
+    } catch {
+      // The call may have been sent: it settles unknown and is never retried.
+      evidence = null;
+    }
+    durationMs = Math.max(0, deps.monotonic() - t0);
+    endedAt = deps.now().toISOString();
+  } finally {
+    if (proof)
+      await settleWithin(
+        Promise.resolve().then(() => proof.release()),
+        deps.releaseMs ?? JUDGE_PROOF_RELEASE_MS,
+      );
   }
-  const durationMs = Math.max(0, deps.monotonic() - t0);
-  const endedAt = deps.now().toISOString();
   await deps.hooks?.at('after_execute');
 
   let response: { artifactRef: string; sha256: string } | null = null;
