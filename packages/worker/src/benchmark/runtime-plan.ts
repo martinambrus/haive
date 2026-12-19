@@ -14,6 +14,7 @@ import type { MutationLimits } from './mutation.js';
 import { limitsIdentity } from './observation-limits.js';
 import { snapshotVendor } from './protected-materialize.js';
 import { parseRuntimeDocument, RuntimePlanRefusal } from './runtime-document.js';
+import { isRetrievalOwnedFlag } from './retrieval-delivery.js';
 import { loadVerificationSource } from './verification-source.js';
 import { snapshotCli } from './snapshot-cli.js';
 
@@ -42,7 +43,12 @@ export async function buildRuntimePlan(
     transportPolicy,
   };
   try {
-    adapter.resolvePolicy(runtime.transport, opts);
+    const resolved = adapter.resolvePolicy(runtime.transport, opts);
+    if (
+      runtime.retrieval &&
+      resolved?.stamp.expected.groups.some(({ flag }) => isRetrievalOwnedFlag(flag))
+    )
+      throw new RuntimePlanRefusal('runtime_mismatch');
   } catch (error) {
     if (error instanceof TransportPolicyRefusal) throw new RuntimePlanRefusal('runtime_mismatch');
     throw error;

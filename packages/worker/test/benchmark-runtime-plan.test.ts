@@ -21,6 +21,20 @@ async function setup() {
 }
 describe('approved runtime plan', () => {
   type Setup = Awaited<ReturnType<typeof setup>>;
+  const retrievalConflicts = [
+    ['mcp none', { mcp: 'none', toolsOff: false }],
+    ['tools off', { mcp: 'inherit', toolsOff: true }],
+  ] as const;
+  function enableRetrieval(s: Setup) {
+    s.runtime.retrieval = true;
+    s.runtime.contestant.transportPolicy.mcp = 'inherit';
+    Object.assign(s.input.cohort.retrieval, {
+      snapshotHash: sha256('snapshot'),
+      chunkerHash: sha256('chunker'),
+      indexHash: sha256('index'),
+      textConfig: 'simple',
+    });
+  }
   const mismatches: [string, (s: Setup) => void][] = [
     [
       'transport adapter',
@@ -362,17 +376,27 @@ describe('approved runtime plan', () => {
 
   it('supports retrieval-on plans with a bound image and coherent retrieval pins', async () => {
     const s = await setup();
-    s.runtime.retrieval = true;
-    s.runtime.contestant.transportPolicy.mcp = 'inherit';
-    Object.assign(s.input.cohort.retrieval, {
-      snapshotHash: sha256('snapshot'),
-      chunkerHash: sha256('chunker'),
-      indexHash: sha256('index'),
-      textConfig: 'simple',
-    });
+    enableRetrieval(s);
     const result = await buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir);
     expect(result.plan.cohort.images.retrieval).toBe(s.runtime.images.retrieval);
     expect(result.plan.runtime!.retrieval).toBe(true);
+  });
+
+  it.each(retrievalConflicts)('refuses retrieval-on plans with %s', async (_label, policy) => {
+    const s = await setup();
+    enableRetrieval(s);
+    Object.assign(s.runtime.contestant.transportPolicy, policy);
+    await expect(buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir)).rejects.toMatchObject({
+      code: 'runtime_mismatch',
+    });
+  });
+
+  it.each(retrievalConflicts)('still plans retrieval-off with %s', async (_label, policy) => {
+    const s = await setup();
+    Object.assign(s.runtime.contestant.transportPolicy, policy);
+    const result = await buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir);
+    expect(result.plan.runtime!.retrieval).toBe(false);
+    expect(result.plan.runtime!.contestant.transportPolicy).toMatchObject(policy);
   });
 
   it('refuses vendor content or verifier image mismatches', async () => {
