@@ -1742,8 +1742,17 @@ harness's: the answer is kept and the evidence says `unavailable` (`candidate_un
 and incomplete marker stay.
 
 Accepted residuals. The vendor tree is hashed up to three times per run (prepare, the canary's materialization, the
-candidate's). `verifyMs` may be below the worst case of a canary plus a candidate run (each docker call may take the
-supervisor's 120 s) plus materialization: measure before G3. A pack without `key.tests.verification` cannot be verified until
+candidate's). `verifyMs` is below the theoretical worst case of a canary plus a candidate run (each docker call may take the
+supervisor's 120 s) plus materialization, and stays at 600 s on measurement (2026-12-19, Docker Desktop 29.10.1, G3-0):
+`bench verify-canary`, which runs both lanes as `finish` does, took 43-47 s for php-reference-gemini-v1 (18 invocations)
+and 28-31 s for php-reference-claude-v1 (8 invocations), two runs per isolated unit, cleanup verified each time; that is
+about 1.75 s per docker call plus about 15 s of fixed cost (process start, vendor hashing, materialization). Real packs
+need 4-9 calls per lane. The caps allow far more: per lane 16 suites, 16 commands and up to 128 lint calls (64 planned
+paths plus 64 more the materialized tree names, `verify-run.ts` ~:78-124), 320 calls for both lanes, about 9.5 minutes
+at that rate, at the edge of `verifyMs`. Accepted residual: no pack comes near the caps, an overrun never blames the
+candidate (below), and raising `verifyMs` (keeping it below `finishMs`) is the fix if one ever does. A verification that
+outlives `verifyMs` is aborted and settles as the verifier's (`unavailable`), never the candidate's; one docker call past
+its own 120 s is the candidate's (`timedOut`, `protected-verify.ts` ~:357-375). A pack without `key.tests.verification` cannot be verified until
 the pack builder emits it. An unreadable directory that is also setuid, setgid or sticky is recorded only as `unreadable`.
 
 Rollback. Revert the PR: `finish` returns to publishing the pinned `verifier_unwired` incomplete member, `finishMs` returns to
