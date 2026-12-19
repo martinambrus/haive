@@ -20,6 +20,7 @@ import {
 } from './mutation.js';
 import { openRunBundle, RUN_MEMBER } from './run-bundle.js';
 import { parseVerifierEvidence } from './verifier-evidence.js';
+import { loadVerificationSource, VerificationSourceRefusal } from './verification-source.js';
 import { readdirNoFollow } from '@haive/shared/fs-safe';
 
 export type ReplayRefusalCode =
@@ -36,7 +37,9 @@ export type ReplayRefusalCode =
   | 'apply_build_mismatch'
   | 'identity_conflict'
   | 'grader_version_mismatch'
-  | 'secret_refused';
+  | 'secret_refused'
+  /** The replay key carries another verification plan than the one the run was verified under. */
+  | 'verifier_plan_drift';
 
 /** The code is the contract; the message is fixed display copy and never carries stored bytes. */
 export class ReplayRefusal extends Error {
@@ -88,10 +91,21 @@ export interface ReplayDeps {
   builds: { apply: string | null; parser: string; grader: string };
 }
 
+/** What a replay does when the key's verification plan is not the run's: refuse, or grade the stored record anyway. */
+export type PlanDriftMode = 'refuse' | 'regrade';
+
+/** Recorded on a grade made against a plan other than the one that verified the run; the key's hash is null when it has no readable plan. */
+export type PlanDrift = {
+  mode: 'regrade';
+  runPlanSha256: string;
+  keyPlanSha256: string | null;
+};
+
 export interface ReplayRequest {
   runId: string;
   graderVersion: string;
   keyHash?: string;
+  planDrift?: PlanDriftMode;
 }
 
 export interface ReplayResult {
@@ -100,6 +114,7 @@ export interface ReplayResult {
   grade: Grade;
   trees: { base: string; pre: string; post: string | null } | null;
   artifactRef: string | null;
+  planDrift?: PlanDrift;
 }
 
 /** Default grade port: the pure S5a graders only; a pending grade stays pending, no judge runs. */
@@ -124,6 +139,15 @@ const isStoreError = (err: unknown, code: string): boolean =>
   err instanceof Error &&
   err.name === 'BenchmarkStoreError' &&
   (err as { code?: unknown }).code === code;
+
+const keyPlanSha256 = (pack: Pack): string | null => {
+  try {
+    return loadVerificationSource(pack).planSha256;
+  } catch (err) {
+    if (err instanceof VerificationSourceRefusal) return null;
+    throw err;
+  }
+};
 
 const newer = (a: GradeSummary, b: GradeSummary): boolean =>
   a.createdAt !== b.createdAt ? a.createdAt > b.createdAt : a.replayIdentity > b.replayIdentity;
@@ -196,6 +220,7 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
       throw new ReplayRefusal('artifact_corrupt');
     }
   }
+  let planDrift: PlanDrift | null = null;
   // Evidence is optional (older bundles have none). One that is present must describe exactly this
   // verifier member, and a candidate fault graded `failed` needs the passing canary that justifies it.
   if (evidenceBytes !== null) {
@@ -206,6 +231,17 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
       (evidence.candidateFaults > 0 && evidence.canary.status !== 'passed')
     )
       throw new ReplayRefusal('artifact_corrupt');
+    if (evidence.planSha256 !== undefined) {
+      const keyPlan = keyPlanSha256(pack);
+      if (keyPlan !== evidence.planSha256) {
+        if (req.planDrift !== 'regrade') throw new ReplayRefusal('verifier_plan_drift');
+        planDrift = {
+          mode: 'regrade',
+          runPlanSha256: evidence.planSha256,
+          keyPlanSha256: keyPlan,
+        };
+      }
+    }
   }
 
   let gradedText = answer;
@@ -293,6 +329,10 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
   // The grade port stamps the grader's own version; a request for another one cannot be honoured.
   if (graded.grade.graderVersion !== req.graderVersion)
     throw new ReplayRefusal('grader_version_mismatch');
+  const grade: Grade =
+    planDrift === null
+      ? graded.grade
+      : { ...graded.grade, coverage: { ...(graded.grade.coverage ?? {}), planDrift } };
   const replayIdentity = sha256(
     canonicalJson({
       schemaVersion: 1,
@@ -309,9 +349,10 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
       ...(evidenceBytes === null ? {} : { verifierEvidenceSha256: sha256(evidenceBytes) }),
       graderVersion: req.graderVersion,
       keyHash,
+      ...(planDrift === null ? {} : { planDrift }),
     }),
   );
-  const gradeJson = canonicalJson(graded.grade);
+  const gradeJson = canonicalJson(grade);
 
   let supersedes: {
     runId: string;
@@ -363,9 +404,10 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
     return {
       status: 'unchanged',
       gradeIdentity: replayIdentity,
-      grade: graded.grade,
+      grade,
       trees,
       artifactRef: existing.artifactRef,
+      ...(planDrift === null ? {} : { planDrift }),
     };
   };
   const already = await settle();
@@ -385,13 +427,14 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
     ...(evidenceBytes === null ? {} : { verifierEvidenceSha256: sha256(evidenceBytes) }),
     graderVersion: req.graderVersion,
     keyHash,
+    ...(planDrift === null ? {} : { planDrift }),
   };
   const input = {
     runId: run.id,
     graderVersion: req.graderVersion,
     keyHash,
     replayIdentity,
-    grade: graded.grade,
+    grade,
     applyBuild: deps.builds.apply,
     graderBuild: deps.builds.grader,
     supersedes,
@@ -436,9 +479,10 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
   return {
     status: 'appended',
     gradeIdentity: replayIdentity,
-    grade: graded.grade,
+    grade,
     trees,
     artifactRef,
+    ...(planDrift === null ? {} : { planDrift }),
   };
 }
 

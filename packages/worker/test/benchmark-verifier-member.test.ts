@@ -24,9 +24,10 @@ import {
   type VerifierMembers,
   type VerifierResult,
 } from '../src/benchmark/verifier-member.js';
-import { validateVerificationPlan } from '../src/benchmark/verify-plan.js';
+import { validateVerificationPlan, type VerificationPlan } from '../src/benchmark/verify-plan.js';
 import { buildInvocations, verifyDockerArgs } from '../src/benchmark/verify-run.js';
 import { fixture } from './support/benchmark-fixture.js';
+import { verificationPack } from './support/benchmark-verification-pack.js';
 import {
   BASE_CANDIDATE,
   GRADE_OUTPUT,
@@ -236,7 +237,7 @@ describe('buildVerifierMembers', () => {
 
 /** A compact replay: one run whose bundle holds the answer and the given verifier members, graded by the real
  * implementation grader through the real `replayRun`. */
-async function replay(members: VerifierMembers) {
+async function replay(members: VerifierMembers, plan?: VerificationPlan) {
   const root = await tmp('vm-replay');
   const artifacts = await ArtifactStore.open(root);
   const runId = randomUUID();
@@ -264,6 +265,11 @@ async function replay(members: VerifierMembers) {
     keyHash,
     inputs: { ...base.inputs, fixtures: [{ ...base.inputs.fixtures[0]!, unitId: 'impl-a' }] },
   };
+  const pack = (plan === undefined
+    ? { manifest, objects: new Map() }
+    : verificationPack({ manifest, objects: new Map() } as unknown as Pack, {
+        plan,
+      })) as unknown as Pack;
   const deps: ReplayDeps = {
     store: {
       getRun: async () =>
@@ -281,7 +287,7 @@ async function replay(members: VerifierMembers) {
           packId: manifest.packId,
           inputHash: manifest.inputHash,
           keyHash,
-          manifest,
+          manifest: pack.manifest,
           artifactRef: `artifact:pack:sha256:${hex(32)}`,
         }) as never,
       getGrade: async () => null,
@@ -289,7 +295,7 @@ async function replay(members: VerifierMembers) {
       appendGrade: async () => undefined,
     },
     artifacts,
-    loadPack: async () => ({ manifest, objects: new Map() }) as unknown as Pack,
+    loadPack: async () => pack,
     restoreBase: async () => {
       throw new Error('a unit with applyMode none never restores a tree');
     },
@@ -330,7 +336,7 @@ describe('the writer on what the real verifier returns, read by replay', () => {
     const result = await go(fx);
     expect(result.status).toBe('ok');
     const members = write(fx, result);
-    const res = await replay(members);
+    const res = await replay(members, fx.plan);
     expect(res.status).toBe('appended');
     expect(res.grade.status).toBe('graded');
     expect(canonicalJson(res.grade)).toBe(directGrade(members));
@@ -350,10 +356,10 @@ describe('the writer on what the real verifier returns, read by replay', () => {
       candidateFaults: 1,
       canary: { status: 'passed', reason: null },
     });
-    const res = await replay(members);
+    const res = await replay(members, fx.plan);
     expect(res.grade.status).toBe('graded');
     expect(canonicalJson(res.grade)).toBe(directGrade(members));
-    const ok = await replay(write(fx, await go(await setup())));
+    const ok = await replay(write(fx, await go(await setup())), fx.plan);
     expect(res.grade.score!).toBeLessThan(ok.grade.score!);
   });
 
@@ -365,7 +371,7 @@ describe('the writer on what the real verifier returns, read by replay', () => {
     const members = write(fx, result);
     expect(recordOf(members).tests).toContainEqual({ id: ID_H, status: 'unavailable' });
     expect(evidenceOf(members)).toMatchObject({ candidateFaults: 0, canary: { status: 'absent' } });
-    const res = await replay(members);
+    const res = await replay(members, fx.plan);
     expect(res.status).toBe('appended');
     expect(res.grade.status).toBe('unavailable');
   });
@@ -414,7 +420,7 @@ describe('the writer on what the real verifier returns, read by replay', () => {
       recordSha256: null,
       canary: { status: 'passed' },
     });
-    const res = await replay(members);
+    const res = await replay(members, fx.plan);
     expect(res.status).toBe('appended');
     expect(res.grade.status).toBe('unavailable');
   });

@@ -26,7 +26,7 @@ import { readObject } from './manifest-inputs.js';
 import { restoreBaseFromPack } from './pack-restore.js';
 import type { RecoveryRequest, ResourceRecovery } from './observation-recovery.js';
 import { publishPack } from './publish-pack.js';
-import { ReplayRefusal, replayRun, type ReplayDeps } from './replay.js';
+import { ReplayRefusal, replayRun, type PlanDriftMode, type ReplayDeps } from './replay.js';
 import {
   cancelExperiment,
   recoverExperiment,
@@ -160,8 +160,8 @@ const SPECS: Record<
   },
   replay: {
     usage:
-      'usage: bench replay --run <uuid> --grader-version <id> [--key-hash <hash>] --artifact-root <abs dir>',
-    values: ['run', 'grader-version', 'key-hash', 'artifact-root'],
+      'usage: bench replay --run <uuid> --grader-version <id> [--key-hash <hash>] [--plan-drift refuse|regrade] --artifact-root <abs dir>',
+    values: ['run', 'grader-version', 'key-hash', 'plan-drift', 'artifact-root'],
     switches: [],
     required: ['run', 'grader-version', 'artifact-root'],
   },
@@ -186,6 +186,7 @@ const VALIDATORS: Record<string, (v: string) => boolean> = {
   'key-hash': (v) => hashSchema.safeParse(v).success,
   'helper-image': (v) => /^sha256:[0-9a-f]{64}$/.test(v),
   phase: (v) => ['primary', 'extra', 'all'].includes(v),
+  'plan-drift': (v) => v === 'refuse' || v === 'regrade',
   concurrency: (v) => /^[1-9][0-9]{0,2}$/.test(v),
 };
 /** `run` compares its account ref with the plan's instead, so only `recover` checks the shape. */
@@ -635,6 +636,9 @@ async function replay(ctx: Ctx): Promise<number> {
         runId: values.get('run')!,
         graderVersion: values.get('grader-version')!,
         ...(values.has('key-hash') ? { keyHash: values.get('key-hash')! } : {}),
+        ...(values.has('plan-drift')
+          ? { planDrift: values.get('plan-drift') as PlanDriftMode }
+          : {}),
       });
       out({
         result: 'replayed',
@@ -643,6 +647,7 @@ async function replay(ctx: Ctx): Promise<number> {
         gradeState: res.grade.status,
         score: res.grade.score,
         artifactRef: res.artifactRef,
+        ...(res.planDrift === undefined ? {} : { planDrift: res.planDrift }),
       });
       return 0;
     }),

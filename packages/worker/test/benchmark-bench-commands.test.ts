@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { resultEventSchema, type Grade } from '@haive/module-benchmarks/contracts';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import { buildVerifierEvidence } from '../src/benchmark/verifier-evidence.js';
 import { BENCH_COMMANDS } from '../src/benchmark/bench-names.js';
 import { buildPlan } from '../src/benchmark/bench-plan.js';
 import { runBenchCommand, type BenchDeps } from '../src/benchmark/bench-commands.js';
@@ -16,6 +17,7 @@ import {
   FakeStore,
   makeInput,
   makePack,
+  okEvidence,
   removeTempDirs,
   tempDir,
 } from './support/benchmark-bench-support.js';
@@ -136,6 +138,19 @@ describe('usage strictness', () => {
       '--key-hash',
       'zz',
     ],
+    ...[['weird'], [], ['refuse', '--plan-drift', 'refuse'], ['regrade', '--plan-drift']].map(
+      (tail) => [
+        'replay',
+        '--run',
+        crypto.randomUUID(),
+        '--grader-version',
+        'g',
+        '--artifact-root',
+        '/x',
+        '--plan-drift',
+        ...tail,
+      ],
+    ),
   ];
   it('exits 2 with only usage lines and touches nothing', async () => {
     const openStore = vi.fn();
@@ -758,6 +773,72 @@ describe('status, recover, replay', () => {
     expect(a.lines[0]).toMatchObject({ result: 'replayed', gradeState: 'not_run', score: null });
     expect(b.out).toEqual(a.out);
     expect(w.store.grades.size).toBe(1);
+  });
+
+  describe('a run verified under a plan the replay key does not carry', () => {
+    async function driftWorld() {
+      const s = await setup();
+      const store = new FakeStore();
+      const port = new FakePort();
+      port.execute = async () => ({
+        ...okEvidence(),
+        verifierEvidence: buildVerifierEvidence({
+          verdict: 'unavailable',
+          reason: 'verification_failed',
+          record: null,
+          planSha256: sha256('a plan'),
+        }),
+      });
+      const deps: BenchDeps = {
+        openStore: async () => store.handle(),
+        port,
+        replay: {
+          parseAnswer: () => ({ parsed: true }),
+          grade: () => ({ grade, identity: sha256('identity') }),
+        },
+      };
+      const first = await bench(runArgs(s), deps);
+      const runId = first.lines[1]!.runId as string;
+      return { s, store, deps, runId };
+    }
+    const args = (w: Awaited<ReturnType<typeof driftWorld>>, extra: string[] = []) => [
+      'replay',
+      '--run',
+      w.runId,
+      '--grader-version',
+      'g1',
+      '--artifact-root',
+      w.s.root,
+      ...extra,
+    ];
+
+    it.each([[[]], [['--plan-drift', 'refuse']]])(
+      'refuses with %j and stores no grade',
+      async (extra) => {
+        const w = await driftWorld();
+        const r = await bench(args(w, extra), w.deps);
+        expect(r.code).toBe(3);
+        expect(r.lines).toEqual([{ result: 'refused', code: 'verifier_plan_drift' }]);
+        expect(w.store.grades.size).toBe(0);
+      },
+    );
+
+    it('regrade replays, prints the flag and stores one flagged grade', async () => {
+      const w = await driftWorld();
+      const r = await bench(args(w, ['--plan-drift', 'regrade']), w.deps);
+      expect(r.code).toBe(0);
+      expect(r.lines[0]).toMatchObject({
+        result: 'replayed',
+        planDrift: { mode: 'regrade', runPlanSha256: sha256('a plan'), keyPlanSha256: null },
+      });
+      expect(w.store.grades.size).toBe(1);
+      const [row] = [...w.store.grades.values()];
+      expect((row!.breakdown as Grade).coverage?.planDrift).toEqual({
+        mode: 'regrade',
+        runPlanSha256: sha256('a plan'),
+        keyPlanSha256: null,
+      });
+    });
   });
 });
 
