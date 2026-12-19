@@ -816,6 +816,10 @@ Squid rules, in order: `deny !Safe_ports` (80, 443, 8080, 8443), `deny CONNECT !
 Rollback: revert the commits. `SANDBOX_SQUID_IMAGE` and `SANDBOX_SQUID_UPSTREAM_NETWORK` are the escape hatches (the old values
 were `ubuntu/squid:latest` and `bridge`).
 
+The benchmark egress scope reuses `renderSquidConfig` with the opt-in `accessLog` option (a file under `/var/log/squid`
+owned by the squid account, read through `docker exec`; `/dev/stdout` is fatal for that user). `dns_v4_first` is
+obsolete in squid 6.13 and is not rendered. The production gateway is unchanged.
+
 ## In-stack model access
 
 An Ollama-backed CLI joins the internal `haive-models` network, where `ollama` and
