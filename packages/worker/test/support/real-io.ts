@@ -13,6 +13,8 @@ const DEFAULT_DEADLINE_MS = 10_000;
 export interface RealIoOptions {
   /** Real wall-clock deadline in ms. */
   deadlineMs?: number;
+  /** The clock the deadline is read from (ms). Defaults to the real `performance.now`. */
+  now?: () => number;
 }
 
 /** One real event-loop turn with no timed delay: completed thread-pool io callbacks run. */
@@ -37,15 +39,17 @@ export async function drive<T>(p: Promise<T>, opts: RealIoOptions = {}): Promise
     () => (done = true),
     () => (done = true),
   );
-  const end = realNow() + (opts.deadlineMs ?? DEFAULT_DEADLINE_MS);
-  while (!done && realNow() < end) await turn();
+  const now = opts.now ?? realNow;
+  const end = now() + (opts.deadlineMs ?? DEFAULT_DEADLINE_MS);
+  while (!done && now() < end) await turn();
   if (!done) throw new Error('the promise never settled');
   return p;
 }
 
 export async function reached(predicate: () => boolean, opts: RealIoOptions = {}): Promise<void> {
-  const end = realNow() + (opts.deadlineMs ?? DEFAULT_DEADLINE_MS);
-  while (realNow() < end) {
+  const now = opts.now ?? realNow;
+  const end = now() + (opts.deadlineMs ?? DEFAULT_DEADLINE_MS);
+  while (now() < end) {
     if (predicate()) return;
     await turn();
   }
@@ -58,13 +62,14 @@ export async function quiet(
   calmTurns = 2000,
   opts: RealIoOptions = {},
 ): Promise<void> {
-  const end = realNow() + (opts.deadlineMs ?? DEFAULT_DEADLINE_MS);
+  const now = opts.now ?? realNow;
+  const end = now() + (opts.deadlineMs ?? DEFAULT_DEADLINE_MS);
   let last = activity();
   for (let calm = 0; calm < calmTurns;) {
-    if (realNow() >= end) throw new Error('the activity never went quiet');
+    if (now() >= end) throw new Error('the activity never went quiet');
     await turn();
-    const now = activity();
-    calm = now === last ? calm + 1 : 0;
-    last = now;
+    const current = activity();
+    calm = current === last ? calm + 1 : 0;
+    last = current;
   }
 }

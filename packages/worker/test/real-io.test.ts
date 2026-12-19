@@ -8,15 +8,21 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe('real-io helpers', () => {
-  it('fails at the injected real deadline while the fake clock stands still', async () => {
-    await expect(reached(() => false, { deadlineMs: 50 })).rejects.toThrow(
+  it('fails at the deadline of its clock while the fake clock stands still', async () => {
+    // A stepping clock: each read is 10 ms later, so the 50 ms deadline passes after a few turns
+    // without any real time having to expire.
+    const stepping = () => {
+      let t = 0;
+      return () => (t += 10);
+    };
+    await expect(reached(() => false, { deadlineMs: 50, now: stepping() })).rejects.toThrow(
       'the awaited point was never reached',
     );
-    await expect(drive(new Promise<void>(() => undefined), { deadlineMs: 50 })).rejects.toThrow(
-      'the promise never settled',
-    );
+    await expect(
+      drive(new Promise<void>(() => undefined), { deadlineMs: 50, now: stepping() }),
+    ).rejects.toThrow('the promise never settled');
     let n = 0;
-    await expect(quiet(() => n++, 5, { deadlineMs: 50 })).rejects.toThrow(
+    await expect(quiet(() => n++, 5, { deadlineMs: 50, now: stepping() })).rejects.toThrow(
       'the activity never went quiet',
     );
   });
