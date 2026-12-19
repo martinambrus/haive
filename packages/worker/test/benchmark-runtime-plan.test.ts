@@ -19,6 +19,45 @@ async function setup() {
   return s;
 }
 describe('approved runtime plan', () => {
+  it.each([
+    ['scale_max', null, undefined, null, 'max'],
+    ['provider', 'medium', undefined, null, 'medium'],
+    ['step', 'medium', 'high', null, 'high'],
+    ['step', 'medium', undefined, 'high', 'high'],
+  ] as const)(
+    'uses the adapter effort rule for %s',
+    async (source, stored, step, policy, level) => {
+      const s = await setup();
+      const runtime: any = structuredClone(s.runtime);
+      runtime.contestant.provider.effortLevel = stored;
+      if (step === undefined) delete runtime.contestant.effortLevel;
+      else runtime.contestant.effortLevel = step;
+      runtime.contestant.transportPolicy.effort = policy;
+      s.input.effort = level;
+      s.input.effortSource = source;
+      await expect(buildRuntimePlan(s.pack, s.input, runtime, s.vendorDir)).resolves.toHaveProperty(
+        'planHash',
+      );
+      s.input.effortSource = source === 'step' ? 'scale_max' : 'step';
+      await expect(buildRuntimePlan(s.pack, s.input, runtime, s.vendorDir)).rejects.toMatchObject({
+        code: 'runtime_mismatch',
+      });
+    },
+  );
+
+  it('refuses an effort the adapter drops', async () => {
+    const s = await setup();
+    const runtime: any = structuredClone(s.runtime);
+    runtime.contestant.provider.effortLevel = 'stale';
+    delete runtime.contestant.effortLevel;
+    runtime.contestant.transportPolicy.effort = null;
+    s.input.effort = 'none';
+    s.input.effortSource = 'none';
+    await expect(buildRuntimePlan(s.pack, s.input, runtime, s.vendorDir)).rejects.toMatchObject({
+      code: 'runtime_mismatch',
+    });
+  });
+
   it('is deterministic, derives pins and binds the normalized policy without publishing it', async () => {
     const s = await setup();
     const a = await buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir);

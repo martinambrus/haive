@@ -201,7 +201,10 @@ export abstract class BaseCliAdapter {
    *  (e.g. a stale DB row) are dropped rather than returned, so a poisoned
    *  value never reaches the CLI. Shared by env-based effort (claude-code,
    *  zai) and arg-based effort (codex). */
-  protected resolveEffortLevel(provider: CliProviderRecord, opts: InvokeOpts): string | null {
+  protected resolveEffortLevel(
+    provider: Pick<CliProviderRecord, 'effortLevel'>,
+    opts: InvokeOpts,
+  ): string | null {
     const scale = this.effortScale;
     if (!scale) return null;
     const candidate = opts.effortLevel ?? provider.effortLevel ?? scale.max;
@@ -217,7 +220,10 @@ export abstract class BaseCliAdapter {
    *  reaches the CLI, so a stale preference row naming a level this adapter does not have is
    *  recorded as the fallback that actually ran, never as the level nobody honoured. An effort pinned
    *  by `opts.transportPolicy` is the delivered one and is recorded as `step`. */
-  effortDecision(provider: CliProviderRecord, opts: InvokeOpts = {}): EffortDecision {
+  effortDecision(
+    provider: Pick<CliProviderRecord, 'effortLevel'>,
+    opts: InvokeOpts = {},
+  ): EffortDecision {
     if (!this.effortScale) return { level: null, source: 'none' };
     // A transport policy that pins an effort is a per-invocation request, and the resolver delivers it.
     if (opts.transportPolicy?.effort != null)

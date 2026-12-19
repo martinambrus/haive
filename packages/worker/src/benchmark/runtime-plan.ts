@@ -1,6 +1,7 @@
 import type { Pack } from '@haive/module-benchmarks/contracts';
 import { assertJudgeEligible, canonicalFamilySchema } from '@haive/module-benchmarks/judge';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import { cliAdapterRegistry } from '../cli-adapters/registry.js';
 import { buildPlan, parsePlanInput } from './bench-plan.js';
 import { buildCohort } from './cohort.js';
 import { allowlistIdentity, egressProfile } from './egress-profile.js';
@@ -32,6 +33,10 @@ export async function buildRuntimePlan(
     throw new RuntimePlanRefusal('vendor_mismatch');
 
   const { provider, transportPolicy, effortLevel, servedModel } = runtime.contestant;
+  const effort = cliAdapterRegistry.get(provider.name).effortDecision(provider, {
+    effortLevel,
+    transportPolicy,
+  });
   const egress = egressProfile(runtime.transport);
   if (
     egress.adapter !== provider.name ||
@@ -40,7 +45,9 @@ export async function buildRuntimePlan(
     (input.imageIdentity !== null && input.imageIdentity !== runtime.images.sandbox) ||
     (transportPolicy.model !== null && transportPolicy.model !== input.requestedModel) ||
     (transportPolicy.effort !== null && transportPolicy.effort !== input.effort) ||
-    (effortLevel ?? provider.effortLevel ?? 'none') !== input.effort ||
+    (effort.level ?? 'none') !== input.effort ||
+    effort.source !== input.effortSource ||
+    (effortLevel !== undefined && effort.source !== 'step') ||
     runtime.retrieval !== (cohort.retrieval.snapshotHash !== null)
   )
     throw new RuntimePlanRefusal('runtime_mismatch');
