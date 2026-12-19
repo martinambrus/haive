@@ -6,6 +6,12 @@ import {
   gradingRubricSchema,
   readGradingKey,
 } from '@haive/module-benchmarks/graders';
+import {
+  calibrationUnit,
+  materializeUnit,
+  readControlCorpus,
+  type ControlCorpus,
+} from '@haive/module-benchmarks/judge';
 import { parseStrictJson, sealManifest, validatePack } from '@haive/module-benchmarks/pack-codec';
 import { isPlanNodeId, stripNodeRefPrefix } from '@haive/shared/plan';
 import { lstatNoFollow, readdirNoFollow, type FileIdentity } from '@haive/shared/fs-safe';
@@ -183,6 +189,7 @@ export async function writeKeyPlanRefs(input: KeyPlanRefsInput): Promise<KeyPlan
   let ideals: Record<string, unknown>;
   let log: z.infer<typeof logSchema>;
   let grading: z.infer<typeof gradingRubricSchema>;
+  let corpus: ControlCorpus | null;
   try {
     rubric = record(getObject(pack.objects, pack.manifest.key.rubric));
     tests = record(getObject(pack.objects, pack.manifest.key.tests));
@@ -190,6 +197,7 @@ export async function writeKeyPlanRefs(input: KeyPlanRefsInput): Promise<KeyPlan
     log = logSchema.parse(getObject(pack.objects, pack.manifest.key.correctionLog));
     grading = gradingRubricSchema.parse(rubric.grading);
     if (!checkPackGraderReadiness(pack).graderReady) throw new Error('input');
+    corpus = readControlCorpus(pack);
   } catch {
     throw new AuthoringRefusal('pack_invalid');
   }
@@ -200,6 +208,8 @@ export async function writeKeyPlanRefs(input: KeyPlanRefsInput): Promise<KeyPlan
     const units = { ...record(record(rubric.grading).units) };
     const coverage = { ...record(record(tests.controls).coverage) };
     const nextIdeals = { ...ideals };
+    const calibration = corpus ? { ...corpus.units } : null;
+    const inputKey = corpus ? readGradingKey(pack) : null;
     for (const [unitId, refs] of Object.entries(map.units)) {
       const fixture = pack.manifest.inputs.fixtures.find((f) => f.unitId === unitId);
       if (!fixture || !Object.hasOwn(grading.units, unitId))
@@ -244,6 +254,20 @@ export async function writeKeyPlanRefs(input: KeyPlanRefsInput): Promise<KeyPlan
       const hardCase = record(control.hardTrapMiss);
       const rewrite = (answer: unknown) =>
         rewriteControlAnswer(answer, refs, unit.plan!.existing, newExisting);
+      let calibrationRewritten = 0;
+      if (corpus && calibration && Object.hasOwn(corpus.units, unitId)) {
+        // The input's calibration answers must materialize before, so a failure afterwards is ours.
+        materializeUnit(inputKey!, unitId, calibrationUnit(corpus, unitId));
+        const calUnit = corpus.units[unitId]!;
+        calibration[unitId] = {
+          ...calUnit,
+          controls: calUnit.controls.map((c) => {
+            const got = rewrite(c.answer);
+            calibrationRewritten += got.rewritten;
+            return { ...c, answer: got.answer };
+          }),
+        };
+      }
       const ideal = rewrite(idealCase.answer);
       const hard = rewrite(hardCase.answer);
       coverage[unitId] = {
@@ -255,7 +279,7 @@ export async function writeKeyPlanRefs(input: KeyPlanRefsInput): Promise<KeyPlan
       nextIdeals[unitId] = rewrite(ideals[unitId]).answer;
       counts.units++;
       counts.refsRebound += keys.length;
-      counts.controlOpsRewritten += ideal.rewritten + hard.rewritten;
+      counts.controlOpsRewritten += ideal.rewritten + hard.rewritten + calibrationRewritten;
     }
 
     const objects = new Map(pack.objects);
@@ -265,7 +289,11 @@ export async function writeKeyPlanRefs(input: KeyPlanRefsInput): Promise<KeyPlan
     });
     const testsRef = putObject(objects, {
       ...tests,
-      controls: { ...record(tests.controls), coverage },
+      controls: {
+        ...record(tests.controls),
+        coverage,
+        ...(corpus && calibration ? { calibration: { ...corpus, units: calibration } } : {}),
+      },
     });
     const idealsRef = putObject(objects, nextIdeals);
     const logRef = putObject(objects, [
@@ -301,6 +329,17 @@ export async function writeKeyPlanRefs(input: KeyPlanRefsInput): Promise<KeyPlan
   let ready: ReturnType<typeof checkPackGraderReadiness>;
   try {
     ready = checkPackGraderReadiness(next);
+  } catch {
+    throw new AuthoringRefusal('controls_changed');
+  }
+  try {
+    const sealed = readControlCorpus(next);
+    if (sealed) {
+      const key = readGradingKey(next);
+      for (const unitId of Object.keys(map.units))
+        if (Object.hasOwn(sealed.units, unitId))
+          materializeUnit(key, unitId, calibrationUnit(sealed, unitId));
+    }
   } catch {
     throw new AuthoringRefusal('controls_changed');
   }

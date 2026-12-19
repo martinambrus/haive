@@ -10,10 +10,15 @@ import {
   GRADER_VERSION,
   readGradingKey,
 } from '@haive/module-benchmarks/graders';
+import {
+  calibrationUnit,
+  materializeUnit,
+  readControlCorpus,
+} from '@haive/module-benchmarks/judge';
 import { canonicalJson, sealManifest, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { EXECUTION_PATHS } from '@haive/shared/schemas';
 import type { BenchDeps } from '../src/benchmark/bench-commands.js';
-import { rewriteControlAnswer } from '../src/benchmark/key-plan-refs.js';
+import { MAP_MAX_BYTES, rewriteControlAnswer } from '../src/benchmark/key-plan-refs.js';
 import { getObject, putObject } from '../src/benchmark/manifest-inputs.js';
 import {
   AUTHOR,
@@ -70,6 +75,57 @@ interface PackOptions {
   nodes?: Record<string, unknown>[];
   /** Declared `expectedScore` of the hardest-two control; default the one the grader gives. */
   hardScore?: number;
+  /**
+   * A judge calibration corpus for the plan unit, its answers citing the placeholder refs: `broken`
+   * declares an item the grader never emits.
+   */
+  calibration?: 'cite' | 'broken';
+}
+
+const CALIBRATION_KINDS = [
+  'ideal',
+  'empty',
+  'paraphrase',
+  'negated',
+  'hedged',
+  'keyword_salad',
+  'known_negative',
+] as const;
+const VERDICTS: Record<string, string> = {
+  ideal: 'established',
+  empty: 'not_established',
+  paraphrase: 'established',
+  negated: 'not_established',
+  hedged: 'unclear',
+  keyword_salad: 'not_established',
+  known_negative: 'not_established',
+};
+
+function calibrationCorpus(mode: 'cite' | 'broken') {
+  const { ideal } = planAnswers();
+  const answerOf = (kind: string): unknown => {
+    if (kind === 'empty') return { ops: ideal.ops.slice(4) };
+    if (kind === 'paraphrase' || kind === 'ideal') return ideal;
+    return { ops: [created('new-c', ROOT_REF, 'src/c.php')] };
+  };
+  return {
+    schemaVersion: 1,
+    version: 'corpus-1',
+    units: {
+      [PLAN]: {
+        context: 'A plan unit context.',
+        controls: CALIBRATION_KINDS.map((kind) => ({
+          id: `cal-${kind}`,
+          kind,
+          version: 'v1',
+          answer: answerOf(kind),
+          expected: {
+            [mode === 'broken' && kind === 'ideal' ? 'c-nope' : 'c-j']: VERDICTS[kind],
+          },
+        })),
+      },
+    },
+  };
 }
 
 function criterion(id: string, weight: number, difficulty: string, structural: unknown) {
@@ -236,6 +292,7 @@ function planPack(opts: PackOptions = {}): Pack {
     },
     tests: {
       controls: {
+        ...(opts.calibration ? { calibration: calibrationCorpus(opts.calibration) } : {}),
         coverage: {
           [PLAN]: control(
             { ideal, hard },
@@ -506,6 +563,30 @@ describe('bench key-plan-refs', () => {
     expect(rewriteControlAnswer(noOps, {}, {}, {}).answer).toBe(noOps);
   });
 
+  it('rebinds the calibration answers so they still materialize', async () => {
+    const ws = await workspace({ calibration: 'cite' });
+    const got = await ws.run();
+    expect(got.code).toBe(0);
+    const after = await readPackAt(ws.out);
+    const corpus = readControlCorpus(after)!;
+    expect(() =>
+      materializeUnit(readGradingKey(after), PLAN, calibrationUnit(corpus, PLAN)),
+    ).not.toThrow();
+    expect((got.lines[0] as any).controlOpsRewritten).toBe(5 + 11);
+    const ideal = corpus.units[PLAN]!.controls.find((c) => c.kind === 'ideal')!;
+    expect((ideal.answer as any).ops[0].parentRef).toBe(TARGET);
+    expect((ideal.answer as any).ops[4].nodeRef).toBe(COMP);
+    expect(JSON.stringify(corpus)).not.toContain(ROOT_REF);
+    // everything but the answers is kept as it was
+    const old = readControlCorpus(ws.pack)!;
+    const strip = (c: typeof old) =>
+      JSON.stringify(
+        Object.values(c.units)[0]!.controls.map(({ answer: _answer, ...rest }) => rest),
+      );
+    expect(strip(corpus)).toBe(strip(old));
+    expect(corpus.units[PLAN]!.context).toBe(old.units[PLAN]!.context);
+  });
+
   it('refuses with a usage error when a flag is missing', async () => {
     const ws = await workspace();
     const argv = ws.argv.filter((_, i) => i !== 3 && i !== 4);
@@ -572,6 +653,9 @@ describe('bench key-plan-refs refusals', () => {
     refused('the input pack is not grader-ready', 'pack_invalid', () =>
       workspace({ hardScore: 1 }),
     ),
+    refused('the input calibration does not materialize', 'pack_invalid', () =>
+      workspace({ calibration: 'broken' }),
+    ),
     refused('a control cites a placeholder the rewrite cannot reach', 'controls_changed', () =>
       workspace({ witness: { field: '$.ops[0].parentRef', text: ROOT_REF } }),
     ),
@@ -606,6 +690,10 @@ describe('bench key-plan-refs refusals', () => {
     expect(await hashTree(ws.packDir)).toBe(before);
     expect(await hashTree(ws.out)).toBe(outBefore);
     expect(findMarks([...got.raw, ...got.err, ...cap.texts].join('\n'))).toEqual([]);
+  });
+
+  it('pins the production map read bound', () => {
+    expect(MAP_MAX_BYTES).toBe(64 * 1024);
   });
 
   it('keeps rubric and control text off every channel on success', async () => {
