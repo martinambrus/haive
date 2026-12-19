@@ -2,7 +2,7 @@ import path from 'node:path';
 import { installId } from '@haive/shared/naming';
 import { lstatNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { OWNED_CLEANUP_TIMEOUT_MS, OWNED_LOCAL_DEADLINE_MS } from '../sandbox/owned-container.js';
-import { BrokerRefusal, type BrokerOutcome } from './credential-broker.js';
+import { BrokerRefusal, CredentialBroker, type BrokerOutcome } from './credential-broker.js';
 import { productionDockerPort } from './docker-context.js';
 import { EgressRefusal } from './egress-refusal.js';
 import { bounded, makeInflight, makeStop, type Inflight, type Stop } from './egress-scope.js';
@@ -37,6 +37,8 @@ export interface RecoveryRequest {
   runIds: string[];
   scopesParent: string;
   accountRef?: string;
+  registryDir?: string;
+  helperImageId?: string;
 }
 
 export interface RecoveryInput extends RecoveryRequest {
@@ -177,7 +179,7 @@ export async function recoverExperimentResources(input: RecoveryInput): Promise<
 }
 
 /**
- * What `bench recover` runs: the real docker, the live install id, and no credential broker yet.
+ * What `bench recover` runs: the real docker, the live install id, and the real credential broker when a ref is given.
  * Docker is asked for on the first call only, so a recovery with no scope on disk never needs it and
  * a refused selection surfaces as an unverified scope, not a crash, and the refusal's code is
  * reported in place of `recover_unverified`.
@@ -197,10 +199,22 @@ export async function recoverProductionResources(
     }
     return ready(args, opts);
   };
+  const liveInstallId = installId(process.env);
+  const { registryDir = '', helperImageId = '' } = request;
   const report = await recoverExperimentResources({
     ...request,
     docker,
-    liveInstallId: installId(process.env),
+    liveInstallId,
+    ...(request.accountRef === undefined
+      ? {}
+      : {
+          broker: {
+            recover: (ref: string) =>
+              new CredentialBroker({ registryDir, docker, liveInstallId, helperImageId }).recover(
+                ref,
+              ),
+          },
+        }),
   });
   if (refusal !== undefined) {
     for (const p of report.problems) if (p.code === UNVERIFIED) p.code = refusal;

@@ -102,7 +102,7 @@ interface DomainClassification {
   dstRegex: string | null;
 }
 
-function classifyDomain(domain: string): DomainClassification {
+export function classifyDomain(domain: string): DomainClassification {
   if (domain.startsWith('*.')) {
     const tail = domain.slice(2);
     if (!tail || tail.includes('*') || tail.startsWith('.')) {

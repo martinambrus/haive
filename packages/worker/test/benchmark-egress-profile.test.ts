@@ -129,6 +129,7 @@ describe('EgressRefusal', () => {
     egress_allowlist_invalid: 'egress_mismatch',
     egress_config_nonconforming: 'egress_mismatch',
     egress_mismatch: 'egress_mismatch',
+    egress_endpoint_not_allowlisted: 'egress_mismatch',
     egress_image_unpinned: 'image_mismatch',
     egress_image_missing: 'image_mismatch',
     egress_network_create_failed: 'network_create_failed',
@@ -144,7 +145,7 @@ describe('EgressRefusal', () => {
 
   it('has exactly the documented codes', () => {
     expect([...EGRESS_REFUSAL_CODES].sort()).toEqual(Object.keys(expected).sort());
-    expect(EGRESS_REFUSAL_CODES).toHaveLength(15);
+    expect(EGRESS_REFUSAL_CODES).toHaveLength(16);
   });
 
   it.each(EGRESS_REFUSAL_CODES)('maps %s to its proof detail', (code) => {

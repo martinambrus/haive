@@ -35,5 +35,6 @@ export function productionBenchDeps(): BenchDeps {
     loadReplay: async () => (await import('./native-replay.js')).nativeReplayDeps(),
     recoverResources: async (input) =>
       (await import('./observation-recovery.js')).recoverProductionResources(input),
+    readSecret: async () => (await import('./credential-registry.js')).readStdinSecret(),
   };
 }

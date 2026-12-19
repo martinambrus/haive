@@ -1,0 +1,746 @@
+import { createHash } from 'node:crypto';
+import type { AuthMode, CacheTtl, LivePriceRow, PriceFeed } from '@haive/shared';
+import type { Pack } from '@haive/module-benchmarks/contracts';
+import { canonicalJson } from '@haive/module-benchmarks/pack-codec';
+import { ensureDirNoFollow, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
+import { chooseLivePrice, costModelKey } from '../queues/cli-exec/invocation-cost.js';
+import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
+import type { OwnedSandboxResources } from '../sandbox/owned-resources.js';
+import {
+  CHILD_OUT_DIR,
+  CHILD_RUN_KIND,
+  CHILD_OUTCOME_FILE,
+  CHILD_RAW_FILE,
+  encodeRunFrame,
+  parseResultFrame,
+  type ResultFile,
+  type ResultFrame,
+  type RunFrame,
+} from './child-protocol.js';
+import { cohortSchema } from './cohort.js';
+import {
+  BROKER_SPECS,
+  BrokerRefusal,
+  type BrokerCli,
+  type CredentialBroker,
+  type Lease,
+} from './credential-broker.js';
+import { routingHashFor } from './credential-registry.js';
+import { assertEndpointAllowlisted } from './egress-endpoint.js';
+import type { ProbeRunner } from './egress-probe-runner.js';
+import { allowlistIdentity, egressProfile, type EgressProfile } from './egress-profile.js';
+import { provenEgressScope, type ProvenEgressLimits } from './egress-prove.js';
+import { EgressRefusal, EGRESS_REFUSAL_CODES, toProofDetail } from './egress-refusal.js';
+import { makeInflight, makeStop, type Inflight } from './egress-scope.js';
+import type { JudgeGatewayNetwork } from './judge-exec.js';
+import { observationIdentity, SCOPES_DIR } from './observation-identity.js';
+import {
+  assertLimitsPinned,
+  limitsIdentity,
+  LimitsRefusal,
+  type ObservationLimits,
+} from './observation-limits.js';
+import { parseOutcomeDocument } from './observation-outcome.js';
+import {
+  buildOwnedSandboxResources,
+  SandboxResourcesFailure,
+  toRunResources,
+  type SandboxResourcesCode,
+} from './observation-resources.js';
+import { withObservationScope, type ObservationScope } from './observation-scope.js';
+import type { ReplayDeps } from './replay.js';
+import type { DockerPort } from './resource-owner.js';
+import type {
+  ObservationEvidence,
+  ObservationPort,
+  ObservationProof,
+  ObservationRequest,
+  ProofRefusalDetail,
+} from './run.js';
+import { RUN_MEMBER } from './run-bundle.js';
+import { restoreIntoScope } from './scope-repo.js';
+import type { SettledOutcome, SettlementEvidence } from './settlement.js';
+
+/** The deadline of each phase of the port, in ms. VOLATILE tuning, pinned together by one test. */
+export const OBSERVATION_PORT_TIMEOUTS = {
+  /** The stages before the lease: reserve, restore, prepare, egress proof, resources. */
+  proveMs: 300_000,
+  /** One read-only broker check in a preflight. */
+  checkMs: 10_000,
+  /** The broker acquire. */
+  leaseMs: 120_000,
+  /** The lease finish, and each local release step. */
+  releaseMs: 60_000,
+} as const;
+
+export interface PreparedContestant {
+  /** The frame.spec shape; its env carries no lease value. */
+  spec: Record<string, unknown>;
+  prompts: { source: Buffer; final: Buffer };
+  delivery: Buffer | null;
+  effortDecision: NonNullable<SettlementEvidence['effortDecision']> | null;
+  provider: {
+    name: string | null;
+    authMode: AuthMode;
+    cacheTtl: CacheTtl;
+    modelKey: string | null;
+  };
+  observedCliVersion?: string | null;
+}
+
+type FinishedMembers = Partial<
+  Pick<
+    ObservationEvidence,
+    | 'answer'
+    | 'parse'
+    | 'candidate'
+    | 'postApplyHash'
+    | 'apply'
+    | 'verifier'
+    | 'verifierEvidence'
+    | 'incomplete'
+  >
+>;
+
+export interface ObservationPortOptions {
+  artifactRoot: string;
+  liveInstallId: string;
+  transport: string;
+  docker: DockerPort;
+  broker: Pick<CredentialBroker, 'check' | 'acquire' | 'finish'>;
+  gatewayImageId: string;
+  sandboxImage: string;
+  limits: ObservationLimits;
+  callLimits?: ProvenEgressLimits;
+  probe: ProbeRunner;
+  loadPack(req: ObservationRequest): Promise<Pack>;
+  /** Everything about the contestant that needs no docker and no lease; runs on the restored repository. */
+  prepare(
+    req: ObservationRequest,
+    ctx: { repoPath: string; scopeHome: string },
+  ): Promise<PreparedContestant>;
+  restoreBase?: ReplayDeps['restoreBase'];
+  /** Runs the frame in the isolated child (production) or in process (a test). Never given a lease. */
+  runChild?(
+    frame: RunFrame,
+    ctx: { signal: AbortSignal; scopeDir: string; deadlineMs: number },
+  ): Promise<ResultFrame>;
+  /** The live price rows of one (provider, model key); a failure or a hang prices nothing. */
+  priceRows?(providerName: string, modelKey: string): Promise<LivePriceRow[]>;
+  /** The admin's feed switch and preferred feed; without it nothing is priced (a default would ignore the switch). */
+  priceGate?: { autoUpdateEnabled: boolean; preferredFeed: PriceFeed | null };
+  /** Builds the answer, candidate, apply and verifier members from the settled outcome. */
+  finish?(
+    req: ObservationRequest,
+    ctx: { outcome: SettledOutcome | null; repoPath: string },
+  ): Promise<FinishedMembers>;
+  timeouts?: Partial<Record<keyof typeof OBSERVATION_PORT_TIMEOUTS, number>>;
+}
+
+/** What `execute` reads from a held proof. */
+interface ProofState {
+  scope: ObservationScope;
+  names: { cli: string; helpers: string[] };
+  repoPath: string;
+  prepared: PreparedContestant;
+  lease: Lease;
+  resources: OwnedSandboxResources;
+  fact: JudgeGatewayNetwork;
+  /** Work the scope cleanup waits for. */
+  inflight: Inflight;
+  executed: boolean;
+  /** Set by the first `release()`: the lease is finished and the scope removed, nothing may run on this proof. */
+  released: boolean;
+}
+
+const OUTCOME_MAX_BYTES = 1024 * 1024;
+/** Members `finish` would have filled: all are published incomplete when it fails. */
+const FINISH_MEMBERS = [
+  RUN_MEMBER.answer,
+  RUN_MEMBER.parse,
+  RUN_MEMBER.apply,
+  RUN_MEMBER.verifier,
+  RUN_MEMBER.verifierEvidence,
+];
+
+/** A wait the port gave up on; the message is the whole code. */
+class GaveUp extends Error {}
+
+/** The value, or `ok: false` when the work fails, hangs past `ms` or is aborted. Never rejects. `track` keeps the work referenced until it settles. */
+async function within<T>(
+  work: () => Promise<T>,
+  ms: number,
+  signal?: AbortSignal,
+  track?: Inflight,
+): Promise<{ ok: true; value: T } | { ok: false }> {
+  let timer: NodeJS.Timeout | undefined;
+  let onAbort: (() => void) | undefined;
+  const running = Promise.resolve().then(work);
+  track?.track(running);
+  try {
+    return await Promise.race([
+      running.then(
+        (value) => ({ ok: true as const, value }),
+        () => ({ ok: false as const }),
+      ),
+      new Promise<{ ok: false }>((resolve) => {
+        timer = setTimeout(() => resolve({ ok: false }), ms);
+        onAbort = () => resolve({ ok: false });
+        if (signal?.aborted) onAbort();
+        else signal?.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+/** A refusal that is already a proof detail; the code is the whole message. */
+class Refused extends Error {
+  constructor(readonly detail: ProofRefusalDetail) {
+    super(detail);
+  }
+}
+
+const EGRESS_CODES: ReadonlySet<string> = new Set(EGRESS_REFUSAL_CODES);
+
+function resourcesDetail(code: SandboxResourcesCode): ProofRefusalDetail {
+  if (EGRESS_CODES.has(code)) return toProofDetail(code as (typeof EGRESS_REFUSAL_CODES)[number]);
+  return code === 'network_unowned' ? 'network_not_isolated' : 'network_create_failed';
+}
+
+/** Resolves when `p` settles or after `ms`; never rejects. */
+async function settleWithin(p: Promise<unknown>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      p.then(
+        () => undefined,
+        () => undefined,
+      ),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function deferred(): { promise: Promise<void>; resolve(): void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+export function createObservationPort(opts: ObservationPortOptions): ObservationPort {
+  const t = { ...OBSERVATION_PORT_TIMEOUTS, ...opts.timeouts };
+  const proofs = new WeakMap<ObservationProof, ProofState>();
+  /** Work the port gave up on that may still hold a lease: kept referenced until it settles. */
+  const late = new Set<Promise<void>>();
+
+  const finishLease = (lease: Lease): Promise<void> =>
+    settleWithin(
+      Promise.resolve().then(() => opts.broker.finish(lease)),
+      t.releaseMs,
+    );
+
+  async function preflight(
+    req: ObservationRequest,
+  ): Promise<{ ok: true } | { ok: false; code: string }> {
+    let profile;
+    try {
+      profile = egressProfile(opts.transport);
+    } catch {
+      return { ok: false, code: 'transport_unknown' };
+    }
+    const cohort = cohortSchema.safeParse(req.experiment.cohort);
+    if (!cohort.success) return { ok: false, code: 'cohort_invalid' };
+    try {
+      if (
+        allowlistIdentity(profile, opts.gatewayImageId).hash !== cohort.data.transport.egressHash
+      ) {
+        return { ok: false, code: 'egress_pin_mismatch' };
+      }
+    } catch (e) {
+      if (e instanceof EgressRefusal) return { ok: false, code: 'egress_pin_mismatch' };
+      throw e;
+    }
+    try {
+      assertLimitsPinned(opts.limits, cohort.data.implementation.limitsHash);
+    } catch (e) {
+      if (e instanceof LimitsRefusal) return { ok: false, code: 'limits_mismatch' };
+      throw e;
+    }
+    if (cohort.data.images.agent !== opts.sandboxImage)
+      return { ok: false, code: 'image_mismatch' };
+
+    const check = Promise.resolve().then(() => opts.broker.check(req.accountRef));
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        check,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('check_deadline')), t.checkMs);
+        }),
+      ]);
+      return { ok: true };
+    } catch (e) {
+      check.catch(() => undefined);
+      return {
+        ok: false,
+        code: e instanceof BrokerRefusal ? e.code : 'credentials_unavailable',
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function prove(
+    req: ObservationRequest,
+    { signal }: { signal?: AbortSignal } = {},
+  ): Promise<{ ok: true; proof: ObservationProof } | { ok: false; code: ProofRefusalDetail }> {
+    const run = req.run;
+    if (run === null) throw new Error('prove_needs_a_reserved_run');
+    const refusal = (code: ProofRefusalDetail) => ({ ok: false, code }) as const;
+
+    let resolved: { profile: EgressProfile; allowedHost: string };
+    try {
+      const profile = egressProfile(opts.transport);
+      const allowedHost = profile.domains.find((d) => !d.startsWith('*'));
+      if (allowedHost === undefined) return refusal('egress_mismatch');
+      resolved = { profile, allowedHost };
+    } catch (e) {
+      return refusal(e instanceof EgressRefusal ? e.proof : 'egress_mismatch');
+    }
+    const { profile, allowedHost } = resolved;
+
+    const parent = `${opts.artifactRoot}/${SCOPES_DIR}`;
+    try {
+      await ensureDirNoFollow(opts.artifactRoot, SCOPES_DIR, { mode: 0o700 });
+      const found = await lstatNoFollow(opts.artifactRoot, SCOPES_DIR, { strict: true });
+      if (found?.kind !== 'directory' || (found.stats.mode & 0o077) !== 0) {
+        return refusal('store_unreachable');
+      }
+    } catch {
+      return refusal('store_unreachable');
+    }
+
+    const identity = observationIdentity(
+      { experiment: req.experiment.id, observation: run.id },
+      opts.liveInstallId,
+    );
+    const stop = makeStop();
+    const controller = new AbortController();
+    const expire = (reason: EgressRefusal): void => {
+      stop.abort(reason);
+      controller.abort();
+    };
+    const timer = setTimeout(
+      () => expire(new EgressRefusal('egress_deadline', 'prove')),
+      t.proveMs,
+    );
+    const onAbort = () => expire(new EgressRefusal('egress_deadline', 'aborted'));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    const disarm = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    const ready = deferred();
+    const hold = deferred();
+    let state: ProofState | undefined;
+    /** Work the port gave up on: the cleanup waits for it before it lists or removes anything. */
+    const inflight = makeInflight();
+
+    /** Races one stage against the stop; any failure of it becomes the stage's own detail. */
+    const stage = async <T>(
+      code: ProofRefusalDetail,
+      fn: () => Promise<T>,
+      map?: (e: unknown) => ProofRefusalDetail,
+      /** A stage that owns its own deadline and abort and tears itself down is awaited, not raced. */
+      own = false,
+    ): Promise<T> => {
+      try {
+        if (stop.reason()) throw new Refused(code);
+        if (own) return await fn();
+        const work = fn();
+        inflight.track(work);
+        return await Promise.race([work, stop.promise]);
+      } catch (e) {
+        if (e instanceof Refused) throw e;
+        throw new Refused(
+          e instanceof EgressRefusal && e.code === 'egress_deadline' ? code : (map?.(e) ?? code),
+        );
+      }
+    };
+
+    const work = async (
+      scope: ObservationScope,
+    ): Promise<{ ok: true } | { ok: false; code: ProofRefusalDetail }> => {
+      let restore: Awaited<ReturnType<typeof restoreIntoScope>> | undefined;
+      let lease: Lease | undefined;
+      let outcome: { ok: true } | { ok: false; code: ProofRefusalDetail } = { ok: true };
+      try {
+        const names = await stage('reservation_exhausted', async () => {
+          const cli = await scope.containers.reserve('cli');
+          const helpers: string[] = [];
+          for (let i = 0; i < opts.limits.helperCount; i += 1) {
+            helpers.push(await scope.containers.reserve('helper'));
+          }
+          return { cli, helpers };
+        });
+
+        const restoring = (async () => {
+          const pack = await opts.loadPack(req);
+          return restoreIntoScope({
+            scopeDir: scope.dir,
+            pack,
+            unitId: run.snapshot.unitId,
+            restoreBase: opts.restoreBase,
+          });
+        })();
+        inflight.track(restoring);
+        try {
+          restore = await stage('store_unreachable', () => restoring);
+        } catch (e) {
+          // A restore given up on may still settle with a descriptor: release it when it does.
+          inflight.track(restoring.then((r) => r.release()));
+          throw e;
+        }
+
+        const prepared = await stage('prepare_failed', () =>
+          opts.prepare(req, { repoPath: restore!.path, scopeHome: scope.home }),
+        );
+        await stage('egress_mismatch', async () =>
+          assertEndpointAllowlisted(
+            (prepared.spec.env ?? {}) as Record<string, string>,
+            profile.domains,
+          ),
+        );
+
+        const proven = await stage(
+          'network_create_failed',
+          () =>
+            provenEgressScope({
+              docker: opts.docker,
+              journal: scope.journal,
+              containers: scope.containers,
+              gatewayImageId: opts.gatewayImageId,
+              profile,
+              plan: { allowedHost },
+              probe: opts.probe,
+              signal: controller.signal,
+              limits: opts.callLimits,
+            }),
+          (e) => (e instanceof EgressRefusal ? e.proof : 'network_create_failed'),
+          true,
+        );
+        const built = await stage(
+          'network_create_failed',
+          () =>
+            buildOwnedSandboxResources({
+              docker: opts.docker,
+              journal: scope.journal,
+              containers: scope.containers,
+              proven,
+              profile,
+              image: opts.sandboxImage,
+              scopeDir: scope.dir,
+              liveInstallId: opts.liveInstallId,
+              caps: opts.limits.caps,
+              tmpfsBytes: opts.limits.tmpfsBytes,
+              gatewayImageId: opts.gatewayImageId,
+              signal: controller.signal,
+              limits: opts.callLimits,
+            }),
+          (e) =>
+            e instanceof SandboxResourcesFailure
+              ? resourcesDetail(e.code)
+              : 'network_create_failed',
+          true,
+        );
+
+        // The measured scope against the plan.
+        const cohort = cohortSchema.safeParse(req.experiment.cohort);
+        if (!cohort.success) throw new Refused('egress_mismatch');
+        if (proven.proof.fact.allowlistHash !== cohort.data.transport.egressHash) {
+          throw new Refused('egress_mismatch');
+        }
+        try {
+          assertLimitsPinned(opts.limits, cohort.data.implementation.limitsHash);
+        } catch {
+          throw new Refused('limits_mismatch');
+        }
+        if (cohort.data.images.agent !== opts.sandboxImage) throw new Refused('image_mismatch');
+        clearTimeout(timer);
+
+        // The lease is the last thing taken: nothing above can fail after it.
+        const cli = profile.adapter as BrokerCli;
+        const acquiring = Promise.resolve().then(() =>
+          opts.broker.acquire({
+            credentialRef: req.accountRef,
+            observationId: run.id,
+            cli,
+            authMode: BROKER_SPECS[cli].mode,
+            routingHash: routingHashFor(opts.transport),
+          }),
+        );
+        let leaseTimer: NodeJS.Timeout | undefined;
+        try {
+          lease = await Promise.race([
+            acquiring,
+            new Promise<never>((_, reject) => {
+              leaseTimer = setTimeout(() => reject(new Refused('lease_unavailable')), t.leaseMs);
+            }),
+            stop.promise,
+          ]);
+        } catch {
+          // An acquire given up on may still settle with a lease: finish it when it does.
+          const tracked: Promise<void> = acquiring
+            .then(
+              (l) => finishLease(l),
+              () => undefined,
+            )
+            .finally(() => late.delete(tracked));
+          late.add(tracked);
+          throw new Refused('lease_unavailable');
+        } finally {
+          clearTimeout(leaseTimer);
+        }
+
+        state = {
+          scope,
+          names,
+          repoPath: restore.path,
+          prepared,
+          lease,
+          resources: built.resources,
+          fact: proven.proof.fact,
+          inflight,
+          executed: false,
+          released: false,
+        };
+        disarm();
+        ready.resolve();
+        await hold.promise;
+      } catch (e) {
+        outcome = { ok: false, code: e instanceof Refused ? e.detail : 'store_unreachable' };
+      }
+      // Work given up on first (a child may still hold the lease's volumes: finishing the lease under it
+      // would block the credential), then the lease, then the restored repository, then the scope's cleanup.
+      await settleWithin(inflight.idle(), t.releaseMs);
+      if (lease) await finishLease(lease);
+      if (restore) await settleWithin(restore.release(), t.releaseMs);
+      return outcome;
+    };
+
+    const scopeDone = withObservationScope(
+      { parent, identity, docker: opts.docker, cleanup: opts.callLimits?.cleanup },
+      work,
+    ).then(
+      (r) => (r.ok ? r.value : refusal('store_unreachable')),
+      () => refusal('store_unreachable'),
+    );
+
+    const first = await Promise.race([ready.promise.then(() => 'ready' as const), scopeDone]);
+    if (first !== 'ready') {
+      disarm();
+      return first.ok ? refusal('store_unreachable') : first;
+    }
+    let released: Promise<void> | undefined;
+    const proof: ObservationProof = {
+      release: () =>
+        (released ??= (async () => {
+          state!.released = true;
+          hold.resolve();
+          await scopeDone;
+        })()),
+    };
+    proofs.set(proof, state!);
+    return { ok: true, proof };
+  }
+
+  async function execute(
+    req: ObservationRequest,
+    { signal, proof }: { signal?: AbortSignal; proof?: ObservationProof } = {},
+  ): Promise<ObservationEvidence> {
+    if (!opts.runChild) throw new Error('execute_unwired');
+    const state = proof ? proofs.get(proof) : undefined;
+    if (!state) throw new Error('proof_unknown');
+    if (state.released) throw new Error('proof_released');
+    if (state.executed) throw new Error('execute_twice');
+    state.executed = true;
+    const { scope, lease, prepared, inflight } = state;
+    if (signal?.aborted) throw new GaveUp('child_aborted');
+
+    const resources = toRunResources(state.resources);
+    resources.owned.volumes.push(...lease.ownedVolumes);
+    const frame: RunFrame = {
+      kind: CHILD_RUN_KIND,
+      spec: prepared.spec,
+      image: opts.sandboxImage,
+      names: { cli: state.names.cli, helpers: [...state.names.helpers] },
+      leaseEnv: { ...lease.delivery().env },
+      limits: { timeoutMs: opts.limits.timeoutMs, maxRawBytes: opts.limits.maxRawBytes },
+      resources,
+      repo: { source: state.repoPath, target: SANDBOX_WORKDIR },
+      authMounts: lease.mounts.map((m) => ({ source: m.source, target: m.target })),
+    };
+    try {
+      encodeRunFrame(frame);
+    } catch {
+      throw new Error('frame_invalid');
+    }
+
+    const deadlineMs = opts.limits.timeoutMs + t.releaseMs;
+    const stop = new AbortController();
+    const fed = Promise.resolve()
+      .then(() =>
+        opts.runChild!(frame, {
+          signal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
+          scopeDir: scope.dir,
+          deadlineMs,
+        }),
+      )
+      .then((raw) => {
+        const parsed = parseResultFrame(raw);
+        if (!parsed.ok) return null;
+        // Even a refused or failed run: the scope cleanup must know what the child created.
+        for (const c of parsed.frame.created) scope.containers.created(c.name, c.id);
+        for (const c of parsed.frame.cleaned) scope.containers.cleaned(c);
+        return parsed.frame;
+      });
+    // A call the race gives up on stays tracked: its late result is fed before the cleanup lists.
+    inflight.track(fed);
+    let timer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
+    let result: ResultFrame | null;
+    try {
+      result = await Promise.race([
+        fed,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new GaveUp('child_deadline')), deadlineMs);
+          onAbort = () => reject(new GaveUp('child_aborted'));
+          signal?.addEventListener('abort', onAbort, { once: true });
+        }),
+      ]);
+    } catch (e) {
+      stop.abort();
+      throw e instanceof GaveUp ? e : new Error('child_error');
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+    }
+    if (result === null) throw new Error('child_result_invalid');
+    if (result.status !== 'executed') throw new Error(`child_${result.status}:${result.code}`);
+    const executed = result.outcome!;
+
+    const readOut = async (name: string, cap: number, want: ResultFile): Promise<Buffer> => {
+      if (want.bytes > cap) throw new Error('out_too_large');
+      const read = await within(
+        () =>
+          readFileNoFollow(scope.dir, `${CHILD_OUT_DIR}/${name}`, { strict: true, maxBytes: cap }),
+        t.releaseMs,
+        signal,
+      );
+      if (!read.ok || read.value === null) throw new Error('out_unreadable');
+      const { data, truncated } = read.value;
+      if (truncated) throw new Error('out_too_large');
+      const sha256 = createHash('sha256').update(data).digest('hex');
+      if (data.length !== want.bytes || sha256 !== want.sha256) {
+        throw new Error('out_digest_mismatch');
+      }
+      return data;
+    };
+    const raw = await readOut(CHILD_RAW_FILE, opts.limits.maxRawBytes, executed.files.raw);
+    const doc = await readOut(CHILD_OUTCOME_FILE, OUTCOME_MAX_BYTES, executed.files.outcome);
+    const outcome = parseOutcomeDocument(doc.toString('utf8'), raw);
+
+    const { provider } = prepared;
+    const modelKey = costModelKey(outcome.modelIdentity, provider.modelKey);
+    let chosen: LivePriceRow | null = null;
+    const { priceGate } = opts;
+    if (opts.priceRows && priceGate && provider.name !== null && modelKey !== null) {
+      const rows = await within(() => opts.priceRows!(provider.name!, modelKey), t.checkMs, signal);
+      if (rows.ok) chosen = chooseLivePrice(rows.value, priceGate);
+    }
+    const finished = opts.finish
+      ? await within(
+          () => opts.finish!(req, { outcome, repoPath: state.repoPath }),
+          t.releaseMs,
+          signal,
+          inflight,
+        )
+      : null;
+
+    const limitsHash = limitsIdentity(opts.limits).hash;
+    const { fact } = state;
+    const isolation = canonicalJson({
+      schema: 1,
+      network: {
+        mode: fact.mode,
+        internal: fact.internal,
+        hostAddress: fact.hostAddress,
+        allowlistHash: fact.allowlistHash,
+      },
+      image: opts.sandboxImage,
+      limitsHash,
+      helperCount: state.names.helpers.length,
+      // Kinds and targets only: no host path and no volume name is published.
+      mounts: [
+        { kind: 'bind', target: SANDBOX_WORKDIR },
+        ...lease.mounts.map((m) => ({ kind: 'volume', target: m.target })),
+      ],
+      containers: {
+        created: result.created.map((c) => c.id),
+        removed: result.cleaned
+          .filter((c) => c.status === 'verified-absent' && c.id)
+          .map((c) => c.id),
+      },
+    });
+    return {
+      outcome,
+      observedCliVersion: prepared.observedCliVersion ?? null,
+      effortDecision: prepared.effortDecision,
+      prompts: prepared.prompts,
+      delivery: prepared.delivery,
+      answer: null,
+      parse: null,
+      candidate: null,
+      evidenceJson: {
+        schema: 1,
+        status: result.status,
+        exitCode: executed.exitCode,
+        termination: executed.termination,
+        rawComplete: executed.rawComplete,
+        files: {
+          rawSha256: executed.files.raw.sha256,
+          outcomeSha256: executed.files.outcome.sha256,
+        },
+        limitsHash,
+      },
+      provider: {
+        name: provider.name,
+        authMode: provider.authMode,
+        cacheTtl: provider.cacheTtl,
+        chosen,
+      },
+      postApplyHash: null,
+      apply: null,
+      isolation: Buffer.from(isolation),
+      ...(finished?.ok ? finished.value : {}),
+      ...(finished && !finished.ok ? { incomplete: FINISH_MEMBERS } : {}),
+    };
+  }
+
+  return {
+    preflight,
+    prove,
+    execute,
+  };
+}

@@ -586,3 +586,75 @@ describe('frame codec anchors, bounds and byte sizes', () => {
     expect(rcode(f, bytes)).toBeUndefined();
   });
 });
+
+describe('run frame mounts', () => {
+  const withMounts = (): Record<string, any> => ({
+    ...runFrame(),
+    repo: { source: '/scope/repos/replay-1', target: '/workspace' },
+    authMounts: [{ source: 'bench_x_authhome', target: '/home/node/.claude' }],
+  });
+
+  it('round trips a repo and auth mounts', () => {
+    const f = withMounts();
+    const r = parseRunFrameLine(encodeRunFrame(f as never));
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.frame.repo).toEqual(f.repo);
+      expect(r.frame.authMounts).toEqual(f.authMounts);
+    }
+    const none = parseRunFrameLine(encodeRunFrame(runFrame() as never));
+    expect(none.ok && none.frame.repo === undefined && none.frame.authMounts === undefined).toBe(
+      true,
+    );
+  });
+
+  const mutations: Array<[string, (f: Record<string, any>) => void]> = [
+    ['unknown key on the repo', (f) => void (f.repo.kind = 'auth')],
+    ['readOnly on the repo', (f) => void (f.repo.readOnly = true)],
+    ['unknown key on an auth mount', (f) => void (f.authMounts[0].extra = 1)],
+    ['kind on an auth mount', (f) => void (f.authMounts[0].kind = 'auth')],
+    ['readOnly on an auth mount', (f) => void (f.authMounts[0].readOnly = false)],
+    ['relative repo source', (f) => void (f.repo.source = 'scope/repos/x')],
+    ['repo source with ..', (f) => void (f.repo.source = '/scope/../etc')],
+    ['repo source with a comma', (f) => void (f.repo.source = '/scope/a,b')],
+    ['repo source with a colon', (f) => void (f.repo.source = '/scope/a:b')],
+    ['repo source with NUL', (f) => void (f.repo.source = '/scope/a\0b')],
+    ['repo source too long', (f) => void (f.repo.source = `/${'a'.repeat(512)}`)],
+    ['relative repo target', (f) => void (f.repo.target = 'workspace')],
+    ['repo target with ..', (f) => void (f.repo.target = '/a/../b')],
+    ['repo target with a comma', (f) => void (f.repo.target = '/a,b')],
+    ['repo target with a colon', (f) => void (f.repo.target = '/a:b')],
+    ['repo target too long', (f) => void (f.repo.target = `/${'a'.repeat(256)}`)],
+    ['auth source as a path', (f) => void (f.authMounts[0].source = '/var/lib/x')],
+    ['auth source with a slash', (f) => void (f.authMounts[0].source = 'a/b')],
+    ['auth source with a comma', (f) => void (f.authMounts[0].source = 'a,b')],
+    ['auth source empty', (f) => void (f.authMounts[0].source = '')],
+    ['auth target relative', (f) => void (f.authMounts[0].target = 'home')],
+    ['auth target with ..', (f) => void (f.authMounts[0].target = '/home/../x')],
+    ['auth target with a colon', (f) => void (f.authMounts[0].target = '/home:x')],
+    ['auth target with a comma', (f) => void (f.authMounts[0].target = '/home,x')],
+    [
+      'five auth mounts',
+      (f) =>
+        void (f.authMounts = Array.from({ length: 5 }, (_, i) => ({
+          source: `vol${i}`,
+          target: `/t${i}`,
+        }))),
+    ],
+    ['auth mounts not a list', (f) => void (f.authMounts = { source: 'v', target: '/t' })],
+    ['repo missing target', (f) => void delete f.repo.target],
+  ];
+  it.each(mutations)('refuses %s as frame_invalid', (_n, mutate) => {
+    const f = withMounts();
+    mutate(f);
+    expect(code(f)).toBe('frame_invalid');
+    expect(() => encodeRunFrame(f as never)).toThrow(FrameCodecError);
+  });
+
+  it('accepts four auth mounts and leaves a non-workdir repo target to the executor', () => {
+    const f = withMounts();
+    f.authMounts = Array.from({ length: 4 }, (_, i) => ({ source: `vol${i}`, target: `/t${i}` }));
+    f.repo.target = '/somewhere/else';
+    expect(code(f)).toBeUndefined();
+  });
+});

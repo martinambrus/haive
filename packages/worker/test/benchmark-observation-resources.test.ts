@@ -3,7 +3,7 @@ import { readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { INSTALL_LABEL } from '@haive/shared/naming';
-import { canonicalDomains } from '../src/benchmark/egress-profile.js';
+import { allowlistIdentity, canonicalDomains } from '../src/benchmark/egress-profile.js';
 import { EgressRefusal } from '../src/benchmark/egress-refusal.js';
 import {
   SandboxResourcesFailure,
@@ -37,6 +37,7 @@ afterEach(() => {
 const LIVE = 'live_a';
 const hex = (n = 16) => randomBytes(n).toString('hex');
 const IMAGE = `sha256:${hex(32)}`;
+const GATEWAY_IMAGE = `sha256:${hex(32)}`;
 const PROFILE = {
   version: 1,
   transport: 'claude-code',
@@ -96,7 +97,7 @@ function world() {
         internal: true,
         hostAddress: 'inhibited',
         gatewayContainerId: hex(32),
-        allowlistHash: hex(32),
+        allowlistHash: allowlistIdentity(PROFILE, GATEWAY_IMAGE).hash,
         proxyEnv: { ...proxyEnv },
       },
     },
@@ -114,6 +115,7 @@ function world() {
       containers: pool,
       proven,
       profile: PROFILE,
+      gatewayImageId: GATEWAY_IMAGE,
       image: IMAGE,
       scopeDir,
       liveInstallId: LIVE,
@@ -139,7 +141,9 @@ describe('buildOwnedSandboxResources', () => {
     const built = await w.build();
     const { resources } = built;
     expect(() => assertOwnedSandboxResources(resources, ctxOf(w))).not.toThrow();
-    expect(() => assertResourcesMatchProof(resources, w.proven, CANONICAL)).not.toThrow();
+    expect(() =>
+      assertResourcesMatchProof(resources, w.proven, PROFILE, GATEWAY_IMAGE),
+    ).not.toThrow();
 
     const wrappersDir = path.join(w.scopeDir, 'wrappers');
     expect(resources.installId).toBe(w.identity.installId);
@@ -382,14 +386,56 @@ describe('assertResourcesMatchProof', () => {
     const resources = copy();
     mutate(resources, w);
     prove?.(w);
-    expect(refuse(() => assertResourcesMatchProof(resources, w.proven, CANONICAL)).code).toBe(code);
+    expect(
+      refuse(() => assertResourcesMatchProof(resources, w.proven, PROFILE, GATEWAY_IMAGE)).code,
+    ).toBe(code);
   });
 
   it('refuses profile domains that differ from the egress domains', async () => {
     const { w, copy } = await valid();
     expect(
-      refuse(() => assertResourcesMatchProof(copy(), w.proven, ['other.example.com'])).code,
+      refuse(() =>
+        assertResourcesMatchProof(
+          copy(),
+          w.proven,
+          { ...PROFILE, domains: ['other.example.com'] },
+          GATEWAY_IMAGE,
+        ),
+      ).code,
     ).toBe('egress_mismatch');
+  });
+
+  it('refuses a proof built for a widened profile', async () => {
+    const { w, copy } = await valid();
+    const widened = { ...PROFILE, domains: [...PROFILE.domains, 'extra.example.com'] };
+    w.proven.proof.fact.allowlistHash = allowlistIdentity(widened, GATEWAY_IMAGE).hash;
+    const e = refuse(() => assertResourcesMatchProof(copy(), w.proven, PROFILE, GATEWAY_IMAGE));
+    expect(e.code).toBe('egress_mismatch');
+  });
+
+  it('refuses a proof built for a different gateway image', async () => {
+    const { w, copy } = await valid();
+    w.proven.proof.fact.allowlistHash = allowlistIdentity(PROFILE, `sha256:${hex(32)}`).hash;
+    const e = refuse(() => assertResourcesMatchProof(copy(), w.proven, PROFILE, GATEWAY_IMAGE));
+    expect(e.code).toBe('egress_mismatch');
+  });
+
+  it('refuses when the caller names a different gateway image than the proof', async () => {
+    const { w, copy } = await valid();
+    const e = refuse(() =>
+      assertResourcesMatchProof(copy(), w.proven, PROFILE, `sha256:${hex(32)}`),
+    );
+    expect(e.code).toBe('egress_mismatch');
+  });
+
+  it('the build fails with egress_mismatch for a mismatched proof and tears down what it made', async () => {
+    const w = world();
+    w.proven.proof.fact.allowlistHash = hex(32);
+    const e = (await caught(w.build())) as SandboxResourcesFailure;
+    expect(e).toBeInstanceOf(SandboxResourcesFailure);
+    expect(e.code).toBe('egress_mismatch');
+    expect(e.cleanup.status).toBe('verified-absent');
+    expect(w.fake.volumes).toEqual([]);
   });
 
   it('the runtime guard refuses an unjournalled volume and a bind root outside the scope dir', async () => {

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,7 +10,18 @@ const spies = vi.hoisted(() => ({
   kernelOverride: undefined as ((...args: any[]) => Promise<any>) | undefined,
   recheckOverride: undefined as ((...args: any[]) => Promise<any>) | undefined,
   helperCalls: [] as any[][],
+  spawnerCalls: [] as any[][],
 }));
+vi.mock('../src/queues/cli-exec/exec-core.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/queues/cli-exec/exec-core.js')>();
+  return {
+    ...real,
+    createSandboxSpawner: (...args: Parameters<typeof real.createSandboxSpawner>) => {
+      spies.spawnerCalls.push(args);
+      return real.createSandboxSpawner(...args);
+    },
+  };
+});
 vi.mock('../src/queues/cli-exec/invocation-kernel.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../src/queues/cli-exec/invocation-kernel.js')>();
   return {
@@ -67,6 +78,7 @@ import { DockerPrivateEnvRefusedError } from '../src/sandbox/docker-runner.js';
 import type { OwnedCleanupEvidence } from '../src/cli-executor/execution-control.js';
 import type { OwnedSandboxResources } from '../src/sandbox/owned-resources.js';
 import { OWNED_CLEANUP_TIMEOUT_MS } from '../src/sandbox/owned-container.js';
+import { SANDBOX_WORKDIR } from '../src/sandbox/sandbox-runner.js';
 
 const hex = (n: number): string => randomBytes(n).toString('hex');
 const INSTALL = `bench_${hex(6)}`;
@@ -187,6 +199,7 @@ beforeEach(() => {
   stubs.runInSandbox.mockReset();
   spies.kernelCalls.length = 0;
   spies.helperCalls.length = 0;
+  spies.spawnerCalls.length = 0;
   spies.kernelOverride = undefined;
   spies.recheckOverride = undefined;
 });
@@ -792,5 +805,292 @@ describe('mutation-pinned behaviour', () => {
       { stream: 'stdout', length: 7 },
     ]);
     expect(result.outcome!.files.raw).toEqual({ bytes: expected.length, sha256: sha(expected) });
+  });
+});
+
+const egressOf = (f: RunFrame, domains: string[]): void => {
+  const network = `${INSTALL}-sandbox-${hex(4)}`;
+  f.resources.networks = { sandbox: network };
+  f.resources.owned.networks = [network];
+  f.resources.egress = {
+    network,
+    domains,
+    proxyEnv: Object.fromEntries(
+      ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy'].map(
+        (n) => [n, 'http://10.0.0.2:3128'],
+      ),
+    ),
+  };
+};
+
+async function filesUnder(dir: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...(await filesUnder(full)));
+    else out.push(full);
+  }
+  return out;
+}
+/** The seeded leak scan: every file under the scope, as latin1 text. */
+async function scopeText(dir: string): Promise<string> {
+  const parts: string[] = [];
+  for (const f of await filesUnder(dir)) parts.push((await readFile(f)).toString('latin1'));
+  return parts.join('\n');
+}
+
+describe('the output seal', () => {
+  const frameOfBytes = (bytes: Buffer, stream: 'stdout' | 'stderr' = 'stdout') => ({
+    stream,
+    bytes,
+  });
+  const outcomeOf = (
+    frames: Array<{ stream: 'stdout' | 'stderr'; bytes: Buffer }>,
+    extra: Record<string, unknown> = {},
+  ) => ({
+    exitCode: 0,
+    rawOutput: null,
+    parsedOutput: null,
+    errorMessage: null,
+    ...extra,
+    evidence: {
+      raw: { frames, complete: true },
+      termination: { cause: 'exit' },
+    },
+  });
+  // a value with a quote and a backslash, so its JSON-escaped form differs from the raw one
+  const awkward = (): string => `${hex(8)}"${hex(4)}\\${hex(8)}`;
+
+  it('the leak scan finds a planted marker (positive control)', async () => {
+    const dir = await freshScope();
+    const marker = hex(16);
+    await mkdir(path.join(dir, 'out'), { recursive: true });
+    await writeFile(path.join(dir, 'out', 'x'), `a${marker}b`);
+    expect(await scopeText(dir)).toContain(marker);
+    expect(await scopeText(await freshScope())).not.toContain(marker);
+  });
+
+  const cases: Array<
+    [string, (secret: string) => ReturnType<typeof outcomeOf>, (() => string) | undefined]
+  > = [
+    [
+      'raw frame carries the secret',
+      (s) => outcomeOf([frameOfBytes(Buffer.from(`x${s}y`))]),
+      undefined,
+    ],
+    [
+      'only errorMessage carries the secret',
+      (s) => outcomeOf([frameOfBytes(Buffer.from('clean'))], { errorMessage: `boom ${s}` }),
+      undefined,
+    ],
+    [
+      'only rawOutput carries the secret',
+      (s) => outcomeOf([frameOfBytes(Buffer.from('clean'))], { rawOutput: s }),
+      undefined,
+    ],
+    [
+      'secret split across two raw frames',
+      (s) =>
+        outcomeOf([
+          frameOfBytes(Buffer.from(`pre${s.slice(0, 7)}`)),
+          frameOfBytes(Buffer.from(`${s.slice(7)}post`), 'stderr'),
+        ]),
+      undefined,
+    ],
+    [
+      'JSON-escaped form in errorMessage',
+      (s) => outcomeOf([frameOfBytes(Buffer.from('clean'))], { errorMessage: `e ${s}` }),
+      awkward,
+    ],
+    [
+      'JSON-escaped form in rawOutput',
+      (s) => outcomeOf([frameOfBytes(Buffer.from('clean'))], { rawOutput: `o ${s}` }),
+      awkward,
+    ],
+  ];
+  it.each(cases)('fails closed and writes nothing when the %s', async (_n, build, gen) => {
+    const secret = (gen ?? (() => hex(16)))();
+    const ctx = await makeCtx();
+    spies.kernelOverride = async () => build(secret);
+    const result = await runBenchmarkInvocation(frameOf({}, secret), ctx);
+    expect(result).toMatchObject({ status: 'failed', code: 'secret_in_output' });
+    expect(result.outcome).toBeUndefined();
+    expectValid(result);
+    expect(await filesUnder(ctx.scopeDir)).toEqual([]);
+    const seen = [
+      JSON.stringify(result),
+      JSON.stringify([result.created, result.cleaned]),
+      await scopeText(ctx.scopeDir),
+    ].join('\n');
+    expect(seen).not.toContain(secret);
+    expect(seen).not.toContain(JSON.stringify(secret).slice(1, -1));
+  });
+
+  it('a clean outcome still executes and its digests match the files', async () => {
+    const secret = awkward();
+    const ctx = await makeCtx();
+    const bytes = randomBytes(24);
+    spies.kernelOverride = async () =>
+      outcomeOf([frameOfBytes(bytes)], { errorMessage: 'harmless' });
+    const result = await runBenchmarkInvocation(frameOf({}, secret), ctx);
+    expect(result.status).toBe('executed');
+    const outDir = path.join(ctx.scopeDir, CHILD_OUT_DIR);
+    const raw = await readFile(path.join(outDir, CHILD_RAW_FILE));
+    const text = await readFile(path.join(outDir, CHILD_OUTCOME_FILE), 'utf8');
+    expect(raw.equals(bytes)).toBe(true);
+    expect(result.outcome!.files.raw).toEqual({ bytes: raw.length, sha256: sha(raw) });
+    expect(result.outcome!.files.outcome).toEqual({
+      bytes: Buffer.byteLength(text),
+      sha256: sha(text),
+    });
+    expect(await scopeText(ctx.scopeDir)).not.toContain(secret);
+  });
+});
+
+describe('the endpoint check', () => {
+  it('refuses an endpoint outside the egress domains before the kernel, spawner and sandbox', async () => {
+    const frame = frameOf({
+      spec: {
+        command: 'tool',
+        args: [],
+        env: { ANTHROPIC_BASE_URL: 'http://ollama.internal:11434' },
+        steerable: false,
+      },
+    });
+    egressOf(frame, ['*.ollama.com', 'ollama.com']);
+    const result = await runBenchmarkInvocation(frame, await makeCtx());
+    expect(result).toMatchObject({
+      status: 'refused',
+      code: 'egress_endpoint_not_allowlisted',
+      created: [],
+      cleaned: [],
+    });
+    expect(spies.kernelCalls).toHaveLength(0);
+    expect(spies.spawnerCalls).toHaveLength(0);
+    expect(stubs.runInSandbox).not.toHaveBeenCalled();
+    expectValid(result);
+  });
+
+  it('checks the final environment: a lease variable cannot carry the endpoint past the check', async () => {
+    const frame = frameOf({
+      spec: {
+        command: 'tool',
+        args: [],
+        env: { ANTHROPIC_BASE_URL: 'https://eu.ollama.com' },
+        steerable: false,
+      },
+      leaseEnv: { ANTHROPIC_BASE_URL: 'http://ollama.internal:11434' },
+    });
+    egressOf(frame, ['*.ollama.com', 'ollama.com']);
+    const result = await runBenchmarkInvocation(frame, await makeCtx());
+    expect(result).toMatchObject({
+      status: 'refused',
+      code: 'egress_endpoint_not_allowlisted',
+      created: [],
+      cleaned: [],
+    });
+    expect(spies.kernelCalls).toHaveLength(0);
+    expect(spies.spawnerCalls).toHaveLength(0);
+    expect(stubs.runInSandbox).not.toHaveBeenCalled();
+  });
+
+  it('passes an allowed endpoint and a frame with no endpoint variable', async () => {
+    happyMock();
+    const allowed = frameOf({
+      spec: {
+        command: 'tool',
+        args: [],
+        env: { ANTHROPIC_BASE_URL: 'https://eu.ollama.com' },
+        steerable: false,
+      },
+    });
+    egressOf(allowed, ['*.ollama.com', 'ollama.com']);
+    expect((await runBenchmarkInvocation(allowed, await makeCtx())).status).toBe('executed');
+    const plain = frameOf();
+    egressOf(plain, ['api.example.com']);
+    expect((await runBenchmarkInvocation(plain, await makeCtx())).status).toBe('executed');
+  });
+});
+
+describe('mounts in the run frame', () => {
+  const mounted = (): RunFrame => {
+    const f = frameOf();
+    const bind = f.resources.owned.bindRoots[0]!;
+    const vol = `${INSTALL}_auth_${hex(4)}`;
+    f.resources.owned.volumes.push(vol);
+    f.repo = { source: `${bind}/repos/replay-${hex(4)}`, target: SANDBOX_WORKDIR };
+    f.authMounts = [{ source: vol, target: '/home/node/.claude' }];
+    return f;
+  };
+
+  it('reaches the sandbox as extraMounts: repo rw bind, auth volumes rw kind auth', async () => {
+    happyMock();
+    const f = mounted();
+    const result = await runBenchmarkInvocation(f, await makeCtx());
+    expect(result.status).toBe('executed');
+    const mounts = stubs.runInSandbox.mock.calls[0]![1].extraMounts;
+    expect(mounts).toContainEqual({
+      source: f.repo!.source,
+      target: SANDBOX_WORKDIR,
+      readOnly: false,
+    });
+    expect(mounts).toContainEqual({
+      source: f.authMounts![0]!.source,
+      target: f.authMounts![0]!.target,
+      readOnly: false,
+      kind: 'auth',
+    });
+  });
+
+  it('refuses a repo source outside owned.bindRoots before any docker call', async () => {
+    const f = mounted();
+    f.repo!.source = `/etc/${hex(4)}`;
+    const result = await runBenchmarkInvocation(f, await makeCtx());
+    expect(result).toMatchObject({ status: 'refused', code: 'mount_bind_arbitrary' });
+    expect(stubs.runInSandbox).not.toHaveBeenCalled();
+    expectValid(result);
+  });
+
+  it('refuses an auth volume that is not owned before any docker call', async () => {
+    const f = mounted();
+    f.authMounts![0]!.source = `${INSTALL}_foreign_${hex(4)}`;
+    const result = await runBenchmarkInvocation(f, await makeCtx());
+    expect(result).toMatchObject({ status: 'refused', code: 'volume_unowned' });
+    expect(stubs.runInSandbox).not.toHaveBeenCalled();
+    expectValid(result);
+  });
+
+  it('refuses a repo target other than the workdir, before the kernel', async () => {
+    const f = mounted();
+    f.repo!.target = '/somewhere/else';
+    const result = await runBenchmarkInvocation(f, await makeCtx());
+    expect(result).toMatchObject({ status: 'refused', code: 'mount_bind_arbitrary' });
+    expect(spies.kernelCalls).toHaveLength(0);
+    expect(stubs.runInSandbox).not.toHaveBeenCalled();
+  });
+});
+
+describe('helper reservations', () => {
+  it('N helper names allow exactly N helper reservations; the N+1th fails closed', async () => {
+    const helpers = [1, 2, 3].map((i) => `${PREFIX}h${i}-${hex(4)}`);
+    const pool = createNamePool({ cli: `${PREFIX}cli-${randomUUID()}`, helpers });
+    for (const h of helpers) expect(await pool.reserve('helper')).toBe(h);
+    expect(pool.exhausted).toBe(false);
+    await expect(pool.reserve('helper')).rejects.toBeInstanceOf(NamePoolExhaustedError);
+    expect(pool.exhausted).toBe(true);
+  });
+
+  it('end to end: the N+1th helper reservation refuses reservation_exhausted', async () => {
+    const frame = frameOf({
+      names: { cli: `${PREFIX}cli-${randomUUID()}`, helpers: [`${PREFIX}h-${hex(4)}`] },
+    });
+    stubs.runInSandbox.mockImplementation(async (_i, options) => {
+      const hooks = options.resources.containers as OwnedSandboxResources['containers'];
+      await hooks.reserve('helper');
+      await hooks.reserve('helper');
+      return ran();
+    });
+    const result = await runBenchmarkInvocation(frame, await makeCtx());
+    expect(result).toMatchObject({ status: 'refused', code: 'reservation_exhausted' });
   });
 });

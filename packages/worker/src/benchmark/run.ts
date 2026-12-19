@@ -75,6 +75,8 @@ export const PROOF_REFUSAL_DETAILS = [
   'store_unreachable',
   'lease_unavailable',
   'reservation_exhausted',
+  'limits_mismatch',
+  'prepare_failed',
 ] as const;
 export type ProofRefusalDetail = (typeof PROOF_REFUSAL_DETAILS)[number];
 

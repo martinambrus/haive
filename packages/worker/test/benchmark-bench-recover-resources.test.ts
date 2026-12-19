@@ -7,6 +7,7 @@ import { installId } from '@haive/shared/naming';
 import { buildPlan } from '../src/benchmark/bench-plan.js';
 import { runBenchCommand, type BenchDeps } from '../src/benchmark/bench-commands.js';
 import { productionBenchDeps } from '../src/benchmark/bench-runtime.js';
+import { registerCredential } from '../src/benchmark/credential-registry.js';
 import { observationIdentity } from '../src/benchmark/observation-identity.js';
 import type { ResourceRecovery } from '../src/benchmark/observation-recovery.js';
 import { JOURNAL_FILE, scratchName } from '../src/benchmark/observation-scope.js';
@@ -43,6 +44,9 @@ afterEach(() => {
   vi.unstubAllEnvs();
   removeTempDirs();
 });
+
+const HELPER = `sha256:${randomBytes(32).toString('hex')}`;
+const registryFlags = ['--registry-dir', '/reg/dir', '--helper-image', HELPER];
 
 type Line = Record<string, unknown>;
 async function bench(argv: string[], deps: BenchDeps) {
@@ -178,20 +182,61 @@ describe('bench recover with resource recovery', () => {
       report({ credential: { ref: 'cred_ab', status: 'recovered' } }),
     );
     const r = await bench(
-      ['recover', '--experiment', w.id, '--artifact-root', w.root, '--account-ref', 'cred_ab'],
+      [
+        'recover',
+        '--experiment',
+        w.id,
+        '--artifact-root',
+        w.root,
+        '--account-ref',
+        'cred_ab',
+        ...registryFlags,
+      ],
       { ...w.deps, recoverResources },
     );
     expect(r.code).toBe(0);
-    expect(
-      (recoverResources.mock.calls[0] as unknown as [{ accountRef?: string }])[0].accountRef,
-    ).toBe('cred_ab');
+    expect(recoverResources.mock.calls[0] as unknown as [Record<string, unknown>]).toMatchObject([
+      { accountRef: 'cred_ab', registryDir: '/reg/dir', helperImageId: HELPER },
+    ]);
+  });
+
+  it('needs the registry dir and helper image with --account-ref, and only then', async () => {
+    const w = await world();
+    const recoverResources = vi.fn();
+    const base = ['recover', '--experiment', w.id, '--artifact-root', w.root];
+    for (const extra of [
+      ['--account-ref', 'cred_ab'],
+      ['--account-ref', 'cred_ab', '--registry-dir', '/reg/dir'],
+      ['--account-ref', 'cred_ab', '--helper-image', HELPER],
+      ['--account-ref', 'cred_ab', '--registry-dir', '/reg/dir', '--helper-image', 'sha256:abc'],
+      ['--registry-dir', '/reg/dir', '--helper-image', HELPER],
+      ['--helper-image', HELPER],
+      ['--registry-dir', '/reg/dir'],
+      // a relative directory refuses here, before the experiment is touched
+      ['--account-ref', 'cred_ab', '--registry-dir', 'rel/dir', '--helper-image', HELPER],
+    ]) {
+      const r = await bench([...base, ...extra], { ...w.deps, recoverResources });
+      expect(r.code, extra.join(' ')).toBe(2);
+      expect(r.out).toEqual([]);
+      expect(r.err.every((l) => l.startsWith('usage:'))).toBe(true);
+    }
+    expect(recoverResources).not.toHaveBeenCalled();
   });
 
   it('validates --account-ref as an id and says so in the usage', async () => {
     const w = await world();
     const recoverResources = vi.fn();
     const r = await bench(
-      ['recover', '--experiment', w.id, '--artifact-root', w.root, '--account-ref', 'not an id!'],
+      [
+        'recover',
+        '--experiment',
+        w.id,
+        '--artifact-root',
+        w.root,
+        '--account-ref',
+        'not an id!',
+        ...registryFlags,
+      ],
       { ...w.deps, recoverResources },
     );
     expect(r.code).toBe(2);
@@ -204,7 +249,16 @@ describe('bench recover with resource recovery', () => {
     const w = await world();
     const openStore = vi.fn();
     const r = await bench(
-      ['recover', '--experiment', w.id, '--artifact-root', w.root, '--account-ref', 'cred_ab'],
+      [
+        'recover',
+        '--experiment',
+        w.id,
+        '--artifact-root',
+        w.root,
+        '--account-ref',
+        'cred_ab',
+        ...registryFlags,
+      ],
       { openStore },
     );
     expect(r.code).toBe(3);
@@ -311,5 +365,59 @@ describe('production recoverResources', () => {
       { run: foreign, status: 'failed', code: 'journal_invalid' },
     ]);
     expect(spawn.calls).toBe(0);
+  });
+});
+
+describe('production recoverResources with a credential ref', () => {
+  const experimentId = randomUUID();
+  async function registered() {
+    const parent = tempDir('bench-registry-');
+    const registryDir = path.join(parent, 'reg');
+    const ref = `cred_${randomBytes(6).toString('hex')}`;
+    await registerCredential({
+      registryDir,
+      ref,
+      transport: 'claude-code',
+      secret: randomBytes(24).toString('hex'),
+    });
+    return { registryDir, ref };
+  }
+  const ask = (over: Record<string, unknown>) =>
+    productionBenchDeps().recoverResources!({
+      experimentId,
+      runIds: [],
+      scopesParent: tempDir('bench-scopes-'),
+      helperImageId: HELPER,
+      ...over,
+    } as never);
+
+  it('recovers a registered ref with no lock through the real broker and no docker call', async () => {
+    const { registryDir, ref } = await registered();
+    const out = await ask({ accountRef: ref, registryDir });
+    expect(out.credential).toEqual({ ref, status: 'recovered' });
+    expect(out.complete).toBe(true);
+    expect(spawn.calls).toBe(0);
+  });
+
+  it('reports an unknown ref as failed ref_unknown', async () => {
+    const { registryDir } = await registered();
+    const ref = `cred_${randomBytes(6).toString('hex')}`;
+    const out = await ask({ accountRef: ref, registryDir });
+    expect(out.credential).toEqual({ ref, status: 'failed', code: 'ref_unknown' });
+    expect(out.complete).toBe(false);
+    expect(spawn.calls).toBe(0);
+  });
+
+  it('reports a bad helper image id as failed registry_invalid, not a throw', async () => {
+    const { registryDir, ref } = await registered();
+    const out = await ask({ accountRef: ref, registryDir, helperImageId: 'sha256:abc' });
+    expect(out.credential).toEqual({ ref, status: 'failed', code: 'registry_invalid' });
+    expect(spawn.calls).toBe(0);
+  });
+
+  it('builds no broker without a ref', async () => {
+    const { registryDir } = await registered();
+    const out = await ask({ registryDir });
+    expect(out.credential).toBeNull();
   });
 });

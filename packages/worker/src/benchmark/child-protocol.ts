@@ -9,6 +9,10 @@ export const CHILD_RESULT_KIND = 'haive.benchmark.child.result';
 
 export const MAX_RUN_FRAME_BYTES = 1024 * 1024;
 export const MAX_RUN_HELPER_NAMES = 16;
+/** The bounds the run frame codec holds a frame's limits to; the limits identity refuses what these refuse. */
+export const MAX_RUN_TIMEOUT_MS = 86_400_000;
+export const MAX_RUN_RAW_BYTES = 268_435_456;
+export const MAX_RUN_CPUS = 1024;
 export const MAX_RESULT_FRAME_BYTES = 64 * 1024;
 
 export const CHILD_OUT_DIR = 'out';
@@ -110,6 +114,10 @@ export interface RunFrame {
   leaseEnv: Record<string, string>;
   limits: { timeoutMs: number; maxRawBytes: number };
   resources: RunResources;
+  /** The restored repository bind (host path); the executor fixes its target, mode and kind. */
+  repo?: { source: string; target: string };
+  /** The lease's auth volumes (names); the executor marks them kind auth, read-write. */
+  authMounts?: { source: string; target: string }[];
 }
 
 export interface ResultFile {
@@ -151,6 +159,7 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const LEASE_KEY = /^[A-Z][A-Z0-9_]{0,63}$/;
 const PROXY_KEY = /^[A-Za-z_]{1,32}$/;
 const LABEL_KEY = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+const VOLUME_NAME = NAME;
 const RESULT_CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
 const invalid = (): never => {
@@ -199,8 +208,27 @@ function entries(value: unknown, max: number): Array<[string, unknown]> {
   return all;
 }
 
+/** Syntax only (a docker mount option is comma-split and colon-split); which paths and volumes are allowed is the executor's and the runtime guard's call. */
+function mountPath(value: unknown, max: number): string {
+  const p = str(value, 1, max);
+  if (!p.startsWith('/') || p.split('/').includes('..') || /[,:]/.test(p)) return invalid();
+  return p;
+}
+
+function checkMount(value: unknown, sourceMax: number, targetMax: number, volume: boolean) {
+  const m = record(value, ['source', 'target']);
+  return {
+    source: volume ? match(m.source, VOLUME_NAME) : mountPath(m.source, sourceMax),
+    target: mountPath(m.target, targetMax),
+  };
+}
+
 function checkRun(value: unknown, maxHelpers: number): RunFrame {
-  const top = record(value, ['kind', 'spec', 'image', 'names', 'leaseEnv', 'limits', 'resources']);
+  const top = record(
+    value,
+    ['kind', 'spec', 'image', 'names', 'leaseEnv', 'limits', 'resources'],
+    ['repo', 'authMounts'],
+  );
   if (top.kind !== CHILD_RUN_KIND) invalid();
   if (typeof top.spec !== 'object' || top.spec === null || Array.isArray(top.spec)) invalid();
   const spec = top.spec as Record<string, unknown>;
@@ -221,8 +249,8 @@ function checkRun(value: unknown, maxHelpers: number): RunFrame {
 
   const lim = record(top.limits, ['timeoutMs', 'maxRawBytes']);
   const limits = {
-    timeoutMs: int(lim.timeoutMs, 1, 86_400_000),
-    maxRawBytes: int(lim.maxRawBytes, 0, 268_435_456),
+    timeoutMs: int(lim.timeoutMs, 1, MAX_RUN_TIMEOUT_MS),
+    maxRawBytes: int(lim.maxRawBytes, 0, MAX_RUN_RAW_BYTES),
   };
 
   const r = record(
@@ -245,7 +273,12 @@ function checkRun(value: unknown, maxHelpers: number): RunFrame {
   const networks: { sandbox?: string } =
     n.sandbox === undefined ? {} : { sandbox: str(n.sandbox, 1, 512) };
   const c = record(r.caps, ['memoryMb', 'cpus', 'pidsLimit']);
-  if (typeof c.cpus !== 'number' || !Number.isFinite(c.cpus) || c.cpus <= 0 || c.cpus > 1024)
+  if (
+    typeof c.cpus !== 'number' ||
+    !Number.isFinite(c.cpus) ||
+    c.cpus <= 0 ||
+    c.cpus > MAX_RUN_CPUS
+  )
     invalid();
   const caps = {
     memoryMb: int(c.memoryMb, 1, Number.MAX_SAFE_INTEGER),
@@ -274,6 +307,12 @@ function checkRun(value: unknown, maxHelpers: number): RunFrame {
     };
   }
 
+  const repo = top.repo === undefined ? undefined : checkMount(top.repo, 512, 256, false);
+  const authMounts =
+    top.authMounts === undefined
+      ? undefined
+      : list(top.authMounts, 4, (v) => checkMount(v, 512, 256, true));
+
   return {
     kind: CHILD_RUN_KIND,
     spec: spec,
@@ -291,6 +330,8 @@ function checkRun(value: unknown, maxHelpers: number): RunFrame {
       owned,
       ...(egress ? { egress } : {}),
     },
+    ...(repo ? { repo } : {}),
+    ...(authMounts ? { authMounts } : {}),
   };
 }
 

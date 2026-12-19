@@ -8,7 +8,7 @@ import {
 } from '../sandbox/owned-resources.js';
 import { wrapperWorkerRoot } from '../sandbox/wrapper-paths.js';
 import type { RunResources } from './child-protocol.js';
-import { canonicalDomains, type EgressProfile } from './egress-profile.js';
+import { allowlistIdentity, canonicalDomains, type EgressProfile } from './egress-profile.js';
 import { EgressRefusal, type EgressRefusalCode } from './egress-refusal.js';
 import type { EgressTeardown } from './egress-scope.js';
 import type { JudgeGatewayNetwork } from './judge-exec.js';
@@ -58,6 +58,8 @@ export interface BuildSandboxResourcesInput {
   containers: OwnedContainerHooks;
   proven: ProvenForResources;
   profile: EgressProfile;
+  /** The gateway image the proof was measured with: the allowlist hash covers it. */
+  gatewayImageId: string;
   image: string;
   /** The private scope directory (0700); the wrappers directory below it is public. */
   scopeDir: string;
@@ -78,11 +80,12 @@ const sameEnv = (
   return sameList(keys, Object.keys(b).sort()) && keys.every((k) => a[k] === b[k]);
 };
 
-/** The run's network, allowlist and proxy variables are exactly what the proof measured. */
+/** The run's network, allowlist (its domains and the proof's allowlist hash) and proxy variables are exactly what the proof measured. */
 export function assertResourcesMatchProof(
   resources: OwnedSandboxResources,
   proven: ProvenForResources,
-  profileDomains: readonly string[],
+  profile: EgressProfile,
+  gatewayImageId: string,
 ): void {
   const { fact } = proven.proof;
   const network = proven.scope.network.name;
@@ -96,8 +99,11 @@ export function assertResourcesMatchProof(
   }
   if (egress === undefined) throw new EgressRefusal('egress_mismatch', 'egress');
   if (egress.network !== network) throw new EgressRefusal('egress_mismatch', 'network');
-  if (!sameList(egress.domains, canonicalDomains(profileDomains))) {
+  if (!sameList(egress.domains, canonicalDomains(profile.domains))) {
     throw new EgressRefusal('egress_mismatch', 'domains');
+  }
+  if (allowlistIdentity(profile, gatewayImageId).hash !== fact.allowlistHash) {
+    throw new EgressRefusal('egress_mismatch', 'allowlistHash');
   }
   if (
     !sameEnv(egress.proxyEnv, proven.scope.proxyEnv) ||
@@ -173,7 +179,7 @@ export async function buildOwnedSandboxResources(
       },
       containers: input.containers,
     };
-    assertResourcesMatchProof(resources, proven, input.profile.domains);
+    assertResourcesMatchProof(resources, proven, input.profile, input.gatewayImageId);
     assertOwnedSandboxResources(resources, {
       image: input.image,
       supervisionInstallId: resources.installId,
