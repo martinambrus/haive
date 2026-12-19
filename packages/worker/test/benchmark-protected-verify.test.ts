@@ -522,6 +522,16 @@ describe('report file bind', () => {
       fault: 'harness',
     });
   });
+  it('C3 a report file gone after the run is missing, the verifier fault', async () => {
+    const fx = await setup();
+    fx.fake.script = [{ report: (file) => rm(file) }];
+    const r = await go(fx);
+    expect(statusOf(r, 'tests/FooTest.php::testA')).toEqual(['unavailable']);
+    expect(r.evidence.invocations[0]).toMatchObject({
+      reportInvalid: 'missing',
+      fault: 'harness',
+    });
+  });
   it('C4 the scratch releases after a normal run', async () => {
     const fx = await setup();
     await go(fx);
