@@ -43,6 +43,11 @@ import { JournalRefusal, RunJournal } from './run-journal.js';
 import type { MutationLimits } from './mutation.js';
 import { MaterializeRefusal, snapshotVendor } from './protected-materialize.js';
 import { withScratch } from './scratch.js';
+import {
+  cancelJudgeObservations,
+  recoverJudgeObservations,
+  type JudgeStorePort,
+} from './judge-admission.js';
 
 export { BENCH_COMMANDS };
 
@@ -52,6 +57,7 @@ export type BenchStore = RunStore &
 
 export interface BenchStoreHandle {
   store: BenchStore;
+  judges?: JudgeStorePort;
   getAdmissionLedger(experimentId: string): Promise<AdmissionLedgerRow[]>;
   close(): Promise<void>;
 }
@@ -173,8 +179,15 @@ const SPECS: Record<
   },
   recover: {
     usage:
-      'usage: bench recover --experiment <uuid> [--cancel] [--account-ref <id> --registry-dir <abs dir> --helper-image <sha256:id>] --artifact-root <abs dir> (only with NO live controller for the experiment)',
-    values: ['experiment', 'artifact-root', 'account-ref', 'registry-dir', 'helper-image'],
+      'usage: bench recover --experiment <uuid> [--cancel] [--account-ref <id>] [--judge-account-ref <id>] [--registry-dir <abs dir> --helper-image <sha256:id> (required with either account ref)] --artifact-root <abs dir> (only with NO live controller for the experiment)',
+    values: [
+      'experiment',
+      'artifact-root',
+      'account-ref',
+      'judge-account-ref',
+      'registry-dir',
+      'helper-image',
+    ],
     switches: ['cancel'],
     required: ['experiment', 'artifact-root'],
   },
@@ -245,6 +258,7 @@ const COMMAND_VALIDATORS: Partial<Record<Command, Record<string, (v: string) => 
   // a registry directory the broker would refuse must refuse here, before recovery writes anything
   recover: {
     'account-ref': (v) => idSchema.safeParse(v).success,
+    'judge-account-ref': (v) => idSchema.safeParse(v).success,
     'registry-dir': (v) => path.isAbsolute(v),
   },
   'runtime-pins': {
@@ -626,22 +640,28 @@ async function recover(ctx: Ctx): Promise<number> {
   const { deps, values, out } = ctx;
   const experimentId = values.get('experiment')!;
   const accountRef = values.get('account-ref');
+  const judgeAccountRef = values.get('judge-account-ref');
   const registryDir = values.get('registry-dir');
   const helperImageId = values.get('helper-image');
-  if (
-    (accountRef !== undefined) !== (registryDir !== undefined) ||
-    (accountRef !== undefined) !== (helperImageId !== undefined)
-  )
+  const hasRef = accountRef !== undefined || judgeAccountRef !== undefined;
+  if (hasRef !== (registryDir !== undefined) || hasRef !== (helperImageId !== undefined))
     throw new UsageError(SPECS.recover.usage);
   // never silently skipped: a credential ref nothing can recover refuses before any write
-  if (accountRef !== undefined && !deps.recoverResources)
-    throw new BenchRefusal('runtime_not_wired');
+  if (hasRef && !deps.recoverResources) throw new BenchRefusal('runtime_not_wired');
   const artifacts = await openArtifacts(values.get('artifact-root')!);
   const journal = new RunJournal(artifacts.root);
-  return withHandle(deps, async ({ store }) => {
-    if (!(await store.getExperiment(experimentId))) throw new BenchRefusal('experiment_missing');
+  return withHandle(deps, async ({ store, judges }) => {
+    const experiment = await store.getExperiment(experimentId);
+    if (!experiment) throw new BenchRefusal('experiment_missing');
+    const judgeSlots = experiment.policy.admission?.judgeSlots ?? [];
+    if (judgeSlots.length > 0 && !judges) throw new BenchRefusal('runtime_not_wired');
     // before any write: a root that never served the experiment would finalize its stamped runs unknown
     if (!(await journal.hasExperiment(experimentId))) throw new BenchRefusal('root_mismatch');
+    const judgeIds: string[] = [];
+    for (const slot of judgeSlots) {
+      const observation = await judges!.getObservationBySlot(experimentId, slot.id);
+      if (observation) judgeIds.push(observation.id);
+    }
     // start-only: drops the staging leftovers of a crashed controller (see the usage text)
     await artifacts.recover();
     const runDeps: RunDeps = {
@@ -652,36 +672,56 @@ async function recover(ctx: Ctx): Promise<number> {
       now: deps.now ?? (() => new Date()),
       monotonic: deps.monotonic ?? (() => performance.now()),
     };
+    const judgeDeps = judges ? { judges, now: runDeps.now } : undefined;
+    const judgeRecovery =
+      judgeDeps && judgeSlots.length > 0
+        ? {
+            ...(ctx.switches.has('cancel')
+              ? await cancelJudgeObservations(judgeDeps, { experimentId })
+              : {}),
+            ...(await recoverJudgeObservations(judgeDeps, { experimentId })),
+          }
+        : undefined;
     if (ctx.switches.has('cancel'))
       out({
         result: 'cancelled',
         experimentId,
         ...(await cancelExperiment(runDeps, { experimentId })),
+        ...(judgeRecovery ? { judges: judgeRecovery } : {}),
       });
     else
       out({
         result: 'recovered',
         experimentId,
         ...(await recoverExperiment(runDeps, { experimentId })),
+        ...(judgeRecovery ? { judges: judgeRecovery } : {}),
       });
     if (!deps.recoverResources) return 0;
-    const { complete, checked, absent, recovered, problems, credential } =
-      await deps.recoverResources({
+    const refs = [
+      ...new Set([accountRef, judgeAccountRef].filter((ref): ref is string => ref !== undefined)),
+    ];
+    let complete = true;
+    for (const [index, ref] of (refs.length > 0 ? refs : [undefined]).entries()) {
+      const report = await deps.recoverResources({
         experimentId,
-        runIds: await listRunIds(store, experimentId),
+        runIds: index === 0 ? [...(await listRunIds(store, experimentId)), ...judgeIds] : [],
         scopesParent: path.join(artifacts.root, 'scopes'),
-        ...(accountRef === undefined ? {} : { accountRef, registryDir, helperImageId }),
+        ...(ref === undefined ? {} : { accountRef: ref, registryDir, helperImageId }),
       });
-    out({
-      result: 'resources',
-      experimentId,
-      complete,
-      checked,
-      absent,
-      recovered,
-      problems,
-      credential,
-    });
+      const { checked, absent, recovered, problems, credential } = report;
+      out({
+        result: 'resources',
+        experimentId,
+        ...(index > 0 ? { role: 'judge' } : {}),
+        complete: report.complete,
+        checked,
+        absent,
+        recovered,
+        problems,
+        credential,
+      });
+      complete = complete && report.complete;
+    }
     return complete ? 0 : 3;
   });
 }
