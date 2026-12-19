@@ -919,7 +919,7 @@ describe('C3 exit paths: the lease is finished once when taken and never otherwi
     await reached(() => w.child.calls.length === 1);
     let done = false;
     void p.then(() => (done = true));
-    await vi.advanceTimersByTimeAsync(w.deadlineMs - 1);
+    await vi.advanceTimersByTimeAsync(w.spanMs - 1);
     expect(done).toBe(false);
     expect(w.broker.finishCalls).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
@@ -963,7 +963,7 @@ describe('C3 exit paths: the lease is finished once when taken and never otherwi
     const p = settled(w.execute());
     await reached(() => w.child.calls.length === 1);
     expect(w.child.calls[0]!.ctx.signal.aborted).toBe(false);
-    await vi.advanceTimersByTimeAsync(w.deadlineMs);
+    await vi.advanceTimersByTimeAsync(w.spanMs);
     expect(w.child.calls[0]!.ctx.signal.aborted).toBe(true);
     await parked();
     await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
@@ -1291,7 +1291,7 @@ describe('C5 the single send', () => {
       const p = settled(w.execute());
       await reached(() => w.child.calls.length === 1);
       if (mode === 'hang') {
-        await vi.advanceTimersByTimeAsync(w.deadlineMs);
+        await vi.advanceTimersByTimeAsync(w.spanMs);
         await parked();
         await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
         await drive(p);

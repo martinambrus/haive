@@ -1,0 +1,298 @@
+import path from 'node:path';
+import { readdirSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CHILD_READY_KIND, type RunFrame } from '../src/benchmark/child-protocol.js';
+import { createJudgePort } from '../src/benchmark/judge-port.js';
+import {
+  buildProductionJudgeOptions,
+  createProductionJudgePort,
+} from '../src/benchmark/production-judge-port.js';
+import type { ObservationStores } from '../src/benchmark/observation-stores.js';
+import type { startObservationStores } from '../src/benchmark/observation-stores-production.js';
+import type { spawnAndCollect } from '../src/sandbox/docker-runner.js';
+import { removeTempDirs } from './support/benchmark-bench-support.js';
+import {
+  drive,
+  executedFrame,
+  hex,
+  judgeWorld,
+  late,
+  reached,
+  settled,
+} from './support/benchmark-judge-port-support.js';
+
+const images = { postgres: `sha256:${hex(32)}`, redis: `sha256:${hex(32)}` };
+
+function world(mode: 'ok' | 'hang' | 'no-ready' = 'ok') {
+  const w = judgeWorld();
+  const calls: Parameters<typeof spawnAndCollect>[] = [];
+  const frames: RunFrame[] = [];
+  const close = vi.fn(async () => {
+    w.events.push('stores.close');
+  });
+  const stores: ObservationStores = {
+    postgres: { id: hex(32), name: 'private-pg' },
+    provisionRetrieval: vi.fn(),
+    child: {
+      databaseUrl: 'postgres://private_role:private_pass@127.0.0.1:55432/private_db',
+      redisUrl: 'redis://:private_pass@127.0.0.1:56379',
+      launch: {
+        db: { database: 'private_db', role: 'private_role', nonce: 'a', startedAt: 'b' },
+        redis: { nonce: 'c', runId: 'd', forbiddenPorts: [6379] },
+      },
+      endpoints: {
+        database: { forbidden: [{ host: '127.0.0.1', port: 5432 }], resolve: async () => [] },
+        redis: { forbidden: [{ host: '127.0.0.1', port: 6379 }], resolve: async () => [] },
+      },
+    },
+    close,
+  };
+  const start = vi.fn<typeof startObservationStores>(async () => {
+    w.events.push('stores.start');
+    return stores;
+  });
+  const collect: typeof spawnAndCollect = (cmd, args, opts) => {
+    calls.push([cmd, args, opts]);
+    w.events.push('child.launch');
+    const env = opts.supervision!.commandEnv!;
+    return new Promise((resolve, reject) => {
+      const finish = () =>
+        resolve({
+          exitCode: 0,
+          stdout: '',
+          stderr: '',
+          durationMs: 1,
+          timedOut: false,
+        });
+      opts.signal?.addEventListener(
+        'abort',
+        () => {
+          w.events.push('child.abort');
+          finish();
+        },
+        { once: true },
+      );
+      opts.onStdinWritable?.({
+        write: (line: string) => {
+          const frame = JSON.parse(line) as RunFrame;
+          frames.push(frame);
+          w.events.push('child.send');
+          if (mode === 'ok') {
+            void executedFrame(path.dirname(env.HOME!), frame.names).then((result) => {
+              w.events.push('child.result');
+              opts.onStdoutChunk?.(`${JSON.stringify(result)}\n`);
+              finish();
+            }, reject);
+          }
+          return true;
+        },
+        end: () => {
+          w.events.push('child.stop');
+          finish();
+        },
+      } as unknown as NodeJS.WritableStream);
+      if (mode !== 'no-ready')
+        queueMicrotask(() =>
+          opts.onStdoutChunk?.(
+            `${JSON.stringify({
+              kind: CHILD_READY_KIND,
+              installId: env.HAIVE_INSTALL_ID,
+              pid: 123,
+              node: { version: 'v26.0.0', platform: 'linux', arch: 'x64' },
+            })}\n`,
+          ),
+        );
+    });
+  };
+  const input = { ...w.options, images };
+  const deps = {
+    startObservationStores: start,
+    child: {
+      collect,
+      resolveEntry: () => ({ entry: '/abs/observation-child.ts', loader: 'tsx' as const }),
+      killGraceMs: 5,
+    },
+  };
+  return { ...w, input, deps, calls, frames, stores, start, close };
+}
+
+describe('production judge composition', () => {
+  beforeEach(() =>
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] }),
+  );
+  afterEach(() => {
+    vi.useRealTimers();
+    removeTempDirs();
+  });
+
+  it('provisions before the stamp and reaches the existing launcher once, with the guarded frame', async () => {
+    const w = world();
+    const port = createProductionJudgePort(w.input, w.deps);
+    const proof = await drive(port.prove!(w.req, {}));
+    expect(proof.ok).toBe(true);
+    if (!proof.ok) throw new Error(proof.code);
+    expect(w.start).toHaveBeenCalledTimes(1);
+    expect(w.calls).toEqual([]);
+    w.events.push('stamp');
+    const evidence = await drive(port.execute(w.req, { proof: proof.proof }));
+    await drive(proof.proof.release());
+    expect(w.calls).toHaveLength(1);
+    expect(w.frames).toHaveLength(1);
+    expect(w.events.indexOf('stores.start')).toBeLessThan(w.events.indexOf('acquire'));
+    expect(w.events.indexOf('stamp')).toBeLessThan(w.events.indexOf('child.send'));
+    expect(w.events.indexOf('child.stop')).toBeLessThan(w.events.indexOf('stores.close'));
+    expect(w.close).toHaveBeenCalledTimes(1);
+    const frame = w.frames[0]!;
+    expect(frame.repo).toBeUndefined();
+    expect(frame.names.helpers).toEqual([]);
+    expect(frame.image).toBe(w.profile.imageIdentity);
+    expect(frame.spec).toEqual(w.spec);
+    expect(frame.resources.owned.bindRoots).toEqual([frame.resources.wrappers.workerPath]);
+    expect(Object.keys(frame.resources.networks)).toEqual(['sandbox']);
+    expect(JSON.stringify(frame)).not.toContain('private_pass');
+    expect(JSON.stringify(frame.spec)).not.toContain(w.secret);
+    expect(JSON.stringify(frame.leaseEnv)).toContain(w.secret);
+    expect(JSON.stringify(w.calls)).not.toContain(w.secret);
+    const env = w.calls[0]![2].supervision!.commandEnv!;
+    const start = w.start.mock.calls[0]![0];
+    expect(start.images).toEqual(images);
+    expect(env.HAIVE_INSTALL_ID).toBe(start.identity.installId);
+    expect(env.HOME).toMatch(/\/home$/);
+    expect(env.DATABASE_URL).toBe(w.stores.child.databaseUrl);
+    expect(env.REDIS_URL).toBe(w.stores.child.redisUrl);
+    expect(evidence.isolation?.mcp.configured).toEqual([]);
+    expect(evidence.isolation?.image.configSha256).toBe(w.profile.configSha256);
+    expect(JSON.stringify(evidence)).not.toContain(w.secret);
+    expect(readdirSync(w.scopes)).toEqual([]);
+    await expect(port.execute(w.req, { proof: proof.proof })).rejects.toMatchObject({
+      code: 'proof_released',
+    });
+    expect(w.calls).toHaveLength(1);
+  });
+
+  it('names missing stores before any effect, instead of hiding it behind child wiring', async () => {
+    const w = world();
+    const options = buildProductionJudgeOptions(w.input, w.deps);
+    const port = createJudgePort({ ...options, startStores: undefined });
+    await expect(port.execute(w.req, {})).rejects.toMatchObject({ code: 'stores_unwired' });
+    expect(w.events).toEqual([]);
+    expect(w.calls).toEqual([]);
+    expect(await port.prove!(w.req, {})).toEqual({ ok: false, code: 'store_unreachable' });
+  });
+
+  it('a failed store start refuses before lease acquisition or dispatch', async () => {
+    const w = world();
+    w.start.mockRejectedValueOnce(new Error(`untrusted ${w.secret}`));
+    const port = createProductionJudgePort(w.input, w.deps);
+    expect(await drive(port.prove!(w.req, {}))).toEqual({ ok: false, code: 'store_unreachable' });
+    expect(w.broker.acquireCalls).toEqual([]);
+    expect(w.calls).toEqual([]);
+    expect(readdirSync(w.scopes)).toEqual([]);
+  });
+
+  it('refuses a store handle without child wiring before acquiring or dispatching', async () => {
+    const w = world();
+    w.start.mockResolvedValueOnce({
+      ...w.stores,
+      child: undefined,
+    } as unknown as ObservationStores);
+    const port = createProductionJudgePort(w.input, w.deps);
+    expect(await drive(port.prove!(w.req, {}))).toEqual({ ok: false, code: 'store_unreachable' });
+    expect(w.close).toHaveBeenCalledTimes(1);
+    expect(w.broker.acquireCalls).toEqual([]);
+    expect(w.calls).toEqual([]);
+    expect(readdirSync(w.scopes)).toEqual([]);
+  });
+
+  it.each(['abort', 'timeout', 'ready-timeout'] as const)(
+    'cleans the child and stores on %s',
+    async (kind) => {
+      const w = world(kind === 'ready-timeout' ? 'no-ready' : 'hang');
+      const controller = new AbortController();
+      const port = createProductionJudgePort(w.input, w.deps);
+      const result = settled(port.execute(w.req, { signal: controller.signal }));
+      await reached(() =>
+        kind === 'ready-timeout' ? w.calls.length === 1 : w.frames.length === 1,
+      );
+      if (kind === 'abort') controller.abort();
+      else
+        await vi.advanceTimersByTimeAsync(
+          kind === 'ready-timeout'
+            ? w.timeouts.childReadyMs + 5
+            : w.req.limits.timeoutMs + w.timeouts.releaseMs + 5,
+        );
+      expect(await drive(result)).toMatchObject({
+        e: { code: kind === 'abort' ? 'child_aborted' : 'child_error' },
+      });
+      expect(w.close).toHaveBeenCalledTimes(1);
+      expect(w.events.indexOf('child.stop')).toBeLessThan(w.events.indexOf('stores.close'));
+      expect(w.calls).toHaveLength(1);
+      expect(w.frames).toHaveLength(kind === 'ready-timeout' ? 0 : 1);
+      expect(readdirSync(w.scopes)).toEqual([]);
+    },
+  );
+
+  it('closes unused proofs and a store start that settles after abort', async () => {
+    const w = world();
+    const port = createProductionJudgePort(w.input, w.deps);
+    const proof = await drive(port.prove!(w.req, {}));
+    if (!proof.ok) throw new Error(proof.code);
+    await drive(proof.proof.release());
+    expect(w.close).toHaveBeenCalledTimes(1);
+    expect(w.calls).toEqual([]);
+
+    const later = world();
+    const starting = late<ObservationStores>();
+    later.start.mockReturnValueOnce(starting.promise);
+    const controller = new AbortController();
+    const pending = createProductionJudgePort(later.input, later.deps).prove!(later.req, {
+      signal: controller.signal,
+    });
+    await reached(() => later.start.mock.calls.length === 1);
+    controller.abort();
+    starting.settle(later.stores);
+    expect(await drive(pending)).toEqual({ ok: false, code: 'store_unreachable' });
+    expect(later.close).toHaveBeenCalledTimes(1);
+    expect(later.calls).toEqual([]);
+  });
+
+  it('bounds a store start that hangs before the proof and closes its late handle', async () => {
+    const w = world();
+    const starting = late<ObservationStores>();
+    w.start.mockReturnValueOnce(starting.promise);
+    const port = createProductionJudgePort(w.input, w.deps);
+    const proof = port.prove!(w.req, {});
+    await reached(() => w.start.mock.calls.length === 1);
+    await vi.advanceTimersByTimeAsync(w.timeouts.proveMs + w.timeouts.releaseMs);
+    expect(await drive(proof)).toEqual({ ok: false, code: 'store_unreachable' });
+    expect(w.start.mock.calls[0]![0].signal.aborted).toBe(true);
+    expect(w.broker.acquireCalls).toEqual([]);
+    expect(w.calls).toEqual([]);
+    starting.settle(w.stores);
+    await reached(() => w.close.mock.calls.length === 1);
+  });
+
+  it('bounds store close after the child has stopped', async () => {
+    const w = world();
+    w.close.mockImplementationOnce(() => new Promise(() => undefined));
+    const result = createProductionJudgePort(w.input, w.deps).execute(w.req, {});
+    await reached(() => w.close.mock.calls.length === 1);
+    expect(w.events).toContain('child.stop');
+    await vi.advanceTimersByTimeAsync(w.timeouts.releaseMs);
+    await drive(result);
+    expect(w.close).toHaveBeenCalledTimes(1);
+    expect(readdirSync(w.scopes)).toEqual([]);
+  });
+
+  it.each(['postgres', 'redis'] as const)(
+    'refuses an unpinned %s image before composing',
+    (key) => {
+      const w = world();
+      expect(() =>
+        createProductionJudgePort({ ...w.input, images: { ...images, [key]: w.secret } }, w.deps),
+      ).toThrow('image_id_invalid');
+      expect(w.start).not.toHaveBeenCalled();
+      expect(w.calls).toEqual([]);
+    },
+  );
+});

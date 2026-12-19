@@ -60,6 +60,8 @@ export const TIMEOUTS = {
   leaseMs: 5_000,
   holdMs: 12_000,
   releaseMs: 4_000,
+  childReadyMs: 100,
+  childCleanupMs: 200,
 };
 export const CALL_LIMITS = {
   sleep: async () => undefined,
@@ -392,6 +394,25 @@ export function judgeWorld(over: JudgeWorldOver = {}) {
     callLimits: { ...CALL_LIMITS, ...over.callLimits },
     outcomeMaxBytes: over.outcomeMaxBytes ?? OUTCOME_MAX,
     timeouts: { ...TIMEOUTS, ...over.timeouts },
+    startStores: async () => ({
+      postgres: { id: hex(32), name: 'private-pg' },
+      provisionRetrieval: async () => {
+        throw new Error('unexpected_retrieval');
+      },
+      child: {
+        databaseUrl: 'postgres://private_role:private_pass@127.0.0.1:55432/private_db',
+        redisUrl: 'redis://:private_pass@127.0.0.1:56379',
+        launch: {
+          db: { database: 'private_db', role: 'private_role', nonce: 'a', startedAt: 'b' },
+          redis: { nonce: 'c', runId: 'd', forbiddenPorts: [6379] },
+        },
+        endpoints: {
+          database: { forbidden: [{ host: '127.0.0.1', port: 5432 }], resolve: async () => [] },
+          redis: { forbidden: [{ host: '127.0.0.1', port: 6379 }], resolve: async () => [] },
+        },
+      },
+      close: async () => undefined,
+    }),
     ...(over.withoutRunChild
       ? {}
       : {
@@ -432,8 +453,12 @@ export function judgeWorld(over: JudgeWorldOver = {}) {
     options,
     timeouts,
     preflightReq,
-    /** The one wall bound of the child call: the profile's timeout plus one release grace. */
     deadlineMs: profile.limits.timeoutMs + timeouts.releaseMs,
+    spanMs:
+      timeouts.childReadyMs +
+      profile.limits.timeoutMs +
+      timeouts.releaseMs +
+      timeouts.childCleanupMs,
     execute: (signal?: AbortSignal) => port.execute(req, { signal }),
   };
 }
