@@ -257,19 +257,19 @@ export async function createOwnedVolume(
   return name;
 }
 
-/** `inhibitHostAddress` gives the bridge no host-side IPv4 address, so an internal network cannot reach the host through its own gateway. */
+/** `inhibitHostAddress` gives the bridge no host-side IPv4 address, so an internal network cannot reach the host through its own gateway. `internal: false` omits `--internal`, for a network the caller proves is reachable only by its own gateway. */
 export async function createOwnedNetwork(
   docker: DockerPort,
   journal: ResourceJournal,
   role: string,
-  opts: { inhibitHostAddress?: boolean } = {},
+  opts: { inhibitHostAddress?: boolean; internal?: boolean } = {},
 ): Promise<{ name: string; id: string }> {
   const name = `${journal.identity.installId}-${role}-${randomBytes(16).toString('hex')}`;
   await journal.intend('network', name, role);
   const id = await create(docker, [
     'network',
     'create',
-    '--internal',
+    ...(opts.internal === false ? [] : ['--internal']),
     ...(opts.inhibitHostAddress ? ['--opt', 'com.docker.network.bridge.inhibit_ipv4=true'] : []),
     ...labelArgs(journal.identity, role),
     name,
