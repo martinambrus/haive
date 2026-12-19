@@ -46,7 +46,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 function textRecord(value: unknown): Record<string, string> | null {
   if (!isRecord(value)) return null;
-  const out: Record<string, string> = {};
+  // No prototype: a key named `__proto__` stays an own entry instead of hitting the inherited setter.
+  const out: Record<string, string> = Object.create(null);
   for (const [key, text] of Object.entries(value)) {
     if (typeof text !== 'string') return null;
     out[key] = text;

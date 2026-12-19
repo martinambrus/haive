@@ -40,6 +40,18 @@ describe('loadVerificationSource', () => {
     ]);
   });
 
+  it('keeps an overlay file named __proto__ as an own entry', async () => {
+    const { plan } = await vendorWithPlan();
+    // A JSON-parsed own key, as the pack reader yields it; an object literal would set the prototype instead.
+    const overlay = JSON.parse('{"__proto__":"y","src/x.php":"z"}') as Record<string, string>;
+    const source = loadVerificationSource(
+      verificationPack(makePack(), { plan, reference: { overlay } }),
+    );
+    const read = source.reference!.overlay;
+    expect(Object.keys(read).sort()).toEqual(['__proto__', 'src/x.php']);
+    expect(Object.getOwnPropertyDescriptor(read, '__proto__')?.value).toBe('y');
+  });
+
   it('loads a valid section; planSha256 equals a real materialization and the hash formula is pinned', async () => {
     const { vendorDir, plan } = await vendorWithPlan();
     const pack = verificationPack(makePack(), {
