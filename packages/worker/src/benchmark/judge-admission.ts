@@ -280,7 +280,7 @@ async function finalize(
   }
 }
 
-/** One judge observation: refuse what needs no spend, reserve, win the dispatch claim, send once
+/** One judge observation: refuse what needs no spend, reserve, optionally prove, win the dispatch claim, send once
  *  through the port, publish the reply, settle and finalize. Redelivery is safe at every point. */
 export async function runJudgeObservation(
   deps: JudgeAdmissionDeps,

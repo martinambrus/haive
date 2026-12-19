@@ -170,12 +170,17 @@ export interface JudgeExecEvidence {
 export const JUDGE_PROOF_RELEASE_MS = 60_000;
 
 export interface JudgeProof {
+  /** Idempotent teardown; a correct port never rejects. */
   release(): Promise<void>;
 }
 
 export interface JudgePort {
   /** Runtime, auth availability and transport acceptance; never a model call, never writes. */
   preflight(req: JudgePreflightRequest): Promise<{ ok: true } | { ok: false; code: string }>;
+  /** Builds and measures the scope and takes the credential lease after reservation, before the
+   *  dispatch stamp. A refusal leaves the observation reserved and unstamped, so the slot resumes
+   *  on the next run or cancel settles it. A throwing prove must tear down what it built before
+   *  throwing. A port without prove runs as before. */
   prove?(
     req: JudgeExecRequest,
     opts: { signal?: AbortSignal },
