@@ -69,6 +69,8 @@ const gatedFiles = testFiles(join(root, 'packages'))
 
 // These files already run with their guard's URL in independent CI steps.
 const exemptions = {
+  'packages/worker/test/benchmark-production-judge-docker.test.ts':
+    'manual opt-in (BENCHMARK_PRODUCTION_JUDGE_DOCKER_TEST=1): builds a local stub judge image from a preloaded node base with --pull=false and --network none, requires preloaded private Postgres and Redis images, and drives the production factory launcher and real host child/executor offline with network none; no model or real credential, every object labelled and removed by exact id, images retained, enabled runs without images fail in beforeAll; CI has no preloaded images, unit composition is covered by benchmark-production-judge-port.test.ts.',
   'packages/worker/test/owned-invocation-docker.test.ts':
     'Manual offline Docker lifecycle acceptance, explicitly opt-in: inspects a preloaded image, never pulls/builds and never uses the dev stack. Run with OWNED_INVOCATION_DOCKER_TEST=1.',
   'packages/worker/test/transport-policy-image.test.ts':
@@ -415,6 +417,7 @@ describe('the environment-gated list in ci.yml', () => {
           'packages/worker/test/benchmark-judge-tools-off-docker.test.ts',
           'packages/worker/test/egress-gateway-docker.test.ts',
           'packages/worker/test/benchmark-child-run-docker.test.ts',
+          'packages/worker/test/benchmark-production-judge-docker.test.ts',
           'packages/worker/test/benchmark-egress-gateway-docker.test.ts',
           'packages/worker/test/benchmark-private-postgres-docker.test.ts',
           'packages/worker/test/benchmark-observation-docker.test.ts',
