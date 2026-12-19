@@ -89,9 +89,11 @@ describe('judge proof before the stamp', () => {
     const w = await world();
     const proof = { release: vi.fn(async () => undefined) };
     const prove = vi.fn(async () => ({ ok: true, proof }));
+    let observedDispatch: string | null | undefined;
+    let observedProof: unknown;
     const execute = vi.fn(async (_req, opts) => {
-      expect(rows(w)[0]!.dispatchedAt).not.toBeNull();
-      expect(opts.proof).toBe(proof);
+      observedDispatch = rows(w)[0]!.dispatchedAt;
+      observedProof = opts.proof;
       throw new Error('possibly sent');
     });
     w.deps.port = { preflight: w.port.preflight.bind(w.port), prove, execute } as JudgePort;
@@ -99,7 +101,8 @@ describe('judge proof before the stamp', () => {
     expect(await run(w)).toMatchObject({ status: 'already_finalized' });
     expect(prove).toHaveBeenCalledTimes(1);
     expect(execute).toHaveBeenCalledTimes(1);
-    expect(execute.mock.calls[0]![1].proof).toBe(proof);
+    expect(observedDispatch).toEqual(expect.any(String));
+    expect(observedProof).toBe(proof);
     expect(proof.release).toHaveBeenCalledTimes(1);
   });
 
