@@ -193,19 +193,19 @@ describe('buildVerifierMembers', () => {
   });
 
   it.each([
-    ['a passing canary', { canary: passed }, 'ok'],
+    ['a passing canary', 'ok', { canary: passed }],
     [
       'a failed canary',
-      { canary: { status: 'failed', reason: 'tests_not_passed' } },
       'unavailable',
+      { canary: { status: 'failed', reason: 'tests_not_passed' } },
     ],
     [
       'an unavailable canary',
-      { canary: { status: 'unavailable', reason: 'no_result' } },
       'unavailable',
+      { canary: { status: 'unavailable', reason: 'no_result' } },
     ],
-    ['no canary', {}, 'unavailable'],
-  ] as const)('candidate faults with %s: verdict %s', (_name, evidence, verdict) => {
+    ['no canary', 'unavailable', {}],
+  ] as const)('candidate faults with %s: verdict %s', (_name, verdict, evidence) => {
     const members = build({ status: 'ok', recorded: clean(), candidateFaults: 2, evidence });
     expect(evidenceOf(members).verdict).toBe(verdict);
     if (verdict === 'ok') {
@@ -383,10 +383,10 @@ describe('the writer on what the real verifier returns, read by replay', () => {
       candidateFaults: 1,
     };
     const written = build(claim);
-    expect(written.verifier).toBeNull();
     const res = await replay(written);
     expect(res.status).toBe('appended');
     expect(res.grade.status).toBe('unavailable');
+    expect(written.verifier).toBeNull();
 
     // The same claim written by hand is what the guard keeps out: replay refuses the whole run for it,
     // and accepts the identical document once the evidence carries a passing canary.
