@@ -1803,7 +1803,7 @@ and a tree over the walk limits is `limit` (exit 3); a relative `--dir` is a usa
 outside the repository, hash pinned in the plan). It copies both files into `--out` (absent or empty; inside the repository,
 through a link or around it is refused) and runs `composer install --no-scripts --no-plugins --no-interaction --prefer-dist`
 in a local image (default the local `composer:2` id, `--pull never`, the caller's uid, `--cap-drop ALL`, read-only root, the
-owner label, `--cidfile`, `--rm`, removal by the exact cidfile id). `COMPOSER_BIN_COMPAT=full` makes `vendor/bin` hold proxy
+owner label, `--cidfile` in a private 0700 host directory the installer cannot write, `--rm`, removal by the exact cidfile id). `COMPOSER_BIN_COMPAT=full` makes `vendor/bin` hold proxy
 and `.bat` files, never links; it is forced because composer's `auto` writes `.bat` files only on Windows or WSL outside
 Docker, so one lock would hash differently per host. A link left anywhere under `<out>/vendor` is refused with its path,
 never removed. It then runs `bench vendor-hash` on `<out>/vendor` and prints `{vendor, treeSha256, entries, bytes}`. The

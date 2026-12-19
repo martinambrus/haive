@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -148,6 +148,12 @@ describe('build-vendor-tree', () => {
     assert.deepEqual(calls.at(-1), ['rm', '--force', 'c'.repeat(64)]);
     assert.equal(readFileSync(join(out, 'composer.lock'), 'utf8'), '{}');
     assert.throws(() => readFileSync(join(out, '.cid')));
+    // the cidfile names what cleanup removes: it lives in a private host directory the installer cannot write
+    const run = calls.find((c) => c[0] === 'run');
+    const cid = run[run.indexOf('--cidfile') + 1];
+    assert.ok(!cid.startsWith(out + sep), `cidfile ${cid} is inside the installer's /app mount`);
+    assert.throws(() => readFileSync(cid));
+    assert.throws(() => lstatSync(dirname(cid)));
   });
 
   it('runs composer unprivileged, never pulling, with the owner label and proxy binaries', () => {

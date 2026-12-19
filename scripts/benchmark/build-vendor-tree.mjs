@@ -10,11 +10,13 @@ import {
   copyFileSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -174,7 +176,10 @@ export function build(args, ports = {}) {
   mkdirSync(out, { recursive: true, mode: 0o755 });
   copyFileSync(args.composerJson, join(out, 'composer.json'));
   copyFileSync(args.composerLock, join(out, 'composer.lock'));
-  const cidFile = join(out, '.cid');
+  // The cidfile names what cleanup removes, so it lives in a private host directory (0700), never in a
+  // mount the installer can write: a compromised installer could otherwise point cleanup at another container.
+  const cidDir = mkdtempSync(join(ports.tmp ?? tmpdir(), 'vendor-build-cid-'));
+  const cidFile = join(cidDir, 'cid');
   try {
     run(
       docker,
@@ -198,7 +203,7 @@ export function build(args, ports = {}) {
       // no cidfile: nothing was created
     }
     if (id) docker(['rm', '--force', id], ['ignore', 'ignore', 'ignore']);
-    rmSync(cidFile, { force: true });
+    rmSync(cidDir, { recursive: true, force: true });
   }
   const vendor = join(out, 'vendor');
   const links = findLinks(vendor);
