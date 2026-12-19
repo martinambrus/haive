@@ -500,8 +500,8 @@
   },
   "key": {
     "correctionLog": {
-      "bytes": 169,
-      "sha256": "fcb02f35517945608ccb93053467c265cb88244a53be187f5791c3b01920c93c"
+      "bytes": 353,
+      "sha256": "e8982773ce82c8c4143a8b576f78a62d7cf8b76ef5b44ee75563e2aa7d7ea08b"
     },
     "facts": {
       "bytes": 51177,
@@ -512,15 +512,15 @@
       "sha256": "c1c77e98d6db2ac298e5d0706fb3248832e96b0faccce7820e14c96756fb43af"
     },
     "rubric": {
-      "bytes": 40393,
-      "sha256": "a2a37d85effcc8d1b37bf4af0d0da0eb6b61cc4081823ce16180955418d93ff4"
+      "bytes": 40419,
+      "sha256": "cfe6f1bfd8768ed6dc77bf5500dfa38edb6c622a2c796577cc3066d19c50848e"
     },
     "tests": {
       "bytes": 163039,
       "sha256": "8a96fc513fff97d7d93faec7556c7cb8fdf1fde33cfa21edfe288fe50b95a89b"
     }
   },
-  "keyHash": "385e1810b4b2b39181b1141e1c3582cf8d36ac450c1f444ba6d4ce6925688568",
+  "keyHash": "b711871b91347d843e0f0b881081f709f4781543dc32b191da5a3aabba3d0ca1",
   "packId": "php-reference-gemini-v1",
   "provenance": "public-authored",
   "repository": {
