@@ -14,7 +14,7 @@ import {
 import { decodeLexicalCorpus } from '../src/benchmark/payloads.js';
 import { getObject } from '../src/benchmark/manifest-inputs.js';
 import { promptBytes, readPreparation, type FixtureRef } from '../src/benchmark/capture.js';
-import { buildMutationManifest } from '../src/benchmark/mutation.js';
+import { buildMutationManifest, type CandidateTree } from '../src/benchmark/mutation.js';
 import { lexicalRepositoryId } from '../src/benchmark/retrieval-restore.js';
 import { deliveryHash, type prepareBenchmarkUnit } from '../src/benchmark/prepare-unit.js';
 import { RUN_MEMBER } from '../src/benchmark/run-bundle.js';
@@ -84,14 +84,27 @@ function build(ex: Example, over: { plan?: Plan; profile?: ContestantProfile; fa
   const inspect = vi.fn(async () => {
     throw new Error('unused');
   });
-  const contestant = createContestant({
+  const real = createContestant({
     loadPack: loadPack as never,
     contestant: async () => over.profile ?? profile(),
     sourceAnchor: '/anchor',
     prepareUnit: prepareUnit as unknown as typeof prepareBenchmarkUnit,
     inspect: inspect as never,
   });
-  return { contestant, prepareUnit, inspect, loadPack };
+  // The port hands `finish` the tree `prepare` returned; this stands in for that, per request.
+  const trees = new WeakMap<object, CandidateTree | null>();
+  const contestant = {
+    prepare: async (req: ObservationRequest, c: { repoPath: string; scopeHome: string }) => {
+      const prepared = await real.prepare(req, c);
+      trees.set(req, prepared.preRunTree ?? null);
+      return prepared;
+    },
+    finish: (
+      req: ObservationRequest,
+      c: { outcome: SettledOutcome | null; repoPath: string; preRunTree?: CandidateTree | null },
+    ) => real.finish(req, { preRunTree: trees.get(req) ?? null, ...c }),
+  };
+  return { contestant, real, prepareUnit, inspect, loadPack };
 }
 
 async function refusal(work: Promise<unknown>): Promise<Error> {
@@ -296,15 +309,25 @@ describe('base capture (P4)', () => {
     expect(done.candidate!.base.hash).toBe(done.candidate!.result.hash);
   });
 
-  it('the base is taken once: a second finish finds none', async () => {
+  it('F3: the pre-run tree travels on the prepared value, so no instance retains it', async () => {
     const root = tempDir();
     writeTree(root);
-    const { contestant } = build(implement);
+    const first = build(implement);
     const req = requestFor(implement, {}, randomUUID());
-    await contestant.prepare(req, ctxFor(root));
-    await contestant.finish(req, { outcome: null, repoPath: root });
-    const e = await refusal(contestant.finish(req, { outcome: null, repoPath: root }));
-    expect(e.message).toBe('prepare_state_missing');
+    const prepared = await first.real.prepare(req, ctxFor(root));
+    expect(prepared.preRunTree!.files.map((f) => f.path)).toContain('src/a.txt');
+    writeFileSync(path.join(root, 'c.txt'), 'charlie\n');
+    // A contestant that never prepared this run finishes it from the carried tree alone.
+    const other = build(implement);
+    const done = await other.real.finish(req, {
+      outcome: null,
+      repoPath: root,
+      preRunTree: prepared.preRunTree!,
+    });
+    expect(done.candidate!.base).toBe(prepared.preRunTree);
+    expect(done.candidate!.result.files.map((f) => f.path)).toContain('c.txt');
+    const triaged = await build(triage).real.prepare(requestFor(triage), ctxFor(root));
+    expect(triaged.preRunTree).toBeNull();
   });
 });
 
@@ -445,22 +468,5 @@ describe('finish reads only its own state (F5, F6, F7)', () => {
     for (const e of manifest.entries)
       if (e.kind === 'file' && (e.op === 'add' || e.op === 'modify'))
         expect(blobs.has(e.after.sha256)).toBe(true);
-  });
-
-  it('F7: finish without prepare is prepare_state_missing for any unit, and the state is consumed', async () => {
-    for (const ex of [triage, implement]) {
-      const root = tempDir();
-      writeTree(root);
-      const { contestant } = build(ex);
-      const lone = await refusal(
-        contestant.finish(requestFor(ex), { outcome: null, repoPath: root }),
-      );
-      expect(lone.message).toBe('prepare_state_missing');
-      const req = requestFor(ex, {}, randomUUID());
-      await contestant.prepare(req, ctxFor(root));
-      await contestant.finish(req, { outcome: null, repoPath: root });
-      const again = await refusal(contestant.finish(req, { outcome: null, repoPath: root }));
-      expect(again.message).toBe('prepare_state_missing');
-    }
   });
 });

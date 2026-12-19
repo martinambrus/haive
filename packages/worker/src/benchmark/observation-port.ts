@@ -56,6 +56,7 @@ import type {
   RetrievalMaterial,
   StartStoresInput,
 } from './observation-stores.js';
+import type { CandidateTree } from './mutation.js';
 import type { ReplayDeps } from './replay.js';
 import type { DockerPort, OwnerIdentity } from './resource-owner.js';
 import { RETRIEVAL_ALIAS, RETRIEVAL_URL } from './retrieval-config.js';
@@ -110,6 +111,8 @@ export interface PreparedContestant {
 
 type FinishedMembers = Partial<
   Pick<
+  /** The pre-run tree of an isolated-once unit (the model edits the restored repository in place); handed back to `finish`. */
+  preRunTree?: CandidateTree | null;
     ObservationEvidence,
     | 'answer'
     | 'parse'
@@ -167,7 +170,11 @@ export interface ObservationPortOptions {
   /** Builds the answer, candidate, apply and verifier members from the settled outcome. */
   finish?(
     req: ObservationRequest,
-    ctx: { outcome: SettledOutcome | null; repoPath: string },
+    ctx: {
+      outcome: SettledOutcome | null;
+      repoPath: string;
+      preRunTree: CandidateTree | null;
+    },
   ): Promise<FinishedMembers>;
   timeouts?: Partial<Record<keyof typeof OBSERVATION_PORT_TIMEOUTS, number>>;
   readLimits?: { outcomeOverheadBytes?: number };
@@ -821,7 +828,12 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     }
     const finished = opts.finish
       ? await within(
-          () => opts.finish!(req, { outcome, repoPath: state.repoPath }),
+          () =>
+            opts.finish!(req, {
+              outcome,
+              repoPath: state.repoPath,
+              preRunTree: prepared.preRunTree ?? null,
+            }),
           t.finishMs,
           signal,
           inflight,

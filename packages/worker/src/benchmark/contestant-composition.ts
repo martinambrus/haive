@@ -7,7 +7,7 @@ import type { TransportPolicy } from '../cli-adapters/transport-policy.js';
 import { CAPTURE_RAG_MODE, ragMcpWired } from '../sandbox/rag-mode.js';
 import { readPreparation } from './capture.js';
 import { getObject } from './manifest-inputs.js';
-import { readTreeBlobs, snapshotTree, type CandidateTree } from './mutation.js';
+import { readTreeBlobs, snapshotTree } from './mutation.js';
 import { decodeLexicalCorpus } from './payloads.js';
 import {
   prepareBenchmarkUnit,
@@ -73,8 +73,6 @@ export function createContestant(
 ): Required<Pick<ObservationPortOptions, 'prepare' | 'finish'>> {
   const sourceAnchor = deps.sourceAnchor ?? DEFAULT_SOURCE_ANCHOR;
   const prepareUnit = deps.prepareUnit ?? prepareBenchmarkUnit;
-  /** Set by `prepare` for every run, consumed by `finish`: the pre-run tree of an isolated-once run (the model edits the restored repository in place), null for any other unit. */
-  const states = new Map<string, CandidateTree | null>();
 
   return {
     async prepare(req, { repoPath }) {
@@ -140,10 +138,9 @@ export function createContestant(
         };
       }
 
-      states.set(
-        run.id,
-        fixture.applyMode === 'isolated-once' ? await snapshotTree(repoPath) : null,
-      );
+      // The pre-run tree of an isolated-once run (the model edits the restored repository in place) travels on the prepared value.
+      const preRunTree =
+        fixture.applyMode === 'isolated-once' ? await snapshotTree(repoPath) : null;
 
       return {
         spec: plain,
@@ -158,17 +155,15 @@ export function createContestant(
         },
         observedCliVersion: null,
         retrieval,
+        preRunTree,
       };
     },
 
-    async finish(req, { outcome, repoPath }) {
+    async finish(req, { outcome, repoPath, preRunTree: base }) {
       const done: Awaited<ReturnType<NonNullable<ObservationPortOptions['finish']>>> = {};
       if (typeof outcome?.rawOutput === 'string' && outcome.rawOutput.length > 0)
         done.answer = Buffer.from(outcome.rawOutput, 'utf8');
-      const run = req.run ?? refuse('run_missing');
-      const base = states.get(run.id);
-      if (base === undefined) throw new Error('prepare_state_missing');
-      states.delete(run.id);
+      if (!req.run) refuse('run_missing');
       if (base !== null) {
         const result = await snapshotTree(repoPath);
         const baseByPath = new Map(base.files.map((f) => [f.path, `${f.sha256}:${f.mode}`]));

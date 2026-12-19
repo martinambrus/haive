@@ -948,6 +948,7 @@ describe('E6 evidence', () => {
     });
     const bad = await run(broken);
     expect(bad.outcome).not.toBeNull();
+        preRunTree: null,
     expect(bad.incomplete).toEqual(['answer', 'parse', 'apply', 'verifier', 'verifier.evidence']);
   });
 });
