@@ -1108,13 +1108,13 @@ flag, `transportPolicyRefusal`), never reads a null exit code as a transient fai
 a transport refusal. `replay.ts` re-grades a
 finalized run from its bundle through the store, with no judge, model, auth or network, keyed by a replay identity that
 includes the grader build; a key correction appends the pending `needs_judge` grade superseding the head of its correction
-chain (`replayRun` alone never combines; `replayJudgedRun` (S5c C5) is the same replay with a grade port that reads stored judge rows and may append the combined grade). A member the observation reported cut short (`ObservationEvidence.incomplete`) is published `complete: false` and
+chain (`replayRun` alone never combines; `replayJudgedRun` (S5c C5) is the same replay with a grade port that reads stored judge rows and may append the combined grade). A run verified under a plan the replay key does not carry refuses `verifier_plan_drift` unless asked to regrade (see "Replay under another plan" in the 5c-2c section). A member the observation reported cut short (`ObservationEvidence.incomplete`) is published `complete: false` and
 replay refuses it `artifact_incomplete`, since grading it would grade the truncation; an apply port whose build differs
 from the identity's refuses `apply_build_mismatch`. The controller never enqueues a task.
 `test/benchmark-runner-db.test.ts` (see [Testing](testing.md)) proves these against real Postgres and Redis.
 
 The eight `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`) are `validate`, `dry-plan`, `run`, `status`,
-`recover`, `replay`, `credential register` (the owner-only registry writer, see "T867 PR 5b") and `vendor-hash` (see
+`recover`, `replay` (`--key-hash`, `--plan-drift refuse|regrade`, default refuse), `credential register` (the owner-only registry writer, see "T867 PR 5b") and `vendor-hash` (see
 "Vendor tree" under protected PHP verification). A plan is one experiment for the cohort's one unit (`units`, when given, must name exactly it) and
 the cohort must match that unit's manifest fixture and prompt hashes, else `cohort_mismatch`. `run` applies both of `validate`'s gates (`capture_not_ready`, `grader_not_ready`) before it registers the pack, needs
 `--approved-plan-hash`, `--account-ref` equal to the plan's providerRef and an absolute `--artifact-root`, and refuses
@@ -1737,7 +1737,42 @@ journal id (`bench recover`).
 
 Remaining work: G3 (a `port` in `productionBenchDeps` that supplies `verification: { vendorDir }`, the one pinned verifier
 image and the cohort pins computed from `loadVerificationSource(pack)`; it lifts `runtime_not_wired`), the pack builder
-emitting `key.tests.verification`, and replay of the plan the run was verified under (5c-2d).
+emitting `key.tests.verification`.
+
+Replay under another plan (T867 PR 5c-2d; owner decision 2026-12-19: the user chooses, default refuse). A run whose
+`verifier.evidence` carries `planSha256` was verified under that plan, and a key correction (`bench replay --key-hash`) can carry
+another. `replayRun` compares the evidence hash with the plan hash of the pack it replays under
+(`loadVerificationSource(pack).planSha256`); a pack whose verification section is missing, invalid, or inconsistent with its
+runtime image or hidden tests (any `VerificationSourceRefusal`) has no plan hash and counts as another plan. Evidence without
+`planSha256` (older bundles, a run with no verification value) and a bundle without evidence are not checked and replay exactly as
+before. The check runs once the evidence member is validated, before the isolated-once restore and the grade port, and reads no
+docker object. The verdict is not looked at: an `unavailable` verdict reached under plan P is drift under plan P' too. On drift
+replay refuses `verifier_plan_drift` unless `ReplayRequest.planDrift` is exactly `'regrade'` (absent, `'refuse'` and any other
+value refuse). `bench replay --plan-drift refuse|regrade` passes it through (default refuse; another value is a usage error, exit
+2; a refusal is exit 3 with `{"result":"refused","code":"verifier_plan_drift"}`).
+
+A regrade runs the unchanged grade port on the stored verifier record against the replay pack's key and records
+`{ mode: 'regrade', runPlanSha256, keyPlanSha256 }` (`keyPlanSha256` null when the pack has no readable plan) in
+`grade.coverage.planDrift`, a member of the grade's existing free-form `coverage` record, so `gradeSchema` and the grade store
+are untouched (`checks` was rejected: its 256 cap equals the grader's `maxChecks`). The same object is in the stored `replay`
+document, in `ReplayResult.planDrift` (also on an `unchanged` result), in the `replayed` line of `bench replay`, and in the replay
+identity document, so a flagged grade never shares an identity with an unflagged one. A replay without drift has exactly the
+identity, grade and stored documents it had before (`test/benchmark-replay-plan-drift.test.ts` pins three identities captured on
+the unchanged source). Nothing new is stored and no docker object is reached (the test pins that the import closure of
+`replay.ts` has no `docker-port.ts`).
+
+The stored record is graded as it is, and nothing is invented. Measured with the unchanged implementation grader
+(`graders/implementation.ts`): a test the corrected key requires that the stored outcomes lack fails the integrity check and the
+grade is `invalid_output`, score 0; a primary test it lacks fails only the `primary-fix` check and costs score only through
+criteria with `requiresPrimaryFix`; a test only in a criterion's structural `tests` leaves that criterion unmatched. A consumer
+must read `coverage.planDrift` as "not verified under the corrected plan". A corrected key that changes only
+`key.tests.verification.reference` (the canary overlay) is not drift: the overlay is not part of the plan hash.
+`replayJudgedRun` forwards the whole request to `replayRun`, so it refuses and regrades the same way; it still has no production
+caller (see "Open after C5").
+
+Rollback of 5c-2d: revert it; nothing migrates and no schema or storage changes. A grade appended under `--plan-drift regrade`
+keeps its `coverage.planDrift` (an extra key of an existing field) and stays readable by the reverted code. After the revert a
+drifted replay is no longer refused and appends an unflagged grade under another identity, which supersedes the flagged head.
 
 ## S3 PR F: protected verification and native plan application
 
@@ -1822,7 +1857,7 @@ Who caused a fault decides its grade (owner decision of 2026-12-18; before it ev
 
 The health canary is `runProtectedVerification`'s optional `reference`: a second `Materialized` of the pack's reference tree, built by the caller from the same plan and vendor (a reference with another `planSha256`, or the candidate's own scratch root, is `unavailable` `reference_mismatch` before anything runs; a refusal while materializing the reference is the pack's, never the candidate's). The same invocations run on it first, through the same docker port, journal, signal, image and limits (only mounts, container names and cidfile differ), with `actualFiles` and `reportedFiles` empty. It passes only when the run is `ok`, has at least one test, every test is `passed` and no lint or command is `unavailable`: a broken harness (docker down, exit 125, no or malformed report, a timeout, a failing reference, a report planted in the tree) cannot produce that, because the report is read only from the runner-owned slot. A canary that produced no result is `unavailable` (`no_result`, or the run's own reason), a reference whose tests ran and did not pass is `failed` (`tests_not_passed`); neither lets a candidate fault grade `failed`, and the candidate run proceeds with its faults `unavailable`. An unverified canary cleanup ends the verification `unavailable` (`cleanup_unverified`, retain both scratches) and an abort after it `unavailable` (`aborted`); the candidate's containers never start in either case. The result carries `evidence.canary` (status, reason, one row per invocation, cleanup, `retainScratch`) and `candidateFaults`, the number of outcomes recorded `failed` by this rule. Without a `reference` behaviour is exactly as before. A canary doubles a verification's docker time.
 
-`verifier-evidence.ts` defines the small `verifier.evidence` run-bundle member (`RUN_MEMBER.verifierEvidence`): `recordSha256` (of the verifier member it describes, null when there is none), `verdict`, `reason`, the canary's status and reason, `candidateFaults`. An `unavailable` verdict has no record, any other has one, and only an `ok` verdict counts faults; `buildVerifierEvidence` refuses a document that breaks this. Replay reads the member when present: incomplete is `artifact_incomplete`; unparsable, a `recordSha256` that is not the verifier member's, or `candidateFaults` above 0 without a `passed` canary is `artifact_corrupt`; its sha256 enters the replay identity and the stored replay document as `verifierEvidenceSha256` only when the member exists, so a bundle without it replays to the identity it always had. `docker-port.ts` reports an output-limit kill (`outputLimited`) and a proven start (`started`) distinctly, and `verifier-member.ts` writes both members (next paragraph). An optional `planSha256` names the plan the verdict was reached under (`Materialized.planSha256`, the sha256 of the canonical validated plan); a document without it parses and serializes exactly as before.
+`verifier-evidence.ts` defines the small `verifier.evidence` run-bundle member (`RUN_MEMBER.verifierEvidence`): `recordSha256` (of the verifier member it describes, null when there is none), `verdict`, `reason`, the canary's status and reason, `candidateFaults`. An `unavailable` verdict has no record, any other has one, and only an `ok` verdict counts faults; `buildVerifierEvidence` refuses a document that breaks this. Replay reads the member when present: incomplete is `artifact_incomplete`; unparsable, a `recordSha256` that is not the verifier member's, or `candidateFaults` above 0 without a `passed` canary is `artifact_corrupt`; its sha256 enters the replay identity and the stored replay document as `verifierEvidenceSha256` only when the member exists, so a bundle without it replays to the identity it always had. `docker-port.ts` reports an output-limit kill (`outputLimited`) and a proven start (`started`) distinctly, and `verifier-member.ts` writes both members (next paragraph). An optional `planSha256` names the plan the verdict was reached under (`Materialized.planSha256`, the sha256 of the canonical validated plan); a document without it parses and serializes exactly as before, and replay checks no plan for it; replay compares it with the replay pack's plan (5c-2d).
 
 `verifier-member.ts` (`buildVerifierMembers`, T867 PR 5c-2a) writes the two members a verification leaves in the run bundle, from `runProtectedVerification`'s result (or `verdictOfRefusal`'s) plus the candidate's changed-file bytes. `ok` writes the canonical record (`canonicalJson`, so replay's member hash is stable) and evidence whose `recordSha256` is of exactly those bytes, with the canary reading and `candidateFaults`. A candidate fault that stopped verification (`invalid`: `unsafe_tree`, `tree_limit`, `lint_limit`, `record_too_large`, `metadata_too_large`) writes the tombstone and verdict `invalid`, graded `invalid_output`. A harness fault writes NO `verifier` member (an incomplete marker would make replay refuse the whole run) and verdict `unavailable`, graded `unavailable`. The evidence follows the record actually written, never the raw result: `buildVerifierRecord` can turn an `ok` result into `invalid` (a byte bound) or `unavailable` (a changed file outside `actualFiles`). A claim of candidate faults without a passing canary is written `unavailable` (`canary_not_passed`), since replay refuses such evidence as `artifact_corrupt`. `VERIFIER_BUILD` (`verifier-v1`) names the writer and the argv of a verification container; `test/benchmark-verifier-member.test.ts` pins both by digest, so bump it with any change to either (the cohort identity is to carry `sha256(canonicalJson({build, planSha256}))`). Among production modules exactly `contestant-composition.ts` and `verification-source.ts` import it; a scan test pins that.
 
@@ -2241,7 +2276,8 @@ the Proxy rows port that counts reads, retimed rows, the slot-id pin).
 
 - Nothing calls `replayJudgedRun` in production. `bench replay` (`bench-commands.ts`) still calls plain `replayRun`:
   C6 must route it through `replayJudgedRun` whenever judge rows exist, or `bench replay --key-hash K2` appends a
-  pending grade over a combined head (a final grade regresses to pending).
+  pending grade over a combined head (a final grade regresses to pending). Whoever routes it must keep passing
+  `planDrift` through (the request is forwarded whole today).
 - C6 must choose the key. A judged replay under the run's own key after a weights correction appends the old-key
   combined grade over the corrected head; `unchanged` does not mean "this is the head".
 - C6 must replay with the `map`, `judgeOptions` and context admission used; nothing stores them, and a different one
