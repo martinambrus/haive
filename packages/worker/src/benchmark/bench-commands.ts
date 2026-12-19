@@ -61,6 +61,8 @@ export interface BenchDeps {
   loadReplay?: () => Promise<Partial<ReplayDeps>>;
   /** Recovers an experiment's observation resources for `bench recover`; absent, the command only recovers runs. */
   recoverResources?: (input: RecoveryRequest) => Promise<ResourceRecovery>;
+  /** The secret of `bench credential register`, read from stdin only; absent, the command refuses. */
+  readSecret?: () => Promise<string>;
   now?: () => Date;
   monotonic?: () => number;
   stdout?: (line: string) => void;
@@ -147,8 +149,8 @@ const SPECS: Record<
   },
   recover: {
     usage:
-      'usage: bench recover --experiment <uuid> [--cancel] [--account-ref <id>] --artifact-root <abs dir> (only with NO live controller for the experiment)',
-    values: ['experiment', 'artifact-root', 'account-ref'],
+      'usage: bench recover --experiment <uuid> [--cancel] [--account-ref <id> --registry-dir <abs dir> --helper-image <sha256:id>] --artifact-root <abs dir> (only with NO live controller for the experiment)',
+    values: ['experiment', 'artifact-root', 'account-ref', 'registry-dir', 'helper-image'],
     switches: ['cancel'],
     required: ['experiment', 'artifact-root'],
   },
@@ -159,12 +161,20 @@ const SPECS: Record<
     switches: [],
     required: ['run', 'grader-version', 'artifact-root'],
   },
+  credential: {
+    usage:
+      'usage: bench credential register --registry-dir <abs dir> --ref <id> --transport <name> [--label <text>] (the secret is read from stdin)',
+    values: ['registry-dir', 'ref', 'transport', 'label'],
+    switches: [],
+    required: ['registry-dir', 'ref', 'transport'],
+  },
 };
 const VALIDATORS: Record<string, (v: string) => boolean> = {
   experiment: (v) => uuid.safeParse(v).success,
   run: (v) => uuid.safeParse(v).success,
   'grader-version': (v) => idSchema.safeParse(v).success,
   'key-hash': (v) => hashSchema.safeParse(v).success,
+  'helper-image': (v) => /^sha256:[0-9a-f]{64}$/.test(v),
   phase: (v) => ['primary', 'extra', 'all'].includes(v),
   concurrency: (v) => /^[1-9][0-9]{0,2}$/.test(v),
 };
@@ -177,7 +187,8 @@ function parseArgs(command: Command, argv: readonly string[]) {
   const spec = SPECS[command];
   const values = new Map<string, string>();
   const switches = new Set<string>();
-  for (let i = 1; i < argv.length; i++) {
+  if (command === 'credential' && argv[1] !== 'register') throw new UsageError(spec.usage);
+  for (let i = command === 'credential' ? 2 : 1; i < argv.length; i++) {
     const arg = argv[i]!;
     const name = arg.startsWith('--') ? arg.slice(2) : '';
     if (spec.switches.includes(name)) {
@@ -528,6 +539,13 @@ async function recover(ctx: Ctx): Promise<number> {
   const { deps, values, out } = ctx;
   const experimentId = values.get('experiment')!;
   const accountRef = values.get('account-ref');
+  const registryDir = values.get('registry-dir');
+  const helperImageId = values.get('helper-image');
+  if (
+    (accountRef !== undefined) !== (registryDir !== undefined) ||
+    (accountRef !== undefined) !== (helperImageId !== undefined)
+  )
+    throw new UsageError(SPECS.recover.usage);
   // never silently skipped: a credential ref nothing can recover refuses before any write
   if (accountRef !== undefined && !deps.recoverResources)
     throw new BenchRefusal('runtime_not_wired');
@@ -565,7 +583,7 @@ async function recover(ctx: Ctx): Promise<number> {
         experimentId,
         runIds: await listRunIds(store, experimentId),
         scopesParent: path.join(artifacts.root, 'scopes'),
-        ...(accountRef === undefined ? {} : { accountRef }),
+        ...(accountRef === undefined ? {} : { accountRef, registryDir, helperImageId }),
       });
     out({
       result: 'resources',
@@ -616,6 +634,27 @@ async function replay(ctx: Ctx): Promise<number> {
   );
 }
 
+async function credential({ deps, values, out }: Ctx): Promise<number> {
+  if (!deps.readSecret) throw new BenchRefusal('runtime_not_wired');
+  const { RegisterRefusal, registerCredential } = await import('./credential-registry.js');
+  try {
+    const label = values.get('label');
+    const done = await registerCredential({
+      registryDir: values.get('registry-dir')!,
+      ref: values.get('ref')!,
+      transport: values.get('transport')!,
+      ...(label === undefined ? {} : { label }),
+      secret: await deps.readSecret(),
+    });
+    out({ result: 'registered', ...done });
+    return 0;
+  } catch (error) {
+    if (!(error instanceof RegisterRefusal)) throw error;
+    out(refusedLine(error.code));
+    return 3;
+  }
+}
+
 const HANDLERS: Record<Command, (ctx: Ctx) => Promise<number>> = {
   validate,
   'dry-plan': dryPlan,
@@ -623,6 +662,7 @@ const HANDLERS: Record<Command, (ctx: Ctx) => Promise<number>> = {
   status,
   recover,
   replay,
+  credential,
 };
 
 /** The stable `code` of a typed refusal, never its message. */

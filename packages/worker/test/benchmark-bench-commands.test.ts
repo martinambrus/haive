@@ -113,6 +113,18 @@ describe('usage strictness', () => {
       '--cancel',
     ],
     ['replay', '--run', crypto.randomUUID(), '--grader-version', 'g'],
+    ['credential'],
+    ['credential', 'list'],
+    ['credential', 'register', '--ref', 'cred_abcdef12', '--transport', 'gemini'],
+    [
+      'recover',
+      '--experiment',
+      crypto.randomUUID(),
+      '--artifact-root',
+      '/x',
+      '--registry-dir',
+      '/y',
+    ],
     [
       'replay',
       '--run',
@@ -350,7 +362,12 @@ describe('run', () => {
 
   it('the production deps wire no observation port and no judge port, so run stays refused', async () => {
     const prod = productionBenchDeps();
-    expect(Object.keys(prod).sort()).toEqual(['loadReplay', 'openStore', 'recoverResources']);
+    expect(Object.keys(prod).sort()).toEqual([
+      'loadReplay',
+      'openStore',
+      'readSecret',
+      'recoverResources',
+    ]);
     expect('port' in prod).toBe(false);
     expect(Object.keys(prod).some((k) => /judge/i.test(k))).toBe(false);
     const s = await setup();
@@ -818,9 +835,9 @@ describe('source boundaries of the new files', () => {
   });
 
   it('keeps the command list in one place', () => {
-    expect(BENCH_COMMANDS).toHaveLength(6);
+    expect(BENCH_COMMANDS).toHaveLength(7);
     expect(canonicalJson(BENCH_COMMANDS)).toBe(
-      canonicalJson(['validate', 'dry-plan', 'run', 'status', 'recover', 'replay']),
+      canonicalJson(['validate', 'dry-plan', 'run', 'status', 'recover', 'replay', 'credential']),
     );
   });
 });

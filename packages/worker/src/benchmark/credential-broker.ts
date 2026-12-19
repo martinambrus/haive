@@ -117,6 +117,7 @@ const journalSchema = z.array(
   z.custom<JournalEntry>((v) => typeof (v as JournalEntry | null)?.name === 'string'),
 );
 const secretsSchema = z.record(z.string(), z.string());
+export { registrySchema, REF, SPECS as BROKER_SPECS, type Spec as BrokerSpec };
 type Registry = z.infer<typeof registrySchema>;
 type Entry = z.infer<typeof entrySchema>;
 type Lock = z.infer<typeof lockSchema>;

@@ -19,7 +19,7 @@ const refusal = (fn: () => unknown): string | null => {
 };
 
 describe('bench plan', () => {
-  it('lists the six commands', () => {
+  it('lists the seven commands', () => {
     expect([...BENCH_COMMANDS]).toEqual([
       'validate',
       'dry-plan',
@@ -27,6 +27,7 @@ describe('bench plan', () => {
       'status',
       'recover',
       'replay',
+      'credential',
     ]);
   });
 

@@ -6,4 +6,5 @@ export const BENCH_COMMANDS = [
   'status',
   'recover',
   'replay',
+  'credential',
 ] as const;
