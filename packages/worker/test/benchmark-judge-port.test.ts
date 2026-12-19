@@ -53,7 +53,6 @@ import {
   type ChildMode,
   type JudgeWorldOver,
 } from './support/benchmark-judge-port-support.js';
-import { quiet as quietOn } from './support/real-io.js';
 
 const hooks = vi.hoisted(() => ({
   roles: [] as string[],
@@ -61,7 +60,44 @@ const hooks = vi.hoisted(() => ({
   onReserve: undefined as undefined | ((role: string) => void),
   /** When set, the proven gateway fact reports this allowlist hash instead of the measured one. */
   allowlistHash: undefined as string | undefined,
+  /** Real fs-safe calls started and not yet settled: the port's real file io is invisible to the fake clock. */
+  fsInflight: 0,
 }));
+vi.mock('@haive/shared/fs-safe', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@haive/shared/fs-safe')>();
+  const track = <T>(r: T): T => {
+    if (r && typeof (r as { then?: unknown }).then === 'function') {
+      hooks.fsInflight += 1;
+      return (r as unknown as Promise<unknown>)
+        .finally(() => {
+          hooks.fsInflight -= 1;
+        })
+        .then((v) =>
+          v && typeof (v as { close?: unknown }).close === 'function' ? handle(v) : v,
+        ) as T;
+    }
+    return r;
+  };
+  /** A held descriptor: its own calls (read, close) are real io too. */
+  const handle = <H extends object>(h: H): H =>
+    new Proxy(h, {
+      get(target, key) {
+        const v = Reflect.get(target, key, target) as unknown;
+        return typeof v === 'function'
+          ? (...a: unknown[]) => track((v as (...x: unknown[]) => unknown).apply(target, a))
+          : v;
+      },
+    });
+  const wrapped: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(actual)) {
+    const isClass = typeof v === 'function' && /^class\b/.test(Function.prototype.toString.call(v));
+    wrapped[k] =
+      typeof v === 'function' && !isClass
+        ? (...a: unknown[]) => track((v as (...x: unknown[]) => unknown)(...a))
+        : v;
+  }
+  return { ...actual, ...wrapped };
+});
 vi.mock('../src/benchmark/resource-owner.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/benchmark/resource-owner.js')>();
   return {
@@ -171,9 +207,18 @@ const HANG_DEADLINES = [
   CALL_LIMITS.cleanup.totalMs,
 ];
 
-/** Waits, in real turns, until nothing new reached docker, the broker or the child: the port is parked on a timer. */
-async function quiet(w: World, turns = 2000): Promise<void> {
-  await quietOn(() => w.events.length + w.fake.calls.length, turns);
+/**
+ * Waits until the port is parked on the fake clock and on nothing else: no real fs-safe call (scope directory
+ * creation, reads, removals) is in flight on two consecutive real turns, and a fake timer is armed (or `done`).
+ * Real file io is the only thing outside the fake clock the port waits on, so with none in flight a microtask
+ * flush leaves it blocked on a timer, and a fake-time advance cannot spend a bound on file io.
+ */
+async function parked(done: () => boolean = () => false): Promise<void> {
+  let idle = 0;
+  await reached(() => {
+    idle = hooks.fsInflight === 0 ? idle + 1 : 0;
+    return idle >= 2 && (done() || vi.getTimerCount() > 0);
+  });
 }
 
 /**
@@ -191,7 +236,7 @@ async function runWith(
   if (o.reach) await reached(o.reach);
   o.abort?.abort();
   for (const ms of o.advance ?? []) {
-    await quiet(w);
+    await parked(() => done);
     if (done) break;
     await vi.advanceTimersByTimeAsync(ms);
   }
@@ -722,12 +767,12 @@ describe('C3 exit paths: the lease is finished once when taken and never otherwi
     expect(w.broker.finishCalls).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
     // The child may still hold the lease's volumes: its finish waits one release grace for the call.
-    await quiet(w);
+    await parked();
     expect(w.broker.finishCalls).toEqual([]);
     await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs - 1);
     expect(w.broker.finishCalls).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
-    await quiet(w);
+    await reached(() => w.broker.finishCalls.length === 1);
     expect(w.broker.finishCalls).toEqual([w.lease]);
     const refusal = refusedWith(await drive(p));
     expect(refusal.code).toBe('child_deadline');
@@ -763,7 +808,7 @@ describe('C3 exit paths: the lease is finished once when taken and never otherwi
     expect(w.child.calls[0]!.ctx.signal.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(w.deadlineMs);
     expect(w.child.calls[0]!.ctx.signal.aborted).toBe(true);
-    await quiet(w);
+    await parked();
     await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
     expect(refusedWith(await drive(p)).code).toBe('child_deadline');
   });
@@ -1090,7 +1135,7 @@ describe('C5 the single send', () => {
       await reached(() => w.child.calls.length === 1);
       if (mode === 'hang') {
         await vi.advanceTimersByTimeAsync(w.deadlineMs);
-        await quiet(w);
+        await parked();
         await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
         await drive(p);
       } else await drive(p);
