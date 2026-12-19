@@ -5,6 +5,13 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { INSTALL_LABEL } from '@haive/shared';
 import { createDockerPort } from '../src/benchmark/docker-port.js';
+import { productionDockerPort } from '../src/benchmark/docker-context.js';
+import { recoverExperimentResources } from '../src/benchmark/observation-recovery.js';
+import {
+  recoverObservationScope,
+  scratchName,
+  withObservationScope,
+} from '../src/benchmark/observation-scope.js';
 import { openSqlRunner } from '../src/benchmark/private-database.js';
 import { startPrivatePostgres, type PrivatePostgres } from '../src/benchmark/private-postgres.js';
 import {
@@ -263,6 +270,150 @@ describe.skipIf(!enabled)('benchmark observation shapes against the local docker
         expect(await readFile(path.join(device, 'first.txt'), 'utf8')).toBe(first);
       } finally {
         await rm(root, { recursive: true, force: true });
+      }
+    },
+    STEP_TIMEOUT_MS,
+  );
+  it(
+    'recover by journal id with real docker',
+    async () => {
+      const real = await productionDockerPort();
+      const experiment = randomUUID();
+      const observation = randomUUID();
+      const scopeIdentity = resolveIdentity({ owner: OWNER, experiment, observation }, 'haive');
+      const ownInstall = scopeIdentity.installId;
+      const parent = await mkdtemp(path.join(BIND_PARENT, '.haive-bench-recover-'));
+      await chmod(parent, 0o700);
+      const made = {
+        containers: [] as string[],
+        networks: [] as string[],
+        volumes: [] as string[],
+      };
+      const dead: DockerPort = async () => {
+        throw new Error('the process is gone');
+      };
+      const listing = async (): Promise<string> => {
+        const filter = `label=${INSTALL_LABEL}=${ownInstall}`;
+        const rows = [
+          await real(['ps', '-a', '--no-trunc', '--filter', filter, '--format', '{{.ID}}'], {
+            timeoutMs: COMMAND_MS,
+          }),
+          await real(['network', 'ls', '--no-trunc', '--filter', filter, '--format', '{{.ID}}'], {
+            timeoutMs: COMMAND_MS,
+          }),
+          await real(['volume', 'ls', '--filter', filter, '--format', '{{.Name}}'], {
+            timeoutMs: COMMAND_MS,
+          }),
+        ];
+        for (const r of rows) if (r.exitCode !== 0 || r.timedOut) throw new Error('listing failed');
+        return rows.map((r) => r.stdout.trim()).join('');
+      };
+      try {
+        // The cleanup docker is dead, so the scope ends exactly as a crashed process leaves it.
+        const abandoned = await withObservationScope(
+          {
+            parent,
+            identity: scopeIdentity,
+            docker: dead,
+            cleanup: { commandTimeoutMs: 1000, totalMs: 3000 },
+          },
+          async (scope) => {
+            const net = await createOwnedNetwork(real, scope.journal, 'rec-n', { internal: true });
+            made.networks.push(net.id);
+            const device = path.join(scope.dir, 'wrappers');
+            await mkdir(device, { mode: 0o755 });
+            await chmod(device, 0o755);
+            made.volumes.push(
+              await createOwnedVolume(real, scope.journal, 'wrappers', {
+                bind: { device, root: scope.dir },
+              }),
+            );
+            const pg = await startPrivatePostgres({
+              docker: real,
+              journal: scope.journal,
+              image: postgresId,
+            });
+            made.containers.push(pg.id);
+            // journalled by intent only: recovery must find it by name and remove it by the listed id
+            const name = await scope.containers.reserve('stub');
+            const labels = Object.entries(ownershipLabels(scopeIdentity, 'stub')).flatMap(
+              ([k, v]) => ['--label', `${k}=${v}`],
+            );
+            const stub = await real(
+              [
+                'create',
+                '--pull',
+                'never',
+                '--name',
+                name,
+                ...labels,
+                '--network',
+                'none',
+                '--cap-drop',
+                'ALL',
+                peerId,
+                'true',
+              ],
+              { timeoutMs: COMMAND_MS },
+            );
+            made.containers.push(stub.stdout.trim());
+            await mkdir(path.join(scope.dir, 'repos', 'replay-x'), { recursive: true });
+          },
+        );
+        expect(abandoned.ok).toBe(true);
+        expect(abandoned.cleanup.scratch).toBe('kept');
+        const before = await listing();
+        expect(before).not.toBe('');
+        measure('recover-created-before', {
+          containers: made.containers.length,
+          networks: made.networks.length,
+          volumes: made.volumes.length,
+        });
+
+        // The ledger owner is t867p5-test so every object keeps this suite's owner label.
+        const report = await recoverExperimentResources({
+          experimentId: experiment,
+          runIds: [observation],
+          scopesParent: parent,
+          docker: real,
+          liveInstallId: 'haive',
+          recover: (o) => recoverObservationScope({ ...o, identity: scopeIdentity }),
+        });
+        measure('recover-report', report);
+        expect(report).toEqual({
+          complete: true,
+          checked: 1,
+          absent: 0,
+          recovered: 1,
+          problems: [],
+          credential: null,
+        });
+        expect(await listing()).toBe('');
+        for (const id of made.containers) {
+          expect(
+            (await real(['inspect', '--type', 'container', id], { timeoutMs: COMMAND_MS }))
+              .exitCode,
+          ).not.toBe(0);
+        }
+        for (const id of made.networks) {
+          expect(
+            (await real(['network', 'inspect', id], { timeoutMs: COMMAND_MS })).exitCode,
+          ).not.toBe(0);
+        }
+        for (const name of made.volumes) {
+          expect(
+            (await real(['volume', 'inspect', name], { timeoutMs: COMMAND_MS })).exitCode,
+          ).not.toBe(0);
+        }
+        expect(await readdir(parent)).not.toContain(scratchName(scopeIdentity));
+      } finally {
+        for (const id of made.containers)
+          await real(['rm', '-f', '-v', id], { timeoutMs: COMMAND_MS });
+        for (const id of made.networks)
+          await real(['network', 'rm', id], { timeoutMs: COMMAND_MS });
+        for (const name of made.volumes)
+          await real(['volume', 'rm', name], { timeoutMs: COMMAND_MS });
+        await rm(parent, { recursive: true, force: true });
       }
     },
     STEP_TIMEOUT_MS,
