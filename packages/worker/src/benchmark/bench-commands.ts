@@ -753,7 +753,8 @@ async function verifyCanary({ deps, values, out }: Ctx): Promise<number> {
     vendorDir: values.get('vendor-dir')!,
     ...(detailFile === undefined ? {} : { detailFile }),
     repoRoot: seams.repoRoot ?? CHECKOUT_ROOT,
-    scratchRoot: deps.scratchRoot ?? tmpdir(),
+    // Docker Desktop's daemon binds only paths it can see (under the WSL home, not /tmp): the vendor tree is a bind source too, so its parent is on the same side.
+    scratchRoot: deps.scratchRoot ?? path.dirname(values.get('vendor-dir')!),
     ...(seams.docker ? { docker: seams.docker } : {}),
     ...(seams.restoreBase ? { restoreBase: seams.restoreBase } : {}),
     ...(seams.env ? { env: seams.env } : {}),

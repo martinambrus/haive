@@ -108,7 +108,7 @@ export interface PreparedVerificationState extends PreparedVerification {
   unitId: string;
 }
 
-async function imagePresent(docker: DockerPort, image: string): Promise<boolean> {
+export async function imagePresent(docker: DockerPort, image: string): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
   const timedOut = new Promise<null>((resolve) => {
     timer = setTimeout(() => resolve(null), VERIFICATION_INSPECT_TIMEOUT_MS);
@@ -128,7 +128,7 @@ async function imagePresent(docker: DockerPort, image: string): Promise<boolean>
   }
 }
 
-async function vendorMatches(vendorDir: string, treeSha256: string): Promise<boolean> {
+export async function vendorMatches(vendorDir: string, treeSha256: string): Promise<boolean> {
   try {
     const tree = await snapshotTree(vendorDir, { limits: VENDOR_LIMITS });
     return tree.violations.length === 0 && tree.hash === treeSha256;

@@ -24,6 +24,8 @@ export const AUTHORING_REFUSAL_CODES = [
   'vendor_mismatch',
   'detail_inside_repo',
   'detail_unusable',
+  'scratch_inside_repo',
+  'scratch_unusable',
 ] as const;
 export type AuthoringRefusalCode = (typeof AUTHORING_REFUSAL_CODES)[number];
 
