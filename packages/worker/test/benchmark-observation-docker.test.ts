@@ -1,4 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { INSTALL_LABEL } from '@haive/shared';
 import { createDockerPort } from '../src/benchmark/docker-port.js';
@@ -8,6 +11,7 @@ import {
   ResourceJournal,
   cleanupJournalled,
   createOwnedNetwork,
+  createOwnedVolume,
   ownershipLabels,
   resolveIdentity,
   type DockerPort,
@@ -24,6 +28,8 @@ const enabled = process.env.BENCHMARK_OBSERVATION_DOCKER_TEST === '1';
 const OWNER = 't867p5-test';
 const POSTGRES_REF = 'pgvector/pgvector:pg18';
 const PEER_REF = 'alpine:3';
+// MEASURED: Docker Desktop binds a directory under the WSL home; the volume's device must be a path the daemon sees.
+const BIND_PARENT = homedir();
 const STEP_TIMEOUT_MS = 300_000;
 const COMMAND_MS = 30_000;
 const FULL_ID = /^[0-9a-f]{64}$/;
@@ -185,6 +191,79 @@ describe.skipIf(!enabled)('benchmark observation shapes against the local docker
       expect(bindings).toHaveLength(1);
       expect(bindings[0]!.HostIp).toBe('127.0.0.1');
       expect(Number.isInteger(Number(bindings[0]!.HostPort))).toBe(true);
+    },
+    STEP_TIMEOUT_MS,
+  );
+
+  it(
+    'bind-backed owned volume through the product code',
+    async () => {
+      const root = await mkdtemp(path.join(BIND_PARENT, '.haive-bench-bind-'));
+      try {
+        const device = path.join(root, 'wrappers');
+        await mkdir(device, { mode: 0o755 });
+        await chmod(device, 0o755);
+        const first = randomBytes(12).toString('hex');
+        await writeFile(path.join(device, 'first.txt'), first, { mode: 0o644 });
+
+        const volume = await createOwnedVolume(port, journal, 'wrappers', {
+          bind: { device, root },
+        });
+        const inspected = await dk(['volume', 'inspect', volume, '--format', '{{json .Options}}']);
+        measure('volume-options', JSON.parse(inspected.stdout));
+
+        const cat = async (file: string): Promise<{ code: number | null; out: string }> => {
+          const labels = Object.entries(ownershipLabels(identity, 'bind-peer')).flatMap(
+            ([k, v]) => ['--label', `${k}=${v}`],
+          );
+          const created = await dk([
+            'create',
+            '--pull',
+            'never',
+            '--name',
+            `${installId}-bind-${randomBytes(8).toString('hex')}`,
+            ...labels,
+            '--network',
+            'none',
+            '--cap-drop',
+            'ALL',
+            '--mount',
+            `type=volume,source=${volume},target=/w,readonly,volume-subpath=${file},volume-nocopy=true`,
+            peerId,
+            'cat',
+            '/w',
+          ]);
+          const id = created.stdout.trim();
+          expect(id).toMatch(FULL_ID);
+          ledger.push({ kind: 'container', id });
+          const ran = await dk(['start', '-a', id]);
+          // The volume cannot be removed while a stopped container still references it.
+          await dk(['rm', '-f', '-v', id]);
+          return { code: ran.exitCode, out: ran.stdout };
+        };
+
+        const a = await cat('first.txt');
+        measure('bind-volume-reads-host-file', { code: a.code, matches: a.out === first });
+        const second = randomBytes(12).toString('hex');
+        await writeFile(path.join(device, 'second.txt'), second, { mode: 0o644 });
+        const b = await cat('second.txt');
+        measure('bind-volume-sees-file-written-after-create', {
+          code: b.code,
+          matches: b.out === second,
+        });
+
+        const rm1 = await dk(['volume', 'rm', volume]);
+        measure('volume-rm-exit-code', rm1.exitCode);
+        const kept = (await readdir(device)).sort();
+        measure('host-dir-after-volume-rm', kept);
+        expect(a).toEqual({ code: 0, out: first });
+        expect(b).toEqual({ code: 0, out: second });
+        expect(rm1.exitCode).toBe(0);
+        expect(kept).toEqual(['first.txt', 'second.txt']);
+        expect(await readFile(path.join(device, 'first.txt'), 'utf8')).toBe(first);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
     },
     STEP_TIMEOUT_MS,
   );
