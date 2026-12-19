@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LivePriceRow } from '@haive/shared';
 import type { Pack } from '@haive/module-benchmarks/contracts';
 import type { ExperimentRow, RunRow } from '@haive/module-benchmarks/store';
+import { runResultSchema } from '@haive/module-benchmarks/contracts';
+import { BenchmarkStoreError } from '@haive/module-benchmarks/store';
+import { ArtifactStore } from '../src/benchmark/artifacts.js';
 import type { Lease } from '../src/benchmark/credential-broker.js';
 import {
   CHILD_RESULT_KIND,
@@ -26,7 +29,14 @@ import {
   type PreparedContestant,
 } from '../src/benchmark/observation-port.js';
 import type { ResourceJournal } from '../src/benchmark/resource-owner.js';
-import type { ObservationEvidence, ObservationRequest } from '../src/benchmark/run.js';
+import { RunJournal } from '../src/benchmark/run-journal.js';
+import {
+  runSlot,
+  type ObservationEvidence,
+  type ObservationRequest,
+  type RunDeps,
+  type RunStore,
+} from '../src/benchmark/run.js';
 import type { ExecutionOutcome } from '../src/queues/cli-exec/invocation-contracts.js';
 import { SANDBOX_WORKDIR } from '../src/sandbox/sandbox-runner.js';
 import { FakeEgressDocker } from './support/benchmark-egress-fake-docker.js';
@@ -941,5 +951,193 @@ describe('judge controls: single send under concurrency, given-up finish, versio
     expect((await run(w)).observedCliVersion).toBeNull();
     const w2 = world({ prepared: (p) => ({ ...p, observedCliVersion: null }) });
     expect((await run(w2)).observedCliVersion).toBeNull();
+  });
+});
+
+describe('E8 runSlot with the real port', () => {
+  const PLAN = sha('plan');
+  /** The least store runSlot needs: one experiment, one slot, rows in memory. */
+  function slotStore(w: World, onDispatch: () => void) {
+    const experimentId = randomUUID();
+    let tick = 0;
+    const stamp = () => new Date(Date.UTC(2026, 0, 1) + ++tick * 1000).toISOString();
+    const snapshot = {
+      stepId: 'step-1',
+      fixtureId: 'fixture-1',
+      unitId: 'triage-a',
+      agentId: null,
+      seat: null,
+      build: 'build-1',
+      sourceHash: sha('s'),
+      sourcePromptHash: sha('sp'),
+      finalPromptHash: sha('fp'),
+      fixtureHash: sha('fx'),
+      providerSnapshot: {},
+      requestedModel: MODEL,
+      effort: 'high',
+      effortSource: 'step',
+      cliVersion: '2.1.0',
+      imageIdentity: null,
+    };
+    const policy = {
+      cells: [{ id: 'cell-1', snapshot }],
+      slots: [{ id: 'slot-1', cellId: 'cell-1', phase: 'main', runIndex: 0 }],
+      limits: { maxCalls: 1, wallMs: 60_000 },
+      graderVersion: 'g1',
+      admission: {
+        schemaVersion: 1,
+        planHash: PLAN,
+        aggregate: { calls: 1, tokens: null, usd: null },
+        judge: { calls: 0, tokens: null, usd: null },
+        contestantEnvelope: { tokens: 1000, usd: 1 },
+        judgeSlots: [],
+      },
+    };
+    const runs = new Map<string, Record<string, any>>();
+    const copy = (r: Record<string, any> | undefined) => (r ? { ...r } : null);
+    const store = {
+      runs,
+      experimentId,
+      async getExperiment(id: string) {
+        if (id !== experimentId) return null;
+        return {
+          id,
+          packId: 'pack-1',
+          inputHash: sha('in'),
+          keyHash: sha('key'),
+          cohort: w.req.experiment.cohort,
+          cohortHash: sha('c'),
+          policy,
+          status: 'open',
+          createdAt: stamp(),
+          endedAt: null,
+        } as never;
+      },
+      async getPack() {
+        return {
+          packId: 'pack-1',
+          inputHash: sha('in'),
+          keyHash: sha('key'),
+          manifest: { packId: 'pack-1' },
+          artifactRef: `artifact:pack:sha256:${sha('pack')}`,
+        } as never;
+      },
+      async reserveRun(_e: string, slotId: string) {
+        if ([...runs.values()].some((r) => r.slotId === slotId))
+          throw new BenchmarkStoreError('slot_taken');
+        const row = {
+          id: randomUUID(),
+          experimentId,
+          slotId,
+          phase: 'main',
+          runIndex: 0,
+          packId: 'pack-1',
+          inputHash: sha('in'),
+          keyHash: sha('key'),
+          cohortHash: sha('c'),
+          snapshot,
+          dispatchedAt: null,
+          outcome: null,
+          result: null,
+          createdAt: stamp(),
+          endedAt: null,
+        };
+        runs.set(row.id, row);
+        return { ...row } as never;
+      },
+      async markRunDispatched(id: string) {
+        const row = runs.get(id)!;
+        row.dispatchedAt = stamp();
+        onDispatch();
+        return { ...row } as never;
+      },
+      async getRunBySlot(_e: string, slotId: string) {
+        return copy([...runs.values()].find((r) => r.slotId === slotId)) as never;
+      },
+      async getRun(id: string) {
+        return copy(runs.get(id)) as never;
+      },
+      async listUnfinalizedRuns() {
+        return [...runs.values()].filter((r) => r.outcome === null).map((r) => ({ ...r })) as never;
+      },
+      async finalizeRun(id: string, value: unknown) {
+        const result = runResultSchema.parse(value);
+        const row = runs.get(id)!;
+        row.outcome = result.outcome;
+        row.result = result;
+        row.endedAt = result.endedAt;
+        return { ...row } as never;
+      },
+      async finishExperiment() {},
+    };
+    return store;
+  }
+
+  async function slot(w: World) {
+    const store = slotStore(w, () => w.events.push('dispatch'));
+    let n = 0;
+    let m = 0;
+    const deps: RunDeps = {
+      store: store as unknown as RunStore,
+      journal: new RunJournal(w.root),
+      artifacts: await ArtifactStore.open(w.root),
+      port: w.port,
+      loadPack: async () => ({ packId: 'pack-1' }) as never,
+      now: () => new Date(Date.UTC(2026, 0, 2) + (n += 1000)),
+      monotonic: () => (m += 7),
+    };
+    const done = await drive(
+      runSlot(deps, {
+        experimentId: store.experimentId,
+        slotId: 'slot-1',
+        approvedPlanHash: PLAN,
+        accountRef: w.req.accountRef,
+      }),
+    );
+    return { store, done };
+  }
+
+  it('prove, stamp, execute, release, publish, finalize: the lease is taken before the stamp and finished once', async () => {
+    const w = world({ priceRows: async () => [priceRow('litellm')] });
+    const { store, done } = await slot(w);
+    expect(done.status).toBe('finalized');
+    if (done.status !== 'finalized') return;
+    expect(done.result.artifactRef).toMatch(/^artifact:/);
+    expect(w.child.calls).toHaveLength(1);
+    expect(w.broker.finishCalls).toEqual([w.lease]);
+    const at = (e: string) => w.events.indexOf(e);
+    expect(at('acquire')).toBeGreaterThan(-1);
+    expect(at('acquire')).toBeLessThan(at('dispatch'));
+    expect(at('dispatch')).toBeLessThan(at('finish'));
+    expect(at('finish')).toBeLessThan(at('restore.release'));
+    expect([...store.runs.values()].map((r) => r.outcome)).toEqual([done.result.outcome]);
+    expect(w.fake.isEmpty()).toBe(true);
+    expect(readdirSync(w.scopes)).toEqual([]);
+    // The published bundle and the journal never carry the lease value.
+    const walk = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((d) =>
+        d.isDirectory() ? walk(path.join(dir, d.name)) : [path.join(dir, d.name)],
+      );
+    const files = walk(w.root);
+    expect(files.length).toBeGreaterThan(3);
+    const holding = (list: string[]) => list.filter((f) => readFileSync(f).includes(w.secret));
+    expect(holding(files)).toEqual([]);
+    // Positive control: the same scan finds the value in a planted file.
+    const planted = path.join(tempDir('bench-plant-'), 'planted.bin');
+    writeFileSync(planted, Buffer.from(`x${w.secret}y`));
+    expect(holding([...files, planted])).toEqual([planted]);
+  });
+
+  it('a refused child still finishes the lease once and finalizes the run without an artifact', async () => {
+    const w = world();
+    w.child.impl = async (frame) => refusedFrame(frame.names, 'refused', 'mount_bind_arbitrary');
+    const { store, done } = await slot(w);
+    expect(done.status).toBe('finalized');
+    expect(w.broker.finishCalls).toEqual([w.lease]);
+    expect(w.fake.isEmpty()).toBe(true);
+    expect(readdirSync(w.scopes)).toEqual([]);
+    const [row] = [...store.runs.values()];
+    expect(row!.outcome).not.toBeNull();
+    expect(row!.result.artifactRef).toBeNull();
   });
 });
