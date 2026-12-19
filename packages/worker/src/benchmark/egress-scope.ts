@@ -232,7 +232,7 @@ export async function teardownEntries(
     const settled = sub.entries();
     for (const e of settled) {
       try {
-        await journal.mark(e.name, e.status, e.id);
+        await Promise.race([journal.mark(e.name, e.status, e.id), stop.promise]);
       } catch {
         /* the sub-journal result below is the authority */
       }
@@ -287,10 +287,12 @@ export async function buildEgressScope(input: EgressScopeInput): Promise<EgressS
   };
 
   const stage = async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
+    const stopped = stop.reason();
+    if (stopped) throw stopped;
     try {
       const work = fn();
       inflight.track(work);
-      return await work;
+      return await Promise.race([work, stop.promise]);
     } catch (e) {
       if (e instanceof EgressRefusal) throw e;
       throw new EgressRefusal('egress_network_create_failed', name);

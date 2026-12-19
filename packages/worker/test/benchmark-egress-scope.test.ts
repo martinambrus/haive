@@ -723,4 +723,71 @@ describe('calls and persists that outlive their caller', () => {
     );
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('a persist that never resolves ends the build at totalMs and the teardown at its deadline, with no docker call after stop', async () => {
+    vi.useFakeTimers();
+    const w = world(() => new Promise<void>(() => undefined));
+    const settled = settle(
+      buildEgressScope(w.input({ limits: { totalMs: 2_000, cleanup: { totalMs: 3_000 } } })),
+    );
+    await vi.waitFor(() => expect(w.journal.entries()).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(3_000);
+    const err = (await settled) as EgressBuildFailure;
+    expect(err).toBeInstanceOf(EgressBuildFailure);
+    expect(err.code).toBe('egress_deadline');
+    expect(err.cleanup.status).toBe('egress_cleanup_unverified');
+    expect(w.fake.calls.map((a) => a[0])).toEqual(['image']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a persist that never resolves ends the build at an abort signal', async () => {
+    vi.useFakeTimers();
+    const w = world(() => new Promise<void>(() => undefined));
+    const ac = new AbortController();
+    const settled = settle(
+      buildEgressScope(w.input({ signal: ac.signal, limits: { cleanup: { totalMs: 3_000 } } })),
+    );
+    await vi.waitFor(() => expect(w.journal.entries()).toHaveLength(1));
+    ac.abort();
+    await vi.advanceTimersByTimeAsync(3_000);
+    const err = (await settled) as EgressBuildFailure;
+    expect(err.code).toBe('egress_deadline');
+    expect(err.detail).toBe('aborted');
+    expect(w.fake.calls.map((a) => a[0])).toEqual(['image']);
+  });
+
+  it('a persist that resolves after stop starts no docker work', async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const w = world(() => gate);
+    const settled = settle(
+      buildEgressScope(w.input({ limits: { totalMs: 2_000, cleanup: { totalMs: 60_000 } } })),
+    );
+    await vi.waitFor(() => expect(w.journal.entries()).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(2_000);
+    release();
+    const err = (await settled) as EgressBuildFailure;
+    expect(err.code).toBe('egress_deadline');
+    expect(w.fake.calls.some(isNetCreate)).toBe(false);
+    expect(err.cleanup.status).toBe('verified-absent');
+    expect(w.fake.isEmpty()).toBe(true);
+  });
+
+  it('a journal mark that never resolves ends the teardown at its deadline', async () => {
+    vi.useFakeTimers();
+    let hang = false;
+    const w = world(() => (hang ? new Promise<void>(() => undefined) : Promise.resolve()));
+    const scope = await buildEgressScope(w.input({ limits: { cleanup: { totalMs: 3_000 } } }));
+    hang = true;
+    const done = scope.teardown();
+    await vi.advanceTimersByTimeAsync(3_000);
+    const result = await done;
+    expect(result.status).toBe('verified-absent');
+    expect(w.fake.isEmpty()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
