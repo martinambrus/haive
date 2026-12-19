@@ -19,7 +19,7 @@ const refusal = (fn: () => unknown): string | null => {
 };
 
 describe('bench plan', () => {
-  it('lists the eight commands', () => {
+  it('lists the ten commands', () => {
     expect([...BENCH_COMMANDS]).toEqual([
       'validate',
       'dry-plan',
@@ -29,6 +29,8 @@ describe('bench plan', () => {
       'replay',
       'credential',
       'vendor-hash',
+      'key-verification',
+      'verify-canary',
     ]);
   });
 

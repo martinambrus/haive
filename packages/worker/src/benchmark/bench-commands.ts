@@ -19,6 +19,7 @@ import {
   type ExperimentRow,
 } from '@haive/module-benchmarks/store';
 import { artifactRef, ArtifactRefusal, ArtifactStore } from './artifacts.js';
+import { AuthoringRefusal, CHECKOUT_ROOT } from './authoring-shared.js';
 import { BENCH_COMMANDS } from './bench-names.js';
 import { buildPlan, PlanRefusal } from './bench-plan.js';
 import { CohortRefusal, isExportable } from './cohort.js';
@@ -26,6 +27,7 @@ import { readObject } from './manifest-inputs.js';
 import { restoreBaseFromPack } from './pack-restore.js';
 import type { RecoveryRequest, ResourceRecovery } from './observation-recovery.js';
 import { publishPack } from './publish-pack.js';
+import type { DockerPort } from './resource-owner.js';
 import { ReplayRefusal, replayRun, type PlanDriftMode, type ReplayDeps } from './replay.js';
 import {
   cancelExperiment,
@@ -74,6 +76,19 @@ export interface BenchDeps {
   scratchRoot?: string;
   /** Raises or lowers the `vendor-hash` walk limits; a test injects small ones. */
   vendorLimits?: Partial<MutationLimits>;
+  /** Seams of `key-verification` and `verify-canary`; production leaves them out. */
+  authoring?: {
+    /** `--out` and `--detail-file` must lie outside it; defaults to this checkout. */
+    repoRoot?: string;
+    /** The docker port `verify-canary` runs on; defaults to the production port. */
+    docker?: () => Promise<DockerPort>;
+    /** Restores a unit's base tree for `verify-canary`; defaults to `restoreBaseFromPack`. */
+    restoreBase?: ReplayDeps['restoreBase'];
+    /** Read for the live install id and the docker selection; defaults to `process.env`. */
+    env?: Readonly<Record<string, string | undefined>>;
+    /** Aborts a `verify-canary` run; defaults to SIGINT and SIGTERM. */
+    signal?: AbortSignal;
+  };
 }
 
 export type BenchRefusalCode =
@@ -178,12 +193,28 @@ const SPECS: Record<
     switches: [],
     required: ['registry-dir', 'ref', 'transport'],
   },
+  'key-verification': {
+    usage:
+      'usage: bench key-verification --pack <abs dir> --section <abs file> --out <abs dir> --author <id>',
+    values: ['pack', 'section', 'out', 'author'],
+    switches: [],
+    required: ['pack', 'section', 'out', 'author'],
+  },
+  'verify-canary': {
+    usage:
+      'usage: bench verify-canary --pack <abs dir> --unit <unitId> --vendor-dir <abs dir> [--detail-file <abs file>]',
+    values: ['pack', 'unit', 'vendor-dir', 'detail-file'],
+    switches: [],
+    required: ['pack', 'unit', 'vendor-dir'],
+  },
 };
 const VALIDATORS: Record<string, (v: string) => boolean> = {
   experiment: (v) => uuid.safeParse(v).success,
   run: (v) => uuid.safeParse(v).success,
   'grader-version': (v) => idSchema.safeParse(v).success,
   'key-hash': (v) => hashSchema.safeParse(v).success,
+  author: (v) => idSchema.safeParse(v).success,
+  unit: (v) => idSchema.safeParse(v).success,
   'helper-image': (v) => /^sha256:[0-9a-f]{64}$/.test(v),
   phase: (v) => ['primary', 'extra', 'all'].includes(v),
   'plan-drift': (v) => v === 'refuse' || v === 'regrade',
@@ -197,6 +228,16 @@ const COMMAND_VALIDATORS: Partial<Record<Command, Record<string, (v: string) => 
     'registry-dir': (v) => path.isAbsolute(v),
   },
   'vendor-hash': { dir: (v) => path.isAbsolute(v) },
+  'key-verification': {
+    pack: (v) => path.isAbsolute(v),
+    section: (v) => path.isAbsolute(v),
+    out: (v) => path.isAbsolute(v),
+  },
+  'verify-canary': {
+    pack: (v) => path.isAbsolute(v),
+    'vendor-dir': (v) => path.isAbsolute(v),
+    'detail-file': (v) => path.isAbsolute(v),
+  },
 };
 
 function parseArgs(command: Command, argv: readonly string[]) {
@@ -686,6 +727,42 @@ async function vendorHash({ deps, values, out }: Ctx): Promise<number> {
   return 0;
 }
 
+/** Writes the pack with `key.tests.verification` set; prints hashes only, never plan, test or key text. */
+async function keyVerification({ deps, values, out }: Ctx): Promise<number> {
+  const { writeKeyVerification } = await import('./key-verification.js');
+  const report = await writeKeyVerification({
+    pack: await readPack(values.get('pack')!),
+    sectionFile: values.get('section')!,
+    author: values.get('author')!,
+    now: (deps.now ?? (() => new Date()))(),
+    out: values.get('out')!,
+    repoRoot: deps.authoring?.repoRoot ?? CHECKOUT_ROOT,
+  });
+  out({ result: 'written', ...report });
+  return 0;
+}
+
+/** Runs the pack's plan on its reference and on the untouched base; prints codes and counts only. */
+async function verifyCanary({ deps, values, out }: Ctx): Promise<number> {
+  const { runVerifyCanary } = await import('./verify-canary.js');
+  const detailFile = values.get('detail-file');
+  const seams = deps.authoring ?? {};
+  const report = await runVerifyCanary({
+    pack: await readPack(values.get('pack')!),
+    unitId: values.get('unit')!,
+    vendorDir: values.get('vendor-dir')!,
+    ...(detailFile === undefined ? {} : { detailFile }),
+    repoRoot: seams.repoRoot ?? CHECKOUT_ROOT,
+    scratchRoot: deps.scratchRoot ?? tmpdir(),
+    ...(seams.docker ? { docker: seams.docker } : {}),
+    ...(seams.restoreBase ? { restoreBase: seams.restoreBase } : {}),
+    ...(seams.env ? { env: seams.env } : {}),
+    ...(seams.signal ? { signal: seams.signal } : {}),
+  });
+  out({ result: 'canary', ...report });
+  return report.ok ? 0 : 3;
+}
+
 const HANDLERS: Record<Command, (ctx: Ctx) => Promise<number>> = {
   validate,
   'dry-plan': dryPlan,
@@ -695,6 +772,8 @@ const HANDLERS: Record<Command, (ctx: Ctx) => Promise<number>> = {
   replay,
   credential,
   'vendor-hash': vendorHash,
+  'key-verification': keyVerification,
+  'verify-canary': verifyCanary,
 };
 
 /** The stable `code` of a typed refusal, never its message. */
@@ -707,7 +786,8 @@ function refusalCode(error: unknown): string | null {
     error instanceof ArtifactRefusal ||
     error instanceof JournalRefusal ||
     error instanceof CohortRefusal ||
-    error instanceof MaterializeRefusal
+    error instanceof MaterializeRefusal ||
+    error instanceof AuthoringRefusal
   )
     return error.code;
   return null;
