@@ -1557,7 +1557,7 @@ No PR owns it. `docs/architecture/benchmarks.md` "S3 PR E" (~:1131-1138) and "Op
 - (PR 5 requirement from PR 4, 2026-12-19) Under owned egress the in-stack models host and its proxy extras are bypassed (`sandbox-runner.ts` ~:66, ~:420-425), and nothing checks the CLI's final endpoint host against the egress profile: an endpoint outside it fails at connect time, not as the typed `egress_endpoint_not_allowlisted` refusal. The composition must run that check before spend (analyst A notes 2.3).
 - (owed live check from PR 4, 2026-12-19) The inspect shapes the proof verifier tolerates (`NetworkMode` as id or name, absent IPAM Gateway, `Config.User`; `egress-proof.ts` ~:123-129, ~:181) were measured only on Docker Desktop 29.10.1; native Linux docker is unmeasured. An owner-run `BENCHMARK_EGRESS_DOCKER_TEST=1` row on a Linux host before G3.
 
-### T871 · FNF[bench-authoring-capture] · benchmark authoring, capture and runtime-pins leftovers (T867 5c-2) (+23)
+### T871 · FNF[bench-authoring-capture] · benchmark authoring, capture and runtime-pins leftovers (T867 5c-2) (+26)
 
 status: open 2026-12-19 · kind: fix bundle (lows) · found: T867 authoring tools driver (#1531), capture inputs guide and capture procedure analysts, runtime-pins driver (#1532) · priority: P3
 
@@ -1584,6 +1584,9 @@ status: open 2026-12-19 · kind: fix bundle (lows) · found: T867 authoring tool
 - (verification guide) `protected-materialize.ts` ~:175-178 silently drops overlay paths at or below restore, hidden or protected paths and `vendor/`, while the loader and writer accept them (`verification-source.ts` ~:58-67): the only symptom is a failing canary. PRE-EXISTING. Fix: refuse such overlay paths in the writer.
 - (verification guide) nothing compares `plan.vendor.treeSha256` with `inputs.runtime.vendorSha256` before the canary's `vendor_mismatch`. PRE-EXISTING. Fix: compare in `bench key-verification`.
 - (verification guide) `verification-source.ts` ~:73-99 collapses every plan failure and a non-strict runtime into `verification_invalid`. PRE-EXISTING, low. Fix: a detail field naming the failing rule.
+- (key-plan-refs builder, #1535) `key-plan-refs.ts` `rewriteControlAnswer`: `taskProposal.nodeRefs` inside a plan control answer is not rebound, so the corrected key keeps placeholder ids there. The grader ignores the field (`graders/plan.ts`), so nothing is mis-graded. Low. Fix: rebind it too if a reader ever appears.
+- (key-plan-refs builder, #1535) the out-dir check block (leaf lstat, empty-dir identity, `out_not_empty`) is duplicated between `key-verification.ts` and `key-plan-refs.ts`. Low. Fix: one helper in `authoring-shared.ts`.
+- (session, #1535) php-reference-claude-v1 `plan-expand-c`: the root is not in `plan.existing`, so an update of the target node that sends the prompt's shown `expectedVersion` is invalid (`graders/plan.ts` ~:108-112 compares with `existing[root]`, undefined); gemini-v1 lists the root in `existing`. A rubric-authoring question for claude-v1's Anthropic author, with its verification plan. PRE-EXISTING.
 
 ### T870 · FNF[translator-reply-fence] · translator refuses a JSON reply wrapped in a code fence, spending a paid attempt (+1)
 
