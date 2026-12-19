@@ -165,6 +165,11 @@ describe('A1 refusals before any docker call', () => {
       over: () => ({ limits: { ...LIMITS, timeoutMs: 0 } }),
       code: 'limits_invalid',
     },
+    {
+      label: 'a malformed HAIVE_INSTALL_ID',
+      over: () => ({ env: { ...ENV, HAIVE_INSTALL_ID: 'Bad-Id' } }),
+      code: 'install_id_invalid',
+    },
   ];
   it.each(rows)('$label is $code with zero docker calls', async ({ over, code }) => {
     const c = fakeCollect();
@@ -172,6 +177,20 @@ describe('A1 refusals before any docker call', () => {
     expect(err.code).toBe(code);
     expect(err.message).toBe(code);
     expect(c.calls).toEqual([]);
+  });
+
+  it('does not echo a malformed install id, and an unset one still builds', async () => {
+    const err = await refusal(
+      input({ env: { ...ENV, HAIVE_INSTALL_ID: 'Bad-Id' } }),
+      gateDeps(fakeCollect()),
+    );
+    expect(err.message).not.toContain('Bad-Id');
+    const { HAIVE_INSTALL_ID: _unset, ...bare } = ENV;
+    const port = await createProductionObservationPort(
+      input({ env: bare as NodeJS.ProcessEnv }),
+      gateDeps(fakeCollect()),
+    );
+    expect(typeof port.prove).toBe('function');
   });
 
   const bad: Array<[string, (v: string) => string | undefined]> = [

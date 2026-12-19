@@ -24,6 +24,7 @@ export const PRODUCTION_PORT_REFUSAL_CODES = [
   'image_missing',
   'transport_unknown',
   'limits_invalid',
+  'install_id_invalid',
   'docker_unavailable',
   'prices_unavailable',
 ] as const;
@@ -147,6 +148,12 @@ export async function buildProductionOptions(
   } catch {
     throw new ProductionPortRefusal('limits_invalid');
   }
+  let liveInstallId: string;
+  try {
+    liveInstallId = installId(env);
+  } catch {
+    throw new ProductionPortRefusal('install_id_invalid');
+  }
 
   let docker;
   try {
@@ -171,8 +178,6 @@ export async function buildProductionOptions(
     if (!seen || seen.exitCode !== 0 || seen.timedOut || seen.stdout.trim() !== images[key])
       throw new ProductionPortRefusal('image_missing', key);
   }
-
-  const liveInstallId = installId(env);
 
   let priceGate: NonNullable<ObservationPortOptions['priceGate']>;
   try {
@@ -224,7 +229,10 @@ export async function buildProductionOptions(
   };
 }
 
-/** No production caller yet: the G3 command of a later PR builds the port here; `productionBenchDeps` stays port-less. */
+/**
+ * No production caller yet: the G3 command of a later PR builds the port here; `productionBenchDeps` stays port-less.
+ * The price gate is read once when the options are built, so a port that outlives a change of the admin's feed switch must be rebuilt to see it.
+ */
 export async function createProductionObservationPort(
   input: ProductionPortInput,
   deps: ProductionPortDeps = {},

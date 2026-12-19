@@ -27,7 +27,7 @@ import { startPrivatePostgres } from '../src/benchmark/private-postgres.js';
 import { RETRIEVAL_ALIAS, RETRIEVAL_URL } from '../src/benchmark/retrieval-config.js';
 import type { ObservationRequest, ProofRefusalDetail } from '../src/benchmark/run.js';
 import type { ExecutionOutcome } from '../src/queues/cli-exec/invocation-contracts.js';
-import { drive, until } from './support/benchmark-event-loop.js';
+import { drive, turn, until } from './support/benchmark-event-loop.js';
 import { FakeEgressDocker } from './support/benchmark-egress-fake-docker.js';
 import {
   makeCohort,
@@ -692,6 +692,7 @@ describe('R7 the stores lifecycle', () => {
     const proving = w.port.prove!(w.req, { signal: abort.signal });
     await until(() => w.stores.starts === 1);
     abort.abort();
+    await turn();
     open();
     const out = await drive(proving);
     expect(out).toEqual({ ok: false, code: 'store_unreachable' });
