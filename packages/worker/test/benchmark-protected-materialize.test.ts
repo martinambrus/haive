@@ -18,6 +18,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { copyFileNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
 import { sha256 } from '@haive/module-benchmarks/pack-codec';
+import { runBenchCommand } from '../src/benchmark/bench-commands.js';
 import { snapshotTree } from '../src/benchmark/mutation.js';
 import {
   MaterializeRefusal,
@@ -307,6 +308,16 @@ describe('protected materialization: smuggling', () => {
     const fx = await fixture();
     await writeFile(path.join(fx.vendor, 'autoload.php'), php('changed after pinning'));
     await expectRefusal(fx, 'vendor_mismatch');
+  });
+  it('accepts the vendor hash that bench vendor-hash prints', async () => {
+    const probe = await fixture();
+    const lines: string[] = [];
+    await runBenchCommand(['vendor-hash', '--dir', probe.vendor], {
+      stdout: (line) => lines.push(line),
+    });
+    const printed = (JSON.parse(lines[0]!) as { treeSha256: string }).treeSha256;
+    const fx = await fixture(undefined, { vendor: { path: 'vendor', treeSha256: printed } });
+    expect((await run(fx)).treeHash).toMatch(/^[0-9a-f]{64}$/);
   });
   it('refuses a vendor tree with a link', async () => {
     const fx = await fixture();

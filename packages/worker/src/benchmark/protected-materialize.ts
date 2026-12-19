@@ -117,6 +117,12 @@ async function snapshot(
   }
 }
 
+/** The vendor snapshot `vendor_mismatch` compares; `bench vendor-hash` prints the same hash. */
+export const snapshotVendor = (
+  anchor: string,
+  limits: Partial<MutationLimits> = {},
+): Promise<CandidateTree> => snapshot(anchor, { ...VENDOR_LIMITS, ...limits }, VENDOR_TREE);
+
 async function assertRealDirectory(dir: string): Promise<void> {
   const resolved = path.resolve(dir);
   const info = await lstatNoFollow(path.dirname(resolved), path.basename(resolved), {
@@ -150,11 +156,7 @@ export async function materializeVerification(input: {
   const candidateLimits = input.limits?.candidate ?? {};
 
   const source = await snapshot(input.candidateAnchor, candidateLimits, CANDIDATE_TREE);
-  const vendor = await snapshot(
-    input.vendorAnchor,
-    { ...VENDOR_LIMITS, ...input.limits?.vendor },
-    VENDOR_TREE,
-  );
+  const vendor = await snapshotVendor(input.vendorAnchor, input.limits?.vendor);
   if (vendor.hash !== plan.vendor.treeSha256) throw new MaterializeRefusal('vendor_mismatch');
   await assertRealDirectory(input.scratchParent);
 

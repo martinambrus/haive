@@ -835,9 +835,18 @@ describe('source boundaries of the new files', () => {
   });
 
   it('keeps the command list in one place', () => {
-    expect(BENCH_COMMANDS).toHaveLength(7);
+    expect(BENCH_COMMANDS).toHaveLength(8);
     expect(canonicalJson(BENCH_COMMANDS)).toBe(
-      canonicalJson(['validate', 'dry-plan', 'run', 'status', 'recover', 'replay', 'credential']),
+      canonicalJson([
+        'validate',
+        'dry-plan',
+        'run',
+        'status',
+        'recover',
+        'replay',
+        'credential',
+        'vendor-hash',
+      ]),
     );
   });
 });
