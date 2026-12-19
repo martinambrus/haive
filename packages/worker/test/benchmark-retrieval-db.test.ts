@@ -6,7 +6,9 @@ import { DEFAULT_RAG_SEARCH_CONFIG, ragHybridSearch, type RagConnection } from '
 import { ensureRagSchema } from '../src/step-engine/steps/onboarding/_rag-connection.js';
 import { recipeSourceHash } from '../src/benchmark/corpus-export.js';
 import { decodeLexicalCorpus, type LexicalCorpus } from '../src/benchmark/payloads.js';
+import { resolveIdentity } from '../src/benchmark/resource-owner.js';
 import { lexicalRepositoryId, restoreLexicalStore } from '../src/benchmark/retrieval-restore.js';
+import { provisionRetrievalStore, ragConnectionOpener } from '../src/benchmark/retrieval-store.js';
 import {
   mintRetrievalToken,
   startRetrievalServer,
@@ -642,5 +644,97 @@ describe.skipIf(!url)('benchmark retrieval store and service', () => {
       await expect(attempt(s)).rejects.toThrow(/row count/);
       expect(await rows(s)).toBe(1);
     });
+  });
+
+  describe('provisioned retrieval store', () => {
+    it('serves through the provisioned role and holds the read-only boundary', async () => {
+      const address = { host: new URL(url!).hostname, port: Number(new URL(url!).port) };
+      const store = await provisionRetrievalStore({
+        admin: { unsafe: async (text) => await admin.unsafe(text), end: async () => {} },
+        identity: resolveIdentity(
+          { owner: 't867-p6', experiment: randomUUID(), observation: randomUUID() },
+          'live_a',
+        ),
+        endpoint: address,
+        // the scratch server is throwaway: revoking PUBLIC CONNECT on its other databases is safe
+        disposableServer: true,
+        endpointPolicy: { forbidden: [], resolve: async () => [] },
+        corpus: built.corpus,
+        snapshotId: MAIN,
+        treeBefore: built.tree,
+        repositoryId,
+        openDatabase: ragConnectionOpener(url!),
+      });
+      databases.push(store.database);
+      roles.push(store.role);
+      expect(store.rows).toBe(built.chunks);
+      expect(new URL(store.storeUrl(address)).password).toBe('');
+
+      const ro = postgres(urlFor(store.database, store.role, store.password), {
+        max: 1,
+        onnotice: () => {},
+      });
+      try {
+        const statements = [
+          `INSERT INTO ai_rag_embeddings (source_type, source_path, section_id, content, vector) VALUES ('code','x','y','z','[1,1,1,1,1,1,1,1]')`,
+          `UPDATE ai_rag_embeddings SET content = 'x'`,
+          'DELETE FROM ai_rag_embeddings',
+          'TRUNCATE ai_rag_embeddings',
+          'CREATE TABLE bench_rag_scratch (id int)',
+        ];
+        for (const text of statements) {
+          await expect(ro.unsafe(text)).rejects.toMatchObject({ code: '42501' });
+        }
+      } finally {
+        await ro.end({ timeout: 1 });
+      }
+
+      const maintenance = postgres(urlFor('postgres', store.role, store.password), {
+        max: 1,
+        onnotice: () => {},
+      });
+      try {
+        await expect(maintenance.unsafe('SELECT 1')).rejects.toMatchObject({ code: '42501' });
+      } finally {
+        await maintenance.end({ timeout: 1 });
+      }
+
+      const stand = `bench_rag_ro_${hex(10)}`;
+      const standPassword = hex(16);
+      await admin.unsafe(`CREATE ROLE ${stand} LOGIN PASSWORD '${standPassword}'`);
+      roles.push(stand);
+      const { ok } = first(
+        await admin.unsafe(
+          `SELECT has_database_privilege('${stand}', '${store.database}', 'CONNECT') AS ok`,
+        ),
+      );
+      expect(ok).toBe(false);
+      const other = postgres(urlFor(store.database, stand, standPassword), {
+        max: 1,
+        onnotice: () => {},
+      });
+      try {
+        await expect(other.unsafe('SELECT 1')).rejects.toMatchObject({ code: '42501' });
+      } finally {
+        await other.end({ timeout: 1 });
+      }
+
+      const served = await serve(store.database, { role: store.role, password: store.password });
+      const hit = await served.post({ query: 'render_invoice_pdf' });
+      expect(hit.status).toBe(200);
+      expect(hit.body.hits?.length).toBeGreaterThan(0);
+      const bare = `http://127.0.0.1:${served.server.address.port}/rag/search`;
+      const call = async (headers: Record<string, string>) =>
+        (
+          await fetch(bare, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', ...headers },
+            body: JSON.stringify({ query: 'render_invoice_pdf' }),
+          })
+        ).status;
+      expect(await call({})).toBe(401);
+      expect(await call({ [`Author${'ization'}`]: `Bearer ${hex(16)}` })).toBe(401);
+      expect(served.server.stats().denied).toBe(2);
+    }, 120_000);
   });
 });

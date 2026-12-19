@@ -64,6 +64,8 @@ const SQL_CONNECT_TIMEOUT_S = OWNED_CONNECT_TIMEOUT_MS / 1000;
 /** One provision, verify or teardown statement; postgres.js has no query limit of its own. */
 const SQL_QUERY_TIMEOUT_S = 60;
 const NAME = /^bench_(core|role)_[0-9a-f]{20}$/;
+const RAG_DATABASE_NAME = /^bench_rag_[0-9a-f]{20}$/;
+const RAG_ROLE_NAME = /^bench_rag_ro_[0-9a-f]{20}$/;
 const HEX = /^[0-9a-f]+$/;
 const CATALOG_NAME = /^[A-Za-z0-9_]{1,63}$/;
 const NONCE_PREFIX = 'haive.benchmark.nonce=';
@@ -97,6 +99,48 @@ const offendersSql = (database: string, role: string): string =>
 async function offenders(admin: SqlRunner, database: string, role: string): Promise<string[]> {
   const rows = await admin.unsafe(offendersSql(database, role));
   return rows.map((r) => String(r.datname));
+}
+
+/** The retrieval store's database and read-only role: the same 20 hex as the core names. */
+export function privateRagNames(identity: Pick<OwnerIdentity, 'observation'>): {
+  database: string;
+  role: string;
+} {
+  const hex = identity.observation.replace(/-/g, '').slice(0, 20);
+  return { database: `bench_rag_${hex}`, role: `bench_rag_ro_${hex}` };
+}
+
+export function assertRagNames(names: { database: string; role: string }): void {
+  if (!RAG_DATABASE_NAME.test(names.database) || !RAG_ROLE_NAME.test(names.role)) {
+    throw new Error('refusing a malformed rag identifier');
+  }
+}
+
+/** Throws `db_sibling_connect` when the role can reach another database; on a disposable server it first revokes PUBLIC CONNECT on each. */
+export async function assertNoSiblingConnect(
+  admin: SqlRunner,
+  database: string,
+  role: string,
+  disposableServer: boolean,
+): Promise<void> {
+  let bad = await offenders(admin, database, role);
+  if (bad.length > 0 && disposableServer) {
+    for (const name of bad) {
+      if (!CATALOG_NAME.test(name)) {
+        throw new StoreVerificationError('db_sibling_connect', 'a database name is not plain');
+      }
+    }
+    for (const name of bad) {
+      await admin.unsafe(`REVOKE CONNECT ON DATABASE ${quote(name)} FROM PUBLIC`);
+    }
+    bad = await offenders(admin, database, role);
+  }
+  if (bad.length > 0) {
+    throw new StoreVerificationError(
+      'db_sibling_connect',
+      `the role can connect to: ${bad.join(', ')}`,
+    );
+  }
 }
 
 export async function openSqlRunner(url: string): Promise<SqlRunner> {
@@ -186,24 +230,7 @@ export async function provisionPrivateDatabase(opts: {
       throw new StoreVerificationError('db_superuser', 'the role has memberships');
     }
 
-    let bad = await offenders(admin, database, role);
-    if (bad.length > 0 && disposableServer) {
-      for (const name of bad) {
-        if (!CATALOG_NAME.test(name)) {
-          throw new StoreVerificationError('db_sibling_connect', 'a database name is not plain');
-        }
-      }
-      for (const name of bad) {
-        await admin.unsafe(`REVOKE CONNECT ON DATABASE ${quote(name)} FROM PUBLIC`);
-      }
-      bad = await offenders(admin, database, role);
-    }
-    if (bad.length > 0) {
-      throw new StoreVerificationError(
-        'db_sibling_connect',
-        `the role can connect to: ${bad.join(', ')}`,
-      );
-    }
+    await assertNoSiblingConnect(admin, database, role, disposableServer);
 
     return { database, role, nonce, startedAt, url: endpointUrl };
   } catch (error) {
