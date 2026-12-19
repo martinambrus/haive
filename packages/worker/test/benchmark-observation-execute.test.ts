@@ -115,6 +115,7 @@ const TIMEOUTS = {
   leaseMs: 5_000,
   releaseMs: 4_000,
   finishMs: 4_000,
+  verifyMs: 2_500,
   childReadyMs: 1_000,
   childCleanupMs: 500,
 };
@@ -296,6 +297,7 @@ interface Over {
   limits?: ObservationLimits;
   timeouts?: ObservationPortOptions['timeouts'];
   readLimits?: ObservationPortOptions['readLimits'];
+  monotonic?: () => number;
 }
 
 function world(over: Over = {}) {
@@ -385,6 +387,7 @@ function world(over: Over = {}) {
     },
     timeouts: { ...TIMEOUTS, ...over.timeouts },
     readLimits: over.readLimits,
+    monotonic: over.monotonic,
     runChild: (frame, ctx) => {
       child.calls.push({ frame, ctx });
       return child.impl(frame, ctx);
@@ -951,6 +954,8 @@ describe('E6 evidence', () => {
         outcome: expect.objectContaining({ exitCode: 0 }),
         repoPath: expect.stringMatching(/repo$/),
         preRunTree: null,
+        verification: null,
+        scope: expect.objectContaining({ docker: expect.any(Function) }),
       },
     ]);
 
@@ -1347,5 +1352,162 @@ describe('E8 runSlot with the real port', () => {
     const [row] = [...store.runs.values()];
     expect(row!.outcome).not.toBeNull();
     expect(row!.result.artifactRef).toBeNull();
+  });
+});
+
+describe('T867 5c-2c finish seams', () => {
+  const VERIFIER = `sha256:${hex(32)}`;
+  const VHASH = hex(32);
+  const pinned = (w: World) => {
+    const c = w.req.experiment.cohort as Record<string, any>;
+    c.images.verifier = VERIFIER;
+    c.implementation.verifierHash = VHASH;
+  };
+  const withVerification =
+    (v: { image: string; verifierHash: string } | undefined) =>
+    (p: PreparedContestant): PreparedContestant => ({ ...p, verification: v });
+
+  it.each([
+    ['another image', { image: `sha256:${hex(32)}`, verifierHash: VHASH }, 'image_mismatch'],
+    ['another hash', { image: VERIFIER, verifierHash: hex(32) }, 'prepare_failed'],
+  ])('a prepared verification with %s is refused before any docker object', async (_n, v, code) => {
+    const w = world({ prepared: withVerification(v) });
+    pinned(w);
+    const out = await drive(w.port.prove!(w.req, {}));
+    expect(out).toEqual({ ok: false, code });
+    expect(w.fake.calls.filter((c) => c.includes('create') || c[0] === 'run')).toEqual([]);
+    expect(w.events).not.toContain('acquire');
+  });
+
+  it('a matching or absent verification proceeds', async () => {
+    const match = world({ prepared: withVerification({ image: VERIFIER, verifierHash: VHASH }) });
+    pinned(match);
+    const first = await drive(match.port.prove!(match.req, {}));
+    expect(first.ok).toBe(true);
+    if (first.ok) await drive(first.proof.release());
+    const absent = world();
+    pinned(absent);
+    const second = await drive(absent.port.prove!(absent.req, {}));
+    expect(second.ok).toBe(true);
+    if (second.ok) await drive(second.proof.release());
+  });
+
+  it('finish gets the verification and a scope on the port docker and the scope dir', async () => {
+    const seen: Array<Record<string, any>> = [];
+    const live: string[] = [];
+    const v = { image: VERIFIER, verifierHash: VHASH };
+    let w!: World;
+    w = world({
+      prepared: withVerification(v),
+      finish: async (_req, ctx) => (seen.push(ctx as never), live.push(scopeDir(w)), {}),
+    });
+    pinned(w);
+    await run(w);
+    expect(seen[0]!.verification).toEqual(v);
+    expect(seen[0]!.scope.scopeDir).toBe(live[0]);
+    expect(typeof seen[0]!.scope.journal.entries).toBe('function');
+    expect(typeof seen[0]!.scope.docker).toBe('function');
+    await seen[0]!.scope.docker(['info']);
+    expect(w.fake.calls.at(-1)).toEqual(['info']);
+  });
+
+  it('bounded: a work that never settles ends at verifyMs, is told to stop, and the cleanup waits for it', async () => {
+    let signal!: AbortSignal;
+    let settleWork!: () => void;
+    let boundedResult: unknown;
+    let finishReturned = false;
+    const w = world({
+      finish: async (_req, ctx) => {
+        const r = await ctx.scope!.bounded(
+          (s) =>
+            new Promise<void>((resolve) => {
+              signal = s;
+              settleWork = resolve;
+            }),
+        );
+        boundedResult = r;
+        finishReturned = true;
+        return { answer: Buffer.from('a') };
+      },
+    });
+    const proof = await proven(w);
+    const call = w.port.execute(w.req, { proof });
+    await reached(() => signal !== undefined);
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(TIMEOUTS.verifyMs - 1);
+    expect(finishReturned).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const ev = await drive(call);
+    expect(boundedResult).toEqual({ ok: false });
+    expect(signal.aborted).toBe(true);
+    expect(ev.answer).toEqual(Buffer.from('a'));
+    expect(ev.incomplete).toBeUndefined();
+    const releasing = proof.release();
+    let released = false;
+    void releasing.then(() => (released = true));
+    await pump(40);
+    expect(released).toBe(false);
+    expect(w.events).not.toContain('finish');
+    settleWork();
+    await drive(releasing);
+    expect(w.events).toContain('finish');
+  });
+
+  it('bounded: a throwing work and a run-signal abort both give { ok: false }', async () => {
+    const results: unknown[] = [];
+    const w = world({
+      finish: async (_req, ctx) => {
+        results.push(
+          await ctx.scope!.bounded(async () => {
+            throw new Error('nope');
+          }),
+        );
+        return {};
+      },
+    });
+    await run(w);
+    expect(results).toEqual([{ ok: false }]);
+
+    const ac = new AbortController();
+    let signal!: AbortSignal;
+    let aborted: unknown;
+    const w2 = world({
+      finish: async (_req, ctx) => {
+        aborted = await ctx.scope!.bounded(
+          (s) =>
+            new Promise<void>(() => {
+              signal = s;
+            }),
+        );
+        return {};
+      },
+    });
+    const proof = await proven(w2);
+    const call = w2.port.execute(w2.req, { proof, signal: ac.signal });
+    await reached(() => signal !== undefined);
+    ac.abort();
+    await drive(call).catch(() => undefined);
+    expect(aborted).toEqual({ ok: false });
+    expect(signal.aborted).toBe(true);
+    const releasing = proof.release();
+    await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
+    await drive(releasing);
+  });
+
+  it('stamps the model duration before finish, on the injected clock', async () => {
+    let clock = 1_000;
+    const w = world({
+      monotonic: () => clock,
+      finish: async () => {
+        clock += 100_000;
+        return {};
+      },
+    });
+    w.child.impl = async (frame, ctx) => {
+      clock += 5_000;
+      return executedFrame(ctx.scopeDir, frame.names);
+    };
+    const ev = await run(w);
+    expect(ev.durationMs).toBe(5_000);
   });
 });

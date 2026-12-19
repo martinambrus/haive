@@ -21,10 +21,11 @@ import {
   type Materialized,
 } from '../src/benchmark/protected-materialize.js';
 import { snapshotTree } from '../src/benchmark/mutation.js';
-import { runProtectedVerification } from '../src/benchmark/protected-verify.js';
+import { VERIFY_ROLE, runProtectedVerification } from '../src/benchmark/protected-verify.js';
 import {
   BENCHMARK_LABEL,
   ResourceJournal,
+  ownershipLabels,
   resolveIdentity,
   type DockerPort,
 } from '../src/benchmark/resource-owner.js';
@@ -876,5 +877,42 @@ describe('dropped candidate files are linted from their own bytes', () => {
       { id: 'src/App.php', status: 'passed' },
       { id: 'tests/New.php', status: 'failed' },
     ]);
+  });
+});
+
+describe('a role-limited cleanup shares a journal with foreign entries', () => {
+  const addForeign = async (fx: Fixture) => {
+    const box: Box = {
+      id: hex(32),
+      name: `foreign_${hex(6)}`,
+      labels: ownershipLabels(fx.journal.identity, 'agent'),
+    };
+    await fx.journal.intend('container', box.name, 'agent');
+    await fx.journal.created(box.name, box.id);
+    fx.fake.table.set(box.name, box);
+    return box;
+  };
+  it('with limits.cleanup.role the verdict is unchanged and the foreign container stays', async () => {
+    const plain = await go(await setup());
+    const fx = await setup();
+    const box = await addForeign(fx);
+    const r = await go(fx, { limits: { cleanup: { role: VERIFY_ROLE } } });
+    expect(r.status).toBe('ok');
+    expect(plain.status).toBe('ok');
+    if (r.status === 'ok' && plain.status === 'ok') {
+      expect(r.recorded).toEqual(plain.recorded);
+      expect(r.evidence.cleanup).toBe('verified');
+    }
+    expect(fx.fake.table.get(box.name)).toBe(box);
+    expect(
+      fx.fake.calls.some((c) => c.includes(box.id) || c.some((a) => a.includes(box.name))),
+    ).toBe(false);
+    expect(fx.journal.entries().find((e) => e.name === box.name)?.status).toBe('created');
+  });
+  it('without the role the foreign one is removed (the dedicated-journal contract)', async () => {
+    const fx = await setup();
+    const box = await addForeign(fx);
+    await go(fx);
+    expect(fx.fake.table.has(box.name)).toBe(false);
   });
 });

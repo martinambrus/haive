@@ -545,6 +545,49 @@ describe('cleanup', () => {
     for (const rm of w.docker.removals()) expect(allowed.has(rm[rm.length - 1]!)).toBe(true);
   });
 
+  it('O3b a role limit settles only that role and never lists the others', async () => {
+    const w = await world();
+    const vc: Item = {
+      id: hex(32),
+      name: `v_${hex(6)}`,
+      labels: ownershipLabels(w.identity, 'verify'),
+    };
+    const vn: Item = {
+      id: hex(32),
+      name: `${w.identity.installId}-verify-${hex(4)}`,
+      labels: ownershipLabels(w.identity, 'verify'),
+    };
+    await w.journal.intend('container', vc.name, 'verify');
+    await w.journal.created(vc.name, vc.id);
+    await w.journal.intend('network', vn.name, 'verify');
+    await w.journal.created(vn.name, vn.id);
+    w.docker.containers.push(vc);
+    w.docker.networks.push(vn);
+
+    const report = await cleanupJournalled(w.journal, w.docker.port, { role: 'verify' });
+
+    expect(report.removed.map((e) => e.name).sort()).toEqual([vc.name, vn.name].sort());
+    expect(w.docker.removals()).toEqual([
+      ['rm', '-f', '-v', vc.id],
+      ['network', 'rm', vn.id],
+    ]);
+    for (const c of w.docker.calls) {
+      for (const other of [w.container, w.network, w.volume]) {
+        expect(c.join(' ')).not.toContain(other.id);
+        expect(c.join(' ')).not.toContain(other.name);
+      }
+    }
+    expect(statusOf(w.journal, w.container.name)).toBe('created');
+    expect(statusOf(w.journal, w.network.name)).toBe('created');
+    expect(statusOf(w.journal, w.volume.name)).toBe('created');
+    expect(w.docker.containers).toContain(w.container);
+
+    const rest = await cleanupJournalled(w.journal, w.docker.port);
+    expect(rest.removed.map((e) => e.name).sort()).toEqual(
+      [w.container.name, w.network.name, w.volume.name].sort(),
+    );
+  });
+
   it('O3 an entry already absent on the first listing is removed without any rm', async () => {
     const w = await world();
     w.docker.containers = [];

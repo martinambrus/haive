@@ -622,6 +622,19 @@ describe('(d) settlement hookup', () => {
     expect(result.durationMs).toBe(7);
     expect(Date.parse(result.endedAt)).toBeGreaterThanOrEqual(Date.parse(result.startedAt!));
   });
+  it('stores the duration the port measured, and falls back to the clock when it gave none', async () => {
+    for (const [durationMs, expected] of [
+      [5000, 5000],
+      [0, 0],
+      [undefined, 7],
+      [-1, 7],
+      [Number.NaN, 7],
+    ] as const) {
+      const w = world(new FakePort({ execute: () => okEvidence({ durationMs }) }));
+      const result = finalizedResult(await runSlot(await deps(w), input(w)));
+      expect(result.durationMs).toBe(expected);
+    }
+  });
   it('deadline and cancel evidence map through settleSafely', async () => {
     for (const [cause, expected] of [
       ['deadline', 'timed_out'],
