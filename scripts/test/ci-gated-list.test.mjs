@@ -102,6 +102,8 @@ const exemptions = {
     'manual opt-in (EGRESS_GATEWAY_DOCKER_TEST=1): needs the digest-pinned squid image already present locally and runs fully offline; never pulls or builds, creates labelled throwaway containers, networks and volumes removed by exact id, and an enabled run without the image fails; CI has no preloaded squid image, the same flows run against fake docker ports in egress-gateway.test.ts and egress-reaper.test.ts and the config text is pinned by squid-config.test.ts.',
   'packages/worker/test/benchmark-child-run-docker.test.ts':
     'manual opt-in (BENCHMARK_CHILD_RUN_DOCKER_TEST=1): needs a locally present image already pulled by hand and runs offline with network none, no model and no credential; never pulls or builds, creates labelled throwaway containers and volumes removed by exact id, and an enabled run without the image fails; CI has no preloaded image, the same flows run against fakes in benchmark-observation-executor.test.ts.',
+  'packages/worker/test/benchmark-egress-gateway-docker.test.ts':
+    'manual opt-in (BENCHMARK_EGRESS_DOCKER_TEST=1): needs the digest-pinned squid image already present locally and runs the real egress scope, proof and probe with a decoy control; never pulls or builds, creates labelled throwaway containers and networks removed by exact id, and an enabled run without the image fails; CI has no preloaded squid image, the same flows run against the stateful fake docker in benchmark-egress-scope.test.ts, benchmark-egress-prove.test.ts and benchmark-egress-probe-runner.test.ts.',
   'packages/worker/test/benchmark-protected-verify-docker.test.ts':
     'manual opt-in (BENCHMARK_PROTECTED_VERIFY_DOCKER_TEST=1): CI runs it only through the workflow_dispatch-only benchmark-php-acceptance.yml with a digest-pinned PHP image; it creates labelled throwaway containers removed by exact id, and the same flows run against a fake docker port in benchmark-protected-verify.test.ts.',
 };
@@ -399,6 +401,7 @@ describe('the environment-gated list in ci.yml', () => {
           'packages/worker/test/benchmark-judge-tools-off-docker.test.ts',
           'packages/worker/test/egress-gateway-docker.test.ts',
           'packages/worker/test/benchmark-child-run-docker.test.ts',
+          'packages/worker/test/benchmark-egress-gateway-docker.test.ts',
         ].includes(file),
     )) {
       const [, pkg, ...rel] = file.split('/');

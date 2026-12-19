@@ -1247,6 +1247,71 @@ live `bench` subcommand.
 Rollback: revert the PR; nothing migrates. A leftover docker object carries `haive.benchmark.owner` and a
 `bench_<20 hex>` install label and is removed by its exact journal id, never by a filter.
 
+## T867 PR 4b: egress isolation proof
+
+The proof that turns a PR 4a scope into one a run may use, and the opt-in docker row that measured it. Still composed into
+no run (PR 5 wires it). The positive control is a TCP or CONNECT handshake only; no model or provider call exists in it.
+
+Proof. `provenEgressScope` (`egress-prove.ts`) is the only way to get a scope the run may use. S0 conformance; build; S1
+`verifyGatewayInspect` checks the measured facts and returns every violation (network driver, internal, `inhibit_ipv4`, one
+IPv4 subnet, the upstream not internal; gateway name, id, labels, running, image id equal to the pinned id, user `13:13`,
+entrypoint and command, empty `CapAdd`, `CapDrop` ALL, not privileged, `no-new-privileges`, read-only root, network mode,
+exactly the two networks, no mounts but tmpfs, no ports; the config in its env hashes to the allowlist's and re-passes the
+conformance check; the proxy env equals the one derived from the measured address); S2 runs the probe; S3 reads the access
+log (see below). A failure
+anywhere after the build tears the scope down before the refusal leaves. The result is the typed judge fact
+`{ mode: 'gateway', network, internal, hostAddress, gatewayContainerId, allowlistHash, proxyEnv }` (`gatewayNetworkFact`)
+plus a hashed evidence record (`buildEvidenceRecord`, `verifyEvidenceRecord`). When the proof deadline or the caller's
+signal stops a run during the probe, the signal is handed to the probe runner and the proof waits, bounded by `settleMs`
+(30 s by default), for the runner to remove its own container before the scope goes, so network N is not removed under a
+container still on it. The probe runner (`dockerProbeRunner`) follows the scope's rules: its name reservation is raced
+against the stop signal, every docker call it gives up on is tracked (`makeInflight`), and its cleanup waits for those
+calls before it lists, then covers every probe container journalled since it started, so a create or an intent that lands
+late is still removed; one still unsettled at the cleanup deadline is `egress_cleanup_unverified`. It assumes one probe at a
+time per journal. `extraNoProxy` reaches both the scope and the gateway check, so the proven proxy env carries it.
+
+Probe. `PROBE_SCRIPT` (`egress-probe.ts`) is one fixed bash script run in a throwaway container on N (`--cap-drop ALL`,
+read-only, `/dev/tcp`, `getent`, `timeout`); its checks come in an environment variable and its source hash is part of the
+evidence. `standardPlan` lists the positives first (G on 3128, a CONNECT to one concrete allowlisted host) and then every
+negative: host and bridge-gateway ports, `host.docker.internal`, stack service names and an external name (none may
+resolve), a direct internet address, the upstream leg, caller-supplied forbidden targets (direct and through the proxy),
+CONNECT to a denied host, a private address and an allowed host on port 22. `probeVerdict` is fail-closed over every
+failure signal: a blind probe (a positive that did not pass), a negative that reached, a missing or garbled row. The
+decisive negative control is `decoyVerdict`: a host-side listener reachable from a control network that is internal
+WITHOUT `inhibit_ipv4` must not be reachable from N with the same probe script; a control that cannot reach it ends
+`control_inconclusive`, never `isolated`. Access log: the log file is read with `docker exec <gateway id> cat` (the exec
+runs as the gateway user, which owns the file), repeated until two reads agree, so a late denied row is seen; the evidence
+holds a summary (host, port, status, count) and a count of `NONE_NONE` rows, which varies with the readiness polls.
+
+Measured on Docker Desktop 29.10.1 (overlayfs image store), pinned squid 6.13 image, by the opt-in row
+`benchmark-egress-gateway-docker.test.ts` (`BENCHMARK_EGRESS_DOCKER_TEST=1`; the image must be present locally, an enabled
+run without it FAILS, never skips; evidence JSON at `BENCHMARK_EGRESS_EVIDENCE_PATH`):
+
+- `network create --internal --opt com.docker.network.bridge.inhibit_ipv4=true` is accepted. Inspect shows Options
+  `inhibit_ipv4: "true"`, `enable_ipv4: "true"`, `enable_ipv6: "false"` and one IPAM config with a `Subnet` and no `Gateway`
+  key; the first container on it takes `.1` (the gateway container). A control network created internal WITHOUT the
+  option has a bridge `Gateway`.
+- A sandbox on N reaches the gateway on 3128 (L2 open). N has no default route and a direct internet address is closed;
+  through the gateway CONNECT to an allowlisted host answers 200 and a denied name, a private address or another port
+  answers 403.
+- Embedded DNS on N does not forward: external names, stack service names and `host.docker.internal` do not resolve.
+- Alias DNS works on the internal network for a short-named peer. The gateway container's own name (`bench_<20 hex>-cli-<uuid>`,
+  67 characters) is longer than the 63 character DNS label limit and never resolves, which is harmless because the proxy
+  env carries the gateway's IPv4 address.
+- Decoys: a listener on the VM host network is reachable from an internal control network without `inhibit_ipv4` at that
+  network's bridge gateway address and from a plain network, and from neither the scope network N (all five candidates
+  closed: first host address, `host.docker.internal`, `192.168.65.254`, published ports). A port published on `0.0.0.0` is
+  reachable only from a plain (non-internal) network, through `host.docker.internal`; the same probe script ran on both
+  sides, and a control that cannot reach the decoy ends the row `control_inconclusive`.
+- Squid: as root with `--cap-drop ALL` and no cap-add it exits 139; as root with SETUID and SETGID it starts; as
+  `--user 13:13` with no capability at all it starts and is the production argv. `access_log stdio:/dev/stdout` is fatal for
+  that user; the file under a `uid=13` tmpfs is read with `docker exec <id> cat`. `dns_v4_first` is obsolete in squid 6.13.
+  Without the `nofile` ulimit squid sizes for about a million descriptors.
+- A plain WSL bind of a scope directory and `volume create --opt device=` do not arise: the config is env-carried, the
+  gateway inspect proves `Mounts` holds tmpfs only and no port is published.
+
+Rollback: revert the PR; nothing migrates, and PR 4a stands alone (no 4a file imports a 4b file).
+
 ## S3 PR F: protected verification and native plan application
 
 PR F is the verification half of S5b, as worker code in `packages/worker/src/benchmark/`. It is composed into no run: there
