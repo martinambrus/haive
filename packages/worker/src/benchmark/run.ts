@@ -463,6 +463,8 @@ export async function runSlot(deps: RunDeps, input: RunSlotInput): Promise<RunSl
   let stamped: RunRow;
   let ev: ObservationEvidence | null;
   let t0: number;
+  let durationMs: number;
+  let endedAt: string;
   try {
     if (proof) {
       const lateAbort = await abortedResult();
@@ -493,11 +495,11 @@ export async function runSlot(deps: RunDeps, input: RunSlotInput): Promise<RunSl
     } catch {
       ev = null;
     }
+    durationMs = Math.max(0, deps.monotonic() - t0);
+    endedAt = deps.now().toISOString();
   } finally {
     await release();
   }
-  const durationMs = Math.max(0, deps.monotonic() - t0);
-  const endedAt = deps.now().toISOString();
   await deps.hooks?.at('after_execute');
 
   let ref: string | null = null;

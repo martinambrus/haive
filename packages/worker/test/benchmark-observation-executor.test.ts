@@ -1051,6 +1051,38 @@ describe('mounts in the run frame', () => {
     expectValid(result);
   });
 
+  // The executor gives the kernel no task id, and the claude-project-settings guard refuses a null one.
+  // A claude-family run with a repository mount therefore never reaches the sandbox.
+  it('fails a claude-family spec with a repo mount as invocation_failed and never runs the sandbox, because the project-settings guard refuses a null task id', async () => {
+    happyMock();
+    const f = mounted();
+    f.spec = {
+      command: 'claude',
+      args: ['-p', 'x'],
+      env: {},
+      claudeFamily: true,
+      steerable: false,
+    };
+    const result = await runBenchmarkInvocation(f, await makeCtx());
+    expect(result).toMatchObject({ status: 'failed', code: 'invocation_failed' });
+    expect(stubs.runInSandbox).not.toHaveBeenCalled();
+    expectValid(result);
+  });
+
+  it('runs a claude-family spec without a repo mount, and a non-claude spec with one, normally', async () => {
+    happyMock();
+    const bare = frameOf();
+    bare.spec = {
+      command: 'claude',
+      args: ['-p', 'x'],
+      env: {},
+      claudeFamily: true,
+      steerable: false,
+    };
+    expect((await runBenchmarkInvocation(bare, await makeCtx())).status).toBe('executed');
+    expect((await runBenchmarkInvocation(mounted(), await makeCtx())).status).toBe('executed');
+  });
+
   it('refuses an auth volume that is not owned before any docker call', async () => {
     const f = mounted();
     f.authMounts![0]!.source = `${INSTALL}_foreign_${hex(4)}`;

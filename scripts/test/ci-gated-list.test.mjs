@@ -102,6 +102,8 @@ const exemptions = {
     'manual opt-in (EGRESS_GATEWAY_DOCKER_TEST=1): needs the digest-pinned squid image already present locally and runs fully offline; never pulls or builds, creates labelled throwaway containers, networks and volumes removed by exact id, and an enabled run without the image fails; CI has no preloaded squid image, the same flows run against fake docker ports in egress-gateway.test.ts and egress-reaper.test.ts and the config text is pinned by squid-config.test.ts.',
   'packages/worker/test/benchmark-child-run-docker.test.ts':
     'manual opt-in (BENCHMARK_CHILD_RUN_DOCKER_TEST=1): needs a locally present image already pulled by hand and runs offline with network none, no model and no credential; never pulls or builds, creates labelled throwaway containers and volumes removed by exact id, and an enabled run without the image fails; CI has no preloaded image, the same flows run against fakes in benchmark-observation-executor.test.ts.',
+  'packages/worker/test/benchmark-production-port-docker.test.ts':
+    "manual opt-in (BENCHMARK_PRODUCTION_PORT_DOCKER_TEST=1): needs the digest-pinned squid image, node:26-bookworm-slim, pgvector/pgvector:pg18, redis:8.4-alpine and alpine:3 already present locally and runs one whole runSlot through createProductionObservationPort with a stub CLI, the real private Postgres and Redis and the real host child; no model call and no real credential (a random env-delivered value), the only network use is the gateway's own CONNECT probe to one allowlisted host; never pulls or builds, creates labelled throwaway containers, networks and volumes removed by journal id and exact id, and an enabled run without the images fails; CI has no preloaded images, the same flows run against fakes in benchmark-production-observation-port.test.ts, benchmark-observation-port.test.ts and benchmark-run.test.ts.",
   'packages/worker/test/benchmark-observation-exec-docker.test.ts':
     'manual opt-in (BENCHMARK_OBSERVATION_EXEC_DOCKER_TEST=1): needs a locally present node image already pulled by hand and runs offline with network none, no model and no credential (the lease value is a random marker and the CLI a stub); never pulls or builds, creates labelled throwaway containers and volumes removed by exact id, and an enabled run without the image fails; it measures the restored-repository bind, the auth volume, the endpoint refusal and the out-file seal against the real executor, CI has no preloaded image, the same flows run against fakes in benchmark-observation-executor.test.ts.',
   'packages/worker/test/benchmark-egress-gateway-docker.test.ts':
@@ -413,6 +415,7 @@ describe('the environment-gated list in ci.yml', () => {
           'packages/worker/test/benchmark-private-postgres-docker.test.ts',
           'packages/worker/test/benchmark-observation-docker.test.ts',
           'packages/worker/test/benchmark-observation-exec-docker.test.ts',
+          'packages/worker/test/benchmark-production-port-docker.test.ts',
           'packages/worker/test/benchmark-retrieval-docker.test.ts',
         ].includes(file),
     )) {
