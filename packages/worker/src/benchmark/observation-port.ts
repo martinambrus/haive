@@ -913,7 +913,9 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
               scope: finishScope,
             }),
           t.finishMs,
-          signal,
+          // Not the run's signal: the model work is paid for. An abort stops the verification
+          // through `bounded`, and finish still returns the answer and the candidate.
+          undefined,
           inflight,
         )
       : null;

@@ -233,6 +233,25 @@ describe('4 verification that hangs or throws', () => {
     clean(w);
   });
 
+  it('a run abort during verification stops it and keeps the paid answer and the candidate', async () => {
+    const w = await verificationWorld();
+    w.verify.script = [{ hang: true }];
+    const proof = await proven(w);
+    const ctl = new AbortController();
+    const call = w.port.execute(w.req, { proof, signal: ctl.signal });
+    await reached(() => w.verify.runs === 1 && w.verify.table.size === 1);
+    ctl.abort();
+    const ev = await go(call);
+    await lostOnlyTheVerifier(w, ev);
+    // The fake run ignores the abort, so the given-up work holds the release for its bound only.
+    const armed = vi.getTimerCount();
+    const releasing = proof.release();
+    await reached(() => vi.getTimerCount() > armed);
+    await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
+    await go(releasing);
+    clean(w);
+  });
+
   it('a verification that throws loses only the verifier', async () => {
     const w = await verificationWorld({ reference: true, verifyRestoreFails: true });
     const ev = await run(w);
