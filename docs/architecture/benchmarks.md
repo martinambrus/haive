@@ -1113,9 +1113,9 @@ replay refuses it `artifact_incomplete`, since grading it would grade the trunca
 from the identity's refuses `apply_build_mismatch`. The controller never enqueues a task.
 `test/benchmark-runner-db.test.ts` (see [Testing](testing.md)) proves these against real Postgres and Redis.
 
-The eight `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`) are `validate`, `dry-plan`, `run`, `status`,
+The ten `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`) are `validate`, `dry-plan`, `run`, `status`,
 `recover`, `replay` (`--key-hash`, `--plan-drift refuse|regrade`, default refuse), `credential register` (the owner-only registry writer, see "T867 PR 5b") and `vendor-hash` (see
-"Vendor tree" under protected PHP verification). A plan is one experiment for the cohort's one unit (`units`, when given, must name exactly it) and
+"Vendor tree" under protected PHP verification), `key-verification` and `verify-canary` (see "Verification authoring" under protected PHP verification). A plan is one experiment for the cohort's one unit (`units`, when given, must name exactly it) and
 the cohort must match that unit's manifest fixture and prompt hashes, else `cohort_mismatch`. `run` applies both of `validate`'s gates (`capture_not_ready`, `grader_not_ready`) before it registers the pack, needs
 `--approved-plan-hash`, `--account-ref` equal to the plan's providerRef and an absolute `--artifact-root`, and refuses
 `runtime_not_wired` (exit 3, before any database write) because no observation port is wired in production. Extra slots run
@@ -1736,8 +1736,11 @@ be read. Docker objects a verification leaves carry the observation's owner labe
 journal id (`bench recover`).
 
 Remaining work: G3 (a `port` in `productionBenchDeps` that supplies `verification: { vendorDir }`, the one pinned verifier
-image and the cohort pins computed from `loadVerificationSource(pack)`; it lifts `runtime_not_wired`), the pack builder
-emitting `key.tests.verification`.
+image and the cohort pins computed from `loadVerificationSource(pack)`; it lifts `runtime_not_wired`), and per pack its
+verification section. `loadVerificationSource` decodes the pack's CAPTURED runtime, so a pack is captured (`bench capture`,
+S4b) before its section can be written; then the vendor tree is built (`build-vendor-tree.mjs`), the section's author writes
+it, `bench key-verification` writes it into a new pack and `bench verify-canary` checks it on the real runner (see
+"Verification authoring").
 
 Replay under another plan (T867 PR 5c-2d; owner decision 2026-12-19: the user chooses, default refuse). A run whose
 `verifier.evidence` carries `planSha256` was verified under that plan, and a key correction (`bench replay --key-hash`) can carry
@@ -1937,6 +1940,45 @@ Through `verifyDockerArgs` (`--network none`, read-only root, uid 65534) PHPUnit
 `DefaultPrinter.php:115`): the host file kept its inode, owner and 0666 mode and held a complete valid report for exit 0
 and for exit 1 with a failing test. A run killed before the end leaves an empty file (`reportInvalid: missing`, the
 candidate's). PHPUnit 10 and 12 were not measured.
+
+Verification authoring (T867, owner decision 2026-12-19). An external CLI writes a pack's `key.tests.verification = { plan, reference: { overlay } | null }`
+(read by `loadVerificationSource`, `verification-source.ts`); Claude never reads it, so both commands print only hashes, fixed codes and counts, never plan,
+test, overlay, hidden or key text, and neither logs. A refusal is an `AuthoringRefusal` code (`authoring-shared.ts`): stdout `{"result":"refused","code"}`, exit 3
+like every typed bench refusal; a usage error is exit 2, anything unexpected exit 1 with no message. `benchmark-authoring-boundary.test.ts` pins that the two
+modules use no console, logger or process stream (vitest owns `console`, so a runtime capture cannot see a leak).
+
+`bench key-verification --pack <abs dir> --section <abs file> --out <abs dir> --author <id>` reads the pack and a strict `{ plan, reference }` section file
+(512 KiB, link-free) and writes a NEW pack at `--out` (absent or an empty directory, outside the repository and reached through no link: `out_inside_repo`,
+`out_unusable`, `out_not_empty`; published private, 0700/0600): the key tests object gains `verification`, the correction log gains ONE entry
+`{ date: UTC day, reason: 'verification plan added|replaced by <author>', previousKeyHash: <old keyHash> }` (the entry schema has no author field, so the id is in
+the reason), the manifest is resealed (new `keyHash`, same `inputHash`) and the written pack must pass `validatePack` and `loadVerificationSource` before anything is
+published (`pack_invalid`, `verification_*`). It prints `{ result: 'written', packId, keyHash, previousKeyHash, planSha256, verifierHash }`. The input pack is never
+modified. An object no longer referenced is dropped, one still referenced by another key ref is kept.
+
+`bench verify-canary --pack <abs dir> --unit <unitId> --vendor-dir <abs dir> [--detail-file <abs file>]` runs ONE production-shaped `runProtectedVerification`:
+candidate = the unit's untouched restored base, reference = a second restore plus the section's overlay, through the production docker port (`--pull never`,
+`--network none`, local images only). It refuses before restoring anything: `unit_unknown`, `unit_not_isolated`, `reference_absent`, `install_invalid` (a malformed
+`HAIVE_INSTALL_ID`), `docker_unavailable`, `image_absent` (local `image inspect` only, never a pull), `vendor_mismatch` (the same checks the contestant's prepare
+makes). It prints `{ result: 'canary', ok, canary: { status, reason, invocations, faulted }, candidate: { status, reason, passesAll, tests, lint, commands:
+{ expected, passed, failed } }, cleanup }`. Exit 0 iff the canary passed AND at least one expected test of the untouched base FAILED AND cleanup is verified; else 3
+(a verdict line with `ok: false` and a refusal both exit 3: tell them apart by `result`, `canary` or `refused`).
+"Did not pass every test" is not enough: a base whose containers never started has only unavailable tests (a harness fault the supervisor records as `ok` with
+unavailable outcomes) and proves nothing. The canary lane exposes only status, reason and invocation counts (`CanaryEvidence`), so the per-lane counts are the
+candidate lane's. `--detail-file` (outside the repository, created exclusively 0600, never echoed) holds per-case ids and statuses for the plan's author.
+Containers are owner-labelled (`verify-canary`, a `bench_` install label) and removed by id through the journal; the scratch directory is deleted only when cleanup is
+verified, else kept and its path printed as `retained`. The journal is in memory, so a SIGKILLed run can leave containers behind (bounded by their own time limit):
+list them with `docker ps -a --filter label=haive.benchmark.owner=verify-canary`.
+
+Paths. `--out`, `--detail-file` and the scratch root must lie outside the checkout (a path under this repository, for example `.claude/tmp/...`, is refused
+`out_inside_repo`, `detail_inside_repo`, `scratch_inside_repo`) and be reached through no link. The scratch root is the parent of `--vendor-dir`: Docker Desktop on
+WSL2 binds only paths under the WSL home, never `/tmp` (measured note at benchmarks.md:1534), and the vendor tree is a bind source too, so its
+parent is on the same side. A scratch root that is missing, not a directory or behind a link is `scratch_unusable`.
+
+Tests: `benchmark-key-verification.test.ts`, `benchmark-verify-canary.test.ts` (FakeDocker world over the real supervisor), `benchmark-authoring-chain.test.ts`
+(key-verification output fed to verify-canary), `benchmark-authoring-boundary.test.ts`, and the opt-in `benchmark-verify-canary-docker.test.ts`
+(`BENCHMARK_VERIFY_CANARY_DOCKER_TEST=1`, local `php:8.3-cli`, stand-in runner, never pulls).
+
+Rollback: revert the commits. Nothing migrates; the commands have no caller.
 Rollback: revert the PR F commits. Nothing migrates; the gated row for `benchmark-plan-verify-db.test.ts`, the workflow and
 its guard test go with them. Rollback of the file bind (5c-2b): revert its commit; the directory design and its tests
 come back, no stored data is involved. Rollback of the writer (5c-2a): revert 5c-2c first (its only caller); the evidence field is
