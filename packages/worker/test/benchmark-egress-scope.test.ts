@@ -483,16 +483,18 @@ describe('buildEgressScope failures', () => {
     expect(w.fake.isEmpty()).toBe(true);
   });
 
-  it('a start that never settles fails at the command timeout and leaves an empty world', async () => {
+  it('a start that settles late fails at the command timeout and leaves an empty world', async () => {
     vi.useFakeTimers();
     const w = world();
-    w.fake.hooks.push({ match: isStart, action: 'hang' });
+    w.fake.hooks.push({ match: isStart, action: 'late' });
+    const hook = w.fake.hooks[0]!;
     const settled = buildEgressScope(w.input({ limits: { commandTimeoutMs: 10_000 } })).then(
       () => undefined,
       (e: unknown) => e,
     );
     await vi.waitFor(() => expect(w.fake.calls.some(isStart)).toBe(true));
     await vi.advanceTimersByTimeAsync(10_000);
+    hook.release!();
     const err = (await settled) as EgressBuildFailure;
     expect(err).toBeInstanceOf(EgressBuildFailure);
     expect(err.code).toBe('egress_network_create_failed');
@@ -505,7 +507,8 @@ describe('buildEgressScope failures', () => {
   it('a total deadline ends a hanging build with egress_deadline and an empty world', async () => {
     vi.useFakeTimers();
     const w = world();
-    w.fake.hooks.push({ match: isStart, action: 'hang' });
+    const hook = { match: isStart, action: 'late' as const };
+    w.fake.hooks.push(hook);
     const settled = buildEgressScope(
       w.input({ limits: { commandTimeoutMs: 500_000, totalMs: 2_000 } }),
     ).then(
@@ -514,6 +517,7 @@ describe('buildEgressScope failures', () => {
     );
     await vi.waitFor(() => expect(w.fake.calls.some(isStart)).toBe(true));
     await vi.advanceTimersByTimeAsync(2_000);
+    hook.release!();
     const err = (await settled) as EgressBuildFailure;
     expect(err).toBeInstanceOf(EgressBuildFailure);
     expect(err.code).toBe('egress_deadline');
@@ -524,7 +528,8 @@ describe('buildEgressScope failures', () => {
 
   it('an abort signal ends a hanging build with egress_deadline and an empty world', async () => {
     const w = world();
-    w.fake.hooks.push({ match: isStart, action: 'hang' });
+    const hook = { match: isStart, action: 'late' as const };
+    w.fake.hooks.push(hook);
     const ac = new AbortController();
     const settled = buildEgressScope(w.input({ signal: ac.signal })).then(
       () => undefined,
@@ -532,6 +537,7 @@ describe('buildEgressScope failures', () => {
     );
     await vi.waitFor(() => expect(w.fake.calls.some(isStart)).toBe(true));
     ac.abort();
+    hook.release!();
     const err = (await settled) as EgressBuildFailure;
     expect(err).toBeInstanceOf(EgressBuildFailure);
     expect(err.code).toBe('egress_deadline');
@@ -641,5 +647,80 @@ describe('EgressScope.teardown', () => {
     expect(result.removed).toEqual([]);
     expect(result.unverified).toHaveLength(3);
     expect(w.fake.containers).toHaveLength(1);
+  });
+});
+
+describe('calls and persists that outlive their caller', () => {
+  const settle = (p: Promise<unknown>) =>
+    p.then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+
+  it('a create that lands after the deadline is listed and removed before the teardown says absent', async () => {
+    vi.useFakeTimers();
+    const w = world();
+    const hook = { match: isNetCreate, nth: 1, action: 'late' as const };
+    w.fake.hooks.push(hook);
+    const settled = settle(
+      buildEgressScope(w.input({ limits: { totalMs: 2_000, cleanup: { totalMs: 60_000 } } })),
+    );
+    await vi.waitFor(() => expect(w.fake.calls.some(isNetCreate)).toBe(true));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(w.fake.calls.some(isRm)).toBe(false);
+    hook.release!();
+    const err = (await settled) as EgressBuildFailure;
+    expect(err.code).toBe('egress_deadline');
+    expect(err.cleanup.status).toBe('verified-absent');
+    expect(w.fake.isEmpty()).toBe(true);
+    expect(w.fake.calls.filter(isRm)).toEqual(expectedRemovals(w.fake));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a create that never settles leaves the cleanup unverified, naming the scope entry', async () => {
+    vi.useFakeTimers();
+    const w = world();
+    w.fake.hooks.push({ match: isNetCreate, nth: 1, action: 'hang' });
+    const settled = settle(
+      buildEgressScope(w.input({ limits: { totalMs: 2_000, cleanup: { totalMs: 3_000 } } })),
+    );
+    await vi.waitFor(() => expect(w.fake.calls.some(isNetCreate)).toBe(true));
+    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(3_000);
+    const err = (await settled) as EgressBuildFailure;
+    expect(err.code).toBe('egress_deadline');
+    expect(err.cleanup.status).toBe('egress_cleanup_unverified');
+    const named = w.journal.entries().map((e) => e.name);
+    expect(named).toHaveLength(1);
+    expect(err.cleanup.unverified).toEqual(named);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a call abandoned at its command timeout makes the success-path teardown wait and, if it never settles, report unverified', async () => {
+    vi.useFakeTimers();
+    const w = world();
+    w.fake.hooks.push({ match: (a) => a[0] === 'exec', nth: 1, action: 'hang' });
+    const scope = await (async () => {
+      const building = buildEgressScope(
+        w.input({
+          limits: {
+            commandTimeoutMs: 1_000,
+            sleep: async () => undefined,
+            cleanup: { totalMs: 3_000 },
+          },
+        }),
+      );
+      await vi.waitFor(() => expect(w.fake.calls.some((a) => a[0] === 'exec')).toBe(true));
+      await vi.advanceTimersByTimeAsync(1_000);
+      return building;
+    })();
+    const done = scope.teardown();
+    await vi.advanceTimersByTimeAsync(3_000);
+    const result = await done;
+    expect(result.status).toBe('egress_cleanup_unverified');
+    expect(result.unverified.sort()).toEqual(
+      [scope.gateway.name, scope.upstream.name, scope.network.name].sort(),
+    );
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

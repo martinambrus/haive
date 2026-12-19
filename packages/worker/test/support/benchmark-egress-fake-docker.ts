@@ -46,14 +46,18 @@ export interface FakeContainer {
   running: boolean;
 }
 
-export type FakeAction = 'fail' | 'hang' | 'crash';
+export type FakeAction = 'fail' | 'hang' | 'crash' | 'late';
 
-/** The `nth` (1-based) call matching `match` fails, never settles, or takes effect and then rejects. */
+/**
+ * The `nth` (1-based) call matching `match` fails, never settles, or takes effect and then rejects.
+ * `late` takes effect and reports only when `release` is called (the call outlived its caller).
+ */
 export interface FakeHook {
   match: (args: string[]) => boolean;
   action: FakeAction;
   nth?: number;
   seen?: number;
+  release?: () => void;
 }
 
 const ok = (stdout = ''): FakeResult => ({ exitCode: 0, stdout, stderr: '', timedOut: false });
@@ -171,6 +175,14 @@ export class FakeEgressDocker {
     }
     if (chosen?.action === 'fail') return bad();
     if (chosen?.action === 'hang') return new Promise<FakeResult>(() => undefined);
+    if (chosen) {
+      const hook = chosen;
+      if (hook.action === 'late') {
+        return new Promise<FakeResult>((resolve) => {
+          hook.release = () => resolve(this.dispatch(args));
+        });
+      }
+    }
     const result = this.dispatch(args);
     if (chosen?.action === 'crash') throw new Error('docker connection lost');
     return this.rewrite ? this.rewrite(args, result) : result;

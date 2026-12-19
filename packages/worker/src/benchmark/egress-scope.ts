@@ -129,8 +129,42 @@ export function makeStop(): Stop {
   };
 }
 
-/** Each call is raced against its own timer and the stop signal, so no peer can hold the run. */
-export function bounded(docker: DockerPort, commandTimeoutMs: number, stop: Stop): DockerPort {
+/** Work a caller gave up on that may still take effect: a teardown waits for it before it lists. */
+export interface Inflight {
+  track(work: Promise<unknown>): void;
+  idle(): Promise<void>;
+}
+
+export function makeInflight(): Inflight {
+  const pending = new Set<Promise<void>>();
+  return {
+    track(work) {
+      const done: Promise<void> = work
+        .then(
+          () => undefined,
+          () => undefined,
+        )
+        .then(() => {
+          pending.delete(done);
+        });
+      pending.add(done);
+    },
+    async idle() {
+      while (pending.size > 0) await Promise.all([...pending]);
+    },
+  };
+}
+
+/**
+ * Each call is raced against its own timer and the stop signal, so no peer can hold the run. A call
+ * the race gave up on is tracked in `inflight` until docker settles it.
+ */
+export function bounded(
+  docker: DockerPort,
+  commandTimeoutMs: number,
+  stop: Stop,
+  inflight?: Inflight,
+): DockerPort {
   return async (args, opts) => {
     const stopped = stop.reason();
     if (stopped) throw stopped;
@@ -142,14 +176,12 @@ export function bounded(docker: DockerPort, commandTimeoutMs: number, stop: Stop
       );
     });
     try {
-      return await Promise.race([
-        docker(args, {
-          ...opts,
-          timeoutMs: Math.min(opts?.timeoutMs ?? commandTimeoutMs, commandTimeoutMs),
-        }),
-        timeout,
-        stop.promise,
-      ]);
+      const call = docker(args, {
+        ...opts,
+        timeoutMs: Math.min(opts?.timeoutMs ?? commandTimeoutMs, commandTimeoutMs),
+      });
+      inflight?.track(call);
+      return await Promise.race([call, timeout, stop.promise]);
     } finally {
       clearTimeout(timer);
     }
@@ -178,9 +210,11 @@ async function inspectOne(docker: DockerPort, args: string[]): Promise<Inspected
 export async function teardownEntries(
   docker: DockerPort,
   journal: ResourceJournal,
-  entries: JournalEntry[],
+  entries: JournalEntry[] | (() => JournalEntry[]),
   limits: { commandTimeoutMs?: number; totalMs?: number } = {},
+  abandoned?: Inflight,
 ): Promise<EgressTeardown> {
+  const entriesNow = () => (typeof entries === 'function' ? entries() : entries);
   const commandMs = limits.commandTimeoutMs ?? OWNED_CLEANUP_TIMEOUT_MS;
   const totalMs = limits.totalMs ?? OWNED_LOCAL_DEADLINE_MS;
   const stop = makeStop();
@@ -189,7 +223,8 @@ export async function teardownEntries(
     totalMs,
   );
   try {
-    const sub = ResourceJournal.restore(journal.identity, entries);
+    if (abandoned) await Promise.race([abandoned.idle(), stop.promise]);
+    const sub = ResourceJournal.restore(journal.identity, entriesNow());
     await cleanupJournalled(sub, bounded(docker, commandMs, stop), {
       commandTimeoutMs: commandMs,
       totalMs,
@@ -213,7 +248,7 @@ export async function teardownEntries(
     return {
       status: 'egress_cleanup_unverified',
       removed: [],
-      unverified: entries.map((e) => e.name),
+      unverified: entriesNow().map((e) => e.name),
     };
   } finally {
     clearTimeout(timer);
@@ -230,7 +265,13 @@ export async function buildEgressScope(input: EgressScopeInput): Promise<EgressS
   );
   const onAbort = () => stop.abort(new EgressRefusal('egress_deadline', 'aborted'));
   input.signal?.addEventListener('abort', onAbort, { once: true });
-  const docker = bounded(input.docker, limits.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS, stop);
+  const inflight = makeInflight();
+  const docker = bounded(
+    input.docker,
+    limits.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS,
+    stop,
+    inflight,
+  );
   const known = new Set(journal.entries().map((e) => e.name));
   const ids = new Map<string, string>();
 
@@ -239,14 +280,17 @@ export async function buildEgressScope(input: EgressScopeInput): Promise<EgressS
       .entries()
       .filter((e) => !known.has(e.name) && (e.kind === 'network' || e.kind === 'container'))
       .map((e) => (e.id === undefined && ids.has(e.name) ? { ...e, id: ids.get(e.name) } : e));
-  const teardownOf = (entries: JournalEntry[]): (() => Promise<EgressTeardown>) => {
+  const teardownOf = (): (() => Promise<EgressTeardown>) => {
     let once: Promise<EgressTeardown> | undefined;
-    return () => (once ??= teardownEntries(input.docker, journal, entries, limits.cleanup));
+    return () =>
+      (once ??= teardownEntries(input.docker, journal, scopeEntries, limits.cleanup, inflight));
   };
 
   const stage = async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
     try {
-      return await fn();
+      const work = fn();
+      inflight.track(work);
+      return await work;
     } catch (e) {
       if (e instanceof EgressRefusal) throw e;
       throw new EgressRefusal('egress_network_create_failed', name);
@@ -351,12 +395,12 @@ export async function buildEgressScope(input: EgressScopeInput): Promise<EgressS
       gateway: { id: gatewayId, name, address },
       proxyEnv,
       inspect,
-      teardown: teardownOf(scopeEntries()),
+      teardown: teardownOf(),
     };
   } catch (e) {
     const original =
       e instanceof EgressRefusal ? e : new EgressRefusal('egress_network_create_failed');
-    const cleanup = await teardownOf(scopeEntries())();
+    const cleanup = await teardownOf()();
     throw new EgressBuildFailure(original, cleanup);
   } finally {
     clearTimeout(totalTimer);
