@@ -254,6 +254,10 @@ export const captureRuntimeSchema = z.strictObject({
   }),
 });
 export type CaptureRuntime = z.infer<typeof captureRuntimeSchema>;
+export const runtimePinsSchema = z.strictObject(
+  (({ capture: _capture, ...pins }) => pins)(captureRuntimeSchema.shape),
+);
+export type RuntimePins = z.infer<typeof runtimePinsSchema>;
 
 /** Bound the original data before Zod's recursive JSON decoder. Byte input is bounded before parsing. */
 export function boundedPayload(value: unknown, limits: LimitOverrides = {}): unknown {

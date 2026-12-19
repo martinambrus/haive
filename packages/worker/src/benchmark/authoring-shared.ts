@@ -1,6 +1,12 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openDirNoFollow } from '@haive/shared/fs-safe';
+import type { BigIntStats, Stats } from 'node:fs';
+import {
+  openDirNoFollow,
+  removeEmptyDirectoryIfNoFollow,
+  type EntryInfo,
+  type FileIdentity,
+} from '@haive/shared/fs-safe';
 
 /** The fixed codes of `bench key-verification` and `bench verify-canary` (exit 3, `{"result":"refused","code"}`). */
 export const AUTHORING_REFUSAL_CODES = [
@@ -68,4 +74,24 @@ export async function newPathParts(
     throw new AuthoringRefusal(codes.unusable);
   }
   return { parent, name };
+}
+
+/** The identity of an empty `--out` directory a write found at its check (`lstatNoFollow` with `bigint`). */
+export function checkedDirIdentity(leaf: EntryInfo<Stats | BigIntStats>): FileIdentity {
+  const { dev, ino } = leaf.stats as BigIntStats;
+  return { dev, ino };
+}
+
+/**
+ * Removes the empty `--out` directory checked earlier, only while that leaf is still the directory
+ * `identity` names. A file or directory that replaced it meanwhile is kept and the write throws
+ * instead of deleting it.
+ */
+export async function removeCheckedEmptyDir(
+  parent: string,
+  name: string,
+  identity: FileIdentity,
+): Promise<void> {
+  if ((await removeEmptyDirectoryIfNoFollow(parent, name, identity)) === 'kept')
+    throw new Error('The checked output directory changed before the write');
 }
