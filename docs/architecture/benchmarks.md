@@ -1113,8 +1113,9 @@ replay refuses it `artifact_incomplete`, since grading it would grade the trunca
 from the identity's refuses `apply_build_mismatch`. The controller never enqueues a task.
 `test/benchmark-runner-db.test.ts` (see [Testing](testing.md)) proves these against real Postgres and Redis.
 
-The seven `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`) are `validate`, `dry-plan`, `run`, `status`,
-`recover`, `replay` and `credential register` (the owner-only registry writer, see "T867 PR 5b"). A plan is one experiment for the cohort's one unit (`units`, when given, must name exactly it) and
+The eight `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`) are `validate`, `dry-plan`, `run`, `status`,
+`recover`, `replay`, `credential register` (the owner-only registry writer, see "T867 PR 5b") and `vendor-hash` (see
+"Vendor tree" under protected PHP verification). A plan is one experiment for the cohort's one unit (`units`, when given, must name exactly it) and
 the cohort must match that unit's manifest fixture and prompt hashes, else `cohort_mismatch`. `run` applies both of `validate`'s gates (`capture_not_ready`, `grader_not_ready`) before it registers the pack, needs
 `--approved-plan-hash`, `--account-ref` equal to the plan's providerRef and an absolute `--artifact-root`, and refuses
 `runtime_not_wired` (exit 3, before any database write) because no observation port is wired in production. Extra slots run
@@ -1786,15 +1787,37 @@ the test, and that a skipped control fails the job.
 
 Not built in PR F: the implementation apply port (restore the answer's tree, run the verifier; its member writer is `verifier-member.ts`,
 not yet called), an
-authored-input flag for `bench replay`, a production disposable plan database, the real observation port, a vendor tree hash
-scheme for a real pack (the plan's `treeSha256` is the `snapshotTree` hash, which refuses a vendor tree with links and
-covers at most 8192 entries) and any real-pack capture or verification. The report is one host-created file bound at
+authored-input flag for `bench replay`, a production disposable plan database, the real observation port, and any
+real-pack capture or verification. The report is one host-created file bound at
 `/report/junit.xml` (T867 PR 5c-2b): nothing of the run's can be added beside it, so no uid 65534 file or directory is left
 for the worker to remove (with the earlier directory bind, a container could leave a mode-0 directory the host could not
-remove). Measured with the opt-in row's stand-in runner, which writes its report in place (`file_put_contents`); a real
-PHPUnit's write is UNVERIFIED until it is measured (owner, 2026-12-19: locally, before G3). A runner that writes its
-report by rename would fail on the bind.
+remove). Measured with the opt-in row's stand-in runner (`file_put_contents`) and with a real PHPUnit 11.5 (T867 PR 5c-2e, below),
+both of which write the report in place. A runner that writes its report by rename would fail on the bind.
 
+Vendor tree (T867 PR 5c-2e). `bench vendor-hash --dir <abs dir>` prints `{treeSha256, entries, bytes}` for a directory
+through the materializer's own vendor walk (`snapshotVendor`, `VENDOR_LIMITS`), so the printed hash is exactly what
+`vendor_mismatch` compares against `plan.vendor.treeSha256`. A link, special file, hardlink or unsafe name is `unsafe_tree`
+and a tree over the walk limits is `limit` (exit 3); a relative `--dir` is a usage error (exit 2).
+`scripts/benchmark/build-vendor-tree.mjs --composer-json F --composer-lock F --out <abs dir outside the repo> [--image <local id>]
+[--owner <label value>] [--cache-dir <abs dir>]` builds the tree (owner decision 2026-12-19: operator-built, link-free,
+outside the repository, hash pinned in the plan). It copies both files into `--out` (absent or empty; inside the repository,
+through a link or around it is refused) and runs `composer install --no-scripts --no-plugins --no-interaction --prefer-dist`
+in a local image (default the local `composer:2` id, `--pull never`, the caller's uid, `--cap-drop ALL`, read-only root, the
+owner label, `--cidfile`, `--rm`, removal by the exact cidfile id). `COMPOSER_BIN_COMPAT=full` makes `vendor/bin` hold proxy
+and `.bat` files, never links; it is forced because composer's `auto` writes `.bat` files only on Windows or WSL outside
+Docker, so one lock would hash differently per host. A link left anywhere under `<out>/vendor` is refused with its path,
+never removed. It then runs `bench vendor-hash` on `<out>/vendor` and prints `{vendor, treeSha256, entries, bytes}`. The
+install is the only step with network access; `--cache-dir` mounts a composer cache the caller owns (the one write outside
+`--out`).
+
+Measured (2026-12-19, PHPUnit 11.5.58 on php 8.3.36, a synthetic project requiring `phpunit/phpunit ^11`, 27 packages): 1993
+tree entries (1740 files, 253 directories), 6,152,103 bytes, 317,260 bytes of canonical tree JSON, depth 9, far under
+`TREE_JSON_LIMITS` (8192 entries, 8 MiB), so `treeHash` keeps its fixed limits; the same lock rebuilt gave the same hash.
+Through `verifyDockerArgs` (`--network none`, read-only root, uid 65534) PHPUnit opens the bound file with
+`fopen($path, 'wb')` (`DefaultPrinter.php:103`) and writes the whole document once at the end (`JunitXmlLogger.php:107`,
+`DefaultPrinter.php:115`): the host file kept its inode, owner and 0666 mode and held a complete valid report for exit 0
+and for exit 1 with a failing test. A run killed before the end leaves an empty file (`reportInvalid: missing`, the
+candidate's). PHPUnit 10 and 12 were not measured.
 Rollback: revert the PR F commits. Nothing migrates; the gated row for `benchmark-plan-verify-db.test.ts`, the workflow and
 its guard test go with them. Rollback of the file bind (5c-2b): revert its commit; the directory design and its tests
 come back, no stored data is involved. Rollback of the writer (5c-2a): revert; it has no caller and the evidence field is
