@@ -1,11 +1,14 @@
 /** Frame protocol between the observation controller and its child. Dependency-free: the child entry imports it before any preflight. */
 
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import type { ProjectSettingsPolicy } from '../queues/cli-exec/project-settings.js';
 
 export const CHILD_READY_KIND = 'haive.benchmark.child.ready';
 export const CHILD_REFUSED_KIND = 'haive.benchmark.child.refused';
 export const CHILD_RUN_KIND = 'haive.benchmark.child.run';
 export const CHILD_RESULT_KIND = 'haive.benchmark.child.result';
+
+export const BENCHMARK_PROJECT_SETTINGS_POLICY: ProjectSettingsPolicy = 'benchmark-managed';
 
 export const MAX_RUN_FRAME_BYTES = 1024 * 1024;
 export const MAX_RUN_HELPER_NAMES = 16;
@@ -114,7 +117,7 @@ export interface RunFrame {
   leaseEnv: Record<string, string>;
   limits: { timeoutMs: number; maxRawBytes: number };
   resources: RunResources;
-  projectSettingsPolicy?: 'benchmark-managed';
+  projectSettingsPolicy?: ProjectSettingsPolicy;
   /** The restored repository bind (host path); the executor fixes its target, mode and kind. */
   repo?: { source: string; target: string };
   /** The lease's auth volumes (names); the executor marks them kind auth, read-write. */
@@ -308,7 +311,10 @@ function checkRun(value: unknown, maxHelpers: number): RunFrame {
     };
   }
 
-  if (top.projectSettingsPolicy !== undefined && top.projectSettingsPolicy !== 'benchmark-managed')
+  if (
+    top.projectSettingsPolicy !== undefined &&
+    top.projectSettingsPolicy !== BENCHMARK_PROJECT_SETTINGS_POLICY
+  )
     invalid();
   const projectSettingsPolicy = top.projectSettingsPolicy as RunFrame['projectSettingsPolicy'];
   const repo = top.repo === undefined ? undefined : checkMount(top.repo, 512, 256, false);
