@@ -148,6 +148,7 @@ export async function provenEgressScope(input: ProvenEgressInput): Promise<Prove
           gatewayImageId: input.gatewayImageId,
           config: identity.config,
           configSha256: identity.configSha256,
+          extraNoProxy: input.extraNoProxy ? [...input.extraNoProxy] : undefined,
         },
       });
       if (!verified.ok) throw gatewayRefusal(verified.violations);

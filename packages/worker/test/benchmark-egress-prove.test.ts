@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkSquidConformance } from '../src/benchmark/egress-conformance.js';
 import { allowlistIdentity, egressProfile } from '../src/benchmark/egress-profile.js';
 import { dockerProbeRunner, type ProbeRunner } from '../src/benchmark/egress-probe-runner.js';
@@ -37,6 +37,10 @@ const SANDBOX = `sha256:${randomBytes(32).toString('hex')}`;
 const profile = egressProfile('claude-code');
 const HOST = profile.domains.find((d) => !d.startsWith('*'))!;
 const FORBIDDEN = [{ host: '10.9.9.9', port: 5432 }];
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
 
 afterEach(() => {
   vi.useRealTimers();
@@ -83,6 +87,7 @@ function world() {
     plan: { allowedHost: HOST, forbidden: FORBIDDEN },
     probe,
     ...extra,
+    limits: { sleep: async () => undefined, ...(extra.limits as object | undefined) },
   });
   return { identity, journal, fake, containers, input, seen };
 }
@@ -205,17 +210,23 @@ describe('provenEgressScope success', () => {
       reads += 1;
       return { stdout: reads === 1 ? goodLog : goodLog + logLine('example.com:443', '200') + '\n' };
     };
-    const err = await failure(w, { limits: { sleep: async () => undefined } });
+    const err = await failure(w);
     expect([err.code, err.detail]).toEqual(['egress_host_reachable', 'neg-proxy-example']);
     expect(reads).toBe(3);
     expectEmpty(w, err);
   });
 
+  it('a valid extraNoProxy builds a scope whose proxy env carries it', async () => {
+    const w = world();
+    const { scope } = await provenEgressScope(w.input({ extraNoProxy: ['broker'] }) as never);
+    expect(scope.proxyEnv.NO_PROXY?.split(',')).toContain('broker');
+    expect(scope.proxyEnv.no_proxy?.split(',')).toContain('broker');
+    await scope.teardown();
+  });
+
   it('settles after exactly two identical reads when the log is stable', async () => {
     const w = world();
-    const out = await provenEgressScope(
-      w.input({ limits: { sleep: async () => undefined } }) as never,
-    );
+    const out = await provenEgressScope(w.input() as never);
     expect(w.fake.calls.filter(isLogs)).toHaveLength(2);
     await out.scope.teardown();
   });
@@ -366,7 +377,13 @@ describe('provenEgressScope refusals', () => {
       label: 'the positive row is missing from the log',
       arrange: (w) => {
         w.fake.logsOf = () => ({ stdout: logLine('example.com:443', '403') + '\n' });
-        return { limits: { logsMs: 30, logsPollMs: 10 } };
+        return {
+          limits: {
+            logsMs: 30,
+            logsPollMs: 10,
+            sleep: (ms: number) => vi.advanceTimersByTimeAsync(ms),
+          },
+        };
       },
       code: 'egress_probe_unavailable',
       detail: 'access_log',
@@ -397,14 +414,13 @@ async function failureOrRefusal(w: World, extra: Record<string, unknown>) {
   return err as EgressRefusal;
 }
 
-describe('provenEgressScope deadlines', () => {
-  const advanceUntil = async (cond: () => boolean) => {
-    for (let i = 0; i < 100 && !cond(); i += 1) await vi.advanceTimersByTimeAsync(0);
-    expect(cond()).toBe(true);
-  };
+const advanceUntil = async (cond: () => boolean) => {
+  for (let i = 0; i < 100 && !cond(); i += 1) await vi.advanceTimersByTimeAsync(0);
+  expect(cond()).toBe(true);
+};
 
+describe('provenEgressScope deadlines', () => {
   it('a hang in the build ends in egress_deadline and an empty world', async () => {
-    vi.useFakeTimers();
     const w = world();
     // The start outlives the build; the teardown waits for it to settle before it lists.
     const hook: FakeHook = { match: (a) => a[0] === 'start', action: 'late' };
@@ -419,7 +435,6 @@ describe('provenEgressScope deadlines', () => {
   });
 
   it('a hanging probe ends in egress_deadline at the proof timer and an empty world', async () => {
-    vi.useFakeTimers();
     const w = world();
     let called = false;
     const probe: ProbeRunner = () => {
@@ -436,7 +451,6 @@ describe('provenEgressScope deadlines', () => {
   });
 
   it('a hanging logs call ends in egress_deadline at the proof timer and an empty world', async () => {
-    vi.useFakeTimers();
     const w = world();
     w.fake.hooks.push({ match: isLogs, action: 'hang' });
     const p = failure(w, { limits: { commandTimeoutMs: 60_000, proofMs: 2_000 } });
@@ -448,7 +462,6 @@ describe('provenEgressScope deadlines', () => {
   });
 
   it('a logs call that outlives its own timer is egress_probe_unavailable logs', async () => {
-    vi.useFakeTimers();
     const w = world();
     w.fake.hooks.push({ match: isLogs, action: 'hang' });
     const p = failure(w, { limits: { commandTimeoutMs: 1_000, proofMs: 60_000 } });
@@ -468,16 +481,15 @@ describe('provenEgressScope deadlines', () => {
       return new Promise(() => undefined);
     };
     const p = failure(w, { probe, signal: ac.signal, limits: { settleMs: 20 } });
-    for (let i = 0; i < 200 && !called; i += 1) await new Promise((r) => setImmediate(r));
-    expect(called).toBe(true);
+    await advanceUntil(() => called);
     ac.abort();
+    await vi.advanceTimersByTimeAsync(20);
     const err = await p;
     expect(err.code).toBe('egress_deadline');
     expectEmpty(w, err);
   });
 
   it('hands the probe the proof signal and awaits it, bounded, before the scope goes', async () => {
-    vi.useFakeTimers();
     const w = world();
     const signals: Array<AbortSignal | undefined> = [];
     let settled = false;
@@ -511,7 +523,9 @@ describe('provenEgressScope deadlines', () => {
   it('a probe container still on the network when the proof stops does not leave it unverified', async () => {
     const w = world();
     const ac = new AbortController();
-    w.fake.hooks.push({ match: (a) => a[0] === 'start' && a[1] === '-a', action: 'hang' });
+    const isStartA = (a: string[]) => a[0] === 'start' && a[1] === '-a';
+    const hook: FakeHook = { match: isStartA, action: 'late' };
+    w.fake.hooks.push(hook);
     const probe = dockerProbeRunner({
       docker: w.fake.port,
       journal: w.journal,
@@ -519,15 +533,10 @@ describe('provenEgressScope deadlines', () => {
       imageId: SANDBOX,
     });
     const p = failure(w, { probe, signal: ac.signal, limits: { settleMs: 5_000 } });
-    for (
-      let i = 0;
-      i < 400 && !w.fake.calls.some((a) => a[0] === 'start' && a[1] === '-a');
-      i += 1
-    ) {
-      await new Promise((r) => setImmediate(r));
-    }
-    expect(w.fake.calls.some((a) => a[0] === 'start' && a[1] === '-a')).toBe(true);
+    await advanceUntil(() => w.fake.calls.some(isStartA));
     ac.abort();
+    hook.release!();
+    await vi.advanceTimersByTimeAsync(0);
     const err = await p;
     expect(err.code).toBe('egress_deadline');
     expectEmpty(w, err);
