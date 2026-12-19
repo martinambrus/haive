@@ -20,7 +20,12 @@ export interface KeyVerificationInput {
   /** Absolute path of the new pack directory: absent or an empty directory, outside `repoRoot`. */
   out: string;
   repoRoot: string;
+  /** Read bound of the section file; defaults to `SECTION_MAX_BYTES`. */
+  sectionMaxBytes?: number;
 }
+
+/** The production read bound of the `--section` file. */
+export const SECTION_MAX_BYTES = 512 * 1024;
 
 /** Hashes only; never plan, test, overlay, hidden or key text. */
 export interface KeyVerificationReport {
@@ -87,8 +92,13 @@ export async function writeKeyVerification(
 
   let bytes: Buffer;
   try {
-    bytes = (await readObject(path.dirname(input.sectionFile), path.basename(input.sectionFile)))
-      .data;
+    bytes = (
+      await readObject(
+        path.dirname(input.sectionFile),
+        path.basename(input.sectionFile),
+        input.sectionMaxBytes ?? SECTION_MAX_BYTES,
+      )
+    ).data;
   } catch {
     throw new AuthoringRefusal('section_unreadable');
   }

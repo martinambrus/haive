@@ -80,6 +80,8 @@ export interface BenchDeps {
   authoring?: {
     /** `--out` and `--detail-file` must lie outside it; defaults to this checkout. */
     repoRoot?: string;
+    /** Read bound of the `--section` file; defaults to `SECTION_MAX_BYTES`. */
+    sectionMaxBytes?: number;
     /** The docker port `verify-canary` runs on; defaults to the production port. */
     docker?: () => Promise<DockerPort>;
     /** Restores a unit's base tree for `verify-canary`; defaults to `restoreBaseFromPack`. */
@@ -737,6 +739,7 @@ async function keyVerification({ deps, values, out }: Ctx): Promise<number> {
     now: (deps.now ?? (() => new Date()))(),
     out: values.get('out')!,
     repoRoot: deps.authoring?.repoRoot ?? CHECKOUT_ROOT,
+    sectionMaxBytes: deps.authoring?.sectionMaxBytes,
   });
   out({ result: 'written', ...report });
   return 0;

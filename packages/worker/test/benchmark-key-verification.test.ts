@@ -1,8 +1,9 @@
-import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { assertSafeData, readPackDirectory } from '@haive/module-benchmarks/pack-codec';
 import { loadVerificationSource } from '../src/benchmark/verification-source.js';
+import { SECTION_MAX_BYTES } from '../src/benchmark/key-verification.js';
 import {
   AUTHOR,
   NOW,
@@ -298,6 +299,13 @@ interface Scenario {
 }
 
 const sectionOf = () => markedSection(newImage());
+/** A workspace whose section read bound is the section file's size plus `delta` bytes. */
+const withSectionLimit = async (delta: number) => {
+  const ws = await workspace();
+  const size = (await stat(ws.sectionFile)).size;
+  ws.deps.authoring = { ...ws.deps.authoring, sectionMaxBytes: size + delta };
+  return ws;
+};
 const prepared = (
   opts: WorkspaceOptions,
   prep: (ws: Workspace) => Promise<void>,
@@ -334,6 +342,7 @@ const SUCCESSES: Scenario[] = [
     make: () => workspace({ pack: { shareKeyObjects: true, shareCorrectionLog: true } }),
   },
   { name: 'empty out directory', code: null, make: prepared({}, (ws) => mkdir(ws.out)) },
+  { name: 'section file exactly at the read limit', code: null, make: () => withSectionLimit(0) },
 ];
 
 const REFUSALS: Scenario[] = [
@@ -343,15 +352,9 @@ const REFUSALS: Scenario[] = [
     make: () => workspace({ sectionText: null }),
   },
   {
-    name: 'section file over 1 MiB',
+    name: 'section file one byte over the read limit',
     code: 'section_unreadable',
-    make: async () => {
-      const section = await sectionOf();
-      return workspace({
-        section,
-        sectionText: `${JSON.stringify(section)}${' '.repeat(1024 * 1024)}`,
-      });
-    },
+    make: () => withSectionLimit(-1),
   },
   {
     name: 'section not JSON',
@@ -570,6 +573,10 @@ describe('bench key-verification', () => {
     setFlag(ws, '--out', ws.out);
     await runWritten(ws, `verification plan added by ${AUTHOR}`);
     expect((await readdir(ws.out)).sort()).toEqual(['manifest.json', 'objects']);
+  });
+
+  it('reads the section file under a 512 KiB bound in production', () => {
+    expect(SECTION_MAX_BYTES).toBe(512 * 1024);
   });
 
   describe('K7 refusals (K5 and K10 included: input and root untouched, nothing left beside out)', () => {
