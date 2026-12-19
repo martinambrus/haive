@@ -547,6 +547,16 @@ describe('bench key-verification', () => {
     expect(await NAMES_LEFT(ws)).toEqual([]);
   });
 
+  it('K6b accepts an out beside the repository, in a directory named like it', async () => {
+    const ws = await workspace();
+    const beside = path.join(ws.root, 'repo-out');
+    await mkdir(beside);
+    ws.out = path.join(beside, 'pack');
+    setFlag(ws, '--out', ws.out);
+    await runWritten(ws, `verification plan added by ${AUTHOR}`);
+    expect((await readdir(ws.out)).sort()).toEqual(['manifest.json', 'objects']);
+  });
+
   describe('K7 refusals (K5 and K10 included: input and root untouched, nothing left beside out)', () => {
     it.each(REFUSALS.map((r) => [r.name, r] as const))('%s', async (_name, scenario) => {
       await expectRefused(await scenario.make(), scenario.code!);
