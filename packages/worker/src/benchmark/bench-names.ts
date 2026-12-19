@@ -8,4 +8,6 @@ export const BENCH_COMMANDS = [
   'replay',
   'credential',
   'vendor-hash',
+  'key-verification',
+  'verify-canary',
 ] as const;
