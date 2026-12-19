@@ -4,9 +4,9 @@ import { parseJsonLoose } from '../step-engine/steps/_fenced-json.js';
 import { parseAgentJson } from '../step-engine/steps/workflow/_agent-json.js';
 import { parseTriageOutput } from '../step-engine/steps/workflow/00-triage.js';
 import { parsePeerReview } from '../step-engine/steps/workflow/08c-code-review.js';
-import { parseImplementOutput } from '../step-engine/steps/workflow/07-phase-2-implement.js';
 import { parsePlanPatch } from '../step-engine/steps/plan/_plan-prompt.js';
 import { IMPLEMENTATION_UNIT_STEP_ID } from './capabilities.js';
+import { parseImplementationAnswer } from './implementation-answer.js';
 import { ParserUnavailable } from './bench-commands.js';
 import type { ReplayDeps, ReplayFixture } from './replay.js';
 
@@ -32,11 +32,8 @@ export function parseNativeAnswer(fixture: ReplayFixture, answer: string): unkno
       return parseAgentJson(answer, (c) => (parsePlanPatch(c) ? c : null));
     case STEP_ROLES.codeReview:
       return parseAgentJson(answer, (c) => (parsePeerReview(c) ? c : null));
-    case IMPLEMENTATION_UNIT_STEP_ID: {
-      // The step reads the first block (parseJsonLoose) and accepts it through parseImplementOutput.
-      const candidate = parseJsonLoose(answer);
-      return parseImplementOutput(candidate) ? candidate : null;
-    }
+    case IMPLEMENTATION_UNIT_STEP_ID:
+      return parseImplementationAnswer(answer);
     default:
       throw new ParserUnavailable();
   }

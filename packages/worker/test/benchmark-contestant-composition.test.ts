@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Pack } from '@haive/module-benchmarks/contracts';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import type { TransportPolicy } from '../src/cli-adapters/transport-policy.js';
 import {
   createContestant,
   CONTESTANT_REFUSAL_CODES,
+  VERIFICATION_INSPECT_TIMEOUT_MS,
   VERIFIER_UNWIRED_RECORD,
+  type ContestantDeps,
   type ContestantProfile,
 } from '../src/benchmark/contestant-composition.js';
 import { decodeLexicalCorpus } from '../src/benchmark/payloads.js';
@@ -22,6 +24,8 @@ import type { ObservationRequest } from '../src/benchmark/run.js';
 import type { SettledOutcome } from '../src/benchmark/settlement.js';
 import { example, provider, replaceReads, tree } from './support/benchmark-capture-example.js';
 import { removeTempDirs, tempDir } from './support/benchmark-bench-support.js';
+import { vendorWithPlan, verificationPack } from './support/benchmark-verification-pack.js';
+import { loadVerificationSource } from '../src/benchmark/verification-source.js';
 
 type Example = Awaited<ReturnType<typeof example>>;
 type Plan = Awaited<ReturnType<typeof prepareBenchmarkUnit>>;
@@ -75,8 +79,17 @@ function planFor(ex: Example, over: Record<string, unknown> = {}) {
   return { sourcePrompt: ex.prompt, dispatchPlan } as unknown as Plan;
 }
 
-function build(ex: Example, over: { plan?: Plan; profile?: ContestantProfile; fail?: Error } = {}) {
-  const loadPack = vi.fn(async (..._args: unknown[]) => packOf(ex.ref));
+function build(
+  ex: Example,
+  over: {
+    plan?: Plan;
+    profile?: ContestantProfile;
+    fail?: Error;
+    pack?: Pack;
+    verification?: ContestantDeps['verification'];
+  } = {},
+) {
+  const loadPack = vi.fn(async (..._args: unknown[]) => over.pack ?? packOf(ex.ref));
   const prepareUnit = vi.fn(async (..._args: unknown[]) => {
     if (over.fail) throw over.fail;
     return over.plan ?? planFor(ex);
@@ -90,6 +103,7 @@ function build(ex: Example, over: { plan?: Plan; profile?: ContestantProfile; fa
     sourceAnchor: '/anchor',
     prepareUnit: prepareUnit as unknown as typeof prepareBenchmarkUnit,
     inspect: inspect as never,
+    ...(over.verification ? { verification: over.verification } : {}),
   });
   // The port hands `finish` the tree `prepare` returned; this stands in for that, per request.
   const trees = new WeakMap<object, CandidateTree | null>();
@@ -468,5 +482,158 @@ describe('finish reads only its own state (F5, F6, F7)', () => {
     for (const e of manifest.entries)
       if (e.kind === 'file' && (e.op === 'add' || e.op === 'modify'))
         expect(blobs.has(e.after.sha256)).toBe(true);
+  });
+});
+
+describe('verification pre-spend checks (R2)', () => {
+  type Reply = Awaited<ReturnType<NonNullable<ContestantDeps['verification']>['docker']>>;
+  const reply = (over: Partial<Reply> = {}): Reply => ({
+    exitCode: 0,
+    stdout: '',
+    stderr: '',
+    timedOut: false,
+    ...over,
+  });
+  type Opts = Parameters<typeof verificationPack>[1];
+  async function wired(
+    packOpts: Partial<Opts> = {},
+    docker?: (image: string, args: string[]) => Promise<Reply>,
+    mutateVendor?: (dir: string) => void,
+  ) {
+    const { vendorDir, plan } = await vendorWithPlan();
+    mutateVendor?.(vendorDir);
+    const pack = verificationPack(packOf(implement.ref), { plan, ...packOpts });
+    const fake = vi.fn(async (args: string[], _opts?: unknown) =>
+      docker ? docker(plan.image, args) : reply({ stdout: `${plan.image}\n` }),
+    );
+    const b = build(implement, { pack, verification: { vendorDir, docker: fake as never } });
+    return { ...b, plan, pack, vendorDir, fake };
+  }
+  const repo = () => {
+    const root = tempDir();
+    writeTree(root);
+    return root;
+  };
+  const code = async (w: Awaited<ReturnType<typeof wired>>) =>
+    (await refusal(w.contestant.prepare(requestFor(implement), ctxFor(repo())))).message;
+
+  afterEach(() => vi.useRealTimers());
+
+  it('pins the volatile inspect timeout and the new codes', () => {
+    expect(VERIFICATION_INSPECT_TIMEOUT_MS).toBe(30_000);
+    for (const c of [
+      'verification_missing',
+      'verification_invalid',
+      'verification_image_mismatch',
+      'verification_hidden_mismatch',
+      'verification_image_absent',
+      'verification_vendor_mismatch',
+    ])
+      expect(CONTESTANT_REFUSAL_CODES).toContain(c);
+    expect(CONTESTANT_REFUSAL_CODES).toHaveLength(16);
+  });
+
+  it.each([
+    ['a missing section', { section: 'drop' as const }, 'verification_missing'],
+    [
+      'an invalid plan',
+      { section: { replace: { plan: { nope: 1 }, reference: null } } },
+      'verification_invalid',
+    ],
+    [
+      'a runtime image mismatch',
+      { runtimeImage: `sha256:${sha256('other')}` },
+      'verification_image_mismatch',
+    ],
+    ['a hidden mismatch', { flipHiddenByte: true }, 'verification_hidden_mismatch'],
+  ])('%s refuses with its code and never calls docker', async (_n, packOpts, expected) => {
+    const w = await wired(packOpts);
+    expect(await code(w)).toBe(expected);
+    expect(w.fake).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['another id', (_i: string) => Promise.resolve(reply({ stdout: `sha256:${sha256('x')}\n` }))],
+    ['exit 1', (_i: string) => Promise.resolve(reply({ exitCode: 1 }))],
+    [
+      'a timed out inspect',
+      (i: string) => Promise.resolve(reply({ stdout: `${i}\n`, timedOut: true })),
+    ],
+    ['a rejection', (_i: string) => Promise.reject(new Error('daemon down'))],
+  ])('an inspect answering %s is verification_image_absent', async (_n, answer) => {
+    const w = await wired({}, (i) => answer(i));
+    expect(await code(w)).toBe('verification_image_absent');
+  });
+
+  it('an inspect that never settles is absent once the pinned timeout passes', async () => {
+    vi.useFakeTimers();
+    let called!: () => void;
+    const seen = new Promise<void>((r) => (called = r));
+    const w = await wired({}, () => {
+      called();
+      return new Promise<Reply>(() => {});
+    });
+    const result = refusal(w.contestant.prepare(requestFor(implement), ctxFor(repo())));
+    await seen;
+    await vi.advanceTimersByTimeAsync(VERIFICATION_INSPECT_TIMEOUT_MS);
+    expect((await result).message).toBe('verification_image_absent');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a vendor tree with another hash is verification_vendor_mismatch', async () => {
+    const w = await wired({}, undefined, (dir) => writeFileSync(path.join(dir, 'extra.php'), 'x'));
+    expect(await code(w)).toBe('verification_vendor_mismatch');
+  });
+
+  it('a vendor tree with a symlink is verification_vendor_mismatch', async () => {
+    const w = await wired({}, undefined, (dir) => symlinkSync('/etc', path.join(dir, 'link')));
+    expect(await code(w)).toBe('verification_vendor_mismatch');
+  });
+
+  it('a missing vendor dir is verification_vendor_mismatch', async () => {
+    const w = await wired({}, undefined, (dir) => {
+      rmSync(dir, { recursive: true, force: true });
+    });
+    expect(await code(w)).toBe('verification_vendor_mismatch');
+  });
+
+  it('a valid run carries image, hash and the loaded pack; docker saw exactly one inspect', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const w = await wired();
+    const prepared = await w.contestant.prepare(requestFor(implement), ctxFor(repo()));
+    expect(vi.getTimerCount()).toBe(0);
+    const source = loadVerificationSource(w.pack);
+    expect(prepared.verification).toMatchObject({
+      image: w.plan.image,
+      verifierHash: source.verifierHash,
+      unitId: implement.ref.fixture.unitId,
+    });
+    expect((prepared.verification as unknown as { pack: Pack }).pack).toBe(w.pack);
+    expect(w.loadPack).toHaveBeenCalledTimes(1);
+    expect(w.fake.mock.calls).toEqual([
+      [
+        ['image', 'inspect', '--format', '{{.Id}}', w.plan.image],
+        { timeoutMs: VERIFICATION_INSPECT_TIMEOUT_MS },
+      ],
+    ]);
+  });
+
+  it('unwired: no verification key', async () => {
+    const { contestant } = build(implement);
+    const prepared = await contestant.prepare(requestFor(implement), ctxFor(repo()));
+    expect('verification' in prepared).toBe(false);
+  });
+
+  it('a unit that does not edit the repository: no key and docker is never called', async () => {
+    const { vendorDir, plan } = await vendorWithPlan();
+    const pack = verificationPack(packOf(triage.ref), { plan });
+    const fake = vi.fn(async () => reply({ stdout: `${plan.image}\n` }));
+    const { contestant } = build(triage, {
+      pack,
+      verification: { vendorDir, docker: fake as never },
+    });
+    const prepared = await contestant.prepare(requestFor(triage), ctxFor('/repo'));
+    expect('verification' in prepared).toBe(false);
+    expect(fake).not.toHaveBeenCalled();
   });
 });

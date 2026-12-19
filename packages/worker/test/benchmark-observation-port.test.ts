@@ -712,13 +712,18 @@ describe('P5 pins and identity', () => {
       checkMs: 10_000,
       leaseMs: 120_000,
       releaseMs: 60_000,
-      finishMs: 300_000,
+      finishMs: 900_000,
+      verifyMs: 600_000,
       childReadyMs: 60_000,
       childCleanupMs: 30_000,
     });
     expect(PROOF_REFUSAL_DETAILS).toEqual(
       expect.arrayContaining(['limits_mismatch', 'prepare_failed', 'lease_unavailable']),
     );
+  });
+
+  it('keeps the verification inside finish below the finish deadline', () => {
+    expect(OBSERVATION_PORT_TIMEOUTS.verifyMs).toBeLessThan(OBSERVATION_PORT_TIMEOUTS.finishMs);
   });
 });
 

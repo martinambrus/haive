@@ -58,7 +58,7 @@ import type {
 } from './observation-stores.js';
 import type { CandidateTree } from './mutation.js';
 import type { ReplayDeps } from './replay.js';
-import type { DockerPort, OwnerIdentity } from './resource-owner.js';
+import type { DockerPort, OwnerIdentity, ResourceJournal } from './resource-owner.js';
 import { RETRIEVAL_ALIAS, RETRIEVAL_URL } from './retrieval-config.js';
 import { withRetrievalDelivery } from './retrieval-delivery.js';
 import {
@@ -88,13 +88,33 @@ export const OBSERVATION_PORT_TIMEOUTS = {
   leaseMs: 120_000,
   /** The lease finish, and each local release step. */
   releaseMs: 60_000,
-  /** The finish seam (answer, apply, verifier). VOLATILE: the verifier of the next PR may raise it. */
-  finishMs: 300_000,
+  /** The finish seam (answer, apply, verifier). VOLATILE: must stay above `verifyMs`. */
+  finishMs: 900_000,
+  /** The verification inside finish, bounded through `FinishScope.bounded`. VOLATILE: must stay below `finishMs`. */
+  verifyMs: 600_000,
   /** The isolated child's startup budget: it must be ready within this, and the run window starts after it. */
   childReadyMs: 60_000,
   /** The isolated child's teardown reserve after its run window. */
   childCleanupMs: 30_000,
 } as const;
+
+/** The verifier a unit is graded by, as prepare resolved it; the cohort pins the same image and hash. */
+export interface PreparedVerification {
+  image: string;
+  verifierHash: string;
+}
+
+/** What `finish` gets to run a verifier inside the observation's own scope. */
+export interface FinishScope {
+  docker: DockerPort;
+  /** The observation scope's journal: share it with a role-limited cleanup. */
+  journal: ResourceJournal;
+  scopeDir: string;
+  /** Runs `work` for at most `verifyMs`; given up (deadline, throw, run abort) it is told to stop through its signal and stays tracked until it settles. */
+  bounded<T>(
+    work: (signal: AbortSignal) => Promise<T>,
+  ): Promise<{ ok: true; value: T } | { ok: false }>;
+}
 
 export interface PreparedContestant {
   /** The frame.spec shape; its env carries no lease value. */
@@ -113,6 +133,8 @@ export interface PreparedContestant {
   retrieval?: RetrievalMaterial | null;
   /** The pre-run tree of an isolated-once unit (the model edits the restored repository in place); handed back to `finish`. */
   preRunTree?: CandidateTree | null;
+  /** The verifier the unit is graded by; when set, the cohort must pin the same image and hash. */
+  verification?: PreparedVerification | null;
 }
 
 type FinishedMembers = Partial<
@@ -183,10 +205,14 @@ export interface ObservationPortOptions {
       outcome: SettledOutcome | null;
       repoPath: string;
       preRunTree: CandidateTree | null;
+      verification?: PreparedVerification | null;
+      scope?: FinishScope;
     },
   ): Promise<FinishedMembers>;
   timeouts?: Partial<Record<keyof typeof OBSERVATION_PORT_TIMEOUTS, number>>;
   readLimits?: { outcomeOverheadBytes?: number };
+  /** Milliseconds from a monotonic clock; the model's own duration is read from it. */
+  monotonic?: () => number;
 }
 
 /** What `execute` reads from a held proof. */
@@ -256,6 +282,7 @@ function deferred(): { promise: Promise<void>; resolve(): void } {
 export function createObservationPort(opts: ObservationPortOptions): ObservationPort {
   if (!opts.probe && opts.probeImageId === undefined) throw new Error('probe_unwired');
   const t = { ...OBSERVATION_PORT_TIMEOUTS, ...opts.timeouts };
+  const now = opts.monotonic ?? (() => performance.now());
   const proofs = new WeakMap<ObservationProof, ProofState>();
   /** Work the port gave up on that may still hold a lease: kept referenced until it settles. */
   const late = new Set<Promise<void>>();
@@ -448,6 +475,16 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
         const pins = cohortSchema.safeParse(req.experiment.cohort);
         const pinned = pins.success && pins.data.retrieval.snapshotHash !== null;
         if ((material !== undefined) !== pinned) throw new Refused('prepare_failed');
+        // The verifier prepare resolved must be the one the cohort pinned, before any docker object.
+        if (prepared.verification) {
+          if (!pins.success) throw new Refused('prepare_failed');
+          if (pins.data.images.verifier !== prepared.verification.image) {
+            throw new Refused('image_mismatch');
+          }
+          if (pins.data.implementation.verifierHash !== prepared.verification.verifierHash) {
+            throw new Refused('prepare_failed');
+          }
+        }
         if (material) {
           if (
             opts.retrievalImageId === undefined ||
@@ -723,6 +760,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     if (state.released) throw new Error('proof_released');
     if (state.executed) throw new Error('execute_twice');
     state.executed = true;
+    const startedAt = now();
     const { scope, lease, prepared, inflight } = state;
     if (signal?.aborted) throw new GaveUp('child_aborted');
 
@@ -846,6 +884,24 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       const rows = await within(() => opts.priceRows!(provider.name!, modelKey), t.checkMs, signal);
       if (rows.ok) chosen = chooseLivePrice(rows.value, priceGate);
     }
+    // The model's span ends here: finish (the verifier) is not model time.
+    const durationMs = Math.max(0, now() - startedAt);
+    const finishScope: FinishScope = {
+      docker: opts.docker,
+      journal: scope.journal,
+      scopeDir: scope.dir,
+      bounded: async (work) => {
+        const controller = new AbortController();
+        const r = await within(
+          () => work(signal ? AbortSignal.any([signal, controller.signal]) : controller.signal),
+          t.verifyMs,
+          signal,
+          inflight,
+        );
+        if (!r.ok) controller.abort();
+        return r;
+      },
+    };
     const finished = opts.finish
       ? await within(
           () =>
@@ -853,9 +909,13 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
               outcome,
               repoPath: state.repoPath,
               preRunTree: prepared.preRunTree ?? null,
+              verification: prepared.verification ?? null,
+              scope: finishScope,
             }),
           t.finishMs,
-          signal,
+          // Not the run's signal: the model work is paid for. An abort stops the verification
+          // through `bounded`, and finish still returns the answer and the candidate.
+          undefined,
           inflight,
         )
       : null;
@@ -887,6 +947,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       },
     });
     return {
+      durationMs,
       outcome,
       observedCliVersion: prepared.observedCliVersion ?? null,
       effortDecision: prepared.effortDecision,

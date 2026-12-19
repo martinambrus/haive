@@ -31,6 +31,8 @@ import {
 
 const log = logger.child({ module: 'benchmark-protected-verify' });
 
+/** The journal role of every container and network this supervisor creates. */
+export const VERIFY_ROLE = 'verify';
 const DEFAULT_RUN_MS = 120_000;
 const DEFAULT_REPORT_BYTES = 4 * 1024 * 1024;
 const CID_BYTES = 256;
@@ -100,9 +102,10 @@ export type ProtectedVerifyResult =
  * the supervisor lints `.php` files only, so a key whose lint extensions differ needs them
  * plumbed through (not built).
  *
- * Contract: `journal` must be dedicated to this verification, because `cleanupJournalled` settles
- * EVERY journalled container, network and volume and a foreign unsettled entry makes the run
- * `cleanup_unverified`. A `Materialized` is single use: a second run on it is refused by the
+ * Contract: `journal` must be dedicated to this verification unless `limits.cleanup.role` is
+ * `VERIFY_ROLE`: `cleanupJournalled` settles EVERY journalled container, network and volume, and a
+ * foreign unsettled entry makes the run `cleanup_unverified`. With the role only this run's entries
+ * are settled. A `Materialized` is single use: a second run on it is refused by the
  * pre-existing report slot and cidfile. The caller re-checks its own signal after an `ok`.
  *
  * `reference` is a fresh materialization (same plan and vendor) of the tree the pack declares passes
@@ -127,7 +130,7 @@ export type ProtectedVerifyInput = {
     lint?: number;
     /** The record bounds; the grader's own by default. */
     record?: LimitOverrides;
-    cleanup?: { commandTimeoutMs?: number; totalMs?: number };
+    cleanup?: { commandTimeoutMs?: number; totalMs?: number; role?: string };
   };
 };
 
@@ -274,7 +277,7 @@ async function runPlan(
     evidence.invocations.push(row);
     let argv: string[] | null = null;
     try {
-      row.containerName = await reservations.reserve('verify');
+      row.containerName = await reservations.reserve(VERIFY_ROLE);
       if ((await lstatNoFollow(materialized.root, cidName)) !== null)
         throw new VerifyRefusal('path_collision');
       if (invocation.reportFile !== null) {
@@ -294,7 +297,7 @@ async function runPlan(
         dropped: materialized.dropped,
         vendor: input.vendorAnchor,
         report: `${materialized.report}/${slot}`,
-        labels: ownershipLabels(journal.identity, 'verify'),
+        labels: ownershipLabels(journal.identity, VERIFY_ROLE),
         invocation,
       });
     } catch (err) {

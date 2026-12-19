@@ -5057,19 +5057,19 @@
   },
   {
     "file": "packages/worker/src/benchmark/native-replay.ts",
-    "symbol": "import",
-    "context": "import",
-    "value": "../step-engine/steps/workflow/07-phase-2-implement.js",
-    "count": 1,
-    "reason": "Static physical core step import runs the real 07 implementation-summary parser over a stored raw answer for replay grading; it parses candidate text and reads no task output or history."
-  },
-  {
-    "file": "packages/worker/src/benchmark/native-replay.ts",
     "symbol": "parseNativeAnswer",
     "context": "PropertyAccessExpression",
     "value": "@roles",
     "count": 1,
     "reason": "Selects the physical code review step id in the replay parser switch; names the step whose answer is parsed, no task output or history read."
+  },
+  {
+    "file": "packages/worker/src/benchmark/implementation-answer.ts",
+    "symbol": "import",
+    "context": "import",
+    "value": "../step-engine/steps/workflow/07-phase-2-implement.js",
+    "count": 1,
+    "reason": "Static physical core step import runs the real 07 implementation-summary parser over a stored raw answer for replay grading and the verifier's reported files; it parses candidate text and reads no task output or history."
   },
   {
     "file": "packages/worker/src/benchmark/derive/seed-common.ts",

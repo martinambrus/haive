@@ -95,6 +95,8 @@ export interface ObservationRequest {
 }
 
 export interface ObservationEvidence {
+  /** The model's own span, set by a port whose finish step (verification) must not count as model time. */
+  durationMs?: number;
   outcome: SettledOutcome | null;
   observedCliVersion: string | null;
   effortDecision: EffortDecision | null;
@@ -265,7 +267,7 @@ const member = (
   complete = true,
 ) => ({ name, bytes, mediaType, complete }) satisfies BundleMemberInput;
 
-function bundleMembers(
+export function bundleMembers(
   ev: ObservationEvidence,
   evidenceLimits?: LimitOverrides,
 ): {
@@ -495,7 +497,11 @@ export async function runSlot(deps: RunDeps, input: RunSlotInput): Promise<RunSl
     } catch {
       ev = null;
     }
-    durationMs = Math.max(0, deps.monotonic() - t0);
+    const measured = ev?.durationMs;
+    durationMs =
+      typeof measured === 'number' && Number.isFinite(measured) && measured >= 0
+        ? measured
+        : Math.max(0, deps.monotonic() - t0);
     endedAt = deps.now().toISOString();
   } finally {
     await release();

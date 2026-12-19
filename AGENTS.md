@@ -363,9 +363,10 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 - [Benchmarks](docs/architecture/benchmarks.md): the benchmarks module, store, pack codec, capture,
   graders, judge, observation runtime resources, the request seam the dispatch literals share with
   preparation, the run controller (journal, artifacts, settlement, replay), protected PHP
-  verification, native plan application and the `bench` CLI. `@haive/module-benchmarks`,
-  `worker/src/benchmark/`, `dispatch-request.ts`, `dispatch-decisions.ts`, `run.ts`,
-  `settlement.ts`, `replay.ts`, `bench-commands.ts`, `protected-verify.ts`, `plan-verify.ts`.
+  verification, the verifier in `finish`, native plan application and the `bench` CLI.
+  `@haive/module-benchmarks`, `worker/src/benchmark/`, `dispatch-request.ts`, `dispatch-decisions.ts`,
+  `run.ts`, `settlement.ts`, `replay.ts`, `bench-commands.ts`, `protected-verify.ts`, `plan-verify.ts`,
+  `verification-source.ts`.
 
 ### Releases
 

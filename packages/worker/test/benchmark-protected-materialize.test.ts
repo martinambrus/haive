@@ -23,6 +23,7 @@ import { snapshotTree } from '../src/benchmark/mutation.js';
 import {
   MaterializeRefusal,
   materializeVerification,
+  verdictOfRefusal,
   type Materialized,
 } from '../src/benchmark/protected-materialize.js';
 import { validateVerificationPlan, type VerificationPlan } from '../src/benchmark/verify-plan.js';
@@ -323,6 +324,79 @@ describe('protected materialization: smuggling', () => {
     const fx = await fixture();
     await symlink('/etc/hostname', path.join(fx.vendor, 'link.php'));
     await expectRefusal(fx, 'unsafe_tree');
+  });
+  async function refusalOf(fx: Fixture) {
+    const err = await materializeVerification({
+      candidateAnchor: fx.candidate,
+      vendorAnchor: fx.vendor,
+      plan: fx.plan,
+      scratchParent: fx.scratch,
+    }).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(MaterializeRefusal);
+    expect(await readdir(fx.scratch)).toEqual([]);
+    return err as MaterializeRefusal;
+  }
+  const unavailable = { status: 'unavailable', reason: 'materialize_unsafe_tree' };
+  const invalid = { status: 'invalid', reason: 'unsafe_tree' };
+  const asRoot = process.getuid?.() === 0;
+  it.skipIf(asRoot)('an unreadable candidate file is the candidate fault', async () => {
+    const fx = await fixture();
+    const file = path.join(fx.candidate, 'src/App.php');
+    await chmod(file, 0o000);
+    try {
+      const err = await refusalOf(fx);
+      expect(err.code).toBe('unsafe_tree');
+      expect(err.origin).toBe('candidate');
+      expect(verdictOfRefusal(err)).toEqual(invalid);
+    } finally {
+      await chmod(file, 0o644);
+    }
+  });
+  it.skipIf(asRoot)('an unreadable candidate directory is the candidate fault', async () => {
+    const fx = await fixture();
+    const dir = path.join(fx.candidate, 'src');
+    await chmod(dir, 0o000);
+    try {
+      const err = await refusalOf(fx);
+      expect(err.code).toBe('unsafe_tree');
+      expect(err.origin).toBe('candidate');
+      expect(verdictOfRefusal(err)).toEqual(invalid);
+    } finally {
+      await chmod(dir, 0o755);
+    }
+  });
+  it.skipIf(asRoot)(
+    'an unreadable entry beside a symlink is still the candidate fault',
+    async () => {
+      const fx = await fixture();
+      const file = path.join(fx.candidate, 'src/App.php');
+      await symlink('/etc/hostname', path.join(fx.candidate, 'src/link.php'));
+      await chmod(file, 0o000);
+      try {
+        const err = await refusalOf(fx);
+        expect(err.origin).toBe('candidate');
+        expect(verdictOfRefusal(err)).toEqual(invalid);
+      } finally {
+        await chmod(file, 0o644);
+      }
+    },
+  );
+  it('a symlink alone in the candidate tree is the candidate fault', async () => {
+    const fx = await fixture();
+    await symlink('/etc/hostname', path.join(fx.candidate, 'src/link.php'));
+    const err = await refusalOf(fx);
+    expect(err.origin).toBe('candidate');
+    expect(verdictOfRefusal(err)).toEqual({ status: 'invalid', reason: 'unsafe_tree' });
+  });
+  it('a violation in the vendor tree is the harness fault', async () => {
+    const fx = await fixture();
+    await symlink('/etc/hostname', path.join(fx.vendor, 'link.php'));
+    const err = await refusalOf(fx);
+    expect(err.origin).toBe('harness');
+    expect(verdictOfRefusal(err)).toEqual(unavailable);
   });
   it('refuses on an injected tiny candidate limit', async () => {
     const fx = await fixture();
