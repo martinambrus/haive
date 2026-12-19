@@ -23,6 +23,9 @@ export const verifierEvidenceSchema = z
     }),
     /** Outcomes recorded `failed` because the candidate's own run faulted after a passing canary. */
     candidateFaults: z.number().int().min(0).max(4096),
+    /** sha256 of the canonical verification plan the verdict was reached under; absent on documents
+     * written before the plan was bound. */
+    planSha256: hashSchema.optional(),
   })
   // An unavailable verdict has no record, any other has one, and only an ok record counts faults.
   .refine((doc) => (doc.verdict === 'unavailable') === (doc.recordSha256 === null))
@@ -36,6 +39,7 @@ export function buildVerifierEvidence(input: {
   reason?: string | null;
   canary?: { status: 'passed' | 'failed' | 'unavailable'; reason: string | null } | null;
   candidateFaults?: number;
+  planSha256?: string;
   /** The verifier member's bytes, null when there is none (an `unavailable` verdict). */
   record: Buffer | null;
 }): Buffer {
@@ -47,6 +51,7 @@ export function buildVerifierEvidence(input: {
     reason: input.reason ?? null,
     canary: input.canary ?? { status: 'absent', reason: null },
     candidateFaults: input.candidateFaults ?? 0,
+    ...(input.planSha256 === undefined ? {} : { planSha256: input.planSha256 }),
   });
   return Buffer.from(canonicalJson(doc));
 }

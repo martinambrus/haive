@@ -1,11 +1,5 @@
 import { logger } from '@haive/shared';
-import {
-  chmodNoFollow,
-  ensureDirNoFollow,
-  isPathContainmentError,
-  lstatNoFollow,
-  readFileNoFollow,
-} from '@haive/shared/fs-safe';
+import { lstatNoFollow, readFileNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import type { RecordedResult } from '@haive/module-benchmarks/graders';
 import type { LimitOverrides } from '@haive/module-benchmarks/pack-codec';
 import type { Materialized } from './protected-materialize.js';
@@ -167,9 +161,10 @@ function sanePortResult(value: unknown): PortResult {
 const cleanupVerified = (report: CleanupReport): boolean =>
   report.unverified.length === 0 && report.refused.length === 0;
 
-/** Only this invocation's own `junit.xml`: a link, a non-regular file or an oversize file is refused.
- * `fault` names who left no usable report: the run that wrote it (a missing, malformed, oversize or
- * planted file) is the candidate's, a read error on the verifier's own path is the verifier's. */
+/** Only this invocation's own report file, the host-created one bound at `/report/junit.xml`: an
+ * oversize file is refused. `fault` names who left no usable report: the run that wrote it (an
+ * empty, malformed or oversize file) is the candidate's. A bound file's leaf type cannot be changed
+ * from inside the container, so a gone file, a link, a special file or any read error is the verifier's. */
 async function readReport(
   reportRoot: string,
   slot: string,
@@ -177,11 +172,9 @@ async function readReport(
   maxBytes: number,
 ): Promise<{ cases: JunitCase[] | null; bytes?: number; invalid?: string; fault?: FaultOrigin }> {
   try {
-    const read = await readFileNoFollow(reportRoot, `${slot}/junit.xml`, {
-      strict: true,
-      maxBytes,
-    });
-    if (read === null) return { cases: null, invalid: 'missing', fault: 'candidate' };
+    const read = await readFileNoFollow(reportRoot, slot, { strict: true, maxBytes });
+    if (read === null) return { cases: null, invalid: 'missing', fault: 'harness' };
+    if (read.size === 0) return { cases: null, invalid: 'missing', fault: 'candidate' };
     if (read.truncated)
       return { cases: null, bytes: read.size, invalid: 'limit', fault: 'candidate' };
     let text: string;
@@ -194,12 +187,7 @@ async function readReport(
     return { cases, bytes: read.size };
   } catch (err) {
     if (err instanceof ReportInvalid) return { cases: null, invalid: err.code, fault: 'candidate' };
-    // Only what the run itself can plant at the leaf (a link, a FIFO or another special file) is the
-    // candidate's; an unverifiable path, a bad path or an IO error is the verifier's.
-    const planted =
-      (isPathContainmentError(err, 'link') || isPathContainmentError(err, 'not-regular-file')) &&
-      err.at === `${slot}/junit.xml`;
-    return { cases: null, invalid: 'unreadable', fault: planted ? 'candidate' : 'harness' };
+    return { cases: null, invalid: 'unreadable', fault: 'harness' };
   }
 }
 
@@ -292,8 +280,10 @@ async function runPlan(
       if (invocation.reportFile !== null) {
         if ((await lstatNoFollow(materialized.report, slot)) !== null)
           throw new VerifyRefusal('path_collision');
-        await ensureDirNoFollow(materialized.report, slot, { mode: 0o777 });
-        await chmodNoFollow(materialized.report, slot, 0o777);
+        await writeFileNoFollow(materialized.report, slot, '', {
+          mode: 'create-exclusive',
+          fileMode: 0o666,
+        });
       }
       argv = verifyDockerArgs({
         name: row.containerName,
@@ -467,7 +457,7 @@ function canaryOf(run: ProtectedVerifyResult): CanaryEvidence {
 
 /**
  * Runs every invocation of the plan, strictly one after another, each in its own hardened
- * container with its own fresh report directory. Only the runner-owned `junit.xml` of an
+ * container with its own host-created report file. Only the runner-owned `junit.xml` of an
  * invocation is read; a report written by candidate code in the same process cannot be told from
  * a real one, which the design accepts. Never throws and never releases the scratch.
  *

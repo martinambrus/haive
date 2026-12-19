@@ -256,12 +256,12 @@ describe('verifyDockerArgs', () => {
     return mounts;
   };
 
-  it('candidate suite: one writable report mount only, no grading', () => {
+  it('candidate suite: one writable report file mount only, no grading', () => {
     const inv = find('suite', 'public');
     const args = argsFor(inv);
     const mounts = common(args);
     expect(mounts.filter((m) => !m.endsWith(',readonly'))).toEqual([
-      'type=bind,src=/scratch/report,dst=/report',
+      'type=bind,src=/scratch/report,dst=/report/junit.xml',
     ]);
     expect(mounts.some((m) => m.includes('dst=/grading'))).toBe(false);
     expect(mounts).toContain('type=bind,src=/scratch/candidate,dst=/candidate,readonly');

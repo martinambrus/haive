@@ -161,9 +161,11 @@ broker's helper scripts with `--pull never` and removes every volume and contain
 `benchmark_plan_verify_test`, any other name throws) runs the real plan applier through `verifyPlanPatch`, each
 verification in a transaction that is rolled back; it calls no Docker and no model.
 `packages/worker/test/benchmark-protected-verify-docker.test.ts` is opt-in, not a GATED row
-(`BENCHMARK_PROTECTED_VERIFY_DOCKER_TEST=1`, optionally `BENCHMARK_PROTECTED_VERIFY_IMAGE`, an image already present locally):
+(`BENCHMARK_PROTECTED_VERIFY_DOCKER_TEST=1`, optionally `BENCHMARK_PROTECTED_VERIFY_IMAGE`, an image already present locally,
+and `BENCHMARK_PROTECTED_VERIFY_OWNER`, the owner label of everything the run creates, default `s3f-test`):
 it runs the real supervisor and `--pull never` containers over a synthetic candidate, and removes each container it created
-by exact id through the journal. An enabled run without its image fails, it never skips. CI runs it only from the
+by exact id through the journal. It asserts that `release()` succeeds and that no container, volume or network with the
+exact owner or experiment label is left; an `afterAll` release does not swallow a failure. An enabled run without its image fails, it never skips. CI runs it only from the
 `workflow_dispatch` workflow `benchmark-php-acceptance.yml`, which preloads a digest-pinned image and fails when the
 control did not run to completion (`scripts/test/benchmark-php-acceptance.test.mjs` pins that).
 `packages/worker/test/egress-gateway-docker.test.ts` is opt-in, not a GATED row (`EGRESS_GATEWAY_DOCKER_TEST=1`; the digest-pinned

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { appendFile, chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, lstat, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -18,7 +18,8 @@ import { validateVerificationPlan } from '../src/benchmark/verify-plan.js';
 import { spawnAndCollect } from '../src/sandbox/docker-runner.js';
 
 const IMAGE_TAG = process.env.BENCHMARK_PROTECTED_VERIFY_IMAGE ?? 'php:8.3-cli';
-const OWNER = 's3f-test';
+const OWNER = process.env.BENCHMARK_PROTECTED_VERIFY_OWNER ?? 's3f-test';
+const REPORT_LIMIT = 32 * 1024 * 1024;
 const EVIDENCE = process.env.BENCHMARK_PROTECTED_VERIFY_EVIDENCE;
 
 /** A tiny stand-in for phpunit: runs functions named test* from a target and writes a JUnit file. */
@@ -48,6 +49,13 @@ foreach ($files as $file) {
 file_put_contents($log, '<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="s">' . $cases . '</testsuite></testsuites>');
 `;
 
+const REPORT_PROBES = [
+  'testReportFileIsWritable',
+  'testReportHoldsOnlyItsFile',
+  'testReportCannotGainEntries',
+  'testReportFileCannotBeChangedOrReplaced',
+];
+
 const HIDDEN_PROBES = `<?php
 function must(bool $ok): void { if (!$ok) { throw new Exception('probe'); } }
 function testCandidateIsReadOnly() { must(@file_put_contents('/candidate/probe.txt', 'x') === false); }
@@ -57,8 +65,26 @@ function testNoNetwork() {
   $s = @stream_socket_client('tcp://1.1.1.1:53', $errno, $err, 3);
   must($s === false);
 }
-function testReportIsWritable() { must(@file_put_contents('/report/probe.txt', 'x') !== false); }
+function testReportFileIsWritable() { must(is_file('/report/junit.xml') && @file_put_contents('/report/junit.xml', 'x') !== false); }
+function testReportHoldsOnlyItsFile() { must(scandir('/report') === ['.', '..', 'junit.xml']); }
+function testReportCannotGainEntries() {
+  must(@file_put_contents('/report/probe.txt', 'x') === false && @mkdir('/report/sub') === false && @symlink('/etc/hostname', '/report/link') === false);
+}
+function testReportFileCannotBeChangedOrReplaced() {
+  must(@chmod('/report/junit.xml', 0) === false && @unlink('/report/junit.xml') === false && @rename('/report/junit.xml', '/report/moved') === false);
+}
 function testVendorIsReadOnly() { must(@file_put_contents('/candidate/vendor/probe.txt', 'x') === false); }
+`;
+
+/** Fills the bound report file past what the host reads and what the fsize limit allows, then ends
+ * the process so the stand-in never rewrites it: whatever is left is what the limit let through. */
+const FLOOD = `<?php
+function testFlood() {
+  $f = fopen('/report/junit.xml', 'wb');
+  $chunk = str_repeat('a', 1 << 20);
+  for ($i = 0; $i < 40; $i++) { if (fwrite($f, $chunk) === false) { break; } }
+  exit(0);
+}
 `;
 
 async function localImageId(): Promise<string | null> {
@@ -80,9 +106,14 @@ const enabled = process.env.BENCHMARK_PROTECTED_VERIFY_DOCKER_TEST === '1';
 describe.skipIf(!enabled)('protected verification against local Docker', () => {
   const dirs: string[] = [];
   let mat: Materialized | undefined;
+  let released = false;
+  // A scratch the test body did not release is released here, and a failure to do so is not swallowed.
   afterAll(async () => {
-    await mat?.release().catch(() => undefined);
-    for (const dir of dirs) await rm(dir, { recursive: true, force: true });
+    try {
+      if (mat && !released) await mat.release();
+    } finally {
+      for (const dir of dirs) await rm(dir, { recursive: true, force: true });
+    }
   });
   const note = (line: string) => (EVIDENCE ? appendFile(EVIDENCE, `${line}\n`) : Promise.resolve());
 
@@ -116,7 +147,7 @@ describe.skipIf(!enabled)('protected verification against local Docker', () => {
       image: imageId,
       restore: { 'tests/ProbeTest.php': publicTest },
       protectedDirs: ['tests'],
-      hidden: { 'hidden/ProbeTest.php': HIDDEN_PROBES },
+      hidden: { 'hidden/ProbeTest.php': HIDDEN_PROBES, 'flood/FloodTest.php': FLOOD },
       vendor: { path: 'vendor', treeSha256: tree.hash },
       runner: 'vendor/phpunit/phpunit/phpunit',
       lint: [],
@@ -136,9 +167,15 @@ describe.skipIf(!enabled)('protected verification against local Docker', () => {
             'hidden/ProbeTest.php::testRootIsReadOnly',
             'hidden/ProbeTest.php::testRunsAsNobody',
             'hidden/ProbeTest.php::testNoNetwork',
-            'hidden/ProbeTest.php::testReportIsWritable',
+            ...REPORT_PROBES.map((name) => `hidden/ProbeTest.php::${name}`),
             'hidden/ProbeTest.php::testVendorIsReadOnly',
           ],
+        },
+        {
+          id: 'flood',
+          mount: 'grading',
+          target: 'flood',
+          expect: ['flood/FloodTest.php::testFlood'],
         },
       ],
       commands: [],
@@ -187,35 +224,67 @@ describe.skipIf(!enabled)('protected verification against local Docker', () => {
     if (result.status !== 'ok') return;
     await note(`tests ${JSON.stringify(result.recorded.tests)}`);
     await note(`lint ${JSON.stringify(result.recorded.lint)}`);
-    expect(result.recorded.tests.every((t) => t.status === 'passed')).toBe(true);
-    expect(result.recorded.tests.length).toBe(7);
+    // The flood is the one suite meant not to pass: it fills the report past what is read, and with
+    // no canary here that is an unavailable outcome, not a recorded failure.
+    const flood = 'flood/FloodTest.php::testFlood';
+    expect(
+      result.recorded.tests.filter((t) => t.id !== flood).every((t) => t.status === 'passed'),
+    ).toBe(true);
+    expect(result.recorded.tests.find((t) => t.id === flood)?.status).toBe('unavailable');
+    expect(result.recorded.tests.length).toBe(plan.suites.flatMap((suite) => suite.expect).length);
+    expect(result.evidence.invocations.find((row) => row.id === 'flood')).toMatchObject({
+      reportInvalid: 'limit',
+      fault: 'candidate',
+    });
     expect(result.recorded.lint).toEqual([
       { id: 'src/App.php', status: 'passed' },
       { id: 'tests/Extra.php', status: 'passed' },
     ]);
     expect(result.recorded.touchedTests).toEqual(['tests/ProbeTest.php']);
     expect(result.evidence.cleanup).toBe('verified');
-    expect(created.length).toBe(4);
-    expect(journal.entries().length).toBe(4);
+    expect(created.length).toBe(5);
+    expect(journal.entries().length).toBe(5);
     expect(journal.entries().every((e) => e.status === 'removed')).toBe(true);
     for (const row of result.evidence.invocations)
       expect(row.containerId).toMatch(/^[0-9a-f]{64}$/);
 
+    // What the run left in the report root is the host's own files: owner and mode unchanged by the
+    // containers, none past the fsize limit, and the flood one cut by it.
+    const slots = await readdir(mat.report);
+    expect(slots.length).toBe(3);
+    const sizes: number[] = [];
+    for (const slot of slots) {
+      const st = await lstat(path.join(mat.report, slot));
+      await note(
+        `report ${slot} size ${st.size} mode ${(st.mode & 0o777).toString(8)} uid ${st.uid}`,
+      );
+      expect(st.isFile()).toBe(true);
+      expect(st.mode & 0o777).toBe(0o666);
+      expect(st.uid).toBe(process.getuid!());
+      sizes.push(st.size);
+    }
+    expect(Math.max(...sizes)).toBeGreaterThan(4 * 1024 * 1024);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(REPORT_LIMIT);
+
+    // The controller can remove everything the containers touched, and nothing of this run is left.
+    await expect(mat.release()).resolves.toBeUndefined();
+    released = true;
+    await expect(lstat(mat.root)).rejects.toMatchObject({ code: 'ENOENT' });
     for (const filter of [
       `label=haive.benchmark.experiment=${identity.experiment}`,
       `label=haive.benchmark.owner=${OWNER}`,
-    ]) {
-      const after = await docker([
-        'ps',
-        '-a',
-        '--filter',
-        filter,
-        '--format',
-        '{{.ID}} {{.Names}}',
-      ]);
-      await note(`ps -a --filter ${filter}: [${after.stdout.trim()}] exit ${after.exitCode}`);
-      expect(after.exitCode).toBe(0);
-      if (filter.includes('experiment')) expect(after.stdout.trim()).toBe('');
-    }
+    ])
+      for (const verb of [
+        ['ps', '-a'],
+        ['volume', 'ls'],
+        ['network', 'ls'],
+      ]) {
+        const after = await docker([...verb, '-q', '--filter', filter]);
+        await note(
+          `${verb.join(' ')} -q --filter ${filter}: [${after.stdout.trim()}] exit ${after.exitCode}`,
+        );
+        expect(after.exitCode).toBe(0);
+        expect(after.stdout.trim()).toBe('');
+      }
   }, 240_000);
 });

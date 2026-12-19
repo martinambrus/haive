@@ -1,6 +1,16 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import {
+  cp,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -65,8 +75,8 @@ type Behavior = {
   throws?: boolean;
   garbage?: boolean;
   stdout?: string;
-  /** null writes no report; a string is the file content; a function plants anything. */
-  report?: string | null | ((dir: string) => Promise<void>);
+  /** null leaves the host-created report file empty; a string is its content; a function gets its host path. */
+  report?: string | null | ((file: string) => Promise<void>);
   onStart?: () => void | Promise<void>;
   mutate?: () => Promise<void>;
   /** Writes no cidfile: the daemon created the container but the client never recorded it. */
@@ -83,6 +93,7 @@ interface Box {
 
 class FakeDocker {
   calls: string[][] = [];
+  reportBinds: { src: string; isFile: boolean; mode: number; size: number }[] = [];
   table = new Map<string, Box>();
   runs = 0;
   script: Behavior[] = [];
@@ -152,14 +163,20 @@ class FakeDocker {
     const box: Box = { id: hex(32), name: args[args.indexOf('--name') + 1]!, labels };
     this.table.set(box.name, box);
     if (!behavior.noCid) await writeFile(cidfile, `${box.id}\n`);
-    const reportDir = mount('/report');
+    for (const spec of args.filter(
+      (a, i) => args[i - 1] === '--mount' && a.includes('dst=/report'),
+    )) {
+      const src = spec.match(/src=([^,]+)/)![1]!;
+      const st = await lstat(src);
+      this.reportBinds.push({ src, isFile: st.isFile(), mode: st.mode & 0o777, size: st.size });
+    }
+    const reportFile = mount('/report/junit.xml');
     const hidden = mount('/grading') !== undefined;
-    if (reportDir && behavior.report !== null) {
-      const file = path.join(reportDir, 'junit.xml');
-      if (typeof behavior.report === 'function') await behavior.report(reportDir);
+    if (reportFile && behavior.report !== null) {
+      if (typeof behavior.report === 'function') await behavior.report(reportFile);
       else
         await writeFile(
-          file,
+          reportFile,
           behavior.report ??
             junit(hidden ? '/grading' : '/candidate', hidden ? HIDDEN_CASES : PUBLIC),
         );
@@ -427,23 +444,6 @@ describe('missing, skipped and duplicated', () => {
 });
 
 describe('report ownership', () => {
-  it('a symlink at junit.xml is not trusted', async () => {
-    const fx = await setup();
-    const real = path.join(await tmp('elsewhere'), 'good.xml');
-    await writeFile(real, junit('/candidate', PUBLIC));
-    fx.fake.script = [{ report: (dir) => symlink(real, path.join(dir, 'junit.xml')) }];
-    const r = await go(fx);
-    expect(statusOf(r, 'tests/FooTest.php::testA')).toEqual(['unavailable']);
-    expect(r.evidence.invocations[0]!.reportInvalid).toBe('unreadable');
-  });
-  it('a FIFO at junit.xml is not trusted and does not hang the read', async () => {
-    const fx = await setup();
-    fx.fake.script = [
-      { report: async (dir) => void execFileSync('mkfifo', [path.join(dir, 'junit.xml')]) },
-    ];
-    const r = await go(fx);
-    expect(statusOf(r, 'tests/FooTest.php::testA')).toEqual(['unavailable']);
-  });
   it('an oversize report is not trusted, and the same report under the cap is', async () => {
     const big = junit('/candidate', PUBLIC) + ' '.repeat(2000);
     const small = await setup();
@@ -456,7 +456,7 @@ describe('report ownership', () => {
     const under = await go(twin, { limits: { reportBytes: 10_000 } });
     expect(statusOf(under, 'tests/FooTest.php::testA')).toEqual(['passed']);
   });
-  it('each invocation mounts its own report directory; an earlier report is invisible to the next', async () => {
+  it('each invocation mounts its own report file; an earlier report is invisible to the next', async () => {
     const fx = await setup();
     fx.fake.script = [{}, { report: null }];
     const r = await go(fx);
@@ -467,13 +467,76 @@ describe('report ownership', () => {
     expect(statusOf(r, 'tests/FooTest.php::testA')).toEqual(['passed']);
     expect(statusOf(r, 'hidden/BarTest.php::testH')).toEqual(['unavailable']);
   });
-  it('a report directory that already exists is refused', async () => {
+  it('a report slot that already exists is refused', async () => {
     const fx = await setup();
-    await mkdir(path.join(fx.mat.report, '1'));
-    await writeFile(path.join(fx.mat.report, '1', 'junit.xml'), junit('/grading', HIDDEN_CASES));
+    await writeFile(path.join(fx.mat.report, '1'), junit('/grading', HIDDEN_CASES));
     const r = await go(fx);
     expect(statusOf(r, 'hidden/BarTest.php::testH')).toEqual(['unavailable']);
     expect(statusOf(r, 'tests/FooTest.php::testA')).toEqual(['passed']);
+  });
+});
+
+describe('report file bind', () => {
+  const reportOf = (fx: Fixture, n: number) => path.join(fx.mat.report, String(n));
+  const tampered: [string, (file: string, elsewhere: string) => Promise<void>][] = [
+    ['a symlink', async (file, elsewhere) => (await rm(file), await symlink(elsewhere, file))],
+    ['a FIFO', async (file) => (await rm(file), void execFileSync('mkfifo', [file]))],
+    ['a directory', async (file) => (await rm(file), await mkdir(file))],
+  ];
+
+  it('C1 each suite run binds exactly one empty 0666 regular file at /report/junit.xml', async () => {
+    const fx = await setup();
+    await go(fx);
+    const all = runs(fx);
+    const suites = all.filter((c) => c.some((a) => a.includes('dst=/report')));
+    expect(suites.length).toBe(2);
+    suites.forEach((args, n) => {
+      const binds = args.filter((a, i) => args[i - 1] === '--mount' && a.includes('dst=/report'));
+      expect(binds).toEqual([`type=bind,src=${reportOf(fx, n)},dst=/report/junit.xml`]);
+    });
+    expect(fx.fake.reportBinds).toEqual(
+      [0, 1].map((n) => ({ src: reportOf(fx, n), isFile: true, mode: 0o666, size: 0 })),
+    );
+    for (const args of all.filter((c) => !suites.includes(c)))
+      expect(args.some((a) => a.includes('dst=/report'))).toBe(false);
+  });
+  it('C2 a run that wrote nothing is a missing report, the candidate fault', async () => {
+    const fx = await setup();
+    fx.fake.script = [{ report: null }];
+    const r = await go(fx);
+    expect(statusOf(r, 'tests/FooTest.php::testA')).toEqual(['unavailable']);
+    expect(r.evidence.invocations[0]).toMatchObject({
+      reportInvalid: 'missing',
+      fault: 'candidate',
+    });
+  });
+  it.each(tampered)('C3 %s put at the slot after the run is never trusted', async (_n, plant) => {
+    const fx = await setup();
+    const elsewhere = path.join(await tmp('elsewhere'), 'good.xml');
+    await writeFile(elsewhere, junit('/candidate', PUBLIC));
+    fx.fake.script = [{ report: (file) => plant(file, elsewhere) }];
+    const r = await go(fx);
+    expect(statusOf(r, 'tests/FooTest.php::testA')).toEqual(['unavailable']);
+    expect(r.evidence.invocations[0]).toMatchObject({
+      reportInvalid: 'unreadable',
+      fault: 'harness',
+    });
+  });
+  it('C3 a report file gone after the run is missing, the verifier fault', async () => {
+    const fx = await setup();
+    fx.fake.script = [{ report: (file) => rm(file) }];
+    const r = await go(fx);
+    expect(statusOf(r, 'tests/FooTest.php::testA')).toEqual(['unavailable']);
+    expect(r.evidence.invocations[0]).toMatchObject({
+      reportInvalid: 'missing',
+      fault: 'harness',
+    });
+  });
+  it('C4 the scratch releases after a normal run', async () => {
+    const fx = await setup();
+    await go(fx);
+    await expect(fx.mat.release()).resolves.toBeUndefined();
+    await expect(lstat(fx.mat.root)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });
 
@@ -721,8 +784,7 @@ describe('fix round 1', () => {
     expect(statusOf(r, 'tests/FooTest.php::testA')).toEqual(['unavailable']);
   });
   it('a report that is not valid UTF-8 is not trusted; valid non-ASCII is', async () => {
-    const withName = (suite: Buffer) => (dir: string) =>
-      writeFile(path.join(dir, 'junit.xml'), suite);
+    const withName = (suite: Buffer) => (file: string) => writeFile(file, suite);
     const xml = junit('/candidate', PUBLIC);
     const invalid = await setup();
     const head = Buffer.from(xml.slice(0, xml.indexOf('name="s"') + 7));
@@ -742,11 +804,8 @@ describe('fix round 1', () => {
     const bom = Buffer.from([0xef, 0xbb, 0xbf]);
     fx.fake.script = [
       {
-        report: (dir: string) =>
-          writeFile(
-            path.join(dir, 'junit.xml'),
-            Buffer.concat([bom, Buffer.from(junit('/candidate', PUBLIC))]),
-          ),
+        report: (file: string) =>
+          writeFile(file, Buffer.concat([bom, Buffer.from(junit('/candidate', PUBLIC))])),
       },
     ];
     const r = await go(fx);

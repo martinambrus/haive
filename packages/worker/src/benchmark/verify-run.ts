@@ -194,8 +194,8 @@ export function verifyDockerArgs(input: {
     '512m',
     '--log-driver',
     'none',
-    // Caps one file only: the writable /report bind stays a disk-fill vector for as many
-    // files as fit in the run timeout, so the count is bounded by that timeout alone.
+    // /report/junit.xml is one host-created file the run can write but not replace or add to, so
+    // this cap bounds the whole report.
     '--ulimit',
     'fsize=33554432:33554432',
     '--entrypoint',
@@ -204,7 +204,7 @@ export function verifyDockerArgs(input: {
     '--mount',
     `type=bind,src=${vendor},dst=/candidate/vendor,readonly`,
     ...(dropped ? ['--mount', `type=bind,src=${dropped},dst=/dropped,readonly`] : []),
-    ...(report ? ['--mount', `type=bind,src=${report},dst=/report`] : []),
+    ...(report ? ['--mount', `type=bind,src=${report},dst=/report/junit.xml`] : []),
     ...rest,
   ];
 }
