@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmod, link, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { copyFileNoFollow } from '@haive/shared/fs-safe';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -309,24 +309,12 @@ const faultCases: FaultCase[] = [
     affects: { a: false, b: true, lint: false },
   },
   {
-    name: 'symlink planted at junit.xml',
-    script: (elsewhere) => [{ report: (dir) => symlink(elsewhere, path.join(dir, 'junit.xml')) }],
-    affects: SUITE,
-  },
-  {
-    name: 'FIFO planted at junit.xml',
-    script: () => [
-      { report: async (dir) => void execFileSync('mkfifo', [path.join(dir, 'junit.xml')]) },
-    ],
-    affects: SUITE,
-  },
-  {
     name: 'report that is not valid UTF-8',
     script: () => [
       {
-        report: (dir) =>
+        report: (file) =>
           writeFile(
-            path.join(dir, 'junit.xml'),
+            file,
             Buffer.concat([Buffer.from(junit('/candidate', PUBLIC)), Buffer.from([0xff])]),
           ),
       },
@@ -537,18 +525,28 @@ const harnessFaults: HarnessFault[] = [
   { name: 'docker exit 127', script: () => [{ exit: 127 }] },
   { name: 'a port that throws', script: () => [{ throws: true }] },
   { name: 'a port that returns garbage', script: () => [{ garbage: true }] },
-  {
-    // Nothing the candidate runs can replace the mounted report directory itself.
-    name: 'a report directory replaced by a file',
+  ...(
+    [
+      ['a directory', async (file: string) => (await rm(file), await mkdir(file))],
+      [
+        'a symlink',
+        async (file: string, elsewhere: string) => (await rm(file), await symlink(elsewhere, file)),
+      ],
+      ['a FIFO', async (file: string) => (await rm(file), void execFileSync('mkfifo', [file]))],
+    ] as const
+  ).map(([what, plant]): HarnessFault => ({
+    // A bound file's leaf type cannot be changed from inside the container: only the host can.
+    name: `a report slot replaced by ${what}`,
     script: () => [
       {
-        report: async (dir) => {
-          await rm(dir, { recursive: true, force: true });
-          await writeFile(dir, 'not a directory');
+        report: async (file) => {
+          const elsewhere = path.join(path.dirname(file), 'elsewhere.xml');
+          await writeFile(elsewhere, junit('/candidate', PUBLIC));
+          await plant(file, elsewhere);
         },
       },
     ],
-  },
+  })),
   {
     name: 'a cleanup that cannot be verified',
     script: (fx) => [{ onStart: () => void (fx.fake.failListing = true) }],
@@ -615,8 +613,7 @@ describe('C3 harness faults stay unavailable whatever the canary says', () => {
       await addReference(fx);
       fx.fake.script = [
         {
-          report: async (dir) => {
-            const file = path.join(dir, 'junit.xml');
+          report: async (file) => {
             await writeFile(file, junit('/candidate', PUBLIC));
             await chmod(file, 0);
           },

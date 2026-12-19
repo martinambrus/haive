@@ -82,8 +82,8 @@ export type Behavior = {
   throws?: boolean;
   garbage?: boolean;
   stdout?: string;
-  /** null writes no report; a string is the file content; a function plants anything. */
-  report?: string | null | ((dir: string) => Promise<void>);
+  /** null leaves the host-created report file empty; a string is its content; a function gets its host path. */
+  report?: string | null | ((file: string) => Promise<void>);
   onStart?: () => void | Promise<void>;
   mutate?: () => Promise<void>;
   /** Writes no cidfile: the daemon created the container but the client never recorded it. */
@@ -186,14 +186,13 @@ export class FakeDocker {
     const box: Box = { id: hex(32), name: args[args.indexOf('--name') + 1]!, labels };
     this.table.set(box.name, box);
     if (!behavior.noCid) await writeFile(cidfile, `${box.id}\n`);
-    const reportDir = mount('/report');
+    const reportFile = mount('/report/junit.xml');
     const hidden = mount('/grading') !== undefined;
-    if (reportDir && behavior.report !== null) {
-      const file = path.join(reportDir, 'junit.xml');
-      if (typeof behavior.report === 'function') await behavior.report(reportDir);
+    if (reportFile && behavior.report !== null) {
+      if (typeof behavior.report === 'function') await behavior.report(reportFile);
       else
         await writeFile(
-          file,
+          reportFile,
           behavior.report ??
             junit(hidden ? '/grading' : '/candidate', hidden ? HIDDEN_CASES : PUBLIC),
         );
