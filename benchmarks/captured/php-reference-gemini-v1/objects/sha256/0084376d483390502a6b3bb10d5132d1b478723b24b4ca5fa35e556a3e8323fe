@@ -1,0 +1,59 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Storage;
+
+use Psr\Clock\ClockInterface;
+use WaterLedger\Domain\Account;
+
+final class AccountRepository
+{
+    public function __construct(
+        private readonly SqliteGateway $gateway,
+        private readonly ClockInterface $clock,
+    ) {
+    }
+
+    public function findByCode(string $accountCode): ?Account
+    {
+        $rows = $this->gateway->query(
+            'SELECT id, account_code, dial_digits, created_at FROM accounts WHERE account_code = :code',
+            [':code' => $accountCode]
+        );
+        if ($rows === []) {
+            return null;
+        }
+
+        return $this->hydrate($rows[0]);
+    }
+
+    public function findOrCreate(string $accountCode, int $dialDigits = 4): Account
+    {
+        $existing = $this->findByCode($accountCode);
+        if ($existing !== null) {
+            return $existing;
+        }
+
+        $now = $this->clock->now()->format('Y-m-d\TH:i:s\Z');
+        $id = $this->gateway->write(static function (SqliteGateway $tx) use ($accountCode, $dialDigits, $now): int {
+            return $tx->executeWrite(
+                'INSERT INTO accounts (account_code, dial_digits, created_at) VALUES (:code, :digits, :created_at)',
+                [':code' => $accountCode, ':digits' => $dialDigits, ':created_at' => $now]
+            );
+        });
+
+        return new Account($id, $accountCode, $dialDigits, $now);
+    }
+
+    /** @param array<string, mixed> $row */
+    private function hydrate(array $row): Account
+    {
+        return new Account(
+            (int) $row['id'],
+            (string) $row['account_code'],
+            (int) $row['dial_digits'],
+            (string) $row['created_at'],
+        );
+    }
+}

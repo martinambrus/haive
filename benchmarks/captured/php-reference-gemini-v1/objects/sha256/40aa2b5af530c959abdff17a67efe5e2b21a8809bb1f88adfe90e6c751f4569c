@@ -1,0 +1,106 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Storage;
+
+use PDO;
+use RuntimeException;
+use Throwable;
+
+final class SqliteGateway
+{
+    private PDO $pdo;
+    private int $txDepth = 0;
+    private int $trackedWrites = 0;
+
+    public function __construct(string $dbPath)
+    {
+        $dir = dirname($dbPath);
+        if ($dbPath !== ':memory:' && !is_dir($dir)) {
+            if (!mkdir($dir, 0755, true) && !is_dir($dir)) {
+                throw new RuntimeException('Unable to create database directory: ' . $dir);
+            }
+        }
+
+        $this->pdo = new PDO('sqlite:' . $dbPath);
+        $this->pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $this->pdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+        $this->pdo->exec('PRAGMA foreign_keys = ON');
+    }
+
+    /**
+     * @template T
+     * @param callable(self): T $callback
+     * @return T
+     */
+    public function write(callable $callback): mixed
+    {
+        $outer = $this->txDepth === 0;
+        if ($outer) {
+            $this->pdo->exec('BEGIN IMMEDIATE');
+        }
+        $this->txDepth++;
+
+        try {
+            $result = $callback($this);
+            $this->txDepth--;
+            if ($outer) {
+                $this->pdo->exec('COMMIT');
+            }
+            return $result;
+        } catch (Throwable $e) {
+            $this->txDepth--;
+            if ($outer) {
+                $this->pdo->exec('ROLLBACK');
+            }
+            throw $e;
+        }
+    }
+
+    /** @param array<string, mixed> $params */
+    public function executeWrite(string $sql, array $params = []): int
+    {
+        if ($this->txDepth === 0) {
+            throw new RuntimeException('Writes must run inside SqliteGateway::write().');
+        }
+
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        $this->trackedWrites++;
+
+        return (int) $this->pdo->lastInsertId();
+    }
+
+    public function executeDdl(string $sql): void
+    {
+        if ($this->txDepth === 0) {
+            throw new RuntimeException('DDL must run inside SqliteGateway::write().');
+        }
+
+        $this->pdo->exec($sql);
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     * @return list<array<string, mixed>>
+     */
+    public function query(string $sql, array $params = []): array
+    {
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        /** @var list<array<string, mixed>> $rows */
+        $rows = $stmt->fetchAll();
+        return $rows;
+    }
+
+    public function trackedWriteCount(): int
+    {
+        return $this->trackedWrites;
+    }
+
+    public function rawPdo(): PDO
+    {
+        return $this->pdo;
+    }
+}

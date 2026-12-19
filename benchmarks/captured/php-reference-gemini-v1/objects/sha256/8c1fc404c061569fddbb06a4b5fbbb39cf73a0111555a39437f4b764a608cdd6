@@ -1,0 +1,69 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Tests;
+
+use DateTimeImmutable;
+use DateTimeZone;
+use PHPUnit\Framework\TestCase;
+use Psr\Clock\ClockInterface;
+use WaterLedger\Domain\TariffCalculator;
+use WaterLedger\Domain\TariffSchedule;
+use WaterLedger\Reporting\UsageCache;
+use WaterLedger\Service\LedgerService;
+use WaterLedger\Storage\AccountRepository;
+use WaterLedger\Storage\MeterReadingRepository;
+use WaterLedger\Storage\Schema;
+use WaterLedger\Storage\SqliteGateway;
+use WaterLedger\Storage\StatementRepository;
+
+final class LedgerWorkflowTest extends TestCase
+{
+    private function makeService(): LedgerService
+    {
+        $gateway = new SqliteGateway(':memory:');
+        Schema::migrate($gateway);
+        $clock = new class implements ClockInterface {
+            public function now(): DateTimeImmutable
+            {
+                return new DateTimeImmutable('2026-01-31T12:00:00Z', new DateTimeZone('UTC'));
+            }
+        };
+
+        return new LedgerService(
+            $gateway,
+            new AccountRepository($gateway, $clock),
+            new MeterReadingRepository($gateway, $clock),
+            new StatementRepository($gateway, $clock),
+            new UsageCache($gateway),
+            new TariffCalculator(),
+            new TariffSchedule(12, 225, 365, 700),
+        );
+    }
+
+    public function testRecordsIncreasingReadingsAndIssuesStatement(): void
+    {
+        $service = $this->makeService();
+        $service->recordReading('ACCT-101', 100, '2025-12-20T09:00:00Z');
+        $reading = $service->recordReading('ACCT-101', 108, '2026-01-15T09:00:00Z');
+
+        self::assertSame(8, $reading->deltaM3);
+
+        $statement = $service->issueStatement('ACCT-101', '2026-01');
+        self::assertSame(8, $statement->volumeM3);
+        self::assertSame(2500, $statement->totalCents);
+    }
+
+    public function testAuditsRecordedReadingsInAccountLedger(): void
+    {
+        $service = $this->makeService();
+        $first = $service->recordReading('ACCT-102', 50, '2026-01-05T08:00:00Z');
+        $service->recordReading('ACCT-102', 56, '2026-01-20T08:00:00Z');
+
+        self::assertSame(0, $first->deltaM3);
+        $ledger = $service->accountLedger('ACCT-102');
+        self::assertSame(6, $ledger['audited_volume_m3']);
+        self::assertCount(2, $ledger['audit_entries']);
+    }
+}

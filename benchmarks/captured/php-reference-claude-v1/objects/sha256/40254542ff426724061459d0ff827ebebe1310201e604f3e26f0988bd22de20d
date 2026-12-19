@@ -1,0 +1,17 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Tests;
+
+final class OverdueReportTest extends DeskTestCase
+{
+    public function testListsOpenLoansPastDue(): void
+    {
+        $out = $this->run_('report:overdue', ['--as-of' => '2026-03-04']);
+
+        self::assertStringContainsString('#1 Cordless drill - Ada Okafor', $out->getDisplay());
+        self::assertStringContainsString('#2 Orbital sander - Chen Wei', $out->getDisplay());
+        self::assertStringNotContainsString('#3', $out->getDisplay());
+    }
+}

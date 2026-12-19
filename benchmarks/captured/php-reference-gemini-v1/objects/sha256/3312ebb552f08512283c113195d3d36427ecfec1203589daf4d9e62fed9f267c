@@ -1,0 +1,17 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Domain;
+
+final readonly class MeterReading
+{
+    public function __construct(
+        public int $id,
+        public int $accountId,
+        public int $meterValue,
+        public int $deltaM3,
+        public string $recordedAt,
+    ) {
+    }
+}

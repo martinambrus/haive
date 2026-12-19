@@ -1,0 +1,30 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed;
+
+final class Settings
+{
+    public function __construct(private readonly array $values)
+    {
+    }
+
+    public static function load(string $root): self
+    {
+        $values = require $root . '/config/desk.php';
+        $composer = json_decode((string) file_get_contents($root . '/composer.json'), true);
+
+        return new self(array_replace($values, $composer['extra']['toolshed'] ?? []));
+    }
+
+    public function int(string $key): int
+    {
+        return (int) $this->values[$key];
+    }
+
+    public function ints(string $key): array
+    {
+        return array_map('intval', $this->values[$key]);
+    }
+}

@@ -1,0 +1,30 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Tests;
+
+use PHPUnit\Framework\TestCase;
+use WaterLedger\Domain\TariffCalculator;
+use WaterLedger\Domain\TariffSchedule;
+
+final class TariffCalculatorTest extends TestCase
+{
+    public function testComputesTierOneVolume(): void
+    {
+        $schedule = new TariffSchedule(12, 225, 365, 700);
+        $calculator = new TariffCalculator();
+
+        self::assertSame(2250, $calculator->calculateCharge(10, $schedule));
+        self::assertSame(2950, $calculator->calculateTotal(10, $schedule));
+    }
+
+    public function testSplitsTierOneAndTierTwoVolumes(): void
+    {
+        $schedule = new TariffSchedule(12, 225, 365, 700);
+        $calculator = new TariffCalculator();
+
+        self::assertSame(4525, $calculator->calculateCharge(17, $schedule));
+        self::assertSame(5225, $calculator->calculateTotal(17, $schedule));
+    }
+}

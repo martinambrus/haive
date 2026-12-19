@@ -1,0 +1,59 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed;
+
+use Symfony\Component\Console\Application;
+use Toolshed\Console\ArchiveCommand;
+use Toolshed\Console\LoanCreateCommand;
+use Toolshed\Console\LoanReturnCommand;
+use Toolshed\Console\OverdueReportCommand;
+use Toolshed\Events\Dispatcher;
+use Toolshed\Export\Archive;
+use Toolshed\Pricing\Pricing;
+use Toolshed\Pricing\RateTable;
+use Toolshed\Repo\LoanRepository;
+use Toolshed\Repo\MemberRepository;
+use Toolshed\Repo\ToolRepository;
+use Toolshed\Service\LoanService;
+
+final class Kernel
+{
+    public static function boot(string $root, \PDO $pdo, ?Clock $clock = null): Application
+    {
+        $clock ??= new Clock();
+        $settings = Settings::load($root);
+        $loans = new LoanRepository($pdo);
+        $members = new MemberRepository($pdo);
+        $tools = new ToolRepository($pdo);
+        $services = [Pricing::class => new Pricing($settings, $loans, $tools, $members)];
+        $handlers = [];
+        foreach (require $root . '/config/listeners.php' as $event => $specs) {
+            foreach ($specs as $spec) {
+                [$class, $method] = explode('@', $spec);
+                $handlers[$event][] = [$services[$class], $method];
+            }
+        }
+        $service = new LoanService(
+            $pdo,
+            $loans,
+            $members,
+            $tools,
+            new OpenDays($settings->ints('closed_weekdays')),
+            new Dispatcher($handlers),
+            $settings,
+            new RateTable(),
+        );
+        $app = new Application('toolshed');
+        $app->setAutoExit(false);
+        $app->addCommands([
+            new LoanCreateCommand($service, $clock),
+            new LoanReturnCommand($service, $clock),
+            new OverdueReportCommand($loans),
+            new ArchiveCommand(new Archive($pdo), $clock),
+        ]);
+
+        return $app;
+    }
+}

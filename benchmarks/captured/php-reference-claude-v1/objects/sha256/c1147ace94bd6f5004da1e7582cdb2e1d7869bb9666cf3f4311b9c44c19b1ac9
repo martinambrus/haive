@@ -1,0 +1,26 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Console;
+
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
+use Symfony\Component\Console\Output\OutputInterface;
+use Toolshed\Clock;
+use Toolshed\Export\Archive;
+
+final class ArchiveCommand extends BaseCommand
+{
+    public function __construct(private readonly Archive $archive, private readonly Clock $clock)
+    {
+        parent::__construct('maintenance:archive');
+        $this->addOption('older-than', null, InputOption::VALUE_REQUIRED, 'Days', '90');
+    }
+
+    protected function handle(InputInterface $input, OutputInterface $output): void
+    {
+        $cutoff = $this->clock->today()->modify('-' . (int) $input->getOption('older-than') . ' days');
+        $output->writeln(sprintf('Archived %d returned loans.', $this->archive->run($cutoff)));
+    }
+}

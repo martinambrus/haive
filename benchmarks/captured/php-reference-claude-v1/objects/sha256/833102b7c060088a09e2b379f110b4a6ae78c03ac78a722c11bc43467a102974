@@ -1,0 +1,27 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Toolshed\Console;
+
+use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Output\OutputInterface;
+
+abstract class BaseCommand extends Command
+{
+    abstract protected function handle(InputInterface $input, OutputInterface $output): void;
+
+    protected function execute(InputInterface $input, OutputInterface $output): int
+    {
+        try {
+            $this->handle($input, $output);
+
+            return self::SUCCESS;
+        } catch (\InvalidArgumentException $e) {
+            $output->writeln('Error: ' . $e->getMessage());
+
+            return self::FAILURE;
+        }
+    }
+}

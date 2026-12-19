@@ -1,0 +1,36 @@
+<?php
+
+declare(strict_types=1);
+
+namespace WaterLedger\Domain;
+
+use DateTimeImmutable;
+use DateTimeZone;
+use InvalidArgumentException;
+
+final readonly class BillingPeriod
+{
+    public function __construct(
+        public string $month,
+        public string $startIso,
+        public string $endIso,
+    ) {
+    }
+
+    public static function forMonth(string $month): self
+    {
+        if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $month)) {
+            throw new InvalidArgumentException('Month must use YYYY-MM format.');
+        }
+
+        $utc = new DateTimeZone('UTC');
+        $start = new DateTimeImmutable($month . '-01T00:00:00Z', $utc);
+        $nextMonthStart = $start->modify('+1 month');
+
+        return new self(
+            $month,
+            $start->format('Y-m-d\TH:i:s\Z'),
+            $nextMonthStart->format('Y-m-d\TH:i:s\Z'),
+        );
+    }
+}

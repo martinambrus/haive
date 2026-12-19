@@ -1,0 +1,22 @@
+CREATE TABLE members (
+    id INTEGER PRIMARY KEY,
+    card_no TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    tier TEXT NOT NULL DEFAULT 'standard'
+);
+CREATE TABLE tools (
+    id INTEGER PRIMARY KEY,
+    tag TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    daily_rate REAL NOT NULL,
+    cap_cents INTEGER NOT NULL
+);
+CREATE TABLE loans (
+    id INTEGER PRIMARY KEY,
+    member_id INTEGER NOT NULL REFERENCES members (id),
+    tool_id INTEGER NOT NULL REFERENCES tools (id),
+    picked_on TEXT NOT NULL,
+    due_on TEXT NOT NULL,
+    returned_on TEXT,
+    fee_cents INTEGER NOT NULL DEFAULT 0
+);

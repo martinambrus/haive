@@ -1,0 +1,16 @@
+INSERT INTO members (id, card_no, name, tier) VALUES
+    (1, 'M-0101', 'Ada Okafor', 'standard'),
+    (2, 'M-0102', 'Bruno Silva', 'supporter'),
+    (3, 'M-0103', 'Chen Wei', 'standard');
+INSERT INTO tools (id, tag, name, daily_rate, cap_cents) VALUES
+    (1, 'T-0001', 'Cordless drill', 0.50, 1500),
+    (2, 'T-0002', 'Tile cutter', 0.75, 2400),
+    (3, 'T-0003', 'Orbital sander', 0.29, 900),
+    (4, 'T-0004', 'Hedge trimmer', 1.15, 3000),
+    (5, 'T-0005', 'Pipe wrench set', 0.35, 800);
+INSERT INTO loans (id, member_id, tool_id, picked_on, due_on, returned_on, fee_cents) VALUES
+    (1, 1, 1, '2026-02-20', '2026-02-25', NULL, 0),
+    (2, 3, 3, '2026-02-24', '2026-03-03', NULL, 0),
+    (3, 2, 2, '2026-01-05', '2026-01-10', '2026-01-09', 0),
+    (4, 1, 4, '2026-03-02', '2026-03-09', '2026-03-08', 0),
+    (5, 3, 5, '2025-11-03', '2025-11-08', '2025-11-12', 0);

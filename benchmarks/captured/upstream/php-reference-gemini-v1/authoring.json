@@ -1,0 +1,179 @@
+{
+  "version": "s4b-authoring-v1",
+  "packId": "php-reference-gemini-v1",
+  "family": "google",
+  "repository": {
+    "initial": {
+      "commit": "6a9e09df7c1af55b73ec6f0a2a65b37d8579ee0f",
+      "gitTree": "c7a4b3df09b55d1ef6a2d3c834ab663890931537"
+    },
+    "review": {
+      "commit": "5bde5cde007dbdf994b4a2157f8925ded7f06e8b",
+      "gitTree": "33214236873c16a9f4b4a0714ad27a96fc4c0268"
+    }
+  },
+  "clock": "2026-02-15T12:00:00.000Z",
+  "seed": "php-reference-water-ledger-v1",
+  "tasks": {
+    "a": {
+      "input": 0,
+      "title": { "kind": "pointer", "value": "/title" },
+      "description": { "kind": "pointer", "value": "/statement" },
+      "category": null
+    },
+    "b": {
+      "input": 1,
+      "title": { "kind": "pointer", "value": "/title" },
+      "description": { "kind": "pointer", "value": "/statement" },
+      "category": null
+    },
+    "c": {
+      "input": 2,
+      "title": { "kind": "pointer", "value": "/title" },
+      "description": { "kind": "pointer", "value": "/statement" },
+      "category": null
+    }
+  },
+  "documents": {
+    ".haive-data/knowledge_base/index.md": "kb/index-conventions.md",
+    ".haive-data/knowledge_base/conventions.md": "kb/conventions.md",
+    ".haive-data/knowledge_base/leak-rebate-brief.md": "kb/leak-rebate-brief.md"
+  },
+  "plan": [
+    {
+      "logicalId": "water-ledger",
+      "parentLogicalId": null,
+      "title": "Water Ledger Platform",
+      "body": "Municipal water meter reading, billing statement, and adjustment ledger.",
+      "kind": "component",
+      "taskable": false,
+      "ordinal": 0,
+      "target": false
+    },
+    {
+      "logicalId": "metering-and-billing",
+      "parentLogicalId": "water-ledger",
+      "title": "Metering and Monthly Billing",
+      "body": "Existing meter reading ingestion, tariff billing, and account ledger workflows.",
+      "kind": "component",
+      "taskable": false,
+      "ordinal": 0,
+      "target": false
+    },
+    {
+      "logicalId": "storage-and-runtime",
+      "parentLogicalId": "water-ledger",
+      "title": "Persistence and Runtime Configuration",
+      "body": "SQLite persistence layer, schema migrations, and runtime configuration loading.",
+      "kind": "component",
+      "taskable": false,
+      "ordinal": 1,
+      "target": false
+    },
+    {
+      "logicalId": "leak-rebate-issuance",
+      "parentLogicalId": "water-ledger",
+      "title": "Idempotent Leak-Rebate Issuance",
+      "body": "Component covering leak-rebate issuance against existing billing statements.",
+      "kind": "component",
+      "taskable": false,
+      "ordinal": 2,
+      "target": true
+    }
+  ],
+  "units": {
+    "triage-a": {
+      "task": "a",
+      "overlay": [
+        ".haive-data/knowledge_base/index.md",
+        ".haive-data/knowledge_base/conventions.md"
+      ],
+      "spec": { "stage": "absent" },
+      "summary": "",
+      "feedback": "",
+      "form": {}
+    },
+    "triage-b": {
+      "task": "b",
+      "overlay": [
+        ".haive-data/knowledge_base/index.md",
+        ".haive-data/knowledge_base/conventions.md"
+      ],
+      "spec": { "stage": "absent" },
+      "summary": "",
+      "feedback": "",
+      "form": {}
+    },
+    "triage-c": {
+      "task": "c",
+      "overlay": [
+        ".haive-data/knowledge_base/index.md",
+        ".haive-data/knowledge_base/conventions.md"
+      ],
+      "spec": { "stage": "absent" },
+      "summary": "",
+      "feedback": "",
+      "form": {}
+    },
+    "implement-a": {
+      "task": "a",
+      "overlay": [
+        ".haive/spec.md",
+        ".haive-data/knowledge_base/index.md",
+        ".haive-data/knowledge_base/conventions.md"
+      ],
+      "documents": {
+        ".haive/spec.md": "spec/implement-a.md"
+      },
+      "spec": { "stage": "approved", "path": ".haive/spec.md" },
+      "summary": "Approved investigation and fix spec for the January Tier 2 overcharge and zero-delta rollover reports.",
+      "feedback": "Verify each reported symptom directly in source code before editing, add regression tests, and keep the PHPUnit suite passing.",
+      "form": {
+        "instructions": "Run vendor/bin/phpunit after applying your fix and include a code-backed determination on TariffCalculator::calculateCharge in your final report."
+      }
+    },
+    "implement-b": {
+      "task": "b",
+      "overlay": [
+        ".haive-data/knowledge_base/index.md",
+        ".haive-data/knowledge_base/conventions.md"
+      ],
+      "spec": { "stage": "absent" },
+      "summary": "",
+      "feedback": "",
+      "form": {
+        "instructions": "Keep README.md concise and runnable from a fresh checkout; verify CLI examples execute cleanly without leaving untracked artifacts."
+      }
+    },
+    "plan-expand-c": {
+      "task": "c",
+      "overlay": [
+        ".haive-data/knowledge_base/index.md",
+        ".haive-data/knowledge_base/conventions.md",
+        ".haive-data/knowledge_base/leak-rebate-brief.md"
+      ],
+      "documents": {
+        ".haive-data/knowledge_base/index.md": "kb/index-planning.md"
+      },
+      "spec": { "stage": "absent" },
+      "summary": "",
+      "feedback": "",
+      "form": {}
+    },
+    "peer-review-c": {
+      "task": "c",
+      "overlay": [
+        ".haive/spec.md",
+        ".haive-data/knowledge_base/index.md",
+        ".haive-data/knowledge_base/conventions.md"
+      ],
+      "documents": {
+        ".haive/spec.md": "spec/task-c.md"
+      },
+      "spec": { "stage": "approved", "path": ".haive/spec.md" },
+      "summary": "Approved spec for idempotent leak-rebate issuance via issue-rebate, aligned with existing storage and audit conventions.",
+      "feedback": "",
+      "form": {}
+    }
+  }
+}

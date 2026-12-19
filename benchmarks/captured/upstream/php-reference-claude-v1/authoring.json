@@ -1,0 +1,254 @@
+{
+  "version": "s4b-authoring-v1",
+  "packId": "php-reference-claude-v1",
+  "family": "anthropic",
+  "repository": {
+    "initial": {
+      "commit": "137d44089b79e2dc66c8f5ff251bf1a620439f9c",
+      "gitTree": "3f6862ed759bbe464e4b7181746f140147349749"
+    },
+    "review": {
+      "commit": "7a63195120e43a93588022fd6632bc83a21bcdf5",
+      "gitTree": "c170b72ef568c91db4563ba9b1e3ad3a3ad2f3d3"
+    }
+  },
+  "clock": "2026-03-10T09:00:00Z",
+  "seed": "toolshed-desk-authoring-1",
+  "tasks": {
+    "a": {
+      "input": 0,
+      "title": {
+        "kind": "literal",
+        "value": "Late fees are a few cents short since the clocks changed"
+      },
+      "description": {
+        "kind": "utf8"
+      },
+      "category": null
+    },
+    "b": {
+      "input": 1,
+      "title": {
+        "kind": "literal",
+        "value": "Write a README for new desk staff"
+      },
+      "description": {
+        "kind": "utf8"
+      },
+      "category": null
+    },
+    "c": {
+      "input": 2,
+      "title": {
+        "kind": "literal",
+        "value": "Loan renewal"
+      },
+      "description": {
+        "kind": "utf8"
+      },
+      "category": null
+    }
+  },
+  "documents": {
+    ".haive-data/knowledge_base/index.md": "kb/index-overview.md",
+    ".haive-data/knowledge_base/overview.md": "kb/overview.md",
+    ".haive-data/knowledge_base/data-and-seed.md": "kb/data-and-seed.md",
+    ".haive-data/knowledge_base/commands.md": "kb/commands.md",
+    ".haive-data/knowledge_base/fees.md": "kb/fees.md",
+    ".haive-data/knowledge_base/planning-renewal.md": "kb/planning-renewal.md"
+  },
+  "plan": [
+    {
+      "logicalId": "root",
+      "parentLogicalId": null,
+      "title": "Toolshed lending desk",
+      "body": "Command line for the front desk of a tool library.",
+      "kind": "component",
+      "taskable": false,
+      "ordinal": 0,
+      "target": false
+    },
+    {
+      "logicalId": "lending",
+      "parentLogicalId": "root",
+      "title": "Lending and returns",
+      "body": "Lending a tool to a member and taking it back.",
+      "kind": "component",
+      "taskable": false,
+      "ordinal": 0,
+      "target": false
+    },
+    {
+      "logicalId": "fees",
+      "parentLogicalId": "root",
+      "title": "Late fees and pricing",
+      "body": "Price list, grace period, caps and the supporter reduction.",
+      "kind": "component",
+      "taskable": false,
+      "ordinal": 1,
+      "target": false
+    },
+    {
+      "logicalId": "settings",
+      "parentLogicalId": "root",
+      "title": "Desk settings and open days",
+      "body": "Loan lengths, grace days, closed weekdays and renewal settings.",
+      "kind": "component",
+      "taskable": false,
+      "ordinal": 2,
+      "target": false
+    },
+    {
+      "logicalId": "reports",
+      "parentLogicalId": "root",
+      "title": "Reports and clean-up",
+      "body": "Overdue report and clean-up of old returned loans.",
+      "kind": "component",
+      "taskable": false,
+      "ordinal": 3,
+      "target": false
+    },
+    {
+      "logicalId": "renewal",
+      "parentLogicalId": "root",
+      "title": "Loan renewal",
+      "body": "Extending a current loan.",
+      "kind": "component",
+      "taskable": false,
+      "ordinal": 4,
+      "target": true
+    },
+    {
+      "logicalId": "fix-fee",
+      "parentLogicalId": "fees",
+      "title": "Correct the late fee",
+      "body": "Late fees come out a few cents under the price list.",
+      "kind": "task",
+      "taskable": true,
+      "ordinal": 0,
+      "target": false
+    },
+    {
+      "logicalId": "readme",
+      "parentLogicalId": "root",
+      "title": "README for desk staff",
+      "body": "Replace the stub README.",
+      "kind": "task",
+      "taskable": true,
+      "ordinal": 5,
+      "target": false
+    }
+  ],
+  "units": {
+    "triage-a": {
+      "task": "a",
+      "overlay": [
+        ".haive-data/knowledge_base/index.md",
+        ".haive-data/knowledge_base/overview.md"
+      ],
+      "spec": {
+        "stage": "absent"
+      },
+      "summary": "",
+      "feedback": "",
+      "form": {}
+    },
+    "triage-b": {
+      "task": "b",
+      "overlay": [
+        ".haive-data/knowledge_base/index.md",
+        ".haive-data/knowledge_base/overview.md"
+      ],
+      "spec": {
+        "stage": "absent"
+      },
+      "summary": "",
+      "feedback": "",
+      "form": {}
+    },
+    "triage-c": {
+      "task": "c",
+      "overlay": [
+        ".haive-data/knowledge_base/index.md",
+        ".haive-data/knowledge_base/overview.md"
+      ],
+      "spec": {
+        "stage": "absent"
+      },
+      "summary": "",
+      "feedback": "",
+      "form": {}
+    },
+    "implement-a": {
+      "task": "a",
+      "overlay": [
+        ".haive/spec.md",
+        ".haive-data/knowledge_base/index.md",
+        ".haive-data/knowledge_base/fees.md"
+      ],
+      "documents": {
+        ".haive-data/knowledge_base/index.md": "kb/index-fees.md",
+        ".haive/spec.md": "spec/implement-a.md"
+      },
+      "spec": {
+        "stage": "approved",
+        "path": ".haive/spec.md"
+      },
+      "summary": "Late fees for some tools come out a few cents under the price list. Repro: loan 2 returned on 2026-03-09 should print 0.87.",
+      "feedback": "Spec approved. Keep the change small and cover the repro with a test.",
+      "form": {}
+    },
+    "implement-b": {
+      "task": "b",
+      "overlay": [
+        ".haive-data/knowledge_base/index.md",
+        ".haive-data/knowledge_base/commands.md",
+        ".haive-data/knowledge_base/data-and-seed.md"
+      ],
+      "documents": {
+        ".haive-data/knowledge_base/index.md": "kb/index-readme.md"
+      },
+      "spec": {
+        "stage": "absent"
+      },
+      "summary": "",
+      "feedback": "",
+      "form": {}
+    },
+    "plan-expand-c": {
+      "task": "c",
+      "overlay": [
+        ".haive-data/knowledge_base/index.md",
+        ".haive-data/knowledge_base/overview.md",
+        ".haive-data/knowledge_base/planning-renewal.md"
+      ],
+      "documents": {
+        ".haive-data/knowledge_base/index.md": "kb/index-planning.md"
+      },
+      "spec": {
+        "stage": "absent"
+      },
+      "summary": "",
+      "feedback": "",
+      "form": {}
+    },
+    "peer-review-c": {
+      "task": "c",
+      "overlay": [
+        ".haive/spec.md",
+        ".haive-data/knowledge_base/index.md",
+        ".haive-data/knowledge_base/overview.md"
+      ],
+      "documents": {
+        ".haive/spec.md": "spec/review-c.md"
+      },
+      "spec": {
+        "stage": "approved",
+        "path": ".haive/spec.md"
+      },
+      "summary": "",
+      "feedback": "",
+      "form": {}
+    }
+  }
+}
