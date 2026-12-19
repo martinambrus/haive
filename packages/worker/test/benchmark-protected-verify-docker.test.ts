@@ -67,7 +67,9 @@ function testNoNetwork() {
 }
 function testReportFileIsWritable() { must(is_file('/report/junit.xml') && @file_put_contents('/report/junit.xml', 'x') !== false); }
 function testReportHoldsOnlyItsFile() { must(scandir('/report') === ['.', '..', 'junit.xml']); }
-function testReportCannotGainEntries() { must(@file_put_contents('/report/probe.txt', 'x') === false && @mkdir('/report/sub') === false); }
+function testReportCannotGainEntries() {
+  must(@file_put_contents('/report/probe.txt', 'x') === false && @mkdir('/report/sub') === false && @symlink('/etc/hostname', '/report/link') === false);
+}
 function testReportFileCannotBeChangedOrReplaced() {
   must(@chmod('/report/junit.xml', 0) === false && @unlink('/report/junit.xml') === false && @rename('/report/junit.xml', '/report/moved') === false);
 }
