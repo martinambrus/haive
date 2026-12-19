@@ -1113,8 +1113,8 @@ replay refuses it `artifact_incomplete`, since grading it would grade the trunca
 from the identity's refuses `apply_build_mismatch`. The controller never enqueues a task.
 `test/benchmark-runner-db.test.ts` (see [Testing](testing.md)) proves these against real Postgres and Redis.
 
-The ten `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`) are `validate`, `dry-plan`, `run`, `status`,
-`recover`, `replay` (`--key-hash`, `--plan-drift refuse|regrade`, default refuse), `credential register` (the owner-only registry writer, see "T867 PR 5b") and `vendor-hash` (see
+The eleven `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`) are `validate`, `dry-plan`, `run`, `status`,
+`recover`, `replay` (`--key-hash`, `--plan-drift refuse|regrade`, default refuse), `credential register` (the owner-only registry writer, see "T867 PR 5b"), `runtime-pins` (see "Runtime pins" under protected PHP verification), `vendor-hash` (see
 "Vendor tree" under protected PHP verification), `key-verification` and `verify-canary` (see "Verification authoring" under protected PHP verification). A plan is one experiment for the cohort's one unit (`units`, when given, must name exactly it) and
 the cohort must match that unit's manifest fixture and prompt hashes, else `cohort_mismatch`. `run` applies both of `validate`'s gates (`capture_not_ready`, `grader_not_ready`) before it registers the pack, needs
 `--approved-plan-hash`, `--account-ref` equal to the plan's providerRef and an absolute `--artifact-root`, and refuses
@@ -1738,7 +1738,7 @@ journal id (`bench recover`).
 Remaining work: G3 (a `port` in `productionBenchDeps` that supplies `verification: { vendorDir }`, the one pinned verifier
 image and the cohort pins computed from `loadVerificationSource(pack)`; it lifts `runtime_not_wired`), and per pack its
 verification section. `loadVerificationSource` decodes the pack's CAPTURED runtime, so a pack is captured (`bench capture`,
-S4b) before its section can be written; then the vendor tree is built (`build-vendor-tree.mjs`), the section's author writes
+S4b; a pack in the older loose runtime shape first gets strict pins from `bench runtime-pins`, see "Runtime pins") before its section can be written; then the vendor tree is built (`build-vendor-tree.mjs`), the section's author writes
 it, `bench key-verification` writes it into a new pack and `bench verify-canary` checks it on the real runner (see
 "Verification authoring").
 
@@ -1983,6 +1983,37 @@ Rollback: revert the PR F commits. Nothing migrates; the gated row for `benchmar
 its guard test go with them. Rollback of the file bind (5c-2b): revert its commit; the directory design and its tests
 come back, no stored data is involved. Rollback of the writer (5c-2a): revert 5c-2c first (its only caller); the evidence field is
 optional.
+
+Runtime pins (T867). `bench runtime-pins --pack <abs dir> --vendor-dir <abs dir> --composer-image <sha256:id> --out <abs dir>`
+rewrites one object, `inputs.runtime`, from the older loose pin shape (`php` or `phpVersion`, `dependencyPolicy`, a
+`vendorSha256` of unknown method, packages with only `package`, `version`, `contentSha256`) into the strict pins
+`buildCaptureRuntime` accepts (`runtimePinsSchema` in `payloads.ts`, the capture runtime schema minus `capture`), so a pack
+authored before the strict shape reaches capture without a hand edit. Every value is measured or derived:
+
+- `php` is `PHP_VERSION` printed by the pinned image. An old claim must be a string equal to it or a dot-boundary prefix
+  of it ("8.3" matches 8.3.36, "8.3.3" does not), else `php_mismatch`; the measured value is written.
+- `composerPharSha256` is the sha256 of the `composer` binary in `--composer-image`; `vendorSha256` is the materializer's
+  `snapshotVendor` hash of `--vendor-dir` (what `bench vendor-hash` prints), replacing the old unverifiable value.
+- `composerLockSha256` must equal the sha256 of the pack's `composer.lock` (`lock_mismatch`). Package rows take their
+  references from that lock and `contentSha256` from the old pin of the same package and version (`packages_mismatch`
+  otherwise); `vendorBytesTracked` is false and `installPolicy` all false.
+
+The lock is read from the `inputs.files` entry, not the repository bundle: restoring the bundle needs a decoded capture
+state or the review commit in `key.facts`, and this tool never reads a key object (`lock_unreadable` when the lock is not
+in `inputs.files`). Both container runs go through the DockerPort with `--rm --pull never --network none --read-only
+--cap-drop ALL --security-opt no-new-privileges --pids-limit 64 --memory 256m --user 65534:65534`, the label
+`haive.benchmark.owner=runtime-pins` and a `--cidfile`, removed by exact id after every run; images are inspected first
+(`image_absent`). `--out` must be absent or empty, absolute, outside the checkout, and not equal to or inside `--pack` or
+`--vendor-dir` (`out_unusable`; compared lexically on resolved paths). The pack is published with private modes; every
+other object and manifest field and `keyHash` are unchanged, and a rerun over its own output reproduces it. Success
+prints hashes, the php version and a package count; refusals exit 3 with `{"result":"refused","code"}` (also
+`already_captured`, `runtime_unreadable`, `docker_unavailable`, `docker_failed`, `out_inside_repo`, `out_not_empty`,
+`out_publish_failed`, `unsafe_tree`, `limit`, `pack_unreadable`). Seams: `BenchDeps.runtimePins {repoRoot, docker}`,
+`scratchRoot`, `vendorLimits`. Opt-in acceptance: `benchmark-runtime-pins-docker.test.ts`
+(`BENCHMARK_RUNTIME_PINS_DOCKER_TEST=1`, an image already present locally, default `composer:2`), not run in CI.
+Measured 2026-12-19 on php-reference-gemini-v1 and php-reference-claude-v1 with their built vendor trees: both pinned php 8.3.36;
+gemini-v1 28 packages, vendor tree 48ad3d42... replacing 7cbb3e46...; claude-v1 36 packages, 649b3a16... replacing
+febd19bf.... Rollback: revert the commits; no pack, row or image changes.
 
 ## S5c C3: isolated tools-off judge executor and admission
 

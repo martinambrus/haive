@@ -160,6 +160,11 @@ broker's helper scripts with `--pull never` and removes every volume and contain
 `packages/worker/test/benchmark-plan-verify-db.test.ts` (`BENCHMARK_PLAN_VERIFY_TEST_URL`, database
 `benchmark_plan_verify_test`, any other name throws) runs the real plan applier through `verifyPlanPatch`, each
 verification in a transaction that is rolled back; it calls no Docker and no model.
+`packages/worker/test/benchmark-runtime-pins-docker.test.ts` is opt-in, not a GATED row
+(`BENCHMARK_RUNTIME_PINS_DOCKER_TEST=1`, optionally `BENCHMARK_RUNTIME_PINS_IMAGE`, an image already present locally): it
+runs the real DockerPort with `--pull never` and asserts no container labelled `haive.benchmark.owner=runtime-pins` is left.
+Not run in CI.
+
 `packages/worker/test/benchmark-protected-verify-docker.test.ts` is opt-in, not a GATED row
 (`BENCHMARK_PROTECTED_VERIFY_DOCKER_TEST=1`, optionally `BENCHMARK_PROTECTED_VERIFY_IMAGE`, an image already present locally,
 and `BENCHMARK_PROTECTED_VERIFY_OWNER`, the owner label of everything the run creates, default `s3f-test`):
