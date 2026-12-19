@@ -54,7 +54,13 @@ export const REPLY = 'synthetic judge reply';
 const HOST = egressProfile(TRANSPORT).domains.find((d) => !d.startsWith('*'))!;
 
 /** Small injected limits: no wait in these tests is longer than a fake-clock jump. */
-export const TIMEOUTS = { checkMs: 7_000, proveMs: 50_000, leaseMs: 5_000, releaseMs: 4_000 };
+export const TIMEOUTS = {
+  checkMs: 7_000,
+  proveMs: 50_000,
+  leaseMs: 5_000,
+  holdMs: 12_000,
+  releaseMs: 4_000,
+};
 export const CALL_LIMITS = {
   sleep: async () => undefined,
   commandTimeoutMs: 2_000,

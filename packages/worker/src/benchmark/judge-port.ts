@@ -67,6 +67,8 @@ export const JUDGE_PORT_TIMEOUTS = {
   proveMs: 300_000,
   /** The broker acquire. */
   leaseMs: 120_000,
+  /** The dispatch stamp may be slow; an unused proof still expires after five minutes. */
+  holdMs: 300_000,
   /** The lease finish, and each local release step. */
   releaseMs: JUDGE_PROOF_RELEASE_MS,
 } as const;
@@ -598,7 +600,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         }
         if (handoff) {
           handoff.ready();
-          const decision = await within(() => handoff.decision, t.releaseMs, signal);
+          const decision = await within(() => handoff.decision, t.holdMs, signal);
           if (!decision.ok || !decision.value) throw new JudgePortRefusal('proof_released');
         }
         if (signal?.aborted) throw new JudgePortRefusal('child_aborted');

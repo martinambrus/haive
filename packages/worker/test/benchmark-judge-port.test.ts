@@ -17,6 +17,7 @@ import {
   type JudgeIsolationFacts,
 } from '../src/benchmark/judge-exec.js';
 import { verifyJudgeCleanup, verifyJudgeIsolation } from '../src/benchmark/judge-evidence.js';
+import { runJudgeObservation } from '../src/benchmark/judge-admission.js';
 import {
   JudgePortRefusal,
   judgeConfigSha256,
@@ -28,6 +29,11 @@ import { PROOF_REFUSAL_DETAILS } from '../src/benchmark/run.js';
 import { NPM_CACHE_BASE_DIR } from '../src/sandbox/npm-cache.js';
 import { removeTempDirs } from './support/benchmark-bench-support.js';
 import { isolationFacts } from './support/benchmark-judge-evidence-fixture.js';
+import {
+  judgeBuilt,
+  judgeWorld as admissionWorld,
+  removeArtifactDirs,
+} from './support/benchmark-judge-admission-fixture.js';
 import {
   BrokerRefusal,
   CALL_LIMITS,
@@ -144,6 +150,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   removeTempDirs();
+  removeArtifactDirs();
 });
 
 /** A world with foreign docker objects seeded and the reserve step on the ordered log. */
@@ -318,11 +325,57 @@ describe('production judge proof', () => {
     const proven = await drive(w.port.prove!(w.req, {}));
     if (!proven.ok) throw new Error(proven.code);
     await parked();
-    await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
+    await vi.advanceTimersByTimeAsync(TIMEOUTS.holdMs - 1);
+    expect(w.broker.finishCalls).toHaveLength(0);
+    expect(scopeDirs(w)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await reached(() => w.broker.finishCalls.length === 1 && scopeDirs(w).length === 0);
+    await drive(proven.proof.release());
     await drive(proven.proof.release());
     expect(w.child.calls).toHaveLength(0);
     expectClean(w, { finished: 1 });
   });
+
+  it.each([
+    ['slow stamp', TIMEOUTS.releaseMs + 1, false],
+    ['stamp after hold expiry', TIMEOUTS.holdMs, true],
+  ] as const)(
+    '%s preserves the send boundary and finishes the lease once',
+    async (_name, delay, expired) => {
+      const built = judgeBuilt();
+      const w = makeWorld({ prompt: built.prompt });
+      const admission = await admissionWorld(built, { deps: { port: w.port } });
+      const stamp = late<void>();
+      let stamping = false;
+      const mark = admission.store.markObservationDispatched.bind(admission.store);
+      admission.store.markObservationDispatched = async (id) => {
+        stamping = true;
+        await stamp.promise;
+        return mark(id);
+      };
+      const done = runJudgeObservation(admission.deps, admission.input({ profile: w.profile }));
+      await reached(() => stamping);
+      expect([...admission.store.rows.values()][0]!.dispatchedAt).toBeNull();
+      await parked();
+      await vi.advanceTimersByTimeAsync(delay);
+      expect(w.child.calls).toHaveLength(0);
+      if (expired)
+        await reached(() => w.broker.finishCalls.length === 1 && scopeDirs(w).length === 0);
+      else expect(w.broker.finishCalls).toHaveLength(0);
+      stamp.settle();
+      const result = await drive(done);
+      expect(result.status).toBe('finalized');
+      const row = [...admission.store.rows.values()][0]!;
+      expect(row.dispatchedAt).not.toBeNull();
+      expect(row.outcome === 'unknown').toBe(expired);
+      expect(w.child.calls).toHaveLength(expired ? 0 : 1);
+      expect(
+        await drive(runJudgeObservation(admission.deps, admission.input({ profile: w.profile }))),
+      ).toMatchObject({ status: 'already_finalized' });
+      expect(w.child.calls).toHaveLength(expired ? 0 : 1);
+      expectClean(w, { finished: 1 });
+    },
+  );
 
   it.each(['image', 'egress', 'lease', 'limits', 'unwired', 'arbitrary'] as const)(
     'returns only a closed proof refusal for %s',
