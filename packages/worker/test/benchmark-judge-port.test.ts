@@ -443,7 +443,14 @@ describe('C2 the frame and the fake docker contract', () => {
           ],
         }) as unknown as Lease,
     });
-    await refusalOf(w);
+    expect((await refusalOf(w)).code).toBe('frame_invalid');
+    expect(w.child.calls).toEqual([]);
+    expectClean(w, { finished: 1 });
+  });
+
+  it('refuses a lease with no mounts, after the lease, without a child call', async () => {
+    const w = makeWorld({ lease: (base) => ({ ...base, mounts: [] }) as unknown as Lease });
+    expect((await refusalOf(w)).code).toBe('frame_invalid');
     expect(w.child.calls).toEqual([]);
     expectClean(w, { finished: 1 });
   });
@@ -539,6 +546,39 @@ describe('C3 exit paths: the lease is finished once when taken and never otherwi
         reach: () => hasCall(w, 'network', 'create'),
         abort,
         advance: HANG_DEADLINES,
+      }),
+    );
+    expect(isProofDetail(refusal.code)).toBe(true);
+    expect(w.broker.acquireCalls).toEqual([]);
+    expect(w.broker.finishCalls).toEqual([]);
+    expect(w.child.calls).toEqual([]);
+  });
+
+  it('volume create hangs: ends by the prove deadline, no lease, no child', async () => {
+    const w = makeWorld();
+    w.fake.hooks.push({ match: docker('volume', 'create'), action: 'hang' });
+    const refusal = refusedWith(
+      await runWith(w, {
+        reach: () => hasCall(w, 'volume', 'create'),
+        advance: [...HANG_DEADLINES, TIMEOUTS.proveMs],
+      }),
+    );
+    expect(isProofDetail(refusal.code)).toBe(true);
+    expect(w.broker.acquireCalls).toEqual([]);
+    expect(w.broker.finishCalls).toEqual([]);
+    expect(w.child.calls).toEqual([]);
+  });
+
+  it('an abort during a hung volume create refuses at once, no lease', async () => {
+    const w = makeWorld();
+    w.fake.hooks.push({ match: docker('volume', 'create'), action: 'hang' });
+    const abort = new AbortController();
+    const refusal = refusedWith(
+      await runWith(w, {
+        reach: () => hasCall(w, 'volume', 'create'),
+        abort,
+        // Only the cleanup budget: the work given up on is not waited for a whole release grace.
+        advance: [CALL_LIMITS.cleanup.totalMs],
       }),
     );
     expect(isProofDetail(refusal.code)).toBe(true);
@@ -709,6 +749,58 @@ describe('C3 exit paths: the lease is finished once when taken and never otherwi
       }),
     );
     expect(refusal.code).toBe('child_aborted');
+    expectClean(w, { finished: 1 });
+  });
+
+  it('the child signal is not aborted after a successful run', async () => {
+    const w = makeWorld();
+    await drive(w.execute());
+    expect(w.child.calls[0]!.ctx.signal.aborted).toBe(false);
+  });
+
+  it('the child signal is aborted after child_deadline', async () => {
+    const w = makeWorld({ childMode: 'hang' });
+    const p = settled(w.execute());
+    await reached(() => w.child.calls.length === 1);
+    expect(w.child.calls[0]!.ctx.signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(w.deadlineMs);
+    expect(w.child.calls[0]!.ctx.signal.aborted).toBe(true);
+    await quiet(w);
+    await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
+    expect(refusedWith(await drive(p)).code).toBe('child_deadline');
+  });
+
+  it('the child signal is aborted after a caller abort during the child', async () => {
+    const w = makeWorld({ childMode: 'hang' });
+    const abort = new AbortController();
+    const refusal = refusedWith(
+      await runWith(w, {
+        reach: () => w.child.calls.length === 1,
+        abort,
+        advance: [TIMEOUTS.releaseMs],
+      }),
+    );
+    expect(refusal.code).toBe('child_aborted');
+    expect(w.child.calls[0]!.ctx.signal.aborted).toBe(true);
+  });
+
+  it('a finish that reports not ok with nothing retained leaves the lease volume unremoved', async () => {
+    const w = makeWorld({
+      finishImpl: async () => ({ ok: false, reason: 'cleanup_unverified', retained: [] }),
+    });
+    const ev = evidenceOf(await runWith(w));
+    const [volume] = w.lease.ownedVolumes;
+    expect(ev.isolation!.created.volumes).toContain(volume);
+    expect(ev.isolation!.removed.volumes).not.toContain(volume);
+  });
+
+  it('a child result with a second created container is child_result_invalid', async () => {
+    const w = makeWorld();
+    w.child.run = async (frame, ctx) => {
+      const ok = await executedFrame(ctx.scopeDir, frame.names);
+      return { ...ok, created: [...ok.created, { name: `haive-extra-${hex(4)}`, id: hex(32) }] };
+    };
+    expect(refusedWith(await runWith(w)).code).toBe('child_result_invalid');
     expectClean(w, { finished: 1 });
   });
 
@@ -905,6 +997,12 @@ describe('C4 preflight is read-only', () => {
       0,
     ],
     [
+      'an adapter that is not the transport adapter',
+      (w) => (w.req.profile = { ...w.profile, transport: 'claude-code', adapter: 'ollama' }),
+      'adapter_unsupported',
+      0,
+    ],
+    [
       'no egress pin',
       (w) => (w.req.profile = { ...w.profile, egressHash: undefined }),
       'egress_pin_mismatch',
@@ -1026,6 +1124,11 @@ describe('refusals before any effect', () => {
     [
       'a file based adapter',
       (w) => (w.req.profile = { ...w.profile, adapter: 'codex' }),
+      'adapter_unsupported',
+    ],
+    [
+      'an adapter that is not the transport adapter',
+      (w) => (w.req.profile = { ...w.profile, transport: 'claude-code', adapter: 'ollama' }),
       'adapter_unsupported',
     ],
     [

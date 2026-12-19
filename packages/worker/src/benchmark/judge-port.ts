@@ -159,8 +159,8 @@ interface Done {
   };
   snapshot: JournalEntry[];
   lease?: Lease;
-  /** Verified removal of the lease volumes: null when the finish was not verified. */
-  retained: string[] | null;
+  /** Whether the broker verified the finish (`ok: true`): only then are the lease volumes removed. */
+  leaseFinished: boolean;
 }
 
 export function createJudgePort(opts: JudgePortOptions): JudgePort {
@@ -169,19 +169,11 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
   /** Given-up acquires that may still settle with a lease: kept referenced, finished when they do. */
   const late = new Set<Promise<void>>();
 
-  const finishBounded = async (lease: Lease): Promise<string[] | null> => {
+  /** True only when the broker returned `ok: true`; a throw, hang, malformed or `ok: false` result is false. */
+  const finishBounded = async (lease: Lease): Promise<boolean> => {
     const r = await within(() => opts.broker.finish(lease), t.releaseMs);
-    if (!r.ok) return null;
-    const v = r.value as BrokerOutcome | undefined;
-    if (v?.ok === true) return [];
-    if (
-      v?.ok === false &&
-      Array.isArray(v.retained) &&
-      v.retained.every((x) => typeof x === 'string')
-    ) {
-      return v.retained;
-    }
-    return null;
+    if (!r.ok) return false;
+    return (r.value as BrokerOutcome | undefined)?.ok === true;
   };
 
   /** Steps 1-3 of the preflight; also the guard of `execute`. */
@@ -200,6 +192,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
     ) {
       return 'adapter_unsupported';
     }
+    if (profile.adapter !== egressProfile(profile.transport).adapter) return 'adapter_unsupported';
     try {
       if (
         profile.egressHash === undefined ||
@@ -401,7 +394,8 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
               : 'network_create_failed',
           true,
         );
-        // MEASURED: docker's own id of the image, compared by exact equality.
+        // MEASURED: docker's id for the pinned reference at proof time, compared by exact equality. The child
+        // creates the container from this exact id with pull never, so the id cannot resolve to another image.
         const imageId = await stage('image_mismatch', async () => {
           const r = await opts.docker(
             ['image', 'inspect', profile.imageIdentity, '--format', '{{.Id}}'],
@@ -549,6 +543,10 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
           if (abortChild) signal?.removeEventListener('abort', abortChild);
         }
         if (result === null) throw new JudgePortRefusal('child_result_invalid');
+        // A container the scope never reserved would never be journalled or cleaned.
+        if (result.created.length > 1 || result.created.some((c) => c.name !== cliName)) {
+          throw new JudgePortRefusal('child_result_invalid');
+        }
         if (result.status !== 'executed') {
           throw new JudgePortRefusal(`child_${result.status}:${safeCode(result.code)}`);
         }
@@ -607,8 +605,8 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
       await settleWithin(inflight.idle(), t.releaseMs);
       disarm();
       const snapshot = scope.journal.entries().filter((e) => e.status === 'created');
-      const retained = lease ? await finishBounded(lease) : null;
-      return { code, parts, snapshot, lease, retained };
+      const leaseFinished = lease ? await finishBounded(lease) : false;
+      return { code, parts, snapshot, lease, leaseFinished };
     };
 
     const run = await withObservationScope(
@@ -640,8 +638,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
     const strayContainers = snapshot.filter(
       (e) => e.kind === 'container' && e.name !== parts.cliName && !removedNames.has(e.name),
     );
-    const leaseGone =
-      done.retained === null ? [] : lease.ownedVolumes.filter((v) => !done.retained!.includes(v));
+    const leaseGone = done.leaseFinished ? [...lease.ownedVolumes] : [];
     const networks = snapshot.filter((e) => e.kind === 'network');
     const volumes = snapshot.filter((e) => e.kind === 'volume');
     const created = {
