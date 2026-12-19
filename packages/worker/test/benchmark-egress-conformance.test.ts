@@ -69,6 +69,35 @@ describe('checkSquidConformance', () => {
       (c) => c.replace('acl Safe_ports port 80', 'acl Safe_ports port 80\nacl Safe_ports port 22'),
     ],
     [
+      'connect_acl_invalid',
+      'CONNECT defined as method GET',
+      (c) => c.replace('acl CONNECT method CONNECT', 'acl CONNECT method GET'),
+    ],
+    [
+      'connect_acl_invalid',
+      'second CONNECT definition',
+      (c) =>
+        c.replace(
+          'acl CONNECT method CONNECT',
+          'acl CONNECT method CONNECT\nacl CONNECT method GET',
+        ),
+    ],
+    [
+      'port_acl_type',
+      'Safe_ports as dstdomain',
+      (c) =>
+        c.replace(
+          'acl Safe_ports port 80',
+          'acl Safe_ports dstdomain -n x\nacl Safe_ports port 80',
+        ),
+    ],
+    [
+      'port_acl_type',
+      'SSL_ports as src',
+      (c) =>
+        c.replace('acl SSL_ports port 443', 'acl SSL_ports src 1.2.3.4\nacl SSL_ports port 443'),
+    ],
+    [
       'allow_unconditional',
       'allow all',
       (c) => c.replace('http_access deny all', 'http_access allow all\nhttp_access deny all'),

@@ -12,6 +12,8 @@ export type ConformanceCode =
   | 'deny_private_late'
   | 'deny_gate_missing'
   | 'port_acl_wide'
+  | 'port_acl_type'
+  | 'connect_acl_invalid'
   | 'allow_unconditional'
   | 'final_not_deny_all';
 
@@ -106,6 +108,20 @@ export function checkSquidConformance(
 
   const portArgs = (aclName: string) =>
     (acls.get(aclName) ?? []).filter((a) => a.type === 'port').flatMap((a) => a.args);
+  for (const gateAcl of ['Safe_ports', 'SSL_ports']) {
+    const defs = acls.get(gateAcl);
+    const bad = defs?.find((a) => a.type !== 'port');
+    if (bad) add('port_acl_type', bad.line);
+  }
+  const connect = acls.get('CONNECT');
+  if (
+    connect &&
+    (connect.length !== 1 ||
+      connect[0]!.type !== 'method' ||
+      connect[0]!.args.join(' ') !== 'CONNECT')
+  ) {
+    add('connect_acl_invalid', connect[0]!.line);
+  }
   const safe = acls.get('Safe_ports');
   if (safe && portArgs('Safe_ports').some((p) => !SAFE_PORTS.has(p))) {
     add('port_acl_wide', safe[0]!.line);
