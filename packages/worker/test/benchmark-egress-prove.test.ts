@@ -21,7 +21,11 @@ import {
   containerReservations,
   resolveIdentity,
 } from '../src/benchmark/resource-owner.js';
-import { FakeEgressDocker, type FakeContainer } from './support/benchmark-egress-fake-docker.js';
+import {
+  FakeEgressDocker,
+  type FakeContainer,
+  type FakeHook,
+} from './support/benchmark-egress-fake-docker.js';
 
 vi.mock('../src/benchmark/egress-conformance.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/benchmark/egress-conformance.js')>();
@@ -402,10 +406,13 @@ describe('provenEgressScope deadlines', () => {
   it('a hang in the build ends in egress_deadline and an empty world', async () => {
     vi.useFakeTimers();
     const w = world();
-    w.fake.hooks.push({ match: (a) => a[0] === 'start', action: 'hang' });
+    // The start outlives the build; the teardown waits for it to settle before it lists.
+    const hook: FakeHook = { match: (a) => a[0] === 'start', action: 'late' };
+    w.fake.hooks.push(hook);
     const p = failure(w, { limits: { commandTimeoutMs: 60_000, totalMs: 5_000, proofMs: 60_000 } });
     await advanceUntil(() => w.fake.calls.some((a) => a[0] === 'start'));
     await vi.advanceTimersByTimeAsync(5_000);
+    hook.release!();
     const err = await p;
     expect(err.code).toBe('egress_deadline');
     expectEmpty(w, err);
