@@ -7,7 +7,9 @@ import type { TransportPolicy } from '../cli-adapters/transport-policy.js';
 import { CAPTURE_RAG_MODE, ragMcpWired } from '../sandbox/rag-mode.js';
 import { readPreparation } from './capture.js';
 import { getObject } from './manifest-inputs.js';
-import { readTreeBlobs, snapshotTree } from './mutation.js';
+import { ensureDirNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
+import { reportedFilesOf } from './implementation-answer.js';
+import { readTreeBlobs, snapshotTree, type CandidateFile } from './mutation.js';
 import { decodeLexicalCorpus } from './payloads.js';
 import {
   prepareBenchmarkUnit,
@@ -16,8 +18,20 @@ import {
 } from './prepare-unit.js';
 import { lexicalRepositoryId } from './retrieval-restore.js';
 import { RUN_MEMBER } from './run-bundle.js';
-import type { ObservationPortOptions, PreparedVerification } from './observation-port.js';
-import { VENDOR_LIMITS } from './protected-materialize.js';
+import type {
+  FinishScope,
+  ObservationPortOptions,
+  PreparedVerification,
+} from './observation-port.js';
+import { restoreBaseFromPack } from './pack-restore.js';
+import {
+  materializeVerification,
+  MaterializeRefusal,
+  verdictOfRefusal,
+  VENDOR_LIMITS,
+  type Materialized,
+} from './protected-materialize.js';
+import { runProtectedVerification, VERIFY_ROLE } from './protected-verify.js';
 import type { ReplayDeps } from './replay.js';
 import type { DockerPort } from './resource-owner.js';
 import {
@@ -25,6 +39,7 @@ import {
   VerificationSourceRefusal,
   type VerificationSource,
 } from './verification-source.js';
+import { buildVerifierMembers, type VerifierMembers } from './verifier-member.js';
 import type { ObservationRequest } from './run.js';
 import type { RetrievalMaterial } from './observation-stores.js';
 
@@ -127,6 +142,108 @@ export const VERIFIER_UNWIRED_RECORD = canonicalJson({
   status: 'incomplete',
   reason: 'verifier_unwired',
 });
+
+/** The reasons the evidence of a verification that never reached the supervisor carries; each is a closed code. */
+export const VERIFICATION_EVIDENCE_REASON = {
+  scopeUnavailable: 'scope_unavailable',
+  failed: 'verification_failed',
+  candidateUnreadable: 'candidate_unreadable',
+} as const;
+
+type VerificationReason =
+  (typeof VERIFICATION_EVIDENCE_REASON)[keyof typeof VERIFICATION_EVIDENCE_REASON];
+
+const unavailableMembers = (reason: VerificationReason, planSha256: string): VerifierMembers =>
+  buildVerifierMembers({ result: { status: 'unavailable', reason }, files: [], planSha256 });
+
+/** A failure of any kind here costs only the verifier members: the caller keeps the answer and the candidate. */
+async function verifyCandidate(input: {
+  state: PreparedVerificationState;
+  deps: NonNullable<ContestantDeps['verification']>;
+  scope: FinishScope;
+  repoPath: string;
+  answer: string;
+  changed: readonly CandidateFile[];
+  blobs: ReadonlyMap<string, Buffer>;
+}): Promise<VerifierMembers> {
+  const { state, deps, scope, repoPath, changed, blobs } = input;
+  const { source } = state;
+  const bounded = await scope.bounded(async (signal): Promise<VerifierMembers> => {
+    await ensureDirNoFollow(scope.scopeDir, 'verify', { mode: 0o700 });
+    const scratchParent = path.join(scope.scopeDir, 'verify');
+    const held: { release(): Promise<void> }[] = [];
+    let retain = false;
+    try {
+      let candidate: Materialized;
+      try {
+        candidate = await materializeVerification({
+          candidateAnchor: repoPath,
+          vendorAnchor: deps.vendorDir,
+          plan: source.plan,
+          scratchParent,
+        });
+      } catch (err) {
+        if (err instanceof MaterializeRefusal)
+          return buildVerifierMembers({
+            result: verdictOfRefusal(err),
+            files: [],
+            planSha256: source.planSha256,
+          });
+        throw err;
+      }
+      held.push(candidate);
+
+      let reference: Materialized | undefined;
+      if (source.reference) {
+        const restore = await (deps.restoreBase ?? restoreBaseFromPack)(
+          state.pack,
+          state.unitId,
+          scratchParent,
+        );
+        held.push(restore);
+        for (const [rel, text] of Object.entries(source.reference.overlay))
+          await writeFileNoFollow(restore.anchor, rel, text, { createParents: true });
+        reference = await materializeVerification({
+          candidateAnchor: restore.anchor,
+          vendorAnchor: deps.vendorDir,
+          plan: source.plan,
+          scratchParent,
+        });
+        held.push(reference);
+      }
+
+      const result = await runProtectedVerification({
+        materialized: candidate,
+        ...(reference ? { reference } : {}),
+        vendorAnchor: deps.vendorDir,
+        plan: source.plan,
+        actualFiles: changed.map((f) => f.path),
+        reportedFiles: reportedFilesOf(input.answer),
+        docker: scope.docker,
+        journal: scope.journal,
+        signal,
+        limits: { cleanup: { role: VERIFY_ROLE } },
+      });
+      retain = result.evidence.retainScratch || result.evidence.canary?.retainScratch === true;
+      return buildVerifierMembers({
+        result,
+        files: changed.map((f) => {
+          const bytes = blobs.get(f.sha256);
+          return bytes === undefined
+            ? { path: f.path, bytes: null, unreadable: true as const }
+            : { path: f.path, bytes };
+        }),
+        planSha256: candidate.planSha256,
+      });
+    } finally {
+      // A scratch whose cleanup is unverified may still be mounted by a container: it stays.
+      if (!retain) for (const item of held) await item.release().catch(() => undefined);
+    }
+  });
+  return bounded.ok
+    ? bounded.value
+    : unavailableMembers(VERIFICATION_EVIDENCE_REASON.failed, source.planSha256);
+}
 
 export function createContestant(
   deps: ContestantDeps,
@@ -243,22 +360,54 @@ export function createContestant(
       };
     },
 
-    async finish(req, { outcome, repoPath, preRunTree: base }) {
+    async finish(req, { outcome, repoPath, preRunTree: base, verification, scope }) {
       const done: Awaited<ReturnType<NonNullable<ObservationPortOptions['finish']>>> = {};
       if (typeof outcome?.rawOutput === 'string' && outcome.rawOutput.length > 0)
         done.answer = Buffer.from(outcome.rawOutput, 'utf8');
       if (!req.run) refuse('run_missing');
       if (base !== null) {
-        const result = await snapshotTree(repoPath);
-        const baseByPath = new Map(base.files.map((f) => [f.path, `${f.sha256}:${f.mode}`]));
-        // The bundle needs blobs only for added or modified files; a mode-only change is still modified and needs the blob.
-        const changed = result.files.filter(
-          (f) => baseByPath.get(f.path) !== `${f.sha256}:${f.mode}`,
-        );
-        const blobs = await readTreeBlobs(repoPath, changed);
-        done.candidate = { base, result, blobs };
-        done.verifier = Buffer.from(VERIFIER_UNWIRED_RECORD);
-        done.incomplete = [RUN_MEMBER.verifier];
+        // An unreadable candidate costs the candidate members, never the answer.
+        let read: { changed: CandidateFile[]; blobs: Map<string, Buffer> } | null = null;
+        try {
+          const result = await snapshotTree(repoPath);
+          const baseByPath = new Map(base.files.map((f) => [f.path, `${f.sha256}:${f.mode}`]));
+          // The bundle needs blobs only for added or modified files; a mode-only change is still modified and needs the blob.
+          const changed = result.files.filter(
+            (f) => baseByPath.get(f.path) !== `${f.sha256}:${f.mode}`,
+          );
+          const blobs = await readTreeBlobs(repoPath, changed);
+          done.candidate = { base, result, blobs };
+          read = { changed, blobs };
+        } catch {
+          read = null;
+        }
+        const state = verification as PreparedVerificationState | null | undefined;
+        if (!state || !deps.verification) {
+          done.verifier = Buffer.from(VERIFIER_UNWIRED_RECORD);
+          done.incomplete = [RUN_MEMBER.verifier];
+        } else {
+          const members =
+            read === null
+              ? unavailableMembers(
+                  VERIFICATION_EVIDENCE_REASON.candidateUnreadable,
+                  state.source.planSha256,
+                )
+              : !scope
+                ? unavailableMembers(
+                    VERIFICATION_EVIDENCE_REASON.scopeUnavailable,
+                    state.source.planSha256,
+                  )
+                : await verifyCandidate({
+                    state,
+                    deps: deps.verification,
+                    scope,
+                    repoPath,
+                    answer: done.answer?.toString('utf8') ?? '',
+                    ...read,
+                  });
+          if (members.verifier) done.verifier = members.verifier;
+          done.verifierEvidence = members.verifierEvidence;
+        }
       }
       return done;
     },

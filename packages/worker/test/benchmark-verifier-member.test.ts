@@ -506,7 +506,7 @@ describe('VERIFIER_BUILD', () => {
   });
 });
 
-describe('the writer has no production caller yet', () => {
+describe('the writer has exactly its production callers', () => {
   const WORKER_SRC = path.join(fileURLToPath(new URL('..', import.meta.url)), 'src');
   const sources = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -526,9 +526,14 @@ describe('the writer has no production caller yet', () => {
     expect(sources(WORKER_SRC).length).toBeGreaterThan(300);
     expect(importers('verifier-evidence').map((f) => path.basename(f))).toContain('replay.ts');
   });
-  it('no production module imports verifier-member (the finish integration flips this pin)', () => {
+  it('only the finish composition and the verification source import verifier-member', () => {
     const writer = path.join(WORKER_SRC, 'benchmark/verifier-member.ts');
     const named = /\b(?:buildVerifierMembers|VERIFIER_BUILD)\b/;
-    expect(importers('verifier-member', named).filter((file) => file !== writer)).toEqual([]);
+    expect(
+      importers('verifier-member', named)
+        .filter((file) => file !== writer)
+        .map((file) => path.basename(file))
+        .sort(),
+    ).toEqual(['contestant-composition.ts', 'verification-source.ts']);
   });
 });
