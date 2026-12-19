@@ -195,10 +195,8 @@ describe('A1 refusals before any docker call', () => {
 
   const bad: Array<[string, (v: string) => string | undefined]> = [
     ['a tag instead of an id', () => 'registry.test/img:latest'],
-    [
-      'uppercase hex',
-      (v) => v.replace(/[a-f]/, (m) => m.toUpperCase()).replace('sha256', 'sha256'),
-    ],
+    // The first digest character becomes an uppercase hex letter: the id is otherwise well formed (64 digits).
+    ['uppercase hex', (v) => `sha256:A${v.slice('sha256:'.length + 1)}`],
     ['a short id', (v) => v.slice(0, 40)],
     ['a missing key', () => undefined],
   ];
@@ -206,9 +204,7 @@ describe('A1 refusals before any docker call', () => {
     it.each(bad)(`${key}: %s is image_id_invalid`, async (_label, make) => {
       const c = fakeCollect();
       const images = { ...IMAGES } as Record<string, string | undefined>;
-      // force an uppercase hex digit regardless of the random id
-      images[key] =
-        _label === 'uppercase hex' ? `sha256:${'A'.repeat(64)}` : make(images[key] as string);
+      images[key] = make(images[key] as string);
       const err = await refusal(input({ images: images as never }), gateDeps(c));
       expect([err.code, err.detail]).toEqual(['image_id_invalid', key]);
       expect(c.calls).toEqual([]);
