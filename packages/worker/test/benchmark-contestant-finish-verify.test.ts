@@ -18,7 +18,7 @@ import {
 } from '../src/benchmark/implementation-answer.js';
 import { snapshotTree, type CandidateTree } from '../src/benchmark/mutation.js';
 import type { FinishScope } from '../src/benchmark/observation-port.js';
-import { canonicalizePlan } from '../src/benchmark/verify-plan.js';
+import { canonicalizePlan, type VerificationPlan } from '../src/benchmark/verify-plan.js';
 import { replayRun, type ReplayDeps } from '../src/benchmark/replay.js';
 import {
   ownershipLabels,
@@ -30,6 +30,7 @@ import type { ObservationRequest } from '../src/benchmark/run.js';
 import type { SettledOutcome } from '../src/benchmark/settlement.js';
 import { parseVerifierEvidence } from '../src/benchmark/verifier-evidence.js';
 import { fixture } from './support/benchmark-fixture.js';
+import { verificationPack } from './support/benchmark-verification-pack.js';
 import {
   GRADE_OUTPUT,
   FakeDocker,
@@ -227,7 +228,7 @@ const recordOf = (done: Done) => JSON.parse(done.verifier!.toString('utf8'));
 const entries = async (dir: string): Promise<string[]> => readdir(dir).catch(() => [] as string[]);
 
 /** A compact replay of one run bundle holding the finish members, graded by the real implementation grader. */
-async function replay(done: Done) {
+async function replay(done: Done, plan?: VerificationPlan) {
   const root = await tmp('finish-replay');
   const artifacts = await ArtifactStore.open(root);
   const runId = randomUUID();
@@ -258,6 +259,11 @@ async function replay(done: Done) {
       fixtures: [{ ...baseManifest.inputs.fixtures[0]!, unitId: UNIT }],
     },
   };
+  const pack = (plan === undefined
+    ? { manifest, objects: new Map() }
+    : verificationPack({ manifest, objects: new Map() } as unknown as Pack, {
+        plan,
+      })) as unknown as Pack;
   const deps: ReplayDeps = {
     store: {
       getRun: async () =>
@@ -275,7 +281,7 @@ async function replay(done: Done) {
           packId: manifest.packId,
           inputHash: manifest.inputHash,
           keyHash,
-          manifest,
+          manifest: pack.manifest,
           artifactRef: `artifact:pack:sha256:${hex(32)}`,
         }) as never,
       getGrade: async () => null,
@@ -283,7 +289,7 @@ async function replay(done: Done) {
       appendGrade: async () => undefined,
     },
     artifacts,
-    loadPack: async () => ({ manifest, objects: new Map() }) as unknown as Pack,
+    loadPack: async () => pack,
     restoreBase: async () => {
       throw new Error('a unit with applyMode none never restores a tree');
     },
@@ -326,7 +332,7 @@ describe('verification inside finish', () => {
     expect(recordOf(done).actualFiles).toEqual(['src/App.php']);
     expect(recordOf(done).reportedFiles).toEqual(['src/App.php']);
     expect(done.verifier).not.toEqual(Buffer.from(VERIFIER_UNWIRED_RECORD));
-    const res = await replay(done);
+    const res = await replay(done, r.p.plan);
     expect(res.status).toBe('appended');
     expect(res.grade.status).toBe('graded');
   });
@@ -343,9 +349,10 @@ describe('verification inside finish', () => {
     });
     expect(r.restored).toHaveLength(1);
     expect(r.restored[0]!.released).toBe(true);
-    const res = await replay(done);
+    const res = await replay(done, r.p.plan);
     expect(res.grade.status).toBe('graded');
-    const ok = await replay(await (await rig({ reference: true })).finish());
+    const okRig = await rig({ reference: true });
+    const ok = await replay(await okRig.finish(), okRig.p.plan);
     expect(res.grade.score!).toBeLessThan(ok.grade.score!);
   });
 
@@ -363,7 +370,7 @@ describe('verification inside finish', () => {
       canary: { status: 'absent' },
     });
     keepsAnswerAndCandidate(r, done);
-    const res = await replay(done);
+    const res = await replay(done, r.p.plan);
     expect(res.status).toBe('appended');
     expect(res.grade.status).toBe('unavailable');
   });
@@ -485,7 +492,7 @@ describe('an unreadable candidate does not cost the run its answer', () => {
       ]);
       expect(evidenceOf(done)).toMatchObject({ verdict: 'invalid', reason: 'unsafe_tree' });
       expect(r.fake.calls).toEqual([]);
-      const res = await replay(done);
+      const res = await replay(done, r.p.plan);
       expect(res.status).toBe('appended');
       // The grade a candidate fault gets (as a planted link does), never the no-score `unavailable`.
       expect(res.grade.status).toBe('invalid_output');
