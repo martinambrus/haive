@@ -14,6 +14,7 @@ import { limitsIdentity } from './observation-limits.js';
 import { snapshotVendor } from './protected-materialize.js';
 import { parseRuntimeDocument, RuntimePlanRefusal } from './runtime-document.js';
 import { loadVerificationSource } from './verification-source.js';
+import { snapshotCli } from './snapshot-cli.js';
 
 /** Derives only content identities. The directory is a locator and never enters the plan. */
 export async function buildRuntimePlan(
@@ -66,7 +67,7 @@ export async function buildRuntimePlan(
   if (pack.manifest.generator.kind !== 'model' || !author.success)
     throw new RuntimePlanRefusal('author_family_unavailable');
   const eligibility = {
-    contestant: { servedModel, cli: provider.name, observedModels: [servedModel] },
+    contestant: { servedModel, cli: snapshotCli(provider), observedModels: [servedModel] },
     packAuthorFamily: author.data,
   };
   try {

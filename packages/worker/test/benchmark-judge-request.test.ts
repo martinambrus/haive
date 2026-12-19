@@ -34,6 +34,21 @@ const refusal = async (r: ReturnType<ReturnType<typeof setup>['bind']>) => {
 };
 
 describe('candidate binding derivation', () => {
+  it.each([{ name: 'amp' }, { cli: 'codex', name: 'amp' }])(
+    'reads the frozen provider CLI without changing its bytes: %j',
+    async (provider) => {
+      const t = setup();
+      t.run.snapshot.providerSnapshot = {
+        name: provider.name,
+        ...(provider.cli ? { cli: provider.cli } : {}),
+      };
+      const before = JSON.stringify(t.run.snapshot);
+      const result = await t.bind();
+      expect(result).toMatchObject({ ok: true, binding: { cli: provider.cli ?? provider.name } });
+      expect(JSON.stringify(t.run.snapshot)).toBe(before);
+    },
+  );
+
   it('binds the stored run, its pack author and the stored pending items', async () => {
     const t = setup();
     const r = await t.bind();

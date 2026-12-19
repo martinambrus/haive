@@ -11,6 +11,7 @@ import {
 import { canonicalJson } from '@haive/module-benchmarks/pack-codec';
 import type { BenchmarkStore } from '@haive/module-benchmarks/store';
 import { buildBlindJudgePrompt, byCriterion, type JudgeRefusalTally } from './judge-admission.js';
+import { snapshotCli } from './snapshot-cli.js';
 
 /**
  * S5c T865: a candidate judge request is derived from the STORED run and its pack, never taken
@@ -122,9 +123,7 @@ export function createCandidateBindingPort(
       } catch {
         return refuse('contestant_unknown');
       }
-      const provider = run.snapshot.providerSnapshot as Record<string, unknown> | null;
-      const cli =
-        typeof provider?.cli === 'string' && provider.cli !== '' ? provider.cli : 'unknown';
+      const cli = snapshotCli(run.snapshot.providerSnapshot);
 
       const pending: { replayIdentity: string; items: JudgeItem[]; unitId: string }[] = [];
       let cursor: string | undefined;

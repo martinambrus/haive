@@ -95,7 +95,7 @@ const calibrationRows = () => [...kit.calibration.values()].map((r) => structure
 
 type JudgeReq = { observationIds: readonly [string, string]; calibrationExperimentId?: string };
 
-type RunOptions = { cli?: string | null; servedModel?: string | null };
+type RunOptions = { cli?: string | null; name?: string; servedModel?: string | null };
 
 async function world(packs: Pack[] = [BASE], answer: unknown = ANSWER, opts: RunOptions = {}) {
   const root = await tmp();
@@ -135,7 +135,11 @@ async function world(packs: Pack[] = [BASE], answer: unknown = ANSWER, opts: Run
     keyHash: primary.keyHash,
     snapshot: {
       unitId: UNIT,
-      providerSnapshot: opts.cli === null ? {} : { cli: opts.cli ?? 'claude' },
+      providerSnapshot: opts.name
+        ? { name: opts.name }
+        : opts.cli === null
+          ? {}
+          : { cli: opts.cli ?? 'claude' },
     },
     outcome: 'succeeded',
     result: {
@@ -478,6 +482,7 @@ describe('judged replay: the stop codes keep production parity', () => {
 
   it('the contestant cli reaches the combiner: amp is needs_judge/identity_refused', async () => {
     await stopped(BASE, { state: 'needs_judge', code: 'identity_refused' }, { cli: 'amp' });
+    await stopped(BASE, { state: 'needs_judge', code: 'identity_refused' }, { name: 'amp' });
   });
   it('a missing cli and an empty cli are combined, the cli becoming unknown', async () => {
     expect(await combinedWith({ cli: null })).toEqual({ state: 'combined' });
