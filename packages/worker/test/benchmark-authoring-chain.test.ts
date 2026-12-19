@@ -24,7 +24,7 @@ describe('key-verification, then verify-canary', () => {
     const sectionFile = path.join(w.root, 'section.json');
     await writeFile(sectionFile, JSON.stringify(w.section));
     const out = path.join(w.root, 'out');
-    const argvNoAuthor = [
+    const partialArgv = [
       'key-verification',
       '--pack',
       w.packDir,
@@ -33,9 +33,9 @@ describe('key-verification, then verify-canary', () => {
       '--out',
       out,
     ];
-    expect((await bench(argvNoAuthor, w.deps)).code).toBe(2); // --author is required
+    expect((await bench(partialArgv, w.deps)).code).toBe(2); // --author is required
 
-    const done = await bench([...argvNoAuthor, '--author', 'chain-author'], w.deps);
+    const done = await bench([...partialArgv, '--author', 'chain-author'], w.deps);
     expect(done.code).toBe(0);
     expect(done.lines[0]).toMatchObject({ result: 'written', packId: w.pack.manifest.packId });
 
