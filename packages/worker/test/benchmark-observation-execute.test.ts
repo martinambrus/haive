@@ -612,8 +612,10 @@ describe('E4 deadline', () => {
     expect('e' in r && r.e.message).toBe('child_aborted');
     expect(w.child.calls[0]!.ctx.signal.aborted).toBe(true);
     // A child that never settles holds the lease finish and the cleanup for the release bound only.
+    const armed = vi.getTimerCount();
     const releasing = proof.release();
-    await pump(40);
+    // The release bound is armed once the scope's work gives up on the child: only then may time move.
+    await reached(() => vi.getTimerCount() > armed);
     expect(w.events).not.toContain('finish');
     await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
     await drive(releasing);
@@ -1088,8 +1090,10 @@ describe('judge controls: single send under concurrency, given-up finish, versio
     await reached(() => asked);
     await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
     await drive(call);
+    const armed = vi.getTimerCount();
     const releasing = proof.release();
-    await pump(40);
+    // The release bound is armed once the scope's work gives up on the child: only then may time move.
+    await reached(() => vi.getTimerCount() > armed);
     expect(w.events).not.toContain('finish');
     await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
     await drive(releasing);
