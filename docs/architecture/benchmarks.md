@@ -1205,7 +1205,8 @@ Gateway config. `renderSquidConfig` gained one opt-in option, `accessLog`, rende
 default output is byte-identical. `checkSquidConformance` (`egress-conformance.ts`) parses a rendered config and refuses
 (`egress_config_nonconforming`, detail = a violation code) a forbidden ACL type, a `dstdomain` without `-n`, an unknown
 ACL reference, a `private_dst` deny after any allow, a missing `!Safe_ports` or `CONNECT !SSL_ports` gate, a wide port
-ACL, an unconditional allow or a final rule that is not `deny all`. It runs as step S0, before any docker call.
+ACL, an unconditional allow or a final rule that is not `deny all`. Nothing in PR 4a calls it: the isolation proof
+(PR 4b) runs it as step S0, before any docker call, and `buildEgressScope` does not run it.
 
 Scope. `buildEgressScope` (`egress-scope.ts`) journals and creates, through the D1 journal and exact ids: an upstream
 network U (not internal), an observation network N (`--internal` plus `com.docker.network.bridge.inhibit_ipv4=true`, so the
@@ -1221,11 +1222,14 @@ reports `verified-absent` or `egress_cleanup_unverified`, which is never swallow
 `EgressBuildFailure` with the cleanup result attached. Every docker call is bounded by `commandTimeoutMs` and the whole
 build by `totalMs` and the caller's signal (`bounded`, `makeStop`).
 
-Runner seam. `OwnedSandboxResources` gained an optional `egress` (`OwnedEgressScope`: the proven fact, the scope network
-and its proxy env). Absent, an owned sandbox keeps today's refusal verbatim (`network_unowned`, "an owned sandbox runs only
-with network none"). Present, `assertOwnedEgressRun` requires the run's network to be the scope's network by id and name,
-the proxy env to equal the scope's, and no connect-networks or in-stack proxy extras, and the runner sends
-`--network <scope network>` with that env instead of `none`.
+Runner seam. `OwnedSandboxResources` gained an optional `egress` (`OwnedEgressScope`: the scope network, its sorted
+allowlist and its proxy env; it carries no proof, which is the caller's job until PR 4b). Absent, an owned sandbox keeps
+today's refusal verbatim (`network_unowned`, "an owned sandbox runs only with network none"). Present,
+`assertOwnedSandboxResources` requires the scope network to equal the run's `networks.sandbox` (one string, compared as
+given; no id-and-name check), the domains to be sorted, unique and non-empty, and the proxy env to set exactly the six proxy
+variables; `assertOwnedEgressRun` then requires network policy `none` with no domains or ips, the run's egress domains to
+equal the scope's, no proxy variable in the run env, and no NO_PROXY hosts or added hosts. The runner sends
+`--network <scope network>` with the scope's proxy env instead of `none`.
 
 Gateway image. `docker/benchmark-gateway/Dockerfile` and `scripts/build-benchmark-gateway.mjs` build a repo-owned gateway
 image FROM the digest-pinned squid base. It adds provenance only (the base image id already satisfies the id pin) and has
