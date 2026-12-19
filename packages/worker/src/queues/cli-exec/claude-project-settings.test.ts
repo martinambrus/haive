@@ -464,7 +464,8 @@ describe('task-less benchmark policy', () => {
         containerPath: '/haive/workdir/.claude/settings.json',
         content: '',
       });
-      expect(result.image).toBeUndefined();
+      expect(result.files[0]).not.toHaveProperty('private');
+      expect(result).not.toHaveProperty('image');
       expect(database).not.toHaveBeenCalled();
       expect(imageRunsRtkHook).not.toHaveBeenCalled();
       expect(configService.getBoolean).not.toHaveBeenCalled();

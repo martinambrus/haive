@@ -758,58 +758,69 @@ it.each([true, false])(
   },
 );
 
-it.each(['settings-link', 'env-link', 'directory-link', 'directory', 'cwd-link', 'outside'])(
-  'benchmark Gemini keeps the %s refusal',
-  async (shape) => {
-    const { protectGeminiProjectSettings } =
-      await import('../src/queues/cli-exec/gemini-project-settings.js');
-    const database = vi.fn(() => {
-      throw new Error('benchmark must not query policy');
-    });
-    if (shape === 'directory-link') await symlink('/missing', join(root, '.gemini'));
-    else if (shape === 'cwd-link') await symlink('/missing', join(root, 'nested'));
-    else if (shape !== 'outside') {
-      await mkdir(join(root, '.gemini'));
-      if (shape === 'directory') await mkdir(join(root, '.gemini/settings.json'));
-      else
-        await symlink(
-          '/missing',
-          join(root, '.gemini', shape === 'env-link' ? '.env' : 'settings.json'),
-        );
-    }
-    await expect(
-      protectGeminiProjectSettings(
-        database,
-        null,
-        { source: root, target: '/haive/workdir' },
-        shape === 'outside'
-          ? '/outside'
-          : shape === 'cwd-link'
-            ? '/haive/workdir/nested'
-            : '/haive/workdir',
-        spec(),
-        null,
-        [],
-        null,
-        { projectSettingsPolicy: 'benchmark-managed' },
-      ),
-    ).rejects.toMatchObject({
-      name: 'GeminiProjectSettingsError',
-      code: 'GEMINI_PROJECT_SETTINGS_FAILED',
-      message: expect.stringMatching(
-        /^Gemini benchmark project settings protection refused dispatch: (link|outside mount|lookup failure|non-regular settings entry)\. The benchmark repository must be repaired before retrying\.$/,
-      ),
-      kind:
-        shape === 'outside'
-          ? 'outside mount'
+it.each([
+  'settings-link',
+  'env-link',
+  'directory-link',
+  'directory',
+  'cwd-link',
+  'root-link',
+  'missing-root',
+  'outside',
+])('benchmark Gemini keeps the %s refusal', async (shape) => {
+  const { protectGeminiProjectSettings } =
+    await import('../src/queues/cli-exec/gemini-project-settings.js');
+  const database = vi.fn(() => {
+    throw new Error('benchmark must not query policy');
+  });
+  if (shape === 'missing-root' || shape === 'root-link') {
+    await rm(root, { recursive: true });
+    if (shape === 'root-link') await symlink('/missing', root);
+  } else if (shape === 'directory-link') await symlink('/missing', join(root, '.gemini'));
+  else if (shape === 'cwd-link') await symlink('/missing', join(root, 'nested'));
+  else if (shape !== 'outside') {
+    await mkdir(join(root, '.gemini'));
+    if (shape === 'directory') await mkdir(join(root, '.gemini/settings.json'));
+    else
+      await symlink(
+        '/missing',
+        join(root, '.gemini', shape === 'env-link' ? '.env' : 'settings.json'),
+      );
+  }
+  await expect(
+    protectGeminiProjectSettings(
+      database,
+      null,
+      { source: root, target: '/haive/workdir' },
+      shape === 'outside'
+        ? '/outside'
+        : shape === 'cwd-link'
+          ? '/haive/workdir/nested'
+          : '/haive/workdir',
+      spec(),
+      null,
+      [],
+      null,
+      { projectSettingsPolicy: 'benchmark-managed' },
+    ),
+  ).rejects.toMatchObject({
+    name: 'GeminiProjectSettingsError',
+    code: 'GEMINI_PROJECT_SETTINGS_FAILED',
+    message: expect.stringMatching(
+      /^Gemini benchmark project settings protection refused dispatch: (link|outside mount|lookup failure|non-regular settings entry)\. The benchmark repository must be repaired before retrying\.$/,
+    ),
+    kind:
+      shape === 'outside'
+        ? 'outside mount'
+        : shape === 'missing-root' || shape === 'root-link'
+          ? 'lookup failure'
           : shape === 'directory'
             ? 'non-regular settings entry'
             : 'link',
-    });
-    expect(database).not.toHaveBeenCalled();
-    expect(stubs.prepare).not.toHaveBeenCalled();
-  },
-);
+  });
+  expect(database).not.toHaveBeenCalled();
+  expect(stubs.prepare).not.toHaveBeenCalled();
+});
 
 it('Gemini refuses null task without the benchmark policy', async () => {
   const { protectGeminiProjectSettings } =
@@ -829,4 +840,27 @@ it('Gemini refuses null task without the benchmark policy', async () => {
     ),
   ).rejects.toMatchObject({ name: 'GeminiProjectSettingsError', kind: 'lookup failure' });
   expect(database).not.toHaveBeenCalled();
+});
+
+it('Gemini refuses a benchmark policy attached to a live task without a database lookup', async () => {
+  const { protectGeminiProjectSettings } =
+    await import('../src/queues/cli-exec/gemini-project-settings.js');
+  const database = vi.fn(() => {
+    throw new Error('benchmark must not query policy');
+  });
+  await expect(
+    protectGeminiProjectSettings(
+      database,
+      'task',
+      { source: root, target: '/haive/workdir' },
+      '/haive/workdir',
+      spec(),
+      null,
+      [],
+      null,
+      { projectSettingsPolicy: 'benchmark-managed' },
+    ),
+  ).rejects.toMatchObject({ name: 'GeminiProjectSettingsError', kind: 'lookup failure' });
+  expect(database).not.toHaveBeenCalled();
+  expect(stubs.prepare).not.toHaveBeenCalled();
 });
