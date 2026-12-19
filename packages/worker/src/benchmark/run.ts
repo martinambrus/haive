@@ -267,7 +267,7 @@ const member = (
   complete = true,
 ) => ({ name, bytes, mediaType, complete }) satisfies BundleMemberInput;
 
-function bundleMembers(
+export function bundleMembers(
   ev: ObservationEvidence,
   evidenceLimits?: LimitOverrides,
 ): {
