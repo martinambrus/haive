@@ -56,7 +56,7 @@ calibration and candidate budgets.
 
 | PR | Scope | Review effort |
 | --- | --- | --- |
-| G3-0 | Verifier timing: measure `bench verify-canary` cold and warm on both captured packs' units plus a synthetic changed-file candidate through the production finish path; set `verifyMs`/`finishMs` from the measurement with margin. **As built** (2026-12-19): 28-47 s per two-lane canary, worst case about 4 minutes, so both bounds stay; recorded in benchmarks.md, no code change. | high |
+| G3-0 | Verifier timing: measure `bench verify-canary` cold and warm on both captured packs' units plus a synthetic changed-file candidate through the production finish path; set `verifyMs`/`finishMs` from the measurement with margin. **As built** (2026-12-19): 28-47 s per two-lane canary for real packs (4-9 calls per lane); the caps' worst case (320 calls, about 9.5 minutes) sits at the edge of `verifyMs`, accepted since no pack nears it, so both bounds stay; recorded in benchmarks.md, no code change. | high |
 | G3-2 | Task-less project-settings protection for benchmark invocations over the held repository and frozen policy; settings-write denies and containment kept; no live repository grant borrowed. | xhigh |
 | G3-1 | Runtime document and judging-policy blob schemas; `dry-plan`/`run` flags; derived verifier, egress, limits, retrieval and composition pins; judge and calibration slots and budgets in the approved plan. | high |
 | G3-3 | Judge `prove` before the dispatch stamp, releaseable proof, judge scope and credential recovery in `bench recover`. | xhigh |
