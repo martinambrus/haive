@@ -15,7 +15,7 @@ import type { Pack } from '@haive/module-benchmarks/contracts';
 import type { BenchDeps } from '../../src/benchmark/bench-commands.js';
 import { snapshotVendor } from '../../src/benchmark/protected-materialize.js';
 import { BENCHMARK_LABEL, type DockerPort } from '../../src/benchmark/resource-owner.js';
-import type { ReplayDeps } from '../../src/benchmark/replay.js';
+import { ReplayRefusal, type ReplayDeps } from '../../src/benchmark/replay.js';
 import {
   IMPLEMENT_UNIT,
   NOW,
@@ -78,6 +78,8 @@ export interface CanaryOptions {
   signal?: AbortSignal;
   /** Leave `deps.scratchRoot` out (the handler's default: beside the vendor dir). */
   defaultScratch?: boolean;
+  /** The first or the second restore refuses, as the production restore does with `restore_unavailable`. */
+  restoreRefuses?: 'first' | 'second';
 }
 
 /** Test ids a plan expects, in suite order. */
@@ -262,7 +264,10 @@ export async function canaryWorld(opts: CanaryOptions = {}) {
     anchor: string;
     released: boolean;
   }[] = [];
+  let restoreAttempts = 0;
   const restoreBase: NonNullable<ReplayDeps['restoreBase']> = async (_pack, unitId, parent) => {
+    if (opts.restoreRefuses === (restoreAttempts++ === 0 ? 'first' : 'second'))
+      throw new ReplayRefusal('restore_unavailable');
     const dir = path.join(parent, `replay-${randomUUID()}`);
     for (const [rel, text] of Object.entries(BASE_CANDIDATE)) {
       await mkdir(path.dirname(path.join(dir, rel)), { recursive: true });

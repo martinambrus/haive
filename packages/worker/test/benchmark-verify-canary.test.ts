@@ -695,6 +695,26 @@ describe('C18 the lanes run the trees they are named for', () => {
   });
 });
 
+describe('C19 a restore that refuses', () => {
+  it.each([
+    ['first', 0],
+    ['second', 1],
+  ] as const)(
+    'the %s restore: exit 3, nothing run, nothing left behind',
+    async (which, restored) => {
+      const w = await canaryWorld({ restoreRefuses: which });
+      const got = await w.run();
+      expect(got.code).toBe(3);
+      expect(got.raw).toEqual([refusedLine('restore_unavailable')]);
+      expect(got.err).toEqual([]);
+      expect(w.restoreCalls).toHaveLength(restored);
+      expect(w.restoreCalls.every((c) => c.released)).toBe(true);
+      expect(w.dockerRuns()).toEqual([]);
+      expect(await readdir(w.scratchRoot)).toEqual([]);
+    },
+  );
+});
+
 describe('C11 abort and signal listeners', () => {
   it('a pre-aborted signal runs no container and leaves no scratch', async () => {
     const w = await canaryWorld({ signal: AbortSignal.abort() });
