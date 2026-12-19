@@ -100,7 +100,11 @@ const pretty = (value: unknown) => Buffer.from(`${JSON.stringify(value, null, 4)
 export async function buildPinsPack(opts: PinsOptions = {}): Promise<BuiltPins> {
   const base = fixture();
   const dataRef = base.manifest.inputs.tasks[0]!;
-  const objects = new Map<string, Buffer>([[dataRef.sha256, base.objects.get(dataRef.sha256)!]]);
+  // The base fixture's task data and its unit's lexical snapshot object stay referenced.
+  const keep = [dataRef, base.manifest.inputs.fixtures[0]!.retrievalSnapshot!];
+  const objects = new Map<string, Buffer>(
+    keep.map((ref) => [ref.sha256, base.objects.get(ref.sha256)!]),
+  );
   const add = (bytes: Buffer) => {
     objects.set(sha(bytes), bytes);
     return { sha256: sha(bytes), bytes: bytes.length };
