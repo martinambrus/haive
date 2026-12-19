@@ -1161,7 +1161,7 @@ Owned container, owned network, broker.
 - `createOwnedNetwork(docker, journal, role, { inhibitHostAddress })` adds `--opt com.docker.network.bridge.inhibit_ipv4=true` once (the bridge gets no host address), nothing by default.
 - `CredentialBroker.check(ref)` is the read-only availability check a preflight uses: it opens no secret and runs no docker, and refuses with the codes `acquire` uses (`ref_malformed`, `ref_unknown`, `blocked`, `auth_mode_mismatch`, `registry_invalid`, `lock_held`) plus `secret_missing` for an env-backed ref whose `secrets/<ref>.json` is absent and the new `secret_exposed` for a secret path that is not a regular file or carries a group or other permission bit. A file-backed ref (secret in a docker volume) has nothing on the host to check.
 
-`bench run` still refuses `runtime_not_wired` and the judge port is still unwired: `productionBenchDeps()` carries exactly `openStore` and `loadReplay` (pinned in `benchmark-bench-commands.test.ts`). Every seam above is optional, so a revert restores today's behavior.
+`bench run` still refuses `runtime_not_wired` and the judge port is still unwired: `productionBenchDeps()` carries exactly `openStore`, `loadReplay` and `recoverResources`, no `port` and no judge key (pinned in `benchmark-bench-commands.test.ts`). Every seam above is optional, so a revert restores today's behavior.
 
 ## T867 PR 3: child run protocol
 
@@ -1311,6 +1311,126 @@ run without it FAILS, never skips; evidence JSON at `BENCHMARK_EGRESS_EVIDENCE_P
   gateway inspect proves `Mounts` holds tmpfs only and no port is published.
 
 Rollback: revert the PR; nothing migrates, and PR 4a stands alone (no 4a file imports a 4b file).
+
+## T867 PR 5a: contestant composition, first half
+
+The resources one observation needs around its sandbox, as worker code in `packages/worker/src/benchmark/`. Composed into
+no run: `bench run` still refuses `runtime_not_wired`, the judge port is unwired, no credential lease is taken and no model
+or provider call exists in it. The preflight refusals `gateway_unwired` and `retrieval_unwired` are not added: nothing
+here reaches preflight, so a code nothing can raise would be dead; `benchmark-observation-leaves.test.ts` pins their
+absence together with the import and call boundaries of the new files. The lease, the check, prove and execute stages,
+evidence mapping, the price chooser, verifier execution and `bench credential register` are PR 5b.
+
+Owned call. `ownedCall` (`owned-call.ts`) packages the PR 4a bounding rules for new builders. Every docker call is
+bounded by `commandTimeoutMs` (30 s) and raced against the stop; the whole call by `totalMs` (`OWNED_LOCAL_DEADLINE_MS`,
+120 s) and the caller's signal; a call the race gave up on stays in the in-flight set. `teardown()` waits, within its own
+deadline, for those calls, then removes exactly the docker entries journalled since the call began, by exact id, through
+`teardownEntries`. `freeze()` snapshots those names for the success-path teardown, so an entry journalled later by other
+code is never touched. `stage(fn, {track: false})` is for work that creates no docker object (a journal write, a connect,
+a sleep): tracked, a write that never settles made the teardown wait out its deadline and then skip the cleanup, leaving
+the container. `buildEgressScope` keeps its inline copy of the same rules.
+
+Per-observation Postgres. `startPrivatePostgres` (`private-postgres.ts`) starts one disposable server per observation and
+never touches the dev database. The image must be a `sha256:<64 hex>` id that docker holds (`--pull never`), and one that
+declares a volume no tmpfs covers is refused, because docker would create an anonymous, unlabelled volume at run.
+The container runs `--read-only`, `--user 999:999`, `--cap-drop ALL`, `no-new-privileges`, `--memory 1g --cpus 1
+--pids-limit 256`, with tmpfs `/var/lib/postgresql` (384m, the data lives and dies with the container),
+`/var/run/postgresql` (16m) and `/tmp` (64m), `fsync=off`-class settings and `-p 127.0.0.1::5432`. The password is generated
+per container and travels only in the call's `env`, never in argv. The journal records the container name before `run`
+and the id after it. Readiness is `SELECT 1` through the published port (30 s, 250 ms poll), and exactly one binding on
+127.0.0.1 is required. A failure is a `PrivatePostgresFailure` with a fixed code (`postgres_image_unpinned`,
+`postgres_image_missing`, `postgres_image_volumes`, `postgres_start_failed`, `postgres_binding`, `postgres_unready`,
+`postgres_deadline`), the cleanup result attached and `proofDetail = 'store_unreachable'`. The database and role inside are
+not journalled: the container id is the record, so a recovered scope can clear its journal.
+
+Sandbox resources. `buildOwnedSandboxResources` (`observation-resources.ts`) takes a proven egress scope and builds the
+structure the runtime guard checks, nothing more: the sandbox joins the scope's network `N` only (never the upstream
+network), with the scope's six proxy variables, the profile's canonical allowlist and the owned volumes. The wrappers volume
+is a bind-backed owned volume of `<scopeDir>/wrappers` (`createOwnedVolume` with `bind`, `assertVolumeDevice` checked
+before the journal intent: absolute, strictly inside the scope directory, alphabet `[A-Za-z0-9._/-]` so a comma or space
+cannot change docker's mount options), `workerPath` is that same directory, and the npm cache volume is plain. The bind
+roots are `<scopeDir>/wrappers` and `<scopeDir>/repos`. `assertResourcesMatchProof` refuses unless the resources name the
+proven network (and no other), the egress network, sorted domains and proxy environment equal the scope's and the proof's
+(`fact.proxyEnv` too), `owned.networks` is exactly `[N]`, the proof is a gateway proof on an internal network, and no
+install, task or invocation label is present; the runtime's own `assertOwnedSandboxResources` then runs. A refusal tears
+the two volumes down by exact name and throws `SandboxResourcesFailure` (code only; `resources_deadline` for a deadline).
+`toRunResources` is what crosses to the child.
+
+Frame carriage. `RunResources` gained an optional `egress {network, domains, proxyEnv}`, decoded by the strict frame
+codec (every malformed shape is `frame_invalid`; the decoded `proxyEnv` has a null prototype). Before this the frame could
+not carry the scope at all, and the executor passed a literal empty egress list to the sandbox spawner; it now passes the
+frame's egress domains. A frame without egress behaves as before.
+
+Repo restore. `restoreBaseFromPack` also returns the `replay-<uuid>` directory name it restored into, and
+`restoreIntoScope` (`scope-repo.ts`) returns `{anchor, path, release}` with `path = <scopeDir>/repos/<directory>`, the only
+value a bind may use (the anchor is a held `/proc/self/fd/N` handle, meaningless to the docker daemon). A name that is not a
+plain directory directly under `repos` is released and refused (`mount_bind_arbitrary`). The anchor keeps an open directory
+descriptor until `release()`, which the caller calls before the scope finishes.
+
+Measured on Docker Desktop 29.10.1 (WSL2), local images only. `docker context show` prints `default`. A published
+Postgres joined to an owned `--internal` network with `inhibit_ipv4` keeps exactly one binding `127.0.0.1:<port>`, loopback
+`SELECT 1` still works, and a peer on that network reaches it on 5432. The Postgres container needs no change to the constants
+above (first try, `pgvector/pgvector:pg18`: start to ready 1.6 to 2.3 s, idle 59 to 74 MiB, 112 migrations applied). A local-driver
+bind volume (`type=none`, `o=bind`, `device=<WSL path>`) mounts read-only with `volume-subpath`, sees files written after the
+volume exists, and `volume rm` leaves the host directory intact; a volume cannot be removed while a stopped container still
+references it.
+
+Docker selection. `productionDockerPort` (`docker-context.ts`) is the only way production code gets a `DockerPort`. A named
+`DOCKER_CONTEXT`, `DOCKER_HOST` or `DOCKER_CONFIG` refuses (`docker_context_named`) before any spawn. Otherwise it runs
+`docker context show` once (5 s, 4 KiB, `PATH` and `LANG` only) and hands the answer to `createDockerPort`, which refuses
+anything but `default`; a failing, timed out or throwing call counts as no answer, so it refuses too. The decision keys on the
+exit code, the timeout flag and the context name, never on docker's wording.
+
+Recovery. `bench recover --experiment <uuid> [--cancel] [--account-ref <id>] --artifact-root <dir>` keeps its run-recovery
+line byte for byte. When the deps carry `recoverResources` (production does, loaded lazily), a second line follows:
+`{result:'resources', experimentId, complete, checked, absent, recovered, problems, credential}`, and the exit code is 3
+unless `complete`. `--account-ref` is checked as an id for `recover` only (`run` compares its own ref with the plan's) and
+without the dep it is `runtime_not_wired` before anything is opened. `recoverExperimentResources`
+(`observation-recovery.ts`) walks every run the store lists for the experiment, whatever its outcome, one scope at a time.
+An observation id is its run id; the identity is `observationIdentity` (owner `bench`, `bench_<first 20 hex of the run id>`
+install label) and the scope is `<artifact-root>/scopes/obs-<20 hex>` (`SCOPES_DIR`; made 0700 by the PR 5b prove step,
+never by recover). No scope directory means nothing was created (intend before create), so it is `absent` and costs no
+docker call. A scope with no `journal.json` (the process died before its first intent) gets an empty journal written
+create-exclusive so the unchanged `recoverObservationScope` can reopen it. Recovery then removes every journalled
+container, network and volume by the exact id the listing proves (a volume by exact name), never by label or filter, and
+a journal naming anything this observation could not have made refuses before any docker call (`journal_invalid`). A scope
+holds `RECOVERY_SCOPE_MS` (135 s, the local deadline plus the cleanup timeout): its docker calls are bounded at 15 s each
+and stopped with it, so a given-up call makes no further call. A scope that could not be verified is `unverified`
+(`recover_unverified`, `recover_deadline`); one that refused or could not be read is `failed` with a fixed code. The report
+carries codes and counts only (23 runs print in under 200 characters). `productionDockerPort` is requested on the first docker call
+only, so a recovery with no scope on disk never needs docker; a refused selection is reported as the refusal's code on an
+`unverified` scope. The credential: `broker.recover(ref)` runs only when a ref is given and a broker is injected, under the
+same deadline. Production has no broker yet (PR 5b registers one with `bench credential register`), so a given ref reports
+`credentials_unwired` (failed, exit 3) instead of being skipped. The ref is a flag because nothing recoverable stores it.
+Worst case for one recovery is the number of scopes found on disk times 135 s; scopes the crash never created cost nothing.
+
+Controls (synthetic data; each red on base, then green; `benchmark-observation-recovery.test.ts` and friends): a crash is
+injected before and after each of the six create-class calls (two networks, the gateway, two volumes, the Postgres `run`) and
+`bench recover` empties the fake daemon by exact id, with a second recovery reporting every scope absent; a foreign journal
+makes no docker call; a link in place of a scope directory is refused and left untouched; a docker call that never settles
+ends at the scope deadline and issues no further call (fake timers, the awaited point is observed first); a never-settling
+injected recovery and broker end at the same deadline; `docker context show` naming a non-default context is refused;
+`benchmark-observation-leaves.test.ts` pins that the new files import no execution family, take no lease, call no network
+function, and add no `gateway_unwired` or `retrieval_unwired` refusal. Opt-in rows (flag, never in CI, registered as
+exemptions in `ci-gated-list.test.mjs`): `benchmark-private-postgres-docker.test.ts` (`BENCHMARK_PRIVATE_POSTGRES_DOCKER_TEST=1`)
+and `benchmark-observation-docker.test.ts` (`BENCHMARK_OBSERVATION_DOCKER_TEST=1`), local images only, every object labelled
+and removed by exact id; the observation row's recovery case abandons a real scope (internal network, bind-backed volume,
+Postgres, intent-only stub) and `recoverExperimentResources` removes it all by id and name.
+
+PR 5b (not here): the credential lease and its release; `check`, `prove` and `execute` on `ObservationPort` (`prove` builds the
+scope under `withObservationScope` with `observationIdentity`, calls the restore handle's `release()` before the scope
+finishes, and takes the lease after reservation and before the dispatch stamp); evidence mapping; the price chooser; verifier
+execution; `bench credential register` (registry directory and helper image); sealing or scrubbing `out/raw.bin` and
+`out/outcome.json` (`observation-executor.ts`); reserving exactly the helper count and binding `limits` and `resources.caps`
+into the observation identity hash; one gated end-to-end executed child case for `observation-child-main.ts`;
+`egress_endpoint_not_allowlisted` (the CLI's final endpoint host against the egress profile before spend,
+`sandbox-runner.ts`); recomputing `allowlistIdentity(profile, gatewayImageId)` against the proof's `allowlistHash` in
+`assertResourcesMatchProof`; measuring sandbox-uid access to a restored `repos/replay-<uuid>` bind (the restored directory is
+0700, owner uid 1000).
+
+Rollback. Revert the PR: nothing migrates and no schema changes. Docker objects a failed run leaves carry
+`haive.benchmark.owner` and a `bench_<20 hex>` install label and are removed by exact journal id (`bench recover`), never by
+filter.
 
 ## S3 PR F: protected verification and native plan application
 
