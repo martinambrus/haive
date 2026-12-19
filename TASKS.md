@@ -1351,7 +1351,7 @@ Both in `packages/shared/src/credential-scan.ts`, PRE-EXISTING, found by the T84
 
 Parked 2026-12-17 after probing the deployed redactor (`redactCredentialText`, main 53569acb6): item 1 reproduces but over-redacts, the safe direction for a fail-closed scan. Item 2 does not reproduce as described: a credential pair after an `https://` URL is redacted whenever the unquoted-value terminator follows (`schemeNoTrailer`, `schemeTabTrailer`). The one miss found, `GET /a;token=<v> HTTP/1.1`, misses without any scheme too, because `UNQUOTED_ASSIGNMENT` deliberately requires a scalar terminator after the value. Resume on a user report of over-redaction of a real config, or of a missed credential in a request line.
 
-### T860 · FNF[bench-s3-d2-followups] · benchmark S3 D2 and E hardening leftovers (credential broker, retrieval service, seed, owned resources, run controller) (+33)
+### T860 · FNF[bench-s3-d2-followups] · benchmark S3 D2 and E hardening leftovers (credential broker, retrieval service, seed, owned resources, run controller) (+36)
 
 status: open · kind: fix bundle · found: T836 S3 D2 driver + testers 2026-12-18 (report `.claude/tmp/codex-run/SB-PREQ/s3/d2/`) · priority: P3
 
@@ -1398,6 +1398,9 @@ All opt-in benchmark paths; no production caller. Verified against D2 HEAD by th
 - (same) `squid-config.test.ts` ~:247: the describe 'operator ips versus the private deny' also holds the nested 'gateway options' block (~:295). NEW, cosmetic.
 - (same) `resource-owner.ts` ~:242-244, ~:277: `createOwnedNetwork` and `createOwnedVolume` throw a generic `Error`. PRE-EXISTING (`00c697562`). Fix: typed refusal.
 - (same) `resource-owner.ts` ~:314-318: `cleanupJournalled` awaits docker without its own race and relies on the real port's spawn timeout (PR 4 wraps it in `bounded()`, `egress-scope.ts` ~:133). PRE-EXISTING. Fix: a deadline inside `cleanupJournalled`.
+- (T867 PR 4b fixer, 2026-12-19, #1519) `protected-verify.ts` ~:289: `reservations.reserve('verify')` is not raced against the run's stop and is not tracked as in-flight, so a stalled journal write holds verification past its deadline and an intent that lands late may escape cleanup (the egress scope and probe runner got this in #1518/#1519). PRE-EXISTING. Fix: the `makeInflight` and stop-race pattern from `egress-scope.ts`.
+- (same) `egress-prove.ts` ~:212: the `bounded` port in `readAccessLog` has no in-flight tracker; it only runs `exec cat`, so nothing can leak. PRE-EXISTING (4b), low.
+- (same) `egress-probe-runner.ts` cleanup takes every probe-role container journalled since the runner started, so two runners sharing one journal concurrently would clean up each other's probe; no caller does that today (one probe per proof, the docker row runs them in sequence), and docs say one probe at a time per journal. NEW, low. Fix if PR 5 ever runs probes concurrently: have `reserve` return the name before its persist settles.
 
 ### T861 · FNF[gate3-recheck-lows] · runner leftovers next to the gate 3 tree re-check (T817)
 
