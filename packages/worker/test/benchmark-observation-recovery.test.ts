@@ -31,6 +31,7 @@ import { startPrivatePostgres } from '../src/benchmark/private-postgres.js';
 import type { DockerPort, JournalEntry } from '../src/benchmark/resource-owner.js';
 import { FakeEgressDocker } from './support/benchmark-egress-fake-docker.js';
 import { removeTempDirs, tempDir } from './support/benchmark-bench-support.js';
+import { reached } from './support/real-io.js';
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -63,20 +64,6 @@ const PROXY_NAMES = [
 const JOURNAL_FILE = 'journal.json';
 
 const flush = () => vi.advanceTimersByTimeAsync(0);
-/** A real 1 ms wait of the event loop, so file io can settle, kept before the fake clock replaces it. */
-const realTurn = (
-  (fn) => () =>
-    new Promise<void>((resolve) => fn(resolve, 1))
-)(setTimeout);
-/** Real file work is not on the fake clock: yield to the io loop until the awaited point is observed. */
-async function reached(predicate: () => boolean): Promise<void> {
-  for (let i = 0; i < 6000; i += 1) {
-    if (predicate()) return;
-    await realTurn();
-    await flush();
-  }
-  throw new Error('the awaited point was never reached');
-}
 
 function ids() {
   const experiment = randomUUID();

@@ -48,6 +48,7 @@ import {
   removeTempDirs,
   tempDir,
 } from './support/benchmark-bench-support.js';
+import { drive, pump, reached } from './support/real-io.js';
 
 const readHook = vi.hoisted(() => ({
   hang: null as null | { started: boolean; release?: () => void },
@@ -134,33 +135,6 @@ afterEach(() => {
   vi.useRealTimers();
   removeTempDirs();
 });
-
-const realTurn = (
-  (fn) => () =>
-    new Promise<void>((resolve) => fn(resolve, 1))
-)(setTimeout);
-
-async function drive<T>(p: Promise<T>): Promise<T> {
-  let done = false;
-  p.then(
-    () => (done = true),
-    () => (done = true),
-  );
-  for (let i = 0; i < 6000 && !done; i += 1) {
-    await realTurn();
-    await vi.advanceTimersByTimeAsync(0);
-  }
-  if (!done) throw new Error('the promise never settled');
-  return p;
-}
-async function reached(predicate: () => boolean): Promise<void> {
-  for (let i = 0; i < 6000; i += 1) {
-    if (predicate()) return;
-    await realTurn();
-    await vi.advanceTimersByTimeAsync(0);
-  }
-  throw new Error('the awaited point was never reached');
-}
 
 const outcomeOf = (c: ProbeCheck): string => {
   if (c.id.startsWith('pos-')) {
@@ -602,10 +576,7 @@ describe('E4 deadline', () => {
     let released = false;
     void releasing.then(() => (released = true));
     // The child may still hold the lease's volumes: the lease is not finished while its call is pending.
-    for (let i = 0; i < 40; i += 1) {
-      await realTurn();
-      await vi.advanceTimersByTimeAsync(0);
-    }
+    await pump(40);
     expect(w.events).not.toContain('finish');
     expect(released).toBe(false);
     late(refusedFrame(w.child.calls[0]!.frame.names, 'refused', 'resource_foreign'));
@@ -630,10 +601,7 @@ describe('E4 deadline', () => {
     expect(w.child.calls[0]!.ctx.signal.aborted).toBe(true);
     // A child that never settles holds the lease finish and the cleanup for the release bound only.
     const releasing = proof.release();
-    for (let i = 0; i < 40; i += 1) {
-      await realTurn();
-      await vi.advanceTimersByTimeAsync(0);
-    }
+    await pump(40);
     expect(w.events).not.toContain('finish');
     await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
     await drive(releasing);
@@ -1081,10 +1049,7 @@ describe('judge controls: single send under concurrency, given-up finish, versio
     const releasing = proof.release();
     let released = false;
     void releasing.then(() => (released = true));
-    for (let i = 0; i < 40; i += 1) {
-      await realTurn();
-      await vi.advanceTimersByTimeAsync(0);
-    }
+    await pump(40);
     expect(w.events).not.toContain('finish');
     expect(released).toBe(false);
     settleFinish();
@@ -1111,10 +1076,7 @@ describe('judge controls: single send under concurrency, given-up finish, versio
     await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
     await drive(call);
     const releasing = proof.release();
-    for (let i = 0; i < 40; i += 1) {
-      await realTurn();
-      await vi.advanceTimersByTimeAsync(0);
-    }
+    await pump(40);
     expect(w.events).not.toContain('finish');
     await vi.advanceTimersByTimeAsync(TIMEOUTS.releaseMs);
     await drive(releasing);
