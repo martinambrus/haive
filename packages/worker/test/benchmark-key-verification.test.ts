@@ -1,4 +1,17 @@
-import { mkdir, readdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import os from 'node:os';
+import { lstatNoFollow } from '@haive/shared/fs-safe';
+import { checkedDirIdentity, removeCheckedEmptyDir } from '../src/benchmark/authoring-shared.js';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { assertSafeData, readPackDirectory } from '@haive/module-benchmarks/pack-codec';
@@ -659,5 +672,31 @@ describe('bench key-verification', () => {
     await mkdir(empty.out);
     await expectRefused(empty, 'verification_invalid');
     expect(await readdir(empty.out)).toEqual([]);
+  });
+});
+
+describe('removeCheckedEmptyDir (the --out removal both authoring writers and runtime-pins use)', () => {
+  it('removes the checked empty directory and keeps whatever replaced it', async () => {
+    const parent = await mkdtemp(path.join(os.tmpdir(), 'bench-kv-out-'));
+    try {
+      await mkdir(path.join(parent, 'out'));
+      const same = await lstatNoFollow(parent, 'out', { bigint: true });
+      await removeCheckedEmptyDir(parent, 'out', checkedDirIdentity(same!));
+      expect(await lstatNoFollow(parent, 'out')).toBeNull();
+
+      for (const replace of [(p: string) => writeFile(p, 'keep'), (p: string) => mkdir(p)]) {
+        await mkdir(path.join(parent, 'out'));
+        const checked = checkedDirIdentity((await lstatNoFollow(parent, 'out', { bigint: true }))!);
+        // Created before the original goes, so it can never reuse the original's inode.
+        await replace(path.join(parent, 'next'));
+        await rm(path.join(parent, 'out'), { recursive: true });
+        await rename(path.join(parent, 'next'), path.join(parent, 'out'));
+        await expect(removeCheckedEmptyDir(parent, 'out', checked)).rejects.toThrow();
+        expect(await lstatNoFollow(parent, 'out')).not.toBeNull();
+        await rm(path.join(parent, 'out'), { recursive: true });
+      }
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
   });
 });

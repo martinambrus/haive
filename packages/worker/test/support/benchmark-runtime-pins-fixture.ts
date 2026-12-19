@@ -232,8 +232,8 @@ export function expectedRuntime(built: BuiltPins, measured: Measured) {
   };
 }
 
-export async function vendorDir(): Promise<string> {
-  const dir = tempDir('bench-pins-vendor-');
+/** Builds the synthetic vendor tree in `dir` (a fresh registered temp directory by default). */
+export async function vendorDir(dir = tempDir('bench-pins-vendor-')): Promise<string> {
   await mkdir(path.join(dir, 'composer'), { recursive: true });
   await mkdir(path.join(dir, 'bin'), { recursive: true });
   await writeFile(path.join(dir, 'autoload.php'), '<?php // autoload\n');
@@ -263,6 +263,8 @@ export interface FakeDockerConfig {
   php?: RunKnobs;
   composer?: RunKnobs;
   rm?: { exitCode?: number | null; throws?: boolean };
+  /** Runs before each fake `docker run` answers: the window between the `--out` check and the publish. */
+  onRun?: () => Promise<void>;
 }
 export interface FakeCall {
   args: string[];
@@ -304,6 +306,7 @@ export function fakeDocker(config: FakeDockerConfig = {}): FakeDocker {
       return { exitCode, stdout: '', stderr: '', timedOut: false };
     }
     if (args[0] !== 'run') throw new Error(`fake docker: unexpected call ${args.join(' ')}`);
+    await config.onRun?.();
     const entry = args[args.indexOf('--entrypoint') + 1];
     const knobs = (entry === 'php' ? config.php : config.composer) ?? {};
     const at = args.indexOf('--cidfile');

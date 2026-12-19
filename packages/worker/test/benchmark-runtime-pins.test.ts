@@ -1,9 +1,21 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import os from 'node:os';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   canonicalJson,
   readPackDirectory,
@@ -32,6 +44,20 @@ import {
   type FakeDockerConfig,
   type PinsOptions,
 } from './support/benchmark-runtime-pins-fixture.js';
+
+// The vendor tree is built once; each test gets its own copy (docs/architecture/testing.md).
+let vendorTemplate: string;
+beforeAll(async () => {
+  vendorTemplate = await vendorDir(await mkdtemp(path.join(os.tmpdir(), 'bench-pins-vendor-tpl-')));
+});
+afterAll(async () => {
+  if (vendorTemplate) await rm(vendorTemplate, { recursive: true, force: true });
+});
+async function copyVendor(): Promise<string> {
+  const dir = tempDir('bench-pins-vendor-');
+  await cp(vendorTemplate, dir, { recursive: true });
+  return dir;
+}
 
 afterEach(() => {
   removeTempDirs();
@@ -100,7 +126,7 @@ async function mk(
   const outParent = tempDir('bench-pins-outp-');
   return {
     built: await buildPinsPack(pins),
-    vendor: vendor ?? (await vendorDir()),
+    vendor: vendor ?? (await copyVendor()),
     repo: tempDir('bench-pins-repo-'),
     outParent,
     out: path.join(outParent, 'out'),
@@ -759,6 +785,41 @@ describe('refusals decided before docker', () => {
       await rm(vendorSibling, { recursive: true, force: true });
     }
   });
+
+  it('C5 an existing empty --out directory is replaced by the pack', async () => {
+    const e = await mk();
+    await mkdir(e.out);
+    await expectSuccess(e);
+  });
+
+  for (const [name, replace] of [
+    ['a file', (out: string) => writeFile(out, 'keep')],
+    ['another empty directory', (out: string) => mkdir(out)],
+  ] as const)
+    it(`C5 an empty --out replaced by ${name} during the probes is kept and the write refuses`, async () => {
+      let swapped = false;
+      const e = await mk(
+        {},
+        {
+          onRun: async () => {
+            if (swapped) return;
+            swapped = true;
+            // Created before the original goes, so it can never reuse the original's inode.
+            await replace(`${e.out}.new`);
+            await rm(e.out, { recursive: true });
+            await rename(`${e.out}.new`, e.out);
+          },
+        },
+      );
+      await mkdir(e.out);
+      const got = await exec(e);
+      expect(got.lines).toEqual([refusedLine('out_publish_failed')]);
+      expect(got.code).toBe(3);
+      expect(swapped).toBe(true);
+      if (name === 'a file') expect(await readFile(e.out, 'utf8')).toBe('keep');
+      else expect(await readdir(e.out)).toEqual([]);
+      await scratchEmpty(e);
+    });
 
   const flagCases: [string, (e: Env) => string[]][] = [
     ['a relative --pack', (e) => argvOf(e, { pack: 'rel/pack' })],

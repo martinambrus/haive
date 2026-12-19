@@ -2,8 +2,13 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { ObjectRef, Pack, PackManifest } from '@haive/module-benchmarks/contracts';
 import { parseStrictJson, sealManifest, validatePack } from '@haive/module-benchmarks/pack-codec';
-import { lstatNoFollow, readdirNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
-import { AuthoringRefusal, newPathParts } from './authoring-shared.js';
+import { lstatNoFollow, readdirNoFollow, type FileIdentity } from '@haive/shared/fs-safe';
+import {
+  AuthoringRefusal,
+  checkedDirIdentity,
+  newPathParts,
+  removeCheckedEmptyDir,
+} from './authoring-shared.js';
 import { getObject, putObject, readObject } from './manifest-inputs.js';
 import { publishPack } from './publish-pack.js';
 import { loadVerificationSource, VerificationSourceRefusal } from './verification-source.js';
@@ -77,8 +82,8 @@ export async function writeKeyVerification(
     unusable: 'out_unusable',
   });
   if (!SAFE_NAME.test(parts.name)) throw new AuthoringRefusal('out_unusable');
-  let emptyDir = false;
-  const leaf = await lstatNoFollow(parts.parent, parts.name).catch(() => {
+  let emptyDir: FileIdentity | null = null;
+  const leaf = await lstatNoFollow(parts.parent, parts.name, { bigint: true }).catch(() => {
     throw new AuthoringRefusal('out_unusable');
   });
   if (leaf) {
@@ -87,7 +92,7 @@ export async function writeKeyVerification(
       throw new AuthoringRefusal('out_not_empty');
     });
     if (!entries || entries.length) throw new AuthoringRefusal('out_not_empty');
-    emptyDir = true;
+    emptyDir = checkedDirIdentity(leaf);
   }
 
   let bytes: Buffer;
@@ -162,7 +167,7 @@ export async function writeKeyVerification(
   }
 
   try {
-    if (emptyDir) await removeNoFollow(parts.parent, parts.name);
+    if (emptyDir) await removeCheckedEmptyDir(parts.parent, parts.name, emptyDir);
     await publishPack(next, parts, { private: true });
   } catch {
     throw new AuthoringRefusal('out_publish_failed');

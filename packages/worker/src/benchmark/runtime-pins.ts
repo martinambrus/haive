@@ -6,7 +6,7 @@ import {
   openDirNoFollow,
   readdirNoFollow,
   readFileNoFollow,
-  removeNoFollow,
+  type FileIdentity,
 } from '@haive/shared/fs-safe';
 import type { ObjectRef, Pack } from '@haive/module-benchmarks/contracts';
 import {
@@ -15,6 +15,7 @@ import {
   sha256,
   validatePack,
 } from '@haive/module-benchmarks/pack-codec';
+import { checkedDirIdentity, removeCheckedEmptyDir } from './authoring-shared.js';
 import { getObject, putObject } from './manifest-inputs.js';
 import type { MutationLimits } from './mutation.js';
 import { runtimePinsSchema } from './payloads.js';
@@ -104,11 +105,11 @@ async function checkOut(out: string, repoRoot: string, inputDirs: readonly strin
   if (!LEAF_NAME.test(name)) throw new RuntimePinsRefusal('out_unusable');
   let leaf;
   try {
-    leaf = await lstatNoFollow(parent, name);
+    leaf = await lstatNoFollow(parent, name, { bigint: true });
   } catch {
     throw new RuntimePinsRefusal('out_unusable');
   }
-  let emptyDir = false;
+  let emptyDir: FileIdentity | null = null;
   if (leaf !== null) {
     if (leaf.kind !== 'directory') throw new RuntimePinsRefusal('out_not_empty');
     let entries;
@@ -118,7 +119,7 @@ async function checkOut(out: string, repoRoot: string, inputDirs: readonly strin
       throw new RuntimePinsRefusal('out_not_empty');
     }
     if (entries === null || entries.length > 0) throw new RuntimePinsRefusal('out_not_empty');
-    emptyDir = true;
+    emptyDir = checkedDirIdentity(leaf);
   }
   return { parent, name, emptyDir };
 }
@@ -377,7 +378,7 @@ export async function writeRuntimePins(input: RuntimePinsInput): Promise<Runtime
   }
 
   try {
-    if (target.emptyDir) await removeNoFollow(target.parent, target.name);
+    if (target.emptyDir) await removeCheckedEmptyDir(target.parent, target.name, target.emptyDir);
     await publishPack(next, { parent: target.parent, name: target.name }, { private: true });
   } catch {
     throw new RuntimePinsRefusal('out_publish_failed');
