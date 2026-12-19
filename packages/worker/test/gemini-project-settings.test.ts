@@ -697,6 +697,16 @@ it.each(['image-env', 'image-unavailable', 'snapshot', 'capture-race'])(
   },
 );
 
+it('keeps the live Gemini refusal message byte-identical', async () => {
+  const { GeminiProjectSettingsError } =
+    await import('../src/queues/cli-exec/gemini-project-settings.js');
+  expect(new GeminiProjectSettingsError('link').message).toBe(
+    'Gemini project settings protection refused dispatch: link. Repair the workspace and Retry, ' +
+      'or ask an administrator to disable "Gemini project settings protection" ' +
+      '(GEMINI_PROJECT_SETTINGS_PROTECTION) to run without this protection.',
+  );
+});
+
 it.each([true, false])(
   'benchmark Gemini keeps masks and system policy, live switch=%s',
   async (liveSwitch) => {
@@ -785,6 +795,10 @@ it.each(['settings-link', 'env-link', 'directory-link', 'directory', 'cwd-link',
       ),
     ).rejects.toMatchObject({
       name: 'GeminiProjectSettingsError',
+      code: 'GEMINI_PROJECT_SETTINGS_FAILED',
+      message: expect.stringMatching(
+        /^Gemini benchmark project settings protection refused dispatch: (link|outside mount|lookup failure|non-regular settings entry)\. The benchmark repository must be repaired before retrying\.$/,
+      ),
       kind:
         shape === 'outside'
           ? 'outside mount'

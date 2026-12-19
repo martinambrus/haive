@@ -11,6 +11,7 @@ import { OpenRouterAdapter } from '../../cli-adapters/openrouter.js';
 import type { CliProviderRecord } from '../../cli-adapters/types.js';
 import {
   protectClaudeProjectSettings,
+  ClaudeProjectSettingsError,
   CLAUDE_OWNED_SETTINGS_PATH,
   isClaudeFamilySpec,
 } from './claude-project-settings.js';
@@ -416,6 +417,14 @@ it('replays a matching frozen grant, re-captures every child and keeps changes p
   expect(JSON.parse((await run()).files[0]!.content).hooks).toBeUndefined();
 });
 
+it('keeps the live refusal message byte-identical', () => {
+  expect(new ClaudeProjectSettingsError('link').message).toBe(
+    'Claude project settings protection refused dispatch: link. Repair the workspace and Retry, ' +
+      'or ask an administrator to disable "Claude project settings protection" ' +
+      '(CLAUDE_PROJECT_SETTINGS_PROTECTION) to run without this protection.',
+  );
+});
+
 describe('task-less benchmark policy', () => {
   const database = vi.fn(() => {
     throw new Error('benchmark must not query task or repository policy');
@@ -492,6 +501,10 @@ describe('task-less benchmark policy', () => {
       ),
     ).rejects.toMatchObject({
       name: 'ClaudeProjectSettingsError',
+      code: 'CLAUDE_PROJECT_SETTINGS_FAILED',
+      message: expect.stringMatching(
+        /^Claude benchmark project settings protection refused dispatch: (link|outside mount|lookup failure|non-regular settings entry)\. The benchmark repository must be repaired before retrying\.$/,
+      ),
       kind:
         shape === 'outside'
           ? 'outside mount'

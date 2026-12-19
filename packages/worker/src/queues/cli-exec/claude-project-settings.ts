@@ -33,11 +33,15 @@ export class ClaudeProjectSettingsError extends Error {
     readonly kind:
       'link' | 'outside mount' | 'lookup failure' | 'non-regular settings entry' = 'lookup failure',
     cause?: unknown,
+    policy?: ProjectSettingsPolicy,
   ) {
     super(
-      `Claude project settings protection refused dispatch: ${kind}. Repair the workspace and Retry, ` +
-        'or ask an administrator to disable "Claude project settings protection" ' +
-        '(CLAUDE_PROJECT_SETTINGS_PROTECTION) to run without this protection.',
+      policy === 'benchmark-managed'
+        ? `Claude benchmark project settings protection refused dispatch: ${kind}. ` +
+            'The benchmark repository must be repaired before retrying.'
+        : `Claude project settings protection refused dispatch: ${kind}. Repair the workspace and Retry, ` +
+            'or ask an administrator to disable "Claude project settings protection" ' +
+            '(CLAUDE_PROJECT_SETTINGS_PROTECTION) to run without this protection.',
       // Preserve class/code, never a path, query parameter or credential from the cause's text.
       cause === undefined ? undefined : { cause: safeErrorDetails(cause) },
     );
@@ -91,7 +95,7 @@ export async function protectClaudeProjectSettings(
       repoMount,
       cwd,
       [PROJECT_SETTINGS_REL],
-      (kind, cause) => new ClaudeProjectSettingsError(kind, cause),
+      (kind, cause) => new ClaudeProjectSettingsError(kind, cause, consent.projectSettingsPolicy),
       consent.projectSettingsPolicy,
     );
     const { rtkEnabled, files } = probe;
@@ -159,6 +163,7 @@ export async function protectClaudeProjectSettings(
         : new ClaudeProjectSettingsError(
             isPathContainmentError(cause, 'link') ? 'link' : 'lookup failure',
             cause,
+            consent.projectSettingsPolicy,
           );
     log.warn(
       { taskId, kind: error.kind, cause: error.cause },

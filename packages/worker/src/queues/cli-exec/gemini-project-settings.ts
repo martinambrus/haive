@@ -32,11 +32,15 @@ export class GeminiProjectSettingsError extends Error {
   constructor(
     readonly kind: ProjectSettingsRefusal = 'lookup failure',
     cause?: unknown,
+    policy?: ProjectSettingsPolicy,
   ) {
     super(
-      `Gemini project settings protection refused dispatch: ${kind}. Repair the workspace and Retry, ` +
-        'or ask an administrator to disable "Gemini project settings protection" ' +
-        '(GEMINI_PROJECT_SETTINGS_PROTECTION) to run without this protection.',
+      policy === 'benchmark-managed'
+        ? `Gemini benchmark project settings protection refused dispatch: ${kind}. ` +
+            'The benchmark repository must be repaired before retrying.'
+        : `Gemini project settings protection refused dispatch: ${kind}. Repair the workspace and Retry, ` +
+            'or ask an administrator to disable "Gemini project settings protection" ' +
+            '(GEMINI_PROJECT_SETTINGS_PROTECTION) to run without this protection.',
       cause === undefined ? undefined : { cause: safeErrorDetails(cause) },
     );
     this.name = 'GeminiProjectSettingsError';
@@ -92,7 +96,7 @@ export async function protectGeminiProjectSettings(
       repoMount,
       cwd,
       [PROJECT_SETTINGS_REL, '.gemini/.env', ...parentEnvPaths],
-      (kind, cause) => new GeminiProjectSettingsError(kind, cause),
+      (kind, cause) => new GeminiProjectSettingsError(kind, cause, consent.projectSettingsPolicy),
       consent.projectSettingsPolicy,
     );
     const executionImage = image ?? process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE;
@@ -166,6 +170,7 @@ export async function protectGeminiProjectSettings(
         : new GeminiProjectSettingsError(
             isPathContainmentError(cause, 'link') ? 'link' : 'lookup failure',
             cause,
+            consent.projectSettingsPolicy,
           );
     log.warn(
       { taskId, invocationId, kind: error.kind, cause: error.cause },
