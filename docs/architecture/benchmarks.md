@@ -1337,7 +1337,8 @@ The container runs `--read-only`, `--user 999:999`, `--cap-drop ALL`, `no-new-pr
 --pids-limit 256`, with tmpfs `/var/lib/postgresql` (384m, the data lives and dies with the container),
 `/var/run/postgresql` (16m) and `/tmp` (64m), `fsync=off`-class settings and `-p 127.0.0.1::5432`. The password is generated
 per container and travels only in the call's `env`, never in argv. The journal records the container name before `run`
-and the id after it. Readiness is `SELECT 1` through the published port (30 s, 250 ms poll), and exactly one binding on
+and the id after it. Readiness is `SELECT 1` through the published port (30 s, 250 ms poll; every probe and sleep is raced against the
+30 s, so a probe that hangs or answers late cannot outlast it, and a late runner is still ended), and exactly one binding on
 127.0.0.1 is required. A failure is a `PrivatePostgresFailure` with a fixed code (`postgres_image_unpinned`,
 `postgres_image_missing`, `postgres_image_volumes`, `postgres_start_failed`, `postgres_binding`, `postgres_unready`,
 `postgres_deadline`), the cleanup result attached and `proofDetail = 'store_unreachable'`. The database and role inside are
@@ -1390,7 +1391,8 @@ without the dep it is `runtime_not_wired` before anything is opened. `recoverExp
 An observation id is its run id; the identity is `observationIdentity` (owner `bench`, `bench_<first 20 hex of the run id>`
 install label) and the scope is `<artifact-root>/scopes/obs-<20 hex>` (`SCOPES_DIR`; made 0700 by the PR 5b prove step,
 never by recover). No scope directory means nothing was created (intend before create), so it is `absent` and costs no
-docker call. A scope with no `journal.json` (the process died before its first intent) gets an empty journal written
+docker call. Both reads are strict (`lstatNoFollow` with `strict: true`): a scopes directory that cannot be read or a
+refused path is a `failed` scope, never `absent`, so it can never report `complete`. A scope with no `journal.json` (the process died before its first intent) gets an empty journal written
 create-exclusive so the unchanged `recoverObservationScope` can reopen it. Recovery then removes every journalled
 container, network and volume by the exact id the listing proves (a volume by exact name), never by label or filter, and
 a journal naming anything this observation could not have made refuses before any docker call (`journal_invalid`). A scope
