@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { PRIVATE_DESTINATIONS, renderSquidConfig } from '../src/sandbox/squid-config.js';
+import {
+  GATEWAY_ACCESS_LOG_PATH,
+  PRIVATE_DESTINATIONS,
+  renderSquidConfig,
+} from '../src/sandbox/squid-config.js';
 
 describe('renderSquidConfig', () => {
   it('emits default port and deny-all when no allowlist', () => {
@@ -286,5 +290,33 @@ describe('operator ips versus the private deny', () => {
     const cfg = renderSquidConfig({ domains: ['93.184.216.34'], ips: [] });
     expect(cfg).not.toContain('acl allowed_ips');
     expect(cfg).toContain('acl allowed_public_ips dst 93.184.216.34');
+  });
+
+  describe('gateway options', () => {
+    const golden = {
+      domains: ['api.anthropic.com', '*.npmjs.org', 'example.*'],
+      ips: ['10.0.0.0/8', '192.168.1.42'],
+    };
+    const plain = renderSquidConfig(golden);
+    const fmt = 'logformat haive_gateway %ts %>a %rm %>rd:%>rP %>Hs %Ss';
+    const log = `access_log stdio:${GATEWAY_ACCESS_LOG_PATH} haive_gateway`;
+
+    it('is byte-identical when the option is absent or false', () => {
+      expect(renderSquidConfig({ ...golden, accessLog: false })).toBe(plain);
+      expect(plain).not.toContain('access_log');
+      expect(plain).not.toContain('dns_v4_first');
+    });
+
+    it('writes the access log to a file, never to /dev/stdout', () => {
+      expect(GATEWAY_ACCESS_LOG_PATH).toBe('/var/log/squid/access.log');
+      expect(renderSquidConfig({ ...golden, accessLog: true })).not.toContain('/dev/stdout');
+    });
+
+    it('appends the logformat and access_log after coredump_dir', () => {
+      const cfg = renderSquidConfig({ ...golden, accessLog: true });
+      expect(cfg).toBe(`${plain}${fmt}\n${log}\n`);
+      const head = cfg.slice(0, cfg.indexOf('coredump_dir /tmp'));
+      expect(head).toBe(plain.slice(0, plain.indexOf('coredump_dir /tmp')));
+    });
   });
 });

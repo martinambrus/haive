@@ -309,6 +309,36 @@ describe('labels and creation', () => {
     expect(argv[argv.length - 1]).toBe(net.name);
   });
 
+  it('O1d internal:false omits --internal; the default and internal:true keep the same argv', async () => {
+    const w = await world(undefined, false);
+    await createOwnedNetwork(w.docker.port, w.journal, 'a');
+    await createOwnedNetwork(w.docker.port, w.journal, 'b', { internal: true });
+    await createOwnedNetwork(w.docker.port, w.journal, 'c', { internal: false });
+    const [dflt, explicit, open] = w.docker.calls;
+    expect(dflt!.slice(0, 3)).toEqual(['network', 'create', '--internal']);
+    expect(explicit!.slice(0, 3)).toEqual(['network', 'create', '--internal']);
+    expect(explicit).toHaveLength(dflt!.length);
+    expect(open).not.toContain('--internal');
+    expect(open!.slice(0, 3)).toEqual(['network', 'create', '--label']);
+  });
+
+  it('O1e internal:false combined with inhibitHostAddress keeps the bridge option only', async () => {
+    const w = await world(undefined, false);
+    const net = await createOwnedNetwork(w.docker.port, w.journal, 'both', {
+      internal: false,
+      inhibitHostAddress: true,
+    });
+    const argv = w.docker.calls[0]!;
+    expect(argv).not.toContain('--internal');
+    expect(argv.slice(0, 4)).toEqual([
+      'network',
+      'create',
+      '--opt',
+      'com.docker.network.bridge.inhibit_ipv4=true',
+    ]);
+    expect(argv[argv.length - 1]).toBe(net.name);
+  });
+
   it('O1 a failing create leaves the entry intended and rejects', async () => {
     const w = await world(undefined, false);
     w.docker.intercept = () => ({ exitCode: 1, stdout: '', stderr: 'boom', timedOut: false });

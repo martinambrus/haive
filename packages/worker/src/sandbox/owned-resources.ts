@@ -1,6 +1,8 @@
 import { posix } from 'node:path';
 import { DEFAULT_INSTALL_ID, INSTALL_LABEL } from '@haive/shared/naming';
 import type { OwnedCleanupEvidence } from '../cli-executor/execution-control.js';
+import type { CliNetworkPolicy } from '@haive/shared';
+import { EgressRefusal } from '../benchmark/egress-refusal.js';
 import {
   ResourceRefusal,
   assertBenchmarkInstall,
@@ -15,6 +17,17 @@ export interface OwnedContainerHooks {
   created(name: string, id: string): void | Promise<void>;
   /** The supervisor's final cleanup evidence for that container. Best effort: errors are swallowed. */
   cleaned(evidence: OwnedCleanupEvidence): void | Promise<void>;
+}
+
+/** A proven private egress scope an owned run may use instead of network none. The scope that built
+ *  it owns the gateway: the runner starts none and cleans none. */
+export interface OwnedEgressScope {
+  /** The scope's internal network; it must be the run's `networks.sandbox`. */
+  network: string;
+  /** The gateway's measured allowlist, sorted and unique; the run's egress domains must equal it. */
+  domains: readonly string[];
+  /** The exact proxy variables the sandbox gets, in place of the production merge. */
+  proxyEnv: Readonly<Record<string, string>>;
 }
 
 /**
@@ -35,6 +48,8 @@ export interface OwnedSandboxResources {
   npmCacheVolume: string;
   /** An owned network; absent means docker network 'none'. */
   networks: { sandbox?: string };
+  /** Absent keeps an owned run at network none with no egress. */
+  egress?: OwnedEgressScope;
   caps: { memoryMb: number; cpus: number; pidsLimit: number };
   /** Size cap for every writable tmpfs mount. */
   tmpfsBytes: number;
@@ -61,6 +76,73 @@ const RESERVED_LABELS: readonly string[] = [INSTALL_LABEL, 'haive.task.id', 'hai
 const IMMUTABLE_IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 
 const isPositiveInteger = (n: number): boolean => Number.isSafeInteger(n) && n > 0;
+
+const PROXY_ENV_NAMES = [
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'no_proxy',
+];
+const PROXY_FAMILY = /^(?:https?|all|ftp|no)_proxy$/i;
+
+/** The run's own options must be exactly what the proof measured: its network, its allowlist and its
+ *  proxy variables come from the scope, never from the caller. */
+export function assertOwnedEgressRun(
+  egress: OwnedEgressScope,
+  run: {
+    networkPolicy: CliNetworkPolicy | null | undefined;
+    egressDomains: readonly string[] | undefined;
+    env: Readonly<Record<string, string>> | undefined;
+    noProxyHosts: readonly string[] | undefined;
+    addHosts: readonly string[] | undefined;
+  },
+): void {
+  const policy = run.networkPolicy;
+  if (policy?.mode !== 'none' || policy.domains.length > 0 || policy.ips.length > 0) {
+    throw new ResourceRefusal(
+      'network_unowned',
+      'an owned egress run takes its allowlist only from the proven gateway',
+    );
+  }
+  const wanted = [...new Set(run.egressDomains ?? [])].sort();
+  if (wanted.join('\n') !== egress.domains.join('\n')) {
+    throw new EgressRefusal('egress_mismatch', 'domains');
+  }
+  if (Object.keys(run.env ?? {}).some((key) => PROXY_FAMILY.test(key))) {
+    throw new ResourceRefusal('env_poison', 'a proxy variable in the run env');
+  }
+  if ((run.noProxyHosts ?? []).length > 0) {
+    throw new EgressRefusal('egress_proxy_env_mismatch', 'noProxyHosts');
+  }
+  if ((run.addHosts ?? []).length > 0) throw new EgressRefusal('egress_mismatch', 'addHosts');
+}
+
+function assertOwnedEgress(resources: OwnedSandboxResources): void {
+  const egress = resources.egress!;
+  if (resources.networks.sandbox === undefined || egress.network !== resources.networks.sandbox) {
+    throw new ResourceRefusal('network_unowned', 'the egress network is not the sandbox network');
+  }
+  const domains = egress.domains;
+  if (
+    !Array.isArray(domains) ||
+    domains.length === 0 ||
+    domains.some((d) => typeof d !== 'string' || d === '') ||
+    domains.join('\n') !== [...new Set(domains)].sort().join('\n')
+  ) {
+    throw new RangeError('egress domains must be a sorted, unique, non-empty list');
+  }
+  const env = egress.proxyEnv;
+  if (
+    typeof env !== 'object' ||
+    env === null ||
+    Object.keys(env).sort().join(',') !== [...PROXY_ENV_NAMES].sort().join(',') ||
+    Object.values(env).some((v) => typeof v !== 'string' || v === '')
+  ) {
+    throw new RangeError('egress proxyEnv must set exactly the six proxy variables');
+  }
+}
 
 export function assertOwnedSandboxResources(
   resources: OwnedSandboxResources,
@@ -139,6 +221,8 @@ export function assertOwnedSandboxResources(
       liveInstallId: liveInstallId,
     });
   }
+
+  if (resources.egress !== undefined) assertOwnedEgress(resources);
 
   if (!IMMUTABLE_IMAGE_ID.test(ctx.image)) {
     throw new RangeError('an owned sandbox needs an immutable image id (sha256:<64 hex>)');

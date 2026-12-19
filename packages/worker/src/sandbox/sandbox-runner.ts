@@ -6,6 +6,7 @@ import { createPlanChatSnapshot, type PlanChatSnapshot } from '../plan/chat-snap
 import { PLAN_CHAT_SNAPSHOT_PATH } from '../plan/chat-snapshot-contract.js';
 import { wrapperWorkerRoot } from './wrapper-paths.js';
 import {
+  assertOwnedEgressRun,
   assertOwnedSandboxResources,
   runOwnedHook,
   type OwnedSandboxResources,
@@ -249,9 +250,22 @@ export async function runInSandbox(
       supervisionInstallId: spec.supervision?.installId,
       defaultWrapperWorkerRoot: wrapperWorkerRoot(),
     });
-    // No private egress gateway exists yet: an owned sandbox has no network of its own to the internet.
-    if (options.networkPolicy?.mode !== 'none' || (options.egressDomains ?? []).length > 0) {
-      throw new ResourceRefusal('network_unowned', 'an owned sandbox runs only with network none');
+    if (resources.egress === undefined) {
+      // Without a proven private egress scope an owned sandbox has no network of its own to the internet.
+      if (options.networkPolicy?.mode !== 'none' || (options.egressDomains ?? []).length > 0) {
+        throw new ResourceRefusal(
+          'network_unowned',
+          'an owned sandbox runs only with network none',
+        );
+      }
+    } else {
+      assertOwnedEgressRun(resources.egress, {
+        networkPolicy: options.networkPolicy,
+        egressDomains: options.egressDomains,
+        env: spec.env,
+        noProxyHosts: options.noProxyHosts,
+        addHosts: options.addHosts,
+      });
     }
     if (!spec.supervision) {
       throw new ResourceRefusal('label_conflict', 'an owned sandbox needs a supervised run');
@@ -296,14 +310,15 @@ export async function runInSandbox(
       });
     }
     const egress = options.egressDomains ?? [];
-    if (policy?.mode === 'allowlist') {
+    const privateScope = resources?.egress !== undefined;
+    if (!privateScope && policy?.mode === 'allowlist') {
       // Allowlist: the user's domains plus the CLI's own model/auth domains, so
       // the agent reaches its model without the user hand-listing the host.
       gateway = await createEgressGateway({
         domains: [...new Set([...policy.domains, ...egress])],
         ips: policy.ips,
       });
-    } else if (policy?.mode === 'none' && egress.length > 0) {
+    } else if (!privateScope && policy?.mode === 'none' && egress.length > 0) {
       // `none` blocks all internet, but the CLI still needs its model/auth
       // servers. Spin up the same squid gateway allowing ONLY those domains; the
       // internal api network is attached as a 2nd NIC (resolveApiConnectNetworks).
@@ -406,7 +421,9 @@ export async function runInSandbox(
     const network = resources
       ? (resources.networks.sandbox ?? 'none')
       : resolveDockerNetwork(policy, gateway);
-    const env = mergeProxyEnv(spec.env, gateway, modelsHost, options.noProxyHosts ?? []);
+    const env = resources?.egress
+      ? { ...(spec.env ?? {}), ...resources.egress.proxyEnv }
+      : mergeProxyEnv(spec.env, gateway, modelsHost, options.noProxyHosts ?? []);
 
     // Per-container caps for the CLI-exec sandbox (same governor as the runtime runners;
     // null when disabled). The per-task tasks.memoryLimitMb/cpuLimitMilli override — which

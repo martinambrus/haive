@@ -1185,6 +1185,68 @@ Controls (all synthetic data; each red on base, then green): poisoned env key re
 
 Docker row and gated row. `benchmark-child-run-docker.test.ts` is an opt-in docker row (`BENCHMARK_CHILD_RUN_DOCKER_TEST=1`, like the egress-gateway row) that runs the real executor, in the test process, against a local stub CLI image (`BENCHMARK_CHILD_RUN_IMAGE`, default `node:26-bookworm-slim`, resolved to its `sha256:` id, never pulled or built) with `network none`, no model and no credential. It records every docker client call by mocking `node:child_process` `spawn`; a mock of `spawnAndCollect` cannot see the calls `docker-runner.ts` makes through its own module-local copy. Four cases: the recorder flags a planted marker in argv and in env values (positive control); one offline stub invocation with a leased env ends `executed`, the lease reaches only the docker client environment (never an argv, an evidence file, the journal, a frame or a volume inspect) and the container is proven absent by exact id; a stub that outlives its deadline is killed (`termination: deadline`) and proven absent; a cli name outside the install prefix is `refused` / `resource_foreign` before docker creates anything, with all three reserved names left `intended` in the journal. Every container and volume it creates carries the owner label and a nondefault install label and is removed by exact id; an enabled run without its image fails in `beforeAll` and never skips. The row is registered like the egress-gateway row, twice in `scripts/test/ci-gated-list.test.mjs` (the `exemptions` map and the manual-row exclusion). The gated runtime-db row (`benchmark-runtime-db.test.ts`, run with `node scripts/run-gated-tests.mjs`) gains cases E6 to E9 against the REAL host-process child: a valid-by-codec frame with a foreign cli name round-trips as exactly one `refused` / `resource_foreign` result frame, so stdout holds exactly the `ready` and `result` lines and the stderr tail is empty (E6); a raw poisoned (`NODE_OPTIONS` in `leaseEnv`), garbled or 1 MiB + 1 line, written past the controller codec, is refused by the child as `env_poison`, `frame_invalid` or `frame_too_large` without running anything (E7); the lease value appears in no stdout, stderr tail, result frame or `journal.json`, with a planted marker as the scanner's positive control (E8); a stop before any frame ends the child 0 with only `ready` on stdout (E9). Every case also asserts a clean teardown (nothing unverified or refused, database dropped, scratch removed, no container for the observation label), and E3 now also pins that `ready.envKeys` carries the `REPO_STORAGE_ROOT` key (the ready frame lists names only) and that the controller's value for it is `<scope.dir>/repos`.
 
+## T867 PR 4a: egress scope
+
+The per-observation egress gateway's allowlist profile, its config checks, the scope builder and the runner seam, as worker
+code in `packages/worker/src/benchmark/`. Composed into no run: `bench run` still refuses `runtime_not_wired`,
+`gateway_unwired` stays until PR 5, the judge port is unwired and nothing in `run.ts` builds a scope. No model or provider
+call exists in it. Every refusal is a fixed `EgressRefusal` code (`egress-refusal.ts`), never a docker or squid message;
+`toProofDetail()` maps each onto `PROOF_REFUSAL_DETAILS`. The isolation proof that makes a scope usable is PR 4b, below.
+
+Profile and hash. `egressProfile(transport)` (`egress-profile.ts`) is the transport's adapter default domains,
+lower-cased, deduplicated and sorted; names only (an IP literal or a malformed token is `egress_allowlist_invalid`).
+`allowlistIdentity(profile, gatewayImageId)` hashes the canonical payload `{ profileVersion, transport, adapter, domains,
+squidConfSha256, gatewayImageId (sha256:<64 hex>), aclPolicyVersion, renderOptions }`. That hash is the cohort's
+`transport.egressHash`, so it joins the plan hash (`benchmark-bench-plan.test.ts` pins that a changed `egressHash` changes
+the plan hash): changing the profile, the rendered config or the image changes what the judge compares.
+
+Gateway config. `renderSquidConfig` gained one opt-in option, `accessLog`, rendering `logformat haive_gateway %ts %>a
+%rm %>rd:%>rP %>Hs %Ss` and `access_log stdio:/var/log/squid/access.log haive_gateway` (`GATEWAY_ACCESS_LOG_PATH`). The
+default output is byte-identical. `checkSquidConformance` (`egress-conformance.ts`) parses a rendered config and refuses
+(`egress_config_nonconforming`, detail = a violation code) a forbidden ACL type, a `dstdomain` without `-n`, an unknown
+ACL reference, a `private_dst` deny after any allow, a missing `!Safe_ports` or `CONNECT !SSL_ports` gate, a `CONNECT`
+ACL that is not defined exactly once as `method CONNECT`, a `Safe_ports` or `SSL_ports` ACL of a type other than `port`, a
+wide port ACL, an unconditional allow or a final rule that is not `deny all`. Nothing in PR 4a calls it: the isolation proof
+(PR 4b) runs it as step S0, before any docker call, and `buildEgressScope` does not run it.
+
+Scope. `buildEgressScope` (`egress-scope.ts`) journals and creates, through the D1 journal and exact ids: an upstream
+network U (not internal), an observation network N (`--internal` plus `com.docker.network.bridge.inhibit_ipv4=true`, so the
+bridge has no host address) and the gateway container G, then connects G to U and starts it. G runs the pinned squid
+image id with `--read-only`, `--user 13:13` (the image's squid account), `--cap-drop ALL` and no `--cap-add`, tmpfs
+`/tmp`, `/var/log/squid` and `/var/spool/squid` (the last two `uid=13,gid=13`), `--ulimit nofile=4096:4096`, ipv6 off,
+`--memory 256m`, `--pids-limit 128`, `no-new-privileges`, `--pull never`, no published port and no mount. The squid config
+travels in the `HAIVE_SQUID_CONF` environment variable (`printf` into `/tmp/squid.conf`, then `exec squid -N`), so docker
+inspect returns the exact config and no bind or volume exists. Readiness is a bounded TCP connect on 3128 through exec.
+The proxy env is derived from the measured address of G on N and carries none of the production NO_PROXY extras
+(`gatewayProxyEnv`). Teardown removes G, then U, then N by exact id (U is created before N so the order is fixed) and
+reports `verified-absent` or `egress_cleanup_unverified`, which is never swallowed: a build failure rethrows as
+`EgressBuildFailure` with the cleanup result attached. Before it lists anything, a teardown waits, within its own
+deadline, for every docker call or stage the build gave up on (`makeInflight`): a create that lands late is then found and
+removed, and one still unsettled at the deadline makes the result `egress_cleanup_unverified`. Stages and journal marks
+are raced against the stop signal, so a stalled journal write cannot hold the build or the teardown. The journal is
+shared with later work (probes, the run's sandbox), so the success-path teardown owns only the entries its build wrote. Every docker call is bounded by `commandTimeoutMs` and the whole
+build by `totalMs` and the caller's signal (`bounded`, `makeStop`).
+
+Runner seam. `OwnedSandboxResources` gained an optional `egress` (`OwnedEgressScope`: the scope network, its sorted
+allowlist and its proxy env; it carries no proof, which is the caller's job until PR 4b). Absent, an owned sandbox keeps
+today's refusal verbatim (`network_unowned`, "an owned sandbox runs only with network none"). Present,
+`assertOwnedSandboxResources` requires the scope network to equal the run's `networks.sandbox` (one string, compared as
+given; no id-and-name check), the domains to be sorted, unique and non-empty, and the proxy env to set exactly the six proxy
+variables; `assertOwnedEgressRun` then requires network policy `none` with no domains or ips, the run's egress domains to
+equal the scope's, no proxy variable in the run env, and no NO_PROXY hosts or added hosts. The runner sends
+`--network <scope network>` with the scope's proxy env instead of `none`.
+
+Gateway image. `docker/benchmark-gateway/Dockerfile` and `scripts/build-benchmark-gateway.mjs` build a repo-owned gateway
+image FROM the digest-pinned squid base. It adds provenance only (the base image id already satisfies the id pin) and has
+never been run in CI; at run time the image is `--pull never`.
+
+Not built here: the isolation proof and its docker row (PR 4b), contestant composition, per-observation Postgres, the
+lease, recovery wiring, `bench credential register` (PR 5), retrieval (PR 6), the judge port (PR 7), and the owner-run
+live `bench` subcommand.
+
+Rollback: revert the PR; nothing migrates. A leftover docker object carries `haive.benchmark.owner` and a
+`bench_<20 hex>` install label and is removed by its exact journal id, never by a filter.
+
 ## S3 PR F: protected verification and native plan application
 
 PR F is the verification half of S5b, as worker code in `packages/worker/src/benchmark/`. It is composed into no run: there
