@@ -165,6 +165,13 @@ export function build(args, ports = {}) {
   } catch (err) {
     if (err?.code !== 'ENOENT') throw err;
   }
+  // The private cidfile directory must sit outside every mount the installer can write.
+  const cidBase = realpathSync(ports.tmp ?? tmpdir());
+  for (const mount of [out, args.cacheDir].filter(Boolean)) {
+    const real = resolveThroughLinks(mount);
+    if (cidBase === real || cidBase.startsWith(real + sep))
+      throw new BuildRefusal('cid_inside_mount');
+  }
   const image =
     args.image ??
     run(
@@ -178,7 +185,7 @@ export function build(args, ports = {}) {
   copyFileSync(args.composerLock, join(out, 'composer.lock'));
   // The cidfile names what cleanup removes, so it lives in a private host directory (0700), never in a
   // mount the installer can write: a compromised installer could otherwise point cleanup at another container.
-  const cidDir = mkdtempSync(join(ports.tmp ?? tmpdir(), 'vendor-build-cid-'));
+  const cidDir = mkdtempSync(join(cidBase, 'vendor-build-cid-'));
   const cidFile = join(cidDir, 'cid');
   try {
     run(

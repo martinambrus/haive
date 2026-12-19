@@ -118,6 +118,23 @@ describe('build-vendor-tree', () => {
     assert.deepEqual(findLinks(join(args.out, 'vendor')), ['bin/phpunit']);
   });
 
+  it('refuses a cache mount that would hold the private cidfile directory', () => {
+    // a cache dir equal to, or a parent of, the temp base would let the installer write the cidfile
+    for (const shape of ['equal', 'parent']) {
+      const { calls, port } = fakeDocker();
+      const cacheDir = temp();
+      const tmp = shape === 'equal' ? cacheDir : join(cacheDir, 'tmp');
+      mkdirSync(tmp, { recursive: true });
+      const args = { ...inputs(), out: join(temp(), 'tree'), image: ID, owner: 'x', cacheDir };
+      assert.equal(
+        refusal(() => build(args, { docker: port, hash: hashPort([]), tmp })),
+        'cid_inside_mount',
+        shape,
+      );
+      assert.deepEqual(calls, [], shape);
+    }
+  });
+
   it('refuses a non-empty out directory', () => {
     const out = temp();
     writeFileSync(join(out, 'stale'), 'x');
