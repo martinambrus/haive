@@ -510,6 +510,16 @@ describe('replay with a corrected key that carries another verification plan', (
     expect(Object.keys(w.appended[0]!.grade as object).sort()).toEqual(Object.keys(stored).sort());
   });
 
+  it('C11b the stored replay member records the same flag as the grade', async () => {
+    const { w } = await drifted();
+    const res = await w.replay({ planDrift: 'regrade' });
+    const doc = JSON.parse(
+      (await (await w.artifacts.getBundle(res.artifactRef!)).member('replay'))!.toString('utf8'),
+    );
+    expect(res.planDrift).toBeDefined();
+    expect(doc.planDrift).toEqual(res.planDrift);
+  });
+
   it('C12 replaying twice settles on the first grade and still carries the flag', async () => {
     const { w } = await drifted();
     const first = await w.replay({ planDrift: 'regrade' });
