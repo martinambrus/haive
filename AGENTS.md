@@ -366,7 +366,7 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
   verification, the verifier in `finish`, verification authoring, native plan application and the `bench` CLI.
   `@haive/module-benchmarks`, `worker/src/benchmark/`, `dispatch-request.ts`, `dispatch-decisions.ts`,
   `run.ts`, `settlement.ts`, `replay.ts`, `bench-commands.ts`, `protected-verify.ts`, `plan-verify.ts`,
-  `verification-source.ts`, `verify-canary.ts`, `runtime-pins.ts`.
+  `verification-source.ts`, `verify-canary.ts`, `runtime-pins.ts`, `key-plan-refs.ts`.
 
 ### Releases
 

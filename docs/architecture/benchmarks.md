@@ -1962,7 +1962,7 @@ Verification authoring (T867, owner decision 2026-12-19). An external CLI writes
 (read by `loadVerificationSource`, `verification-source.ts`); Claude never reads it, so both commands print only hashes, fixed codes and counts, never plan,
 test, overlay, hidden or key text, and neither logs. A refusal is an `AuthoringRefusal` code (`authoring-shared.ts`): stdout `{"result":"refused","code"}`, exit 3
 like every typed bench refusal; a usage error is exit 2, anything unexpected exit 1 with no message. `benchmark-authoring-boundary.test.ts` pins that the two
-modules use no console, logger or process stream (vitest owns `console`, so a runtime capture cannot see a leak).
+modules (and `key-plan-refs.ts`) use no console, logger or process stream (vitest owns `console`, so a runtime capture cannot see a leak).
 
 `bench key-verification --pack <abs dir> --section <abs file> --out <abs dir> --author <id>` reads the pack and a strict `{ plan, reference }` section file
 (512 KiB, link-free) and writes a NEW pack at `--out` (absent or an empty directory, outside the repository and reached through no link: `out_inside_repo`,
@@ -1971,6 +1971,18 @@ modules use no console, logger or process stream (vitest owns `console`, so a ru
 the reason), the manifest is resealed (new `keyHash`, same `inputHash`) and the written pack must pass `validatePack` and `loadVerificationSource` before anything is
 published (`pack_invalid`, `verification_*`). It prints `{ result: 'written', packId, keyHash, previousKeyHash, planSha256, verifierHash }`. The input pack is never
 modified. An object no longer referenced is dropped, one still referenced by another key ref is kept.
+
+`bench key-plan-refs --pack <abs dir> --map <abs file> --out <abs dir> --author <id>` (T867, owner decision 2026-12-19) rebinds a plan unit's rubric
+refs to the node ids its captured prompt shows. An authored rubric names `plan.parentRef` and the `plan.existing` keys with placeholders, while `gradePlan` resolves only
+`self` to the root and refuses an unknown uuid as a new node, so a correct patch citing a shown uuid scored `invalid_output`. The strict map `{ version: 1, units:
+{ <unitId>: { <rubricRef>: <uuid> } } }` (64 KiB) must cover exactly `{parentRef} ∪ keys(existing)` (`ref_unmapped`, `map_invalid`), every uuid must be a node of
+that fixture's captured `readSet.plan` (`uuid_not_shown`) and the parent's must be its `targetId` (`root_not_target`). The tool rewrites `parentRef`, sets each
+rebound `existing` entry to the captured version, and rebinds the same refs (and an `expectedVersion` equal to the old version) in the unit's `ideal` and
+`hardTrapMiss` control answers and in `ideals[unitId]`, which the readiness check grades and requires equal to the ideal answer; criteria, scores, other units and
+facts are untouched. The input must be grader-ready (`pack_invalid`) and the output must stay ready with every unit ready (`controls_changed`), so the declared
+control scores are the oracle that nothing else moved. One correction-log entry `plan refs rebound to captured node ids by <author>`; out-dir rules, publishing and
+refusal shape are key-verification's. It prints `{ result: 'written', keyHash, previousKeyHash, inputHash, units, refsRebound, versionsChanged,
+controlOpsRewritten }`.
 
 `bench verify-canary --pack <abs dir> --unit <unitId> --vendor-dir <abs dir> [--detail-file <abs file>]` runs ONE production-shaped `runProtectedVerification`:
 candidate = the unit's untouched restored base, reference = a second restore plus the section's overlay, through the production docker port (`--pull never`,

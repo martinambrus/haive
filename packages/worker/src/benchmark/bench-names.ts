@@ -10,5 +10,6 @@ export const BENCH_COMMANDS = [
   'runtime-pins',
   'vendor-hash',
   'key-verification',
+  'key-plan-refs',
   'verify-canary',
 ] as const;

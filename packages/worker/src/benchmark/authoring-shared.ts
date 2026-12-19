@@ -8,7 +8,7 @@ import {
   type FileIdentity,
 } from '@haive/shared/fs-safe';
 
-/** The fixed codes of `bench key-verification` and `bench verify-canary` (exit 3, `{"result":"refused","code"}`). */
+/** The fixed codes of `bench key-verification`, `bench verify-canary` and `bench key-plan-refs` (exit 3, `{"result":"refused","code"}`). */
 export const AUTHORING_REFUSAL_CODES = [
   'section_unreadable',
   'section_invalid',
@@ -32,6 +32,13 @@ export const AUTHORING_REFUSAL_CODES = [
   'detail_unusable',
   'scratch_inside_repo',
   'scratch_unusable',
+  'map_unreadable',
+  'map_invalid',
+  'unit_not_plan',
+  'ref_unmapped',
+  'uuid_not_shown',
+  'root_not_target',
+  'controls_changed',
 ] as const;
 export type AuthoringRefusalCode = (typeof AUTHORING_REFUSAL_CODES)[number];
 
