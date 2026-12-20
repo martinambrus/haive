@@ -1915,9 +1915,9 @@ status: open for items 2 and 3 (item 1 done 2026-12-18, #1498 `fe0280569`: all 2
 
 Item 2 note (2026-12-18): `task_events` has no sequence column, so a strict order needs a migration or a payload field (for example the pass number); not a light fix.
 
-### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+17)
+### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+20)
 
-status: open · slice 2 PR 3 MERGED 2026-12-20 (PR 1558, `9da008bea`, libs rebuilt at idle); items 2, 8, 9, 10 shipped in slice 2 PR 1 (PR 1555, b58b08f5f, 2026-12-20); items 1 and 4 ride with slice 2 PR 4 (corrected from 1 and 5; 5 stays open); 3 and 4 are kept on purpose (plan settled defaults) · kind: fix · found: CTC-1 reviews 2026-12-13 (`.claude/tmp/codex-run/CTC-1/review.md`, `review-2.md`) · priority: P4
+status: open · slice 2 PR 4 MERGED 2026-12-20 (PR 1561, `e3134884d`, libs rebuilt at idle): items 1 and 4 shipped there · slice 2 PR 3 MERGED 2026-12-20 (PR 1558, `9da008bea`, libs rebuilt at idle); items 2, 8, 9, 10 shipped in slice 2 PR 1 (PR 1555, b58b08f5f, 2026-12-20); items 1 and 4 ride with slice 2 PR 4 (corrected from 1 and 5; 5 stays open); 3 and 4 are kept on purpose (plan settled defaults) · kind: fix · found: CTC-1 reviews 2026-12-13 (`.claude/tmp/codex-run/CTC-1/review.md`, `review-2.md`) · priority: P4
 
 Slice 1 of `docs/plans/cross-task-claims.md` (read-only claims, PR #1432; topic `docs/architecture/cross-task-claims.md`). Items 1-5 and 8-10 bear on slice 2 and ride with it; 6-7 are PRE-EXISTING.
 
@@ -1939,6 +1939,9 @@ Slice 1 of `docs/plans/cross-task-claims.md` (read-only claims, PR #1432; topic 
 - (slice 2 PR 4 review) `normalizeClaimPaths` (`shared/src/task-claim-paths.ts` ~:22-43) has no per-path length cap; `overlap_files`, `claimAdmission.units[].files` and the planner context are bounded by count only, and the planner-context loop re-renders once per skipped oversize value. PRE-EXISTING, minor. Fix: a per-path byte cap at normalization.
 - (slice 2 PR 4 review-2) the entry repair, the one gating write when parking is on, uses the observation bounds (repository key 1 s, late waits 250 ms) and one immediate retry, so two lock timeouts in a row fail 06c/07 until the user retries. Matters only with parking on under contention. Fix before enabling (slice 2 PR 8): longer bounds or a backoff for repair.
 - (slice 2 PR 4 fix-2) the stored 06b invocation prompt keeps the planner's peer context (file paths and component names, the panel's data class) after the kill switch is turned off; the step row no longer does. Minor. Fix if wanted: redact the claims block from stored prompts.
+- (slice 2 PR 4 review-4, PR 1561) with parking off the entry repair computes `state` from the units only (`worker/src/step-engine/task-claims.ts` ~:380-386; the holder downgrade sits in the parking branch), so it can store `verified` with no dependency recorded and no holder coverage checked. Nothing reads the marker yet. PRE-EXISTING, minor; a later consumer slice must not read `verified` on a parking-off plan as dependency coverage.
+- (slice 2 PR 4 review-4, PR 1561) docs: the "Write path" lock order step 5 (`docs/architecture/cross-task-claims.md` ~:51-53) says dependency rows are written parking-on only after the claim row; the waiter's supersede also runs in `persistObserved` (`task-claims.ts` ~:147-162) before the claim row in every mode, and once more after the claim in `publish` on parking-on success (redundant, harmless). Minor. Fix: say so in the doc; drop the second supersede.
+- (slice 2 PR 4 review-4, PR 1561) tests: the fence-reject unit control (`worker/test/task-claims.test.ts` ~:83-98) injects through `persist`, not `guardClaimWrite`, and no real-DB control raises `StepSupersededError` from the fallback; the `boundClaimPaths(holder.*).truncated` branches (`shared/src/task-claim-dependencies.ts` ~:146-147) have no control (defensive: writers already cap at 200). Minor.
 
 ### T813 · FNF[ACW] · auto-compact window leftovers after #1430 (+6)
 
