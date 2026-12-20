@@ -19,7 +19,7 @@ import { checkedDirIdentity, removeCheckedEmptyDir } from './authoring-shared.js
 import { getObject, putObject } from './manifest-inputs.js';
 import type { MutationLimits } from './mutation.js';
 import { runtimePinsSchema } from './payloads.js';
-import { snapshotVendor } from './protected-materialize.js';
+import { snapshotVendor, VENDOR_LIMITS } from './protected-materialize.js';
 import { publishPack } from './publish-pack.js';
 import type { DockerPort } from './resource-owner.js';
 import { withScratch } from './scratch.js';
@@ -34,6 +34,7 @@ export const RUNTIME_PINS_REFUSAL_CODES = [
   'lock_unreadable',
   'lock_mismatch',
   'packages_mismatch',
+  'vendor_lock_mismatch',
   'image_absent',
   'php_mismatch',
   'docker_unavailable',
@@ -248,6 +249,45 @@ function derivePackages(entries: Record<string, unknown>[], pins: Map<string, Ol
   return rows.sort((a, b) => (a.package < b.package ? -1 : a.package > b.package ? 1 : 0));
 }
 
+const INSTALLED_JSON = 'composer/installed.json';
+
+async function checkInstalled(vendorDir: string, entries: Record<string, unknown>[]) {
+  try {
+    const read = await readFileNoFollow(vendorDir, INSTALLED_JSON, {
+      strict: true,
+      maxBytes: VENDOR_LIMITS.fileBytes,
+    });
+    if (!read || read.truncated || read.data.length !== read.size) throw new Error();
+    const installed = parseStrictJson(read.data, {
+      jsonBytes: VENDOR_LIMITS.fileBytes,
+      entries: VENDOR_LIMITS.entries,
+      depth: VENDOR_LIMITS.depth,
+    });
+    const listed = Array.isArray(installed)
+      ? installed
+      : isPlain(installed)
+        ? member(installed, 'packages')
+        : undefined;
+    if (!Array.isArray(listed)) throw new Error();
+    const expected = new Map(
+      entries.map((entry) => [member(entry, 'name'), member(entry, 'version')]),
+    );
+    const seen = new Set<string>();
+    for (const entry of listed) {
+      if (!isPlain(entry)) throw new Error();
+      const name = member(entry, 'name');
+      const version = member(entry, 'version');
+      if (!text(name) || !text(version) || seen.has(name) || expected.get(name) !== version)
+        throw new Error();
+      seen.add(name);
+    }
+    if (seen.size !== expected.size) throw new Error();
+    return sha256(read.data);
+  } catch {
+    throw new RuntimePinsRefusal('vendor_lock_mismatch');
+  }
+}
+
 async function measure(docker: DockerPort, scratch: string, image: string, args: string[]) {
   const name = `cid-${randomBytes(8).toString('hex')}`;
   const [entrypoint, ...rest] = args;
@@ -318,7 +358,10 @@ export async function writeRuntimePins(input: RuntimePinsInput): Promise<Runtime
   if (lock.hash !== lockHash) throw new RuntimePinsRefusal('lock_mismatch');
   const packages = derivePackages(lock.entries, pins);
 
+  const installedHash = await checkInstalled(input.vendorDir, lock.entries);
   const tree = await snapshotVendor(input.vendorDir, input.vendorLimits);
+  if (tree.files.find((file) => file.path === INSTALLED_JSON)?.sha256 !== installedHash)
+    throw new RuntimePinsRefusal('vendor_lock_mismatch');
 
   let php = '';
   let composerPharSha256 = '';

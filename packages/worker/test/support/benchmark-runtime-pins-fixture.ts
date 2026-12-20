@@ -64,6 +64,7 @@ export type LockVariant =
   | 'empty-name';
 
 export interface PinsOptions {
+  lockDocument?: Record<string, unknown>;
   /** Present in the options with `undefined` means: omit the member. Default `'8.3'`. */
   phpVersion?: unknown;
   /** Default: omitted. */
@@ -111,7 +112,7 @@ export async function buildPinsPack(opts: PinsOptions = {}): Promise<BuiltPins> 
   };
 
   const variant = opts.lock ?? 'ok';
-  const lockDoc = lockDocument();
+  const lockDoc = opts.lockDocument ?? lockDocument();
   let lockBytes: Buffer | null = pretty(lockDoc);
   if (variant === 'invalid-json') lockBytes = Buffer.from('{"packages": [ not json');
   if (variant === 'no-packages') lockBytes = pretty({ 'packages-dev': [] });
@@ -242,6 +243,14 @@ export async function vendorDir(dir = tempDir('bench-pins-vendor-')): Promise<st
   await mkdir(path.join(dir, 'bin'), { recursive: true });
   await writeFile(path.join(dir, 'autoload.php'), '<?php // autoload\n');
   await writeFile(path.join(dir, 'composer/real.php'), '<?php // real\n');
+  await writeFile(
+    path.join(dir, 'composer/installed.json'),
+    JSON.stringify({
+      packages: lockEntries(lockDocument()),
+      dev: true,
+      'dev-package-names': ['Acme/dev'],
+    }),
+  );
   await writeFile(path.join(dir, 'bin/phpunit'), '<?php // proxy\n', { mode: 0o755 });
   return dir;
 }
