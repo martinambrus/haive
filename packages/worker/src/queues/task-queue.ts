@@ -4533,8 +4533,10 @@ export async function hasCliWork(
     .where(eq(schema.taskStepAgentMinings.taskStepId, taskStepId))
     .limit(1);
   if (agent) return true;
-  // A committed sync intent is work even before its first CLI reservation. Keep
-  // it on epoch takeover; explicit Retry changes the source step generation.
+  // Sync intent AND released+applied are durable work. A crash after applied but
+  // before the step finishes must demote, preserving approved inputs and the journal;
+  // worker-restarts.md permits reset only when nothing durable would be discarded.
+  // A settled non-applied or stale-generation park has no such authority (reset).
   const [continuation] = await db
     .select({ id: schema.taskClaimParks.id })
     .from(schema.taskClaimParks)
@@ -4543,7 +4545,13 @@ export async function hasCliWork(
       and(
         eq(schema.taskClaimParks.taskStepId, taskStepId),
         eq(schema.taskSteps.claimWaitId, schema.taskClaimParks.id),
-        inArray(schema.taskClaimParks.state, ['waiting', 'resuming']),
+        or(
+          inArray(schema.taskClaimParks.state, ['waiting', 'resuming']),
+          and(
+            eq(schema.taskClaimParks.state, 'released'),
+            sql`${schema.taskClaimParks.resumeState}->>'applied' = 'true'`,
+          ),
+        ),
         sql`${schema.taskClaimParks.resumeState}->'source'->>'stepGeneration' = ${schema.taskSteps.rerunGeneration}::text`,
       ),
     )

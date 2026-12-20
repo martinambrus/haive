@@ -12,7 +12,7 @@ import {
   MAX_CLAIM_REVISIT_RETRIES,
 } from '../src/step-engine/task-claim-continuation.js';
 import { StepSupersededError } from '../src/step-engine/step-ownership.js';
-import { hasCliWork } from '../src/queues/task-queue.js';
+import { hasCliWork, bootRecoveryAction } from '../src/queues/task-queue.js';
 import { dagExecuteStep } from '../src/step-engine/steps/workflow/06c-dag-execute.js';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import type { AdvanceStepParams } from '../src/step-engine/step-runner.js';
@@ -399,6 +399,36 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
     merge.mockRejectedValueOnce(new Error('CRASH'));
     await expect(advance()).rejects.toThrow('CRASH');
     expect(await hasCliWork(db, ctx.taskStepId, 0, '06c-dag-execute')).toBe(true);
+  });
+  it('preserves applied release work on boot, but resets a stale generation', async () => {
+    await release(0);
+    await release(1);
+    await advance();
+    const id = await finish();
+    await expect(
+      advance({
+        cut: async (stage: string) => {
+          if (stage === 'applied') throw new Error('CRASH_APPLIED');
+        },
+      }),
+    ).rejects.toThrow('CRASH_APPLIED');
+    // Isolate the journal from invocation evidence: it must own this recovery decision.
+    await db
+      .update(schema.cliInvocations)
+      .set({ supersededAt: new Date() })
+      .where(eq(schema.cliInvocations.id, id));
+    const work = await hasCliWork(db, ctx.taskStepId, 0, '06c-dag-execute');
+    expect(bootRecoveryAction({ current: true, cliWork: work })).toBe('demote');
+    await db
+      .update(schema.taskSteps)
+      .set({ rerunGeneration: 1 })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+    expect(
+      bootRecoveryAction({
+        current: true,
+        cliWork: await hasCliWork(db, ctx.taskStepId, 0, '06c-dag-execute'),
+      }),
+    ).toBe('reset');
   });
   it('refuses a pending parked step at the initial fence before any journal or merge', async () => {
     await release(0);
