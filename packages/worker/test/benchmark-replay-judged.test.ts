@@ -920,7 +920,11 @@ describe('judged replay: zero calls', () => {
   };
   it('the relative import closure of replay.ts and grade.ts reaches no executor, broker or judge dispatcher', async () => {
     const dir = path.join(__dirname, '../src/benchmark');
-    const reached = await closure([path.join(dir, 'replay.ts'), path.join(dir, 'grade.ts')]);
+    const reached = await closure([
+      path.join(dir, 'replay.ts'),
+      path.join(dir, 'grade.ts'),
+      path.join(dir, 'replay-routing.ts'),
+    ]);
     expect(reached.length).toBeGreaterThan(5);
     expect(reached.filter((f) => forbidden.test(f))).toEqual([]);
   });

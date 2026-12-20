@@ -22,6 +22,7 @@ import {
   type AdmissionLedgerRow,
   type BenchmarkStore,
   type ExperimentRow,
+  type JudgeStore,
 } from '@haive/module-benchmarks/store';
 import { artifactRef, ArtifactRefusal, ArtifactStore } from './artifacts.js';
 import { AuthoringRefusal, CHECKOUT_ROOT } from './authoring-shared.js';
@@ -37,7 +38,9 @@ import type { RecoveryRequest, ResourceRecovery } from './observation-recovery.j
 import { publishPack } from './publish-pack.js';
 import { RuntimePinsRefusal, writeRuntimePins } from './runtime-pins.js';
 import type { DockerPort } from './resource-owner.js';
-import { ReplayRefusal, replayRun, type PlanDriftMode, type ReplayDeps } from './replay.js';
+import { ReplayRefusal, type PlanDriftMode, type ReplayDeps } from './replay.js';
+import { replayStoredRun } from './replay-routing.js';
+import { judgedReplayAction } from './grade.js';
 import {
   cancelExperiment,
   recoverExperiment,
@@ -65,7 +68,7 @@ export type BenchStore = RunStore &
 
 export interface BenchStoreHandle {
   store: BenchStore;
-  judges?: JudgeStorePort;
+  judges?: JudgeStorePort & Partial<Pick<JudgeStore, 'getObservation'>>;
   getAdmissionLedger(experimentId: string): Promise<AdmissionLedgerRow[]>;
   close(): Promise<void>;
 }
@@ -771,7 +774,7 @@ async function recover(ctx: Ctx): Promise<number> {
 async function replay(ctx: Ctx): Promise<number> {
   const { deps, values, out } = ctx;
   const artifacts = await openArtifacts(values.get('artifact-root')!);
-  return withHandle(deps, ({ store }) =>
+  return withHandle(deps, ({ store, judges }) =>
     withScratch(deps.scratchRoot ?? tmpdir(), async (scratchParent) => {
       const replayDeps: ReplayDeps = {
         store,
@@ -785,18 +788,25 @@ async function replay(ctx: Ctx): Promise<number> {
         ...(deps.loadReplay ? await deps.loadReplay() : {}),
         ...deps.replay,
       };
-      const res = await replayRun(replayDeps, {
-        runId: values.get('run')!,
-        graderVersion: values.get('grader-version')!,
-        ...(values.has('key-hash') ? { keyHash: values.get('key-hash')! } : {}),
-        ...(values.has('plan-drift')
-          ? { planDrift: values.get('plan-drift') as PlanDriftMode }
-          : {}),
-      });
+      const res = await replayStoredRun(
+        { ...replayDeps, store, artifacts, ...(judges ? { judges } : {}) },
+        {
+          runId: values.get('run')!,
+          graderVersion: values.get('grader-version')!,
+          ...(values.has('key-hash') ? { keyHash: values.get('key-hash')! } : {}),
+          ...(values.has('plan-drift')
+            ? { planDrift: values.get('plan-drift') as PlanDriftMode }
+            : {}),
+        },
+      );
       out({
         result: 'replayed',
         runId: values.get('run')!,
         gradeIdentity: res.gradeIdentity,
+        keyHash: res.keyHash,
+        headIdentity: res.headIdentity,
+        ...(res.status === 'historical' ? { historical: true } : {}),
+        ...('judged' in res ? { judged: res.judged, action: judgedReplayAction(res.judged) } : {}),
         gradeState: res.grade.status,
         score: res.grade.score,
         artifactRef: res.artifactRef,
@@ -971,7 +981,9 @@ export async function runBenchCommand(argv: readonly string[], deps: BenchDeps):
       const extra =
         error instanceof RuntimePlanRefusal && error.detail !== undefined
           ? { detail: error.detail }
-          : {};
+          : error instanceof ReplayRefusal && error.judged
+            ? { judged: error.judged, action: judgedReplayAction(error.judged) }
+            : {};
       stdout(JSON.stringify(refusedLine(code, extra)));
       return 3;
     }

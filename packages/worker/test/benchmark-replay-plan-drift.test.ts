@@ -200,7 +200,17 @@ async function world(o: Opts = {}) {
         (rows.get(keyHash) ?? null) as never,
       getGrade: async (id: string, version: string, keyHash: string, identity: string) =>
         (grades.get(gradeKey(id, version, keyHash, identity)) ?? null) as never,
-      listGrades: async () => ({ items: [], nextCursor: null }),
+      listGrades: async () => ({
+        items: appended.map((g) => ({
+          ...g,
+          supersededGraderVersion:
+            (g.supersedes as { graderVersion: string } | null)?.graderVersion ?? null,
+          supersededKeyHash: (g.supersedes as { keyHash: string } | null)?.keyHash ?? null,
+          supersededReplayIdentity:
+            (g.supersedes as { replayIdentity: string } | null)?.replayIdentity ?? null,
+        })) as never[],
+        nextCursor: null,
+      }),
       appendGrade: async (input: never) => {
         calls.append++;
         const i = input as unknown as Record<string, string> & { grade: unknown };
