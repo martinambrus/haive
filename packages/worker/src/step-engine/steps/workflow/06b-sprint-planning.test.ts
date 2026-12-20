@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import type { StepContext } from '../../step-definition.js';
@@ -123,89 +124,111 @@ describe('sprintPlanningStep preForm retry gate', () => {
   });
 });
 
-it('still overwrites the current estimate and records the unchanged refinement payload', async () => {
-  const fake = createFakeDb({
-    tasks: schema.tasks,
-    taskSteps: schema.taskSteps,
-    taskEvents: schema.taskEvents,
-    repositories: schema.repositories,
-    taskDagPlans: schema.taskDagPlans,
-    taskDagLevels: schema.taskDagLevels,
-    taskDagIssues: schema.taskDagIssues,
-  });
-  fake.insert(schema.tasks, {
-    id: '00000000-0000-4000-8000-000000000001',
-    repositoryId: '00000000-0000-4000-8000-000000000002',
-    aiEstimatedTimeHours: 6.5,
-  });
-  for (const [id, hours] of [
-    ['00000000-0000-4000-8000-000000000004', 2],
-    ['00000000-0000-4000-8000-000000000005', 4],
-  ] as const) {
+it.each(['dag', 'single'])(
+  'refines %s estimates while preserving the confirmed estimate',
+  async (mode) => {
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      taskEvents: schema.taskEvents,
+      repositories: schema.repositories,
+      taskDagPlans: schema.taskDagPlans,
+      taskDagLevels: schema.taskDagLevels,
+      taskDagIssues: schema.taskDagIssues,
+    });
     fake.insert(schema.tasks, {
-      id,
+      id: '00000000-0000-4000-8000-000000000001',
       repositoryId: '00000000-0000-4000-8000-000000000002',
-      type: 'workflow',
-      status: 'completed',
-      title: id,
-      changedPaths: ['src/a.ts'],
-      completedAt: new Date(hours * 3_600_000),
-      aiEstimatedTimeHours: null,
+      aiEstimatedTimeHours: 6.5,
+      estimatedTimeHours: 9,
     });
-    fake.insert(schema.taskSteps, {
-      taskId: id,
-      startedAt: new Date(0),
-      endedAt: new Date(hours * 3_600_000),
-      idleMs: 0,
-      userActiveMs: 0,
-      waitingStartedAt: null,
-      status: 'done',
+    for (const [id, hours] of [
+      ['00000000-0000-4000-8000-000000000004', 2],
+      ['00000000-0000-4000-8000-000000000005', 4],
+    ] as const) {
+      fake.insert(schema.tasks, {
+        id,
+        repositoryId: '00000000-0000-4000-8000-000000000002',
+        type: 'workflow',
+        status: 'completed',
+        title: id,
+        changedPaths: ['src/a.ts'],
+        completedAt: new Date(hours * 3_600_000),
+        aiEstimatedTimeHours: null,
+      });
+      fake.insert(schema.taskSteps, {
+        taskId: id,
+        startedAt: new Date(0),
+        endedAt: new Date(hours * 3_600_000),
+        idleMs: 0,
+        userActiveMs: 0,
+        waitingStartedAt: null,
+        status: 'done',
+      });
+    }
+    // The fake cannot evaluate PostgreSQL's jsonb ?| operator; supply its overlap rows.
+    vi.spyOn(fake.db, 'select').mockReturnValueOnce({
+      from: () => ({
+        where: async () =>
+          fake.rows(schema.tasks).filter((t) => t.id !== '00000000-0000-4000-8000-000000000001'),
+      }),
+    } as never);
+    const warn = vi.fn();
+    const ctx = {
+      db: fake.db,
+      taskId: '00000000-0000-4000-8000-000000000001',
+      taskStepId: '00000000-0000-4000-8000-000000000003',
+      logger: { info: vi.fn(), warn },
+    } as unknown as StepContext;
+    await sprintPlanningStep.apply(ctx, {
+      detected: {} as never,
+      iteration: 0,
+      previousIterations: [],
+      llmOutput: JSON.stringify({
+        mode,
+        estimated_files: mode === 'single' ? ['src/a.ts'] : undefined,
+        rationale: 'two areas',
+        issues: mode === 'dag' ? [{ id: 'A', title: 'A', estimated_files: ['src/a.ts'] }] : [],
+        levels: [['A']],
+      }),
+      formValues: {},
     });
-  }
-  // The fake cannot evaluate PostgreSQL's jsonb ?| operator; supply its overlap rows.
-  vi.spyOn(fake.db, 'select').mockReturnValueOnce({
-    from: () => ({
-      where: async () =>
-        fake.rows(schema.tasks).filter((t) => t.id !== '00000000-0000-4000-8000-000000000001'),
-    }),
-  } as never);
-  const warn = vi.fn();
-  const ctx = {
-    db: fake.db,
-    taskId: '00000000-0000-4000-8000-000000000001',
-    taskStepId: '00000000-0000-4000-8000-000000000003',
-    logger: { info: vi.fn(), warn },
-  } as unknown as StepContext;
-  await sprintPlanningStep.apply(ctx, {
-    detected: {} as never,
-    iteration: 0,
-    previousIterations: [],
-    llmOutput: JSON.stringify({
-      mode: 'dag',
-      rationale: 'two areas',
-      issues: [{ id: 'A', title: 'A', estimated_files: ['src/a.ts'] }],
-      levels: [['A']],
-    }),
-    formValues: {},
-  });
-  expect(warn).not.toHaveBeenCalled();
-  expect(
-    fake.rows(schema.tasks).find((t) => t.id === '00000000-0000-4000-8000-000000000001')!
-      .aiEstimatedTimeHours,
-  ).toBe(3);
-  expect(fake.rows(schema.taskEvents)).toMatchObject([
-    {
-      eventType: 'estimate.refined',
-      payload: {
-        previous: 6.5,
-        refined: 3,
-        overlapAnchors: 2,
-        matchedFiles: 1,
-        predictedFileCount: 1,
+    expect(warn).not.toHaveBeenCalled();
+    expect(fake.rows(schema.tasks)[0]!.estimatedTimeHours).toBe(9);
+    expect(
+      fake.rows(schema.tasks).find((t) => t.id === '00000000-0000-4000-8000-000000000001')!
+        .aiEstimatedTimeHours,
+    ).toBe(3);
+    expect(fake.rows(schema.taskEvents)).toMatchObject([
+      {
+        eventType: 'estimate.refined',
+        payload: {
+          previous: 6.5,
+          refined: 3,
+          overlapAnchors: 2,
+          matchedFiles: 1,
+          predictedFileCount: 1,
+        },
       },
+    ]);
+    expect(Object.keys(fake.rows(schema.taskEvents)[0]!.payload as object).sort()).toEqual(
+      ['previous', 'refined', 'overlapAnchors', 'matchedFiles', 'predictedFileCount'].sort(),
+    );
+  },
+);
+
+it('keeps the no-context prompt byte-identical to origin/main', () => {
+  const prompt = sprintPlanningStep.llm!.buildPrompt!({
+    detected: {
+      taskBrief: 'own request',
+      spec: 'own spec',
+      specSummary: '',
+      gateFeedback: '',
+      planOrdering: '',
     },
-  ]);
-  expect(Object.keys(fake.rows(schema.taskEvents)[0]!.payload as object).sort()).toEqual(
-    ['previous', 'refined', 'overlapAnchors', 'matchedFiles', 'predictedFileCount'].sort(),
+  } as never);
+  // Measured from the origin/main builder with the same fixture (p4/main-prompt.log).
+  expect(createHash('sha256').update(prompt).digest('hex')).toBe(
+    'e72a461149e02394e08121ff0b05b14f72fee99314930bae7fdc07e5f242afbd',
   );
 });

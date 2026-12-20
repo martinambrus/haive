@@ -1,7 +1,19 @@
-import { and, eq, isNull } from 'drizzle-orm';
-import { schema, type DbTx } from '@haive/database';
-import { CONFIG_KEYS, configService, type SprintPlan } from '@haive/shared';
-import { refreshTaskClaim, writeTaskClaim } from '@haive/shared/task-claims';
+import { randomUUID } from 'node:crypto';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { isLockNotAvailable, lockStepRows, schema, type DbTx } from '@haive/database';
+import { CONFIG_KEYS, configService, sprintPlanSchema, type SprintPlan } from '@haive/shared';
+import {
+  TASK_CLAIM_TERMINAL_STATUSES,
+  readPlannerClaims,
+  claimParkingEnabled,
+  claimPlanningUnits,
+  recordClaimDependencies,
+  type SprintClaimAdmission,
+  refreshTaskClaim,
+  writeTaskClaim,
+  type PlannerClaims,
+} from '@haive/shared/task-claims';
+import { boundClaimPaths } from '@haive/shared/task-claim-paths';
 import { openDirNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { loadTaskBaseBranch } from '../repo/task-worktree.js';
 import { gitExec } from '../repo/git-exec.js';
@@ -44,19 +56,43 @@ async function guardClaimWrite(ctx: StepContext, tx: DbTx): Promise<void> {
   if (!task) throw new StepSupersededError(ctx.taskStepId);
 }
 
+/** Retire only unresolved generations, after the owned step/task fence. */
+async function supersedeClaimDependencies(
+  tx: DbTx,
+  taskId: string,
+  planningGeneration?: string,
+): Promise<void> {
+  await tx
+    .update(schema.taskClaimDependencies)
+    .set({ state: 'superseded', resolvedAt: sql`clock_timestamp()` })
+    .where(
+      and(
+        eq(schema.taskClaimDependencies.waiterTaskId, taskId),
+        ...(planningGeneration
+          ? [sql`${schema.taskClaimDependencies.planningGeneration} <> ${planningGeneration}::uuid`]
+          : []),
+        eq(schema.taskClaimDependencies.state, 'unresolved'),
+      ),
+    );
+}
+
 /** Plan and claim commit together when observation succeeds; a rolled-back observation
  * falls back to one fenced plan commit. Inactive claims retain the original persist path. */
 export async function recordSprintClaim(
   ctx: StepContext,
   plan: SprintPlan,
   persist: (db: StepContext['db']) => Promise<void>,
-): Promise<void> {
+  effectiveMode: 'single' | 'dag' = plan.mode,
+): Promise<SprintClaimAdmission | undefined> {
   const observationFailed = (err: unknown) => {
     if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
     ctx.throwIfCancelled();
     ctx.logger.warn({ err }, 'cross-task claim failed; retaining sprint plan');
   };
   let task;
+  let parking = false;
+  let parkingUnknown = false;
+  let admission: SprintClaimAdmission | undefined;
   try {
     if (await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true)) {
       task = await ctx.db.query.tasks.findFirst({
@@ -71,11 +107,57 @@ export async function recordSprintClaim(
     await persist(ctx.db);
     return;
   }
+  try {
+    parking = await claimParkingEnabled();
+  } catch (err) {
+    parkingUnknown = true;
+    observationFailed(err);
+  }
+  const prepareAdmission = async () => {
+    const source = await ctx.db.query.taskSteps.findFirst({
+      where: eq(schema.taskSteps.id, ctx.taskStepId),
+      columns: { output: true },
+    });
+    const prior = (source?.output as { claimAdmission?: SprintClaimAdmission } | null)
+      ?.claimAdmission;
+    const units = claimPlanningUnits(plan, effectiveMode);
+    admission = {
+      version: 1,
+      planningGeneration:
+        prior?.sourceGeneration === (ctx.rerunGeneration ?? 0) &&
+        JSON.stringify(prior.units) === JSON.stringify(units)
+          ? prior.planningGeneration
+          : randomUUID(),
+      sourceGeneration: ctx.rerunGeneration ?? 0,
+      state: 'unverified',
+      claimWritten: false,
+      units,
+    };
+  };
+  if (parking || parkingUnknown) await prepareAdmission();
+  const publishAdmission = async (tx: DbTx) => {
+    if (!admission) return;
+    await tx
+      .update(schema.taskSteps)
+      .set({
+        output: sql`jsonb_set(coalesce(${schema.taskSteps.output},'{}'::jsonb),'{claimAdmission}',${JSON.stringify(admission)}::jsonb)`,
+      })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+  };
+  const publish = async (tx: DbTx) => {
+    // Successful observation retires old generations even with parking disabled.
+    await supersedeClaimDependencies(tx, ctx.taskId, admission?.planningGeneration);
+    await publishAdmission(tx);
+  };
   let persisted = false;
   const persistFenced = async (tx: DbTx) => {
     await persist(tx as unknown as StepContext['db']);
     // DAG rows precede the owned step/task fence, matching Retry's lock order.
     await guardClaimWrite(ctx, tx);
+  };
+  const persistObserved = async (tx: DbTx) => {
+    await persistFenced(tx);
+    await publish(tx);
     persisted = true;
   };
   try {
@@ -83,33 +165,71 @@ export async function recordSprintClaim(
     const named =
       (spec?.output as { affectedComponents?: { named?: unknown } } | null)?.affectedComponents
         ?.named ?? [];
-    await writeTaskClaim(
-      ctx.db,
-      {
-        taskId: ctx.taskId,
-        expectedFiles:
-          plan.mode === 'single'
-            ? (plan.estimated_files ?? [])
-            : plan.issues.flatMap((issue) => issue.estimated_files),
-        componentIds: Array.isArray(named)
-          ? named.flatMap((node: unknown) => {
-              if (!node || typeof node !== 'object' || !('id' in node)) return [];
-              return typeof node.id === 'string' ? [node.id] : [];
-            })
-          : [],
-      },
-      persistFenced,
-    );
+    const input = {
+      taskId: ctx.taskId,
+      expectedFiles:
+        plan.mode === 'single'
+          ? (plan.estimated_files ?? [])
+          : plan.issues.flatMap((issue) => issue.estimated_files),
+      componentIds: Array.isArray(named)
+        ? named.flatMap((node: unknown) => {
+            if (!node || typeof node !== 'object' || !('id' in node)) return [];
+            return typeof node.id === 'string' ? [node.id] : [];
+          })
+        : [],
+    };
+    if (admission && parking) {
+      await writeTaskClaim(
+        ctx.db,
+        input,
+        persistObserved,
+        {},
+        async (tx, repositoryId, hotspots) => {
+          const coverage = await recordClaimDependencies(
+            tx,
+            ctx.taskId,
+            repositoryId,
+            admission!,
+            hotspots,
+          );
+          admission!.claimWritten = true;
+          admission!.state =
+            !coverage.incomplete &&
+            admission!.units.length > 0 &&
+            admission!.units.every((unit) => !unit.incomplete) &&
+            !boundClaimPaths(admission!.units.flatMap((unit) => unit.files)).truncated
+              ? 'verified'
+              : 'unverified';
+          await publish(tx);
+        },
+      );
+    } else await writeTaskClaim(ctx.db, input, persistObserved);
   } catch (err) {
     // writeTaskClaim has fully rolled back, including any planning callback writes.
     // Its late-write timeout can abort the planning callback too. Retry outside that
     // observation bound; a genuine persistence failure still rejects in the fallback.
     observationFailed(err);
     persisted = false;
+    if (admission) {
+      admission.claimWritten = false;
+      admission.state = 'unverified';
+    }
   }
   // A disable or repository/task change between admission reads must not silently skip planning.
   // The fallback has no observation lock timeout; ownership refusals still roll it back.
-  if (!persisted) await ctx.db.transaction(persistFenced);
+  if (!persisted) {
+    // Even observation-only fallback must survive a crash with a durable repair input.
+    if (!admission) await prepareAdmission();
+    admission!.claimWritten = false;
+    admission!.state = 'unverified';
+    await ctx.db.transaction(async (tx) => {
+      await persistFenced(tx);
+      // Do not repeat failed dependency maintenance. The unverified marker forces
+      // entry repair before dependencies can be trusted (best effort with parking off).
+      await publishAdmission(tx);
+    });
+  }
+  return admission;
 }
 
 /** Best-effort host observation; a failed read leaves both cached files and their timestamp intact. */
@@ -173,5 +293,195 @@ export async function refreshClaimActualFiles(
     if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
     ctx.throwIfCancelled();
     ctx.logger.warn({ err }, 'cross-task actual-file refresh failed; retaining previous cache');
+  }
+}
+
+/** Advisory observation follows the existing claims failure rule: log and omit on read failure. */
+export async function loadPlannerClaims(ctx: StepContext): Promise<PlannerClaims | undefined> {
+  try {
+    const claims = await readPlannerClaims(ctx.db, ctx.taskId);
+    return claims.files.length || claims.components.length ? claims : undefined;
+  } catch (err) {
+    // Constructed detect/prepare contexts may omit these observation-only services.
+    // The production step runner always supplies both.
+    ctx.throwIfCancelled?.();
+    ctx.logger?.warn({ err }, 'cross-task planner claims unavailable; omitting advisory context');
+    return undefined;
+  }
+}
+
+/** Before any implementation pipeline, including persisted detect replay. A missing claim
+ * is retried using durable bounded planning inputs; no implementation dispatch can overtake
+ * a failed enforced admission. The master observation switch still disables all this work. */
+export async function repairSprintClaimBeforeImplementation(ctx: StepContext): Promise<void> {
+  // Match slice-1 observation on an unreadable config: visible warning, no implicit toggle.
+  let parking: boolean;
+  try {
+    if (!(await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true))) return;
+    parking = await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_PARK_ENABLED, false);
+  } catch (err) {
+    ctx.throwIfCancelled();
+    ctx.logger.warn(
+      { err },
+      'cross-task admission config unreadable; skipping repair until config recovers',
+    );
+    return;
+  }
+  const hasClaimTarget = async () => {
+    const task = await ctx.db.query.tasks.findFirst({
+      where: eq(schema.tasks.id, ctx.taskId),
+      columns: { type: true, repositoryId: true, status: true },
+    });
+    return (
+      task?.type === 'workflow' &&
+      !!task.repositoryId &&
+      !TASK_CLAIM_TERMINAL_STATUSES.some((status) => status === task.status)
+    );
+  };
+  for (let attempt = 0; ; attempt++) {
+    try {
+      if (!(await hasClaimTarget())) return;
+      const source = await ctx.db.query.taskSteps.findFirst({
+        where: and(
+          eq(schema.taskSteps.taskId, ctx.taskId),
+          eq(schema.taskSteps.stepId, '06b-sprint-planning'),
+        ),
+        orderBy: (steps, { desc }) => [desc(steps.round)],
+      });
+      if (!source || source.status !== 'done') return; // quick_bugfix/legacy workflows have no planner.
+      const output = source.output as {
+        mode?: string;
+        claimAdmission?: SprintClaimAdmission;
+      } | null;
+      const existing = await ctx.db.query.taskClaims.findFirst({
+        where: eq(schema.taskClaims.taskId, ctx.taskId),
+        columns: { taskId: true },
+      });
+      let admission = output?.claimAdmission;
+      if (existing && (!admission || admission.claimWritten)) return;
+      if (!admission) {
+        // Legacy plan-only fallback: recover DAG estimates when present. A single-mode plan
+        // without retained hints remains explicitly unverified rather than inventing coverage.
+        const stored = await ctx.db.query.taskDagPlans.findFirst({
+          where: eq(schema.taskDagPlans.taskStepId, source.id),
+          columns: { planJson: true },
+        });
+        const parsed = sprintPlanSchema.safeParse(stored?.planJson ?? { mode: 'single' });
+        const plan = parsed.success ? parsed.data : sprintPlanSchema.parse({ mode: 'single' });
+        admission = {
+          version: 1,
+          planningGeneration: randomUUID(),
+          sourceGeneration: source.rerunGeneration ?? 0,
+          state: 'unverified',
+          claimWritten: false,
+          units: claimPlanningUnits(plan, output?.mode === 'dag' ? 'dag' : 'single'),
+        };
+      }
+      const repair = { ...admission, claimWritten: true };
+      repair.state =
+        repair.units.length > 0 &&
+        repair.units.every((unit) => !unit.incomplete) &&
+        !boundClaimPaths(repair.units.flatMap((unit) => unit.files)).truncated
+          ? 'verified'
+          : 'unverified';
+      let written = false;
+      let currentOutput: Record<string, unknown> | null = null;
+      const spec = await loadPreviousStepOutput(ctx.db, ctx.taskId, '04-phase-0b-pre-planning');
+      const named = (spec?.output as { affectedComponents?: { named?: unknown } } | null)
+        ?.affectedComponents?.named;
+      const componentIds = Array.isArray(named)
+        ? named.flatMap((node) =>
+            node && typeof node === 'object' && typeof node.id === 'string' ? [node.id] : [],
+          )
+        : [];
+      await writeTaskClaim(
+        ctx.db,
+        {
+          taskId: ctx.taskId,
+          expectedFiles: repair.units.flatMap((unit) => unit.files),
+          expectedFilesTruncated: repair.units.some(
+            (unit) => unit.incomplete && unit.files.length > 0,
+          ),
+          componentIds,
+        },
+        async (tx) => {
+          // Retry/Stop take one ordered step batch, then the task fence. Never invert it.
+          await lockStepRows(
+            tx,
+            and(
+              eq(schema.taskSteps.taskId, ctx.taskId),
+              inArray(schema.taskSteps.id, [source.id, ctx.taskStepId]),
+            ),
+          );
+          const current = await tx.query.taskSteps.findFirst({
+            where: eq(schema.taskSteps.id, source.id),
+          });
+          const currentAdmission = (
+            current?.output as { claimAdmission?: SprintClaimAdmission } | null
+          )?.claimAdmission;
+          if (
+            !current ||
+            current.status !== 'done' ||
+            current.rerunGeneration !== source.rerunGeneration ||
+            currentAdmission?.planningGeneration !== output?.claimAdmission?.planningGeneration
+          )
+            throw new StepSupersededError(source.id);
+          currentOutput = current.output as Record<string, unknown> | null;
+          await guardClaimWrite(ctx, tx);
+        },
+        {},
+        async (tx, repositoryId, hotspots) => {
+          if (parking) {
+            const coverage = await recordClaimDependencies(
+              tx,
+              ctx.taskId,
+              repositoryId,
+              repair,
+              hotspots,
+            );
+            if (coverage.incomplete) repair.state = 'unverified';
+          } else {
+            // Best effort with parking off: the savepoint keeps a failed supersede from undoing
+            // the claim write; the next 06b apply retires those rows instead.
+            try {
+              await tx.transaction((savepoint) =>
+                supersedeClaimDependencies(savepoint, ctx.taskId, repair.planningGeneration),
+              );
+            } catch (err) {
+              ctx.logger.warn(
+                { err },
+                'cross-task earlier planning dependencies were not superseded',
+              );
+            }
+          }
+          await tx
+            .update(schema.taskSteps)
+            .set({ output: { ...currentOutput, claimAdmission: repair } })
+            .where(eq(schema.taskSteps.id, source.id));
+          written = true;
+        },
+      );
+      if (
+        !written &&
+        parking &&
+        (await hasClaimTarget()) &&
+        (await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true))
+      )
+        throw new Error('Claim admission could not be verified before implementation');
+      return;
+    } catch (err) {
+      if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
+      ctx.throwIfCancelled();
+      if (attempt === 0 && isLockNotAvailable(err)) {
+        ctx.logger.warn({ err }, 'cross-task admission lock timed out; retrying once');
+        continue;
+      }
+      ctx.logger.warn(
+        { err },
+        'cross-task missing-claim repair failed; admission remains unverified',
+      );
+      if (parking) throw err;
+      return;
+    }
   }
 }

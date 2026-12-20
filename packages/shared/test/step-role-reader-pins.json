@@ -5118,5 +5118,29 @@
     "value": "@role-alias:SPEC_DRAFT_STEP",
     "count": 1,
     "reason": "Only the 04 draft stage row carries the authored spec while seeding the spec view reads; compares physical ids, no task output read."
+  },
+  {
+    "file": "packages/worker/src/step-engine/step-runner.ts",
+    "symbol": "advanceStepWithinNonce",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "06c-dag-execute",
+    "count": 1,
+    "reason": "Legacy workflow implementation admission: repair its 06b claim before any pipeline or replay; no role output is consumed here."
+  },
+  {
+    "file": "packages/worker/src/step-engine/step-runner.ts",
+    "symbol": "advanceStepWithinNonce",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "07-phase-2-implement",
+    "count": 1,
+    "reason": "Legacy workflow implementation admission: repair its 06b claim before any pipeline or replay; no role output is consumed here."
+  },
+  {
+    "file": "packages/worker/src/step-engine/task-claims.ts",
+    "symbol": "repairSprintClaimBeforeImplementation.spec",
+    "context": "loadPreviousStepOutput",
+    "value": "04-phase-0b-pre-planning",
+    "count": 1,
+    "reason": "Workflow-only claim repair reads the same named affected components as recordSprintClaim; no implementation or spec output is substituted."
   }
 ]

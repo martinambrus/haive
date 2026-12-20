@@ -273,7 +273,8 @@ Settle shapes at implementation. Allocate migration numbers then, columns last
       the landing evidence, and a boot and stalled-sweep pass, so a release that lands while the
       worker is down still wakes its waiters.
    4. Planner context and external dependencies at `06b` (fenced, file paths and component names
-      only across users), derived under the repository claim lock; T814 items 1 and 5.
+      only across users), derived under the repository claim lock; board T814 items 1 and 4 (claim
+      repair after the plan-only fallback, single-mode estimates). Built 2026-12-20.
    5. Release sync and revisit as a replayable continuation: pinned base, `git-merge.ts`, the merge
       resolver, one revisit decision per deferred unit through the replanner contract.
    6. The `claim` park, Proceed anyway (owner of the waiter, exact park id, never shrinks the

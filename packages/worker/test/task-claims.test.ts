@@ -9,7 +9,8 @@ const h = vi.hoisted(() => ({
   spec: vi.fn(),
   setup: vi.fn(),
 }));
-vi.mock('@haive/shared/task-claims', () => ({
+vi.mock('@haive/shared/task-claims', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@haive/shared/task-claims')>()),
   refreshTaskClaim: h.refresh,
   writeTaskClaim: h.write,
 }));
@@ -22,7 +23,7 @@ vi.mock('../src/step-engine/steps/onboarding/_helpers.js', () => ({
   loadPreviousStepOutput: async (_db: unknown, _task: string, step: string) =>
     step === '01-worktree-setup' ? h.setup() : h.spec(),
 }));
-import { configService } from '@haive/shared';
+import { CONFIG_KEYS, configService } from '@haive/shared';
 import {
   CLAIM_GIT_TIMEOUT_MS,
   refreshClaimActualFiles,
@@ -57,7 +58,9 @@ beforeEach(() => {
   h.claim.mockResolvedValue({ taskId: randomUUID() });
   h.spec.mockResolvedValue(null);
   h.setup.mockResolvedValue({ status: 'done', output: { baseBranch: 'main' } });
-  vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+  vi.spyOn(configService, 'getBoolean').mockImplementation(
+    async (key) => key === CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED,
+  );
 });
 
 it.each([new TaskCancelledError(), new StepSupersededError(randomUUID())])(
@@ -75,6 +78,23 @@ it.each([new TaskCancelledError(), new StepSupersededError(randomUUID())])(
     ).rejects.toBe(err);
     expect(persist).not.toHaveBeenCalled();
     expect(ctx.logger.warn).not.toHaveBeenCalled();
+  },
+);
+it.each([new TaskCancelledError(), new StepSupersededError(randomUUID())])(
+  'propagates a fence refusal from the plan-only fallback: %s',
+  async (err) => {
+    const ctx = context();
+    h.write.mockRejectedValueOnce(new Error('observation unavailable'));
+    ctx.db.transaction = vi.fn(async (work) => work(ctx.db)) as never;
+    const persist = vi.fn().mockRejectedValue(err);
+    await expect(
+      recordSprintClaim(
+        ctx,
+        { mode: 'single', rationale: '', max_parallel: 1, issues: [], levels: [] },
+        persist,
+      ),
+    ).rejects.toBe(err);
+    expect(persist).toHaveBeenCalledOnce();
   },
 );
 afterEach(() => {

@@ -1,3 +1,4 @@
+import { repairSprintClaimBeforeImplementation } from './task-claims.js';
 import {
   augmentSingletonPrompt,
   augmentMiningPrompt,
@@ -4066,6 +4067,9 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       await foldCliParkOnResume(db, current.id);
     }
 
+    if (meta.id === '06c-dag-execute' || meta.id === '07-phase-2-implement') {
+      await repairSprintClaimBeforeImplementation(ctx);
+    }
     await assertRequiredRoleInputs(ctx, stepDef);
     let redetected = false;
     if (

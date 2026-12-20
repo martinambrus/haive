@@ -1,3 +1,19 @@
+export {
+  boundPlannerClaims,
+  buildPlannerClaimContext,
+  PLANNER_CLAIM_CONTEXT_LIMITS,
+} from './task-claim-planner-context.js';
+export {
+  claimPlanningUnits,
+  recordClaimDependencies,
+  type ClaimPlanningUnit,
+  type SprintClaimAdmission,
+} from './task-claim-dependencies.js';
+export {
+  readPlannerClaims,
+  claimParkingEnabled,
+  type PlannerClaims,
+} from './task-claim-planning.js';
 import { nextTaskClaimTenure } from './task-claim-revival.js';
 export {
   deriveTaskClaimRelease,
@@ -31,6 +47,7 @@ import {
   boundClaimPaths,
   claimOverlap,
   MAX_TASK_CLAIM_FILES,
+  TASK_CLAIM_TERMINAL_STATUSES,
   type TaskClaimView,
 } from './task-claim-paths.js';
 
@@ -48,7 +65,7 @@ export const CLAIM_WRITE_LIMITS = {
 } as const;
 export type ClaimWriteLimits = { [K in keyof typeof CLAIM_WRITE_LIMITS]: number };
 export const CLAIM_OVERLAP_EVENT = 'task.claim_overlap_observed';
-const ended = ['completed', 'cancelled', 'failed'] as const;
+export { TASK_CLAIM_TERMINAL_STATUSES };
 export const claimsEnabled = () =>
   configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true);
 
@@ -79,7 +96,7 @@ async function liveClaims(
         eq(schema.taskClaims.repositoryId, repositoryId),
         eq(schema.tasks.repositoryId, repositoryId),
         eq(schema.tasks.type, 'workflow'),
-        notInArray(schema.tasks.status, [...ended]),
+        notInArray(schema.tasks.status, [...TASK_CLAIM_TERMINAL_STATUSES]),
       ),
     )
     .orderBy(asc(schema.taskClaims.claimedAt));
@@ -140,7 +157,13 @@ async function recordOverlaps(
   }
 }
 
-type ClaimInput = { taskId: string; expectedFiles: string[]; componentIds: string[] };
+type ClaimInput = {
+  taskId: string;
+  expectedFiles: string[];
+  componentIds: string[];
+  /** Recovery may have only the retained bounded files, but must keep their omission visible. */
+  expectedFilesTruncated?: boolean;
+};
 type Guard = (tx: DbTx) => Promise<void>;
 
 /** Repository key -> repository KEY SHARE -> caller's owned step/task -> claim/event rows.
@@ -151,6 +174,7 @@ async function mutateClaim(
   write: (tx: DbTx, repositoryId: string) => Promise<void>,
   beforeWrite: Guard | undefined,
   limits: ClaimWriteLimits,
+  afterWrite?: (tx: DbTx, repositoryId: string, hotspots: string[]) => Promise<void>,
 ) {
   if (!(await claimsEnabled())) return;
   const task = await db.query.tasks.findFirst({
@@ -188,12 +212,18 @@ async function mutateClaim(
         eq(schema.tasks.id, taskId),
         eq(schema.tasks.repositoryId, repositoryId),
         eq(schema.tasks.type, 'workflow'),
-        notInArray(schema.tasks.status, [...ended]),
+        notInArray(schema.tasks.status, [...TASK_CLAIM_TERMINAL_STATUSES]),
       ),
       columns: { id: true },
     });
     if (!current) return;
     await boundedLockWait(tx, () => write(tx, repositoryId), limits.lateLockMs);
+    if (afterWrite)
+      await boundedLockWait(
+        tx,
+        () => afterWrite(tx, repositoryId, repo.hotspots),
+        limits.lateLockMs,
+      );
     // Foreign task event FKs must not wait indefinitely behind a concurrent task deletion.
     await boundedLockWait(
       tx,
@@ -215,16 +245,15 @@ export async function writeTaskClaim(
   input: ClaimInput,
   beforeWrite?: Guard,
   limits: Partial<ClaimWriteLimits> = {},
+  afterWrite?: (tx: DbTx, repositoryId: string, hotspots: string[]) => Promise<void>,
 ): Promise<void> {
   const maxFiles = limits.maxFiles ?? MAX_TASK_CLAIM_FILES;
   await mutateClaim(
     db,
     input.taskId,
     async (tx, repositoryId) => {
-      const { files: expectedFiles, truncated: expectedFilesTruncated } = boundClaimPaths(
-        input.expectedFiles,
-        maxFiles,
-      );
+      const { files: expectedFiles, truncated } = boundClaimPaths(input.expectedFiles, maxFiles);
+      const expectedFilesTruncated = input.expectedFilesTruncated === true || truncated;
       const componentIds = [...new Set(input.componentIds.map(canonicalUuid))].sort();
       await tx
         .insert(schema.taskClaims)
@@ -248,6 +277,7 @@ export async function writeTaskClaim(
     },
     beforeWrite,
     { ...CLAIM_WRITE_LIMITS, ...limits },
+    afterWrite,
   );
 }
 

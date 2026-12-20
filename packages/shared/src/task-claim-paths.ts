@@ -13,6 +13,8 @@ export const DEFAULT_CLAIM_HOTSPOTS = [
 
 /** Same per-list budget as tasks.changed_paths; omissions remain explicit to readers. */
 export const MAX_TASK_CLAIM_FILES = 200;
+/** A claim stops being live on failure too, although a failed task may be retried. */
+export const TASK_CLAIM_TERMINAL_STATUSES = ['completed', 'cancelled', 'failed'] as const;
 export function boundClaimPaths(paths: readonly string[], maxFiles = MAX_TASK_CLAIM_FILES) {
   const files = normalizeClaimPaths(paths);
   return { files: files.slice(0, maxFiles), truncated: files.length > maxFiles };
