@@ -1,3 +1,4 @@
+import { requestTaskClaimRelease } from '@haive/shared/task-claims';
 import {
   attemptsRow,
   loadAttemptPreview,
@@ -807,6 +808,7 @@ export async function markTaskCompleted(
     );
     return;
   }
+  requestTaskClaimRelease(db, taskId);
   await cleanupTaskContainers(db, taskId, 'completed');
   await maybeUnloadTaskEmbedModel(db, taskId);
   await unloadTaskOllamaCliModels(db, taskId);
@@ -905,7 +907,7 @@ export type TaskCancelOutcome = 'cancelled' | 'already_cancelled' | 'completed' 
  *  task keeps its stamps (no completed_at rewrite, no second epoch bump) but still gets the event
  *  the stalled re-drive paces its retries on. The transaction takes no step row. */
 export async function markTaskCancelled(db: Database, taskId: string): Promise<TaskCancelOutcome> {
-  return db.transaction(async (tx) => {
+  const outcome = await db.transaction(async (tx) => {
     const [task] = await tx
       .select({ status: schema.tasks.status, pausedAt: schema.tasks.pausedAt })
       .from(schema.tasks)
@@ -934,8 +936,10 @@ export async function markTaskCancelled(db: Database, taskId: string): Promise<T
       await tx.update(schema.tasks).set({ pausedAt: null }).where(eq(schema.tasks.id, taskId));
     }
     await appendEvent(tx, taskId, null, 'task.cancelled', { source: 'worker' });
-    return task.status === 'cancelled' ? 'already_cancelled' : 'cancelled';
+    return task.status === 'cancelled' ? ('already_cancelled' as const) : ('cancelled' as const);
   });
+  if (outcome !== 'gone') requestTaskClaimRelease(db, taskId);
+  return outcome;
 }
 
 /** With no unresolved id, `unlistedStepId` is a registered step outside the run list. */
@@ -1133,6 +1137,7 @@ async function settleFailedTask(
   taskId: string,
   stoppedFailure?: { status: string; completedAt: Date | null },
 ): Promise<void> {
+  requestTaskClaimRelease(db, taskId);
   // Capture the failure before any teardown: a later Stop must keep its own request pending.
   let failure = stoppedFailure;
   if (!failure) {

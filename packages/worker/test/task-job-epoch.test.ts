@@ -491,6 +491,7 @@ stepRegistry.register({
 } as StepDefinition);
 
 beforeEach(() => {
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
   vi.spyOn(configService, 'getFresh').mockResolvedValue('normal');
 });
 

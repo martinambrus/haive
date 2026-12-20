@@ -1,3 +1,4 @@
+import { requestTaskClaimRelease } from '@haive/shared/task-claims';
 import { moduleDependentRows, moduleDependents } from '@haive/shared/modularity-server';
 import { eq, isNotNull, sql } from 'drizzle-orm';
 import { schema, type Database, type DbTx } from '@haive/database';
@@ -202,6 +203,7 @@ const stopTask = async (
   const counts = await db.transaction((tx) =>
     supersedeLiveRuns(tx, taskId, { failTask: true, actor: 'admin' }),
   );
+  if (counts.failedAt !== null) requestTaskClaimRelease(db, taskId);
   try {
     return { ...counts, killed: await killTaskSandboxesOrThrow(taskId) };
   } catch (err) {
