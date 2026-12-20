@@ -1,8 +1,9 @@
 # Cross-task claims: tasks that see each other's work and park only the part that collides
 
 > Status: slice 1 shipped 2026-12-13 in #1432 (read-only claims, overlap events, task-page panel, kill switch
-> `CROSS_TASK_CLAIMS_ENABLED`, migration `0259`; topic file `docs/architecture/cross-task-claims.md`). Slices 2 to 5 not
-> started. Planned 2026-12-07 against `main` at `bac4fc700`.
+> `CROSS_TASK_CLAIMS_ENABLED`, migration `0259`; topic file `docs/architecture/cross-task-claims.md`). Slice 2 in
+> progress since 2026-12-20, built PR by PR behind `CROSS_TASK_PARK_ENABLED` (default off); its build order and settled
+> defaults are under Slices. Slices 3 to 5 not started. Planned 2026-12-07 against `main` at `bac4fc700`.
 >
 > Owner decisions (2026-12-07, brainstormed in one session):
 > - Response to an overlap is the **partial park** (DAG issues that collide wait, the rest run).
@@ -258,6 +259,48 @@ Settle shapes at implementation. Allocate migration numbers then, columns last
    resumes when the holder merges, and drops an issue the holder already did; Proceed anyway
    releases at once; a holder ending with `keep` releases its waiters onto their current base; a
    worker restart mid-park re-drives the park.
+   **Build order** (read-only design map on `d9c932064`, 2026-12-20). Every PR keeps
+   `CROSS_TASK_PARK_ENABLED` off; the owner's enable control appears only in the last one.
+   1. Claim inputs safe for enforcement, no migration: bounded claim write, malformed component
+      arrays skipped, the canonical base resolver (`loadTaskBaseBranch`), and an overlap pass that
+      compares only the changed claim with its peers (T814 items 2, 8, 9, 10).
+   2. Durable protocol and configuration, one additive migration: dependency rows keyed by
+      planning generation, unit (issue or the single-mode whole spec) and holder tenure; a release
+      ledger keyed by holder and tenure; park rows carrying resume state and the Proceed actor; a
+      step column naming the claim wait; a nullable batch cursor on the DAG plan; config defaults
+      (park off, idle 60). No caller yet.
+   3. Releases recorded and wakeups recoverable: one release reconciler after every terminal end,
+      the landing evidence, and a boot and stalled-sweep pass, so a release that lands while the
+      worker is down still wakes its waiters.
+   4. Planner context and external dependencies at `06b` (fenced, file paths and component names
+      only across users), derived under the repository claim lock; T814 items 1 and 5.
+   5. Release sync and revisit as a replayable continuation: pinned base, `git-merge.ts`, the merge
+      resolver, one revisit decision per deferred unit through the replanner contract.
+   6. The `claim` park, Proceed anyway (owner of the waiter, exact park id, never shrinks the
+      holder's claim) and the human-wait threshold, with every UI projection.
+   7. Partial DAG execution: a persisted runnable-batch cursor; free work runs, the step parks only
+      when nothing eligible remains; claim waits never count as issue failures or spend fix-loop
+      budget.
+   8. Single-mode whole-task park before `07`, the admin switch and idle threshold, acceptance.
+
+   **Settled defaults** (recommendations accepted under the owner's overnight rule, 2026-12-20):
+   - Free siblings and later independent issues run in persisted batches; internal dependencies
+     stay, and checkpoints cover only complete logical levels.
+   - Release happens at terminal completion; landing is recorded when it is seen. Failed and
+     cancelled endings take the no-sync path.
+   - A released tenure stays released: a failed task that revives takes a new, later tenure and
+     never regains its old priority. Ordinary replanning keeps its tenure.
+   - A waiter syncs automatically only onto a base the holder's landing is proven to reach;
+     otherwise it stays parked, visibly, with Proceed anyway.
+   - Incomplete coverage (caps, a missing single-mode estimate, quick bugfixes) is shown as
+     unverified admission, never as complete protection; when admission cannot complete, an
+     explicit owner bypass is needed. Nothing parks on components alone.
+   - Generated-file hotspots come from explicit git attributes plus exact-path overrides, never
+     from filename heuristics.
+   - A drop because the holder already supplied the work is kept in `06c.dropped` with the release
+     and base evidence; its dependents are satisfied only after the holder's change is merged in.
+   - Dead non-terminal tasks keep their claim (death is recoverable); their waiters see the hold
+     and can Proceed anyway. `quick_bugfix` stays exempt and says so (T814 item 3).
 3. **Holder awareness.** The "already changed by another task" block and the new-overlap flags.
 4. **Facts and `announce`.** Event rows on both task pages; the `announce` tool, its delivery by
    steer or prompt, caps and fencing.

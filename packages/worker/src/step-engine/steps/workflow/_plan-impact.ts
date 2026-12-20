@@ -184,8 +184,27 @@ async function loadFromSpecOutput(ctx: StepContext): Promise<Picked | null> {
   const affected = (row?.output as { affectedComponents?: AffectedComponentsOutput } | null)
     ?.affectedComponents;
   if (!affected) return null;
-  const named = affected.named ?? [];
-  const reached = affected.reached ?? [];
+  const named = Array.isArray(affected.named)
+    ? affected.named.filter(
+        (n) =>
+          n != null &&
+          typeof n === 'object' &&
+          typeof n.id === 'string' &&
+          typeof n.title === 'string',
+      )
+    : [];
+  const reached = Array.isArray(affected.reached)
+    ? affected.reached.filter(
+        (r) =>
+          r != null &&
+          typeof r === 'object' &&
+          typeof r.id === 'string' &&
+          typeof r.title === 'string' &&
+          typeof r.depth === 'number' &&
+          Number.isFinite(r.depth) &&
+          typeof r.via === 'string',
+      )
+    : [];
   if (named.length === 0 && reached.length === 0) return null;
 
   const near = reached.filter((r) => r.depth <= IMPACT_DEFAULT_VIEW_DEPTH);

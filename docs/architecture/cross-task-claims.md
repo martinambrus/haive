@@ -14,10 +14,14 @@ One `task_claims` row per workflow task (migration `0259`). The worker writes it
   `estimated_files`. The top-level field keeps only its string elements and falls back to
   `undefined` for a non-array, so a malformed hint never fails a plan parse.
 - **Components:** the `affectedComponents.named` ids of `04-phase-0b-pre-planning`, spelled
-  through `canonicalUuid`. A non-string id is skipped.
+  through `canonicalUuid`. A non-array list, a null element or a non-string id is skipped; the
+  other ids are kept and the claim is still written.
 - **Actual files:** `refreshClaimActualFiles` runs after every DAG level checkpoint, at the end of
   `07` and at `10`. It reads the host git through the held worktree descriptor
-  (`openDirNoFollow`), with a 10 s timeout: `merge-base HEAD <baseBranch>`, then
+  (`openDirNoFollow`), with a 10 s timeout: `merge-base HEAD <baseBranch>` (the base comes from
+  `loadTaskBaseBranch`, the latest worktree-setup round, as every other base reader; a task whose
+  latest round was skipped, so it works in the repository root, has no fork point and keeps
+  expected files only), then
   `diff --name-only` against that fork plus untracked files. A failed read keeps the previous
   cache and its timestamp. A task with no claim row runs no git.
 - **Paths:** normalised once at the write (`normalizeClaimPaths`: relative POSIX paths, no `..`
@@ -30,18 +34,20 @@ max + 1 microsecond)`), backed by the unique index `(repository_id, claimed_at)`
   or `failed`. There is no release column yet; landing is slice 2.
 
 Not claimed: tasks on the `quick_bugfix` path (it has no `06b`). A task marked `dead_at` but not
-terminal still shows. Both are inherited for slice 2.
+terminal still shows. Slice 2 keeps both on purpose (the plan's settled defaults): a dead task can
+recover, so its claim holds and its waiters can Proceed anyway, and `quick_bugfix` stays exempt.
 
 ## Write path and the failure rule
 
-Lock order. Steps 1 to 4 and the overlap events wait under `boundedLockWait` (repository 1 s,
-later waits `LATE_LOCK_WAIT_MS`):
+Lock order. Every step waits under `boundedLockWait` (repository 1 s, later waits
+`LATE_LOCK_WAIT_MS`):
 
 1. the repository advisory transaction lock (`taskClaimsLockKey`);
 2. the repository row, KEY SHARE;
 3. the caller's plan write;
 4. the step and task ownership fence (`guardClaimWrite`);
-5. the claim row (its wait is not bounded), then the overlap events (bounded again).
+5. the claim row, then the overlap events, each bounded on its own (a concurrent task delete
+   cannot pin the repository-locked transaction).
 
 The sprint plan commits with the claim in one transaction. Any other failure in the observation
 (lock timeout `55P03`, a claim or event write error) rolls the whole transaction back. The plan is
@@ -67,8 +73,13 @@ components are listed, never counted as an overlap.
 
 Barrel `index` files and files marked as generated are not defaults.
 
-**Events:** each claim write records one `task.claim_overlap_observed` event on the later task
-per (later task, earlier task, file set), with payload `{ version: 1, files, readOnly: true }`.
+**Events:** each claim write or refresh compares the changed claim with every other live claim on
+the repository, in both roles (its expected files against an earlier claim's expected and actual
+files, and a later claim's expected files against its own), so the pass is linear in the claims
+held under the repository lock. Only pairs that include the changed claim can change; a hotspot
+edit or a revived task records nothing until one member of the pair is next written, so the event
+count below undercounts those pairs. It records one `task.claim_overlap_observed`
+event on the later task per (later task, earlier task, file set), with payload `{ version: 1, files, readOnly: true }`.
 The event id is a hash of that tuple, so a replay and a recurring identical set dedupe.
 `activityEvents` hides it from the Activity feed. These rows are the install's would-park count
 before slice 2.

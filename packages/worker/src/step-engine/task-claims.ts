@@ -3,6 +3,7 @@ import { schema, type DbTx } from '@haive/database';
 import { CONFIG_KEYS, configService, type SprintPlan } from '@haive/shared';
 import { refreshTaskClaim, writeTaskClaim } from '@haive/shared/task-claims';
 import { openDirNoFollow, relUnder } from '@haive/shared/fs-safe';
+import { loadTaskBaseBranch } from '../repo/task-worktree.js';
 import { gitExec } from '../repo/git-exec.js';
 import { loadPreviousStepOutput } from './steps/onboarding/_helpers.js';
 import { taskWriteTarget, StepSupersededError } from './step-ownership.js';
@@ -80,8 +81,8 @@ export async function recordSprintClaim(
   try {
     const spec = await loadPreviousStepOutput(ctx.db, ctx.taskId, '04-phase-0b-pre-planning');
     const named =
-      (spec?.output as { affectedComponents?: { named?: { id: unknown }[] } } | null)
-        ?.affectedComponents?.named ?? [];
+      (spec?.output as { affectedComponents?: { named?: unknown } } | null)?.affectedComponents
+        ?.named ?? [];
     await writeTaskClaim(
       ctx.db,
       {
@@ -90,7 +91,12 @@ export async function recordSprintClaim(
           plan.mode === 'single'
             ? (plan.estimated_files ?? [])
             : plan.issues.flatMap((issue) => issue.estimated_files),
-        componentIds: named.map((n) => n.id).filter((id): id is string => typeof id === 'string'),
+        componentIds: Array.isArray(named)
+          ? named.flatMap((node: unknown) => {
+              if (!node || typeof node !== 'object' || !('id' in node)) return [];
+              return typeof node.id === 'string' ? [node.id] : [];
+            })
+          : [],
       },
       persistFenced,
     );
@@ -130,8 +136,7 @@ export async function refreshClaimActualFiles(
     const dir = await openDirNoFollow(ctx.repoPath, prefix);
     let files: string[];
     try {
-      const setup = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
-      const base = (setup?.output as { baseBranch?: string } | null)?.baseBranch;
+      const base = await loadTaskBaseBranch(ctx.db, ctx.taskId);
       if (!base) throw new Error('Claim base unavailable');
       const cwd = `/proc/self/fd/${dir.fd}`;
       const run = (args: string[]) =>

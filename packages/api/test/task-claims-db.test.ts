@@ -410,6 +410,75 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
       await holder;
     }
   });
+  it('bounds a claim FK wait behind a concurrent task-row delete lock', async () => {
+    const id = await task();
+    const taken = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = db.transaction(async (tx) => {
+      await tx.execute(sql`select id from tasks where id = ${id}::uuid for update`);
+      taken.resolve();
+      await release.promise;
+    });
+    await taken.promise;
+    try {
+      let rejected: unknown;
+      try {
+        await writeTaskClaim(
+          db,
+          { taskId: id, expectedFiles: ['locked.ts'], componentIds: [] },
+          async (tx) => {
+            // A server-side safety net makes the unchanged-code control finite.
+            // 57014 means the claim missed its own shorter lock bound.
+            await tx.execute(sql`set local statement_timeout = '500ms'`);
+          },
+          { lateLockMs: 10 },
+        );
+      } catch (err) {
+        rejected = err;
+      }
+      expect(hasPgCode(rejected, '55P03')).toBe(true);
+      expect(await db.select().from(schema.taskClaims)).toHaveLength(0);
+    } finally {
+      release.resolve();
+      await holder;
+    }
+  });
+  it('preserves every legacy event for three claims through rewrites and actual-file refresh', async () => {
+    const a = await task(),
+      b = await task(),
+      c = await task();
+    await claim(a, ['a.ts']);
+    await claim(b, ['a.ts', 'b.ts']);
+    await claim(c, ['a.ts', 'b.ts']);
+    const snapshot = async () =>
+      (await Promise.all([events(a), events(b), events(c)]))
+        .flat()
+        .map(({ id, taskId, eventType, payload }) => ({ id, taskId, eventType, payload }))
+        .sort((x, y) => x.id.localeCompare(y.id));
+    const before = await snapshot();
+    expect(before).toHaveLength(3);
+    // Rewrites visit the middle, earlier and later positions and must keep all event bytes.
+    await claim(b, ['a.ts', 'b.ts']);
+    await claim(a, ['a.ts']);
+    await claim(c, ['a.ts', 'b.ts']);
+    expect(await snapshot()).toEqual(before);
+    await refreshTaskClaim(db, a, ['b.ts'], new Date());
+    const after = await snapshot();
+    expect(after).toHaveLength(5);
+    expect(after).toEqual(expect.arrayContaining(before));
+    expect(after.filter((event) => !before.some((old) => old.id === event.id))).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          taskId: b,
+          payload: { version: 1, files: ['a.ts', 'b.ts'], readOnly: true },
+        }),
+        expect.objectContaining({
+          taskId: c,
+          payload: { version: 1, files: ['a.ts', 'b.ts'], readOnly: true },
+        }),
+      ]),
+    );
+  });
   it('does not expose another repository claim even when it names the same files', async () => {
     const otherRepo = randomUUID(),
       otherTask = randomUUID(),

@@ -75,35 +75,43 @@ async function liveClaims(
 async function recordOverlaps(
   tx: DbTx,
   repositoryId: string,
+  taskId: string,
   hotspots: string[],
   maxFiles: number,
 ) {
   const claims = await liveClaims(tx, repositoryId, maxFiles);
-  for (let laterIndex = 1; laterIndex < claims.length; laterIndex++) {
-    const later = claims[laterIndex]!;
-    for (const earlier of claims.slice(0, laterIndex)) {
-      const files = claimOverlap(
-        later.expectedFiles,
-        [...earlier.expectedFiles, ...earlier.actualFiles],
-        hotspots,
-      );
-      if (!files.length) continue;
-      // A stable event key deduplicates replay and a recurring identical set, without retaining
-      // another user's identity in the payload served by the task's ordinary Activity endpoint.
-      const hex = createHash('sha256')
-        .update(JSON.stringify([CLAIM_OVERLAP_EVENT, later.taskId, earlier.taskId, files]))
-        .digest('hex');
-      const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
-      await tx
-        .insert(schema.taskEvents)
-        .values({
-          id,
-          taskId: later.taskId,
-          eventType: CLAIM_OVERLAP_EVENT,
-          payload: { version: 1, files, readOnly: true },
-        })
-        .onConflictDoNothing();
-    }
+  const mutatedId = canonicalUuid(taskId);
+  const index = claims.findIndex((claim) => claim.taskId === mutatedId);
+  const mutated = claims[index];
+  if (!mutated) return;
+  // Observe this mutation against its peers, preserving the claimed_at direction:
+  // the later expected files meet the earlier expected + actual files.
+  // A hotspot edit or revived claim is observed only when one member of a pair is next written.
+  for (let peerIndex = 0; peerIndex < claims.length; peerIndex++) {
+    if (peerIndex === index) continue;
+    const peer = claims[peerIndex]!;
+    const [later, earlier] = peerIndex < index ? [mutated, peer] : [peer, mutated];
+    const files = claimOverlap(
+      later.expectedFiles,
+      [...earlier.expectedFiles, ...earlier.actualFiles],
+      hotspots,
+    );
+    if (!files.length) continue;
+    // A stable event key deduplicates replay and a recurring identical set, without retaining
+    // another user's identity in the payload served by the task's ordinary Activity endpoint.
+    const hex = createHash('sha256')
+      .update(JSON.stringify([CLAIM_OVERLAP_EVENT, later.taskId, earlier.taskId, files]))
+      .digest('hex');
+    const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+    await tx
+      .insert(schema.taskEvents)
+      .values({
+        id,
+        taskId: later.taskId,
+        eventType: CLAIM_OVERLAP_EVENT,
+        payload: { version: 1, files, readOnly: true },
+      })
+      .onConflictDoNothing();
   }
 }
 
@@ -160,11 +168,11 @@ async function mutateClaim(
       columns: { id: true },
     });
     if (!current) return;
-    await write(tx, repositoryId);
+    await boundedLockWait(tx, () => write(tx, repositoryId), limits.lateLockMs);
     // Foreign task event FKs must not wait indefinitely behind a concurrent task deletion.
     await boundedLockWait(
       tx,
-      () => recordOverlaps(tx, repositoryId, repo.hotspots, limits.maxFiles),
+      () => recordOverlaps(tx, repositoryId, taskId, repo.hotspots, limits.maxFiles),
       limits.lateLockMs,
     );
   });

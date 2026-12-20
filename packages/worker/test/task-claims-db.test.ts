@@ -1,9 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
-import { createDatabase, schema, type Database } from '@haive/database';
+import { createDatabase, hasPgCode, schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
-import { writeTaskClaim } from '@haive/shared/task-claims';
+import { refreshTaskClaim, writeTaskClaim } from '@haive/shared/task-claims';
+const git = vi.hoisted(() => ({ run: vi.fn(), close: vi.fn() }));
+vi.mock('../src/repo/git-exec.js', () => ({ gitExec: git.run }));
+vi.mock('@haive/shared/fs-safe', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@haive/shared/fs-safe')>()),
+  openDirNoFollow: async () => ({ fd: 42, close: git.close }),
+  relUnder: () => '.haive/worktrees/task',
+}));
+import { refreshClaimActualFiles, recordSprintClaim } from '../src/step-engine/task-claims.js';
 import { sprintPlanningStep } from '../src/step-engine/steps/workflow/06b-sprint-planning.js';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 const url = process.env.TASK_CLAIMS_WORKER_TEST_URL;
@@ -130,6 +138,72 @@ describe.skipIf(!url)('06b claims (real PostgreSQL)', () => {
       }
     },
   );
+  it('times out a real claim-row wait and commits the rolled-back plan exactly once', async () => {
+    const id = await task(),
+      stepId = randomUUID();
+    await db
+      .update(schema.tasks)
+      .set({ currentStepId: '06b-sprint-planning' })
+      .where(eq(schema.tasks.id, id));
+    await db.insert(schema.taskSteps).values({
+      id: stepId,
+      taskId: id,
+      stepId: '06b-sprint-planning',
+      stepIndex: 6.2,
+      title: 'Planning',
+      status: 'running',
+    });
+    await writeTaskClaim(db, { taskId: id, expectedFiles: ['cached.ts'], componentIds: [] });
+    const taken = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    const holder = db.transaction(async (tx) => {
+      await tx.execute(sql`select task_id from task_claims where task_id = ${id}::uuid for update`);
+      taken.resolve();
+      await release.promise;
+    });
+    await taken.promise;
+    const ctx = {
+      db,
+      taskId: id,
+      taskStepId: stepId,
+      userId: owner,
+      round: 0,
+      epoch: 0,
+      rerunGeneration: 0,
+      logger: { warn: vi.fn() },
+      throwIfCancelled() {},
+    } as unknown as StepContext;
+    const plan = {
+      mode: 'single' as const,
+      rationale: '',
+      max_parallel: 1,
+      issues: [],
+      levels: [],
+      estimated_files: ['new.ts'],
+    };
+    try {
+      await recordSprintClaim(ctx, plan, async (tx) => {
+        // Independent, longer safety bound: the observation must report 55P03, not 57014.
+        await tx.execute(sql`set local statement_timeout = '750ms'`);
+        await tx
+          .insert(schema.taskDagPlans)
+          .values({ taskId: id, taskStepId: stepId, mode: 'single', planJson: plan });
+      });
+      expect(
+        await db.select().from(schema.taskDagPlans).where(eq(schema.taskDagPlans.taskId, id)),
+      ).toMatchObject([{ planJson: plan }]);
+      expect(
+        (await db.select().from(schema.taskClaims).where(eq(schema.taskClaims.taskId, id)))[0]!
+          .expectedFiles,
+      ).toEqual(['cached.ts']);
+      expect(ctx.logger.warn).toHaveBeenCalledTimes(1);
+      const error = vi.mocked(ctx.logger.warn).mock.calls[0]![0] as { err: unknown };
+      expect(hasPgCode(error.err, '55P03')).toBe(true);
+    } finally {
+      release.resolve();
+      await holder;
+    }
+  });
   it('06b reapply claims single estimates and only named spec nodes, keeping claim order', async () => {
     const id = await task(),
       stepId = randomUUID(),
@@ -155,7 +229,7 @@ describe.skipIf(!url)('06b claims (real PostgreSQL)', () => {
         status: 'done',
         output: {
           affectedComponents: {
-            named: [{ id: component }, { id: 1 }, { id: null }],
+            named: [null, { id: component }, { id: 1 }, { id: null }],
             reached: [{ id: reached, depth: 1 }],
           },
         },
@@ -232,6 +306,70 @@ describe.skipIf(!url)('06b claims (real PostgreSQL)', () => {
       (await db.select().from(schema.taskClaims).where(eq(schema.taskClaims.taskId, id)))[0]!
         .expectedFiles,
     ).toEqual(['src/dag.ts']);
+  });
+  it('uses the latest setup round and keeps cached files and timestamp for refused bases', async () => {
+    const id = await task();
+    const setupId = randomUUID();
+    await writeTaskClaim(db, { taskId: id, expectedFiles: [], componentIds: [] });
+    await db.insert(schema.taskSteps).values([
+      {
+        taskId: id,
+        stepId: '01-worktree-setup',
+        stepIndex: 1,
+        title: 'Old setup',
+        round: 0,
+        status: 'done',
+        output: { baseBranch: 'old-base' },
+      },
+      {
+        id: setupId,
+        taskId: id,
+        stepId: '01-worktree-setup',
+        stepIndex: 1,
+        title: 'New setup',
+        round: 2,
+        status: 'done',
+        output: { baseBranch: 'new-base' },
+      },
+    ]);
+    const ctx = {
+      db,
+      taskId: id,
+      repoPath: '/fixture',
+      workspacePath: '/fixture/.haive/worktrees/task',
+      logger: { warn: vi.fn() },
+      throwIfCancelled() {},
+    } as unknown as StepContext;
+    const read = async () =>
+      (await db.select().from(schema.taskClaims).where(eq(schema.taskClaims.taskId, id)))[0]!;
+    // The failed Git read reveals the selected base without invoking a write fence.
+    git.run.mockRejectedValue(new Error('git read refused'));
+    await refreshTaskClaim(db, id, ['cached.ts'], new Date('2026-01-01T00:00:00Z'));
+    const before = await read();
+    await refreshClaimActualFiles(ctx);
+    expect(await read()).toMatchObject({
+      actualFiles: before.actualFiles,
+      actualFilesReadAt: before.actualFilesReadAt,
+    });
+    expect(git.run.mock.calls[0]![0]).toEqual([
+      'merge-base',
+      '--end-of-options',
+      'HEAD',
+      'new-base',
+    ]);
+    for (const setup of [
+      { status: 'skipped', output: { baseBranch: 'old-base' } },
+      { status: 'done', output: { baseBranch: 'HEAD' } },
+    ] as const) {
+      await db.update(schema.taskSteps).set(setup).where(eq(schema.taskSteps.id, setupId));
+      git.run.mockClear();
+      await refreshClaimActualFiles(ctx);
+      expect(git.run).not.toHaveBeenCalled();
+      expect(await read()).toMatchObject({
+        actualFiles: before.actualFiles,
+        actualFilesReadAt: before.actualFilesReadAt,
+      });
+    }
   });
   it('rolls back a claim with a rejected planning write and preserves planning with the switch off', async () => {
     const id = await task();
