@@ -40,6 +40,7 @@ function setup(status: string) {
     modules: schema.modules,
     repositories: schema.repositories,
     tasks: schema.tasks,
+    taskClaims: schema.taskClaims,
     taskSteps: schema.taskSteps,
     taskEvents: schema.taskEvents,
     cliInvocations: schema.cliInvocations,

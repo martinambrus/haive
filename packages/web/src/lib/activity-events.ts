@@ -14,6 +14,7 @@ export function activityEvents<T extends { eventType: string }>(events: readonly
       event.eventType !== 'task.markdown_report' &&
       event.eventType !== 'verification.tree' &&
       event.eventType !== 'verification.check_tamper' &&
-      event.eventType !== 'task.claim_overlap_observed',
+      event.eventType !== 'task.claim_overlap_observed' &&
+      event.eventType !== 'task.pr_merged',
   );
 }

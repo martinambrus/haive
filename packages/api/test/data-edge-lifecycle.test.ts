@@ -27,6 +27,7 @@ import { errorHandler } from '../src/middleware/error-handler.js';
 import { stopActiveCliInvocations } from '../src/lib/task-control.js';
 import type { AppEnv } from '../src/context.js';
 vi.spyOn(configService, 'getFresh').mockResolvedValue('normal');
+vi.spyOn(configService, 'get').mockResolvedValue(null);
 it.each(['Stop/Resume', 'step Retry', 'full task Retry'] as const)(
   'keeps the exact v3 edge through %s via the real routes',
   async (action) => {
@@ -35,6 +36,8 @@ it.each(['Stop/Resume', 'step Retry', 'full task Retry'] as const)(
       stepCatalog: schema.stepCatalog,
       repositories: schema.repositories,
       tasks: schema.tasks,
+      taskClaims: schema.taskClaims,
+      taskClaimReleases: schema.taskClaimReleases,
       taskSteps: schema.taskSteps,
       taskEvents: schema.taskEvents,
       cliInvocations: schema.cliInvocations,
@@ -43,6 +46,18 @@ it.each(['Stop/Resume', 'step Retry', 'full task Retry'] as const)(
       taskStepCliChoices: schema.taskStepCliChoices,
       taskDatabaseStates: schema.taskDatabaseStates,
     });
+    // This fixture never seeds releases. Substitute the empty-ledger read on the
+    // transaction handle too; createFakeDb makes a fresh query API for each transaction.
+    const transaction = fake.db.transaction;
+    vi.spyOn(fake.db, 'transaction').mockImplementation((work) =>
+      transaction(async (tx) => {
+        vi.spyOn(tx.query.taskClaimReleases!, 'findFirst').mockImplementation(async () => {
+          expect(fake.rows(schema.taskClaimReleases)).toEqual([]);
+          return undefined;
+        });
+        return work(tx);
+      }),
+    );
     h.db = fake.db;
     const ids = ['04-phase-0b-pre-planning', '05-phase-0b5-spec-quality'];
     const plan = buildDataEdgePlan('static', [{ executionPath: null, nodes: dataPortNodes(ids) }]);

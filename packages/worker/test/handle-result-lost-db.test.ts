@@ -19,7 +19,14 @@ import path from 'node:path';
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDatabase, hasPgCode, schema, type Database } from '@haive/database';
-import { logger, formSchemaSchema, TASK_JOB_NAMES, type WorkflowType } from '@haive/shared';
+import {
+  logger,
+  configService,
+  CONFIG_KEYS,
+  formSchemaSchema,
+  TASK_JOB_NAMES,
+  type WorkflowType,
+} from '@haive/shared';
 import { promptStepEntrySchema } from '@haive/shared/modularity';
 import {
   handleResult,
@@ -578,6 +585,14 @@ describe.skipIf(!url)('a hand-off write that loses its row or task says so, on P
     h.adds.length = 0;
     lines.length = 0;
     recordLogs();
+    // This suite has PostgreSQL but no ConfigService/Redis boot. Keep claims enabled so
+    // Cancel's real detached release hook can read the (empty) ledger without a config error.
+    const readBoolean = configService.getBoolean.bind(configService);
+    vi.spyOn(configService, 'getBoolean').mockImplementation((key, fallback) =>
+      key === CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED
+        ? Promise.resolve(true)
+        : readBoolean(key, fallback),
+    );
     await db.delete(schema.tasks).where(eq(schema.tasks.userId, userId));
   });
 

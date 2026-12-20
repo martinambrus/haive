@@ -1,3 +1,4 @@
+import { assertClaimRevivalPrepared, withClaimRevival } from '@haive/shared/task-claims';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { parseExecutionContract } from '@haive/shared/modularity';
 import { markdownReportPage } from './_markdown-report.js';
@@ -1740,7 +1741,7 @@ taskRoutes.post('/:id/action', async (c) => {
           .returning({ id: schema.tasks.id });
       // Bump the orchestration epoch so advance-step jobs enqueued before this retry are
       // dropped by the worker's epoch guard instead of running against the restarted task.
-      const resumeAudit = await db.transaction(async (tx) => {
+      const resumeAudit = await withClaimRevival(db, id, async (tx) => {
         await admitNewWork(tx);
         await refuseReviveBesideLive(tx, id);
         await supersedeLiveRuns(tx, id, { failTask: false });
@@ -1771,6 +1772,8 @@ taskRoutes.post('/:id/action', async (c) => {
         await clearMessages(tx);
         const [moved] = await requeue(tx);
         if (!moved) throw new HttpError(409, 'The task is no longer failed; reload it');
+        // The guarded UPDATE itself observed failed; throwing here rolls that move back too.
+        assertClaimRevivalPrepared(id);
         // Retrying a paused task means "run it". Leaving the hold set would restart the task
         // straight into the pause park, with Retry apparently doing nothing; an administrator's stays.
         return liftPause ? liftReadPause(tx, id, liftPause.read, liftPause.role, userId) : null;

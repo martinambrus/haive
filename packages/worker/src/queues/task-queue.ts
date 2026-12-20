@@ -1,3 +1,4 @@
+import { assertClaimRevivalPrepared, requestTaskClaimRelease } from '@haive/shared/task-claims';
 import {
   attemptsRow,
   loadAttemptPreview,
@@ -238,6 +239,7 @@ import {
 } from '../step-engine/step-ownership.js';
 import {
   admitReopen,
+  withClaimRevival,
   holdsNewWork,
   NewWorkHeld,
   MaintenanceStateUnreadable,
@@ -502,9 +504,13 @@ async function writeReviving(
   taskId: string,
   stepId: string,
   fence: TaskFence | undefined,
-  write: (handle: Database | DbHandle, held: boolean) => Promise<boolean>,
+  write: (
+    handle: Database | DbHandle,
+    held: boolean,
+    guardRevival: () => Promise<void>,
+  ) => Promise<boolean>,
 ): Promise<boolean> {
-  if (fence && !fence.reviveFailed) return write(db, false);
+  if (fence && !fence.reviveFailed) return write(db, false, async () => {});
   const refuse = async (reason: string, extra: Record<string, unknown> = {}) => {
     logger.info(
       { taskId, stepId, reason },
@@ -518,11 +524,11 @@ async function writeReviving(
     return false;
   };
   try {
-    const refused = await db.transaction(async (tx) => {
+    const refused = await withClaimRevival(db, taskId, async (tx) => {
       const { held } = await admitReopen(tx, taskId);
       const refusal = await refuseRevive(tx, taskId);
       if (refusal) return refusal;
-      return (await write(tx, held)) ? null : 'overtaken';
+      return (await write(tx, held, () => guardClaimRevival(tx, taskId))) ? null : 'overtaken';
     });
     if (refused === null) return true;
     if (refused === 'overtaken') return false;
@@ -536,6 +542,19 @@ async function writeReviving(
   }
 }
 
+/** Read at the task-write tier, after the step work. Holding the row closes the gap
+ * between observing a live task and the status write; only an observed failure needs claims. */
+async function guardClaimRevival(handle: DbHandle, taskId: string): Promise<void> {
+  // Wait as the following status UPDATE does: an in-flight claim can hold FOR SHARE.
+  // Its committed status must be read under this lock before the revival proceeds.
+  const [task] = await handle
+    .select({ status: schema.tasks.status })
+    .from(schema.tasks)
+    .where(eq(schema.tasks.id, taskId))
+    .for('no key update');
+  if (task?.status === 'failed') assertClaimRevivalPrepared(taskId);
+}
+
 /** Park the task on a step. With a fence, only while it holds, as for markTaskRunningWithStep. */
 export async function markTaskWaiting(
   db: Database | DbHandle,
@@ -547,7 +566,8 @@ export async function markTaskWaiting(
   fence?: TaskFence,
 ): Promise<boolean> {
   const currentStepIndex = await resolveCurrentStepIndex(db, taskId, stepId, round, stepIndex);
-  return writeReviving(db, taskId, stepId, fence, async (handle, held) => {
+  return writeReviving(db, taskId, stepId, fence, async (handle, held, guardRevival) => {
+    await guardRevival();
     const [parked] = await handle
       .update(schema.tasks)
       .set({
@@ -576,7 +596,8 @@ export async function markTaskRunningWithStep(
   fence?: TaskFence,
 ): Promise<boolean> {
   const currentStepIndex = await resolveCurrentStepIndex(db, taskId, stepId, round, stepIndex);
-  return writeReviving(db, taskId, stepId, fence, async (handle, held) => {
+  return writeReviving(db, taskId, stepId, fence, async (handle, held, guardRevival) => {
+    await guardRevival();
     const [pointed] = await handle
       .update(schema.tasks)
       .set({
@@ -807,6 +828,7 @@ export async function markTaskCompleted(
     );
     return;
   }
+  requestTaskClaimRelease(db, taskId);
   await cleanupTaskContainers(db, taskId, 'completed');
   await maybeUnloadTaskEmbedModel(db, taskId);
   await unloadTaskOllamaCliModels(db, taskId);
@@ -905,7 +927,7 @@ export type TaskCancelOutcome = 'cancelled' | 'already_cancelled' | 'completed' 
  *  task keeps its stamps (no completed_at rewrite, no second epoch bump) but still gets the event
  *  the stalled re-drive paces its retries on. The transaction takes no step row. */
 export async function markTaskCancelled(db: Database, taskId: string): Promise<TaskCancelOutcome> {
-  return db.transaction(async (tx) => {
+  const outcome = await db.transaction(async (tx) => {
     const [task] = await tx
       .select({ status: schema.tasks.status, pausedAt: schema.tasks.pausedAt })
       .from(schema.tasks)
@@ -934,8 +956,10 @@ export async function markTaskCancelled(db: Database, taskId: string): Promise<T
       await tx.update(schema.tasks).set({ pausedAt: null }).where(eq(schema.tasks.id, taskId));
     }
     await appendEvent(tx, taskId, null, 'task.cancelled', { source: 'worker' });
-    return task.status === 'cancelled' ? 'already_cancelled' : 'cancelled';
+    return task.status === 'cancelled' ? ('already_cancelled' as const) : ('cancelled' as const);
   });
+  if (outcome !== 'gone') requestTaskClaimRelease(db, taskId);
+  return outcome;
 }
 
 /** With no unresolved id, `unlistedStepId` is a registered step outside the run list. */
@@ -1133,6 +1157,7 @@ async function settleFailedTask(
   taskId: string,
   stoppedFailure?: { status: string; completedAt: Date | null },
 ): Promise<void> {
+  requestTaskClaimRelease(db, taskId);
   // Capture the failure before any teardown: a later Stop must keep its own request pending.
   let failure = stoppedFailure;
   if (!failure) {
@@ -3244,7 +3269,7 @@ export async function resolveFixLoopGate(
     let applied = false;
     let appliedEpoch = fence.epoch;
     try {
-      await db.transaction(async (tx) => {
+      await withClaimRevival(db, ctx.taskId, async (tx) => {
         if (fence.reviveFailed) {
           await admitReopen(tx, ctx.taskId);
           const refusal = await refuseRevive(tx, ctx.taskId);
@@ -3324,6 +3349,7 @@ export async function resolveFixLoopGate(
               ],
             },
           });
+          if (fence.reviveFailed) await guardClaimRevival(tx, ctx.taskId);
           const [parked] = await tx
             .update(schema.tasks)
             .set({

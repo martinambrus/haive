@@ -1,3 +1,4 @@
+import { reconcileTaskClaimReleasesBestEffort } from '@haive/shared/task-claims';
 import './fs-recovery.js';
 import { WorktreeAliasSweeper, worktreeAliasStore } from './repo/worktree-alias-background.js';
 import { reapPlanChatSnapshotsAtBoot } from './plan/chat-snapshot.js';
@@ -158,6 +159,8 @@ async function main(): Promise<void> {
   await redriveStalledTasks(getDb(), defaultDeps, { staleMs: 0 }).catch((err) => {
     logger.warn({ err }, 'stalled-task redrive on boot failed');
   });
+
+  void reconcileTaskClaimReleasesBestEffort(getDb());
 
   await buildStamp;
   const repoWorker = startRepoWorker(repoStoragePath);

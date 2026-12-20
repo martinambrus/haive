@@ -42,6 +42,7 @@ vi.mock('../src/middleware/auth.js', async (importOriginal) => ({
 }));
 vi.mock('@haive/shared', async (importOriginal) => {
   const shared = await importOriginal<typeof import('@haive/shared')>();
+  vi.spyOn(shared.configService, 'getBoolean').mockResolvedValue(false);
   return {
     ...shared,
     configService: {

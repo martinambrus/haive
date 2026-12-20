@@ -23,9 +23,11 @@ const READS_STATE = 'reads the state';
 
 /** A failed task; `log` lists what each transaction sends, in order: locks, state reads, updates. */
 function setup(status: 'failed' | 'running' = 'failed') {
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
   const fake = createFakeDb({
     modules: schema.modules,
     tasks: schema.tasks,
+    taskClaims: schema.taskClaims,
     taskSteps: schema.taskSteps,
     taskEvents: schema.taskEvents,
     cliInvocations: schema.cliInvocations,
@@ -64,6 +66,9 @@ function setup(status: 'failed' | 'running' = 'failed') {
       fake.db.transaction((tx) =>
         fn({
           ...tx,
+          // No released tenure in this admission fixture. Real correlated detector SQL is
+          // covered by task-claim-releases-db.test.ts, rather than the in-memory predicate fake.
+          query: { ...tx.query, taskClaimReleases: { findFirst: async () => undefined } },
           execute: async (query: Parameters<typeof tx.execute>[0]) => {
             const statement = dialect.sqlToQuery(query as never).sql;
             if (!statement.startsWith('SET LOCAL ')) log.push(statement);

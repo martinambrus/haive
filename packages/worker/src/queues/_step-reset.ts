@@ -1,3 +1,4 @@
+import { assertClaimRevivalPrepared } from '@haive/shared/task-claims';
 import { guardResetRows, parseExecutionContract } from '@haive/shared/modularity';
 import { and, desc, eq, gt, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import {
@@ -18,6 +19,7 @@ import { computeFoldContribution } from '@haive/shared/timing';
 import { isProviderOutage } from './cli-exec/failure-class.js';
 import {
   admitReopen,
+  withClaimRevival,
   NewWorkHeld,
   refuseRevive,
   RevivalBusy,
@@ -372,7 +374,7 @@ export async function autoResumeFailedStep(
   if (!step) return false;
   let flipped: { epoch: number } | false = false;
   try {
-    flipped = await db.transaction(async (tx) => {
+    flipped = await withClaimRevival(db, taskId, async (tx) => {
       const { held, state } = await admitReopen(tx, taskId);
       if (held) throw new NewWorkHeld(state);
       const refusal = await refuseRevive(tx, taskId);
@@ -506,6 +508,8 @@ export async function autoResumeFailedStep(
           epoch: schema.tasks.orchestrationEpoch,
         });
       if (bumped.length === 0) throw new ResumeClaimLost();
+      // Only a successful failed -> running write needs preparation; the throw rolls it back.
+      assertClaimRevivalPrepared(taskId);
       await tx.insert(schema.taskEvents).values({
         taskId,
         taskStepId: step.id,

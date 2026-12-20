@@ -73,6 +73,18 @@ function fixture() {
   const tables: Record<string, PgTable> = {};
   for (const [name, table] of Object.entries(schema)) if (is(table, PgTable)) tables[name] = table;
   const fake = createFakeDb(tables);
+  // This fixture never seeds releases. Substitute the empty-ledger read on the
+  // transaction handle too; createFakeDb makes a fresh query API for each transaction.
+  const transaction = fake.db.transaction;
+  vi.spyOn(fake.db, 'transaction').mockImplementation((work) =>
+    transaction(async (tx) => {
+      vi.spyOn(tx.query.taskClaimReleases!, 'findFirst').mockImplementation(async () => {
+        expect(fake.rows(schema.taskClaimReleases)).toEqual([]);
+        return undefined;
+      });
+      return work(tx);
+    }),
+  );
   const db = fake.db as unknown as Database;
   h.db = db;
   const ids = [

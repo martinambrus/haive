@@ -1,3 +1,4 @@
+import { requestTaskClaimRelease } from '@haive/shared/task-claims';
 import { and, eq, inArray, notInArray, sql, type SQL } from 'drizzle-orm';
 import {
   CLEAR_STEP_USAGE_STAMP,
@@ -14,7 +15,7 @@ import {
   type TaskJobPayload,
 } from '@haive/shared';
 import { repoRagIdentityFromMirror } from '@haive/shared/global-kb';
-import type { getDb } from '../db.js';
+import { getDb } from '../db.js';
 import { getTaskQueue } from '../queues.js';
 import { addBestEffort, boundedAdd } from './queue-bounded.js';
 
@@ -124,6 +125,7 @@ export async function cancelTaskRow(
  *  Never throws and waits a bounded time: the cancel already stands, and the worker's stalled
  *  sweep queues a lost teardown. */
 export async function enqueueCancelJob(taskId: string, userId: string): Promise<void> {
+  requestTaskClaimRelease(getDb, taskId);
   await addBestEffort(
     () =>
       getTaskQueue().add(TASK_JOB_NAMES.CANCEL, { taskId, userId } as TaskJobPayload, {

@@ -198,7 +198,9 @@ missing, `pending` and not parked, parked with a heartbeat older than the cutoff
 run left to wait for, or finished (`done`/`skipped`) with nothing after it, while the task queue holds
 no job for it, is re-driven by `redriveStalledTasks` (`queues/stalled-redrive.ts`):
 once at boot after the reconcile, whose own re-drive enqueue can still be lost, and every minute for
-a task idle five minutes, for a hand-off lost between boots. It bumps the epoch under the task row's
+a task idle five minutes, for a hand-off lost between boots. The cross-task claim release reconciler
+([Cross-task claims](cross-task-claims.md), "Releases") runs after both at boot and detached in the
+sweep, so it never delays this recovery. It bumps the epoch under the task row's
 lock and re-checks the row in the same statement, so a step a pass claimed since the candidate read
 is left to that pass. A finished row is the job that died between ending the step and pointing the
 task on, and its advance takes the duplicate-delivery branch below, which re-drives the hand-off. A

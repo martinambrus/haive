@@ -1,3 +1,7 @@
+import {
+  ClaimRevivalRaced,
+  withClaimRevival as withSharedClaimRevival,
+} from '@haive/shared/task-claims';
 import { taskRootMergeBusy } from '@haive/shared/root-merge-busy';
 import { eq } from 'drizzle-orm';
 import {
@@ -7,6 +11,7 @@ import {
   NEW_WORK_FENCE_LOCK_TIMEOUT_MS,
   isLockNotAvailable,
   type DbTx,
+  type Database,
 } from '@haive/database';
 import {
   CONFIG_KEYS,
@@ -125,4 +130,21 @@ export async function refuseRevive(tx: DbTx, taskId: string): Promise<ReviveRefu
   if (!verdict) return (await taskRootMergeBusy(tx, taskId)) ? { reason: 'root-merge-busy' } : null;
   const why = 'refusal' in verdict ? verdict.refusal : verdict.admission;
   return 'taskId' in why ? { reason: why.reason, otherTaskId: why.taskId } : { reason: why.reason };
+}
+
+/** Claims preparation precedes every row lock; contention has the same retryable hold as
+ * the existing repository admission, rather than failing the task from a recovery path. */
+export async function withClaimRevival<T>(
+  db: Database | DbTx,
+  taskId: string,
+  work: (tx: DbTx) => Promise<T>,
+): Promise<T> {
+  try {
+    return await withSharedClaimRevival(db, taskId, work);
+  } catch (error) {
+    // A nested helper leaves the first race intact so its transaction owner can retry.
+    if (isLockNotAvailable(error) || (error instanceof ClaimRevivalRaced && error.retryExhausted))
+      throw new RevivalBusy(error);
+    throw error;
+  }
 }

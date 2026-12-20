@@ -132,6 +132,7 @@ async function setup(cfg: Config) {
   const fake = createFakeDb({
     taskSteps: schema.taskSteps,
     tasks: schema.tasks,
+    taskClaims: schema.taskClaims,
     users: schema.users,
     repositories: schema.repositories,
     taskDagIssues: schema.taskDagIssues,

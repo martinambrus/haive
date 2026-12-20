@@ -1,3 +1,21 @@
+import { nextTaskClaimTenure } from './task-claim-revival.js';
+export {
+  deriveTaskClaimRelease,
+  recordTaskClaimRelease,
+  requestTaskClaimRelease,
+  CLAIM_PR_MERGED_EVENT,
+} from './task-claim-releases.js';
+export {
+  reconcileTaskClaimReleases,
+  reconcileTaskClaimReleasesBestEffort,
+  CLAIM_RELEASE_BATCH_SIZE,
+} from './task-claim-reconciliation.js';
+export {
+  withTaskClaimRevival,
+  withClaimRevival,
+  assertClaimRevivalPrepared,
+  ClaimRevivalRaced,
+} from './task-claim-revival.js';
 import { createHash } from 'node:crypto';
 import { and, asc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import {
@@ -185,6 +203,13 @@ async function mutateClaim(
   });
 }
 
+/** Called under the repository claims key on both replanning and actual-file refresh. */
+function currentOrNextTaskClaimTenure(repositoryId: string) {
+  return sql`case when exists (select 1 from task_claim_releases r
+    where r.repository_id = task_claims.repository_id and r.claimed_at = task_claims.claimed_at)
+    then ${nextTaskClaimTenure(repositoryId)} else task_claims.claimed_at end`;
+}
+
 export async function writeTaskClaim(
   db: Database,
   input: ClaimInput,
@@ -209,11 +234,16 @@ export async function writeTaskClaim(
           expectedFiles,
           expectedFilesTruncated,
           componentIds,
-          claimedAt: sql`greatest(clock_timestamp()::timestamp, (select max(claimed_at) + interval '1 microsecond' from task_claims where repository_id = ${repositoryId}::uuid))`,
+          claimedAt: nextTaskClaimTenure(repositoryId),
         })
         .onConflictDoUpdate({
           target: schema.taskClaims.taskId,
-          set: { expectedFiles, expectedFilesTruncated, componentIds },
+          set: {
+            expectedFiles,
+            expectedFilesTruncated,
+            componentIds,
+            claimedAt: currentOrNextTaskClaimTenure(repositoryId),
+          },
         });
     },
     beforeWrite,
@@ -239,10 +269,11 @@ export async function refreshTaskClaim(
   await mutateClaim(
     db,
     taskId,
-    async (tx) => {
+    async (tx, repositoryId) => {
       await tx
         .update(schema.taskClaims)
         .set({
+          claimedAt: currentOrNextTaskClaimTenure(repositoryId),
           actualFiles: actual.files,
           actualFilesTruncated: actual.truncated,
           actualFilesReadAt: readAt,

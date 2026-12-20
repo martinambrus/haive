@@ -28,6 +28,10 @@ export async function recordLandedMerge(
         `Cannot record the landed merge on ${state.baseBranch}: base tip unavailable`,
       );
     if (after !== state.baseShaBefore) {
+      const claim = await tx.query.taskClaims.findFirst({
+        where: eq(schema.taskClaims.taskId, taskId),
+        columns: { claimedAt: true },
+      });
       const previous = await tx
         .select({ eventType: schema.taskEvents.eventType, payload: schema.taskEvents.payload })
         .from(schema.taskEvents)
@@ -44,7 +48,8 @@ export async function recordLandedMerge(
           (m) =>
             m !== null &&
             m.baseShaBefore === state.baseShaBefore &&
-            m.landedOn === state.baseBranch,
+            m.landedOn === state.baseBranch &&
+            (!claim || m.claimTenure === undefined || m.claimTenure === claim.claimedAt),
         );
       if (!sameMerge.some((m) => m?.baseShaAfter === after)) {
         // Optional undo evidence must never prevent the durable landing record.
@@ -56,6 +61,7 @@ export async function recordLandedMerge(
           taskStepId: stepId,
           eventType: MERGE_LANDED_EVENT,
           payload: {
+            ...(claim ? { claimTenure: claim.claimedAt } : {}),
             baseShaBefore: state.baseShaBefore,
             baseShaAfter: after,
             landedOn: state.baseBranch,

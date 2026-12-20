@@ -1,3 +1,4 @@
+import { requestTaskClaimRelease } from '@haive/shared/task-claims';
 import { DataEdgePlanError } from '@haive/shared/data-edge-plan';
 import { assertDataEdgeSupport } from '../step-engine/data-edge-support.js';
 import { assertWorkerExecutionContractSupported } from '../step-engine/execution-contract-support.js';
@@ -498,6 +499,7 @@ async function failMalformedPin(db: Database, c: Candidate, error: unknown): Pro
     });
     return true;
   });
+  if (changed) requestTaskClaimRelease(db, c.id);
   if (changed)
     log.error({ err: error, taskId: c.id }, 'task failed permanently: malformed execution pin');
   // Run cleanup holds no task-row lock: Retry takes runs before steps and the task.

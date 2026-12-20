@@ -3,6 +3,7 @@ import { ComposedLspProviderDisabledError } from '@haive/shared/composed-lsp-pro
 import { HTTPException } from 'hono/http-exception';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfigUnavailableError, logger } from '@haive/shared';
+import { ClaimRevivalRaced } from '@haive/shared/task-claims';
 import { HttpError, type AppEnv } from '../src/context.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
 
@@ -229,5 +230,21 @@ describe('a configuration outage', () => {
     const res = await appThrowing(new Error('Configuration store unavailable (get)')).request('/');
     expect(res.status).toBe(500);
     expect(logged).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('bounded repository lock timeout', () => {
+  it('answers an exhausted claim revival race with the retryable repository-busy response', async () => {
+    const res = await appThrowing(new ClaimRevivalRaced('fixture-task')).request('/');
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'The repository is busy, try again', code: null });
+  });
+
+  it.each([false, true])('answers busy for 55P03 (wrapped: %s)', async (wrapped) => {
+    const driver = Object.assign(new Error('private lock detail'), { code: '55P03' });
+    const err = wrapped ? new Error('query failed', { cause: driver }) : driver;
+    const res = await appThrowing(err).request('/');
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'The repository is busy, try again', code: null });
   });
 });

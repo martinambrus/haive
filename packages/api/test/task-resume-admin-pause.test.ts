@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   db: undefined as unknown,
+  claimRelease: vi.fn(),
   budgetUsage: vi.fn(async () => ({
     totalTokens: 10,
     costUsd: '1',
@@ -17,6 +18,10 @@ vi.mock('@haive/shared/stats-server', async (original) => ({
   loadTaskBudgetUsage: h.budgetUsage,
 }));
 
+vi.mock('@haive/shared/task-claims', async (original) => ({
+  ...(await original<object>()),
+  requestTaskClaimRelease: h.claimRelease,
+}));
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
 vi.mock('../src/queues.js', () => ({ getTaskQueue: () => ({ add: h.add }) }));
 vi.mock('../src/lib/sandbox-kill.js', () => ({
@@ -64,6 +69,7 @@ const setup = (over: Record<string, unknown> = {}, taskOwner = OWNER) => {
     modules: schema.modules,
     repositories: schema.repositories,
     tasks: schema.tasks,
+    taskClaims: schema.taskClaims,
     taskSteps: schema.taskSteps,
     taskEvents: schema.taskEvents,
     auditEvents: schema.auditEvents,
@@ -115,6 +121,7 @@ const retryBy = (actor: { id: string; role: string }) =>
 beforeEach(() => {
   clock = 0;
   h.add.mockClear();
+  h.claimRelease.mockReset();
   vi.useFakeTimers({ toFake: ['Date'] });
 });
 afterEach(() => {
@@ -686,4 +693,43 @@ describe.each(['completed', 'cancelled', 'failed'])('terminal %s budget Resume',
       expect(h.add).not.toHaveBeenCalled();
     },
   );
+});
+
+it('the cancel route requests claim release only after its cancel transaction returns', async () => {
+  const fake = setup();
+  const atCommit = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let committed = false;
+  const transaction = fake.db.transaction.bind(fake.db);
+  const spy = vi.spyOn(fake.db, 'transaction').mockImplementation(async (...args) => {
+    const result = await transaction(...args);
+    if (
+      result &&
+      typeof result === 'object' &&
+      'cancelled' in result &&
+      result.cancelled === true
+    ) {
+      atCommit.resolve();
+      await finish.promise;
+      committed = true;
+    }
+    return result;
+  });
+  const observations: unknown[] = [];
+  h.claimRelease.mockImplementation((pool: () => unknown, taskId) => {
+    observations.push({ pool: pool(), taskId, committed });
+  });
+  const pending = as(OWNER, `/tasks/${TASK}/action`, 'cancel');
+  try {
+    await atCommit.promise;
+    expect(h.claimRelease).not.toHaveBeenCalled();
+    finish.resolve();
+    expect((await pending).status).toBe(200);
+    expect(observations).toEqual([{ pool: fake.db, taskId: TASK, committed: true }]);
+  } finally {
+    finish.resolve();
+    await pending;
+    spy.mockRestore();
+    h.claimRelease.mockReset();
+  }
 });

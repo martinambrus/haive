@@ -70,6 +70,8 @@ export const MERGE_LEFT_COMMITTED_SETTLED_EVENT = 'merge.left_committed_settled'
 export const MERGE_LEFT_COMMITTED_RESYNCED_EVENT = 'merge.left_committed_resynced';
 export type MergeLeftCommittedOutcome = 'undone' | 'moved' | 'refused';
 export interface LandedMerge {
+  /** Exact claim tenure when observed; independent of wall-clock changes and step resets. */
+  claimTenure?: string;
   baseShaBefore: string;
   baseShaAfter: string;
   landedOn: string;

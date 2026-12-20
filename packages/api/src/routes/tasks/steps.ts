@@ -1,3 +1,4 @@
+import { assertClaimRevivalPrepared, withClaimRevival } from '@haive/shared/task-claims';
 import { stepRagQueryWindow } from './_rag-queries.js';
 import { guardResetRows, parseExecutionContract } from '@haive/shared/modularity';
 import { projectTaskStepOutputRoles } from '../../lib/step-output-roles.js';
@@ -201,6 +202,7 @@ function stillParkedAsRead(step: { id: string; waitingStartedAt: Date | null }) 
 
 /** An admitted answer makes the task live in its own transaction, where a drain's count sees it. */
 async function reopenFailedTask(tx: DbHandle, taskId: string, now: Date): Promise<void> {
+  assertClaimRevivalPrepared(taskId);
   await tx
     .update(schema.tasks)
     .set({
@@ -211,6 +213,19 @@ async function reopenFailedTask(tx: DbHandle, taskId: string, now: Date): Promis
       updatedAt: now,
     })
     .where(and(eq(schema.tasks.id, taskId), eq(schema.tasks.status, 'failed')));
+}
+
+/** Take the task last, after runs and steps, at the strength its status UPDATE needs.
+ * A failure before this read is guarded; one after it waits until the action commits. */
+async function guardClaimRevival(tx: DbHandle, taskId: string): Promise<void> {
+  // Wait as the following status UPDATE does: an in-flight claim can hold FOR SHARE.
+  // Its committed status must be read under this lock before the revival proceeds.
+  const [task] = await tx
+    .select({ status: schema.tasks.status })
+    .from(schema.tasks)
+    .where(eq(schema.tasks.id, taskId))
+    .for('no key update');
+  if (task?.status === 'failed') assertClaimRevivalPrepared(taskId);
 }
 
 /** Supersede the live invocations of the step rows `ids` and drop their agent minings.
@@ -590,6 +605,7 @@ async function moveTaskToStep(
     preserveGuards: opts.preserveGuards,
     executionContract: opts.executionContract,
   });
+  await guardClaimRevival(tx, taskId);
   const [bumped] = await tx
     .update(schema.tasks)
     .set({
@@ -681,7 +697,7 @@ export async function retryTaskAtStep(
     ...rows.filter((r) => !cascade.has(r.id) && isLive(r)),
   ];
   const now = new Date();
-  const moved = await db.transaction(async (tx) => {
+  const moved = await withClaimRevival(db, taskId, async (tx) => {
     await admitNewWork(tx);
     await refuseReviveBesideLive(tx, taskId);
     // Runs first and step rows after, the order a pass takes them in.
@@ -689,14 +705,14 @@ export async function retryTaskAtStep(
     const extra = await resetRowsForRerun(tx, taskId, reset, now, {
       executionContract: task.executionContract,
     });
-    reset.push(...extra);
+    const resetWithExtra = [...reset, ...extra];
     // An empty `reset` takes no batch above; the statements below write rows outside it.
     await lockStepRows(tx, eq(schema.taskSteps.taskId, taskId));
     await reofferParkedSteps(
       tx,
       taskId,
       now,
-      reset.map((r) => r.id),
+      resetWithExtra.map((r) => r.id),
       task.executionContract,
     );
     // A wait note on a row that is not waiting describes a park that has ended.
@@ -715,7 +731,7 @@ export async function retryTaskAtStep(
       executionContract: task.executionContract,
       liftPause: opts.liftPause,
     });
-    const touched = [...reset, ...result.leftActive];
+    const touched = [...resetWithExtra, ...result.leftActive];
     await tx.insert(schema.taskEvents).values({
       taskId,
       taskStepId: target.id,
@@ -1237,12 +1253,13 @@ stepRoutes.post('/:id/steps/:stepId/submit', async (c) => {
     });
     return { accepted: true, answeredAt: now };
   };
-  const answer = await db.transaction(async (tx) => {
+  const answer = await withClaimRevival(db, id, async (tx) => {
     let written: Awaited<ReturnType<typeof writeAnswer>>;
     if (!(await admitAnswer(tx, id))) {
       written = await writeAnswer(tx);
     } else {
       await refuseReviveBesideLive(tx, id);
+      assertClaimRevivalPrepared(id);
       written = await writeAnswer(tx);
       if (written.accepted) await reopenFailedTask(tx, id, now);
     }
@@ -1341,10 +1358,11 @@ stepRoutes.post('/:id/steps/:stepId/clarify', async (c) => {
 
     await appendTaskEvent(tx, id, step.id, 'step.clarified', { stepId });
   };
-  await db.transaction(async (tx) => {
+  await withClaimRevival(db, id, async (tx) => {
     // A live clarification continues its merge; only a failed task needs revival admission.
     if (!(await admitAnswer(tx, id))) return writeAnswer(tx);
     await refuseReviveBesideLive(tx, id);
+    assertClaimRevivalPrepared(id);
     await writeAnswer(tx);
     await reopenFailedTask(tx, id, now);
   });
@@ -1458,7 +1476,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
     );
 
     let newEpoch = 0;
-    const activatedMeanwhile = await db.transaction(async (tx) => {
+    const activatedMeanwhile = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
       const now = new Date();
@@ -1477,7 +1495,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
         now,
         { executionContract: task.executionContract, refuseGuardOwnedSkipId: step.id },
       );
-      leftActive.push(...extra);
+      const resetLeftActive = [...leftActive, ...extra];
       // Per-step "Override and run": only the clicked step bypasses the
       // unsafe-for-local-models guard on re-run. A plain retry sets this false
       // (re-arming the guard); the override button sets it true. Scoped to
@@ -1511,6 +1529,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
             : {}),
         })
         .where(eq(schema.taskSteps.id, step.id));
+      await guardClaimRevival(tx, id);
       const bumped = await tx
         .update(schema.tasks)
         .set({
@@ -1548,12 +1567,15 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
           note: body.note ?? null,
           priorStatus: step.status,
           cascadedSteps: downstreamToReset.length,
-          leftActive: [...leftActive, ...late].map((r) => ({ stepId: r.stepId, round: r.round })),
+          leftActive: [...resetLeftActive, ...late].map((r) => ({
+            stepId: r.stepId,
+            round: r.round,
+          })),
           overrideLocalModel: body.overrideLocalModel === true,
           timeoutMinutes: body.timeoutMinutes ?? null,
         },
       });
-      return late;
+      return [...extra, ...late];
     });
     // Killed once the reset has committed and before the advance is queued: every run it reset is
     // superseded by then, so a dying run's completion changes nothing, and a reset that rolled back
@@ -1693,7 +1715,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       );
       let newEpoch = task.orchestrationEpoch;
       let retriedAgents = 0;
-      const activatedMeanwhile = await db.transaction(async (tx) => {
+      const activatedMeanwhile = await withClaimRevival(db, id, async (tx) => {
         await admitNewWork(tx);
         await refuseReviveBesideLive(tx, id);
         // Clear the step's OWN blocker before handing back to the worker; without it the marker
@@ -1793,6 +1815,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
           })
           .where(eq(schema.taskSteps.id, step.id));
         await startIfNeverStarted(tx, step.id);
+        await guardClaimRevival(tx, id);
         const bumped = await tx
           .update(schema.tasks)
           .set({
@@ -1891,7 +1914,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
     );
     const now = new Date();
     let resumedFromIteration = step.iterationCount;
-    const moved = await db.transaction(async (tx) => {
+    const moved = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
       // Supersede ONLY the failed pass's invocation (latest non-superseded,
@@ -2015,7 +2038,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       [step.id],
       step,
     );
-    const moved = await db.transaction(async (tx) => {
+    const moved = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
       // Supersede the failed pass's invocation, then preserve detect/form/values
@@ -2131,7 +2154,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       step,
     );
     const now = new Date();
-    const moved = await db.transaction(async (tx) => {
+    const moved = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
       // The clicked row joins the rows it resets in one id-ordered batch.
@@ -2582,10 +2605,12 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
     // CLI and re-running the step keeps its accrued work/idle/effort (same as retry).
     // computeFoldContribution avoids carrying an orphaned open run's span as work.
     const now = new Date();
-    redrive = await db.transaction(async (tx) => {
+    redrive = await withClaimRevival(db, id, async (tx) => {
       if (movesTask) await admitNewWork(tx);
       // The repository lock first, in the order the worker's revivals take it, before any row lock.
-      if (movesTask) await refuseReviveBesideLive(tx, id);
+      if (movesTask) {
+        await refuseReviveBesideLive(tx, id);
+      }
       // A failed step still carries its ended cli_invocation. Without superseding
       // it here, the re-advance below makes resolveLlmPhase re-read that old
       // invocation and re-surface its error (and its provider) instead of

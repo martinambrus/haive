@@ -60,6 +60,7 @@ import {
 
 const h = vi.hoisted(() => ({
   db: undefined as unknown,
+  release: vi.fn(),
   /** What the task queue was asked to enqueue. */
   adds: [] as { name: string; data: unknown }[],
   /** Each sandbox kill, with what `atKill` read from another connection at that moment. */
@@ -67,6 +68,10 @@ const h = vi.hoisted(() => ({
   atKill: undefined as ((taskId: string) => Promise<unknown>) | undefined,
 }));
 
+vi.mock('@haive/shared/task-claims', async (original) => ({
+  ...(await original<object>()),
+  requestTaskClaimRelease: h.release,
+}));
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
 vi.mock('../src/redis.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/redis.js')>()),
@@ -529,6 +534,45 @@ describe.skipIf(!url)('dead tasks at worker boot, on Postgres', () => {
       });
     },
   );
+
+  it('malformed-pin failure requests release after the terminal transaction returns', async () => {
+    const id = await makeDead({ status: 'running' });
+    await db
+      .update(schema.tasks)
+      .set({ dataEdgePlan: { version: 3 } })
+      .where(eq(schema.tasks.id, id));
+    frozenPins.set(id, { version: 3 });
+    h.release.mockClear();
+    const committed = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let returned = false;
+    const transaction = db.transaction.bind(db);
+    const spy = vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+      const result = await transaction(...args);
+      if (result === true) {
+        committed.resolve();
+        await finish.promise;
+        returned = true;
+      }
+      return result;
+    });
+    const observations: unknown[] = [];
+    h.release.mockImplementation((pool, taskId) => observations.push({ pool, taskId, returned }));
+    const pending = reviveDeadTasks(db, recorder().deps);
+    try {
+      await committed.promise;
+      expect((await task(id)).status).toBe('failed');
+      expect(h.release).not.toHaveBeenCalled();
+      finish.resolve();
+      await pending;
+      expect(observations).toEqual([{ pool: db, taskId: id, returned: true }]);
+    } finally {
+      finish.resolve();
+      await pending;
+      spy.mockRestore();
+      h.release.mockReset();
+    }
+  });
 
   it.each(['running', 'failed'] as const)(
     'fails a permanently malformed data pin once from %s instead of keeping the revival timer alive',

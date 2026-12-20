@@ -110,11 +110,12 @@ describe('boundedLockWait', () => {
       expect(await res.json()).toEqual({ error: 'The repository is busy, try again', code: null });
     });
 
-    it('still answers a bare timeout 500: the mapping belongs to the wrapper', async () => {
+    it('answers a bare timeout 409 through the shared error-handler mapping', async () => {
       const res = await answer(async () => {
         throw lockTimeout();
       });
-      expect(res.status).toBe(500);
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: REPOSITORY_BUSY, code: null });
     });
   });
 });

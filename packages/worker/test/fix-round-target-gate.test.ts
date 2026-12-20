@@ -163,6 +163,8 @@ function taskMatches(cond: unknown): { epochs: unknown[]; landed: boolean } {
 
 const db = {
   query: {
+    taskClaims: { findFirst: async () => undefined },
+    taskClaimReleases: { findFirst: async () => undefined },
     tasks: {
       findFirst: async () => {
         if (h.state.taskReadFails) throw new Error('the task read failed');
@@ -444,6 +446,7 @@ const withSteps = (legacyEligible: boolean, customEligible: boolean) => {
 };
 
 beforeEach(() => {
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
   vi.spyOn(configService, 'getFresh').mockResolvedValue('normal');
   h.state.providers = [
     {
@@ -566,6 +569,39 @@ describe.each<Gate>(['cap', 'oscillation'])('the %s gate, pinned custom target',
 });
 
 describe('Continue with a CLI pick, legacy parity', () => {
+  it('a live gate answer runs its callback once without claim preparation or locks', async () => {
+    withSteps(true, true);
+    h.state.readsAnswer = true;
+    const claimRead = vi.spyOn(db.query.taskClaims, 'findFirst');
+    const execute = vi.spyOn(db, 'execute');
+    const transaction = db.transaction.bind(db);
+    let depth = 0;
+    let attempts = 0;
+    vi.spyOn(db, 'transaction').mockImplementation(async (work) => {
+      if (depth++ === 0) attempts++;
+      try {
+        return await transaction(work);
+      } finally {
+        depth--;
+      }
+    });
+
+    await resolveFixLoopGate(
+      db as never,
+      ctx(null) as never,
+      GATE as never,
+      'continue',
+      1,
+      '',
+      PICKED,
+    );
+
+    expect(attempts).toBe(1);
+    expect(claimRead).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    expect(h.state.choiceInserts).toHaveLength(1);
+  });
+
   it('writes the choice for the implementation step and the next round', async () => {
     withSteps(true, true);
     h.state.readsAnswer = true;

@@ -63,6 +63,7 @@ async function landed() {
 function fake() {
   const events: { eventType: string; payload: Record<string, unknown> }[] = [];
   const db = {
+    query: { taskClaims: { findFirst: async () => ({ claimedAt: '2026-01-01 00:00:00.123456' }) } },
     taken: false,
     state: null as unknown,
     select: () => ({ from: () => ({ where: () => ({ orderBy: async () => events }) }) }),
@@ -98,6 +99,7 @@ describe('step-12 durable landed merge', () => {
       featureBranch: 'feature',
       featureSha: await git(dir, 'rev-parse', 'feature'),
       mergeStage: 'feature',
+      claimTenure: '2026-01-01 00:00:00.123456',
     });
     expect(await git(dir, 'rev-parse', 'main')).toBe(after);
   });
@@ -174,6 +176,26 @@ describe('step-12 durable landed merge', () => {
     await recordLandedMerge(db as unknown as Database, args);
     expect(events).toHaveLength(1);
     expect(events[0]?.payload.landedAt).toBe(at);
+  });
+  it('deduplicates a legacy untagged landing on step-12 replay after deploy', async () => {
+    const { dir, state } = await landed();
+    const { db, events } = fake();
+    const args = { taskId: 't', stepId: 's', stepKey: '12-worktree-cleanup', repoPath: dir, state };
+    await recordLandedMerge(db as unknown as Database, args);
+    delete events[0]!.payload.claimTenure;
+    const legacy = structuredClone(events[0]);
+    await recordLandedMerge(db as unknown as Database, args);
+    expect(events).toEqual([legacy]);
+  });
+  it('keeps separate landing records for explicitly different tenures', async () => {
+    const { dir, state } = await landed();
+    const { db, events } = fake();
+    const args = { taskId: 't', stepId: 's', stepKey: '12-worktree-cleanup', repoPath: dir, state };
+    await recordLandedMerge(db as unknown as Database, args);
+    events[0]!.payload.claimTenure = '2000-01-01 00:00:00.000001';
+    await recordLandedMerge(db as unknown as Database, args);
+    expect(events).toHaveLength(2);
+    expect(events[1]!.payload.claimTenure).toBe('2026-01-01 00:00:00.123456');
   });
   it('fails a landing-state write if its durable journal cannot be written', async () => {
     const { dir, state } = await landed();

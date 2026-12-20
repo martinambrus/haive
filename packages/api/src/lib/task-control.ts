@@ -1,3 +1,4 @@
+import { requestTaskClaimRelease } from '@haive/shared/task-claims';
 import { parseExecutionContract } from '@haive/shared/modularity';
 import {
   and,
@@ -47,6 +48,7 @@ export async function stopActiveCliInvocations(
   const { cancelled, stopped, failedAt } = await db.transaction((tx) =>
     supersedeLiveRuns(tx, taskId, opts),
   );
+  if (failedAt !== null) requestTaskClaimRelease(db, taskId);
   // Force-remove the cli sandboxes AFTER the supersede writes commit, so the
   // dying job's resume sees the superseded row and skips its advance. Narrowed
   // to `haive-cli-*` (sandbox-kill.ts) so the DDEV/app runtime survives.

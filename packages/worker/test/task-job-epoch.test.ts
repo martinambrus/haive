@@ -173,6 +173,8 @@ function taskMatches(cond: unknown): { epochs: unknown[]; landed: boolean } {
 
 const db = {
   query: {
+    taskClaims: { findFirst: async () => undefined },
+    taskClaimReleases: { findFirst: async () => undefined },
     tasks: {
       findFirst: async () => {
         if (h.state.taskReadFails) throw new Error('the task read failed');
@@ -491,6 +493,7 @@ stepRegistry.register({
 } as StepDefinition);
 
 beforeEach(() => {
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
   vi.spyOn(configService, 'getFresh').mockResolvedValue('normal');
 });
 
