@@ -251,6 +251,9 @@ describe('offline bench cohort command', () => {
       ['--recipe', 'old'],
     ])
       expect((await s.invoke(extra)).code).toBe(2);
+    const malformed = [...s.args];
+    malformed[malformed.indexOf('--unit') + 1] = '../private';
+    expect((await s.invoke([], malformed)).code).toBe(2);
     s.deps.cohort!.inventory = async () => {
       throw new Error(PRIVATE + ' ' + s.root);
     };
@@ -271,5 +274,15 @@ describe('offline bench cohort command', () => {
       result: 'matched',
       attested: false,
     });
+  });
+  it('enforces a small injected document bound', async () => {
+    const s = await setup();
+    s.deps.cohort!.documentMaxBytes = 8;
+    expect(await s.invoke()).toEqual({
+      code: 3,
+      lines: [{ result: 'refused', code: 'input_unreadable' }],
+      errors: [],
+    });
+    expect(s.touched).toEqual([]);
   });
 });

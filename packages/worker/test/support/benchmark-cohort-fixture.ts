@@ -89,7 +89,7 @@ export async function cohortFixture() {
     hostPathBindings: [],
     deliveryHash: sha256('delivery'),
   };
-  const fixture = s.pack.manifest.inputs.fixtures[0]!;
+  let fixture = s.pack.manifest.inputs.fixtures[0]!;
   fixture.detect = putObject(s.pack.objects, reads.detect);
   fixture.form = putObject(s.pack.objects, reads.form);
   fixture.upstream = putObject(s.pack.objects, reads.upstream);
@@ -105,6 +105,7 @@ export async function cohortFixture() {
   fixture.stepSourceHash = hash(preparation.sourceHashes);
   s.pack.manifest.inputs.retrieval = corpus;
   const reseal = () => {
+    fixture = s.pack.manifest.inputs.fixtures[0]!;
     fixture.preparation = putObject(s.pack.objects, preparation);
     s.pack.manifest.inputs.fixtures[0] = fixture;
     s.pack.manifest = sealManifest(s.pack.manifest);

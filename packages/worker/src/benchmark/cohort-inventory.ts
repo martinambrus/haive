@@ -77,6 +77,7 @@ export const INVENTORY_LIMITS = Object.freeze({
   fileBytes: 512 * 1024 * 1024,
   depth: 64,
   packages: 1024,
+  manifestBytes: 1024 * 1024,
   jsonBytes: 32 * 1024 * 1024,
 });
 export type InventoryLimits = Partial<{ [K in keyof typeof INVENTORY_LIMITS]: number }>;
@@ -235,7 +236,7 @@ export async function readInventory(
       return { entries, stamps };
     };
     const first = await pass();
-    const second = await pass();
+    const second = await pass().catch(() => changed());
     const encoding = { entries: limits.entries * 2, jsonBytes: limits.jsonBytes };
     if (canonicalJson(first, encoding) !== canonicalJson(second, encoding)) return changed();
     return {
@@ -270,7 +271,6 @@ export async function resolveInstallation(overrides: InventoryLimits = {}) {
       const targets: InventoryTarget[] = [];
       const pending = [...seeds];
       while (pending.length) {
-        if (seen.size >= limits.packages) return unavailable();
         const next = pending.shift()!;
         const logical = next.logical;
         // findPackageJSON preserves package-manager aliases; resolve the held manifest's
@@ -299,10 +299,11 @@ export async function resolveInstallation(overrides: InventoryLimits = {}) {
           targets.push({ anchor, rel: 'package.json', logical: `${logical}/package.json` });
           continue;
         }
+        if (seen.size >= limits.packages) return unavailable();
         seen.set(id, logical);
         const pkg = parseStrictJson(
-          (await readInstallationFile(anchor, 'package.json', 1024 * 1024)).data,
-          { entries: limits.entries, jsonBytes: 1024 * 1024 },
+          (await readInstallationFile(anchor, 'package.json', limits.manifestBytes)).data,
+          { entries: limits.entries, jsonBytes: limits.manifestBytes },
         ) as InstalledPackage;
         if (!pkg || typeof pkg.name !== 'string') return unavailable();
         if (pkg.name.startsWith('@haive/')) {
@@ -334,6 +335,7 @@ export async function resolveInstallation(overrides: InventoryLimits = {}) {
             if (required.has(name) && !optional.has(name)) return unavailable();
             continue; // An absent optional/platform package executes no bytes; its declaration is in package.json.
           }
+          if (pending.length + targets.length >= limits.entries) return unavailable();
           pending.push({ file: dependency, logical: `${logical}/dependencies/${name}` });
         }
       }

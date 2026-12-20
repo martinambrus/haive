@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import { sha256 } from '@haive/module-benchmarks/pack-codec';
 import { buildCohort } from '../src/benchmark/cohort.js';
 import { buildRuntimePlan } from '../src/benchmark/runtime-plan.js';
 import { deriveRuntimeCohort } from '../src/benchmark/runtime-cohort.js';

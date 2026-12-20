@@ -1,5 +1,6 @@
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
+import { findPackageJSON } from 'node:module';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
@@ -11,6 +12,10 @@ import {
 } from '../src/benchmark/cohort-inventory.js';
 import * as safe from '@haive/shared/fs-safe';
 
+vi.mock('node:module', async (original) => {
+  const actual = await original<typeof import('node:module')>();
+  return { ...actual, findPackageJSON: vi.fn(actual.findPackageJSON) };
+});
 const roots: string[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -113,6 +118,9 @@ describe('cohort inventory recipe v1', () => {
     await expect(readInventory('test', 'source', t.targets, { depth: 0 })).rejects.toMatchObject({
       code: 'cohort_measurement_unavailable',
     });
+    await expect(resolveInstallation({ manifestBytes: 1 })).rejects.toMatchObject({
+      code: 'cohort_measurement_unavailable',
+    });
     await expect(resolveInstallation({ packages: 1 })).rejects.toMatchObject({
       code: 'cohort_measurement_unavailable',
     });
@@ -124,5 +132,53 @@ describe('cohort inventory recipe v1', () => {
     expect((await readInventory('benchmark-module', 'source', t.targets)).hash).not.toBe(
       before.hash,
     );
+  });
+  it('reports an inventory deleted between passes as changed', async () => {
+    const t = await tree();
+    const original = safe.readdirNoFollow;
+    let calls = 0;
+    vi.spyOn(safe, 'readdirNoFollow').mockImplementation(async (...args) => {
+      if (++calls === 2)
+        await Promise.all(['a.js', 'b.js'].map((name) => rm(path.join(t.root, name))));
+      return original(...args);
+    });
+    await expect(read(t.targets)).rejects.toMatchObject({ code: 'cohort_measurement_changed' });
+  });
+  it('measures pnpm regular-file hardlinks and detects edits through either name', async () => {
+    const t = await tree();
+    await link(path.join(t.root, 'a.js'), path.join(t.root, 'shared.js'));
+    const before = await read(t.targets);
+    await writeFile(path.join(t.root, 'shared.js'), 'updated via store link');
+    const after = await read(t.targets);
+    expect(after.hash).not.toBe(before.hash);
+    expect(after.entries.find((e) => e.path.endsWith('/a.js'))!.sha256).toBe(
+      after.entries.find((e) => e.path.endsWith('/shared.js'))!.sha256,
+    );
+  });
+  it('refuses unsupported and missing required dependency resolution', async () => {
+    vi.mocked(findPackageJSON).mockReturnValueOnce(undefined);
+    await expect(resolveInstallation()).rejects.toMatchObject({
+      code: 'cohort_measurement_unavailable',
+    });
+    const t = await tree();
+    await writeFile(
+      path.join(t.root, 'package.json'),
+      JSON.stringify({ name: '@haive/shared', dependencies: { missing: '1' } }),
+    );
+    const resolver = vi.mocked(findPackageJSON);
+    const real = resolver.getMockImplementation()!;
+    resolver.mockImplementation((specifier, base) => {
+      if (specifier === '@haive/shared' || specifier === '@haive/database')
+        return path.join(t.root, 'package.json');
+      if (specifier === 'missing') return undefined;
+      return real(specifier, base);
+    });
+    try {
+      await expect(resolveInstallation()).rejects.toMatchObject({
+        code: 'cohort_measurement_unavailable',
+      });
+    } finally {
+      resolver.mockImplementation(real);
+    }
   });
 });

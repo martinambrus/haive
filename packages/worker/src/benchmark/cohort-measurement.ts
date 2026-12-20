@@ -50,6 +50,7 @@ export interface CohortMeasurementDeps {
   sources?: (names: readonly string[]) => Promise<Record<string, string>>;
   dependencyHash?: () => Promise<string>;
   inventoryLimits?: InventoryLimits;
+  dependencyMaxBytes?: number;
   vendorLimits?: Partial<MutationLimits>;
 }
 export interface CohortMeasurement {
@@ -60,6 +61,7 @@ export interface CohortMeasurement {
   runtimePins: { judge: { build: string; configSha256: string; egressHash: string } };
   attested: boolean;
 }
+export const DEPENDENCY_MAX_BYTES = 16 * 1024 * 1024;
 const H = (x: unknown) => sha256(canonicalJson(x));
 const unavailable = (): never => {
   throw new CohortMeasurementRefusal('cohort_measurement_unavailable');
@@ -137,7 +139,13 @@ export async function measureCohort(
       deps.dependencyHash ??
       (async () =>
         sha256(
-          (await readInstallationFile(INSTALLATION_ROOT, 'pnpm-lock.yaml', 16 * 1024 * 1024)).data,
+          (
+            await readInstallationFile(
+              INSTALLATION_ROOT,
+              'pnpm-lock.yaml',
+              deps.dependencyMaxBytes ?? DEPENDENCY_MAX_BYTES,
+            )
+          ).data,
         ));
     const take = async () => {
       const [inventories, build, sourceHashes, dependency] = await Promise.all([
