@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import {
   boundedLockWait,
   lockRepositoryTasksKey,
@@ -79,20 +79,30 @@ export async function withTaskClaimRevival<T>(
       },
     );
   }
-  const claim = await tx.query.taskClaims.findFirst({
+  const initialClaim = await tx.query.taskClaims.findFirst({
     where: eq(schema.taskClaims.taskId, taskId),
     columns: { repositoryId: true, claimedAt: true },
   });
-  if (!claim || !(await claimsEnabled())) return prepared(taskId, work);
+  if (!initialClaim || !(await claimsEnabled())) return prepared(taskId, work);
   await boundedLockWait(tx, () => lockNewWorkFenceShared(tx), CLAIM_WRITE_LIMITS.repositoryLockMs);
   // Deletion holds the task-creation key before deleting the repository. Take it BEFORE
   // repository KEY SHARE, or a delete and revival could each wait for the other's lock.
   await boundedLockWait(
     tx,
-    () => lockRepositoryTasksKey(tx, claim.repositoryId),
+    () => lockRepositoryTasksKey(tx, initialClaim.repositoryId),
     TASK_START_LOCK_TIMEOUT_MS,
   );
-  if (!(await lockClaimRepository(tx, claim.repositoryId))) return prepared(taskId, work);
+  if (!(await lockClaimRepository(tx, initialClaim.repositoryId))) return prepared(taskId, work);
+  // A prior revival can rotate and end again while this attempt waits for the claims key.
+  // Only the tenure read under that key may identify the claim we will rotate.
+  const claim = await tx.query.taskClaims.findFirst({
+    where: and(
+      eq(schema.taskClaims.taskId, taskId),
+      eq(schema.taskClaims.repositoryId, initialClaim.repositoryId),
+    ),
+    columns: { repositoryId: true, claimedAt: true },
+  });
+  if (!claim) return prepared(taskId, work);
   await recordClaimReleaseIn(tx, taskId);
   return prepared(taskId, async () => {
     const result = await work();

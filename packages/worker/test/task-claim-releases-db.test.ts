@@ -253,6 +253,73 @@ describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
       expect(await releases(id)).toHaveLength(2);
     },
   );
+  it('a delayed revival rotates the current tenure after another revival and ending', async () => {
+    const id = await task();
+    const old = await claim(id);
+    await end(id, 'failed');
+    const firstPrepared = Promise.withResolvers<void>();
+    const finishFirst = Promise.withResolvers<void>();
+    const secondRead = Promise.withResolvers<void>();
+    const resumeSecond = Promise.withResolvers<void>();
+    const first = db.transaction((tx) =>
+      claims.withTaskClaimRevival(tx, id, async () => {
+        firstPrepared.resolve();
+        await finishFirst.promise;
+        await tx.update(schema.tasks).set({ status: 'running' }).where(eq(schema.tasks.id, id));
+      }),
+    );
+    let second: Promise<void> | undefined;
+    try {
+      await firstPrepared.promise;
+      second = db.transaction(async (tx) => {
+        const readClaim = tx.query.taskClaims.findFirst.bind(tx.query.taskClaims);
+        const read = vi.spyOn(tx.query.taskClaims, 'findFirst').mockImplementationOnce((query) => {
+          const pending = readClaim(query);
+          const execute = pending.execute.bind(pending);
+          vi.spyOn(pending, 'execute').mockImplementationOnce(async () => {
+            const observed = await execute();
+            expect(observed).toMatchObject({ claimedAt: old.claimedAt });
+            secondRead.resolve();
+            // Hold R2 after its pre-lock read of T0. R1 still owns the claims lock.
+            await resumeSecond.promise;
+            return observed;
+          });
+          return pending;
+        });
+        try {
+          await claims.withTaskClaimRevival(tx, id, async () => {
+            await tx.update(schema.tasks).set({ status: 'running' }).where(eq(schema.tasks.id, id));
+          });
+        } finally {
+          read.mockRestore();
+        }
+      });
+      await secondRead.promise;
+      finishFirst.resolve();
+      await first;
+      const middle = await claim(id);
+      expect(middle.claimedAt > old.claimedAt).toBe(true);
+      await end(id, 'failed');
+      await claims.recordTaskClaimRelease(db, id);
+      expect((await releases(id)).map((row) => row.claimedAt).sort()).toEqual([
+        old.claimedAt,
+        middle.claimedAt,
+      ]);
+      resumeSecond.resolve();
+      await second;
+      const current = await claim(id);
+      expect(current.claimedAt > middle.claimedAt).toBe(true);
+      expect(await releases(id)).toHaveLength(2);
+      expect((await releases(id)).some((row) => row.claimedAt === current.claimedAt)).toBe(false);
+      expect(await db.query.tasks.findFirst({ where: eq(schema.tasks.id, id) })).toMatchObject({
+        status: 'running',
+      });
+    } finally {
+      finishFirst.resolve();
+      resumeSecond.resolve();
+      await Promise.allSettled([first, ...(second ? [second] : [])]);
+    }
+  });
   it.each([false, true])(
     'retries a live read raced by a failure (release hook committed: %s)',
     async (hookCommitted) => {
