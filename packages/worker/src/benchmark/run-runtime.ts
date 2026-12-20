@@ -35,6 +35,7 @@ export const RUN_RUNTIME_CODES = [
   'cleanup_unverified',
 ] as const;
 export class RunRuntimeRefusal extends Error {
+  cleanupCode?: 'cleanup_unverified';
   constructor(
     readonly code: (typeof RUN_RUNTIME_CODES)[number],
     readonly detail?:
@@ -150,6 +151,18 @@ export async function openRunRuntime(
         results.push(await within(() => handle.close(), closeMs));
       if (results.some((r) => !r.ok)) throw new RunRuntimeRefusal('cleanup_unverified');
     })());
+  async function refuse(error: unknown): Promise<never> {
+    const primary =
+      error instanceof RunRuntimeRefusal
+        ? error
+        : new RunRuntimeRefusal('port_construction_failed');
+    try {
+      await close();
+    } catch {
+      primary.cleanupCode = 'cleanup_unverified';
+    }
+    throw primary;
+  }
   async function opening<T extends { close(): Promise<void> }>(work: () => Promise<T>): Promise<T> {
     const pending = Promise.resolve().then(work);
     const opened = await within(() => pending, openMs);
@@ -178,9 +191,9 @@ export async function openRunRuntime(
     const pricingHandle = await opening(
       deps.openPricing ??
         (async () => {
-          if (!process.env.DATABASE_URL) throw new RunRuntimeRefusal('database_unavailable');
+          if (!env.DATABASE_URL) throw new RunRuntimeRefusal('database_unavailable');
           const { createDatabase } = await import('@haive/database');
-          const db = createDatabase(process.env.DATABASE_URL);
+          const db = createDatabase(env.DATABASE_URL);
           return { db, close: () => db.$client.end({ timeout: 5 }) };
         }),
     );
@@ -377,15 +390,12 @@ export async function openRunRuntime(
                 return judge.execute(req, { ...opts, signal: signalFor(opts?.signal) });
               }),
           };
-        } catch {
-          await close();
-          throw new RunRuntimeRefusal('port_construction_failed');
+        } catch (error) {
+          return refuse(error);
         }
       },
     };
   } catch (error) {
-    await close();
-    if (error instanceof RunRuntimeRefusal) throw error;
-    throw new RunRuntimeRefusal('port_construction_failed');
+    return refuse(error);
   }
 }

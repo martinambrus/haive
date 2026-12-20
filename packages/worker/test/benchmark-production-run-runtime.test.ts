@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { rm, writeFile } from 'node:fs/promises';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as database from '@haive/database';
 import type { LivePriceRow } from '@haive/shared';
 import type { BenchStoreHandle } from '../src/benchmark/bench-commands.js';
 import { productionBenchDeps } from '../src/benchmark/bench-runtime.js';
@@ -40,6 +41,8 @@ beforeAll(async () => {
 afterAll(removeRuntimeTemplate);
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   removeTempDirs();
 });
 
@@ -255,6 +258,51 @@ describe('lazy command runtime', () => {
       expect(w.raw.execute).not.toHaveBeenCalled();
     },
   );
+
+  it.each(['image', 'price', 'account', 'judge'] as const)(
+    'preserves the primary %s refusal when cleanup also fails',
+    async (stage) => {
+      const w = world();
+      w.moduleClose.mockRejectedValue(new Error('/private/cleanup'));
+      if (stage === 'image')
+        w.docker.mockResolvedValueOnce({ exitCode: 1, stdout: '', stderr: '', timedOut: false });
+      if (stage === 'price') w.rows.mockResolvedValue([]);
+      if (stage === 'account') w.broker.check.mockRejectedValue(new BrokerRefusal('ref_unknown'));
+      if (stage === 'judge')
+        w.judge.mockImplementationOnce(() => {
+          throw new Error('/private/judge');
+        });
+      const expected = {
+        image: { code: 'image_missing', detail: 'gateway' },
+        price: { code: 'prices_unavailable', detail: 'contestant' },
+        account: { code: 'preflight_refused', detail: 'ref_unknown' },
+        judge: { code: 'port_construction_failed' },
+      }[stage];
+      const r = stage === 'judge' ? await open(w) : undefined;
+      const error = await (r ? r.judgePort(randomUUID()) : open(w)).catch((e: unknown) => e);
+      expect(error).toMatchObject({ ...expected, cleanupCode: 'cleanup_unverified' });
+      expect((error as Error).message).toBe(expected.code);
+      if (r) await expect(r.close()).rejects.toMatchObject({ code: 'cleanup_unverified' });
+      expect(w.moduleClose).toHaveBeenCalledTimes(1);
+      expect(w.pricingClose).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('the default pricing opener uses input.env instead of the ambient database URL', async () => {
+    const w = world();
+    const url = 'postgres://synthetic:synthetic@127.0.0.1:65432/input_only';
+    vi.stubEnv('DATABASE_URL', 'postgres://synthetic:synthetic@127.0.0.1:65433/ambient_only');
+    w.input.env = { ...w.input.env, DATABASE_URL: url };
+    const create = vi.spyOn(database, 'createDatabase').mockReturnValue(w.db);
+    delete w.deps.openPricing;
+    const r = await open(w);
+    try {
+      expect(create).toHaveBeenCalledExactlyOnceWith(url);
+    } finally {
+      await r.close();
+    }
+    expect(w.pricingClose).toHaveBeenCalledExactlyOnceWith({ timeout: 5 });
+  });
 
   it('bounds close and still closes pricing when module close hangs', async () => {
     const w = world();
