@@ -108,9 +108,7 @@ const lines = (text: string) => text.split('\n').filter((l) => l !== '');
 
 // Real child rows scan once; each child has its own production readiness window plus run/cleanup.
 const CHILD_LIFECYCLE_MS = OBSERVATION_PORT_TIMEOUTS.childReadyMs + 300_000;
-// Moving the one-time inventory into child rows keeps its former beforeAll budget.
-const MEASURE_AND_CHILD_MS = CHILD_LIFECYCLE_MS + OBSERVATION_PORT_TIMEOUTS.childReadyMs + 60_000;
-let installation: InstallationInventory | undefined;
+let installation: InstallationInventory;
 let parent = '';
 let images: Record<keyof typeof REFS, string>;
 let pack: Pack;
@@ -162,8 +160,6 @@ async function buildWorld(
   } = { sleepMs: 0, marker: '' },
   factoryOnly = false,
 ): Promise<World | ProductionPortInput> {
-  // Only a real child uses the installation witness; prove/release never starts one.
-  if (!factoryOnly) installation ??= await measureInstallation();
   const limits = over.limits ?? LIMITS_BASE;
   const profile = egressProfile('gemini');
   const cohort = makeCohort(pack) as Record<string, any>;
@@ -206,12 +202,7 @@ async function buildWorld(
   const input: ProductionPortInput = {
     childRuntime: {
       process: { node: process.versions.node, platform: process.platform, arch: process.arch },
-      inventory: installation ?? {
-        executionMode: 'source',
-        worker: 'a'.repeat(64),
-        libraries: 'b'.repeat(64),
-        module: 'c'.repeat(64),
-      },
+      inventory: installation,
     },
     artifacts,
     store,
@@ -346,6 +337,10 @@ const createdNames = (): { kind: 'container' | 'network' | 'volume'; name: strin
 };
 
 describe.skipIf(!enabled)('benchmark production observation port against real docker', () => {
+  beforeAll(async () => {
+    installation = await measureInstallation();
+  }, OBSERVATION_PORT_TIMEOUTS.childReadyMs + 60_000);
+
   beforeAll(async () => {
     const resolved = {} as Record<string, string>;
     for (const [key, ref] of Object.entries(REFS)) {
@@ -748,7 +743,7 @@ describe.skipIf(!enabled)('benchmark production observation port against real do
         `the bound artifact root ${artifacts.root.replace(homedir(), '~')} (under the WSL home) worked`,
       );
     },
-    MEASURE_AND_CHILD_MS,
+    CHILD_LIFECYCLE_MS,
   );
 
   it(
@@ -802,6 +797,6 @@ describe.skipIf(!enabled)('benchmark production observation port against real do
       expect(result.result.outcome).toBe('timed_out');
       expect(leaksIn(artifacts.root, secretValue)).toEqual([]);
     },
-    MEASURE_AND_CHILD_MS,
+    CHILD_LIFECYCLE_MS,
   );
 });
