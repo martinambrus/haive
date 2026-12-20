@@ -28,7 +28,7 @@ import {
 import { artifactRef, ArtifactRefusal, ArtifactStore } from './artifacts.js';
 import { AuthoringRefusal, CHECKOUT_ROOT } from './authoring-shared.js';
 import { BENCH_COMMANDS } from './bench-names.js';
-import { within } from './bounded-wait.js';
+import { isCancellation, within } from './bounded-wait.js';
 import { RUN_WAITS, type RunWaits } from './run-waits.js';
 import { buildRuntimePlan } from './runtime-plan.js';
 import { RuntimePlanRefusal } from './runtime-document.js';
@@ -640,13 +640,6 @@ async function listRunIds(store: BenchStore, experimentId: string): Promise<stri
   return ids;
 }
 
-function isAbort(error: unknown, signal: AbortSignal): boolean {
-  return (
-    signal.aborted &&
-    (error === signal.reason || (error instanceof Error && error.name === 'AbortError'))
-  );
-}
-
 async function run(ctx: Ctx): Promise<number> {
   const controller = new AbortController();
   const cleanups = new Set<() => Promise<void>>();
@@ -669,7 +662,7 @@ async function run(ctx: Ctx): Promise<number> {
       });
       return controller.signal.aborted && code === 0 ? 3 : code;
     } catch (error) {
-      if (isAbort(error, controller.signal)) return 3;
+      if (isCancellation(error, controller.signal)) return 3;
       throw error;
     }
   } finally {
@@ -875,6 +868,8 @@ async function runWithSignal(
             closedRuntimeRefusal,
           );
         } catch (error) {
+          if (isCancellation(error, signal)) throw signal.reason;
+          // Independent failures remain unexpected even when cancellation is concurrent.
           if (signal.aborted || (error instanceof Error && error.name === 'AbortError'))
             throw error;
           reported = await resultEvent(
@@ -944,7 +939,7 @@ async function runWithSignal(
       waits: deps.runWaits,
     });
   } catch (error) {
-    if (isAbort(error, signal)) {
+    if (isCancellation(error, signal)) {
       if (
         error instanceof Error &&
         'cleanupCode' in error &&

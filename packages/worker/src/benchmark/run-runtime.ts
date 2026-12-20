@@ -6,7 +6,7 @@ import type { ArtifactStore } from './artifacts.js';
 import type { BenchStoreHandle } from './bench-commands.js';
 import type { BenchPlan } from './bench-plan.js';
 import { openProductionModuleStore } from './bench-runtime.js';
-import { within } from './bounded-wait.js';
+import { isCancellation, within } from './bounded-wait.js';
 import { RUN_WAITS, type RunWaits } from './run-waits.js';
 import { buildCohort } from './cohort.js';
 import { BrokerRefusal, CredentialBroker, type BrokerRefusalCode } from './credential-broker.js';
@@ -161,10 +161,9 @@ export async function openRunRuntime(
         throw new RunRuntimeRefusal('cleanup_unverified');
     })());
   async function refuse(error: unknown): Promise<never> {
-    const primary = input.signal?.aborted
-      ? input.signal.reason
-      : error instanceof RunRuntimeRefusal ||
-          (error instanceof Error && error.name === 'AbortError')
+    const primary = isCancellation(error, input.signal)
+      ? input.signal!.reason
+      : error instanceof RunRuntimeRefusal
         ? error
         : new RunRuntimeRefusal('port_construction_failed');
     try {
@@ -332,8 +331,7 @@ export async function openRunRuntime(
         return await preflight(controller.signal);
       } catch (error) {
         // Admission reads the signal before reserving; an abort is not a readiness refusal.
-        if (controller.signal.aborted && error === controller.signal.reason)
-          return { ok: true as const };
+        if (isCancellation(error, controller.signal)) return { ok: true as const };
         throw error;
       }
     }

@@ -329,19 +329,19 @@ describe('bench run opens its approved runtime', () => {
         return handle;
       });
       if (stage === 'close') close.mockImplementationOnce(hang);
-        else if (stage === 'getExperiment') {
-          const read = w.store.getExperiment.bind(w.store);
-          vi.spyOn(w.store, 'getExperiment').mockImplementationOnce(async (id) => {
-            await hang();
-            return read(id);
-          });
-        } else {
-          const read = w.store.listRuns.bind(w.store);
-          vi.spyOn(w.store, 'listRuns').mockImplementationOnce(async (...args) => {
-            await hang();
-            return read(...args);
-          });
-        }
+      else if (stage === 'getExperiment') {
+        const read = w.store.getExperiment.bind(w.store);
+        vi.spyOn(w.store, 'getExperiment').mockImplementationOnce(async (id) => {
+          await hang();
+          return read(id);
+        });
+      } else {
+        const read = w.store.listRuns.bind(w.store);
+        vi.spyOn(w.store, 'listRuns').mockImplementationOnce(async (...args) => {
+          await hang();
+          return read(...args);
+        });
+      }
     }
     let result: Awaited<ReturnType<typeof invoke>> | undefined;
     const pending = invoke([...w.args, '--experiment', exp.id], w.deps).then(
@@ -367,6 +367,52 @@ describe('bench run opens its approved runtime', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(
+    (['open', 'grading'] as const).flatMap((stage) =>
+      (['reason', 'node', 'unrelated_abort', 'independent'] as const).map((kind) => ({
+        stage,
+        kind,
+      })),
+    ),
+  )(
+    'T871-review-3 classifies $kind during $stage after the command abort',
+    async ({ stage, kind }) => {
+      const w = await world();
+      let signal!: AbortSignal;
+      const fail = (): never => {
+        process.emit('SIGTERM');
+        if (kind === 'reason') throw signal.reason;
+        if (kind === 'node')
+          throw Object.assign(new Error('private-node', { cause: signal.reason }), {
+            name: 'AbortError',
+          });
+        if (kind === 'unrelated_abort') throw new DOMException('private-abort', 'AbortError');
+        throw new Error('private-independent');
+      };
+      const open = w.openRunRuntime.getMockImplementation()!;
+      w.openRunRuntime.mockImplementation(async (input) => {
+        signal = input.signal!;
+        return stage === 'open' ? fail() : open(input);
+      });
+      if (stage === 'grading') w.deps.replay = { grade: fail };
+      const cancelled = kind === 'reason' || kind === 'node';
+      const result = await invoke(w.args, w.deps);
+      expect(result).toEqual({
+        code: cancelled ? 3 : 1,
+        err: [],
+        lines: cancelled
+          ? stage === 'open'
+            ? []
+            : expect.any(Array)
+          : expect.arrayContaining([{ result: 'failed', code: 'unexpected' }]),
+      });
+      expect(result.lines.some((line) => line.code === 'grading_failed')).toBe(false);
+      expect(JSON.stringify(result)).not.toContain('private-');
+      if (stage === 'open') await noRunWrites(w);
+      else expect(w.close).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each(['open', 'grading'] as const)(
     'T871-review-2 reports an unrelated AbortError from %s as unexpected',

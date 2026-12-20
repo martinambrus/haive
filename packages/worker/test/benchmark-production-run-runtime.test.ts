@@ -12,6 +12,7 @@ import type { BenchPlan } from '../src/benchmark/bench-plan.js';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { ROOT_CHECK_LIMITS, RuntimeRootRefusal } from '../src/benchmark/runtime-bind-root.js';
 import { BrokerRefusal } from '../src/benchmark/credential-broker.js';
+import { isCancellation } from '../src/benchmark/bounded-wait.js';
 import { buildCohort } from '../src/benchmark/cohort.js';
 import { allowlistIdentity, egressProfile } from '../src/benchmark/egress-profile.js';
 import { limitsIdentity } from '../src/benchmark/observation-limits.js';
@@ -145,6 +146,43 @@ async function open(w: ReturnType<typeof world>) {
 }
 
 describe('lazy command runtime', () => {
+  it.each(['typed', 'unexpected', 'unrelated_abort', 'reason', 'node'] as const)(
+    'T871-review-3 runtime refusal preserves concurrent %s error',
+    async (kind) => {
+      const w = world();
+      const controller = new AbortController();
+      w.input.signal = controller.signal;
+      const runtime = await open(w);
+      const error =
+        kind === 'typed'
+          ? new (await import('../src/benchmark/run-runtime.js')).RunRuntimeRefusal(
+              'image_missing',
+              'judge',
+            )
+          : kind === 'unrelated_abort'
+            ? new DOMException('private-abort', 'AbortError')
+            : new Error('private-independent');
+      w.judge.mockImplementationOnce(() => {
+        controller.abort();
+        if (kind === 'reason') throw controller.signal.reason;
+        if (kind === 'node')
+          throw Object.assign(new Error('private-node', { cause: controller.signal.reason }), {
+            name: 'AbortError',
+          });
+        throw error;
+      });
+      const result = await runtime.judgePort(randomUUID()).catch((e: unknown) => e);
+      if (kind === 'reason' || kind === 'node') expect(result).toBe(controller.signal.reason);
+      else
+        expect(result).toMatchObject({
+          code: kind === 'typed' ? 'image_missing' : 'port_construction_failed',
+        });
+      await runtime.close();
+      expect(w.moduleClose).toHaveBeenCalledOnce();
+      expect(w.pricingClose).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each([
     ['contestant', 'broker'],
     ['contestant', 'price'],
@@ -299,6 +337,7 @@ describe('lazy command runtime', () => {
       (error: unknown) => error,
     );
     expect(result).toMatchObject({ name: 'AbortError' });
+    expect(isCancellation(result, controller.signal)).toBe(true);
     expect(w.pricingClose).toHaveBeenCalledTimes(stage === 'preaborted' ? 0 : 1);
     expect(w.moduleClose).toHaveBeenCalledTimes(['preaborted', 'pricing'].includes(stage) ? 0 : 1);
     expect(w.raw.execute).not.toHaveBeenCalled();

@@ -1,5 +1,13 @@
 import type { Inflight } from './egress-scope.js';
 
+export function isCancellation(error: unknown, signal?: AbortSignal): boolean {
+  return (
+    signal?.aborted === true &&
+    (error === signal.reason ||
+      (error instanceof Error && error.name === 'AbortError' && error.cause === signal.reason))
+  );
+}
+
 /** The value, or `ok: false` when the work fails, hangs past `ms` or is aborted. Never rejects. `track` keeps the work referenced until it settles. */
 export async function within<T>(
   work: () => Promise<T>,
