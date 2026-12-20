@@ -117,3 +117,14 @@ it('shows the live hold reason and replaces it with pause copy', async () => {
   expect(screen.getByText(/Paused — execution is paused/)).toBeTruthy();
   expect(screen.queryByText(/The provider is disabled/)).toBeNull();
 });
+
+it('resuming has neither person-wait copy nor a Proceed button', async () => {
+  h.get.mockResolvedValue({
+    claims: [],
+    park: { ...park(true), state: 'resuming', proceedAvailable: false },
+  });
+  render(<TaskClaims taskId="waiter" />);
+  await screen.findByText(/resuming after a release/);
+  expect(screen.queryAllByText(/waiting on a person/i)).toHaveLength(0);
+  expect(screen.queryByRole('button', { name: 'Proceed anyway' })).toBeNull();
+});

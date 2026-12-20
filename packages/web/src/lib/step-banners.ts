@@ -559,7 +559,7 @@ export function claimParkBanner(
   opts: { paused?: boolean; statusMessage?: string | null } = {},
 ): { text: string; primary: boolean } | null {
   if (!park || !['waiting', 'resuming'].includes(park.state)) return null;
-  const primary = park.holders.some((holder) => holder.waitingOnPerson);
+  const primary = park.proceedAvailable && park.holders.some((holder) => holder.waitingOnPerson);
   const hold = opts.paused
     ? PAUSED_WAIT_TEXT
     : opts.statusMessage && opts.statusMessage !== 'Waiting for another task'

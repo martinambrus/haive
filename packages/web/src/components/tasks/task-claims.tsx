@@ -135,7 +135,7 @@ export function TaskClaims({
                 {holder.task?.notRunning && (
                   <MarkdownView body="This holder is not running. Its claim still holds." />
                 )}
-                {holder.waitingOnPerson && (
+                {park.proceedAvailable && holder.waitingOnPerson && (
                   <MarkdownView body="This holder is waiting on a person." />
                 )}
               </li>

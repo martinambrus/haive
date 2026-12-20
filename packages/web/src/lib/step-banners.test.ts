@@ -930,3 +930,15 @@ describe('claim park hold copy', () => {
     ).toBeNull();
   });
 });
+
+it('a resuming claim park has no person-wait prominence or copy', async () => {
+  const { claimParkBanner } = await import('./step-banners');
+  const banner = claimParkBanner({
+    state: 'resuming',
+    proceedAvailable: false,
+    holders: [{ waitingOnPerson: true }],
+  });
+  expect(banner?.primary).toBe(false);
+  expect(banner?.text).toContain('resuming');
+  expect(banner?.text).not.toContain('person');
+});
