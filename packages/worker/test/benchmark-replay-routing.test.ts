@@ -15,7 +15,11 @@ import {
 } from '@haive/module-benchmarks/pack-codec';
 import { ArtifactStore } from '../src/benchmark/artifacts.js';
 import { runBenchCommand, type BenchDeps } from '../src/benchmark/bench-commands.js';
-import { judgingPolicyHash, judgingPolicySchema } from '../src/benchmark/judging-policy.js';
+import {
+  CANDIDATE_SEED_RECIPE,
+  judgingPolicyHash,
+  judgingPolicySchema,
+} from '../src/benchmark/judging-policy.js';
 import { buildVerifierEvidence } from '../src/benchmark/verifier-evidence.js';
 import { defaultGrade } from '../src/benchmark/replay.js';
 import { restoreBaseFromPack } from '../src/benchmark/pack-restore.js';
@@ -116,7 +120,7 @@ async function world(pack = authoredPack()) {
         policyHash,
         familyMapHash: policy.familyMap.sha256,
         bindingHash: sha256(
-          canonicalJson({ context: kit.unit.context, seedRecipe: 'contestant-slot-v1' }),
+          canonicalJson({ context: kit.unit.context, seedRecipe: CANDIDATE_SEED_RECIPE }),
         ),
       },
     },

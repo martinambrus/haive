@@ -29,7 +29,7 @@ import {
   type GradeInputLimits,
 } from './grade-inputs.js';
 import type { JudgedReplayRequest, ReplayGradeInput, ReplayGraded } from './replay.js';
-import type { JudgingPolicy } from './judging-policy.js';
+import { CANDIDATE_SEED_RECIPE, type JudgingPolicy } from './judging-policy.js';
 
 /** What `assembleRecorded` and `runProtectedVerification` both produce. `invalid` is the verifier
  * saying the candidate's own files made a verification impossible (overflow, unsafe tree). */
@@ -236,7 +236,7 @@ export function createJudgedGrade(deps: {
     if (
       deps.policy &&
       deps.contextBindingHash !== undefined &&
-      sha256(canonicalJson({ context: unit.context, seedRecipe: 'contestant-slot-v1' })) !==
+      sha256(canonicalJson({ context: unit.context, seedRecipe: CANDIDATE_SEED_RECIPE })) !==
         deps.contextBindingHash
     )
       return stop('context_mismatch', 'rejudge_required');

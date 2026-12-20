@@ -10,6 +10,8 @@ import {
 import { canonicalJson, parseStrictJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { artifactRef, ArtifactRefusal, type ArtifactStore } from './artifacts.js';
 
+export const CANDIDATE_SEED_RECIPE = 'contestant-slot-v1';
+
 const bound = z.number().int().nonnegative().safe();
 const judgeOptionsSchema = z
   .strictObject({
