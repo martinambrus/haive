@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -89,5 +91,73 @@ describe('build-benchmark-retrieval', () => {
     assert.match(dockerfile, /^USER 65534:65534$/m);
     assert.match(dockerfile, /^ENTRYPOINT \["node","\/app\/retrieval\.mjs"\]$/m);
     assert.match(dockerfile, /^HEALTHCHECK NONE$/m);
+  });
+
+  // Run the real CLI and bundler; only Docker is replaced by an argv-recording executable.
+  function builtWithFakeDocker(tagFailure = false) {
+    const dir = mkdtempSync(join(tmpdir(), 'haive-retrieval-build-test-'));
+    const log = join(dir, 'argv.jsonl');
+    const id = `sha256:${hex}`;
+    const base = `node@sha256:${'c'.repeat(64)}`;
+    try {
+      writeFileSync(
+        join(dir, 'docker'),
+        `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.ARGV_LOG, JSON.stringify(args) + '\\n');
+if (args[0] === 'image' && args[1] === 'inspect' && args[2] === '${BUILD_TAG}') {
+  process.stdout.write('${id}\\n');
+}
+if (args[0] === 'image' && args[1] === 'tag' && process.env.TAG_FAILURE === '1') process.exit(19);
+`,
+        { mode: 0o755 },
+      );
+      const result = spawnSync(
+        process.execPath,
+        [join(root, 'scripts/build-benchmark-retrieval.mjs')],
+        {
+          cwd: root,
+          encoding: 'utf8',
+          timeout: 30_000,
+          env: {
+            ...process.env,
+            PATH: `${dir}${delimiter}${process.env.PATH ?? ''}`,
+            BENCHMARK_RETRIEVAL_BASE_IMAGE: base,
+            ARGV_LOG: log,
+            TAG_FAILURE: tagFailure ? '1' : '0',
+          },
+        },
+      );
+      const calls = readFileSync(log, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      return { result, calls, id, base };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it('tags the built id durably before printing it, without a Docker daemon', () => {
+    const { result, calls, id, base } = builtWithFakeDocker();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, `${id}\n`);
+    const context = calls[1].at(-1);
+    assert.deepEqual(calls, [
+      ['image', 'inspect', base],
+      buildArgs(base, context),
+      ['image', 'inspect', BUILD_TAG, '--format', '{{.Id}}'],
+      ['image', 'tag', id, `haive-benchmark-retrieval:${hex}`],
+    ]);
+    assert.equal(existsSync(context), false);
+  });
+
+  it('prints no id when its durable tag cannot be created', () => {
+    const { result, calls, id } = builtWithFakeDocker(true);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.deepEqual(calls.at(-1), ['image', 'tag', id, `haive-benchmark-retrieval:${hex}`]);
+    assert.equal(existsSync(calls[1].at(-1)), false);
   });
 });
