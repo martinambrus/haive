@@ -28,7 +28,9 @@ function world(unbounded = false) {
         servedModel: 'Model-A',
         cacheTtl: '1h',
       },
-      judge: { profile: { adapter: 'ollama', servedModel: 'judge-a' } },
+      judge: {
+        profile: { adapter: 'ollama', requestedModel: 'judge-a', servedModel: 'judge-a' },
+      },
       admission: {
         calibrationEnvelope: { tokens: 100, usd: 1 },
         candidateEnvelope: { tokens: 100, usd: 1 },
@@ -92,14 +94,105 @@ describe('pre-send pricing and envelopes', () => {
       expect(w.rows).toHaveBeenCalledTimes(calls);
     },
   );
-  it('pre-send uses the same requested-model fallback as contestant evidence', async () => {
-    const w = world();
-    w.plan.runtime!.contestant.provider.model = 'Requested-Alias';
-    await w.pricing.check('contestant');
-    expect(w.rows.mock.calls[0]![2]).toBe('requested-alias');
-    expect(await w.pricing.chosen('ollama', 'requested-alias')).toMatchObject({ id: 'price-1' });
-    expect(await w.pricing.chosen('ollama', 'model-a')).toBeNull();
-  });
+  describe.each(['contestant', 'calibration', 'candidate'] as const)(
+    '%s model identity',
+    (role) => {
+      function identity(requested: string | null, served: string | null) {
+        const w = world();
+        if (role === 'contestant') {
+          w.plan.runtime!.contestant.provider.model = requested;
+          Object.assign(w.plan.runtime!.contestant, { servedModel: served });
+        } else {
+          Object.assign(w.plan.runtime!.judge.profile, {
+            requestedModel: requested,
+            servedModel: served,
+          });
+        }
+        return w;
+      }
+
+      it('prices a pinned served model when the requested model is null', async () => {
+        const w = identity(null, 'Served-Dated-ID');
+        expect(await w.pricing.check(role)).toMatchObject({
+          ok: true,
+          price: { state: 'known', chosen: { modelKey: 'served-dated-id' } },
+        });
+        expect(w.rows).toHaveBeenCalledExactlyOnceWith(
+          expect.anything(),
+          'ollama',
+          'served-dated-id',
+        );
+        expect(await w.pricing.chosen('ollama', 'Served-Dated-ID', role)).toMatchObject({
+          modelKey: 'served-dated-id',
+        });
+        expect(await w.pricing.chosen('ollama', 'unrelated-served', role)).toBeNull();
+      });
+
+      it('approves the served row for canonical served and requested evidence keys only', async () => {
+        const w = identity('Requested-Alias', 'Served-Dated-ID');
+        const base = w.rows.getMockImplementation()!;
+        w.rows.mockImplementation(async (...args) =>
+          (await base(...args)).map((row) => ({ ...row, id: args[2] + '-price' })),
+        );
+        const checked = await w.pricing.check(role);
+        expect(checked).toMatchObject({
+          ok: true,
+          price: { chosen: { id: 'served-dated-id-price', modelKey: 'served-dated-id' } },
+        });
+        w.rows.mockResolvedValue([]);
+        for (const key of [
+          'Served-Dated-ID',
+          'served-dated-id',
+          'Requested-Alias',
+          'requested-alias',
+        ])
+          expect(await w.pricing.chosen('ollama', key, role)).toEqual(
+            checked.ok ? checked.price.chosen : null,
+          );
+        expect(await w.pricing.chosen('ollama', 'unrelated-served', role)).toBeNull();
+        expect(await w.pricing.chosen('gemini', 'served-dated-id', role)).toBeNull();
+        expect(w.rows).toHaveBeenCalledExactlyOnceWith(
+          expect.anything(),
+          'ollama',
+          'served-dated-id',
+        );
+      });
+
+      it('refuses a missing served price even when the requested alias has a row', async () => {
+        const w = identity('Requested-Alias', 'Served-Dated-ID');
+        const base = w.rows.getMockImplementation()!;
+        w.rows.mockImplementation(async (...args) =>
+          args[2] === 'requested-alias' ? base(...args) : [],
+        );
+        expect(await w.pricing.check(role)).toEqual({ ok: false, code: 'prices_unavailable' });
+        expect(await w.pricing.chosen('ollama', 'requested-alias', role)).toBeNull();
+      });
+
+      it('falls back to the requested model only when no served model is pinned', async () => {
+        const w = identity('Requested-Alias', null);
+        expect(await w.pricing.check(role)).toMatchObject({
+          ok: true,
+          price: { chosen: { modelKey: 'requested-alias' } },
+        });
+        expect(w.rows).toHaveBeenCalledExactlyOnceWith(
+          expect.anything(),
+          'ollama',
+          'requested-alias',
+        );
+        expect(await w.pricing.chosen('ollama', 'Requested-Alias', role)).toMatchObject({
+          id: 'price-1',
+        });
+        expect(await w.pricing.chosen('ollama', 'unrelated-served', role)).toBeNull();
+      });
+
+      it('refuses under a finite cap when neither model is available', async () => {
+        const w = identity(null, null);
+        expect(await w.pricing.check(role)).toEqual({ ok: false, code: 'prices_unavailable' });
+        expect(w.rows).not.toHaveBeenCalled();
+        expect(await w.pricing.chosen('ollama', 'unrelated-served', role)).toBeNull();
+      });
+    },
+  );
   it('keeps calibration and candidate approvals separate and copies their rates', async () => {
     const w = world();
     await w.pricing.check('calibration');

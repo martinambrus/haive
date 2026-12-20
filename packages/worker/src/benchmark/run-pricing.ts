@@ -23,14 +23,15 @@ export interface RunPricingDeps {
 export function createRunPricing(db: Database, plan: BenchPlan, deps: RunPricingDeps = {}) {
   const runtime = plan.runtime!;
   const checkMs = deps.checkMs ?? 10_000;
-  const approvals = new Map<PriceRole, { provider: string; key: string; row: LivePriceRow }>();
+  const approvals = new Map<PriceRole, { provider: string; keys: string[]; row: LivePriceRow }>();
   async function chosen(
     provider: string,
     model: string,
     role: PriceRole = 'contestant',
   ): Promise<LivePriceRow | null> {
     const approved = approvals.get(role);
-    return approved?.provider === provider && approved.key === canonicalModelKey(model)
+    const key = canonicalModelKey(model);
+    return approved?.provider === provider && key !== null && approved.keys.includes(key)
       ? structuredClone(approved.row)
       : null;
   }
@@ -58,10 +59,11 @@ export function createRunPricing(db: Database, plan: BenchPlan, deps: RunPricing
     approvals.delete(role);
     const contestant = role === 'contestant';
     const provider = contestant ? runtime.contestant.provider.name : runtime.judge.profile.adapter;
-    const model = costModelKey(
-      null,
-      contestant ? runtime.contestant.provider.model : runtime.judge.profile.servedModel,
-    );
+    const requested = contestant
+      ? runtime.contestant.provider.model
+      : runtime.judge.profile.requestedModel;
+    const served = contestant ? runtime.contestant.servedModel : runtime.judge.profile.servedModel;
+    const model = costModelKey(null, served ?? requested);
     const row = await lookup(provider, model);
     const bounded =
       plan.admission.aggregate.usd !== null || (!contestant && plan.admission.judge.usd !== null);
@@ -92,7 +94,11 @@ export function createRunPricing(db: Database, plan: BenchPlan, deps: RunPricing
     )
       return { ok: false, code: 'envelope_invalid' };
     if (usable && row && model !== null)
-      approvals.set(role, { provider, key: model, row: structuredClone(row) });
+      approvals.set(role, {
+        provider,
+        keys: [model, costModelKey(null, requested)].filter((key): key is string => key !== null),
+        row: structuredClone(row),
+      });
     return {
       ok: true,
       price: { state: usable ? 'known' : 'unknown', chosen: usable ? row : null },
