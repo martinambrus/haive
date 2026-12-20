@@ -212,6 +212,20 @@ describe('pre-send pricing and envelopes', () => {
     await w.pricing.check('calibration');
     expect(await w.pricing.chosen('ollama', 'judge-a', 'calibration')).toBeNull();
   });
+  it.each(['contestant', 'calibration', 'candidate'] as const)(
+    '%s envelope covers both cache-write rates, whatever the cache TTL',
+    async (role) => {
+      const w = world();
+      w.plan.runtime!.contestant.cacheTtl = '5m';
+      // 100 tokens at the 5-minute rate fit 0.0035 USD; at the 1-hour rate settlement may charge, they do not.
+      if (role === 'contestant') w.plan.admission.contestantEnvelope.usd = 0.0035;
+      else w.plan.runtime!.admission[`${role}Envelope`].usd = 0.0035;
+      expect(await w.pricing.check(role)).toEqual({ ok: false, code: 'envelope_invalid' });
+      expect(
+        await w.pricing.chosen('ollama', role === 'contestant' ? 'Model-A' : 'judge-a', role),
+      ).toBeNull();
+    },
+  );
   it('unbounded USD without acknowledgement still refuses', async () => {
     const w = world(true);
     w.plan.admission.allowUnbounded = [];

@@ -72,7 +72,6 @@ export function createRunPricing(db: Database, plan: BenchPlan, deps: RunPricing
     const envelope = contestant
       ? plan.admission.contestantEnvelope
       : runtime.admission[`${role}Envelope`];
-    const ttl = contestant ? runtime.contestant.cacheTtl : '5m';
     const priceSets = row ? [row.rates, ...(row.rates.tiers ?? [])] : [];
     const required = priceSets.flatMap((r) => [r.inputRate, r.outputRate]);
     const rates = priceSets
@@ -80,7 +79,9 @@ export function createRunPricing(db: Database, plan: BenchPlan, deps: RunPricing
         r.inputRate,
         r.outputRate,
         r.cacheReadRate,
-        ttl === '1h' ? r.cacheWrite1hRate : r.cacheWriteRate,
+        // settlement prices reported 5-minute and 1-hour writes apart, whatever the TTL asked for
+        r.cacheWriteRate,
+        r.cacheWrite1hRate,
       ])
       .filter((r): r is number => r !== null);
     const valid = (r: number | null) => r !== null && Number.isFinite(r) && r >= 0;
