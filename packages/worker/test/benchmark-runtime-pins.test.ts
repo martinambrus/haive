@@ -36,6 +36,7 @@ import {
   expectedRuntime,
   fakeDocker,
   linkedVendorDir,
+  lockDocument,
   sha,
   treeState,
   vendorDir,
@@ -250,6 +251,135 @@ const noLeak = (e: Env, got: { stdout: string[]; stderr: string[] }) => {
   ])
     expect(text).not.toContain(needle);
 };
+
+describe('T871-D1 input directory identity', () => {
+  it.each(['vendor', 'pack'] as const)(
+    'refuses output inside an aliased %s input',
+    async (kind) => {
+      const e = await mk();
+      const dir = kind === 'vendor' ? e.vendor : e.built.dir;
+      const alias = path.join(tempDir('bench-pins-alias-'), 'alias');
+      await symlink(path.dirname(dir), alias);
+      const input = path.join(alias, path.basename(dir));
+      await expectRefused(e, 'out_unusable', {
+        argv: argvOf(e, {
+          [kind]: input,
+          out: path.join(dir, 'out'),
+        }),
+        watch: [dir],
+      });
+    },
+  );
+});
+
+describe('T871-D2 installed packages', () => {
+  const installed = (e: Env) => path.join(e.vendor, 'composer/installed.json');
+  const entries = () => {
+    const doc = lockDocument();
+    return [
+      ...(doc.packages as Record<string, unknown>[]),
+      ...(doc['packages-dev'] as Record<string, unknown>[]),
+    ];
+  };
+  it.each([
+    ['version drift', () => entries().map((p, i) => (i === 0 ? { ...p, version: '9.9.9' } : p))],
+    ['missing package', () => entries().slice(1)],
+    ['extra package', () => [...entries(), { name: 'extra/package', version: '1.0.0' }]],
+    ['duplicate package', () => [...entries(), entries()[0]]],
+    ['malformed package', () => [...entries(), { name: 'bad/package' }]],
+  ] as const)('refuses %s', async (_label, packages) => {
+    const e = await mk();
+    await writeFile(installed(e), JSON.stringify({ packages: packages(), dev: true }));
+    await expectRefused(e, 'vendor_lock_mismatch');
+  });
+  it.each(['missing', 'invalid-json', 'invalid-shape', 'symlink', 'directory'] as const)(
+    'refuses %s installed.json',
+    async (kind) => {
+      const e = await mk();
+      await rm(installed(e));
+      if (kind === 'invalid-json') await writeFile(installed(e), '{');
+      if (kind === 'invalid-shape') await writeFile(installed(e), '{}');
+      if (kind === 'symlink') {
+        const external = path.join(tempDir('bench-pins-installed-'), 'installed.json');
+        await writeFile(external, JSON.stringify({ packages: entries() }));
+        await symlink(external, installed(e));
+      }
+      if (kind === 'directory') await mkdir(installed(e));
+      await expectRefused(e, 'vendor_lock_mismatch');
+    },
+  );
+  it('refuses a no-dev install when the lock also pins dev packages', async () => {
+    const e = await mk();
+    await writeFile(
+      installed(e),
+      JSON.stringify({ packages: lockDocument().packages, dev: false, 'dev-package-names': [] }),
+    );
+    await expectRefused(e, 'vendor_lock_mismatch');
+  });
+  it.each(['composer-2', 'composer-1'] as const)('preserves matching %s hashes', async (format) => {
+    const e = await mk();
+    if (format === 'composer-1') await writeFile(installed(e), JSON.stringify(entries()));
+    const before = await oracleOf(e);
+    const { line } = await expectSuccess(e);
+    expect(line.runtimeSha256).toBe(before.sha);
+    expect(line.vendorSha256).toBe(before.vendorSha256);
+  });
+  it('accepts a no-dev install when the lock has no dev packages', async () => {
+    const doc: Record<string, unknown> = { ...lockDocument(), 'packages-dev': [] };
+    const e = await mk({ lockDocument: doc });
+    await writeFile(
+      installed(e),
+      JSON.stringify({ packages: doc.packages, dev: false, 'dev-package-names': [] }),
+    );
+    await expectSuccess(e);
+  });
+});
+
+describe('T871-D3 daemon diagnosis', () => {
+  it('keeps an absent image as image_absent when the daemon probe succeeds', async () => {
+    const e = await mk({}, { present: [] });
+    await expectRefused(e, 'image_absent', { early: false });
+    expect(e.fake.calls.map((call) => call.args)).toEqual([
+      ['image', 'inspect', '--format', '{{.Id}}', IMAGE],
+      ['version', '--format', '{{.Server.Version}}'],
+    ]);
+  });
+  it('probes the daemon after an inspect rejection without reading its diagnostic', async () => {
+    const e = await mk();
+    const calls: string[][] = [];
+    const port: typeof e.fake.port = async (args) => {
+      calls.push(args);
+      if (args[0] === 'image') throw new Error('private daemon diagnostic');
+      return { exitCode: 0, stdout: '26.0.0', stderr: '', timedOut: false };
+    };
+    await expectRefused(e, 'image_absent', {
+      runtimePins: { repoRoot: e.repo, docker: async () => port },
+      early: false,
+    });
+    expect(calls.map((args) => args[0])).toEqual(['image', 'version']);
+  });
+  it.each(['exit', 'throw', 'timeout', 'limited'] as const)(
+    'reports an unavailable daemon on %s',
+    async (failure) => {
+      const e = await mk();
+      const port: typeof e.fake.port = async () => {
+        if (failure === 'throw') throw new Error('private daemon diagnostic');
+        return {
+          exitCode: failure === 'exit' ? 1 : 0,
+          stdout: '',
+          stderr: 'private daemon diagnostic',
+          timedOut: failure === 'timeout',
+          outputLimited: failure === 'limited',
+        };
+      };
+      const got = await expectRefused(e, 'docker_unavailable', {
+        runtimePins: { repoRoot: e.repo, docker: async () => port },
+        early: false,
+      });
+      expect(JSON.stringify(got)).not.toContain('private daemon diagnostic');
+    },
+  );
+});
 
 describe('premise and fixtures', () => {
   it.each([

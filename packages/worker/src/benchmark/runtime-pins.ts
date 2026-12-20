@@ -19,7 +19,7 @@ import { checkedDirIdentity, removeCheckedEmptyDir } from './authoring-shared.js
 import { getObject, putObject } from './manifest-inputs.js';
 import type { MutationLimits } from './mutation.js';
 import { runtimePinsSchema } from './payloads.js';
-import { snapshotVendor } from './protected-materialize.js';
+import { snapshotVendor, VENDOR_LIMITS } from './protected-materialize.js';
 import { publishPack } from './publish-pack.js';
 import type { DockerPort } from './resource-owner.js';
 import { withScratch } from './scratch.js';
@@ -34,6 +34,7 @@ export const RUNTIME_PINS_REFUSAL_CODES = [
   'lock_unreadable',
   'lock_mismatch',
   'packages_mismatch',
+  'vendor_lock_mismatch',
   'image_absent',
   'php_mismatch',
   'docker_unavailable',
@@ -99,6 +100,26 @@ async function checkOut(out: string, repoRoot: string, inputDirs: readonly strin
   try {
     const held = await openDirNoFollow('/', parent.slice(1));
     await held.close();
+    const inputs = await Promise.all(
+      inputDirs.map((dir) => lstatNoFollow(path.resolve(dir), '', { bigint: true })),
+    );
+    let ancestor = abs;
+    for (;;) {
+      const info = await lstatNoFollow('/', ancestor.slice(1), { bigint: true, strict: true });
+      if (
+        info?.kind === 'directory' &&
+        inputs.some(
+          (input) =>
+            input?.kind === 'directory' &&
+            input.stats.dev === info.stats.dev &&
+            input.stats.ino === info.stats.ino,
+        )
+      )
+        throw new RuntimePinsRefusal('out_unusable');
+      const next = path.dirname(ancestor);
+      if (next === ancestor) break;
+      ancestor = next;
+    }
   } catch {
     throw new RuntimePinsRefusal('out_unusable');
   }
@@ -228,6 +249,45 @@ function derivePackages(entries: Record<string, unknown>[], pins: Map<string, Ol
   return rows.sort((a, b) => (a.package < b.package ? -1 : a.package > b.package ? 1 : 0));
 }
 
+const INSTALLED_JSON = 'composer/installed.json';
+
+async function checkInstalled(vendorDir: string, entries: Record<string, unknown>[]) {
+  try {
+    const read = await readFileNoFollow(vendorDir, INSTALLED_JSON, {
+      strict: true,
+      maxBytes: VENDOR_LIMITS.fileBytes,
+    });
+    if (!read || read.truncated || read.data.length !== read.size) throw new Error();
+    const installed = parseStrictJson(read.data, {
+      jsonBytes: VENDOR_LIMITS.fileBytes,
+      entries: VENDOR_LIMITS.entries,
+      depth: VENDOR_LIMITS.depth,
+    });
+    const listed = Array.isArray(installed)
+      ? installed
+      : isPlain(installed)
+        ? member(installed, 'packages')
+        : undefined;
+    if (!Array.isArray(listed)) throw new Error();
+    const expected = new Map(
+      entries.map((entry) => [member(entry, 'name'), member(entry, 'version')]),
+    );
+    const seen = new Set<string>();
+    for (const entry of listed) {
+      if (!isPlain(entry)) throw new Error();
+      const name = member(entry, 'name');
+      const version = member(entry, 'version');
+      if (!text(name) || !text(version) || seen.has(name) || expected.get(name) !== version)
+        throw new Error();
+      seen.add(name);
+    }
+    if (seen.size !== expected.size) throw new Error();
+    return sha256(read.data);
+  } catch {
+    throw new RuntimePinsRefusal('vendor_lock_mismatch');
+  }
+}
+
 async function measure(docker: DockerPort, scratch: string, image: string, args: string[]) {
   const name = `cid-${randomBytes(8).toString('hex')}`;
   const [entrypoint, ...rest] = args;
@@ -289,6 +349,18 @@ const claimHolds = (claim: unknown, measured: string): boolean =>
 const defaultDocker = async (): Promise<DockerPort> =>
   (await import('./docker-context.js')).productionDockerPort();
 
+async function refuseMissingImage(docker: DockerPort): Promise<never> {
+  try {
+    const daemon = await docker(['version', '--format', '{{.Server.Version}}'], {
+      timeoutMs: 30_000,
+    });
+    if (daemon.exitCode !== 0 || daemon.timedOut || daemon.outputLimited) throw new Error();
+  } catch {
+    throw new RuntimePinsRefusal('docker_unavailable');
+  }
+  throw new RuntimePinsRefusal('image_absent');
+}
+
 export async function writeRuntimePins(input: RuntimePinsInput): Promise<RuntimePinsReport> {
   const { pack } = input;
   const target = await checkOut(input.out, input.repoRoot ?? CHECKOUT_ROOT, input.inputDirs);
@@ -298,7 +370,10 @@ export async function writeRuntimePins(input: RuntimePinsInput): Promise<Runtime
   if (lock.hash !== lockHash) throw new RuntimePinsRefusal('lock_mismatch');
   const packages = derivePackages(lock.entries, pins);
 
+  const installedHash = await checkInstalled(input.vendorDir, lock.entries);
   const tree = await snapshotVendor(input.vendorDir, input.vendorLimits);
+  if (tree.files.find((file) => file.path === INSTALLED_JSON)?.sha256 !== installedHash)
+    throw new RuntimePinsRefusal('vendor_lock_mismatch');
 
   let php = '';
   let composerPharSha256 = '';
@@ -316,10 +391,10 @@ export async function writeRuntimePins(input: RuntimePinsInput): Promise<Runtime
           timeoutMs: 30_000,
         });
       } catch {
-        throw new RuntimePinsRefusal('image_absent');
+        return refuseMissingImage(docker);
       }
-      if (seen.exitCode !== 0 || seen.timedOut || seen.stdout.trim() !== id)
-        throw new RuntimePinsRefusal('image_absent');
+      if (seen.exitCode !== 0 || seen.timedOut || seen.outputLimited || seen.stdout.trim() !== id)
+        return refuseMissingImage(docker);
     }
     const measured = await measure(docker, scratch, image, ['php', '-r', 'echo PHP_VERSION;']);
     if (!PHP_VERSION.test(measured)) throw new RuntimePinsRefusal('docker_failed');
