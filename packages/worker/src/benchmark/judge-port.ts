@@ -48,7 +48,7 @@ import {
 } from './judge-exec.js';
 import { observationIdentity, SCOPES_DIR } from './observation-identity.js';
 import { parseOutcomeDocument } from './observation-outcome.js';
-import type { ObservationPortOptions } from './observation-port.js';
+import { OBSERVATION_PORT_TIMEOUTS, type ObservationPortOptions } from './observation-port.js';
 import type { ObservationStores, StartStoresInput } from './observation-stores.js';
 import {
   buildOwnedSandboxResources,
@@ -74,9 +74,9 @@ export const JUDGE_PORT_TIMEOUTS = {
   /** The lease finish, and each local release step. */
   releaseMs: JUDGE_PROOF_RELEASE_MS,
   /** The isolated child must be ready within this startup budget. */
-  childReadyMs: 60_000,
+  childReadyMs: OBSERVATION_PORT_TIMEOUTS.childReadyMs,
   /** The isolated child's teardown reserve after its run window. */
-  childCleanupMs: 30_000,
+  childCleanupMs: OBSERVATION_PORT_TIMEOUTS.childCleanupMs,
 } as const;
 
 export const JUDGE_OUTCOME_MAX_BYTES = 1024 * 1024;
