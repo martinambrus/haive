@@ -1,4 +1,8 @@
-import { measureInstallation } from '../src/benchmark/installation-measurement.js';
+import {
+  measureInstallation,
+  type InstallationInventory,
+} from '../src/benchmark/installation-measurement.js';
+import { OBSERVATION_PORT_TIMEOUTS } from '../src/benchmark/observation-port.js';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,6 +32,9 @@ const IMAGE = /^sha256:[a-f0-9]{64}$/;
 const docker = (args: string[], timeoutMs = 30_000) =>
   spawnAndCollect('docker', args, { timeoutMs });
 const ledger: Array<{ kind: 'container' | 'volume'; id: string }> = [];
+// Setup scans once; each real child has its own production readiness window plus run/cleanup.
+const CHILD_LIFECYCLE_MS = OBSERVATION_PORT_TIMEOUTS.childReadyMs + 300_000;
+let installation: InstallationInventory;
 let parent = '';
 let image = '';
 const images = { postgres: '', redis: '' };
@@ -88,6 +95,10 @@ describe.skipIf(!enabled)(
       expect(image).toMatch(IMAGE);
     }, 180_000);
 
+    beforeAll(async () => {
+      installation = await measureInstallation();
+    }, OBSERVATION_PORT_TIMEOUTS.childReadyMs + 60_000);
+
     afterAll(async () => {
       const failures: unknown[] = [];
       try {
@@ -124,163 +135,167 @@ describe.skipIf(!enabled)(
       if (failures.length) throw new AggregateError(failures, 'fixture_cleanup_failed');
     });
 
-    it('uses the factory wiring, private stores and one run/result frame through the production executor', async () => {
-      const w = judgeWorld({ profile: { imageIdentity: image } });
-      const identity = {
-        ...observationIdentity({ experiment: randomUUID(), observation: randomUUID() }, LIVE),
-        owner: OWNER,
-      };
-      const real = createDockerPort();
-      const port: DockerPort = async (args, opts) => {
-        const r = await real(args, opts);
-        const id = r.stdout.trim();
-        if (
-          r.exitCode === 0 &&
-          (args[0] === 'run' || args[0] === 'create') &&
-          /^[a-f0-9]{64}$/.test(id)
-        )
-          ledger.push({ kind: 'container', id });
-        if (r.exitCode === 0 && args[0] === 'volume' && args[1] === 'create')
-          ledger.push({ kind: 'volume', id });
-        return r;
-      };
-      const stdout: string[] = [];
-      const launches: unknown[] = [];
-      const options = buildProductionJudgeOptions(
-        {
-          ...w.options,
-          docker: port,
-          images,
-          childRuntime: {
-            process: {
-              node: process.versions.node,
-              platform: process.platform,
-              arch: process.arch,
-            },
-            inventory: await measureInstallation(),
-          },
-        },
-        {
-          child: {
-            collect: (cmd, args, opts) => {
-              launches.push({
-                cmd,
-                args,
-                env: opts.supervision!.commandEnv,
-                initial: opts.stdinInitial,
-              });
-              return spawnAndCollect(cmd, args, {
-                ...opts,
-                onStdoutChunk: (chunk) => {
-                  stdout.push(chunk);
-                  opts.onStdoutChunk?.(chunk);
-                },
-              });
-            },
-          },
-        },
-      );
-      expect(options.startStores).toBeTypeOf('function');
-      expect(options.runChild).toBeTypeOf('function');
-      const scoped = await withObservationScope(
-        { parent, identity, docker: port },
-        async (scope) => {
-          const stores = await options.startStores!({
+    it(
+      'uses the factory wiring, private stores and one run/result frame through the production executor',
+      async () => {
+        const w = judgeWorld({ profile: { imageIdentity: image } });
+        const identity = {
+          ...observationIdentity({ experiment: randomUUID(), observation: randomUUID() }, LIVE),
+          owner: OWNER,
+        };
+        const real = createDockerPort();
+        const port: DockerPort = async (args, opts) => {
+          const r = await real(args, opts);
+          const id = r.stdout.trim();
+          if (
+            r.exitCode === 0 &&
+            (args[0] === 'run' || args[0] === 'create') &&
+            /^[a-f0-9]{64}$/.test(id)
+          )
+            ledger.push({ kind: 'container', id });
+          if (r.exitCode === 0 && args[0] === 'volume' && args[1] === 'create')
+            ledger.push({ kind: 'volume', id });
+          return r;
+        };
+        const stdout: string[] = [];
+        const launches: unknown[] = [];
+        const options = buildProductionJudgeOptions(
+          {
+            ...w.options,
             docker: port,
-            journal: scope.journal,
-            identity,
-            signal: new AbortController().signal,
-          });
-          try {
-            const wrappers = await createOwnedVolume(port, scope.journal, 'wrappers');
-            const npm = await createOwnedVolume(port, scope.journal, 'npm');
-            const auth = await createOwnedVolume(port, scope.journal, 'auth');
-            const labels = ownershipLabels(identity, 'cli');
-            delete labels[INSTALL_LABEL];
-            const frame: RunFrame = {
-              kind: CHILD_RUN_KIND,
-              projectSettingsPolicy: 'benchmark-managed',
-              spec: buildJudgeSpec({
-                built: { prompt: w.prompt, promptSha256: w.promptSha256 },
-                profile: w.profile,
-              }) as unknown as RunFrame['spec'],
-              image,
-              names: { cli: await scope.containers.reserve('cli'), helpers: [] },
-              leaseEnv: { T867_TEST_TOKEN: w.secret },
-              authMounts: [{ source: auth, target: '/home/node/.claude' }],
-              limits: { timeoutMs: 30_000, maxRawBytes: 65_536 },
-              resources: {
-                labels,
-                wrappers: {
-                  volume: wrappers,
-                  workerPath: path.join(scope.dir, 'wrappers'),
-                  sandboxPath: '/haive/wrappers',
-                },
-                npmCacheVolume: npm,
-                networks: {},
-                caps: { memoryMb: 256, cpus: 1, pidsLimit: 128 },
-                tmpfsBytes: 16 << 20,
-                owned: {
-                  volumes: [wrappers, npm, auth],
-                  networks: [],
-                  bindRoots: [path.join(scope.dir, 'wrappers')],
-                },
+            images,
+            childRuntime: {
+              process: {
+                node: process.versions.node,
+                platform: process.platform,
+                arch: process.arch,
               },
-            };
-            const result = await options.runChild!(frame, {
-              scopeDir: scope.dir,
-              home: scope.home,
+              inventory: installation,
+            },
+          },
+          {
+            child: {
+              collect: (cmd, args, opts) => {
+                launches.push({
+                  cmd,
+                  args,
+                  env: opts.supervision!.commandEnv,
+                  initial: opts.stdinInitial,
+                });
+                return spawnAndCollect(cmd, args, {
+                  ...opts,
+                  onStdoutChunk: (chunk) => {
+                    stdout.push(chunk);
+                    opts.onStdoutChunk?.(chunk);
+                  },
+                });
+              },
+            },
+          },
+        );
+        expect(options.startStores).toBeTypeOf('function');
+        expect(options.runChild).toBeTypeOf('function');
+        const scoped = await withObservationScope(
+          { parent, identity, docker: port },
+          async (scope) => {
+            const stores = await options.startStores!({
+              docker: port,
+              journal: scope.journal,
               identity,
-              stores: stores.child,
               signal: new AbortController().signal,
-              readyMs: 60_000,
-              cleanupMs: 30_000,
-              deadlineMs: 90_000,
             });
-            for (const c of result.created) {
-              ledger.push({ kind: 'container', id: c.id });
-              scope.containers.created(c.name, c.id);
+            try {
+              const wrappers = await createOwnedVolume(port, scope.journal, 'wrappers');
+              const npm = await createOwnedVolume(port, scope.journal, 'npm');
+              const auth = await createOwnedVolume(port, scope.journal, 'auth');
+              const labels = ownershipLabels(identity, 'cli');
+              delete labels[INSTALL_LABEL];
+              const frame: RunFrame = {
+                kind: CHILD_RUN_KIND,
+                projectSettingsPolicy: 'benchmark-managed',
+                spec: buildJudgeSpec({
+                  built: { prompt: w.prompt, promptSha256: w.promptSha256 },
+                  profile: w.profile,
+                }) as unknown as RunFrame['spec'],
+                image,
+                names: { cli: await scope.containers.reserve('cli'), helpers: [] },
+                leaseEnv: { T867_TEST_TOKEN: w.secret },
+                authMounts: [{ source: auth, target: '/home/node/.claude' }],
+                limits: { timeoutMs: 30_000, maxRawBytes: 65_536 },
+                resources: {
+                  labels,
+                  wrappers: {
+                    volume: wrappers,
+                    workerPath: path.join(scope.dir, 'wrappers'),
+                    sandboxPath: '/haive/wrappers',
+                  },
+                  npmCacheVolume: npm,
+                  networks: {},
+                  caps: { memoryMb: 256, cpus: 1, pidsLimit: 128 },
+                  tmpfsBytes: 16 << 20,
+                  owned: {
+                    volumes: [wrappers, npm, auth],
+                    networks: [],
+                    bindRoots: [path.join(scope.dir, 'wrappers')],
+                  },
+                },
+              };
+              const result = await options.runChild!(frame, {
+                scopeDir: scope.dir,
+                home: scope.home,
+                identity,
+                stores: stores.child,
+                signal: new AbortController().signal,
+                readyMs: OBSERVATION_PORT_TIMEOUTS.childReadyMs,
+                cleanupMs: 30_000,
+                deadlineMs: 90_000,
+              });
+              for (const c of result.created) {
+                ledger.push({ kind: 'container', id: c.id });
+                scope.containers.created(c.name, c.id);
+              }
+              for (const c of result.cleaned) scope.containers.cleaned(c);
+              expect(result).toMatchObject({
+                status: 'executed',
+                outcome: { exitCode: 0, termination: 'exit' },
+              });
+              expect(result.created).toHaveLength(1);
+              const lines = stdout
+                .join('')
+                .trim()
+                .split('\n')
+                .map((line) => JSON.parse(line));
+              expect(lines.map((line) => line.kind)).toEqual([
+                'haive.benchmark.child.ready',
+                'haive.benchmark.child.result',
+              ]);
+              expect(lines[1]).toEqual(result);
+              expect(launches).toHaveLength(1);
+              const raw = readFileSync(path.join(scope.dir, 'out/raw.bin'), 'utf8');
+              const outcome = readFileSync(path.join(scope.dir, 'out/outcome.json'), 'utf8');
+              expect(raw).toContain('offline stub judge result');
+              for (const text of [
+                raw,
+                outcome,
+                stdout.join(''),
+                JSON.stringify(launches),
+                JSON.stringify(result),
+              ])
+                expect(text).not.toContain(w.secret);
+              return scope.dir;
+            } finally {
+              await stores.close();
             }
-            for (const c of result.cleaned) scope.containers.cleaned(c);
-            expect(result).toMatchObject({
-              status: 'executed',
-              outcome: { exitCode: 0, termination: 'exit' },
-            });
-            expect(result.created).toHaveLength(1);
-            const lines = stdout
-              .join('')
-              .trim()
-              .split('\n')
-              .map((line) => JSON.parse(line));
-            expect(lines.map((line) => line.kind)).toEqual([
-              'haive.benchmark.child.ready',
-              'haive.benchmark.child.result',
-            ]);
-            expect(lines[1]).toEqual(result);
-            expect(launches).toHaveLength(1);
-            const raw = readFileSync(path.join(scope.dir, 'out/raw.bin'), 'utf8');
-            const outcome = readFileSync(path.join(scope.dir, 'out/outcome.json'), 'utf8');
-            expect(raw).toContain('offline stub judge result');
-            for (const text of [
-              raw,
-              outcome,
-              stdout.join(''),
-              JSON.stringify(launches),
-              JSON.stringify(result),
-            ])
-              expect(text).not.toContain(w.secret);
-            return scope.dir;
-          } finally {
-            await stores.close();
-          }
-        },
-      );
-      expect(scoped.ok).toBe(true);
-      if (!scoped.ok) throw scoped.error;
-      expect(scoped.cleanup.report.unverified).toEqual([]);
-      expect(scoped.cleanup.report.refused).toEqual([]);
-      expect(scoped.cleanup.scratch).toBe('removed');
-      expect(existsSync(scoped.value)).toBe(false);
-    }, 180_000);
+          },
+        );
+        expect(scoped.ok).toBe(true);
+        if (!scoped.ok) throw scoped.error;
+        expect(scoped.cleanup.report.unverified).toEqual([]);
+        expect(scoped.cleanup.report.refused).toEqual([]);
+        expect(scoped.cleanup.scratch).toBe('removed');
+        expect(existsSync(scoped.value)).toBe(false);
+      },
+      CHILD_LIFECYCLE_MS,
+    );
   },
 );
