@@ -90,7 +90,9 @@ export function verifyJudgeIsolation(
   const { cwd, home, session } = facts.scratch;
   if ([cwd, home, session].some((id) => ctx.usedScratch.has(id))) found.add('scratch_reused');
   if (facts.delivered.promptSha256 !== ctx.promptSha256) found.add('prompt_mismatch');
-  if (facts.created.containers.length !== 1) found.add('not_single_call');
+  const sandboxes = facts.sandboxContainers ?? facts.created.containers;
+  if (sandboxes.length !== 1 || sandboxes.some((id) => !facts.created.containers.includes(id)))
+    found.add('not_single_call');
   if (facts.image.id === null || facts.image.id !== ctx.profile.imageIdentity)
     found.add('image_mismatch');
   if (facts.image.configSha256 === null || facts.image.configSha256 !== ctx.profile.configSha256)

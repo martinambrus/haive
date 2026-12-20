@@ -48,6 +48,8 @@ import {
 } from './judge-exec.js';
 import { observationIdentity, SCOPES_DIR } from './observation-identity.js';
 import { parseOutcomeDocument } from './observation-outcome.js';
+import { OBSERVATION_PORT_TIMEOUTS, type ObservationPortOptions } from './observation-port.js';
+import type { ObservationStores, StartStoresInput } from './observation-stores.js';
 import {
   buildOwnedSandboxResources,
   resourcesProofDetail,
@@ -63,7 +65,7 @@ import { PROOF_REFUSAL_DETAILS, type ProofRefusalDetail } from './run.js';
 export const JUDGE_PORT_TIMEOUTS = {
   /** One read-only broker check or image inspect in a preflight. */
   checkMs: 10_000,
-  /** The stages before the lease: reserve, egress proof, resources, image inspect. */
+  /** The stages before the lease: reserve, egress proof, resources, image inspect, store start. */
   proveMs: 300_000,
   /** The broker acquire. */
   leaseMs: 120_000,
@@ -71,6 +73,10 @@ export const JUDGE_PORT_TIMEOUTS = {
   holdMs: 300_000,
   /** The lease finish, and each local release step. */
   releaseMs: JUDGE_PROOF_RELEASE_MS,
+  /** The isolated child must be ready within this startup budget. */
+  childReadyMs: OBSERVATION_PORT_TIMEOUTS.childReadyMs,
+  /** The isolated child's teardown reserve after its run window. */
+  childCleanupMs: OBSERVATION_PORT_TIMEOUTS.childCleanupMs,
 } as const;
 
 export const JUDGE_OUTCOME_MAX_BYTES = 1024 * 1024;
@@ -88,10 +94,9 @@ export interface JudgePortOptions {
   callLimits?: ProvenEgressLimits;
   outcomeMaxBytes?: number;
   /** Runs the frame in the isolated child (production) or in process (a test). Never retried. */
-  runChild?(
-    frame: RunFrame,
-    ctx: { signal: AbortSignal; scopeDir: string; deadlineMs: number },
-  ): Promise<ResultFrame>;
+  runChild?: ObservationPortOptions['runChild'];
+  /** Starts private stores before the lease; their handle closes after the child stops. */
+  startStores?(input: StartStoresInput): Promise<ObservationStores>;
   timeouts?: Partial<Record<keyof typeof JUDGE_PORT_TIMEOUTS, number>>;
 }
 
@@ -353,6 +358,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
     handoff?: { ready(): void; decision: Promise<boolean> },
   ): Promise<JudgeExecEvidence> {
     if (!opts.runChild) throw new JudgePortRefusal('execute_unwired');
+    if (!opts.startStores) throw new JudgePortRefusal('stores_unwired');
     if (signal?.aborted) throw new JudgePortRefusal('aborted');
     const { profile } = req;
     const refused = checkProfile(profile);
@@ -441,6 +447,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
 
     const work = async (scope: ObservationScope): Promise<Done> => {
       let lease: Lease | undefined;
+      let stores: ObservationStores | undefined;
       let code: string | null = null;
       let parts: Done['parts'];
       try {
@@ -537,6 +544,25 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         } catch {
           throw new JudgePortRefusal('frame_invalid');
         }
+        let starting: Promise<ObservationStores> | undefined;
+        try {
+          stores = await stage(
+            'store_unreachable',
+            () =>
+              (starting = Promise.resolve().then(() =>
+                opts.startStores!({
+                  docker: opts.docker,
+                  journal: scope.journal,
+                  identity,
+                  signal: controller.signal,
+                }),
+              )),
+          );
+        } catch (e) {
+          if (starting) inflight.track(starting.then((s) => within(() => s.close(), t.releaseMs)));
+          throw e;
+        }
+        if (!stores?.child || stop.reason()) throw new JudgePortRefusal('store_unreachable');
         clearTimeout(timer);
 
         // THE LEASE IS TAKEN LAST. After it: pure frame assembly, encodeRunFrame, the one send.
@@ -606,6 +632,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         if (signal?.aborted) throw new JudgePortRefusal('child_aborted');
 
         const deadlineMs = profile.limits.timeoutMs + t.releaseMs;
+        const spanMs = t.childReadyMs + deadlineMs + t.childCleanupMs;
         const childStop = new AbortController();
         // The single send: one call, never in a loop, a catch or a retry.
         const fed = (async (): Promise<ResultFrame | null> => {
@@ -613,6 +640,11 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
             signal: signal ? AbortSignal.any([signal, childStop.signal]) : childStop.signal,
             scopeDir: scope.dir,
             deadlineMs,
+            readyMs: t.childReadyMs,
+            cleanupMs: t.childCleanupMs,
+            home: scope.home,
+            identity,
+            stores: stores.child,
           });
           const parsed = parseResultFrame(raw);
           if (!parsed.ok) return null;
@@ -629,10 +661,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
           result = await Promise.race([
             fed,
             new Promise<never>((_, reject) => {
-              deadline = setTimeout(
-                () => reject(new JudgePortRefusal('child_deadline')),
-                deadlineMs,
-              );
+              deadline = setTimeout(() => reject(new JudgePortRefusal('child_deadline')), spanMs);
               abortChild = () => reject(new JudgePortRefusal('child_aborted'));
               if (signal?.aborted) abortChild();
               else signal?.addEventListener('abort', abortChild, { once: true });
@@ -709,6 +738,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
       disarm();
       const snapshot = scope.journal.entries().filter((e) => e.status === 'created');
       const leaseFinished = lease ? await finishBounded(lease) : false;
+      if (stores) await within(() => stores.close(), t.releaseMs);
       return { code, parts, snapshot, lease, leaseFinished };
     };
 
@@ -782,6 +812,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         { kind: 'volume' as const, source: npm.source, target: NPM_CACHE_BASE_DIR, readOnly: true },
       ],
       delivered: { promptSha256: sha256(parts.prompt) },
+      sandboxContainers: [parts.cliId],
       created,
       removed,
       image: {

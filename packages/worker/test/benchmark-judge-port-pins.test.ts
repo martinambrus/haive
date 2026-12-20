@@ -141,7 +141,7 @@ const referencing = (files: string[], pattern: RegExp, symbol?: RegExp): string[
     return pattern.test(text) || (symbol?.test(text) ?? false);
   });
 
-describe('C6 the judge port is not wired', () => {
+describe('C6 the judge port has only its production factory caller', () => {
   const sources = productionSources();
 
   it('scans the production tree (not an empty glob), and the importer pattern finds a real importer', () => {
@@ -165,15 +165,29 @@ describe('C6 the judge port is not wired', () => {
     expect(symbol.test('const p = createJudgePort(opts);')).toBe(true);
   });
 
-  it('only runtime planning imports the egress hash; no module names the judge port factory', () => {
+  it('only runtime planning and the production judge factory import judge-port', () => {
     const others = sources.filter((f) => f !== JUDGE_PORT);
     expect(referencing(others, importerPattern('judge-port'))).toEqual([
+      path.join(BENCH, 'production-judge-port.ts'),
       path.join(BENCH, 'runtime-plan.ts'),
     ]);
     expect(importedFrom(read(path.join(BENCH, 'runtime-plan.ts')), './judge-port.js')).toEqual([
       'judgeEgressHash',
     ]);
-    expect(referencing(others, /\bcreateJudgePort\b/)).toEqual([]);
+    expect(referencing(others, /\bcreateJudgePort\b/)).toEqual([
+      path.join(BENCH, 'production-judge-port.ts'),
+    ]);
+  });
+
+  it('no production module calls or imports the production judge factory', () => {
+    const others = sources.filter((f) => f !== path.join(BENCH, 'production-judge-port.ts'));
+    expect(
+      referencing(
+        others,
+        importerPattern('production-judge-port'),
+        /\b(createProductionJudgePort|buildProductionJudgeOptions)\b/,
+      ),
+    ).toEqual([]);
   });
 
   it('productionBenchDeps wires nothing judge shaped', () => {
@@ -342,6 +356,8 @@ describe('C6 what the judge port depends on', () => {
       leaseMs: 120_000,
       holdMs: 300_000,
       releaseMs: 60_000,
+      childReadyMs: 60_000,
+      childCleanupMs: 30_000,
     });
     expect(JUDGE_OUTCOME_MAX_BYTES).toBe(1024 * 1024);
   });
