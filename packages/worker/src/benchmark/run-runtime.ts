@@ -58,7 +58,6 @@ export interface RunRuntimeInput {
   artifacts: Pick<ArtifactStore, 'root' | 'packLocation'>;
   registryDir: string;
   vendorDir: string;
-  env?: NodeJS.ProcessEnv;
 }
 interface PricingHandle {
   db: Database;
@@ -90,7 +89,6 @@ export async function openRunRuntime(
 ): Promise<RunRuntime> {
   const plan = structuredClone(input.plan);
   const runtime = plan.runtime;
-  const env = input.env ?? process.env;
   try {
     if (
       !runtime ||
@@ -192,9 +190,9 @@ export async function openRunRuntime(
     const pricingHandle = await opening(
       deps.openPricing ??
         (async () => {
-          if (!env.DATABASE_URL) throw new RunRuntimeRefusal('database_unavailable');
+          if (!process.env.DATABASE_URL) throw new RunRuntimeRefusal('database_unavailable');
           const { createDatabase } = await import('@haive/database');
-          const db = createDatabase(env.DATABASE_URL);
+          const db = createDatabase(process.env.DATABASE_URL);
           return { db, close: () => db.$client.end({ timeout: 5 }) };
         }),
     );
@@ -203,7 +201,7 @@ export async function openRunRuntime(
     );
     if (!store.judges) throw new RunRuntimeRefusal('database_unavailable');
     const selected = await within(
-      deps.selectDocker ?? (() => productionDockerPort({ env })),
+      deps.selectDocker ?? (() => productionDockerPort({ env: process.env })),
       openMs,
     );
     if (!selected.ok) throw new RunRuntimeRefusal('docker_unavailable');
@@ -227,7 +225,7 @@ export async function openRunRuntime(
       )
         throw new RunRuntimeRefusal('image_missing', key as keyof typeof images);
     }
-    const liveInstallId = installId(env);
+    const liveInstallId = installId(process.env);
     let rootCleanupFailed = false;
     const visible = await within(async () => {
       try {
@@ -310,7 +308,7 @@ export async function openRunRuntime(
               verification: { vendorDir: input.vendorDir },
               contestant: async () => structuredClone(document.contestant),
               pricing,
-              env,
+              env: process.env,
             },
             { docker, broker },
           ),

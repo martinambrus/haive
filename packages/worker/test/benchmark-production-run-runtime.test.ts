@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { rm, writeFile } from 'node:fs/promises';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as database from '@haive/database';
+import * as moduleDatabase from '@haive/shared/module-db';
+import * as dockerContext from '../src/benchmark/docker-context.js';
 import type { LivePriceRow } from '@haive/shared';
 import type { BenchStoreHandle } from '../src/benchmark/bench-commands.js';
 import { productionBenchDeps } from '../src/benchmark/bench-runtime.js';
@@ -35,7 +37,6 @@ beforeAll(async () => {
       },
       registryDir: '/synthetic/registry',
       vendorDir: '/synthetic/vendor',
-      env: { HAIVE_INSTALL_ID: 'live_test' },
     };
   } finally {
     await rm(f.vendorDir, { recursive: true, force: true });
@@ -50,6 +51,7 @@ afterEach(() => {
 });
 
 function world(edit?: (plan: BenchPlan) => void) {
+  vi.stubEnv('HAIVE_INSTALL_ID', 'live_test');
   const plan = structuredClone(template.plan);
   edit?.(plan);
   const input = { ...template, plan, planHash: sha256(canonicalJson(plan)) };
@@ -308,20 +310,79 @@ describe('lazy command runtime', () => {
     },
   );
 
-  it('the default pricing opener uses input.env instead of the ambient database URL', async () => {
+  it('uses one process environment for pricing, module storage, Docker and ports', async () => {
     const w = world();
-    const url = 'postgres://synthetic:synthetic@127.0.0.1:65432/input_only';
-    vi.stubEnv('DATABASE_URL', 'postgres://synthetic:synthetic@127.0.0.1:65433/ambient_only');
-    w.input.env = { ...w.input.env, DATABASE_URL: url };
+    const url = 'postgres://synthetic:synthetic@127.0.0.1:65432/command_only';
+    vi.stubEnv('DATABASE_URL', url);
+    vi.stubEnv('HAIVE_INSTALL_ID', 'command_test');
+    const input: RunRuntimeInput = {
+      ...w.input,
+      // @ts-expect-error The command environment cannot be overridden by runtime input.
+      env: {
+        DATABASE_URL: 'postgres://synthetic:synthetic@127.0.0.1:65433/other_install',
+        HAIVE_INSTALL_ID: 'other_test',
+      },
+    };
     const create = vi.spyOn(database, 'createDatabase').mockReturnValue(w.db);
+    const moduleEnvironments: Array<{ url: string | undefined; name: string }> = [];
+    const moduleOpen = vi
+      .spyOn(moduleDatabase, 'openModuleDatabase')
+      .mockImplementation(async (_db, moduleId) => {
+        moduleEnvironments.push({
+          url: process.env.DATABASE_URL,
+          name: moduleDatabase.moduleDatabaseName(moduleId),
+        });
+        return { sql: {} as never, withSchemaLock: vi.fn(), close: w.moduleClose };
+      });
+    const select = vi.spyOn(dockerContext, 'productionDockerPort').mockResolvedValue(w.docker);
     delete w.deps.openPricing;
-    const r = await open(w);
+    delete w.deps.openStore;
+    delete w.deps.selectDocker;
+    const { openRunRuntime } = await import('../src/benchmark/run-runtime.js');
+    const r = await openRunRuntime(input, w.deps);
     try {
       expect(create).toHaveBeenCalledExactlyOnceWith(url);
+      expect(moduleOpen).toHaveBeenCalledExactlyOnceWith(w.db, 'benchmarks', {
+        createIfMissing: false,
+      });
+      expect(moduleEnvironments).toEqual([{ url, name: 'command_test_module_benchmarks' }]);
+      expect(select).toHaveBeenCalledExactlyOnceWith({ env: process.env });
+      expect(w.checkArtifactRoot).toHaveBeenCalledWith(
+        expect.objectContaining({ liveInstallId: 'command_test' }),
+      );
+      expect(w.contestant.mock.calls[0]![0].env).toBe(process.env);
+      await r.judgePort(randomUUID());
+      expect(w.judge.mock.calls[0]![0].liveInstallId).toBe('command_test');
     } finally {
       await r.close();
     }
+    expect(w.moduleClose).toHaveBeenCalledTimes(1);
     expect(w.pricingClose).toHaveBeenCalledExactlyOnceWith({ timeout: 5 });
+    expect(w.broker.acquire).not.toHaveBeenCalled();
+    expect(w.raw.execute).not.toHaveBeenCalled();
+  });
+
+  it('refuses a missing process database URL before opening any handle', async () => {
+    const w = world();
+    vi.stubEnv('DATABASE_URL', undefined);
+    Object.assign(w.input, {
+      env: { DATABASE_URL: 'postgres://synthetic:synthetic@127.0.0.1:65432/other_install' },
+    });
+    const create = vi.spyOn(database, 'createDatabase').mockReturnValue(w.db);
+    delete w.deps.openPricing;
+    const result = await open(w).then(
+      async (runtime) => {
+        await runtime.close();
+        return runtime;
+      },
+      (error: unknown) => error,
+    );
+    expect(result).toMatchObject({ code: 'database_unavailable' });
+    expect(create).not.toHaveBeenCalled();
+    expect(w.openStore).not.toHaveBeenCalled();
+    expect(w.selectDocker).not.toHaveBeenCalled();
+    expect(w.pricingClose).not.toHaveBeenCalled();
+    expect(w.raw.execute).not.toHaveBeenCalled();
   });
 
   it('bounds close and still closes pricing when module close hangs', async () => {
