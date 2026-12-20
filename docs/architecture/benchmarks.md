@@ -1362,7 +1362,9 @@ and zero spend: no database, registry, provider, docker, install or build. It ga
   bytes, so a pack captured before a later change to one of its recorded files refuses `cohort_measurement_mismatch`
   at `producer.sourceHash` (the same invariant prepare enforces at run time). Runtime pins (images, verifier, limits,
   egress, tool policy, judging, composition) come from `deriveRuntimeCohort`; the judge configuration from
-  `buildJudgeSpec` with a neutral probe and `judgeConfigSha256`.
+  `buildJudgeSpec` with a neutral probe and `judgeConfigSha256`. A runtime `retrieval` flag that disagrees with the pack's captured
+  RAG mode, in either direction, refuses `runtime_mismatch`: prepare derives retrieval from the captured mode, so that
+  cohort could not run.
 - Boundary: in source mode the recipe does NOT measure `tsx` and its loader and transpiler closure, any tsconfig file,
   loader caches, `NODE_OPTIONS` preloads or the Node executable's bytes (Node is identified by version, platform and
   architecture only). The lockfile hash still pins the `tsx` version; a run measured in source mode carries this

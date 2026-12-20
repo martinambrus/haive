@@ -217,6 +217,20 @@ describe('cohort measurement', () => {
     s.reseal();
     await expect(measured(s)).rejects.toMatchObject({ code: 'cohort_measurement_unavailable' });
   });
+  it.each([
+    ['internal', false],
+    ['none', true],
+  ] as const)(
+    'refuses a runtime retrieval flag that disagrees with the captured mode %s',
+    async (mode, retrieval) => {
+      const s = await setup();
+      s.runtime.retrieval = retrieval;
+      if (retrieval) s.runtime.contestant.transportPolicy.mcp = 'inherit';
+      s.preparation.readSet.runtime.ragMode = mode;
+      s.reseal();
+      await expect(measured(s)).rejects.toMatchObject({ code: 'runtime_mismatch' });
+    },
+  );
   it('reports every measured leaf mismatch by sorted schema field paths only', async () => {
     const s = await setup();
     const m = await measured(s);

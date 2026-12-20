@@ -7,6 +7,7 @@ import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import {
   COHORT_RECIPE,
   COHORT_RECIPE_HASH,
+  INVENTORY_LIMITS,
   inventoryDigest,
   readInventory,
   readInstallationFile,
@@ -33,6 +34,17 @@ const read = (targets: Parameters<typeof readInventory>[2]) =>
   readInventory('test', 'source', targets);
 
 describe('cohort inventory recipe v1', () => {
+  it('pins the production inventory limits', () => {
+    expect(INVENTORY_LIMITS).toEqual({
+      entries: 100_000,
+      bytes: 4 * 1024 * 1024 * 1024,
+      fileBytes: 512 * 1024 * 1024,
+      depth: 64,
+      packages: 1024,
+      manifestBytes: 1024 * 1024,
+      jsonBytes: 32 * 1024 * 1024,
+    });
+  });
   it('pins the versioned recipe identity', () => {
     expect(COHORT_RECIPE.version).toBe('bench-cohort-v1');
     expect(COHORT_RECIPE_HASH).toBe(

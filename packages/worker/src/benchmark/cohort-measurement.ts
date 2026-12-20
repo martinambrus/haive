@@ -31,6 +31,7 @@ import {
   RuntimePlanRefusal,
   type RuntimeDocument,
 } from './runtime-document.js';
+import { CAPTURE_RAG_MODE, ragMcpWired } from '../sandbox/rag-mode.js';
 import { buildJudgeSpec, JudgeSpecRefusal } from './judge-exec.js';
 import { VerificationSourceRefusal } from './verification-source.js';
 import { MaterializeRefusal } from './protected-materialize.js';
@@ -200,12 +201,12 @@ export async function measureCohort(
       indexHash: null,
       textConfig: null,
     };
+    // Prepare derives retrieval from the captured mode (contestant-composition.ts), so a runtime
+    // that disagrees with it in either direction measures a cohort that cannot run.
+    if (runtime.retrieval !== ragMcpWired(reads.runtime.ragMode ?? CAPTURE_RAG_MODE))
+      throw new RuntimePlanRefusal('runtime_mismatch');
     if (runtime.retrieval) {
-      if (
-        reads.runtime.ragMode === 'none' ||
-        H(reads.retrieval.corpus) !== H(pack.manifest.inputs.retrieval)
-      )
-        return unavailable();
+      if (H(reads.retrieval.corpus) !== H(pack.manifest.inputs.retrieval)) return unavailable();
       const corpus = decodeLexicalCorpus(getObject(pack.objects, reads.retrieval.corpus));
       assertCorpusSnapshot(readLexicalSnapshot(fixture.retrievalSnapshot, pack.objects), tree);
       if (
