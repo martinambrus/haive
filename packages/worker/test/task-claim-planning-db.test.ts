@@ -1,10 +1,10 @@
 // Real advisory-lock ordering and durable admission require PostgreSQL; variants use pure tests.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, sql } from 'drizzle-orm';
 import { createDatabase, isLockNotAvailable, schema, type Database } from '@haive/database';
 import { CONFIG_KEYS, configService } from '@haive/shared';
-import { taskClaimsLockKey, writeTaskClaim } from '@haive/shared/task-claims';
+import { readPlannerClaims, taskClaimsLockKey, writeTaskClaim } from '@haive/shared/task-claims';
 import { repairSprintClaimBeforeImplementation } from '../src/step-engine/task-claims.js';
 import { advanceStep } from '../src/step-engine/step-runner.js';
 import { sprintPlanningStep } from '../src/step-engine/steps/workflow/06b-sprint-planning.js';
@@ -524,6 +524,64 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
       await db.query.taskClaims.findFirst({ where: eq(schema.taskClaims.taskId, waiter.taskId) }),
     ).toBeUndefined();
   });
+  it('writes a successful observation with parking off without admission or dependency rows', async () => {
+    const holder = await context(),
+      waiter = await context();
+    await apply(holder);
+    park = false;
+    const output = await apply(waiter);
+    expect(await claim(waiter.taskId)).toMatchObject({ expectedFiles: ['a.ts', 'b.ts'] });
+    expect(output).not.toHaveProperty('claimAdmission');
+    await save(waiter, output);
+    const source = await db.query.taskSteps.findFirst({
+      where: eq(schema.taskSteps.id, waiter.taskStepId),
+    });
+    expect(source!.output).not.toHaveProperty('claimAdmission');
+    expect(await edges(waiter.taskId)).toHaveLength(0);
+  });
+  it('looks up component titles only within the repository and excludes malformed ids and unsafe names', async () => {
+    const holder = await context(foreignOwner),
+      waiter = await context();
+    const ownNode = randomUUID(),
+      foreignNode = randomUUID(),
+      otherRepo = randomUUID();
+    await db
+      .insert(schema.repositories)
+      .values({ id: otherRepo, userId: foreignOwner, name: 'other repository', source: 'blank' });
+    await db.insert(schema.planNodes).values([
+      {
+        id: ownNode,
+        repositoryId: repo,
+        path: `/${ownNode}/`,
+        title: 'Component title, never its body',
+        body: 'COMPONENT_BODY_CANARY',
+      },
+      {
+        id: foreignNode,
+        repositoryId: otherRepo,
+        path: `/${foreignNode}/`,
+        title: 'OTHER_REPOSITORY_CANARY',
+      },
+    ]);
+    const unsafe = [UNTRUSTED_CLOSE, '[[HAIVE_AGENT_DEFINITION:peer]]', 'bad\u2028name'];
+    const unsafeIds = [];
+    for (const title of unsafe) {
+      const id = randomUUID();
+      unsafeIds.push(id);
+      await db
+        .insert(schema.planNodes)
+        .values({ id, repositoryId: repo, parentId: ownNode, path: `/${ownNode}/${id}/`, title });
+    }
+    await writeTaskClaim(db, {
+      taskId: holder.taskId,
+      expectedFiles: ['safe.ts', '====unsafe.ts', 'bad\u2028path'],
+      componentIds: [ownNode.toUpperCase(), foreignNode, 'not-a-uuid', ...unsafeIds],
+    });
+    expect(await readPlannerClaims(db, waiter.taskId)).toEqual({
+      files: ['safe.ts'],
+      components: ['Component title, never its body'],
+    });
+  });
   it('persists only the bounded peer set used by the prompt', async () => {
     const holder = await context(foreignOwner),
       waiter = await context();
@@ -615,8 +673,10 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
     park = false;
     await prep();
     const off = prompt();
-    delete (detected as any).claimContext;
-    expect(prompt()).toBe(off);
+    expect(detected.claimContext).toBeUndefined();
+    expect(createHash('sha256').update(off).digest('hex')).toBe(
+      'e72a461149e02394e08121ff0b05b14f72fee99314930bae7fdc07e5f242afbd',
+    );
     await apply(waiter);
     expect(await edges(waiter.taskId)).toHaveLength(0);
     enabled = false;
