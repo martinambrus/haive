@@ -249,8 +249,9 @@ export async function resetStepAndDownstream(
       // reclassifies an orphaned still-open run's span as idle rather than inflating carried
       // work with it. Per-row (not a blanket update) because each row's contribution differs.
       // Explicit resets of a pending claim row count as input invalidation too.
-      // Epoch-only recovery retains its park and both source generations.
-      if (!recovery) await supersedeClaimParks(tx, taskId, held);
+      // Recovery reaches this reset only when durable work cannot be retained.
+      // Epoch-only demotion does not call this helper and keeps its park.
+      await supersedeClaimParks(tx, taskId, held);
       for (const r of held) {
         const c = computeFoldContribution(r, now.getTime());
         await tx

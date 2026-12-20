@@ -36,7 +36,7 @@ const { cancelTaskRow } = await import(apiCancelPath);
 const { resetRowsForRerun } = await import(apiStepsPath);
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import type { AdvanceStepParams } from '../src/step-engine/step-runner.js';
-import { handleResult } from '../src/queues/task-queue.js';
+import { reconcileOrphanedSteps, handleResult } from '../src/queues/task-queue.js';
 import { stepRegistry } from '../src/step-engine/registry.js';
 import { dagExecuteStep } from '../src/step-engine/steps/workflow/06c-dag-execute.js';
 
@@ -802,6 +802,60 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
     expect(dispatch).not.toHaveBeenCalled();
   });
 
+  it.each(['stale-generation', 'crash-after-applied'] as const)(
+    'real boot reconciles a claim %s without a dangling marker',
+    async (kind) => {
+      await park();
+      if (kind === 'crash-after-applied') {
+        await release(0);
+        await release(1);
+        await poll();
+        await finish();
+        await expect(
+          poll({
+            cut: async (stage: string) => {
+              if (stage === 'applied') throw new Error('CRASH_APPLIED');
+            },
+          }),
+        ).rejects.toThrow('CRASH_APPLIED');
+        expect((await row()).status).toBe('waiting_cli');
+      } else {
+        await db
+          .update(schema.taskSteps)
+          .set({ status: 'running', rerunGeneration: 1 })
+          .where(eq(schema.taskSteps.id, ctx.taskStepId));
+      }
+      const p = await parked();
+      const before = await row();
+      const resume = vi.fn(async () => {});
+      await reconcileOrphanedSteps(db, {
+        enqueueAdvance: resume,
+        queuedInvocationIds: async () => new Set(),
+      });
+      expect(resume.mock.calls.some((args: unknown[]) => args[0] === ctx.taskId)).toBe(true);
+      const after = await row();
+      expect(after.rerunGeneration).toBe(before.rerunGeneration);
+      if (kind === 'stale-generation') {
+        expect(after).toMatchObject({
+          status: 'pending',
+          claimWaitId: null,
+          waitingStartedAt: null,
+        });
+        expect((await parked()).state).toBe('superseded');
+      } else {
+        expect(after).toMatchObject({
+          claimWaitId: p.id,
+          waitingStartedAt: before.waitingStartedAt,
+        });
+        expect((await parked()).state).toBe('released');
+        ctx.epoch = (await db.query.tasks.findFirst({
+          where: eq(schema.tasks.id, ctx.taskId),
+        }))!.orchestrationEpoch;
+        expect((await poll()).status).toBe('woken');
+        expect((await row()).claimWaitId).toBeNull();
+      }
+    },
+  );
   it('two polls cannot duplicate a reservation or fold/wake a settled park twice', async () => {
     await park();
     await release(0);
