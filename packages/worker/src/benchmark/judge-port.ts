@@ -289,9 +289,11 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
 
   /** True only when the broker returned `ok: true`; a throw, hang, malformed or `ok: false` result is false. */
   const finishBounded = async (lease: Lease): Promise<boolean> => {
-    const r = await within(() => opts.broker.finish(lease), t.releaseMs);
-    if (!r.ok) return false;
-    return (r.value as BrokerOutcome | undefined)?.ok === true;
+    const r = await within(async () => {
+      const value = await opts.broker.finish(lease);
+      return (value as BrokerOutcome | undefined)?.ok === true;
+    }, t.releaseMs);
+    return r.ok && r.value;
   };
 
   /** Steps 1-3 of the preflight; also the guard of `execute`. */
@@ -467,6 +469,8 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
       let stores: ObservationStores | undefined;
       let code: string | null = null;
       let parts: Done['parts'];
+      let snapshot: JournalEntry[] = [];
+      let leaseFinished = false;
       try {
         const cliName = await stage('reservation_exhausted', () => scope.containers.reserve('cli'));
         const proven = await stage(
@@ -763,14 +767,18 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         };
       } catch (e) {
         code = e instanceof JudgePortRefusal ? e.code : 'store_unreachable';
+      } finally {
+        try {
+          await settleWithin(inflight.idle(), t.releaseMs);
+          snapshot = scope.journal.entries().filter((e) => e.status === 'created');
+        } catch {
+          code ??= 'store_unreachable';
+        } finally {
+          disarm();
+          if (lease) leaseFinished = await finishBounded(lease);
+          if (stores) await within(() => stores!.close(), t.releaseMs);
+        }
       }
-      // Work given up on first (a child may still hold the lease's volumes), then the created set is
-      // read, then the lease is finished once; the scope's cleanup by exact id follows the return.
-      await settleWithin(inflight.idle(), t.releaseMs);
-      disarm();
-      const snapshot = scope.journal.entries().filter((e) => e.status === 'created');
-      const leaseFinished = lease ? await finishBounded(lease) : false;
-      if (stores) await within(() => stores.close(), t.releaseMs);
       return { code, parts, snapshot, lease, leaseFinished };
     };
 
