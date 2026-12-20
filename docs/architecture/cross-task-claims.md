@@ -2,8 +2,8 @@
 
 Slice 1 of [the plan](../plans/cross-task-claims.md): claims, the overlap check and hotspots,
 read-only. Nothing parks. Slice 2 (partial park) is being built PR by PR behind
-`CROSS_TASK_PARK_ENABLED` (default off); its storage exists (below) and nothing reads or writes
-it yet. Slices 3 to 5 (holder awareness, facts, requests) are not built.
+`CROSS_TASK_PARK_ENABLED` (default off); its storage exists (below), releases and planning
+dependencies are written, and nothing reads them yet. Slices 3 to 5 (holder awareness, facts, requests) are not built.
 
 ## The claim
 
@@ -48,8 +48,9 @@ Lock order. Every step waits under `boundedLockWait` (repository 1 s, later wait
 2. the repository row, KEY SHARE;
 3. the caller's plan write;
 4. the step and task ownership fence (`guardClaimWrite`);
-5. the claim row, then the overlap events, each bounded on its own (a concurrent task delete
-   cannot pin the repository-locked transaction).
+5. the claim row, the planning dependency rows (parking on only, the waiter's own leaf rows,
+   "Planning dependencies" below), then the overlap events, each bounded on its own (a
+   concurrent task delete cannot pin the repository-locked transaction).
 
 The sprint plan commits with the claim in one transaction. Any other failure in the observation
 (lock timeout `55P03`, a claim or event write error) rolls the whole transaction back. The plan is
@@ -110,7 +111,8 @@ empty list. Existing rows stay.
 ## Slice 2 storage
 
 Migration `0264` adds the rows partial parking will use; the plan's build order names the PRs
-that write them. Only the release ledger has a writer so far (next section).
+that write them. The release ledger and the dependency rows have writers ("Releases" and
+"Planning dependencies" below); nothing reads them yet.
 
 - `task_claim_dependencies`: one row per (waiter task, planning generation, unit, holder tenure).
   A unit is a DAG issue key or `spec` for single mode, so several holders per unit and old
@@ -169,8 +171,53 @@ NOTHING`), so a later write never changes the outcome.
   body. A live claim whose tenure is already released also gets a new tenure at its next actual-files
   refresh.
 
+## Planning dependencies
+
+Slice 2 PR 4. With `CROSS_TASK_PARK_ENABLED` off the 06b prompt, the plan and the rows are as
+before, apart from the two always-on changes at the end of this section.
+
+- **Planner context** (parking on). `06b` detect reads the repository's other live claims
+  (`readPlannerClaims`, `@haive/shared/task-claim-planning`; this task excluded) and `prepare`
+  reads them again on every dispatch. The planner gets only file paths and component names,
+  the data class the claims panel already shows across users ("Visibility"), bounded to
+  `PLANNER_CLAIM_CONTEXT_LIMITS` (100 entries, 16 KiB of rendered block) inside
+  `fencedAgentBlock`; a path or name the fence would alter, or one with a line break, is
+  skipped. The context is advisory: nothing branches on the reply. It is held in memory between
+  `prepare` and the prompt and never persisted in `detect_output`, so no step row or api
+  response carries a peer's paths; a persisted copy from an earlier build is removed at
+  `prepare`. The prompt itself is stored with the invocation, as every prompt is.
+- **Dependency rows** (parking on). At 06b apply, in the claim transaction after the claim row
+  (`recordClaimDependencies`, `@haive/shared/task-claim-dependencies`), each unit gets one
+  `task_claim_dependencies` row per holder whose `claimed_at` is strictly earlier than this
+  task's, compared at full microsecond precision; several holders per unit are kept. Overlap is
+  on files only, never on components alone; `overlap_files` is capped at
+  `MAX_CLAIM_DEPENDENCY_FILES`. A unit is each DAG issue, or one `spec` unit holding the union of
+  the estimated files when the effective mode is single (the "Use single agent" override leaves
+  `plan.mode` as DAG, so the effective mode decides). The tenure allocator runs under the claims
+  key, so an edge can only point at an earlier tenure and no cycle can form. Internal
+  `depends_on` is untouched.
+- **Generations.** Each apply has one `planning_generation`. Every 06b apply while claims are on,
+  whatever the park switch, marks the waiter's previous `unresolved` rows `superseded` in the
+  same transaction.
+- **Admission.** The 06b output carries `claimAdmission`: `verified` when the claim and its
+  dependencies were written, `unverified` when the plan-only fallback lost the claim, a list
+  was cut to its cap, or the park switch could not be read. Before `06c-dag-execute` and
+  `07-phase-2-implement` the runner calls `repairSprintClaimBeforeImplementation`
+  (`worker/src/step-engine/task-claims.ts`), which rewrites the claim and, with parking on, its
+  dependencies, then marks the admission. It retries once on `55P03`; a task with no repository
+  or already terminal has nothing to admit. With parking off it writes the claim only and never
+  fails the step; with parking on a repair failure fails the step. A config read failure warns
+  and leaves the admission `unverified`, never acting as an explicit enable or disable.
+- **Enabling parking applies to new plans.** A plan made while parking was off has no rows and
+  no admission to repair; it gets them when 06b runs again.
+- **Always on (claims on):** the supersede above, and `refineEstimateFromPlan` reads single-mode
+  `estimated_files` as it reads DAG issue hints, keeping confirmed estimates.
+- Gated controls: `worker/test/task-claim-planning-db.test.ts` (concurrent planners, replan,
+  repair, privacy canaries, override-to-single).
+
 ## Rollback
 
 Switch the kill switch off to stop every read and write. Migrations `0259` (one table, one
 `repositories` column) and `0264` (three tables, two nullable columns) are additive and roll
-forward only ([Database migrations](migrations.md)). Reverting the releases code leaves the rows in place; nothing reads them yet.
+forward only ([Database migrations](migrations.md)). Reverting the releases or planning code leaves their rows in place;
+nothing reads them yet.
