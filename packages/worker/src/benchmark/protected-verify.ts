@@ -325,6 +325,7 @@ async function runPlan(
         try {
           return sanePortResult(await docker(argv, { timeoutMs: runMs }));
         } catch {
+          stop = 'docker_failed';
           return { exitCode: null, timedOut: false, started: false, outputLimited: false };
         }
       })();
@@ -408,8 +409,8 @@ async function runPlan(
   } catch {
     treeVerified = false;
   }
-  if (stop !== null) return unavailable(stop);
   if (aborted) return unavailable('aborted');
+  if (stop !== null) return unavailable(stop);
 
   const assembled = assembleRecorded({
     plan: input.plan,
@@ -515,6 +516,7 @@ export async function runProtectedVerification(
   });
   const canary = canaryOf(run);
   if (canary.cleanup === 'unverified') return ended('cleanup_unverified', canary);
+  if (canary.reason === 'docker_failed') return ended('docker_failed', canary);
   const result = await runPlan(input, { ...candidate, canaryPassed: canary.status === 'passed' });
   result.evidence.canary = canary;
   return result;

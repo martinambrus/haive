@@ -375,8 +375,8 @@ describe('C2 to C5 verdicts', () => {
     expect(line.ok).toBe(false);
     expect(line.canary).toMatchObject({
       status: 'unavailable',
-      reason: 'no_result',
-      faulted: w.plan.suites.length,
+      reason: 'docker_failed',
+      faulted: 1,
     });
     expect(line.cleanup).toBe('verified');
   });
