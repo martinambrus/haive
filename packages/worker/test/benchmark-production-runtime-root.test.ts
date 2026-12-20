@@ -190,37 +190,6 @@ it('T871-D3 refuses a probe UUID with no stored experiment and leaves its resour
   await w.docker.port(['rm', '-f', '-v', w.docker.created[0]!.id]);
 });
 
-it('T871-7 leaves a probe at the cutoff untouched and recovers it later', async () => {
-  const w = world();
-  for (const nth of [1, 2])
-    w.docker.hooks.push({ match: (a) => a[0] === 'rm', action: 'fail', nth });
-  await expect(assertDaemonVisibleRoot(w.input)).rejects.toMatchObject({
-    code: 'cleanup_unverified',
-  });
-  const [probe] = await listRuntimeProbes(w.root);
-  w.docker.hooks.length = 0;
-  const input = {
-    experimentId: randomUUID(),
-    runIds: [],
-    scopesParent: path.join(w.root, 'scopes'),
-    probeRoot: w.root,
-    docker: w.docker.port,
-    liveInstallId: 'live_test',
-  };
-  const before = w.docker.calls.length;
-  expect(
-    await recoverExperimentResources({ ...input, stampedBefore: probe!.startedAt }),
-  ).toMatchObject({
-    complete: false,
-    problems: [{ run: probe!.observationId, code: 'recover_live' }],
-  });
-  expect(w.docker.calls).toHaveLength(before);
-  expect(w.docker.containers).toHaveLength(1);
-  await ageProbe(w.root);
-  expect(await recoverExperimentResources(input)).toMatchObject({ complete: true, recovered: 1 });
-  expect(w.docker.containers).toEqual([]);
-});
-
 it('T871-D1 leaves a fresh cross-experiment probe live and recovers it only after its lifetime', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   expect(ROOT_CHECK_FORGET_MS).toBe(10_000);

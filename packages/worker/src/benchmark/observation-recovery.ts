@@ -45,7 +45,6 @@ export interface RecoveryRequest {
   accountRef?: string;
   registryDir?: string;
   helperImageId?: string;
-  stampedBefore?: string;
   probeRoot?: string;
 }
 
@@ -170,11 +169,6 @@ export async function recoverExperimentResources(input: RecoveryInput): Promise<
     problems: [],
     credential: null,
   };
-  const cutoff = input.stampedBefore === undefined ? null : Date.parse(input.stampedBefore);
-  if (cutoff !== null && !Number.isFinite(cutoff)) {
-    report.problems.push({ run: 'runtime_probe', status: 'failed', code: 'cutoff_invalid' });
-    return report;
-  }
   for (const run of input.runIds) {
     report.checked += 1;
     const outcome = await recoverScope(input, run);
@@ -191,10 +185,7 @@ export async function recoverExperimentResources(input: RecoveryInput): Promise<
       );
       for (const probe of probes) {
         report.checked += 1;
-        if (
-          Date.now() - Date.parse(probe.startedAt) <= RUNTIME_PROBE_LIFETIME_MS ||
-          (cutoff !== null && Date.parse(probe.startedAt) >= cutoff)
-        ) {
+        if (Date.now() - Date.parse(probe.startedAt) <= RUNTIME_PROBE_LIFETIME_MS) {
           report.problems.push({
             run: probe.observationId,
             status: 'unverified',
@@ -234,10 +225,7 @@ export async function recoverExperimentResources(input: RecoveryInput): Promise<
             status: 'failed',
             code: 'probe_journal_invalid',
           });
-        } else if (
-          Date.now() - entry.modifiedAt <= RUNTIME_PROBE_LIFETIME_MS ||
-          (cutoff !== null && entry.modifiedAt >= cutoff)
-        ) {
+        } else if (Date.now() - entry.modifiedAt <= RUNTIME_PROBE_LIFETIME_MS) {
           report.problems.push({
             run: 'runtime_probe',
             status: 'unverified',
