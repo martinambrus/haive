@@ -2,7 +2,11 @@ import { randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { VERIFIER_UNWIRED_RECORD } from '../src/benchmark/contestant-composition.js';
+import {
+  DEFAULT_SOURCE_ANCHOR,
+  VERIFIER_UNWIRED_RECORD,
+} from '../src/benchmark/contestant-composition.js';
+import { INSTALLATION_ROOT } from '../src/benchmark/cohort-inventory.js';
 import { ResourceJournal } from '../src/benchmark/resource-owner.js';
 import type { ObservationEvidence } from '../src/benchmark/run.js';
 import { openRunBundle, RUN_MEMBER } from '../src/benchmark/run-bundle.js';
@@ -69,6 +73,11 @@ const clean = (w: VerificationWorld) => {
 };
 
 describe('1 ok', () => {
+  it('measures recorded sources at the same installation root contestant prepare inspects', () => {
+    expect(INSTALLATION_ROOT).toBe(DEFAULT_SOURCE_ANCHOR);
+    expect(INSTALLATION_ROOT).toBe(path.resolve(import.meta.dirname, '../../..'));
+  });
+
   it('writes members that replay grades as the plan expects', async () => {
     const w = await verificationWorld({ reference: true });
     const ev = await run(w);

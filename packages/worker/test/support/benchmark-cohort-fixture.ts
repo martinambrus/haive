@@ -2,7 +2,11 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { canonicalJson, sealManifest, sha256 } from '@haive/module-benchmarks/pack-codec';
-import { putObject, type FrozenReadSet } from '../../src/benchmark/manifest-inputs.js';
+import {
+  inspectSources,
+  putObject,
+  type FrozenReadSet,
+} from '../../src/benchmark/manifest-inputs.js';
 import { readInventory, readInstallationFile } from '../../src/benchmark/cohort-inventory.js';
 import type { CohortMeasurementDeps } from '../../src/benchmark/cohort-measurement.js';
 import { RECIPE_SOURCE_HASHES } from '../../src/benchmark/recipe-hashes.js';
@@ -138,15 +142,7 @@ export async function cohortFixture() {
   const deps: CohortMeasurementDeps = {
     inventory,
     buildStamp: async () => BUILD,
-    sources: async (names) =>
-      Object.fromEntries(
-        await Promise.all(
-          names.map(async (name) => [
-            name,
-            sha256((await readInstallationFile(root, name, 4096)).data),
-          ]),
-        ),
-      ),
+    sources: (names) => inspectSources(root, names),
     dependencyHash: async () =>
       sha256((await readInstallationFile(root, 'pnpm-lock.yaml', 4096)).data),
   };

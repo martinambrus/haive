@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { link, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { sha256 } from '@haive/module-benchmarks/pack-codec';
@@ -56,6 +56,13 @@ describe('shared runtime-cohort derivation', () => {
   });
 });
 describe('cohort measurement', () => {
+  it('uses the production source-reader hardlink refusal in synthetic fixtures', async () => {
+    const s = await setup();
+    await link(path.join(s.root, s.sourceName), path.join(s.root, 'source-alias'));
+    await expect(s.deps.sources!([s.sourceName])).rejects.toThrow();
+    await expect(measured(s)).rejects.toMatchObject({ code: 'cohort_measurement_unavailable' });
+  });
+
   it('measures all captured groups and execution facts without exposing private data', async () => {
     const s = await setup();
     const m = await measured(s);

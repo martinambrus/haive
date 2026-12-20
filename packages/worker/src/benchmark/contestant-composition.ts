@@ -44,7 +44,7 @@ import type { ObservationRequest } from './run.js';
 import type { RetrievalMaterial } from './observation-stores.js';
 
 /** Same value as capture-controller.ts `DEFAULT_SOURCE_ANCHOR` (that constant is not exported): the repository root. */
-const DEFAULT_SOURCE_ANCHOR = path.resolve(
+export const DEFAULT_SOURCE_ANCHOR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '../../../..',
 );
