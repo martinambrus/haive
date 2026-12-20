@@ -8,6 +8,14 @@ import {
 
 export { RUNTIME_PROBE_LIFETIME_MS } from './runtime-probe-limits.js';
 
+export const RUNTIME_PROBE_MAX_ENTRIES = 1024;
+export const RUNTIME_PROBE_MAX_BYTES = 1024;
+
+export interface RuntimeProbeJournalLimits {
+  maxEntries?: number;
+  maxBytes?: number;
+}
+
 const uuid = z.uuid().refine((id) => id === id.toLowerCase());
 export const runtimeProbeSchema = z.strictObject({
   experimentId: uuid,
@@ -25,11 +33,12 @@ export interface InvalidRuntimeProbe {
 export async function listRuntimeProbes(
   root: string,
   onInvalid?: (entry: InvalidRuntimeProbe) => void,
+  limits: RuntimeProbeJournalLimits = {},
 ): Promise<RuntimeProbe[]> {
   const entries = await readdirNoFollow(root, '', {
     strict: true,
     strictNames: true,
-    maxEntries: 1024,
+    maxEntries: limits.maxEntries ?? RUNTIME_PROBE_MAX_ENTRIES,
   });
   const probes: RuntimeProbe[] = [];
   for (const entry of entries ?? []) {
@@ -39,10 +48,13 @@ export async function listRuntimeProbes(
     try {
       const stat = await lstatNoFollow(root, entry.name, { strict: true });
       if (!stat) continue;
-      const read = await readFileNoFollow(root, entry.name, { strict: true, maxBytes: 1024 });
+      const read = await readFileNoFollow(root, entry.name, {
+        strict: true,
+        maxBytes: limits.maxBytes ?? RUNTIME_PROBE_MAX_BYTES,
+      });
       if (!read) continue;
-      modifiedAt = stat.stats.mtimeMs;
       if (read.truncated) throw new Error('probe_journal_invalid');
+      modifiedAt = stat.stats.mtimeMs;
       const probe = runtimeProbeSchema.parse(JSON.parse(read.data.toString('utf8')));
       if (entry.name !== runtimeProbeFile(probe.observationId))
         throw new Error('probe_journal_invalid');

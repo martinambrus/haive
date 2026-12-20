@@ -2,9 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { recoverExperimentResources } from '../src/benchmark/observation-recovery.js';
+import {
+  recoverExperimentResources,
+  type RecoveryInput,
+} from '../src/benchmark/observation-recovery.js';
 import {
   RUNTIME_PROBE_LIFETIME_MS,
+  RUNTIME_PROBE_MAX_ENTRIES,
+  RUNTIME_PROBE_MAX_BYTES,
   runtimeProbeFile,
 } from '../src/benchmark/runtime-probe-journal.js';
 import { removeTempDirs, tempDir } from './support/benchmark-bench-support.js';
@@ -54,7 +59,7 @@ function world() {
   const docker = vi.fn(async () => {
     throw new Error('no Docker expected');
   });
-  const run = () =>
+  const run = (limits?: RecoveryInput['limits']) =>
     recoverExperimentResources({
       experimentId: randomUUID(),
       runIds: [],
@@ -62,6 +67,7 @@ function world() {
       probeRoot: root,
       docker,
       liveInstallId: 'live_test',
+      limits,
     });
   const add = (data?: string, old = true) => {
     const probe = {
@@ -80,24 +86,22 @@ function world() {
   return { root, docker, run, add };
 }
 
-it.each(['truncated', 'non_json', 'schema', 'name_mismatch'])(
+it.each(['non_json', 'schema', 'name_mismatch'])(
   'T871-D2 removes an old %s index by exact name and still recovers valid indexes',
   async (kind) => {
     const w = world();
     const bad = w.add(
-      kind === 'truncated'
-        ? 'x'.repeat(1025)
-        : kind === 'non_json'
-          ? '{'
-          : kind === 'schema'
-            ? '{}'
-            : kind === 'name_mismatch'
-              ? JSON.stringify({
-                  experimentId: randomUUID(),
-                  observationId: randomUUID(),
-                  startedAt: new Date(0).toISOString(),
-                })
-              : undefined,
+      kind === 'non_json'
+        ? '{'
+        : kind === 'schema'
+          ? '{}'
+          : kind === 'name_mismatch'
+            ? JSON.stringify({
+                experimentId: randomUUID(),
+                observationId: randomUUID(),
+                startedAt: new Date(0).toISOString(),
+              })
+            : undefined,
     );
     const good = w.add();
     const decoy = path.join(w.root, 'keep.json');
@@ -230,5 +234,54 @@ it('T871-F2-2 ignores every name outside the exact lowercase UUID index form', a
   expect(await w.run()).toMatchObject({ complete: true, checked: 1, absent: 1, problems: [] });
   expect(good.exists()).toBe(false);
   for (const name of names) expect(existsSync(path.join(w.root, name))).toBe(true);
+  expect(w.docker).not.toHaveBeenCalled();
+});
+
+it('T871-F3-a retains every index when the root exceeds the injected entry limit', async () => {
+  const w = world();
+  const first = w.add();
+  const second = w.add();
+  expect(await w.run({ probeJournal: { maxEntries: 1 } })).toEqual({
+    complete: false,
+    checked: 0,
+    recovered: 0,
+    absent: 0,
+    problems: [{ run: 'runtime_probe', status: 'failed', code: 'probe_journal_invalid' }],
+    credential: null,
+  });
+  expect(first.exists()).toBe(true);
+  expect(second.exists()).toBe(true);
+  expect(w.docker).not.toHaveBeenCalled();
+});
+
+it.each([true, false])(
+  'T871-F3-b retains an oversized index as a failed read (old: %s)',
+  async (old) => {
+    const w = world();
+    const index = w.add(undefined, old);
+    expect(await w.run({ probeJournal: { maxBytes: 4 } })).toEqual({
+      complete: false,
+      checked: 1,
+      recovered: 0,
+      absent: 0,
+      problems: [{ run: 'runtime_probe', status: 'failed', code: 'probe_journal_invalid' }],
+      credential: null,
+    });
+    expect(index.exists()).toBe(true);
+    expect(w.docker).not.toHaveBeenCalled();
+  },
+);
+
+it('T871-F3 pins production limits and accepts an index exactly at both injected bounds', async () => {
+  expect(RUNTIME_PROBE_MAX_ENTRIES).toBe(1024);
+  expect(RUNTIME_PROBE_MAX_BYTES).toBe(1024);
+  const w = world();
+  const index = w.add();
+  expect(
+    await w.run({
+      probeJournal: { maxEntries: 1, maxBytes: Buffer.byteLength(JSON.stringify(index.probe)) },
+    }),
+  ).toMatchObject({ complete: true, checked: 1, absent: 1, recovered: 0, problems: [] });
+  expect(index.exists()).toBe(false);
   expect(w.docker).not.toHaveBeenCalled();
 });

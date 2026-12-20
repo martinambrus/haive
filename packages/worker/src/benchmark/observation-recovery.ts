@@ -16,6 +16,7 @@ import {
   listRuntimeProbes,
   RUNTIME_PROBE_LIFETIME_MS,
   type InvalidRuntimeProbe,
+  type RuntimeProbeJournalLimits,
 } from './runtime-probe-journal.js';
 
 const UNVERIFIED = 'recover_unverified';
@@ -56,6 +57,7 @@ export interface RecoveryInput extends RecoveryRequest {
     commandTimeoutMs?: number;
     scopeMs?: number;
     cleanup?: { commandTimeoutMs?: number; totalMs?: number };
+    probeJournal?: RuntimeProbeJournalLimits;
   };
   recover?: typeof recoverObservationScope;
 }
@@ -181,7 +183,7 @@ export async function recoverExperimentResources(input: RecoveryInput): Promise<
       const root = input.probeRoot;
       const invalid: InvalidRuntimeProbe[] = [];
       const probes = await withinDeadline(input.limits?.scopeMs ?? RECOVERY_SCOPE_MS, () =>
-        listRuntimeProbes(root, (entry) => invalid.push(entry)),
+        listRuntimeProbes(root, (entry) => invalid.push(entry), input.limits?.probeJournal),
       );
       for (const probe of probes) {
         report.checked += 1;
