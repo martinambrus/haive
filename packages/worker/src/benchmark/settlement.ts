@@ -15,6 +15,7 @@ import { assertSafeData } from '@haive/module-benchmarks/pack-codec';
 import type { EffortDecision } from '../cli-adapters/types.js';
 import type { ExecutionOutcome } from '../queues/cli-exec/invocation-contracts.js';
 import { calculateInvocationCost } from '../queues/cli-exec/invocation-completion.js';
+import { benchmarkModelKey } from './pricing.js';
 
 /** The part of one supervised invocation's outcome that settlement reads. */
 export type SettledOutcome = Pick<
@@ -50,6 +51,8 @@ export interface SettlementEvidence {
     chosen: LivePriceRow | null;
   };
   requested: { model: string; version: string | null; effort: string | null };
+  /** Judge reroute checks use the served binding; pricing still uses the dispatch request. */
+  pricingRequestedModel?: string;
   effortDecision: EffortDecision | null;
   observedCliVersion: string | null;
   secretRefused: boolean;
@@ -184,7 +187,10 @@ function measure(e: SettlementEvidence, o: SettledOutcome, verifiedExit: boolean
   const cost: InvocationCost | null = calculateInvocationCost({
     providerName: e.provider.name,
     authMode: e.provider.authMode,
-    modelKey: canonicalModelKey(o.modelIdentity?.served ?? e.requested.model),
+    modelKey: benchmarkModelKey(
+      o.modelIdentity?.served,
+      e.pricingRequestedModel ?? e.requested.model,
+    ),
     tokenUsage: tu,
     requestUsage: o.requestUsage,
     cacheTtl: e.provider.cacheTtl,

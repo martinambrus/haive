@@ -4,7 +4,8 @@ import type { CliCommandSpec, CliProviderName } from '../cli-adapters/types.js';
 import type { Pack } from '@haive/module-benchmarks/contracts';
 import { canonicalJson } from '@haive/module-benchmarks/pack-codec';
 import { ensureDirNoFollow, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
-import { chooseLivePrice, costModelKey } from '../queues/cli-exec/invocation-cost.js';
+import { chooseLivePrice } from '../queues/cli-exec/invocation-cost.js';
+import { benchmarkModelKey } from './pricing.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import type { OwnedSandboxResources } from '../sandbox/owned-resources.js';
 import {
@@ -877,7 +878,11 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     const outcome = parseOutcomeDocument(doc.toString('utf8'), raw);
 
     const { provider } = prepared;
-    const modelKey = costModelKey(outcome.modelIdentity, provider.modelKey);
+    const modelKey = benchmarkModelKey(
+      outcome.modelIdentity?.served,
+      req.snapshot.requestedModel,
+      provider.modelKey,
+    );
     let chosen: LivePriceRow | null = null;
     const { priceGate } = opts;
     if (opts.priceLookup && provider.name !== null && modelKey !== null) {

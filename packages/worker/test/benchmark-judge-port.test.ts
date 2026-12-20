@@ -41,6 +41,7 @@ import {
   SANDBOX,
   TIMEOUTS,
   bindBacked,
+  childOutput,
   createdTargets,
   dockerRecord,
   drive,
@@ -1452,6 +1453,22 @@ describe('default judge Docker probe', () => {
 });
 
 describe('C7 the evidence', () => {
+  it('T871-G judge live pricing uses the profile requested model when served is absent', async () => {
+    const w = makeWorld();
+    const lookup = vi.fn(async () => null);
+    w.options.priceLookup = lookup;
+    const doc = JSON.parse(childOutput('synthetic-cli').doc);
+    doc.modelIdentity.served = null;
+    doc.modelIdentity.requested = 'cli-default';
+    w.child.outOpts = { doc: JSON.stringify(doc) };
+    await drive(w.execute());
+    expect(lookup).toHaveBeenCalledExactlyOnceWith(
+      w.profile.adapter,
+      w.profile.requestedModel,
+      w.req,
+    );
+  });
+
   const frameOf = (w: World) => w.child.calls[0]!.frame;
 
   it('returns evidence whose isolation facts pass the judge verifiers for a matching profile', async () => {

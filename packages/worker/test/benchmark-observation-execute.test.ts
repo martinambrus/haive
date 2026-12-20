@@ -41,6 +41,7 @@ import {
 import type { ExecutionOutcome } from '../src/queues/cli-exec/invocation-contracts.js';
 import { SANDBOX_WORKDIR } from '../src/sandbox/sandbox-runner.js';
 import { FakeEgressDocker } from './support/benchmark-egress-fake-docker.js';
+import { settle } from '../src/benchmark/settlement.js';
 import {
   makeCohort,
   makePack,
@@ -289,6 +290,7 @@ const priceRow = (source: LivePriceRow['source']): LivePriceRow => ({
 
 interface Over {
   prepared?: (p: PreparedContestant) => PreparedContestant;
+  priceLookup?: ObservationPortOptions['priceLookup'];
   priceRows?: ObservationPortOptions['priceRows'];
   priceGate?: ObservationPortOptions['priceGate'];
   finish?: ObservationPortOptions['finish'];
@@ -394,6 +396,7 @@ function world(over: Over = {}) {
     },
     priceRows: over.priceRows,
     priceGate: over.priceGate,
+    priceLookup: over.priceLookup,
     finish: over.withoutFinish
       ? undefined
       : (over.finish ??
@@ -806,6 +809,39 @@ describe('E5 out files', () => {
 });
 
 describe('E6 evidence', () => {
+  it('T871-G live and settlement use the plan model when served is absent', async () => {
+    const lookup = vi.fn(async (_provider: string, modelKey: string) => ({
+      ...priceRow('manual'),
+      modelKey,
+    }));
+    const w = world({
+      priceLookup: lookup,
+      prepared: (p) => ({ ...p, provider: { ...p.provider, modelKey: 'provider-default' } }),
+    });
+    w.req.snapshot.requestedModel = MODEL;
+    const { outcome, evidence } = repOutcome();
+    outcome.modelIdentity = { ...outcome.modelIdentity!, served: null, requested: 'cli-default' };
+    w.child.impl = async (frame, ctx) =>
+      executedFrame(ctx.scopeDir, frame.names, { doc: outcomeDocument(outcome, evidence) });
+    const observed = await run(w);
+    const result = settle({
+      ...observed,
+      dispatchedAt: new Date(0).toISOString(),
+      endedAt: new Date(1).toISOString(),
+      durationMs: 1,
+      controllerLost: false,
+      cancelRequested: false,
+      requested: { model: MODEL, version: null, effort: null },
+      secretRefused: false,
+      artifact: { ref: null, preApplyHash: null, postApplyHash: null },
+      touchedTests: [],
+      postModelFailure: null,
+    });
+    expect(lookup).toHaveBeenCalledExactlyOnceWith('claude-code', MODEL);
+    expect(result.cost).toMatchObject({ cost: { modelKey: MODEL, source: 'manual' } });
+    expect(observed.provider.chosen?.modelKey).toBe(MODEL);
+  });
+
   it('maps every member and keeps the isolation facts free of names and paths', async () => {
     const w = world({ priceRows: async () => [priceRow('litellm')], priceGate: FEED_ON });
     const proof = await proven(w);
