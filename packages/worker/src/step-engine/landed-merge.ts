@@ -49,7 +49,7 @@ export async function recordLandedMerge(
             m !== null &&
             m.baseShaBefore === state.baseShaBefore &&
             m.landedOn === state.baseBranch &&
-            (!claim || m.claimTenure === claim.claimedAt),
+            (!claim || m.claimTenure === undefined || m.claimTenure === claim.claimedAt),
         );
       if (!sameMerge.some((m) => m?.baseShaAfter === after)) {
         // Optional undo evidence must never prevent the durable landing record.
