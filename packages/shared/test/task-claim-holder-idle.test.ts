@@ -40,7 +40,6 @@ describe('holder human wait, fixed database clock', () => {
       { status: 'running' },
       { status: 'waiting_cli' },
       { status: 'pending' },
-      { claimWaitId: 'park' },
       { providerWaitProviderId: 'provider' },
       { integrationWait: { causes: [{}] } },
     ])
@@ -74,3 +73,18 @@ describe('holder human wait, fixed database clock', () => {
     }
   });
 });
+
+it.each(['waiting_user', 'waiting_pr'])(
+  'counts claim guidance as a person wait (%s) but excludes a pending claim park',
+  (status) => {
+    const guidance = { ...holder(), status, step: { ...holder().step, claimWaitId: 'park' } };
+    expect(holderWaitingOnPerson(guidance, nowMs, 60)).toBe(true);
+    expect(
+      holderWaitingOnPerson(
+        { ...guidance, step: { ...guidance.step, status: 'pending' } },
+        nowMs,
+        60,
+      ),
+    ).toBe(false);
+  },
+);

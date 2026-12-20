@@ -31,7 +31,6 @@ export function holderWaitingOnPerson(
     ['waiting_user', 'waiting_pr'].includes(holder.status) &&
     step?.status === 'waiting_form' &&
     step.waitingStartedAt !== null &&
-    !step.claimWaitId &&
     !step.providerWaitProviderId &&
     !step.integrationWait?.causes.length &&
     nowMs - step.waitingStartedAt.getTime() >= thresholdMinutes * 60_000
