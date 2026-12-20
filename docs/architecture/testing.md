@@ -160,6 +160,20 @@ broker's helper scripts with `--pull never` and removes every volume and contain
 `packages/worker/test/benchmark-plan-verify-db.test.ts` (`BENCHMARK_PLAN_VERIFY_TEST_URL`, database
 `benchmark_plan_verify_test`, any other name throws) runs the real plan applier through `verifyPlanPatch`, each
 verification in a transaction that is rolled back; it calls no Docker and no model.
+`packages/worker/test/benchmark-replay-judged-db.test.ts` (`BENCHMARK_REPLAY_JUDGED_TEST_URL`, database
+`benchmark_replay_judged_test`, any other name throws) runs the C6-1 judged-replay chain over the module's own schema
+(`ensureSchema` under the schema lock; CI's core `migrate` does not create module tables) on synthetic packs. It covers:
+
+- pending, combined K1 and weights-corrected K2, the default key staying on K2's head and an explicit K1 reported
+  `historical`;
+- same-key `unchanged`;
+- two replays racing at the store's head guard (exactly one head, the loser `grade_head_changed`);
+- partial evidence refusing with no plain fallback;
+- the stored judging policy and a missing blob;
+- JSONB and run binding.
+
+Hoisted mocks make BullMQ, Redis, the executor, the credential broker and provider secrets throw on import, and network
+calls throw. About 3 s.
 `packages/worker/test/benchmark-runtime-pins-docker.test.ts` is opt-in, not a GATED row
 (`BENCHMARK_RUNTIME_PINS_DOCKER_TEST=1`, optionally `BENCHMARK_RUNTIME_PINS_IMAGE`, an image already present locally): it
 runs the real DockerPort with `--pull never` and asserts no container labelled `haive.benchmark.owner=runtime-pins` is left.
