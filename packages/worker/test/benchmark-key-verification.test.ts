@@ -112,7 +112,7 @@ describe('authoring kit', () => {
         plan: { ...section.plan, vendor: { path: 'vendor', treeSha256: 'a'.repeat(64) } },
       }),
     });
-    await expectRefused(ws, 'verification_vendor_mismatch');
+    await expectRefused(ws, 'verification_runtime_vendor_mismatch');
   });
 
   it('builds a sealed pack that is valid, publishable and readable', async () => {

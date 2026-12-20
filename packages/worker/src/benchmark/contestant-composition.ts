@@ -68,6 +68,7 @@ export const CONTESTANT_REFUSAL_CODES = [
   'verification_overlay_conflict',
   'verification_image_absent',
   'verification_vendor_mismatch',
+  'verification_runtime_vendor_mismatch',
 ] as const;
 export type ContestantRefusalCode = (typeof CONTESTANT_REFUSAL_CODES)[number];
 

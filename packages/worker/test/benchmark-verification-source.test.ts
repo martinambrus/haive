@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { materializeVerification } from '../src/benchmark/protected-materialize.js';
 import { getObject, putObject } from '../src/benchmark/manifest-inputs.js';
+import { AUTHORING_REFUSAL_CODES } from '../src/benchmark/authoring-shared.js';
 import { VERIFIER_BUILD } from '../src/benchmark/verifier-member.js';
 import {
   loadVerificationSource,
@@ -65,7 +66,7 @@ describe('loadVerificationSource', () => {
       vendorSha256: sha256('different-vendor'),
     });
     expect(() => loadVerificationSource(pack)).toThrowError(
-      expect.objectContaining({ code: 'verification_vendor_mismatch' }),
+      expect.objectContaining({ code: 'verification_runtime_vendor_mismatch' }),
     );
   });
 
@@ -94,13 +95,14 @@ describe('loadVerificationSource', () => {
   });
 
   it('pins the closed code list', () => {
+    expect(AUTHORING_REFUSAL_CODES).toContain('verification_runtime_vendor_mismatch');
     expect([...VERIFICATION_REFUSAL_CODES]).toEqual([
       'verification_missing',
       'verification_invalid',
       'verification_image_mismatch',
       'verification_hidden_mismatch',
       'verification_overlay_conflict',
-      'verification_vendor_mismatch',
+      'verification_runtime_vendor_mismatch',
     ]);
   });
 

@@ -587,11 +587,12 @@ describe('verification pre-spend checks (R2)', () => {
       'verification_image_mismatch',
       'verification_hidden_mismatch',
       'verification_overlay_conflict',
+      'verification_runtime_vendor_mismatch',
       'verification_image_absent',
       'verification_vendor_mismatch',
     ])
       expect(CONTESTANT_REFUSAL_CODES).toContain(c);
-    expect(CONTESTANT_REFUSAL_CODES).toHaveLength(17);
+    expect(CONTESTANT_REFUSAL_CODES).toHaveLength(18);
   });
 
   it.each([
@@ -615,6 +616,20 @@ describe('verification pre-spend checks (R2)', () => {
   ])('%s refuses with its code and never calls docker', async (_n, packOpts, expected) => {
     const w = await wired(packOpts);
     expect(await code(w)).toBe(expected);
+    expect(w.fake).not.toHaveBeenCalled();
+  });
+
+  it('a captured runtime vendor mismatch has its own code before Docker access', async () => {
+    const w = await wired();
+    const runtime = getObject(w.pack.objects, w.pack.manifest.inputs.runtime) as Record<
+      string,
+      unknown
+    >;
+    w.pack.manifest.inputs.runtime = putObject(w.pack.objects, {
+      ...runtime,
+      vendorSha256: sha256('different-vendor'),
+    });
+    expect(await code(w)).toBe('verification_runtime_vendor_mismatch');
     expect(w.fake).not.toHaveBeenCalled();
   });
 

@@ -18,7 +18,7 @@ export const VERIFICATION_REFUSAL_CODES = [
   'verification_image_mismatch',
   'verification_hidden_mismatch',
   'verification_overlay_conflict',
-  'verification_vendor_mismatch',
+  'verification_runtime_vendor_mismatch',
 ] as const;
 export type VerificationRefusalCode = (typeof VERIFICATION_REFUSAL_CODES)[number];
 export type VerificationInvalidDetail = VerifyRefusalCode | 'runtime_invalid';
@@ -121,7 +121,7 @@ export function loadVerificationSource(pack: Pack): VerificationSource {
 
   if (plan.image !== runtime.image) return refuse('verification_image_mismatch');
   if (plan.vendor.treeSha256 !== runtime.vendorSha256)
-    return refuse('verification_vendor_mismatch');
+    return refuse('verification_runtime_vendor_mismatch');
   const planKeys = Object.keys(plan.hidden);
   if (
     planKeys.length !== Object.keys(hidden).length ||

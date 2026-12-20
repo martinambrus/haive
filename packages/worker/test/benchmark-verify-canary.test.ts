@@ -194,7 +194,7 @@ async function driveLikeTheTool(w: CanaryWorld) {
 describe('canary world', () => {
   it('T871-B4: refuses a runtime vendor mismatch before Docker access', async () => {
     const w = await canaryWorld({ runtimeVendorMismatch: true });
-    await expectRefused(w, await w.run(), 'verification_vendor_mismatch');
+    await expectRefused(w, await w.run(), 'verification_runtime_vendor_mismatch');
     expect(w.fake.calls).toEqual([]);
   });
 
