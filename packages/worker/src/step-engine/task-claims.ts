@@ -115,21 +115,23 @@ export async function recordSprintClaim(
   };
   if (parking || parkingUnknown) await prepareAdmission();
   const publish = async (tx: DbTx) => {
+    // Every published plan retires the prior unresolved generations, even when
+    // parking is disabled and the successful output carries no admission marker.
+    await tx
+      .update(schema.taskClaimDependencies)
+      .set({ state: 'superseded', resolvedAt: sql`clock_timestamp()` })
+      .where(
+        and(
+          eq(schema.taskClaimDependencies.waiterTaskId, ctx.taskId),
+          ...(admission
+            ? [
+                sql`${schema.taskClaimDependencies.planningGeneration} <> ${admission.planningGeneration}::uuid`,
+              ]
+            : []),
+          eq(schema.taskClaimDependencies.state, 'unresolved'),
+        ),
+      );
     if (!admission) return;
-    if (parking) {
-      // The unverified fallback publishes its new generation atomically with the plan,
-      // too. This is a leaf write after the owned step/task fence; it acquires no key.
-      await tx
-        .update(schema.taskClaimDependencies)
-        .set({ state: 'superseded', resolvedAt: sql`clock_timestamp()` })
-        .where(
-          and(
-            eq(schema.taskClaimDependencies.waiterTaskId, ctx.taskId),
-            sql`${schema.taskClaimDependencies.planningGeneration} <> ${admission.planningGeneration}::uuid`,
-            eq(schema.taskClaimDependencies.state, 'unresolved'),
-          ),
-        );
-    }
     await tx
       .update(schema.taskSteps)
       .set({

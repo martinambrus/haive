@@ -224,6 +224,38 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
         ),
     ).toEqual([{ deps: ['A'] }]);
   });
+  it('supersedes unresolved prior generations when replanning with parking off', async () => {
+    const holder = await context(),
+      waiter = await context();
+    await apply(holder);
+    const first = await apply(waiter);
+    await save(waiter, first);
+    const prior = await edges(waiter.taskId);
+    expect(prior).toHaveLength(2);
+    await db
+      .update(schema.taskClaimDependencies)
+      .set({ state: 'released' })
+      .where(
+        and(
+          eq(schema.taskClaimDependencies.waiterTaskId, waiter.taskId),
+          eq(schema.taskClaimDependencies.unitKey, prior[0]!.unitKey),
+        ),
+      );
+    park = false;
+    await db
+      .update(schema.taskSteps)
+      .set({ status: 'running', rerunGeneration: 1 })
+      .where(eq(schema.taskSteps.id, waiter.taskStepId));
+    const output = await apply({ ...waiter, rerunGeneration: 1 });
+    expect(output).not.toHaveProperty('claimAdmission');
+    expect((await edges(waiter.taskId)).map((e) => e.state).sort()).toEqual([
+      'released',
+      'superseded',
+    ]);
+    expect(
+      (await edges(waiter.taskId)).find((e) => e.state === 'superseded')!.resolvedAt,
+    ).not.toBeNull();
+  });
   it.each(['single', 'override'])('derives one whole-spec unit for %s mode', async (kind) => {
     const holder = await context(),
       waiter = await context();
