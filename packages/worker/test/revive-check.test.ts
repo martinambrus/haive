@@ -1,8 +1,14 @@
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DbTx } from '@haive/database';
+import type { Database, DbTx } from '@haive/database';
 import { ConfigUnavailableError, configService, logger } from '@haive/shared';
-import { admitReopen, holdsNewWork, readMaintenanceState } from '../src/queues/_revive-check.js';
+import {
+  admitReopen,
+  holdsNewWork,
+  readMaintenanceState,
+  withClaimRevival,
+} from '../src/queues/_revive-check.js';
+import { assertClaimRevivalPrepared } from '@haive/shared/task-claims';
 
 const TASK = '00000000-0000-4000-8000-000000000001';
 
@@ -158,3 +164,34 @@ describe('unreadable revival state', () => {
     expect(await readMaintenanceState(TASK)).toBe('unreadable');
   });
 });
+
+it.each([false, true])(
+  'maps a 55P03 around claim revival, including the forced retry (%s)',
+  async (retry) => {
+    const busy = Object.assign(new Error('lock wait'), { code: '55P03' });
+    const tx = {
+      query: {
+        tasks: {
+          findFirst: vi.fn(async () => {
+            if (!retry) throw busy;
+            return { type: 'workflow', repositoryId: 'repo', status: 'running' };
+          }),
+        },
+        taskClaims: {
+          findFirst: vi.fn(async () => {
+            throw busy;
+          }),
+        },
+      },
+    };
+    const transaction = vi.fn(async (work: (tx: DbTx) => Promise<unknown>) =>
+      work(tx as unknown as DbTx),
+    );
+    const work = vi.fn(async () => assertClaimRevivalPrepared(TASK));
+    await expect(
+      withClaimRevival({ transaction } as unknown as Database, TASK, work),
+    ).rejects.toMatchObject({ name: 'RevivalBusy', cause: busy });
+    expect(transaction).toHaveBeenCalledTimes(retry ? 2 : 1);
+    expect(work).toHaveBeenCalledTimes(retry ? 1 : 0);
+  },
+);

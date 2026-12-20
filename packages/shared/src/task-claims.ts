@@ -10,7 +10,12 @@ export {
   reconcileTaskClaimReleasesBestEffort,
   CLAIM_RELEASE_BATCH_SIZE,
 } from './task-claim-reconciliation.js';
-export { withTaskClaimRevival, withClaimRevival } from './task-claim-revival.js';
+export {
+  withTaskClaimRevival,
+  withClaimRevival,
+  assertClaimRevivalPrepared,
+  ClaimRevivalRaced,
+} from './task-claim-revival.js';
 import { createHash } from 'node:crypto';
 import { and, asc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import {

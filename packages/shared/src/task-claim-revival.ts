@@ -22,7 +22,28 @@ export function nextTaskClaimTenure(repositoryId: string) {
 
 // Nested revival helpers/savepoints share the outer preparation, including the gate handoff's
 // markTaskRunningWithStep. No claims key may first be acquired after that handoff locks steps.
-const revivals = new AsyncLocalStorage<ReadonlySet<string>>();
+const revivals = new AsyncLocalStorage<
+  ReadonlyMap<string, 'prepared' | 'observed-live-unprepared'>
+>();
+
+/** Escape the entire transaction before taking claims locks in a fresh attempt. */
+export class ClaimRevivalRaced extends Error {
+  constructor(readonly taskId: string) {
+    super('A terminal transition raced claim revival preparation');
+    this.name = 'ClaimRevivalRaced';
+  }
+}
+
+/** Call before any statement that can make an ended task live. Nested savepoints inherit
+ * preparation; they must let this error escape to the transaction that observed it live. */
+export function assertClaimRevivalPrepared(taskId: string): void {
+  if (revivals.getStore()?.get(taskId) === 'observed-live-unprepared')
+    throw new ClaimRevivalRaced(taskId);
+}
+
+function prepared<T>(taskId: string, work: () => Promise<T>): Promise<T> {
+  return revivals.run(new Map([...(revivals.getStore() ?? []), [taskId, 'prepared']]), work);
+}
 /** Before the caller's run/step/task locks, taking its shared new-work fence first. Preserve
  * an ended tenure before step resets; rotate only after the existing fenced revival succeeds.
  * Throwing/refusing work rolls both back. Ordinary live replanning keeps its tenure. */
@@ -30,23 +51,39 @@ export async function withTaskClaimRevival<T>(
   tx: DbTx,
   taskId: string,
   work: () => Promise<T>,
+  force = false,
 ): Promise<T> {
   if (revivals.getStore()?.has(taskId)) return work();
   const task = await tx.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
     columns: { type: true, repositoryId: true, status: true },
   });
-  if (
-    task?.type !== 'workflow' ||
-    !task.repositoryId ||
-    !['completed', 'cancelled', 'failed'].includes(task.status)
-  )
-    return work();
+  if (task?.type !== 'workflow' || !task.repositoryId) return work();
+  if (!force && !['completed', 'cancelled', 'failed'].includes(task.status)) {
+    return revivals.run(
+      new Map([...(revivals.getStore() ?? []), [taskId, 'observed-live-unprepared']]),
+      async () => {
+        const result = await work();
+        // No locks on the ordinary answer path. Catch an omitted guard when an ending's
+        // hook has already released the current tenure, so it cannot remain live/released.
+        const released = await tx.query.taskClaimReleases.findFirst({
+          columns: { holderTaskId: true },
+          where: sql`exists (select 1 from task_claims c inner join tasks t on t.id = c.task_id
+            and t.repository_id = c.repository_id where c.task_id = ${taskId}::uuid
+            and c.repository_id = ${schema.taskClaimReleases.repositoryId}
+            and c.claimed_at = ${schema.taskClaimReleases.claimedAt}
+            and t.type = 'workflow' and t.status not in ('completed','cancelled','failed'))`,
+        });
+        if (released) throw new ClaimRevivalRaced(taskId);
+        return result;
+      },
+    );
+  }
   const claim = await tx.query.taskClaims.findFirst({
     where: eq(schema.taskClaims.taskId, taskId),
     columns: { repositoryId: true, claimedAt: true },
   });
-  if (!claim || !(await claimsEnabled())) return work();
+  if (!claim || !(await claimsEnabled())) return prepared(taskId, work);
   await boundedLockWait(tx, () => lockNewWorkFenceShared(tx), CLAIM_WRITE_LIMITS.repositoryLockMs);
   // Deletion holds the task-creation key before deleting the repository. Take it BEFORE
   // repository KEY SHARE, or a delete and revival could each wait for the other's lock.
@@ -55,9 +92,9 @@ export async function withTaskClaimRevival<T>(
     () => lockRepositoryTasksKey(tx, claim.repositoryId),
     TASK_START_LOCK_TIMEOUT_MS,
   );
-  if (!(await lockClaimRepository(tx, claim.repositoryId))) return work();
+  if (!(await lockClaimRepository(tx, claim.repositoryId))) return prepared(taskId, work);
   await recordClaimReleaseIn(tx, taskId);
-  return revivals.run(new Set([...(revivals.getStore() ?? []), taskId]), async () => {
+  return prepared(taskId, async () => {
     const result = await work();
     // The existing work took ordered step locks and its task fence; the claim leaf goes LAST.
     await boundedLockWait(
@@ -75,10 +112,18 @@ export async function withTaskClaimRevival<T>(
 }
 
 /** Own the transaction while retaining each caller's established row-lock order. */
-export function withClaimRevival<T>(
+export async function withClaimRevival<T>(
   db: Database | DbTx,
   taskId: string,
   work: (tx: DbTx) => Promise<T>,
 ): Promise<T> {
-  return db.transaction((tx) => withTaskClaimRevival(tx, taskId, () => work(tx)));
+  // A nested helper must unwind its outer transaction, rather than retry after its row
+  // locks. Only the owner of the observed-live preparation retries, once, after rollback.
+  const nested = revivals.getStore()?.has(taskId);
+  try {
+    return await db.transaction((tx) => withTaskClaimRevival(tx, taskId, () => work(tx)));
+  } catch (error) {
+    if (nested || !(error instanceof ClaimRevivalRaced) || error.taskId !== taskId) throw error;
+    return db.transaction((tx) => withTaskClaimRevival(tx, taskId, () => work(tx), true));
+  }
 }

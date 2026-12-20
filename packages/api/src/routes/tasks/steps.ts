@@ -1,4 +1,4 @@
-import { withClaimRevival } from '@haive/shared/task-claims';
+import { assertClaimRevivalPrepared, withClaimRevival } from '@haive/shared/task-claims';
 import { stepRagQueryWindow } from './_rag-queries.js';
 import { guardResetRows, parseExecutionContract } from '@haive/shared/modularity';
 import { projectTaskStepOutputRoles } from '../../lib/step-output-roles.js';
@@ -202,6 +202,7 @@ function stillParkedAsRead(step: { id: string; waitingStartedAt: Date | null }) 
 
 /** An admitted answer makes the task live in its own transaction, where a drain's count sees it. */
 async function reopenFailedTask(tx: DbHandle, taskId: string, now: Date): Promise<void> {
+  assertClaimRevivalPrepared(taskId);
   await tx
     .update(schema.tasks)
     .set({
@@ -587,6 +588,7 @@ async function moveTaskToStep(
 ) {
   // The task leaves `failed` here for every caller, so the revival checks sit here too.
   await refuseReviveBesideLive(tx, taskId);
+  assertClaimRevivalPrepared(taskId);
   const extra = await resetRowsForRerun(tx, taskId, leftActive, now, {
     preserveGuards: opts.preserveGuards,
     executionContract: opts.executionContract,
@@ -685,6 +687,7 @@ export async function retryTaskAtStep(
   const moved = await withClaimRevival(db, taskId, async (tx) => {
     await admitNewWork(tx);
     await refuseReviveBesideLive(tx, taskId);
+    assertClaimRevivalPrepared(taskId);
     // Runs first and step rows after, the order a pass takes them in.
     const cancelled = await cancelLiveRuns(tx, taskId, 'user', now);
     const extra = await resetRowsForRerun(tx, taskId, reset, now, {
@@ -1244,6 +1247,7 @@ stepRoutes.post('/:id/steps/:stepId/submit', async (c) => {
       written = await writeAnswer(tx);
     } else {
       await refuseReviveBesideLive(tx, id);
+      assertClaimRevivalPrepared(id);
       written = await writeAnswer(tx);
       if (written.accepted) await reopenFailedTask(tx, id, now);
     }
@@ -1346,6 +1350,7 @@ stepRoutes.post('/:id/steps/:stepId/clarify', async (c) => {
     // A live clarification continues its merge; only a failed task needs revival admission.
     if (!(await admitAnswer(tx, id))) return writeAnswer(tx);
     await refuseReviveBesideLive(tx, id);
+    assertClaimRevivalPrepared(id);
     await writeAnswer(tx);
     await reopenFailedTask(tx, id, now);
   });
@@ -1462,6 +1467,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
     const activatedMeanwhile = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
+      assertClaimRevivalPrepared(id);
       const now = new Date();
       // Recovery can leave approved apply inputs on a pending row. An explicit
       // upstream rerun invalidates that receipt just as it invalidates a done row.
@@ -1697,6 +1703,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       const activatedMeanwhile = await withClaimRevival(db, id, async (tx) => {
         await admitNewWork(tx);
         await refuseReviveBesideLive(tx, id);
+        assertClaimRevivalPrepared(id);
         // Clear the step's OWN blocker before handing back to the worker; without it the marker
         // written below is never even read. See the helper for why. It goes first, ahead of the agent
         // rows: a Retry's sweep takes the runs and then deletes the agent rows, so holding an agent
@@ -1895,6 +1902,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
     const moved = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
+      assertClaimRevivalPrepared(id);
       // Supersede ONLY the failed pass's invocation (latest non-superseded,
       // non-consumed). Prior passes are already consumed; with this superseded,
       // resolveLlmPhase sees no live invocation and re-enqueues pass N afresh.
@@ -2019,6 +2027,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
     const moved = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
+      assertClaimRevivalPrepared(id);
       // Supersede the failed pass's invocation, then preserve detect/form/values
       // and set the fix marker so advanceStep runs the fix agent next.
       await tx
@@ -2135,6 +2144,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
     const moved = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
+      assertClaimRevivalPrepared(id);
       // The clicked row joins the rows it resets in one id-ordered batch.
       await lockRowsForMove(tx, id, leftActive, now);
       // A pass can activate the clicked row between the handler's read of its status and this lock. This
@@ -2586,7 +2596,10 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
     redrive = await withClaimRevival(db, id, async (tx) => {
       if (movesTask) await admitNewWork(tx);
       // The repository lock first, in the order the worker's revivals take it, before any row lock.
-      if (movesTask) await refuseReviveBesideLive(tx, id);
+      if (movesTask) {
+        await refuseReviveBesideLive(tx, id);
+        assertClaimRevivalPrepared(id);
+      }
       // A failed step still carries its ended cli_invocation. Without superseding
       // it here, the re-advance below makes resolveLlmPhase re-read that old
       // invocation and re-surface its error (and its provider) instead of

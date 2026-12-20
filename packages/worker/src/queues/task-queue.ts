@@ -1,4 +1,4 @@
-import { requestTaskClaimRelease } from '@haive/shared/task-claims';
+import { assertClaimRevivalPrepared, requestTaskClaimRelease } from '@haive/shared/task-claims';
 import {
   attemptsRow,
   loadAttemptPreview,
@@ -524,6 +524,7 @@ async function writeReviving(
       const { held } = await admitReopen(tx, taskId);
       const refusal = await refuseRevive(tx, taskId);
       if (refusal) return refusal;
+      assertClaimRevivalPrepared(taskId);
       return (await write(tx, held)) ? null : 'overtaken';
     });
     if (refused === null) return true;
@@ -550,6 +551,7 @@ export async function markTaskWaiting(
 ): Promise<boolean> {
   const currentStepIndex = await resolveCurrentStepIndex(db, taskId, stepId, round, stepIndex);
   return writeReviving(db, taskId, stepId, fence, async (handle, held) => {
+    assertClaimRevivalPrepared(taskId);
     const [parked] = await handle
       .update(schema.tasks)
       .set({
@@ -579,6 +581,7 @@ export async function markTaskRunningWithStep(
 ): Promise<boolean> {
   const currentStepIndex = await resolveCurrentStepIndex(db, taskId, stepId, round, stepIndex);
   return writeReviving(db, taskId, stepId, fence, async (handle, held) => {
+    assertClaimRevivalPrepared(taskId);
     const [pointed] = await handle
       .update(schema.tasks)
       .set({
@@ -3256,6 +3259,7 @@ export async function resolveFixLoopGate(
           const refusal = await refuseRevive(tx, ctx.taskId);
           if (refusal) throw new GateAnswerOvertaken('revive_refused', refusal.reason);
         }
+        assertClaimRevivalPrepared(ctx.taskId);
         try {
           // The savepoint lets an unavailable CLI re-offer the gate without retaining a
           // reset. Reset takes the source with its ordered step batch before closing it;
@@ -3330,6 +3334,7 @@ export async function resolveFixLoopGate(
               ],
             },
           });
+          assertClaimRevivalPrepared(ctx.taskId);
           const [parked] = await tx
             .update(schema.tasks)
             .set({

@@ -1,6 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { DbTx } from '@haive/database';
-import { withTaskClaimRevival } from '../src/task-claim-revival.js';
+import type { Database, DbTx } from '@haive/database';
+import {
+  withTaskClaimRevival,
+  withClaimRevival,
+  assertClaimRevivalPrepared,
+} from '../src/task-claim-revival.js';
 import { configService } from '../src/config/config.service.js';
 
 afterEach(() => vi.restoreAllMocks());
@@ -18,6 +22,7 @@ it.each(['running', 'waiting_form', 'waiting_cli', 'waiting_pr', 'queued'])(
           findFirst: vi.fn(async () => ({ type: 'workflow', repositoryId: 'repo', status })),
         },
         taskClaims: { findFirst: claimRead },
+        taskClaimReleases: { findFirst: vi.fn(async () => undefined) },
       },
       execute,
     };
@@ -29,3 +34,107 @@ it.each(['running', 'waiting_form', 'waiting_cli', 'waiting_pr', 'queued'])(
     expect(gate).not.toHaveBeenCalled();
   },
 );
+
+function liveTx(released = false) {
+  return {
+    query: {
+      tasks: {
+        findFirst: vi.fn(async () => ({
+          type: 'workflow',
+          repositoryId: 'repo',
+          status: 'running',
+        })),
+      },
+      taskClaims: { findFirst: vi.fn(async () => undefined) },
+      taskClaimReleases: {
+        findFirst: vi.fn(async () => (released ? { holderTaskId: 'task' } : undefined)),
+      },
+    },
+  };
+}
+
+it('marks a live fast path unprepared and the guard throws the dedicated race error', async () => {
+  const tx = liveTx();
+  await expect(
+    withTaskClaimRevival(tx as unknown as DbTx, 'task', async () => {
+      assertClaimRevivalPrepared('task');
+    }),
+  ).rejects.toMatchObject({ name: 'ClaimRevivalRaced', taskId: 'task' });
+});
+
+it('forced mode skips the live guard, including nested helpers', async () => {
+  const tx = liveTx();
+  const work = vi.fn(async () =>
+    withTaskClaimRevival(tx as unknown as DbTx, 'task', async () => {
+      assertClaimRevivalPrepared('task');
+      return 'revived';
+    }),
+  );
+  await expect(withTaskClaimRevival(tx as unknown as DbTx, 'task', work, true)).resolves.toBe(
+    'revived',
+  );
+  expect(tx.query.taskClaims.findFirst).toHaveBeenCalledOnce();
+  expect(work).toHaveBeenCalledOnce();
+});
+
+it('the safety net throws for a live task with a released current tenure', async () => {
+  const tx = liveTx(true);
+  await expect(
+    withTaskClaimRevival(tx as unknown as DbTx, 'task', async () => 'missed guard'),
+  ).rejects.toMatchObject({ name: 'ClaimRevivalRaced', taskId: 'task' });
+});
+
+it('ordinary callback errors do not retry the transaction', async () => {
+  const tx = liveTx();
+  const db = {
+    transaction: vi.fn(async (work: (tx: DbTx) => Promise<unknown>) => work(tx as unknown as DbTx)),
+  };
+  const error = new Error('refused');
+  const work = vi.fn(async () => {
+    throw error;
+  });
+  await expect(withClaimRevival(db as unknown as Database, 'task', work)).rejects.toBe(error);
+  expect(db.transaction).toHaveBeenCalledOnce();
+});
+
+it('nested transactions unwind to the owner before the single forced retry', async () => {
+  const tx = liveTx();
+  const sequence: string[] = [];
+  let depth = 0;
+  const transaction = vi.fn(async (work: (tx: DbTx) => Promise<unknown>) => {
+    depth++;
+    sequence.push(`begin ${depth}`);
+    try {
+      const result = await work(handle as unknown as DbTx);
+      sequence.push(`commit ${depth}`);
+      return result;
+    } catch (error) {
+      sequence.push(`rollback ${depth}`);
+      throw error;
+    } finally {
+      depth--;
+    }
+  });
+  const handle = { ...tx, transaction };
+  const work = vi.fn(async (outer: DbTx) =>
+    withClaimRevival(outer, 'task', async () => {
+      assertClaimRevivalPrepared('task');
+      return 'revived';
+    }),
+  );
+  await expect(withClaimRevival(handle as unknown as Database, 'task', work)).resolves.toBe(
+    'revived',
+  );
+  expect(work).toHaveBeenCalledTimes(2);
+  expect(tx.query.taskClaims.findFirst).toHaveBeenCalledOnce();
+  expect(sequence).toEqual([
+    'begin 1',
+    'begin 2',
+    'rollback 2',
+    'rollback 1',
+    'begin 1',
+    'begin 2',
+    'commit 2',
+    'commit 1',
+  ]);
+});

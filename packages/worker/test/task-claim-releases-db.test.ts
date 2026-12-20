@@ -253,6 +253,107 @@ describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
       expect(await releases(id)).toHaveLength(2);
     },
   );
+  it.each([false, true])(
+    'retries a live read raced by a failure (release hook committed: %s)',
+    async (hookCommitted) => {
+      const id = await task();
+      const old = await claim(id);
+      // A separate pool commits the ending after the wrapper's live read. The callback
+      // is the barrier: it cannot run until that read has completed, and holds no row lock.
+      const other = createDatabase(url!);
+      let attempts = 0;
+      try {
+        await claims.withClaimRevival(db, id, async (tx) => {
+          attempts++;
+          if (attempts === 1) {
+            await other
+              .update(schema.tasks)
+              .set({ status: 'failed', completedAt: new Date() })
+              .where(eq(schema.tasks.id, id));
+            if (hookCommitted) await claims.recordTaskClaimRelease(other, id);
+          }
+          // This effect must roll back with the first attempt, even before the guard.
+          await tx.insert(schema.taskEvents).values({
+            taskId: id,
+            eventType: 'fixture.revival_effect',
+            payload: { attempt: attempts },
+          });
+          claims.assertClaimRevivalPrepared(id);
+          // Preparation must preserve the ended tenure before the task goes live.
+          expect(
+            await tx.query.taskClaimReleases.findFirst({
+              where: and(
+                eq(schema.taskClaimReleases.repositoryId, repo),
+                eq(schema.taskClaimReleases.claimedAt, old.claimedAt),
+              ),
+            }),
+          ).toMatchObject({ holderTaskId: id });
+          await tx
+            .update(schema.tasks)
+            .set({ status: 'running', completedAt: null })
+            .where(and(eq(schema.tasks.id, id), eq(schema.tasks.status, 'failed')));
+        });
+      } finally {
+        await other.$client.end({ timeout: 5 });
+      }
+      expect(attempts).toBe(2);
+      expect(await releases(id)).toMatchObject([{ claimedAt: old.claimedAt }]);
+      expect(await releases(id)).toHaveLength(1);
+      expect((await claim(id)).claimedAt > old.claimedAt).toBe(true);
+      expect(await db.query.tasks.findFirst({ where: eq(schema.tasks.id, id) })).toMatchObject({
+        status: 'running',
+      });
+      expect(
+        await db.query.taskEvents.findMany({
+          where: and(
+            eq(schema.taskEvents.taskId, id),
+            eq(schema.taskEvents.eventType, 'fixture.revival_effect'),
+          ),
+        }),
+      ).toMatchObject([{ payload: { attempt: 2 } }]);
+      expect(
+        await db.query.taskEvents.findMany({
+          where: and(
+            eq(schema.taskEvents.taskId, id),
+            eq(schema.taskEvents.eventType, 'fixture.revival_effect'),
+          ),
+        }),
+      ).toHaveLength(1);
+    },
+  );
+  it('the safety net rolls back an unguarded revival of a tenure already released', async () => {
+    const id = await task();
+    const old = await claim(id);
+    const other = createDatabase(url!);
+    let attempts = 0;
+    try {
+      await claims.withClaimRevival(db, id, async (tx) => {
+        attempts++;
+        if (attempts === 1) {
+          await other.update(schema.tasks).set({ status: 'failed' }).where(eq(schema.tasks.id, id));
+          await claims.recordTaskClaimRelease(other, id);
+        }
+        await tx
+          .insert(schema.taskEvents)
+          .values({ taskId: id, eventType: 'fixture.safety_effect' });
+        // Deliberately omit the guard to prove the end-of-fast-path detector.
+        await tx.update(schema.tasks).set({ status: 'running' }).where(eq(schema.tasks.id, id));
+      });
+    } finally {
+      await other.$client.end({ timeout: 5 });
+    }
+    expect(attempts).toBe(2);
+    expect((await claim(id)).claimedAt > old.claimedAt).toBe(true);
+    expect(await releases(id)).toMatchObject([{ claimedAt: old.claimedAt }]);
+    expect(
+      await db.query.taskEvents.findMany({
+        where: and(
+          eq(schema.taskEvents.taskId, id),
+          eq(schema.taskEvents.eventType, 'fixture.safety_effect'),
+        ),
+      }),
+    ).toHaveLength(1);
+  });
   it('refused revival rolls back both release and rotation', async () => {
     const id = await task();
     const old = await claim(id);

@@ -1,3 +1,4 @@
+import { assertClaimRevivalPrepared } from '@haive/shared/task-claims';
 import { guardResetRows, parseExecutionContract } from '@haive/shared/modularity';
 import { and, desc, eq, gt, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import {
@@ -479,6 +480,7 @@ export async function autoResumeFailedStep(
       // every write above. Clears the watch + stale completedAt, bumps the anti-thrash counter,
       // and stamps the auto-resumed marker and epoch — all atomically. RETURNING gives
       // the event's post-increment attempt and the enqueue's epoch without a read-back.
+      assertClaimRevivalPrepared(taskId);
       const bumped = await tx
         .update(schema.tasks)
         .set({

@@ -1,4 +1,4 @@
-import { withClaimRevival } from '@haive/shared/task-claims';
+import { assertClaimRevivalPrepared, withClaimRevival } from '@haive/shared/task-claims';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { parseExecutionContract } from '@haive/shared/modularity';
 import { markdownReportPage } from './_markdown-report.js';
@@ -1770,6 +1770,7 @@ taskRoutes.post('/:id/action', async (c) => {
           executionContract: task.executionContract,
         });
         await clearMessages(tx);
+        assertClaimRevivalPrepared(id);
         const [moved] = await requeue(tx);
         if (!moved) throw new HttpError(409, 'The task is no longer failed; reload it');
         // Retrying a paused task means "run it". Leaving the hold set would restart the task
