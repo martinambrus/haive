@@ -198,14 +198,14 @@ const SPECS: Record<
   },
   'dry-plan': {
     usage:
-      'usage: bench dry-plan --pack <dir> --input <file> [--runtime <abs file> --vendor-dir <abs dir>]',
+      'usage: bench dry-plan --pack <dir> --input <file> --runtime <abs file> --vendor-dir <abs dir>',
     values: ['pack', 'input', 'runtime', 'vendor-dir'],
     switches: [],
     required: ['pack', 'input'],
   },
   run: {
     usage:
-      'usage: bench run --pack <dir> --input <file> --approved-plan-hash <hash> --account-ref <id> --artifact-root <abs dir> [--experiment <uuid>] [--phase primary|extra|all] [--concurrency 1] [--runtime <abs file> --vendor-dir <abs dir>] [--registry-dir <abs dir>] (a second signal exits 130 without cleanup; a send in flight then needs bench recover)',
+      'usage: bench run --pack <dir> --input <file> --approved-plan-hash <hash> --account-ref <id> --artifact-root <abs dir> [--experiment <uuid>] [--phase primary|extra|all] [--concurrency 1] --runtime <abs file> --vendor-dir <abs dir> [--registry-dir <abs dir>] (a second signal exits 130 without cleanup; a send in flight then needs bench recover)',
     values: [
       'pack',
       'input',
@@ -531,22 +531,19 @@ async function loadPlan(ctx: Ctx, paid = false) {
     paid,
     ctx.deps.vendorLimits,
   );
-  const built = runtimeFile
-    ? await buildRuntimePlan(
-        pack,
-        input,
-        runtime,
-        ctx.values.get('vendor-dir')!,
-        ctx.deps.vendorLimits,
-        (effective) => verifyEffectivePlan(measured, effective),
-      )
-    : buildPlan(pack.manifest, input);
+  const built = await buildRuntimePlan(
+    pack,
+    input,
+    runtime,
+    ctx.values.get('vendor-dir')!,
+    ctx.deps.vendorLimits,
+    (effective) => verifyEffectivePlan(measured, effective),
+  );
   return { pack, ...built, measured, admission: admitPlan(measured, built.plan, built.planHash) };
 }
 
 async function dryPlan(ctx: Ctx): Promise<number> {
   const loaded = await loadPlan(ctx);
-  if (!loaded) throw new CohortMeasurementRefusal('plan_invalid');
   const { plan, planHash, measured } = loaded;
   ctx.out({
     plan,
@@ -837,7 +834,6 @@ async function runWithSignal(
     }
   };
   const loaded = await loadPlan(ctx, true);
-  if (!loaded) throw new CohortMeasurementRefusal('plan_invalid');
   const { pack, plan, planHash, experimentInput, admission } = loaded;
   signal.throwIfAborted();
   const { verifyAdmission } = await import('./cohort-enforcement.js');

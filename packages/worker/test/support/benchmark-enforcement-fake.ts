@@ -19,3 +19,17 @@ vi.mock('../../src/benchmark/cohort-enforcement.js', () => ({
   admitPlan: () => undefined,
   verifyAdmission: async () => undefined,
 }));
+
+// Legacy controller fixtures deliberately omit runtime data. Keep their old pure plan
+// builder here; production loadPlan always takes the runtime builder after measurement.
+vi.mock('../../src/benchmark/runtime-plan.js', async (original) => {
+  const actual = await original<typeof import('../../src/benchmark/runtime-plan.js')>();
+  return {
+    ...actual,
+    buildRuntimePlan: async (...args: Parameters<typeof actual.buildRuntimePlan>) => {
+      if (args[2] !== undefined) return actual.buildRuntimePlan(...args);
+      const { buildPlan } = await import('../../src/benchmark/bench-plan.js');
+      return buildPlan(args[0].manifest, args[1]);
+    },
+  };
+});

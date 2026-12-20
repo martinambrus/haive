@@ -109,6 +109,16 @@ describe('usage strictness', () => {
     );
   });
 
+  it.each(['dry-plan', 'run'])(
+    '%s advertises required runtime and vendor arguments',
+    async (command) => {
+      const result = await bench([command], {});
+      expect(result.code).toBe(2);
+      expect(result.err.join('\n')).toContain('--runtime <abs file> --vendor-dir <abs dir>');
+      expect(result.err.join('\n')).not.toContain('[--runtime');
+    },
+  );
+
   it('advertises the supported serial concurrency', async () => {
     const result = await bench(['run'], {});
     expect(result.code).toBe(2);
