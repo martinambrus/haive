@@ -1,6 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { configService } from '@haive/shared';
+import * as plan from '@haive/shared/plan';
+import type { StepContext } from '../../step-definition.js';
+import * as helpers from '../onboarding/_helpers.js';
+import * as taskReads from './_task-reads.js';
 import {
   planImpactBlock,
+  loadPlanImpactContext,
   PLAN_IMPACT_MAX_LINKS_PER_NODE,
   type PlanImpactContext,
 } from './_plan-impact.js';
@@ -235,5 +241,122 @@ describe('planImpactBlock', () => {
     // The formatter renders whatever it is handed; this pins the shared number so
     // the two halves cannot drift into "listed 6, said 4 omitted".
     expect(PLAN_IMPACT_MAX_LINKS_PER_NODE).toBeGreaterThan(0);
+  });
+});
+
+describe('loadPlanImpactContext stored component lists', () => {
+  const named = { id: 'named', title: 'Named component' };
+  const near = { id: 'near', title: 'Near component', depth: 1, via: 'affects' };
+  const deep = { id: 'deep', title: 'Deep component', depth: 2, via: 'depends_on' };
+  const context = () =>
+    ({ db: {}, taskId: 'task', logger: { warn: vi.fn() } }) as unknown as StepContext;
+  const spec = (affectedComponents: unknown) =>
+    vi.mocked(helpers.loadPreviousStepOutput).mockResolvedValue({
+      output: { affectedComponents },
+    } as never);
+
+  beforeEach(() => {
+    vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+    vi.spyOn(taskReads, 'readPlanImpactTask').mockResolvedValue([{ repositoryId: 'repo' }]);
+    vi.spyOn(taskReads, 'readPlanNodeLinks').mockResolvedValue([]);
+    vi.spyOn(helpers, 'loadPreviousStepOutput').mockResolvedValue(null);
+    vi.spyOn(plan, 'loadPlanCodeLinks').mockResolvedValue([]);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([null, 'bad', 1, {}])(
+    'skips a malformed named list %j and keeps reached entries',
+    async (value) => {
+      spec({ named: value, reached: [near, deep] });
+      const ctx = context();
+      await expect(loadPlanImpactContext(ctx)).resolves.toMatchObject({
+        source: 'spec',
+        consumers: [{ title: near.title, depth: near.depth, via: near.via }],
+        deeperCount: 1,
+      });
+      expect(plan.loadPlanCodeLinks).toHaveBeenCalledWith(ctx.db, [near.id]);
+      expect(ctx.logger.warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([null, 'bad', 1, {}])(
+    'skips a malformed reached list %j and keeps named entries',
+    async (value) => {
+      spec({ named: [named], reached: value });
+      const ctx = context();
+      await expect(loadPlanImpactContext(ctx)).resolves.toMatchObject({
+        source: 'spec',
+        consumers: [{ title: named.title, depth: 0, via: null }],
+        deeperCount: 0,
+      });
+      expect(plan.loadPlanCodeLinks).toHaveBeenCalledWith(ctx.db, [named.id]);
+      expect(ctx.logger.warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps valid named entries alongside malformed elements', async () => {
+    spec({
+      named: [null, 1, 'bad', {}, { ...named, id: null }, { ...named, title: 1 }, named],
+      reached: [near, deep],
+      truncated: { reason: 'nodes', limit: 3 },
+    });
+    const ctx = context();
+    await expect(loadPlanImpactContext(ctx)).resolves.toMatchObject({
+      source: 'spec',
+      consumers: [
+        { title: named.title, depth: 0, via: null },
+        { title: near.title, depth: near.depth, via: near.via },
+      ],
+      deeperCount: 1,
+      walkTruncated: true,
+    });
+    expect(plan.loadPlanCodeLinks).toHaveBeenCalledWith(ctx.db, [named.id, near.id]);
+    expect(ctx.logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('keeps valid reached entries and excludes malformed entries from the deeper count', async () => {
+    spec({
+      named: [named],
+      reached: [
+        null,
+        1,
+        'bad',
+        {},
+        { ...near, id: null },
+        { ...near, title: 1 },
+        { ...near, depth: '1' },
+        { ...near, depth: null },
+        { ...near, via: false },
+        { ...near, depth: Number.NaN },
+        { ...near, depth: Number.POSITIVE_INFINITY },
+        near,
+        deep,
+      ],
+    });
+    const ctx = context();
+    await expect(loadPlanImpactContext(ctx)).resolves.toMatchObject({
+      source: 'spec',
+      consumers: [
+        { title: named.title, depth: 0, via: null },
+        { title: near.title, depth: near.depth, via: near.via },
+      ],
+      deeperCount: 1,
+    });
+    expect(plan.loadPlanCodeLinks).toHaveBeenCalledWith(ctx.db, [named.id, near.id]);
+    expect(ctx.logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('falls back to durable task links when neither list has a valid entry', async () => {
+    spec({ named: [null], reached: 'bad' });
+    vi.mocked(taskReads.readPlanNodeLinks).mockResolvedValue([
+      { nodeId: 'linked', title: 'Linked component' },
+    ]);
+    const ctx = context();
+    await expect(loadPlanImpactContext(ctx)).resolves.toMatchObject({
+      source: 'links',
+      consumers: [{ title: 'Linked component', depth: 0, via: null }],
+      deeperCount: 0,
+    });
+    expect(ctx.logger.warn).not.toHaveBeenCalled();
   });
 });
