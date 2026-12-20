@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { gitTemplate } from './support/git-template.js';
 import {
   openClaimSync,
@@ -12,6 +12,8 @@ import {
   completeMergeHostSide,
   unmergedPaths,
 } from '../src/step-engine/git-merge.js';
+
+import * as fsSafe from '@haive/shared/fs-safe';
 
 const exec = promisify(execFile);
 const identity = {
@@ -71,6 +73,40 @@ describe('claim pinned sync (real Git, outside the worktree)', () => {
     expect((await openClaimSync(dir, pinned, identity)).kind).toBe('merged');
     expect(await revParse(dir, 'HEAD')).toBe(head);
   });
+  it.each(['merged', 'conflict'] as const)(
+    'hands back root-written files on %s replay',
+    async (kind) => {
+      const {
+        dir,
+        data: { pinned },
+      } = await template.copy();
+      if (kind === 'conflict') {
+        await writeFile(path.join(dir, 'shared.txt'), 'waiter\n');
+        await git(dir, ['commit', '-am', 'waiter conflict']);
+      }
+      expect((await openClaimSync(dir, pinned, identity)).kind).toBe(kind);
+      // Exercise handBackPlan as root without requiring a root test process or real chown.
+      const stat = fsSafe.lstatNoFollow;
+      const uid = vi.spyOn(process, 'getuid').mockReturnValue(0);
+      const stats = vi.spyOn(fsSafe, 'lstatNoFollow').mockImplementation(async (...args) => {
+        const entry = await stat(...args);
+        return entry ? ({ ...entry, stats: { ...entry.stats, uid: 0 } } as typeof entry) : entry;
+      });
+      const chown = vi.spyOn(fsSafe, 'chownNoFollow').mockResolvedValue();
+      try {
+        const head = await revParse(dir, 'HEAD');
+        expect((await openClaimSync(dir, pinned, identity)).kind).toBe(kind);
+        expect(chown.mock.calls.some(([, rel]) => rel.endsWith('landed.txt'))).toBe(true);
+        if (kind === 'conflict')
+          expect(chown.mock.calls.some(([, rel]) => rel.endsWith('shared.txt'))).toBe(true);
+        expect(await revParse(dir, 'HEAD')).toBe(head);
+      } finally {
+        chown.mockRestore();
+        stats.mockRestore();
+        uid.mockRestore();
+      }
+    },
+  );
   it('distinguishes local-change refusal from a conflict', async () => {
     const {
       dir,

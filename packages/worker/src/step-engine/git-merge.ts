@@ -139,13 +139,11 @@ export async function openClaimSync(
   pinned: string,
   env: Record<string, string>,
 ): Promise<MergeOpen> {
-  const head = await revParse(dir, 'HEAD');
   const mergeHead = await revParse(dir, 'MERGE_HEAD');
-  if (mergeHead)
-    return mergeHead === pinned
-      ? { kind: 'conflict' }
-      : { kind: 'refused', detail: 'Another merge is open in the integration worktree' };
-  if (head && (await isCommitAncestor(dir, pinned, head))) return { kind: 'merged' };
+  if (mergeHead && mergeHead !== pinned)
+    return { kind: 'refused', detail: 'Another merge is open in the integration worktree' };
+  // openMerge also recovers a hand-back interrupted after the commit or MERGE_HEAD.
+  // Git leaves an incorporated ref and a matching open conflict unchanged on replay.
   return openMerge(dir, pinned, ['-m', 'Merge released claim base'], env);
 }
 
