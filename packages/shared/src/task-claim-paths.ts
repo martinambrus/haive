@@ -64,6 +64,14 @@ export function claimOverlap(
   ].sort();
 }
 
+/** Type-only protocol exports keep this browser-safe claims entry point free of server runtime. */
+export type {
+  TaskClaimDependencyState,
+  TaskClaimUnitKind,
+  TaskClaimReleaseOutcome,
+  TaskClaimParkState,
+} from './task-claims.js';
+
 export interface TaskClaimView {
   task?: { id: string; title: string };
   expectedFiles: string[];

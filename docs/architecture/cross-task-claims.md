@@ -1,8 +1,9 @@
 # Cross-task claims
 
 Slice 1 of [the plan](../plans/cross-task-claims.md): claims, the overlap check and hotspots,
-read-only. Nothing parks. Slices 2 to 5 (partial park, holder awareness, facts, requests) are not
-built.
+read-only. Nothing parks. Slice 2 (partial park) is being built PR by PR behind
+`CROSS_TASK_PARK_ENABLED` (default off); its storage exists (below) and nothing reads or writes
+it yet. Slices 3 to 5 (holder awareness, facts, requests) are not built.
 
 ## The claim
 
@@ -105,8 +106,33 @@ The task page shows it in the panel "Other in-flight work" (`web/src/components/
 `GET/PUT /admin/config/cross-task-claims`. Off: no writes and no refresh, and the api returns an
 empty list. Existing rows stay.
 
+## Slice 2 storage (no caller yet)
+
+Migration `0264` adds the rows partial parking will use; the plan's build order names the PRs
+that write them.
+
+- `task_claim_dependencies`: one row per (waiter task, planning generation, unit, holder tenure).
+  A unit is a DAG issue key or `spec` for single mode, so several holders per unit and old
+  generations coexist. Holder tenure is `(repository_id, holder_claimed_at)`, copied at full
+  microsecond precision; holder ids are plain values, so a deleted holder never erases a waiter's
+  evidence, while the waiter's own rows cascade with it. `state` and `resolved_by_park_id` record
+  how a row was resolved.
+- `task_claim_releases`: the release ledger, keyed by tenure, so a second release of one tenure is
+  a no-op insert and history survives a revival that takes a new tenure. No foreign keys.
+- `task_claim_parks`: park identity (waiter, step row, generation, live wait stamp), state, the
+  JSON resume journal and the Proceed actor (`SET NULL` when the user goes). A partial unique
+  index allows one live (`waiting` or `resuming`) park per step.
+- `task_steps.claim_wait_id` (a plain uuid naming the park) and `task_dag_plans.execution_batch`
+  (the runnable-batch journal) are nullable and appended last.
+- States are closed TypeScript unions over unconstrained text (`TaskClaimDependencyState`,
+  `TaskClaimUnitKind`, `TaskClaimParkState`), so a later state needs no migration.
+- Config: `CROSS_TASK_PARK_ENABLED` (default `false`) and `CROSS_TASK_HOLDER_IDLE_MINUTES`
+  (default `60`); no admin card until the switch has something to switch.
+- `packages/database/test/task-claim-protocol-db.test.ts` (gated) pins keys, cascades and the
+  live-park index on real PostgreSQL.
+
 ## Rollback
 
-Switch the kill switch off to stop every read and write. Migration `0259` is additive (one table,
-one `repositories` column) and rolls forward only
-([Database migrations](migrations.md)).
+Switch the kill switch off to stop every read and write. Migrations `0259` (one table, one
+`repositories` column) and `0264` (three tables, two nullable columns) are additive and roll
+forward only ([Database migrations](migrations.md)).

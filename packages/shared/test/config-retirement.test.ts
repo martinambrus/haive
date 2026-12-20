@@ -104,6 +104,22 @@ describe('retired Redis configuration on boot', () => {
     expect(Object.values(CONFIG_KEYS).filter((key) => key.startsWith('config:email:'))).toEqual([]);
   });
 
+  it('seeds claim parking off and a 60-minute holder threshold without changing observations', async () => {
+    expect(CONFIG_KEYS.CROSS_TASK_PARK_ENABLED).toBe('config:workflow:crossTaskParkEnabled');
+    expect(CONFIG_KEYS.CROSS_TASK_HOLDER_IDLE_MINUTES).toBe(
+      'config:workflow:crossTaskHolderIdleMinutes',
+    );
+    await boot();
+    expect(redis.store.get(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED)).toBe('true');
+    expect(redis.store.get(CONFIG_KEYS.CROSS_TASK_PARK_ENABLED)).toBe('false');
+    expect(redis.store.get(CONFIG_KEYS.CROSS_TASK_HOLDER_IDLE_MINUTES)).toBe('60');
+    redis.store.set(CONFIG_KEYS.CROSS_TASK_PARK_ENABLED, 'true');
+    redis.store.set(CONFIG_KEYS.CROSS_TASK_HOLDER_IDLE_MINUTES, '90');
+    await boot();
+    expect(redis.store.get(CONFIG_KEYS.CROSS_TASK_PARK_ENABLED)).toBe('true');
+    expect(redis.store.get(CONFIG_KEYS.CROSS_TASK_HOLDER_IDLE_MINUTES)).toBe('90');
+  });
+
   it('leaves the store and removal logs unchanged on the next boot', async () => {
     for (const key of RETIRED) redis.store.set(key, 'old value');
     await boot();
