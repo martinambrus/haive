@@ -1303,8 +1303,8 @@ The order is:
    It is built before any calibration call, so a request that refuses on the candidate's own content (`prompt_refused`,
    `labels_unbounded`) spends nothing;
 5. calibration through admission (`runCalibrationUnit`) and `checkQualification`, once per calibration key per command.
-   The key does not depend on the contestant, so all slots share it; a rejected calibration refuses every later slot the
-   same way;
+   The key does not depend on the contestant, so all slots share it; a rejected calibration refuses every later slot
+   that reaches it the same way;
 6. the two candidate observations (`runJudgeObservation`), in repeat order;
 7. `replayStoredRun` for the combined grade.
 
@@ -1312,8 +1312,8 @@ Finalized calibration and candidate rows are reused on resume with no send. A re
 The result event then reports the combined head (status `graded`).
 
 A chain refusal keeps the pending native grade and its ref in the event and adds a refusal line (code, plus `detail` for
-a runtime refusal). A judge-port construction failure closes the whole runtime: later slots still print their lines, with
-that refusal and no grading.
+a runtime refusal). A judge-port construction failure closes the whole runtime: later finalized slots print their events as `unavailable`
+with that refusal and no grading; refused, in-flight and lost-claim entries keep their own lines.
 
 An abort stops new judge sends. A calibration slot finalized unsent by the abort is never re-sent, so that experiment
 cannot qualify again (see the calibration notes below); a new experiment is the way out.
@@ -1322,7 +1322,8 @@ Open after G3-6b:
 
 - the calibration memo carries the first contestant's `family_excluded` to a second contestant of another family. This
   needs divergent served models, since the plan has one contestant;
-- each pending slot restores the base from the pack three times (native grade, probe, final replay).
+- a fresh pending slot that runs the whole chain restores the base from the pack three times (native grade, probe,
+  final replay).
 
 The per-PR notes below that say `bench run` refuses `runtime_not_wired` describe the state when each landed.
 
