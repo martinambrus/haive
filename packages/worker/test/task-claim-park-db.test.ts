@@ -1,3 +1,4 @@
+import * as claimContinuation from '../src/step-engine/task-claim-continuation.js';
 import { pauseParkMessage, resolvePause } from '../src/orchestrator/pause.js';
 import * as sandboxFence from '../src/sandbox/cli-sandbox-fence.js';
 import { computeTaskTiming } from '@haive/shared/timing';
@@ -1131,6 +1132,113 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       expect((await row()).waitingStartedAt).toEqual(stamp);
       expect(merge).not.toHaveBeenCalled();
       expect(dispatch).not.toHaveBeenCalled();
+    },
+  );
+  it.each(['task', 'global', 'provider'] as const)(
+    'production advance retains the claim poll identity across a %s hold and its unheld successor',
+    async (kind) => {
+      stepRegistry.override(dagExecuteStep);
+      await db
+        .update(schema.repositories)
+        .set({ storagePath: '/fixture' })
+        .where(eq(schema.repositories.id, repository));
+      await db
+        .update(schema.tasks)
+        .set({
+          cliProviderId: provider,
+          runListSnapshot: ['06c-dag-execute'],
+        })
+        .where(eq(schema.tasks.id, ctx.taskId));
+      await park();
+      const before = await parked();
+      const stamp = (await row()).waitingStartedAt;
+      // Observe the real continuation; missing holder releases keep it before Git
+      // or dispatch. Only BullMQ's transport is faked by this file's Queue mock.
+      const continuation = vi.spyOn(claimContinuation, 'advanceClaimContinuation');
+      const tick = () =>
+        processTaskJob({
+          name: 'advance-step',
+          data: {
+            taskId: ctx.taskId,
+            userId: owner,
+            stepId: '06c-dag-execute',
+            round: 0,
+            epoch: 0,
+          },
+          opts: {},
+          attemptsMade: 0,
+        } as Parameters<typeof processTaskJob>[0]);
+      const successor = (delay: number) => {
+        expect(handoffs.jobs).toHaveLength(1);
+        expect(handoffs.jobs[0]).toMatchObject({
+          name: 'advance-step',
+          data: {
+            taskId: ctx.taskId,
+            userId: owner,
+            stepId: '06c-dag-execute',
+            round: 0,
+            epoch: 0,
+          },
+          options: {
+            delay,
+            deduplication: { id: `claim-poll-${before.id}-0`, keepLastIfActive: true },
+          },
+        });
+      };
+      try {
+        if (kind === 'task')
+          await db
+            .update(schema.tasks)
+            .set({ pausedAt: new Date() })
+            .where(eq(schema.tasks.id, ctx.taskId));
+        if (kind === 'global') globalPaused = true;
+        if (kind === 'provider')
+          await db
+            .update(schema.cliProviders)
+            .set({ enabled: false })
+            .where(eq(schema.cliProviders.id, provider));
+        handoffs.jobs.length = 0;
+        await tick();
+        expect(continuation).not.toHaveBeenCalled();
+        expect((await parked()).resumeState).toEqual(before.resumeState);
+        expect((await row()).waitingStartedAt).toEqual(stamp);
+        expect((await row()).providerWaitProviderId).toBe(kind === 'provider' ? provider : null);
+        successor(30_000);
+
+        await db
+          .update(schema.tasks)
+          .set({ pausedAt: null })
+          .where(eq(schema.tasks.id, ctx.taskId));
+        globalPaused = false;
+        await db
+          .update(schema.cliProviders)
+          .set({ enabled: true })
+          .where(eq(schema.cliProviders.id, provider));
+        handoffs.jobs.length = 0;
+        await tick();
+        expect(continuation).toHaveBeenCalledTimes(1);
+        await expect(continuation.mock.results[0]!.value).resolves.toEqual({
+          status: 'waiting_releases',
+        });
+        expect(await row()).toMatchObject({
+          claimWaitId: before.id,
+          waitingStartedAt: stamp,
+          providerWaitProviderId: null,
+          statusMessage: 'Waiting for another task',
+        });
+        successor(15_000);
+      } finally {
+        continuation.mockRestore();
+        globalPaused = false;
+        await db
+          .update(schema.tasks)
+          .set({ pausedAt: null })
+          .where(eq(schema.tasks.id, ctx.taskId));
+        await db
+          .update(schema.cliProviders)
+          .set({ enabled: true })
+          .where(eq(schema.cliProviders.id, provider));
+      }
     },
   );
   it.each(['stop', 'epoch'] as const)(
