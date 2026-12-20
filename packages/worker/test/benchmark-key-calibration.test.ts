@@ -529,7 +529,7 @@ describe('corpus/schema/materializer refusals', () => {
 
 describe('filesystem and output boundaries', () => {
   it.each(['corpus', 'judging-policy'] as const)(
-    'refuses a symlinked ancestor of --%s and accepts the plain path',
+    'refuses a symlinked ancestor of --%s and accepts a /./-spelled plain path',
     async (flag) => {
       const ws = await calWorkspace();
       if (flag === 'judging-policy') await withPolicy(ws, policy());
@@ -543,7 +543,7 @@ describe('filesystem and output boundaries', () => {
       await refused(ws, flag === 'corpus' ? 'corpus_unreadable' : 'policy_unreadable');
       expect(await hashTree(ws.out)).toBe('absent');
 
-      swap(ws, `--${flag}`, plain);
+      swap(ws, `--${flag}`, `${path.dirname(plain)}/.//${path.basename(plain)}`);
       const cap = captureWrites();
       let got;
       try {

@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { z } from 'zod';
 import type { ObjectRef, Pack, PackManifest } from '@haive/module-benchmarks/contracts';
 import {
@@ -161,8 +162,13 @@ export async function writeKeyPlanRefs(input: KeyPlanRefsInput): Promise<KeyPlan
 
   let bytes: Buffer;
   try {
-    bytes = (await readObject('/', input.mapFile.slice(1), input.mapMaxBytes ?? MAP_MAX_BYTES))
-      .data;
+    bytes = (
+      await readObject(
+        '/',
+        path.resolve(input.mapFile).slice(1),
+        input.mapMaxBytes ?? MAP_MAX_BYTES,
+      )
+    ).data;
   } catch {
     throw new AuthoringRefusal('map_unreadable');
   }

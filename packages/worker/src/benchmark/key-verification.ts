@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { z } from 'zod';
 import type { ObjectRef, Pack, PackManifest } from '@haive/module-benchmarks/contracts';
 import { parseStrictJson, sealManifest, validatePack } from '@haive/module-benchmarks/pack-codec';
@@ -97,7 +98,11 @@ export async function writeKeyVerification(
   let bytes: Buffer;
   try {
     bytes = (
-      await readObject('/', input.sectionFile.slice(1), input.sectionMaxBytes ?? SECTION_MAX_BYTES)
+      await readObject(
+        '/',
+        path.resolve(input.sectionFile).slice(1),
+        input.sectionMaxBytes ?? SECTION_MAX_BYTES,
+      )
     ).data;
   } catch {
     throw new AuthoringRefusal('section_unreadable');
