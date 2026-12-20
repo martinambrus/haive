@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, sql } from 'drizzle-orm';
-import { createDatabase, schema, type Database } from '@haive/database';
+import { createDatabase, isLockNotAvailable, schema, type Database } from '@haive/database';
 import { CONFIG_KEYS, configService } from '@haive/shared';
 import { taskClaimsLockKey, writeTaskClaim } from '@haive/shared/task-claims';
 import { repairSprintClaimBeforeImplementation } from '../src/step-engine/task-claims.js';
@@ -275,6 +275,63 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
       const tenure = (await claim(waiter.taskId)).claimedAt;
       await repairSprintClaimBeforeImplementation(ctx);
       expect((await claim(waiter.taskId)).claimedAt).toBe(tenure);
+    },
+  );
+  it('retries one real late step-row lock timeout after the blocking transaction releases', async () => {
+    const waiter = await context();
+    await save(waiter, await apply(waiter));
+    await db.delete(schema.taskClaims).where(eq(schema.taskClaims.taskId, waiter.taskId));
+    const ctx = await implementation(waiter);
+    const acquired = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    const blocker = db.transaction(async (tx) => {
+      await tx
+        .select()
+        .from(schema.taskSteps)
+        .where(eq(schema.taskSteps.id, waiter.taskStepId))
+        .for('update');
+      acquired.resolve();
+      await release.promise;
+    });
+    await acquired.promise;
+    const original = db.transaction.bind(db);
+    let timeouts = 0;
+    const retryBarrier = vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+      try {
+        return await original(...args);
+      } catch (err) {
+        if (isLockNotAvailable(err)) {
+          timeouts++;
+          release.resolve();
+          await blocker;
+        }
+        throw err;
+      }
+    });
+    try {
+      await repairSprintClaimBeforeImplementation(ctx);
+      expect(timeouts).toBe(1);
+      expect(retryBarrier).toHaveBeenCalledTimes(2);
+      expect(await claim(waiter.taskId)).toBeDefined();
+    } finally {
+      retryBarrier.mockRestore();
+      release.resolve();
+      await blocker;
+    }
+  });
+  it.each(['repository-less', 'terminal'] as const)(
+    'has nothing to admit for a %s task',
+    async (kind) => {
+      const waiter = await context();
+      await save(waiter, await apply(waiter));
+      await db.delete(schema.taskClaims).where(eq(schema.taskClaims.taskId, waiter.taskId));
+      const ctx = await implementation(waiter);
+      await db
+        .update(schema.tasks)
+        .set(kind === 'repository-less' ? { repositoryId: null } : { status: 'cancelled' })
+        .where(eq(schema.tasks.id, waiter.taskId));
+      await expect(repairSprintClaimBeforeImplementation(ctx)).resolves.toBeUndefined();
+      expect(await claim(waiter.taskId)).toBeUndefined();
     },
   );
   it('retains the omission flag when repairing already-bounded admission inputs', async () => {
