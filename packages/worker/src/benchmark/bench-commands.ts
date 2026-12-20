@@ -28,6 +28,8 @@ import {
 import { artifactRef, ArtifactRefusal, ArtifactStore } from './artifacts.js';
 import { AuthoringRefusal, CHECKOUT_ROOT } from './authoring-shared.js';
 import { BENCH_COMMANDS } from './bench-names.js';
+import { within } from './bounded-wait.js';
+import { RUN_WAITS, type RunWaits } from './run-waits.js';
 import { buildRuntimePlan } from './runtime-plan.js';
 import { RuntimePlanRefusal } from './runtime-document.js';
 import { VerificationSourceRefusal } from './verification-source.js';
@@ -84,6 +86,7 @@ export interface BenchDeps {
   openStore?: () => Promise<BenchStoreHandle>;
   /** G3-6 calls this only after approval and account checks; other commands never open execution. */
   openRunRuntime?: (input: RunRuntimeInput) => Promise<RunRuntime>;
+  runWaits?: RunWaits;
   /** The controller identity check; defaults to the process uid. */
   controllerUid?: () => number | undefined;
   artifactRoot?: string;
@@ -704,6 +707,47 @@ async function runWithSignal(
       await close();
     }
   };
+  const withPrecheckHandle = async (use: (handle: BenchStoreHandle) => Promise<unknown>) => {
+    signal.throwIfAborted();
+    const openMs = deps.runWaits?.openMs ?? RUN_WAITS.openMs;
+    const closeMs = deps.runWaits?.closeMs ?? RUN_WAITS.closeMs;
+    let abandoned = false;
+    let close: (() => Promise<void>) | undefined;
+    let failure: { error: unknown } | undefined;
+    const pending = (async () => {
+      let handle: BenchStoreHandle;
+      try {
+        handle = await openHandle(deps);
+      } catch (error) {
+        failure = { error };
+        throw error;
+      }
+      close = trackClose({
+        async close() {
+          const closed = await within(() => handle.close(), closeMs);
+          if (!closed.ok) throw new BenchRefusal('database_unavailable');
+        },
+      });
+      try {
+        if (abandoned) return;
+        signal.throwIfAborted();
+        await use(handle);
+      } catch (error) {
+        failure = { error };
+        throw error;
+      } finally {
+        await close();
+      }
+    })();
+    const checked = await within(() => pending, openMs, signal);
+    if (failure) throw failure.error;
+    if (!checked.ok) {
+      abandoned = true;
+      if (close) void close().catch(() => undefined);
+      signal.throwIfAborted();
+      throw new BenchRefusal('database_unavailable');
+    }
+  };
   const { pack, plan, planHash, experimentInput } = await loadPlan(ctx);
   signal.throwIfAborted();
   if (values.get('approved-plan-hash') !== planHash) {
@@ -758,7 +802,7 @@ async function runWithSignal(
     }
     return exp;
   };
-  if (!deps.port && given) await withRunHandle(({ store }) => readExperiment(store));
+  if (!deps.port && given) await withPrecheckHandle(({ store }) => readExperiment(store));
   signal.throwIfAborted();
   const execute = async (handle: BenchStoreHandle, port: ObservationPort, runtime?: RunRuntime) => {
     const { store } = handle;
@@ -897,6 +941,7 @@ async function runWithSignal(
       registryDir: values.get('registry-dir')!,
       vendorDir: values.get('vendor-dir')!,
       signal,
+      waits: deps.runWaits,
     });
   } catch (error) {
     if (isAbort(error, signal)) {

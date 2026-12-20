@@ -232,6 +232,14 @@ async function noWrites(w: Awaited<ReturnType<typeof world>>) {
   expect(await readdir(w.root)).toEqual([]);
 }
 
+async function noRunWrites(w: Awaited<ReturnType<typeof world>>) {
+  expect(w.store.insertCalls).toBe(0);
+  expect(w.store.createCalls).toBe(0);
+  expect(w.store.runs.size).toBe(0);
+  for (const dir of ['blobs/sha256', 'staging', 'journal', 'packs'])
+    expect(await readdir(path.join(w.root, dir))).toEqual([]);
+}
+
 async function realRuntime(w: Awaited<ReturnType<typeof world>>) {
   const pricingClose = vi.fn(async () => {});
   const judge = {
@@ -289,6 +297,77 @@ async function realRuntime(w: Awaited<ReturnType<typeof world>>) {
 }
 
 describe('bench run opens its approved runtime', () => {
+  it.each(
+    (['open', 'getExperiment', 'listRuns', 'close'] as const).flatMap((stage) =>
+      [false, true].map((abort) => ({ stage, abort })),
+    ),
+  )('T871-review-3 bounds resume precheck $stage with abort=$abort', async ({ stage, abort }) => {
+    const w = await world();
+    const exp = await w.store.createExperiment(w.experimentInput);
+    w.store.createCalls = 0;
+    Object.assign(w.deps, { runWaits: { openMs: 7, closeMs: 11 } });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => (entered = resolve));
+    let unblock!: () => void;
+    const blocked = new Promise<void>((resolve) => (unblock = resolve));
+    const hang = async () => {
+      entered();
+      await blocked;
+    };
+    const handle = w.store.handle();
+    const close = vi.fn(handle.close);
+    handle.close = close;
+    if (stage === 'open')
+      w.openStore.mockImplementationOnce(async () => {
+        vi.useFakeTimers();
+        await hang();
+        return handle;
+      });
+    else {
+      w.openStore.mockImplementationOnce(async () => {
+        vi.useFakeTimers();
+        return handle;
+      });
+      if (stage === 'close') close.mockImplementationOnce(hang);
+        else if (stage === 'getExperiment') {
+          const read = w.store.getExperiment.bind(w.store);
+          vi.spyOn(w.store, 'getExperiment').mockImplementationOnce(async (id) => {
+            await hang();
+            return read(id);
+          });
+        } else {
+          const read = w.store.listRuns.bind(w.store);
+          vi.spyOn(w.store, 'listRuns').mockImplementationOnce(async (...args) => {
+            await hang();
+            return read(...args);
+          });
+        }
+    }
+    let result: Awaited<ReturnType<typeof invoke>> | undefined;
+    const pending = invoke([...w.args, '--experiment', exp.id], w.deps).then(
+      (value) => (result = value),
+    );
+    await started;
+    if (abort) process.emit('SIGTERM');
+    await vi.advanceTimersByTimeAsync(abort ? 1 : 7);
+    const bounded = result;
+    unblock();
+    try {
+      await pending;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(bounded).toEqual({
+        code: 3,
+        err: [],
+        lines: abort ? [] : [{ result: 'refused', code: 'database_unavailable' }],
+      });
+      expect(w.openRunRuntime).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledOnce();
+      await noRunWrites(w);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['open', 'grading'] as const)(
     'T871-review-2 reports an unrelated AbortError from %s as unexpected',
     async (stage) => {

@@ -7,6 +7,7 @@ import type { BenchStoreHandle } from './bench-commands.js';
 import type { BenchPlan } from './bench-plan.js';
 import { openProductionModuleStore } from './bench-runtime.js';
 import { within } from './bounded-wait.js';
+import { RUN_WAITS, type RunWaits } from './run-waits.js';
 import { buildCohort } from './cohort.js';
 import { BrokerRefusal, CredentialBroker, type BrokerRefusalCode } from './credential-broker.js';
 import { productionDockerPort } from './docker-context.js';
@@ -60,6 +61,7 @@ export interface RunRuntimeInput {
   registryDir: string;
   vendorDir: string;
   signal?: AbortSignal;
+  waits?: RunWaits;
 }
 interface PricingHandle {
   db: Database;
@@ -117,8 +119,8 @@ export async function openRunRuntime(
     throw new RunRuntimeRefusal('runtime_mismatch');
   }
   const document = runtime!;
-  const openMs = deps.openMs ?? 30_000;
-  const closeMs = deps.closeMs ?? 65_000;
+  const openMs = deps.openMs ?? input.waits?.openMs ?? RUN_WAITS.openMs;
+  const closeMs = deps.closeMs ?? input.waits?.closeMs ?? RUN_WAITS.closeMs;
   let closed = false;
   let closing: Promise<void> | undefined;
   let rootCleanupFailed = false;
