@@ -198,6 +198,13 @@ async function mutateClaim(
   });
 }
 
+/** Called under the repository claims key on both replanning and actual-file refresh. */
+function currentOrNextTaskClaimTenure(repositoryId: string) {
+  return sql`case when exists (select 1 from task_claim_releases r
+    where r.repository_id = task_claims.repository_id and r.claimed_at = task_claims.claimed_at)
+    then ${nextTaskClaimTenure(repositoryId)} else task_claims.claimed_at end`;
+}
+
 export async function writeTaskClaim(
   db: Database,
   input: ClaimInput,
@@ -230,8 +237,7 @@ export async function writeTaskClaim(
             expectedFiles,
             expectedFilesTruncated,
             componentIds,
-            claimedAt: sql`case when exists (select 1 from task_claim_releases r where r.repository_id = task_claims.repository_id and r.claimed_at = task_claims.claimed_at)
-              then ${nextTaskClaimTenure(repositoryId)} else task_claims.claimed_at end`,
+            claimedAt: currentOrNextTaskClaimTenure(repositoryId),
           },
         });
     },
@@ -258,10 +264,11 @@ export async function refreshTaskClaim(
   await mutateClaim(
     db,
     taskId,
-    async (tx) => {
+    async (tx, repositoryId) => {
       await tx
         .update(schema.taskClaims)
         .set({
+          claimedAt: currentOrNextTaskClaimTenure(repositoryId),
           actualFiles: actual.files,
           actualFilesTruncated: actual.truncated,
           actualFilesReadAt: readAt,

@@ -354,6 +354,45 @@ describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
     expect((await claim(id)).claimedAt > old.claimedAt).toBe(true);
     expect(await releases(id)).toHaveLength(1);
   });
+  it('refresh re-tenures a live claim released before revival while claims were off', async () => {
+    const id = await task();
+    const old = await claim(id);
+    await end(id, 'failed');
+    await claims.recordTaskClaimRelease(db, id);
+    enabled = false;
+    await revive(id);
+    expect((await claim(id)).claimedAt).toBe(old.claimedAt);
+    enabled = true;
+    const ahead = '2099-01-01 00:00:00.765432';
+    await db.insert(schema.taskClaimReleases).values({
+      repositoryId: repo,
+      claimedAt: ahead,
+      holderTaskId: randomUUID(),
+      outcome: 'ended_without_landing',
+    });
+    const readAt = new Date();
+    await claims.refreshTaskClaim(db, id, ['refreshed.ts'], readAt);
+    const current = await claim(id);
+    expect(current).toMatchObject({
+      claimedAt: '2099-01-01 00:00:00.765433',
+      actualFiles: ['refreshed.ts'],
+      actualFilesReadAt: readAt,
+    });
+    expect(await releases(id)).toMatchObject([{ claimedAt: old.claimedAt }]);
+    await claims.refreshTaskClaim(db, id, ['next.ts'], readAt);
+    expect((await claim(id)).claimedAt).toBe(current.claimedAt);
+    await end(id);
+    await claims.reconcileTaskClaimReleases(db);
+    expect(await releases(id)).toHaveLength(2);
+    await db
+      .delete(schema.taskClaimReleases)
+      .where(
+        and(
+          eq(schema.taskClaimReleases.repositoryId, repo),
+          eq(schema.taskClaimReleases.claimedAt, ahead),
+        ),
+      );
+  });
   it('repository deletion retains release/dependency evidence, skips repo-less tasks', async () => {
     const holder = await task(),
       waiter = await task();
