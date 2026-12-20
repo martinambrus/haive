@@ -9,6 +9,7 @@ import { openProductionModuleStore } from './bench-runtime.js';
 import { isCancellation, within } from './bounded-wait.js';
 import { RUN_WAITS, type RunWaits } from './run-waits.js';
 import { buildCohort } from './cohort.js';
+import type { CohortAdmission } from './cohort-enforcement.js';
 import { BrokerRefusal, CredentialBroker, type BrokerRefusalCode } from './credential-broker.js';
 import { productionDockerPort } from './docker-context.js';
 import { allowlistIdentity, egressProfile } from './egress-profile.js';
@@ -55,6 +56,7 @@ export class RunRuntimeRefusal extends Error {
   }
 }
 export interface RunRuntimeInput {
+  admission?: CohortAdmission;
   plan: BenchPlan;
   planHash: string;
   artifacts: Pick<ArtifactStore, 'root' | 'packLocation'>;

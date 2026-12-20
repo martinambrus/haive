@@ -1,3 +1,4 @@
+import './support/benchmark-enforcement-fake.js';
 import path from 'node:path';
 import { readdir, rm, writeFile } from 'node:fs/promises';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
