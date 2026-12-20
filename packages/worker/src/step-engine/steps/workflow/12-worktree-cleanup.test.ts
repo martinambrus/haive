@@ -360,6 +360,7 @@ function makeDb(
   const db = {
     transaction: async (fn: (tx: unknown) => unknown) => fn(db),
     query: {
+      taskClaims: { findFirst: async () => undefined },
       taskEvents: {
         findMany: async () =>
           events
@@ -539,6 +540,7 @@ function detectCtx(parent: string, wt: string): StepContext {
         from: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [setup] }) }) }),
       }),
       query: {
+        taskClaims: { findFirst: async () => undefined },
         tasks: { findFirst: async () => ({ repositoryId: null, title: 'Task', description: '' }) },
         repoCredentials: { findMany: async () => [] },
       },
@@ -3013,6 +3015,7 @@ describe('12 worktree cleanup apply (non-merge actions)', () => {
       taskStepId: 'step1',
       db: {
         query: {
+          taskClaims: { findFirst: async () => undefined },
           users: {
             findFirst: async (opts: { columns?: { role?: boolean } }) =>
               opts?.columns?.role ? { role: 'admin' } : undefined,

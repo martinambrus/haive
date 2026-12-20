@@ -63,6 +63,7 @@ async function landed() {
 function fake() {
   const events: { eventType: string; payload: Record<string, unknown> }[] = [];
   const db = {
+    query: { taskClaims: { findFirst: async () => ({ claimedAt: '2026-01-01 00:00:00.123456' }) } },
     taken: false,
     state: null as unknown,
     select: () => ({ from: () => ({ where: () => ({ orderBy: async () => events }) }) }),
@@ -98,6 +99,7 @@ describe('step-12 durable landed merge', () => {
       featureBranch: 'feature',
       featureSha: await git(dir, 'rev-parse', 'feature'),
       mergeStage: 'feature',
+      claimTenure: '2026-01-01 00:00:00.123456',
     });
     expect(await git(dir, 'rev-parse', 'main')).toBe(after);
   });

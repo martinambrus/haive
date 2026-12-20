@@ -1,3 +1,9 @@
+export {
+  deriveTaskClaimRelease,
+  recordTaskClaimRelease,
+  requestTaskClaimRelease,
+  CLAIM_PR_MERGED_EVENT,
+} from './task-claim-releases.js';
 import { createHash } from 'node:crypto';
 import { and, asc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import {

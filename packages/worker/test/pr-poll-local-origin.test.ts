@@ -24,9 +24,22 @@ function fixture(
   h.resolve.mockResolvedValue({ provider: 'github', host: 'github.com' });
   h.state.mockResolvedValue({ state: 'open' });
   const writes: Record<string, unknown>[] = [];
+  const events: Record<string, unknown>[] = [];
+  let committed = false;
   const remoteUrl = 'https://github.com/acme/app.git';
   const db = {
+    transaction: async (run: (tx: unknown) => Promise<void>) => {
+      await run(db);
+      committed = true;
+    },
+    insert: () => ({
+      values: async (event: Record<string, unknown>) => {
+        expect(committed).toBe(false);
+        events.push(event);
+      },
+    }),
     query: {
+      taskClaims: { findFirst: async () => ({ claimedAt: '2026-01-01 00:00:00.123456' }) },
       tasks: {
         findMany: async () => [
           {
@@ -36,6 +49,7 @@ function fixture(
             prNumber: '7',
             prCredentialId: 'cred',
             prState: 'open',
+            prFinalizeMode: 'manual',
             prUrl: 'https://github.com/acme/app/pull/7',
             prRemoteUrl: opts.prRemoteUrl ?? null,
           },
@@ -66,13 +80,14 @@ function fixture(
     },
     update: () => ({
       set: (values: Record<string, unknown>) => ({
-        where: async () => {
+        where: () => {
           writes.push(values);
+          return Object.assign(Promise.resolve(), { returning: async () => [{ id: 'task' }] });
         },
       }),
     }),
   };
-  return { db, writes, remoteUrl };
+  return { db, writes, events, remoteUrl, committed: () => committed };
 }
 it('polls and stamps the origin used to open a local_path PR when remote_url is NULL', async () => {
   const { db, writes, remoteUrl } = fixture();
@@ -130,4 +145,32 @@ it('preserves an explicit default port while sanitizing a legacy polling stamp',
   );
   expect(writes[0]?.prRemoteUrl === 'https://github.com:443/acme/app.git').toBe(true);
   expect(JSON.stringify(writes).includes('fixture-password')).toBe(false);
+});
+
+it('commits the tenure-bound merged observation with PR state before manual finalization', async () => {
+  const { db, writes, events, committed } = fixture({
+    prRemoteUrl: 'https://github.com/acme/app.git',
+    resetStep: true,
+  });
+  h.state.mockResolvedValue({ state: 'merged', mergedAt: new Date('2026-01-02T00:00:00Z') });
+  await runPrPollTick(db as never);
+  expect(writes[0]).toMatchObject({ prState: 'merged' });
+  expect(events).toMatchObject([
+    {
+      eventType: 'task.pr_merged',
+      payload: {
+        version: 1,
+        prUrl: 'https://github.com/acme/app/pull/7',
+        claimTenure: '2026-01-01 00:00:00.123456',
+      },
+    },
+  ]);
+  expect(committed()).toBe(true);
+});
+it('closed unmerged PR records no landing fact', async () => {
+  const { db, writes, events } = fixture({ prRemoteUrl: 'https://github.com/acme/app.git' });
+  h.state.mockResolvedValue({ state: 'closed', mergedAt: null });
+  await runPrPollTick(db as never);
+  expect(writes[0]).toMatchObject({ prState: 'closed' });
+  expect(events).toEqual([]);
 });

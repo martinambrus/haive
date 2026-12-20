@@ -1,3 +1,4 @@
+import { CLAIM_PR_MERGED_EVENT } from '@haive/shared/task-claims';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { safeProcessor } from './safe-processor.js';
 import { Queue, Worker } from 'bullmq';
@@ -202,16 +203,43 @@ async function pollTask(db: Database, task: PrWaitTask): Promise<void> {
       return;
     }
     if (state.state === 'merged') {
-      await db
-        .update(schema.tasks)
-        .set({
-          prState: 'merged',
-          prMergedAt: state.mergedAt ?? new Date(),
-          prPollError: null,
-          prRemoteUrl: remoteUrl,
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.tasks.id, task.id));
+      // The forge observation survives step resets and later PR creation. Publish it in the
+      // same commit as the durable state, before finalization can complete the task.
+      await db.transaction(async (tx) => {
+        const [observed] = await tx
+          .update(schema.tasks)
+          .set({
+            prState: 'merged',
+            prMergedAt: state.mergedAt ?? new Date(),
+            prPollError: null,
+            prRemoteUrl: remoteUrl,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(schema.tasks.id, task.id),
+              eq(schema.tasks.status, 'waiting_pr'),
+              eq(schema.tasks.prUrl, task.prUrl!),
+            ),
+          )
+          .returning({ id: schema.tasks.id });
+        const claim = observed
+          ? await tx.query.taskClaims.findFirst({
+              where: eq(schema.taskClaims.taskId, task.id),
+              columns: { claimedAt: true },
+            })
+          : undefined;
+        if (observed)
+          await tx.insert(schema.taskEvents).values({
+            taskId: task.id,
+            eventType: CLAIM_PR_MERGED_EVENT,
+            payload: {
+              version: 1,
+              prUrl: task.prUrl,
+              ...(claim ? { claimTenure: claim.claimedAt } : {}),
+            },
+          });
+      });
       log.info({ taskId: task.id, prUrl: task.prUrl }, 'pull request merged');
       if (task.prFinalizeMode !== 'manual') await advancePrWaitStep(db, task);
       return;
