@@ -3,6 +3,7 @@ import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { isLockNotAvailable, lockStepRows, schema, type DbTx } from '@haive/database';
 import { CONFIG_KEYS, configService, sprintPlanSchema, type SprintPlan } from '@haive/shared';
 import {
+  TASK_CLAIM_TERMINAL_STATUSES,
   readPlannerClaims,
   claimParkingEnabled,
   claimPlanningUnits,
@@ -304,7 +305,7 @@ export async function repairSprintClaimBeforeImplementation(ctx: StepContext): P
     return (
       task?.type === 'workflow' &&
       !!task.repositoryId &&
-      !['completed', 'cancelled', 'failed'].includes(task.status)
+      !TASK_CLAIM_TERMINAL_STATUSES.some((status) => status === task.status)
     );
   };
   for (let attempt = 0; ; attempt++) {

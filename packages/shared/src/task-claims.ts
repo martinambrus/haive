@@ -64,7 +64,8 @@ export const CLAIM_WRITE_LIMITS = {
 } as const;
 export type ClaimWriteLimits = { [K in keyof typeof CLAIM_WRITE_LIMITS]: number };
 export const CLAIM_OVERLAP_EVENT = 'task.claim_overlap_observed';
-const ended = ['completed', 'cancelled', 'failed'] as const;
+/** A claim stops being live on failure too, although a failed task may be retried. */
+export const TASK_CLAIM_TERMINAL_STATUSES = ['completed', 'cancelled', 'failed'] as const;
 export const claimsEnabled = () =>
   configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true);
 
@@ -95,7 +96,7 @@ async function liveClaims(
         eq(schema.taskClaims.repositoryId, repositoryId),
         eq(schema.tasks.repositoryId, repositoryId),
         eq(schema.tasks.type, 'workflow'),
-        notInArray(schema.tasks.status, [...ended]),
+        notInArray(schema.tasks.status, [...TASK_CLAIM_TERMINAL_STATUSES]),
       ),
     )
     .orderBy(asc(schema.taskClaims.claimedAt));
@@ -211,7 +212,7 @@ async function mutateClaim(
         eq(schema.tasks.id, taskId),
         eq(schema.tasks.repositoryId, repositoryId),
         eq(schema.tasks.type, 'workflow'),
-        notInArray(schema.tasks.status, [...ended]),
+        notInArray(schema.tasks.status, [...TASK_CLAIM_TERMINAL_STATUSES]),
       ),
       columns: { id: true },
     });

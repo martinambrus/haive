@@ -1,3 +1,4 @@
+import { TASK_CLAIM_TERMINAL_STATUSES } from './task-claims.js';
 import { and, eq, lt, ne, notInArray, sql } from 'drizzle-orm';
 import { schema, type DbTx } from '@haive/database';
 import type { SprintPlan } from './schemas/dag.js';
@@ -116,7 +117,7 @@ export async function recordClaimDependencies(
         eq(schema.tasks.repositoryId, repositoryId),
         ne(schema.taskClaims.taskId, taskId),
         eq(schema.tasks.type, 'workflow'),
-        notInArray(schema.tasks.status, ['completed', 'cancelled', 'failed']),
+        notInArray(schema.tasks.status, [...TASK_CLAIM_TERMINAL_STATUSES]),
         lt(schema.taskClaims.claimedAt, sql`${waiter.claimedAt}::timestamp`),
       ),
     )

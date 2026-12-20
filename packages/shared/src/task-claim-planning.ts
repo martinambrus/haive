@@ -1,3 +1,4 @@
+import { TASK_CLAIM_TERMINAL_STATUSES } from './task-claims.js';
 import { and, asc, eq, inArray, ne, notInArray } from 'drizzle-orm';
 import { canonicalUuid, schema, type Database } from '@haive/database';
 import { CONFIG_KEYS, configService } from './config/config.service.js';
@@ -35,7 +36,7 @@ export async function readPlannerClaims(db: Database, taskId: string): Promise<P
         eq(schema.tasks.repositoryId, task.repositoryId),
         ne(schema.tasks.id, taskId),
         eq(schema.tasks.type, 'workflow'),
-        notInArray(schema.tasks.status, ['completed', 'cancelled', 'failed']),
+        notInArray(schema.tasks.status, [...TASK_CLAIM_TERMINAL_STATUSES]),
       ),
     )
     .orderBy(asc(schema.taskClaims.claimedAt));
