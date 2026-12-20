@@ -130,6 +130,19 @@ describe.skipIf(!url)('GET /tasks status filters and dead tasks, on Postgres', (
     expect(await idsFor('?status=running')).toContain(ALIVE);
   });
 
+  it('keeps an unparked budget-held task in running and excludes budget-held slot parks', async () => {
+    await db
+      .update(schema.tasks)
+      .set({ budgetParkedAt: new Date() })
+      .where(eq(schema.tasks.id, ALIVE));
+    await db
+      .update(schema.tasks)
+      .set({ budgetParkedAt: new Date() })
+      .where(eq(schema.tasks.id, PARKED_ALIVE));
+    expect(await idsFor('?status=running')).toContain(ALIVE);
+    expect(await idsFor('?status=waiting_slot')).not.toContain(PARKED_ALIVE);
+  });
+
   it('keys on dead_at, so a dead_reason left on a revived task does not hide it', async () => {
     expect(await idsFor('?status=running')).toContain(STALE_REASON);
   });

@@ -803,7 +803,7 @@ export type StepStatus =
  *  fresh step held on its disabled explicit CLI. Local mirror of @haive/shared's SlotWait — the
  *  web package intentionally keeps
  *  its own copies of API types. */
-export type SlotWaitKind = 'runtime' | 'agent' | 'module' | 'integration' | 'provider';
+export type SlotWaitKind = 'runtime' | 'agent' | 'module' | 'integration' | 'provider' | 'claim';
 
 export interface SlotWait {
   kind: SlotWaitKind;

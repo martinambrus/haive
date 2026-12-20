@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -287,6 +288,56 @@ describe.skipIf(!url)('the park wait folded by a Retry re-offer and by a Stop, o
   afterAll(async () => {
     await db.delete(schema.users).where(eq(schema.users.emailBlindIndex, BLIND_INDEX));
     await db.$client.end({ timeout: 5 });
+  });
+
+  it('agrees on claim waits in derive, SQL filter, list and detail, with pause/dead suppression', async () => {
+    const task = await seedTask('running');
+    const claimed = await seedRow(task.id, {
+      claimWaitId: randomUUID(),
+      waitingStartedAt: ago(PARKED_FOR),
+      updatedAt: new Date(),
+    });
+    const detail = await app.request(`/tasks/${task.id}`);
+    expect(detail.status).toBe(200);
+    const detailBody = (await detail.json()) as {
+      task: { slotWait: { kind: string; stale: boolean } | null };
+    };
+    expect(detailBody.task.slotWait).toMatchObject({ kind: 'claim', stale: false });
+    const listing = await app.request('/tasks?status=waiting_slot');
+    expect(listing.status).toBe(200);
+    const listBody = (await listing.json()) as {
+      tasks: { id: string; slotWait: { kind: string } | null }[];
+    };
+    expect(listBody.tasks.find((t: { id: string }) => t.id === task.id)?.slotWait).toMatchObject({
+      kind: 'claim',
+    });
+    const { deriveSlotWait } = await import('@haive/shared');
+    expect(
+      deriveSlotWait({
+        taskStatus: task.status,
+        currentStepId: STEP,
+        currentRound: 1,
+        steps: [claimed],
+        queuedInvocationStepRowIds: new Set(),
+        paused: false,
+        nowMs: Date.now(),
+      })?.kind,
+    ).toBe('claim');
+    for (const patch of [
+      { pausedAt: new Date() },
+      { pausedAt: null, budgetParkedAt: new Date() },
+      { budgetParkedAt: null, deadAt: new Date(), deadReason: 'fixture' },
+    ]) {
+      await db.update(schema.tasks).set(patch).where(eq(schema.tasks.id, task.id));
+      const held = (await (await app.request(`/tasks/${task.id}`)).json()) as {
+        task: { slotWait: unknown };
+      };
+      expect(held.task.slotWait).toBeNull();
+      const filtered = (await (await app.request('/tasks?status=waiting_slot')).json()) as {
+        tasks: { id: string }[];
+      };
+      expect(filtered.tasks.some((t: { id: string }) => t.id === task.id)).toBe(false);
+    }
   });
 
   describe.each([
@@ -824,6 +875,62 @@ describe.skipIf(!url)('the park wait folded by a Retry re-offer and by a Stop, o
       },
       30_000,
     );
+    it('claim merge guidance preserves the original claim identity through a question and its answer', async () => {
+      const { task, row, reparkMerge } = await parkedForm(true);
+      const claimWaitId = randomUUID();
+      const stamp = new Date(Date.now() - 10_000);
+      await db
+        .update(schema.taskSteps)
+        .set({ claimWaitId, waitingStartedAt: stamp })
+        .where(eq(schema.taskSteps.id, row.id));
+      const before = await rowOf(row.id);
+      await reparkMerge();
+      expect((await rowOf(row.id)).waitingStartedAt).toEqual(stamp);
+      await db
+        .update(schema.tasks)
+        .set({ status: 'waiting_user' })
+        .where(eq(schema.tasks.id, task.id));
+      expect((await answer(task.id, 'clarify')).status).toBe(200);
+      const answered = await rowOf(row.id);
+      expect(answered).toMatchObject({
+        status: 'pending',
+        claimWaitId,
+        waitingStartedAt: stamp,
+        idleMs: before.idleMs,
+      });
+      expect(
+        (await db.query.tasks.findFirst({ where: eq(schema.tasks.id, task.id) }))!.status,
+      ).toBe('waiting_user');
+      await db
+        .update(schema.tasks)
+        .set({ updatedAt: new Date(0) })
+        .where(eq(schema.tasks.id, task.id));
+      await db
+        .update(schema.taskSteps)
+        .set({ updatedAt: new Date(0) })
+        .where(eq(schema.taskSteps.id, row.id));
+      const redrivePath = new URL('../../worker/src/queues/stalled-redrive.ts', import.meta.url)
+        .pathname;
+      const { redriveStalledTasks } = await import(redrivePath);
+      const wake = vi.fn(async () => {});
+      expect(
+        await redriveStalledTasks(
+          db,
+          {
+            enqueueAdvance: wake,
+            enqueueStart: async () => {},
+            failTask: async () => false,
+            queuedTaskJobs: async () => ({ starts: new Set(), steps: new Set() }),
+            queuedInvocationIds: async () => new Set(),
+            stepHeld: () => false,
+            redriveRetryDelaysMs: [],
+          },
+          { staleMs: 120_000 },
+        ),
+      ).toBe(1);
+      expect(wake).toHaveBeenCalled();
+      expect((await rowOf(row.id)).waitingStartedAt).toEqual(stamp);
+    });
     it('the merge resolver stamps a legitimate new wait after an answer cleared the marker', async () => {
       const { task, row, hand, reparkMerge } = await parkedForm(true);
       expect.soft(row.waitingStartedAt, 'the merge park UPDATE stamps M1').toBeInstanceOf(Date);

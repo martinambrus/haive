@@ -19,6 +19,14 @@ describe('rowsLeftActive', () => {
     ]);
   });
 
+  it('treats a marked pending claim in another round as retained active work that the move must reset', () => {
+    const claimed = { id: 'claim', status: 'pending', claimWaitId: 'park', round: 1 };
+    const ordinary = { id: 'ordinary', status: 'pending', claimWaitId: null, round: 1 };
+    expect(
+      rowsLeftActive([claimed, ordinary], [], { round: 2, runSeq: null, stepIndex: 1 }),
+    ).toEqual([claimed]);
+    expect(rowsLeftActive([claimed], ['claim'])).toEqual([]);
+  });
   it('leaves settled and unstarted rows alone', () => {
     const rows = ['pending', 'done', 'failed', 'skipped'].map((status) => row(status, status));
     expect(rowsLeftActive(rows, [])).toEqual([]);

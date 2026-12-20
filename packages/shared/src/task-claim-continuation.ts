@@ -135,6 +135,7 @@ export const claimResumeSchema = z
         enqueued: z.boolean(),
         decision: replannerRevisitOutputSchema.nullable(),
         failure: z.string().nullable(),
+        holdReason: z.string().optional(),
       })
       .strict(),
     applied: z.boolean(),
@@ -191,7 +192,7 @@ export function buildClaimRevisitPrompt(
   units: readonly ClaimDeferredUnit[],
   holders: readonly ClaimRevisitHolder[],
   viewerUserId: string,
-  holderWorkMerged = true,
+  holderWorkMerged: boolean,
 ): string {
   const projected = holders.map((holder) => ({
     changedPaths: normalizeClaimPaths(holder.changedPaths).slice(0, MAX_TASK_CLAIM_FILES),

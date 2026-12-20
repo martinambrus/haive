@@ -1,3 +1,4 @@
+export { claimParkEnvelopeSchema, supersedeClaimParks } from './task-claim-park.js';
 export * from './task-claim-continuation.js';
 export {
   boundPlannerClaims,
@@ -17,6 +18,8 @@ export {
 } from './task-claim-planning.js';
 import { nextTaskClaimTenure } from './task-claim-revival.js';
 export {
+  setTaskClaimReleaseWake,
+  wakeTaskClaimWaiters,
   deriveTaskClaimRelease,
   recordTaskClaimRelease,
   requestTaskClaimRelease,
@@ -398,3 +401,5 @@ export async function readTaskClaims(
     ];
   });
 }
+
+export { enqueueClaimParkPoll } from './task-claim-park.js';

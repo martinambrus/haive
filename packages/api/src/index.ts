@@ -1,3 +1,6 @@
+import { boundedAdd } from './lib/queue-bounded.js';
+import { enqueueClaimParkPoll, setTaskClaimReleaseWake } from '@haive/shared/task-claims';
+import { getTaskQueue } from './queues.js';
 import type { Server } from 'node:http';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
@@ -153,6 +156,17 @@ export function createApiApp(webOrigin: string): Hono<AppEnv> {
 }
 
 export async function main(): Promise<void> {
+  setTaskClaimReleaseWake(async (w) => {
+    await boundedAdd(() =>
+      enqueueClaimParkPoll(getTaskQueue(), w.parkId, {
+        taskId: w.taskId,
+        userId: w.userId,
+        stepId: w.stepId,
+        round: w.round,
+        epoch: w.epoch,
+      }),
+    );
+  });
   const { apiPort, webOrigin } = await retryWhileConfigUnavailable('api bootstrap', bootstrap);
 
   const app = createApiApp(webOrigin);

@@ -5,6 +5,7 @@ import { formatDuration } from '@/lib/format-duration';
 import type { SlotWait } from '@/lib/api-client';
 
 const KIND_LABEL: Record<SlotWait['kind'], string> = {
+  claim: 'Waiting for another task',
   runtime: 'runtime slot',
   agent: 'agent slot',
   module: 'module setup',
@@ -13,6 +14,7 @@ const KIND_LABEL: Record<SlotWait['kind'], string> = {
 };
 
 const KIND_TITLE: Record<SlotWait['kind'], string> = {
+  claim: 'Waiting for another task',
   runtime: 'Queued for a free runtime slot',
   agent: 'Queued for a free agent slot',
   module: "Waiting for its module's setup to finish",
@@ -46,7 +48,7 @@ export function SlotWaitBadge({ slotWait, className }: { slotWait: SlotWait; cla
       }
     >
       <span className="truncate">
-        waiting: {KIND_LABEL[slotWait.kind]}
+        {slotWait.kind === 'claim' ? KIND_LABEL.claim : `waiting: ${KIND_LABEL[slotWait.kind]}`}
         {waited}
         {slotWait.stale ? ' · stalled?' : ''}
       </span>

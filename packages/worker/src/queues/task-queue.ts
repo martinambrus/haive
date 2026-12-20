@@ -1,4 +1,15 @@
-import { assertClaimRevivalPrepared, requestTaskClaimRelease } from '@haive/shared/task-claims';
+import {
+  ClaimParkInputError,
+  parkForClaims,
+  pollClaimPark,
+  CLAIM_PARK_POLL_MS,
+} from './task-claim-park.js';
+import {
+  enqueueClaimParkPoll,
+  assertClaimRevivalPrepared,
+  requestTaskClaimRelease,
+  supersedeClaimParks,
+} from '@haive/shared/task-claims';
 import {
   attemptsRow,
   loadAttemptPreview,
@@ -113,6 +124,7 @@ import { reapAllSessionsForTask } from '../sandbox/terminal-session-reaper.js';
 import { checkGuardMembership, decideGuardEntry, GuardRetry } from '../step-engine/guard-entry.js';
 import {
   advanceStep,
+  buildStepContext,
   computeGlobalStepIndex,
   stepRegistry,
   registerStepsOnce,
@@ -1750,9 +1762,16 @@ export async function enqueueAdvance(
   stepId: string,
   round = 0,
   epoch?: number,
-  opts?: { delayMs?: number; deduplicate?: boolean },
+  opts?: { delayMs?: number; deduplicate?: boolean; claimWaitId?: string },
 ): Promise<void> {
   const queue = getTaskQueue();
+  if (opts?.claimWaitId)
+    return enqueueClaimParkPoll(
+      queue,
+      opts.claimWaitId,
+      { taskId, userId, stepId, round, epoch },
+      opts.delayMs,
+    );
   await queue.add(
     TASK_JOB_NAMES.ADVANCE_STEP,
     { taskId, userId, stepId, round, epoch },
@@ -2409,6 +2428,45 @@ export async function handleResult(
   }
   const logLost = (site: LostHandoffSite) => logLostHandoff(db, ctx, stepId, result.row.id, site);
   switch (result.status) {
+    case 'claim_blocked': {
+      const params = {
+        db,
+        taskId: ctx.taskId,
+        userId: ctx.userId,
+        repoPath: ctx.repoPath,
+        workspacePath: ctx.workspacePath,
+        cliProviderId: ctx.cliProviderId,
+        stepDef,
+        round: result.row.round,
+        epoch: ctx.orchestrationEpoch,
+      };
+      const claimCtx = buildStepContext(params, result.row, new AbortController().signal, () => {});
+      let parked;
+      try {
+        parked = await parkForClaims(claimCtx, result.row, result.units);
+      } catch (error) {
+        if (!(error instanceof ClaimParkInputError)) throw error;
+        await failStepTransition(db, ctx, result.row, error.message);
+        return;
+      }
+      const parkedRow =
+        parked.status === 'parked'
+          ? await db.query.taskSteps.findFirst({
+              where: eq(schema.taskSteps.id, result.row.id),
+              columns: { claimWaitId: true },
+            })
+          : null;
+      if (parked.status !== 'superseded')
+        await enqueueAdvance(
+          ctx.taskId,
+          ctx.userId,
+          stepId,
+          result.row.round,
+          ctx.orchestrationEpoch,
+          { delayMs: CLAIM_PARK_POLL_MS, claimWaitId: parkedRow?.claimWaitId ?? undefined },
+        );
+      return;
+    }
     case 'integration_blocked': {
       await parkForIntegrations(db, ctx, stepDef, result.row, result.block);
       return;
@@ -4049,7 +4107,9 @@ async function handleAdvanceStep(
   // one returns, so a held task never reaches the admission gate. Deliberately AFTER the
   // terminal/epoch/other-active/duplicate guards — a stale or duplicate advance must still be
   // dropped rather than converted into a second park loop.
-  const fresh = existing == null || existing.status === 'pending';
+  // Claim polls retain their stamp and take these same pause/provider gates below,
+  // before the continuation can merge or publish its journal.
+  const fresh = existing == null || (existing.status === 'pending' && !existing.claimWaitId);
   // A newly reachable dormant tail is a skip, so it must not introduce a pause/provider hold.
   const dormantInsight =
     fresh &&
@@ -4207,6 +4267,50 @@ async function handleAdvanceStep(
     } else {
       logger.info(parkedFields, 'module schema: parked step (schema setup has not finished)');
     }
+    return;
+  }
+
+  // A claim poll owns its retained inputs and stamp. It reaches the continuation
+  // before runtime admission or ordinary pending pickup can start implementation.
+  if (existing?.claimWaitId) {
+    const params = {
+      db,
+      taskId: ctx.taskId,
+      userId: ctx.userId,
+      repoPath: ctx.repoPath,
+      workspacePath: ctx.workspacePath,
+      cliProviderId: ctx.cliProviderId,
+      ignoreSavedStepClis: ctx.ignoreSavedStepClis,
+      stepDef,
+      round,
+      providers: await loadProviders(db, ctx.userId),
+      deps: workerDeps,
+      epoch: ctx.orchestrationEpoch,
+    };
+    const claimCtx = buildStepContext(params, existing, new AbortController().signal, () => {});
+    await pollClaimPark(claimCtx, existing, params, {
+      hold: async () => {
+        const pause = await resolvePause(db, ctx.taskId);
+        if (pause) return { message: pauseParkMessage(pause), pollMs: PAUSE_POLL_MS };
+        const provider = await providerHoldFor(db, ctx, stepDef, round, runIdx);
+        return provider
+          ? {
+              message: provider.message,
+              pollMs: PROVIDER_HOLD_POLL_MS,
+              providerId: provider.providerId,
+            }
+          : null;
+      },
+      enqueueAdvance: (delayMs) =>
+        enqueueAdvance(
+          ctx.taskId,
+          ctx.userId,
+          payload.stepId!,
+          round,
+          ctx.orchestrationEpoch,
+          delayMs ? { delayMs, claimWaitId: existing.claimWaitId! } : undefined,
+        ),
+    });
     return;
   }
 
@@ -4533,8 +4637,10 @@ export async function hasCliWork(
     .where(eq(schema.taskStepAgentMinings.taskStepId, taskStepId))
     .limit(1);
   if (agent) return true;
-  // A committed sync intent is work even before its first CLI reservation. Keep
-  // it on epoch takeover; explicit Retry changes the source step generation.
+  // Sync intent AND released+applied are durable work. A crash after applied but
+  // before the step finishes must demote, preserving approved inputs and the journal;
+  // worker-restarts.md permits reset only when nothing durable would be discarded.
+  // A settled non-applied or stale-generation park has no such authority (reset).
   const [continuation] = await db
     .select({ id: schema.taskClaimParks.id })
     .from(schema.taskClaimParks)
@@ -4543,7 +4649,13 @@ export async function hasCliWork(
       and(
         eq(schema.taskClaimParks.taskStepId, taskStepId),
         eq(schema.taskSteps.claimWaitId, schema.taskClaimParks.id),
-        inArray(schema.taskClaimParks.state, ['waiting', 'resuming']),
+        or(
+          inArray(schema.taskClaimParks.state, ['waiting', 'resuming']),
+          and(
+            eq(schema.taskClaimParks.state, 'released'),
+            sql`${schema.taskClaimParks.resumeState}->>'applied' = 'true'`,
+          ),
+        ),
         sql`${schema.taskClaimParks.resumeState}->'source'->>'stepGeneration' = ${schema.taskSteps.rerunGeneration}::text`,
       ),
     )
@@ -4677,6 +4789,9 @@ async function requeueAbandonedOrphan(db: Database, taskStepId: string): Promise
       )
       .returning({ id: schema.taskSteps.id });
     if (!requeued) return;
+    // Only this row's own park. A requeue keeps the output and generation, so a 06b row's
+    // dependency edges must stay live for its re-run (no whole-row generation supersede).
+    await supersedeClaimParks(tx, row.taskId, [{ id: row.id, claimWaitId: row.claimWaitId }]);
     // A run the row still has would resume it once it ends, stamped with the task's epoch at that
     // moment, and the other-step guard cannot refuse that while the current step is still pending.
     const now = new Date();
@@ -5126,7 +5241,7 @@ async function handleCancelTask(db: Database, payload: TaskJobPayload): Promise<
   // nothing a pass wants. The UPDATE keeps the predicate, so a row opened since the batch is ended too.
   await db.transaction(async (tx) => {
     await lockStepRows(tx, open);
-    await tx
+    const ended = await tx
       .update(schema.taskSteps)
       .set({
         status: 'failed',
@@ -5143,7 +5258,9 @@ async function handleCancelTask(db: Database, payload: TaskJobPayload): Promise<
         integrationWait: null,
         updatedAt: now,
       })
-      .where(open);
+      .where(open)
+      .returning({ id: schema.taskSteps.id, claimWaitId: schema.taskSteps.claimWaitId });
+    await supersedeClaimParks(tx, payload.taskId, ended);
   });
   // Before the kill and the listing: a run still queued reads this right before it creates its sandbox.
   await supersedeTaskRuns(db, payload.taskId);

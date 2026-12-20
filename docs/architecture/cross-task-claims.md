@@ -225,7 +225,8 @@ before, apart from the two always-on changes at the end of this section.
 ## Release continuation
 
 `advanceClaimContinuation` (`worker/src/step-engine/task-claim-continuation.ts`) resumes a waiter
-after its holders release. No production code calls it yet: PR 6 wires it into the `claim` park.
+after its holders release. The `claim` park's poll calls it (see "Claim park"); no production step returns
+`claim_blocked` yet, so nothing parks in production.
 Its state is journalled in `task_claim_parks.resume_state` (`claimResumeSchema`,
 `shared/src/task-claim-continuation.ts`, version 1). Each phase is written before the work it
 guards and fenced on the park, the step's claim-wait pointer, the source step generation and the
@@ -241,7 +242,10 @@ planner generation; a stale writer is refused.
   merge resolver in `integration` mode (`openClaimSync` in `git-merge.ts`), with no push and no
   teardown. A replay that finds the merge already incorporated, or its conflict still open, runs
   the same root-to-sandbox hand-back as `openMerge`. A refused integration sync releases the
-  merge-dir claim.
+  merge-dir claim. Integration resolution never aborts or commits a merge it did not open: every abort
+  or commit in the `resolving` phase first requires `MERGE_HEAD` to equal the pinned commit
+  (`ForeignIntegrationMerge` in `merge-resolver.ts`, a commit-id check), and that refusal holds the step
+  and releases the merge-dir claim.
 - **Revisit:** one replanner dispatch per continuation returns keep, adjust or drop for every
   deferred unit, outside failure replanning's budget. The journal keeps only the dispatch
   envelope (ids, provider, prompt hash, timeout), never the CLI spec or its env: a replay
@@ -254,12 +258,54 @@ planner generation; a stale writer is refused.
 - **Drops:** `supplied_by_holder` is accepted only when the holder's work was merged, and its
   evidence is recorded (`claim-drop-evidence.ts`); `undelivered` keeps its dependents blocked.
 - **Boot recovery:** `hasCliWork` counts a step whose `claim_wait_id` names a live park
-  (`waiting` or `resuming`) with a journal of the step's generation as CLI work, so a takeover
-  demotes the step rather than resetting it.
+  (`waiting` or `resuming`), or a `released` park whose journal is `applied`, with a journal of the
+  step's generation as CLI work, so a takeover demotes the step and keeps the merged sync. Any other
+  marked row is reset with its park superseded in the reset's own transaction.
+
+## Claim park
+
+`parkForClaims` and `pollClaimPark` (`worker/src/queues/task-claim-park.ts`) park a step whose
+deferred units wait on holders, and drive the continuation. A step reports its blocked subset as
+`claim_blocked`; only the queue writes the park. No production step returns it yet.
+
+- **Park write:** one transaction fences the step rows, the `06b` source generation and the task
+  pointer, writes the `task_claim_parks` row and the step's `claim_wait_id`, and stamps
+  `waiting_started_at` one millisecond after the latest park stamp, on the database clock. The
+  step keeps its completed DAG work, inputs and generation. Empty, duplicate, malformed or
+  unadmitted units, and units with no unresolved edge, fail the step (`ClaimParkInputError`), never
+  the job. With the switch off (`disabled`) or its config unreadable (`held`), nothing parks and the
+  advance is re-queued after 15 s.
+- **One poll chain:** each poll, release wake and revisit completion enqueues through
+  `enqueueClaimParkPoll`, deduplicated by `claim-poll-<park>-<epoch>` with keep-last-if-active; a
+  wake promotes a delayed poll rather than starting a second chain. The period is
+  `CLAIM_PARK_POLL_MS` (15 s). An epoch bump leaves the old chain to end at the epoch guard. Release
+  wakes run only while parking is enabled.
+- **Holds:** before any journal write or merge, a poll checks task, global and budget Pause
+  (`resolvePause`) and the provider hold. A held poll only heartbeats the row and shows the hold
+  (setting `providerWaitProviderId` for a provider hold, so the wait reads as kind `provider`) and
+  polls at the pause or provider period; the stamp is untouched. Once the hold lifts the row shows
+  the park's own copy again.
+- **Cancellation:** a running poll checks the task's status and epoch every 2 s and at the
+  continuation's check points; a Stop or an epoch change ends it `superseded` with nothing more
+  written.
+- **Switch-off drain:** with the switch turned off, a park retires only its own revisit
+  reservation, and only while that is unconsumed and unstarted (locked before the decision, in the
+  order Stop and Retry use). A revisit already started finishes and its reply is ignored. Other runs
+  are untouched.
+- **Ending a parked step:** every writer that ends or resets a marked step supersedes its park in
+  the same transaction (`supersedeClaimParks`): Stop and Cancel (api and worker), Resume's re-offer,
+  Retry and rerun resets, the recovery reset and the abandoned-orphan requeue. The requeue passes
+  only the row's id and marker, because it keeps the step's output and generation, so a `06b` row's
+  dependency edges stay live. Slot-wait projections report a marked step as kind `claim` (list and
+  detail agree). A merge-guidance answer re-offers the continuation as `pending` without closing the
+  park's stamp, and the stalled sweep re-drives such a row if its enqueue was lost. The poll that
+  picks the continuation up marks the task `running` in the same fenced transaction that moves the
+  step (an unanswered guidance form keeps the task `waiting_user`), so boot's orphan passes and the
+  stalled sweep, which select only `running` tasks, recover a continuation a crash interrupts.
 
 ## Rollback
 
 Switch the kill switch off to stop every read and write. Migrations `0259` (one table, one
 `repositories` column) and `0264` (three tables, two nullable columns) are additive and roll
-forward only ([Database migrations](migrations.md)). Reverting the releases or planning code leaves their rows in place;
-nothing reads them yet.
+forward only ([Database migrations](migrations.md)). Reverting the releases, planning or park code leaves their rows in place;
+with the switch off no new park is written.

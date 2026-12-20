@@ -9,7 +9,8 @@ import {
   type QueueOptions,
 } from 'bullmq';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { QUEUE_NAMES, createBullRedisConnection } from '@haive/shared';
+import { QUEUE_NAMES, configService, createBullRedisConnection } from '@haive/shared';
+import { wakeTaskClaimWaiters } from '@haive/shared/task-claims';
 import type { Database } from '@haive/database';
 import { closeCliExecQueue, getCliExecQueue } from '../src/queues/cli-exec/_shared.js';
 import { resumeStepIfLinked } from '../src/queues/cli-exec/resolvers.js';
@@ -47,7 +48,11 @@ const hoisted = vi.hoisted(() => {
   if (process.env.ADVANCE_DEDUP_TEST_REDIS_URL) {
     process.env.REDIS_URL = process.env.ADVANCE_DEDUP_TEST_REDIS_URL;
   }
-  return { prefix: `t385-dedup-${globalThis.crypto.randomUUID()}`, original };
+  return {
+    prefix: `t385-dedup-${globalThis.crypto.randomUUID()}`,
+    original,
+    claimWaitId: null as string | null,
+  };
 });
 
 // The three reads a continuation makes before it queues itself, answered without a database.
@@ -55,7 +60,13 @@ vi.mock('../src/db.js', () => ({
   getDb: () => ({
     query: {
       cliInvocations: { findFirst: async () => ({ supersededAt: null }) },
-      taskSteps: { findFirst: async () => ({ stepId: '07-phase-2-implement', round: 2 }) },
+      taskSteps: {
+        findFirst: async () => ({
+          stepId: '07-phase-2-implement',
+          round: 2,
+          claimWaitId: hoisted.claimWaitId,
+        }),
+      },
       tasks: { findFirst: async () => ({ orchestrationEpoch: 5 }) },
     },
   }),
@@ -161,6 +172,7 @@ describe.skipIf(!redisUrl)("the recovery re-drives' advance job id, on an isolat
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    hoisted.claimWaitId = null;
     await getTaskQueue().obliterate({ force: true });
     await getCliExecQueue().obliterate({ force: true });
     await closeTaskQueue();
@@ -211,6 +223,63 @@ describe.skipIf(!redisUrl)("the recovery re-drives' advance job id, on an isolat
       }
     },
   );
+
+  it('claim wakes and a real completion join one poll chain, including an active predecessor', async () => {
+    const t = tuple();
+    const parkId = randomUUID();
+    hoisted.claimWaitId = parkId;
+    vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+    const options = { delayMs: 60_000, claimWaitId: parkId };
+    const waiter = { ...t, parkId };
+    const selected = {
+      innerJoin() {
+        return this;
+      },
+      where: async () => [waiter],
+    };
+    const db = { selectDistinct: () => ({ from: () => selected }) } as unknown as Database;
+    const wake = () =>
+      wakeTaskClaimWaiters(db, randomUUID(), (w) =>
+        add(w, { claimWaitId: parkId } as typeof options),
+      );
+    const completion = () =>
+      resumeStepIfLinked(
+        {
+          taskId: t.taskId,
+          userId: t.userId,
+          taskStepId: randomUUID(),
+          invocationId: randomUUID(),
+        } as Parameters<typeof resumeStepIfLinked>[0],
+        true,
+        null,
+      );
+    await add(t, options);
+    await Promise.all([wake(), wake(), wake(), completion()]);
+    expect(await statesOf(t.taskId)).toEqual(['waiting']);
+    const connection = createBullRedisConnection(redisUrl!);
+    const worker = new Worker(QUEUE_NAMES.TASK, async () => undefined, {
+      connection,
+      prefix: hoisted.prefix,
+      autorun: false,
+    });
+    try {
+      await worker.waitUntilReady();
+      const active = await worker.getNextJob('claim-poll-lock');
+      expect(active).toBeTruthy();
+      await Promise.all([wake(), completion(), add(t, options), add(t, options)]);
+      await active!.moveToCompleted(undefined, 'claim-poll-lock', false);
+      expect(await statesOf(t.taskId)).toEqual(['waiting']);
+      const next = await worker.getNextJob('claim-next-lock');
+      await add(t, options);
+      await next!.moveToCompleted(undefined, 'claim-next-lock', false);
+      expect(await statesOf(t.taskId)).toEqual(['delayed']);
+      await wake();
+      expect(await statesOf(t.taskId)).toEqual(['waiting']);
+    } finally {
+      await worker.close();
+      await connection.quit();
+    }
+  });
 
   describe('the deduplication option', () => {
     it('D1: two adds for one tuple while the first is waiting leave one job', async () => {

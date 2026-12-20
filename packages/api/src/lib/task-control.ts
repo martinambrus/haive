@@ -1,4 +1,4 @@
-import { requestTaskClaimRelease } from '@haive/shared/task-claims';
+import { requestTaskClaimRelease, supersedeClaimParks } from '@haive/shared/task-claims';
 import { parseExecutionContract } from '@haive/shared/modularity';
 import {
   and,
@@ -278,6 +278,7 @@ export async function reofferParkedSteps(
     })
     .where(parked)
     .returning(reofferedTiming);
+  await supersedeClaimParks(tx, taskId, rows);
   await carryReofferedRuns(tx, rows);
   return rows.map(({ id }) => ({ id }));
 }
@@ -330,6 +331,7 @@ export async function settleActiveStepsIn(
       ),
     )
     .returning(reofferedTiming);
+  await supersedeClaimParks(tx, taskId, rows);
   await carryReofferedRuns(tx, rows);
   return held;
 }
@@ -369,14 +371,14 @@ async function pendingCurrentRow(db: ReturnType<typeof getDb> | DbHandle, taskId
  *  (Stop), so is the pending row a running task points at; a Retry's settle passes false, since it
  *  would fail the row it has just reset. */
 async function failStuckSteps(
-  db: ReturnType<typeof getDb> | DbHandle,
+  db: DbHandle,
   taskId: string,
   by: string,
   now: Date,
   failingTask: boolean,
 ) {
   const pointedAt = failingTask ? await pendingCurrentRow(db, taskId) : undefined;
-  return db
+  const failed = await db
     .update(schema.taskSteps)
     .set({
       status: 'failed',
@@ -402,13 +404,16 @@ async function failStuckSteps(
         eq(schema.taskSteps.taskId, taskId),
         or(
           inArray(schema.taskSteps.status, ['running', 'waiting_cli']),
+          and(eq(schema.taskSteps.status, 'waiting_form'), isNotNull(schema.taskSteps.claimWaitId)),
           and(eq(schema.taskSteps.status, 'pending'), isNotNull(schema.taskSteps.waitingStartedAt)),
           and(eq(schema.taskSteps.status, 'pending'), holdsGateAnswer),
           pointedAt,
         ),
       ),
     )
-    .returning({ id: schema.taskSteps.id });
+    .returning({ id: schema.taskSteps.id, claimWaitId: schema.taskSteps.claimWaitId });
+  await supersedeClaimParks(db, taskId, failed);
+  return failed;
 }
 
 /** Release a per-task pause. Clearing the column is the whole operation — the worker's

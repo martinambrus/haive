@@ -1,3 +1,4 @@
+import { pollClaimPark } from '../src/queues/task-claim-park.js';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
@@ -12,7 +13,7 @@ import {
   MAX_CLAIM_REVISIT_RETRIES,
 } from '../src/step-engine/task-claim-continuation.js';
 import { StepSupersededError } from '../src/step-engine/step-ownership.js';
-import { hasCliWork } from '../src/queues/task-queue.js';
+import { hasCliWork, bootRecoveryAction, recoverParkedStep } from '../src/queues/task-queue.js';
 import { dagExecuteStep } from '../src/step-engine/steps/workflow/06c-dag-execute.js';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import type { AdvanceStepParams } from '../src/step-engine/step-runner.js';
@@ -182,6 +183,7 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
         title: 'execution',
         status: 'running',
         claimWaitId: park,
+        waitingStartedAt: sql`'2026-12-20 12:00:00.123456'::timestamp`,
       },
       {
         taskId,
@@ -400,6 +402,36 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
     await expect(advance()).rejects.toThrow('CRASH');
     expect(await hasCliWork(db, ctx.taskStepId, 0, '06c-dag-execute')).toBe(true);
   });
+  it('preserves applied release work on boot, but resets a stale generation', async () => {
+    await release(0);
+    await release(1);
+    await advance();
+    const id = await finish();
+    await expect(
+      advance({
+        cut: async (stage: string) => {
+          if (stage === 'applied') throw new Error('CRASH_APPLIED');
+        },
+      }),
+    ).rejects.toThrow('CRASH_APPLIED');
+    // Isolate the journal from invocation evidence: it must own this recovery decision.
+    await db
+      .update(schema.cliInvocations)
+      .set({ supersededAt: new Date() })
+      .where(eq(schema.cliInvocations.id, id));
+    const work = await hasCliWork(db, ctx.taskStepId, 0, '06c-dag-execute');
+    expect(bootRecoveryAction({ current: true, cliWork: work })).toBe('demote');
+    await db
+      .update(schema.taskSteps)
+      .set({ rerunGeneration: 1 })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+    expect(
+      bootRecoveryAction({
+        current: true,
+        cliWork: await hasCliWork(db, ctx.taskStepId, 0, '06c-dag-execute'),
+      }),
+    ).toBe('reset');
+  });
   it('refuses a pending parked step at the initial fence before any journal or merge', async () => {
     await release(0);
     await release(1);
@@ -483,6 +515,12 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
         expect((await advance({ revisitRetryLimit: 1 })).status).toBe('waiting_cli');
     }
     expect((await advance({ revisitRetryLimit: 1 })).status).toBe('held');
+    const heldId = (await journal()).revisit.invocationId;
+    const heldRun = await db.query.cliInvocations.findFirst({
+      where: eq(schema.cliInvocations.id, heldId),
+    });
+    expect(heldRun!.consumedAt).not.toBeNull();
+    expect(heldRun!.supersededAt).not.toBeNull();
     expect(enqueue).toHaveBeenCalledTimes(2);
     expect((await journal()).revisit.failure).toBeNull();
   });
@@ -538,6 +576,40 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
     const result = await advance({ prepareRevisit: changed });
     expect(result.status).toBe('held');
     expect(result.reason).toContain('prompt');
+    expect(enqueue).not.toHaveBeenCalled();
+    const id = (await journal()).revisit.invocationId;
+    await db
+      .update(schema.taskSteps)
+      .set({ status: 'waiting_cli' })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+    const wake = vi.fn(async () => {});
+    await recoverParkedStep(
+      db,
+      {
+        taskStepId: ctx.taskStepId,
+        taskId: ctx.taskId,
+        stepId: '06c-dag-execute',
+        round: 0,
+        userId: owner,
+        epoch: 0,
+        currentStepId: '06c-dag-execute',
+        currentRound: 0,
+      },
+      new Set(),
+      {
+        enqueueAdvance: wake,
+        queuedInvocationIds: async () => new Set(),
+        redriveRetryDelaysMs: [],
+      },
+    );
+    ctx.epoch = 1;
+    // Actual boot recovery must not turn a prompt hold into a new reservation/dispatch.
+    expect((await advance()).status).toBe('held');
+    const held = await db.query.cliInvocations.findFirst({
+      where: eq(schema.cliInvocations.id, id),
+    });
+    expect(held!.consumedAt).not.toBeNull();
+    expect(held!.supersededAt).not.toBeNull();
     expect(enqueue).not.toHaveBeenCalled();
   });
   it('honours the step timeout override for a release revisit', async () => {
@@ -994,6 +1066,8 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
     'overtaken-before-state',
     'foreign-resolving',
     'foreign-awaiting-guidance',
+    'foreign-abort',
+    'foreign-commit',
   ] as const)('runs the integration resolver through %s real Git', async (kind) => {
     const { dir, data: pinned } = await repositoryTemplate.copy();
     const integration = path.join(dir, '.haive/worktrees/waiter');
@@ -1103,15 +1177,23 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
         }))!;
         await db
           .update(schema.cliInvocations)
-          .set({ endedAt: new Date(), supersededAt: new Date(), exitCode: 143 })
+          .set({
+            startedAt: new Date(),
+            endedAt: new Date(),
+            supersededAt: kind === 'foreign-commit' ? null : new Date(),
+            exitCode: kind === 'foreign-commit' ? 0 : 143,
+            rawOutput: kind === 'foreign-commit' ? JSON.stringify({ status: 'resolved' }) : null,
+          })
           .where(eq(schema.cliInvocations.id, step.mergeResolveState!.fixInvocationId!));
         await db
           .update(schema.taskSteps)
           .set({
             mergeResolveState: {
               ...step.mergeResolveState!,
-              phase: kind === 'foreign-resolving' ? 'resolving' : 'awaiting-guidance',
-              fixInvocationId: null,
+              phase: kind === 'foreign-awaiting-guidance' ? 'awaiting-guidance' : 'resolving',
+              fixInvocationId: ['foreign-abort', 'foreign-commit'].includes(kind)
+                ? step.mergeResolveState!.fixInvocationId
+                : null,
               fixBaseline: null,
             },
           })
@@ -1137,6 +1219,11 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
           'repair in progress\n',
         );
         expect(await git(integration, ['ls-files', '--stage'])).toBe(index);
+        expect(
+          await db.query.mergeDirClaims.findFirst({
+            where: eq(schema.mergeDirClaims.taskStepId, ctx.taskStepId),
+          }),
+        ).toBeUndefined();
         expect(result.status).toBe('held');
         expect((await journal()).merge).toMatchObject({ status: 'refused' });
         expect(
@@ -1167,7 +1254,30 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
           where: eq(schema.taskSteps.id, ctx.taskStepId),
         }))!;
         expect(step.mergeResolveState!.fixBaseline).toHaveProperty('tree');
-        const fixId = step.mergeResolveState!.fixInvocationId!;
+        let fixId = step.mergeResolveState!.fixInvocationId!;
+        await db
+          .update(schema.cliInvocations)
+          .set({
+            startedAt: new Date(),
+            endedAt: new Date(),
+            exitCode: 0,
+            rawOutput: JSON.stringify({ status: 'uncertain', question: 'Which side?' }),
+          })
+          .where(eq(schema.cliInvocations.id, fixId));
+        expect((await realAdvance()).status).toBe('merging');
+        const question = (await db.query.taskSteps.findFirst({
+          where: eq(schema.taskSteps.id, ctx.taskStepId),
+        }))!;
+        expect(question.status).toBe('waiting_form');
+        expect(question.formSchema).toMatchObject({ submitAction: 'clarify' });
+        const exact = await db.execute(sql`select s.waiting_started_at = p.wait_started_at as same
+          from task_steps s join task_claim_parks p on s.claim_wait_id = p.id where s.id = ${ctx.taskStepId}::uuid`);
+        expect(exact[0]!.same).toBe(true);
+        await recordMergeGuidance(db, ctx.taskId, ctx.taskStepId, 'Keep the resolved version');
+        expect((await realAdvance()).status).toBe('merging');
+        fixId = (await db.query.taskSteps.findFirst({
+          where: eq(schema.taskSteps.id, ctx.taskStepId),
+        }))!.mergeResolveState!.fixInvocationId!;
         await writeFile(path.join(integration, 'shared.txt'), 'resolved\n');
         await writeFile(path.join(integration, 'stray.txt'), 'fixer scratch\n');
         await db
@@ -1196,6 +1306,19 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
       expect((await realAdvance()).status).toBe('complete');
       expect(await revParse(integration, 'HEAD')).toBe(head);
       expect(await revParse(dir, 'HEAD')).toBe(pinned);
+      if (kind === 'conflicted') {
+        const current = (await db.query.taskSteps.findFirst({
+          where: eq(schema.taskSteps.id, ctx.taskStepId),
+        }))!;
+        expect(current.formSchema).toMatchObject({ submitAction: 'clarify' });
+        expect(
+          (await pollClaimPark(ctx, current, params, { enqueueAdvance: async () => {} })).status,
+        ).toBe('woken');
+        expect(
+          (await db.query.taskSteps.findFirst({ where: eq(schema.taskSteps.id, ctx.taskStepId) }))!
+            .formSchema,
+        ).toBeNull();
+      }
     } finally {
       dispatch.mockRestore();
     }

@@ -130,8 +130,14 @@ describe('claim continuation contract', () => {
     const identity = releaseSetIdentity(releases);
     expect(JSON.parse(identity).map((r: any) => r.landedBase)).toEqual(['Z', 'a']);
   });
+  it('requires an explicit merge disposition at the prompt boundary', () => {
+    expect(buildClaimRevisitPrompt.length).toBe(4);
+    expect(buildClaimRevisitPrompt(units, [], randomUUID(), false)).toContain(
+      'No holder work was merged',
+    );
+  });
   it('states that supplied_by_holder requires a merged holder landing', () => {
-    expect(buildClaimRevisitPrompt(units, [], randomUUID())).toContain(
+    expect(buildClaimRevisitPrompt(units, [], randomUUID(), true)).toContain(
       "only when the holder's work was merged",
     );
   });
@@ -145,7 +151,7 @@ describe('claim continuation contract', () => {
       changedPaths: ['src/peer.ts'],
       components: ['Peer component'],
     };
-    const prompt = buildClaimRevisitPrompt(units, [holder], randomUUID());
+    const prompt = buildClaimRevisitPrompt(units, [holder], randomUUID(), true);
     expect(prompt).toContain('src/peer.ts');
     expect(prompt).toContain('Peer component');
     for (const canary of [holder.taskId, holder.title, holder.summary, holder.commitMessage])
@@ -165,6 +171,7 @@ describe('claim continuation contract', () => {
         },
       ],
       userId,
+      true,
     );
     expect(prompt).toContain('Own summary');
     expect(prompt).toContain('Own message');

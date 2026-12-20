@@ -1,4 +1,7 @@
-import { reconcileTaskClaimReleasesBestEffort } from '@haive/shared/task-claims';
+import {
+  reconcileTaskClaimReleasesBestEffort,
+  setTaskClaimReleaseWake,
+} from '@haive/shared/task-claims';
 import './fs-recovery.js';
 import { WorktreeAliasSweeper, worktreeAliasStore } from './repo/worktree-alias-background.js';
 import { reapPlanChatSnapshotsAtBoot } from './plan/chat-snapshot.js';
@@ -40,6 +43,7 @@ import {
   reconcileEmbedModelResidency,
   reconcileOrphanedSteps,
   startTaskWorker,
+  enqueueAdvance,
 } from './queues/task-queue.js';
 import { reconcileDeadTasks, retryHeldRevivals } from './queues/dead-task-boot.js';
 import { defaultDeps, redriveStalledTasks, StalledTaskSweeper } from './queues/stalled-redrive.js';
@@ -160,6 +164,9 @@ async function main(): Promise<void> {
     logger.warn({ err }, 'stalled-task redrive on boot failed');
   });
 
+  setTaskClaimReleaseWake((w) =>
+    enqueueAdvance(w.taskId, w.userId, w.stepId, w.round, w.epoch, { claimWaitId: w.parkId }),
+  );
   void reconcileTaskClaimReleasesBestEffort(getDb());
 
   await buildStamp;

@@ -1,4 +1,8 @@
-import { assertClaimRevivalPrepared, withClaimRevival } from '@haive/shared/task-claims';
+import {
+  assertClaimRevivalPrepared,
+  withClaimRevival,
+  supersedeClaimParks,
+} from '@haive/shared/task-claims';
 import { stepRagQueryWindow } from './_rag-queries.js';
 import { guardResetRows, parseExecutionContract } from '@haive/shared/modularity';
 import { projectTaskStepOutputRoles } from '../../lib/step-output-roles.js';
@@ -412,6 +416,7 @@ export async function resetRowsForRerun(
     );
     ids.push(...extraIds);
   }
+  await supersedeClaimParks(tx, taskId, held);
   for (const r of held) {
     const contrib = computeFoldContribution(r, now.getTime());
     await tx
@@ -485,6 +490,7 @@ export function rowsLeftActive<
     round?: number;
     runSeq?: number | null;
     stepIndex?: number;
+    claimWaitId?: string | null;
     applyReceipt?: unknown;
     guardState?: unknown;
   },
@@ -497,6 +503,9 @@ export function rowsLeftActive<
     (r) =>
       !kept.includes(r.id) &&
       ((ACTIVE_STEP_STATUSES as readonly string[]).includes(r.status) ||
+        // A pending claim is admitted work too. A move to another round must
+        // invalidate its live park rather than leave an abandoned timing span.
+        r.claimWaitId != null ||
         (target != null &&
           r.status === 'pending' &&
           hasDurableApplyState(r) &&
@@ -512,10 +521,16 @@ export function rowsLeftActive<
  * racing publication of a decision in another metadata table. */
 function hasDurableApplyState(row: {
   stepId?: string;
+  claimWaitId?: string | null;
   applyReceipt?: unknown;
   guardState?: unknown;
 }): boolean {
-  return row.applyReceipt != null || row.guardState != null || row.stepId === '11g-save-database';
+  return (
+    row.applyReceipt != null ||
+    row.guardState != null ||
+    row.claimWaitId != null ||
+    row.stepId === '11g-save-database'
+  );
 }
 
 /** The action already holds step/task rows. Wait out brief benign holds, but roll
@@ -1350,12 +1365,17 @@ stepRoutes.post('/:id/steps/:stepId/clarify', async (c) => {
     });
     const answered = await tx
       .update(schema.taskSteps)
-      .set({ idleMs: OPEN_WAIT_INTO_IDLE_MS, waitingStartedAt: null, updatedAt: now })
+      .set(
+        step.claimWaitId
+          ? // The claim park owns this stamp. Its guidance answer re-offers the
+            // continuation without closing/restamping the larger wait identity.
+            { status: 'pending', updatedAt: now }
+          : { idleMs: OPEN_WAIT_INTO_IDLE_MS, waitingStartedAt: null, updatedAt: now },
+      )
       .where(stillParkedAsRead(step))
       .returning({ id: schema.taskSteps.id });
     // As in the submit: a row another closer took is refused, and the throw rolls back the answer event above.
     if (answered.length === 0) throw formNotWaiting('clarification', stepId);
-
     await appendTaskEvent(tx, id, step.id, 'step.clarified', { stepId });
   };
   await withClaimRevival(db, id, async (tx) => {
@@ -2652,6 +2672,7 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
       // A pass can run the row between the handler's read of it and this lock. This read waited for the
       // pass, so it sees where it left the row.
       refuseSwitchOnChangedRow(held, movesTask);
+      await supersedeClaimParks(tx, id, [held]);
       const contrib = computeFoldContribution(held, now.getTime());
       await tx
         .update(schema.taskSteps)

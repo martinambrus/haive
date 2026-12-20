@@ -46,6 +46,28 @@ describe('deriveSlotWait', () => {
     ).toBe('module');
   });
 
+  it('derives claim only from its live marker, with stable age and stale heartbeat', () => {
+    const claimed = step({
+      claimWaitId: 'park',
+      statusMessage: 'unrelated copy',
+    } as Partial<SlotWaitStep>);
+    expect(derive({}, [claimed])).toMatchObject({
+      kind: 'claim',
+      since: agoMs(5 * 60_000),
+      stale: false,
+    });
+    expect(derive({ nowMs: NOW + STALE_PARK_MS }, [claimed])).toMatchObject({
+      kind: 'claim',
+      since: agoMs(5 * 60_000),
+      stale: true,
+    });
+    expect(derive({ paused: true }, [claimed])).toBeNull();
+    expect(derive({ taskStatus: 'failed' }, [claimed])).toBeNull();
+    expect(derive({}, [{ ...claimed, waitingStartedAt: null }])).toBeNull();
+    expect(derive({}, [step({ statusMessage: 'Waiting for another task' })])?.kind).toBe('runtime');
+    expect(derive({}, [{ ...claimed, providerWaitProviderId: 'off' }])?.kind).toBe('provider');
+  });
+
   it('reports a runtime park (pending + marker) on the current step', () => {
     expect(derive()).toEqual({
       kind: 'runtime',

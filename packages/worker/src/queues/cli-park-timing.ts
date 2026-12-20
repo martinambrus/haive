@@ -38,6 +38,7 @@ export async function markCliParkBegin(db: Database | DbTx, stepId: string): Pro
       and(
         eq(schema.taskSteps.id, stepId),
         eq(schema.taskSteps.status, 'waiting_cli'),
+        isNull(schema.taskSteps.claimWaitId),
         isNull(schema.taskSteps.waitingStartedAt),
         sql`NOT EXISTS (SELECT 1 FROM ${schema.cliInvocations}
               WHERE ${schema.cliInvocations.taskStepId} = ${stepId}
@@ -175,7 +176,7 @@ async function foldPark(
       ...(opts?.clearMessage ? { statusMessage: null } : {}),
       updatedAt: sql`now()`,
     })
-    .where(and(target, hasSomethingToClear));
+    .where(and(target, hasSomethingToClear, isNull(schema.taskSteps.claimWaitId)));
 }
 
 /** Boot reconcile only. A worker that died mid-park leaves a waiting_cli step in one of two
@@ -233,6 +234,7 @@ export async function foldOrphanedCliParkOnBoot(db: Database, stepId: string): P
       and(
         eq(schema.taskSteps.id, stepId),
         eq(schema.taskSteps.status, 'waiting_cli'),
+        isNull(schema.taskSteps.claimWaitId),
         sql`NOT EXISTS (SELECT 1 FROM ${schema.cliInvocations}
               WHERE ${schema.cliInvocations.taskStepId} = ${stepId}
                 AND ${schema.cliInvocations.startedAt} IS NOT NULL

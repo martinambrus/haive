@@ -12,6 +12,7 @@ import { type CliExecJobPayload } from '@haive/shared';
 import {
   buildClaimRevisitPrompt,
   claimDeferredUnitSchema,
+  claimParkEnvelopeSchema,
   claimParkingEnabled,
   claimResumeSchema,
   releaseSetIdentity,
@@ -56,6 +57,7 @@ export interface ClaimContinuationSeams {
   contains(ancestor: string, descendant: string): Promise<boolean>;
   resolveMerge(
     journal: ClaimResume,
+    context: StepContext,
   ): Promise<{ status: 'merged' | 'conflicted' | 'refused'; detail?: string }>;
   prepareRevisit(prompt: string): Promise<PreparedRevisit>;
   /** Crash injection at committed boundaries; never supplied by a production caller. */
@@ -153,9 +155,11 @@ async function fence(
   const livePark = await tx.query.taskClaimParks.findFirst({
     where: and(
       eq(schema.taskClaimParks.id, park.id),
+      eq(schema.taskClaimParks.waitStartedAt, park.waitStartedAt),
       eq(schema.taskClaimParks.waiterTaskId, ctx.taskId),
       eq(schema.taskClaimParks.taskStepId, ctx.taskStepId),
       eq(schema.taskClaimParks.planningGeneration, park.planningGeneration),
+      sql`${schema.taskClaimParks.waitStartedAt} = (select waiting_started_at from task_steps where id = ${ctx.taskStepId}::uuid)`,
       inArray(
         schema.taskClaimParks.state,
         expected?.applied ? ['released'] : ['waiting', 'resuming'],
@@ -202,7 +206,9 @@ async function publish(
               eq(schema.taskClaimParks.planningGeneration, park.planningGeneration),
               inArray(schema.taskClaimParks.state, ['waiting', 'resuming']),
               before === null
-                ? isNull(schema.taskClaimParks.resumeState)
+                ? park.resumeState === null
+                  ? isNull(schema.taskClaimParks.resumeState)
+                  : sql`${schema.taskClaimParks.resumeState} = ${JSON.stringify(park.resumeState)}::jsonb`
                 : sql`${schema.taskClaimParks.resumeState} = ${JSON.stringify(before)}::jsonb`,
             ),
           )
@@ -323,11 +329,39 @@ export async function advanceClaimContinuation(
     orderBy: [desc(schema.taskSteps.round)],
   });
   if (!park || !source) throw new StepSupersededError(ctx.taskStepId);
-  let journal = park.resumeState === null ? null : claimResumeSchema.parse(park.resumeState);
+  const parkedInput = claimParkEnvelopeSchema.safeParse(park.resumeState);
+  let journal =
+    park.resumeState === null || parkedInput.success
+      ? null
+      : claimResumeSchema.parse(park.resumeState);
+  if (
+    parkedInput.success &&
+    (parkedInput.data.source.plannerStepId !== source.id ||
+      parkedInput.data.source.plannerGeneration !== source.rerunGeneration ||
+      parkedInput.data.source.stepGeneration !== ctx.rerunGeneration)
+  )
+    throw new StepSupersededError(ctx.taskStepId);
   if (journal && journal.source.plannerStepId !== source.id)
     throw new StepSupersededError(ctx.taskStepId);
   await ctx.db.transaction((tx) => fence(ctx, tx, park, source, journal ?? undefined));
-  const hold = async (reason: string): Promise<ClaimContinuationResult> => {
+  const hold = async (reason: string, reservationId?: string): Promise<ClaimContinuationResult> => {
+    if (reservationId && journal) {
+      // A permanent hold owns retirement in its journal transaction. Otherwise boot
+      // ends an unqueued reservation and the next tick retries the changed prompt,
+      // or the live-per-step index blocks all later work. Only explicit Retry opens it.
+      await persist(
+        { ...journal, revisit: { ...journal.revisit, holdReason: reason } },
+        async (tx) => {
+          await tx
+            .update(schema.cliInvocations)
+            .set({
+              consumedAt: sql`coalesce(${schema.cliInvocations.consumedAt}, clock_timestamp())`,
+              supersededAt: sql`coalesce(${schema.cliInvocations.supersededAt}, clock_timestamp())`,
+            })
+            .where(eq(schema.cliInvocations.id, reservationId));
+        },
+      );
+    }
     await ctx.db.transaction(async (tx) => {
       await fence(ctx, tx, park, source, journal ?? undefined);
       await tx
@@ -365,6 +399,7 @@ export async function advanceClaimContinuation(
     work?: (tx: DbTx) => Promise<void>,
     afterFence?: (tx: DbTx) => Promise<void>,
   ) => {
+    ctx.throwIfCancelled();
     await publish(ctx, park, source, journal, after, work, afterFence);
     journal = after;
   };
@@ -486,13 +521,14 @@ export async function advanceClaimContinuation(
           );
     }
     if (!state.applied && !['merged', 'skipped'].includes(state.merge.status)) {
+      ctx.throwIfCancelled();
       let outcome: { status: 'merged' | 'conflicted' | 'refused'; detail?: string };
       // The production resolver must also close its directory claim and resolver
       // state after a commit-before-ack crash. Its pinned open path proves ancestry
       // without issuing another merge. A seam models that settlement as one result.
       if (seams.resolveMerge && (await contains(state.baseCommit!, 'HEAD')))
         outcome = { status: 'merged' };
-      else if (seams.resolveMerge) outcome = await seams.resolveMerge(state);
+      else if (seams.resolveMerge) outcome = await seams.resolveMerge(state, ctx);
       else {
         const current = await ctx.db.query.taskSteps.findFirst({
           where: eq(schema.taskSteps.id, ctx.taskStepId),
@@ -518,6 +554,7 @@ export async function advanceClaimContinuation(
                 buildMergeFixPrompt(featureBranch, undefined, guidance, true),
               buildClarificationForm: ({ uncertainty }) => ({
                 title: 'Release sync needs guidance',
+                submitAction: 'clarify',
                 fields: [{ id: 'guidance', type: 'textarea', label: uncertainty, required: true }],
               }),
             },
@@ -569,6 +606,7 @@ export async function advanceClaimContinuation(
               }
             : { status: 'conflicted' };
       }
+      ctx.throwIfCancelled();
       // The resolver returning success is insufficient without Git ancestry proof.
       if (outcome.status === 'merged' && !(await contains(state.baseCommit!, 'HEAD')))
         return hold('The pinned base is not incorporated; retaining the hold.');
@@ -578,9 +616,23 @@ export async function advanceClaimContinuation(
         return { status: 'held', journal: state, reason: outcome.detail };
       if (outcome.status === 'conflicted') return { status: 'merging', journal: state };
     }
+    // A recorded merge settles even after disable. Once settled, stop optional
+    // revisit work (including an enqueued reservation); the queue durably bypasses
+    // the park and retires that reservation. A saved decision still publishes once.
+    if (!state.applied && !state.revisit.decision) {
+      const parking = await enabled();
+      if (parking === undefined)
+        return hold('Claim continuation configuration could not be read; retaining the hold.');
+      if (!parking) return { status: 'disabled', journal: state };
+    }
     if (state.revisit.failure)
       return { status: 'failed', reason: state.revisit.failure, journal: state };
     if (state.applied) return completed(state);
+    if (state.revisit.holdReason) {
+      const parking = await enabled();
+      if (parking === false) return { status: 'disabled', journal: state };
+      return hold(state.revisit.holdReason);
+    }
     let prepared: PreparedRevisit | undefined;
     const prepare = async (): Promise<PreparedRevisit | null> => {
       const prompt =
@@ -693,6 +745,7 @@ export async function advanceClaimContinuation(
         if (retries >= (seams.revisitRetryLimit ?? MAX_CLAIM_REVISIT_RETRIES))
           return hold(
             'The release revisit infrastructure retry limit was reached; retaining the hold. Retry after restoring the provider.',
+            state.revisit.invocationId ?? undefined,
           );
         await persist(
           {
@@ -749,6 +802,7 @@ export async function advanceClaimContinuation(
           )
             return hold(
               'The rebuilt release revisit prompt differs from its reservation; retaining the hold.',
+              invocation.id,
             );
           // Preparation can race the kill switch, including during crash recovery.
           const stillEnabled = await enabled();

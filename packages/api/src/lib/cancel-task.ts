@@ -1,3 +1,4 @@
+import { supersedeClaimParks } from '@haive/shared/task-claims';
 import { requestTaskClaimRelease } from '@haive/shared/task-claims';
 import { and, eq, inArray, notInArray, sql, type SQL } from 'drizzle-orm';
 import {
@@ -53,7 +54,7 @@ const OPEN_STEP_STATUSES = ['pending', 'running', 'waiting_form', 'waiting_cli']
  *  the bulk update would lock it in scan order while a worker's claim of it, holding it, waits
  *  for the task row this transaction holds (40P01). The CANCEL job ends such a row. */
 export async function cancelTaskRow(
-  tx: DbOrTx,
+  tx: DbTx,
   taskId: string,
   opts: { by: string; reason?: string },
   lockedStepIds: string[],
@@ -83,7 +84,7 @@ export async function cancelTaskRow(
   // row created after the caller's batch; doing it here makes the UI consistent immediately
   // instead of after the CANCEL job runs.
   if (lockedStepIds.length > 0) {
-    await tx
+    const ended = await tx
       .update(schema.taskSteps)
       .set({
         status: 'failed',
@@ -109,7 +110,9 @@ export async function cancelTaskRow(
           inArray(schema.taskSteps.id, lockedStepIds),
           inArray(schema.taskSteps.status, [...OPEN_STEP_STATUSES]),
         ),
-      );
+      )
+      .returning({ id: schema.taskSteps.id, claimWaitId: schema.taskSteps.claimWaitId });
+    await supersedeClaimParks(tx, taskId, ended);
   }
   await tx.insert(schema.taskEvents).values({
     taskId,

@@ -280,6 +280,8 @@ Settle shapes at implementation. Allocate migration numbers then, columns last
       2026-12-20.
    6. The `claim` park, Proceed anyway (owner of the waiter, exact park id, never shrinks the
       holder's claim) and the human-wait threshold, with every UI projection.
+      Split 2026-12-20: 6a (park, one poll chain, holds, switch-off drain, `claim` wait kind,
+      Stop/Cancel/Retry, boot recovery) built; 6b (Proceed anyway, human-wait threshold, UI) next.
    7. Partial DAG execution: a persisted runnable-batch cursor; free work runs, the step parks only
       when nothing eligible remains; claim waits never count as issue failures or spend fix-loop
       budget.
