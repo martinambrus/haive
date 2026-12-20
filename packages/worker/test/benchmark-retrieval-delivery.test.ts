@@ -202,6 +202,25 @@ describe('run frame', () => {
 });
 
 describe('transport policy', () => {
+  it.each([
+    ['mcp none', { mcp: 'none', toolsOff: false }],
+    ['tools off', { mcp: 'inherit', toolsOff: true }],
+  ] as const)('refuses a real claude spec with %s', (_label, override) => {
+    const policy: TransportPolicy = {
+      model: null,
+      effort: null,
+      nativeWebDenied: false,
+      ...override,
+    };
+    const built = new ClaudeCodeAdapter().buildCliInvocation(
+      { label: 't', model: null } as unknown as CliProviderRecord,
+      'p',
+      { transportPolicy: policy },
+    );
+    expect(built.args).toContain('--strict-mcp-config');
+    expect(code(() => deliver(built))).toBe('delivery_conflict');
+  });
+
   it('a claude spec built under mcp inherit still verifies once the delivery is added', () => {
     const policy: TransportPolicy = {
       model: null,

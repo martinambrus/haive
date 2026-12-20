@@ -22,6 +22,7 @@ import { openRunBundle, RUN_MEMBER } from './run-bundle.js';
 import { parseVerifierEvidence } from './verifier-evidence.js';
 import { loadVerificationSource, VerificationSourceRefusal } from './verification-source.js';
 import { readdirNoFollow } from '@haive/shared/fs-safe';
+import { snapshotCli } from './snapshot-cli.js';
 
 export type ReplayRefusalCode =
   | 'run_missing'
@@ -500,14 +501,12 @@ export async function replayJudgedRun(
   req: JudgedReplayRequest,
 ): Promise<JudgedReplayResult> {
   const run = await deps.store.getRun(req.runId);
-  const provider = run?.snapshot.providerSnapshot as Record<string, unknown> | null | undefined;
-  const cli = provider?.cli;
   const port = createJudgedGrade({
     rows: deps.judged.rows,
     run: {
       id: req.runId,
       servedModel: run?.result?.servedModel ?? null,
-      cli: typeof cli === 'string' && cli !== '' ? cli : 'unknown',
+      cli: snapshotCli(run?.snapshot.providerSnapshot),
     },
     ...(req.judge ? { judge: req.judge } : {}),
     ...(deps.judged.map ? { map: deps.judged.map } : {}),

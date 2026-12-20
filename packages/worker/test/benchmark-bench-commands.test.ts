@@ -1,15 +1,18 @@
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { resultEventSchema, type Grade } from '@haive/module-benchmarks/contracts';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import * as packCodec from '@haive/module-benchmarks/pack-codec';
 import { buildVerifierEvidence } from '../src/benchmark/verifier-evidence.js';
 import { BENCH_COMMANDS } from '../src/benchmark/bench-names.js';
 import { buildPlan } from '../src/benchmark/bench-plan.js';
 import { runBenchCommand, type BenchDeps } from '../src/benchmark/bench-commands.js';
 import { productionBenchDeps } from '../src/benchmark/bench-runtime.js';
 import { main } from '../src/benchmark/cli.js';
+import { removeRuntimeTemplate, runtimeFixture } from './support/benchmark-runtime-plan-fixture.js';
+import { rm } from 'node:fs/promises';
 import { publishPack } from '../src/benchmark/publish-pack.js';
 import {
   ACCOUNT,
@@ -37,6 +40,7 @@ beforeEach(() => {
   gate.real = false;
 });
 afterEach(removeTempDirs);
+afterAll(removeRuntimeTemplate);
 
 type Line = Record<string, unknown>;
 async function bench(argv: string[], deps: BenchDeps) {
@@ -100,6 +104,27 @@ describe('usage strictness', () => {
     ['validate', '--pack', 'p', '--unknown', 'x'],
     ['validate', '--pack=p'],
     ['dry-plan', '--pack', 'p'],
+    ...['dry-plan', 'run'].flatMap((command) => {
+      const base = [
+        command,
+        '--pack',
+        '/p',
+        '--input',
+        '/i',
+        ...(command === 'run'
+          ? ['--approved-plan-hash', 'h', '--account-ref', 'a', '--artifact-root', '/artifacts']
+          : []),
+      ];
+      return [
+        [...base, '--runtime', '/runtime'],
+        [...base, '--vendor-dir', '/vendor'],
+        [...base, '--runtime', 'relative', '--vendor-dir', '/vendor'],
+        [...base, '--runtime', '/runtime', '--vendor-dir', 'relative'],
+        ...(command === 'run'
+          ? [[...base, '--runtime', '/runtime', '--vendor-dir', '/vendor', '--concurrency', '2']]
+          : []),
+      ];
+    }),
     ['run', '--pack', 'p', '--input', 'i'],
     ['run', '--pack', 'p', '--input', 'i', '--approved-plan-hash', 'h', '--account-ref', 'a'],
     ['status'],
@@ -933,5 +958,127 @@ describe('source boundaries of the new files', () => {
         'verify-canary',
       ]),
     );
+  });
+});
+
+describe('runtime planning command boundary', () => {
+  it.each(['family_excluded', 'profile_refused', 'json_limit'] as const)(
+    'prints a closed runtime refusal for %s before store access',
+    async (detail) => {
+      const s = await runtimeFixture();
+      const canonical = packCodec.canonicalJson;
+      let limited: ReturnType<typeof vi.spyOn> | undefined;
+      try {
+        const dir = tempDir();
+        await publishPack(s.pack, { parent: dir, name: 'pack' }, { private: true });
+        if (detail === 'family_excluded') s.runtime.judge.profile.servedModel = 'judge-anthropic';
+        if (detail === 'profile_refused') s.runtime.judge.profile.effort = 'none';
+        if (detail === 'json_limit') {
+          expect(packCodec.PACK_LIMITS.jsonBytes).toBe(512 * 1024);
+          limited = vi
+            .spyOn(packCodec, 'canonicalJson')
+            .mockImplementation((value, overrides, arrays) => {
+              const plan = value as { runtime?: unknown; cells?: unknown } | null;
+              return canonical(
+                value,
+                plan?.runtime && plan?.cells ? { jsonBytes: 64 } : overrides,
+                arrays,
+              );
+            });
+        }
+        const inputFile = path.join(dir, 'input.json');
+        const runtimeFile = path.join(dir, 'runtime.json');
+        writeFileSync(inputFile, JSON.stringify(s.input));
+        writeFileSync(runtimeFile, JSON.stringify(s.runtime));
+        const openStore = vi.fn();
+        const result = await bench(
+          [
+            'dry-plan',
+            '--pack',
+            path.join(dir, 'pack'),
+            '--input',
+            inputFile,
+            '--runtime',
+            runtimeFile,
+            '--vendor-dir',
+            s.vendorDir,
+          ],
+          { openStore },
+        );
+        expect(result.code).toBe(3);
+        expect(result.err).toEqual([]);
+        expect(result.lines).toEqual([
+          detail === 'json_limit'
+            ? { result: 'refused', code: 'json_limit' }
+            : { result: 'refused', code: 'judge_plan_refused', detail },
+        ]);
+        expect(openStore).not.toHaveBeenCalled();
+      } finally {
+        limited?.mockRestore();
+        await rm(s.vendorDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('dry-plans without store or port access and run keeps its refusal order', async () => {
+    const s = await runtimeFixture();
+    try {
+      const dir = tempDir();
+      await publishPack(s.pack, { parent: dir, name: 'pack' }, { private: true });
+      const inputFile = path.join(dir, 'input.json');
+      const runtimeFile = path.join(dir, 'runtime.json');
+      writeFileSync(inputFile, JSON.stringify(s.input));
+      writeFileSync(runtimeFile, JSON.stringify(s.runtime));
+      const args = [
+        '--pack',
+        path.join(dir, 'pack'),
+        '--input',
+        inputFile,
+        '--runtime',
+        runtimeFile,
+        '--vendor-dir',
+        s.vendorDir,
+      ];
+      const openStore = vi.fn(() => {
+        throw new Error('store opened');
+      });
+      const lines: Line[] = [];
+      const dryCode = await runBenchCommand(['dry-plan', ...args], {
+        openStore,
+        get port(): never {
+          throw new Error('port built');
+        },
+        stdout: (l) => {
+          lines.push(JSON.parse(l) as Line);
+        },
+        stderr: () => undefined,
+      });
+      expect(dryCode).toBe(0);
+      expect(openStore).not.toHaveBeenCalled();
+      const planHash = lines[0]!.planHash as string;
+      const run = (hash: string, account: string, registry = '/unread-registry') =>
+        bench(
+          [
+            'run',
+            ...args,
+            '--approved-plan-hash',
+            hash,
+            '--account-ref',
+            account,
+            '--artifact-root',
+            path.join(dir, 'artifacts'),
+            '--registry-dir',
+            registry,
+          ],
+          { openStore },
+        );
+      expect((await run(sha256('wrong'), ACCOUNT)).lines[0]!.code).toBe('plan_not_approved');
+      expect((await run(planHash, 'wrong')).lines[0]!.code).toBe('account_ref_mismatch');
+      expect((await run(planHash, ACCOUNT)).lines[0]!.code).toBe('runtime_not_wired');
+      expect((await run(planHash, ACCOUNT, 'relative')).code).toBe(2);
+      expect(openStore).not.toHaveBeenCalled();
+    } finally {
+      await rm(s.vendorDir, { recursive: true, force: true });
+    }
   });
 });

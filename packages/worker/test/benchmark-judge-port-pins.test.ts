@@ -165,9 +165,15 @@ describe('C6 the judge port is not wired', () => {
     expect(symbol.test('const p = createJudgePort(opts);')).toBe(true);
   });
 
-  it('no production module imports judge-port or names createJudgePort', () => {
+  it('only runtime planning imports the egress hash; no module names the judge port factory', () => {
     const others = sources.filter((f) => f !== JUDGE_PORT);
-    expect(referencing(others, importerPattern('judge-port'), /\bcreateJudgePort\b/)).toEqual([]);
+    expect(referencing(others, importerPattern('judge-port'))).toEqual([
+      path.join(BENCH, 'runtime-plan.ts'),
+    ]);
+    expect(importedFrom(read(path.join(BENCH, 'runtime-plan.ts')), './judge-port.js')).toEqual([
+      'judgeEgressHash',
+    ]);
+    expect(referencing(others, /\bcreateJudgePort\b/)).toEqual([]);
   });
 
   it('productionBenchDeps wires nothing judge shaped', () => {

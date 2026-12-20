@@ -16,6 +16,8 @@ export class RetrievalDeliveryRefusal extends Error {
 
 const MAX_TOKEN_CHARS = 4096;
 const OWNED_FLAGS = new Set(['mcp-config', 'strict-mcp-config']);
+/** A placeholder the dry delivery check signs nothing with; it only has to be a valid, non-empty token. */
+export const DRY_DELIVERY_TOKEN = 'dry-delivery-check';
 
 const refuse = (code: RetrievalDeliveryCode): never => {
   throw new RetrievalDeliveryRefusal(code);
@@ -33,7 +35,7 @@ function plainHttpUrl(value: string): boolean {
   }
 }
 
-const ownsFlag = (arg: string): boolean =>
+const isRetrievalOwnedFlag = (arg: string): boolean =>
   OWNED_FLAGS.has(arg.replace(/^-+/, '').split('=')[0]!.toLowerCase().replaceAll('_', '-'));
 
 /** A copy of the frozen spec that carries the retrieval url and token; the frozen spec, and so its delivery hash, is never written. */
@@ -72,7 +74,7 @@ export function withRetrievalDelivery(
 
   const files = frozen.configFiles ?? [];
   if (
-    frozen.args.some(ownsFlag) ||
+    frozen.args.some(isRetrievalOwnedFlag) ||
     files.some((f) => f.containerPath === config.path || f.containerPath === RAG_MCP_SERVER_PATH)
   )
     refuse('delivery_conflict');

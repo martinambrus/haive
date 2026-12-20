@@ -84,6 +84,27 @@ const mutate = (old: unknown, path: string[]): unknown => {
 };
 
 describe('buildCohort', () => {
+  it('keeps new pins optional for legacy cohorts and hashes them when present', () => {
+    const legacy = base();
+    const before = buildCohort(legacy);
+    expect(before.cohort).not.toHaveProperty('compositionHash');
+    expect(before.cohort.images).not.toHaveProperty('retrieval');
+    const current = {
+      ...legacy,
+      compositionHash: h(),
+      images: { ...legacy.images, retrieval: img() },
+    };
+    expect(buildCohort(current).hash).not.toBe(before.hash);
+    expect(compareCohorts(legacy, current).differing).toEqual([
+      'compositionHash',
+      'images.retrieval',
+    ]);
+    expect(() => buildCohort({ ...current, compositionHash: 'invalid' })).toThrow(CohortRefusal);
+    expect(() =>
+      buildCohort({ ...current, images: { ...current.images, retrieval: 'latest' } }),
+    ).toThrow(CohortRefusal);
+  });
+
   it('hashes exactly as the store does', () => {
     const c = base();
     const r = buildCohort(c);

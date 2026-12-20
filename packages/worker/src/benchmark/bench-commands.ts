@@ -11,7 +11,12 @@ import {
 } from '@haive/module-benchmarks/contracts';
 import { checkPackGraderReadiness, GRADER_VERSION } from '@haive/module-benchmarks/graders';
 import { checkPackCaptureReadiness } from '@haive/module-benchmarks/pack-admission';
-import { canonicalJson, readPackDirectory, sha256 } from '@haive/module-benchmarks/pack-codec';
+import {
+  canonicalJson,
+  JsonLimitError,
+  readPackDirectory,
+  sha256,
+} from '@haive/module-benchmarks/pack-codec';
 import {
   BenchmarkStoreError,
   type AdmissionLedgerRow,
@@ -21,6 +26,9 @@ import {
 import { artifactRef, ArtifactRefusal, ArtifactStore } from './artifacts.js';
 import { AuthoringRefusal, CHECKOUT_ROOT } from './authoring-shared.js';
 import { BENCH_COMMANDS } from './bench-names.js';
+import { buildRuntimePlan } from './runtime-plan.js';
+import { RuntimePlanRefusal } from './runtime-document.js';
+import { VerificationSourceRefusal } from './verification-source.js';
 import { buildPlan, PlanRefusal } from './bench-plan.js';
 import { CohortRefusal, isExportable } from './cohort.js';
 import { readObject } from './manifest-inputs.js';
@@ -103,6 +111,7 @@ export interface BenchDeps {
 }
 
 export type BenchRefusalCode =
+  | 'json_limit'
   | 'runtime_not_wired'
   | 'database_unavailable'
   | 'pack_unreadable'
@@ -150,14 +159,15 @@ const SPECS: Record<
     required: ['pack'],
   },
   'dry-plan': {
-    usage: 'usage: bench dry-plan --pack <dir> --input <file>',
-    values: ['pack', 'input'],
+    usage:
+      'usage: bench dry-plan --pack <dir> --input <file> [--runtime <abs file> --vendor-dir <abs dir>]',
+    values: ['pack', 'input', 'runtime', 'vendor-dir'],
     switches: [],
     required: ['pack', 'input'],
   },
   run: {
     usage:
-      'usage: bench run --pack <dir> --input <file> --approved-plan-hash <hash> --account-ref <id> --artifact-root <abs dir> [--experiment <uuid>] [--phase primary|extra|all] [--concurrency <n>]',
+      'usage: bench run --pack <dir> --input <file> --approved-plan-hash <hash> --account-ref <id> --artifact-root <abs dir> [--experiment <uuid>] [--phase primary|extra|all] [--concurrency <n>] [--runtime <abs file> --vendor-dir <abs dir>] [--registry-dir <abs dir>]',
     values: [
       'pack',
       'input',
@@ -167,6 +177,9 @@ const SPECS: Record<
       'experiment',
       'phase',
       'concurrency',
+      'runtime',
+      'vendor-dir',
+      'registry-dir',
     ],
     switches: [],
     required: ['pack', 'input', 'approved-plan-hash', 'account-ref', 'artifact-root'],
@@ -251,10 +264,13 @@ const VALIDATORS: Record<string, (v: string) => boolean> = {
   'composer-image': (v) => /^sha256:[0-9a-f]{64}$/.test(v),
   phase: (v) => ['primary', 'extra', 'all'].includes(v),
   'plan-drift': (v) => v === 'refuse' || v === 'regrade',
+  runtime: (v) => path.isAbsolute(v),
+  'vendor-dir': (v) => path.isAbsolute(v),
   concurrency: (v) => /^[1-9][0-9]{0,2}$/.test(v),
 };
 /** `run` compares its account ref with the plan's instead, so only `recover` checks the shape. */
 const COMMAND_VALIDATORS: Partial<Record<Command, Record<string, (v: string) => boolean>>> = {
+  run: { 'registry-dir': (v) => path.isAbsolute(v) },
   // a registry directory the broker would refuse must refuse here, before recovery writes anything
   recover: {
     'account-ref': (v) => idSchema.safeParse(v).success,
@@ -305,6 +321,12 @@ function parseArgs(command: Command, argv: readonly string[]) {
     } else throw new UsageError(spec.usage);
   }
   for (const flag of spec.required) if (!values.has(flag)) throw new UsageError(spec.usage);
+  if (
+    (command === 'dry-plan' || command === 'run') &&
+    (values.has('runtime') !== values.has('vendor-dir') ||
+      (values.has('runtime') && Number(values.get('concurrency') ?? '1') !== 1))
+  )
+    throw new UsageError(spec.usage);
   return { values, switches };
 }
 
@@ -393,6 +415,20 @@ async function validate({ values, out, base }: Ctx): Promise<number> {
 async function loadPlan(ctx: Ctx) {
   const pack = await readPack(path.resolve(ctx.base, ctx.values.get('pack')!));
   const input = await readJson(path.resolve(ctx.base, ctx.values.get('input')!));
+  const runtimeFile = ctx.values.get('runtime');
+  if (runtimeFile) {
+    const runtime = await readJson(runtimeFile);
+    return {
+      pack,
+      ...(await buildRuntimePlan(
+        pack,
+        input,
+        runtime,
+        ctx.values.get('vendor-dir')!,
+        ctx.deps.vendorLimits,
+      )),
+    };
+  }
   return { pack, ...buildPlan(pack.manifest, input) };
 }
 
@@ -510,7 +546,7 @@ async function run(ctx: Ctx): Promise<number> {
     out(refusedLine('capture_not_ready'));
     return 3;
   }
-  if (!checkPackGraderReadiness(pack).graderReady) {
+  if (!checkPackGraderReadiness(pack, plan.runtime?.judgingPolicy.graderOptions).graderReady) {
     out(refusedLine('grader_not_ready'));
     return 3;
   }
@@ -891,10 +927,13 @@ const HANDLERS: Record<Command, (ctx: Ctx) => Promise<number>> = {
 
 /** The stable `code` of a typed refusal, never its message. */
 function refusalCode(error: unknown): string | null {
+  if (error instanceof JsonLimitError) return 'json_limit' satisfies BenchRefusalCode;
   if (error instanceof BenchmarkStoreError) return `store_${error.code}`;
   if (
     error instanceof BenchRefusal ||
     error instanceof PlanRefusal ||
+    error instanceof RuntimePlanRefusal ||
+    error instanceof VerificationSourceRefusal ||
     error instanceof ReplayRefusal ||
     error instanceof ArtifactRefusal ||
     error instanceof JournalRefusal ||
@@ -929,7 +968,11 @@ export async function runBenchCommand(argv: readonly string[], deps: BenchDeps):
     }
     const code = refusalCode(error);
     if (code !== null) {
-      stdout(JSON.stringify(refusedLine(code)));
+      const extra =
+        error instanceof RuntimePlanRefusal && error.detail !== undefined
+          ? { detail: error.detail }
+          : {};
+      stdout(JSON.stringify(refusedLine(code, extra)));
       return 3;
     }
     stdout(JSON.stringify({ result: 'failed', code: 'unexpected' }));
