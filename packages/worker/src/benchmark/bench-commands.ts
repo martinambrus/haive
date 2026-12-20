@@ -16,6 +16,7 @@ import {
   canonicalJson,
   JsonLimitError,
   readPackDirectory,
+  parseStrictJson,
   sha256,
 } from '@haive/module-benchmarks/pack-codec';
 import {
@@ -28,6 +29,8 @@ import {
 import { artifactRef, ArtifactRefusal, ArtifactStore } from './artifacts.js';
 import { AuthoringRefusal, CHECKOUT_ROOT } from './authoring-shared.js';
 import { BENCH_COMMANDS } from './bench-names.js';
+import { CohortMeasurementRefusal } from './cohort-inventory.js';
+import type { CohortMeasurementDeps } from './cohort-measurement.js';
 import { isCancellation, within } from './bounded-wait.js';
 import { RUN_WAITS, type RunWaits } from './run-waits.js';
 import { buildRuntimePlan } from './runtime-plan.js';
@@ -83,6 +86,8 @@ export interface BenchStoreHandle {
 }
 
 export interface BenchDeps {
+  /** Trusted measurement ports for synthetic cohort controls; production measures its own installation. */
+  cohort?: CohortMeasurementDeps & { documentMaxBytes?: number };
   openStore?: () => Promise<BenchStoreHandle>;
   /** G3-6 calls this only after approval and account checks; other commands never open execution. */
   openRunRuntime?: (input: RunRuntimeInput) => Promise<RunRuntime>;
@@ -178,6 +183,13 @@ const SPECS: Record<
   Command,
   { usage: string; values: string[]; switches: string[]; required: string[] }
 > = {
+  cohort: {
+    usage:
+      'usage: bench cohort --pack <abs dir> --unit <id> --runtime <abs file> --vendor-dir <abs dir> [--check-plan <abs dry-plan.json>]',
+    values: ['pack', 'unit', 'runtime', 'vendor-dir', 'check-plan'],
+    switches: [],
+    required: ['pack', 'unit', 'runtime', 'vendor-dir'],
+  },
   validate: {
     usage: 'usage: bench validate --pack <dir>',
     values: ['pack'],
@@ -304,6 +316,7 @@ const VALIDATORS: Record<string, (v: string) => boolean> = {
 };
 /** `run` compares its account ref with the plan's instead, so only `recover` checks the shape. */
 const COMMAND_VALIDATORS: Partial<Record<Command, Record<string, (v: string) => boolean>>> = {
+  cohort: { pack: path.isAbsolute, 'check-plan': path.isAbsolute },
   run: { 'registry-dir': (v) => path.isAbsolute(v) },
   // a registry directory the broker would refuse must refuse here, before recovery writes anything
   recover: {
@@ -430,6 +443,57 @@ const refusedLine = (code: string, extra: Record<string, unknown> = {}) => ({
   code,
   ...extra,
 });
+
+async function cohort({ deps, values, out }: Ctx): Promise<number> {
+  const [{ measureCohort, assertMeasuredCohort }, { readCohortPlan, COHORT_DOCUMENT_MAX_BYTES }] =
+    await Promise.all([import('./cohort-measurement.js'), import('./cohort-check.js')]);
+  const maxBytes = deps.cohort?.documentMaxBytes ?? COHORT_DOCUMENT_MAX_BYTES;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0)
+    throw new RangeError('Invalid cohort document limit');
+  const document = async (file: string, plan: boolean): Promise<unknown> => {
+    try {
+      const { data } = await readObject(path.dirname(file), path.basename(file), maxBytes);
+      return parseStrictJson(data, { jsonBytes: maxBytes });
+    } catch {
+      if (plan) throw new CohortMeasurementRefusal('plan_invalid');
+      throw new BenchRefusal('input_unreadable');
+    }
+  };
+  const pack = await readPack(values.get('pack')!);
+  const runtime = await document(values.get('runtime')!, false);
+  const checkFile = values.get('check-plan');
+  const checked =
+    checkFile === undefined
+      ? undefined
+      : await readCohortPlan(
+          pack,
+          await document(checkFile, true),
+          values.get('vendor-dir')!,
+          deps.vendorLimits,
+        );
+  const measured = await measureCohort(
+    pack,
+    values.get('unit')!,
+    runtime,
+    values.get('vendor-dir')!,
+    {
+      ...deps.cohort,
+      vendorLimits: deps.vendorLimits,
+    },
+  );
+  if (checked) {
+    assertMeasuredCohort(measured, checked.plan);
+    out({
+      result: 'matched',
+      recipeVersion: measured.recipeVersion,
+      recipeHash: measured.recipeHash,
+      cohortHash: measured.cohortHash,
+      planHash: checked.planHash,
+      attested: measured.attested,
+    });
+  } else out({ result: 'measured', ...measured });
+  return 0;
+}
 
 async function validate({ values, out, base }: Ctx): Promise<number> {
   const pack = await readPack(path.resolve(base, values.get('pack')!));
@@ -1324,6 +1388,7 @@ async function verifyCanary({ deps, values, out }: Ctx): Promise<number> {
 }
 
 const HANDLERS: Record<Command, (ctx: Ctx) => Promise<number>> = {
+  cohort,
   validate,
   'dry-plan': dryPlan,
   run,
@@ -1344,6 +1409,7 @@ function refusalCode(error: unknown): string | null {
   if (error instanceof JsonLimitError) return 'json_limit' satisfies BenchRefusalCode;
   if (error instanceof BenchmarkStoreError) return `store_${error.code}`;
   if (
+    error instanceof CohortMeasurementRefusal ||
     error instanceof BenchRefusal ||
     error instanceof PlanRefusal ||
     error instanceof RuntimePlanRefusal ||
@@ -1384,14 +1450,16 @@ export async function runBenchCommand(argv: readonly string[], deps: BenchDeps):
     const code = refusalCode(error);
     if (code !== null) {
       const extra =
-        (error instanceof RuntimePlanRefusal ||
-          error instanceof AuthoringRefusal ||
-          error instanceof VerificationSourceRefusal) &&
-        error.detail !== undefined
-          ? { detail: error.detail }
-          : error instanceof ReplayRefusal && error.judged
-            ? { judged: error.judged, action: judgedReplayAction(error.judged) }
-            : {};
+        error instanceof CohortMeasurementRefusal && error.paths.length > 0
+          ? { paths: error.paths }
+          : (error instanceof RuntimePlanRefusal ||
+                error instanceof AuthoringRefusal ||
+                error instanceof VerificationSourceRefusal) &&
+              error.detail !== undefined
+            ? { detail: error.detail }
+            : error instanceof ReplayRefusal && error.judged
+              ? { judged: error.judged, action: judgedReplayAction(error.judged) }
+              : {};
       stdout(JSON.stringify(refusedLine(code, extra)));
       return 3;
     }

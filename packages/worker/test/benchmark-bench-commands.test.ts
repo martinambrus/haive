@@ -990,6 +990,7 @@ describe('source boundaries of the new files', () => {
     expect(canonicalJson(BENCH_COMMANDS)).toBe(
       canonicalJson([
         'validate',
+        'cohort',
         'dry-plan',
         'run',
         'status',

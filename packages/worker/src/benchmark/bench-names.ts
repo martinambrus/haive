@@ -1,6 +1,7 @@
 /** No imports, so the capture entry can read the list without loading the controller. */
 export const BENCH_COMMANDS = [
   'validate',
+  'cohort',
   'dry-plan',
   'run',
   'status',
