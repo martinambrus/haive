@@ -49,7 +49,11 @@ import {
   SandboxResourcesFailure,
   toRunResources,
 } from './observation-resources.js';
-import { withObservationScope, type ObservationScope } from './observation-scope.js';
+import {
+  withObservationScope,
+  type ObservationScope,
+  type ScopeCleanup,
+} from './observation-scope.js';
 import type {
   ChildStores,
   ObservationStores,
@@ -58,7 +62,7 @@ import type {
 } from './observation-stores.js';
 import type { CandidateTree } from './mutation.js';
 import type { ReplayDeps } from './replay.js';
-import type { DockerPort, OwnerIdentity, ResourceJournal } from './resource-owner.js';
+import type { DockerPort, JournalEntry, OwnerIdentity, ResourceJournal } from './resource-owner.js';
 import { RETRIEVAL_ALIAS, RETRIEVAL_URL } from './retrieval-config.js';
 import { DRY_DELIVERY_TOKEN, withRetrievalDelivery } from './retrieval-delivery.js';
 import {
@@ -231,6 +235,7 @@ interface ProofState {
   executed: boolean;
   /** Set by the first `release()`: the lease is finished and the scope removed, nothing may run on this proof. */
   released: boolean;
+  recordCleanup?: (cleanup: ScopeCleanup, snapshot: JournalEntry[]) => void;
 }
 
 /** The retrieval token outlives the child's whole span (startup, run, cleanup) by this much (seconds). */
@@ -720,11 +725,19 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       return outcome;
     };
 
+    let snapshot: JournalEntry[] = [];
     const scopeDone = withObservationScope(
       { parent, identity, docker: opts.docker, cleanup: opts.callLimits?.cleanup },
-      work,
+      async (scope) => {
+        const result = await work(scope);
+        snapshot = scope.journal.entries();
+        return result;
+      },
     ).then(
-      (r) => (r.ok ? r.value : refusal('store_unreachable')),
+      (r) => {
+        state?.recordCleanup?.(r.cleanup, snapshot);
+        return r.ok ? r.value : refusal('store_unreachable');
+      },
       () => refusal('store_unreachable'),
     );
 
@@ -950,7 +963,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
           .map((c) => c.id),
       },
     });
-    return {
+    const evidence: ObservationEvidence = {
       durationMs,
       outcome,
       observedCliVersion: prepared.observedCliVersion ?? null,
@@ -985,6 +998,22 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       ...(finished?.ok ? finished.value : {}),
       ...(finished && !finished.ok ? { incomplete: FINISH_MEMBERS } : {}),
     };
+    state.recordCleanup = (cleanup, snapshot) => {
+      const containers = snapshot.filter((e) => e.kind === 'container' && e.id !== undefined);
+      const removed = new Set(cleanup.report.removed.map((e) => e.name));
+      evidence.isolation = Buffer.from(
+        canonicalJson({
+          ...JSON.parse(isolation),
+          containers: {
+            created: containers.map((e) => e.id),
+            removed: containers
+              .filter((e) => e.status === 'removed' || removed.has(e.name))
+              .map((e) => e.id),
+          },
+        }),
+      );
+    };
+    return evidence;
   }
 
   return {

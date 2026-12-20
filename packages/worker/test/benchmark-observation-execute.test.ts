@@ -29,7 +29,7 @@ import {
   type ObservationPortOptions,
   type PreparedContestant,
 } from '../src/benchmark/observation-port.js';
-import type { ResourceJournal } from '../src/benchmark/resource-owner.js';
+import { ownershipLabels, type ResourceJournal } from '../src/benchmark/resource-owner.js';
 import { RunJournal } from '../src/benchmark/run-journal.js';
 import {
   runSlot,
@@ -295,6 +295,7 @@ const lookupPrices =
     chooseLivePrice(rows, gate);
 
 interface Over {
+  startStores?: ObservationPortOptions['startStores'];
   prepared?: (p: PreparedContestant) => PreparedContestant;
   priceLookup?: ObservationPortOptions['priceLookup'];
   finish?: ObservationPortOptions['finish'];
@@ -399,6 +400,7 @@ function world(over: Over = {}) {
       return child.impl(frame, ctx);
     },
     priceLookup: over.priceLookup,
+    startStores: over.startStores,
     finish: over.withoutFinish
       ? undefined
       : (over.finish ??
@@ -1548,4 +1550,29 @@ describe('T867 5c-2c finish seams', () => {
     const ev = await run(w);
     expect(ev.durationMs).toBe(5_000);
   });
+});
+
+it('T871-1 includes a private-store container whose scope removal is unverified', async () => {
+  let storeId = '';
+  const w = world({
+    startStores: async ({ journal, docker, identity }) => {
+      const name = `${identity.installId}-cli-${randomUUID()}`;
+      await journal.intend('container', name, 'postgres');
+      const labels = Object.entries(ownershipLabels(identity, 'postgres')).flatMap(([k, v]) => [
+        '--label',
+        `${k}=${v}`,
+      ]);
+      const created = await docker(['create', '--name', name, ...labels, SANDBOX]);
+      storeId = created.stdout.trim();
+      await journal.created(name, storeId);
+      return { close: async () => undefined } as never;
+    },
+  });
+  w.fake.hooks.push({ match: (a) => a[0] === 'rm' && a.at(-1) === storeId, action: 'fail' });
+  const evidence = await run(w);
+  const isolation = JSON.parse(evidence.isolation!.toString());
+  expect(isolation.containers.created).toContain(storeId);
+  expect(isolation.containers.removed).not.toContain(storeId);
+  w.fake.hooks.length = 0;
+  await w.fake.port(['rm', '-f', '-v', storeId]);
 });
