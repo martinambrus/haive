@@ -486,7 +486,7 @@ jobs:
     runs-on: ubuntu-latest
     # Limits and shard count are pinned against scripts/lib/ci-gated-budget.mjs, which holds the
     # model and the headroom; the tests in scripts/test/ name the minutes to raise.
-    timeout-minutes: 29
+    timeout-minutes: 32
     strategy:
       fail-fast: false
       matrix:
@@ -592,7 +592,7 @@ jobs:
       # Setup, including module builds, ends at migrate; a failed setup never runs the list.
       - name: Postgres-gated tests
         if: ${{ !cancelled() && steps.migrate.conclusion == 'success' }}
-        timeout-minutes: 26
+        timeout-minutes: 29
         env:
           GATED_SHARD: ${{ matrix.shard }}
           GATED_SHARDS: ${{ strategy.job-total }}
@@ -785,6 +785,7 @@ jobs:
           api test/integration-sign-in-reuse-db.test.ts INTEGRATION_SIGN_IN_REUSE_TEST_URL integration_sign_in_reuse_test pg
           worker test/task-claims-db.test.ts TASK_CLAIMS_WORKER_TEST_URL task_claims_worker_test pg
           worker test/task-claim-planning-db.test.ts TASK_CLAIM_PLANNING_TEST_URL task_claim_planning_test pg
+          worker test/task-claim-continuation-db.test.ts TASK_CLAIM_CONTINUATION_TEST_URL task_claim_continuation_test pg
           worker test/task-claim-releases-db.test.ts TASK_CLAIM_RELEASES_TEST_URL task_claim_releases_test pg
           api test/task-claims-db.test.ts TASK_CLAIMS_TEST_URL task_claims_test pg
           database test/task-claim-protocol-db.test.ts TASK_CLAIM_PROTOCOL_TEST_URL task_claim_protocol_test pg

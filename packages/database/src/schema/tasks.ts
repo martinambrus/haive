@@ -713,8 +713,9 @@ export interface StepIterationEntry {
 export interface MergeResolveState {
   /** same-branch: feature -> base merged in the parent checkout (parent IS on base).
    *  cross-branch: parent moved off base, so the merge runs in a transient worktree
-   *  checked out on base (under .haive/worktrees) and is persisted/pushed from there. */
-  mode: 'same-branch' | 'cross-branch';
+   *  checked out on base (under .haive/worktrees) and is persisted/pushed from there.
+   *  integration: a pinned release base enters the task's own worktree, without push or teardown. */
+  mode: 'same-branch' | 'cross-branch' | 'integration';
   phase: 'pending' | 'resolving' | 'awaiting-guidance' | 'squashing' | 'pushing' | 'done';
   /** The branch the merge lands on (= recorded base, or parent HEAD fallback). */
   baseBranch: string;

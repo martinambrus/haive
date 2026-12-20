@@ -276,7 +276,8 @@ Settle shapes at implementation. Allocate migration numbers then, columns last
       only across users), derived under the repository claim lock; board T814 items 1 and 4 (claim
       repair after the plan-only fallback, single-mode estimates). Built 2026-12-20.
    5. Release sync and revisit as a replayable continuation: pinned base, `git-merge.ts`, the merge
-      resolver, one revisit decision per deferred unit through the replanner contract.
+      resolver, one revisit decision per deferred unit through the replanner contract. Built
+      2026-12-20.
    6. The `claim` park, Proceed anyway (owner of the waiter, exact park id, never shrinks the
       holder's claim) and the human-wait threshold, with every UI projection.
    7. Partial DAG execution: a persisted runnable-batch cursor; free work runs, the step parks only

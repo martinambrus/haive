@@ -384,10 +384,19 @@ export async function resolvePreferredCli(
 }
 
 export interface WorkerDeps {
-  enqueueCliInvocation(payload: CliExecJobPayload): Promise<void>;
+  enqueueCliInvocation(payload: CliExecJobPayload, jobId?: string): Promise<void>;
 }
 
 export interface AdvanceStepParams {
+  /** Internal release continuation adapter; ordinary merge steps omit these fields. */
+  claimIntegrationSync?: { pinnedCommit: string; branch: string };
+  claimContinuationFence?: (
+    tx: Parameters<Parameters<Database['transaction']>[0]>[0],
+  ) => Promise<void>;
+  claimMergeHalt?: (
+    tx: Parameters<Parameters<Database['transaction']>[0]>[0],
+    detail: string,
+  ) => Promise<void>;
   /** Harness-only observer. No production caller installs a sink. */
   capturePreparedDispatch?: PreparedDispatchObserver;
   /** Bound automatic unknown admission failures; Retry starts a fresh allowance. */

@@ -105,6 +105,7 @@ export async function insertOwnedRun(
   db: Database | DbHandle,
   stepRowId: string,
   values: typeof schema.cliInvocations.$inferInsert,
+  guard?: (tx: DbHandle) => Promise<void>,
 ): Promise<typeof schema.cliInvocations.$inferSelect> {
   return db.transaction(async (tx) => {
     const [run] = await tx
@@ -112,7 +113,8 @@ export async function insertOwnedRun(
       .values({ ...values, haiveBuild: currentBuildStamp() })
       .returning();
     if (!run) throw new Error(`failed to insert a cli_invocations row for task step ${stepRowId}`);
-    await assertOwnsStep(tx, stepRowId);
+    if (guard) await guard(tx);
+    else await assertOwnsStep(tx, stepRowId);
     return run;
   });
 }

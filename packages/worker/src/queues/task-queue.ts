@@ -1944,7 +1944,7 @@ export async function providerHoldFor(
 }
 
 const workerDeps: WorkerDeps = {
-  enqueueCliInvocation: (payload) => enqueueCliInvocation(getDb(), payload),
+  enqueueCliInvocation: (payload, jobId) => enqueueCliInvocation(getDb(), payload, jobId),
 };
 
 /** A failed step's hand-off: fail the task at the epoch its pass ran under (and only from
@@ -4533,6 +4533,22 @@ export async function hasCliWork(
     .where(eq(schema.taskStepAgentMinings.taskStepId, taskStepId))
     .limit(1);
   if (agent) return true;
+  // A committed sync intent is work even before its first CLI reservation. Keep
+  // it on epoch takeover; explicit Retry changes the source step generation.
+  const [continuation] = await db
+    .select({ id: schema.taskClaimParks.id })
+    .from(schema.taskClaimParks)
+    .innerJoin(schema.taskSteps, eq(schema.taskSteps.id, schema.taskClaimParks.taskStepId))
+    .where(
+      and(
+        eq(schema.taskClaimParks.taskStepId, taskStepId),
+        eq(schema.taskSteps.claimWaitId, schema.taskClaimParks.id),
+        inArray(schema.taskClaimParks.state, ['waiting', 'resuming']),
+        sql`${schema.taskClaimParks.resumeState}->'source'->>'stepGeneration' = ${schema.taskSteps.rerunGeneration}::text`,
+      ),
+    )
+    .limit(1);
+  if (continuation) return true;
   if (stepId === '08e-insights-triage' || stepId === '10-gate-3-commit') {
     // An insight intent is required state even before its mining reservation exists. Keep
     // its approved snapshot and answers when recovering that pre-dispatch crash window.

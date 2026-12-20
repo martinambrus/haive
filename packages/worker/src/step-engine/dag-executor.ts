@@ -1,3 +1,5 @@
+import { readSuppliedClaimDrops } from './claim-drop-evidence.js';
+import { prepareReplannerDispatch } from './replanner-dispatch.js';
 import { finishObservedTestCapture } from './steps/workflow/_fix-test-settlement.js';
 import { TAMPER_OBSERVE_ENABLED } from './steps/workflow/_check-tamper.js';
 import {
@@ -2757,28 +2759,10 @@ async function spawnReplanner(
       replannerPrompt(ea.plan, failed, all),
   );
   const prompt = afterTruncation ? `${augmented}\n\n${TRUNCATION_RETRY_NOTICE}` : augmented;
-  const {
-    cliProviderId: preferred,
-    effortLevel: preferredEffort,
-    savedPreference,
-  } = await resolvePreferredCli(
-    ea.db,
-    ea.params.userId,
-    ea.stepDef.metadata.id,
-    ea.params.cliProviderId ?? null,
-    ea.providers,
-    'replanner',
-    ea.params.taskId,
-    ea.params.ignoreSavedStepClis ?? false,
+  const plan = await prepareReplannerDispatch(
+    { ...ea.params, db: ea.db, providers: ea.providers, stepDef: ea.stepDef, taskId: ea.taskId },
+    prompt,
   );
-  const plan = await resolveTaskDispatch(ea.db, ea.taskId, {
-    providers: ea.providers,
-    preferredProviderId: preferred,
-    savedPreference,
-    input: { kind: 'prompt', prompt, capabilities: ['tool_use'] },
-    houseRules: houseRulesOptOut('the replanner reorders the remaining issues and writes no code'),
-    invokeOpts: { cwd: ea.params.workspacePath, effortLevel: preferredEffort ?? undefined },
-  });
   if (plan.mode === 'skip' || !plan.invocation || plan.invocation.kind !== 'cli') {
     if (recordsFailures(ea.stepDef)) {
       throw new Error(`no cli provider available for required DAG replanner: ${plan.reason}`);
@@ -2931,27 +2915,40 @@ async function recordFinalFailures(db: ClaimDb, current: TaskStepRow, issues: Da
 }
 
 /** At the next level, an unmerged failed/empty prerequisite cannot be assumed delivered. */
-async function blockUnavailableDependencies(
+export async function blockUnavailableDependencies(
   db: Database,
   current: TaskStepRow,
   planId: string,
   level: number,
+  includeIssueFailures = true,
 ) {
   const all = await db
     .select()
     .from(schema.taskDagIssues)
     .where(eq(schema.taskDagIssues.dagPlanId, planId));
+  const supplied = new Set<string>();
+  if (all.some((issue) => issue.resolution === 'supplied_by_holder')) {
+    const plan = await db.query.taskDagPlans.findFirst({
+      where: eq(schema.taskDagPlans.id, planId),
+    });
+    if (plan)
+      for (const key of (await readSuppliedClaimDrops(db, current.taskId, plan.taskStepId)).keys())
+        supplied.add(key);
+  }
   const unavailable = new Set(
     all
       .filter(
         (i) =>
-          i.mergeStatus !== 'clean' &&
-          i.mergeStatus !== 'resolved' &&
-          (issueFinalFailure(i) ||
-            issueRefused(i) ||
-            issueBlocked(i) ||
-            i.resolution === 'skipped' ||
-            issueNoChange(i)),
+          i.resolution === 'claim_undelivered' ||
+          (i.resolution === 'supplied_by_holder' && !supplied.has(i.issueKey)) ||
+          issueBlocked(i) ||
+          (includeIssueFailures &&
+            i.mergeStatus !== 'clean' &&
+            i.mergeStatus !== 'resolved' &&
+            (issueFinalFailure(i) ||
+              issueRefused(i) ||
+              i.resolution === 'skipped' ||
+              issueNoChange(i))),
       )
       .map((i) => i.issueKey),
   );
@@ -3302,7 +3299,17 @@ export async function resolveDagPhase(
       return { resolved: true, current };
     }
 
-    let issues = (await db
+    // Claim drops constrain both policies; ordinary failure/replanner skips keep
+    // their opt-in propagation. Block before creating any dependent worktree.
+    await assertOwnsStep(db, current.id);
+    await blockUnavailableDependencies(
+      db,
+      current,
+      plan.id,
+      curLevel.level,
+      recordsFailures(stepDef),
+    );
+    let issues = await db
       .select()
       .from(schema.taskDagIssues)
       .where(
@@ -3310,22 +3317,13 @@ export async function resolveDagPhase(
           eq(schema.taskDagIssues.dagPlanId, plan.id),
           eq(schema.taskDagIssues.level, curLevel.level),
         ),
-      )) as DagIssueRow[];
+      );
 
-    if (recordsFailures(stepDef)) {
-      await assertOwnsStep(db, current.id);
-      await blockUnavailableDependencies(db, current, plan.id, curLevel.level);
-      issues = await db
-        .select()
-        .from(schema.taskDagIssues)
-        .where(
-          and(
-            eq(schema.taskDagIssues.dagPlanId, plan.id),
-            eq(schema.taskDagIssues.level, curLevel.level),
-          ),
-        );
-    }
-
+    // Release-revisit drops have no coder worktree. Supplied scope was proven
+    // incorporated before publication; undelivered scope blocks its dependents above.
+    issues = issues.filter(
+      (issue) => !['supplied_by_holder', 'claim_undelivered'].includes(issue.resolution ?? ''),
+    );
     if (issues.length === 0) {
       await db
         .update(schema.taskDagLevels)

@@ -1,3 +1,4 @@
+export * from './task-claim-continuation.js';
 export {
   boundPlannerClaims,
   buildPlannerClaimContext,
