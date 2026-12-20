@@ -582,21 +582,34 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
       components: ['Component title, never its body'],
     });
   });
-  it('persists only the bounded peer set used by the prompt', async () => {
+  it('keeps the bounded foreign peer context in the prompt and out of persisted detection', async () => {
     const holder = await context(foreignOwner),
       waiter = await context();
+    const componentId = randomUUID();
+    const componentTitle = 'Foreign peer component canary';
+    await db.insert(schema.planNodes).values({
+      id: componentId,
+      repositoryId: repo,
+      path: `/${componentId}/`,
+      title: componentTitle,
+    });
     const files = Array.from(
       { length: PLANNER_CLAIM_CONTEXT_LIMITS.maxEntries + 1 },
       (_, i) => `peer-${String(i).padStart(3, '0')}.ts`,
     );
-    await writeTaskClaim(db, { taskId: holder.taskId, expectedFiles: files, componentIds: [] });
+    await writeTaskClaim(db, {
+      taskId: holder.taskId,
+      expectedFiles: files,
+      componentIds: [componentId],
+    });
+    // Legacy persisted context must also be stripped on a resumed dispatch.
     const detected = {
       taskBrief: 'own request',
       spec: 'own spec',
       specSummary: '',
       gateFeedback: '',
       planOrdering: '',
-      claimContext: undefined as any,
+      claimContext: { files: ['stale-peer.ts'], components: [componentTitle] },
     };
     await sprintPlanningStep.llm!.prepare!({ ctx: waiter, detected } as never);
     // Same persistence seam as the runner after prepare, including JSONB round-tripping.
@@ -604,17 +617,40 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
       .update(schema.taskSteps)
       .set({ detectOutput: detected })
       .where(eq(schema.taskSteps.id, waiter.taskStepId));
-    const stored = await db.query.taskSteps.findFirst({
-      where: eq(schema.taskSteps.id, waiter.taskStepId),
-    });
-    const snapshot = (stored!.detectOutput as typeof detected).claimContext;
-    expect(snapshot.files).toHaveLength(PLANNER_CLAIM_CONTEXT_LIMITS.maxEntries);
-    const block = buildPlannerClaimContext(snapshot);
+    const prompt = sprintPlanningStep.llm!.buildPrompt({ detected } as never);
+    const block = buildPlannerClaimContext(await readPlannerClaims(db, waiter.taskId));
+    expect(prompt).toContain(block);
     const payload = JSON.parse(
       block.split(UNTRUSTED_OPEN + '\n')[1]!.split('\n' + UNTRUSTED_CLOSE)[0]!,
     );
-    expect(snapshot).toEqual(payload);
+    expect(payload.files.length + payload.components.length).toBe(
+      PLANNER_CLAIM_CONTEXT_LIMITS.maxEntries,
+    );
     expect(Buffer.byteLength(block)).toBeLessThanOrEqual(PLANNER_CLAIM_CONTEXT_LIMITS.maxBytes);
+    await save(waiter, await apply(waiter));
+    const stored = await db.query.taskSteps.findFirst({
+      where: eq(schema.taskSteps.id, waiter.taskStepId),
+    });
+    expect(stored!.detectOutput).not.toHaveProperty('claimContext');
+    for (const canary of [...files, componentTitle, 'stale-peer.ts'])
+      expect(JSON.stringify(stored!.detectOutput)).not.toContain(canary);
+    // Verify a component title actually reaches the prompt with capacity available.
+    await writeTaskClaim(db, {
+      taskId: holder.taskId,
+      expectedFiles: [files[0]!],
+      componentIds: [componentId],
+    });
+    await sprintPlanningStep.llm!.prepare!({ ctx: waiter, detected } as never);
+    expect(sprintPlanningStep.llm!.buildPrompt({ detected } as never)).toContain(componentTitle);
+    await db
+      .update(schema.taskSteps)
+      .set({ detectOutput: detected })
+      .where(eq(schema.taskSteps.id, waiter.taskStepId));
+    const refreshed = await db.query.taskSteps.findFirst({
+      where: eq(schema.taskSteps.id, waiter.taskStepId),
+    });
+    expect(JSON.stringify(refreshed!.detectOutput)).not.toContain(componentTitle);
+    expect(JSON.stringify(refreshed!.detectOutput)).not.toContain(files[0]!);
   });
   it('saved detect replay refreshes peers and never leaks foreign or same-owner identities', async () => {
     const holder = await context(foreignOwner),

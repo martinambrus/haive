@@ -30,7 +30,6 @@ import { loadSeededPlanNodes, renderPlanOrderingConstraint } from './_plan-task-
 // as before. Re-planning = Retry this step (re-runs the planner).
 
 interface SprintPlanningDetect {
-  claimContext?: PlannerClaims;
   taskBrief?: string;
   specSummary: string;
   spec: string;
@@ -42,6 +41,11 @@ interface SprintPlanningDetect {
    *  ordering reaches it. */
   planOrdering: string;
 }
+
+// Only prepare/buildPrompt share peers. A WeakMap keeps paths and titles out of
+// detect_output (including the runner's checkpoint immediately after prepare),
+// and separate detection objects keep concurrent task dispatches isolated.
+const plannerClaims = new WeakMap<SprintPlanningDetect, PlannerClaims | undefined>();
 
 interface SprintPlanningApply {
   mode: 'single' | 'dag';
@@ -369,23 +373,26 @@ export const sprintPlanningStep: StepDefinition<SprintPlanningDetect, SprintPlan
       spec: (await resolveSpecView(ctx, { full: true })).text,
       gateFeedback: gateOutput.feedback ?? '',
       planOrdering: await loadPlanOrdering(ctx),
-      claimContext: await loadPlannerClaims(ctx),
     };
   },
 
   llm: {
     prepare: async ({ ctx, detected }) => {
       const d = detected as SprintPlanningDetect;
+      // Drop legacy persisted peers before the runner checkpoints this detection.
+      delete (d as SprintPlanningDetect & { claimContext?: unknown }).claimContext;
+      plannerClaims.delete(d);
       await hydrateTaskBrief(ctx, d);
-      // Detection is persisted; refresh peers on every dispatch, including replay and disable.
-      d.claimContext = await loadPlannerClaims(ctx);
+      // Replays/retries always prepare before dispatch; a completed invocation's
+      // form/apply needs only the task's own detection and the saved planner output.
+      plannerClaims.set(d, await loadPlannerClaims(ctx));
     },
     requiredCapabilities: ['tool_use'],
     preForm: true,
     timeoutMs: 30 * 60 * 1000,
     buildPrompt: (args) => {
       const d = args.detected as SprintPlanningDetect;
-      const claims = buildPlannerClaimContext(d.claimContext);
+      const claims = buildPlannerClaimContext(plannerClaims.get(d));
       return [
         ...PLANNER_RULES,
         ...(claims ? ['', claims] : []),

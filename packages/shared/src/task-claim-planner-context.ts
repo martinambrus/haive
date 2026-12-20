@@ -5,7 +5,7 @@ import { fencedAgentBlock, fenceSafe, LINE_BREAK } from './utils/fenced-agent-te
 export const PLANNER_CLAIM_CONTEXT_LIMITS = { maxEntries: 100, maxBytes: 16_384 } as const;
 
 /** Bound the complete rendered block; never slice a path or a fence. Rechecked at build time
- * because detect_output is persisted and may predate filtering or contain obsolete budgets. */
+ * so callers cannot bypass filtering or the prompt budget. */
 export function boundPlannerClaims(
   claims: PlannerClaims | undefined,
   limits: { maxEntries: number; maxBytes: number } = PLANNER_CLAIM_CONTEXT_LIMITS,
