@@ -963,6 +963,7 @@ Follow-ups found by the #1314 driver:
 (+1, 2026-12-18, T836 S3 D2 driver) `scripts/test/ci-gated-list.test.mjs`: an opt-in gated test row (D2's real-Docker broker test) again needed both hand-edited lists. PRE-EXISTING design; same fix direction.
 (+1, 2026-12-18, T836 S3 E driver) a gated row with its own Redis URL also needs a hand-written `delete step.env?.<NAME>` line in `scripts/test/ci-step-independence.test.mjs` ~:1002. Derive it from the row.
 (+1, 2026-12-18, T836 S3 F driver) third opt-in case: `benchmark-protected-verify-docker.test.ts` needed a data exemption row in `scripts/test/ci-gated-list.test.mjs`, since the guard has no opt-in category.
+(+1, 2026-12-20, cross-task claims slice 2 PR 2 review) about 171 gated test files guard their URL with `new URL(url).pathname.startsWith('/<prefix>')` only; postgres.js 4.2.0 copies query parameters into the connection settings, so `?database=<other>` on an accepted path connects elsewhere. PRE-EXISTING, minor (test env only). Fix: one shared guard helper that also refuses a query string (as `packages/database/test/task-claim-protocol-db.test.ts` now does), adopted by the gated-list check.
 
 ### T743 · FNF[extension-lock-recovery] · the extension's window lock has no stale recovery
 
@@ -1887,22 +1888,19 @@ status: open for items 2 and 3 (item 1 done 2026-12-18, #1498 `fe0280569`: all 2
 
 Item 2 note (2026-12-18): `task_events` has no sequence column, so a strict order needs a migration or a payload field (for example the pass number); not a light fix.
 
-### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+10)
+### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+7)
 
-status: open · kind: fix · found: CTC-1 reviews 2026-12-13 (`.claude/tmp/codex-run/CTC-1/review.md`, `review-2.md`) · priority: P4
+status: open · items 2, 8, 9, 10 shipped in slice 2 PR 1 (PR 1555, b58b08f5f, 2026-12-20); items 1 and 5 ride with slice 2 PR 4; 3 and 4 are kept on purpose (plan settled defaults) · kind: fix · found: CTC-1 reviews 2026-12-13 (`.claude/tmp/codex-run/CTC-1/review.md`, `review-2.md`) · priority: P4
 
 Slice 1 of `docs/plans/cross-task-claims.md` (read-only claims, PR #1432; topic `docs/architecture/cross-task-claims.md`). Items 1-5 and 8-10 bear on slice 2 and ride with it; 6-7 are PRE-EXISTING.
 
 1. A claim lost to the plan-only fallback (a non-fence failure at `06b`) is never retried: `refreshClaimActualFiles` returns at the missing-claim check, so the task stays unobserved until `06b` is re-applied. Decide in slice 2: a metric, or `07`/`10` re-run `writeTaskClaim`.
-2. The overlap pass is O(claims^2) while it holds the repository advisory lock; the per-list cap bounds each pair, not the number of in-flight tasks per repository.
-3. `quick_bugfix` tasks hold no claim (the path has no `06b`, `shared/src/step-engine/execution-paths.ts`).
-4. A workflow task with `dead_at` set and a non-terminal status still counts as in flight (`shared/src/task-claims.ts` `liveClaims`).
-5. `refineEstimateFromPlan` (`06b-sprint-planning.ts` ~:267) ignores the new single-mode `estimated_files`.
-6. PRE-EXISTING: failed-issue escalation depends on `reviewEnabled` (`worker/src/step-engine/dag-executor.ts` ~:3695).
-7. PRE-EXISTING: per-issue `estimated_files` (`shared/src/schemas/dag.ts` ~:28) is strict; one `null` fails the whole plan parse.
-8. The claim row write runs without a lock bound: `boundedLockWait` resets `lock_timeout` after the planning callback, so `write(tx, repositoryId)` (`shared/src/task-claims.ts` ~:163) can wait behind a concurrent task delete while the repository lock is held. The plan is still kept by the fallback. Fix: wrap the write in `boundedLockWait(..., lateLockMs)`. From review 3.
-9. A non-array `affectedComponents.named`, or a `null` element, throws inside the claim try (`worker/src/step-engine/task-claims.ts` ~:82-93); it falls to the plan-only fallback with a warn. Fix: `Array.isArray` guard and `n?.id`.
-10. `refreshClaimActualFiles` reads `baseBranch` through `loadPreviousStepOutput` (~:140); main now has `loadTaskBaseBranch` (`repo/task-worktree.ts`, latest round, skipped round null, `isBranchName`). Check they pick the same round before slice 2 relies on actual files.
+2. `quick_bugfix` tasks hold no claim (the path has no `06b`, `shared/src/step-engine/execution-paths.ts`).
+3. A workflow task with `dead_at` set and a non-terminal status still counts as in flight (`shared/src/task-claims.ts` `liveClaims`).
+4. `refineEstimateFromPlan` (`06b-sprint-planning.ts` ~:267) ignores the new single-mode `estimated_files`.
+5. PRE-EXISTING: failed-issue escalation depends on `reviewEnabled` (`worker/src/step-engine/dag-executor.ts` ~:3695).
+6. PRE-EXISTING: per-issue `estimated_files` (`shared/src/schemas/dag.ts` ~:28) is strict; one `null` fails the whole plan parse.
+7. (slice 2 PR 1 review) `recordSprintClaim` reads `04-phase-0b-pre-planning` through `loadPreviousStepOutput` (latest round, any status), the same class as item 10: a skipped or failed latest `04` round would still contribute its `named` ids to `component_ids`. Components only inform, so the effect is a stale shared-component line. PRE-EXISTING, minor. Fix: read the latest done round, as `loadTaskBaseBranch` does for worktree setup.
 
 ### T813 · FNF[ACW] · auto-compact window leftovers after #1430 (+6)
 
