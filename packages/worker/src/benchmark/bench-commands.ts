@@ -36,7 +36,7 @@ import { RUN_WAITS, type RunWaits } from './run-waits.js';
 import { buildRuntimePlan } from './runtime-plan.js';
 import { RuntimePlanRefusal } from './runtime-document.js';
 import { VerificationSourceRefusal } from './verification-source.js';
-import { buildPlan, parsePlanInput, PlanRefusal, type BenchPlan } from './bench-plan.js';
+import { parsePlanInput, PlanRefusal, type BenchPlan } from './bench-plan.js';
 import { createBenchJudgedChain, JudgeChainRefusal } from './bench-judged-chain.js';
 import { CohortRefusal, buildCohort, isExportable } from './cohort.js';
 import { readHostFile } from './manifest-inputs.js';
@@ -1445,7 +1445,11 @@ function refusalCode(error: unknown): string | null {
   return null;
 }
 
-export async function runBenchCommand(argv: readonly string[], deps: BenchDeps): Promise<number> {
+async function commandContext(
+  argv: readonly string[],
+  deps: BenchDeps,
+  handle: (ctx: Ctx) => Promise<number>,
+): Promise<number> {
   const stdout = deps.stdout ?? ((line) => void process.stdout.write(`${line}\n`));
   const stderr = deps.stderr ?? ((line) => void process.stderr.write(`${line}\n`));
   const command = argv[0] as Command;
@@ -1459,7 +1463,7 @@ export async function runBenchCommand(argv: readonly string[], deps: BenchDeps):
       base,
       out: (obj) => stdout(JSON.stringify(obj)),
     };
-    return await HANDLERS[command](ctx);
+    return await handle(ctx);
   } catch (error) {
     if (error instanceof UsageError) {
       stderr(error.message);
@@ -1484,4 +1488,39 @@ export async function runBenchCommand(argv: readonly string[], deps: BenchDeps):
     stdout(JSON.stringify({ result: 'failed', code: 'unexpected' }));
     return 1;
   }
+}
+
+export async function runBenchCommand(argv: readonly string[], deps: BenchDeps): Promise<number> {
+  return commandContext(argv, deps, (ctx) => HANDLERS[argv[0] as Command](ctx));
+}
+
+/** Refuses usage and a non-approved plan offline, but grants no execution authority.
+ * Called only in the disposable precheck process, never in the measured controller. */
+export async function precheckBenchCommand(
+  argv: readonly string[],
+  deps: Pick<BenchDeps, 'stdout' | 'stderr' | 'cwd'> = {},
+): Promise<number> {
+  return commandContext(argv, deps, async (ctx) => {
+    if (argv[0] !== 'run') return 0;
+    const approval = ctx.values.get('approved-plan-hash')!;
+    if (!hashSchema.safeParse(approval).success) throw new BenchRefusal('plan_not_approved');
+    let computed: string;
+    try {
+      const pack = await readPack(path.resolve(ctx.base, ctx.values.get('pack')!));
+      const input = parsePlanInput(
+        await readJson(path.resolve(ctx.base, ctx.values.get('input')!)),
+      );
+      const runtimeFile = ctx.values.get('runtime');
+      if (!runtimeFile) return 0; // the measured path owns the runtime refusal convention
+      const runtime = await readJson(runtimeFile);
+      computed = (await buildRuntimePlan(pack, input, runtime, ctx.values.get('vendor-dir')!))
+        .planHash;
+    } catch {
+      // A failure to derive is not an approval verdict. Preserve measured refusal precedence,
+      // in particular judge build drift before calibration. The controller will fail closed.
+      return 0;
+    }
+    if (computed !== approval) throw new BenchRefusal('plan_not_approved');
+    return 0;
+  });
 }

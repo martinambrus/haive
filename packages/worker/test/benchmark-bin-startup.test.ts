@@ -1,5 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
-const state = vi.hoisted(() => ({ events: [] as string[] }));
+const state = vi.hoisted(() => ({ events: [] as string[], precheckCode: 0 }));
+vi.mock('../src/benchmark/startup-precheck.js', () => ({
+  precheckStartup: async () => {
+    state.events.push('precheck');
+    return state.precheckCode;
+  },
+}));
 vi.mock('../src/benchmark/installation-measurement.js', () => ({
   primeInstallation: async () => {
     state.events.push('prime');
@@ -23,6 +29,7 @@ afterEach(() => {
   process.exitCode = exit;
   vi.resetModules();
   state.events = [];
+  state.precheckCode = 0;
 });
 it('bin primes before cli.js is evaluated and before main runs', async () => {
   process.argv = [
@@ -39,5 +46,13 @@ it('bin primes before cli.js is evaluated and before main runs', async () => {
     '/synthetic/vendor',
   ];
   await import('../src/benchmark/bin.js');
-  expect(state.events).toEqual(['prime', 'cli loaded', 'main']);
+  expect(state.events).toEqual(['precheck', 'prime', 'cli loaded', 'main']);
+});
+
+it.each([2, 3])('a startup refusal (%i) loads neither the scanner nor CLI', async (code) => {
+  state.precheckCode = code;
+  process.argv = ['node', 'bin', 'run'];
+  await import('../src/benchmark/bin.js');
+  expect(state.events).toEqual(['precheck']);
+  expect(process.exitCode).toBe(code);
 });
