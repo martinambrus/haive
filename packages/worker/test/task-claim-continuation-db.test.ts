@@ -1219,6 +1219,11 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
           'repair in progress\n',
         );
         expect(await git(integration, ['ls-files', '--stage'])).toBe(index);
+        expect(
+          await db.query.mergeDirClaims.findFirst({
+            where: eq(schema.mergeDirClaims.taskStepId, ctx.taskStepId),
+          }),
+        ).toBeUndefined();
         expect(result.status).toBe('held');
         expect((await journal()).merge).toMatchObject({ status: 'refused' });
         expect(
