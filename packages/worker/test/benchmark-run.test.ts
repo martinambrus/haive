@@ -711,7 +711,7 @@ describe('(e2) a truncated answer', () => {
       getRun: (id: string) => w.store.getRun(id),
       getPack: async () => ({ ...row, manifest }) as never,
       getGrade: async () => null,
-      listGrades: async () => [],
+      listGrades: async () => ({ items: [], nextCursor: null }),
       appendGrade: async () => {
         throw new Error('graded a truncated answer');
       },
@@ -1436,7 +1436,7 @@ describe('T867 prove seam', () => {
         getRun: (id: string) => w.store.getRun(id),
         getPack: async () => ({ ...row, manifest }) as never,
         getGrade: async () => null,
-        listGrades: async () => [],
+        listGrades: async () => ({ items: [], nextCursor: null }),
         appendGrade: async () => {
           throw new Error('graded');
         },
