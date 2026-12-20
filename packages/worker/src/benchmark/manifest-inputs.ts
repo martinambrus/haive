@@ -221,13 +221,13 @@ export async function readObject(anchor: string, rel: string, maxBytes = 512 * 1
   if (!file) throw new Error('Missing frozen file');
   try {
     const before = await file.stat();
-    if (before.nlink !== 1 || before.size > maxBytes)
-      throw new Error('Linked/oversize frozen file');
+    if (before.nlink !== 1) throw new Error('Linked frozen file');
+    if (before.size > maxBytes) throw new Error('Frozen file oversize limit');
     const data = Buffer.alloc(before.size);
     let at = 0;
     while (at < data.length) {
       const result = await file.read(data, at, data.length - at, at);
-      if (!result.bytesRead) throw new Error('Moving source tree');
+      if (!result.bytesRead) throw new Error('Short frozen file read');
       at += result.bytesRead;
     }
     const after = await file.stat();
