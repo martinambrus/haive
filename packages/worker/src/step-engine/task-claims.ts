@@ -56,6 +56,26 @@ async function guardClaimWrite(ctx: StepContext, tx: DbTx): Promise<void> {
   if (!task) throw new StepSupersededError(ctx.taskStepId);
 }
 
+/** Retire only unresolved generations, after the owned step/task fence. */
+async function supersedeClaimDependencies(
+  tx: DbTx,
+  taskId: string,
+  planningGeneration?: string,
+): Promise<void> {
+  await tx
+    .update(schema.taskClaimDependencies)
+    .set({ state: 'superseded', resolvedAt: sql`clock_timestamp()` })
+    .where(
+      and(
+        eq(schema.taskClaimDependencies.waiterTaskId, taskId),
+        ...(planningGeneration
+          ? [sql`${schema.taskClaimDependencies.planningGeneration} <> ${planningGeneration}::uuid`]
+          : []),
+        eq(schema.taskClaimDependencies.state, 'unresolved'),
+      ),
+    );
+}
+
 /** Plan and claim commit together when observation succeeds; a rolled-back observation
  * falls back to one fenced plan commit. Inactive claims retain the original persist path. */
 export async function recordSprintClaim(
@@ -115,23 +135,7 @@ export async function recordSprintClaim(
     };
   };
   if (parking || parkingUnknown) await prepareAdmission();
-  const publish = async (tx: DbTx) => {
-    // Every published plan retires the prior unresolved generations, even when
-    // parking is disabled and the successful output carries no admission marker.
-    await tx
-      .update(schema.taskClaimDependencies)
-      .set({ state: 'superseded', resolvedAt: sql`clock_timestamp()` })
-      .where(
-        and(
-          eq(schema.taskClaimDependencies.waiterTaskId, ctx.taskId),
-          ...(admission
-            ? [
-                sql`${schema.taskClaimDependencies.planningGeneration} <> ${admission.planningGeneration}::uuid`,
-              ]
-            : []),
-          eq(schema.taskClaimDependencies.state, 'unresolved'),
-        ),
-      );
+  const publishAdmission = async (tx: DbTx) => {
     if (!admission) return;
     await tx
       .update(schema.taskSteps)
@@ -140,11 +144,19 @@ export async function recordSprintClaim(
       })
       .where(eq(schema.taskSteps.id, ctx.taskStepId));
   };
+  const publish = async (tx: DbTx) => {
+    // Successful observation retires old generations even with parking disabled.
+    await supersedeClaimDependencies(tx, ctx.taskId, admission?.planningGeneration);
+    await publishAdmission(tx);
+  };
   let persisted = false;
   const persistFenced = async (tx: DbTx) => {
     await persist(tx as unknown as StepContext['db']);
     // DAG rows precede the owned step/task fence, matching Retry's lock order.
     await guardClaimWrite(ctx, tx);
+  };
+  const persistObserved = async (tx: DbTx) => {
+    await persistFenced(tx);
     await publish(tx);
     persisted = true;
   };
@@ -167,25 +179,31 @@ export async function recordSprintClaim(
         : [],
     };
     if (admission && parking) {
-      await writeTaskClaim(ctx.db, input, persistFenced, {}, async (tx, repositoryId, hotspots) => {
-        const coverage = await recordClaimDependencies(
-          tx,
-          ctx.taskId,
-          repositoryId,
-          admission!,
-          hotspots,
-        );
-        admission!.claimWritten = true;
-        admission!.state =
-          !coverage.incomplete &&
-          admission!.units.length > 0 &&
-          admission!.units.every((unit) => !unit.incomplete) &&
-          !boundClaimPaths(admission!.units.flatMap((unit) => unit.files)).truncated
-            ? 'verified'
-            : 'unverified';
-        await publish(tx);
-      });
-    } else await writeTaskClaim(ctx.db, input, persistFenced);
+      await writeTaskClaim(
+        ctx.db,
+        input,
+        persistObserved,
+        {},
+        async (tx, repositoryId, hotspots) => {
+          const coverage = await recordClaimDependencies(
+            tx,
+            ctx.taskId,
+            repositoryId,
+            admission!,
+            hotspots,
+          );
+          admission!.claimWritten = true;
+          admission!.state =
+            !coverage.incomplete &&
+            admission!.units.length > 0 &&
+            admission!.units.every((unit) => !unit.incomplete) &&
+            !boundClaimPaths(admission!.units.flatMap((unit) => unit.files)).truncated
+              ? 'verified'
+              : 'unverified';
+          await publish(tx);
+        },
+      );
+    } else await writeTaskClaim(ctx.db, input, persistObserved);
   } catch (err) {
     // writeTaskClaim has fully rolled back, including any planning callback writes.
     // Its late-write timeout can abort the planning callback too. Retry outside that
@@ -204,7 +222,12 @@ export async function recordSprintClaim(
     if (!admission) await prepareAdmission();
     admission!.claimWritten = false;
     admission!.state = 'unverified';
-    await ctx.db.transaction(persistFenced);
+    await ctx.db.transaction(async (tx) => {
+      await persistFenced(tx);
+      // Do not repeat failed dependency maintenance. The unverified marker forces
+      // entry repair before dependencies can be trusted (best effort with parking off).
+      await publishAdmission(tx);
+    });
   }
   return admission;
 }
@@ -417,7 +440,7 @@ export async function repairSprintClaimBeforeImplementation(ctx: StepContext): P
               hotspots,
             );
             if (coverage.incomplete) repair.state = 'unverified';
-          }
+          } else await supersedeClaimDependencies(tx, ctx.taskId, repair.planningGeneration);
           await tx
             .update(schema.taskSteps)
             .set({ output: { ...currentOutput, claimAdmission: repair } })

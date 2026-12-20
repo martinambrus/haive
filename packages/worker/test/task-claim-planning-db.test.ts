@@ -256,6 +256,92 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
       (await edges(waiter.taskId)).find((e) => e.state === 'superseded')!.resolvedAt,
     ).not.toBeNull();
   });
+  it.each([true, false])(
+    'commits plan-only fallback after a supersede failure and repairs old generations (park=%s)',
+    async (parkOn) => {
+      const holder = await context(),
+        waiter = await context();
+      await apply(holder);
+      await save(waiter, await apply(waiter));
+      const prior = await edges(waiter.taskId);
+      await db
+        .update(schema.taskClaimDependencies)
+        .set({ state: 'released' })
+        .where(
+          and(
+            eq(schema.taskClaimDependencies.waiterTaskId, waiter.taskId),
+            eq(schema.taskClaimDependencies.unitKey, prior[0]!.unitKey),
+          ),
+        );
+      await db
+        .update(schema.taskSteps)
+        .set({ status: 'running', output: null, rerunGeneration: 1 })
+        .where(eq(schema.taskSteps.id, waiter.taskStepId));
+      park = parkOn;
+      await db.execute(
+        sql`create function refuse_dependency_supersede() returns trigger language plpgsql as $$ begin raise exception 'fixture refusal' using errcode='XX000'; end $$`,
+      );
+      await db.execute(
+        sql`create trigger refuse_dependency_supersede before update on task_claim_dependencies for each statement execute function refuse_dependency_supersede()`,
+      );
+      let ctx: StepContext;
+      try {
+        const output = await apply({ ...waiter, rerunGeneration: 1 });
+        expect(output).toMatchObject({
+          mode: 'dag',
+          issueCount: 2,
+          claimAdmission: { state: 'unverified', claimWritten: false },
+        });
+        const stored = await db.query.taskSteps.findFirst({
+          where: eq(schema.taskSteps.id, waiter.taskStepId),
+        });
+        expect(stored?.output).toMatchObject({
+          claimAdmission: { state: 'unverified', claimWritten: false },
+        });
+        const plan = await db.query.taskDagPlans.findFirst({
+          where: eq(schema.taskDagPlans.taskStepId, waiter.taskStepId),
+        });
+        expect(plan?.id).toBe((output as any).planId);
+        expect(plan?.planJson).toMatchObject({ mode: 'dag', issues: [{ id: 'A' }, { id: 'B' }] });
+        expect((await edges(waiter.taskId)).map((e) => e.state).sort()).toEqual([
+          'released',
+          'unresolved',
+        ]);
+        await save(waiter, output);
+        ctx = await implementation(waiter);
+        if (parkOn) await expect(repairSprintClaimBeforeImplementation(ctx)).rejects.toThrow();
+        else await expect(repairSprintClaimBeforeImplementation(ctx)).resolves.toBeUndefined();
+        expect(
+          (
+            await db.query.taskSteps.findFirst({
+              where: eq(schema.taskSteps.id, waiter.taskStepId),
+            })
+          )?.output,
+        ).toMatchObject({
+          claimAdmission: { state: 'unverified', claimWritten: false },
+        });
+      } finally {
+        await db.execute(sql`drop trigger refuse_dependency_supersede on task_claim_dependencies`);
+        await db.execute(sql`drop function refuse_dependency_supersede()`);
+      }
+      await repairSprintClaimBeforeImplementation(ctx!);
+      const old = (await edges(waiter.taskId)).filter((edge) =>
+        prior.some((previous) => previous.planningGeneration === edge.planningGeneration),
+      );
+      expect(old.map((e) => e.state).sort()).toEqual(['released', 'superseded']);
+      expect(old.find((e) => e.state === 'superseded')!.resolvedAt).not.toBeNull();
+      expect(
+        (
+          await db.query.taskSteps.findFirst({
+            where: eq(schema.taskSteps.id, waiter.taskStepId),
+          })
+        )?.output,
+      ).toMatchObject({ claimAdmission: { claimWritten: true } });
+      expect((await edges(waiter.taskId)).filter((e) => e.state === 'unresolved')).toHaveLength(
+        parkOn ? 2 : 0,
+      );
+    },
+  );
   it.each(['single', 'override'])('derives one whole-spec unit for %s mode', async (kind) => {
     const holder = await context(),
       waiter = await context();

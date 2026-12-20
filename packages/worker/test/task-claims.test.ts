@@ -80,6 +80,23 @@ it.each([new TaskCancelledError(), new StepSupersededError(randomUUID())])(
     expect(ctx.logger.warn).not.toHaveBeenCalled();
   },
 );
+it.each([new TaskCancelledError(), new StepSupersededError(randomUUID())])(
+  'propagates a fence refusal from the plan-only fallback: %s',
+  async (err) => {
+    const ctx = context();
+    h.write.mockRejectedValueOnce(new Error('observation unavailable'));
+    ctx.db.transaction = vi.fn(async (work) => work(ctx.db)) as never;
+    const persist = vi.fn().mockRejectedValue(err);
+    await expect(
+      recordSprintClaim(
+        ctx,
+        { mode: 'single', rationale: '', max_parallel: 1, issues: [], levels: [] },
+        persist,
+      ),
+    ).rejects.toBe(err);
+    expect(persist).toHaveBeenCalledOnce();
+  },
+);
 afterEach(() => {
   vi.restoreAllMocks();
 });

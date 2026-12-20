@@ -197,7 +197,10 @@ before, apart from the two always-on changes at the end of this section.
   `depends_on` is untouched.
 - **Generations.** Each apply has one `planning_generation`. Every 06b apply while claims are on,
   whatever the park switch, marks the waiter's previous `unresolved` rows `superseded` in the
-  same transaction.
+  same transaction when observation succeeds. The plan-only fallback skips dependency
+  maintenance and persists an `unverified` admission; entry repair at 06c/07 supersedes
+  earlier unresolved generations before dependencies can be trusted. This repair is required
+  with parking on and best effort with parking off, where no parking decision consumes them.
 - **Admission.** The 06b output carries `claimAdmission`: `verified` when the claim and its
   dependencies were written, `unverified` when the plan-only fallback lost the claim, a list
   compared (including an earlier live holder's expected or actual files) was cut to its cap,
@@ -205,8 +208,9 @@ before, apart from the two always-on changes at the end of this section.
   `07-phase-2-implement` the runner calls `repairSprintClaimBeforeImplementation`
   (`worker/src/step-engine/task-claims.ts`), which rewrites the claim and, with parking on, its
   dependencies, then marks the admission. It retries once on `55P03`; a task with no repository
-  or already terminal has nothing to admit. With parking off it writes the claim only and never
-  fails the step; with parking on a repair failure fails the step. A config read failure warns
+  or already terminal has nothing to admit. With parking off it writes the claim and supersedes
+  old generations without adding dependencies, and never fails the step; with parking on a
+  repair failure fails the step. A config read failure warns
   and leaves the admission `unverified`, never acting as an explicit enable or disable.
 - **Enabling parking applies to new plans.** A plan made while parking was off has no rows and
   no admission to repair; it gets them when 06b runs again.
