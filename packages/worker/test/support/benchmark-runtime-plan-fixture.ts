@@ -28,7 +28,7 @@ export async function runtimeFixture() {
   const vendor = { vendorDir, plan };
   const base = calibrationPack();
   const pack = verificationPack(base, { plan: vendor.plan });
-  const capturedRuntime = runtimeOf(vendor.plan.image);
+  const capturedRuntime = runtimeOf(vendor.plan.image, vendor.plan.vendor.treeSha256);
   capturedRuntime.capture.preparationImageId = image('b');
   capturedRuntime.capture.inspectedImageIds.push(image('b'));
   const runtimeBytes = Buffer.from(canonicalJson(capturedRuntime));
