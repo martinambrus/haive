@@ -224,7 +224,7 @@ export async function readObject(anchor: string, rel: string, maxBytes = 512 * 1
  * pack paths, so `pathSchema` does not apply; `toSafeRel` still drops `.` and empty segments and refuses `..`. */
 export async function readHostFile(file: string, maxBytes: number) {
   if (!file.startsWith('/')) throw new Error('Host file must be absolute');
-  return readHeldFile('/', file.slice(1), maxBytes);
+  return readHeldFile('/', file.replace(/^\/+/, ''), maxBytes);
 }
 
 async function readHeldFile(anchor: string, rel: string, maxBytes: number) {

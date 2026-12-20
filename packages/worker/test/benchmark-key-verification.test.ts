@@ -538,7 +538,7 @@ const REFUSALS: Scenario[] = [
 ];
 
 describe('bench key-verification', () => {
-  it('refuses a symlinked ancestor of --section and accepts a plain path with /./ and a colon', async () => {
+  it('refuses a symlinked ancestor of --section and accepts a plain path with //, /./ and a colon', async () => {
     const ws = await workspace();
     const plain = path.join(ws.root, 'inputs', 'nested:v1', `${marked('input-file')}.json`);
     await mkdir(path.dirname(plain), { recursive: true });
@@ -551,7 +551,7 @@ describe('bench key-verification', () => {
     try {
       await expectRefused(ws, 'section_unreadable');
       expect(await hashTree(ws.out)).toBe('absent');
-      setFlag(ws, '--section', `${path.dirname(plain)}/.//${path.basename(plain)}`);
+      setFlag(ws, '--section', `/${path.dirname(plain)}/.//${path.basename(plain)}`);
       const got = await runWritten(ws, `verification plan added by ${AUTHOR}`);
       expect(findMarks([...got.raw, ...got.err].join('\n'))).toEqual([]);
     } finally {

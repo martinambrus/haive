@@ -597,7 +597,7 @@ describe('bench key-plan-refs', () => {
 });
 
 describe('bench key-plan-refs refusals', () => {
-  it('refuses a symlinked ancestor of --map and accepts a plain path with /./ and a colon', async () => {
+  it('refuses a symlinked ancestor of --map and accepts a plain path with //, /./ and a colon', async () => {
     const ws = await workspace();
     const plain = path.join(ws.root, 'inputs', 'nested:v1', `${marked('input-file')}.json`);
     await mkdir(path.dirname(plain), { recursive: true });
@@ -619,7 +619,7 @@ describe('bench key-plan-refs refusals', () => {
       expect(await hashTree(ws.out)).toBe('absent');
       expect(findMarks([...got.raw, ...got.err].join('\n'))).toEqual([]);
 
-      ws.argv[ws.argv.indexOf('--map') + 1] = `${path.dirname(plain)}/.//${path.basename(plain)}`;
+      ws.argv[ws.argv.indexOf('--map') + 1] = `/${path.dirname(plain)}/.//${path.basename(plain)}`;
       const written = await ws.run();
       expect(written.code).toBe(0);
       expect(written.err).toEqual([]);
