@@ -116,9 +116,22 @@ export const claimResumeSchema = z
     revisit: z
       .object({
         invocationId: z.string().uuid().nullable(),
-        // The full immutable queue request is written with the reservation. Its envelope is
-        // validated again by the worker before dispatch; spec is the dispatcher's opaque CLI spec.
-        payload: z.record(z.string(), z.unknown()).nullable(),
+        // Only the envelope is durable. Rebuild the CLI spec (including provider env)
+        // in memory and require the effective prompt to match before enqueueing.
+        payload: z
+          .object({
+            invocationId: z.string().uuid(),
+            taskId: z.string().uuid(),
+            taskStepId: z.string().uuid(),
+            userId: z.string().uuid(),
+            cliProviderId: z.string().uuid(),
+            kind: z.literal('cli'),
+            promptHash: z.string().regex(/^[a-f0-9]{64}$/),
+            timeoutMs: z.number().int().positive(),
+          })
+          .strict()
+          .nullable(),
+        retries: z.number().int().nonnegative().optional(),
         enqueued: z.boolean(),
         decision: replannerRevisitOutputSchema.nullable(),
         failure: z.string().nullable(),

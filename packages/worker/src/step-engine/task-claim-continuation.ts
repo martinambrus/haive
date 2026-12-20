@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
   boundedLockWait,
@@ -32,8 +32,13 @@ import { StepSupersededError, taskWriteTarget } from './step-ownership.js';
 import { type StepContext } from './step-definition.js';
 import { type AdvanceStepParams } from './step-runner.js';
 import { REPO_IS_DATA_AUTHORING_LINES } from './steps/_untrusted-repo.js';
+import { overrideOr } from './dispatch-timeout.js';
+import { runFinishedCleanly, runNeverAnswered } from './run-wait.js';
 import { noteSavedCliSkip } from './saved-cli-skip.js';
 import type { DispatchPlan } from '../orchestrator/dispatcher.js';
+
+export const MAX_CLAIM_REVISIT_RETRIES = 2;
+const promptHash = (prompt: string) => createHash('sha256').update(prompt).digest('hex');
 
 type Park = typeof schema.taskClaimParks.$inferSelect;
 type Source = typeof schema.taskSteps.$inferSelect;
@@ -46,6 +51,7 @@ interface PreparedRevisit {
   dispatchPlan?: DispatchPlan;
 }
 export interface ClaimContinuationSeams {
+  revisitRetryLimit?: number;
   pinBase(base: string): Promise<string | null>;
   contains(ancestor: string, descendant: string): Promise<boolean>;
   resolveMerge(
@@ -210,15 +216,21 @@ async function publish(
 /** Strict whole JSON or one closed JSON fence. No repair, earlier-example fallback or
  * hand-written fence reader: an ambiguous reply fails closed without another agent call. */
 function parseReply(raw: string): unknown {
+  const parse = (text: string): unknown =>
+    JSON.parse(text, (key, value: unknown) => {
+      if (key.includes('\0') || (typeof value === 'string' && value.includes('\0')))
+        throw new Error('NUL is not valid revisit text');
+      return value;
+    });
   try {
-    return JSON.parse(raw);
+    return parse(raw);
   } catch {
     /* a single fenced reply is also supported */
   }
   const fences = scanFences(raw.split('\n')).filter((f) => f.lang.toLowerCase() === 'json');
   if (fences.length !== 1 || fences[0]!.close === null)
     throw new Error('Expected one complete revisit JSON decision');
-  return JSON.parse(fences[0]!.content.join('\n'));
+  return parse(fences[0]!.content.join('\n'));
 }
 
 async function holderContext(ctx: StepContext, releases: ClaimReleaseEvidence[]) {
@@ -357,6 +369,9 @@ export async function advanceClaimContinuation(
     journal = after;
   };
   try {
+    // The integration resolver may need a fixer before it reaches the revisit.
+    if ((!params.providers || !params.deps) && !journal?.applied)
+      return hold('Release revisit dispatch dependencies are unavailable; retaining the hold.');
     if (!journal) {
       const parking = await enabled();
       if (parking === undefined)
@@ -453,6 +468,7 @@ export async function advanceClaimContinuation(
         revisit: {
           invocationId: null,
           payload: null,
+          retries: 0,
           enqueued: false,
           decision: null,
           failure: null,
@@ -565,11 +581,8 @@ export async function advanceClaimContinuation(
     if (state.revisit.failure)
       return { status: 'failed', reason: state.revisit.failure, journal: state };
     if (state.applied) return completed(state);
-    if (!state.revisit.invocationId) {
-      const parking = await enabled();
-      if (parking === undefined)
-        return hold('Claim continuation configuration could not be read; retaining the hold.');
-      if (!parking) return { status: 'disabled', journal: state };
+    let prepared: PreparedRevisit | undefined;
+    const prepare = async (): Promise<PreparedRevisit | null> => {
       const prompt =
         REPO_IS_DATA_AUTHORING_LINES.join('\n') +
         '\n' +
@@ -577,38 +590,57 @@ export async function advanceClaimContinuation(
           state.units,
           await holderContext(ctx, state.releaseSet),
           ctx.userId,
+          state.merge.status === 'merged',
         );
-      let prepared: PreparedRevisit;
-      if (seams.prepareRevisit) prepared = await seams.prepareRevisit(prompt);
-      else {
-        const dispatch = await prepareReplannerDispatch(params, prompt);
-        if (dispatch.mode === 'skip' || dispatch.invocation?.kind !== 'cli' || !dispatch.providerId)
-          return hold('No replanner provider is available for the release revisit.');
-        prepared = {
-          providerId: dispatch.providerId,
-          effort: dispatch.effort ?? null,
-          assignedAgentIds: dispatch.invocation.spec.assignedAgentIds ?? [],
-          prompt: dispatch.effectivePrompt ?? prompt,
-          spec: dispatch.invocation.spec,
-          dispatchPlan: dispatch,
-        };
-      }
+      if (seams.prepareRevisit) return seams.prepareRevisit(prompt);
+      const dispatch = await prepareReplannerDispatch(
+        {
+          ...params,
+          cliProviderId: state.revisit.payload?.cliProviderId ?? params.cliProviderId,
+        },
+        prompt,
+      );
+      if (dispatch.mode === 'skip' || dispatch.invocation?.kind !== 'cli' || !dispatch.providerId)
+        return null;
+      return {
+        providerId: dispatch.providerId,
+        effort: dispatch.effort ?? null,
+        assignedAgentIds: dispatch.invocation.spec.assignedAgentIds ?? [],
+        prompt: dispatch.effectivePrompt ?? prompt,
+        spec: dispatch.invocation.spec,
+        dispatchPlan: dispatch,
+      };
+    };
+    if (!state.revisit.invocationId) {
+      if (!params.providers || !params.deps)
+        return hold('Release revisit dispatch dependencies are unavailable; retaining the hold.');
+      const parking = await enabled();
+      if (parking === undefined)
+        return hold('Claim continuation configuration could not be read; retaining the hold.');
+      if (!parking) return { status: 'disabled', journal: state };
+      prepared = (await prepare()) ?? undefined;
+      if (!prepared) return hold('No replanner provider is available for the release revisit.');
       // The switch may change while provider preparation reads its inputs.
       const stillEnabled = await enabled();
       if (stillEnabled === undefined)
         return hold('Claim continuation configuration could not be read; retaining the hold.');
       if (!stillEnabled) return { status: 'disabled', journal: state };
       const invocationId = randomUUID();
-      const payload: CliExecJobPayload = {
+      const current = await ctx.db.query.taskSteps.findFirst({
+        where: eq(schema.taskSteps.id, ctx.taskStepId),
+      });
+      if (!current) throw new StepSupersededError(ctx.taskStepId);
+      const payload = {
         invocationId,
         taskId: ctx.taskId,
         taskStepId: ctx.taskStepId,
         userId: ctx.userId,
         cliProviderId: prepared.providerId,
-        kind: 'cli',
-        spec: prepared.spec,
-        timeoutMs: 30 * 60 * 1000,
+        kind: 'cli' as const,
+        promptHash: promptHash(prepared.prompt),
+        timeoutMs: overrideOr(current, 30 * 60 * 1000)!,
       };
+      const reservation = prepared;
       await persist(
         { ...state, revisit: { ...state.revisit, invocationId, payload: { ...payload } } },
         async (tx) => {
@@ -616,20 +648,20 @@ export async function advanceClaimContinuation(
             id: invocationId,
             taskId: ctx.taskId,
             taskStepId: ctx.taskStepId,
-            cliProviderId: prepared.providerId,
+            cliProviderId: reservation.providerId,
             mode: 'cli',
-            prompt: prepared.prompt,
-            effort: prepared.effort,
-            assignedAgentIds: prepared.assignedAgentIds,
+            prompt: reservation.prompt,
+            effort: reservation.effort,
+            assignedAgentIds: reservation.assignedAgentIds,
             haiveBuild: currentBuildStamp(),
           });
         },
-        prepared.dispatchPlan
+        reservation.dispatchPlan
           ? (tx) =>
               noteSavedCliSkip(
                 tx as unknown as StepContext['db'],
                 ctx.taskStepId,
-                prepared.dispatchPlan!,
+                reservation.dispatchPlan!,
               )
           : undefined,
       );
@@ -648,16 +680,55 @@ export async function advanceClaimContinuation(
       return { status: 'failed' as const, reason, journal: journal! };
     };
     if (!state.revisit.decision) {
-      if (!invocation || invocation.supersededAt)
-        return fail(
-          'The recorded revisit invocation is missing or superseded; explicit Retry is required.',
+      if (
+        !invocation ||
+        invocation.supersededAt ||
+        (invocation.endedAt &&
+          !invocation.consumedAt &&
+          (runNeverAnswered(invocation) ||
+            !runFinishedCleanly(invocation) ||
+            !invocation.rawOutput?.trim()))
+      ) {
+        const retries = state.revisit.retries ?? 0;
+        if (retries >= (seams.revisitRetryLimit ?? MAX_CLAIM_REVISIT_RETRIES))
+          return hold(
+            'The release revisit infrastructure retry limit was reached; retaining the hold. Retry after restoring the provider.',
+          );
+        await persist(
+          {
+            ...state,
+            revisit: {
+              invocationId: null,
+              payload: null,
+              enqueued: false,
+              decision: null,
+              failure: null,
+              retries: retries + 1,
+            },
+          },
+          async (tx) => {
+            if (invocation)
+              await tx
+                .update(schema.cliInvocations)
+                .set({
+                  consumedAt: sql`coalesce(${schema.cliInvocations.consumedAt}, clock_timestamp())`,
+                  supersededAt: sql`coalesce(${schema.cliInvocations.supersededAt}, clock_timestamp())`,
+                })
+                .where(eq(schema.cliInvocations.id, invocation.id));
+          },
         );
+        return { status: 'retry', journal: journal! };
+      }
       if (!invocation.endedAt) {
         if (!state.revisit.enqueued && !invocation.startedAt) {
           const parking = await enabled();
           if (parking === undefined)
             return hold('Claim continuation configuration could not be read; retaining the hold.');
           if (!parking) return { status: 'disabled', journal: state };
+          if (!params.providers || !params.deps)
+            return hold(
+              'Release revisit dispatch dependencies are unavailable; retaining the hold.',
+            );
           const payload = state.revisit.payload;
           if (
             !payload ||
@@ -669,11 +740,27 @@ export async function advanceClaimContinuation(
             payload.kind !== 'cli'
           )
             throw new Error('Invalid persisted revisit dispatch envelope');
+          prepared ??= (await prepare()) ?? undefined;
+          if (!prepared || prepared.providerId !== payload.cliProviderId)
+            return hold('The reserved revisit provider is unavailable; retaining the hold.');
+          if (
+            promptHash(prepared.prompt) !== payload.promptHash ||
+            promptHash(invocation.prompt ?? '') !== payload.promptHash
+          )
+            return hold(
+              'The rebuilt release revisit prompt differs from its reservation; retaining the hold.',
+            );
+          // Preparation can race the kill switch, including during crash recovery.
+          const stillEnabled = await enabled();
+          if (stillEnabled === undefined)
+            return hold('Claim continuation configuration could not be read; retaining the hold.');
+          if (!stillEnabled) return { status: 'disabled', journal: state };
           await ctx.db.transaction((tx) => fence(ctx, tx, park, source, state));
           // Queue acknowledgement loss reuses the same durable job id and invocation.
           // The CLI pickup fence also refuses an already started/ended invocation.
-          await params.deps!.enqueueCliInvocation(
-            payload as unknown as CliExecJobPayload,
+          const { promptHash: _promptHash, ...envelope } = payload;
+          await params.deps.enqueueCliInvocation(
+            { ...envelope, spec: prepared.spec } satisfies CliExecJobPayload,
             `claim-revisit-${invocation.id}`,
           );
           await persist({ ...state, revisit: { ...state.revisit, enqueued: true } });

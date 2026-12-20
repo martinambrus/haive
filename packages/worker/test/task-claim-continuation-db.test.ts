@@ -7,7 +7,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { and, eq, sql } from 'drizzle-orm';
 import { createDatabase, schema, type Database } from '@haive/database';
 import { configService, logger } from '@haive/shared';
-import { advanceClaimContinuation } from '../src/step-engine/task-claim-continuation.js';
+import {
+  advanceClaimContinuation,
+  MAX_CLAIM_REVISIT_RETRIES,
+} from '../src/step-engine/task-claim-continuation.js';
 import { StepSupersededError } from '../src/step-engine/step-ownership.js';
 import { hasCliWork } from '../src/queues/task-queue.js';
 import { dagExecuteStep } from '../src/step-engine/steps/workflow/06c-dag-execute.js';
@@ -428,6 +431,177 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
       expect(await hasCliWork(db, ctx.taskStepId, 0, '06c-dag-execute')).toBe(false);
     },
   );
+  it.each(['killed', 'restart', 'cancelled', 'outage', 'unanswered'])(
+    're-dispatches a %s revisit within its own bounded retry budget',
+    async (kind) => {
+      await release(0);
+      await release(1);
+      await advance();
+      const previous = await finish();
+      await db
+        .update(schema.cliInvocations)
+        .set({
+          rawOutput: null,
+          exitCode: kind === 'killed' ? 137 : kind === 'unanswered' ? 0 : null,
+          errorMessage: kind === 'outage' ? 'Provider outage: HTTP 503 Service Unavailable' : null,
+          ...(kind === 'restart' ? { startedAt: null } : {}),
+          ...(kind === 'cancelled' ? { supersededAt: new Date(), endedAt: null } : {}),
+        })
+        .where(eq(schema.cliInvocations.id, previous));
+      expect((await advance()).status).toBe('retry');
+      expect((await advance()).status).toBe('waiting_cli');
+      expect((await journal()).revisit.invocationId).not.toBe(previous);
+      expect(enqueue).toHaveBeenCalledTimes(2);
+      expect(
+        (await db.query.taskDagPlans.findFirst({ where: eq(schema.taskDagPlans.id, plan) }))!
+          .replannerInvocations,
+      ).toBe(1);
+      await finish();
+      expect((await advance()).status).toBe('complete');
+      expect(
+        (await db.query.cliInvocations.findFirst({
+          where: eq(schema.cliInvocations.id, previous),
+        }))!.consumedAt,
+      ).not.toBeNull();
+    },
+  );
+  it('holds visibly when the infrastructure retry bound is exhausted', async () => {
+    expect(MAX_CLAIM_REVISIT_RETRIES).toBe(2);
+    await release(0);
+    await release(1);
+    await advance({ revisitRetryLimit: 1 });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const id = await finish();
+      await db
+        .update(schema.cliInvocations)
+        .set({ exitCode: 137, rawOutput: null })
+        .where(eq(schema.cliInvocations.id, id));
+      const result = await advance({ revisitRetryLimit: 1 });
+      expect(result.status).toBe(attempt === 0 ? 'retry' : 'held');
+      if (attempt === 0)
+        expect((await advance({ revisitRetryLimit: 1 })).status).toBe('waiting_cli');
+    }
+    expect((await advance({ revisitRetryLimit: 1 })).status).toBe('held');
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect((await journal()).revisit.failure).toBeNull();
+  });
+  it('journals only a dispatch envelope, never provider env keys or values', async () => {
+    await release(0);
+    await release(1);
+    const envVars = { PROVIDER_ENV_CANARY: 'private-env-value' };
+    await db
+      .update(schema.cliProviders)
+      .set({ envVars })
+      .where(eq(schema.cliProviders.id, provider));
+    const configured = (await db.query.cliProviders.findFirst({
+      where: eq(schema.cliProviders.id, provider),
+    }))!;
+    const envPrepare = async (prompt: string) => ({
+      providerId: provider,
+      prompt,
+      effort: null,
+      assignedAgentIds: [],
+      spec: { command: 'fixture', args: [], env: configured.envVars },
+    });
+    try {
+      expect((await advance({ prepareRevisit: envPrepare })).status).toBe('waiting_cli');
+      const saved = JSON.stringify(await journal());
+      expect(saved).not.toContain('PROVIDER_ENV_CANARY');
+      expect(saved).not.toContain('private-env-value');
+      expect((await journal()).revisit.payload).not.toHaveProperty('spec');
+      expect((enqueue.mock.calls as any)[0][0].spec.env).toEqual(envVars);
+    } finally {
+      await db
+        .update(schema.cliProviders)
+        .set({ envVars: {} })
+        .where(eq(schema.cliProviders.id, provider));
+    }
+  });
+  it('refuses a changed rebuilt prompt after a reservation crash', async () => {
+    await release(0);
+    await release(1);
+    await expect(
+      advance({
+        cut: async (stage: string) => {
+          if (stage === 'reservation') throw new Error('CRASH_RESERVED');
+        },
+      }),
+    ).rejects.toThrow('CRASH_RESERVED');
+    const changed = async (prompt: string) => ({
+      providerId: provider,
+      prompt: prompt + '\nchanged persona',
+      effort: null,
+      assignedAgentIds: [],
+      spec: { command: 'fixture', args: [] },
+    });
+    const result = await advance({ prepareRevisit: changed });
+    expect(result.status).toBe('held');
+    expect(result.reason).toContain('prompt');
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+  it('honours the step timeout override for a release revisit', async () => {
+    await release(0);
+    await release(1);
+    await db
+      .update(schema.taskSteps)
+      .set({ cliTimeoutOverrideMs: 5_400_000 })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+    await advance();
+    expect((enqueue.mock.calls as any)[0][0].timeoutMs).toBe(5_400_000);
+  });
+  it.each(['providers', 'deps'] as const)('holds on missing dispatch %s', async (key) => {
+    await release(0);
+    await release(1);
+    params = { ...params, [key]: undefined };
+    expect((await advance()).status).toBe('held');
+    expect(prepare).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+  it.each(['description', 'reason', 'reasoning'])(
+    'rejects NUL in agent %s as an invalid reply before the JSONB write',
+    async (key) => {
+      await release(0);
+      await release(1);
+      await advance();
+      const id = await finish();
+      const reply =
+        key === 'description'
+          ? {
+              decisions: [
+                {
+                  unitKey: 'A',
+                  action: 'adjust',
+                  description: 'invalid\0text',
+                  estimatedFiles: [],
+                },
+                { unitKey: 'B', action: 'keep' },
+              ],
+            }
+          : key === 'reason'
+            ? {
+                decisions: [
+                  {
+                    unitKey: 'A',
+                    action: 'drop',
+                    reason: 'invalid\0text',
+                    disposition: 'undelivered',
+                  },
+                  { unitKey: 'B', action: 'keep' },
+                ],
+              }
+            : {
+                decisions: units.map((u) => ({ unitKey: u.key, action: 'keep' })),
+                reasoning: 'invalid\0text',
+              };
+      await db
+        .update(schema.cliInvocations)
+        .set({ rawOutput: JSON.stringify(reply) })
+        .where(eq(schema.cliInvocations.id, id));
+      expect((await advance()).status).toBe('failed');
+      expect((await advance()).status).toBe('failed');
+      expect(prepare).toHaveBeenCalledTimes(1);
+    },
+  );
   it('settles an admitted merge while config is unreadable, preserving the hold without a revisit', async () => {
     await release(0);
     await release(1);
@@ -486,7 +660,7 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
       if (kind === 'orphan')
         await db
           .update(schema.cliInvocations)
-          .set({ rawOutput: null, exitCode: null })
+          .set({ consumedAt: new Date() })
           .where(eq(schema.cliInvocations.id, id));
       expect((await advance()).status).toBe('failed');
       expect((await advance()).status).toBe('failed');
@@ -610,7 +784,7 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
     expect(enqueue).not.toHaveBeenCalled();
     expect((await advance()).status).toBe('waiting_cli');
     expect((await journal()).revisit.invocationId).toBe(id);
-    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(prepare).toHaveBeenCalledTimes(2);
     expect(enqueue).toHaveBeenCalledTimes(1);
     await finish();
     await expect(
