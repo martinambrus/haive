@@ -137,6 +137,8 @@ export interface JudgeIsolationFacts {
   /** sha256 of the prompt bytes the runtime actually handed to the CLI (argv element or stdin
    *  bytes), measured from the spawn it made; null = not measured. */
   delivered: { promptSha256: string | null };
+  /** Judge sandbox ids only; legacy facts use `created.containers` for this count. */
+  sandboxContainers?: readonly string[];
   /** Exact ids the call created and exact ids it removed: nothing else may be removed. */
   created: {
     containers: readonly string[];

@@ -7,6 +7,8 @@ import {
   type RunFrame,
 } from '../src/benchmark/child-protocol.js';
 import { createJudgePort } from '../src/benchmark/judge-port.js';
+import { verifyJudgeCleanup, verifyJudgeIsolation } from '../src/benchmark/judge-evidence.js';
+import { ownedContainerName, ownershipLabels } from '../src/benchmark/resource-owner.js';
 import {
   buildProductionJudgeOptions,
   createProductionJudgePort,
@@ -187,6 +189,52 @@ describe('production judge composition', () => {
       code: 'proof_released',
     });
     expect(w.calls).toHaveLength(1);
+  });
+
+  it('classifies an unverified journalled store removal as a cleanup leak, not another judge call', async () => {
+    const w = world();
+    let storeId = '';
+    w.start.mockImplementationOnce(async ({ docker, journal, identity }) => {
+      const name = ownedContainerName(identity);
+      await journal.intend('container', name, 'postgres');
+      const result = await docker([
+        'run',
+        '-d',
+        '--pull',
+        'never',
+        '--name',
+        name,
+        ...Object.entries(ownershipLabels(identity, 'postgres')).flatMap(([k, v]) => [
+          '--label',
+          `${k}=${v}`,
+        ]),
+        images.postgres,
+      ]);
+      expect(result.exitCode).toBe(0);
+      storeId = result.stdout.trim();
+      await journal.created(name, storeId);
+      w.fake.hooks.push({
+        match: (args) => args[0] === 'rm' && args.includes(storeId),
+        action: 'fail',
+      });
+      return w.stores;
+    });
+    const evidence = await drive(createProductionJudgePort(w.input, w.deps).execute(w.req, {}));
+    expect(w.close).toHaveBeenCalledTimes(1);
+    expect(w.fake.containers.some((c) => c.id === storeId)).toBe(true);
+    expect(evidence.isolation?.created.containers).toContain(storeId);
+    expect(evidence.isolation?.removed.containers).not.toContain(storeId);
+    expect(
+      verifyJudgeIsolation(evidence.isolation, {
+        profile: w.profile,
+        usedScratch: new Set(),
+        sharedReadOnlyVolumes: [],
+        promptSha256: w.promptSha256,
+      }),
+    ).toEqual([]);
+    expect(verifyJudgeCleanup(evidence.outcome, evidence.isolation)).toEqual([
+      'cleanup_unverified',
+    ]);
   });
 
   it('names missing stores before any effect, instead of hiding it behind child wiring', async () => {

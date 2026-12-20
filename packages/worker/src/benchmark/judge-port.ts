@@ -812,6 +812,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         { kind: 'volume' as const, source: npm.source, target: NPM_CACHE_BASE_DIR, readOnly: true },
       ],
       delivered: { promptSha256: sha256(parts.prompt) },
+      sandboxContainers: [parts.cliId],
       created,
       removed,
       image: {

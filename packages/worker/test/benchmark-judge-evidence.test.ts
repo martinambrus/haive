@@ -331,6 +331,25 @@ describe('tools (T1-T7)', () => {
   });
 });
 
+describe('sandbox call count', () => {
+  it('counts explicit sandbox ids separately from leaked support containers', () => {
+    const facts = isolationFacts({
+      sandboxContainers: ['ctr-1'],
+      created: { containers: ['ctr-1', 'store-1'], volumes: ['lease-vol-1'] },
+    });
+    expect(verifyJudgeIsolation(facts, ctx())).toEqual([]);
+    expect(verifyJudgeCleanup(cleanOutcome(), facts)).toEqual(['cleanup_unverified']);
+  });
+
+  it.each([[], ['ctr-1', 'ctr-1'], ['foreign']])(
+    'refuses a missing, repeated or uncreated sandbox: %j',
+    (...sandboxContainers) => {
+      const facts = isolationFacts({ sandboxContainers });
+      expect(verifyJudgeIsolation(facts, ctx())).toContain('not_single_call');
+    },
+  );
+});
+
 describe('cleanup (C1-C4)', () => {
   const facts = () => isolationFacts();
   it('C1 clean passes; null outcome yields nothing', () => {

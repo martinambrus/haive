@@ -1119,7 +1119,8 @@ describe('C3 exit paths: the lease is finished once when taken and never otherwi
     });
     const ev = evidenceOf(r);
     expect(w.broker.finishCalls).toHaveLength(1);
-    expect(verifyJudgeIsolation(ev.isolation, isolationCtx(w))).toContain('not_single_call');
+    expect(verifyJudgeIsolation(ev.isolation, isolationCtx(w))).toEqual([]);
+    expect(verifyJudgeCleanup(ev.outcome, ev.isolation)).toContain('cleanup_unverified');
     expect(w.fake.containers).toContain(w.foreign.container);
   });
 });
