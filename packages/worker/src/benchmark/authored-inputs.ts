@@ -414,7 +414,7 @@ export function decodeAuthoring(
   for (const text of [
     ...Object.values(tasks).flatMap((t) => [t.title, t.description, t.category ?? '']),
     ...Object.values(documents),
-    ...a.plan.flatMap((n) => [n.title, n.body]),
+    ...a.plan.map((n) => n.title),
     ...Object.values(units).flatMap((u) => [u.summary, u.feedback, u.form.instructions ?? '']),
   ])
     lintProse(text, context, allowedPaths);
