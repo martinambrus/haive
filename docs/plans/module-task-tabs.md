@@ -1,5 +1,8 @@
 # Module task-page tabs; translator Translations tab (T829)
 
+> **Shipped** 2026-12-15: #1446 (`6e145133b`) and module #39 (`330ef2c`). Leftovers on board T833. The status below is
+> as written.
+>
 > Status: approved 2026-12-15 (owner: "Build it next"). PR1 (host slot) in progress.
 > Evidence: Codex read-only design map `.claude/tmp/codex-run/T829/design/design.md` (host 8c98cc8b2, translator 70d863b, file:line throughout).
 

@@ -1,5 +1,8 @@
 # Translator review converges: errors only after the first sweep, edge checks for neighbours (T819)
 
+> **Shipped** 2026-12-15: module #38 (`7a59c4e`, migration 0020) and #40 (`eceb103`). Leftovers on board T830. The
+> status below is as written.
+>
 > Status: design approved by the owner 2026-12-13 (T819); this plan written 2026-12-14; nothing built. Build after T767
 > activation slice 1 (module migration 0019 is taken by it; this plan's migration is the next free number).
 > Evidence: Codex read-only design `.claude/tmp/codex-run/T819/analysis/design.md` (module main `e37640b`, file:line
