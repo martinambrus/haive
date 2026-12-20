@@ -1099,9 +1099,11 @@ async function halt(
     const mergeHead = open.stdout.trim();
     let own =
       open.code === 0 &&
-      ((baseline && 'mergeHead' in baseline && mergeHead === baseline.mergeHead) ||
-        mergeHead === feature);
-    if (!own && open.code === 0 && feature !== null) {
+      (state.mode === 'integration'
+        ? mergeHead === feature
+        : (baseline && 'mergeHead' in baseline && mergeHead === baseline.mergeHead) ||
+          mergeHead === feature);
+    if (state.mode !== 'integration' && !own && open.code === 0 && feature !== null) {
       try {
         own = await isCommitAncestor(state.mergeDir, mergeHead, feature);
       } catch {
@@ -1239,12 +1241,24 @@ async function haltUnaborted(
  *  Returns resolved:true once the merge commits (or the action is not a merge / the
  *  merge is cleanly skipped) so the runner falls through to apply; resolved:false
  *  parks the step (waiting_cli) or halts it (failed). */
+class ForeignIntegrationMerge extends Error {
+  constructor(readonly state: MergeResolveState) {
+    super('Another merge is open; the pinned integration merge was not changed.');
+  }
+}
+
 export const resolveMergePhase: typeof resolveMergePhaseInMove = (...args) =>
   withProjectionMove(() => {
     const guard = args[4].claimContinuationFence;
-    return guard
-      ? continuationWriteFence.run(guard, () => resolveMergePhaseInMove(...args))
-      : resolveMergePhaseInMove(...args);
+    const resolve = async () => {
+      try {
+        return await resolveMergePhaseInMove(...args);
+      } catch (error) {
+        if (!(error instanceof ForeignIntegrationMerge)) throw error;
+        return haltRefused(args[0], args[2], args[4], error.state, error.message);
+      }
+    };
+    return guard ? continuationWriteFence.run(guard, resolve) : resolve();
   });
 
 async function resolveMergePhaseInMove(
@@ -1268,7 +1282,16 @@ async function resolveMergePhaseInMove(
 
   let state = current.mergeResolveState as MergeResolveState | null;
   const section = <T>(mergeDir: string, fn: (tx: Tx) => Promise<T>) =>
-    inMergeDir(db, current, params, mergeDir, fn);
+    state?.mode === 'integration' && state.phase === 'resolving'
+      ? inMergeDir(db, current, params, mergeDir, async (tx) => {
+          // Check inside every directory section, before relocation, abort or commit.
+          const head = await revParse(mergeDir, 'MERGE_HEAD');
+          const pinned = params.claimIntegrationSync?.pinnedCommit ?? state!.featureBranch;
+          if (head !== null && head !== (await revParse(mergeDir, `${pinned}^{commit}`)))
+            throw new ForeignIntegrationMerge(state!);
+          return fn(tx);
+        })
+      : inMergeDir(db, current, params, mergeDir, fn);
 
   // Haive's pending projection files are set aside while a merge opens in the checkout,
   // since git refuses a merge over them.
@@ -1728,6 +1751,7 @@ async function resolveMergePhaseInMove(
 
   // --- resolving: drive the fix-agent loop ---
   if (state.phase === 'resolving') {
+    if (state.mode === 'integration') await section(state.mergeDir, async () => {});
     let truncatedOnce = false;
     // (1) Ingest an in-flight fix agent.
     if (state.fixInvocationId) {

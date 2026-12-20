@@ -1066,6 +1066,8 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
     'overtaken-before-state',
     'foreign-resolving',
     'foreign-awaiting-guidance',
+    'foreign-abort',
+    'foreign-commit',
   ] as const)('runs the integration resolver through %s real Git', async (kind) => {
     const { dir, data: pinned } = await repositoryTemplate.copy();
     const integration = path.join(dir, '.haive/worktrees/waiter');
@@ -1175,15 +1177,23 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
         }))!;
         await db
           .update(schema.cliInvocations)
-          .set({ endedAt: new Date(), supersededAt: new Date(), exitCode: 143 })
+          .set({
+            startedAt: new Date(),
+            endedAt: new Date(),
+            supersededAt: kind === 'foreign-commit' ? null : new Date(),
+            exitCode: kind === 'foreign-commit' ? 0 : 143,
+            rawOutput: kind === 'foreign-commit' ? JSON.stringify({ status: 'resolved' }) : null,
+          })
           .where(eq(schema.cliInvocations.id, step.mergeResolveState!.fixInvocationId!));
         await db
           .update(schema.taskSteps)
           .set({
             mergeResolveState: {
               ...step.mergeResolveState!,
-              phase: kind === 'foreign-resolving' ? 'resolving' : 'awaiting-guidance',
-              fixInvocationId: null,
+              phase: kind === 'foreign-awaiting-guidance' ? 'awaiting-guidance' : 'resolving',
+              fixInvocationId: ['foreign-abort', 'foreign-commit'].includes(kind)
+                ? step.mergeResolveState!.fixInvocationId
+                : null,
               fixBaseline: null,
             },
           })
