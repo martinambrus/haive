@@ -15,7 +15,7 @@ it('preserves the nullable execution storage append chain without defaults or ba
       'execution_contract',
       ['budget_token_limit', 'budget_cost_limit_usd', 'budget_parked_at'],
     ],
-    [schema.taskSteps, 'provider_wait_provider_id', 'guard_state', []],
+    [schema.taskSteps, 'provider_wait_provider_id', 'guard_state', ['claim_wait_id']],
   ] as const) {
     const columns = getTableConfig(table).columns;
     const index = columns.findIndex((column) => column.name === name);

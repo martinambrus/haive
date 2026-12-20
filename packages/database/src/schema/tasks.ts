@@ -683,6 +683,9 @@ export const taskSteps = pgTable(
     providerWaitProviderId: uuid('provider_wait_provider_id'),
     /** Storage only until guarded execution ships; P6 never writes decisions. */
     guardState: jsonb('guard_state').$type<unknown>(),
+    /** PR 6 structural park pointer; validate with the park's generation and live wait stamp.
+     * Plain id avoids a circular schema FK; NULL leaves existing execution unchanged. */
+    claimWaitId: uuid('claim_wait_id'),
   },
   (table) => [
     index('task_steps_task_id_idx').on(table.taskId),
