@@ -1,3 +1,6 @@
+import { writeFileSync } from 'node:fs';
+import * as graders from '@haive/module-benchmarks/graders';
+import * as enforcement from '../src/benchmark/cohort-enforcement.js';
 import { access, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -102,6 +105,9 @@ const fields = [
   'producer.adapterHash',
   'portable.treeHash',
   'portable.readSetHash',
+  'portable.stateHash',
+  'portable.sourcePromptHash',
+  'portable.finalPromptHash',
   'frozen.configHash',
   'frozen.rulesHash',
   'frozen.approvalsHash',
@@ -329,4 +335,97 @@ it('a forged caller admission receipt cannot open the runtime', async () => {
     ),
   ).rejects.toMatchObject({ code: 'cohort_measurement_unavailable' });
   expect(paid).not.toHaveBeenCalled();
+});
+
+const derivedFields = [
+  'images.agent',
+  'images.verifier',
+  'images.retrieval',
+  'compositionHash',
+  'retrieval.snapshotHash',
+  'retrieval.chunkerHash',
+  'retrieval.indexHash',
+  'retrieval.textConfig',
+  'implementation.verifierHash',
+  'implementation.limitsHash',
+  'transport.toolPolicyHash',
+  'transport.egressHash',
+  'judge.policyHash',
+  'judge.calibrationHash',
+  'judge.familyMapHash',
+  'judge.bindingHash',
+  'runtime.judge.profile.configSha256',
+  'runtime.judge.profile.egressHash',
+];
+it.each(['dry-plan', 'run'])(
+  '%s checks every derived measured field before hashing or stores',
+  async (command) => {
+    const build = runtimePlanning.buildRuntimePlan;
+    for (const field of derivedFields) {
+      let differing = [field];
+      const spy = vi.spyOn(runtimePlanning, 'buildRuntimePlan').mockImplementation((...args) => {
+        const verify = args[5]!;
+        args[5] = (effective) => {
+          const changed = structuredClone(effective);
+          const names = field.split('.');
+          let parent: any = field.startsWith('runtime.') ? changed.runtime : changed.cohort;
+          if (names[0] === 'runtime') names.shift();
+          for (const name of names.slice(0, -1)) parent = parent[name];
+          const key = names.at(-1)!;
+          if (field.startsWith('retrieval.')) {
+            // All four retrieval pins must be present together in a valid cohort.
+            Object.assign(changed.cohort.retrieval, {
+              snapshotHash: sha256('wrong'),
+              chunkerHash: sha256('wrong'),
+              indexHash: sha256('wrong'),
+              textConfig: 'wrong',
+            });
+            differing = Object.keys(changed.cohort.retrieval)
+              .map((k) => `retrieval.${k}`)
+              .sort();
+          } else
+            parent[key] = field.startsWith('images.')
+              ? `sha256:${sha256('wrong')}`
+              : sha256('wrong');
+          verify(changed);
+        };
+        return build(...args);
+      });
+      try {
+        expect(await invoke(command), field).toEqual({
+          code: 3,
+          lines: [{ result: 'refused', code: 'cohort_measurement_mismatch', paths: differing }],
+        });
+      } finally {
+        spy.mockRestore();
+      }
+    }
+  },
+  20000,
+);
+it('the second admission gate catches drift after the first gate, immediately before artifacts open', async () => {
+  const built = await runtimePlanning.buildRuntimePlan(
+    s.pack,
+    approvedInput,
+    approvedRuntime,
+    s.vendorDir,
+  );
+  const admission = vi.spyOn(enforcement, 'verifyAdmission');
+  const grader = vi.spyOn(graders, 'checkPackGraderReadiness').mockImplementation(() => {
+    writeFileSync(path.join(s.root, 'worker/runtime.js'), 'changed after the first admission');
+    return { graderReady: true } as never;
+  });
+  deps.port = {} as never;
+  try {
+    expect(
+      (await invoke('run', approvedInput, approvedRuntime, false, built.planHash)).lines,
+    ).toEqual([{ result: 'refused', code: 'cohort_measurement_changed' }]);
+    expect(admission).toHaveBeenCalledTimes(2);
+    expect(grader).toHaveBeenCalledOnce();
+  } finally {
+    admission.mockRestore();
+    grader.mockRestore();
+    delete deps.port;
+    await writeFile(path.join(s.root, 'worker/runtime.js'), 'worker runtime');
+  }
 });

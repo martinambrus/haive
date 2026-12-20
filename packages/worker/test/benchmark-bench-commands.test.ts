@@ -1,4 +1,4 @@
-import './support/benchmark-enforcement-fake.js';
+import { enforcementFake } from './support/benchmark-enforcement-fake.js';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -257,16 +257,18 @@ describe('validate', () => {
 });
 
 describe('dry-plan', () => {
-  it('is byte-identical twice, matches buildPlan and never opens a store', async () => {
+  it('production refuses a runtime-less dry-plan without opening a store', async () => {
     const s = await setup();
     const openStore = vi.fn();
-    const a = await bench(['dry-plan', ...s.args()], { openStore });
-    const b = await bench(['dry-plan', ...s.args()], { openStore });
-    expect(a.code).toBe(0);
-    expect(a.out).toEqual(b.out);
-    expect(a.lines[0]!.planHash).toBe(s.planHash);
-    expect(a.lines[0]!.exportable).toBe(true);
-    expect(openStore).not.toHaveBeenCalled();
+    enforcementFake.real = true;
+    try {
+      const result = await bench(['dry-plan', ...s.args()], { openStore });
+      expect(result.code).toBe(3);
+      expect(result.lines).toEqual([{ result: 'refused', code: 'runtime_document_missing' }]);
+      expect(openStore).not.toHaveBeenCalled();
+    } finally {
+      enforcementFake.real = false;
+    }
   });
 
   it('changes the hash with the input and reports local-only cohorts', async () => {
