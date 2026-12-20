@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { resultEventSchema, type Grade } from '@haive/module-benchmarks/contracts';
 import { GRADER_VERSION } from '@haive/module-benchmarks/graders';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import { SANDBOX_UID } from '../src/sandbox/sandbox-identity.js';
 import { EXECUTION_PATHS } from '@haive/shared/schemas';
 import { ArtifactStore } from '../src/benchmark/artifacts.js';
 import { runBenchCommand, type BenchDeps } from '../src/benchmark/bench-commands.js';
@@ -109,7 +110,12 @@ async function world(runtime = true) {
   const openRunRuntime = vi.fn(async () => handle);
   const openStore = vi.fn(async () => ({ ...store.handle(), judges: handle.judges }));
   const loadReplay = vi.fn(productionBenchDeps().loadReplay!);
-  const deps: BenchDeps = { openStore, openRunRuntime, loadReplay };
+  const deps: BenchDeps = {
+    openStore,
+    openRunRuntime,
+    loadReplay,
+    controllerUid: () => SANDBOX_UID,
+  };
   const args = [
     'run',
     '--pack',
@@ -339,9 +345,24 @@ describe('bench run opens its approved runtime', () => {
     },
   );
 
-  it('names the unsupported root controller before opening execution', async () => {
+  it.each([0, 1001])(
+    'names unsupported controller uid %i before opening execution',
+    async (uid) => {
+      const w = await world();
+      w.deps.controllerUid = () => uid;
+      expect(await invoke(w.args, w.deps)).toMatchObject({
+        code: 3,
+        lines: [{ result: 'refused', code: 'controller_uid_mismatch' }],
+      });
+      expect(w.openRunRuntime).not.toHaveBeenCalled();
+      await noWrites(w);
+    },
+  );
+
+  it.each([0, 1001])('defaults to the process uid %i when no seam is supplied', async (uid) => {
     const w = await world();
-    vi.spyOn(process, 'getuid').mockReturnValue(0);
+    delete w.deps.controllerUid;
+    vi.spyOn(process, 'getuid').mockReturnValue(uid);
     expect(await invoke(w.args, w.deps)).toMatchObject({
       code: 3,
       lines: [{ result: 'refused', code: 'controller_uid_mismatch' }],

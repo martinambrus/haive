@@ -83,6 +83,8 @@ export interface BenchDeps {
   openStore?: () => Promise<BenchStoreHandle>;
   /** G3-6 calls this only after approval and account checks; other commands never open execution. */
   openRunRuntime?: (input: RunRuntimeInput) => Promise<RunRuntime>;
+  /** The controller identity check; defaults to the process uid. */
+  controllerUid?: () => number | undefined;
   artifactRoot?: string;
   port?: ObservationPort;
   loadPack?: RunDeps['loadPack'];
@@ -613,7 +615,8 @@ async function run(ctx: Ctx): Promise<number> {
   if (!deps.port) {
     if (!deps.openRunRuntime || !plan.runtime || !values.has('registry-dir'))
       throw new BenchRefusal('runtime_not_wired');
-    if (process.getuid?.() !== SANDBOX_UID) throw new BenchRefusal('controller_uid_mismatch');
+    if ((deps.controllerUid ?? (() => process.getuid?.()))() !== SANDBOX_UID)
+      throw new BenchRefusal('controller_uid_mismatch');
   }
   const artifacts = await openArtifacts(root);
   const phase = values.get('phase') ?? 'primary';
