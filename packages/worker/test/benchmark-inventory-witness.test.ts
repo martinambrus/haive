@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { afterEach, expect, it } from 'vitest';
@@ -36,3 +36,24 @@ it.each(['bytes', 'mode', 'addition', 'deletion', 'replacement', 'link'] as cons
     });
   },
 );
+
+it('hardlinked installed files tolerate external link churn but still refuse content changes', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'bench-witness-links-'));
+  roots.push(root);
+  await mkdir(path.join(root, 'runtime'));
+  const file = path.join(root, 'runtime/a.js');
+  await writeFile(file, 'before');
+  await link(file, path.join(root, 'store'));
+  const measured = await readInventory('worker', 'source', [
+    { anchor: root, rel: 'runtime', logical: 'worker' },
+  ]);
+  await link(file, path.join(root, 'other-install'));
+  await measured.verifyUnchanged();
+  await rm(path.join(root, 'other-install'));
+  await rm(path.join(root, 'store'));
+  await measured.verifyUnchanged();
+  await writeFile(file, 'after!');
+  await expect(measured.verifyUnchanged()).rejects.toMatchObject({
+    code: 'cohort_measurement_changed',
+  });
+});
