@@ -11,7 +11,11 @@ import { JOURNAL_FILE, recoverObservationScope, scratchName } from './observatio
 import { StoreVerificationError } from './private-database.js';
 import { ResourceRefusal } from './resource-guards.js';
 import type { DockerPort } from './resource-owner.js';
-import { forgetRuntimeProbe, listRuntimeProbes } from './runtime-probe-journal.js';
+import {
+  forgetRuntimeProbe,
+  listRuntimeProbes,
+  RUNTIME_PROBE_LIFETIME_MS,
+} from './runtime-probe-journal.js';
 
 const UNVERIFIED = 'recover_unverified';
 
@@ -188,7 +192,10 @@ export async function recoverExperimentResources(input: RecoveryInput): Promise<
         if (input.probeExperimentId !== undefined && probe.experimentId !== input.probeExperimentId)
           continue;
         report.checked += 1;
-        if (cutoff !== null && Date.parse(probe.startedAt) >= cutoff) {
+        if (
+          Date.now() - Date.parse(probe.startedAt) <= RUNTIME_PROBE_LIFETIME_MS ||
+          (cutoff !== null && Date.parse(probe.startedAt) >= cutoff)
+        ) {
           report.problems.push({
             run: probe.observationId,
             status: 'unverified',

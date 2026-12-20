@@ -1,16 +1,32 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { recoverExperimentResources } from '../src/benchmark/observation-recovery.js';
-import { listRuntimeProbes } from '../src/benchmark/runtime-probe-journal.js';
+import {
+  listRuntimeProbes,
+  RUNTIME_PROBE_LIFETIME_MS,
+} from '../src/benchmark/runtime-probe-journal.js';
 import { runBenchCommand } from '../src/benchmark/bench-commands.js';
-import { readFileSync, readdirSync } from 'node:fs';
-import { afterEach, describe, expect, it } from 'vitest';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { assertDaemonVisibleRoot, ROOT_CHECK_LIMITS } from '../src/benchmark/runtime-bind-root.js';
 import { SANDBOX_UID, SANDBOX_GID } from '../src/sandbox/sandbox-identity.js';
 import { FakeEgressDocker } from './support/benchmark-egress-fake-docker.js';
 import { FakeStore, removeTempDirs, tempDir } from './support/benchmark-bench-support.js';
 
-afterEach(removeTempDirs);
+afterEach(() => {
+  vi.useRealTimers();
+  removeTempDirs();
+});
+async function ageProbe(root: string) {
+  const [probe] = await listRuntimeProbes(root);
+  writeFileSync(
+    path.join(root, `.runtime-probe-${probe!.observationId}.json`),
+    JSON.stringify({
+      ...probe,
+      startedAt: new Date(Date.now() - RUNTIME_PROBE_LIFETIME_MS - 1).toISOString(),
+    }),
+  );
+}
 function world(mode: 'shared' | 'different' | 'missing' = 'shared') {
   const docker = new FakeEgressDocker();
   const root = tempDir('bench-root-check-');
@@ -107,6 +123,7 @@ it('T871-7 makes a leaked root probe discoverable by resource recovery', async (
   });
   const id = w.docker.created[0]!.id;
   w.docker.hooks.length = 0;
+  await ageProbe(w.root);
   const report = await recoverExperimentResources({
     experimentId: randomUUID(),
     runIds: [],
@@ -148,6 +165,7 @@ it('T871-7 recovers a leaked probe through bench recover before an experiment ex
     code: 'cleanup_unverified',
   });
   const [probe] = await listRuntimeProbes(w.root);
+  await ageProbe(w.root);
   w.docker.hooks.length = 0;
   const lines: unknown[] = [];
   const store = new FakeStore();
@@ -201,6 +219,49 @@ it('T871-7 leaves a probe at the cutoff untouched and recovers it later', async 
   });
   expect(w.docker.calls).toHaveLength(before);
   expect(w.docker.containers).toHaveLength(1);
+  await ageProbe(w.root);
   expect(await recoverExperimentResources(input)).toMatchObject({ complete: true, recovered: 1 });
   expect(w.docker.containers).toEqual([]);
+});
+
+it('T871-D1 leaves a fresh cross-experiment probe live and recovers it only after its lifetime', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  expect(RUNTIME_PROBE_LIFETIME_MS).toBe(95_000);
+  const w = world();
+  for (const nth of [1, 2])
+    w.docker.hooks.push({ match: (a) => a[0] === 'rm', action: 'fail', nth });
+  await expect(assertDaemonVisibleRoot(w.input)).rejects.toMatchObject({
+    code: 'cleanup_unverified',
+  });
+  w.docker.hooks.length = 0;
+  const [probe] = await listRuntimeProbes(w.root);
+  const input = {
+    experimentId: randomUUID(),
+    runIds: [],
+    scopesParent: path.join(w.root, 'scopes'),
+    probeRoot: w.root,
+    docker: w.docker.port,
+    liveInstallId: 'live_test',
+  };
+  const before = w.docker.calls.length;
+  expect(await recoverExperimentResources(input)).toMatchObject({
+    complete: false,
+    checked: 1,
+    recovered: 0,
+    problems: [{ run: probe!.observationId, status: 'unverified', code: 'recover_live' }],
+  });
+  expect(w.docker.calls).toHaveLength(before);
+  expect(w.docker.containers).toHaveLength(1);
+  expect(await listRuntimeProbes(w.root)).toEqual([probe]);
+  vi.setSystemTime(Date.now() + RUNTIME_PROBE_LIFETIME_MS);
+  expect(await recoverExperimentResources(input)).toMatchObject({
+    complete: false,
+    recovered: 0,
+    problems: [{ code: 'recover_live' }],
+  });
+  expect(w.docker.calls).toHaveLength(before);
+  await ageProbe(w.root);
+  expect(await recoverExperimentResources(input)).toMatchObject({ complete: true, recovered: 1 });
+  expect(w.docker.containers).toEqual([]);
+  expect(await listRuntimeProbes(w.root)).toEqual([]);
 });

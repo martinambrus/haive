@@ -20,6 +20,7 @@ import type { DockerPort } from './resource-owner.js';
 import type { ObservationPort, ObservationProof } from './run.js';
 import { createRunPricing, type RunPricing, type RunPricingDeps } from './run-pricing.js';
 import { assertDaemonVisibleRoot, RuntimeRootRefusal } from './runtime-bind-root.js';
+import { RUNTIME_PROBE_LIFETIME_MS } from './runtime-probe-journal.js';
 
 export const RUN_RUNTIME_CODES = [
   'runtime_mismatch',
@@ -227,20 +228,23 @@ export async function openRunRuntime(
     }
     const liveInstallId = installId(process.env);
     let rootCleanupFailed = false;
-    const visible = await within(async () => {
-      try {
-        await (deps.checkArtifactRoot ?? assertDaemonVisibleRoot)({
-          root: input.artifacts.root,
-          docker,
-          image: images.sandbox,
-          liveInstallId,
-          signal: controller.signal,
-        });
-      } catch (e) {
-        rootCleanupFailed = e instanceof RuntimeRootRefusal && e.code === 'cleanup_unverified';
-        throw e;
-      }
-    }, openMs + 65_000);
+    const visible = await within(
+      async () => {
+        try {
+          await (deps.checkArtifactRoot ?? assertDaemonVisibleRoot)({
+            root: input.artifacts.root,
+            docker,
+            image: images.sandbox,
+            liveInstallId,
+            signal: controller.signal,
+          });
+        } catch (e) {
+          rootCleanupFailed = e instanceof RuntimeRootRefusal && e.code === 'cleanup_unverified';
+          throw e;
+        }
+      },
+      Math.min(openMs + 65_000, RUNTIME_PROBE_LIFETIME_MS),
+    );
     if (!visible.ok)
       throw new RunRuntimeRefusal(
         rootCleanupFailed ? 'cleanup_unverified' : 'artifact_root_unavailable',

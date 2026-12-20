@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { readFileNoFollow, readdirNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
 
+export const RUNTIME_PROBE_LIFETIME_MS = 30_000 + 65_000;
+
 const uuid = z.uuid().refine((id) => id === id.toLowerCase());
 export const runtimeProbeSchema = z.strictObject({
   experimentId: uuid,
