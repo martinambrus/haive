@@ -4,7 +4,7 @@ import { recordLandedMerge } from './landed-merge.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { scrubWorkerErrorPaths } from '../repo/stored-error.js';
@@ -275,7 +275,10 @@ async function setStepStatusForm(
       formSchema,
       statusMessage,
       // Stamp with the park, as the step runner does, before an answer can see it.
-      waitingStartedAt: new Date(),
+      // A claim's wait stamp is also its durable identity. A clarification is
+      // inside that wait; only ordinary merge forms allocate a fresh marker.
+      waitingStartedAt: sql`case when ${schema.taskSteps.claimWaitId} IS NOT NULL
+        then ${schema.taskSteps.waitingStartedAt} else ${new Date().toISOString()}::timestamp end`,
     }),
   );
 }

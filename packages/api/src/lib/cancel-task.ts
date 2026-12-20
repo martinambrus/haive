@@ -1,3 +1,4 @@
+import { supersedeClaimParks } from '@haive/shared/task-claims';
 import { requestTaskClaimRelease } from '@haive/shared/task-claims';
 import { and, eq, inArray, notInArray, sql, type SQL } from 'drizzle-orm';
 import {
@@ -83,7 +84,7 @@ export async function cancelTaskRow(
   // row created after the caller's batch; doing it here makes the UI consistent immediately
   // instead of after the CANCEL job runs.
   if (lockedStepIds.length > 0) {
-    await tx
+    const ended = await tx
       .update(schema.taskSteps)
       .set({
         status: 'failed',
@@ -109,7 +110,9 @@ export async function cancelTaskRow(
           inArray(schema.taskSteps.id, lockedStepIds),
           inArray(schema.taskSteps.status, [...OPEN_STEP_STATUSES]),
         ),
-      );
+      )
+      .returning({ id: schema.taskSteps.id, claimWaitId: schema.taskSteps.claimWaitId });
+    await supersedeClaimParks(tx as Parameters<typeof supersedeClaimParks>[0], taskId, ended);
   }
   await tx.insert(schema.taskEvents).values({
     taskId,

@@ -875,6 +875,62 @@ describe.skipIf(!url)('the park wait folded by a Retry re-offer and by a Stop, o
       },
       30_000,
     );
+    it('claim merge guidance preserves the original claim identity through a question and its answer', async () => {
+      const { task, row, reparkMerge } = await parkedForm(true);
+      const claimWaitId = randomUUID();
+      const stamp = new Date(Date.now() - 10_000);
+      await db
+        .update(schema.taskSteps)
+        .set({ claimWaitId, waitingStartedAt: stamp })
+        .where(eq(schema.taskSteps.id, row.id));
+      const before = await rowOf(row.id);
+      await reparkMerge();
+      expect((await rowOf(row.id)).waitingStartedAt).toEqual(stamp);
+      await db
+        .update(schema.tasks)
+        .set({ status: 'waiting_user' })
+        .where(eq(schema.tasks.id, task.id));
+      expect((await answer(task.id, 'clarify')).status).toBe(200);
+      const answered = await rowOf(row.id);
+      expect(answered).toMatchObject({
+        status: 'pending',
+        claimWaitId,
+        waitingStartedAt: stamp,
+        idleMs: before.idleMs,
+      });
+      expect(
+        (await db.query.tasks.findFirst({ where: eq(schema.tasks.id, task.id) }))!.status,
+      ).toBe('waiting_user');
+      await db
+        .update(schema.tasks)
+        .set({ updatedAt: new Date(0) })
+        .where(eq(schema.tasks.id, task.id));
+      await db
+        .update(schema.taskSteps)
+        .set({ updatedAt: new Date(0) })
+        .where(eq(schema.taskSteps.id, row.id));
+      const redrivePath = new URL('../../worker/src/queues/stalled-redrive.ts', import.meta.url)
+        .pathname;
+      const { redriveStalledTasks } = await import(redrivePath);
+      const wake = vi.fn(async () => {});
+      expect(
+        await redriveStalledTasks(
+          db,
+          {
+            enqueueAdvance: wake,
+            enqueueStart: async () => {},
+            failTask: async () => false,
+            queuedTaskJobs: async () => ({ starts: new Set(), steps: new Set() }),
+            queuedInvocationIds: async () => new Set(),
+            stepHeld: () => false,
+            redriveRetryDelaysMs: [],
+          },
+          { staleMs: 120_000 },
+        ),
+      ).toBe(1);
+      expect(wake).toHaveBeenCalled();
+      expect((await rowOf(row.id)).waitingStartedAt).toEqual(stamp);
+    });
     it('the merge resolver stamps a legitimate new wait after an answer cleared the marker', async () => {
       const { task, row, hand, reparkMerge } = await parkedForm(true);
       expect.soft(row.waitingStartedAt, 'the merge park UPDATE stamps M1').toBeInstanceOf(Date);

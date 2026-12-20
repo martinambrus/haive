@@ -1,0 +1,817 @@
+import { computeTaskTiming } from '@haive/shared/timing';
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { and, eq, sql } from 'drizzle-orm';
+import { createDatabase, lockStepRows, schema, type Database } from '@haive/database';
+import { configService, logger } from '@haive/shared';
+import {
+  recordTaskClaimRelease,
+  setTaskClaimReleaseWake,
+  wakeTaskClaimWaiters,
+  type ClaimResume,
+} from '@haive/shared/task-claims';
+import { parkForClaims, pollClaimPark } from '../src/queues/task-claim-park.js';
+import { foldCliParkOnResume, foldOrphanedCliParkOnBoot } from '../src/queues/cli-park-timing.js';
+import { redriveStalledTasks } from '../src/queues/stalled-redrive.js';
+import { resetStepAndDownstream } from '../src/queues/_step-reset.js';
+const handoffs = vi.hoisted(() => ({
+  jobs: [] as { name: string; data: unknown; options: Record<string, unknown> }[],
+}));
+vi.mock('../src/redis.js', () => ({ getBullRedis: () => ({}), getRedis: () => ({}) }));
+vi.mock('bullmq', async (original) => ({
+  ...(await original<typeof import('bullmq')>()),
+  Queue: class {
+    async add(name: string, data: unknown, options: Record<string, unknown> = {}) {
+      handoffs.jobs.push({ name, data, options });
+    }
+  },
+}));
+
+// Cross-package recovery controls load runtime seams without widening worker's tsc root.
+const apiControlPath = new URL('../../api/src/lib/task-control.ts', import.meta.url).pathname;
+const apiCancelPath = new URL('../../api/src/lib/cancel-task.ts', import.meta.url).pathname;
+const apiStepsPath = new URL('../../api/src/routes/tasks/steps.ts', import.meta.url).pathname;
+const { supersedeLiveRuns } = await import(apiControlPath);
+const { cancelTaskRow } = await import(apiCancelPath);
+const { resetRowsForRerun } = await import(apiStepsPath);
+import type { StepContext } from '../src/step-engine/step-definition.js';
+import type { AdvanceStepParams } from '../src/step-engine/step-runner.js';
+import { handleResult } from '../src/queues/task-queue.js';
+import { stepRegistry } from '../src/step-engine/registry.js';
+import { dagExecuteStep } from '../src/step-engine/steps/workflow/06c-dag-execute.js';
+
+// No queue, network, Docker or provider is reachable through this fixture.
+vi.mock('../../api/src/db.js', () => ({
+  getDb: () => {
+    throw new Error('Use supplied transaction');
+  },
+}));
+const url = process.env.TASK_CLAIM_PARK_TEST_URL;
+if (url && new URL(url).pathname !== '/task_claim_park_test')
+  throw new Error('Use a dedicated task_claim_park_test database');
+
+describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)', () => {
+  let db: Database;
+  const owner = randomUUID(),
+    provider = randomUUID();
+  let ctx: StepContext, params: AdvanceStepParams;
+  let planner: string, generation: string, repository: string;
+  let holders: { taskId: string; claimedAt: string }[];
+  let enabled = true,
+    configFailed = false,
+    incorporated = false;
+  const units = [
+    { kind: 'dag_issue' as const, key: 'A', description: 'First', estimatedFiles: ['a.ts'] },
+    { kind: 'dag_issue' as const, key: 'B', description: 'Second', estimatedFiles: ['b.ts'] },
+  ];
+  const enqueue = vi.fn(async (_delay?: number) => {});
+  const dispatch = vi.fn(async () => {});
+  const merge = vi.fn(async () => {
+    incorporated = true;
+    return { status: 'merged' as const };
+  });
+  const seams = () => ({
+    enqueueAdvance: enqueue,
+    pinBase: async () => 'a'.repeat(40),
+    contains: async (old: string, next: string) =>
+      old === 'a'.repeat(40) && next === 'HEAD' ? incorporated : true,
+    resolveMerge: merge,
+    prepareRevisit: async (prompt: string) => ({
+      providerId: provider,
+      prompt,
+      effort: null,
+      assignedAgentIds: [],
+      spec: { prompt },
+    }),
+  });
+  const row = () =>
+    db.query.taskSteps
+      .findFirst({ where: eq(schema.taskSteps.id, ctx.taskStepId) })
+      .then((r) => r!);
+  const park = async () => {
+    const r = await row();
+    return parkForClaims(ctx, r, units);
+  };
+  const poll = async (extra = {}) =>
+    pollClaimPark(ctx, await row(), params, { ...seams(), ...extra });
+  const parked = async () =>
+    db.query.taskClaimParks
+      .findFirst({
+        where: and(
+          eq(schema.taskClaimParks.waiterTaskId, ctx.taskId),
+          eq(schema.taskClaimParks.taskStepId, ctx.taskStepId),
+        ),
+        orderBy: (p, { desc }) => [desc(p.createdAt)],
+      })
+      .then((p) => p!);
+  beforeAll(async () => {
+    db = createDatabase(url!);
+    await db.insert(schema.users).values({
+      id: owner,
+      emailEncrypted: 'fixture',
+      emailBlindIndex: owner,
+      passwordHash: 'fixture',
+    });
+    await db
+      .insert(schema.cliProviders)
+      .values({ id: provider, userId: owner, name: 'codex', label: 'fixture' });
+    vi.spyOn(configService, 'getBoolean').mockImplementation(async () => {
+      if (configFailed) throw new Error('configuration unavailable');
+      return enabled;
+    });
+  });
+  afterAll(async () => {
+    vi.restoreAllMocks();
+    if (!db) return;
+    await db.execute(
+      sql`delete from task_claim_releases where holder_task_id in (select id from tasks where user_id = ${owner}::uuid)`,
+    );
+    await db.delete(schema.users).where(eq(schema.users.id, owner));
+    await db.$client.end({ timeout: 5 });
+  });
+  beforeEach(async () => {
+    enabled = true;
+    configFailed = false;
+    incorporated = false;
+    enqueue.mockReset();
+    enqueue.mockResolvedValue(undefined);
+    dispatch.mockClear();
+    merge.mockClear();
+    repository = randomUUID();
+    planner = randomUUID();
+    generation = randomUUID();
+    const taskId = randomUUID(),
+      step = randomUUID();
+    await db
+      .insert(schema.repositories)
+      .values({ id: repository, userId: owner, name: 'fixture', source: 'blank' });
+    await db.insert(schema.tasks).values({
+      id: taskId,
+      userId: owner,
+      repositoryId: repository,
+      type: 'workflow',
+      title: 'waiter',
+      status: 'running',
+      currentStepId: '06c-dag-execute',
+      currentRound: 0,
+    });
+    await db.insert(schema.taskSteps).values([
+      {
+        id: planner,
+        taskId,
+        stepId: '06b-sprint-planning',
+        stepIndex: 6.2,
+        title: 'plan',
+        status: 'done',
+        output: {
+          mode: 'dag',
+          claimAdmission: {
+            version: 1,
+            planningGeneration: generation,
+            sourceGeneration: 0,
+            state: 'verified',
+            claimWritten: true,
+            units: units.map((u) => ({
+              kind: u.kind,
+              key: u.key,
+              files: u.estimatedFiles,
+              incomplete: false,
+            })),
+          },
+        },
+      },
+      {
+        id: step,
+        taskId,
+        stepId: '06c-dag-execute',
+        stepIndex: 6.5,
+        title: 'execute',
+        status: 'running',
+        startedAt: new Date(Date.now() - 10_000),
+        detectOutput: { retained: true },
+        output: { retained: true },
+      },
+    ]);
+    await db.insert(schema.taskSteps).values({
+      taskId,
+      stepId: '01-worktree-setup',
+      stepIndex: 1,
+      title: 'setup',
+      status: 'done',
+      output: { baseBranch: 'main' },
+    });
+    const planId = randomUUID();
+    await db
+      .insert(schema.taskDagPlans)
+      .values({ id: planId, taskId, taskStepId: planner, mode: 'dag' });
+    await db.insert(schema.taskDagIssues).values(
+      [...units, { ...units[0]!, key: 'FREE' }].map((u) => ({
+        dagPlanId: planId,
+        taskId,
+        issueKey: u.key,
+        title: u.key,
+        description: u.description,
+        level: 0,
+        estimatedFiles: u.estimatedFiles,
+        outcome: u.key === 'FREE' ? ('completed' as const) : ('pending' as const),
+      })),
+    );
+    holders = [];
+    const waiterTaskId = taskId;
+    for (let i = 0; i < 2; i++) {
+      const taskId = randomUUID(),
+        claimedAt = `2026-12-20 11:00:00.00000${i + 1}`;
+      holders.push({ taskId, claimedAt });
+      await db.insert(schema.tasks).values({
+        id: taskId,
+        userId: owner,
+        repositoryId: repository,
+        type: 'workflow',
+        title: 'PRIVATE HOLDER TITLE',
+        status: 'completed',
+      });
+      await db.insert(schema.taskClaimDependencies).values(
+        units.map((u) => ({
+          waiterTaskId,
+          planningGeneration: generation,
+          unitKind: u.kind,
+          unitKey: u.key,
+          repositoryId: repository,
+          holderTaskId: taskId,
+          holderClaimedAt: claimedAt,
+          overlapFiles: u.estimatedFiles,
+        })),
+      );
+    }
+    ctx = {
+      db,
+      taskId,
+      taskStepId: step,
+      userId: owner,
+      repoPath: '/fixture',
+      workspacePath: '/fixture',
+      sandboxWorkdir: '/workspace',
+      cliProviderId: provider,
+      round: 0,
+      epoch: 0,
+      rerunGeneration: 0,
+      logger: logger as unknown as StepContext['logger'],
+      signal: new AbortController().signal,
+      throwIfCancelled() {},
+      emitProgress: async () => {},
+    };
+    params = {
+      ...ctx,
+      stepDef: dagExecuteStep,
+      providers: [],
+      deps: { enqueueCliInvocation: dispatch },
+    };
+  });
+  async function release(i: number) {
+    const h = holders[i]!;
+    await db.insert(schema.taskClaimReleases).values({
+      repositoryId: repository,
+      holderTaskId: h.taskId,
+      claimedAt: h.claimedAt,
+      outcome: 'ended_without_landing',
+    });
+  }
+  async function finish() {
+    const journal = (await parked()).resumeState as ClaimResume;
+    await db
+      .update(schema.cliInvocations)
+      .set({
+        startedAt: new Date(),
+        endedAt: new Date(),
+        exitCode: 0,
+        rawOutput: JSON.stringify({
+          decisions: units.map((u) => ({ unitKey: u.key, action: 'keep' })),
+        }),
+      })
+      .where(eq(schema.cliInvocations.id, journal.revisit.invocationId!));
+  }
+  it('writes one fenced identity, retains work and stamps both rows at exactly the same precision', async () => {
+    const before = await row();
+    const dagBefore = await db
+      .select()
+      .from(schema.taskDagIssues)
+      .where(eq(schema.taskDagIssues.taskId, ctx.taskId));
+    expect((await park()).status).toBe('parked');
+    expect(
+      await db
+        .select()
+        .from(schema.taskDagIssues)
+        .where(eq(schema.taskDagIssues.taskId, ctx.taskId)),
+    ).toEqual(dagBefore);
+    const p = await parked();
+    const s = await row();
+    expect(s).toMatchObject({
+      status: 'pending',
+      claimWaitId: p.id,
+      detectOutput: before.detectOutput,
+      output: before.output,
+      rerunGeneration: before.rerunGeneration,
+      startedAt: null,
+    });
+    const exact = await db.execute(sql`select s.waiting_started_at = p.wait_started_at as same
+      from task_steps s join task_claim_parks p on s.claim_wait_id = p.id where s.id = ${s.id}::uuid`);
+    expect(exact[0]!.same).toBe(true);
+    await poll();
+    await poll();
+    expect((await row()).waitingStartedAt).toEqual(s.waitingStartedAt);
+    expect((await parked()).waitStartedAt).toBe(p.waitStartedAt);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+  it('accepts the explicit claim_blocked result through the real queue handoff and schedules an ordinary tick', async () => {
+    stepRegistry.override(dagExecuteStep);
+    handoffs.jobs.length = 0;
+    const queueContext = {
+      taskId: ctx.taskId,
+      userId: owner,
+      workflowType: 'workflow',
+      repoPath: '/fixture',
+      workspacePath: '/fixture',
+      cliProviderId: provider,
+      ignoreSavedStepClis: false,
+      executionPath: null,
+      metadata: null,
+      orchestrationEpoch: 0,
+      currentStepId: '06c-dag-execute',
+      currentRound: 0,
+      status: 'running',
+      completedAt: null,
+      runListStrategy: 'static',
+      runListSnapshot: ['06c-dag-execute'],
+      customSteps: {},
+      fixLoop: null,
+      deadAt: null,
+    } as Parameters<typeof handleResult>[1];
+    await handleResult(db, queueContext, '06c-dag-execute', {
+      status: 'claim_blocked',
+      row: await row(),
+      units,
+    });
+    expect((await row()).claimWaitId).toBe((await parked()).id);
+    expect(handoffs.jobs).toHaveLength(1);
+    expect(handoffs.jobs[0]).toMatchObject({
+      name: 'advance-step',
+      data: { taskId: ctx.taskId, userId: owner, stepId: '06c-dag-execute', round: 0, epoch: 0 },
+      options: { delay: 15_000 },
+    });
+    expect(handoffs.jobs[0]!.options).not.toHaveProperty('deduplication');
+  });
+  it('retains the work before parking and bills the live pending wait as idle', async () => {
+    await park();
+    const s = await row();
+    const stamp = s.waitingStartedAt!.getTime();
+    const timing = computeTaskTiming([s], stamp + 60_000);
+    expect(timing.workMs).toBeGreaterThanOrEqual(10_000);
+    expect(timing.workMs).toBeLessThan(12_000);
+    expect(timing.idleMs).toBeGreaterThanOrEqual(60_000);
+  });
+  it('a rapid same-plan Retry allocates a fresh millisecond wait identity even with a frozen host clock', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await park();
+      const first = await parked();
+      await resetStepAndDownstream(db, ctx.taskId, '06c-dag-execute', 0, 0, false, [], null);
+      ctx.epoch = 1;
+      ctx.rerunGeneration = 1;
+      await db
+        .update(schema.taskSteps)
+        .set({ status: 'running', startedAt: new Date() })
+        .where(eq(schema.taskSteps.id, ctx.taskStepId));
+      expect((await park()).status).toBe('parked');
+      const second = await db.query.taskClaimParks.findFirst({
+        where: eq(schema.taskClaimParks.id, (await row()).claimWaitId!),
+      });
+      expect(second!.id).not.toBe(first.id);
+      expect(second!.waitStartedAt).not.toBe(first.waitStartedAt);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('generic CLI pickup and boot recovery cannot clear or restamp claim identity', async () => {
+    await park();
+    const original = await row();
+    const p = await parked();
+    await db
+      .update(schema.taskSteps)
+      .set({ status: 'waiting_cli' })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+    await foldCliParkOnResume(db, ctx.taskStepId);
+    await foldOrphanedCliParkOnBoot(db, ctx.taskStepId);
+    expect((await row()).waitingStartedAt).toEqual(original.waitingStartedAt);
+    expect((await parked()).waitStartedAt).toBe(p.waitStartedAt);
+    await poll();
+    expect((await row()).waitingStartedAt).toEqual(original.waitingStartedAt);
+  });
+  it('release wake targets only the current live waiter and carries no holder identity', async () => {
+    await park();
+    const holder = holders[0]!;
+    await db
+      .insert(schema.taskClaims)
+      .values({ taskId: holder.taskId, repositoryId: repository, claimedAt: holder.claimedAt });
+    const wake = vi.fn(async (_w: unknown) => {
+      expect(
+        await db.query.taskClaimReleases.findFirst({
+          where: eq(schema.taskClaimReleases.holderTaskId, holder.taskId),
+        }),
+      ).toBeDefined();
+    });
+    setTaskClaimReleaseWake(wake);
+    try {
+      expect(await recordTaskClaimRelease(db, holder.taskId)).toBe(true);
+    } finally {
+      setTaskClaimReleaseWake(undefined);
+    }
+    expect(wake).toHaveBeenCalledExactlyOnceWith({
+      taskId: ctx.taskId,
+      userId: owner,
+      stepId: '06c-dag-execute',
+      round: 0,
+      epoch: 0,
+    });
+    expect(JSON.stringify(wake.mock.calls)).not.toContain(holders[0]!.taskId);
+    await db.transaction((tx) => supersedeLiveRuns(tx, ctx.taskId, { failTask: true }));
+    wake.mockClear();
+    await wakeTaskClaimWaiters(db, holders[0]!.taskId, wake);
+    expect(wake).not.toHaveBeenCalled();
+  });
+  it.each(['epoch', 'generation', 'pointer', 'stop', 'dead', 'owner', 'planner'])(
+    'refuses a stale park writer: %s',
+    async (kind) => {
+      const before = await row();
+      if (kind === 'generation')
+        await db
+          .update(schema.taskSteps)
+          .set({ rerunGeneration: 1 })
+          .where(eq(schema.taskSteps.id, before.id));
+      else if (kind === 'planner')
+        await db
+          .update(schema.taskSteps)
+          .set({ rerunGeneration: 1 })
+          .where(eq(schema.taskSteps.id, planner));
+      else if (kind === 'owner') ctx = { ...ctx, userId: randomUUID() };
+      else
+        await db
+          .update(schema.tasks)
+          .set(
+            kind === 'epoch'
+              ? { orchestrationEpoch: 1 }
+              : kind === 'pointer'
+                ? { currentStepId: '07-phase-2-implement' }
+                : kind === 'stop'
+                  ? { status: 'failed' }
+                  : kind === 'dead'
+                    ? { deadAt: new Date() }
+                    : { userId: randomUUID() },
+          )
+          .where(eq(schema.tasks.id, ctx.taskId));
+      expect((await parkForClaims(ctx, before, units)).status).toBe('superseded');
+      expect(
+        await db
+          .select()
+          .from(schema.taskClaimParks)
+          .where(eq(schema.taskClaimParks.waiterTaskId, ctx.taskId)),
+      ).toEqual([]);
+    },
+  );
+  it('waits for both holders, dispatches once, folds once and wakes only after commit', async () => {
+    await park();
+    const original = (await parked()).waitStartedAt;
+    await release(0);
+    await poll();
+    expect(dispatch).not.toHaveBeenCalled();
+    await release(1);
+    await poll();
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect((await parked()).waitStartedAt).toBe(original);
+    await finish();
+    enqueue.mockClear();
+    enqueue.mockImplementation(async () => {
+      expect((await row()).claimWaitId).toBeNull();
+      expect((await parked()).state).toBe('released');
+    });
+    expect((await poll()).status).toBe('woken');
+    const folded = (await row()).carriedIdleMs;
+    expect(folded).toBeGreaterThan(0);
+    expect((await row()).waitingStartedAt).toBeNull();
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect((await poll()).status).toBe('superseded');
+    expect((await row()).carriedIdleMs).toBe(folded);
+  });
+  it('switch-off refuses new parks and drains only the named units; unreadable configuration holds', async () => {
+    enabled = false;
+    expect((await park()).status).toBe('disabled');
+    expect(
+      await db
+        .select()
+        .from(schema.taskClaimParks)
+        .where(eq(schema.taskClaimParks.waiterTaskId, ctx.taskId)),
+    ).toHaveLength(0);
+    enabled = true;
+    await park();
+    const stamp = (await row()).waitingStartedAt;
+    configFailed = true;
+    expect((await poll()).status).toBe('parked');
+    expect((await row()).waitingStartedAt).toEqual(stamp);
+    configFailed = false;
+    enabled = false;
+    expect((await poll()).status).toBe('woken');
+    expect((await parked()).state).toBe('bypassed');
+    const edges = await db
+      .select()
+      .from(schema.taskClaimDependencies)
+      .where(eq(schema.taskClaimDependencies.waiterTaskId, ctx.taskId));
+    expect(
+      edges.every(
+        (d) => d.state === 'bypassed' && d.resolvedByParkId === edges[0]!.resolvedByParkId,
+      ),
+    ).toBe(true);
+    expect((await row()).claimWaitId).toBeNull();
+  });
+  it('bypasses only the park subset and retires an already-enqueued revisit on disable', async () => {
+    await parkForClaims(ctx, await row(), [units[0]!]);
+    await release(0);
+    await release(1);
+    await poll();
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    enabled = false;
+    expect((await poll()).status).toBe('woken');
+    const edges = await db
+      .select()
+      .from(schema.taskClaimDependencies)
+      .where(eq(schema.taskClaimDependencies.waiterTaskId, ctx.taskId));
+    expect(edges.filter((d) => d.unitKey === 'A').every((d) => d.state === 'bypassed')).toBe(true);
+    expect(
+      edges
+        .filter((d) => d.unitKey === 'B')
+        .every((d) => d.state === 'unresolved' && d.resolvedByParkId === null),
+    ).toBe(true);
+    const run = await db.query.cliInvocations.findFirst({
+      where: eq(schema.cliInvocations.taskStepId, ctx.taskStepId),
+    });
+    expect(run!.supersededAt).not.toBeNull();
+    expect(run!.consumedAt).not.toBeNull();
+  });
+  it('fails an invalid revisit visibly, preserving the park journal for Retry', async () => {
+    await park();
+    await release(0);
+    await release(1);
+    await poll();
+    const j = (await parked()).resumeState as ClaimResume;
+    await db
+      .update(schema.cliInvocations)
+      .set({ startedAt: new Date(), endedAt: new Date(), exitCode: 0, rawOutput: '{}' })
+      .where(eq(schema.cliInvocations.id, j.revisit.invocationId!));
+    expect((await poll()).status).toBe('failed');
+    expect((await row()).status).toBe('failed');
+    expect((await row()).waitingStartedAt).toBeNull();
+  });
+  it('repairs a lost completion enqueue through the actual overdue-park/handoff redriver', async () => {
+    await park();
+    await release(0);
+    await release(1);
+    await poll();
+    await finish();
+    enqueue.mockRejectedValueOnce(new Error('QUEUE_UNAVAILABLE'));
+    await expect(poll()).rejects.toThrow('QUEUE_UNAVAILABLE');
+    await db
+      .update(schema.taskSteps)
+      .set({ updatedAt: new Date(0) })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+    await db
+      .update(schema.tasks)
+      .set({ updatedAt: new Date(0) })
+      .where(eq(schema.tasks.id, ctx.taskId));
+    const wake = vi.fn(async () => {});
+    expect(
+      await redriveStalledTasks(
+        db,
+        {
+          enqueueAdvance: wake,
+          enqueueStart: async () => {},
+          failTask: async () => false,
+          queuedTaskJobs: async () => ({ starts: new Set(), steps: new Set() }),
+          queuedInvocationIds: async () => new Set(),
+          stepHeld: () => false,
+          redriveRetryDelaysMs: [],
+        },
+        { staleMs: 120_000 },
+      ),
+    ).toBeGreaterThan(0);
+    expect(wake).toHaveBeenCalled();
+    expect((await row()).claimWaitId).toBeNull();
+  });
+  it.each(['stop', 'stop-guidance', 'cancel', 'worker-retry', 'api-retry', 'replan'])(
+    '%s closes the park and refuses a late release wake',
+    async (kind) => {
+      await park();
+      await release(0);
+      await release(1);
+      if (kind === 'stop-guidance') {
+        await db
+          .update(schema.taskSteps)
+          .set({ status: 'waiting_form' })
+          .where(eq(schema.taskSteps.id, ctx.taskStepId));
+        await db
+          .update(schema.tasks)
+          .set({ status: 'waiting_user' })
+          .where(eq(schema.tasks.id, ctx.taskId));
+      }
+      if (kind === 'worker-retry' || kind === 'replan')
+        await resetStepAndDownstream(
+          db,
+          ctx.taskId,
+          kind === 'replan' ? '06b-sprint-planning' : '06c-dag-execute',
+          0,
+          0,
+          false,
+          [],
+          null,
+        );
+      else
+        await db.transaction(async (tx) => {
+          if (kind === 'stop' || kind === 'stop-guidance')
+            await supersedeLiveRuns(tx, ctx.taskId, { failTask: true });
+          else if (kind === 'cancel') {
+            const ids = await lockStepRows(tx, eq(schema.taskSteps.taskId, ctx.taskId));
+            await cancelTaskRow(
+              tx,
+              ctx.taskId,
+              { by: 'user' },
+              ids.map((r) => r.id),
+            );
+          } else
+            await resetRowsForRerun(tx, ctx.taskId, [await row()], new Date(), {
+              executionContract: null,
+            });
+        });
+      expect((await row()).claimWaitId).toBeNull();
+      expect((await parked()).state).toBe('superseded');
+      expect((await poll()).status).toBe('superseded');
+      expect(dispatch).not.toHaveBeenCalled();
+    },
+  );
+  it.each(['stop', 'retry'] as const)(
+    'release versus %s cannot publish or dispatch after reset',
+    async (kind) => {
+      await park();
+      await release(0);
+      await release(1);
+      const entered = Promise.withResolvers<void>(),
+        leave = Promise.withResolvers<void>();
+      const ticking = poll({
+        prepareRevisit: async (prompt: string) => {
+          entered.resolve();
+          await leave.promise;
+          return {
+            providerId: provider,
+            prompt,
+            effort: null,
+            assignedAgentIds: [],
+            spec: { prompt },
+          };
+        },
+      });
+      await entered.promise;
+      try {
+        if (kind === 'stop')
+          await db.transaction((tx) => supersedeLiveRuns(tx, ctx.taskId, { failTask: true }));
+        else await resetStepAndDownstream(db, ctx.taskId, '06c-dag-execute', 0, 0, false, [], null);
+      } finally {
+        leave.resolve();
+      }
+      expect((await ticking).status).toBe('superseded');
+      expect((await row()).claimWaitId).toBeNull();
+      expect(dispatch).not.toHaveBeenCalled();
+    },
+  );
+  it('a held reservation stays retired through the actual stalled pending-park redrive', async () => {
+    await park();
+    await release(0);
+    await release(1);
+    await expect(
+      poll({
+        cut: async (stage: string) => {
+          if (stage === 'reservation') throw new Error('CRASH_RESERVED');
+        },
+      }),
+    ).rejects.toThrow('CRASH_RESERVED');
+    const changed = async (prompt: string) => ({
+      providerId: provider,
+      prompt: prompt + ' changed',
+      effort: null,
+      assignedAgentIds: [],
+      spec: { prompt },
+    });
+    expect((await poll({ prepareRevisit: changed })).status).toBe('parked');
+    expect((await row()).status).toBe('pending');
+    await db
+      .update(schema.taskSteps)
+      .set({ updatedAt: new Date(0) })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+    await db
+      .update(schema.tasks)
+      .set({ updatedAt: new Date(0) })
+      .where(eq(schema.tasks.id, ctx.taskId));
+    const wake = vi.fn(async () => {});
+    expect(
+      await redriveStalledTasks(
+        db,
+        {
+          enqueueAdvance: wake,
+          enqueueStart: async () => {},
+          failTask: async () => false,
+          queuedTaskJobs: async () => ({ starts: new Set(), steps: new Set() }),
+          queuedInvocationIds: async () => new Set(),
+          stepHeld: () => false,
+          redriveRetryDelaysMs: [],
+        },
+        { staleMs: 120_000 },
+      ),
+    ).toBeGreaterThan(0);
+    ctx.epoch = (await db.query.tasks.findFirst({
+      where: eq(schema.tasks.id, ctx.taskId),
+    }))!.orchestrationEpoch;
+    expect((await poll({ prepareRevisit: changed })).status).toBe('parked');
+    const j = (await parked()).resumeState as ClaimResume;
+    expect(j.revisit.holdReason).toContain('prompt');
+    const run = await db.query.cliInvocations.findFirst({
+      where: eq(schema.cliInvocations.id, j.revisit.invocationId!),
+    });
+    expect(run!.consumedAt).not.toBeNull();
+    expect(run!.supersededAt).not.toBeNull();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+  it.each(['stop', 'retry'] as const)(
+    'a %s after applied retains committed evidence and refuses the stale wake',
+    async (kind) => {
+      await park();
+      await release(0);
+      await release(1);
+      await poll();
+      await finish();
+      enqueue.mockClear();
+      const result = await poll({
+        cut: async (stage: string) => {
+          if (stage !== 'applied') return;
+          if (kind === 'stop')
+            await db.transaction((tx) => supersedeLiveRuns(tx, ctx.taskId, { failTask: true }));
+          else
+            await resetStepAndDownstream(db, ctx.taskId, '06c-dag-execute', 0, 0, false, [], null);
+        },
+      });
+      expect(result.status).toBe('superseded');
+      expect((await row()).claimWaitId).toBeNull();
+      expect((await parked()).state).toBe('released');
+      expect(((await parked()).resumeState as ClaimResume).applied).toBe(true);
+      expect(enqueue).not.toHaveBeenCalled();
+    },
+  );
+  it('switch-off settles a recorded merge before bypassing its dependencies', async () => {
+    await park();
+    for (const h of holders)
+      await db.insert(schema.taskClaimReleases).values({
+        repositoryId: repository,
+        holderTaskId: h.taskId,
+        claimedAt: h.claimedAt,
+        outcome: 'landed',
+        landedCommit: 'b'.repeat(40),
+        landedBase: 'main',
+      });
+    await expect(
+      poll({
+        cut: async (stage: string) => {
+          if (stage === 'reservation') throw new Error('CRASH_RESERVED');
+        },
+      }),
+    ).rejects.toThrow('CRASH_RESERVED');
+    expect(((await parked()).resumeState as ClaimResume).merge.status).toBe('merged');
+    enabled = false;
+    expect((await poll()).status).toBe('woken');
+    expect(((await parked()).resumeState as ClaimResume).merge.status).toBe('merged');
+    expect((await parked()).state).toBe('bypassed');
+    expect(merge).toHaveBeenCalledTimes(1);
+    const runs = await db
+      .select()
+      .from(schema.cliInvocations)
+      .where(eq(schema.cliInvocations.taskStepId, ctx.taskStepId));
+    expect(runs.every((r) => r.consumedAt !== null && r.supersededAt !== null)).toBe(true);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('two polls cannot duplicate a reservation or fold/wake a settled park twice', async () => {
+    await park();
+    await release(0);
+    await release(1);
+    await Promise.all([poll(), poll()]);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    await finish();
+    enqueue.mockClear();
+    await Promise.all([poll(), poll()]);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect((await row()).claimWaitId).toBeNull();
+  });
+});

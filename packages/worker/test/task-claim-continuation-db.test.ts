@@ -1,3 +1,4 @@
+import { pollClaimPark } from '../src/queues/task-claim-park.js';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
@@ -182,6 +183,7 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
         title: 'execution',
         status: 'running',
         claimWaitId: park,
+        waitingStartedAt: sql`'2026-12-20 12:00:00.123456'::timestamp`,
       },
       {
         taskId,
@@ -1237,7 +1239,30 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
           where: eq(schema.taskSteps.id, ctx.taskStepId),
         }))!;
         expect(step.mergeResolveState!.fixBaseline).toHaveProperty('tree');
-        const fixId = step.mergeResolveState!.fixInvocationId!;
+        let fixId = step.mergeResolveState!.fixInvocationId!;
+        await db
+          .update(schema.cliInvocations)
+          .set({
+            startedAt: new Date(),
+            endedAt: new Date(),
+            exitCode: 0,
+            rawOutput: JSON.stringify({ status: 'uncertain', question: 'Which side?' }),
+          })
+          .where(eq(schema.cliInvocations.id, fixId));
+        expect((await realAdvance()).status).toBe('merging');
+        const question = (await db.query.taskSteps.findFirst({
+          where: eq(schema.taskSteps.id, ctx.taskStepId),
+        }))!;
+        expect(question.status).toBe('waiting_form');
+        expect(question.formSchema).toMatchObject({ submitAction: 'clarify' });
+        const exact = await db.execute(sql`select s.waiting_started_at = p.wait_started_at as same
+          from task_steps s join task_claim_parks p on s.claim_wait_id = p.id where s.id = ${ctx.taskStepId}::uuid`);
+        expect(exact[0]!.same).toBe(true);
+        await recordMergeGuidance(db, ctx.taskId, ctx.taskStepId, 'Keep the resolved version');
+        expect((await realAdvance()).status).toBe('merging');
+        fixId = (await db.query.taskSteps.findFirst({
+          where: eq(schema.taskSteps.id, ctx.taskStepId),
+        }))!.mergeResolveState!.fixInvocationId!;
         await writeFile(path.join(integration, 'shared.txt'), 'resolved\n');
         await writeFile(path.join(integration, 'stray.txt'), 'fixer scratch\n');
         await db
@@ -1266,6 +1291,19 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
       expect((await realAdvance()).status).toBe('complete');
       expect(await revParse(integration, 'HEAD')).toBe(head);
       expect(await revParse(dir, 'HEAD')).toBe(pinned);
+      if (kind === 'conflicted') {
+        const current = (await db.query.taskSteps.findFirst({
+          where: eq(schema.taskSteps.id, ctx.taskStepId),
+        }))!;
+        expect(current.formSchema).toMatchObject({ submitAction: 'clarify' });
+        expect(
+          (await pollClaimPark(ctx, current, params, { enqueueAdvance: async () => {} })).status,
+        ).toBe('woken');
+        expect(
+          (await db.query.taskSteps.findFirst({ where: eq(schema.taskSteps.id, ctx.taskStepId) }))!
+            .formSchema,
+        ).toBeNull();
+      }
     } finally {
       dispatch.mockRestore();
     }

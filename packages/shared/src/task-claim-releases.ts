@@ -4,6 +4,77 @@ import { claimsEnabled, CLAIM_WRITE_LIMITS, taskClaimsLockKey } from './task-cla
 import { logger, safeErrorDetails } from './logger/index.js';
 import { MERGE_LANDED_EVENT, readLandedMerge } from './merge-left-open.js';
 
+export interface ClaimWaiterWake {
+  taskId: string;
+  userId: string;
+  stepId: string;
+  round: number;
+  epoch: number;
+}
+let releaseWake: ((waiter: ClaimWaiterWake) => Promise<void>) | undefined;
+export function setTaskClaimReleaseWake(
+  wake: ((waiter: ClaimWaiterWake) => Promise<void>) | undefined,
+): void {
+  releaseWake = wake;
+}
+/** Ledger facts are committed before this read, with no holder/repository lock held.
+ * Wake only the waiter's current structural park, never expose holder identity in a job. */
+export async function wakeTaskClaimWaiters(
+  db: Database,
+  holderTaskId: string,
+  wake: (waiter: ClaimWaiterWake) => Promise<void>,
+): Promise<void> {
+  const waiters = await db
+    .selectDistinct({
+      taskId: schema.tasks.id,
+      userId: schema.tasks.userId,
+      stepId: schema.taskSteps.stepId,
+      round: schema.taskSteps.round,
+      epoch: schema.tasks.orchestrationEpoch,
+    })
+    .from(schema.taskClaimDependencies)
+    .innerJoin(
+      schema.taskClaimParks,
+      and(
+        eq(schema.taskClaimParks.waiterTaskId, schema.taskClaimDependencies.waiterTaskId),
+        eq(
+          schema.taskClaimParks.planningGeneration,
+          schema.taskClaimDependencies.planningGeneration,
+        ),
+      ),
+    )
+    .innerJoin(
+      schema.taskSteps,
+      and(
+        eq(schema.taskSteps.id, schema.taskClaimParks.taskStepId),
+        eq(schema.taskSteps.claimWaitId, schema.taskClaimParks.id),
+      ),
+    )
+    .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskClaimParks.waiterTaskId))
+    .where(
+      and(
+        eq(schema.taskClaimDependencies.holderTaskId, holderTaskId),
+        eq(schema.taskClaimDependencies.state, 'unresolved'),
+        inArray(schema.taskClaimParks.state, ['waiting', 'resuming']),
+        eq(schema.tasks.status, 'running'),
+        sql`${schema.tasks.deadAt} IS NULL`,
+        sql`${schema.taskSteps.waitingStartedAt} IS NOT NULL`,
+        eq(schema.tasks.currentStepId, schema.taskSteps.stepId),
+        eq(schema.tasks.currentRound, schema.taskSteps.round),
+      ),
+    );
+  for (const waiter of waiters) {
+    try {
+      await wake(waiter);
+    } catch (error) {
+      logger.warn(
+        { taskId: waiter.taskId, code: safeErrorDetails(error).code ?? 'UNKNOWN' },
+        'claim release wake deferred to park poll',
+      );
+    }
+  }
+}
+
 export const CLAIM_PR_MERGED_EVENT = 'task.pr_merged';
 const ended = ['completed', 'cancelled', 'failed'] as const;
 type Event = { eventType: string; payload: Record<string, unknown> | null };
@@ -148,11 +219,22 @@ export async function recordTaskClaimRelease(db: Database, taskId: string): Prom
     columns: { repositoryId: true },
   });
   if (!claim) return false;
-  return db.transaction(async (tx) => {
+  const written = await db.transaction(async (tx) => {
     if (!(await lockClaimRepository(tx, claim.repositoryId)) || !(await claimsEnabled()))
       return false;
     return recordClaimReleaseIn(tx, taskId);
   });
+  if (written && releaseWake) {
+    try {
+      await wakeTaskClaimWaiters(db, taskId, releaseWake);
+    } catch (error) {
+      logger.warn(
+        { code: safeErrorDetails(error).code ?? 'UNKNOWN' },
+        'claim wake read deferred to park poll',
+      );
+    }
+  }
+  return written;
 }
 
 /** Terminal transitions never await bookkeeping. A lost request is repaired at boot/minute sweep. */

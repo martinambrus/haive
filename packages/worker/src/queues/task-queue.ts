@@ -1,4 +1,9 @@
-import { assertClaimRevivalPrepared, requestTaskClaimRelease } from '@haive/shared/task-claims';
+import { parkForClaims, pollClaimPark, CLAIM_PARK_POLL_MS } from './task-claim-park.js';
+import {
+  assertClaimRevivalPrepared,
+  requestTaskClaimRelease,
+  supersedeClaimParks,
+} from '@haive/shared/task-claims';
 import {
   attemptsRow,
   loadAttemptPreview,
@@ -113,6 +118,7 @@ import { reapAllSessionsForTask } from '../sandbox/terminal-session-reaper.js';
 import { checkGuardMembership, decideGuardEntry, GuardRetry } from '../step-engine/guard-entry.js';
 import {
   advanceStep,
+  buildStepContext,
   computeGlobalStepIndex,
   stepRegistry,
   registerStepsOnce,
@@ -2409,6 +2415,31 @@ export async function handleResult(
   }
   const logLost = (site: LostHandoffSite) => logLostHandoff(db, ctx, stepId, result.row.id, site);
   switch (result.status) {
+    case 'claim_blocked': {
+      const params = {
+        db,
+        taskId: ctx.taskId,
+        userId: ctx.userId,
+        repoPath: ctx.repoPath,
+        workspacePath: ctx.workspacePath,
+        cliProviderId: ctx.cliProviderId,
+        stepDef,
+        round: result.row.round,
+        epoch: ctx.orchestrationEpoch,
+      };
+      const claimCtx = buildStepContext(params, result.row, new AbortController().signal, () => {});
+      const parked = await parkForClaims(claimCtx, result.row, result.units);
+      if (parked.status !== 'superseded')
+        await enqueueAdvance(
+          ctx.taskId,
+          ctx.userId,
+          stepId,
+          result.row.round,
+          ctx.orchestrationEpoch,
+          parked.status === 'disabled' ? undefined : { delayMs: CLAIM_PARK_POLL_MS },
+        );
+      return;
+    }
     case 'integration_blocked': {
       await parkForIntegrations(db, ctx, stepDef, result.row, result.block);
       return;
@@ -4049,7 +4080,10 @@ async function handleAdvanceStep(
   // one returns, so a held task never reaches the admission gate. Deliberately AFTER the
   // terminal/epoch/other-active/duplicate guards — a stale or duplicate advance must still be
   // dropped rather than converted into a second park loop.
-  const fresh = existing == null || existing.status === 'pending';
+  // A claim's pending shape retains an admitted step's continuation. Apply the
+  // existing boundary rule: pause/provider holds govern fresh work after its wake,
+  // while a recorded sync can still settle and switch-off can drain the park.
+  const fresh = existing == null || (existing.status === 'pending' && !existing.claimWaitId);
   // A newly reachable dormant tail is a skip, so it must not introduce a pause/provider hold.
   const dormantInsight =
     fresh &&
@@ -4207,6 +4241,38 @@ async function handleAdvanceStep(
     } else {
       logger.info(parkedFields, 'module schema: parked step (schema setup has not finished)');
     }
+    return;
+  }
+
+  // A claim poll owns its retained inputs and stamp. It reaches the continuation
+  // before runtime admission or ordinary pending pickup can start implementation.
+  if (existing?.claimWaitId) {
+    const params = {
+      db,
+      taskId: ctx.taskId,
+      userId: ctx.userId,
+      repoPath: ctx.repoPath,
+      workspacePath: ctx.workspacePath,
+      cliProviderId: ctx.cliProviderId,
+      ignoreSavedStepClis: ctx.ignoreSavedStepClis,
+      stepDef,
+      round,
+      providers: await loadProviders(db, ctx.userId),
+      deps: workerDeps,
+      epoch: ctx.orchestrationEpoch,
+    };
+    const claimCtx = buildStepContext(params, existing, new AbortController().signal, () => {});
+    await pollClaimPark(claimCtx, existing, params, {
+      enqueueAdvance: (delayMs) =>
+        enqueueAdvance(
+          ctx.taskId,
+          ctx.userId,
+          payload.stepId!,
+          round,
+          ctx.orchestrationEpoch,
+          delayMs ? { delayMs } : undefined,
+        ),
+    });
     return;
   }
 
@@ -5134,7 +5200,7 @@ async function handleCancelTask(db: Database, payload: TaskJobPayload): Promise<
   // nothing a pass wants. The UPDATE keeps the predicate, so a row opened since the batch is ended too.
   await db.transaction(async (tx) => {
     await lockStepRows(tx, open);
-    await tx
+    const ended = await tx
       .update(schema.taskSteps)
       .set({
         status: 'failed',
@@ -5151,7 +5217,9 @@ async function handleCancelTask(db: Database, payload: TaskJobPayload): Promise<
         integrationWait: null,
         updatedAt: now,
       })
-      .where(open);
+      .where(open)
+      .returning({ id: schema.taskSteps.id, claimWaitId: schema.taskSteps.claimWaitId });
+    await supersedeClaimParks(tx, payload.taskId, ended);
   });
   // Before the kill and the listing: a run still queued reads this right before it creates its sandbox.
   await supersedeTaskRuns(db, payload.taskId);

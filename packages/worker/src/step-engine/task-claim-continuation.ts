@@ -12,6 +12,7 @@ import { type CliExecJobPayload } from '@haive/shared';
 import {
   buildClaimRevisitPrompt,
   claimDeferredUnitSchema,
+  claimParkEnvelopeSchema,
   claimParkingEnabled,
   claimResumeSchema,
   releaseSetIdentity,
@@ -153,9 +154,11 @@ async function fence(
   const livePark = await tx.query.taskClaimParks.findFirst({
     where: and(
       eq(schema.taskClaimParks.id, park.id),
+      eq(schema.taskClaimParks.waitStartedAt, park.waitStartedAt),
       eq(schema.taskClaimParks.waiterTaskId, ctx.taskId),
       eq(schema.taskClaimParks.taskStepId, ctx.taskStepId),
       eq(schema.taskClaimParks.planningGeneration, park.planningGeneration),
+      sql`${schema.taskClaimParks.waitStartedAt} = (select waiting_started_at from task_steps where id = ${ctx.taskStepId}::uuid)`,
       inArray(
         schema.taskClaimParks.state,
         expected?.applied ? ['released'] : ['waiting', 'resuming'],
@@ -202,7 +205,9 @@ async function publish(
               eq(schema.taskClaimParks.planningGeneration, park.planningGeneration),
               inArray(schema.taskClaimParks.state, ['waiting', 'resuming']),
               before === null
-                ? isNull(schema.taskClaimParks.resumeState)
+                ? park.resumeState === null
+                  ? isNull(schema.taskClaimParks.resumeState)
+                  : sql`${schema.taskClaimParks.resumeState} = ${JSON.stringify(park.resumeState)}::jsonb`
                 : sql`${schema.taskClaimParks.resumeState} = ${JSON.stringify(before)}::jsonb`,
             ),
           )
@@ -323,7 +328,18 @@ export async function advanceClaimContinuation(
     orderBy: [desc(schema.taskSteps.round)],
   });
   if (!park || !source) throw new StepSupersededError(ctx.taskStepId);
-  let journal = park.resumeState === null ? null : claimResumeSchema.parse(park.resumeState);
+  const parkedInput = claimParkEnvelopeSchema.safeParse(park.resumeState);
+  let journal =
+    park.resumeState === null || parkedInput.success
+      ? null
+      : claimResumeSchema.parse(park.resumeState);
+  if (
+    parkedInput.success &&
+    (parkedInput.data.source.plannerStepId !== source.id ||
+      parkedInput.data.source.plannerGeneration !== source.rerunGeneration ||
+      parkedInput.data.source.stepGeneration !== ctx.rerunGeneration)
+  )
+    throw new StepSupersededError(ctx.taskStepId);
   if (journal && journal.source.plannerStepId !== source.id)
     throw new StepSupersededError(ctx.taskStepId);
   await ctx.db.transaction((tx) => fence(ctx, tx, park, source, journal ?? undefined));
@@ -535,6 +551,7 @@ export async function advanceClaimContinuation(
                 buildMergeFixPrompt(featureBranch, undefined, guidance, true),
               buildClarificationForm: ({ uncertainty }) => ({
                 title: 'Release sync needs guidance',
+                submitAction: 'clarify',
                 fields: [{ id: 'guidance', type: 'textarea', label: uncertainty, required: true }],
               }),
             },
@@ -594,6 +611,15 @@ export async function advanceClaimContinuation(
       if (outcome.status === 'refused')
         return { status: 'held', journal: state, reason: outcome.detail };
       if (outcome.status === 'conflicted') return { status: 'merging', journal: state };
+    }
+    // A recorded merge settles even after disable. Once settled, stop optional
+    // revisit work (including an enqueued reservation); the queue durably bypasses
+    // the park and retires that reservation. A saved decision still publishes once.
+    if (!state.applied && !state.revisit.decision) {
+      const parking = await enabled();
+      if (parking === undefined)
+        return hold('Claim continuation configuration could not be read; retaining the hold.');
+      if (!parking) return { status: 'disabled', journal: state };
     }
     if (state.revisit.failure)
       return { status: 'failed', reason: state.revisit.failure, journal: state };

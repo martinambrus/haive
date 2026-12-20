@@ -166,7 +166,17 @@ export function redrivableRow(cutoff: Date) {
 
 /** A saved answer its advance never followed: the one row a waiting_user or waiting_pr task is taken for. */
 function answeredFormRow(cutoff: Date) {
-  return and(eq(schema.taskSteps.status, 'waiting_form'), redrivableRow(cutoff))!;
+  return or(
+    and(eq(schema.taskSteps.status, 'waiting_form'), redrivableRow(cutoff)),
+    // Claim merge guidance re-offers pending without closing the claim's stamp.
+    // The task keeps waiting_user until worker pickup, as an ordinary submit does.
+    // If enqueue was lost, this is an answered continuation, never an unanswered form.
+    and(
+      eq(schema.taskSteps.status, 'pending'),
+      isNotNull(schema.taskSteps.claimWaitId),
+      overduePark(cutoff),
+    ),
+  )!;
 }
 
 /** A park whose poll chain has stopped. The chain (15 s runtime slot, 30 s pause, 5 s module schema)

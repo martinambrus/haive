@@ -53,8 +53,11 @@ function makeFakeTx(
     }),
     update: (table: unknown) => ({
       set: (s: Record<string, unknown>) => ({
-        where: async (w: unknown) => {
+        where: (w: unknown) => {
           recorded.updateCalls.push({ table, set: s, where: w });
+          return Object.assign(Promise.resolve(), {
+            returning: async () => lockedSteps.map((row) => ({ id: row.id, claimWaitId: null })),
+          });
         },
       }),
     }),

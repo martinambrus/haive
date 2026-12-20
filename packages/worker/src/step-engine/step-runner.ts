@@ -1,3 +1,4 @@
+import type { ClaimDeferredUnit } from '@haive/shared/task-claims';
 import { repairSprintClaimBeforeImplementation } from './task-claims.js';
 import {
   augmentSingletonPrompt,
@@ -461,7 +462,8 @@ export type AdvanceStepResult =
   | { status: 'superseded'; row: TaskStepRow }
   /** A schema setup that failed at admission was reset since; the step re-enters admission and writes nothing. */
   | { status: 'deferred'; row: TaskStepRow; delayMs?: number }
-  | { status: 'integration_blocked'; row: TaskStepRow; block: IntegrationBlock };
+  | { status: 'integration_blocked'; row: TaskStepRow; block: IntegrationBlock }
+  | { status: 'claim_blocked'; row: TaskStepRow; units: ClaimDeferredUnit[] };
 
 type UpdatePatch = Partial<{
   integrationWait: TaskStepRow['integrationWait'];
@@ -3747,7 +3749,7 @@ export async function finishedStepResult(
   return { status: 'done', row, output: row.output };
 }
 
-function buildStepContext(
+export function buildStepContext(
   params: Pick<
     AdvanceStepParams,
     | 'db'

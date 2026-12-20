@@ -1,4 +1,4 @@
-import { assertClaimRevivalPrepared } from '@haive/shared/task-claims';
+import { assertClaimRevivalPrepared, supersedeClaimParks } from '@haive/shared/task-claims';
 import { guardResetRows, parseExecutionContract } from '@haive/shared/modularity';
 import { and, desc, eq, gt, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import {
@@ -103,7 +103,10 @@ export async function resetStepAndDownstream(
         // Save decisions are stored outside task_steps, without an apply receipt.
         // Resetting a pristine save row too is harmless and avoids a cross-table race.
         (!recovery &&
-          (r.applyReceipt != null || r.guardState != null || r.stepId === '11g-save-database')),
+          (r.applyReceipt != null ||
+            r.guardState != null ||
+            r.claimWaitId != null ||
+            r.stepId === '11g-save-database')),
     )
     .map((r) => r.id);
   const allStepIds = [target.id, ...downstreamToReset];
@@ -245,6 +248,9 @@ export async function resetStepAndDownstream(
       // counts a failed step's fail->retry dead-wait as idle so wall reconciles, and
       // reclassifies an orphaned still-open run's span as idle rather than inflating carried
       // work with it. Per-row (not a blanket update) because each row's contribution differs.
+      // Explicit resets of a pending claim row count as input invalidation too.
+      // Epoch-only recovery retains its park and both source generations.
+      if (!recovery) await supersedeClaimParks(tx, taskId, held);
       for (const r of held) {
         const c = computeFoldContribution(r, now.getTime());
         await tx
