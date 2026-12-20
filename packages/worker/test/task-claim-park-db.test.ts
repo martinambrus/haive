@@ -587,6 +587,82 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
     expect(run!.supersededAt).not.toBeNull();
     expect(run!.consumedAt).not.toBeNull();
   });
+  it.each(['unrelated', 'started'] as const)(
+    'disable preserves a %s run and ignores a started revisit result',
+    async (kind) => {
+      await park();
+      await release(0);
+      await release(1);
+      await poll();
+      const j = (await parked()).resumeState as ClaimResume;
+      if (kind === 'unrelated') {
+        await db
+          .update(schema.cliInvocations)
+          .set({ consumedAt: new Date(), endedAt: new Date() })
+          .where(eq(schema.cliInvocations.id, j.revisit.invocationId!));
+        const [run] = await db
+          .insert(schema.cliInvocations)
+          .values({
+            taskId: ctx.taskId,
+            taskStepId: ctx.taskStepId,
+            cliProviderId: provider,
+            mode: 'cli',
+            prompt: 'unrelated pass',
+          })
+          .returning();
+        enabled = false;
+        expect((await poll()).status).toBe('woken');
+        const after = await db.query.cliInvocations.findFirst({
+          where: eq(schema.cliInvocations.id, run!.id),
+        });
+        expect(after).toMatchObject({ consumedAt: null, supersededAt: null });
+      } else {
+        await db
+          .update(schema.cliInvocations)
+          .set({ startedAt: new Date() })
+          .where(eq(schema.cliInvocations.id, j.revisit.invocationId!));
+        enabled = false;
+        expect((await poll()).status).toBe('parked');
+        const run = await db.query.cliInvocations.findFirst({
+          where: eq(schema.cliInvocations.id, j.revisit.invocationId!),
+        });
+        // Superseding a live run would make its sandbox poll kill it. Let it end first.
+        expect(run).toMatchObject({ supersededAt: null, consumedAt: null, endedAt: null });
+        expect((await row()).claimWaitId).not.toBeNull();
+        await finish();
+        await db
+          .update(schema.cliInvocations)
+          .set({ rawOutput: '{invalid reply' })
+          .where(eq(schema.cliInvocations.id, j.revisit.invocationId!));
+        expect((await poll()).status).toBe('woken');
+        expect((await parked()).state).toBe('bypassed');
+        expect((await row()).claimWaitId).toBeNull();
+        expect(((await parked()).resumeState as ClaimResume).applied).toBe(false);
+      }
+    },
+  );
+  it('drains a revisit reserved in this poll when disable wins before enqueue', async () => {
+    await park();
+    await release(0);
+    await release(1);
+    expect(
+      (
+        await poll({
+          cut: async (stage: string) => {
+            if (stage === 'reservation') enabled = false;
+          },
+        })
+      ).status,
+    ).toBe('woken');
+    const j = (await parked()).resumeState as ClaimResume;
+    const run = await db.query.cliInvocations.findFirst({
+      where: eq(schema.cliInvocations.id, j.revisit.invocationId!),
+    });
+    expect(run!.supersededAt).not.toBeNull();
+    expect(run!.consumedAt).not.toBeNull();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect((await parked()).state).toBe('bypassed');
+  });
   it('fails an invalid revisit visibly, preserving the park journal for Retry', async () => {
     await park();
     await release(0);

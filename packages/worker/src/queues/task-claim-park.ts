@@ -345,10 +345,30 @@ export async function pollClaimPark(
       result.status === 'disabled' ||
       result.status === 'failed'
     ) {
-      await ctx.db.transaction(async (tx) => {
-        // Runs precede step locks, as Stop/Retry take them. Disable also retires a
-        // reserved revisit that never ran; its old queued job must refuse pickup.
-        if (result.status === 'disabled')
+      // A reservation may have been committed during this very poll.
+      const resume = claimResumeSchema.safeParse(result.journal ?? park.resumeState);
+      const revisitId = resume.success ? resume.data.revisit.invocationId : null;
+      const settled = await ctx.db.transaction(async (tx) => {
+        // Runs precede step locks, as Stop/Retry take them. Lock this exact revisit
+        // before deciding: pickup either started it first, or sees our retirement.
+        if (result.status === 'disabled' && revisitId) {
+          const [run] = await tx
+            .select({
+              startedAt: schema.cliInvocations.startedAt,
+              endedAt: schema.cliInvocations.endedAt,
+              supersededAt: schema.cliInvocations.supersededAt,
+            })
+            .from(schema.cliInvocations)
+            .where(
+              and(
+                eq(schema.cliInvocations.id, revisitId),
+                eq(schema.cliInvocations.taskStepId, row.id),
+              ),
+            )
+            .for('no key update');
+          // Let started work finish. Superseding it now would make its sandbox
+          // poll kill it; resuming the step now would race its live-run index.
+          if (run?.startedAt && !run.endedAt && !run.supersededAt) return false;
           await tx
             .update(schema.cliInvocations)
             .set({
@@ -357,10 +377,12 @@ export async function pollClaimPark(
             })
             .where(
               and(
+                eq(schema.cliInvocations.id, revisitId),
                 eq(schema.cliInvocations.taskStepId, row.id),
                 isNull(schema.cliInvocations.consumedAt),
               ),
             );
+        }
         await fence(ctx, tx, row, source, park, result.status === 'failed');
         if (result.status === 'disabled')
           await boundedLockWait(
@@ -430,11 +452,17 @@ export async function pollClaimPark(
           .update(schema.tasks)
           .set({ status: 'running', updatedAt: new Date() })
           .where(taskWriteTarget(ctx.taskId, { epoch: ctx.epoch! }, true));
+        return true;
       });
-      // Commit/enqueue gap: unmarked pending rows are the ordinary handoff shape the
-      // stalled/boot redriver owns. Applied journals remain readable by 06c.
-      await seams.enqueueAdvance();
-      return { status: result.status === 'failed' ? 'failed' : 'woken' };
+      if (settled) {
+        // Commit/enqueue gap: ordinary recovery owns the unmarked pending handoff.
+        await seams.enqueueAdvance();
+        return { status: result.status === 'failed' ? 'failed' : 'woken' };
+      }
+      result = {
+        status: 'waiting_cli',
+        reason: 'Waiting for the in-flight release revisit to finish',
+      };
     }
     await ctx.db.transaction(async (tx) => {
       // Re-read the journal's state in the continuation; this fence keeps Stop/Retry
