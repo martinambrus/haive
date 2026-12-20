@@ -44,6 +44,8 @@ import type { ExecutionOutcome } from '../src/queues/cli-exec/invocation-contrac
 import { SANDBOX_WORKDIR } from '../src/sandbox/sandbox-runner.js';
 import { FakeEgressDocker } from './support/benchmark-egress-fake-docker.js';
 import { settle } from '../src/benchmark/settlement.js';
+import { resolveTransportPolicy } from '../src/cli-adapters/transport-policy.js';
+import { verifyDeliveredPolicy } from '../src/queues/cli-exec/transport-policy-verify.js';
 import { chooseLivePrice } from '../src/queues/cli-exec/invocation-cost.js';
 import {
   makeCohort,
@@ -154,7 +156,13 @@ const outcomeOf = (c: ProbeCheck): string => {
 
 // ---- a representative child outcome ----
 const rawFrames = () => [
-  { stream: 'stdout' as const, bytes: Buffer.from('the model said hello\n') },
+  {
+    stream: 'stdout' as const,
+    bytes: Buffer.from(
+      JSON.stringify({ type: 'system', subtype: 'init', claude_code_version: '2.1.0' }) +
+        '\nthe model said hello\n',
+    ),
+  },
   { stream: 'stderr' as const, bytes: Buffer.from('a warning\n') },
 ];
 function repOutcome(): {
@@ -215,6 +223,7 @@ const digest = (b: Buffer | string) => {
 };
 
 interface OutOpts {
+  outcome?: ExecutionOutcome;
   raw?: Buffer;
   /** The outcome document the child writes and digests, in place of the real one. */
   doc?: string;
@@ -225,7 +234,8 @@ interface OutOpts {
 }
 /** What the real child does: writes <scopeDir>/out/{raw.bin,outcome.json} and reports their digests. */
 function executedFrame(scopeDir: string, names: RunFrame['names'], o: OutOpts = {}): ResultFrame {
-  const { outcome, evidence } = repOutcome();
+  const outcome = o.outcome ?? repOutcome().outcome;
+  const evidence = outcome.evidence!;
   const raw = o.raw ?? Buffer.concat(evidence.raw.frames.map((f) => f.bytes));
   const doc = o.doc ?? outcomeDocument(outcome, evidence);
   const out = path.join(scopeDir, 'out');
@@ -371,7 +381,6 @@ function world(over: Over = {}) {
     delivery: Buffer.from('d'),
     effortDecision: { level: 'high', source: 'step' } as never,
     provider: { name: 'claude-code', authMode: 'api_key', cacheTtl: '5m', modelKey: MODEL },
-    observedCliVersion: '2.1.0',
   });
   const finishArg = { calls: [] as unknown[] };
   const options: ObservationPortOptions = {
@@ -483,6 +492,162 @@ const leaks = (v: unknown, secret: string): boolean => {
   const s = text(v);
   return s.includes(secret) || s.includes(JSON.stringify(secret).slice(1, -1));
 };
+
+describe('T867 G3 prereq E: observed contestant CLI version', () => {
+  const pinned = '2.1.348';
+  const stamp = resolveTransportPolicy(
+    'claude-code',
+    { model: MODEL, effort: 'high', nativeWebDenied: true, toolsOff: false, mcp: 'inherit' },
+    { command: 'claude', effortScale: { values: ['high'], max: 'high' } },
+  ).stamp;
+  const delivered = {
+    command: 'claude',
+    args: stamp.expected.groups.flatMap((g) => [g.flag, ...g.values]),
+    env: stamp.expected.env,
+    files: [],
+  };
+  const policy = verifyDeliveredPolicy(stamp, delivered);
+
+  function streamed(version: string | null): ExecutionOutcome {
+    const outcome = repOutcome().outcome;
+    const lines = [
+      ...(version === null
+        ? []
+        : [JSON.stringify({ type: 'system', subtype: 'init', claude_code_version: version })]),
+      JSON.stringify({
+        type: 'assistant',
+        message: { content: [{ type: 'text', text: 'answer' }] },
+      }),
+      JSON.stringify({ type: 'result', subtype: 'success', result: 'answer' }),
+    ];
+    const bytes = Buffer.from(lines.join('\n') + '\n');
+    // Split the init across frames, as a real pipe may; rawOutput remains only the answer.
+    outcome.evidence!.raw = {
+      frames: [
+        { stream: 'stdout', bytes: bytes.subarray(0, 17) },
+        { stream: 'stdout', bytes: bytes.subarray(17) },
+      ],
+      retainedBytes: bytes.length,
+      observedBytes: bytes.length,
+      complete: true,
+    };
+    outcome.transportPolicy = policy;
+    return outcome;
+  }
+
+  function productionWorld(version: string | null) {
+    const w = world();
+    const outcome = streamed(version);
+    w.child.impl = async (frame, ctx) => executedFrame(ctx.scopeDir, frame.names, { outcome });
+    return w;
+  }
+
+  function settlement(observed: ObservationEvidence) {
+    return settle({
+      ...observed,
+      dispatchedAt: new Date(0).toISOString(),
+      endedAt: new Date(1).toISOString(),
+      durationMs: 1,
+      controllerLost: false,
+      cancelRequested: false,
+      requested: { model: MODEL, version: pinned, effort: 'high' },
+      secretRefused: false,
+      artifact: { ref: null, preApplyHash: null, postApplyHash: null },
+      touchedTests: [],
+      postModelFailure: null,
+    });
+  }
+
+  it.each([
+    ['matching init', pinned, []],
+    ['different init', '2.1.349', ['version_mismatch']],
+    ['missing init', null, ['environment_unverifiable']],
+  ] as const)(
+    '%s settles with exactly the expected exclusions',
+    async (_name, version, exclusions) => {
+      const observed = await run(productionWorld(version));
+      const result = settlement(observed);
+      expect(result.outcome).toBe('succeeded');
+      expect(result.exclusions).toEqual(exclusions);
+    },
+  );
+
+  it('the production port carries the version from the child stream into evidence', async () => {
+    const w = productionWorld(pinned);
+    const observed = await run(w);
+    expect(w.child.calls).toHaveLength(1);
+    expect(observed.outcome?.rawOutput).toBe('answer');
+    expect(observed.observedCliVersion).toBe(pinned);
+  });
+
+  it.each([
+    ['interleaved stderr', 'between', pinned],
+    ['a stderr init before the stdout init', 'before', pinned],
+    ['a stderr-only init', 'only', null],
+  ] as const)('stdout-only version evidence ignores %s', async (_name, placement, expected) => {
+    const outcome = streamed(placement === 'only' ? null : pinned);
+    const raw = outcome.evidence!.raw;
+    const stderr = {
+      stream: 'stderr' as const,
+      bytes: Buffer.from(
+        placement === 'between'
+          ? 'a warning\n'
+          : JSON.stringify({ type: 'system', subtype: 'init', claude_code_version: '9.9.9' }) +
+              '\n',
+      ),
+    };
+    raw.frames.splice(placement === 'between' ? 1 : 0, 0, stderr);
+    raw.retainedBytes += stderr.bytes.length;
+    raw.observedBytes += stderr.bytes.length;
+    const w = world();
+    w.child.impl = async (frame, ctx) => executedFrame(ctx.scopeDir, frame.names, { outcome });
+    const observed = await run(w);
+    expect(observed.observedCliVersion).toBe(expected);
+    expect(settlement(observed).exclusions).toEqual(
+      expected === null ? ['environment_unverifiable'] : [],
+    );
+  });
+
+  it('policy, coverage and cleanup leave the production-shaped outcome eligible', async () => {
+    const observed = await run(productionWorld(pinned));
+    // Isolate every non-version gate, even on the unchanged code that drops the version.
+    observed.observedCliVersion = pinned;
+    expect(observed.outcome?.transportPolicy?.enforcement).toBe('verified');
+    expect(observed.outcome?.toolUsage).toMatchObject({ source: 'stream', coverage: 'full' });
+    expect(observed.outcome?.evidence).toMatchObject({
+      cleanup: { status: 'verified-absent' },
+      cleanupFailures: [],
+    });
+    expect(settlement(observed).exclusions).toEqual([]);
+
+    const noPolicy = structuredClone(observed);
+    delete noPolicy.outcome!.transportPolicy;
+    expect(settlement(noPolicy).exclusions).toEqual([]); // Full stream coverage suffices.
+    noPolicy.outcome!.toolUsage!.coverage = 'partial';
+    expect(settlement(noPolicy).exclusions).toEqual(['environment_unverifiable']);
+
+    const unverified = structuredClone(observed);
+    unverified.outcome!.transportPolicy!.enforcement = 'unverifiable';
+    expect(settlement(unverified).exclusions).toEqual(['environment_unverifiable']);
+
+    const cleanup = structuredClone(observed);
+    cleanup.outcome!.evidence!.cleanup = { status: 'failed' };
+    expect(settlement(cleanup).outcome).toBe('unknown');
+    expect(settlement(cleanup).exclusions).toEqual(['environment_unverifiable']);
+
+    const cleanupFailure = structuredClone(observed);
+    cleanupFailure.outcome!.evidence!.cleanupFailures.push('runtime-cleanup');
+    expect(settlement(cleanupFailure).exclusions).toEqual(['environment_unverifiable']);
+  });
+
+  it('Codex app-server binaryVersion already satisfies the version pin', async () => {
+    const observed = await run(productionWorld(null));
+    observed.outcome!.codexAppServer = { binaryVersion: pinned, failure: null };
+    expect(settlement(observed).exclusions).toEqual([]);
+    observed.outcome!.codexAppServer.binaryVersion = '2.1.349';
+    expect(settlement(observed).exclusions).toEqual(['version_mismatch']);
+  });
+});
 
 describe('E1 the frame', () => {
   it('carries exactly what prove reserved and held, and survives the codec', async () => {
@@ -1187,11 +1352,24 @@ describe('judge controls: single send under concurrency, given-up finish, versio
     await drive(releasing);
   });
 
-  it('reports no observed version when the contestant has none (settlement excludes it)', async () => {
-    const w = world({ prepared: (p) => ({ ...p, observedCliVersion: undefined }) });
+  it('never substitutes an answer or prepared pin for missing stream version evidence', async () => {
+    const w = world();
+    const outcome = repOutcome().outcome;
+    // Parsed answer text is not the raw CLI stream, even if it quotes an init record.
+    outcome.rawOutput = JSON.stringify({
+      type: 'system',
+      subtype: 'init',
+      claude_code_version: '2.1.0',
+    });
+    const bytes = Buffer.from('answer without init\n');
+    outcome.evidence!.raw = {
+      frames: [{ stream: 'stdout', bytes }],
+      retainedBytes: bytes.length,
+      observedBytes: bytes.length,
+      complete: true,
+    };
+    w.child.impl = async (frame, ctx) => executedFrame(ctx.scopeDir, frame.names, { outcome });
     expect((await run(w)).observedCliVersion).toBeNull();
-    const w2 = world({ prepared: (p) => ({ ...p, observedCliVersion: null }) });
-    expect((await run(w2)).observedCliVersion).toBeNull();
   });
 });
 

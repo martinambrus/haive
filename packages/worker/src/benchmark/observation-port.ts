@@ -44,6 +44,7 @@ import {
   type ObservationLimits,
 } from './observation-limits.js';
 import { parseOutcomeDocument } from './observation-outcome.js';
+import { observedCliVersionOf } from './observed-cli-version.js';
 import {
   buildOwnedSandboxResources,
   resourcesProofDetail,
@@ -134,7 +135,6 @@ export interface PreparedContestant {
     cacheTtl: CacheTtl;
     modelKey: string | null;
   };
-  observedCliVersion?: string | null;
   /** Present exactly when the unit retrieves: what the observation's retrieval store is built from. */
   retrieval?: RetrievalMaterial | null;
   /** The pre-run tree of an isolated-once unit (the model edits the restored repository in place); handed back to `finish`. */
@@ -894,6 +894,10 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       executed.files.outcome,
     );
     const outcome = parseOutcomeDocument(doc.toString('utf8'), raw);
+    // These frames are re-sliced from the digest-checked raw file; stderr is not CLI init data.
+    const stdout = Buffer.concat(
+      outcome.evidence!.raw.frames.filter((f) => f.stream === 'stdout').map((f) => f.bytes),
+    );
 
     const { provider } = prepared;
     const modelKey = benchmarkModelKey(
@@ -975,7 +979,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     const evidence: ObservationEvidence = {
       durationMs,
       outcome,
-      observedCliVersion: prepared.observedCliVersion ?? null,
+      observedCliVersion: observedCliVersionOf(stdout),
       effortDecision: prepared.effortDecision,
       prompts: prepared.prompts,
       delivery: prepared.delivery,

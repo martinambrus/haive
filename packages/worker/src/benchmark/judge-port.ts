@@ -52,6 +52,7 @@ import {
 } from './judge-exec.js';
 import { observationIdentity, SCOPES_DIR } from './observation-identity.js';
 import { parseOutcomeDocument } from './observation-outcome.js';
+import { observedCliVersionOf } from './observed-cli-version.js';
 import { OBSERVATION_PORT_TIMEOUTS, type ObservationPortOptions } from './observation-port.js';
 import type { ObservationStores, StartStoresInput } from './observation-stores.js';
 import {
@@ -142,27 +143,6 @@ export function judgeConfigSha256(spec: CliCommandSpec, promptSha256: string): s
   return sha256(canonicalJson(body));
 }
 
-const VERSION = /^[0-9A-Za-z._+-]{1,64}$/;
-
-/** The version of the first stream-json init line; structural fields only, never throws. */
-export function observedCliVersionOf(raw: Buffer): string | null {
-  for (const line of raw.toString('utf8').split('\n')) {
-    if (!line.startsWith('{')) continue;
-    let doc: unknown;
-    try {
-      doc = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (typeof doc !== 'object' || doc === null) continue;
-    const d = doc as Record<string, unknown>;
-    if (d.type !== 'system' || d.subtype !== 'init') continue;
-    const v = d.claude_code_version;
-    return typeof v === 'string' && VERSION.test(v) ? v : null;
-  }
-  return null;
-}
-
 /** A child's code is untrusted text: only a plain token reaches an error. */
 const safeCode = (code: unknown): string =>
   typeof code === 'string' && /^[a-z0-9_.-]{1,64}$/.test(code) ? code : 'invalid';
@@ -173,7 +153,7 @@ interface Done {
   code: string | null;
   parts?: {
     outcome: SettledOutcome;
-    raw: Buffer;
+    stdout: Buffer;
     cliId: string;
     cliName: string;
     imageId: string;
@@ -770,7 +750,10 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         }
         parts = {
           outcome,
-          raw,
+          // Re-sliced from the digest-checked raw file, preserving stdout chunk order.
+          stdout: Buffer.concat(
+            outcome.evidence!.raw.frames.filter((f) => f.stream === 'stdout').map((f) => f.bytes),
+          ),
           cliId: created.id,
           cliName,
           imageId,
@@ -910,7 +893,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
     return {
       durationMs: Math.max(0, now() - startedAt),
       outcome: parts.outcome,
-      observedCliVersion: observedCliVersionOf(parts.raw),
+      observedCliVersion: observedCliVersionOf(parts.stdout),
       effortDecision: null,
       provider: {
         name: profile.adapter,

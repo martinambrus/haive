@@ -314,7 +314,6 @@ function world(over: Over = {}) {
     delivery: Buffer.from('d'),
     effortDecision: { level: 'high', source: 'step' } as never,
     provider: { name: 'claude-code', authMode: 'api_key', cacheTtl: '5m', modelKey: MODEL },
-    observedCliVersion: '2.1.0',
     ...((over.material ?? on) ? { retrieval: material } : {}),
   });
   const calls: Array<{ frame: RunFrame; ctx: RunChildCtx }> = [];
