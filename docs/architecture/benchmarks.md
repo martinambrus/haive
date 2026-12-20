@@ -2473,7 +2473,9 @@ closure scan in `benchmark-replay-judged.test.ts` lists `replay-routing.ts` as a
 - The candidate labels `[run.id, slotId]` have no producer yet: G3-6's candidate judge request must send the same, or
   every pair reads `prompt_changed`.
 - The fixture stores of the replay tests have no constraints and ignore the append guard. The real-Postgres chain
-  (pending, combined, a key correction, a rollback replay, two racing replays) is C6-2.
+  is covered since C6-2 by `benchmark-replay-judged-db.test.ts` (see testing.md). Still untested: a head that
+  moves between routing and replay (the `headSnapshot` check in `replay.ts`), and the race of two replays with one
+  identity, which the store guard ends with `grade_head_changed` rather than `unchanged`.
 - The worker does not bind the rows to the run's experiment (the `benchmark_judge_insert` trigger does).
 - Contestant and pack-author derivation duplicates `createCandidateBindingPort` (`judge-request.ts`): extract a leaf.
 - The calibration plan is blinded with the candidate's contestant identity, so a control excerpt that names that
