@@ -201,7 +201,7 @@ const SPECS: Record<
       'usage: bench dry-plan --pack <dir> --input <file> --runtime <abs file> --vendor-dir <abs dir>',
     values: ['pack', 'input', 'runtime', 'vendor-dir'],
     switches: [],
-    required: ['pack', 'input'],
+    required: ['pack', 'input', 'runtime', 'vendor-dir'],
   },
   run: {
     usage:
@@ -220,7 +220,15 @@ const SPECS: Record<
       'registry-dir',
     ],
     switches: [],
-    required: ['pack', 'input', 'approved-plan-hash', 'account-ref', 'artifact-root'],
+    required: [
+      'pack',
+      'input',
+      'approved-plan-hash',
+      'account-ref',
+      'artifact-root',
+      'runtime',
+      'vendor-dir',
+    ],
   },
   status: {
     usage: 'usage: bench status --experiment <uuid>',
@@ -1510,9 +1518,7 @@ export async function precheckBenchCommand(
       const input = parsePlanInput(
         await readJson(path.resolve(ctx.base, ctx.values.get('input')!)),
       );
-      const runtimeFile = ctx.values.get('runtime');
-      if (!runtimeFile) return 0; // the measured path owns the runtime refusal convention
-      const runtime = await readJson(runtimeFile);
+      const runtime = await readJson(ctx.values.get('runtime')!);
       computed = (await buildRuntimePlan(pack, input, runtime, ctx.values.get('vendor-dir')!))
         .planHash;
     } catch {

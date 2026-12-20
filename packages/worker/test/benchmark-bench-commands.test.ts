@@ -1,4 +1,4 @@
-import { enforcementFake } from './support/benchmark-enforcement-fake.js';
+import { enforcementFake, legacyRuntimeArgs } from './support/benchmark-enforcement-fake.js';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -66,6 +66,7 @@ async function setup(
   const pack = makePack(packMutate);
   const dir = tempDir();
   await publishPack(pack, { parent: dir, name: 'pack' }, { private: true });
+  const runtimeArgs = legacyRuntimeArgs(dir);
   const input = makeInput(pack, inputOver);
   writeFileSync(path.join(dir, 'input.json'), JSON.stringify(input));
   let planHash = sha256('unplannable');
@@ -84,6 +85,7 @@ async function setup(
       path.join(dir, 'pack'),
       '--input',
       path.join(dir, 'input.json'),
+      ...runtimeArgs,
       ...extra,
     ],
   };
@@ -267,14 +269,17 @@ describe('validate', () => {
 });
 
 describe('dry-plan', () => {
-  it('production refuses a runtime-less dry-plan without opening a store', async () => {
+  it('production rejects a runtime-less dry-plan with usage before opening a store', async () => {
     const s = await setup();
     const openStore = vi.fn();
     enforcementFake.real = true;
     try {
-      const result = await bench(['dry-plan', ...s.args()], { openStore });
-      expect(result.code).toBe(3);
-      expect(result.lines).toEqual([{ result: 'refused', code: 'runtime_document_missing' }]);
+      const args = s.args();
+      args.splice(args.indexOf('--runtime'), 4);
+      const result = await bench(['dry-plan', ...args], { openStore });
+      expect(result.code).toBe(2);
+      expect(result.lines).toEqual([]);
+      expect(result.err[0]).toMatch(/^usage: bench dry-plan /);
       expect(openStore).not.toHaveBeenCalled();
     } finally {
       enforcementFake.real = false;

@@ -1,4 +1,4 @@
-import './support/benchmark-enforcement-fake.js';
+import { legacyRuntimeArgs } from './support/benchmark-enforcement-fake.js';
 import path from 'node:path';
 import { readdir, rm, writeFile } from 'node:fs/promises';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -192,7 +192,7 @@ async function world(runtime = true, nativeOnly = false, declareCandidates = fal
     root,
     ...(runtime
       ? ['--runtime', path.join(source, 'runtime.json'), '--vendor-dir', template.vendorDir]
-      : []),
+      : legacyRuntimeArgs(source)),
     '--registry-dir',
     path.join(root, 'empty-registry'),
   ];
@@ -872,16 +872,26 @@ describe('bench run opens its approved runtime', () => {
     async (code) => {
       const w = await world(code !== 'runtime_document_missing');
       let args = w.args;
+      if (code === 'runtime_document_missing') {
+        args = [...args];
+        args.splice(args.indexOf('--runtime'), 4);
+      }
       if (code === 'registry_dir_missing') {
         args = [...args];
         args.splice(args.indexOf('--registry-dir'), 2);
       }
       if (code === 'runtime_not_wired') delete w.deps.openRunRuntime;
-      expect(await invoke(args, w.deps)).toMatchObject({
-        code: 3,
-        lines: [{ result: 'refused', code }],
-        err: [],
-      });
+      const result = await invoke(args, w.deps);
+      if (code === 'runtime_document_missing') {
+        expect(result).toMatchObject({ code: 2, lines: [] });
+        expect(result.err[0]).toMatch(/^usage: bench run /);
+      } else {
+        expect(result).toMatchObject({
+          code: 3,
+          lines: [{ result: 'refused', code }],
+          err: [],
+        });
+      }
       expect(w.openRunRuntime).not.toHaveBeenCalled();
       expect(w.openStore).not.toHaveBeenCalled();
       await noWrites(w);

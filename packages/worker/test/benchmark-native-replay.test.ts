@@ -1,4 +1,4 @@
-import './support/benchmark-enforcement-fake.js';
+import { legacyRuntimeArgs } from './support/benchmark-enforcement-fake.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -161,6 +161,7 @@ describe('bench replay end to end', () => {
     const run = await bench(
       [
         'run',
+        ...legacyRuntimeArgs(dir),
         '--pack',
         path.join(dir, 'pack'),
         '--input',

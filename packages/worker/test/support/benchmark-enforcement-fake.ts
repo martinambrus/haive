@@ -1,3 +1,5 @@
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { vi } from 'vitest';
 const settings = vi.hoisted(() => ({ real: false }));
 export const enforcementFake = settings;
@@ -27,9 +29,17 @@ vi.mock('../../src/benchmark/runtime-plan.js', async (original) => {
   return {
     ...actual,
     buildRuntimePlan: async (...args: Parameters<typeof actual.buildRuntimePlan>) => {
-      if (args[2] !== undefined) return actual.buildRuntimePlan(...args);
+      if (args[2] !== undefined && args[2] !== null) return actual.buildRuntimePlan(...args);
       const { buildPlan } = await import('../../src/benchmark/bench-plan.js');
       return buildPlan(args[0].manifest, args[1]);
     },
   };
 });
+
+// Legacy controller fixtures still exercise argument validation. Their null runtime is consumed
+// only by the fake above; real measurement refuses it and production never admits such a plan.
+export function legacyRuntimeArgs(directory: string): string[] {
+  const file = path.join(directory, 'legacy-runtime.json');
+  writeFileSync(file, 'null');
+  return ['--runtime', file, '--vendor-dir', directory];
+}
