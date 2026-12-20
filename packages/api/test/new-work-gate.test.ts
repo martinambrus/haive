@@ -108,6 +108,22 @@ const NODE = '00000000-0000-4000-8000-0000000000d1';
 const REFUSAL =
   'Haive is preparing for maintenance, so new work is not being started. Work already running will finish.';
 
+/** These admission fixtures have no released tenure. The fake cannot evaluate the detector's
+ * correlated SQL; ledger and detector races are covered by task-claim-releases-db.test.ts. */
+function withoutReleasedTenure(tx: FakeDbHandle): FakeDbHandle {
+  return {
+    ...tx,
+    query: {
+      ...tx.query,
+      taskClaimReleases: {
+        findFirst: async () => undefined,
+        findMany: async () => [],
+      },
+    },
+    transaction: (work) => tx.transaction((nested) => work(withoutReleasedTenure(nested))),
+  };
+}
+
 const app = new Hono<AppEnv>();
 app.route('/tasks', taskRoutes);
 app.route('/repositories', upgradeRoutes);
@@ -226,7 +242,7 @@ function setup() {
       completedAt: new Date(0),
     });
   }
-  h.db = fake.db;
+  h.db = withoutReleasedTenure(fake.db);
   h.gdb = fake.db;
   h.dbCalls = 0;
   return { fake, seeded: fake.rows(schema.tasks).length };
@@ -417,7 +433,7 @@ describe('POST /tasks/:id/action', () => {
       currentRound: 0,
       ...row,
     });
-    h.db = fake.db;
+    h.db = withoutReleasedTenure(fake.db);
     h.queued = [];
     return fake;
   };
@@ -548,7 +564,7 @@ describe('POST /tasks/:id/steps/:stepId/action', () => {
       agentId: 'peer-reviewer',
       status: 'failed',
     });
-    h.db = fake.db;
+    h.db = withoutReleasedTenure(fake.db);
     h.queued = [];
     return fake;
   };
@@ -560,6 +576,44 @@ describe('POST /tasks/:id/steps/:stepId/action', () => {
       schema.cliInvocations,
       schema.taskStepAgentMinings,
     ].map((table) => fake.rows(table));
+
+  it('a live step Retry runs its callback once without claim preparation or claim locks', async () => {
+    const fake = withFailedStep();
+    fake.patch(schema.tasks, TASK, { status: 'running' });
+    const stored = vi.spyOn(configService, 'getFresh').mockClear().mockResolvedValue('normal');
+    const claimReads = vi.fn();
+    const locks = vi.fn();
+    fake.hooks.beforeRead = (table) => {
+      if (table === schema.taskClaims) claimReads();
+    };
+    fake.hooks.beforeLock = locks;
+    let attempts = 0;
+    let depth = 0;
+    // The fake does not evaluate the detector's correlated SQL. No released tenure exists here;
+    // real PostgreSQL race/detector controls live in task-claim-releases-db.test.ts.
+    const handle = (tx: FakeDbHandle): FakeDbHandle => ({
+      ...tx,
+      query: withoutReleasedTenure(tx).query,
+      transaction: async (work) => {
+        if (depth++ === 0) attempts++;
+        try {
+          return await tx.transaction((nested) => work(handle(nested)));
+        } finally {
+          depth--;
+        }
+      },
+    });
+    h.db = handle(fake.db);
+
+    expect((await act('retry')).status).toBe(200);
+
+    expect(attempts).toBe(1);
+    expect(stored).toHaveBeenCalledTimes(2);
+    expect(claimReads).not.toHaveBeenCalled();
+    // Retry already takes the repository admission key; no claims key is added.
+    expect(locks.mock.calls).toEqual([[`onboarding-upgrade:${REPO}`]]);
+    expect(h.queued).toEqual([TASK_JOB_NAMES.ADVANCE_STEP]);
+  });
 
   describe.each(['retry', 'retry_ai', 'skip', 'resume'])('%s', (action) => {
     it('moves the task back to the step while the system is normal', async () => {
@@ -773,7 +827,7 @@ describe('PATCH /tasks/:id/steps/:stepId/cli-provider', () => {
       carriedUserActiveMs: 0,
       ...step,
     });
-    h.db = fake.db;
+    h.db = withoutReleasedTenure(fake.db);
     h.queued = [];
     return fake;
   };
@@ -956,7 +1010,7 @@ describe.each([
       idleMs: 0,
       waitingStartedAt: new Date(0),
     });
-    h.db = fake.db;
+    h.db = withoutReleasedTenure(fake.db);
     h.queued = [];
     return fake;
   };

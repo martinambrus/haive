@@ -21,7 +21,7 @@ vi.mock('../src/middleware/auth.js', () => ({
 import { Hono } from 'hono';
 import { eq } from 'drizzle-orm';
 import { liveTaskIdOfType, ONE_LIVE_UPGRADE_INDEX, schema } from '@haive/database';
-import { createFakeDb } from '@haive/database/testing';
+import { createFakeDb, type FakeDbHandle } from '@haive/database/testing';
 import { configService } from '@haive/shared';
 import { taskRoutes } from '../src/routes/tasks/index.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
@@ -201,7 +201,20 @@ function setup(
       status: 'failed',
     });
   }
-  h.db = fake.db;
+  // This fixture has no release ledger rows. The detector's correlated SQL is tested on
+  // PostgreSQL in task-claim-releases-db.test.ts, outside this admission-only fake.
+  const handle = (tx: FakeDbHandle): FakeDbHandle => ({
+    ...tx,
+    query: {
+      ...tx.query,
+      taskClaimReleases: {
+        findFirst: async () => undefined,
+        findMany: async () => [],
+      },
+    },
+    transaction: (work) => tx.transaction((nested) => work(handle(nested))),
+  });
+  h.db = handle(fake.db);
   const task = () => fake.rows(schema.tasks).find((r) => r.id === TASK)!;
   return { fake, task };
 }

@@ -65,6 +65,9 @@ function setup(status: 'failed' | 'running' = 'failed') {
       fake.db.transaction((tx) =>
         fn({
           ...tx,
+          // No released tenure in this admission fixture. Real correlated detector SQL is
+          // covered by task-claim-releases-db.test.ts, rather than the in-memory predicate fake.
+          query: { ...tx.query, taskClaimReleases: { findFirst: async () => undefined } },
           execute: async (query: Parameters<typeof tx.execute>[0]) => {
             const statement = dialect.sqlToQuery(query as never).sql;
             if (!statement.startsWith('SET LOCAL ')) log.push(statement);

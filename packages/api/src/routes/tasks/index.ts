@@ -1770,9 +1770,10 @@ taskRoutes.post('/:id/action', async (c) => {
           executionContract: task.executionContract,
         });
         await clearMessages(tx);
-        assertClaimRevivalPrepared(id);
         const [moved] = await requeue(tx);
         if (!moved) throw new HttpError(409, 'The task is no longer failed; reload it');
+        // The guarded UPDATE itself observed failed; throwing here rolls that move back too.
+        assertClaimRevivalPrepared(id);
         // Retrying a paused task means "run it". Leaving the hold set would restart the task
         // straight into the pause park, with Retry apparently doing nothing; an administrator's stays.
         return liftPause ? liftReadPause(tx, id, liftPause.read, liftPause.role, userId) : null;

@@ -480,7 +480,6 @@ export async function autoResumeFailedStep(
       // every write above. Clears the watch + stale completedAt, bumps the anti-thrash counter,
       // and stamps the auto-resumed marker and epoch — all atomically. RETURNING gives
       // the event's post-increment attempt and the enqueue's epoch without a read-back.
-      assertClaimRevivalPrepared(taskId);
       const bumped = await tx
         .update(schema.tasks)
         .set({
@@ -509,6 +508,8 @@ export async function autoResumeFailedStep(
           epoch: schema.tasks.orchestrationEpoch,
         });
       if (bumped.length === 0) throw new ResumeClaimLost();
+      // Only a successful failed -> running write needs preparation; the throw rolls it back.
+      assertClaimRevivalPrepared(taskId);
       await tx.insert(schema.taskEvents).values({
         taskId,
         taskStepId: step.id,
