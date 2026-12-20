@@ -360,7 +360,7 @@ describe('C6 what the judge port depends on', () => {
       leaseMs: 120_000,
       holdMs: 300_000,
       releaseMs: 60_000,
-      childReadyMs: 60_000,
+      childReadyMs: 300_000,
       childCleanupMs: 30_000,
     });
     expect(JUDGE_OUTCOME_MAX_BYTES).toBe(1024 * 1024);

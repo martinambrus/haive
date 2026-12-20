@@ -714,7 +714,7 @@ describe('P5 pins and identity', () => {
       releaseMs: 60_000,
       finishMs: 900_000,
       verifyMs: 600_000,
-      childReadyMs: 60_000,
+      childReadyMs: 300_000,
       childCleanupMs: 30_000,
     });
     expect(PROOF_REFUSAL_DETAILS).toEqual(

@@ -22,6 +22,7 @@ it.each(['cohort', 'dry-plan', 'run'])(
     await writeFile(path.join(root, 'real/runtime.json'), '{"schemaVersion":1,"schemaVersion":2}');
     await symlink(path.join(root, 'real'), path.join(root, 'alias'));
     for (const name of ['real', 'alias']) {
+      if (name === 'alias') await writeFile(path.join(root, 'real/runtime.json'), '{}');
       const output: string[] = [];
       const args = [
         command,

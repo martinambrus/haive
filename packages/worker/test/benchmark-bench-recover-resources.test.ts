@@ -1,3 +1,4 @@
+import './support/benchmark-enforcement-fake.js';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
