@@ -22,6 +22,7 @@ import * as dispatcher from '../src/orchestrator/dispatcher.js';
 import { revParse } from '../src/step-engine/git-merge.js';
 import * as mergeCore from '../src/step-engine/git-merge.js';
 import * as gitEnvironment from '../src/secrets/user-git-identity.js';
+import { recordMergeGuidance } from '../src/step-engine/merge-resolver.js';
 
 const exec = promisify(execFile);
 const gitIdentity = {
@@ -991,6 +992,8 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
     'refused',
     'commit-before-ack',
     'overtaken-before-state',
+    'foreign-resolving',
+    'foreign-awaiting-guidance',
   ] as const)('runs the integration resolver through %s real Git', async (kind) => {
     const { dir, data: pinned } = await repositoryTemplate.copy();
     const integration = path.join(dir, '.haive/worktrees/waiter');
@@ -1012,9 +1015,9 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
       .update(schema.taskClaimReleases)
       .set({ landedCommit: pinned })
       .where(eq(schema.taskClaimReleases.repositoryId, repo));
-    if (kind === 'conflicted' || kind === 'refused') {
+    if (kind === 'conflicted' || kind === 'refused' || kind.startsWith('foreign-')) {
       await writeFile(path.join(integration, 'shared.txt'), 'waiter\n');
-      if (kind === 'conflicted') await git(integration, ['commit', '-am', 'waiter conflict']);
+      if (kind !== 'refused') await git(integration, ['commit', '-am', 'waiter conflict']);
     }
     const dispatch = vi.spyOn(dispatcher, 'resolveTaskDispatch').mockResolvedValue({
       mode: 'cli',
@@ -1093,6 +1096,58 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
         return;
       }
       const first = await realAdvance();
+      if (kind.startsWith('foreign-')) {
+        expect(first.status).toBe('merging');
+        const step = (await db.query.taskSteps.findFirst({
+          where: eq(schema.taskSteps.id, ctx.taskStepId),
+        }))!;
+        await db
+          .update(schema.cliInvocations)
+          .set({ endedAt: new Date(), supersededAt: new Date(), exitCode: 143 })
+          .where(eq(schema.cliInvocations.id, step.mergeResolveState!.fixInvocationId!));
+        await db
+          .update(schema.taskSteps)
+          .set({
+            mergeResolveState: {
+              ...step.mergeResolveState!,
+              phase: kind === 'foreign-resolving' ? 'resolving' : 'awaiting-guidance',
+              fixInvocationId: null,
+              fixBaseline: null,
+            },
+          })
+          .where(eq(schema.taskSteps.id, ctx.taskStepId));
+        if (kind === 'foreign-awaiting-guidance')
+          await recordMergeGuidance(db, ctx.taskId, ctx.taskStepId, 'Retry the pinned sync');
+        await git(integration, ['merge', '--abort']);
+        await git(dir, ['checkout', '-b', 'repair', `${pinned}^`]);
+        await writeFile(path.join(dir, 'shared.txt'), 'repair\n');
+        await git(dir, ['commit', '-am', 'repair branch']);
+        const repair = await revParse(dir, 'HEAD');
+        await expect(git(integration, ['merge', '--no-ff', 'repair'])).rejects.toThrow();
+        expect(await revParse(integration, 'MERGE_HEAD')).toBe(repair);
+        await writeFile(path.join(integration, 'shared.txt'), 'repair in progress\n');
+        await git(integration, ['add', 'shared.txt']);
+        const head = await revParse(integration, 'HEAD');
+        const index = await git(integration, ['ls-files', '--stage']);
+        const calls = dispatch.mock.calls.length;
+        const result = await realAdvance();
+        expect(await revParse(integration, 'MERGE_HEAD')).toBe(repair);
+        expect(await revParse(integration, 'HEAD')).toBe(head);
+        expect(await readFile(path.join(integration, 'shared.txt'), 'utf8')).toBe(
+          'repair in progress\n',
+        );
+        expect(await git(integration, ['ls-files', '--stage'])).toBe(index);
+        expect(result.status).toBe('held');
+        expect((await journal()).merge).toMatchObject({ status: 'refused' });
+        expect(
+          (await db.query.taskSteps.findFirst({
+            where: eq(schema.taskSteps.id, ctx.taskStepId),
+          }))!.errorMessage,
+        ).toMatch(/another merge/i);
+        expect(dispatch).toHaveBeenCalledTimes(calls);
+        expect(prepare).not.toHaveBeenCalled();
+        return;
+      }
       if (kind === 'refused') {
         expect(first.status).toBe('held');
         expect((await journal()).merge.status).toBe('refused');

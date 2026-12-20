@@ -1911,6 +1911,28 @@ async function resolveMergePhaseInMove(
     const reopeningState = state;
     const reopen = async (tx: Tx) => {
       if (repositoryId) await lockRepositoryTasksKey(tx, repositoryId);
+      // The pinned continuation cannot adopt or abort another owner's merge.
+      // Use the same replay/refusal and hand-back rules as its pending phase.
+      if (reopeningState.mode === 'integration') {
+        const opened = await openClaimSync(dir, feature, commitEnv);
+        const unchanged = { staleOpen: null, adopted: {} };
+        if (opened.kind === 'refused')
+          return { kind: 'refused' as const, detail: opened.detail, ...unchanged };
+        const settled =
+          opened.kind === 'conflict'
+            ? await settleOwnFiles(dir, feature, commitEnv)
+            : { merged: false, warnings: [] };
+        if (opened.kind === 'merged' || settled.merged) {
+          await saveLandedState(tx, current, ctx, params, reopeningState);
+          return { kind: 'merged' as const, warnings: settled.warnings, ...unchanged };
+        }
+        return {
+          kind: 'ready' as const,
+          fixBaseline: await captureFixBaseline(dir, baselineSource),
+          warnings: settled.warnings,
+          ...unchanged,
+        };
+      }
       const wasOpen = await peekOpenMerge(dir);
       const ours = wasOpen !== null && (await mergeOpenFor(dir, feature));
       // Clearing a merge for another ref moves the tree as opening one does.
