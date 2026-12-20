@@ -1,4 +1,4 @@
-import { and, desc, eq, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import {
   boundedLockWait,
   LATE_LOCK_WAIT_MS,
@@ -11,7 +11,6 @@ import {
   claimParkSourceMatches,
   foldClaimParkWait,
 } from '@haive/shared/task-claims';
-import { refuseReviveBesideLive } from '../routes/upgrades.js';
 import { HttpError } from '../context.js';
 
 const stale = () =>
@@ -61,7 +60,6 @@ export async function proceedClaimPark(
       ['completed', 'cancelled', 'failed'].includes(owned.status)
     )
       throw stale();
-    await refuseReviveBesideLive(tx, taskId);
     await lockStepRows(tx, eq(schema.taskSteps.taskId, taskId));
     const [task] = await tx
       .select()
@@ -169,7 +167,19 @@ export async function proceedClaimPark(
     await tx
       .update(schema.tasks)
       .set({ status: 'running', updatedAt: sql`clock_timestamp()` })
-      .where(eq(schema.tasks.id, taskId));
+      // Proceed continues an admitted task; this write can never revive an ended row.
+      .where(
+        and(
+          eq(schema.tasks.id, taskId),
+          inArray(schema.tasks.status, [
+            'created',
+            'queued',
+            'running',
+            'waiting_user',
+            'waiting_pr',
+          ]),
+        ),
+      );
     await tx.insert(schema.taskEvents).values({
       taskId,
       taskStepId: step.id,

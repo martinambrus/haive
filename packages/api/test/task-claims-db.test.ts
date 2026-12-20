@@ -2,7 +2,13 @@ import type { TaskClaimView, TaskClaimParkView } from '@haive/shared/task-claim-
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, sql } from 'drizzle-orm';
-import { createDatabase, hasPgCode, schema, type Database } from '@haive/database';
+import {
+  createDatabase,
+  hasPgCode,
+  lockRepositoryTasksKey,
+  schema,
+  type Database,
+} from '@haive/database';
 import { Hono } from 'hono';
 import {
   withTaskClaimRevival,
@@ -777,6 +783,13 @@ describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () 
       },
     ]);
   });
+  it('Proceed retains live admission without taking the repository revival key', async () => {
+    await db.transaction(async (tx) => {
+      await lockRepositoryTasksKey(tx, repo);
+      expect((await proceed()).status).toBe(200);
+    });
+    expect((await park())?.state).toBe('proceeded');
+  }, 15000);
   it('refuses another owner and invalid body', async () => {
     h.userId = foreign;
     expect((await proceed()).status).toBe(404);

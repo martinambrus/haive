@@ -336,6 +336,37 @@ function movesOnlyCreated(set: ts.CallExpression): boolean {
   );
 }
 
+/** A direct SQL conjunct restricting the old status to literal nonterminal values
+ * proves this write cannot revive a task. Computed lists and disjunctions do not. */
+function movesOnlyUnended(set: ts.CallExpression): boolean {
+  const where = soleWhere(set);
+  const pred = where?.arguments[0];
+  const sf = set.getSourceFile();
+  if (!pred || shadowsName(sf, 'inArray') || shadowsName(sf, 'and')) return false;
+  const allowed = new Set(['created', 'queued', 'running', 'waiting_user', 'waiting_pr']);
+  const restricted = (expr: ts.Expression): boolean => {
+    if (
+      !ts.isCallExpression(expr) ||
+      expr.expression.getText() !== 'inArray' ||
+      expr.arguments.length !== 2
+    )
+      return false;
+    const [column, values] = expr.arguments;
+    return (
+      column?.getText() === 'schema.tasks.status' &&
+      values !== undefined &&
+      ts.isArrayLiteralExpression(values) &&
+      values.elements.every((value) => ts.isStringLiteralLike(value) && allowed.has(value.text))
+    );
+  };
+  return (
+    restricted(pred) ||
+    (ts.isCallExpression(pred) &&
+      pred.expression.getText() === 'and' &&
+      pred.arguments.some(restricted))
+  );
+}
+
 function enclosingFunction(node: ts.Node): ts.FunctionLikeDeclaration | null {
   for (let n: ts.Node | undefined = node.parent; n; n = n.parent) {
     if (ts.isFunctionLike(n)) return n as ts.FunctionLikeDeclaration;
@@ -580,6 +611,7 @@ const OWN_MODULE: Record<string, (from: string) => boolean> = {
   [GUARD]: (from) => from === 'routes/upgrades.js',
   eq: (from) => from === 'drizzle-orm',
   and: (from) => from === 'drizzle-orm',
+  inArray: (from) => from === 'drizzle-orm',
 };
 
 function importsFromOwnModule(sf: ts.SourceFile, n: ts.Node, name: string): boolean {
@@ -725,6 +757,7 @@ function liveWrites(
           status,
           covered:
             movesOnlyCreated(node) ||
+            movesOnlyUnended(node) ||
             (!shadowsName(sf, GUARD) && guarded(sf, node, writeTx(node), writeTask(node))),
         });
       }
@@ -954,11 +987,11 @@ function reexportsTasks(decl: ts.ExportDeclaration): boolean {
 }
 
 // A write that puts a task row back to a live status revives it, so it must run the revival's
-// exclusion on its own path, unless it only starts a task that was never live.
+// exclusion on its own path, unless SQL restricts the old status to nonterminal rows.
 // It reads code written in good faith: a write disguised on purpose (a split SQL keyword, a fake
 // database handle) is review's to catch, since closing every such form takes an interpreter.
 describe('a live-status write on a task row', () => {
-  it(`calls ${GUARD} on its own path, or moves only a created task`, () => {
+  it(`calls ${GUARD} on its own path, or restricts the old status to nonterminal rows`, () => {
     const writes = sources(SRC).flatMap((f) =>
       liveWrites(relative(SRC, f), readFileSync(f, 'utf8')),
     );
@@ -1533,6 +1566,32 @@ describe('a live-status write on a task row', () => {
     );
     expect(count(`const patch = { title: 't' }; const x = { a: patch.status };`)).toBe(0);
     expect(count(`const patch = { title: 't' };`)).toBe(0);
+  });
+
+  it('recognizes a literal nonterminal status restriction and refuses predicates that could revive', () => {
+    const covered = (where: string, prefix = '', params = '') =>
+      liveWrites(
+        'x.ts',
+        `${prefix} function f(${params}) { return db.update(schema.tasks).set({ status: 'running' }).where(${where}); }`,
+      )[0]?.covered;
+    const live =
+      "inArray(schema.tasks.status, ['created', 'queued', 'running', 'waiting_user', 'waiting_pr'])";
+    expect(covered(live)).toBe(true);
+    expect(covered(`and(eq(schema.tasks.id, id), ${live})`)).toBe(true);
+    expect(covered("inArray(schema.tasks.status, ['running', 'failed'])")).toBe(false);
+    expect(covered("inArray(schema.tasks.status, ['completed', 'cancelled'])")).toBe(false);
+    expect(covered('inArray(schema.tasks.status, statuses)')).toBe(false);
+    expect(covered("inArray(schema.tasks.status, ['running', ...statuses])")).toBe(false);
+    expect(covered(`or(${live}, eq(schema.tasks.status, 'failed'))`)).toBe(false);
+    expect(
+      covered(`and(eq(schema.tasks.id, id), or(${live}, eq(schema.tasks.status, 'failed')))`),
+    ).toBe(false);
+    expect(covered(`not(${live})`)).toBe(false);
+    expect(covered(live, '', 'inArray')).toBe(false);
+    expect(covered(`and(eq(schema.tasks.id, id), ${live})`, '', 'and')).toBe(false);
+    expect(covered(live, "import { inArray } from './noop.js';")).toBe(false);
+    expect(covered(live, "import { other as inArray } from 'drizzle-orm';")).toBe(false);
+    expect(covered(live, "import { inArray } from 'drizzle-orm';")).toBe(true);
   });
 
   it('exempts only a predicate that holds a created task alone', () => {
