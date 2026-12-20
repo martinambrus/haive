@@ -97,8 +97,9 @@ export const OBSERVATION_PORT_TIMEOUTS = {
   finishMs: 900_000,
   /** The verification inside finish, bounded through `FinishScope.bounded`. VOLATILE: must stay below `finishMs`. */
   verifyMs: 600_000,
-  /** Startup includes a full installation scan before ready; the run window starts afterwards. */
-  childReadyMs: 300_000,
+  /** Startup includes a full installation scan before ready (about 160 s measured under load, over 300 s at load
+   * average 22 on 16 cores); the run window starts afterwards. VOLATILE tuning. */
+  childReadyMs: 600_000,
   /** The isolated child's teardown reserve after its run window. */
   childCleanupMs: 30_000,
 } as const;

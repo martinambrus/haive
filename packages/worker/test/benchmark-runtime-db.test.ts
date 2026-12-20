@@ -62,7 +62,7 @@ if (url && new URL(url).pathname !== '/benchmark_runtime_test')
 const OWNER = 's3d1-test';
 const IMAGE = 'redis:8.4-alpine';
 const MINUTE = 120_000;
-const CHILD_LIFECYCLE_MS = 360_000;
+const CHILD_LIFECYCLE_MS = 660_000;
 const dbPolicy = { forbidden: [], resolve: async () => [] as string[] };
 
 const newIdentity = (): OwnerIdentity =>
@@ -664,8 +664,8 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
                   },
                 }),
               deadlines: planObservationDeadlines({
-                totalMs: 340_000,
-                readyMs: 300_000,
+                totalMs: 640_000,
+                readyMs: 600_000,
                 cleanupMs: 20_000,
               }),
             });
