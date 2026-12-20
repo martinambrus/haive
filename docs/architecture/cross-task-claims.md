@@ -154,13 +154,20 @@ NOTHING`), so a later write never changes the outcome.
   `reconcileOrphanedSteps` and `redriveStalledTasks`, and every minute from the stalled sweep, in
   both cases detached; the sweep starts no second pass while one runs.
 - **Revival:** a path that brings an ended task back (an answer, Retry, Resume, a fix-loop gate,
-  a step reset) runs inside `withTaskClaimRevival`. For a task that is not terminal it does nothing
-  and takes no lock. For a terminal claimed task it takes the new-work fence, the task-creation key
-  and the claims key, records the ended tenure's release first, and after the work gives the claim a
-  new `claimed_at` above every claim and release of the repository. A lock wait past its bound
-  escapes as `55P03`, which the api answers with 409 and the repository-busy body. A live claim
-  whose tenure is already released (it was revived while claims were off) gets a new tenure at its
-  next actual-files refresh.
+  a step reset) runs inside `withClaimRevival` (`task-claim-revival.ts`). For a task that is not
+  terminal it runs the work without a lock, then checks whether the task's current tenure already has
+  a release (an ending's hook released it after that read, or the task was revived while claims were
+  off). If one exists and claims are on, it throws `ClaimRevivalRaced`; the transaction owner rolls
+  back and prepares once more, forced. For a terminal claimed task, or on that forced run, it takes
+  the new-work fence, the task-creation key and the claims key, records the ended tenure's release
+  first, and re-reads the claim under the claims key. If that tenure has a release, the work runs and
+  the claim then gets a new `claimed_at` above every claim and release of the repository. If it has
+  none (another revival brought the task back while this one waited), the work runs as on the unlocked
+  path, so a terminal read inside it raises the same race. A second race on the forced run is answered
+  as busy: 409 with the repository-busy body on the api, the 30 s revival hold in the worker. A lock
+  wait past its bound escapes as `55P03`, which the api also answers with 409 and the repository-busy
+  body. A live claim whose tenure is already released also gets a new tenure at its next actual-files
+  refresh.
 
 ## Rollback
 

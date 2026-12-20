@@ -8,7 +8,11 @@ import {
   readMaintenanceState,
   withClaimRevival,
 } from '../src/queues/_revive-check.js';
-import { assertClaimRevivalPrepared, ClaimRevivalRaced } from '@haive/shared/task-claims';
+import {
+  assertClaimRevivalPrepared,
+  ClaimRevivalRaced,
+  withClaimRevival as withSharedClaimRevival,
+} from '@haive/shared/task-claims';
 
 const TASK = '00000000-0000-4000-8000-000000000001';
 
@@ -163,6 +167,41 @@ describe('unreadable revival state', () => {
     vi.spyOn(configService, 'getFresh').mockRejectedValue(new Error('unexpected store error'));
     expect(await readMaintenanceState(TASK)).toBe('unreadable');
   });
+});
+
+it('leaves a nested first claim revival race for its transaction owner to retry', async () => {
+  const raced = new ClaimRevivalRaced(TASK);
+  const work = vi.fn(async () => {
+    throw raced;
+  });
+  const tx: Record<string, unknown> = {
+    query: {
+      tasks: {
+        findFirst: vi.fn(async () => ({
+          type: 'workflow',
+          repositoryId: 'repo',
+          status: 'running',
+        })),
+      },
+      taskClaims: { findFirst: vi.fn(async () => undefined) },
+    },
+  };
+  tx.transaction = vi.fn(async (inner: (tx: DbTx) => Promise<unknown>) =>
+    inner(tx as unknown as DbTx),
+  );
+  const owner = vi.fn(async (inner: (tx: DbTx) => Promise<unknown>) =>
+    inner(tx as unknown as DbTx),
+  );
+  // The worker wrapper nested in a shared owner must hand the first race back unmapped, or
+  // the owner never runs its forced retry.
+  await expect(
+    withSharedClaimRevival({ transaction: owner } as unknown as Database, TASK, (inner) =>
+      withClaimRevival(inner, TASK, work),
+    ),
+  ).rejects.toBe(raced);
+  expect(owner).toHaveBeenCalledTimes(2);
+  expect(work).toHaveBeenCalledTimes(2);
+  expect(raced.retryExhausted).toBe(true);
 });
 
 it('maps an exhausted claim revival race to the retryable busy hold', async () => {
