@@ -279,3 +279,12 @@ describe('capture-specific budgets and integrity', () => {
     expect(() => assertCorpusSnapshot(c, { hash, files: [] })).toThrow('source');
   });
 });
+
+it('refuses decoded snapshot file bytes that disagree with the verified checkout', () => {
+  const decoded = decodeLexicalSnapshot(snapshot());
+  expect(() => assertCorpusSnapshot(decoded, { hash, files })).not.toThrow();
+  const wrong = files.map((f) => ({ ...f, bytes: f.bytes + 1 }));
+  expect(() => assertCorpusSnapshot(decoded, { hash, files: wrong })).toThrow(
+    'Mixed/missing corpus snapshot or source',
+  );
+});
