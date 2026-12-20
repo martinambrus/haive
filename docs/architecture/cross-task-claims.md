@@ -184,8 +184,7 @@ before, apart from the two always-on changes at the end of this section.
   `fencedAgentBlock`; a path or name the fence would alter, or one with a line break, is
   skipped. The context is advisory: nothing branches on the reply. It is held in memory between
   `prepare` and the prompt and never persisted in `detect_output`, so no step row or api
-  response carries a peer's paths; a persisted copy from an earlier build is removed at
-  `prepare`. The prompt itself is stored with the invocation, as every prompt is.
+  response carries a peer's paths. The prompt itself is stored with the invocation, as every prompt is.
 - **Dependency rows** (parking on). At 06b apply, in the claim transaction after the claim row
   (`recordClaimDependencies`, `@haive/shared/task-claim-dependencies`), each unit gets one
   `task_claim_dependencies` row per holder whose `claimed_at` is strictly earlier than this

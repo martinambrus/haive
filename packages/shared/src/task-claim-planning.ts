@@ -1,9 +1,12 @@
-import { TASK_CLAIM_TERMINAL_STATUSES } from './task-claims.js';
 import { and, asc, eq, inArray, ne, notInArray } from 'drizzle-orm';
 import { canonicalUuid, schema, type Database } from '@haive/database';
 import { CONFIG_KEYS, configService } from './config/config.service.js';
 import { boundPlannerClaims } from './task-claim-planner-context.js';
-import { boundClaimPaths, normalizeClaimPaths } from './task-claim-paths.js';
+import {
+  boundClaimPaths,
+  normalizeClaimPaths,
+  TASK_CLAIM_TERMINAL_STATUSES,
+} from './task-claim-paths.js';
 
 export interface PlannerClaims {
   files: string[];

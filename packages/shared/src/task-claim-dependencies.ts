@@ -1,8 +1,12 @@
-import { TASK_CLAIM_TERMINAL_STATUSES } from './task-claims.js';
 import { and, eq, lt, ne, notInArray, sql } from 'drizzle-orm';
 import { schema, type DbTx } from '@haive/database';
 import type { SprintPlan } from './schemas/dag.js';
-import { boundClaimPaths, claimOverlap, MAX_TASK_CLAIM_FILES } from './task-claim-paths.js';
+import {
+  boundClaimPaths,
+  claimOverlap,
+  MAX_TASK_CLAIM_FILES,
+  TASK_CLAIM_TERMINAL_STATUSES,
+} from './task-claim-paths.js';
 
 export const MAX_CLAIM_DEPENDENCY_FILES = MAX_TASK_CLAIM_FILES;
 export interface ClaimPlanningUnit {
