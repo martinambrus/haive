@@ -322,7 +322,7 @@ it('a continuation without an active integration cause keeps the current module/
   ).toBe('runtime');
 });
 
-it.each(['pending', 'waiting_cli', 'waiting_form', 'running'])(
+it.each(['pending', 'waiting_cli', 'running'])(
   'claim wait remains visible while polling in %s',
   (status) => {
     const result = deriveSlotWait({
@@ -347,5 +347,14 @@ it.each(['pending', 'waiting_cli', 'waiting_form', 'running'])(
       nowMs: 1000,
     });
     expect(result?.kind).toBe('claim');
+  },
+);
+
+it.each(['running', 'waiting_user', 'waiting_pr'])(
+  'keeps an open claim guidance form as needs-input (%s)',
+  (taskStatus) => {
+    const row = step({ status: 'waiting_form', claimWaitId: 'park', claimParkState: 'resuming' });
+    expect(derive({ taskStatus }, [row])).toBeNull();
+    expect(derive({ taskStatus }, [{ ...row, status: 'pending' }])?.kind).toBe('claim');
   },
 );

@@ -369,7 +369,7 @@ describe.skipIf(!url)('the park wait folded by a Retry re-offer and by a Stop, o
       (await (await app.request('/tasks?status=waiting_slot')).json()) as {
         tasks: { id: string; slotWait: { kind: string } | null }[];
       };
-    for (const status of ['pending', 'running', 'waiting_cli', 'waiting_form'] as const) {
+    for (const status of ['pending', 'running', 'waiting_cli'] as const) {
       await db
         .update(schema.taskSteps)
         .set({ status, statusMessage: null })
@@ -381,6 +381,26 @@ describe.skipIf(!url)('the park wait folded by a Retry re-offer and by a Stop, o
         'claim',
       );
     }
+    for (const status of ['waiting_user', 'waiting_pr'] as const) {
+      await db.update(schema.tasks).set({ status }).where(eq(schema.tasks.id, task.id));
+      await db
+        .update(schema.taskSteps)
+        .set({ status: 'waiting_form' })
+        .where(eq(schema.taskSteps.id, claimed.id));
+      await db
+        .update(schema.taskClaimParks)
+        .set({ state: 'resuming' })
+        .where(eq(schema.taskClaimParks.id, claimed.claimWaitId!));
+      expect((await claimDetail()).task.slotWait).toBeNull();
+      expect((await claimListing()).tasks.some((t) => t.id === task.id)).toBe(false);
+      for (const query of ['', `?status=${status}`]) {
+        const body = (await (await app.request(`/tasks${query}`)).json()) as {
+          tasks: { id: string; status: string; slotWait: unknown }[];
+        };
+        expect(body.tasks.find((t) => t.id === task.id)).toMatchObject({ status, slotWait: null });
+      }
+    }
+    await db.update(schema.tasks).set({ status: 'running' }).where(eq(schema.tasks.id, task.id));
     await db
       .update(schema.taskClaimParks)
       .set({ state: 'proceeded' })

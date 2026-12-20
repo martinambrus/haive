@@ -135,7 +135,7 @@ export function deriveSlotWait(args: {
     row.claimWaitId &&
     since !== null &&
     ['waiting', 'resuming'].includes(row.claimParkState ?? '') &&
-    ['pending', 'running', 'waiting_cli', 'waiting_form'].includes(row.status)
+    ['pending', 'running', 'waiting_cli'].includes(row.status)
   ) {
     return {
       kind: row.providerWaitProviderId
