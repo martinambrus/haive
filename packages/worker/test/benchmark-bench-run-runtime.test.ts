@@ -70,9 +70,28 @@ afterAll(async () => {
   removeTempDirs();
 });
 
-async function world(runtime = true, nativeOnly = false) {
+async function world(runtime = true, nativeOnly = false, declareCandidates = false) {
+  if (runtime && nativeOnly) {
+    const build = runtimePlan.buildRuntimePlan;
+    vi.spyOn(runtimePlan, 'buildRuntimePlan').mockImplementation(async (...args) => {
+      const result = await build(...args);
+      if (declareCandidates) return result;
+      result.plan.judgeSlots = result.plan.judgeSlots!.filter((s) => s.kind !== 'candidate');
+      result.experimentInput.policy.admission!.judgeSlots = result.plan.judgeSlots;
+      result.planHash = sha256(canonicalJson(result.plan));
+      result.experimentInput.policy.admission!.planHash = result.planHash;
+      return result;
+    });
+  }
   const built = runtime
-    ? structuredClone(approved)
+    ? nativeOnly
+      ? await runtimePlan.buildRuntimePlan(
+          template.pack,
+          template.input,
+          template.runtime,
+          template.vendorDir,
+        )
+      : structuredClone(approved)
     : buildPlan(template.pack.manifest, template.input);
   const root = tempDir();
   const store = new FakeStore();
@@ -121,10 +140,7 @@ async function world(runtime = true, nativeOnly = false) {
     return {
       ...stored,
       judges: handle.judges,
-      close: async () => {
-        await stored.close();
-        if (nativeOnly) await close();
-      },
+      close: () => stored.close(),
     };
   });
   const loadReplay = vi.fn(productionBenchDeps().loadReplay!);
@@ -134,7 +150,7 @@ async function world(runtime = true, nativeOnly = false) {
     loadReplay,
     controllerUid: () => SANDBOX_UID,
     ...(nativeOnly
-      ? { port }
+      ? {}
       : {
           replay: {
             grade: () => ({
@@ -535,8 +551,21 @@ describe('bench run opens its approved runtime', () => {
 });
 
 describe('native grades and zero judge sends', () => {
-  it('uses the approved nondefault grader options and later replay appends nothing', async () => {
+  it('native-only controls enter the runtime and close its handle', async () => {
     const w = await world(true, true);
+    expect(w.deps.port).toBeUndefined();
+    expect(w.plan.judgeSlots!.some((slot) => slot.kind === 'candidate')).toBe(false);
+    const result = await invoke(w.args, w.deps);
+    expect(result.code).toBe(0);
+    expect(w.openRunRuntime).toHaveBeenCalledOnce();
+    expect(w.openStore).not.toHaveBeenCalled();
+    expect(w.close).toHaveBeenCalledOnce();
+    expect(w.judgePort).not.toHaveBeenCalled();
+    expect(w.judges.reserveObservation).not.toHaveBeenCalled();
+  });
+
+  it('uses the approved nondefault grader options and later replay appends nothing', async () => {
+    const w = await world(true, true, true);
     const runtime = {
       ...template.runtime,
       judgingPolicy: { ...template.runtime.judgingPolicy, graderOptions: { maxClaimChars: 80 } },
@@ -590,7 +619,7 @@ describe('native grades and zero judge sends', () => {
     expect(w.judgePort).not.toHaveBeenCalled();
   });
 
-  it('grades finalized slots natively, reuses stored heads on resume and republishes policy', async () => {
+  it('grades runtime slots without candidates natively, reuses heads and republishes policy', async () => {
     const w = await world(true, true);
     const native = vi.spyOn(replay, 'replayRun');
     const publish = vi.spyOn(policy, 'publishJudgingPolicy');
@@ -645,8 +674,13 @@ describe('native grades and zero judge sends', () => {
       w.deps,
     );
     expect(later).toMatchObject({
-      code: 3,
-      lines: [{ code: 'no_observations', judged: { state: 'needs_judge' } }],
+      code: 0,
+      lines: [
+        {
+          result: 'replayed',
+          gradeIdentity: (events[0]!.gradeRef as { replayIdentity: string }).replayIdentity,
+        },
+      ],
     });
     expect([...w.store.grades.values()]).toEqual(before);
     expect(w.judgePort).not.toHaveBeenCalled();
