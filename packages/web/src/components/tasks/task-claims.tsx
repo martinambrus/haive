@@ -150,7 +150,11 @@ export function TaskClaims({
                     {holder.task.title}
                   </Link>
                 )}
-                <ClaimList label="Overlapping files" values={holder.overlappingFiles} />
+                <ClaimList
+                  label="Overlapping files"
+                  values={holder.overlappingFiles}
+                  truncated={holder.overlappingFilesTruncated}
+                />
                 <ClaimList label="Components" values={holder.components} />
                 {holder.task?.notRunning && (
                   <MarkdownView body="This holder is not running. Its claim still holds." />
@@ -298,7 +302,7 @@ function ClaimList({
         ))}
       </ul>
       {truncated && (
-        <MarkdownView body="Additional paths omitted; this list and its overlap check are incomplete." />
+        <MarkdownView body="Additional paths omitted; these paths and more may overlap. This list and its overlap check are incomplete." />
       )}
     </div>
   );

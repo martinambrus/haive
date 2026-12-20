@@ -1,9 +1,13 @@
-import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { claimParkEnvelopeSchema, claimParkSourceMatches } from './task-claim-park.js';
 import { claimResumeSchema } from './task-claim-continuation.js';
 import { claimsEnabled } from './task-claims.js';
-import { boundClaimPaths, type TaskClaimParkView } from './task-claim-paths.js';
+import {
+  boundClaimPaths,
+  MAX_TASK_CLAIM_FILES,
+  type TaskClaimParkView,
+} from './task-claim-paths.js';
 import { holderIdleThresholdMinutes, readHolderPersonWaits } from './task-claim-holder-idle.js';
 
 /** One owner-scoped snapshot; the SQL pointer/stamp/state join is authoritative,
@@ -12,6 +16,7 @@ export async function readTaskClaimPark(
   db: Database,
   taskId: string,
   userId: string,
+  maxFiles = MAX_TASK_CLAIM_FILES,
 ): Promise<TaskClaimParkView | null> {
   if (!(await claimsEnabled())) return null;
   return db.transaction(async (tx) => {
@@ -102,6 +107,12 @@ export async function readTaskClaimPark(
             ),
           ),
         ),
+      )
+      .orderBy(
+        asc(schema.taskClaimDependencies.repositoryId),
+        asc(schema.taskClaimDependencies.holderClaimedAt),
+        asc(schema.taskClaimDependencies.unitKind),
+        asc(schema.taskClaimDependencies.unitKey),
       );
     const ids = [
       ...new Set(
@@ -133,6 +144,10 @@ export async function readTaskClaimPark(
     for (const { edge, holder, componentIds } of edges) {
       const key = `${edge.repositoryId}/${edge.holderClaimedAt}`;
       const prior = grouped.get(key);
+      const paths = boundClaimPaths(
+        [...(prior?.overlappingFiles ?? []), ...edge.overlapFiles],
+        maxFiles,
+      );
       grouped.set(key, {
         ...(holder?.userId === userId
           ? {
@@ -143,10 +158,8 @@ export async function readTaskClaimPark(
               },
             }
           : {}),
-        overlappingFiles: boundClaimPaths([
-          ...(prior?.overlappingFiles ?? []),
-          ...edge.overlapFiles,
-        ]).files,
+        overlappingFiles: paths.files,
+        overlappingFilesTruncated: paths.truncated || prior?.overlappingFilesTruncated === true,
         components: [
           ...new Set(
             (componentIds ?? []).flatMap((id) =>

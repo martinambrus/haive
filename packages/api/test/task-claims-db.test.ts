@@ -18,6 +18,7 @@ import {
   CLAIM_WRITE_LIMITS,
   taskClaimsLockKey,
   readTaskClaims,
+  readTaskClaimPark,
 } from '@haive/shared/task-claims';
 import { configService } from '@haive/shared';
 import { errorHandler } from '../src/middleware/error-handler.js';
@@ -800,6 +801,68 @@ describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () 
     h.enabled = true;
     expect(await readPark()).not.toBeNull();
   });
+  it('orders holders by tenure rather than dependency insertion order', async () => {
+    const earlier = randomUUID();
+    await db
+      .insert(schema.tasks)
+      .values({
+        id: earlier,
+        userId: owner,
+        repositoryId: repo,
+        type: 'workflow',
+        title: 'Earlier holder',
+        status: 'running',
+      });
+    await db.insert(schema.taskClaimDependencies).values({
+      waiterTaskId: taskId,
+      planningGeneration: generation,
+      unitKind: 'single',
+      unitKey: 'spec',
+      repositoryId: repo,
+      holderTaskId: earlier,
+      holderClaimedAt: '2025-12-01 00:00:00.000001',
+      overlapFiles: ['earlier.ts'],
+    });
+    const first = await readPark();
+    expect(first.holders.map((h) => h.overlappingFiles)).toEqual([['earlier.ts'], ['shared.ts']]);
+    expect((await readPark()).holders).toEqual(first.holders);
+  });
+  it('retains aggregate path truncation across later edges of the same holder', async () => {
+    await db
+      .update(schema.taskClaimParks)
+      .set({
+        resumeState: {
+          ...((await park())!.resumeState as object),
+          units: ['spec', 'other', 'third'].map((key) => ({ ...units[0]!, key })),
+        },
+      })
+      .where(eq(schema.taskClaimParks.id, parkId));
+    await db
+      .update(schema.taskClaimDependencies)
+      .set({ overlapFiles: ['a.ts', 'b.ts'] })
+      .where(
+        and(
+          eq(schema.taskClaimDependencies.waiterTaskId, taskId),
+          eq(schema.taskClaimDependencies.unitKey, 'spec'),
+          eq(schema.taskClaimDependencies.planningGeneration, generation),
+        ),
+      );
+    await db.insert(schema.taskClaimDependencies).values({
+      waiterTaskId: taskId,
+      planningGeneration: generation,
+      unitKind: 'single',
+      unitKey: 'third',
+      repositoryId: repo,
+      holderTaskId: holder,
+      holderClaimedAt: '2026-01-01 00:00:00.000001',
+      overlapFiles: ['a.ts'],
+    });
+    const view = await readTaskClaimPark(db, taskId, owner, 2);
+    expect(view!.holders[0]).toMatchObject({
+      overlappingFiles: ['a.ts', 'b.ts'],
+      overlappingFilesTruncated: true,
+    });
+  });
   it('refuses another owner and invalid body', async () => {
     h.userId = foreign;
     expect((await proceed()).status).toBe(404);
@@ -1020,7 +1083,12 @@ describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () 
       proceedAvailable: true,
     });
     expect(projected.holders).toEqual([
-      { overlappingFiles: ['shared.ts'], components: ['Parser'], waitingOnPerson: true },
+      {
+        overlappingFiles: ['shared.ts'],
+        overlappingFilesTruncated: false,
+        components: ['Parser'],
+        waitingOnPerson: true,
+      },
     ]);
     const text = JSON.stringify(projected.holders);
     for (const secret of [

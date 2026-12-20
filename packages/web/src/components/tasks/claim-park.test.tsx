@@ -181,3 +181,13 @@ it('does not restore an error after a pending dialog was cancelled', async () =>
   });
   expect(screen.queryByRole('alert')).toBeNull();
 });
+
+it('discloses that a holder has more overlapping paths', async () => {
+  const projected = park();
+  h.get.mockResolvedValue({
+    claims: [],
+    park: { ...projected, holders: [{ ...projected.holders[0], overlappingFilesTruncated: true }] },
+  });
+  render(<TaskClaims taskId="waiter" />);
+  await screen.findByText(/and more/);
+});

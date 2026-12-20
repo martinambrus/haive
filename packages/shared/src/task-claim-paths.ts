@@ -121,6 +121,7 @@ export interface TaskClaimParkView {
   holders: {
     task?: { id: string; title: string; notRunning?: boolean };
     overlappingFiles: string[];
+    overlappingFilesTruncated: boolean;
     components: string[];
     waitingOnPerson: boolean;
   }[];
