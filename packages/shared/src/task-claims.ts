@@ -408,3 +408,9 @@ export async function readTaskClaims(
 }
 
 export { enqueueClaimParkPoll } from './task-claim-park.js';
+
+export {
+  holderWaitingOnPerson,
+  holderIdleThresholdMinutes,
+  readHolderPersonWaits,
+} from './task-claim-holder-idle.js';
