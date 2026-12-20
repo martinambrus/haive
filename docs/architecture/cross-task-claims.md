@@ -32,7 +32,8 @@ One `task_claims` row per workflow task (migration `0259`). The worker writes it
 max + 1 microsecond)`), backed by the unique index `(repository_id, claimed_at)`. A re-plan
   rewrites files and components and keeps `claimed_at`.
 - **Live:** a claim counts while its task is a workflow task that is not `completed`, `cancelled`
-  or `failed`. There is no release column yet; landing is slice 2.
+  or `failed`. How it ended is recorded once per tenure in `task_claim_releases` (see "Releases"
+  below).
 
 Not claimed: tasks on the `quick_bugfix` path (it has no `06b`). A task marked `dead_at` but not
 terminal still shows. Slice 2 keeps both on purpose (the plan's settled defaults): a dead task can
@@ -106,10 +107,10 @@ The task page shows it in the panel "Other in-flight work" (`web/src/components/
 `GET/PUT /admin/config/cross-task-claims`. Off: no writes and no refresh, and the api returns an
 empty list. Existing rows stay.
 
-## Slice 2 storage (no caller yet)
+## Slice 2 storage
 
 Migration `0264` adds the rows partial parking will use; the plan's build order names the PRs
-that write them.
+that write them. Only the release ledger has a writer so far (next section).
 
 - `task_claim_dependencies`: one row per (waiter task, planning generation, unit, holder tenure).
   A unit is a DAG issue key or `spec` for single mode, so several holders per unit and old
@@ -131,8 +132,38 @@ that write them.
 - `packages/database/test/task-claim-protocol-db.test.ts` (gated) pins keys, cascades and the
   live-park index on real PostgreSQL.
 
+## Releases
+
+A claim's tenure is `(repository_id, claimed_at)`. When it ends, one `task_claim_releases` row
+records how (`packages/shared/src/task-claim-releases.ts`). It is written while the claims kill
+switch is on, whatever `CROSS_TASK_PARK_ENABLED` says, and first write wins (`ON CONFLICT DO
+NOTHING`), so a later write never changes the outcome.
+
+- **Outcome:** `landed` only from an immutable host observation for this tenure: a feature-stage
+  `merge.landed` event (it also gives `landed_commit` and `landed_base`), a `task.pr_merged` event
+  the PR poller writes when it sees the task's own PR merged while the task waits on it, or, for a
+  row from before that event, `pr_state = 'merged'` with `pr_merged_at` at or after `claimed_at`.
+  An event counts when its `claimTenure` is this tenure, or when it has none and is no older than
+  `claimed_at`. A `failed` or `cancelled` ending is always `ended_without_landing`, and so is a
+  completion with no such observation (keep, remove only, a closed PR, a manual finalize).
+- **Hooks:** every terminal transition asks for a release after its own transaction commits,
+  detached, so the ending never waits on the claims lock: the completed, cancelled and failed
+  settles in `task-queue.ts`, `dead-task-boot.ts`, and the api cancel, Stop and urgent-stop paths.
+- **Reconciler:** `task-claim-reconciliation.ts` writes the release a lost hook owed (an ended
+  claimed task with no row for its current tenure, 100 per pass). It runs once at boot, after
+  `reconcileOrphanedSteps` and `redriveStalledTasks`, and every minute from the stalled sweep, in
+  both cases detached; the sweep starts no second pass while one runs.
+- **Revival:** a path that brings an ended task back (an answer, Retry, Resume, a fix-loop gate,
+  a step reset) runs inside `withTaskClaimRevival`. For a task that is not terminal it does nothing
+  and takes no lock. For a terminal claimed task it takes the new-work fence, the task-creation key
+  and the claims key, records the ended tenure's release first, and after the work gives the claim a
+  new `claimed_at` above every claim and release of the repository. A lock wait past its bound
+  escapes as `55P03`, which the api answers with 409 and the repository-busy body. A live claim
+  whose tenure is already released (it was revived while claims were off) gets a new tenure at its
+  next actual-files refresh.
+
 ## Rollback
 
 Switch the kill switch off to stop every read and write. Migrations `0259` (one table, one
 `repositories` column) and `0264` (three tables, two nullable columns) are additive and roll
-forward only ([Database migrations](migrations.md)).
+forward only ([Database migrations](migrations.md)). Reverting the releases code leaves the rows in place; nothing reads them yet.
