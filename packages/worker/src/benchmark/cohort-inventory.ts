@@ -287,7 +287,7 @@ export async function readInventory(
 
 export const EXECUTION_MODE: ExecutionMode = import.meta.url.endsWith('.ts') ? 'source' : 'dist';
 const WORKER_ROOT = fileURLToPath(new URL('../..', import.meta.url));
-export { INSTALLATION_ROOT } from '../build-stamp.js';
+export { INSTALLATION_ROOT } from '../installation-root.js';
 interface InstalledPackage {
   name: string;
   dependencies?: Record<string, string>;

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { isDevVersion, logger } from '@haive/shared';
 import { gitExec } from './repo/git-exec.js';
 
-export const INSTALLATION_ROOT = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
+import { INSTALLATION_ROOT } from './installation-root.js';
 const UNKNOWN = 'unknown';
 const DEFAULT_TIMEOUT_MS = 30_000;
 export const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
