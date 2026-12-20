@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
-import { createDatabase, schema, type Database } from '@haive/database';
+import { createDatabase, hasPgCode, schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
 import { writeTaskClaim } from '@haive/shared/task-claims';
+import { recordSprintClaim } from '../src/step-engine/task-claims.js';
 import { sprintPlanningStep } from '../src/step-engine/steps/workflow/06b-sprint-planning.js';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 const url = process.env.TASK_CLAIMS_WORKER_TEST_URL;
@@ -130,6 +131,72 @@ describe.skipIf(!url)('06b claims (real PostgreSQL)', () => {
       }
     },
   );
+  it('times out a real claim-row wait and commits the rolled-back plan exactly once', async () => {
+    const id = await task(),
+      stepId = randomUUID();
+    await db
+      .update(schema.tasks)
+      .set({ currentStepId: '06b-sprint-planning' })
+      .where(eq(schema.tasks.id, id));
+    await db.insert(schema.taskSteps).values({
+      id: stepId,
+      taskId: id,
+      stepId: '06b-sprint-planning',
+      stepIndex: 6.2,
+      title: 'Planning',
+      status: 'running',
+    });
+    await writeTaskClaim(db, { taskId: id, expectedFiles: ['cached.ts'], componentIds: [] });
+    const taken = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    const holder = db.transaction(async (tx) => {
+      await tx.execute(sql`select task_id from task_claims where task_id = ${id}::uuid for update`);
+      taken.resolve();
+      await release.promise;
+    });
+    await taken.promise;
+    const ctx = {
+      db,
+      taskId: id,
+      taskStepId: stepId,
+      userId: owner,
+      round: 0,
+      epoch: 0,
+      rerunGeneration: 0,
+      logger: { warn: vi.fn() },
+      throwIfCancelled() {},
+    } as unknown as StepContext;
+    const plan = {
+      mode: 'single' as const,
+      rationale: '',
+      max_parallel: 1,
+      issues: [],
+      levels: [],
+      estimated_files: ['new.ts'],
+    };
+    try {
+      await recordSprintClaim(ctx, plan, async (tx) => {
+        // Independent, longer safety bound: the observation must report 55P03, not 57014.
+        await tx.execute(sql`set local statement_timeout = '750ms'`);
+        await tx
+          .insert(schema.taskDagPlans)
+          .values({ taskId: id, taskStepId: stepId, mode: 'single', planJson: plan });
+      });
+      expect(
+        await db.select().from(schema.taskDagPlans).where(eq(schema.taskDagPlans.taskId, id)),
+      ).toMatchObject([{ planJson: plan }]);
+      expect(
+        (await db.select().from(schema.taskClaims).where(eq(schema.taskClaims.taskId, id)))[0]!
+          .expectedFiles,
+      ).toEqual(['cached.ts']);
+      expect(ctx.logger.warn).toHaveBeenCalledTimes(1);
+      const error = vi.mocked(ctx.logger.warn).mock.calls[0]![0] as { err: unknown };
+      expect(hasPgCode(error.err, '55P03')).toBe(true);
+    } finally {
+      release.resolve();
+      await holder;
+    }
+  });
   it('06b reapply claims single estimates and only named spec nodes, keeping claim order', async () => {
     const id = await task(),
       stepId = randomUUID(),

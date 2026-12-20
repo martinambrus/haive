@@ -160,7 +160,7 @@ async function mutateClaim(
       columns: { id: true },
     });
     if (!current) return;
-    await write(tx, repositoryId);
+    await boundedLockWait(tx, () => write(tx, repositoryId), limits.lateLockMs);
     // Foreign task event FKs must not wait indefinitely behind a concurrent task deletion.
     await boundedLockWait(
       tx,
