@@ -172,7 +172,12 @@ export async function parkForClaims(
     orderBy: [desc(schema.taskSteps.round)],
   });
   if (!source) return { status: 'superseded' };
-  const units = deferred.map((u) => claimDeferredUnitSchema.parse(u));
+  const units = deferred.map((u) => {
+    const parsed = claimDeferredUnitSchema.safeParse(u);
+    if (!parsed.success)
+      throw new ClaimParkInputError('Claim park contains a malformed deferred unit');
+    return parsed.data;
+  });
   if (!units.length || new Set(units.map((u) => u.key)).size !== units.length)
     throw new ClaimParkInputError('Claim park requires distinct named units');
   try {

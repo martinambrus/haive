@@ -376,6 +376,26 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       expect(handoffs.jobs).toHaveLength(0);
     },
   );
+  it('fails the step for a malformed deferred unit instead of retrying a raw ZodError', async () => {
+    stepRegistry.override(dagExecuteStep);
+    handoffs.jobs.length = 0;
+    await handleResult(db, queueContext(), '06c-dag-execute', {
+      status: 'claim_blocked',
+      row: await row(),
+      units: [{ ...units[0]!, key: '' }],
+    });
+    expect(await row()).toMatchObject({
+      status: 'failed',
+      claimWaitId: null,
+      errorMessage: 'Claim park contains a malformed deferred unit',
+    });
+    expect(handoffs.jobs).toHaveLength(0);
+    expect(
+      await db.query.taskClaimParks.findFirst({
+        where: eq(schema.taskClaimParks.taskStepId, ctx.taskStepId),
+      }),
+    ).toBeUndefined();
+  });
   it('delays a disabled claim_blocked handoff', async () => {
     stepRegistry.override(dagExecuteStep);
     handoffs.jobs.length = 0;
