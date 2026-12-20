@@ -1257,8 +1257,9 @@ Slots run serially through `runtime.port` with an abort signal that SIGINT and S
 and exits 3. The runtime is closed exactly once on every path; a close failure prints `cleanup_unverified` and turns
 exit 0 into 3.
 
-After the slots, each succeeded run without exclusions gets its native grade: `replayRun` with the approved policy's
-grader options (`createJudgedGrade` with no observations), through the dependency builder `bench replay` uses
+After the slots, each succeeded run without exclusions is graded. A stored grade head (`readReplayHead`) is reported as
+it is, with no replay, so a resume, also one under a new artifact root that lacks the run bundles, prints the stored
+grades. Without a head the run gets its native grade: `replayRun` with the approved policy's grader options (`createJudgedGrade` with no observations), through the dependency builder `bench replay` uses
 (`withReplayDeps`, `restoreBaseFromPack`). The result event carries the grade:
 
 - the grade's `gradeState` and `gradeRef` when grading succeeded;
@@ -1267,8 +1268,7 @@ grader options (`createJudgedGrade` with no observations), through the dependenc
 
 A typed grading refusal marks that slot `unavailable`, adds a refusal line naming experiment, slot and run, and the
 loop goes on (exit 3); an untyped error propagates. No judge call is made (G3-6b). A later `bench replay` of a pending
-run with declared candidate slots refuses `no_observations` (C6-1); a plan without candidate slots replays `unchanged`,
-and so does a resume.
+run with declared candidate slots refuses `no_observations` (C6-1); a plan without candidate slots replays `unchanged`.
 
 Open after G3-6a:
 
