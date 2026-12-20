@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { assertDaemonVisibleRoot, ROOT_CHECK_LIMITS } from '../src/benchmark/runtime-bind-root.js';
+import { SANDBOX_UID, SANDBOX_GID } from '../src/sandbox/sandbox-identity.js';
 import { FakeEgressDocker } from './support/benchmark-egress-fake-docker.js';
 import { removeTempDirs, tempDir } from './support/benchmark-bench-support.js';
 
@@ -36,6 +37,7 @@ describe('daemon-visible artifact root', () => {
       '--network',
       'none',
     ]);
+    expect(created[created.indexOf('--user') + 1]).toBe(`${SANDBOX_UID}:${SANDBOX_GID}`);
     expect(created.at(-1)).toBe('cat /probe');
     expect(w.docker.calls.filter((args) => args[0] === 'rm').map((args) => args.at(-1))).toEqual(
       w.docker.created.map((r) => r.id),
@@ -75,7 +77,7 @@ describe('daemon-visible artifact root', () => {
     expect(w.docker.calls).toEqual([]);
   });
 
-  it('distinguishes unverified cleanup and retains the recovery journal', async () => {
+  it('reports unverified cleanup and leaves the container and scratch', async () => {
     const w = world();
     for (const nth of [1, 2])
       w.docker.hooks.push({ match: (args) => args[0] === 'rm', action: 'fail', nth });

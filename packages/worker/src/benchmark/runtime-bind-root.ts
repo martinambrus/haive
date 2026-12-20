@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { writeFileNoFollow } from '@haive/shared/fs-safe';
+import { SANDBOX_UID, SANDBOX_GID } from '../sandbox/sandbox-identity.js';
 import { ownedCall, type OwnedCallLimits } from './owned-call.js';
 import { observationIdentity } from './observation-identity.js';
 import { withObservationScope } from './observation-scope.js';
@@ -70,7 +71,7 @@ export async function assertDaemonVisibleRoot(input: {
           'none',
           '--read-only',
           '--user',
-          '0:0',
+          `${SANDBOX_UID}:${SANDBOX_GID}`,
           '--cap-drop',
           'ALL',
           '--security-opt',
