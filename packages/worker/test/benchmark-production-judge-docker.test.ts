@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { INSTALL_LABEL } from '@haive/shared/naming';
 import { createDockerPort } from '../src/benchmark/docker-port.js';
@@ -29,13 +30,18 @@ const ledger: Array<{ kind: 'container' | 'volume'; id: string }> = [];
 let parent = '';
 let image = '';
 const images = { postgres: '', redis: '' };
+const STUB_DIR = fileURLToPath(new URL('./support/benchmark-judge-stub/', import.meta.url));
+const buildStub = process.env.BENCHMARK_PRODUCTION_JUDGE_BUILD_STUB === '1';
+let builtImage = '';
 
 describe.skipIf(!enabled)(
   'production judge launcher with a real host child and offline stub CLI',
   () => {
     beforeAll(async () => {
       const wanted = {
-        node: process.env.BENCHMARK_PRODUCTION_JUDGE_NODE_IMAGE ?? 'node:26-bookworm-slim',
+        [buildStub ? 'node' : 'stub']: buildStub
+          ? (process.env.BENCHMARK_PRODUCTION_JUDGE_NODE_IMAGE ?? 'node:26-bookworm-slim')
+          : (process.env.BENCHMARK_PRODUCTION_JUDGE_IMAGE ?? 'benchmark-judge-stub:local'),
         postgres: 'pgvector/pgvector:pg18',
         redis: 'redis:8.4-alpine',
       };
@@ -50,6 +56,11 @@ describe.skipIf(!enabled)(
       images.redis = ids.redis!;
       parent = mkdtempSync(path.join(tmpdir(), 'g3-4-judge-docker-'));
       chmodSync(parent, 0o700);
+      // Sibling rows retain the caller's prebuilt image; an opt-in fixture build is ours to remove.
+      if (!buildStub) {
+        image = ids.stub!;
+        return;
+      }
       const iid = path.join(parent, 'image-id');
       const build = await docker(
         [
@@ -59,35 +70,57 @@ describe.skipIf(!enabled)(
           'none',
           '--label',
           `haive.benchmark.owner=${OWNER}`,
+          '--label',
+          `haive.benchmark.build=${randomUUID()}`,
           '--build-arg',
           `NODE_IMAGE=${wanted.node}`,
           '--iidfile',
           iid,
-          path.resolve('test/support/benchmark-judge-stub'),
+          STUB_DIR,
         ],
         120_000,
       );
+      if (existsSync(iid)) builtImage = readFileSync(iid, 'utf8').trim();
       if (build.exitCode !== 0)
         throw new Error(`local_stub_build_failed\n${build.stdout}\n${build.stderr}`);
-      image = readFileSync(iid, 'utf8').trim();
+      image = builtImage;
       expect(image).toMatch(IMAGE);
     }, 180_000);
 
     afterAll(async () => {
+      const failures: unknown[] = [];
       try {
         for (const { kind, id } of ledger) {
-          if ((await docker([kind, 'inspect', id])).exitCode === 0) {
-            const r = await docker(
-              kind === 'container' ? ['rm', '-f', '-v', id] : ['volume', 'rm', id],
-            );
-            expect(r.exitCode).toBe(0);
+          try {
+            if ((await docker([kind, 'inspect', id])).exitCode === 0) {
+              const r = await docker(
+                kind === 'container' ? ['rm', '-f', '-v', id] : ['volume', 'rm', id],
+              );
+              expect(r.exitCode).toBe(0);
+            }
+            expect((await docker([kind, 'inspect', id])).exitCode).not.toBe(0);
+            process.stdout.write(`${JSON.stringify({ kind, id, absent: true })}\n`);
+          } catch (e) {
+            failures.push(e);
           }
-          expect((await docker([kind, 'inspect', id])).exitCode).not.toBe(0);
+        }
+        if (builtImage) {
+          try {
+            expect(builtImage).toMatch(IMAGE);
+            expect((await docker(['image', 'rm', builtImage])).exitCode).toBe(0);
+            expect((await docker(['image', 'inspect', builtImage])).exitCode).not.toBe(0);
+            process.stdout.write(
+              `${JSON.stringify({ kind: 'image', id: builtImage, absent: true })}\n`,
+            );
+          } catch (e) {
+            failures.push(e);
+          }
         }
       } finally {
         if (parent) rmSync(parent, { recursive: true, force: true });
         removeTempDirs();
       }
+      if (failures.length) throw new AggregateError(failures, 'fixture_cleanup_failed');
     });
 
     it('uses the factory wiring, private stores and one run/result frame through the production executor', async () => {
