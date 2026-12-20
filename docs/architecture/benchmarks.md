@@ -1980,7 +1980,9 @@ Failure isolation. A throw, a hang, the deadline, an abort or a missing scope co
 replay refuse the whole run) and the evidence says `unavailable` with one of `VERIFICATION_EVIDENCE_REASON`
 (`verification_failed`, `scope_unavailable`, `candidate_unreadable`). The paid answer and the candidate members are published
 as before. Verification minutes are not model time: the port stamps `ObservationEvidence.durationMs` just before `finish`
-(injectable `monotonic`, default `performance.now`) and `runSlot` stores that value.
+(injectable `monotonic`, default `performance.now`) and `runSlot` stores that value. The span starts when the run frame is
+written to the child (`onRunFrameSent`), so the child's startup installation scan is not model time either; a runner
+that never reports the write yields no evidence. The judge port measures its span the same way.
 
 Role-limited cleanup. `cleanupJournalled(journal, docker, { role })` settles only the entries of that role. The supervisor
 shares the observation scope's journal and cleans only role `verify`; the gateway, the networks and every other container
