@@ -132,7 +132,7 @@ export async function runVerifyCanary(input: VerifyCanaryInput): Promise<CanaryR
   try {
     source = loadVerificationSource(input.pack);
   } catch (err) {
-    if (err instanceof VerificationSourceRefusal) throw new AuthoringRefusal(err.code);
+    if (err instanceof VerificationSourceRefusal) throw new AuthoringRefusal(err.code, err.detail);
     throw err;
   }
   const fixture = input.pack.manifest.inputs.fixtures.find((f) => f.unitId === input.unitId);

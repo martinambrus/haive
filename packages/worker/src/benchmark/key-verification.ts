@@ -162,7 +162,7 @@ export async function writeKeyVerification(
   try {
     source = loadVerificationSource(next);
   } catch (err) {
-    if (err instanceof VerificationSourceRefusal) throw new AuthoringRefusal(err.code);
+    if (err instanceof VerificationSourceRefusal) throw new AuthoringRefusal(err.code, err.detail);
     throw new AuthoringRefusal('pack_invalid');
   }
 

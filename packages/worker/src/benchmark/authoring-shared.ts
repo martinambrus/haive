@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { BigIntStats, Stats } from 'node:fs';
+import type { VerificationInvalidDetail } from './verification-source.js';
 import {
   openDirNoFollow,
   removeEmptyDirectoryIfNoFollow,
@@ -46,7 +47,10 @@ export type AuthoringRefusalCode = (typeof AUTHORING_REFUSAL_CODES)[number];
 
 /** The code is the contract; the message is the code and never carries pack, plan, key or repository text. */
 export class AuthoringRefusal extends Error {
-  constructor(readonly code: AuthoringRefusalCode) {
+  constructor(
+    readonly code: AuthoringRefusalCode,
+    readonly detail?: VerificationInvalidDetail,
+  ) {
     super(`Authoring refused: ${code}`);
     this.name = 'AuthoringRefusal';
   }
