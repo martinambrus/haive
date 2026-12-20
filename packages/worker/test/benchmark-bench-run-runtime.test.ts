@@ -227,6 +227,55 @@ async function noWrites(w: Awaited<ReturnType<typeof world>>) {
 }
 
 describe('bench run opens its approved runtime', () => {
+  it.each(['experiment_missing', 'plan_mismatch', 'root_mismatch', 'store_error'] as const)(
+    'T871-1 checks %s through a closed read handle before runtime open',
+    async (code) => {
+      const w = await world();
+      const exp = await w.store.createExperiment(w.experimentInput);
+      if (code === 'experiment_missing') w.store.experiments.clear();
+      if (code === 'plan_mismatch') exp.policy.admission!.planHash = sha256('wrong-plan');
+      if (code === 'root_mismatch') {
+        const run = await w.store.reserveRun(exp.id, w.plan.slots[0]!.id);
+        await w.store.markRunDispatched(run.id);
+      }
+      if (code === 'store_error')
+        vi.spyOn(w.store, 'getExperiment').mockRejectedValue(new Error('private-store-value'));
+      w.store.insertCalls = w.store.createCalls = 0;
+      w.openRunRuntime.mockRejectedValue(new RunRuntimeRefusal('preflight_refused'));
+      const result = await invoke([...w.args, '--experiment', exp.id], w.deps);
+      expect(result).toMatchObject({
+        code: code === 'store_error' ? 1 : 3,
+        lines: [
+          code === 'store_error'
+            ? { result: 'failed', code: 'unexpected' }
+            : { result: 'refused', code },
+        ],
+      });
+      expect(w.openRunRuntime).not.toHaveBeenCalled();
+      expect(w.openStore).toHaveBeenCalledOnce();
+      expect(w.store.closeCalls).toBe(1);
+      expect(w.store.insertCalls).toBe(0);
+      expect(w.store.createCalls).toBe(0);
+      expect(w.port.execute).not.toHaveBeenCalled();
+    },
+  );
+
+  it('T871-1 closes the resume read handle before opening the execution runtime', async () => {
+    const w = await world();
+    const first = await invoke(w.args, w.deps);
+    const open = w.openRunRuntime.getMockImplementation()!;
+    w.openRunRuntime.mockImplementation(async () => {
+      expect(w.store.closeCalls).toBe(1);
+      return open();
+    });
+    expect(
+      (await invoke([...w.args, '--experiment', first.lines[0]!.experimentId as string], w.deps))
+        .code,
+    ).toBe(0);
+    expect(w.port.execute).toHaveBeenCalledTimes(2);
+    expect(w.close).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     'plan_not_approved',
     'account_ref_mismatch',

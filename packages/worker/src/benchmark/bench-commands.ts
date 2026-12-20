@@ -687,10 +687,9 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
   }
   const artifacts = await openArtifacts(root);
   const phase = values.get('phase') ?? 'primary';
-  const execute = async (handle: BenchStoreHandle, port: ObservationPort, runtime?: RunRuntime) => {
-    const { store } = handle;
-    const journal = new RunJournal(artifacts.root);
-    const given = values.get('experiment');
+  const journal = new RunJournal(artifacts.root);
+  const given = values.get('experiment');
+  const readExperiment = async (store: BenchStore): Promise<ExperimentRow | null> => {
     let exp: ExperimentRow | null = null;
     if (given) {
       exp = await store.getExperiment(given);
@@ -700,6 +699,12 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
       if (!(await journal.hasExperiment(exp.id)) && (await hasLiveDispatched(store, exp.id)))
         throw new BenchRefusal('root_mismatch');
     }
+    return exp;
+  };
+  if (!deps.port && given) await withHandle(deps, ({ store }) => readExperiment(store));
+  const execute = async (handle: BenchStoreHandle, port: ObservationPort, runtime?: RunRuntime) => {
+    const { store } = handle;
+    let exp = await readExperiment(store);
     if (plan.runtime) await publishJudgingPolicy(artifacts, plan.runtime.judgingPolicy);
     await registerPack(store, artifacts, pack);
     if (!exp) exp = await store.createExperiment(experimentInput);
