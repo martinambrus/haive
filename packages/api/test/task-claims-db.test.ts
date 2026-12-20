@@ -634,7 +634,7 @@ describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () 
       kind: 'component',
       path: `${component}/`,
     });
-    vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+    vi.spyOn(configService, 'getBoolean').mockImplementation(async () => h.enabled);
     vi.spyOn(configService, 'get').mockResolvedValue('60');
   });
   afterAll(async () => {
@@ -650,6 +650,7 @@ describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () 
     h.db = db;
     h.jobs = [];
     h.enqueueFailed = false;
+    h.enabled = true;
     await db.delete(schema.tasks).where(eq(schema.tasks.repositoryId, repo));
     taskId = randomUUID();
     planner = randomUUID();
@@ -790,6 +791,15 @@ describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () 
     });
     expect((await park())?.state).toBe('proceeded');
   }, 15000);
+  it('hides an existing live park while the claims kill switch is off', async () => {
+    expect(await readPark()).not.toBeNull();
+    h.enabled = false;
+    const response = await app.request(`/${taskId}/claims`);
+    expect(await response.json()).toEqual({ claims: [], park: null });
+    expect((await park())?.state).toBe('waiting');
+    h.enabled = true;
+    expect(await readPark()).not.toBeNull();
+  });
   it('refuses another owner and invalid body', async () => {
     h.userId = foreign;
     expect((await proceed()).status).toBe(404);

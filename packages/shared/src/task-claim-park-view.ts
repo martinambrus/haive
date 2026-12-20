@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { claimParkEnvelopeSchema, claimParkSourceMatches } from './task-claim-park.js';
 import { claimResumeSchema } from './task-claim-continuation.js';
+import { claimsEnabled } from './task-claims.js';
 import { boundClaimPaths, type TaskClaimParkView } from './task-claim-paths.js';
 import { holderIdleThresholdMinutes, readHolderPersonWaits } from './task-claim-holder-idle.js';
 
@@ -12,6 +13,7 @@ export async function readTaskClaimPark(
   taskId: string,
   userId: string,
 ): Promise<TaskClaimParkView | null> {
+  if (!(await claimsEnabled())) return null;
   return db.transaction(async (tx) => {
     // Repeatable read keeps the park and its dependency projection from straddling
     // a Proceed/replan commit; this is a read-only transaction with no row locks.
