@@ -446,13 +446,18 @@ export class FakeEgressDocker {
   private containerCreate(args: string[], opts?: Parameters<DockerPort>[1]): FakeResult {
     const flags = parseCreate(args);
     if (!flags.name || this.containers.some((c) => c.name === flags.name)) return bad();
-    if (flags.network && !this.networks.some((n) => n.name === flags.network)) return bad();
+    if (
+      flags.network &&
+      flags.network !== 'none' &&
+      !this.networks.some((n) => n.name === flags.network)
+    )
+      return bad();
     const c: FakeContainer = {
       id: newId(),
       name: flags.name,
       argv: [...args],
       flags,
-      networks: flags.network ? [flags.network] : [],
+      networks: flags.network && flags.network !== 'none' ? [flags.network] : [],
       ips: {},
       running: false,
       envValues: {},

@@ -16,6 +16,8 @@ import { createObservationPort, type ObservationPortOptions } from './observatio
 import { startObservationStores } from './observation-stores-production.js';
 import { ResourceRefusal } from './resource-guards.js';
 import type { ObservationPort, ObservationRequest, RunStore } from './run.js';
+import type { DockerPort } from './resource-owner.js';
+import type { RunPricing } from './run-pricing.js';
 
 export const PRODUCTION_PORT_REFUSAL_CODES = [
   'artifact_root_invalid',
@@ -74,11 +76,14 @@ export interface ProductionPortInput {
   verification?: { vendorDir: string };
   contestant(req: ObservationRequest): Promise<ContestantProfile>;
   priceDb: Parameters<typeof loadLivePrices>[0];
+  pricing?: Pick<RunPricing, 'chosen'>;
   env?: NodeJS.ProcessEnv;
 }
 
 /** Test seams only; each defaults to its production implementation. */
 export interface ProductionPortDeps {
+  docker?: DockerPort;
+  broker?: ObservationPortOptions['broker'];
   collect?: typeof spawnAndCollect;
   createContestant?: typeof createContestant;
   startObservationStores?: typeof startObservationStores;
@@ -162,10 +167,12 @@ export async function buildProductionOptions(
 
   let docker;
   try {
-    docker = await productionDockerPort({
-      env,
-      ...(deps.collect ? { collect: deps.collect } : {}),
-    });
+    docker =
+      deps.docker ??
+      (await productionDockerPort({
+        env,
+        ...(deps.collect ? { collect: deps.collect } : {}),
+      }));
   } catch (e) {
     throw new ProductionPortRefusal(
       'docker_unavailable',
@@ -186,20 +193,21 @@ export async function buildProductionOptions(
 
   let priceGate: NonNullable<ObservationPortOptions['priceGate']>;
   try {
-    priceGate = await (deps.loadFeedGate ?? loadFeedGate)(
-      input.priceDb,
-      adapter as CliProviderName,
-    );
+    priceGate = input.pricing
+      ? { autoUpdateEnabled: false, preferredFeed: null }
+      : await (deps.loadFeedGate ?? loadFeedGate)(input.priceDb, adapter as CliProviderName);
   } catch {
     throw new ProductionPortRefusal('prices_unavailable');
   }
 
-  const broker = new CredentialBroker({
-    registryDir: input.registryDir,
-    docker,
-    liveInstallId,
-    helperImageId: images.helper,
-  });
+  const broker =
+    deps.broker ??
+    new CredentialBroker({
+      registryDir: input.registryDir,
+      docker,
+      liveInstallId,
+      helperImageId: images.helper,
+    });
   const loadPack = createPackLoader({ store: input.store, artifacts });
   const { prepare, finish } = (deps.createContestant ?? createContestant)({
     loadPack,
@@ -233,6 +241,7 @@ export async function buildProductionOptions(
     priceRows: (providerName, modelKey) =>
       livePrices(input.priceDb, providerName as CliProviderName, modelKey),
     priceGate,
+    ...(input.pricing ? { priceLookup: input.pricing.chosen } : {}),
     ...deps.options,
   };
 }

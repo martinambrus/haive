@@ -179,7 +179,7 @@ describe('C6 the judge port has only its production factory caller', () => {
     ]);
   });
 
-  it('no production module calls or imports the production judge factory', () => {
+  it('only the lazy command runtime calls or imports the production judge factory', () => {
     const others = sources.filter((f) => f !== path.join(BENCH, 'production-judge-port.ts'));
     expect(
       referencing(
@@ -187,7 +187,7 @@ describe('C6 the judge port has only its production factory caller', () => {
         importerPattern('production-judge-port'),
         /\b(createProductionJudgePort|buildProductionJudgeOptions)\b/,
       ),
-    ).toEqual([]);
+    ).toEqual([path.join(BENCH, 'run-runtime.ts')]);
   });
 
   it('productionBenchDeps wires nothing judge shaped', () => {

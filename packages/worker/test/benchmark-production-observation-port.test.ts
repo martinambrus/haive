@@ -519,7 +519,7 @@ describe('A6 the port builds the docker probe runner', () => {
   });
 });
 
-describe('A7 no production caller', () => {
+describe('A7 only the lazy command runtime composes execution', () => {
   const src = path.resolve(import.meta.dirname, '../src');
   function files(dir: string): string[] {
     return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
@@ -538,7 +538,7 @@ describe('A7 no production caller', () => {
     return out;
   }
 
-  it('no worker source file but the factory names it', () => {
+  it('only run-runtime names the factory outside its implementation', () => {
     const self = path.join(src, 'benchmark/production-observation-port.ts');
     const all = files(src);
     expect(all).toContain(self);
@@ -549,13 +549,14 @@ describe('A7 no production caller', () => {
         const n = names(f);
         return n.has('createProductionObservationPort') || n.has('buildProductionOptions');
       });
-    expect(hits).toEqual([]);
+    expect(hits).toEqual([path.join(src, 'benchmark/run-runtime.ts')]);
   });
 
-  it('productionBenchDeps carries exactly the four keys and no port', () => {
+  it('productionBenchDeps adds only the lazy opener and keeps no port', () => {
     const prod = productionBenchDeps();
     expect(Object.keys(prod).sort()).toEqual([
       'loadReplay',
+      'openRunRuntime',
       'openStore',
       'readSecret',
       'recoverResources',

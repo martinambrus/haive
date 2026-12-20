@@ -38,6 +38,7 @@ import type { RecoveryRequest, ResourceRecovery } from './observation-recovery.j
 import { publishPack } from './publish-pack.js';
 import { RuntimePinsRefusal, writeRuntimePins } from './runtime-pins.js';
 import type { DockerPort } from './resource-owner.js';
+import type { RunRuntime, RunRuntimeInput } from './run-runtime.js';
 import { ReplayRefusal, type PlanDriftMode, type ReplayDeps } from './replay.js';
 import { replayStoredRun, type StoredReplayDeps } from './replay-routing.js';
 import { judgedReplayAction } from './grade.js';
@@ -75,6 +76,8 @@ export interface BenchStoreHandle {
 
 export interface BenchDeps {
   openStore?: () => Promise<BenchStoreHandle>;
+  /** G3-6 calls this only after approval and account checks; other commands never open execution. */
+  openRunRuntime?: (input: RunRuntimeInput) => Promise<RunRuntime>;
   artifactRoot?: string;
   port?: ObservationPort;
   loadPack?: RunDeps['loadPack'];

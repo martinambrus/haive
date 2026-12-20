@@ -1,4 +1,5 @@
 import path from 'node:path';
+import type { LivePriceRow } from '@haive/shared';
 import { readdirSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -144,6 +145,26 @@ describe('production judge composition', () => {
   afterEach(() => {
     vi.useRealTimers();
     removeTempDirs();
+  });
+
+  it('records the application price lookup in judge evidence, preserving unknown on failure', async () => {
+    const row = { id: 'synthetic-price' } as LivePriceRow;
+    for (const fail of [false, true]) {
+      const w = world();
+      const priceLookup = vi.fn(async () => {
+        if (fail) throw new Error('private database detail');
+        return row;
+      });
+      const port = createProductionJudgePort({ ...w.input, priceLookup }, w.deps);
+      const proof = await drive(port.prove!(w.req, {}));
+      if (!proof.ok) throw new Error(proof.code);
+      expect(priceLookup).not.toHaveBeenCalled();
+      const evidence = await drive(port.execute(w.req, { proof: proof.proof }));
+      await drive(proof.proof.release());
+      expect(priceLookup).toHaveBeenCalledTimes(1);
+      expect(evidence.provider!.chosen).toBe(fail ? null : row);
+      expect(w.close).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('provisions before the stamp and reaches the existing launcher once, with the guarded frame', async () => {

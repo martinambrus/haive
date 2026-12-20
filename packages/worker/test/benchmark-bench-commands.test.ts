@@ -47,11 +47,14 @@ type Line = Record<string, unknown>;
 async function bench(argv: string[], deps: BenchDeps) {
   const out: string[] = [];
   const err: string[] = [];
+  const openRunRuntime = vi.fn();
   const code = await runBenchCommand(argv, {
     ...deps,
+    openRunRuntime,
     stdout: (l) => out.push(l),
     stderr: (l) => err.push(l),
   });
+  expect(openRunRuntime).not.toHaveBeenCalled();
   return { code, out, err, lines: out.map((l) => JSON.parse(l) as Line) };
 }
 
@@ -405,6 +408,7 @@ describe('run', () => {
     const prod = productionBenchDeps();
     expect(Object.keys(prod).sort()).toEqual([
       'loadReplay',
+      'openRunRuntime',
       'openStore',
       'readSecret',
       'recoverResources',
