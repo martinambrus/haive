@@ -1,4 +1,3 @@
-import path from 'node:path';
 import { z } from 'zod';
 import type { ObjectRef, Pack, PackManifest } from '@haive/module-benchmarks/contracts';
 import {
@@ -21,7 +20,7 @@ import {
   newPathParts,
   removeCheckedEmptyDir,
 } from './authoring-shared.js';
-import { getObject, putObject, readObject } from './manifest-inputs.js';
+import { getObject, putObject, readHostFile } from './manifest-inputs.js';
 import { decodePreparation } from './preparation-payload.js';
 import { publishPack } from './publish-pack.js';
 
@@ -162,13 +161,7 @@ export async function writeKeyPlanRefs(input: KeyPlanRefsInput): Promise<KeyPlan
 
   let bytes: Buffer;
   try {
-    bytes = (
-      await readObject(
-        '/',
-        path.resolve(input.mapFile).slice(1),
-        input.mapMaxBytes ?? MAP_MAX_BYTES,
-      )
-    ).data;
+    bytes = (await readHostFile(input.mapFile, input.mapMaxBytes ?? MAP_MAX_BYTES)).data;
   } catch {
     throw new AuthoringRefusal('map_unreadable');
   }

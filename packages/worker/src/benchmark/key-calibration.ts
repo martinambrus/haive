@@ -1,4 +1,3 @@
-import path from 'node:path';
 import { z } from 'zod';
 import type { ObjectRef, Pack, PackManifest } from '@haive/module-benchmarks/contracts';
 import {
@@ -30,7 +29,7 @@ import {
   removeCheckedEmptyDir,
 } from './authoring-shared.js';
 import { judgingPolicySchema, type JudgingPolicy } from './judging-policy.js';
-import { getObject, putObject, readObject } from './manifest-inputs.js';
+import { getObject, putObject, readHostFile } from './manifest-inputs.js';
 import { publishPack } from './publish-pack.js';
 
 /** Production link-free read bound of the authored corpus: 512 KiB. */
@@ -122,11 +121,7 @@ export async function writeKeyCalibration(
     let bytes: Buffer;
     try {
       bytes = (
-        await readObject(
-          '/',
-          path.resolve(input.judgingPolicyFile).slice(1),
-          input.policyMaxBytes ?? POLICY_MAX_BYTES,
-        )
+        await readHostFile(input.judgingPolicyFile, input.policyMaxBytes ?? POLICY_MAX_BYTES)
       ).data;
     } catch {
       throw new AuthoringRefusal('policy_unreadable');
@@ -140,13 +135,7 @@ export async function writeKeyCalibration(
   const corpusOptions = policy ? { ...policy.corpus, judge: policy.judgeOptions } : {};
   let bytes: Buffer;
   try {
-    bytes = (
-      await readObject(
-        '/',
-        path.resolve(input.corpusFile).slice(1),
-        input.corpusMaxBytes ?? CORPUS_MAX_BYTES,
-      )
-    ).data;
+    bytes = (await readHostFile(input.corpusFile, input.corpusMaxBytes ?? CORPUS_MAX_BYTES)).data;
   } catch {
     throw new AuthoringRefusal('corpus_unreadable');
   }

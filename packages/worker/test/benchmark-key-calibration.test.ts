@@ -529,17 +529,17 @@ describe('corpus/schema/materializer refusals', () => {
 
 describe('filesystem and output boundaries', () => {
   it.each(['corpus', 'judging-policy'] as const)(
-    'refuses a symlinked ancestor of --%s and accepts a /./-spelled plain path',
+    'refuses a symlinked ancestor of --%s and accepts a plain path with /./ and a colon',
     async (flag) => {
       const ws = await calWorkspace();
       if (flag === 'judging-policy') await withPolicy(ws, policy());
       const original = ws.argv[ws.argv.indexOf(`--${flag}`) + 1]!;
-      const plain = path.join(ws.root, 'inputs', 'nested', `${marked('input-file')}.json`);
+      const plain = path.join(ws.root, 'inputs', 'nested:v1', `${marked('input-file')}.json`);
       await mkdir(path.dirname(plain), { recursive: true });
       await writeFile(plain, await readFile(original));
       const alias = path.join(ws.root, marked('input-alias'));
       await symlink(path.join(ws.root, 'inputs'), alias);
-      swap(ws, `--${flag}`, path.join(alias, 'nested', path.basename(plain)));
+      swap(ws, `--${flag}`, path.join(alias, 'nested:v1', path.basename(plain)));
       await refused(ws, flag === 'corpus' ? 'corpus_unreadable' : 'policy_unreadable');
       expect(await hashTree(ws.out)).toBe('absent');
 

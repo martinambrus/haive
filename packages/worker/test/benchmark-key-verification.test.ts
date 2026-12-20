@@ -538,14 +538,14 @@ const REFUSALS: Scenario[] = [
 ];
 
 describe('bench key-verification', () => {
-  it('refuses a symlinked ancestor of --section and accepts a /./-spelled plain path', async () => {
+  it('refuses a symlinked ancestor of --section and accepts a plain path with /./ and a colon', async () => {
     const ws = await workspace();
-    const plain = path.join(ws.root, 'inputs', 'nested', `${marked('input-file')}.json`);
+    const plain = path.join(ws.root, 'inputs', 'nested:v1', `${marked('input-file')}.json`);
     await mkdir(path.dirname(plain), { recursive: true });
     await writeFile(plain, await readFile(ws.sectionFile));
     const alias = path.join(ws.root, marked('input-alias'));
     await symlink(path.join(ws.root, 'inputs'), alias);
-    setFlag(ws, '--section', path.join(alias, 'nested', path.basename(plain)));
+    setFlag(ws, '--section', path.join(alias, 'nested:v1', path.basename(plain)));
     rec.calls.length = 0;
     const cap = captureWrites();
     try {

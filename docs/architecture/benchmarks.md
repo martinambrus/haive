@@ -2182,7 +2182,7 @@ controlOpsRewritten }`.
 
 `bench key-calibration --pack <abs dir> --corpus <abs file> --out <abs dir> --author <id> [--judging-policy <abs file>]` (T867 G3
 prerequisites, `docs/plans/benchmark-g3-prereqs.md`) writes an externally authored judge calibration corpus into a new pack. The corpus
-file is the strict `controls.calibration` shape ("Control corpus" below), at most 512 KiB, read link-free. Every unit it names must be a
+file is the strict `controls.calibration` shape ("Control corpus" below), at most 512 KiB, read link-free in every path component from `/` (as are `--section`, `--map` and `--judging-policy`). Every unit it names must be a
 manifest fixture and a grading-key unit (`unit_unknown`, the name never echoed); an authored subset is allowed and the other units stay
 `not_calibratable`. The replacement pack is built in memory and checked with the real `validatePack`, `readGradingKey`,
 `readControlCorpus` and `materializeUnit(key, unitId, calibrationUnit(corpus, unitId))` for every included unit, under the effective

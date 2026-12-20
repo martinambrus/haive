@@ -1,4 +1,3 @@
-import path from 'node:path';
 import { z } from 'zod';
 import type { ObjectRef, Pack, PackManifest } from '@haive/module-benchmarks/contracts';
 import { parseStrictJson, sealManifest, validatePack } from '@haive/module-benchmarks/pack-codec';
@@ -9,7 +8,7 @@ import {
   newPathParts,
   removeCheckedEmptyDir,
 } from './authoring-shared.js';
-import { getObject, putObject, readObject } from './manifest-inputs.js';
+import { getObject, putObject, readHostFile } from './manifest-inputs.js';
 import { publishPack } from './publish-pack.js';
 import { loadVerificationSource, VerificationSourceRefusal } from './verification-source.js';
 
@@ -97,13 +96,8 @@ export async function writeKeyVerification(
 
   let bytes: Buffer;
   try {
-    bytes = (
-      await readObject(
-        '/',
-        path.resolve(input.sectionFile).slice(1),
-        input.sectionMaxBytes ?? SECTION_MAX_BYTES,
-      )
-    ).data;
+    bytes = (await readHostFile(input.sectionFile, input.sectionMaxBytes ?? SECTION_MAX_BYTES))
+      .data;
   } catch {
     throw new AuthoringRefusal('section_unreadable');
   }

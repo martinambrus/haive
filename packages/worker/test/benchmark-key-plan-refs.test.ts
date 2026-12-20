@@ -597,14 +597,14 @@ describe('bench key-plan-refs', () => {
 });
 
 describe('bench key-plan-refs refusals', () => {
-  it('refuses a symlinked ancestor of --map and accepts a /./-spelled plain path', async () => {
+  it('refuses a symlinked ancestor of --map and accepts a plain path with /./ and a colon', async () => {
     const ws = await workspace();
-    const plain = path.join(ws.root, 'inputs', 'nested', `${marked('input-file')}.json`);
+    const plain = path.join(ws.root, 'inputs', 'nested:v1', `${marked('input-file')}.json`);
     await mkdir(path.dirname(plain), { recursive: true });
     await writeFile(plain, await readFile(ws.mapFile));
     const alias = path.join(ws.root, marked('input-alias'));
     await symlink(path.join(ws.root, 'inputs'), alias);
-    ws.argv[ws.argv.indexOf('--map') + 1] = path.join(alias, 'nested', path.basename(plain));
+    ws.argv[ws.argv.indexOf('--map') + 1] = path.join(alias, 'nested:v1', path.basename(plain));
     const before = await hashTree(ws.root);
     const cap = captureWrites();
     try {

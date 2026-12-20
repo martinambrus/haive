@@ -217,6 +217,17 @@ export async function inspectTree(
 }
 export async function readObject(anchor: string, rel: string, maxBytes = 512 * 1024) {
   pathSchema.parse(rel);
+  return readHeldFile(anchor, rel, maxBytes);
+}
+
+/** An operator's absolute host file, read link-free from `/` in every component. Host names are not
+ * pack paths, so `pathSchema` does not apply; `toSafeRel` still drops `.` and empty segments and refuses `..`. */
+export async function readHostFile(file: string, maxBytes: number) {
+  if (!file.startsWith('/')) throw new Error('Host file must be absolute');
+  return readHeldFile('/', file.slice(1), maxBytes);
+}
+
+async function readHeldFile(anchor: string, rel: string, maxBytes: number) {
   const file = await openFileNoFollow(anchor, rel, 'read', { strict: true });
   if (!file) throw new Error('Missing frozen file');
   try {
