@@ -1,5 +1,7 @@
 # Translator — a resellable Haive module
 
+> **Re-verified 2026-12-20: Built and selectable.** Labelled in development (module #42 `a65e327`). Quality acceptance stays with T735.
+>
 > **Built in the private module repository `haive-module-translator`; the task type is hidden
 > (2026-11-20).** Ingest, chunking, the per-pass checkpoints, review and corrections, rendering,
 > artifact downloads, retention and a synthetic end-to-end acceptance run with a stub model are

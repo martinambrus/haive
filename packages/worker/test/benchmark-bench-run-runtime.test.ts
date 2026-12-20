@@ -21,7 +21,13 @@ import * as scratch from '../src/benchmark/scratch.js';
 import * as controller from '../src/benchmark/run.js';
 import * as policy from '../src/benchmark/judging-policy.js';
 import { restoreBaseFromPack } from '../src/benchmark/pack-restore.js';
-import { RunRuntimeRefusal, type RunRuntime } from '../src/benchmark/run-runtime.js';
+import {
+  openRunRuntime,
+  RunRuntimeRefusal,
+  type RunRuntimeDeps,
+  type RunRuntime,
+  type RunRuntimeInput,
+} from '../src/benchmark/run-runtime.js';
 import { publishPack } from '../src/benchmark/publish-pack.js';
 import {
   ACCOUNT,
@@ -134,8 +140,8 @@ async function world(runtime = true, nativeOnly = false, declareCandidates = fal
     judgePort,
     close,
   } as unknown as RunRuntime;
-  const openRunRuntime = vi.fn(async () => handle);
-  const openStore = vi.fn(async () => {
+  const openRunRuntime = vi.fn(async (_input: RunRuntimeInput) => handle);
+  const openStore = vi.fn<NonNullable<BenchDeps['openStore']>>(async () => {
     const stored = store.handle();
     return {
       ...stored,
@@ -226,7 +232,710 @@ async function noWrites(w: Awaited<ReturnType<typeof world>>) {
   expect(await readdir(w.root)).toEqual([]);
 }
 
+async function noRunWrites(w: Awaited<ReturnType<typeof world>>) {
+  expect(w.store.insertCalls).toBe(0);
+  expect(w.store.createCalls).toBe(0);
+  expect(w.store.runs.size).toBe(0);
+  for (const dir of ['blobs/sha256', 'staging', 'journal', 'packs'])
+    expect(await readdir(path.join(w.root, dir))).toEqual([]);
+}
+
+async function realRuntime(w: Awaited<ReturnType<typeof world>>) {
+  const pricingClose = vi.fn(async () => {});
+  const judge = {
+    preflight: vi.fn(async () => ({ ok: true as const })),
+    execute: vi.fn(),
+  };
+  const broker = { check: vi.fn(async () => ({}) as never), acquire: vi.fn(), finish: vi.fn() };
+  const runtimeDeps: RunRuntimeDeps = {
+    openPricing: async () => ({ db: {} as never, close: pricingClose }),
+    openStore: async () => ({
+      ...w.store.handle(),
+      judges: {
+        ...w.judges,
+        markObservationDispatched: vi.fn(),
+        finalizeObservation: vi.fn(),
+        listUnfinalizedObservations: vi.fn(async () => []),
+      },
+      close: w.close,
+    }),
+    selectDocker: async () => async (args) => ({
+      exitCode: 0,
+      stdout: args.at(-1)! + '\n',
+      stderr: '',
+      timedOut: false,
+    }),
+    checkArtifactRoot: async () => {},
+    broker,
+    pricing: {
+      loadFeedGate: async () => ({ autoUpdateEnabled: false, preferredFeed: null }),
+      loadLivePrices: async (_db, provider, modelKey) => [
+        {
+          id: 'synthetic-price',
+          provider,
+          modelKey,
+          source: 'manual',
+          effectiveFrom: new Date(0),
+          rates: {
+            inputRate: 0.00001,
+            outputRate: 0.00001,
+            cacheReadRate: 0.00001,
+            cacheWriteRate: 0.00001,
+            cacheWrite1hRate: 0.00001,
+          },
+        },
+      ],
+    },
+    contestant: async () => w.port,
+    judge: () => {
+      w.judgePort();
+      return judge;
+    },
+  };
+  w.openRunRuntime.mockImplementation((input) => openRunRuntime(input, runtimeDeps));
+  return { pricingClose, judge, broker };
+}
+
 describe('bench run opens its approved runtime', () => {
+  it.each(
+    (['open', 'getExperiment', 'listRuns', 'close'] as const).flatMap((stage) =>
+      [false, true].map((abort) => ({ stage, abort })),
+    ),
+  )('T871-review-3 bounds resume precheck $stage with abort=$abort', async ({ stage, abort }) => {
+    const w = await world();
+    const exp = await w.store.createExperiment(w.experimentInput);
+    w.store.createCalls = 0;
+    Object.assign(w.deps, { runWaits: { openMs: 7, closeMs: 11 } });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => (entered = resolve));
+    let unblock!: () => void;
+    const blocked = new Promise<void>((resolve) => (unblock = resolve));
+    const hang = async () => {
+      entered();
+      await blocked;
+    };
+    const handle = w.store.handle();
+    const close = vi.fn(handle.close);
+    handle.close = close;
+    if (stage === 'open')
+      w.openStore.mockImplementationOnce(async () => {
+        vi.useFakeTimers();
+        await hang();
+        return handle;
+      });
+    else {
+      w.openStore.mockImplementationOnce(async () => {
+        vi.useFakeTimers();
+        return handle;
+      });
+      if (stage === 'close') close.mockImplementationOnce(hang);
+      else if (stage === 'getExperiment') {
+        const read = w.store.getExperiment.bind(w.store);
+        vi.spyOn(w.store, 'getExperiment').mockImplementationOnce(async (id) => {
+          await hang();
+          return read(id);
+        });
+      } else {
+        const read = w.store.listRuns.bind(w.store);
+        vi.spyOn(w.store, 'listRuns').mockImplementationOnce(async (...args) => {
+          await hang();
+          return read(...args);
+        });
+      }
+    }
+    let result: Awaited<ReturnType<typeof invoke>> | undefined;
+    const pending = invoke([...w.args, '--experiment', exp.id], w.deps).then(
+      (value) => (result = value),
+    );
+    await started;
+    if (abort) process.emit('SIGTERM');
+    await vi.advanceTimersByTimeAsync(abort ? 1 : 7);
+    const bounded = result;
+    unblock();
+    try {
+      await pending;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(bounded).toEqual({
+        code: 3,
+        err: [],
+        lines: abort ? [] : [{ result: 'refused', code: 'database_unavailable' }],
+      });
+      expect(w.openRunRuntime).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledOnce();
+      await noRunWrites(w);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(
+    (['open', 'grading'] as const).flatMap((stage) =>
+      (['reason', 'node', 'unrelated_abort', 'independent'] as const).map((kind) => ({
+        stage,
+        kind,
+      })),
+    ),
+  )(
+    'T871-review-3 classifies $kind during $stage after the command abort',
+    async ({ stage, kind }) => {
+      const w = await world();
+      let signal!: AbortSignal;
+      const fail = (): never => {
+        process.emit('SIGTERM');
+        if (kind === 'reason') throw signal.reason;
+        if (kind === 'node')
+          throw Object.assign(new Error('private-node', { cause: signal.reason }), {
+            name: 'AbortError',
+          });
+        if (kind === 'unrelated_abort') throw new DOMException('private-abort', 'AbortError');
+        throw new Error('private-independent');
+      };
+      const open = w.openRunRuntime.getMockImplementation()!;
+      w.openRunRuntime.mockImplementation(async (input) => {
+        signal = input.signal!;
+        return stage === 'open' ? fail() : open(input);
+      });
+      if (stage === 'grading') w.deps.replay = { grade: fail };
+      const cancelled = kind === 'reason' || kind === 'node';
+      const result = await invoke(w.args, w.deps);
+      expect(result).toEqual({
+        code: cancelled ? 3 : 1,
+        err: [],
+        lines: cancelled
+          ? stage === 'open'
+            ? []
+            : expect.any(Array)
+          : expect.arrayContaining([{ result: 'failed', code: 'unexpected' }]),
+      });
+      expect(result.lines.some((line) => line.code === 'grading_failed')).toBe(false);
+      expect(JSON.stringify(result)).not.toContain('private-');
+      if (stage === 'open') await noRunWrites(w);
+      else expect(w.close).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('T871-review-3 cancels admission during inner preflight without reserving', async () => {
+    const w = await world();
+    const runtime = await realRuntime(w);
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => (entered = resolve));
+    let unblock!: () => void;
+    const blocked = new Promise<void>((resolve) => (unblock = resolve));
+    vi.spyOn(w.port, 'preflight').mockImplementationOnce(async () => {
+      vi.useFakeTimers();
+      entered();
+      await blocked;
+      return { ok: true };
+    });
+    let cancelled = false;
+    const pending = runBenchCommand(w.args, {
+      ...w.deps,
+      stdout: (line) => {
+        if (JSON.parse(line).result === 'cancelled') cancelled = true;
+      },
+    });
+    await started;
+    process.emit('SIGINT');
+    await vi.advanceTimersByTimeAsync(1);
+    const promptly = cancelled;
+    expect(w.close).not.toHaveBeenCalled();
+    unblock();
+    try {
+      expect(await pending).toBe(3);
+      expect(promptly).toBe(true);
+      expect(w.store.runs.size).toBe(0);
+      expect(w.port.execute).not.toHaveBeenCalled();
+      expect(w.judges.reserveObservation).not.toHaveBeenCalled();
+      expect(runtime.broker.acquire).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['open', 'grading'] as const)(
+    'T871-review-2 reports an unrelated AbortError from %s as unexpected',
+    async (stage) => {
+      const w = await world();
+      const fail = () => {
+        throw new DOMException('private-unrelated-abort', 'AbortError');
+      };
+      if (stage === 'open') w.openRunRuntime.mockImplementation(async () => fail());
+      else w.deps.replay = { grade: fail };
+      const result = await invoke(w.args, w.deps);
+      expect(result.code).toBe(1);
+      expect(result.lines.at(-1)).toEqual({ result: 'failed', code: 'unexpected' });
+      expect(JSON.stringify(result)).not.toContain('private-');
+      if (stage === 'grading') expect(w.close).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['typed', 'unexpected', 'runtime', 'grading'] as const)(
+    'T871-fix-1 preserves a %s error concurrent with a signal',
+    async (stage) => {
+      const w = await world();
+      if (stage === 'typed') {
+        w.deps.openStore = async () => {
+          const handle = w.store.handle();
+          handle.store.getExperiment = async () => {
+            process.emit('SIGTERM');
+            throw new BenchmarkStoreError('experiment_missing');
+          };
+          return handle;
+        };
+      } else if (stage === 'grading') {
+        w.deps.replay = {
+          grade: () => {
+            process.emit('SIGINT');
+            throw new Error('private-grading-error');
+          },
+        };
+      } else {
+        w.openRunRuntime.mockImplementation(async () => {
+          process.emit('SIGTERM');
+          throw stage === 'runtime'
+            ? new RunRuntimeRefusal('image_missing', 'judge')
+            : new Error('private-open-error');
+        });
+      }
+      const result = await invoke(
+        stage === 'typed' ? [...w.args, '--experiment', crypto.randomUUID()] : w.args,
+        w.deps,
+      );
+      expect(result.code).toBe(stage === 'typed' || stage === 'runtime' ? 3 : 1);
+      expect(result.lines.at(-1)).toEqual(
+        stage === 'typed'
+          ? { result: 'refused', code: 'store_experiment_missing' }
+          : stage === 'runtime'
+            ? { result: 'refused', code: 'image_missing', detail: 'judge' }
+            : { result: 'failed', code: 'unexpected' },
+      );
+      expect(JSON.stringify(result)).not.toContain('private-');
+      if (stage === 'typed') expect(w.store.closeCalls).toBe(1);
+      if (stage === 'grading') expect(w.close).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([false, true])(
+    'T871-fix-1 handles an aborted opener with cleanup failure=%s',
+    async (cleanupFailed) => {
+      const w = await world();
+      w.openRunRuntime.mockImplementation(async ({ signal }) => {
+        process.emit('SIGTERM');
+        if (cleanupFailed) Object.assign(signal!.reason, { cleanupCode: 'cleanup_unverified' });
+        throw signal!.reason;
+      });
+      const result = await invoke(w.args, w.deps);
+      expect(result).toEqual({
+        code: 3,
+        err: [],
+        lines: cleanupFailed ? [{ result: 'refused', code: 'cleanup_unverified' }] : [],
+      });
+      expect(w.port.execute).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])(
+    'T871-fix-2 reports finalized slots after a signal with judged=%s',
+    async (judged) => {
+      const w = await world(true, judged, judged);
+      const runtime = await realRuntime(w);
+      const finalize = w.store.finalizeRun.bind(w.store);
+      vi.spyOn(w.store, 'finalizeRun').mockImplementation(async (...args) => {
+        const row = await finalize(...args);
+        if (w.store.runs.size === 2) process.emit('SIGTERM');
+        return row;
+      });
+      const result = await invoke(w.args, w.deps);
+      expect(result.code).toBe(3);
+      const events = result.lines
+        .filter((line) => 'schemaVersion' in line)
+        .map((line) => resultEventSchema.parse(line));
+      expect(events).toHaveLength(2);
+      expect(events.map((event) => event.runId)).toEqual([...w.store.runs.keys()]);
+      expect(events.every((event) => event.outcome === 'succeeded')).toBe(true);
+      expect(result.lines.filter((line) => line.code === 'aborted')).toEqual(
+        judged
+          ? events.map((event) => ({
+              result: 'refused',
+              code: 'aborted',
+              experimentId: event.experimentId,
+              slotId: event.slotId,
+              runId: event.runId,
+            }))
+          : [],
+      );
+      expect(w.port.execute).toHaveBeenCalledTimes(2);
+      expect(runtime.judge.execute).not.toHaveBeenCalled();
+      expect(w.judges.reserveObservation).not.toHaveBeenCalled();
+      expect(w.close).toHaveBeenCalledOnce();
+      expect(runtime.pricingClose).toHaveBeenCalledOnce();
+      expect(runtime.broker.acquire).not.toHaveBeenCalled();
+    },
+  );
+
+  it('T871-fix-2 cancels an unsent slot when signalled before real runtime preflight', async () => {
+    const w = await world();
+    const runtime = await realRuntime(w);
+    w.deps.loadPack = async (row) => {
+      process.emit('SIGINT');
+      return row.manifest;
+    };
+    const result = await invoke(w.args, w.deps);
+    expect(result.code).toBe(3);
+    const events = result.lines
+      .filter((line) => 'schemaVersion' in line)
+      .map((line) => resultEventSchema.parse(line));
+    expect(events).toHaveLength(0);
+    expect(result.lines).toContainEqual({
+      result: 'cancelled',
+      experimentId: [...w.store.experiments.keys()][0],
+      slotId: w.plan.slots[0]!.id,
+      dispatchedAt: null,
+    });
+    expect(result.lines.some((line) => line.result === 'refused')).toBe(false);
+    expect(result.lines.at(-1)).toMatchObject({
+      result: 'not_started',
+      slotIds: [w.plan.slots[1]!.id],
+    });
+    const rows = [...w.store.runs.values()];
+    expect(rows).toHaveLength(0);
+    expect(w.port.execute).not.toHaveBeenCalled();
+    expect(w.close).toHaveBeenCalledOnce();
+    expect(runtime.pricingClose).toHaveBeenCalledOnce();
+  });
+
+  it('T871-review-2 cancels a slot signalled during a hung runtime broker check without a reservation', async () => {
+    const w = await world();
+    const runtime = await realRuntime(w);
+    const open = w.openRunRuntime.getMockImplementation()!;
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => (entered = resolve));
+    let unblock!: () => void;
+    const blocked = new Promise<void>((resolve) => (unblock = resolve));
+    w.openRunRuntime.mockImplementation(async (input) => {
+      const handle = await open(input);
+      vi.useFakeTimers();
+      runtime.broker.check.mockImplementationOnce(async () => {
+        process.emit('SIGTERM');
+        entered();
+        await blocked;
+        return {} as never;
+      });
+      return handle;
+    });
+    try {
+      let settled = false;
+      const pending = invoke(w.args, w.deps);
+      void pending.then(() => (settled = true));
+      await started;
+      await vi.advanceTimersByTimeAsync(1);
+      const promptly = settled;
+      unblock();
+      const result = await pending;
+      expect(promptly).toBe(true);
+      expect(result.code).toBe(3);
+      expect(result.lines).toContainEqual({
+        result: 'cancelled',
+        experimentId: [...w.store.experiments.keys()][0],
+        slotId: w.plan.slots[0]!.id,
+        dispatchedAt: null,
+      });
+      expect(result.lines.some((line) => line.result === 'refused')).toBe(false);
+      expect(w.store.runs.size).toBe(0);
+      expect(w.port.execute).not.toHaveBeenCalled();
+      expect(w.judges.reserveObservation).not.toHaveBeenCalled();
+      expect(runtime.broker.acquire).not.toHaveBeenCalled();
+      expect(w.close).toHaveBeenCalledOnce();
+      expect(runtime.pricingClose).toHaveBeenCalledOnce();
+    } finally {
+      unblock();
+      vi.useRealTimers();
+    }
+  });
+
+  it('T871-fix-2 forwards mid-send abort through the real runtime wrapper', async () => {
+    const w = await world();
+    const runtime = await realRuntime(w);
+    const release = vi.fn(async () => {});
+    Object.assign(w.port, {
+      prove: vi.fn(async (_req: unknown, opts: { signal: AbortSignal }) => {
+        expect(opts.signal.aborted).toBe(false);
+        return { ok: true as const, proof: { release } };
+      }),
+    });
+    let aborted = false;
+    w.port.execute = vi.fn(async (_req, opts) => {
+      const pending = new Promise<never>((_resolve, reject) => {
+        opts.signal!.addEventListener(
+          'abort',
+          () => {
+            aborted = true;
+            reject(opts.signal!.reason);
+          },
+          { once: true },
+        );
+      });
+      process.emit('SIGTERM');
+      return pending;
+    });
+    const result = await invoke(w.args, w.deps);
+    expect(result.code).toBe(3);
+    const events = result.lines
+      .filter((line) => 'schemaVersion' in line)
+      .map((line) => resultEventSchema.parse(line));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ outcome: 'unknown', gradeState: 'not_run' });
+    expect([...w.store.runs.values()][0]).toMatchObject({
+      outcome: 'unknown',
+      dispatchedAt: expect.any(String),
+    });
+    expect(result.lines.at(-1)).toMatchObject({
+      result: 'not_started',
+      slotIds: [w.plan.slots[1]!.id],
+    });
+    expect(aborted).toBe(true);
+    expect(w.port.execute).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+    expect(w.close).toHaveBeenCalledOnce();
+    expect(runtime.pricingClose).toHaveBeenCalledOnce();
+  });
+
+  it.each(['SIGINT', 'SIGTERM'] as const)(
+    'T871-5 honours %s mid-send and settles the stamped run without a resend',
+    async (name) => {
+      const w = await world();
+      let cancelled = false;
+      const release = vi.fn(async () => {});
+      Object.assign(w.port, {
+        prove: vi.fn(async () => ({ ok: true as const, proof: { release } })),
+      });
+      w.port.execute = vi.fn<controller.ObservationPort['execute']>(async (_req, opts) => {
+        const pending = new Promise<never>((_resolve, reject) => {
+          opts.signal!.addEventListener(
+            'abort',
+            () => {
+              cancelled = true;
+              reject(new DOMException('synthetic abort', 'AbortError'));
+            },
+            { once: true },
+          );
+        });
+        process.emit(name);
+        return pending;
+      });
+      const result = await invoke(w.args, w.deps);
+      expect(result.code).toBe(3);
+      expect(cancelled).toBe(true);
+      expect(w.port.execute).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+      const rows = [...w.store.runs.values()];
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.dispatchedAt).not.toBeNull();
+      expect(rows[0]!.outcome).not.toBeNull();
+      const events = result.lines
+        .filter((line) => 'schemaVersion' in line)
+        .map((line) => resultEventSchema.parse(line));
+      expect(events).toHaveLength(1);
+      expect(events[0]!.gradeState).toBe('not_run');
+      expect(result.lines.at(-1)).toMatchObject({
+        result: 'not_started',
+        slotIds: [w.plan.slots[1]!.id],
+      });
+      expect(w.close).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['plan', 'artifacts', 'opening'] as const)(
+    'T871-4 refuses new work after a signal during %s',
+    async (stage) => {
+      const w = await world();
+      if (stage === 'plan') {
+        const build = runtimePlan.buildRuntimePlan;
+        vi.spyOn(runtimePlan, 'buildRuntimePlan').mockImplementation(async (...args) => {
+          const result = await build(...args);
+          process.emit('SIGTERM');
+          return result;
+        });
+      }
+      if (stage === 'artifacts') {
+        const open = ArtifactStore.open;
+        vi.spyOn(ArtifactStore, 'open').mockImplementation(async (...args) => {
+          const result = await open(...args);
+          process.emit('SIGINT');
+          return result;
+        });
+      }
+      if (stage === 'opening') {
+        const open = w.openRunRuntime.getMockImplementation()!;
+        w.openRunRuntime.mockImplementation(async () => {
+          process.emit('SIGTERM');
+          return open({} as RunRuntimeInput);
+        });
+      }
+      const result = await invoke(w.args, w.deps);
+      expect(result.code).toBe(3);
+      expect(w.store.insertCalls).toBe(0);
+      expect(w.store.createCalls).toBe(0);
+      expect(w.port.execute).not.toHaveBeenCalled();
+      expect(w.openRunRuntime).toHaveBeenCalledTimes(stage === 'opening' ? 1 : 0);
+      expect(w.close).toHaveBeenCalledTimes(stage === 'opening' ? 1 : 0);
+      if (stage === 'opening')
+        expect(w.openRunRuntime.mock.calls[0]![0]).toMatchObject({
+          signal: expect.any(AbortSignal),
+        });
+    },
+  );
+
+  it.each(['SIGINT', 'SIGTERM'] as const)(
+    'T871-4 a second %s asks cleanup before exit 130',
+    async (name) => {
+      const w = await world();
+      const before = { SIGINT: process.listeners('SIGINT'), SIGTERM: process.listeners('SIGTERM') };
+      const exits: number[] = [];
+      vi.spyOn(process, 'exit').mockImplementation((code) => {
+        expect(w.close).toHaveBeenCalledOnce();
+        exits.push(Number(code));
+        throw new Error('synthetic-exit');
+      });
+      w.port.execute = vi.fn(async () => {
+        process.emit(name);
+        process.emit(name === 'SIGINT' ? 'SIGTERM' : 'SIGINT');
+        return okEvidence();
+      });
+      await invoke(w.args, w.deps);
+      expect(exits).toEqual([130]);
+      expect(w.close).toHaveBeenCalledOnce();
+      expect(process.listeners('SIGINT')).toEqual(before.SIGINT);
+      expect(process.listeners('SIGTERM')).toEqual(before.SIGTERM);
+    },
+  );
+
+  it.each(['grader', 'grade_read', 'run_read', 'grade_append'] as const)(
+    'T871-3 reports later slots after unexpected %s failure',
+    async (stage) => {
+      const w = await world();
+      const error = new Error('private-grading-value');
+      if (stage === 'grader') {
+        const grade = vi.fn(w.deps.replay!.grade!);
+        grade.mockRejectedValueOnce(error);
+        w.deps.replay = { grade };
+      }
+      if (stage === 'grade_read') vi.spyOn(w.store, 'listGrades').mockRejectedValueOnce(error);
+      if (stage === 'grade_append') vi.spyOn(w.store, 'appendGrade').mockRejectedValueOnce(error);
+      if (stage === 'run_read') {
+        const runSlots = controller.runSlots;
+        vi.spyOn(controller, 'runSlots').mockImplementation(async (...args) => {
+          const ran = await runSlots(...args);
+          const first = ran.results[0]!.result;
+          if (first.status === 'finalized') first.result = null as never;
+          vi.spyOn(w.store, 'getRun').mockRejectedValueOnce(error);
+          return ran;
+        });
+      }
+      const result = await invoke(w.args, w.deps);
+      expect(result.code).toBe(3);
+      const events = result.lines
+        .filter((line) => 'schemaVersion' in line)
+        .map((line) => resultEventSchema.parse(line));
+      expect(events).toHaveLength(2);
+      expect(events[0]).toMatchObject({ gradeState: 'unavailable', gradeRef: null });
+      expect(events[1]).toMatchObject({ gradeState: 'graded', outcome: 'succeeded' });
+      expect(result.lines).toContainEqual({
+        result: 'refused',
+        code: 'grading_failed',
+        experimentId: events[0]!.experimentId,
+        slotId: events[0]!.slotId,
+        runId: events[0]!.runId,
+      });
+      expect(JSON.stringify(result)).not.toContain('private-grading-value');
+      expect(w.port.execute).toHaveBeenCalledTimes(2);
+      expect(w.close).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('T871-3 never turns a grading AbortError into grading_failed', async () => {
+    const w = await world();
+    w.deps.replay = {
+      grade: () => {
+        throw new DOMException('private-abort', 'AbortError');
+      },
+    };
+    const result = await invoke(w.args, w.deps);
+    expect(result.code).not.toBe(0);
+    expect(result.lines.some((line) => line.code === 'grading_failed')).toBe(false);
+    expect(w.close).toHaveBeenCalledOnce();
+  });
+
+  it.each(['runtime_document_missing', 'registry_dir_missing', 'runtime_not_wired'] as const)(
+    'T871-2 distinguishes %s before any handle or artifact write',
+    async (code) => {
+      const w = await world(code !== 'runtime_document_missing');
+      let args = w.args;
+      if (code === 'registry_dir_missing') {
+        args = [...args];
+        args.splice(args.indexOf('--registry-dir'), 2);
+      }
+      if (code === 'runtime_not_wired') delete w.deps.openRunRuntime;
+      expect(await invoke(args, w.deps)).toMatchObject({
+        code: 3,
+        lines: [{ result: 'refused', code }],
+        err: [],
+      });
+      expect(w.openRunRuntime).not.toHaveBeenCalled();
+      expect(w.openStore).not.toHaveBeenCalled();
+      await noWrites(w);
+    },
+  );
+
+  it.each(['experiment_missing', 'plan_mismatch', 'root_mismatch', 'store_error'] as const)(
+    'T871-1 checks %s through a closed read handle before runtime open',
+    async (code) => {
+      const w = await world();
+      const exp = await w.store.createExperiment(w.experimentInput);
+      if (code === 'experiment_missing') w.store.experiments.clear();
+      if (code === 'plan_mismatch') exp.policy.admission!.planHash = sha256('wrong-plan');
+      if (code === 'root_mismatch') {
+        const run = await w.store.reserveRun(exp.id, w.plan.slots[0]!.id);
+        await w.store.markRunDispatched(run.id);
+      }
+      if (code === 'store_error')
+        vi.spyOn(w.store, 'getExperiment').mockRejectedValue(new Error('private-store-value'));
+      w.store.insertCalls = w.store.createCalls = 0;
+      w.openRunRuntime.mockRejectedValue(new RunRuntimeRefusal('preflight_refused'));
+      const result = await invoke([...w.args, '--experiment', exp.id], w.deps);
+      expect(result).toMatchObject({
+        code: code === 'store_error' ? 1 : 3,
+        lines: [
+          code === 'store_error'
+            ? { result: 'failed', code: 'unexpected' }
+            : { result: 'refused', code },
+        ],
+      });
+      expect(w.openRunRuntime).not.toHaveBeenCalled();
+      expect(w.openStore).toHaveBeenCalledOnce();
+      expect(w.store.closeCalls).toBe(1);
+      expect(w.store.insertCalls).toBe(0);
+      expect(w.store.createCalls).toBe(0);
+      expect(w.port.execute).not.toHaveBeenCalled();
+    },
+  );
+
+  it('T871-1 closes the resume read handle before opening the execution runtime', async () => {
+    const w = await world();
+    const first = await invoke(w.args, w.deps);
+    const open = w.openRunRuntime.getMockImplementation()!;
+    w.openRunRuntime.mockImplementation(async () => {
+      expect(w.store.closeCalls).toBe(1);
+      return open({} as RunRuntimeInput);
+    });
+    expect(
+      (await invoke([...w.args, '--experiment', first.lines[0]!.experimentId as string], w.deps))
+        .code,
+    ).toBe(0);
+    expect(w.port.execute).toHaveBeenCalledTimes(2);
+    expect(w.close).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     'plan_not_approved',
     'account_ref_mismatch',
@@ -267,6 +976,7 @@ describe('bench run opens its approved runtime', () => {
       artifacts: expect.any(ArtifactStore),
       registryDir: path.join(w.root, 'empty-registry'),
       vendorDir: template.vendorDir,
+      signal: expect.any(AbortSignal),
     });
     expect(w.openStore).not.toHaveBeenCalled();
     expect(w.close).toHaveBeenCalledOnce();
@@ -357,13 +1067,10 @@ describe('bench run opens its approved runtime', () => {
         throw new Error('private grading text');
       },
     };
-    expect(await invoke(w.args, w.deps)).toMatchObject({
-      code: 1,
-      lines: [
-        expect.objectContaining({ result: 'experiment' }),
-        { result: 'failed', code: 'unexpected' },
-      ],
-    });
+    const result = await invoke(w.args, w.deps);
+    expect(result.code).toBe(3);
+    expect(result.lines.filter((line) => line.gradeState === 'unavailable')).toHaveLength(2);
+    expect(result.lines.filter((line) => line.code === 'grading_failed')).toHaveLength(2);
     expect(w.close).toHaveBeenCalledOnce();
     expect(await readdir(scratchRoot)).toEqual([]);
     expect(w.store.grades.size).toBe(0);

@@ -6,7 +6,8 @@ import type { ArtifactStore } from './artifacts.js';
 import type { BenchStoreHandle } from './bench-commands.js';
 import type { BenchPlan } from './bench-plan.js';
 import { openProductionModuleStore } from './bench-runtime.js';
-import { within } from './bounded-wait.js';
+import { isCancellation, within } from './bounded-wait.js';
+import { RUN_WAITS, type RunWaits } from './run-waits.js';
 import { buildCohort } from './cohort.js';
 import { BrokerRefusal, CredentialBroker, type BrokerRefusalCode } from './credential-broker.js';
 import { productionDockerPort } from './docker-context.js';
@@ -59,6 +60,8 @@ export interface RunRuntimeInput {
   artifacts: Pick<ArtifactStore, 'root' | 'packLocation'>;
   registryDir: string;
   vendorDir: string;
+  signal?: AbortSignal;
+  waits?: RunWaits;
 }
 interface PricingHandle {
   db: Database;
@@ -88,6 +91,7 @@ export async function openRunRuntime(
   input: RunRuntimeInput,
   deps: RunRuntimeDeps = {},
 ): Promise<RunRuntime> {
+  input.signal?.throwIfAborted();
   const plan = structuredClone(input.plan);
   const runtime = plan.runtime;
   try {
@@ -115,13 +119,16 @@ export async function openRunRuntime(
     throw new RunRuntimeRefusal('runtime_mismatch');
   }
   const document = runtime!;
-  const openMs = deps.openMs ?? 30_000;
-  const closeMs = deps.closeMs ?? 65_000;
+  const openMs = deps.openMs ?? input.waits?.openMs ?? RUN_WAITS.openMs;
+  const closeMs = deps.closeMs ?? input.waits?.closeMs ?? RUN_WAITS.closeMs;
   let closed = false;
   let closing: Promise<void> | undefined;
+  let rootCleanupFailed = false;
   const handles: Array<{ close(): Promise<void> }> = [];
   const proofs = new Set<ObservationProof | JudgeProof>();
   const controller = new AbortController();
+  const onAbort = () => controller.abort(input.signal?.reason);
+  input.signal?.addEventListener('abort', onAbort, { once: true });
   const active = new Set<Promise<unknown>>();
   function work<T>(fn: () => Promise<T>): Promise<T> {
     const pending = Promise.resolve().then(fn);
@@ -140,6 +147,7 @@ export async function openRunRuntime(
   const close = (): Promise<void> =>
     (closing ??= (async () => {
       closed = true;
+      input.signal?.removeEventListener('abort', onAbort);
       controller.abort();
       const results: Array<{ ok: boolean }> = [
         await within(() => Promise.allSettled([...active]), closeMs),
@@ -149,31 +157,36 @@ export async function openRunRuntime(
       );
       for (const handle of [...handles].reverse())
         results.push(await within(() => handle.close(), closeMs));
-      if (results.some((r) => !r.ok)) throw new RunRuntimeRefusal('cleanup_unverified');
+      if (results.some((r) => !r.ok) || (input.signal?.aborted && rootCleanupFailed))
+        throw new RunRuntimeRefusal('cleanup_unverified');
     })());
   async function refuse(error: unknown): Promise<never> {
-    const primary =
-      error instanceof RunRuntimeRefusal
+    const primary = isCancellation(error, input.signal)
+      ? input.signal!.reason
+      : error instanceof RunRuntimeRefusal
         ? error
         : new RunRuntimeRefusal('port_construction_failed');
     try {
       await close();
     } catch {
-      primary.cleanupCode = 'cleanup_unverified';
+      if (primary instanceof Error) Object.assign(primary, { cleanupCode: 'cleanup_unverified' });
     }
     throw primary;
   }
   async function opening<T extends { close(): Promise<void> }>(work: () => Promise<T>): Promise<T> {
+    controller.signal.throwIfAborted();
     const pending = Promise.resolve().then(work);
-    const opened = await within(() => pending, openMs);
+    const opened = await within(() => pending, openMs, controller.signal);
     if (!opened.ok) {
       void pending.then(
         (h) => within(() => h.close(), closeMs),
         () => undefined,
       );
+      controller.signal.throwIfAborted();
       throw new RunRuntimeRefusal('database_unavailable');
     }
     handles.push(opened.value);
+    controller.signal.throwIfAborted();
     return opened.value;
   }
   async function track<T extends ObservationProof | JudgeProof>(proof: T): Promise<T> {
@@ -204,7 +217,9 @@ export async function openRunRuntime(
     const selected = await within(
       deps.selectDocker ?? (() => productionDockerPort({ env: process.env })),
       openMs,
+      controller.signal,
     );
+    controller.signal.throwIfAborted();
     if (!selected.ok) throw new RunRuntimeRefusal('docker_unavailable');
     const docker: DockerPort = selected.value;
     const images = {
@@ -216,7 +231,9 @@ export async function openRunRuntime(
       const r = await within(
         () => docker(['image', 'inspect', '--format', '{{.Id}}', id], { timeoutMs: openMs }),
         openMs,
+        controller.signal,
       );
+      controller.signal.throwIfAborted();
       if (
         !/^sha256:[0-9a-f]{64}$/.test(id) ||
         !r.ok ||
@@ -227,24 +244,26 @@ export async function openRunRuntime(
         throw new RunRuntimeRefusal('image_missing', key as keyof typeof images);
     }
     const liveInstallId = installId(process.env);
-    let rootCleanupFailed = false;
     const visible = await within(
-      async () => {
-        try {
-          await (deps.checkArtifactRoot ?? assertDaemonVisibleRoot)({
-            root: input.artifacts.root,
-            docker,
-            image: images.sandbox,
-            liveInstallId,
-            signal: controller.signal,
-          });
-        } catch (e) {
-          rootCleanupFailed = e instanceof RuntimeRootRefusal && e.code === 'cleanup_unverified';
-          throw e;
-        }
-      },
+      () =>
+        work(async () => {
+          try {
+            await (deps.checkArtifactRoot ?? assertDaemonVisibleRoot)({
+              root: input.artifacts.root,
+              docker,
+              image: images.sandbox,
+              liveInstallId,
+              signal: controller.signal,
+            });
+          } catch (e) {
+            rootCleanupFailed = e instanceof RuntimeRootRefusal && e.code === 'cleanup_unverified';
+            throw e;
+          }
+        }),
       Math.min(openMs + ROOT_CHECK_TEARDOWN_MS, ROOT_CHECK_BOUND_MS),
+      controller.signal,
     );
+    controller.signal.throwIfAborted();
     if (!visible.ok)
       throw new RunRuntimeRefusal(
         rootCleanupFailed ? 'cleanup_unverified' : 'artifact_root_unavailable',
@@ -258,7 +277,7 @@ export async function openRunRuntime(
         helperImageId: images.helper,
       });
     const pricing = createRunPricing(pricingHandle.db, plan, deps.pricing);
-    async function preflight(): Promise<
+    async function preflight(signal?: AbortSignal): Promise<
       | { ok: true }
       | {
           ok: false;
@@ -273,29 +292,67 @@ export async function openRunRuntime(
       assertOpen();
       for (const ref of [plan.providerRef, document.judge.profile.credentialRef]) {
         let detail: BrokerRefusalCode | 'credentials_unavailable' = 'credentials_unavailable';
-        const check = await within(async () => {
-          try {
-            await broker.check(ref);
-          } catch (e) {
-            if (e instanceof BrokerRefusal) detail = e.code;
-            throw e;
-          }
-        }, openMs);
+        const check = await within(
+          async () => {
+            try {
+              await broker.check(ref);
+            } catch (e) {
+              if (e instanceof BrokerRefusal) detail = e.code;
+              throw e;
+            }
+          },
+          openMs,
+          signal,
+        );
+        signal?.throwIfAborted();
         if (!check.ok) return { ok: false, code: detail };
       }
       for (const role of ['contestant', 'calibration', 'candidate'] as const) {
-        const check = await pricing.check(role);
+        const checked = await within(() => pricing.check(role), openMs, signal);
+        signal?.throwIfAborted();
+        if (!checked.ok) return { ok: false, code: 'prices_unavailable', role };
+        const check = checked.value;
         if (!check.ok) return { ok: false, code: check.code, role };
       }
       return { ok: true };
     }
     // Both accounts and every role are checked before even constructing the contestant port.
-    const checked = await preflight();
+    const checked = await preflight(controller.signal);
     if (!checked.ok) {
       if (checked.code === 'prices_unavailable' || checked.code === 'envelope_invalid') {
         throw new RunRuntimeRefusal(checked.code, checked.role);
       }
       throw new RunRuntimeRefusal('preflight_refused', checked.code);
+    }
+    async function portPreflight() {
+      assertOpen();
+      if (controller.signal.aborted) return { ok: true as const };
+      try {
+        return await preflight(controller.signal);
+      } catch (error) {
+        // Admission reads the signal before reserving; an abort is not a readiness refusal.
+        if (isCancellation(error, controller.signal)) return { ok: true as const };
+        throw error;
+      }
+    }
+    async function innerPreflight<T>(fn: () => Promise<T>) {
+      const checked = await within(
+        () =>
+          work(async () => {
+            try {
+              return { ok: true as const, value: await fn() };
+            } catch (error) {
+              return { ok: false as const, error };
+            }
+          }),
+        openMs,
+        controller.signal,
+      );
+      // Admission reads cancellation before reserving; close still owns the abandoned work.
+      if (controller.signal.aborted) return { ok: true as const };
+      if (!checked.ok) return { ok: false as const, code: 'preflight_refused' };
+      if (!checked.value.ok) throw checked.value.error;
+      return checked.value.value;
     }
     let base: ObservationPort;
     try {
@@ -317,22 +374,25 @@ export async function openRunRuntime(
             { docker, broker },
           ),
         openMs,
+        controller.signal,
       );
+      controller.signal.throwIfAborted();
       if (!made.ok) throw new RunRuntimeRefusal('port_construction_failed');
       base = made.value;
     } catch {
+      controller.signal.throwIfAborted();
       throw new RunRuntimeRefusal('port_construction_failed');
     }
     const port: ObservationPort = {
       preflight: async (req) => {
-        const ready = await preflight();
-        if (!ready.ok) return ready;
+        const ready = await portPreflight();
+        if (!ready.ok || controller.signal.aborted) return ready;
         if (
           req.accountRef !== plan.providerRef ||
           canonicalJson(req.experiment.cohort) !== canonicalJson(plan.cohort)
         )
           return { ok: false, code: 'runtime_mismatch' };
-        return base.preflight(req);
+        return innerPreflight(() => base.preflight(req));
       },
       prove: base.prove
         ? (req, opts) =>
@@ -373,11 +433,11 @@ export async function openRunRuntime(
           });
           return {
             preflight: async (req) => {
-              const ready = await preflight();
-              if (!ready.ok) return ready;
+              const ready = await portPreflight();
+              if (!ready.ok || controller.signal.aborted) return ready;
               if (canonicalJson(req.profile) !== canonicalJson(document.judge.profile))
                 return { ok: false, code: 'runtime_mismatch' };
-              return judge.preflight(req);
+              return innerPreflight(() => judge.preflight(req));
             },
             prove: judge.prove
               ? (req, opts) =>

@@ -460,6 +460,19 @@ describe('C bounds', () => {
     refusedBeforeSpend(w);
     expect(w.port.preflightCalls).toBe(0);
   });
+  it.each([true, false])(
+    'T871-review-2 abort during preflight (ready=%s) reserves nothing',
+    async (ok) => {
+      const ac = new AbortController();
+      const w = await world();
+      w.port.preflight = async () => {
+        ac.abort();
+        return ok ? { ok: true } : { ok: false, code: 'blocked' };
+      };
+      expect(code(await run(w, { signal: ac.signal }))).toBe('aborted');
+      refusedBeforeSpend(w);
+    },
+  );
 });
 
 describe('D storage', () => {

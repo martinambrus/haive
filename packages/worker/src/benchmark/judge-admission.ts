@@ -432,7 +432,8 @@ export async function runJudgeObservation(
     repeatIndex: slot.repeatIndex,
     observationId: null,
   });
-  if (!pre.ok) return refused('preflight_refused', { detail: pre.code });
+  if (input.signal?.aborted && !reserved) return refused('aborted');
+  if (!pre.ok && !input.signal?.aborted) return refused('preflight_refused', { detail: pre.code });
 
   if (!reserved) {
     try {

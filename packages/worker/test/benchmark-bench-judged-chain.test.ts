@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { setupJudgedChain, world } from './support/benchmark-bench-judged-chain-fixture.js';
 import { GRADER_VERSION } from '@haive/module-benchmarks/graders';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import * as controller from '../src/benchmark/run.js';
+import { CONTESTANT } from './support/benchmark-judge-evidence-fixture.js';
 import * as requests from '../src/benchmark/judge-request.js';
 import * as calibrationGate from '../src/benchmark/judge-calibration.js';
 vi.mock('@haive/module-benchmarks/graders', async (original) => ({
@@ -16,6 +18,66 @@ vi.mock('@haive/module-benchmarks/pack-admission', async (original) => ({
 setupJudgedChain();
 
 describe('bench run judged chain', () => {
+  it.each(['eligibility', 'success', 'quality'] as const)(
+    'T871-6 scopes %s calibration memo correctly across contestant families',
+    async (mode) => {
+      const w = await world();
+      const calibrate = vi.spyOn(calibrationGate, 'runCalibrationUnit');
+      const runSlots = controller.runSlots;
+      vi.spyOn(controller, 'runSlots').mockImplementation(async (...args) => {
+        const ran = await runSlots(...args);
+        for (const [index, entry] of ran.results.entries()) {
+          const res = entry.result;
+          if (res.status !== 'finalized') continue;
+          const model =
+            index === 0
+              ? mode === 'eligibility'
+                ? 'contestant-zai'
+                : 'judge-served-b'
+              : CONTESTANT;
+          res.result.servedModel = model;
+          w.store.runs.get(res.runId)!.result!.servedModel = model;
+        }
+        return ran;
+      });
+      if (mode === 'quality') {
+        const execute = vi.mocked(w.judge.execute).getMockImplementation()!;
+        vi.mocked(w.judge.execute).mockImplementation(async (req, opts) => {
+          const evidence = await execute(req, opts);
+          const reply = JSON.parse(evidence.outcome!.rawOutput!);
+          reply.verdicts[0].verdict = 'unclear';
+          evidence.outcome!.rawOutput = canonicalJson(reply);
+          return evidence;
+        });
+      }
+      const result = await w.invoke();
+      expect(result.events).toHaveLength(2);
+      expect(result.code).toBe(mode === 'success' ? 0 : 3);
+      expect(calibrate).toHaveBeenCalledTimes(mode === 'eligibility' ? 2 : 1);
+      expect(w.judge.execute).toHaveBeenCalledTimes(
+        mode === 'eligibility' ? 16 : mode === 'quality' ? 14 : 18,
+      );
+      expect(result.events.map((e) => e.gradeState)).toEqual(
+        mode === 'quality'
+          ? ['not_run', 'not_run']
+          : mode === 'eligibility'
+            ? ['not_run', 'graded']
+            : ['graded', 'graded'],
+      );
+      if (mode === 'eligibility') {
+        expect(result.lines.filter((l) => l.code === 'family_excluded')).toHaveLength(1);
+        expect(
+          calibrate.mock.calls.map(([, input]) => input.eligibility.contestant.servedModel),
+        ).toEqual(['contestant-zai', CONTESTANT]);
+      }
+      expect([...w.judges.rows.values()].filter((r) => r.kind === 'calibration')).toHaveLength(14);
+      expect(new Set(vi.mocked(w.judge.execute).mock.calls.map(([r]) => r.slotId)).size).toBe(
+        vi.mocked(w.judge.execute).mock.calls.length,
+      );
+      expect(w.close).toHaveBeenCalledOnce();
+    },
+  );
+
   it('calibrates once, qualifies and combines both admitted pairs before reporting the stored heads', async () => {
     const w = await world();
     const qualification = vi.spyOn(calibrationGate, 'checkQualification');

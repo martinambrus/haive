@@ -10,8 +10,9 @@ import { productionBenchDeps } from '../src/benchmark/bench-runtime.js';
 import { buildRuntimePlan } from '../src/benchmark/runtime-plan.js';
 import type { BenchPlan } from '../src/benchmark/bench-plan.js';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
-import { ROOT_CHECK_LIMITS } from '../src/benchmark/runtime-bind-root.js';
+import { ROOT_CHECK_LIMITS, RuntimeRootRefusal } from '../src/benchmark/runtime-bind-root.js';
 import { BrokerRefusal } from '../src/benchmark/credential-broker.js';
+import { isCancellation } from '../src/benchmark/bounded-wait.js';
 import { buildCohort } from '../src/benchmark/cohort.js';
 import { allowlistIdentity, egressProfile } from '../src/benchmark/egress-profile.js';
 import { limitsIdentity } from '../src/benchmark/observation-limits.js';
@@ -145,6 +146,342 @@ async function open(w: ReturnType<typeof world>) {
 }
 
 describe('lazy command runtime', () => {
+  it.each(['typed', 'unexpected', 'unrelated_abort', 'reason', 'node'] as const)(
+    'T871-review-3 runtime refusal preserves concurrent %s error',
+    async (kind) => {
+      const w = world();
+      const controller = new AbortController();
+      w.input.signal = controller.signal;
+      const runtime = await open(w);
+      const error =
+        kind === 'typed'
+          ? new (await import('../src/benchmark/run-runtime.js')).RunRuntimeRefusal(
+              'image_missing',
+              'judge',
+            )
+          : kind === 'unrelated_abort'
+            ? new DOMException('private-abort', 'AbortError')
+            : new Error('private-independent');
+      w.judge.mockImplementationOnce(() => {
+        controller.abort();
+        if (kind === 'reason') throw controller.signal.reason;
+        if (kind === 'node')
+          throw Object.assign(new Error('private-node', { cause: controller.signal.reason }), {
+            name: 'AbortError',
+          });
+        throw error;
+      });
+      const result = await runtime.judgePort(randomUUID()).catch((e: unknown) => e);
+      if (kind === 'reason' || kind === 'node') expect(result).toBe(controller.signal.reason);
+      else
+        expect(result).toMatchObject({
+          code: kind === 'typed' ? 'image_missing' : 'port_construction_failed',
+        });
+      await runtime.close();
+      expect(w.moduleClose).toHaveBeenCalledOnce();
+      expect(w.pricingClose).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['contestant', 'judge'] as const)(
+    'T871-review-3 interrupts inner %s preflight and tracks abandoned work',
+    async (role) => {
+      const w = world();
+      const controller = new AbortController();
+      w.input.signal = controller.signal;
+      w.deps.closeMs = 7;
+      const runtime = await open(w);
+      const judge = await runtime.judgePort(randomUUID());
+      let entered!: () => void;
+      const started = new Promise<void>((resolve) => (entered = resolve));
+      let unblock!: () => void;
+      const blocked = new Promise<void>((resolve) => (unblock = resolve));
+      w.raw.preflight.mockImplementationOnce(async () => {
+        entered();
+        await blocked;
+        return { ok: true };
+      });
+      vi.useFakeTimers();
+      const pending =
+        role === 'contestant'
+          ? runtime.port.preflight({
+              accountRef: w.input.plan.providerRef,
+              experiment: { cohort: w.input.plan.cohort },
+            } as never)
+          : judge.preflight({
+              profile: w.input.plan.runtime!.judge.profile,
+              repeatIndex: 0,
+              observationId: null,
+            });
+      let settled = false;
+      void pending.then(() => (settled = true));
+      await started;
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(1);
+      const promptly = settled;
+      const closing = runtime.close();
+      const closed = closing.then(
+        () => 'closed',
+        (e: unknown) => e,
+      );
+      await vi.advanceTimersByTimeAsync(1);
+      const waited = w.moduleClose.mock.calls.length === 0;
+      await vi.advanceTimersByTimeAsync(6);
+      const bounded = await closed;
+      unblock();
+      await pending;
+      expect(promptly).toBe(true);
+      expect(waited).toBe(true);
+      expect(bounded).toMatchObject({ code: 'cleanup_unverified' });
+      expect(w.raw.execute).not.toHaveBeenCalled();
+      expect(w.broker.acquire).not.toHaveBeenCalled();
+      expect(w.moduleClose).toHaveBeenCalledOnce();
+      expect(w.pricingClose).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    ['contestant', 'broker'],
+    ['contestant', 'price'],
+    ['judge', 'broker'],
+    ['judge', 'price'],
+  ] as const)(
+    'T871-review-2 interrupts %s preflight during a hung %s check',
+    async (role, stage) => {
+      const w = world();
+      const controller = new AbortController();
+      Object.assign(w.input, { signal: controller.signal });
+      const runtime = await open(w);
+      const judge = await runtime.judgePort(randomUUID());
+      vi.useFakeTimers();
+      let entered!: () => void;
+      const started = new Promise<void>((resolve) => (entered = resolve));
+      let unblock!: () => void;
+      const blocked = new Promise<void>((resolve) => (unblock = resolve));
+      if (stage === 'broker')
+        w.broker.check.mockImplementationOnce(async () => {
+          entered();
+          await blocked;
+          return {} as never;
+        });
+      else {
+        const rows = w.rows.getMockImplementation()!;
+        w.rows.mockImplementationOnce(async (...args) => {
+          entered();
+          await blocked;
+          return rows(...args);
+        });
+      }
+      const pending =
+        role === 'contestant'
+          ? runtime.port.preflight({
+              accountRef: w.input.plan.providerRef,
+              experiment: { cohort: w.input.plan.cohort },
+            } as never)
+          : judge.preflight({
+              profile: w.input.plan.runtime!.judge.profile,
+              repeatIndex: 0,
+              observationId: null,
+            });
+      let settled = false;
+      void pending.then(() => (settled = true));
+      await started;
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(1);
+      const promptly = settled;
+      unblock();
+      try {
+        expect(await pending).toEqual({ ok: true });
+        expect(promptly).toBe(true);
+        expect(w.raw.preflight).not.toHaveBeenCalled();
+      } finally {
+        await runtime.close();
+      }
+      expect(w.moduleClose).toHaveBeenCalledOnce();
+      expect(w.pricingClose).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('T871-4 preserves root-probe cleanup failure when startup is aborted', async () => {
+    const w = world();
+    const controller = new AbortController();
+    Object.assign(w.input, { signal: controller.signal });
+    let entered!: () => void;
+    const reached = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    w.deps.checkArtifactRoot = async ({ signal }) => {
+      entered();
+      await new Promise<void>((resolve) =>
+        signal!.addEventListener('abort', () => resolve(), { once: true }),
+      );
+      throw new RuntimeRootRefusal('cleanup_unverified');
+    };
+    const opening = open(w);
+    await reached;
+    controller.abort();
+    await expect(opening).rejects.toMatchObject({
+      name: 'AbortError',
+      cleanupCode: 'cleanup_unverified',
+    });
+    expect(w.moduleClose).toHaveBeenCalledOnce();
+    expect(w.pricingClose).toHaveBeenCalledOnce();
+    expect(w.contestant).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'preaborted',
+    'pricing',
+    'module',
+    'docker_selection',
+    'image_inspect',
+    'root',
+    'broker',
+    'prices',
+    'contestant',
+  ] as const)('T871-4 closes partial runtime on abort during %s', async (stage) => {
+    const w = world();
+    const controller = new AbortController();
+    Object.assign(w.input, { signal: controller.signal });
+    if (stage === 'preaborted') controller.abort();
+    if (stage === 'pricing')
+      w.openPricing.mockImplementationOnce(async () => {
+        controller.abort();
+        return { db: w.db, close: w.pricingClose };
+      });
+    if (stage === 'module') {
+      const handle = await w.openStore();
+      w.openStore.mockClear();
+      w.openStore.mockImplementationOnce(async () => {
+        controller.abort();
+        return handle;
+      });
+    }
+    if (stage === 'docker_selection')
+      w.selectDocker.mockImplementationOnce(async () => {
+        controller.abort();
+        return w.docker;
+      });
+    if (stage === 'image_inspect')
+      w.docker.mockImplementationOnce(async () => {
+        controller.abort();
+        return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
+      });
+    if (stage === 'root')
+      w.checkArtifactRoot.mockImplementationOnce(async () => {
+        controller.abort();
+      });
+    if (stage === 'broker')
+      w.broker.check.mockImplementationOnce(async () => {
+        controller.abort();
+        return {} as never;
+      });
+    if (stage === 'prices')
+      w.rows.mockImplementationOnce(async () => {
+        controller.abort();
+        return [];
+      });
+    if (stage === 'contestant')
+      w.contestant.mockImplementationOnce(async () => {
+        controller.abort();
+        return w.raw;
+      });
+    const result = await open(w).then(
+      async (runtime) => {
+        await runtime.close();
+        return runtime;
+      },
+      (error: unknown) => error,
+    );
+    expect(result).toMatchObject({ name: 'AbortError' });
+    expect(isCancellation(result, controller.signal)).toBe(true);
+    expect(w.pricingClose).toHaveBeenCalledTimes(stage === 'preaborted' ? 0 : 1);
+    expect(w.moduleClose).toHaveBeenCalledTimes(['preaborted', 'pricing'].includes(stage) ? 0 : 1);
+    expect(w.raw.execute).not.toHaveBeenCalled();
+  });
+
+  it('T871-4 aborts a blocked module open promptly and closes its late handle', async () => {
+    const w = world();
+    const controller = new AbortController();
+    Object.assign(w.input, { signal: controller.signal });
+    const handle = await w.openStore();
+    let resolve!: (value: BenchStoreHandle) => void;
+    let entered!: () => void;
+    const reached = new Promise<void>((r) => {
+      entered = r;
+    });
+    w.openStore.mockImplementationOnce(() => {
+      entered();
+      return new Promise((r) => {
+        resolve = r;
+      });
+    });
+    vi.useFakeTimers();
+    const opening = open(w);
+    await reached;
+    controller.abort();
+    const outcome = opening.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    let stopped = false;
+    void outcome.then(() => {
+      stopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stopped).toBe(true);
+    expect(await outcome).toMatchObject({ name: 'AbortError' });
+    expect(w.pricingClose).toHaveBeenCalledOnce();
+    resolve(handle);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.moduleClose).toHaveBeenCalledOnce();
+    expect(w.selectDocker).not.toHaveBeenCalled();
+  });
+
+  it('T871-fix-2 lets the ports handle a post-open abort and still refuses closed access', async () => {
+    const w = world();
+    const controller = new AbortController();
+    Object.assign(w.input, { signal: controller.signal });
+    const release = vi.fn(async () => {});
+    w.raw.prove.mockImplementation(async (_req, opts) => {
+      expect(opts.signal.aborted).toBe(true);
+      return { ok: true, proof: { release } };
+    });
+    w.raw.execute.mockImplementation(async (_req, opts) => {
+      (opts as { signal: AbortSignal }).signal.throwIfAborted();
+      throw new Error('abort not forwarded');
+    });
+    const r = await open(w);
+    const experimentId = randomUUID();
+    const request = {
+      accountRef: w.input.plan.providerRef,
+      experiment: { id: experimentId, cohort: w.input.plan.cohort },
+    } as never;
+    controller.abort();
+    const judge = await r.judgePort(experimentId);
+    expect(await r.port.preflight(request)).toEqual({ ok: true });
+    expect(
+      await judge.preflight({
+        profile: w.input.plan.runtime!.judge.profile,
+        repeatIndex: 0,
+        observationId: null,
+      }),
+    ).toEqual({ ok: true });
+    await r.port.prove!(request, {});
+    await judge.prove!(request, {});
+    await expect(r.port.execute(request, {})).rejects.toBe(controller.signal.reason);
+    await expect(judge.execute(request, {})).rejects.toBe(controller.signal.reason);
+    await r.close();
+    expect(release).toHaveBeenCalledTimes(2);
+    expect(w.moduleClose).toHaveBeenCalledOnce();
+    expect(w.pricingClose).toHaveBeenCalledOnce();
+    await expect(r.judgePort(experimentId)).rejects.toMatchObject({ code: 'runtime_closed' });
+    await expect(r.port.preflight(request)).rejects.toMatchObject({ code: 'runtime_closed' });
+    await expect(r.port.prove!(request, {})).rejects.toMatchObject({ code: 'runtime_closed' });
+    await expect(r.port.execute(request, {})).rejects.toMatchObject({ code: 'runtime_closed' });
+    await expect(judge.preflight(request)).rejects.toMatchObject({ code: 'runtime_closed' });
+    await expect(judge.prove!(request, {})).rejects.toMatchObject({ code: 'runtime_closed' });
+    await expect(judge.execute(request, {})).rejects.toMatchObject({ code: 'runtime_closed' });
+  });
+
   it('pins the closed run runtime refusal codes', async () => {
     const { RUN_RUNTIME_CODES } = await import('../src/benchmark/run-runtime.js');
     expect([...RUN_RUNTIME_CODES]).toEqual([
@@ -646,6 +983,7 @@ describe('lazy command runtime', () => {
 it('T871-F2-3 caps the root check even when the injected opening timeout is larger', async () => {
   const w = world();
   w.deps.openMs = 1_000_000;
+  w.deps.closeMs = 7;
   const entered = Promise.withResolvers<void>();
   let signal: AbortSignal | undefined;
   w.deps.checkArtifactRoot = async (input) => {
@@ -666,10 +1004,16 @@ it('T871-F2-3 caps the root check even when the injected opening timeout is larg
     ROOT_CHECK_LIMITS.commandTimeoutMs;
   await vi.advanceTimersByTimeAsync(bound - 1);
   expect(settled).toBe(false);
+  expect(signal?.aborted).toBe(false);
   await vi.advanceTimersByTimeAsync(1);
-  expect(settled).toBe(true);
-  expect(await opening).toMatchObject({ code: 'artifact_root_unavailable' });
   expect(signal?.aborted).toBe(true);
+  expect(settled).toBe(false);
+  await vi.advanceTimersByTimeAsync(7);
+  expect(settled).toBe(true);
+  expect(await opening).toMatchObject({
+    code: 'artifact_root_unavailable',
+    cleanupCode: 'cleanup_unverified',
+  });
   expect(w.moduleClose).toHaveBeenCalledTimes(1);
   expect(w.pricingClose).toHaveBeenCalledTimes(1);
   expect(w.contestant).not.toHaveBeenCalled();

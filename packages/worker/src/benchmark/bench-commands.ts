@@ -28,6 +28,8 @@ import {
 import { artifactRef, ArtifactRefusal, ArtifactStore } from './artifacts.js';
 import { AuthoringRefusal, CHECKOUT_ROOT } from './authoring-shared.js';
 import { BENCH_COMMANDS } from './bench-names.js';
+import { isCancellation, within } from './bounded-wait.js';
+import { RUN_WAITS, type RunWaits } from './run-waits.js';
 import { buildRuntimePlan } from './runtime-plan.js';
 import { RuntimePlanRefusal } from './runtime-document.js';
 import { VerificationSourceRefusal } from './verification-source.js';
@@ -84,6 +86,7 @@ export interface BenchDeps {
   openStore?: () => Promise<BenchStoreHandle>;
   /** G3-6 calls this only after approval and account checks; other commands never open execution. */
   openRunRuntime?: (input: RunRuntimeInput) => Promise<RunRuntime>;
+  runWaits?: RunWaits;
   /** The controller identity check; defaults to the process uid. */
   controllerUid?: () => number | undefined;
   artifactRoot?: string;
@@ -127,6 +130,8 @@ export interface BenchDeps {
 export type BenchRefusalCode =
   | 'json_limit'
   | 'runtime_not_wired'
+  | 'runtime_document_missing'
+  | 'registry_dir_missing'
   | 'concurrency_unsupported'
   | 'controller_uid_mismatch'
   | 'judging_policy_invalid'
@@ -144,7 +149,8 @@ export type BenchRefusalCode =
   | 'experiment_missing'
   | 'plan_mismatch'
   | 'root_mismatch'
-  | 'parser_unavailable';
+  | 'parser_unavailable'
+  | 'grading_failed';
 
 /** The code is the contract; the message is fixed display copy. */
 export class BenchRefusal extends Error {
@@ -184,7 +190,7 @@ const SPECS: Record<
   },
   run: {
     usage:
-      'usage: bench run --pack <dir> --input <file> --approved-plan-hash <hash> --account-ref <id> --artifact-root <abs dir> [--experiment <uuid>] [--phase primary|extra|all] [--concurrency 1] [--runtime <abs file> --vendor-dir <abs dir>] [--registry-dir <abs dir>]',
+      'usage: bench run --pack <dir> --input <file> --approved-plan-hash <hash> --account-ref <id> --artifact-root <abs dir> [--experiment <uuid>] [--phase primary|extra|all] [--concurrency 1] [--runtime <abs file> --vendor-dir <abs dir>] [--registry-dir <abs dir>] (a second signal exits 130 without cleanup; a send in flight then needs bench recover)',
     values: [
       'pack',
       'input',
@@ -636,21 +642,107 @@ async function listRunIds(store: BenchStore, experimentId: string): Promise<stri
 
 async function run(ctx: Ctx): Promise<number> {
   const controller = new AbortController();
-  const abort = () => controller.abort();
+  const cleanups = new Set<() => Promise<void>>();
+  const abort = () => {
+    if (controller.signal.aborted) {
+      for (const cleanup of cleanups) void cleanup().catch(() => undefined);
+      process.exit(130);
+    }
+    controller.abort();
+  };
   process.on('SIGINT', abort);
   process.on('SIGTERM', abort);
   try {
-    const code = await runWithSignal(ctx, controller.signal);
-    return controller.signal.aborted && code === 0 ? 3 : code;
+    try {
+      const code = await runWithSignal(ctx, controller.signal, (close) => {
+        cleanups.add(close);
+        return () => {
+          cleanups.delete(close);
+        };
+      });
+      return controller.signal.aborted && code === 0 ? 3 : code;
+    } catch (error) {
+      if (isCancellation(error, controller.signal)) return 3;
+      throw error;
+    }
   } finally {
     process.off('SIGINT', abort);
     process.off('SIGTERM', abort);
   }
 }
 
-async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
+async function runWithSignal(
+  ctx: Ctx,
+  signal: AbortSignal,
+  registerCleanup: (close: () => Promise<void>) => () => void,
+): Promise<number> {
   const { deps, out, values } = ctx;
+  const trackClose = (handle: Pick<BenchStoreHandle, 'close'>) => {
+    let closing: Promise<void> | undefined;
+    const close = () => (closing ??= (async () => handle.close())());
+    const unregister = registerCleanup(close);
+    return async () => {
+      try {
+        await close();
+      } finally {
+        unregister();
+      }
+    };
+  };
+  const withRunHandle = async <T>(use: (handle: BenchStoreHandle) => Promise<T>): Promise<T> => {
+    signal.throwIfAborted();
+    const handle = await openHandle(deps);
+    const close = trackClose(handle);
+    try {
+      signal.throwIfAborted();
+      return await use(handle);
+    } finally {
+      await close();
+    }
+  };
+  const withPrecheckHandle = async (use: (handle: BenchStoreHandle) => Promise<unknown>) => {
+    signal.throwIfAborted();
+    const openMs = deps.runWaits?.openMs ?? RUN_WAITS.openMs;
+    const closeMs = deps.runWaits?.closeMs ?? RUN_WAITS.closeMs;
+    let abandoned = false;
+    let close: (() => Promise<void>) | undefined;
+    let failure: { error: unknown } | undefined;
+    const pending = (async () => {
+      let handle: BenchStoreHandle;
+      try {
+        handle = await openHandle(deps);
+      } catch (error) {
+        failure = { error };
+        throw error;
+      }
+      close = trackClose({
+        async close() {
+          const closed = await within(() => handle.close(), closeMs);
+          if (!closed.ok) throw new BenchRefusal('database_unavailable');
+        },
+      });
+      try {
+        if (abandoned) return;
+        signal.throwIfAborted();
+        await use(handle);
+      } catch (error) {
+        failure = { error };
+        throw error;
+      } finally {
+        await close();
+      }
+    })();
+    const checked = await within(() => pending, openMs, signal);
+    if (failure) throw failure.error;
+    if (!checked.ok) {
+      abandoned = true;
+      if (close) void close().catch(() => undefined);
+      signal.throwIfAborted();
+      throw new BenchRefusal('database_unavailable');
+    }
+  };
   const { pack, plan, planHash, experimentInput } = await loadPlan(ctx);
+  signal.throwIfAborted();
   if (values.get('approved-plan-hash') !== planHash) {
     out(refusedLine('plan_not_approved'));
     return 3;
@@ -680,17 +772,18 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
   )
     throw new BenchRefusal('judging_policy_invalid');
   if (!deps.port) {
-    if (!deps.openRunRuntime || !plan.runtime || !values.has('registry-dir'))
-      throw new BenchRefusal('runtime_not_wired');
+    if (!plan.runtime) throw new BenchRefusal('runtime_document_missing');
+    if (!values.has('registry-dir')) throw new BenchRefusal('registry_dir_missing');
+    if (!deps.openRunRuntime) throw new BenchRefusal('runtime_not_wired');
     if ((deps.controllerUid ?? (() => process.getuid?.()))() !== SANDBOX_UID)
       throw new BenchRefusal('controller_uid_mismatch');
   }
   const artifacts = await openArtifacts(root);
+  signal.throwIfAborted();
   const phase = values.get('phase') ?? 'primary';
-  const execute = async (handle: BenchStoreHandle, port: ObservationPort, runtime?: RunRuntime) => {
-    const { store } = handle;
-    const journal = new RunJournal(artifacts.root);
-    const given = values.get('experiment');
+  const journal = new RunJournal(artifacts.root);
+  const given = values.get('experiment');
+  const readExperiment = async (store: BenchStore): Promise<ExperimentRow | null> => {
     let exp: ExperimentRow | null = null;
     if (given) {
       exp = await store.getExperiment(given);
@@ -700,8 +793,18 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
       if (!(await journal.hasExperiment(exp.id)) && (await hasLiveDispatched(store, exp.id)))
         throw new BenchRefusal('root_mismatch');
     }
+    return exp;
+  };
+  if (!deps.port && given) await withPrecheckHandle(({ store }) => readExperiment(store));
+  signal.throwIfAborted();
+  const execute = async (handle: BenchStoreHandle, port: ObservationPort, runtime?: RunRuntime) => {
+    const { store } = handle;
+    let exp = await readExperiment(store);
+    signal.throwIfAborted();
     if (plan.runtime) await publishJudgingPolicy(artifacts, plan.runtime.judgingPolicy);
+    signal.throwIfAborted();
     await registerPack(store, artifacts, pack);
+    signal.throwIfAborted();
     if (!exp) exp = await store.createExperiment(experimentInput);
     await journal.markExperiment(exp.id);
     // before any slot runs, so a crash mid-run still leaves the operator the id to resume
@@ -751,8 +854,9 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
     let closedRuntimeRefusal: ClosedRuntimeRefusal | null = null;
     for (const { slotId, result } of results) {
       if (result.status === 'finalized' || result.status === 'already_finalized') {
-        const { event, gradeRefusal, gradeRefusalDetail, gradeCleanupCode, runtimeClosed } =
-          await resultEvent(
+        let reported: Awaited<ReturnType<typeof resultEvent>>;
+        try {
+          reported = await resultEvent(
             deps,
             artifacts,
             plan,
@@ -763,6 +867,25 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
             judgeChain,
             closedRuntimeRefusal,
           );
+        } catch (error) {
+          if (isCancellation(error, signal)) throw signal.reason;
+          // Independent failures remain unexpected even when cancellation is concurrent.
+          if (signal.aborted || (error instanceof Error && error.name === 'AbortError'))
+            throw error;
+          reported = await resultEvent(
+            deps,
+            artifacts,
+            plan,
+            store,
+            exp,
+            slotId,
+            result,
+            undefined,
+            { code: refusalCode(error) ?? 'grading_failed' },
+          );
+        }
+        const { event, gradeRefusal, gradeRefusalDetail, gradeCleanupCode, runtimeClosed } =
+          reported;
         out(event);
         if (gradeRefusal !== null) {
           code = 3;
@@ -778,6 +901,9 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
         }
         if (runtimeClosed && gradeRefusal !== null)
           closedRuntimeRefusal = { code: gradeRefusal, detail: gradeRefusalDetail };
+      } else if (result.status === 'cancelled') {
+        code = 3;
+        out({ result: 'cancelled', experimentId: exp.id, slotId, dispatchedAt: null });
       } else if (result.status === 'refused') {
         code = 3;
         out(
@@ -800,7 +926,7 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
     }
     return code;
   };
-  if (deps.port) return withHandle(deps, (handle) => execute(handle, deps.port!));
+  if (deps.port) return withRunHandle((handle) => execute(handle, deps.port!));
   let runtime: RunRuntime;
   try {
     runtime = await deps.openRunRuntime!({
@@ -809,8 +935,19 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
       artifacts,
       registryDir: values.get('registry-dir')!,
       vendorDir: values.get('vendor-dir')!,
+      signal,
+      waits: deps.runWaits,
     });
   } catch (error) {
+    if (isCancellation(error, signal)) {
+      if (
+        error instanceof Error &&
+        'cleanupCode' in error &&
+        error.cleanupCode === 'cleanup_unverified'
+      )
+        out(refusedLine('cleanup_unverified'));
+      throw error;
+    }
     const { RunRuntimeRefusal } = await import('./run-runtime.js');
     if (!(error instanceof RunRuntimeRefusal)) throw error;
     out(
@@ -822,11 +959,13 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
     return 3;
   }
   let code = 3;
+  const close = trackClose(runtime);
   try {
+    signal.throwIfAborted();
     code = await execute(runtime, runtime.port, runtime);
   } finally {
     try {
-      await runtime.close();
+      await close();
     } catch {
       out(refusedLine('cleanup_unverified'));
       if (code === 0) code = 3;

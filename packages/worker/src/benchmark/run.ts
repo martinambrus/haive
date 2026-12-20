@@ -155,6 +155,7 @@ export interface RunDeps {
 }
 
 export type RunSlotResult =
+  | { status: 'cancelled'; dispatchedAt: null }
   | { status: 'finalized'; runId: string; result: RunResult }
   | { status: 'already_finalized'; runId: string; result: RunResult | null }
   | { status: 'lost_claim'; runId: string }
@@ -411,7 +412,15 @@ export async function runSlot(deps: RunDeps, input: RunSlotInput): Promise<RunSl
     accountRef: input.accountRef,
     wallMs: exp.policy.limits.wallMs,
   });
+  const abortedResult = async (): Promise<RunSlotResult | null> => {
+    if (!input.signal?.aborted) return null;
+    if (!run) return { status: 'cancelled', dispatchedAt: null };
+    const fin = await cancelUnsent(deps, run);
+    if (!fin.ok) return refused(fin.code, { runId: run.id });
+    return { status: 'finalized', runId: run.id, result: fin.row.result! };
+  };
   const pre = await port.preflight(req(run));
+  if (input.signal?.aborted) return (await abortedResult())!;
   if (!pre.ok) return refused('preflight_refused', { detail: pre.code });
 
   if (!run) {
@@ -439,12 +448,6 @@ export async function runSlot(deps: RunDeps, input: RunSlotInput): Promise<RunSl
   const reserved: RunRow = run;
   await deps.hooks?.at('after_reserve');
 
-  const abortedResult = async (): Promise<RunSlotResult | null> => {
-    if (!input.signal?.aborted) return null;
-    const fin = await cancelUnsent(deps, reserved);
-    if (!fin.ok) return refused(fin.code, { runId: reserved.id });
-    return { status: 'finalized', runId: reserved.id, result: fin.row.result! };
-  };
   const aborted = await abortedResult();
   if (aborted) return aborted;
 

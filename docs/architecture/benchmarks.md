@@ -1138,7 +1138,7 @@ The eleven `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`) are `
 "Vendor tree" under protected PHP verification), `key-verification` and `verify-canary` (see "Verification authoring" under protected PHP verification). A plan is one experiment for the cohort's one unit (`units`, when given, must name exactly it) and
 the cohort must match that unit's manifest fixture and prompt hashes, else `cohort_mismatch`. `dry-plan` and `run` also take `--runtime <abs file> --vendor-dir <abs dir>` (both or neither; `run` also takes the absolute `--registry-dir` of the credential registry, and `--concurrency` must be 1: any other value refuses `concurrency_unsupported`), see "T867 G3-1" below. `run` applies both of `validate`'s gates (`capture_not_ready`, `grader_not_ready`) before it registers the pack, needs
 `--approved-plan-hash`, `--account-ref` equal to the plan's providerRef and an absolute `--artifact-root`, and
-otherwise opens the run runtime ("T867 G3-6a" below); without a runtime document, `--registry-dir` or the production opener it refuses `runtime_not_wired` (exit 3, before any database write). Extra slots run
+otherwise opens the run runtime ("T867 G3-6a" below); without a runtime document it refuses `runtime_document_missing`, without `--registry-dir` `registry_dir_missing`, and without the production opener `runtime_not_wired` (exit 3, before any database write). Extra slots run
 only with `--phase extra|all`. An experiment is resumed with `--experiment <uuid>`; the first stdout line
 (`{"result":"experiment",...}`) names it, before any slot runs. Exit codes: 0 done, 1 failure, 2 usage, 3 refusal.
 `run` marks the experiment in the artifact root (`experiments/<uuid>`, private, apart from the journal entries) before any slot runs; `recover` refuses `root_mismatch` (exit 3, before it writes anything) under a root without that marker, because it would finalize the stamped runs `unknown` while their entries sit in the other root. Resuming with `--experiment` under a root without the marker refuses `root_mismatch` the same way (exit 3, before the marker or any row is written) while any of the experiment's runs is dispatched and not finalized, since its journal entry may sit only in the other root; with every run finalized or undispatched, the resume marks the new root. The marker only proves the root served the experiment, not that it is live. `bench-names.ts` holds the command list with no imports, so the capture entry (`cli.ts`) reads it without loading the controller; a boundary test walks its static imports. `recover` clears the controller staging first and is safe only with no live controller. `replay` makes no model, auth or network call. PR F wires the native parser (see S3 PR F); a unit without one still refuses `parser_unavailable`.
@@ -1235,7 +1235,7 @@ Owned container, owned network, broker.
 
 Opening, in order, each step bounded (`openMs`, default 30 s): the plan must hash to `planHash`, its cohort must rebuild to `cohortHash`, and the cohort pins must equal the runtime document (sandbox, retrieval and verifier images, limits, egress and tool-policy hashes; a steering request, and relative or root-directory locators, refuse) else `runtime_mismatch`; the application database for pricing and the module store with its judge port, both from the process's one `DATABASE_URL` and install prefix, so prices and results never come from two installs (`database_unavailable`); guarded Docker (`docker_unavailable`); every image id by local `image inspect` only, exact id, never a pull (`image_missing`, detail the image's role); the artifact root as the daemon sees it (`artifact_root_unavailable`, below); then the preflight below; then the contestant port (`port_construction_failed`). A failure at any step closes everything already opened, once, and keeps the primary code (a cleanup failure is secondary, `cleanupCode`). `close()` is idempotent, waits for in-flight work, releases tracked proofs and closes every handle, each phase bounded by `closeMs` (default 65 s); a call after close is `runtime_closed`. One judge port construction failure refuses and closes the whole runtime. Codes are the closed `RUN_RUNTIME_CODES`; a detail is a fixed literal or a broker code, never a value or path.
 
-Preflight, before every contestant and judge send (wrapped around each port's own `preflight`): both the contestant `providerRef` and the judge credential ref pass `broker.check` (`preflight_refused` with the broker code; `check` refuses `lock_held` while any lease on a ref is live, so G3 runs at concurrency 1), and each role's price passes the pre-send check. The contestant port also refuses a request whose account or cohort is not the plan's, the judge port a profile that is not the runtime document's (`runtime_mismatch`).
+Preflight, before every contestant and judge send (wrapped around each port's own `preflight`): both the contestant `providerRef` and the judge credential ref pass `broker.check` (`preflight_refused` with the broker code; `check` refuses `lock_held` while any lease on a ref is live, so G3 runs at concurrency 1), and each role's price passes the pre-send check. The contestant port also refuses a request whose account or cohort is not the plan's, the judge port a profile that is not the runtime document's (`runtime_mismatch`). Each port's own `preflight` is raced against the runtime's abort and bounded by `openMs`: an abort settles the wrapper at once (the caller then reads the signal, so no reservation and no send), and the abandoned call stays tracked, so `close()` waits for it.
 
 Pricing (`run-pricing.ts`). Each role prices the model its plan pins as served (`runtime.contestant.servedModel`, the judge profile's `servedModel`), falling back to the requested model only when none is pinned, through the admin's feed switch and preferred feed read on every check (`loadFeedGate`, `chooseLivePrice`), bounded by `checkMs`; a role with neither model refuses under a finite cap. A finite USD cap (aggregate, or the judge cap for a judge role) needs a usable row: input and output rates on the base row and every tier, finite and non-negative; a null cache rate is not a refusal (that bucket settles unknown, as settlement already does). A row with no positive rate in any bucket or tier (all zero or null) is no price at preflight, at both live gates and at settlement (`benchmarkPrice`, T871): a zero price would switch the USD cap off, so a free model needs `allowUnbounded: ['usd']`. Otherwise `prices_unavailable`; an envelope without finite tokens and USD, or one whose USD cannot cover its tokens at the highest known rate (both cache-write rates count whatever the cache TTL, since settlement prices reported 5-minute and 1-hour writes apart), is `envelope_invalid`; no finite cap and no acknowledged `usd` in `allowUnbounded` is `envelope_invalid` too. An acknowledged unbounded plan sends with an unknown price. The row a role's check approved is the one its evidence records: `pricing.chosen` returns that snapshot only for the same provider and one of the two keys the evidence can derive for that role (the pinned served model's and the requested model's, both canonical), so a feed change after the check cannot alter it, and a served model with any other key records `chosen: null` (unknown, never 0). Every preflight re-checks every role and replaces its snapshot, so the snapshot is the last approval for the role, not one per send: G3 sends stay serial. The production observation factory prices only through this handle (no feed gate of its own).
 
@@ -1251,20 +1251,29 @@ Plan time also refuses, since G3-5: a runtime document with `contestant.steering
 - `concurrency_unsupported` for any `--concurrency` other than 1 (sends stay serial: the broker refuses `lock_held`
   across refs, and each role's price snapshot is the last approved);
 - `judging_policy_invalid` when the runtime's judging policy does not hash to `cohort.judge.policyHash`;
-- `runtime_not_wired` without the production opener, a runtime document or `--registry-dir`;
+- `runtime_document_missing` without a runtime document, `registry_dir_missing` without `--registry-dir`, and
+  `runtime_not_wired` without the production opener;
 - `controller_uid_mismatch` unless the controller runs as the sandbox uid (`SANDBOX_UID`, read through the
   `controllerUid` seam; the restored repository is never handed to another uid).
 
-An injected `deps.port` (the test seam) skips the opener. Otherwise `run` opens the run runtime once. A
+An injected `deps.port` (the test seam) skips the opener. Otherwise a resumed `--experiment` is checked first
+(`experiment_missing`, `plan_mismatch`, `root_mismatch`) through a short store handle whose open, reads and close are
+bounded together by `openMs` and stop on the command's signal (`database_unavailable` at the bound; a handle that opens
+late is closed in the background), so a wrong id costs no runtime open, and then `run` opens the run runtime once. A
 `RunRuntimeRefusal` prints its code with `detail` and `cleanupCode` and exits 3, having written no experiment, pack or
 journal entry; by then the artifact root's private layout exists (the G3-5 bind probe's scratch marker remains only
 under `cleanup_unverified`). The
 experiment uses the runtime's own store handle. `publishJudgingPolicy` writes the policy blob before the pack is
 registered and the experiment created; the blob is content-addressed, so a resume writes it again harmlessly.
 
-Slots run serially through `runtime.port` with an abort signal that SIGINT and SIGTERM trigger; the command then unwinds
-and exits 3. The runtime is closed exactly once on every path; a close failure prints `cleanup_unverified` and turns
-exit 0 into 3.
+Slots run serially through `runtime.port`. SIGINT and SIGTERM abort the command's signal, which covers startup as well:
+plan load, the artifact root and the runtime's bounded open stop at their next check, and an abort before the experiment
+row is written creates none. Both preflights stop promptly on the abort. A slot not yet reserved then ends `cancelled`
+(`{"result":"cancelled",...,"dispatchedAt":null}`) and leaves no run row; a reserved one settles as before, and no send
+starts after the abort. The command unwinds and exits 3. A second signal starts every registered close without waiting
+for it and exits 130 at once; a send in flight then needs `bench recover` (the usage line says so). On every other path
+the runtime is closed exactly once; a close failure prints `cleanup_unverified` and turns exit 0 into 3. Only an error
+of the command's own cancellation counts as the abort: an unrelated `AbortError` prints `failed`/`unexpected` and exits 1.
 
 After the slots, each succeeded run without exclusions is graded. A stored grade head (`readReplayHead`) is reported as
 it is, with no replay, so a resume, also one under a new artifact root that lacks the run bundles, prints the stored
@@ -1275,19 +1284,15 @@ grades. Without a head the run gets its native grade: `replayRun` with the appro
 - for a failed or excluded run, `not_run` with a null ref;
 - for a pending grade (needs a judge), `not_run` with a non-null ref.
 
-A typed grading refusal marks that slot `unavailable`, adds a refusal line naming experiment, slot and run, and the
-loop goes on (exit 3); an untyped error propagates. A pending grade goes to the judged chain ("T867 G3-6b" below). A
+A grading refusal marks that slot `unavailable` and adds a refusal line naming experiment, slot and run (an untyped
+error as `grading_failed`), and the loop goes on (exit 3), so every finalized slot prints its event. A pending grade goes to the judged chain ("T867 G3-6b" below). A
 `bench replay` of a pending run with declared candidate slots and no judge rows refuses `no_observations` (C6-1); a plan
 without candidate slots replays `unchanged`.
 
-Open after G3-6a:
+Open after G3-6a (T871 closed the rest):
 
-- the `--experiment` refusals run after the runtime opened, so a wrong id costs an open;
-- `runtime_not_wired` also means a plan without a runtime document or registry dir;
 - `not_run` covers both "no grade" and "pending", which only the ref tells apart;
-- a resume needs a live runtime;
-- a signal before the slots start (plan load, artifact root, the runtime's own bounded open) is read only when the
-  slots start, so the experiment is still created; there is no second-signal escape.
+- a resume needs a live runtime.
 
 ## T867 G3-6b: the judged chain in `bench run`
 
@@ -1313,7 +1318,8 @@ The order is:
    `labels_unbounded`) spends nothing;
 5. calibration through admission (`runCalibrationUnit`) and `checkQualification`, once per calibration key per command.
    The key does not depend on the contestant, so all slots share it; a rejected calibration refuses every later slot
-   that reaches it the same way;
+   that reaches it the same way, except `family_excluded`, which a contestant of another family does not inherit: its
+   slot runs the calibration again;
 6. the two candidate observations (`runJudgeObservation`), in repeat order;
 7. `replayStoredRun` for the combined grade.
 
@@ -1329,8 +1335,6 @@ cannot qualify again (see the calibration notes below); a new experiment is the 
 
 Open after G3-6b:
 
-- the calibration memo carries the first contestant's `family_excluded` to a second contestant of another family. This
-  needs divergent served models, since the plan has one contestant;
 - a fresh pending slot that runs the whole chain restores the base from the pack three times (native grade, probe,
   final replay).
 

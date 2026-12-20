@@ -100,6 +100,14 @@ const runArgs = (s: Awaited<ReturnType<typeof setup>>, extra: string[] = [], has
 ];
 
 describe('usage strictness', () => {
+  it('T871-fix-3 warns that a second signal exits without cleanup and needs recovery', async () => {
+    const result = await bench(['run'], {});
+    expect(result.code).toBe(2);
+    expect(result.err.join('\n')).toContain(
+      'a second signal exits 130 without cleanup; a send in flight then needs bench recover',
+    );
+  });
+
   it('advertises the supported serial concurrency', async () => {
     const result = await bench(['run'], {});
     expect(result.code).toBe(2);
@@ -403,7 +411,7 @@ describe('run', () => {
     const openStore = vi.fn();
     const r = await bench(runArgs(s), { openStore });
     expect(r.code).toBe(3);
-    expect(r.lines).toEqual([{ result: 'refused', code: 'runtime_not_wired' }]);
+    expect(r.lines).toEqual([{ result: 'refused', code: 'runtime_document_missing' }]);
     expect(openStore).not.toHaveBeenCalled();
     expect(readdirSync(s.root)).toEqual([]);
   });
@@ -423,7 +431,7 @@ describe('run', () => {
     const openStore = vi.fn();
     const r = await bench(runArgs(s), { ...prod, openStore });
     expect(r.code).toBe(3);
-    expect(r.lines).toEqual([{ result: 'refused', code: 'runtime_not_wired' }]);
+    expect(r.lines).toEqual([{ result: 'refused', code: 'runtime_document_missing' }]);
     expect(openStore).not.toHaveBeenCalled();
   });
 
