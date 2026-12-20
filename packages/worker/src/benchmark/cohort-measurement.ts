@@ -1,3 +1,14 @@
+import { measureInstallation as measureInstallationWithLimits } from './installation-measurement.js';
+import {
+  installationForAdmission,
+  verifyInstallation,
+  type InstallationInventory,
+} from './installation-measurement.js';
+export {
+  measureInstallation,
+  verifyInstallation,
+  type InstallationInventory,
+} from './installation-measurement.js';
 import type { Pack } from '@haive/module-benchmarks/contracts';
 import { GRADER_VERSION } from '@haive/module-benchmarks/graders';
 import { canonicalJson, sha256, validatePack } from '@haive/module-benchmarks/pack-codec';
@@ -10,9 +21,6 @@ import {
   CohortMeasurementRefusal,
   INSTALLATION_ROOT,
   readInstallationFile,
-  readInventory,
-  resolveInstallation,
-  type ExecutionMode,
   type InventoryLimits,
 } from './cohort-inventory.js';
 import { environmentSchema, readPreparation } from './capture.js';
@@ -38,12 +46,6 @@ import { MaterializeRefusal } from './protected-materialize.js';
 import { judgeConfigSha256 } from './judge-port.js';
 import type { MutationLimits } from './mutation.js';
 
-export interface InstallationInventory {
-  executionMode: ExecutionMode;
-  worker: string;
-  libraries: string;
-  module: string;
-}
 /** Trusted measurement ports for synthetic tests. The CLI supplies no caller-selected installation roots. */
 export interface CohortMeasurementDeps {
   inventory?: () => Promise<InstallationInventory>;
@@ -62,55 +64,17 @@ export interface CohortMeasurement {
   runtimePins: { judge: { build: string; configSha256: string; egressHash: string } };
   attested: boolean;
 }
-const installationChecks = new WeakMap<InstallationInventory, () => Promise<void>>();
 const measurementInstallations = new WeakMap<CohortMeasurement, InstallationInventory>();
 export function measuredInstallation(measured: CohortMeasurement): InstallationInventory {
   const inventory = measurementInstallations.get(measured);
   if (!inventory) return unavailable();
   return inventory;
 }
-export async function verifyInstallation(inventory: InstallationInventory): Promise<void> {
-  const check = installationChecks.get(inventory);
-  if (!check) return unavailable();
-  await check();
-}
 export const DEPENDENCY_MAX_BYTES = 16 * 1024 * 1024;
 const H = (x: unknown) => sha256(canonicalJson(x));
 const unavailable = (): never => {
   throw new CohortMeasurementRefusal('cohort_measurement_unavailable');
 };
-
-export async function measureInstallation(
-  limits?: InventoryLimits,
-): Promise<InstallationInventory> {
-  const installation = await resolveInstallation(limits);
-  const [worker, libraries, module] = await Promise.all([
-    readInventory('worker', installation.executionMode, installation.worker, limits),
-    readInventory('libraries', installation.executionMode, installation.libraries, limits),
-    readInventory('benchmark-module', installation.executionMode, installation.module, limits),
-  ]);
-  const result = {
-    executionMode: installation.executionMode,
-    worker: worker.hash,
-    libraries: libraries.hash,
-    module: module.hash,
-  };
-  installationChecks.set(result, async () => {
-    try {
-      const current = await resolveInstallation(limits);
-      if (H(current) !== H(installation)) throw new Error('changed');
-      await Promise.all([
-        worker.verifyUnchanged(),
-        libraries.verifyUnchanged(),
-        module.verifyUnchanged(),
-      ]);
-    } catch {
-      throw new CohortMeasurementRefusal('cohort_measurement_changed');
-    }
-  });
-  await verifyInstallation(result);
-  return result;
-}
 
 /** Offline measurement: capture facts come only from the validated selected preparation.
  * It returns replacements for the judge runtime pins; it never edits a plan or enforces a run gate.
@@ -159,7 +123,12 @@ export async function measureCohort(
     if (runtime.contestant.provider.rulesContent !== reads.rules.provider)
       throw new RuntimePlanRefusal('runtime_mismatch');
     const sourceNames = Object.keys(preparation.sourceHashes);
-    const inventory = deps.inventory ?? (() => measureInstallation(deps.inventoryLimits));
+    const inventory =
+      deps.inventory ??
+      (() =>
+        deps.inventoryLimits
+          ? measureInstallationWithLimits(deps.inventoryLimits)
+          : installationForAdmission());
     const buildStamp =
       deps.buildStamp ?? (() => computeBuildStamp({ startDir: INSTALLATION_ROOT }));
     const sources =

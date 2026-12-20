@@ -9,7 +9,7 @@ import { openProductionModuleStore } from './bench-runtime.js';
 import { isCancellation, within } from './bounded-wait.js';
 import { RUN_WAITS, type RunWaits } from './run-waits.js';
 import { buildCohort } from './cohort.js';
-import type { CohortAdmission } from './cohort-enforcement.js';
+import { verifyAdmission, type CohortAdmission } from './cohort-enforcement.js';
 import { BrokerRefusal, CredentialBroker, type BrokerRefusalCode } from './credential-broker.js';
 import { productionDockerPort } from './docker-context.js';
 import { allowlistIdentity, egressProfile } from './egress-profile.js';
@@ -120,6 +120,7 @@ export async function openRunRuntime(
   } catch {
     throw new RunRuntimeRefusal('runtime_mismatch');
   }
+  await verifyAdmission(input.admission, plan, input.planHash);
   const document = runtime!;
   const openMs = deps.openMs ?? input.waits?.openMs ?? RUN_WAITS.openMs;
   const closeMs = deps.closeMs ?? input.waits?.closeMs ?? RUN_WAITS.closeMs;
