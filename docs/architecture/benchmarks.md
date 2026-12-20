@@ -1132,9 +1132,9 @@ from the identity's refuses `apply_build_mismatch`. The controller never enqueue
 The eleven `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`) are `validate`, `dry-plan`, `run`, `status`,
 `recover`, `replay` (`--key-hash`, `--plan-drift refuse|regrade`, default refuse), `credential register` (the owner-only registry writer, see "T867 PR 5b"), `runtime-pins` (see "Runtime pins" under protected PHP verification), `vendor-hash` (see
 "Vendor tree" under protected PHP verification), `key-verification` and `verify-canary` (see "Verification authoring" under protected PHP verification). A plan is one experiment for the cohort's one unit (`units`, when given, must name exactly it) and
-the cohort must match that unit's manifest fixture and prompt hashes, else `cohort_mismatch`. `dry-plan` and `run` also take `--runtime <abs file> --vendor-dir <abs dir>` (both or neither; `run` also takes an absolute `--registry-dir` it does not read yet, and `--concurrency` must be 1 with a runtime document), see "T867 G3-1" below. `run` applies both of `validate`'s gates (`capture_not_ready`, `grader_not_ready`) before it registers the pack, needs
-`--approved-plan-hash`, `--account-ref` equal to the plan's providerRef and an absolute `--artifact-root`, and refuses
-`runtime_not_wired` (exit 3, before any database write) because no observation port is wired in production. Extra slots run
+the cohort must match that unit's manifest fixture and prompt hashes, else `cohort_mismatch`. `dry-plan` and `run` also take `--runtime <abs file> --vendor-dir <abs dir>` (both or neither; `run` also takes the absolute `--registry-dir` of the credential registry, and `--concurrency` must be 1: any other value refuses `concurrency_unsupported`), see "T867 G3-1" below. `run` applies both of `validate`'s gates (`capture_not_ready`, `grader_not_ready`) before it registers the pack, needs
+`--approved-plan-hash`, `--account-ref` equal to the plan's providerRef and an absolute `--artifact-root`, and
+otherwise opens the run runtime ("T867 G3-6a" below); without a runtime document, `--registry-dir` or the production opener it refuses `runtime_not_wired` (exit 3, before any database write). Extra slots run
 only with `--phase extra|all`. An experiment is resumed with `--experiment <uuid>`; the first stdout line
 (`{"result":"experiment",...}`) names it, before any slot runs. Exit codes: 0 done, 1 failure, 2 usage, 3 refusal.
 `run` marks the experiment in the artifact root (`experiments/<uuid>`, private, apart from the journal entries) before any slot runs; `recover` refuses `root_mismatch` (exit 3, before it writes anything) under a root without that marker, because it would finalize the stamped runs `unknown` while their entries sit in the other root. Resuming with `--experiment` under a root without the marker refuses `root_mismatch` the same way (exit 3, before the marker or any row is written) while any of the experiment's runs is dispatched and not finalized, since its journal entry may sit only in the other root; with every run finalized or undispatched, the resume marks the new root. The marker only proves the root served the experiment, not that it is live. `bench-names.ts` holds the command list with no imports, so the capture entry (`cli.ts`) reads it without loading the controller; a boundary test walks its static imports. `recover` clears the controller staging first and is safe only with no live controller. `replay` makes no model, auth or network call. PR F wires the native parser (see S3 PR F); a unit without one still refuses `parser_unavailable`.
@@ -1218,7 +1218,7 @@ Owned container, owned network, broker.
 - `createOwnedNetwork(docker, journal, role, { inhibitHostAddress })` adds `--opt com.docker.network.bridge.inhibit_ipv4=true` once (the bridge gets no host address), nothing by default.
 - `CredentialBroker.check(ref)` is the read-only availability check a preflight uses: it opens no secret and runs no docker, and refuses with the codes `acquire` uses (`ref_malformed`, `ref_unknown`, `blocked`, `auth_mode_mismatch`, `registry_invalid`, `lock_held`) plus `secret_missing` for an env-backed ref whose `secrets/<ref>.json` is absent and the new `secret_exposed` for a secret path that is not a regular file or carries a group or other permission bit. A file-backed ref (secret in a docker volume) has nothing on the host to check.
 
-`bench run` still refuses `runtime_not_wired`: `productionBenchDeps()` carries `openRunRuntime` (G3-5, see below), `openStore`, `loadReplay`, `recoverResources` and `readSecret`, no `port` and no judge key (pinned in `benchmark-bench-commands.test.ts`), and nothing calls `openRunRuntime` until G3-6. Every seam above is optional, so a revert restores today's behavior.
+`productionBenchDeps()` carries `openRunRuntime` (G3-5, see below), `openStore`, `loadReplay`, `recoverResources` and `readSecret`, no `port` and no judge key (pinned in `benchmark-bench-commands.test.ts`); since G3-6a `bench run` calls `openRunRuntime` (see "T867 G3-6a"). Every seam above is optional, so a revert restores today's behavior.
 
 ## T867 G3-5: the run runtime
 
@@ -1234,9 +1234,56 @@ Daemon-visible artifact root (`runtime-bind-root.ts`). The root is a Docker bind
 
 Plan time also refuses, since G3-5: a runtime document with `contestant.steeringRequested` (steering is off for benchmarks), and a Gemini transport with fewer than one helper (`prepareGeminiSettings` needs one), both `runtime_mismatch` (`openRunRuntime` re-checks the Gemini rule too). The judge port's default egress probe now gets the same call limits the observation port passes.
 
+## T867 G3-6a: `bench run` opens the run runtime
+
+`run` (`bench-commands.ts`) keeps its gates in order: `plan_not_approved`, `account_ref_mismatch`, `capture_not_ready`,
+`grader_not_ready`, `unsafe_root`. It then refuses, in this order:
+
+- `concurrency_unsupported` for any `--concurrency` other than 1 (sends stay serial: the broker refuses `lock_held`
+  across refs, and each role's price snapshot is the last approved);
+- `judging_policy_invalid` when the runtime's judging policy does not hash to `cohort.judge.policyHash`;
+- `runtime_not_wired` without the production opener, a runtime document or `--registry-dir`;
+- `controller_uid_mismatch` unless the controller runs as the sandbox uid (`SANDBOX_UID`, read through the
+  `controllerUid` seam; the restored repository is never handed to another uid).
+
+An injected `deps.port` (the test seam) skips the opener. Otherwise `run` opens the run runtime once. A
+`RunRuntimeRefusal` prints its code with `detail` and `cleanupCode` and exits 3, having written no experiment, pack or
+journal entry; by then the artifact root's private layout exists (the G3-5 bind probe's scratch marker remains only
+under `cleanup_unverified`). The
+experiment uses the runtime's own store handle. `publishJudgingPolicy` writes the policy blob before the pack is
+registered and the experiment created; the blob is content-addressed, so a resume writes it again harmlessly.
+
+Slots run serially through `runtime.port` with an abort signal that SIGINT and SIGTERM trigger; the command then unwinds
+and exits 3. The runtime is closed exactly once on every path; a close failure prints `cleanup_unverified` and turns
+exit 0 into 3.
+
+After the slots, each succeeded run without exclusions is graded. A stored grade head (`readReplayHead`) is reported as
+it is, with no replay, so a resume, also one under a new artifact root that lacks the run bundles, prints the stored
+grades. Without a head the run gets its native grade: `replayRun` with the approved policy's grader options (`createJudgedGrade` with no observations), through the dependency builder `bench replay` uses
+(`withReplayDeps`, `restoreBaseFromPack`). The result event carries the grade:
+
+- the grade's `gradeState` and `gradeRef` when grading succeeded;
+- for a failed or excluded run, `not_run` with a null ref;
+- for a pending grade (needs a judge), `not_run` with a non-null ref.
+
+A typed grading refusal marks that slot `unavailable`, adds a refusal line naming experiment, slot and run, and the
+loop goes on (exit 3); an untyped error propagates. No judge call is made (G3-6b). A later `bench replay` of a pending
+run with declared candidate slots refuses `no_observations` (C6-1); a plan without candidate slots replays `unchanged`.
+
+Open after G3-6a:
+
+- the `--experiment` refusals run after the runtime opened, so a wrong id costs an open;
+- `runtime_not_wired` also means a plan without a runtime document or registry dir;
+- `not_run` covers both "no grade" and "pending", which only the ref tells apart;
+- a resume needs a live runtime;
+- a signal before the slots start (plan load, artifact root, the runtime's own bounded open) is read only when the
+  slots start, so the experiment is still created; there is no second-signal escape.
+
+The per-PR notes below that say `bench run` refuses `runtime_not_wired` describe the state when each landed.
+
 ## T867 PR 3: child run protocol
 
-The wire between the controller and an observation child, and the in-child executor behind it. Nothing user-facing calls it: `bench run` still refuses `runtime_not_wired` and the judge port is still unwired (both pinned in `benchmark-bench-commands.test.ts`), so a revert restores today's behavior. Board T867, design PR order item 3.
+The wire between the controller and an observation child, and the in-child executor behind it. When it landed nothing user-facing called it (`bench run` refused `runtime_not_wired`); since G3-6a `bench run` reaches it through the run runtime. Board T867, design PR order item 3.
 
 Frames. `child-protocol.ts` carries two new kinds next to `ready` and `refused`. The `run` frame (`haive.benchmark.child.run`, controller to child) is exactly one stdin line, written only after `ready`, at most `MAX_RUN_FRAME_BYTES` (1 MiB). The `result` frame (`haive.benchmark.child.result`, child to controller) is one stdout line at the end, at most `MAX_RESULT_FRAME_BYTES` (64 KiB). Both codecs are hand written, strict and dependency free (the entry file's static imports are pinned, so this module may import only `node:*`): a record with an unknown or missing key is `frame_invalid`, the byte size is checked before `JSON.parse` (`frame_too_large`), and a codec failure is a `FrameCodecError` whose message is its code, so no frame text, parse error or lease value is ever echoed. The run frame is `spec` (opaque record, typed by the executor), `image` (`sha256:<64 hex>`), `names {cli, helpers}` (distinct, at most 16 helpers), `leaseEnv`, `limits {timeoutMs, maxRawBytes}` and `resources` (the `OwnedSandboxResources` fields minus the install ids and the hooks, which the child supplies). `leaseEnv` is a null-prototype object of at most 16 entries; a key must match `^[A-Z][A-Z0-9_]{0,63}$` AND the secret-like name pattern (a local copy of `SECRET_LIKE_ENV_NAME`, pinned equal by a test), otherwise the whole frame is `env_poison` (`NODE_OPTIONS`, `LD_PRELOAD`, `DOCKER_HOST`, `__proto__`). The result frame is `status` (`executed`, `refused` or `failed`), a `code` (`^[a-z][a-z0-9_]{0,63}$`) exactly when not executed, an `outcome {exitCode, termination, rawComplete, files {outcome, raw}}` exactly when executed, and `created` and `cleaned` (at most 64 each). No bytes travel in a frame: the raw frames and the outcome document are files under `<scope.dir>/out/` (`raw.bin`, `outcome.json`) and the frame carries only `{bytes, sha256}` of each. `executed` means evidence exists, not that the run succeeded: a consumer reads `termination`, `exitCode`, `rawComplete` and every `cleaned` entry (`verified-absent`, `unknown`, `failed`).
 
@@ -1682,7 +1729,7 @@ Rollback. Revert the PR commits: nothing migrates, no schema changes, and the ne
 
 ## T867 PR 7: judge port
 
-The production `JudgePort`: `createJudgePort(options)` in `judge-port.ts`. Its only importer is `production-judge-port.ts` (G3-4), whose `createProductionJudgePort` is called only by the G3-5 run runtime (`run-runtime.ts`, `judgePort(experimentId)`), which nothing calls until G3-6; `productionBenchDeps()` carries no judge key (all pinned in `benchmark-judge-port-pins.test.ts`, next to the existing `bench-commands` pin), so `bench run` still refuses `runtime_not_wired`. The port reuses the 5a and 5b machinery and adds two things to it: the judge profile's egress pin and a repo-less sandbox.
+The production `JudgePort`: `createJudgePort(options)` in `judge-port.ts`. Its only importer is `production-judge-port.ts` (G3-4), whose `createProductionJudgePort` is called only by the G3-5 run runtime (`run-runtime.ts`, `judgePort(experimentId)`), which `bench run` opens since G3-6a without calling `judgePort` (G3-6b adds the judged chain); `productionBenchDeps()` carries no judge key (all pinned in `benchmark-judge-port-pins.test.ts`, next to the existing `bench-commands` pin). The port reuses the 5a and 5b machinery and adds two things to it: the judge profile's egress pin and a repo-less sandbox.
 
 Options. `artifactRoot`, `liveInstallId`, `experimentId` (one port serves one experiment: `JudgeExecRequest` carries the judge observation id and slot but no experiment id, and the owner identity needs both), `docker`, `broker` (only `check`, `acquire`, `finish`), `gatewayImageId`, `probe`, `sandbox: { caps, tmpfsBytes }`, optional `callLimits`, `outcomeMaxBytes` (default `JUDGE_OUTCOME_MAX_BYTES`, 1 MiB), `timeouts`, `startStores` and `runChild`. `runChild` is the observation port's seam (`ObservationPortOptions['runChild']`: frame plus `signal`, `scopeDir`, the run window `deadlineMs`, `readyMs`, `cleanupMs`, `home`, `identity` and the child's `stores`). A port without `runChild` refuses `execute` with `execute_unwired`, and one without `startStores` with `stores_unwired`, both before any effect; `prove` reports either as `prepare_failed` (a wiring omission, not a store failure). `JUDGE_PORT_TIMEOUTS` (check 10 s, prove 300 s, lease 120 s, release 60 s, hold 300 s, and the child's `childReadyMs` 60 s and `childCleanupMs` 30 s taken from `OBSERVATION_PORT_TIMEOUTS`) is volatile tuning pinned by one test.
 
@@ -1709,7 +1756,7 @@ Proof before the stamp (G3-3). `JudgePort.prove` is optional and mirrors `Observ
 
 ## T867 PR 5c-1: production composition of the observation port
 
-`createProductionObservationPort(input, deps?)` (`production-observation-port.ts`) builds a complete `ObservationPortOptions` out of production implementations and returns the port. Its only caller is the G3-5 run runtime (`run-runtime.ts`, see "T867 G3-5"), which passes the runtime's pricing handle; nothing calls that until G3-6, so `bench run` refuses `runtime_not_wired`. `benchmark-production-observation-port.test.ts` pins both facts (an AST scan finds no other worker file naming the factory or `buildProductionOptions`, and the deps keys are asserted), and the P8 import scan in `benchmark-observation-port.test.ts` allows exactly this one runtime importer of `observation-port.ts` (type-only imports are ignored). The G3 command is the factory's only intended caller. Verifier execution (5c-2) is not here; the judge port is "T867 PR 7".
+`createProductionObservationPort(input, deps?)` (`production-observation-port.ts`) builds a complete `ObservationPortOptions` out of production implementations and returns the port. Its only caller is the G3-5 run runtime (`run-runtime.ts`, see "T867 G3-5"), which passes the runtime's pricing handle; `bench run` opens that runtime since G3-6a. `benchmark-production-observation-port.test.ts` pins both facts (an AST scan finds no other worker file naming the factory or `buildProductionOptions`, and the deps keys are asserted), and the P8 import scan in `benchmark-observation-port.test.ts` allows exactly this one runtime importer of `observation-port.ts` (type-only imports are ignored). The G3 command is the factory's only intended caller. Verifier execution (5c-2) is not here; the judge port is "T867 PR 7".
 
 Input. `{artifacts, store, registryDir, transport, images, limits, contestant, pricing, env?}` (`pricing` is the run runtime's handle; the evidence price is `pricing.chosen`, see "T867 G3-5"). `artifacts` is the caller's already open `ArtifactStore` (its `root` is the port's artifact root and a Docker bind source, so it must be a path the daemon sees: a directory under the WSL home on Docker Desktop, `/tmp` does not work; the factory applies no path heuristic). `images` holds six owner-given ids, each `sha256:<64 lowercase hex>`: `gateway`, `sandbox`, `retrieval`, `helper` (the broker's source-volume helper), `postgres`, `redis`. `contestant(req)` returns the `ContestantProfile` (provider, effort level, transport policy, cache TTL, steering) the production prepare cannot derive from the frozen run.
 

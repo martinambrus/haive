@@ -50,7 +50,7 @@ async function bench(argv: string[], deps: BenchDeps) {
   const openRunRuntime = vi.fn();
   const code = await runBenchCommand(argv, {
     ...deps,
-    openRunRuntime,
+    openRunRuntime: argv[0] === 'run' && !deps.openRunRuntime ? undefined : openRunRuntime,
     stdout: (l) => out.push(l),
     stderr: (l) => err.push(l),
   });
@@ -100,6 +100,13 @@ const runArgs = (s: Awaited<ReturnType<typeof setup>>, extra: string[] = [], has
 ];
 
 describe('usage strictness', () => {
+  it('advertises the supported serial concurrency', async () => {
+    const result = await bench(['run'], {});
+    expect(result.code).toBe(2);
+    expect(result.err.join('\n')).toContain('[--concurrency 1]');
+    expect(result.err.join('\n')).not.toContain('--concurrency <n>');
+  });
+
   const cases: string[][] = [
     ['validate'],
     ['validate', '--pack'],
@@ -124,9 +131,6 @@ describe('usage strictness', () => {
         [...base, '--vendor-dir', '/vendor'],
         [...base, '--runtime', 'relative', '--vendor-dir', '/vendor'],
         [...base, '--runtime', '/runtime', '--vendor-dir', 'relative'],
-        ...(command === 'run'
-          ? [[...base, '--runtime', '/runtime', '--vendor-dir', '/vendor', '--concurrency', '2']]
-          : []),
       ];
     }),
     ['run', '--pack', 'p', '--input', 'i'],
@@ -926,7 +930,13 @@ describe('source boundaries of the new files', () => {
 
   it('imports no execution family, no console and no postgres/ioredis', () => {
     for (const file of FILES)
-      for (const i of imports(file)) expect(i.spec, `${file}: ${i.spec}`).not.toMatch(FORBIDDEN);
+      for (const i of imports(file)) {
+        if (i.spec === '../sandbox/sandbox-identity.js') {
+          expect(imports('../sandbox/sandbox-identity.ts')).toEqual([]);
+          continue;
+        }
+        expect(i.spec, `${file}: ${i.spec}`).not.toMatch(FORBIDDEN);
+      }
     for (const file of FILES) expect(imports(file).some((i) => i.spec === 'console')).toBe(false);
   });
 
