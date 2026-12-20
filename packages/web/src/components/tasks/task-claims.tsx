@@ -14,6 +14,7 @@ export function TaskClaims({
   onProceed,
   liveStep,
   active = true,
+  paused = false,
 }: {
   taskId: string;
   onProceed?: () => void | Promise<void>;
@@ -22,8 +23,10 @@ export function TaskClaims({
     claimWaitId?: string | null;
     claimParkState?: string | null;
     waitingStartedAt: string | null;
+    statusMessage?: string | null;
   } | null;
   active?: boolean;
+  paused?: boolean;
 }) {
   const [snapshot, setSnapshot] = useState<{
     taskId: string;
@@ -80,7 +83,7 @@ export function TaskClaims({
           new Date(candidate.waitStartedAt).getTime()))
       ? candidate
       : null;
-  const banner = claimParkBanner(park);
+  const banner = claimParkBanner(park, { paused, statusMessage: liveStep?.statusMessage });
   const proceed = async () => {
     if (!dialogParkId || submitting) return;
     setSubmitting(true);

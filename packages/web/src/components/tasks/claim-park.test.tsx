@@ -101,3 +101,19 @@ it.each(['pointer', 'stamp', 'state'])(
     expect(h.post).not.toHaveBeenCalled();
   },
 );
+
+it('shows the live hold reason and replaces it with pause copy', async () => {
+  h.get.mockResolvedValue({ claims: [], park: park() });
+  const liveStep = {
+    id: 'step',
+    claimWaitId: parkId,
+    claimParkState: 'waiting',
+    waitingStartedAt: '2026-12-20T11:00:00Z',
+    statusMessage: 'The provider is disabled.',
+  };
+  const view = render(<TaskClaims taskId="waiter" liveStep={liveStep} />);
+  expect(await screen.findByText(/The provider is disabled/)).toBeTruthy();
+  view.rerender(<TaskClaims taskId="waiter" liveStep={liveStep} paused />);
+  expect(screen.getByText(/Paused — execution is paused/)).toBeTruthy();
+  expect(screen.queryByText(/The provider is disabled/)).toBeNull();
+});

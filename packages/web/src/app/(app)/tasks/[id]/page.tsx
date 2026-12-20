@@ -769,6 +769,7 @@ function DeadTaskBanner({ text }: { text: string }) {
 }
 
 export default function TaskDetailPage() {
+  const globalPaused = useGlobalPause();
   const params = useParams<{ id: string }>();
   const id = params.id;
   // Route changes and overlapping polls must not restore an older task/status.
@@ -2347,6 +2348,7 @@ export default function TaskDetailPage() {
           key={task.id}
           taskId={task.id}
           onProceed={reload}
+          paused={globalPaused || task.pauseLocked === true}
           liveStep={
             steps.find((s) => s.stepId === task.currentStepId && s.round === task.currentRound) ??
             null

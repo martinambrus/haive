@@ -895,3 +895,38 @@ describe('claim park structural banner', () => {
     expect(claimParkBanner({ ...live, state: 'proceeded' })).toBeNull();
   });
 });
+
+describe('claim park hold copy', () => {
+  const live = { state: 'waiting', proceedAvailable: true, holders: [] };
+  it.each([
+    ['provider', 'The selected CLI provider is disabled.'],
+    ['integration', 'The selected account needs reconnecting.'],
+    ['continuation', 'The recorded base is unavailable; retaining the hold.'],
+  ])('keeps the %s reason in the claim banner', async (_, statusMessage) => {
+    const { claimParkBanner } = await import('./step-banners');
+    expect(claimParkBanner(live, { statusMessage })?.text).toContain(statusMessage);
+  });
+  it('gives pause precedence over a stored hold', async () => {
+    const { claimParkBanner } = await import('./step-banners');
+    expect(
+      claimParkBanner(live, { paused: true, statusMessage: 'Provider disabled' })?.text,
+    ).toContain(PAUSED_WAIT_TEXT);
+  });
+  it('keeps the claim structure authoritative and suppresses duplicate runtime banners', async () => {
+    const { claimParkBanner } = await import('./step-banners');
+    expect(claimParkBanner(null, { statusMessage: 'Old hold', paused: true })).toBeNull();
+    expect(claimParkBanner(live, { statusMessage: 'Waiting for another task' })?.text).toBe(
+      claimParkBanner(live)?.text,
+    );
+    expect(
+      parkBanner(
+        step({
+          claimWaitId: 'park',
+          waitingStartedAt: '2026-12-20',
+          statusMessage: 'Provider disabled',
+        }),
+        { taskEnded: false },
+      ),
+    ).toBeNull();
+  });
+});

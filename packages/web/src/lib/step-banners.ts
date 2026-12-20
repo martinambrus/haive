@@ -548,7 +548,7 @@ export function checkoutPreparationBanner(repo: {
 }
 
 /** The API projects only the structurally current claim park. This rule owns
- * prominence and copy, independently of any stored step message. */
+ * prominence; stored messages supply hold words only after that structural gate. */
 export function claimParkBanner(
   park:
     | (Pick<TaskClaimParkView, 'proceedAvailable'> & { state: string } & {
@@ -556,15 +556,19 @@ export function claimParkBanner(
       })
     | null
     | undefined,
+  opts: { paused?: boolean; statusMessage?: string | null } = {},
 ): { text: string; primary: boolean } | null {
   if (!park || !['waiting', 'resuming'].includes(park.state)) return null;
   const primary = park.holders.some((holder) => holder.waitingOnPerson);
-  return {
-    primary,
-    text: primary
-      ? 'Deferred work overlaps another task. A holder has been waiting on a person past the configured threshold.'
-      : park.state === 'resuming'
-        ? 'The claim park is resuming after a release.'
-        : 'Deferred work is waiting for overlapping work in another task.',
-  };
+  const hold = opts.paused
+    ? PAUSED_WAIT_TEXT
+    : opts.statusMessage && opts.statusMessage !== 'Waiting for another task'
+      ? opts.statusMessage
+      : null;
+  const text = primary
+    ? 'Deferred work overlaps another task. A holder has been waiting on a person past the configured threshold.'
+    : park.state === 'resuming'
+      ? 'The claim park is resuming after a release.'
+      : 'Deferred work is waiting for overlapping work in another task.';
+  return { primary, text: hold ? `${text} ${hold}` : text };
 }
