@@ -227,6 +227,27 @@ async function noWrites(w: Awaited<ReturnType<typeof world>>) {
 }
 
 describe('bench run opens its approved runtime', () => {
+  it.each(['runtime_document_missing', 'registry_dir_missing', 'runtime_not_wired'] as const)(
+    'T871-2 distinguishes %s before any handle or artifact write',
+    async (code) => {
+      const w = await world(code !== 'runtime_document_missing');
+      let args = w.args;
+      if (code === 'registry_dir_missing') {
+        args = [...args];
+        args.splice(args.indexOf('--registry-dir'), 2);
+      }
+      if (code === 'runtime_not_wired') delete w.deps.openRunRuntime;
+      expect(await invoke(args, w.deps)).toMatchObject({
+        code: 3,
+        lines: [{ result: 'refused', code }],
+        err: [],
+      });
+      expect(w.openRunRuntime).not.toHaveBeenCalled();
+      expect(w.openStore).not.toHaveBeenCalled();
+      await noWrites(w);
+    },
+  );
+
   it.each(['experiment_missing', 'plan_mismatch', 'root_mismatch', 'store_error'] as const)(
     'T871-1 checks %s through a closed read handle before runtime open',
     async (code) => {

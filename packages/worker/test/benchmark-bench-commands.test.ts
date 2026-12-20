@@ -403,7 +403,7 @@ describe('run', () => {
     const openStore = vi.fn();
     const r = await bench(runArgs(s), { openStore });
     expect(r.code).toBe(3);
-    expect(r.lines).toEqual([{ result: 'refused', code: 'runtime_not_wired' }]);
+    expect(r.lines).toEqual([{ result: 'refused', code: 'runtime_document_missing' }]);
     expect(openStore).not.toHaveBeenCalled();
     expect(readdirSync(s.root)).toEqual([]);
   });
@@ -423,7 +423,7 @@ describe('run', () => {
     const openStore = vi.fn();
     const r = await bench(runArgs(s), { ...prod, openStore });
     expect(r.code).toBe(3);
-    expect(r.lines).toEqual([{ result: 'refused', code: 'runtime_not_wired' }]);
+    expect(r.lines).toEqual([{ result: 'refused', code: 'runtime_document_missing' }]);
     expect(openStore).not.toHaveBeenCalled();
   });
 

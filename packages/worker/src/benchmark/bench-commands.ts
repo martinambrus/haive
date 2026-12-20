@@ -127,6 +127,8 @@ export interface BenchDeps {
 export type BenchRefusalCode =
   | 'json_limit'
   | 'runtime_not_wired'
+  | 'runtime_document_missing'
+  | 'registry_dir_missing'
   | 'concurrency_unsupported'
   | 'controller_uid_mismatch'
   | 'judging_policy_invalid'
@@ -680,8 +682,9 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
   )
     throw new BenchRefusal('judging_policy_invalid');
   if (!deps.port) {
-    if (!deps.openRunRuntime || !plan.runtime || !values.has('registry-dir'))
-      throw new BenchRefusal('runtime_not_wired');
+    if (!plan.runtime) throw new BenchRefusal('runtime_document_missing');
+    if (!values.has('registry-dir')) throw new BenchRefusal('registry_dir_missing');
+    if (!deps.openRunRuntime) throw new BenchRefusal('runtime_not_wired');
     if ((deps.controllerUid ?? (() => process.getuid?.()))() !== SANDBOX_UID)
       throw new BenchRefusal('controller_uid_mismatch');
   }
