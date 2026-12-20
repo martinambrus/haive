@@ -106,6 +106,7 @@ export async function openRunRuntime(
       plan.cohort.transport.toolPolicyHash !==
         sha256(canonicalJson(runtime.contestant.transportPolicy)) ||
       runtime.contestant.steeringRequested ||
+      (runtime.transport === 'gemini' && runtime.limits.helperCount < 1) ||
       [input.artifacts.root, input.registryDir, input.vendorDir].some(
         (p) => !path.isAbsolute(p) || p === path.parse(p).root,
       )

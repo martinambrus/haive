@@ -9,6 +9,9 @@ import { buildRuntimePlan } from '../src/benchmark/runtime-plan.js';
 import type { BenchPlan } from '../src/benchmark/bench-plan.js';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { BrokerRefusal } from '../src/benchmark/credential-broker.js';
+import { buildCohort } from '../src/benchmark/cohort.js';
+import { allowlistIdentity, egressProfile } from '../src/benchmark/egress-profile.js';
+import { limitsIdentity } from '../src/benchmark/observation-limits.js';
 import { removeTempDirs, tempDir } from './support/benchmark-bench-support.js';
 import type { RunRuntimeDeps, RunRuntimeInput } from '../src/benchmark/run-runtime.js';
 import {
@@ -415,6 +418,45 @@ describe('lazy command runtime', () => {
     await expect(open(w)).rejects.toMatchObject({ code: 'runtime_mismatch' });
     expect(w.raw.execute).not.toHaveBeenCalled();
   });
+
+  it.each([0, 1])(
+    'rechecks Gemini helper reservations at open with %i helpers',
+    async (helperCount) => {
+      const w = world((p) => {
+        const runtime = p.runtime!;
+        runtime.transport = 'gemini';
+        runtime.limits.helperCount = helperCount;
+        p.cohort.implementation.limitsHash = limitsIdentity(runtime.limits).hash;
+        p.cohort.transport.egressHash = allowlistIdentity(
+          egressProfile(runtime.transport),
+          runtime.images.gateway,
+        ).hash;
+        p.cohortHash = buildCohort(p.cohort).hash;
+      });
+      if (helperCount === 0) {
+        const result = await open(w).then(
+          async (runtime) => {
+            await runtime.close();
+            return runtime;
+          },
+          (error: unknown) => error,
+        );
+        expect(result).toMatchObject({ code: 'runtime_mismatch', message: 'runtime_mismatch' });
+        expect(w.openPricing).not.toHaveBeenCalled();
+        expect(w.openStore).not.toHaveBeenCalled();
+        expect(w.selectDocker).not.toHaveBeenCalled();
+        expect(w.contestant).not.toHaveBeenCalled();
+        expect(w.judge).not.toHaveBeenCalled();
+        expect(w.raw.execute).not.toHaveBeenCalled();
+      } else {
+        const runtime = await open(w);
+        await runtime.close();
+        expect(w.openPricing).toHaveBeenCalledTimes(1);
+        expect(w.moduleClose).toHaveBeenCalledTimes(1);
+        expect(w.pricingClose).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
 
   it.each(['contestant', 'calibration', 'candidate'] as const)(
     'missing %s price refuses before execution',
