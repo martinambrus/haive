@@ -887,6 +887,7 @@ describe('lazy command runtime', () => {
 it('T871-F2-3 caps the root check even when the injected opening timeout is larger', async () => {
   const w = world();
   w.deps.openMs = 1_000_000;
+  w.deps.closeMs = 7;
   const entered = Promise.withResolvers<void>();
   let signal: AbortSignal | undefined;
   w.deps.checkArtifactRoot = async (input) => {
@@ -907,10 +908,16 @@ it('T871-F2-3 caps the root check even when the injected opening timeout is larg
     ROOT_CHECK_LIMITS.commandTimeoutMs;
   await vi.advanceTimersByTimeAsync(bound - 1);
   expect(settled).toBe(false);
+  expect(signal?.aborted).toBe(false);
   await vi.advanceTimersByTimeAsync(1);
-  expect(settled).toBe(true);
-  expect(await opening).toMatchObject({ code: 'artifact_root_unavailable' });
   expect(signal?.aborted).toBe(true);
+  expect(settled).toBe(false);
+  await vi.advanceTimersByTimeAsync(7);
+  expect(settled).toBe(true);
+  expect(await opening).toMatchObject({
+    code: 'artifact_root_unavailable',
+    cleanupCode: 'cleanup_unverified',
+  });
   expect(w.moduleClose).toHaveBeenCalledTimes(1);
   expect(w.pricingClose).toHaveBeenCalledTimes(1);
   expect(w.contestant).not.toHaveBeenCalled();
