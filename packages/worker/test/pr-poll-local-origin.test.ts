@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configService } from '@haive/shared';
 import { runPrPollTick } from '../src/queues/pr-poll-queue.js';
-const h = vi.hoisted(() => ({ resolve: vi.fn(), state: vi.fn() }));
+const h = vi.hoisted(() => ({ resolve: vi.fn(), state: vi.fn(), info: vi.fn() }));
+vi.mock('@haive/shared', async (original) => {
+  const actual = await original<typeof import('@haive/shared')>();
+  const child = actual.logger.child({});
+  child.info = h.info;
+  return { ...actual, logger: { ...actual.logger, child: () => child } };
+});
 vi.mock('../src/forge/index.js', async (original) => ({
   ...(await original<typeof import('../src/forge/index.js')>()),
   resolveForgeContext: h.resolve,
@@ -11,6 +17,7 @@ afterEach(() => vi.restoreAllMocks());
 beforeEach(() => {
   h.resolve.mockReset();
   h.state.mockReset();
+  h.info.mockClear();
 });
 function fixture(
   opts: {
@@ -18,6 +25,9 @@ function fixture(
     repoRemote?: string | null;
     matchingStep?: boolean;
     resetStep?: boolean;
+    movedOn?: boolean;
+    prUrl?: string | null;
+    auto?: boolean;
   } = {},
 ) {
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
@@ -28,9 +38,10 @@ function fixture(
   let committed = false;
   const remoteUrl = 'https://github.com/acme/app.git';
   const db = {
-    transaction: async (run: (tx: unknown) => Promise<void>) => {
-      await run(db);
+    transaction: async (run: (tx: unknown) => Promise<unknown>) => {
+      const result = await run(db);
       committed = true;
+      return result;
     },
     insert: () => ({
       values: async (event: Record<string, unknown>) => {
@@ -49,8 +60,8 @@ function fixture(
             prNumber: '7',
             prCredentialId: 'cred',
             prState: 'open',
-            prFinalizeMode: 'manual',
-            prUrl: 'https://github.com/acme/app/pull/7',
+            prFinalizeMode: opts.auto ? 'auto' : 'manual',
+            prUrl: opts.prUrl === undefined ? 'https://github.com/acme/app/pull/7' : opts.prUrl,
             prRemoteUrl: opts.prRemoteUrl ?? null,
           },
         ],
@@ -82,7 +93,9 @@ function fixture(
       set: (values: Record<string, unknown>) => ({
         where: () => {
           writes.push(values);
-          return Object.assign(Promise.resolve(), { returning: async () => [{ id: 'task' }] });
+          return Object.assign(Promise.resolve(), {
+            returning: async () => (opts.movedOn ? [] : [{ id: 'task' }]),
+          });
         },
       }),
     }),
@@ -173,4 +186,31 @@ it('closed unmerged PR records no landing fact', async () => {
   await runPrPollTick(db as never);
   expect(writes[0]).toMatchObject({ prState: 'closed' });
   expect(events).toEqual([]);
+});
+
+it('a moved-on row records no merged event, merged log or PR-wait advance', async () => {
+  const { db, events } = fixture({
+    prRemoteUrl: 'https://github.com/acme/app.git',
+    resetStep: true,
+    movedOn: true,
+    auto: true,
+  });
+  h.state.mockResolvedValue({ state: 'merged' });
+  await runPrPollTick(db as never);
+  expect(events).toEqual([]);
+  expect(h.info.mock.calls.some((args) => args[1] === 'pull request merged')).toBe(false);
+  expect(db.query.taskSteps.findFirst).not.toHaveBeenCalled();
+});
+it('a PR without its URL records no merged event or advance', async () => {
+  const { db, events } = fixture({
+    prRemoteUrl: 'https://github.com/acme/app.git',
+    resetStep: true,
+    prUrl: null,
+    auto: true,
+  });
+  h.state.mockResolvedValue({ state: 'merged' });
+  await runPrPollTick(db as never);
+  expect(events).toEqual([]);
+  expect(h.info.mock.calls.some((args) => args[1] === 'pull request merged')).toBe(false);
+  expect(db.query.taskSteps.findFirst).not.toHaveBeenCalled();
 });

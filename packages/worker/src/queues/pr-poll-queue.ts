@@ -203,9 +203,11 @@ async function pollTask(db: Database, task: PrWaitTask): Promise<void> {
       return;
     }
     if (state.state === 'merged') {
+      const prUrl = task.prUrl;
+      if (prUrl === null) return;
       // The forge observation survives step resets and later PR creation. Publish it in the
       // same commit as the durable state, before finalization can complete the task.
-      await db.transaction(async (tx) => {
+      const observed = await db.transaction(async (tx) => {
         const [observed] = await tx
           .update(schema.tasks)
           .set({
@@ -219,7 +221,7 @@ async function pollTask(db: Database, task: PrWaitTask): Promise<void> {
             and(
               eq(schema.tasks.id, task.id),
               eq(schema.tasks.status, 'waiting_pr'),
-              eq(schema.tasks.prUrl, task.prUrl!),
+              eq(schema.tasks.prUrl, prUrl),
             ),
           )
           .returning({ id: schema.tasks.id });
@@ -235,12 +237,14 @@ async function pollTask(db: Database, task: PrWaitTask): Promise<void> {
             eventType: CLAIM_PR_MERGED_EVENT,
             payload: {
               version: 1,
-              prUrl: task.prUrl,
+              prUrl,
               ...(claim ? { claimTenure: claim.claimedAt } : {}),
             },
           });
+        return observed !== undefined;
       });
-      log.info({ taskId: task.id, prUrl: task.prUrl }, 'pull request merged');
+      if (!observed) return;
+      log.info({ taskId: task.id, prUrl }, 'pull request merged');
       if (task.prFinalizeMode !== 'manual') await advancePrWaitStep(db, task);
       return;
     }
