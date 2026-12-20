@@ -186,6 +186,8 @@ the config text is pinned by `squid-config.test.ts`.
 
 `benchmark-production-judge-docker.test.ts` (`BENCHMARK_PRODUCTION_JUDGE_DOCKER_TEST=1`) is the same kind of row for the production judge launcher: a real host child through `createChildRunner` and the production executor, the private stores from `startObservationStores`, a stub judge CLI. By default it uses a prebuilt `benchmark-judge-stub:local` (`BENCHMARK_PRODUCTION_JUDGE_IMAGE`) and keeps it; with `BENCHMARK_PRODUCTION_JUDGE_BUILD_STUB=1` it builds the stub from `test/support/benchmark-judge-stub/` over a local node image (`BENCHMARK_PRODUCTION_JUDGE_NODE_IMAGE`, `--pull=false`) and removes that image by id afterwards.
 
+`benchmark-production-runtime-root-docker.test.ts` (`BENCHMARK_RUNTIME_ROOT_DOCKER_TEST=1`, image `BENCHMARK_RUNTIME_ROOT_IMAGE`, default `node:26-bookworm-slim`, which must already be local) is the manual docker row of the G3-5 daemon-visibility probe: as uid 1000 with `--pull never` and no network, a sandbox-readable marker passes and a root-owned 0600 one refuses. Every container is labelled and removed by exact id; an enabled run without the local image fails. CI skips it; the unit behaviour is in `benchmark-production-runtime-root.test.ts`.
+
 The CI setup steps are not repeated: run `pnpm install`, build `@haive/shared`, `@haive/database` and
 `@haive/web-kit`, build the modules and, for api and worker rows, run `node scripts/gen-modules.mjs` (see Running
 one package). Docker must be running.

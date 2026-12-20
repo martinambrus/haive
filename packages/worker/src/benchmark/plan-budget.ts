@@ -13,3 +13,14 @@ export function coversReservations(cap: number | null, amounts: (number | null)[
   const units = values.map((n) => n.units * 10n ** BigInt(scale - n.scale));
   return units.slice(1).reduce((sum, n) => sum + n, 0n) <= units[0]!;
 }
+
+/** Compare the conservative token-rate product with the approved decimal USD envelope. */
+export function coversTokenPrice(usd: number, tokens: number, rate: number): boolean {
+  const cap = decimal(usd);
+  const price = decimal(rate);
+  const scale = Math.max(cap.scale, price.scale);
+  return (
+    BigInt(tokens) * price.units * 10n ** BigInt(scale - price.scale) <=
+    cap.units * 10n ** BigInt(scale - cap.scale)
+  );
+}

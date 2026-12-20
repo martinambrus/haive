@@ -947,7 +947,7 @@ describe('P8 boundaries', () => {
     ).toBe(false);
   });
 
-  it('observation-port.ts imports no bench-*.ts; only its factory and judge timeout consumer import it', () => {
+  it('observation-port.ts imports no bench-*.ts; only reviewed production consumers import it', () => {
     const src = path.resolve(import.meta.dirname, '../src');
     const self = readFileSync(path.join(src, 'benchmark/observation-port.ts'), 'utf8');
     expect(self).not.toMatch(/from\s+['"][^'"]*bench-[a-z-]+\.js['"]/);
@@ -963,6 +963,7 @@ describe('P8 boundaries', () => {
     const allowed = [
       'benchmark/production-observation-port.ts',
       'benchmark/judge-port.ts', // Shares the observation child startup and cleanup budgets.
+      'benchmark/run-runtime.ts', // Composes production-observation-port, not the underlying port.
     ];
     const importers = files
       .filter(

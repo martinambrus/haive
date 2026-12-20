@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import type { LivePriceRow } from '@haive/shared';
+import { costModelKey } from '../queues/cli-exec/invocation-cost.js';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { ensureDirNoFollow, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
 import type { CliCommandSpec } from '../cli-adapters/types.js';
@@ -26,7 +28,7 @@ import {
   type Lease,
 } from './credential-broker.js';
 import { routingHashFor } from './credential-registry.js';
-import type { ProbeRunner } from './egress-probe-runner.js';
+import { dockerProbeRunner, type ProbeRunner } from './egress-probe-runner.js';
 import { allowlistIdentity, egressProfile, type EgressProfile } from './egress-profile.js';
 import { provenEgressScope, type ProvenEgressLimits } from './egress-prove.js';
 import { EgressRefusal } from './egress-refusal.js';
@@ -89,7 +91,12 @@ export interface JudgePortOptions {
   docker: DockerPort;
   broker: Pick<CredentialBroker, 'check' | 'acquire' | 'finish'>;
   gatewayImageId: string;
-  probe: ProbeRunner;
+  probe?: ProbeRunner;
+  priceLookup?(
+    providerName: string,
+    modelKey: string,
+    req: JudgeExecRequest,
+  ): Promise<LivePriceRow | null>;
   sandbox: { caps: OwnedSandboxResources['caps']; tmpfsBytes: number };
   callLimits?: ProvenEgressLimits;
   outcomeMaxBytes?: number;
@@ -462,7 +469,22 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
               gatewayImageId: opts.gatewayImageId,
               profile: egress,
               plan: { allowedHost },
-              probe: opts.probe,
+              probe:
+                opts.probe ??
+                dockerProbeRunner({
+                  docker: opts.docker,
+                  journal: scope.journal,
+                  containers: scope.containers,
+                  imageId: profile.imageIdentity,
+                  limits: {
+                    ...(opts.callLimits?.commandTimeoutMs === undefined
+                      ? {}
+                      : { commandTimeoutMs: opts.callLimits.commandTimeoutMs }),
+                    ...(opts.callLimits?.cleanup === undefined
+                      ? {}
+                      : { cleanup: opts.callLimits.cleanup }),
+                  },
+                }),
               signal: controller.signal,
               limits: opts.callLimits,
             }),
@@ -823,6 +845,11 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         ),
       },
     };
+    const modelKey = costModelKey(parts.outcome.modelIdentity, profile.servedModel);
+    const price =
+      opts.priceLookup && modelKey !== null
+        ? await within(() => opts.priceLookup!(profile.adapter, modelKey, req), t.checkMs, signal)
+        : null;
     return {
       outcome: parts.outcome,
       observedCliVersion: observedCliVersionOf(parts.raw),
@@ -831,7 +858,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         name: profile.adapter,
         authMode: BROKER_SPECS[parts.cli].mode,
         cacheTtl: '5m',
-        chosen: null,
+        chosen: price?.ok ? price.value : null,
       },
       isolation,
     };

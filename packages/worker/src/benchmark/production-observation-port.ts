@@ -2,8 +2,6 @@ import path from 'node:path';
 import { installId } from '@haive/shared/naming';
 import type { Pack } from '@haive/module-benchmarks/contracts';
 import { canonicalJson, readPackDirectory } from '@haive/module-benchmarks/pack-codec';
-import type { CliProviderName } from '../cli-adapters/types.js';
-import { loadFeedGate, loadLivePrices } from '../queues/cli-exec/invocation-cost.js';
 import type { spawnAndCollect } from '../sandbox/docker-runner.js';
 import type { ArtifactStore } from './artifacts.js';
 import { createContestant, type ContestantProfile } from './contestant-composition.js';
@@ -16,6 +14,8 @@ import { createObservationPort, type ObservationPortOptions } from './observatio
 import { startObservationStores } from './observation-stores-production.js';
 import { ResourceRefusal } from './resource-guards.js';
 import type { ObservationPort, ObservationRequest, RunStore } from './run.js';
+import type { DockerPort } from './resource-owner.js';
+import type { RunPricing } from './run-pricing.js';
 
 export const PRODUCTION_PORT_REFUSAL_CODES = [
   'artifact_root_invalid',
@@ -73,18 +73,18 @@ export interface ProductionPortInput {
   /** The pinned vendor tree an isolated-once unit is verified against; absent, no unit is verified. */
   verification?: { vendorDir: string };
   contestant(req: ObservationRequest): Promise<ContestantProfile>;
-  priceDb: Parameters<typeof loadLivePrices>[0];
+  pricing: Pick<RunPricing, 'chosen'>;
   env?: NodeJS.ProcessEnv;
 }
 
 /** Test seams only; each defaults to its production implementation. */
 export interface ProductionPortDeps {
+  docker?: DockerPort;
+  broker?: ObservationPortOptions['broker'];
   collect?: typeof spawnAndCollect;
   createContestant?: typeof createContestant;
   startObservationStores?: typeof startObservationStores;
   createChildRunner?: typeof createChildRunner;
-  loadFeedGate?: typeof loadFeedGate;
-  loadLivePrices?: typeof loadLivePrices;
   /**
    * Overrides for the port's own tuning. `restoreBase` is never set by the factory (the port defaults
    * to `restoreBaseFromPack`); it is here only for the later docker row.
@@ -142,9 +142,8 @@ export async function buildProductionOptions(
     if (typeof images[key] !== 'string' || !IMAGE_ID.test(images[key]))
       throw new ProductionPortRefusal('image_id_invalid', key);
   }
-  let adapter: string;
   try {
-    adapter = egressProfile(input.transport).adapter;
+    egressProfile(input.transport);
   } catch {
     throw new ProductionPortRefusal('transport_unknown');
   }
@@ -162,10 +161,12 @@ export async function buildProductionOptions(
 
   let docker;
   try {
-    docker = await productionDockerPort({
-      env,
-      ...(deps.collect ? { collect: deps.collect } : {}),
-    });
+    docker =
+      deps.docker ??
+      (await productionDockerPort({
+        env,
+        ...(deps.collect ? { collect: deps.collect } : {}),
+      }));
   } catch (e) {
     throw new ProductionPortRefusal(
       'docker_unavailable',
@@ -184,22 +185,16 @@ export async function buildProductionOptions(
       throw new ProductionPortRefusal('image_missing', key);
   }
 
-  let priceGate: NonNullable<ObservationPortOptions['priceGate']>;
-  try {
-    priceGate = await (deps.loadFeedGate ?? loadFeedGate)(
-      input.priceDb,
-      adapter as CliProviderName,
-    );
-  } catch {
-    throw new ProductionPortRefusal('prices_unavailable');
-  }
+  if (!input.pricing) throw new ProductionPortRefusal('prices_unavailable');
 
-  const broker = new CredentialBroker({
-    registryDir: input.registryDir,
-    docker,
-    liveInstallId,
-    helperImageId: images.helper,
-  });
+  const broker =
+    deps.broker ??
+    new CredentialBroker({
+      registryDir: input.registryDir,
+      docker,
+      liveInstallId,
+      helperImageId: images.helper,
+    });
   const loadPack = createPackLoader({ store: input.store, artifacts });
   const { prepare, finish } = (deps.createContestant ?? createContestant)({
     loadPack,
@@ -208,7 +203,6 @@ export async function buildProductionOptions(
       ? { verification: { vendorDir: input.verification.vendorDir, docker } }
       : {}),
   });
-  const livePrices = deps.loadLivePrices ?? loadLivePrices;
 
   return {
     docker,
@@ -230,17 +224,12 @@ export async function buildProductionOptions(
         images: { postgres: images.postgres, redis: images.redis },
       }),
     runChild: (deps.createChildRunner ?? createChildRunner)({ liveInstallId }),
-    priceRows: (providerName, modelKey) =>
-      livePrices(input.priceDb, providerName as CliProviderName, modelKey),
-    priceGate,
+    priceLookup: input.pricing.chosen,
     ...deps.options,
   };
 }
 
-/**
- * No production caller yet: the G3 command of a later PR builds the port here; `productionBenchDeps` stays port-less.
- * The price gate is read once when the options are built, so a port that outlives a change of the admin's feed switch must be rebuilt to see it.
- */
+/** G3-6 calls this through the command-scoped runtime after approval and account checks. */
 export async function createProductionObservationPort(
   input: ProductionPortInput,
   deps: ProductionPortDeps = {},

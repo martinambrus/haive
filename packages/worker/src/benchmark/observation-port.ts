@@ -196,6 +196,7 @@ export interface ObservationPortOptions {
   retrievalLimits?: RetrievalScopeInput['limits'];
   /** The live price rows of one (provider, model key); a failure or a hang prices nothing. */
   priceRows?(providerName: string, modelKey: string): Promise<LivePriceRow[]>;
+  priceLookup?(providerName: string, modelKey: string): Promise<LivePriceRow | null>;
   /** The admin's feed switch and preferred feed; without it nothing is priced (a default would ignore the switch). */
   priceGate?: { autoUpdateEnabled: boolean; preferredFeed: PriceFeed | null };
   /** Builds the answer, candidate, apply and verifier members from the settled outcome. */
@@ -879,7 +880,14 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     const modelKey = costModelKey(outcome.modelIdentity, provider.modelKey);
     let chosen: LivePriceRow | null = null;
     const { priceGate } = opts;
-    if (opts.priceRows && priceGate && provider.name !== null && modelKey !== null) {
+    if (opts.priceLookup && provider.name !== null && modelKey !== null) {
+      const price = await within(
+        () => opts.priceLookup!(provider.name!, modelKey),
+        t.checkMs,
+        signal,
+      );
+      if (price.ok) chosen = price.value;
+    } else if (opts.priceRows && priceGate && provider.name !== null && modelKey !== null) {
       const rows = await within(() => opts.priceRows!(provider.name!, modelKey), t.checkMs, signal);
       if (rows.ok) chosen = chooseLivePrice(rows.value, priceGate);
     }
