@@ -141,7 +141,7 @@ async function world(runtime = true, nativeOnly = false, declareCandidates = fal
     close,
   } as unknown as RunRuntime;
   const openRunRuntime = vi.fn(async (_input: RunRuntimeInput) => handle);
-  const openStore = vi.fn(async () => {
+  const openStore = vi.fn<NonNullable<BenchDeps['openStore']>>(async () => {
     const stored = store.handle();
     return {
       ...stored,
@@ -413,6 +413,44 @@ describe('bench run opens its approved runtime', () => {
       else expect(w.close).toHaveBeenCalledOnce();
     },
   );
+
+  it('T871-review-3 cancels admission during inner preflight without reserving', async () => {
+    const w = await world();
+    const runtime = await realRuntime(w);
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => (entered = resolve));
+    let unblock!: () => void;
+    const blocked = new Promise<void>((resolve) => (unblock = resolve));
+    vi.spyOn(w.port, 'preflight').mockImplementationOnce(async () => {
+      vi.useFakeTimers();
+      entered();
+      await blocked;
+      return { ok: true };
+    });
+    let cancelled = false;
+    const pending = runBenchCommand(w.args, {
+      ...w.deps,
+      stdout: (line) => {
+        if (JSON.parse(line).result === 'cancelled') cancelled = true;
+      },
+    });
+    await started;
+    process.emit('SIGINT');
+    await vi.advanceTimersByTimeAsync(1);
+    const promptly = cancelled;
+    expect(w.close).not.toHaveBeenCalled();
+    unblock();
+    try {
+      expect(await pending).toBe(3);
+      expect(promptly).toBe(true);
+      expect(w.store.runs.size).toBe(0);
+      expect(w.port.execute).not.toHaveBeenCalled();
+      expect(w.judges.reserveObservation).not.toHaveBeenCalled();
+      expect(runtime.broker.acquire).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it.each(['open', 'grading'] as const)(
     'T871-review-2 reports an unrelated AbortError from %s as unexpected',

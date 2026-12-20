@@ -335,6 +335,25 @@ export async function openRunRuntime(
         throw error;
       }
     }
+    async function innerPreflight<T>(fn: () => Promise<T>) {
+      const checked = await within(
+        () =>
+          work(async () => {
+            try {
+              return { ok: true as const, value: await fn() };
+            } catch (error) {
+              return { ok: false as const, error };
+            }
+          }),
+        openMs,
+        controller.signal,
+      );
+      // Admission reads cancellation before reserving; close still owns the abandoned work.
+      if (controller.signal.aborted) return { ok: true as const };
+      if (!checked.ok) return { ok: false as const, code: 'preflight_refused' };
+      if (!checked.value.ok) throw checked.value.error;
+      return checked.value.value;
+    }
     let base: ObservationPort;
     try {
       const made = await within(
@@ -373,7 +392,7 @@ export async function openRunRuntime(
           canonicalJson(req.experiment.cohort) !== canonicalJson(plan.cohort)
         )
           return { ok: false, code: 'runtime_mismatch' };
-        return base.preflight(req);
+        return innerPreflight(() => base.preflight(req));
       },
       prove: base.prove
         ? (req, opts) =>
@@ -418,7 +437,7 @@ export async function openRunRuntime(
               if (!ready.ok || controller.signal.aborted) return ready;
               if (canonicalJson(req.profile) !== canonicalJson(document.judge.profile))
                 return { ok: false, code: 'runtime_mismatch' };
-              return judge.preflight(req);
+              return innerPreflight(() => judge.preflight(req));
             },
             prove: judge.prove
               ? (req, opts) =>

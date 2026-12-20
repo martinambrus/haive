@@ -183,6 +183,63 @@ describe('lazy command runtime', () => {
     },
   );
 
+  it.each(['contestant', 'judge'] as const)(
+    'T871-review-3 interrupts inner %s preflight and tracks abandoned work',
+    async (role) => {
+      const w = world();
+      const controller = new AbortController();
+      w.input.signal = controller.signal;
+      w.deps.closeMs = 7;
+      const runtime = await open(w);
+      const judge = await runtime.judgePort(randomUUID());
+      let entered!: () => void;
+      const started = new Promise<void>((resolve) => (entered = resolve));
+      let unblock!: () => void;
+      const blocked = new Promise<void>((resolve) => (unblock = resolve));
+      w.raw.preflight.mockImplementationOnce(async () => {
+        entered();
+        await blocked;
+        return { ok: true };
+      });
+      vi.useFakeTimers();
+      const pending =
+        role === 'contestant'
+          ? runtime.port.preflight({
+              accountRef: w.input.plan.providerRef,
+              experiment: { cohort: w.input.plan.cohort },
+            } as never)
+          : judge.preflight({
+              profile: w.input.plan.runtime!.judge.profile,
+              repeatIndex: 0,
+              observationId: null,
+            });
+      let settled = false;
+      void pending.then(() => (settled = true));
+      await started;
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(1);
+      const promptly = settled;
+      const closing = runtime.close();
+      const closed = closing.then(
+        () => 'closed',
+        (e: unknown) => e,
+      );
+      await vi.advanceTimersByTimeAsync(1);
+      const waited = w.moduleClose.mock.calls.length === 0;
+      await vi.advanceTimersByTimeAsync(6);
+      const bounded = await closed;
+      unblock();
+      await pending;
+      expect(promptly).toBe(true);
+      expect(waited).toBe(true);
+      expect(bounded).toMatchObject({ code: 'cleanup_unverified' });
+      expect(w.raw.execute).not.toHaveBeenCalled();
+      expect(w.broker.acquire).not.toHaveBeenCalled();
+      expect(w.moduleClose).toHaveBeenCalledOnce();
+      expect(w.pricingClose).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each([
     ['contestant', 'broker'],
     ['contestant', 'price'],
