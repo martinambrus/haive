@@ -99,6 +99,26 @@ async function checkOut(out: string, repoRoot: string, inputDirs: readonly strin
   try {
     const held = await openDirNoFollow('/', parent.slice(1));
     await held.close();
+    const inputs = await Promise.all(
+      inputDirs.map((dir) => lstatNoFollow(path.resolve(dir), '', { bigint: true })),
+    );
+    let ancestor = abs;
+    for (;;) {
+      const info = await lstatNoFollow('/', ancestor.slice(1), { bigint: true, strict: true });
+      if (
+        info?.kind === 'directory' &&
+        inputs.some(
+          (input) =>
+            input?.kind === 'directory' &&
+            input.stats.dev === info.stats.dev &&
+            input.stats.ino === info.stats.ino,
+        )
+      )
+        throw new RuntimePinsRefusal('out_unusable');
+      const next = path.dirname(ancestor);
+      if (next === ancestor) break;
+      ancestor = next;
+    }
   } catch {
     throw new RuntimePinsRefusal('out_unusable');
   }

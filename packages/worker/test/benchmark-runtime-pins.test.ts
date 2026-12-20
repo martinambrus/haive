@@ -251,6 +251,26 @@ const noLeak = (e: Env, got: { stdout: string[]; stderr: string[] }) => {
     expect(text).not.toContain(needle);
 };
 
+describe('T871-D1 input directory identity', () => {
+  it.each(['vendor', 'pack'] as const)(
+    'refuses output inside an aliased %s input',
+    async (kind) => {
+      const e = await mk();
+      const dir = kind === 'vendor' ? e.vendor : e.built.dir;
+      const alias = path.join(tempDir('bench-pins-alias-'), 'alias');
+      await symlink(path.dirname(dir), alias);
+      const input = path.join(alias, path.basename(dir));
+      await expectRefused(e, 'out_unusable', {
+        argv: argvOf(e, {
+          [kind]: input,
+          out: path.join(dir, 'out'),
+        }),
+        watch: [dir],
+      });
+    },
+  );
+});
+
 describe('premise and fixtures', () => {
   it.each([
     ['phpVersion 8.3', { phpVersion: '8.3' }],
