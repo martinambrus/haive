@@ -75,7 +75,7 @@ export function createBenchJudgedChain(input: {
   const { runtime, plan, planHash, pack, artifacts, signal } = input;
   const document = plan.runtime;
   const bindings = createCandidateBindingPort(runtime.store, document?.judgingPolicy.familyMap);
-  const calibration = new Map<string, Promise<void>>();
+  const calibration = new Map<string, { family: string; result: Promise<void> }>();
   const usedScratch = new Set<string>();
   let admission: Promise<JudgeAdmissionDeps> | undefined;
   const depsFor = (experimentId: string) =>
@@ -184,7 +184,17 @@ export function createBenchJudgedChain(input: {
       options: policy.judgeOptions,
     });
     if (!request.ok) throw new JudgeChainRefusal(request.code);
-    let qualified = calibration.get(planned.plan.key);
+    const family = planned.plan.basis.identityEvidence.contestant.family;
+    let memo = calibration.get(planned.plan.key);
+    if (memo && memo.family !== family) {
+      try {
+        await memo.result;
+      } catch (error) {
+        if (!(error instanceof JudgeChainRefusal) || error.code !== 'family_excluded') throw error;
+        memo = undefined;
+      }
+    }
+    let qualified = memo?.result;
     if (!qualified) {
       qualified = (async () => {
         const deps = await depsFor(run.experimentId);
@@ -204,7 +214,7 @@ export function createBenchJudgedChain(input: {
         });
         if (!qualification.qualified) throw new JudgeChainRefusal('unqualified');
       })();
-      calibration.set(planned.plan.key, qualified);
+      calibration.set(planned.plan.key, { family, result: qualified });
     }
     await qualified;
     const deps = await depsFor(run.experimentId);
