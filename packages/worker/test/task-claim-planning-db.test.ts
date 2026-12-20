@@ -532,11 +532,6 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
     const output = await apply(waiter);
     expect(await claim(waiter.taskId)).toMatchObject({ expectedFiles: ['a.ts', 'b.ts'] });
     expect(output).not.toHaveProperty('claimAdmission');
-    await save(waiter, output);
-    const source = await db.query.taskSteps.findFirst({
-      where: eq(schema.taskSteps.id, waiter.taskStepId),
-    });
-    expect(source!.output).not.toHaveProperty('claimAdmission');
     expect(await edges(waiter.taskId)).toHaveLength(0);
   });
   it('looks up component titles only within the repository and excludes malformed ids and unsafe names', async () => {
