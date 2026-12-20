@@ -9,6 +9,10 @@ import { loadVerificationSource } from '../src/benchmark/verification-source.js'
 import { limitsIdentity } from '../src/benchmark/observation-limits.js';
 import { allowlistIdentity, egressProfile } from '../src/benchmark/egress-profile.js';
 import { judgeEgressHash } from '../src/benchmark/judge-port.js';
+import { cliAdapterRegistry } from '../src/cli-adapters/registry.js';
+import type { PolicyTransport } from '../src/cli-adapters/transport-policy.js';
+import type { CliProviderName } from '../src/cli-adapters/types.js';
+import { buildMcpConfigForCli } from '../src/sandbox/mcp-config.js';
 import {
   image,
   removeRuntimeTemplate,
@@ -40,6 +44,30 @@ describe('approved runtime plan', () => {
       indexHash: sha256('index'),
       textConfig: 'simple',
     });
+  }
+  const unsupportedRetrievalTransports = runtimeDocumentSchema.shape.transport.options.filter(
+    (transport) => {
+      const config = buildMcpConfigForCli(egressProfile(transport).adapter as CliProviderName, [
+        { name: 'haive-rag', command: 'node', args: [] },
+      ]);
+      return !config || config.delivery !== 'bind' || !config.cliArgs?.length;
+    },
+  );
+  function withTransport(s: Setup, transport: PolicyTransport) {
+    const runtime = runtimeDocumentSchema.parse(s.runtime);
+    runtime.transport = transport;
+    const cli = egressProfile(transport).adapter as CliProviderName;
+    runtime.contestant.provider.name = cli;
+    runtime.contestant.transportPolicy.mcp = 'inherit';
+    runtime.contestant.transportPolicy.nativeWebDenied = false;
+    if (cliAdapterRegistry.get(cli).effortScale === null) {
+      runtime.contestant.provider.effortLevel = null;
+      delete runtime.contestant.effortLevel;
+      runtime.contestant.transportPolicy.effort = null;
+      s.input.effort = 'none';
+      s.input.effortSource = 'none';
+    }
+    return runtime;
   }
   const mismatches: [string, (s: Setup) => void][] = [
     [
@@ -386,7 +414,47 @@ describe('approved runtime plan', () => {
     const result = await buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir);
     expect(result.plan.cohort.images.retrieval).toBe(s.runtime.images.retrieval);
     expect(result.plan.runtime!.retrieval).toBe(true);
+    expect(result.plan.runtime!.transport).toBe('claude-code');
+    expect(result.plan.runtime!.contestant.transportPolicy).toMatchObject({
+      mcp: 'inherit',
+      toolsOff: false,
+    });
   });
+
+  it('covers every unsupported retrieval transport', () => {
+    expect(unsupportedRetrievalTransports).toEqual(
+      expect.arrayContaining(['codex-exec', 'codex-app-server', 'gemini', 'antigravity']),
+    );
+  });
+
+  it.each(unsupportedRetrievalTransports)(
+    'refuses retrieval-on for unsupported delivery on %s with a valid policy',
+    async (transport) => {
+      const s = await setup();
+      enableRetrieval(s);
+      const runtime = withTransport(s, transport);
+      expect(() =>
+        cliAdapterRegistry.get(runtime.contestant.provider.name).resolvePolicy(transport, {
+          effortLevel: runtime.contestant.effortLevel,
+          transportPolicy: runtime.contestant.transportPolicy,
+        }),
+      ).not.toThrow();
+      await expect(buildRuntimePlan(s.pack, s.input, runtime, s.vendorDir)).rejects.toMatchObject({
+        code: 'runtime_mismatch',
+      });
+    },
+  );
+
+  it.each(unsupportedRetrievalTransports)(
+    'still plans retrieval-off for unsupported delivery on %s',
+    async (transport) => {
+      const s = await setup();
+      const runtime = withTransport(s, transport);
+      const result = await buildRuntimePlan(s.pack, s.input, runtime, s.vendorDir);
+      expect(result.plan.runtime!.retrieval).toBe(false);
+      expect(result.plan.runtime!.transport).toBe(transport);
+    },
+  );
 
   it.each(retrievalConflicts)('refuses retrieval-on plans with %s', async (_label, policy) => {
     const s = await setup();

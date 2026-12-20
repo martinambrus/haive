@@ -60,7 +60,7 @@ import type { CandidateTree } from './mutation.js';
 import type { ReplayDeps } from './replay.js';
 import type { DockerPort, OwnerIdentity, ResourceJournal } from './resource-owner.js';
 import { RETRIEVAL_ALIAS, RETRIEVAL_URL } from './retrieval-config.js';
-import { withRetrievalDelivery } from './retrieval-delivery.js';
+import { DRY_DELIVERY_TOKEN, withRetrievalDelivery } from './retrieval-delivery.js';
 import {
   buildRetrievalScope,
   RetrievalScopeFailure,
@@ -237,8 +237,6 @@ interface ProofState {
 
 /** The retrieval token outlives the child's whole span (startup, run, cleanup) by this much (seconds). */
 const RETRIEVAL_TOKEN_SLACK_SECONDS = 300;
-/** A placeholder the dry delivery check signs nothing with; it only has to be a valid, non-empty token. */
-const DRY_DELIVERY_TOKEN = 'dry-delivery-check';
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 const DEFAULT_MEMBER_CHECK_MS = 30_000;
 

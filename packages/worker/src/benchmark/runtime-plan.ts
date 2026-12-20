@@ -2,6 +2,7 @@ import type { Pack } from '@haive/module-benchmarks/contracts';
 import { assertJudgeEligible, canonicalFamilySchema } from '@haive/module-benchmarks/judge';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { cliAdapterRegistry } from '../cli-adapters/registry.js';
+import type { CliProviderName } from '../cli-adapters/types.js';
 import { TransportPolicyRefusal } from '../cli-adapters/transport-policy.js';
 import { buildPlan, parsePlanInput } from './bench-plan.js';
 import { buildCohort } from './cohort.js';
@@ -14,7 +15,12 @@ import type { MutationLimits } from './mutation.js';
 import { limitsIdentity } from './observation-limits.js';
 import { snapshotVendor } from './protected-materialize.js';
 import { parseRuntimeDocument, RuntimePlanRefusal } from './runtime-document.js';
-import { isRetrievalOwnedFlag } from './retrieval-delivery.js';
+import { RETRIEVAL_URL } from './retrieval-config.js';
+import {
+  DRY_DELIVERY_TOKEN,
+  RetrievalDeliveryRefusal,
+  withRetrievalDelivery,
+} from './retrieval-delivery.js';
 import { loadVerificationSource } from './verification-source.js';
 import { snapshotCli } from './snapshot-cli.js';
 
@@ -38,23 +44,34 @@ export async function buildRuntimePlan(
 
   const { provider, transportPolicy, effortLevel, servedModel } = runtime.contestant;
   const adapter = cliAdapterRegistry.get(provider.name);
+  const egress = egressProfile(runtime.transport);
   const opts = {
     effortLevel,
     transportPolicy,
   };
   try {
     const resolved = adapter.resolvePolicy(runtime.transport, opts);
-    if (
-      runtime.retrieval &&
-      resolved?.stamp.expected.groups.some(({ flag }) => isRetrievalOwnedFlag(flag))
-    )
-      throw new RuntimePlanRefusal('runtime_mismatch');
+    if (runtime.retrieval)
+      withRetrievalDelivery(
+        {
+          command: adapter.defaultExecutable,
+          args: resolved?.stamp.expected.groups.map(({ flag }) => flag) ?? [],
+          env: {},
+        },
+        { url: RETRIEVAL_URL, token: DRY_DELIVERY_TOKEN },
+        {
+          cli: egress.adapter as CliProviderName,
+          ragEnabled: true,
+          // LSP changes only the server's env value, never delivery support.
+          lspAvailable: false,
+        },
+      );
   } catch (error) {
-    if (error instanceof TransportPolicyRefusal) throw new RuntimePlanRefusal('runtime_mismatch');
+    if (error instanceof TransportPolicyRefusal || error instanceof RetrievalDeliveryRefusal)
+      throw new RuntimePlanRefusal('runtime_mismatch');
     throw error;
   }
   const effort = adapter.effortDecision(provider, opts);
-  const egress = egressProfile(runtime.transport);
   if (
     egress.adapter !== provider.name ||
     provider.model !== input.requestedModel ||
