@@ -80,8 +80,8 @@ export async function recordSprintClaim(
   try {
     const spec = await loadPreviousStepOutput(ctx.db, ctx.taskId, '04-phase-0b-pre-planning');
     const named =
-      (spec?.output as { affectedComponents?: { named?: { id: unknown }[] } } | null)
-        ?.affectedComponents?.named ?? [];
+      (spec?.output as { affectedComponents?: { named?: unknown } } | null)?.affectedComponents
+        ?.named ?? [];
     await writeTaskClaim(
       ctx.db,
       {
@@ -90,7 +90,12 @@ export async function recordSprintClaim(
           plan.mode === 'single'
             ? (plan.estimated_files ?? [])
             : plan.issues.flatMap((issue) => issue.estimated_files),
-        componentIds: named.map((n) => n.id).filter((id): id is string => typeof id === 'string'),
+        componentIds: Array.isArray(named)
+          ? named.flatMap((node: unknown) => {
+              if (!node || typeof node !== 'object' || !('id' in node)) return [];
+              return typeof node.id === 'string' ? [node.id] : [];
+            })
+          : [],
       },
       persistFenced,
     );

@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   write: vi.fn(),
   close: vi.fn(),
   claim: vi.fn(),
+  spec: vi.fn(),
 }));
 vi.mock('@haive/shared/task-claims', () => ({
   refreshTaskClaim: h.refresh,
@@ -17,7 +18,7 @@ vi.mock('@haive/shared/fs-safe', () => ({
 }));
 vi.mock('../src/repo/git-exec.js', () => ({ gitExec: h.git }));
 vi.mock('../src/step-engine/steps/onboarding/_helpers.js', () => ({
-  loadPreviousStepOutput: async () => ({ output: { baseBranch: 'main' } }),
+  loadPreviousStepOutput: h.spec,
 }));
 import { configService } from '@haive/shared';
 import {
@@ -33,6 +34,7 @@ const context = () =>
     workspacePath: '/fixture/.haive/worktrees/task',
     taskId: randomUUID(),
     db: {
+      transaction: vi.fn(async () => {}),
       query: {
         taskClaims: { findFirst: h.claim },
         tasks: {
@@ -50,6 +52,7 @@ const context = () =>
 beforeEach(() => {
   vi.clearAllMocks();
   h.claim.mockResolvedValue({ taskId: randomUUID() });
+  h.spec.mockResolvedValue({ output: { baseBranch: 'main' } });
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
 });
 
@@ -154,3 +157,38 @@ it.each(['disabled', 'non-workflow'])(
     expect(h.write).not.toHaveBeenCalled();
   },
 );
+
+describe('malformed named components', () => {
+  it.each([null, 'bad', 1, { id: 'bad' }, [null, 1, 'bad', {}, { id: null }]])(
+    'still writes a claim for named=%j',
+    async (named) => {
+      h.spec.mockResolvedValue({ output: { affectedComponents: { named } } });
+      await recordSprintClaim(
+        context(),
+        { mode: 'single', rationale: '', max_parallel: 1, issues: [], levels: [] },
+        vi.fn(),
+      );
+      expect(h.write).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ componentIds: [] }),
+        expect.any(Function),
+      );
+    },
+  );
+  it('keeps valid ids alongside malformed elements', async () => {
+    const id = randomUUID();
+    h.spec.mockResolvedValue({
+      output: { affectedComponents: { named: [null, { id }, false, { id: 2 }] } },
+    });
+    await recordSprintClaim(
+      context(),
+      { mode: 'single', rationale: '', max_parallel: 1, issues: [], levels: [] },
+      vi.fn(),
+    );
+    expect(h.write).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ componentIds: [id] }),
+      expect.any(Function),
+    );
+  });
+});

@@ -222,7 +222,7 @@ describe.skipIf(!url)('06b claims (real PostgreSQL)', () => {
         status: 'done',
         output: {
           affectedComponents: {
-            named: [{ id: component }, { id: 1 }, { id: null }],
+            named: [null, { id: component }, { id: 1 }, { id: null }],
             reached: [{ id: reached, depth: 1 }],
           },
         },
