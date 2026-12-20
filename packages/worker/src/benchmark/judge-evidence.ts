@@ -350,6 +350,7 @@ export function settleJudge(
       version: profile.cliVersion,
       effort: profile.effort === 'none' ? null : profile.effort,
     },
+    pricingRequestedModel: profile.requestedModel,
     effortDecision: e.evidence?.effortDecision ?? null,
     observedCliVersion: e.evidence?.observedCliVersion ?? null,
     secretRefused: e.secretRefused,

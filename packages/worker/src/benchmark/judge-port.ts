@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { LivePriceRow } from '@haive/shared';
-import { costModelKey } from '../queues/cli-exec/invocation-cost.js';
+import { benchmarkModelKey, benchmarkPrice } from './pricing.js';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { ensureDirNoFollow, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
 import type { CliCommandSpec } from '../cli-adapters/types.js';
@@ -845,7 +845,11 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         ),
       },
     };
-    const modelKey = costModelKey(parts.outcome.modelIdentity, profile.servedModel);
+    const modelKey = benchmarkModelKey(
+      parts.outcome.modelIdentity?.served,
+      profile.requestedModel,
+      profile.servedModel,
+    );
     const price =
       opts.priceLookup && modelKey !== null
         ? await within(() => opts.priceLookup!(profile.adapter, modelKey, req), t.checkMs, signal)
@@ -858,7 +862,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         name: profile.adapter,
         authMode: BROKER_SPECS[parts.cli].mode,
         cacheTtl: '5m',
-        chosen: price?.ok ? price.value : null,
+        chosen: price?.ok ? benchmarkPrice(price.value) : null,
       },
       isolation,
     };

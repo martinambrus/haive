@@ -2,13 +2,13 @@ import type { Database } from '@haive/database';
 import { canonicalModelKey, type LivePriceRow, type CliProviderName } from '@haive/shared';
 import {
   chooseLivePrice,
-  costModelKey,
   loadFeedGate,
   loadLivePrices,
 } from '../queues/cli-exec/invocation-cost.js';
 import type { BenchPlan } from './bench-plan.js';
 import { within } from './bounded-wait.js';
 import { coversTokenPrice } from './plan-budget.js';
+import { benchmarkModelKey, benchmarkPrice } from './pricing.js';
 
 export type PriceRole = 'contestant' | 'calibration' | 'candidate';
 export type PriceCheck =
@@ -47,9 +47,13 @@ export function createRunPricing(db: Database, plan: BenchPlan, deps: RunPricing
         provider as CliProviderName,
         key,
       );
-      return chooseLivePrice(
-        rows.filter((r) => r.modelKey === key && (r.provider === null || r.provider === provider)),
-        gate,
+      return benchmarkPrice(
+        chooseLivePrice(
+          rows.filter(
+            (r) => r.modelKey === key && (r.provider === null || r.provider === provider),
+          ),
+          gate,
+        ),
       );
     }, checkMs);
     stopped = true;
@@ -63,7 +67,7 @@ export function createRunPricing(db: Database, plan: BenchPlan, deps: RunPricing
       ? runtime.contestant.provider.model
       : runtime.judge.profile.requestedModel;
     const served = contestant ? runtime.contestant.servedModel : runtime.judge.profile.servedModel;
-    const model = costModelKey(null, served ?? requested);
+    const model = benchmarkModelKey(served, requested);
     const row = await lookup(provider, model);
     const bounded =
       plan.admission.aggregate.usd !== null || (!contestant && plan.admission.judge.usd !== null);
@@ -97,7 +101,9 @@ export function createRunPricing(db: Database, plan: BenchPlan, deps: RunPricing
     if (usable && row && model !== null)
       approvals.set(role, {
         provider,
-        keys: [model, costModelKey(null, requested)].filter((key): key is string => key !== null),
+        keys: [model, benchmarkModelKey(null, requested)].filter(
+          (key): key is string => key !== null,
+        ),
         row: structuredClone(row),
       });
     return {

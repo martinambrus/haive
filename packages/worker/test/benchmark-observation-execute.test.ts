@@ -41,6 +41,8 @@ import {
 import type { ExecutionOutcome } from '../src/queues/cli-exec/invocation-contracts.js';
 import { SANDBOX_WORKDIR } from '../src/sandbox/sandbox-runner.js';
 import { FakeEgressDocker } from './support/benchmark-egress-fake-docker.js';
+import { settle } from '../src/benchmark/settlement.js';
+import { chooseLivePrice } from '../src/queues/cli-exec/invocation-cost.js';
 import {
   makeCohort,
   makePack,
@@ -287,10 +289,14 @@ const priceRow = (source: LivePriceRow['source']): LivePriceRow => ({
   effectiveFrom: new Date('2026-01-01'),
 });
 
+const lookupPrices =
+  (rows: LivePriceRow[], gate = FEED_ON): NonNullable<ObservationPortOptions['priceLookup']> =>
+  async () =>
+    chooseLivePrice(rows, gate);
+
 interface Over {
   prepared?: (p: PreparedContestant) => PreparedContestant;
-  priceRows?: ObservationPortOptions['priceRows'];
-  priceGate?: ObservationPortOptions['priceGate'];
+  priceLookup?: ObservationPortOptions['priceLookup'];
   finish?: ObservationPortOptions['finish'];
   withoutFinish?: boolean;
   /** Limits in place of LIMITS; the cohort pins their hash, so the port accepts them. */
@@ -392,8 +398,7 @@ function world(over: Over = {}) {
       child.calls.push({ frame, ctx });
       return child.impl(frame, ctx);
     },
-    priceRows: over.priceRows,
-    priceGate: over.priceGate,
+    priceLookup: over.priceLookup,
     finish: over.withoutFinish
       ? undefined
       : (over.finish ??
@@ -806,8 +811,54 @@ describe('E5 out files', () => {
 });
 
 describe('E6 evidence', () => {
+  it('T871-G live and settlement use the plan model when served is absent', async () => {
+    const lookup = vi.fn(async (_provider: string, modelKey: string) => ({
+      ...priceRow('manual'),
+      modelKey,
+    }));
+    const w = world({
+      priceLookup: lookup,
+      prepared: (p) => ({ ...p, provider: { ...p.provider, modelKey: 'provider-default' } }),
+    });
+    w.req.snapshot.requestedModel = MODEL;
+    const { outcome, evidence } = repOutcome();
+    outcome.modelIdentity = { ...outcome.modelIdentity!, served: null, requested: 'cli-default' };
+    w.child.impl = async (frame, ctx) =>
+      executedFrame(ctx.scopeDir, frame.names, { doc: outcomeDocument(outcome, evidence) });
+    const observed = await run(w);
+    const result = settle({
+      ...observed,
+      dispatchedAt: new Date(0).toISOString(),
+      endedAt: new Date(1).toISOString(),
+      durationMs: 1,
+      controllerLost: false,
+      cancelRequested: false,
+      requested: { model: MODEL, version: null, effort: null },
+      secretRefused: false,
+      artifact: { ref: null, preApplyHash: null, postApplyHash: null },
+      touchedTests: [],
+      postModelFailure: null,
+    });
+    expect(lookup).toHaveBeenCalledExactlyOnceWith('claude-code', MODEL);
+    expect(result.cost).toMatchObject({ cost: { modelKey: MODEL, source: 'manual' } });
+    expect(observed.provider.chosen?.modelKey).toBe(MODEL);
+  });
+
+  it('T871-G live gate treats a zero price as missing', async () => {
+    const row = priceRow('manual');
+    row.rates = {
+      inputRate: 0,
+      outputRate: 0,
+      cacheReadRate: 0,
+      cacheWriteRate: 0,
+      cacheWrite1hRate: 0,
+    };
+    const w = world({ priceLookup: async () => row });
+    expect((await run(w)).provider.chosen).toBeNull();
+  });
+
   it('maps every member and keeps the isolation facts free of names and paths', async () => {
-    const w = world({ priceRows: async () => [priceRow('litellm')], priceGate: FEED_ON });
+    const w = world({ priceLookup: lookupPrices([priceRow('litellm')]) });
     const proof = await proven(w);
     const dir = scopeDir(w);
     const ev = await drive(w.port.execute(w.req, { proof }));
@@ -884,8 +935,7 @@ describe('E6 evidence', () => {
     const asked: unknown[][] = [];
     const rows = [priceRow('litellm'), priceRow('manual')];
     const w = world({
-      priceRows: async (...a) => (asked.push(a), rows),
-      priceGate: FEED_ON,
+      priceLookup: async (...a) => (asked.push(a), chooseLivePrice(rows, FEED_ON)),
     });
     const ev = await run(w);
     expect(asked).toEqual([['claude-code', MODEL]]);
@@ -894,32 +944,29 @@ describe('E6 evidence', () => {
 
   it('takes manual rows only when automatic updates are off', async () => {
     const off = { autoUpdateEnabled: false, preferredFeed: null };
-    const only = world({ priceRows: async () => [priceRow('litellm')], priceGate: off });
+    const only = world({ priceLookup: lookupPrices([priceRow('litellm')], off) });
     expect((await run(only)).provider.chosen).toBeNull();
     const both = world({
-      priceRows: async () => [priceRow('litellm'), priceRow('manual')],
-      priceGate: off,
+      priceLookup: lookupPrices([priceRow('litellm'), priceRow('manual')], off),
     });
     expect((await run(both)).provider.chosen!.source).toBe('manual');
-    const on = world({ priceRows: async () => [priceRow('litellm')], priceGate: FEED_ON });
+    const on = world({ priceLookup: lookupPrices([priceRow('litellm')]) });
     expect((await run(on)).provider.chosen!.source).toBe('litellm');
   });
 
   it('prices nothing, and never throws, when the price lookup fails or hangs', async () => {
     const failing = world({
-      priceRows: async () => {
+      priceLookup: async () => {
         throw new Error('db down');
       },
-      priceGate: FEED_ON,
     });
     expect((await run(failing)).provider.chosen).toBeNull();
     let asked = false;
     const hanging = world({
-      priceRows: () => {
+      priceLookup: () => {
         asked = true;
         return new Promise(() => undefined);
       },
-      priceGate: FEED_ON,
     });
     const proof = await proven(hanging);
     const call = hanging.port.execute(hanging.req, { proof });
@@ -1012,7 +1059,7 @@ describe('E7 leak scan', () => {
   });
 
   it('keeps the lease value out of every member, message, result and the journal', async () => {
-    const w = world({ priceRows: async () => [priceRow('litellm')], priceGate: FEED_ON });
+    const w = world({ priceLookup: lookupPrices([priceRow('litellm')]) });
     const proof = await proven(w);
     const ev = await drive(w.port.execute(w.req, { proof }));
     expect(leaks(ev, w.secret)).toBe(false);
@@ -1140,7 +1187,7 @@ describe('judge controls: single send under concurrency, given-up finish, versio
   });
 });
 
-describe('R1 controls: a released proof and the price gate', () => {
+describe('R1 controls: a released proof and approved prices', () => {
   it('refuses an execute on a proof that was already released: no child call, one lease finish', async () => {
     const w = world();
     const proof = await proven(w);
@@ -1151,20 +1198,10 @@ describe('R1 controls: a released proof and the price gate', () => {
     expect(w.broker.finishCalls).toHaveLength(1);
   });
 
-  it('prices nothing when a price lookup is given without the feed gate', async () => {
-    let asked = 0;
-    const w = world({
-      priceRows: async () => {
-        asked += 1;
-        return [priceRow('litellm')];
-      },
-    });
-    const ev = await run(w);
-    expect(ev.provider.chosen).toBeNull();
-    // never asked: the admin's automatic-update switch could not be honoured
-    expect(asked).toBe(0);
-    const gated = world({ priceRows: async () => [priceRow('litellm')], priceGate: FEED_ON });
-    expect((await run(gated)).provider.chosen!.source).toBe('litellm');
+  it('prices nothing without an approved price lookup', async () => {
+    expect((await run(world())).provider.chosen).toBeNull();
+    const approved = world({ priceLookup: lookupPrices([priceRow('litellm')]) });
+    expect((await run(approved)).provider.chosen!.source).toBe('litellm');
   });
 });
 
@@ -1312,7 +1349,7 @@ describe('E8 runSlot with the real port', () => {
   }
 
   it('prove, stamp, execute, release, publish, finalize: the lease is taken before the stamp and finished once', async () => {
-    const w = world({ priceRows: async () => [priceRow('litellm')], priceGate: FEED_ON });
+    const w = world({ priceLookup: lookupPrices([priceRow('litellm')]) });
     const { store, done } = await slot(w);
     expect(done.status).toBe('finalized');
     if (done.status !== 'finalized') return;

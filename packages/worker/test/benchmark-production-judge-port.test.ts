@@ -197,7 +197,20 @@ describe('production judge composition', () => {
   );
 
   it('records the application price lookup in judge evidence, preserving unknown on failure', async () => {
-    const row = { id: 'synthetic-price' } as LivePriceRow;
+    const row: LivePriceRow = {
+      id: 'synthetic-price',
+      provider: 'claude-code',
+      modelKey: 'judge-served-a',
+      source: 'manual',
+      effectiveFrom: new Date(0),
+      rates: {
+        inputRate: 0.00001,
+        outputRate: 0.00002,
+        cacheReadRate: 0.00001,
+        cacheWriteRate: 0.00001,
+        cacheWrite1hRate: 0.00001,
+      },
+    };
     for (const fail of [false, true]) {
       const w = world();
       const priceLookup = vi.fn(async () => {

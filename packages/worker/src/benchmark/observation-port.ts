@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
-import type { AuthMode, CacheTtl, LivePriceRow, PriceFeed } from '@haive/shared';
+import type { AuthMode, CacheTtl, LivePriceRow } from '@haive/shared';
 import type { CliCommandSpec, CliProviderName } from '../cli-adapters/types.js';
 import type { Pack } from '@haive/module-benchmarks/contracts';
 import { canonicalJson } from '@haive/module-benchmarks/pack-codec';
 import { ensureDirNoFollow, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
-import { chooseLivePrice, costModelKey } from '../queues/cli-exec/invocation-cost.js';
+import { benchmarkModelKey, benchmarkPrice } from './pricing.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import type { OwnedSandboxResources } from '../sandbox/owned-resources.js';
 import {
@@ -194,11 +194,8 @@ export interface ObservationPortOptions {
   /** Starts the observation's private stores; required when a unit retrieves. */
   startStores?(input: StartStoresInput): Promise<ObservationStores>;
   retrievalLimits?: RetrievalScopeInput['limits'];
-  /** The live price rows of one (provider, model key); a failure or a hang prices nothing. */
-  priceRows?(providerName: string, modelKey: string): Promise<LivePriceRow[]>;
+  /** The approved price of one (provider, model key); a failure or a hang prices nothing. */
   priceLookup?(providerName: string, modelKey: string): Promise<LivePriceRow | null>;
-  /** The admin's feed switch and preferred feed; without it nothing is priced (a default would ignore the switch). */
-  priceGate?: { autoUpdateEnabled: boolean; preferredFeed: PriceFeed | null };
   /** Builds the answer, candidate, apply and verifier members from the settled outcome. */
   finish?(
     req: ObservationRequest,
@@ -877,19 +874,19 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     const outcome = parseOutcomeDocument(doc.toString('utf8'), raw);
 
     const { provider } = prepared;
-    const modelKey = costModelKey(outcome.modelIdentity, provider.modelKey);
+    const modelKey = benchmarkModelKey(
+      outcome.modelIdentity?.served,
+      req.snapshot.requestedModel,
+      provider.modelKey,
+    );
     let chosen: LivePriceRow | null = null;
-    const { priceGate } = opts;
     if (opts.priceLookup && provider.name !== null && modelKey !== null) {
       const price = await within(
         () => opts.priceLookup!(provider.name!, modelKey),
         t.checkMs,
         signal,
       );
-      if (price.ok) chosen = price.value;
-    } else if (opts.priceRows && priceGate && provider.name !== null && modelKey !== null) {
-      const rows = await within(() => opts.priceRows!(provider.name!, modelKey), t.checkMs, signal);
-      if (rows.ok) chosen = chooseLivePrice(rows.value, priceGate);
+      if (price.ok) chosen = benchmarkPrice(price.value);
     }
     // The model's span ends here: finish (the verifier) is not model time.
     const durationMs = Math.max(0, now() - startedAt);

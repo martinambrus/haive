@@ -54,6 +54,14 @@ beforeAll(() => {
   builtPrompt();
 });
 
+it('T871-G judge settlement prices the requested model when served is absent', () => {
+  const outcome = cleanOutcome();
+  outcome.modelIdentity = { ...outcome.modelIdentity!, served: null, requested: 'cli-default' };
+  const input = settlementInput({ evidence: execEvidence({ outcome }) });
+  const result = settleJudge(input);
+  expect(result.cost).toMatchObject({ cost: { modelKey: input.profile.requestedModel } });
+});
+
 const ctx = () => ({
   profile: judgeProfile(),
   usedScratch: new Set<string>(),
