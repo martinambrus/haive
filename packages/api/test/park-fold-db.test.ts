@@ -297,6 +297,44 @@ describe.skipIf(!url)('the park wait folded by a Retry re-offer and by a Stop, o
       waitingStartedAt: ago(PARKED_FOR),
       updatedAt: new Date(),
     });
+    const planner = randomUUID(),
+      generation = randomUUID();
+    const source = {
+      plannerStepId: planner,
+      plannerGeneration: 0,
+      stepGeneration: claimed.rerunGeneration,
+    };
+    await db.insert(schema.taskSteps).values({
+      id: planner,
+      taskId: task.id,
+      stepId: '06b-sprint-planning',
+      stepIndex: 6.2,
+      round: 1,
+      title: 'plan',
+      status: 'done',
+      output: {
+        claimAdmission: {
+          version: 1,
+          state: 'verified',
+          claimWritten: true,
+          sourceGeneration: 0,
+          planningGeneration: generation,
+        },
+      },
+    });
+    await db.insert(schema.taskClaimParks).values({
+      id: claimed.claimWaitId!,
+      waiterTaskId: task.id,
+      taskStepId: claimed.id,
+      planningGeneration: generation,
+      waitStartedAt: claimed.waitingStartedAt!.toISOString().replace('T', ' ').replace('Z', ''),
+      resumeState: {
+        version: 1,
+        phase: 'parked',
+        source,
+        units: [{ kind: 'single', key: 'spec', description: 'work', estimatedFiles: ['a.ts'] }],
+      },
+    });
     const detail = await app.request(`/tasks/${task.id}`);
     expect(detail.status).toBe(200);
     const detailBody = (await detail.json()) as {
@@ -317,12 +355,46 @@ describe.skipIf(!url)('the park wait folded by a Retry re-offer and by a Stop, o
         taskStatus: task.status,
         currentStepId: STEP,
         currentRound: 1,
-        steps: [claimed],
+        steps: [{ ...claimed, claimParkState: 'waiting' }],
         queuedInvocationStepRowIds: new Set(),
         paused: false,
         nowMs: Date.now(),
       })?.kind,
     ).toBe('claim');
+    const claimDetail = async () =>
+      (await (await app.request(`/tasks/${task.id}`)).json()) as {
+        task: { slotWait: { kind: string } | null };
+      };
+    const claimListing = async () =>
+      (await (await app.request('/tasks?status=waiting_slot')).json()) as {
+        tasks: { id: string; slotWait: { kind: string } | null }[];
+      };
+    for (const status of ['pending', 'running', 'waiting_cli', 'waiting_form'] as const) {
+      await db
+        .update(schema.taskSteps)
+        .set({ status, statusMessage: null })
+        .where(eq(schema.taskSteps.id, claimed.id));
+      const detail = await claimDetail();
+      const listing = await claimListing();
+      expect(detail.task.slotWait?.kind).toBe('claim');
+      expect(listing.tasks.find((t: { id: string }) => t.id === task.id)?.slotWait?.kind).toBe(
+        'claim',
+      );
+    }
+    await db
+      .update(schema.taskClaimParks)
+      .set({ state: 'proceeded' })
+      .where(eq(schema.taskClaimParks.id, claimed.claimWaitId!));
+    expect((await claimDetail()).task.slotWait).toBeNull();
+    expect((await claimListing()).tasks.some((t: { id: string }) => t.id === task.id)).toBe(false);
+    await db
+      .update(schema.taskClaimParks)
+      .set({ state: 'waiting' })
+      .where(eq(schema.taskClaimParks.id, claimed.claimWaitId!));
+    await db
+      .update(schema.taskSteps)
+      .set({ status: 'pending' })
+      .where(eq(schema.taskSteps.id, claimed.id));
     for (const patch of [
       { pausedAt: new Date() },
       { pausedAt: null, budgetParkedAt: new Date() },

@@ -877,3 +877,21 @@ describe('repository checkout suspension reasons', () => {
     expect(checkoutPreparationBanner({ status: 'cloning' })).toBeNull();
   });
 });
+
+describe('claim park structural banner', () => {
+  it('uses the live projection, independent of status_message', async () => {
+    const { claimParkBanner } = await import('./step-banners');
+    const live = {
+      id: 'park',
+      state: 'waiting' as const,
+      proceedAvailable: true,
+      holders: [{ waitingOnPerson: true }],
+    };
+    expect(claimParkBanner(live)).toMatchObject({ primary: true });
+    expect(claimParkBanner({ ...live, holders: [{ waitingOnPerson: false }] })).toMatchObject({
+      primary: false,
+    });
+    expect(claimParkBanner(null)).toBeNull();
+    expect(claimParkBanner({ ...live, state: 'proceeded' })).toBeNull();
+  });
+});

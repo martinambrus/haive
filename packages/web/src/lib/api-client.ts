@@ -1070,6 +1070,8 @@ export interface StatsThroughput {
 }
 
 export interface TaskStep {
+  claimWaitId?: string | null;
+  claimParkState?: string | null;
   /** This row is the custom fix target selected by the immutable task pin. */
   isPinnedFixTarget?: true;
   /** Frozen output-role membership projected by the owner-scoped API. */

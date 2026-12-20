@@ -1,0 +1,103 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { TaskClaims } from './task-claims';
+const h = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+vi.mock('@/lib/api-client', () => ({ api: h }));
+vi.mock('@/components/markdown/markdown-view', () => ({
+  MarkdownView: ({ body }: { body: string }) => <p>{body}</p>,
+}));
+const parkId = '00000000-0000-4000-8000-000000000001';
+const park = (waitingOnPerson = false) => ({
+  id: parkId,
+  taskStepId: 'step',
+  waitStartedAt: '2026-12-20T11:00:00Z',
+  state: 'waiting',
+  units: [{ kind: 'single', key: 'spec' }],
+  thresholdMinutes: 60,
+  proceedAvailable: true,
+  holders: [
+    {
+      task: { id: 'holder', title: 'Update parser' },
+      overlappingFiles: ['src/parser.ts'],
+      components: ['Parser'],
+      waitingOnPerson,
+    },
+    { overlappingFiles: ['src/foreign.ts'], components: [], waitingOnPerson: false },
+  ],
+});
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+it.each([true, false])(
+  'opens the shared dialog, Escape cancels, posts exact identity and refetches (human=%s)',
+  async (human) => {
+    h.get.mockResolvedValue({ claims: [], park: park(human) });
+    h.post.mockResolvedValue({ parkId, state: 'proceeded' });
+    const refreshed = vi.fn();
+    render(<TaskClaims taskId="waiter" onProceed={refreshed} />);
+    const open = await screen.findByRole('button', { name: 'Proceed anyway' });
+    expect(open.getAttribute('data-primary')).toBe(String(human));
+    expect(screen.getByRole('link', { name: 'Update parser' }).getAttribute('href')).toBe(
+      '/tasks/holder',
+    );
+    expect(screen.getByText('src/foreign.ts')).toBeTruthy();
+    expect(screen.queryAllByText(/waiting on a person/i).length > 0).toBe(human);
+    fireEvent.click(open);
+    let dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('without waiting');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(h.post).not.toHaveBeenCalled();
+    fireEvent.click(open);
+    dialog = screen.getByRole('dialog');
+    h.get.mockResolvedValue({ claims: [], park: null });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Proceed anyway' }));
+    await waitFor(() =>
+      expect(h.post).toHaveBeenCalledWith('/tasks/waiter/claims/proceed', { parkId }),
+    );
+    await waitFor(() => expect(refreshed).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(h.get.mock.calls.length).toBeGreaterThan(1);
+  },
+);
+it.each([
+  ['claim_park_stale', 'no longer current'],
+  ['claim_park_resuming', 'already resuming'],
+])('renders readable %s refusal', async (code, copy) => {
+  h.get.mockResolvedValue({ claims: [], park: park() });
+  h.post.mockRejectedValue(Object.assign(new Error('opaque'), { code, status: 409 }));
+  render(<TaskClaims taskId="waiter" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Proceed anyway' }));
+  fireEvent.click(
+    within(screen.getByRole('dialog')).getByRole('button', { name: 'Proceed anyway' }),
+  );
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain(copy));
+});
+
+it.each(['pointer', 'stamp', 'state'])(
+  'hides a cached park immediately when the current step clears its %s',
+  async (field) => {
+    h.get.mockResolvedValue({ claims: [], park: park() });
+    const liveStep = {
+      id: 'step',
+      claimWaitId: parkId,
+      claimParkState: 'waiting',
+      waitingStartedAt: '2026-12-20T11:00:00Z',
+    };
+    const view = render(<TaskClaims taskId="waiter" liveStep={liveStep} />);
+    await screen.findByRole('button', { name: 'Proceed anyway' });
+    const cleared = {
+      ...liveStep,
+      ...(field === 'pointer'
+        ? { claimWaitId: null }
+        : field === 'state'
+          ? { claimParkState: null }
+          : { waitingStartedAt: null }),
+    };
+    view.rerender(<TaskClaims taskId="waiter" liveStep={cleared} />);
+    expect(screen.queryByRole('button', { name: 'Proceed anyway' })).toBeNull();
+    expect(h.post).not.toHaveBeenCalled();
+  },
+);

@@ -49,6 +49,7 @@ describe('deriveSlotWait', () => {
   it('derives claim only from its live marker, with stable age and stale heartbeat', () => {
     const claimed = step({
       claimWaitId: 'park',
+      claimParkState: 'waiting',
       statusMessage: 'unrelated copy',
     } as Partial<SlotWaitStep>);
     expect(derive({}, [claimed])).toMatchObject({
@@ -64,6 +65,8 @@ describe('deriveSlotWait', () => {
     expect(derive({ paused: true }, [claimed])).toBeNull();
     expect(derive({ taskStatus: 'failed' }, [claimed])).toBeNull();
     expect(derive({}, [{ ...claimed, waitingStartedAt: null }])).toBeNull();
+    expect(derive({}, [{ ...claimed, claimParkState: 'proceeded' }])).toBeNull();
+    expect(derive({}, [{ ...claimed, claimParkState: null }])).toBeNull();
     expect(derive({}, [step({ statusMessage: 'Waiting for another task' })])?.kind).toBe('runtime');
     expect(derive({}, [{ ...claimed, providerWaitProviderId: 'off' }])?.kind).toBe('provider');
   });
@@ -318,3 +321,31 @@ it('a continuation without an active integration cause keeps the current module/
     })?.kind,
   ).toBe('runtime');
 });
+
+it.each(['pending', 'waiting_cli', 'waiting_form', 'running'])(
+  'claim wait remains visible while polling in %s',
+  (status) => {
+    const result = deriveSlotWait({
+      taskStatus: 'running',
+      currentStepId: '06c-dag-execute',
+      currentRound: 0,
+      steps: [
+        {
+          id: 'step',
+          stepId: '06c-dag-execute',
+          round: 0,
+          status,
+          claimWaitId: 'park',
+          claimParkState: 'waiting',
+          waitingStartedAt: new Date(0),
+          updatedAt: new Date(0),
+          statusMessage: null,
+        },
+      ],
+      queuedInvocationStepRowIds: new Set(),
+      paused: false,
+      nowMs: 1000,
+    });
+    expect(result?.kind).toBe('claim');
+  },
+);

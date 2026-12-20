@@ -2,15 +2,37 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import type { TaskClaimView } from '@haive/shared/task-claim-paths';
+import type { TaskClaimView, TaskClaimParkView } from '@haive/shared/task-claim-paths';
 import { api } from '@/lib/api-client';
+import { Dialog } from '@/components/dialog';
+import { claimParkBanner } from '@/lib/step-banners';
 import { MarkdownView } from '@/components/markdown/markdown-view';
 
-/** Read-only snapshot. An unavailable or disabled observation never obstructs the task. */
-export function TaskClaims({ taskId }: { taskId: string }) {
-  const [snapshot, setSnapshot] = useState<{ taskId: string; claims: TaskClaimView[] } | null>(
-    null,
-  );
+/** Owner snapshot and exact-park Proceed action. Failed reads leave the task usable. */
+export function TaskClaims({
+  taskId,
+  onProceed,
+  liveStep,
+  active = true,
+}: {
+  taskId: string;
+  onProceed?: () => void | Promise<void>;
+  liveStep?: {
+    id: string;
+    claimWaitId?: string | null;
+    claimParkState?: string | null;
+    waitingStartedAt: string | null;
+  } | null;
+  active?: boolean;
+}) {
+  const [snapshot, setSnapshot] = useState<{
+    taskId: string;
+    claims: TaskClaimView[];
+    park: TaskClaimParkView | null;
+  } | null>(null);
+  const [dialogParkId, setDialogParkId] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     let active = true;
@@ -19,10 +41,16 @@ export function TaskClaims({ taskId }: { taskId: string }) {
       if (busy) return;
       busy = true;
       api
-        .get<{ claims: TaskClaimView[] }>(`/tasks/${encodeURIComponent(taskId)}/claims`)
+        .get<{ claims: TaskClaimView[]; park?: TaskClaimParkView | null }>(
+          `/tasks/${encodeURIComponent(taskId)}/claims`,
+        )
         .then((data) => {
           if (active)
-            setSnapshot({ taskId, claims: Array.isArray(data.claims) ? data.claims : [] });
+            setSnapshot({
+              taskId,
+              claims: Array.isArray(data.claims) ? data.claims : [],
+              park: data.park ?? null,
+            });
         })
         .catch(() => {
           if (active) setSnapshot(null);
@@ -37,64 +65,197 @@ export function TaskClaims({ taskId }: { taskId: string }) {
       active = false;
       clearInterval(timer);
     };
-  }, [taskId, revision]);
+  }, [taskId, revision, liveStep?.claimWaitId, liveStep?.claimParkState]);
   const claims = snapshot?.taskId === taskId ? snapshot.claims : [];
-  if (!claims.length) return null;
+  const candidate = snapshot?.taskId === taskId ? snapshot.park : null;
+  const park =
+    active &&
+    candidate &&
+    (liveStep === undefined ||
+      (liveStep?.id === candidate.taskStepId &&
+        liveStep.claimWaitId === candidate.id &&
+        (liveStep.claimParkState === undefined || liveStep.claimParkState === candidate.state) &&
+        liveStep.waitingStartedAt != null &&
+        new Date(liveStep.waitingStartedAt).getTime() ===
+          new Date(candidate.waitStartedAt).getTime()))
+      ? candidate
+      : null;
+  const banner = claimParkBanner(park);
+  const proceed = async () => {
+    if (!dialogParkId || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await api.post(`/tasks/${encodeURIComponent(taskId)}/claims/proceed`, {
+        parkId: dialogParkId,
+      });
+      setDialogParkId(null);
+      setSnapshot(null);
+      setRevision((n) => n + 1);
+      void onProceed?.();
+    } catch (cause) {
+      const code = (cause as { code?: string }).code;
+      setError(
+        code === 'claim_park_resuming'
+          ? 'This park is already resuming after a release. Refresh the task.'
+          : code === 'claim_park_stale'
+            ? 'This park is no longer current. Refresh the task before proceeding.'
+            : 'Proceed could not be confirmed. Refresh the task and try again.',
+      );
+      setRevision((n) => n + 1);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+  if (!claims.length && !banner && !dialogParkId && !error) return null;
   return (
-    <section
-      className="min-w-0 rounded-lg border border-neutral-700 p-4"
-      aria-label="Other in-flight work"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold">Other in-flight work</h2>
-        <button
-          type="button"
-          className="text-xs underline"
-          onClick={() => setRevision((n) => n + 1)}
+    <>
+      {banner && park && (
+        <section
+          className="min-w-0 rounded-lg border border-amber-700 p-4 text-neutral-300"
+          aria-label="Waiting for overlapping work"
         >
-          Refresh
-        </button>
-      </div>
-      <MarkdownView body="File overlaps are observations only. Shared components provide context. Tasks continue normally." />
-      <ul className="mt-3 space-y-3">
-        {claims.map((claim, index) => (
-          <li key={claim.task?.id ?? index} className="min-w-0 border-t border-neutral-800 pt-3">
-            {claim.task && (
-              <Link
-                href={`/tasks/${encodeURIComponent(claim.task.id)}`}
-                className="text-sky-400 underline"
-              >
-                <span className="break-words">{claim.task.title}</span>
-              </Link>
-            )}
-            <div className="text-xs text-neutral-400">
-              {claim.priority === 'earlier'
-                ? 'Claimed earlier'
-                : claim.priority === 'later'
-                  ? 'Claimed later'
-                  : 'Your task has no active claim'}
+          <MarkdownView body={banner.text} />
+          <ul className="mt-3 space-y-3">
+            {park.holders.map((holder, index) => (
+              <li key={holder.task?.id ?? index}>
+                {holder.task && (
+                  <Link
+                    href={`/tasks/${encodeURIComponent(holder.task.id)}`}
+                    className="text-sky-400 underline"
+                  >
+                    {holder.task.title}
+                  </Link>
+                )}
+                <ClaimList label="Overlapping files" values={holder.overlappingFiles} />
+                <ClaimList label="Components" values={holder.components} />
+                {holder.task?.notRunning && (
+                  <MarkdownView body="This holder is not running. Its claim still holds." />
+                )}
+                {holder.waitingOnPerson && (
+                  <MarkdownView body="This holder is waiting on a person." />
+                )}
+              </li>
+            ))}
+          </ul>
+          {park.proceedAvailable && (
+            <button
+              type="button"
+              data-primary={String(banner.primary)}
+              className={
+                banner.primary
+                  ? 'mt-3 rounded bg-sky-600 px-3 py-2 text-sm font-medium text-white'
+                  : 'mt-3 rounded border border-neutral-500 px-3 py-2 text-sm text-neutral-300'
+              }
+              onClick={() => {
+                setError(null);
+                setDialogParkId(park.id);
+              }}
+            >
+              Proceed anyway
+            </button>
+          )}
+        </section>
+      )}
+      {error && !dialogParkId && (
+        <div role="alert" className="text-sm text-red-400">
+          {error}
+        </div>
+      )}
+      {dialogParkId && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setDialogParkId(null);
+          }}
+          aria-label="Proceed anyway"
+        >
+          <h2 className="text-lg font-semibold">Proceed anyway</h2>
+          <MarkdownView body="The deferred work runs now without waiting for the other task’s changes. Your task may need to resolve conflicts later." />
+          {error && (
+            <div role="alert" className="text-sm text-red-400">
+              {error}
             </div>
-            <ClaimList
-              label="Expected files"
-              values={claim.expectedFiles}
-              truncated={claim.expectedFilesTruncated}
-            />
-            <ClaimList
-              label="Actual files (cached)"
-              values={claim.actualFiles}
-              truncated={claim.actualFilesTruncated}
-            />
-            <ClaimList label="Components" values={claim.components} />
-            <ClaimList
-              label="Overlapping files"
-              values={claim.overlappingFiles}
-              truncated={claim.overlapIncomplete}
-            />
-            <ClaimList label="Shared components" values={claim.sharedComponents} />
-          </li>
-        ))}
-      </ul>
-    </section>
+          )}
+          <div className="mt-4 flex justify-end gap-3">
+            <button
+              type="button"
+              className="text-neutral-300"
+              onClick={() => setDialogParkId(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="rounded bg-sky-600 px-3 py-2 text-white disabled:opacity-50"
+              disabled={submitting}
+              onClick={() => void proceed()}
+            >
+              {submitting ? 'Proceeding…' : 'Proceed anyway'}
+            </button>
+          </div>
+        </Dialog>
+      )}
+      {claims.length > 0 && (
+        <section
+          className="min-w-0 rounded-lg border border-neutral-700 p-4"
+          aria-label="Other in-flight work"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold">Other in-flight work</h2>
+            <button
+              type="button"
+              className="text-xs underline"
+              onClick={() => setRevision((n) => n + 1)}
+            >
+              Refresh
+            </button>
+          </div>
+          <MarkdownView body="File overlaps describe other in-flight work. Shared components provide context." />
+          <ul className="mt-3 space-y-3">
+            {claims.map((claim, index) => (
+              <li
+                key={claim.task?.id ?? index}
+                className="min-w-0 border-t border-neutral-800 pt-3"
+              >
+                {claim.task && (
+                  <Link
+                    href={`/tasks/${encodeURIComponent(claim.task.id)}`}
+                    className="text-sky-400 underline"
+                  >
+                    <span className="break-words">{claim.task.title}</span>
+                  </Link>
+                )}
+                <div className="text-xs text-neutral-400">
+                  {claim.priority === 'earlier'
+                    ? 'Claimed earlier'
+                    : claim.priority === 'later'
+                      ? 'Claimed later'
+                      : 'Your task has no active claim'}
+                </div>
+                <ClaimList
+                  label="Expected files"
+                  values={claim.expectedFiles}
+                  truncated={claim.expectedFilesTruncated}
+                />
+                <ClaimList
+                  label="Actual files (cached)"
+                  values={claim.actualFiles}
+                  truncated={claim.actualFilesTruncated}
+                />
+                <ClaimList label="Components" values={claim.components} />
+                <ClaimList
+                  label="Overlapping files"
+                  values={claim.overlappingFiles}
+                  truncated={claim.overlapIncomplete}
+                />
+                <ClaimList label="Shared components" values={claim.sharedComponents} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
   );
 }
 function ClaimList({

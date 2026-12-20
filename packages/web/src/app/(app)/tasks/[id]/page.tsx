@@ -2342,7 +2342,18 @@ export default function TaskDetailPage() {
         <TaskIntegrations taskId={task.id} status={task.status} dead={taskDead} />
       )}
 
-      {tab === 'steps' && task.id === id && <TaskClaims key={task.id} taskId={task.id} />}
+      {tab === 'steps' && task.id === id && (
+        <TaskClaims
+          key={task.id}
+          taskId={task.id}
+          onProceed={reload}
+          liveStep={
+            steps.find((s) => s.stepId === task.currentStepId && s.round === task.currentRound) ??
+            null
+          }
+          active={!task.deadAt && !['completed', 'cancelled', 'failed'].includes(task.status)}
+        />
+      )}
 
       {tab === 'steps' && (
         <div ref={stepsContainerRef} className="flex flex-col gap-3">
