@@ -592,6 +592,20 @@ async function listRunIds(store: BenchStore, experimentId: string): Promise<stri
 }
 
 async function run(ctx: Ctx): Promise<number> {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  process.on('SIGINT', abort);
+  process.on('SIGTERM', abort);
+  try {
+    const code = await runWithSignal(ctx, controller.signal);
+    return controller.signal.aborted && code === 0 ? 3 : code;
+  } finally {
+    process.off('SIGINT', abort);
+    process.off('SIGTERM', abort);
+  }
+}
+
+async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
   const { deps, out, values } = ctx;
   const { pack, plan, planHash, experimentInput } = await loadPlan(ctx);
   if (values.get('approved-plan-hash') !== planHash) {
@@ -665,6 +679,7 @@ async function run(ctx: Ctx): Promise<number> {
       concurrency,
       approvedPlanHash: planHash,
       accountRef: values.get('account-ref')!,
+      signal,
     });
     let code = 0;
     for (const { slotId, result } of results) {

@@ -75,7 +75,8 @@ async function world(runtime = true) {
     : buildPlan(template.pack.manifest, template.input);
   const root = tempDir();
   const store = new FakeStore();
-  const port = new FakePort();
+  const port: Omit<FakePort, 'execute'> & Pick<controller.ObservationPort, 'execute'> =
+    new FakePort();
   port.execute = vi.fn(async () => {
     port.executeCalls += 1;
     const evidence = okEvidence();
@@ -386,6 +387,64 @@ describe('bench run opens its approved runtime', () => {
     expect(w.close).toHaveBeenCalledOnce();
   });
 
+  it.each(['SIGINT', 'SIGTERM'] as const)(
+    'unwinds and removes handlers after %s during a slot',
+    async (signal) => {
+      const w = await world();
+      const before = { SIGINT: process.listeners('SIGINT'), SIGTERM: process.listeners('SIGTERM') };
+      let slotSignal: AbortSignal | undefined;
+      let handlerPresent = false;
+      w.port.execute = vi.fn<controller.ObservationPort['execute']>(async (_req, opts) => {
+        slotSignal = opts.signal;
+        handlerPresent = process.listeners(signal).length === before[signal].length + 1;
+        process.emit(signal);
+        return okEvidence();
+      });
+      const result = await invoke(w.args, w.deps);
+      expect(handlerPresent).toBe(true);
+      expect(slotSignal).toBeInstanceOf(AbortSignal);
+      expect(slotSignal!.aborted).toBe(true);
+      expect(result.code).not.toBe(0);
+      expect(w.port.execute).toHaveBeenCalledOnce();
+      expect(w.close).toHaveBeenCalledOnce();
+      expect(process.listeners('SIGINT')).toEqual(before.SIGINT);
+      expect(process.listeners('SIGTERM')).toEqual(before.SIGTERM);
+      expect(result.lines.at(-1)).toMatchObject({ result: 'not_started' });
+    },
+  );
+
+  it.each(['success', 'opener_refusal', 'thrown'] as const)(
+    'removes signal handlers after %s',
+    async (mode) => {
+      const w = await world();
+      const before = { SIGINT: process.listeners('SIGINT'), SIGTERM: process.listeners('SIGTERM') };
+      if (mode === 'opener_refusal')
+        w.openRunRuntime.mockRejectedValue(new RunRuntimeRefusal('preflight_refused'));
+      if (mode === 'thrown')
+        vi.spyOn(w.store, 'createExperiment').mockRejectedValue(new Error('private text'));
+      const result = await invoke(w.args, w.deps);
+      expect(result.code).toBe(mode === 'success' ? 0 : mode === 'thrown' ? 1 : 3);
+      expect(process.listeners('SIGINT')).toEqual(before.SIGINT);
+      expect(process.listeners('SIGTERM')).toEqual(before.SIGTERM);
+      expect(w.close).toHaveBeenCalledTimes(mode === 'opener_refusal' ? 0 : 1);
+    },
+  );
+
+  it('exits nonzero when interrupted in the final slot with no slots left to start', async () => {
+    const w = await world();
+    const execute = w.port.execute;
+    let calls = 0;
+    w.port.execute = vi.fn<controller.ObservationPort['execute']>(async (req, opts) => {
+      if (++calls === 2) process.emit('SIGTERM');
+      return execute(req, opts);
+    });
+    const result = await invoke(w.args, w.deps);
+    expect(calls).toBe(2);
+    expect(result.lines.some((line) => line.result === 'not_started')).toBe(false);
+    expect(result.code).toBe(3);
+    expect(w.close).toHaveBeenCalledOnce();
+  });
+
   it('refuses a policy hash mismatch before the opener or a blob write', async () => {
     const w = await world();
     const altered = structuredClone(w.plan);
@@ -464,8 +523,8 @@ describe('native grades and zero judge sends', () => {
       built.planHash,
     );
     const execute = w.port.execute;
-    w.port.execute = vi.fn(async () => {
-      const evidence = await execute();
+    w.port.execute = vi.fn<controller.ObservationPort['execute']>(async (req, opts) => {
+      const evidence = await execute(req, opts);
       evidence.answer = Buffer.from(
         JSON.stringify({
           recommended: EXECUTION_PATHS[0],
@@ -593,8 +652,8 @@ describe('native grades and zero judge sends', () => {
   it.each(['failed', 'excluded'])('does not grade a %s contestant', async (kind) => {
     const w = await world();
     const execute = w.port.execute;
-    w.port.execute = vi.fn(async () => {
-      const evidence = await execute();
+    w.port.execute = vi.fn<controller.ObservationPort['execute']>(async (req, opts) => {
+      const evidence = await execute(req, opts);
       if (kind === 'failed') evidence.outcome!.exitCode = 1;
       else evidence.observedCliVersion = 'wrong-version';
       return evidence;
