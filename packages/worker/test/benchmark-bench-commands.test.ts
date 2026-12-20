@@ -986,7 +986,7 @@ describe('source boundaries of the new files', () => {
   });
 
   it('keeps the command list in one place', () => {
-    expect(BENCH_COMMANDS).toHaveLength(12);
+    expect(BENCH_COMMANDS).toHaveLength(13);
     expect(canonicalJson(BENCH_COMMANDS)).toBe(
       canonicalJson([
         'validate',
@@ -1000,6 +1000,7 @@ describe('source boundaries of the new files', () => {
         'vendor-hash',
         'key-verification',
         'key-plan-refs',
+        'key-calibration',
         'verify-canary',
       ]),
     );

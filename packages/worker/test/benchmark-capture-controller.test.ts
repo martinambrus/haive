@@ -56,7 +56,10 @@ import { emptySnapshot } from './support/benchmark-corpus-objects.js';
 import { deriveTriage } from '../src/benchmark/derive/triage.js';
 import type { UnitDerivation } from '../src/benchmark/derive/types.js';
 import { captureBenchmarkUnit, dispatchProfile } from '../src/benchmark/prepare-unit.js';
-import { publishPack } from '../src/benchmark/publish-pack.js';
+import { publishPack, comparePacks } from '../src/benchmark/publish-pack.js';
+import { bench, readPackAt } from './support/benchmark-authoring-kit.js';
+import { calCorpus, withCalibrationGradingKey } from './support/benchmark-calibration-authoring.js';
+import { writeFile } from 'node:fs/promises';
 import { withWorktreeGitBoundary } from '../src/repo/worktree-git-boundary.js';
 import {
   attestDeps,
@@ -212,6 +215,33 @@ describe('capture controller', () => {
     expect(result.producer.build).toBe(BUILD);
     expect(await readdir(parent)).toEqual([]);
   }, 120_000);
+
+  it('key-calibration output stays capture-fresh under the same producer environment', async () => {
+    const captured = await runCapture(request(await scratchParent()), deps());
+    const input = withCalibrationGradingKey(captured.pack);
+    const parent = await scratchParent();
+    await publishPack(input, { parent, name: 'input' });
+    const corpusFile = path.join(parent, 'corpus.json');
+    await writeFile(corpusFile, JSON.stringify(calCorpus()));
+    const out = path.join(parent, 'output');
+    const wrote = await bench([
+      'key-calibration',
+      '--pack',
+      path.join(parent, 'input'),
+      '--corpus',
+      corpusFile,
+      '--out',
+      out,
+      '--author',
+      'chain-author',
+    ]);
+    expect(wrote.code).toBe(0);
+    const next = await readPackAt(out);
+    const refreshed = await runCapture(request(await scratchParent(), { pack: next }), deps());
+    expect(comparePacks(next, refreshed.pack)).toEqual({ same: true, reason: null });
+    expect(refreshed.producer.build).toBe(captured.producer.build);
+    for (const service of Object.values(services)) expect(service).not.toHaveBeenCalled();
+  });
 
   it('is byte-identical across two scratch parents (control 2) and idempotent over its own output (control 3)', async () => {
     const a = await runCapture(request(await scratchParent()), deps());
