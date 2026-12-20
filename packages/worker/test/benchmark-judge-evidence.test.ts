@@ -809,7 +809,7 @@ describe('settlement (R1-R13)', () => {
     const one = (id: string, verdict = 'established') => ({ criterionId: id, verdict });
     const variants: [string, string][] = [
       ['not json', 'the answer is yes'],
-      ['fenced json', '```json\n' + good() + '\n```'],
+      ['fenced json with trailing prose', '```json\n' + good() + '\n```\nextra'],
       ['missing id', JSON.stringify({ verdicts: [one(ids()[0]!)] })],
       ['extra id', JSON.stringify({ verdicts: [...ids().map((i) => one(i)), one('q0099')] })],
       ['extra key', JSON.stringify({ verdicts: ids().map((i) => one(i)), note: 'x' })],

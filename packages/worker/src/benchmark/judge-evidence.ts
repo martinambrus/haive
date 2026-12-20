@@ -2,7 +2,7 @@ import {
   assertJudgeEligible,
   familyOf,
   observationIdentitySchema,
-  parseJudgeReply,
+  parseJudgeReplyWithMetadata,
   type FamilyMap,
   type JudgeOptions,
   type JudgeResult,
@@ -389,6 +389,7 @@ export function settleJudge(
 
   // The reply is judged only for a call that otherwise finished; a refused one has no response.
   let votes: JudgeResult['votes'] = null;
+  let replyFenced: boolean | undefined;
   if (run.outcome === 'succeeded' && !refused) {
     const raw = outcome?.rawOutput ?? '';
     const response = e.response;
@@ -398,7 +399,9 @@ export function settleJudge(
       sha256(Buffer.from(raw)) === response.sha256;
     try {
       const ids = e.built.permutation.map((p) => p.requestId);
-      const reply = parseJudgeReply(raw, ids, opts.reply);
+      const parsed = parseJudgeReplyWithMetadata(raw, ids, opts.reply);
+      replyFenced = parsed.replyFenced;
+      const reply = parsed.reply;
       const byId = new Map(reply.verdicts.map((v) => [v.criterionId, v.verdict]));
       votes = ids.map((id) => ({ criterionId: id, verdict: byId.get(id)! }));
     } catch {
@@ -432,6 +435,7 @@ export function settleJudge(
     endedAt: run.endedAt,
     durationMs: run.durationMs,
     rawResponse: refused ? null : e.response,
+    ...(replyFenced === undefined ? {} : { replyFenced }),
     votes: completed ? votes : null,
     exclusions,
     identity: completed ? identity : null,

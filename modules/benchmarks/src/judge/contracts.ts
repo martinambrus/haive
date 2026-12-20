@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import { decodeUtf8Strict } from '@haive/shared/fs-safe';
+import { fenceOpener, scanFences } from '@haive/shared/markdown-fences';
 import { hashSchema } from '../contracts.js';
 import { criterionSchema } from '../graders/common.js';
-import { canonicalJson, parseStrictJson } from '../pack-codec.js';
+import { canonicalJson, JsonLimitError, parseStrictJson } from '../pack-codec.js';
 
 export const JUDGE_PROTOCOL_VERSION = 's5c-protocol-v1';
 export const JUDGE_LIMITS = Object.freeze({
@@ -121,6 +123,41 @@ export function parseJudgeReply(
   return makeJudgeReplySchema(expectedIds, limits).parse(
     parseStrictJson(bytes, { jsonBytes: limits.maxResponseBytes }),
   );
+}
+/** One whole-reply fence is transport metadata; its body still uses the strict codec/schema. */
+export function parseJudgeReplyWithMetadata(
+  raw: string | Buffer,
+  expectedIds: readonly string[],
+  options: JudgeOptions = {},
+): { reply: JudgeReply; replyFenced: boolean } {
+  const limits = judgeLimits(options);
+  if (typeof raw === 'string' && !raw.isWellFormed()) throw new Error('Invalid response Unicode');
+  const bytes = typeof raw === 'string' ? Buffer.from(raw) : raw;
+  // Bound and decode the whole raw reply before examining or removing any wrapper.
+  if (bytes.length > limits.maxResponseBytes) throw new JsonLimitError('JSON byte limit');
+  const text = decodeUtf8Strict(bytes);
+  if (text === null || text.charCodeAt(0) === 0xfeff) throw new Error('Invalid UTF-8/BOM');
+  const lines = text.split('\n');
+  const fences = scanFences(lines);
+  const fence = fences[0];
+  let body = bytes;
+  if (fence) {
+    const nonblank = (line: string) => !/^[ \t\r]*$/.test(line);
+    const info = fenceOpener(lines[fence.open]!)!.info.toLowerCase();
+    if (
+      fences.length !== 1 ||
+      fence.close === null ||
+      fence.open !== lines.findIndex(nonblank) ||
+      fence.close !== lines.findLastIndex(nonblank) ||
+      (info !== '' && info !== 'json')
+    )
+      throw new Error('Invalid judge reply fence');
+    body = Buffer.from(fence.content.join('\n'));
+  }
+  return {
+    reply: parseJudgeReply(body, expectedIds, limits),
+    replyFenced: fence !== undefined,
+  };
 }
 /** Verified by the controller from execution evidence, never accepted from the judge reply. */
 export const observationIdentitySchema = z.strictObject({

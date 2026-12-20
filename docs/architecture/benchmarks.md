@@ -510,7 +510,12 @@ path separators and file-extension dots preserve data such as CLAUDE.md,
 .claude/settings.json and GEMINI.md. Claude.ai is also treated as path data.
 Known leakage refuses without rewriting originals. Truncated/unavailable items
 refuse. Replies require the exact ID set and strict JSON with only criterionId and verdict;
-extra properties, including rationale, are refused. Exactly two observations must match served model, family,
+extra properties, including rationale, are refused. A reply that is, as a whole, one closed fenced block
+(`parseJudgeReplyWithMetadata`: found by `scanFences`, opener on the first non-blank line, closer on the last, info
+string empty or `json`) is unwrapped and its inside goes through the same strict codec; anything else around the JSON
+is refused. The whole raw reply is bounded and strictly decoded before unwrapping, the response hash covers the raw
+bytes, and the result records `replyFenced` (absent when no reply was parsed; older rows lack it). Owner decision
+2026-12-20: G3 run 5's judge (GLM 5.2) fenced valid JSON despite the prompt's "no Markdown" line. Exactly two observations must match served model, family,
 map version/hash, CLI/adapter, prompt hash and S5a rubric; mixed transcript models
 refuse. Unanimity establishes/rejects a fact; disagreement or unclear stays neutral.
 Reduction verifies the seeded local-ID mapping and its hash binding to the prompt,
