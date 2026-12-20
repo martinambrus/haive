@@ -1133,7 +1133,7 @@ replay refuses it `artifact_incomplete`, since grading it would grade the trunca
 from the identity's refuses `apply_build_mismatch`. The controller never enqueues a task.
 `test/benchmark-runner-db.test.ts` (see [Testing](testing.md)) proves these against real Postgres and Redis.
 
-The thirteen `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`, names in `bench-names.ts`) are `validate`, `dry-plan`, `run`, `status`,
+The fourteen `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`, names in `bench-names.ts`) are `validate`, `cohort` (see "T867 G3 prerequisite B" below), `dry-plan`, `run`, `status`,
 `recover`, `replay` (`--key-hash`, `--plan-drift refuse|regrade`, default refuse), `credential register` (the owner-only registry writer, see "T867 PR 5b"), `runtime-pins` (see "Runtime pins" under protected PHP verification), `vendor-hash` (see
 "Vendor tree" under protected PHP verification), `key-verification`, `key-plan-refs`, `key-calibration` and `verify-canary` (see "Verification authoring" under protected PHP verification). A plan is one experiment for the cohort's one unit (`units`, when given, must name exactly it) and
 the cohort must match that unit's manifest fixture and prompt hashes, else `cohort_mismatch`. `dry-plan` and `run` also take `--runtime <abs file> --vendor-dir <abs dir>` (both or neither; `run` also takes the absolute `--registry-dir` of the credential registry, and `--concurrency` must be 1: any other value refuses `concurrency_unsupported`), see "T867 G3-1" below. `run` applies both of `validate`'s gates (`capture_not_ready`, `grader_not_ready`) before it registers the pack, needs
@@ -1169,7 +1169,8 @@ calibration and candidate envelopes, `allowUnbounded`, deduplicated and sorted).
 a locator only: `vendorDir` never enters the plan, its tree hash does.
 
 `buildRuntimePlan` (`runtime-plan.ts`) derives the effective plan before the approval hash, so `dry-plan` and `run`
-print and compare the same hash:
+print and compare the same hash. Its runtime pin formulas live in `deriveRuntimeCohort` (`runtime-cohort.ts`), which
+`bench cohort` calls too, so the two never compute a pin differently:
 
 - Verifier image and verifier hash come from `loadVerificationSource(pack)`; the vendor tree hash must equal the
   verification plan's (`vendor_mismatch`; the loader itself refuses `verification_runtime_vendor_mismatch` first when the
@@ -1339,6 +1340,41 @@ Open after G3-6b:
   final replay).
 
 The per-PR notes below that say `bench run` refuses `runtime_not_wired` describe the state when each landed.
+
+## T867 G3 prerequisite B: `bench cohort`
+
+`bench cohort --pack <abs dir> --unit <id> --runtime <abs file> --vendor-dir <abs dir> [--check-plan <abs dry-plan.json>]`
+(plan `docs/plans/benchmark-g3-prereqs.md`) MEASURES the cohort instead of taking it on the caller's word. It is offline
+and zero spend: no database, registry, provider, docker, install or build. It gates nothing yet; enforcement in
+`dry-plan`, `run`, preflight and the child is PR C.
+
+- Recipe `bench-cohort-v1` (`COHORT_RECIPE` in `cohort-inventory.ts`, its hash `COHORT_RECIPE_HASH` pinned by a test).
+  An inventory digest `I(role)` hashes `{recipeVersion, role, executionMode, entries}`, entries sorted by logical POSIX
+  path in code-point order with mode (100644/100755), size and raw-byte sha256, read twice and refused if they differ
+  (`cohort_measurement_changed`). Source maps, declarations and `*.tsbuildinfo` are excluded by the recipe's own list.
+  Anchors come from this executable's installation (the same root the contestant prepare inspects), never from the
+  caller: the worker's `src` under tsx, else `dist`; the resolved `@haive` workspace packages; the runtime dependency
+  closure. Links, missing or unreadable files refuse `cohort_measurement_unavailable`.
+- Execution facts are measured now: build (`computeBuildStamp`), dependency hash (raw `pnpm-lock.yaml` bytes),
+  library, module, adapter, apply, parser, grader and acceptance digests, and the process (Node version, platform,
+  architecture). Capture-time facts come from the validated pack (fixture, portable fields, frozen groups, retrieval
+  references); `producer.sourceHash` is recomputed from the recorded source names AND checked against the current source
+  bytes, so a pack captured before a later change to one of its recorded files refuses `cohort_measurement_mismatch`
+  at `producer.sourceHash` (the same invariant prepare enforces at run time). Runtime pins (images, verifier, limits,
+  egress, tool policy, judging, composition) come from `deriveRuntimeCohort`; the judge configuration from
+  `buildJudgeSpec` with a neutral probe and `judgeConfigSha256`.
+- Boundary: in source mode the recipe does NOT measure `tsx` and its loader and transpiler closure, any tsconfig file,
+  loader caches, `NODE_OPTIONS` preloads or the Node executable's bytes (Node is identified by version, platform and
+  architecture only). The lockfile hash still pins the `tsx` version; a run measured in source mode carries this
+  boundary.
+- Output: emit prints `{ result: 'measured', recipeVersion, recipeHash, cohort, cohortHash, runtimePins, attested }`;
+  `attested` is true only for a clean `commit:` build stamp. `--check-plan` reads an existing `dry-plan` output, rebuilds
+  its plan and hashes, and prints `{ result: 'matched', recipeVersion, recipeHash, cohortHash, planHash, attested }` or
+  refuses `cohort_measurement_mismatch` with sorted field paths only (never values or filesystem paths). Other
+  refusals: `cohort_measurement_unavailable`, `cohort_measurement_changed`, `cohort_recipe_unsupported`, `plan_invalid`,
+  and the shared input, pack, runtime and vendor codes.
+- Cost: one real installation scan takes about 84 s on the dev host. `benchmark-cohort-installed.test.ts` runs it only
+  with `BENCHMARK_COHORT_INSTALLATION_TEST=1`.
 
 ## T867 PR 3: child run protocol
 
