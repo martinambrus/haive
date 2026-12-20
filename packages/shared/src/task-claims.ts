@@ -1,4 +1,9 @@
 export {
+  reconcileTaskClaimReleases,
+  reconcileTaskClaimReleasesBestEffort,
+  CLAIM_RELEASE_BATCH_SIZE,
+} from './task-claim-reconciliation.js';
+export {
   deriveTaskClaimRelease,
   recordTaskClaimRelease,
   requestTaskClaimRelease,

@@ -1,3 +1,4 @@
+import { reconcileTaskClaimReleasesBestEffort } from '@haive/shared/task-claims';
 import { redriveStepSummaries } from './step-summary-redrive.js';
 import { expireFixTestImages } from '../step-engine/steps/workflow/_fix-test-store.js';
 import {
@@ -1065,6 +1066,7 @@ export class StalledTaskSweeper {
 
   /** Exposed for deterministic tests. */
   async sweep(): Promise<{ redriven: number }> {
+    await reconcileTaskClaimReleasesBestEffort(this.db);
     try {
       await expireFixTestImages(this.db);
     } catch (err) {

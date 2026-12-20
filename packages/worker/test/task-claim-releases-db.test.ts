@@ -1,0 +1,300 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { eq, sql } from 'drizzle-orm';
+import { createDatabase, schema, type Database } from '@haive/database';
+import { CONFIG_KEYS, configService } from '@haive/shared';
+import * as claims from '@haive/shared/task-claims';
+import { pollLockBarrier } from './support/benchmark-lock-barrier.js';
+
+const url = process.env.TASK_CLAIM_RELEASES_TEST_URL;
+if (url && new URL(url).pathname !== '/task_claim_releases_test')
+  throw new Error('Use a dedicated task_claim_releases_test database');
+describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
+  let db: Database;
+  const owner = randomUUID();
+  let repo: string;
+  let enabled = true;
+  beforeAll(async () => {
+    db = createDatabase(url!);
+    await db.insert(schema.users).values({
+      id: owner,
+      emailEncrypted: 'fixture',
+      emailBlindIndex: owner,
+      passwordHash: 'fixture',
+    });
+    vi.spyOn(configService, 'getBoolean').mockImplementation(
+      async (key) => key === CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED && enabled,
+    );
+  });
+  beforeEach(async () => {
+    enabled = true;
+    await claims.reconcileTaskClaimReleases(db);
+    repo = randomUUID();
+    await db
+      .insert(schema.repositories)
+      .values({ id: repo, userId: owner, name: 'release fixture', source: 'blank' });
+  });
+  afterAll(async () => {
+    vi.restoreAllMocks();
+    if (!db) return;
+    await db.execute(
+      sql`delete from task_claim_releases where holder_task_id in (select id from tasks where user_id = ${owner}::uuid)`,
+    );
+    await db.delete(schema.users).where(eq(schema.users.id, owner));
+    await db.$client.end({ timeout: 5 });
+  });
+  async function task() {
+    const id = randomUUID();
+    await db.insert(schema.tasks).values({
+      id,
+      userId: owner,
+      repositoryId: repo,
+      type: 'workflow',
+      title: 'fixture',
+      status: 'running',
+    });
+    await claims.writeTaskClaim(db, { taskId: id, expectedFiles: ['a.ts'], componentIds: [] });
+    return id;
+  }
+  const end = (id: string, status: 'completed' | 'failed' | 'cancelled' = 'completed') =>
+    db.update(schema.tasks).set({ status, completedAt: new Date() }).where(eq(schema.tasks.id, id));
+  const releases = (id: string) =>
+    db.select().from(schema.taskClaimReleases).where(eq(schema.taskClaimReleases.holderTaskId, id));
+  const claim = async (id: string) =>
+    (await db.select().from(schema.taskClaims).where(eq(schema.taskClaims.taskId, id)))[0]!;
+  const revive = (id: string) =>
+    db.transaction((tx) =>
+      claims.withTaskClaimRevival(tx, id, async () => {
+        await tx
+          .update(schema.tasks)
+          .set({ status: 'running', completedAt: null })
+          .where(eq(schema.tasks.id, id));
+      }),
+    );
+  it('double release has exactly one immutable row with full tenure precision', async () => {
+    const id = await task();
+    const before = await claim(id);
+    await end(id);
+    await claims.recordTaskClaimRelease(db, id);
+    await claims.recordTaskClaimRelease(db, id);
+    expect(await releases(id)).toMatchObject([
+      { claimedAt: before.claimedAt, outcome: 'ended_without_landing' },
+    ]);
+    expect(await releases(id)).toHaveLength(1);
+  });
+  it('hook races reconciler behind a repository-lock barrier: one row', async () => {
+    const id = await task();
+    await end(id);
+    const held = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    let barrierPid: number;
+    const barrier = db.transaction(async (tx) => {
+      const [pid] = await tx.execute(sql`select pg_backend_pid() as pid`);
+      barrierPid = Number(pid!.pid);
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${claims.taskClaimsLockKey(repo)}, 0))`,
+      );
+      held.resolve();
+      await release.promise;
+    });
+    await held.promise;
+    const hook = claims.recordTaskClaimRelease(db, id);
+    const sweep = claims.reconcileTaskClaimReleases(db);
+    try {
+      await pollLockBarrier(
+        async () => {
+          const [blocked] = await db.execute(sql`select count(*)::int as n from pg_stat_activity
+          where ${barrierPid!}::int = any(pg_blocking_pids(pid))`);
+          return Number(blocked!.n) === 2;
+        },
+        { timeoutMs: 750 },
+      );
+    } finally {
+      release.resolve();
+    }
+    await Promise.all([barrier, hook, sweep]);
+    expect(await releases(id)).toHaveLength(1);
+  });
+  it('repairs terminal commit followed by a crash before the hook, in bounded batches', async () => {
+    const ids = await Promise.all([task(), task()]);
+    for (const id of ids) await end(id);
+    expect(await releases(ids[0]!)).toHaveLength(0);
+    expect(await claims.reconcileTaskClaimReleases(db, { batchSize: 1 })).toBe(1);
+    expect(await claims.reconcileTaskClaimReleases(db, { batchSize: 1 })).toBe(1);
+    expect(await claims.reconcileTaskClaimReleases(db)).toBe(0);
+    for (const id of ids) expect(await releases(id)).toHaveLength(1);
+  });
+  it.each(['failed', 'completed'] as const)(
+    'reviving %s rotates before becoming live and retains the old release',
+    async (status) => {
+      const id = await task();
+      const old = await claim(id);
+      await end(id, status);
+      // Deliberately omit the hook: revival must preserve the ended tenure itself.
+      await revive(id);
+      const next = await claim(id);
+      expect(next.claimedAt > old.claimedAt).toBe(true);
+      expect(await releases(id)).toMatchObject([{ claimedAt: old.claimedAt }]);
+      await claims.writeTaskClaim(db, { taskId: id, expectedFiles: ['b.ts'], componentIds: [] });
+      expect((await claim(id)).claimedAt).toBe(next.claimedAt);
+      await end(id);
+      await claims.recordTaskClaimRelease(db, id);
+      expect(await releases(id)).toHaveLength(2);
+    },
+  );
+  it('refused revival rolls back both release and rotation', async () => {
+    const id = await task();
+    const old = await claim(id);
+    await end(id, 'failed');
+    await expect(
+      db.transaction((tx) =>
+        claims.withTaskClaimRevival(tx, id, async () => {
+          throw new Error('refused');
+        }),
+      ),
+    ).rejects.toThrow('refused');
+    expect(await claim(id)).toEqual(old);
+    expect(await releases(id)).toHaveLength(0);
+  });
+  it('never reissues a released tenure after a clock step; one tenure has one holder across all rows', async () => {
+    const oldId = await task();
+    const ahead = '2099-01-01 00:00:00.123456';
+    await db.insert(schema.taskClaimReleases).values({
+      repositoryId: repo,
+      claimedAt: ahead,
+      holderTaskId: oldId,
+      outcome: 'ended_without_landing',
+    });
+    await db.delete(schema.tasks).where(eq(schema.tasks.id, oldId));
+    const id = await task();
+    expect((await claim(id)).claimedAt).toBe('2099-01-01 00:00:00.123457');
+    await end(id);
+    await claims.recordTaskClaimRelease(db, id);
+    const duplicates = await db.execute(sql`select repository_id, claimed_at from (
+      select repository_id, claimed_at, task_id as holder from task_claims
+      union all select repository_id, claimed_at, holder_task_id from task_claim_releases
+      union all select repository_id, holder_claimed_at, holder_task_id from task_claim_dependencies
+    ) h group by repository_id, claimed_at having count(distinct holder) > 1`);
+    expect(duplicates).toHaveLength(0);
+    await db
+      .delete(schema.taskClaimReleases)
+      .where(eq(schema.taskClaimReleases.holderTaskId, oldId));
+  });
+  it('binds landing to an allocated tenure ahead of the clock, ignoring wall-clock ordering', async () => {
+    const id = await task();
+    const ahead = '2099-01-01 00:00:00.234567';
+    await db
+      .update(schema.taskClaims)
+      .set({ claimedAt: ahead })
+      .where(eq(schema.taskClaims.taskId, id));
+    await db.insert(schema.taskEvents).values({
+      taskId: id,
+      eventType: 'merge.landed',
+      payload: {
+        claimTenure: ahead,
+        mergeStage: 'feature',
+        baseShaBefore: 'a'.repeat(40),
+        baseShaAfter: 'b'.repeat(40),
+        landedOn: 'main',
+        landedAt: new Date().toISOString(),
+        repoPath: '/fixture',
+        dir: '/fixture/base',
+      },
+    });
+    await end(id);
+    await claims.recordTaskClaimRelease(db, id);
+    expect(await releases(id)).toMatchObject([{ claimedAt: ahead, outcome: 'landed' }]);
+  });
+  it('repairs an already released live claim at the next claim write', async () => {
+    const id = await task();
+    const old = await claim(id);
+    await end(id, 'failed');
+    await claims.recordTaskClaimRelease(db, id);
+    await db.update(schema.tasks).set({ status: 'running' }).where(eq(schema.tasks.id, id));
+    await claims.writeTaskClaim(db, { taskId: id, expectedFiles: [], componentIds: [] });
+    expect((await claim(id)).claimedAt > old.claimedAt).toBe(true);
+    expect(await releases(id)).toHaveLength(1);
+  });
+  it('repository deletion retains release/dependency evidence, skips repo-less tasks', async () => {
+    const holder = await task(),
+      waiter = await task();
+    const old = await claim(holder);
+    await end(holder);
+    await claims.recordTaskClaimRelease(db, holder);
+    await db.insert(schema.taskClaimDependencies).values({
+      waiterTaskId: waiter,
+      planningGeneration: randomUUID(),
+      unitKind: 'single',
+      unitKey: 'spec',
+      repositoryId: repo,
+      holderClaimedAt: old.claimedAt,
+      holderTaskId: holder,
+    });
+    await end(waiter, 'cancelled');
+    await db.delete(schema.repositories).where(eq(schema.repositories.id, repo));
+    await expect(claims.recordTaskClaimRelease(db, waiter)).resolves.toBe(false);
+    await expect(claims.reconcileTaskClaimReleases(db)).resolves.toBe(0);
+    expect(await releases(holder)).toHaveLength(1);
+    expect(
+      await db
+        .select()
+        .from(schema.taskClaimDependencies)
+        .where(eq(schema.taskClaimDependencies.waiterTaskId, waiter)),
+    ).toMatchObject([{ state: 'unresolved', holderTaskId: holder }]);
+  });
+  it('claims gate controls writes independently of the disabled park gate; config failure rejects', async () => {
+    const id = await task();
+    await end(id);
+    enabled = false;
+    expect(await claims.recordTaskClaimRelease(db, id)).toBe(false);
+    expect(await claims.reconcileTaskClaimReleases(db)).toBe(0);
+    enabled = true;
+    vi.mocked(configService.getBoolean).mockRejectedValueOnce(
+      Object.assign(new Error('unavailable'), { code: 'CONNECTION_CLOSED' }),
+    );
+    await expect(claims.recordTaskClaimRelease(db, id)).rejects.toThrow('unavailable');
+    expect(await claims.recordTaskClaimRelease(db, id)).toBe(true);
+  });
+  it('durable feature landing survives reset; new tenure cannot inherit old landing', async () => {
+    const id = await task();
+    const step = randomUUID();
+    await db.insert(schema.taskSteps).values({
+      id: step,
+      taskId: id,
+      stepId: '12-worktree-cleanup',
+      stepIndex: 12,
+      title: 'cleanup',
+      status: 'done',
+    });
+    await db.insert(schema.taskEvents).values({
+      taskId: id,
+      taskStepId: step,
+      eventType: 'merge.landed',
+      payload: {
+        mergeStage: 'feature',
+        baseShaBefore: 'a'.repeat(40),
+        baseShaAfter: 'b'.repeat(40),
+        landedOn: 'main',
+        landedAt: new Date().toISOString(),
+        repoPath: '/fixture',
+        dir: '/fixture/base',
+      },
+    });
+    await db
+      .update(schema.taskSteps)
+      .set({ status: 'pending', output: null, mergeResolveState: null })
+      .where(eq(schema.taskSteps.id, step));
+    await end(id);
+    await claims.recordTaskClaimRelease(db, id);
+    expect(await releases(id)).toMatchObject([
+      { outcome: 'landed', landedCommit: 'b'.repeat(40), landedBase: 'main' },
+    ]);
+    await revive(id);
+    await end(id);
+    await claims.recordTaskClaimRelease(db, id);
+    expect((await releases(id)).map((r) => r.outcome).sort()).toEqual([
+      'ended_without_landing',
+      'landed',
+    ]);
+  });
+});
