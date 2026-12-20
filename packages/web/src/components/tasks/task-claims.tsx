@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { TaskClaimView, TaskClaimParkView } from '@haive/shared/task-claim-paths';
 import { api } from '@/lib/api-client';
@@ -37,6 +37,7 @@ export function TaskClaims({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
+  const dialogVersion = useRef(0);
   useEffect(() => {
     let active = true;
     let busy = false;
@@ -86,6 +87,7 @@ export function TaskClaims({
   const banner = claimParkBanner(park, { paused, statusMessage: liveStep?.statusMessage });
   const proceed = async () => {
     if (!dialogParkId || submitting) return;
+    const version = dialogVersion.current;
     setSubmitting(true);
     setError(null);
     try {
@@ -97,18 +99,36 @@ export function TaskClaims({
       setRevision((n) => n + 1);
       void onProceed?.();
     } catch (cause) {
-      const code = (cause as { code?: string }).code;
+      if (version !== dialogVersion.current) return;
+      const { code, status } = cause as { code?: string; status?: number };
       setError(
         code === 'claim_park_resuming'
           ? 'This park is already resuming after a release. Refresh the task.'
           : code === 'claim_park_stale'
             ? 'This park is no longer current. Refresh the task before proceeding.'
-            : 'Proceed could not be confirmed. Refresh the task and try again.',
+            : status === 401
+              ? 'Your session has expired. Sign in again before proceeding.'
+              : status === 404
+                ? 'This task is no longer available. Return to the task list.'
+                : status === 403
+                  ? 'You do not have permission to proceed with this task.'
+                  : status === 503 || status === 429
+                    ? 'Proceed is temporarily unavailable. Try again shortly.'
+                    : status === 409
+                      ? 'The task changed or is busy. Refresh the task and try again.'
+                      : status == null
+                        ? 'The connection failed. Check your connection and try again.'
+                        : 'The server could not complete Proceed. Refresh the task and try again.',
       );
       setRevision((n) => n + 1);
     } finally {
       setSubmitting(false);
     }
+  };
+  const closeDialog = () => {
+    dialogVersion.current += 1;
+    setDialogParkId(null);
+    setError(null);
   };
   if (!claims.length && !banner && !dialogParkId && !error) return null;
   return (
@@ -169,7 +189,7 @@ export function TaskClaims({
         <Dialog
           open
           onOpenChange={(open) => {
-            if (!open) setDialogParkId(null);
+            if (!open) closeDialog();
           }}
           aria-label="Proceed anyway"
         >
@@ -181,11 +201,7 @@ export function TaskClaims({
             </div>
           )}
           <div className="mt-4 flex justify-end gap-3">
-            <button
-              type="button"
-              className="text-neutral-300"
-              onClick={() => setDialogParkId(null)}
-            >
+            <button type="button" className="text-neutral-300" onClick={closeDialog}>
               Cancel
             </button>
             <button

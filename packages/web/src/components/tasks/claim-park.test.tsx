@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { TaskClaims } from './task-claims';
 const h = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock('@/lib/api-client', () => ({ api: h }));
@@ -127,4 +127,57 @@ it('resuming has neither person-wait copy nor a Proceed button', async () => {
   await screen.findByText(/resuming after a release/);
   expect(screen.queryAllByText(/waiting on a person/i)).toHaveLength(0);
   expect(screen.queryByRole('button', { name: 'Proceed anyway' })).toBeNull();
+});
+
+it.each([
+  [401, 'Sign in again'],
+  [404, 'no longer available'],
+  [503, 'temporarily unavailable'],
+  [500, 'could not complete'],
+  [undefined, 'connection'],
+])('explains HTTP %s failures', async (status, copy) => {
+  h.get.mockResolvedValue({ claims: [], park: park() });
+  h.post.mockRejectedValue(Object.assign(new Error('opaque'), { status }));
+  render(<TaskClaims taskId="waiter" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Proceed anyway' }));
+  fireEvent.click(
+    within(screen.getByRole('dialog')).getByRole('button', { name: 'Proceed anyway' }),
+  );
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain(copy));
+});
+it.each(['Cancel', 'Escape'])('clears a Proceed error when closing with %s', async (close) => {
+  h.get.mockResolvedValue({ claims: [], park: park() });
+  h.post.mockRejectedValue(
+    Object.assign(new Error('opaque'), { code: 'claim_park_stale', status: 409 }),
+  );
+  render(<TaskClaims taskId="waiter" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Proceed anyway' }));
+  fireEvent.click(
+    within(screen.getByRole('dialog')).getByRole('button', { name: 'Proceed anyway' }),
+  );
+  await screen.findByRole('alert');
+  if (close === 'Cancel') fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  else fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('does not restore an error after a pending dialog was cancelled', async () => {
+  h.get.mockResolvedValue({ claims: [], park: park() });
+  let reject!: (cause: Error) => void;
+  h.post.mockReturnValue(
+    new Promise((_, no) => {
+      reject = no;
+    }),
+  );
+  render(<TaskClaims taskId="waiter" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Proceed anyway' }));
+  fireEvent.click(
+    within(screen.getByRole('dialog')).getByRole('button', { name: 'Proceed anyway' }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  await act(async () => {
+    reject(new Error('offline'));
+  });
+  expect(screen.queryByRole('alert')).toBeNull();
 });
