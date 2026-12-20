@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { isDevVersion, logger } from '@haive/shared';
 import { gitExec } from './repo/git-exec.js';
 
+export const INSTALLATION_ROOT = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const UNKNOWN = 'unknown';
 const DEFAULT_TIMEOUT_MS = 30_000;
 export const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -99,7 +100,7 @@ async function gitStamp(top: string, env: NodeJS.ProcessEnv, deadline: number): 
 
 export async function computeBuildStamp(opts: {
   startDir: string;
-  /** Stop here even when an unrelated parent is a Git repository. Defaults to startDir. */
+  /** Stop here even when an unrelated parent is a Git repository. Defaults to this executable's installation root. */
   installationRoot?: string;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
@@ -107,7 +108,7 @@ export async function computeBuildStamp(opts: {
   try {
     const env = opts.env ?? process.env;
     const deadline = Date.now() + (opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-    const top = await checkoutTop(opts.startDir, opts.installationRoot ?? opts.startDir);
+    const top = await checkoutTop(opts.startDir, opts.installationRoot ?? INSTALLATION_ROOT);
     if (top !== null) return await gitStamp(top, env, deadline);
     const version = env.HAIVE_VERSION;
     return version && !isDevVersion(version) ? `release:${version}` : UNKNOWN;
@@ -119,7 +120,7 @@ export async function computeBuildStamp(opts: {
 export function initBuildStamp(): Promise<string> {
   started ??= computeBuildStamp({
     startDir: path.dirname(fileURLToPath(import.meta.url)),
-    installationRoot: fileURLToPath(new URL('../../..', import.meta.url)),
+    installationRoot: INSTALLATION_ROOT,
   }).then((value) => {
     stamp = value;
     logger.info({ buildStamp: value }, 'haive build stamp');
