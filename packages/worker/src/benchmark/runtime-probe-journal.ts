@@ -33,7 +33,8 @@ export async function listRuntimeProbes(
   });
   const probes: RuntimeProbe[] = [];
   for (const entry of entries ?? []) {
-    if (!entry.name.startsWith('.runtime-probe-')) continue;
+    const match = /^\.runtime-probe-(.+)\.json$/.exec(entry.name);
+    if (!match || !uuid.safeParse(match[1]).success) continue;
     let modifiedAt: number | null = null;
     try {
       const stat = await lstatNoFollow(root, entry.name, { strict: true });

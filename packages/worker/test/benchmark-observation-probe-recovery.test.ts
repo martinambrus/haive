@@ -202,3 +202,30 @@ it.each(['EACCES', 'EIO', 'EMFILE', 'directory', 'mtime'])(
     }
   },
 );
+
+it('T871-F2-2 ignores every name outside the exact lowercase UUID index form', async () => {
+  const w = world();
+  const good = w.add();
+  const id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const names = [
+    '.runtime-probe-foo.bak',
+    '.runtime-probe-foo.json',
+    '.runtime-probe-' + id.toUpperCase() + '.json',
+    '.runtime-probe-' + id + '.json.bak',
+    '.runtime-probe-' + id,
+    '.runtime-probe-00000000-0000-0000-0000-00000000000g.json',
+    '.runtime-probe-123.json',
+    '.runtime-probe-directory',
+  ];
+  for (const name of names) {
+    const file = path.join(w.root, name);
+    if (name.endsWith('directory')) mkdirSync(file);
+    else writeFileSync(file, '{');
+    const old = new Date(Date.now() - 96_000);
+    utimesSync(file, old, old);
+  }
+  expect(await w.run()).toMatchObject({ complete: true, checked: 1, absent: 1, problems: [] });
+  expect(good.exists()).toBe(false);
+  for (const name of names) expect(existsSync(path.join(w.root, name))).toBe(true);
+  expect(w.docker).not.toHaveBeenCalled();
+});
