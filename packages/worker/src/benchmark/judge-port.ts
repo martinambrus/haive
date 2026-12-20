@@ -65,7 +65,7 @@ import { PROOF_REFUSAL_DETAILS, type ProofRefusalDetail } from './run.js';
 export const JUDGE_PORT_TIMEOUTS = {
   /** One read-only broker check or image inspect in a preflight. */
   checkMs: 10_000,
-  /** The stages before the lease: reserve, egress proof, resources, image inspect. */
+  /** The stages before the lease: reserve, egress proof, resources, image inspect, store start. */
   proveMs: 300_000,
   /** The broker acquire. */
   leaseMs: 120_000,
@@ -73,7 +73,9 @@ export const JUDGE_PORT_TIMEOUTS = {
   holdMs: 300_000,
   /** The lease finish, and each local release step. */
   releaseMs: JUDGE_PROOF_RELEASE_MS,
+  /** The isolated child must be ready within this startup budget. */
   childReadyMs: 60_000,
+  /** The isolated child's teardown reserve after its run window. */
   childCleanupMs: 30_000,
 } as const;
 
@@ -93,6 +95,7 @@ export interface JudgePortOptions {
   outcomeMaxBytes?: number;
   /** Runs the frame in the isolated child (production) or in process (a test). Never retried. */
   runChild?: ObservationPortOptions['runChild'];
+  /** Starts private stores before the lease; their handle closes after the child stops. */
   startStores?(input: StartStoresInput): Promise<ObservationStores>;
   timeouts?: Partial<Record<keyof typeof JUDGE_PORT_TIMEOUTS, number>>;
 }
