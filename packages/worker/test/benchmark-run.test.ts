@@ -582,6 +582,42 @@ describe('(c) finalizeIdempotent', () => {
 });
 
 describe('(d) settlement hookup', () => {
+  it.each([true, false])(
+    'T871-review-2 cancels before reserving after preflight (ready=%s)',
+    async (ok) => {
+      const w = world();
+      const ac = new AbortController();
+      w.port.preflight = async () => {
+        ac.abort();
+        return ok ? { ok: true } : { ok: false, code: 'blocked' };
+      };
+      expect(await runSlot(await deps(w), input(w, 'slot-1', { signal: ac.signal }))).toEqual({
+        status: 'cancelled',
+        dispatchedAt: null,
+      });
+      expect(w.store.reserveCalls).toBe(0);
+      expect(only(w)).toEqual([]);
+      expect(w.port.executeCalls).toBe(0);
+    },
+  );
+
+  it('T871-review-2 still settles an existing unsent reservation after preflight abort', async () => {
+    const w = world();
+    const ac = new AbortController();
+    const row = await w.store.reserveRun(w.store.experimentId, 'slot-1');
+    w.port.preflight = async () => {
+      ac.abort();
+      return { ok: false, code: 'blocked' };
+    };
+    const r = await runSlot(await deps(w), input(w, 'slot-1', { signal: ac.signal }));
+    expect(finalizedResult(r).outcome).toBe('cancelled');
+    expect(only(w)).toHaveLength(1);
+    expect(only(w)[0]!.id).toBe(row.id);
+    expect(only(w)[0]!.dispatchedAt).toBeNull();
+    expect(w.store.reserveCalls).toBe(1);
+    expect(w.port.executeCalls).toBe(0);
+  });
+
   it('unsent cancellation finalizes {0,0} without a send or a stamp', async () => {
     const w = world();
     const ac = new AbortController();

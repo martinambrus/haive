@@ -323,6 +323,18 @@ export async function openRunRuntime(
       }
       throw new RunRuntimeRefusal('preflight_refused', checked.code);
     }
+    async function portPreflight() {
+      assertOpen();
+      if (controller.signal.aborted) return { ok: true as const };
+      try {
+        return await preflight(controller.signal);
+      } catch (error) {
+        // Admission reads the signal before reserving; an abort is not a readiness refusal.
+        if (controller.signal.aborted && error === controller.signal.reason)
+          return { ok: true as const };
+        throw error;
+      }
+    }
     let base: ObservationPort;
     try {
       const made = await within(
@@ -354,8 +366,8 @@ export async function openRunRuntime(
     }
     const port: ObservationPort = {
       preflight: async (req) => {
-        const ready = await preflight();
-        if (!ready.ok) return ready;
+        const ready = await portPreflight();
+        if (!ready.ok || controller.signal.aborted) return ready;
         if (
           req.accountRef !== plan.providerRef ||
           canonicalJson(req.experiment.cohort) !== canonicalJson(plan.cohort)
@@ -402,8 +414,8 @@ export async function openRunRuntime(
           });
           return {
             preflight: async (req) => {
-              const ready = await preflight();
-              if (!ready.ok) return ready;
+              const ready = await portPreflight();
+              if (!ready.ok || controller.signal.aborted) return ready;
               if (canonicalJson(req.profile) !== canonicalJson(document.judge.profile))
                 return { ok: false, code: 'runtime_mismatch' };
               return judge.preflight(req);

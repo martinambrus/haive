@@ -145,6 +145,68 @@ async function open(w: ReturnType<typeof world>) {
 }
 
 describe('lazy command runtime', () => {
+  it.each([
+    ['contestant', 'broker'],
+    ['contestant', 'price'],
+    ['judge', 'broker'],
+    ['judge', 'price'],
+  ] as const)(
+    'T871-review-2 interrupts %s preflight during a hung %s check',
+    async (role, stage) => {
+      const w = world();
+      const controller = new AbortController();
+      Object.assign(w.input, { signal: controller.signal });
+      const runtime = await open(w);
+      const judge = await runtime.judgePort(randomUUID());
+      vi.useFakeTimers();
+      let entered!: () => void;
+      const started = new Promise<void>((resolve) => (entered = resolve));
+      let unblock!: () => void;
+      const blocked = new Promise<void>((resolve) => (unblock = resolve));
+      if (stage === 'broker')
+        w.broker.check.mockImplementationOnce(async () => {
+          entered();
+          await blocked;
+          return {} as never;
+        });
+      else {
+        const rows = w.rows.getMockImplementation()!;
+        w.rows.mockImplementationOnce(async (...args) => {
+          entered();
+          await blocked;
+          return rows(...args);
+        });
+      }
+      const pending =
+        role === 'contestant'
+          ? runtime.port.preflight({
+              accountRef: w.input.plan.providerRef,
+              experiment: { cohort: w.input.plan.cohort },
+            } as never)
+          : judge.preflight({
+              profile: w.input.plan.runtime!.judge.profile,
+              repeatIndex: 0,
+              observationId: null,
+            });
+      let settled = false;
+      void pending.then(() => (settled = true));
+      await started;
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(1);
+      const promptly = settled;
+      unblock();
+      try {
+        expect(await pending).toEqual({ ok: true });
+        expect(promptly).toBe(true);
+        expect(w.raw.preflight).not.toHaveBeenCalled();
+      } finally {
+        await runtime.close();
+      }
+      expect(w.moduleClose).toHaveBeenCalledOnce();
+      expect(w.pricingClose).toHaveBeenCalledOnce();
+    },
+  );
+
   it('T871-4 preserves root-probe cleanup failure when startup is aborted', async () => {
     const w = world();
     const controller = new AbortController();

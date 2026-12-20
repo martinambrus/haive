@@ -405,19 +405,72 @@ describe('bench run opens its approved runtime', () => {
     const events = result.lines
       .filter((line) => 'schemaVersion' in line)
       .map((line) => resultEventSchema.parse(line));
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({ outcome: 'cancelled', gradeState: 'not_run' });
-    expect(result.lines.some((line) => line.code === 'controller_error')).toBe(false);
+    expect(events).toHaveLength(0);
+    expect(result.lines).toContainEqual({
+      result: 'cancelled',
+      experimentId: [...w.store.experiments.keys()][0],
+      slotId: w.plan.slots[0]!.id,
+      dispatchedAt: null,
+    });
+    expect(result.lines.some((line) => line.result === 'refused')).toBe(false);
     expect(result.lines.at(-1)).toMatchObject({
       result: 'not_started',
       slotIds: [w.plan.slots[1]!.id],
     });
     const rows = [...w.store.runs.values()];
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ outcome: 'cancelled', dispatchedAt: null });
+    expect(rows).toHaveLength(0);
     expect(w.port.execute).not.toHaveBeenCalled();
     expect(w.close).toHaveBeenCalledOnce();
     expect(runtime.pricingClose).toHaveBeenCalledOnce();
+  });
+
+  it('T871-review-2 cancels a slot signalled during a hung runtime broker check without a reservation', async () => {
+    const w = await world();
+    const runtime = await realRuntime(w);
+    const open = w.openRunRuntime.getMockImplementation()!;
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => (entered = resolve));
+    let unblock!: () => void;
+    const blocked = new Promise<void>((resolve) => (unblock = resolve));
+    w.openRunRuntime.mockImplementation(async (input) => {
+      const handle = await open(input);
+      vi.useFakeTimers();
+      runtime.broker.check.mockImplementationOnce(async () => {
+        process.emit('SIGTERM');
+        entered();
+        await blocked;
+        return {} as never;
+      });
+      return handle;
+    });
+    try {
+      let settled = false;
+      const pending = invoke(w.args, w.deps);
+      void pending.then(() => (settled = true));
+      await started;
+      await vi.advanceTimersByTimeAsync(1);
+      const promptly = settled;
+      unblock();
+      const result = await pending;
+      expect(promptly).toBe(true);
+      expect(result.code).toBe(3);
+      expect(result.lines).toContainEqual({
+        result: 'cancelled',
+        experimentId: [...w.store.experiments.keys()][0],
+        slotId: w.plan.slots[0]!.id,
+        dispatchedAt: null,
+      });
+      expect(result.lines.some((line) => line.result === 'refused')).toBe(false);
+      expect(w.store.runs.size).toBe(0);
+      expect(w.port.execute).not.toHaveBeenCalled();
+      expect(w.judges.reserveObservation).not.toHaveBeenCalled();
+      expect(runtime.broker.acquire).not.toHaveBeenCalled();
+      expect(w.close).toHaveBeenCalledOnce();
+      expect(runtime.pricingClose).toHaveBeenCalledOnce();
+    } finally {
+      unblock();
+      vi.useRealTimers();
+    }
   });
 
   it('T871-fix-2 forwards mid-send abort through the real runtime wrapper', async () => {

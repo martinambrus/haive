@@ -862,6 +862,9 @@ async function runWithSignal(
         }
         if (runtimeClosed && gradeRefusal !== null)
           closedRuntimeRefusal = { code: gradeRefusal, detail: gradeRefusalDetail };
+      } else if (result.status === 'cancelled') {
+        code = 3;
+        out({ result: 'cancelled', experimentId: exp.id, slotId, dispatchedAt: null });
       } else if (result.status === 'refused') {
         code = 3;
         out(
