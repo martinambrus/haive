@@ -289,6 +289,23 @@ async function realRuntime(w: Awaited<ReturnType<typeof world>>) {
 }
 
 describe('bench run opens its approved runtime', () => {
+  it.each(['open', 'grading'] as const)(
+    'T871-review-2 reports an unrelated AbortError from %s as unexpected',
+    async (stage) => {
+      const w = await world();
+      const fail = () => {
+        throw new DOMException('private-unrelated-abort', 'AbortError');
+      };
+      if (stage === 'open') w.openRunRuntime.mockImplementation(async () => fail());
+      else w.deps.replay = { grade: fail };
+      const result = await invoke(w.args, w.deps);
+      expect(result.code).toBe(1);
+      expect(result.lines.at(-1)).toEqual({ result: 'failed', code: 'unexpected' });
+      expect(JSON.stringify(result)).not.toContain('private-');
+      if (stage === 'grading') expect(w.close).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each(['typed', 'unexpected', 'runtime', 'grading'] as const)(
     'T871-fix-1 preserves a %s error concurrent with a signal',
     async (stage) => {

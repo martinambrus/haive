@@ -639,8 +639,8 @@ async function listRunIds(store: BenchStore, experimentId: string): Promise<stri
 
 function isAbort(error: unknown, signal: AbortSignal): boolean {
   return (
-    (signal.aborted && error === signal.reason) ||
-    (error instanceof Error && error.name === 'AbortError')
+    signal.aborted &&
+    (error === signal.reason || (error instanceof Error && error.name === 'AbortError'))
   );
 }
 
