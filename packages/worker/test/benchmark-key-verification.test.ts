@@ -538,6 +538,28 @@ const REFUSALS: Scenario[] = [
 ];
 
 describe('bench key-verification', () => {
+  it('refuses a symlinked ancestor of --section and accepts the plain path', async () => {
+    const ws = await workspace();
+    const plain = path.join(ws.root, 'inputs', 'nested', `${marked('input-file')}.json`);
+    await mkdir(path.dirname(plain), { recursive: true });
+    await writeFile(plain, await readFile(ws.sectionFile));
+    const alias = path.join(ws.root, marked('input-alias'));
+    await symlink(path.join(ws.root, 'inputs'), alias);
+    setFlag(ws, '--section', path.join(alias, 'nested', path.basename(plain)));
+    rec.calls.length = 0;
+    const cap = captureWrites();
+    try {
+      await expectRefused(ws, 'section_unreadable');
+      expect(await hashTree(ws.out)).toBe('absent');
+      setFlag(ws, '--section', plain);
+      const got = await runWritten(ws, `verification plan added by ${AUTHOR}`);
+      expect(findMarks([...got.raw, ...got.err].join('\n'))).toEqual([]);
+    } finally {
+      cap.stop();
+    }
+    expect(findMarks([...cap.texts, ...rec.calls].join('\n'))).toEqual([]);
+  });
+
   it('K1 writes the new pack, prints hashes only and reseals the key', async () => {
     const ws = await workspace();
     const old = ws.pack;

@@ -528,6 +528,36 @@ describe('corpus/schema/materializer refusals', () => {
 });
 
 describe('filesystem and output boundaries', () => {
+  it.each(['corpus', 'judging-policy'] as const)(
+    'refuses a symlinked ancestor of --%s and accepts the plain path',
+    async (flag) => {
+      const ws = await calWorkspace();
+      if (flag === 'judging-policy') await withPolicy(ws, policy());
+      const original = ws.argv[ws.argv.indexOf(`--${flag}`) + 1]!;
+      const plain = path.join(ws.root, 'inputs', 'nested', `${marked('input-file')}.json`);
+      await mkdir(path.dirname(plain), { recursive: true });
+      await writeFile(plain, await readFile(original));
+      const alias = path.join(ws.root, marked('input-alias'));
+      await symlink(path.join(ws.root, 'inputs'), alias);
+      swap(ws, `--${flag}`, path.join(alias, 'nested', path.basename(plain)));
+      await refused(ws, flag === 'corpus' ? 'corpus_unreadable' : 'policy_unreadable');
+      expect(await hashTree(ws.out)).toBe('absent');
+
+      swap(ws, `--${flag}`, plain);
+      const cap = captureWrites();
+      let got;
+      try {
+        got = await ws.run();
+      } finally {
+        cap.stop();
+      }
+      expect(got.code).toBe(0);
+      expect(got.err).toEqual([]);
+      expect(findMarks([...got.raw, ...got.err, ...cap.texts].join('\n'))).toEqual([]);
+      expect((await readPackAt(ws.out)).manifest.inputHash).toBe(ws.pack.manifest.inputHash);
+    },
+  );
+
   it.each([
     'repo',
     'nonempty',

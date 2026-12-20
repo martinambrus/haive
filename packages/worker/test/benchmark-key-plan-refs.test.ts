@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -597,6 +597,40 @@ describe('bench key-plan-refs', () => {
 });
 
 describe('bench key-plan-refs refusals', () => {
+  it('refuses a symlinked ancestor of --map and accepts the plain path', async () => {
+    const ws = await workspace();
+    const plain = path.join(ws.root, 'inputs', 'nested', `${marked('input-file')}.json`);
+    await mkdir(path.dirname(plain), { recursive: true });
+    await writeFile(plain, await readFile(ws.mapFile));
+    const alias = path.join(ws.root, marked('input-alias'));
+    await symlink(path.join(ws.root, 'inputs'), alias);
+    ws.argv[ws.argv.indexOf('--map') + 1] = path.join(alias, 'nested', path.basename(plain));
+    const before = await hashTree(ws.root);
+    const cap = captureWrites();
+    try {
+      const got = await ws.run();
+      expect(got).toEqual({
+        code: 3,
+        raw: [JSON.stringify({ result: 'refused', code: 'map_unreadable' })],
+        lines: [{ result: 'refused', code: 'map_unreadable' }],
+        err: [],
+      });
+      expect(await hashTree(ws.root)).toBe(before);
+      expect(await hashTree(ws.out)).toBe('absent');
+      expect(findMarks([...got.raw, ...got.err].join('\n'))).toEqual([]);
+
+      ws.argv[ws.argv.indexOf('--map') + 1] = plain;
+      const written = await ws.run();
+      expect(written.code).toBe(0);
+      expect(written.err).toEqual([]);
+      expect(findMarks([...written.raw, ...written.err].join('\n'))).toEqual([]);
+      expect((await readPackAt(ws.out)).manifest.inputHash).toBe(ws.pack.manifest.inputHash);
+    } finally {
+      cap.stop();
+    }
+    expect(findMarks(cap.texts.join('\n'))).toEqual([]);
+  });
+
   const NEW_ID = randomUUID();
   const refused = (
     name: string,

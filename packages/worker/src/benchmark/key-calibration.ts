@@ -1,4 +1,3 @@
-import path from 'node:path';
 import { z } from 'zod';
 import type { ObjectRef, Pack, PackManifest } from '@haive/module-benchmarks/contracts';
 import {
@@ -123,8 +122,8 @@ export async function writeKeyCalibration(
     try {
       bytes = (
         await readObject(
-          path.dirname(input.judgingPolicyFile),
-          path.basename(input.judgingPolicyFile),
+          '/',
+          input.judgingPolicyFile.slice(1),
           input.policyMaxBytes ?? POLICY_MAX_BYTES,
         )
       ).data;
@@ -141,11 +140,7 @@ export async function writeKeyCalibration(
   let bytes: Buffer;
   try {
     bytes = (
-      await readObject(
-        path.dirname(input.corpusFile),
-        path.basename(input.corpusFile),
-        input.corpusMaxBytes ?? CORPUS_MAX_BYTES,
-      )
+      await readObject('/', input.corpusFile.slice(1), input.corpusMaxBytes ?? CORPUS_MAX_BYTES)
     ).data;
   } catch {
     throw new AuthoringRefusal('corpus_unreadable');
