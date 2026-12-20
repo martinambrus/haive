@@ -69,6 +69,8 @@ const gatedFiles = testFiles(join(root, 'packages'))
 
 // These files already run with their guard's URL in independent CI steps.
 const exemptions = {
+  'packages/worker/test/benchmark-cohort-installed.test.ts':
+    'manual opt-in (BENCHMARK_COHORT_INSTALLATION_TEST=1): scans the real installed worker, libraries and benchmark module dependency closures with measureInstallation under default bounds; the two-pass descriptor scan exceeds 60 s locally and needs built workspace artifacts. No database, Redis, Docker, provider, install or build; synthetic controls remain in benchmark-cohort-inventory.test.ts.',
   'packages/worker/test/benchmark-production-runtime-root-docker.test.ts':
     'manual opt-in (BENCHMARK_RUNTIME_ROOT_DOCKER_TEST=1): runs as uid 1000 with a locally present node image and --pull never, proves sandbox-readable and root-owned 0600 bind markers offline; labels every container and removes only created exact ids; enabled runs without the local image fail.',
   'packages/worker/test/benchmark-production-judge-docker.test.ts':
@@ -410,6 +412,7 @@ describe('the environment-gated list in ci.yml', () => {
     for (const file of Object.keys(exemptions).filter(
       (file) =>
         ![
+          'packages/worker/test/benchmark-cohort-installed.test.ts',
           'packages/worker/test/module-source-pin.test.ts',
           'packages/worker/test/owned-invocation-docker.test.ts',
           'packages/worker/test/transport-policy-image.test.ts',
