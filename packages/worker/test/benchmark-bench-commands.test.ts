@@ -100,6 +100,13 @@ const runArgs = (s: Awaited<ReturnType<typeof setup>>, extra: string[] = [], has
 ];
 
 describe('usage strictness', () => {
+  it('advertises the supported serial concurrency', async () => {
+    const result = await bench(['run'], {});
+    expect(result.code).toBe(2);
+    expect(result.err.join('\n')).toContain('[--concurrency 1]');
+    expect(result.err.join('\n')).not.toContain('--concurrency <n>');
+  });
+
   const cases: string[][] = [
     ['validate'],
     ['validate', '--pack'],

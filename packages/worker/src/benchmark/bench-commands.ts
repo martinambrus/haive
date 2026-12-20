@@ -31,8 +31,7 @@ import { BENCH_COMMANDS } from './bench-names.js';
 import { buildRuntimePlan } from './runtime-plan.js';
 import { RuntimePlanRefusal } from './runtime-document.js';
 import { VerificationSourceRefusal } from './verification-source.js';
-import { buildPlan, PlanRefusal } from './bench-plan.js';
-import type { BenchPlan } from './bench-plan.js';
+import { buildPlan, PlanRefusal, type BenchPlan } from './bench-plan.js';
 import { CohortRefusal, isExportable } from './cohort.js';
 import { readObject } from './manifest-inputs.js';
 import { restoreBaseFromPack } from './pack-restore.js';
@@ -183,7 +182,7 @@ const SPECS: Record<
   },
   run: {
     usage:
-      'usage: bench run --pack <dir> --input <file> --approved-plan-hash <hash> --account-ref <id> --artifact-root <abs dir> [--experiment <uuid>] [--phase primary|extra|all] [--concurrency <n>] [--runtime <abs file> --vendor-dir <abs dir>] [--registry-dir <abs dir>]',
+      'usage: bench run --pack <dir> --input <file> --approved-plan-hash <hash> --account-ref <id> --artifact-root <abs dir> [--experiment <uuid>] [--phase primary|extra|all] [--concurrency 1] [--runtime <abs file> --vendor-dir <abs dir>] [--registry-dir <abs dir>]',
     values: [
       'pack',
       'input',
