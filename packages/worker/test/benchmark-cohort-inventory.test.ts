@@ -8,6 +8,7 @@ import {
   COHORT_RECIPE,
   inventoryDigest,
   readInventory,
+  readInstallationFile,
   resolveInstallation,
 } from '../src/benchmark/cohort-inventory.js';
 import * as safe from '@haive/shared/fs-safe';
@@ -117,6 +118,70 @@ describe('cohort inventory recipe v1', () => {
     });
     await expect(read(t.targets)).rejects.toMatchObject({ code: 'cohort_measurement_changed' });
   });
+  it('orders code points rather than locale collation', async () => {
+    const t = await tree(['Z.js', 'a.js']);
+    const names = (await read(t.targets)).entries.map((e) => e.path);
+    expect(names).toEqual(['runtime/Z.js', 'runtime/a.js']);
+    expect([...names].sort((a, b) => a.localeCompare(b))).not.toEqual(names);
+  });
+  it.each(['source', 'dist'] as const)('selects the worker %s anchor tree', async (mode) => {
+    const resolved = await resolveInstallation({}, mode);
+    const worker = resolved.worker.filter((target) => target.logical.startsWith('worker/'));
+    expect(resolved.executionMode).toBe(mode);
+    expect(
+      worker.find((target) => target.logical === `worker/${mode === 'source' ? 'src' : 'dist'}`),
+    ).toMatchObject({ rel: mode === 'source' ? 'src' : 'dist' });
+    expect(
+      worker.some((target) => target.logical === `worker/${mode === 'source' ? 'dist' : 'src'}`),
+    ).toBe(false);
+  });
+  it('refuses a change during the FIRST inventory pass', async () => {
+    const t = await tree();
+    const listing = vi.spyOn(safe, 'readdirNoFollow');
+    const original = safe.openFileNoFollow;
+    let changed = false;
+    vi.spyOn(safe, 'openFileNoFollow').mockImplementation(async (...args) => {
+      if (!changed && args[0] === t.root && args[1] === 'a.js') {
+        changed = true;
+        await chmod(path.join(t.root, 'a.js'), 0o755);
+      }
+      return original(...args);
+    });
+    await expect(read(t.targets)).rejects.toMatchObject({ code: 'cohort_measurement_changed' });
+    expect(changed).toBe(true);
+    expect(listing).toHaveBeenCalledTimes(1);
+  });
+  it('checks the held file stamp after reading bytes', async () => {
+    const t = await tree();
+    const original = safe.openFileNoFollow;
+    vi.spyOn(safe, 'openFileNoFollow').mockImplementation(async (...args) => {
+      const handle = await original(...args);
+      if (handle) {
+        const stat = handle.stat.bind(handle);
+        let stats = 0;
+        vi.spyOn(handle, 'stat').mockImplementation(async () => {
+          if (++stats === 2) await chmod(path.join(t.root, 'a.js'), 0o755);
+          return stat();
+        });
+      }
+      return handle;
+    });
+    await expect(readInstallationFile(t.root, 'a.js', 64)).rejects.toMatchObject({
+      code: 'cohort_measurement_changed',
+    });
+  });
+  it.each(['replacement', 'missing'])('checks the named file stamp: %s', async (kind) => {
+    const t = await tree();
+    const original = safe.lstatNoFollow;
+    vi.spyOn(safe, 'lstatNoFollow').mockImplementation(async (...args) => {
+      await rm(path.join(t.root, 'a.js'));
+      if (kind === 'replacement') await writeFile(path.join(t.root, 'a.js'), 'a.js\r\n');
+      return original(...args);
+    });
+    await expect(readInstallationFile(t.root, 'a.js', 64)).rejects.toMatchObject({
+      code: 'cohort_measurement_changed',
+    });
+  });
   it('uses small injected bounds for files, bytes, depth and packages', async () => {
     const t = await tree();
     for (const limits of [{ entries: 1 }, { bytes: 4 }, { fileBytes: 4 }])
@@ -135,7 +200,7 @@ describe('cohort inventory recipe v1', () => {
       code: 'cohort_measurement_unavailable',
     });
   });
-  it('dist bytes change identity with source and build unchanged', async () => {
+  it('compiled module bytes change identity in source execution with build unchanged', async () => {
     const t = await tree(['runtime.js']);
     const before = await readInventory('benchmark-module', 'source', t.targets);
     await writeFile(path.join(t.root, 'runtime.js'), 'stale compiled module');

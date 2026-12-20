@@ -43,7 +43,6 @@ export type MeasurementRefusalCode =
   | 'cohort_measurement_changed'
   | 'cohort_recipe_unsupported'
   | 'cohort_measurement_mismatch'
-  | 'build_unattested'
   | 'plan_invalid';
 export class CohortMeasurementRefusal extends Error {
   constructor(
@@ -265,7 +264,11 @@ interface InstalledPackage {
 /** Node resolves each dependency from its executing parent's installation, including pnpm's package anchors.
  * Only those resolver-selected anchor boundaries may follow package-manager links. Everything below them is no-follow.
  */
-export async function resolveInstallation(overrides: InventoryLimits = {}) {
+export async function resolveInstallation(
+  overrides: InventoryLimits = {},
+  /** Synthetic mode control; production always uses this executable's mode. */
+  executionMode: ExecutionMode = EXECUTION_MODE,
+) {
   const limits = limitsOf(overrides);
   try {
     const targetsFor = async (seeds: { file: string; logical: string }[]) => {
@@ -311,7 +314,7 @@ export async function resolveInstallation(overrides: InventoryLimits = {}) {
         if (pkg.name.startsWith('@haive/')) {
           targets.push({ anchor, rel: 'package.json', logical: `${logical}/package.json` });
           const tree =
-            pkg.name === '@haive/worker' ? (EXECUTION_MODE === 'source' ? 'src' : 'dist') : 'dist';
+            pkg.name === '@haive/worker' ? (executionMode === 'source' ? 'src' : 'dist') : 'dist';
           targets.push({ anchor, rel: tree, logical: `${logical}/${tree}` });
           if (pkg.name === '@haive/database')
             targets.push({ anchor, rel: 'migrations', logical: `${logical}/migrations` });
@@ -358,7 +361,7 @@ export async function resolveInstallation(overrides: InventoryLimits = {}) {
     const worker = await targetsFor([
       { file: path.join(WORKER_ROOT, 'package.json'), logical: 'worker' },
     ]);
-    return { executionMode: EXECUTION_MODE, libraries, module, worker };
+    return { executionMode, libraries, module, worker };
   } catch (error) {
     if (error instanceof CohortMeasurementRefusal) throw error;
     return unavailable();
