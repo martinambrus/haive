@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+/** Release revisits use the replanner seat with a separate, per-unit contract and budget. */
+export { replannerRevisitOutputSchema } from '../task-claim-continuation.js';
+
 /**
  * Phase 2c / Phase 3 DAG schemas. The sprint-planner and the coders emit
  * snake_case JSON (legacy contract); these parse that output. Step modules map
