@@ -923,7 +923,13 @@ describe('source boundaries of the new files', () => {
 
   it('imports no execution family, no console and no postgres/ioredis', () => {
     for (const file of FILES)
-      for (const i of imports(file)) expect(i.spec, `${file}: ${i.spec}`).not.toMatch(FORBIDDEN);
+      for (const i of imports(file)) {
+        if (i.spec === '../sandbox/sandbox-identity.js') {
+          expect(imports('../sandbox/sandbox-identity.ts')).toEqual([]);
+          continue;
+        }
+        expect(i.spec, `${file}: ${i.spec}`).not.toMatch(FORBIDDEN);
+      }
     for (const file of FILES) expect(imports(file).some((i) => i.spec === 'console')).toBe(false);
   });
 

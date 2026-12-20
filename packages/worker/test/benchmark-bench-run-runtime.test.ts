@@ -339,6 +339,16 @@ describe('bench run opens its approved runtime', () => {
     },
   );
 
+  it('names the unsupported root controller before opening execution', async () => {
+    const w = await world();
+    vi.spyOn(process, 'getuid').mockReturnValue(0);
+    expect(await invoke(w.args, w.deps)).toMatchObject({
+      code: 3,
+      lines: [{ result: 'refused', code: 'controller_uid_mismatch' }],
+    });
+    expect(w.openRunRuntime).not.toHaveBeenCalled();
+    await noWrites(w);
+  });
 });
 
 describe('native grades and zero judge sends', () => {

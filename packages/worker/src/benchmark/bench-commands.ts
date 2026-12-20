@@ -45,6 +45,7 @@ import { ReplayRefusal, replayRun, type PlanDriftMode, type ReplayDeps } from '.
 import { replayStoredRun, type StoredReplayDeps } from './replay-routing.js';
 import { createJudgedGrade, judgedReplayAction } from './grade.js';
 import { judgingPolicyHash, publishJudgingPolicy } from './judging-policy.js';
+import { SANDBOX_UID } from '../sandbox/sandbox-identity.js';
 import { snapshotCli } from './snapshot-cli.js';
 import {
   cancelExperiment,
@@ -124,6 +125,7 @@ export type BenchRefusalCode =
   | 'json_limit'
   | 'runtime_not_wired'
   | 'concurrency_unsupported'
+  | 'controller_uid_mismatch'
   | 'judging_policy_invalid'
   | 'database_unavailable'
   | 'pack_unreadable'
@@ -611,6 +613,7 @@ async function run(ctx: Ctx): Promise<number> {
   if (!deps.port) {
     if (!deps.openRunRuntime || !plan.runtime || !values.has('registry-dir'))
       throw new BenchRefusal('runtime_not_wired');
+    if (process.getuid?.() !== SANDBOX_UID) throw new BenchRefusal('controller_uid_mismatch');
   }
   const artifacts = await openArtifacts(root);
   const phase = values.get('phase') ?? 'primary';
