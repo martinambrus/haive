@@ -26,7 +26,7 @@
 
 import { isModuleStepId } from '../modularity/contracts.js';
 
-export type SlotWaitKind = 'runtime' | 'agent' | 'module' | 'integration' | 'provider';
+export type SlotWaitKind = 'runtime' | 'agent' | 'module' | 'integration' | 'provider' | 'claim';
 
 /** A task step reduced to the fields the derivation needs. Date fields accept a `Date`
  *  (server-side Drizzle rows) or an ISO string (web JSON), like `TaskTimingStep`. */
@@ -39,6 +39,7 @@ export interface SlotWaitStep {
   integrationWait?: { causes: readonly unknown[] } | null;
   /** Non-null only while the worker has parked on this disabled explicit CLI. */
   providerWaitProviderId?: string | null;
+  claimWaitId?: string | null;
   waitingStartedAt: Date | string | null;
   statusMessage: string | null;
   updatedAt: Date | string | null;
@@ -135,9 +136,11 @@ export function deriveSlotWait(args: {
         ? 'provider'
         : row.integrationWait?.causes.length
           ? 'integration'
-          : isModuleStepId(row.stepId)
-            ? 'module'
-            : 'runtime',
+          : row.claimWaitId
+            ? 'claim'
+            : isModuleStepId(row.stepId)
+              ? 'module'
+              : 'runtime',
       since,
       stepId: row.stepId,
       message: row.statusMessage,

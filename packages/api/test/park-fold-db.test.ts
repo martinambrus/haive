@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -287,6 +288,56 @@ describe.skipIf(!url)('the park wait folded by a Retry re-offer and by a Stop, o
   afterAll(async () => {
     await db.delete(schema.users).where(eq(schema.users.emailBlindIndex, BLIND_INDEX));
     await db.$client.end({ timeout: 5 });
+  });
+
+  it('agrees on claim waits in derive, SQL filter, list and detail, with pause/dead suppression', async () => {
+    const task = await seedTask('running');
+    const claimed = await seedRow(task.id, {
+      claimWaitId: randomUUID(),
+      waitingStartedAt: ago(PARKED_FOR),
+      updatedAt: new Date(),
+    });
+    const detail = await app.request(`/tasks/${task.id}`);
+    expect(detail.status).toBe(200);
+    const detailBody = (await detail.json()) as {
+      task: { slotWait: { kind: string; stale: boolean } | null };
+    };
+    expect(detailBody.task.slotWait).toMatchObject({ kind: 'claim', stale: false });
+    const listing = await app.request('/tasks?status=waiting_slot');
+    expect(listing.status).toBe(200);
+    const listBody = (await listing.json()) as {
+      tasks: { id: string; slotWait: { kind: string } | null }[];
+    };
+    expect(listBody.tasks.find((t: { id: string }) => t.id === task.id)?.slotWait).toMatchObject({
+      kind: 'claim',
+    });
+    const { deriveSlotWait } = await import('@haive/shared');
+    expect(
+      deriveSlotWait({
+        taskStatus: task.status,
+        currentStepId: STEP,
+        currentRound: 1,
+        steps: [claimed],
+        queuedInvocationStepRowIds: new Set(),
+        paused: false,
+        nowMs: Date.now(),
+      })?.kind,
+    ).toBe('claim');
+    for (const patch of [
+      { pausedAt: new Date() },
+      { pausedAt: null, budgetParkedAt: new Date() },
+      { budgetParkedAt: null, deadAt: new Date(), deadReason: 'fixture' },
+    ]) {
+      await db.update(schema.tasks).set(patch).where(eq(schema.tasks.id, task.id));
+      const held = (await (await app.request(`/tasks/${task.id}`)).json()) as {
+        task: { slotWait: unknown };
+      };
+      expect(held.task.slotWait).toBeNull();
+      const filtered = (await (await app.request('/tasks?status=waiting_slot')).json()) as {
+        tasks: { id: string }[];
+      };
+      expect(filtered.tasks.some((t: { id: string }) => t.id === task.id)).toBe(false);
+    }
   });
 
   describe.each([

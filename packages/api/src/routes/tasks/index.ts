@@ -296,7 +296,7 @@ taskRoutes.get('/', async (c) => {
     // here exactly as deriveSlotWait does in the badge — otherwise "Waiting for slot" and
     // "Paused" would both claim the same rows. With the global switch on, nothing is waiting
     // for capacity at all.
-    conds.push(isNull(schema.tasks.pausedAt));
+    conds.push(isNull(schema.tasks.pausedAt), isNull(schema.tasks.budgetParkedAt));
     // A dead task keeps its park marker, but nothing drives the park, so it waits for no slot.
     conds.push(isNull(schema.tasks.deadAt));
     if (globalPause) conds.push(sql`false`);
@@ -316,7 +316,7 @@ taskRoutes.get('/', async (c) => {
       conds.push(not(currentStepParkedSql()));
       // …and the paused half, which is also stored as `running`, so the three tokens name
       // disjoint sets.
-      conds.push(isNull(schema.tasks.pausedAt));
+      conds.push(isNull(schema.tasks.pausedAt), isNull(schema.tasks.budgetParkedAt));
       // …and the dead half, which keeps the status it died in but has nothing working on it.
       conds.push(isNull(schema.tasks.deadAt));
     }
@@ -406,6 +406,7 @@ taskRoutes.get('/', async (c) => {
           statusMessage: schema.taskSteps.statusMessage,
           integrationWait: schema.taskSteps.integrationWait,
           providerWaitProviderId: schema.taskSteps.providerWaitProviderId,
+          claimWaitId: schema.taskSteps.claimWaitId,
           updatedAt: schema.taskSteps.updatedAt,
           // currentStepLabel (below) rides the same rows: the human title plus the
           // in-place pass count, and run_seq/step_index to order the round scan.

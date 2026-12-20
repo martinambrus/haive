@@ -4,7 +4,7 @@ import { Badge } from '@/components/ui';
 import type { SlotWait } from '@/lib/api-client';
 import { SlotWaitBadge } from './slot-wait-badge';
 
-const KINDS = ['runtime', 'agent', 'module', 'integration', 'provider'] as const;
+const KINDS = ['runtime', 'agent', 'module', 'integration', 'provider', 'claim'] as const;
 
 const render = (over: Partial<SlotWait> = {}) =>
   renderToStaticMarkup(
@@ -41,6 +41,7 @@ describe('SlotWaitBadge', () => {
   });
 
   it.each([
+    ['claim', 'Waiting for another task'],
     ['runtime', 'waiting: runtime slot'],
     ['agent', 'waiting: agent slot'],
     ['module', 'waiting: module setup'],
@@ -50,6 +51,7 @@ describe('SlotWaitBadge', () => {
   });
 
   it.each([
+    ['claim', 'Waiting for another task'],
     ['runtime', 'Queued for a free runtime slot'],
     ['agent', 'Queued for a free agent slot'],
     ['module', "Waiting for its module's setup to finish"],
