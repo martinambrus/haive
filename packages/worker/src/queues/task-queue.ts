@@ -547,16 +547,13 @@ async function writeReviving(
 /** Read at the task-write tier, after the step work. Holding the row closes the gap
  * between observing a live task and the status write; only an observed failure needs claims. */
 async function guardClaimRevival(handle: DbHandle, taskId: string): Promise<void> {
-  const [task] = await boundedLockWait(
-    handle,
-    () =>
-      handle
-        .select({ status: schema.tasks.status })
-        .from(schema.tasks)
-        .where(eq(schema.tasks.id, taskId))
-        .for('no key update'),
-    LATE_LOCK_WAIT_MS,
-  );
+  // Wait as the following status UPDATE does: an in-flight claim can hold FOR SHARE.
+  // Its committed status must be read under this lock before the revival proceeds.
+  const [task] = await handle
+    .select({ status: schema.tasks.status })
+    .from(schema.tasks)
+    .where(eq(schema.tasks.id, taskId))
+    .for('no key update');
   if (task?.status === 'failed') assertClaimRevivalPrepared(taskId);
 }
 

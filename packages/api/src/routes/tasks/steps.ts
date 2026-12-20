@@ -218,16 +218,13 @@ async function reopenFailedTask(tx: DbHandle, taskId: string, now: Date): Promis
 /** Take the task last, after runs and steps, at the strength its status UPDATE needs.
  * A failure before this read is guarded; one after it waits until the action commits. */
 async function guardClaimRevival(tx: DbHandle, taskId: string): Promise<void> {
-  const [task] = await boundedLockWait(
-    tx,
-    () =>
-      tx
-        .select({ status: schema.tasks.status })
-        .from(schema.tasks)
-        .where(eq(schema.tasks.id, taskId))
-        .for('no key update'),
-    LATE_LOCK_WAIT_MS,
-  );
+  // Wait as the following status UPDATE does: an in-flight claim can hold FOR SHARE.
+  // Its committed status must be read under this lock before the revival proceeds.
+  const [task] = await tx
+    .select({ status: schema.tasks.status })
+    .from(schema.tasks)
+    .where(eq(schema.tasks.id, taskId))
+    .for('no key update');
   if (task?.status === 'failed') assertClaimRevivalPrepared(taskId);
 }
 

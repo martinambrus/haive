@@ -507,6 +507,60 @@ describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
     expect(effects).toHaveLength(1);
     expect(effects).toMatchObject([{ payload: { attempt: 2 } }]);
   });
+  it('the worker guard waits for an in-flight task write and guards its committed failure', async () => {
+    const id = await task();
+    const old = await claim(id);
+    const held = Promise.withResolvers<number>();
+    const release = Promise.withResolvers<void>();
+    const holder = db.transaction(async (tx) => {
+      const [backend] = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
+      await tx.update(schema.tasks).set({ status: 'failed' }).where(eq(schema.tasks.id, id));
+      held.resolve(backend!.pid);
+      await release.promise;
+    });
+    let action: Promise<void> | undefined;
+    let settled = false;
+    let failure: unknown;
+    let attempts = 0;
+    try {
+      const pid = await held.promise;
+      action = claims
+        .withClaimRevival(db, id, async (tx) => {
+          attempts++;
+          expect(await markTaskRunningWithStep(tx, id, '07-phase-2-implement', 7)).toBe(true);
+        })
+        .catch((error: unknown) => {
+          failure = error;
+        })
+        .finally(() => {
+          settled = true;
+        });
+      await pollLockBarrier(async () => {
+        const [row] = await db.execute<{ blocked: boolean }>(sql`select exists (
+          select 1 from pg_stat_activity where wait_event_type = 'Lock'
+          and ${pid}::int = any(pg_blocking_pids(pid))) as blocked`);
+        return row!.blocked;
+      });
+      // Real PostgreSQL contention must outlast the former 250 ms guard timeout.
+      await db.execute(sql`select pg_sleep(0.35)`);
+      expect(settled).toBe(false);
+      release.resolve();
+      await holder;
+      await action;
+      expect(failure).toBeUndefined();
+      expect(attempts).toBe(2);
+      expect(await releases(id)).toMatchObject([{ claimedAt: old.claimedAt }]);
+      expect(await releases(id)).toHaveLength(1);
+      expect((await claim(id)).claimedAt > old.claimedAt).toBe(true);
+      expect(await db.query.tasks.findFirst({ where: eq(schema.tasks.id, id) })).toMatchObject({
+        status: 'running',
+        currentStepId: '07-phase-2-implement',
+      });
+    } finally {
+      release.resolve();
+      await Promise.allSettled([holder, ...(action ? [action] : [])]);
+    }
+  });
   it('the safety net rolls back an unguarded revival of a tenure already released', async () => {
     const id = await task();
     const old = await claim(id);
