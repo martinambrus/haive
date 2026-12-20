@@ -349,6 +349,18 @@ const claimHolds = (claim: unknown, measured: string): boolean =>
 const defaultDocker = async (): Promise<DockerPort> =>
   (await import('./docker-context.js')).productionDockerPort();
 
+async function refuseMissingImage(docker: DockerPort): Promise<never> {
+  try {
+    const daemon = await docker(['version', '--format', '{{.Server.Version}}'], {
+      timeoutMs: 30_000,
+    });
+    if (daemon.exitCode !== 0 || daemon.timedOut || daemon.outputLimited) throw new Error();
+  } catch {
+    throw new RuntimePinsRefusal('docker_unavailable');
+  }
+  throw new RuntimePinsRefusal('image_absent');
+}
+
 export async function writeRuntimePins(input: RuntimePinsInput): Promise<RuntimePinsReport> {
   const { pack } = input;
   const target = await checkOut(input.out, input.repoRoot ?? CHECKOUT_ROOT, input.inputDirs);
@@ -379,10 +391,10 @@ export async function writeRuntimePins(input: RuntimePinsInput): Promise<Runtime
           timeoutMs: 30_000,
         });
       } catch {
-        throw new RuntimePinsRefusal('image_absent');
+        return refuseMissingImage(docker);
       }
-      if (seen.exitCode !== 0 || seen.timedOut || seen.stdout.trim() !== id)
-        throw new RuntimePinsRefusal('image_absent');
+      if (seen.exitCode !== 0 || seen.timedOut || seen.outputLimited || seen.stdout.trim() !== id)
+        return refuseMissingImage(docker);
     }
     const measured = await measure(docker, scratch, image, ['php', '-r', 'echo PHP_VERSION;']);
     if (!PHP_VERSION.test(measured)) throw new RuntimePinsRefusal('docker_failed');

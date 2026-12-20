@@ -335,6 +335,52 @@ describe('T871-D2 installed packages', () => {
   });
 });
 
+describe('T871-D3 daemon diagnosis', () => {
+  it('keeps an absent image as image_absent when the daemon probe succeeds', async () => {
+    const e = await mk({}, { present: [] });
+    await expectRefused(e, 'image_absent', { early: false });
+    expect(e.fake.calls.map((call) => call.args)).toEqual([
+      ['image', 'inspect', '--format', '{{.Id}}', IMAGE],
+      ['version', '--format', '{{.Server.Version}}'],
+    ]);
+  });
+  it('probes the daemon after an inspect rejection without reading its diagnostic', async () => {
+    const e = await mk();
+    const calls: string[][] = [];
+    const port: typeof e.fake.port = async (args) => {
+      calls.push(args);
+      if (args[0] === 'image') throw new Error('private daemon diagnostic');
+      return { exitCode: 0, stdout: '26.0.0', stderr: '', timedOut: false };
+    };
+    await expectRefused(e, 'image_absent', {
+      runtimePins: { repoRoot: e.repo, docker: async () => port },
+      early: false,
+    });
+    expect(calls.map((args) => args[0])).toEqual(['image', 'version']);
+  });
+  it.each(['exit', 'throw', 'timeout', 'limited'] as const)(
+    'reports an unavailable daemon on %s',
+    async (failure) => {
+      const e = await mk();
+      const port: typeof e.fake.port = async () => {
+        if (failure === 'throw') throw new Error('private daemon diagnostic');
+        return {
+          exitCode: failure === 'exit' ? 1 : 0,
+          stdout: '',
+          stderr: 'private daemon diagnostic',
+          timedOut: failure === 'timeout',
+          outputLimited: failure === 'limited',
+        };
+      };
+      const got = await expectRefused(e, 'docker_unavailable', {
+        runtimePins: { repoRoot: e.repo, docker: async () => port },
+        early: false,
+      });
+      expect(JSON.stringify(got)).not.toContain('private daemon diagnostic');
+    },
+  );
+});
+
 describe('premise and fixtures', () => {
   it.each([
     ['phpVersion 8.3', { phpVersion: '8.3' }],

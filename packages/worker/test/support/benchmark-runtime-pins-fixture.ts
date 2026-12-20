@@ -302,6 +302,8 @@ export function fakeDocker(config: FakeDockerConfig = {}): FakeDocker {
   const port: DockerPort = async (args, opts) => {
     const call: FakeCall = { args: [...args], opts: opts ? { ...opts } : opts };
     calls.push(call);
+    if (args[0] === 'version')
+      return { exitCode: 0, stdout: '26.0.0\n', stderr: '', timedOut: false };
     if (args[0] === 'image' && args[1] === 'inspect') {
       const id = args[args.length - 1]!;
       const knob = config.inspect?.[id] ?? {};
