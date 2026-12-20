@@ -1,11 +1,11 @@
 import { boundedAdd } from './lib/queue-bounded.js';
-import { setTaskClaimReleaseWake } from '@haive/shared/task-claims';
+import { enqueueClaimParkPoll, setTaskClaimReleaseWake } from '@haive/shared/task-claims';
 import { getTaskQueue } from './queues.js';
 import type { Server } from 'node:http';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { logger, retryWhileConfigUnavailable, TASK_JOB_NAMES } from '@haive/shared';
+import { logger, retryWhileConfigUnavailable } from '@haive/shared';
 import { bootstrap } from './bootstrap.js';
 import { HttpError, type AppEnv } from './context.js';
 import { isForeignOrigin, trustedOrigins } from './lib/request-origin.js';
@@ -158,11 +158,13 @@ export function createApiApp(webOrigin: string): Hono<AppEnv> {
 export async function main(): Promise<void> {
   setTaskClaimReleaseWake(async (w) => {
     await boundedAdd(() =>
-      getTaskQueue().add(
-        TASK_JOB_NAMES.ADVANCE_STEP,
-        { taskId: w.taskId, userId: w.userId, stepId: w.stepId, round: w.round, epoch: w.epoch },
-        { removeOnComplete: 100, removeOnFail: 100 },
-      ),
+      enqueueClaimParkPoll(getTaskQueue(), w.parkId, {
+        taskId: w.taskId,
+        userId: w.userId,
+        stepId: w.stepId,
+        round: w.round,
+        epoch: w.epoch,
+      }),
     );
   });
   const { apiPort, webOrigin } = await retryWhileConfigUnavailable('api bootstrap', bootstrap);

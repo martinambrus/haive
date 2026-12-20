@@ -164,7 +164,9 @@ async function main(): Promise<void> {
     logger.warn({ err }, 'stalled-task redrive on boot failed');
   });
 
-  setTaskClaimReleaseWake((w) => enqueueAdvance(w.taskId, w.userId, w.stepId, w.round, w.epoch));
+  setTaskClaimReleaseWake((w) =>
+    enqueueAdvance(w.taskId, w.userId, w.stepId, w.round, w.epoch, { claimWaitId: w.parkId }),
+  );
   void reconcileTaskClaimReleasesBestEffort(getDb());
 
   await buildStamp;

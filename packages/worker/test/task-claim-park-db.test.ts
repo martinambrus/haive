@@ -394,7 +394,10 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       data: { taskId: ctx.taskId, userId: owner, stepId: '06c-dag-execute', round: 0, epoch: 0 },
       options: { delay: 15_000 },
     });
-    expect(handoffs.jobs[0]!.options).not.toHaveProperty('deduplication');
+    expect(handoffs.jobs[0]!.options.deduplication).toMatchObject({
+      id: expect.stringContaining((await parked()).id),
+      keepLastIfActive: true,
+    });
   });
   it('retains the work before parking and bills the live pending wait as idle', async () => {
     await park();
@@ -468,6 +471,7 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       setTaskClaimReleaseWake(undefined);
     }
     expect(wake).toHaveBeenCalledExactlyOnceWith({
+      parkId: (await parked()).id,
       taskId: ctx.taskId,
       userId: owner,
       stepId: '06c-dag-execute',

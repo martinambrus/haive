@@ -5,6 +5,7 @@ import {
   CLAIM_PARK_POLL_MS,
 } from './task-claim-park.js';
 import {
+  enqueueClaimParkPoll,
   assertClaimRevivalPrepared,
   requestTaskClaimRelease,
   supersedeClaimParks,
@@ -1761,9 +1762,16 @@ export async function enqueueAdvance(
   stepId: string,
   round = 0,
   epoch?: number,
-  opts?: { delayMs?: number; deduplicate?: boolean },
+  opts?: { delayMs?: number; deduplicate?: boolean; claimWaitId?: string },
 ): Promise<void> {
   const queue = getTaskQueue();
+  if (opts?.claimWaitId)
+    return enqueueClaimParkPoll(
+      queue,
+      opts.claimWaitId,
+      { taskId, userId, stepId, round, epoch },
+      opts.delayMs,
+    );
   await queue.add(
     TASK_JOB_NAMES.ADVANCE_STEP,
     { taskId, userId, stepId, round, epoch },
@@ -2441,6 +2449,13 @@ export async function handleResult(
         await failStepTransition(db, ctx, result.row, error.message);
         return;
       }
+      const parkedRow =
+        parked.status === 'parked'
+          ? await db.query.taskSteps.findFirst({
+              where: eq(schema.taskSteps.id, result.row.id),
+              columns: { claimWaitId: true },
+            })
+          : null;
       if (parked.status !== 'superseded')
         await enqueueAdvance(
           ctx.taskId,
@@ -2448,7 +2463,7 @@ export async function handleResult(
           stepId,
           result.row.round,
           ctx.orchestrationEpoch,
-          { delayMs: CLAIM_PARK_POLL_MS },
+          { delayMs: CLAIM_PARK_POLL_MS, claimWaitId: parkedRow?.claimWaitId ?? undefined },
         );
       return;
     }
@@ -4282,7 +4297,7 @@ async function handleAdvanceStep(
           payload.stepId!,
           round,
           ctx.orchestrationEpoch,
-          delayMs ? { delayMs } : undefined,
+          delayMs ? { delayMs, claimWaitId: existing.claimWaitId! } : undefined,
         ),
     });
     return;

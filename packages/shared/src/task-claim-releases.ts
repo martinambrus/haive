@@ -6,6 +6,7 @@ import { logger, safeErrorDetails } from './logger/index.js';
 import { MERGE_LANDED_EVENT, readLandedMerge } from './merge-left-open.js';
 
 export interface ClaimWaiterWake {
+  parkId: string;
   taskId: string;
   userId: string;
   stepId: string;
@@ -28,6 +29,7 @@ export async function wakeTaskClaimWaiters(
   if (!(await claimParkingEnabled())) return;
   const waiters = await db
     .selectDistinct({
+      parkId: schema.taskClaimParks.id,
       taskId: schema.tasks.id,
       userId: schema.tasks.userId,
       stepId: schema.taskSteps.stepId,

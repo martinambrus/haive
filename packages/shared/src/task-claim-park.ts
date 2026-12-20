@@ -83,3 +83,48 @@ export async function supersedeClaimParks(
     LATE_LOCK_WAIT_MS,
   );
 }
+
+/** The small queue contract keeps BullMQ out of shared's dependency graph. */
+interface ClaimPollQueue {
+  add(
+    name: string,
+    payload: { taskId: string; userId: string; stepId: string; round: number; epoch?: number },
+    options: {
+      attempts: number;
+      backoff: { type: string; delay: number };
+      removeOnComplete: boolean;
+      removeOnFail: boolean;
+      delay: number;
+      deduplication: { id: string; keepLastIfActive: boolean };
+    },
+  ): Promise<{
+    getState(): Promise<string>;
+    promote(): Promise<void>;
+  }>;
+}
+
+/** One queued successor per park and epoch. Active-job dedup retains the last successor
+ * instead of swallowing it; wakes promote a delayed poll rather than creating a chain. */
+export async function enqueueClaimParkPoll(
+  queue: ClaimPollQueue,
+  parkId: string,
+  payload: { taskId: string; userId: string; stepId: string; round: number; epoch?: number },
+  delayMs = 0,
+): Promise<void> {
+  const job = await queue.add('advance-step', payload, {
+    attempts: 3,
+    backoff: { type: 'exponential', delay: 5000 },
+    removeOnComplete: true,
+    removeOnFail: true,
+    delay: delayMs,
+    deduplication: { id: `claim-poll-${parkId}-${payload.epoch}`, keepLastIfActive: true },
+  });
+  if (!delayMs && (await job.getState()) === 'delayed') {
+    try {
+      await job.promote();
+    } catch (error) {
+      // Another wake may have promoted it after our read. Only that structural race is benign.
+      if ((await job.getState()) === 'delayed') throw error;
+    }
+  }
+}

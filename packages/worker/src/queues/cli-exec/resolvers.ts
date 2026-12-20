@@ -1,3 +1,4 @@
+import { enqueueClaimParkPoll } from '@haive/shared/task-claims';
 import { lspProviderIdentity } from '../../lsp/composed-evidence.js';
 import {
   resolveTaskCommittedSnapshots,
@@ -1178,7 +1179,7 @@ export async function resumeStepIfLinked(
   }
   const stepRow = await db.query.taskSteps.findFirst({
     where: eq(schema.taskSteps.id, payload.taskStepId),
-    columns: { stepId: true, round: true },
+    columns: { stepId: true, round: true, claimWaitId: true },
   });
   // Stamp the orchestration epoch this work belongs to. Without it the job is EXEMPT from
   // handleAdvanceStep's epoch guard, which deliberately allows an un-stamped payload so a
@@ -1209,6 +1210,14 @@ export async function resumeStepIfLinked(
   // Asked again in the process when the queue refuses it, as every recovery enqueue is: the run is
   // recorded as ended by now, so a failure left to the caller waits for the stalled sweep's cutoff.
   await retrying(async () => {
+    if (stepRow?.claimWaitId) {
+      await enqueueClaimParkPoll(queue, stepRow.claimWaitId, {
+        ...taskPayload,
+        stepId: stepRow.stepId,
+        round: stepRow.round,
+      });
+      return;
+    }
     await queue.add(TASK_JOB_NAMES.ADVANCE_STEP, taskPayload, {
       attempts: 3,
       backoff: { type: 'exponential', delay: 5000 },
