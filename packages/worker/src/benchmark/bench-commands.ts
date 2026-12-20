@@ -489,6 +489,7 @@ const isUniqueViolation = (error: unknown) =>
   typeof error === 'object' && error !== null && (error as { code?: unknown }).code === '23505';
 
 type ResolvedRun = Extract<RunSlotResult, { status: 'finalized' | 'already_finalized' }>;
+type ClosedRuntimeRefusal = { code: string; detail?: JudgeChainRefusal['detail'] };
 
 async function resultEvent(
   deps: BenchDeps,
@@ -499,11 +500,11 @@ async function resultEvent(
   slotId: string,
   res: ResolvedRun,
   judgeChain?: (runId: string) => Promise<void>,
-  closedRuntimeCode: string | null = null,
+  closedRuntimeRefusal: ClosedRuntimeRefusal | null = null,
 ) {
   let result: RunResult | null = res.result;
   let outcome: RunResult['outcome'] | null = result?.outcome ?? null;
-  if (result === null && closedRuntimeCode === null) {
+  if (result === null && closedRuntimeRefusal === null) {
     const row = await store.getRun(res.runId);
     result = row?.result ?? null;
     outcome = row?.outcome ?? null;
@@ -511,12 +512,13 @@ async function resultEvent(
   const slot = exp.policy.slots.find((s) => s.id === slotId)!;
   const cell = exp.policy.cells.find((c) => c.id === slot.cellId)!;
   let gradeState: ResultEvent['gradeState'] =
-    closedRuntimeCode === null ? 'not_run' : 'unavailable';
+    closedRuntimeRefusal === null ? 'not_run' : 'unavailable';
   let gradeRef: ResultEvent['gradeRef'] = null;
-  let gradeRefusal: string | null = closedRuntimeCode;
+  let gradeRefusal: string | null = closedRuntimeRefusal?.code ?? null;
+  let gradeRefusalDetail = closedRuntimeRefusal?.detail;
   let runtimeClosed = false;
   if (
-    closedRuntimeCode === null &&
+    closedRuntimeRefusal === null &&
     outcome === 'succeeded' &&
     result !== null &&
     result.exclusions.length === 0
@@ -574,6 +576,7 @@ async function resultEvent(
         gradeRefusal = refusalCode(error);
         if (gradeRefusal === null) throw error;
         runtimeClosed = error instanceof JudgeChainRefusal && error.runtimeClosed;
+        if (error instanceof JudgeChainRefusal) gradeRefusalDetail = error.detail;
       }
     }
   }
@@ -598,6 +601,7 @@ async function resultEvent(
       artifactRef: result?.artifactRef ?? null,
     }),
     gradeRefusal,
+    gradeRefusalDetail,
     runtimeClosed,
   };
 }
@@ -737,10 +741,10 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
       signal,
     });
     let code = 0;
-    let closedRuntimeCode: string | null = null;
+    let closedRuntimeRefusal: ClosedRuntimeRefusal | null = null;
     for (const { slotId, result } of results) {
       if (result.status === 'finalized' || result.status === 'already_finalized') {
-        const { event, gradeRefusal, runtimeClosed } = await resultEvent(
+        const { event, gradeRefusal, gradeRefusalDetail, runtimeClosed } = await resultEvent(
           deps,
           artifacts,
           plan,
@@ -749,14 +753,22 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
           slotId,
           result,
           judgeChain,
-          closedRuntimeCode,
+          closedRuntimeRefusal,
         );
         out(event);
         if (gradeRefusal !== null) {
           code = 3;
-          out(refusedLine(gradeRefusal, { experimentId: exp.id, slotId, runId: result.runId }));
+          out(
+            refusedLine(gradeRefusal, {
+              experimentId: exp.id,
+              slotId,
+              runId: result.runId,
+              ...(gradeRefusalDetail === undefined ? {} : { detail: gradeRefusalDetail }),
+            }),
+          );
         }
-        if (runtimeClosed) closedRuntimeCode = gradeRefusal;
+        if (runtimeClosed && gradeRefusal !== null)
+          closedRuntimeRefusal = { code: gradeRefusal, detail: gradeRefusalDetail };
       } else if (result.status === 'refused') {
         code = 3;
         out(

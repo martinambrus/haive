@@ -84,6 +84,34 @@ describe('bench run judged recovery', () => {
     },
   );
 
+  it('keeps the fixed runtime refusal detail in the slot refusal line', async () => {
+    const w = await world();
+    w.judgePort.mockRejectedValue(new RunRuntimeRefusal('preflight_refused', 'lock_held'));
+    const result = await w.invoke();
+    expect(result.code).toBe(3);
+    expect(result.lines).toContainEqual({
+      result: 'refused',
+      code: 'preflight_refused',
+      detail: 'lock_held',
+      experimentId: result.events[0]!.experimentId,
+      slotId: result.events[0]!.slotId,
+      runId: result.events[0]!.runId,
+    });
+    expect(result.events).toHaveLength(2);
+    expect(result.lines.filter((l) => l.code === 'preflight_refused')).toEqual(
+      result.events.map((e) => ({
+        result: 'refused',
+        code: 'preflight_refused',
+        detail: 'lock_held',
+        experimentId: e.experimentId,
+        slotId: e.slotId,
+        runId: e.runId,
+      })),
+    );
+    expect(w.close).toHaveBeenCalledOnce();
+    expect(w.judge.execute).not.toHaveBeenCalled();
+  });
+
   it.each(['calibration', 'candidate'] as const)(
     'reports stamped unfinished %s work without re-sending it',
     async (kind) => {

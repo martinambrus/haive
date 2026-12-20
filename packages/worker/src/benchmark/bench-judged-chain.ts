@@ -40,6 +40,7 @@ export class JudgeChainRefusal extends Error {
   constructor(
     readonly code: ChainCode,
     readonly runtimeClosed = false,
+    readonly detail?: RunRuntimeRefusal['detail'],
   ) {
     super(code);
     this.name = 'JudgeChainRefusal';
@@ -81,7 +82,8 @@ export function createBenchJudgedChain(input: {
         port = await runtime.judgePort(experimentId);
       } catch (error) {
         const { RunRuntimeRefusal } = await import('./run-runtime.js');
-        if (error instanceof RunRuntimeRefusal) throw new JudgeChainRefusal(error.code, true);
+        if (error instanceof RunRuntimeRefusal)
+          throw new JudgeChainRefusal(error.code, true, error.detail);
         throw error;
       }
       return {
