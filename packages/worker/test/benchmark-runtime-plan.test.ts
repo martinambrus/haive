@@ -12,6 +12,7 @@ import { judgeEgressHash } from '../src/benchmark/judge-port.js';
 import { cliAdapterRegistry } from '../src/cli-adapters/registry.js';
 import type { PolicyTransport } from '../src/cli-adapters/transport-policy.js';
 import type { CliProviderName } from '../src/cli-adapters/types.js';
+import { protectGeminiProjectSettings } from '../src/queues/cli-exec/gemini-project-settings.js';
 import { buildMcpConfigForCli } from '../src/sandbox/mcp-config.js';
 import {
   image,
@@ -56,6 +57,7 @@ describe('approved runtime plan', () => {
   function withTransport(s: Setup, transport: PolicyTransport) {
     const runtime = runtimeDocumentSchema.parse(s.runtime);
     runtime.transport = transport;
+    if (transport === 'gemini') runtime.limits.helperCount = 1;
     const cli = egressProfile(transport).adapter as CliProviderName;
     runtime.contestant.provider.name = cli;
     runtime.contestant.transportPolicy.mcp = 'inherit';
@@ -69,6 +71,48 @@ describe('approved runtime plan', () => {
     }
     return runtime;
   }
+  it('Gemini benchmark settings use exactly one helper and no RTK image probe', async () => {
+    const s = await setup();
+    const run = vi.fn(async (_options: unknown) => ({
+      exitCode: 0,
+      stdout: JSON.stringify({ advanced: { ignoreLocalEnv: true } }),
+    }));
+    const inspect = vi.fn();
+    const prepared = await protectGeminiProjectSettings(
+      () => {
+        throw new Error('unexpected database');
+      },
+      null,
+      { source: s.vendorDir, target: '/haive/workdir', readOnly: false },
+      '/haive/workdir',
+      { command: 'gemini', args: [], env: {}, geminiFamily: true },
+      image('b'),
+      [],
+      null,
+      { projectSettingsPolicy: 'benchmark-managed' },
+      { run, inspect } as never,
+    );
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]![0]).toMatchObject({
+      pull: 'never',
+      network: 'none',
+      env: { HAIVE_GEMINI_RTK: 'false' },
+    });
+    expect(inspect).not.toHaveBeenCalled();
+    expect(prepared.files).toHaveLength(1);
+  });
+  it('refuses Gemini with fewer helper reservations than its settings path needs', async () => {
+    const s = await setup();
+    const runtime = withTransport(s, 'gemini');
+    runtime.limits.helperCount = 0;
+    await expect(buildRuntimePlan(s.pack, s.input, runtime, s.vendorDir)).rejects.toMatchObject({
+      code: 'runtime_mismatch',
+    });
+    runtime.limits.helperCount = 1;
+    const planned = await buildRuntimePlan(s.pack, s.input, runtime, s.vendorDir);
+    expect(planned.plan.runtime!.limits.helperCount).toBe(1);
+  });
+
   const mismatches: [string, (s: Setup) => void][] = [
     [
       'benchmark steering',
