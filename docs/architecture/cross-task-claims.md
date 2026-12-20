@@ -200,7 +200,8 @@ before, apart from the two always-on changes at the end of this section.
   same transaction.
 - **Admission.** The 06b output carries `claimAdmission`: `verified` when the claim and its
   dependencies were written, `unverified` when the plan-only fallback lost the claim, a list
-  was cut to its cap, or the park switch could not be read. Before `06c-dag-execute` and
+  compared (including an earlier live holder's expected or actual files) was cut to its cap,
+  or the park switch could not be read. Before `06c-dag-execute` and
   `07-phase-2-implement` the runner calls `repairSprintClaimBeforeImplementation`
   (`worker/src/step-engine/task-claims.ts`), which rewrites the claim and, with parking on, its
   dependencies, then marks the admission. It retries once on `55P03`; a task with no repository

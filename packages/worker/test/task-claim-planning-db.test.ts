@@ -309,6 +309,52 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
       expect((await claim(waiter.taskId)).claimedAt).toBe(tenure);
     },
   );
+  it.each(
+    (['complete', 'expected', 'actual'] as const).flatMap((coverage) =>
+      (['apply', 'repair'] as const).map((phase) => ({ coverage, phase })),
+    ),
+  )(
+    'carries $coverage holder coverage into $phase even without an edge',
+    async ({ coverage, phase }) => {
+      const holder = await context(),
+        waiter = await context();
+      await writeTaskClaim(db, {
+        taskId: holder.taskId,
+        expectedFiles: ['unrelated.ts'],
+        componentIds: [],
+      });
+      await db
+        .update(schema.taskClaims)
+        .set({
+          expectedFilesTruncated: coverage === 'expected',
+          actualFilesTruncated: coverage === 'actual',
+        })
+        .where(eq(schema.taskClaims.taskId, holder.taskId));
+      const state = coverage === 'complete' ? 'verified' : 'unverified';
+      const output = await apply(waiter);
+      if (phase === 'apply') {
+        expect(output).toMatchObject({ claimAdmission: { state, claimWritten: true } });
+        expect(await edges(waiter.taskId)).toHaveLength(0);
+        return;
+      }
+      await save(waiter, output);
+      await db.delete(schema.taskClaims).where(eq(schema.taskClaims.taskId, waiter.taskId));
+      const ctx = await implementation(waiter);
+      await repairSprintClaimBeforeImplementation(ctx);
+      const source = await db.query.taskSteps.findFirst({
+        where: eq(schema.taskSteps.id, waiter.taskStepId),
+      });
+      expect(source?.output).toMatchObject({ claimAdmission: { state, claimWritten: true } });
+      await repairSprintClaimBeforeImplementation(ctx);
+      expect(
+        (
+          await db.query.taskSteps.findFirst({
+            where: eq(schema.taskSteps.id, waiter.taskStepId),
+          })
+        )?.output,
+      ).toMatchObject({ claimAdmission: { state, claimWritten: true } });
+    },
+  );
   it('retries one real late step-row lock timeout after the blocking transaction releases', async () => {
     const waiter = await context();
     await save(waiter, await apply(waiter));

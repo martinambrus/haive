@@ -100,7 +100,7 @@ export async function recordClaimDependencies(
   repositoryId: string,
   admission: SprintClaimAdmission,
   hotspots: string[],
-): Promise<void> {
+): Promise<{ incomplete: boolean }> {
   const [waiter] = await tx
     .select({ claimedAt: schema.taskClaims.claimedAt })
     .from(schema.taskClaims)
@@ -112,6 +112,8 @@ export async function recordClaimDependencies(
       claimedAt: schema.taskClaims.claimedAt,
       expectedFiles: schema.taskClaims.expectedFiles,
       actualFiles: schema.taskClaims.actualFiles,
+      expectedFilesTruncated: schema.taskClaims.expectedFilesTruncated,
+      actualFilesTruncated: schema.taskClaims.actualFilesTruncated,
     })
     .from(schema.taskClaims)
     .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskClaims.taskId))
@@ -136,6 +138,14 @@ export async function recordClaimDependencies(
         eq(schema.taskClaimDependencies.state, 'unresolved'),
       ),
     );
+  // Coverage includes holders with no retained overlap: an omitted file may hide an edge.
+  const incomplete = holders.some(
+    (holder) =>
+      holder.expectedFilesTruncated ||
+      holder.actualFilesTruncated ||
+      boundClaimPaths(holder.expectedFiles).truncated ||
+      boundClaimPaths(holder.actualFiles).truncated,
+  );
   const edges = deriveClaimDependencies(admission.units, waiter.claimedAt, holders, hotspots);
   // Repair/recovery in the same generation is idempotent and preserves resolved history.
   for (const edge of edges)
@@ -148,4 +158,5 @@ export async function recordClaimDependencies(
         planningGeneration: admission.planningGeneration,
       })
       .onConflictDoNothing();
+  return { incomplete };
 }

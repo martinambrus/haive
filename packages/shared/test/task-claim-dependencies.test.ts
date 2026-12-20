@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { sprintPlanSchema } from '../src/schemas/dag.js';
 import {
   claimPlanningUnits,
   deriveClaimDependencies,
+  recordClaimDependencies,
   MAX_CLAIM_DEPENDENCY_FILES,
 } from '../src/task-claim-dependencies.js';
 
@@ -95,4 +96,47 @@ describe('deterministic external dependencies', () => {
       claimPlanningUnits(sprintPlanSchema.parse({ mode: 'single' }), 'single')[0]?.incomplete,
     ).toBe(true);
   });
+});
+
+describe('recorded holder coverage', () => {
+  it.each(['complete', 'expected', 'actual'] as const)(
+    'reports %s holder lists even when no dependency overlaps',
+    async (coverage) => {
+      const holder = {
+        ...holders[0],
+        expectedFiles: ['unrelated.ts'],
+        actualFiles: [],
+        expectedFilesTruncated: coverage === 'expected',
+        actualFilesTruncated: coverage === 'actual',
+      };
+      const query: any = {
+        from: () => query,
+        innerJoin: () => query,
+        where: () => query,
+        orderBy: async () => [holder],
+        then: (resolve: (value: unknown) => void) => resolve([{ claimedAt: waiter }]),
+      };
+      const tx = {
+        select: () => query,
+        update: () => ({ set: () => ({ where: async () => {} }) }),
+        insert: vi.fn(),
+      };
+      const coverageResult = await recordClaimDependencies(
+        tx as never,
+        'waiter',
+        'repository',
+        {
+          version: 1,
+          planningGeneration: 'generation',
+          sourceGeneration: 0,
+          state: 'unverified',
+          claimWritten: true,
+          units: claimPlanningUnits(plan, 'dag'),
+        },
+        [],
+      );
+      expect(coverageResult).toEqual({ incomplete: coverage !== 'complete' });
+      expect(tx.insert).not.toHaveBeenCalled();
+    },
+  );
 });

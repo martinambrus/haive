@@ -168,9 +168,16 @@ export async function recordSprintClaim(
     };
     if (admission && parking) {
       await writeTaskClaim(ctx.db, input, persistFenced, {}, async (tx, repositoryId, hotspots) => {
-        await recordClaimDependencies(tx, ctx.taskId, repositoryId, admission!, hotspots);
+        const coverage = await recordClaimDependencies(
+          tx,
+          ctx.taskId,
+          repositoryId,
+          admission!,
+          hotspots,
+        );
         admission!.claimWritten = true;
         admission!.state =
+          !coverage.incomplete &&
           admission!.units.length > 0 &&
           admission!.units.every((unit) => !unit.incomplete) &&
           !boundClaimPaths(admission!.units.flatMap((unit) => unit.files)).truncated
@@ -401,8 +408,16 @@ export async function repairSprintClaimBeforeImplementation(ctx: StepContext): P
         },
         {},
         async (tx, repositoryId, hotspots) => {
-          if (parking)
-            await recordClaimDependencies(tx, ctx.taskId, repositoryId, repair, hotspots);
+          if (parking) {
+            const coverage = await recordClaimDependencies(
+              tx,
+              ctx.taskId,
+              repositoryId,
+              repair,
+              hotspots,
+            );
+            if (coverage.incomplete) repair.state = 'unverified';
+          }
           await tx
             .update(schema.taskSteps)
             .set({ output: { ...currentOutput, claimAdmission: repair } })
