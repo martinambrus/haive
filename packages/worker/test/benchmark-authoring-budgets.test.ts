@@ -21,7 +21,7 @@ describe('authored budget measures', () => {
       const exact = bytes.length + [...sources].reduce((n, s) => n + p.documents.get(s)!.length, 0);
       expect(() => decodeAuthoring(bytes, p, { authoringRawBytes: exact })).not.toThrow();
       expect(() => decodeAuthoring(bytes, p, { authoringRawBytes: exact - 1 })).toThrow(
-        /byte limit/,
+        new Error('Authored packet byte limit'),
       );
     },
   );
@@ -41,7 +41,7 @@ describe('authored budget measures', () => {
     const exact = Buffer.byteLength(canonicalJson(seed));
     expect(() => decodeAuthoring(p.authoring, p, { seedCanonicalBytes: exact })).not.toThrow();
     expect(() => decodeAuthoring(p.authoring, p, { seedCanonicalBytes: exact - 1 })).toThrow(
-      /seed.*limit/i,
+      new Error('Authored seed limit'),
     );
   });
   it('bounds forms by their canonical stored JSON bytes, including escapes', () => {

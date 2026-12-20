@@ -131,7 +131,7 @@ describe('portable authored-input loader', () => {
       decodeAuthoring(p.authoring, p, {
         authoringRawBytes: Buffer.byteLength(canonicalJson(p.authoring)) + 4,
       }),
-    ).toThrow(/byte limit/);
+    ).toThrowError(new Error('Authored packet byte limit'));
   });
   it('refuses missing Task C requirements on a reachable planning document', () => {
     const p = authoredPacket();
@@ -316,7 +316,7 @@ describe('portable authored-input loader', () => {
         [...sources].reduce((n, s) => n + p.documents.get(s)!.length, 0);
       expect(() => decodeAuthoring(p.authoring, p, { authoringRawBytes: exact })).not.toThrow();
       expect(() => decodeAuthoring(p.authoring, p, { authoringRawBytes: exact - 1 })).toThrow(
-        /byte limit/,
+        new Error('Authored packet byte limit'),
       );
     });
     it('refuses a pack whose manifest names a key object that is absent', () => {

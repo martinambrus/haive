@@ -259,7 +259,7 @@ export function decodeAuthoring(
       documentSources.add(source);
     }
     if (documentBytes > (limits.authoringRawBytes ?? CAPTURE_LIMITS.authoringRawBytes))
-      throw new Error('Authored seed/document byte limit');
+      throw new Error('Authored packet byte limit');
     documents[source] = utf8(bytes);
   }
   const resolve = (u: Authoring['units'][CaptureUnitId], path: string) => {
