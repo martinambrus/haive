@@ -150,8 +150,7 @@ async function world(runtime = true, nativeOnly = false, declareCandidates = fal
   const loadReplay = vi.fn(productionBenchDeps().loadReplay!);
   const deps: BenchDeps = {
     openStore,
-    openRunRuntime,
-    loadReplay,
+      loadReplay,
     controllerUid: () => SANDBOX_UID,
     ...(nativeOnly
       ? {}
@@ -201,8 +200,7 @@ async function world(runtime = true, nativeOnly = false, declareCandidates = fal
     judges,
     judgePort,
     close,
-    openRunRuntime,
-    openStore,
+      openStore,
     loadReplay,
     deps,
     args,
@@ -231,6 +229,71 @@ async function noWrites(w: Awaited<ReturnType<typeof world>>) {
 }
 
 describe('bench run opens its approved runtime', () => {
+  it.each(['typed', 'unexpected', 'runtime', 'grading'] as const)(
+    'T871-fix-1 preserves a %s error concurrent with a signal',
+    async (stage) => {
+      const w = await world();
+      if (stage === 'typed') {
+        w.deps.openStore = async () => {
+          const handle = w.store.handle();
+          handle.store.getExperiment = async () => {
+            process.emit('SIGTERM');
+            throw new BenchmarkStoreError('experiment_missing');
+          };
+          return handle;
+        };
+      } else if (stage === 'grading') {
+        w.deps.replay = {
+          grade: () => {
+            process.emit('SIGINT');
+            throw new Error('private-grading-error');
+          },
+        };
+      } else {
+        w.openRunRuntime.mockImplementation(async () => {
+          process.emit('SIGTERM');
+          throw stage === 'runtime'
+            ? new RunRuntimeRefusal('image_missing', 'judge')
+            : new Error('private-open-error');
+        });
+      }
+      const result = await invoke(
+        stage === 'typed' ? [...w.args, '--experiment', crypto.randomUUID()] : w.args,
+        w.deps,
+      );
+      expect(result.code).toBe(stage === 'typed' || stage === 'runtime' ? 3 : 1);
+      expect(result.lines.at(-1)).toEqual(
+        stage === 'typed'
+          ? { result: 'refused', code: 'store_experiment_missing' }
+          : stage === 'runtime'
+            ? { result: 'refused', code: 'image_missing', detail: 'judge' }
+            : { result: 'failed', code: 'unexpected' },
+      );
+      expect(JSON.stringify(result)).not.toContain('private-');
+      if (stage === 'typed') expect(w.store.closeCalls).toBe(1);
+      if (stage === 'grading') expect(w.close).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([false, true])(
+    'T871-fix-1 handles an aborted opener with cleanup failure=%s',
+    async (cleanupFailed) => {
+      const w = await world();
+      w.openRunRuntime.mockImplementation(async ({ signal }) => {
+        process.emit('SIGTERM');
+        if (cleanupFailed) Object.assign(signal!.reason, { cleanupCode: 'cleanup_unverified' });
+        throw signal!.reason;
+      });
+      const result = await invoke(w.args, w.deps);
+      expect(result).toEqual({
+        code: 3,
+        err: [],
+        lines: cleanupFailed ? [{ result: 'refused', code: 'cleanup_unverified' }] : [],
+      });
+      expect(w.port.execute).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(['SIGINT', 'SIGTERM'] as const)(
     'T871-5 honours %s mid-send and settles the stamped run without a resend',
     async (name) => {

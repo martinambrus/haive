@@ -637,6 +637,13 @@ async function listRunIds(store: BenchStore, experimentId: string): Promise<stri
   return ids;
 }
 
+function isAbort(error: unknown, signal: AbortSignal): boolean {
+  return (
+    (signal.aborted && error === signal.reason) ||
+    (error instanceof Error && error.name === 'AbortError')
+  );
+}
+
 async function run(ctx: Ctx): Promise<number> {
   const controller = new AbortController();
   const cleanups = new Set<() => Promise<void>>();
@@ -659,7 +666,7 @@ async function run(ctx: Ctx): Promise<number> {
       });
       return controller.signal.aborted && code === 0 ? 3 : code;
     } catch (error) {
-      if (controller.signal.aborted) return 3;
+      if (isAbort(error, controller.signal)) return 3;
       throw error;
     }
   } finally {
@@ -889,7 +896,7 @@ async function runWithSignal(
       signal,
     });
   } catch (error) {
-    if (signal.aborted) {
+    if (isAbort(error, signal)) {
       if (
         error instanceof Error &&
         'cleanupCode' in error &&
