@@ -2920,6 +2920,7 @@ export async function blockUnavailableDependencies(
   current: TaskStepRow,
   planId: string,
   level: number,
+  includeIssueFailures = true,
 ) {
   const all = await db
     .select()
@@ -2938,15 +2939,16 @@ export async function blockUnavailableDependencies(
     all
       .filter(
         (i) =>
-          i.mergeStatus !== 'clean' &&
-          i.mergeStatus !== 'resolved' &&
-          (issueFinalFailure(i) ||
-            issueRefused(i) ||
-            issueBlocked(i) ||
-            i.resolution === 'skipped' ||
-            i.resolution === 'claim_undelivered' ||
-            (i.resolution === 'supplied_by_holder' && !supplied.has(i.issueKey)) ||
-            issueNoChange(i)),
+          i.resolution === 'claim_undelivered' ||
+          (i.resolution === 'supplied_by_holder' && !supplied.has(i.issueKey)) ||
+          issueBlocked(i) ||
+          (includeIssueFailures &&
+            i.mergeStatus !== 'clean' &&
+            i.mergeStatus !== 'resolved' &&
+            (issueFinalFailure(i) ||
+              issueRefused(i) ||
+              i.resolution === 'skipped' ||
+              issueNoChange(i))),
       )
       .map((i) => i.issueKey),
   );
@@ -3297,7 +3299,17 @@ export async function resolveDagPhase(
       return { resolved: true, current };
     }
 
-    let issues = (await db
+    // Claim drops constrain both policies; ordinary failure/replanner skips keep
+    // their opt-in propagation. Block before creating any dependent worktree.
+    await assertOwnsStep(db, current.id);
+    await blockUnavailableDependencies(
+      db,
+      current,
+      plan.id,
+      curLevel.level,
+      recordsFailures(stepDef),
+    );
+    let issues = await db
       .select()
       .from(schema.taskDagIssues)
       .where(
@@ -3305,24 +3317,10 @@ export async function resolveDagPhase(
           eq(schema.taskDagIssues.dagPlanId, plan.id),
           eq(schema.taskDagIssues.level, curLevel.level),
         ),
-      )) as DagIssueRow[];
-
-    if (recordsFailures(stepDef)) {
-      await assertOwnsStep(db, current.id);
-      await blockUnavailableDependencies(db, current, plan.id, curLevel.level);
-      issues = await db
-        .select()
-        .from(schema.taskDagIssues)
-        .where(
-          and(
-            eq(schema.taskDagIssues.dagPlanId, plan.id),
-            eq(schema.taskDagIssues.level, curLevel.level),
-          ),
-        );
-    }
+      );
 
     // Release-revisit drops have no coder worktree. Supplied scope was proven
-    // incorporated before publication; an undelivered drop retains skipped semantics.
+    // incorporated before publication; undelivered scope blocks its dependents above.
     issues = issues.filter(
       (issue) => !['supplied_by_holder', 'claim_undelivered'].includes(issue.resolution ?? ''),
     );

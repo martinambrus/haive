@@ -31,6 +31,7 @@ import { resolveTaskDispatch } from '../orchestrator/dispatcher.js';
 import { gitRun } from '../repo/git-exec.js';
 import { recordLedgerEntry } from './task-ledger.js';
 import * as implementationChanges from './steps/workflow/_impl-changes.js';
+import { readSuppliedClaimDrops } from './claim-drop-evidence.js';
 import {
   openMerge,
   abortOtherMerge,
@@ -50,6 +51,7 @@ import {
 
 // Claim Git/SQL and cancellation have dedicated controls; these contexts model DAG outcomes.
 vi.mock('./task-claims.js', () => ({ refreshClaimActualFiles: vi.fn() }));
+vi.mock('./claim-drop-evidence.js', () => ({ readSuppliedClaimDrops: vi.fn() }));
 
 vi.mock('./steps/workflow/_fix-test-store.js', () => ({
   beginFixTestCapture: vi.fn(),
@@ -391,6 +393,7 @@ function fixture(rows: Row[], review = false) {
 }
 beforeEach(() => {
   integrationFixture.path = '/repo/integration';
+  vi.mocked(readSuppliedClaimDrops).mockReset().mockResolvedValue(new Map());
   vi.mocked(resolveTaskDispatch).mockReset().mockResolvedValue(dispatch());
   vi.mocked(gitRun)
     .mockReset()
@@ -410,6 +413,93 @@ beforeEach(() => {
 });
 
 const failure = { outcome: 'failed_unrecoverable', resolution: 'failed_unrecoverable' };
+describe('claim-drop dependency admission', () => {
+  for (const policy of ['default', 'record-and-continue'] as const) {
+    for (const review of [false, true])
+      it.each([
+        'undelivered',
+        'supplied-without-receipt',
+        'supplied-merged',
+        ...(review ? ['replanner'] : []),
+      ])(`${policy}, review=${review}: %s before dependent worktrees or coders`, async (kind) => {
+        const h = fixture(
+          [
+            issue('A', {
+              outcome: kind === 'replanner' ? 'failed_unrecoverable' : 'completed',
+              resolution:
+                kind === 'undelivered'
+                  ? 'claim_undelivered'
+                  : kind === 'replanner'
+                    ? 'skipped'
+                    : 'supplied_by_holder',
+            }),
+            issue('B', {
+              level: 1,
+              outcome: 'pending',
+              worktreePath: null,
+              branchName: null,
+              dependsOn: ['A'],
+            }),
+            issue('C', {
+              level: 2,
+              outcome: 'pending',
+              worktreePath: null,
+              branchName: null,
+              dependsOn: ['B'],
+            }),
+          ],
+          review,
+        );
+        if (policy === 'default') Reflect.deleteProperty(h.stepDef.dagExecute, 'failurePolicy');
+        if (kind === 'supplied-merged')
+          vi.mocked(readSuppliedClaimDrops).mockResolvedValue(new Map([['A', {} as never]]));
+        const blocked =
+          kind === 'undelivered' ||
+          kind === 'supplied-without-receipt' ||
+          (kind === 'replanner' && policy === 'record-and-continue');
+        const runGit = vi.mocked(gitRun).getMockImplementation()!;
+        vi.mocked(gitRun).mockImplementation(async (...args) => {
+          if (args[1].includes('worktree') && args[1].includes('add'))
+            throw new Error('DEPENDENT_WORKTREE');
+          return runGit(...args);
+        });
+        let result;
+        if (blocked) result = await h.run();
+        else {
+          await expect(h.run()).rejects.toThrow('DEPENDENT_WORKTREE');
+          h.rows[1]!.worktreePath = '/repo/B';
+          h.rows[1]!.branchName = 'feature--B';
+          result = await h.run();
+        }
+        expect(issueBlocked(h.rows[1] as never)).toBe(blocked);
+        if (blocked) {
+          expect(h.rows[1]).toMatchObject({
+            outcome: 'failed_unrecoverable',
+            resolution: 'failed_unrecoverable',
+            worktreePath: null,
+            cliInvocationId: null,
+          });
+          expect(h.enqueued).toEqual([]);
+          expect(gitRun).not.toHaveBeenCalledWith(
+            expect.anything(),
+            expect.arrayContaining(['worktree', 'add']),
+            expect.anything(),
+          );
+          if (policy === 'default' && !review)
+            expect(result).toMatchObject({ resolved: false, result: { status: 'failed' } });
+          else {
+            expect(result.resolved).toBe(true);
+            expect(issueBlocked(h.rows[2] as never)).toBe(true);
+          }
+        } else {
+          expect(result).toMatchObject({ resolved: false, result: { status: 'waiting_cli' } });
+          expect(h.enqueued).toHaveLength(1);
+          expect(h.rows[1]!.worktreePath).not.toBeNull();
+        }
+      });
+  }
+});
+
 describe('issue-result aborts', () => {
   for (const review of [false, true])
     for (const policy of ['fail-step', 'record-and-continue'] as const) {
