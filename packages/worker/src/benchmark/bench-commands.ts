@@ -39,7 +39,7 @@ import { publishPack } from './publish-pack.js';
 import { RuntimePinsRefusal, writeRuntimePins } from './runtime-pins.js';
 import type { DockerPort } from './resource-owner.js';
 import { ReplayRefusal, type PlanDriftMode, type ReplayDeps } from './replay.js';
-import { replayStoredRun } from './replay-routing.js';
+import { replayStoredRun, type StoredReplayDeps } from './replay-routing.js';
 import { judgedReplayAction } from './grade.js';
 import {
   cancelExperiment,
@@ -776,7 +776,7 @@ async function replay(ctx: Ctx): Promise<number> {
   const artifacts = await openArtifacts(values.get('artifact-root')!);
   return withHandle(deps, ({ store, judges }) =>
     withScratch(deps.scratchRoot ?? tmpdir(), async (scratchParent) => {
-      const replayDeps: ReplayDeps = {
+      const replayDeps: StoredReplayDeps = {
         store,
         artifacts,
         restoreBase: restoreBaseFromPack,
@@ -789,7 +789,7 @@ async function replay(ctx: Ctx): Promise<number> {
         ...deps.replay,
       };
       const res = await replayStoredRun(
-        { ...replayDeps, store, artifacts, ...(judges ? { judges } : {}) },
+        { ...replayDeps, ...(judges ? { judges } : {}) },
         {
           runId: values.get('run')!,
           graderVersion: values.get('grader-version')!,

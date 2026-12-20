@@ -22,13 +22,15 @@ const pinsSchema = z.object({
   bindingHash: hashSchema,
 });
 
+export type StoredReplayDeps = ReplayDeps & {
+  store: ReplayDeps['store'] & Partial<Pick<BenchmarkStore, 'getExperiment'>>;
+  artifacts: ReplayDeps['artifacts'] & Partial<Pick<ArtifactStore, 'getBlob'>>;
+  judges?: Pick<JudgedRowsPort, 'getObservationBySlot'> &
+    Partial<Pick<JudgedRowsPort, 'getObservation'>>;
+};
+
 export async function replayStoredRun(
-  deps: ReplayDeps & {
-    store: ReplayDeps['store'] & Pick<BenchmarkStore, 'getExperiment'>;
-    artifacts: ReplayDeps['artifacts'] & Pick<ArtifactStore, 'getBlob'>;
-    judges?: Pick<JudgedRowsPort, 'getObservationBySlot'> &
-      Partial<Pick<JudgedRowsPort, 'getObservation'>>;
-  },
+  deps: StoredReplayDeps,
   req: ReplayRequest,
 ): Promise<ReplayResult | JudgedReplayResult> {
   const run = await deps.store.getRun(req.runId);
@@ -36,6 +38,7 @@ export async function replayStoredRun(
   if (run.outcome === null || run.result === null) throw new ReplayRefusal('run_not_finalized');
   const { head, grades } = await readReplayHead(deps.store, run.id, req.graderVersion);
   const replayDeps = { ...deps, headSnapshot: { head } };
+  if (!deps.store.getExperiment) throw new ReplayRefusal('judge_store_unavailable');
   const experiment = await deps.store.getExperiment(run.experimentId);
   const slots = (experiment?.policy.admission?.judgeSlots ?? []).filter(
     (s) => s.kind === 'candidate' && s.targetSlotId === run.slotId,
@@ -105,9 +108,13 @@ export async function replayStoredRun(
       row.judgePolicyHash !== pins.data.policyHash
     )
       throw new ReplayRefusal('observations_invalid');
+  if (!deps.artifacts.getBlob) throw new ReplayRefusal('judging_policy_missing');
   let policy;
   try {
-    policy = await loadJudgingPolicy(deps.artifacts, pins.data.policyHash);
+    policy = await loadJudgingPolicy(
+      { getBlob: deps.artifacts.getBlob.bind(deps.artifacts) },
+      pins.data.policyHash,
+    );
   } catch (error) {
     if (error instanceof JudgingPolicyRefusal) throw new ReplayRefusal(error.code);
     throw error;

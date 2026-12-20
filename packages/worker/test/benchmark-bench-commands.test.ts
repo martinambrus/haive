@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { resultEventSchema, type Grade } from '@haive/module-benchmarks/contracts';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import * as packCodec from '@haive/module-benchmarks/pack-codec';
+import { ArtifactRefusal, ArtifactStore } from '../src/benchmark/artifacts.js';
 import { buildVerifierEvidence } from '../src/benchmark/verifier-evidence.js';
 import { BENCH_COMMANDS } from '../src/benchmark/bench-names.js';
 import { buildPlan } from '../src/benchmark/bench-plan.js';
@@ -781,6 +782,28 @@ describe('status, recover, replay', () => {
     const key = await bench(replayArgs(w, ['--key-hash', sha256('other-key')]), w.deps);
     expect(key.lines).toEqual([{ result: 'refused', code: 'key_missing' }]);
     expect(key.code).toBe(3);
+  });
+
+  it('honours the caller replay store override', async () => {
+    const w = await replayWorld();
+    const getRun = vi.fn(async () => null);
+    const result = await bench(replayArgs(w), {
+      ...w.deps,
+      replay: { store: { ...w.store, getRun } as never },
+    });
+    expect(result.lines).toEqual([{ result: 'refused', code: 'run_missing' }]);
+    expect(getRun).toHaveBeenCalledWith(w.runId);
+  });
+
+  it('honours the caller replay artifacts override', async () => {
+    const w = await replayWorld();
+    const artifacts = await ArtifactStore.open(w.s.root);
+    const getBundle = vi
+      .spyOn(artifacts, 'getBundle')
+      .mockRejectedValue(new ArtifactRefusal('missing'));
+    const result = await bench(replayArgs(w), { ...w.deps, replay: { artifacts } });
+    expect(result.lines).toEqual([{ result: 'refused', code: 'artifact_missing' }]);
+    expect(getBundle).toHaveBeenCalledOnce();
   });
 
   it('prints identical lines when the same replay is repeated with injected ports', async () => {
