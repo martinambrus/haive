@@ -795,6 +795,21 @@ describe('(g) admission refusal leaves nothing behind', () => {
 });
 
 describe('(h) recovery and cancellation', () => {
+  it('T871-2 leaves contestants stamped at the cutoff live and untouched', async () => {
+    const w = world();
+    w.crashAt = 'after_dispatch';
+    await expect(runSlot(await deps(w), input(w))).rejects.toBeInstanceOf(CrashError);
+    const row = only(w)[0]!;
+    const d = await deps(w);
+    const before = await d.journal.read(row.id);
+    const report = await recoverExperiment(d, {
+      experimentId: w.store.experimentId,
+      stampedBefore: row.dispatchedAt!,
+    });
+    expect(report).toMatchObject({ live: [row.id], unknown: [] });
+    expect(only(w)[0]!.outcome).toBeNull();
+    expect(await d.journal.read(row.id)).toEqual(before);
+  });
   it('recoverExperiment is idempotent and never touches the port', async () => {
     const w = world();
     w.crashAt = 'after_dispatch';

@@ -313,3 +313,33 @@ describe('bench recover judges', () => {
     expect(openStore).not.toHaveBeenCalled();
   });
 });
+
+it.each([[], ['--cancel']])(
+  'T871-2 protects a judge stamped at the cutoff: %j',
+  async (...flags) => {
+    const x = await world();
+    const stamped = [...x.w.store.rows.values()].find((r) => r.dispatchedAt !== null)!;
+    const result = await x.bench(['--stamped-before', stamped.dispatchedAt!, ...flags]);
+    expect(result.lines[0]).toMatchObject({ judges: { live: [stamped.id], unknown: [] } });
+    expect(x.w.store.rows.get(stamped.id)!.outcome).toBeNull();
+    expect(x.recoverResources).not.toHaveBeenCalled();
+    expect(result.code).toBe(3);
+  },
+);
+
+it('T871-2 defers resources even when no dispatch in the snapshot is recent', async () => {
+  const x = await world();
+  const result = await x.bench(['--stamped-before', '2099-01-01T00:00:00.000Z']);
+  expect(result).toMatchObject({
+    code: 3,
+    lines: [{ resourcesDeferred: true, judges: { live: [] } }],
+  });
+  expect(x.recoverResources).not.toHaveBeenCalled();
+});
+
+it('T871-2 rejects an invalid cutoff before opening storage', async () => {
+  const x = await world();
+  const openStore = vi.fn();
+  expect(await x.bench(['--stamped-before', 'invalid'], { openStore })).toMatchObject({ code: 2 });
+  expect(openStore).not.toHaveBeenCalled();
+});

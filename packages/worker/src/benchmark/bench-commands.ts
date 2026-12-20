@@ -209,12 +209,13 @@ const SPECS: Record<
   },
   recover: {
     usage:
-      'usage: bench recover --experiment <uuid> [--cancel] [--account-ref <id>] [--judge-account-ref <id>] [--registry-dir <abs dir> --helper-image <sha256:id> (required with either account ref)] --artifact-root <abs dir> (only with NO live controller for the experiment)',
+      'usage: bench recover --experiment <uuid> [--cancel] [--stamped-before <ISO datetime>] [--account-ref <id>] [--judge-account-ref <id>] [--registry-dir <abs dir> --helper-image <sha256:id> (required with either account ref)] --artifact-root <abs dir> (without a cutoff, only with NO live controller for the experiment)',
     values: [
       'experiment',
       'artifact-root',
       'account-ref',
       'judge-account-ref',
+      'stamped-before',
       'registry-dir',
       'helper-image',
     ],
@@ -290,6 +291,7 @@ const COMMAND_VALIDATORS: Partial<Record<Command, Record<string, (v: string) => 
   run: { 'registry-dir': (v) => path.isAbsolute(v) },
   // a registry directory the broker would refuse must refuse here, before recovery writes anything
   recover: {
+    'stamped-before': (v) => z.iso.datetime().safeParse(v).success,
     'account-ref': (v) => idSchema.safeParse(v).success,
     'judge-account-ref': (v) => idSchema.safeParse(v).success,
     'registry-dir': (v) => path.isAbsolute(v),
@@ -875,6 +877,8 @@ async function status(ctx: Ctx): Promise<number> {
 async function recover(ctx: Ctx): Promise<number> {
   const { deps, values, out } = ctx;
   const experimentId = values.get('experiment')!;
+  const stampedBefore = values.get('stamped-before');
+  const recoveryInput = { experimentId, ...(stampedBefore === undefined ? {} : { stampedBefore }) };
   const accountRef = values.get('account-ref');
   const judgeAccountRef = values.get('judge-account-ref');
   const registryDir = values.get('registry-dir');
@@ -899,7 +903,7 @@ async function recover(ctx: Ctx): Promise<number> {
       if (observation) judgeIds.push(observation.id);
     }
     // start-only: drops the staging leftovers of a crashed controller (see the usage text)
-    await artifacts.recover();
+    if (stampedBefore === undefined) await artifacts.recover();
     const runDeps: RunDeps = {
       store,
       journal,
@@ -915,26 +919,34 @@ async function recover(ctx: Ctx): Promise<number> {
             ...(ctx.switches.has('cancel')
               ? await cancelJudgeObservations(judgeDeps, { experimentId })
               : {}),
-            ...(await recoverJudgeObservations(judgeDeps, { experimentId })),
+            ...(await recoverJudgeObservations(judgeDeps, recoveryInput)),
             ...(judgeAccountRef === undefined
               ? { credential: { status: 'not_recovered', code: 'judge_account_ref_missing' } }
               : {}),
           }
         : undefined;
+    const runRecovery = ctx.switches.has('cancel')
+      ? await cancelExperiment(runDeps, recoveryInput)
+      : await recoverExperiment(runDeps, recoveryInput);
+    const resourcesDeferred = stampedBefore !== undefined && deps.recoverResources !== undefined;
     if (ctx.switches.has('cancel'))
       out({
         result: 'cancelled',
         experimentId,
-        ...(await cancelExperiment(runDeps, { experimentId })),
+        ...runRecovery,
+        ...(resourcesDeferred ? { resourcesDeferred: true } : {}),
         ...(judgeRecovery ? { judges: judgeRecovery } : {}),
       });
     else
       out({
         result: 'recovered',
         experimentId,
-        ...(await recoverExperiment(runDeps, { experimentId })),
+        ...runRecovery,
+        ...(resourcesDeferred ? { resourcesDeferred: true } : {}),
         ...(judgeRecovery ? { judges: judgeRecovery } : {}),
       });
+    // A reserved row may stamp after the snapshot; a cutoff cannot authorize reclaiming its scope or credential.
+    if (resourcesDeferred || runRecovery.live?.length || judgeRecovery?.live.length) return 3;
     if (!deps.recoverResources) return 0;
     const refs = [
       ...new Set([accountRef, judgeAccountRef].filter((ref): ref is string => ref !== undefined)),
