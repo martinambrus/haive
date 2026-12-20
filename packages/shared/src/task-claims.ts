@@ -16,6 +16,13 @@ import {
   type TaskClaimView,
 } from './task-claim-paths.js';
 
+/** Durable protocol states, exported at the existing claims entry point.
+ * Infer from storage to keep the closed unions identical without a database → shared cycle. */
+export type TaskClaimDependencyState = typeof schema.taskClaimDependencies.$inferSelect.state;
+export type TaskClaimUnitKind = typeof schema.taskClaimDependencies.$inferSelect.unitKind;
+export type TaskClaimReleaseOutcome = typeof schema.taskClaimReleases.$inferSelect.outcome;
+export type TaskClaimParkState = typeof schema.taskClaimParks.$inferSelect.state;
+
 export const CLAIM_WRITE_LIMITS = {
   repositoryLockMs: 1000,
   lateLockMs: LATE_LOCK_WAIT_MS,

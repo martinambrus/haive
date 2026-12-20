@@ -163,6 +163,10 @@ export const CONFIG_KEYS = {
   CLAWKER_BIN: 'config:sandbox:clawkerBin',
   // Global kill-switch for read-only cross-task claim observations. Default true.
   CROSS_TASK_CLAIMS_ENABLED: 'config:workflow:crossTaskClaimsEnabled',
+  // Independent admission switch; stays off until partial parking is fully wired.
+  CROSS_TASK_PARK_ENABLED: 'config:workflow:crossTaskParkEnabled',
+  // Human-wait threshold for highlighting Proceed anyway; never revokes a claim.
+  CROSS_TASK_HOLDER_IDLE_MINUTES: 'config:workflow:crossTaskHolderIdleMinutes',
   // Global kill-switch for secret-file masking (hides deny-listed files from AI
   // CLI agents in the cli-exec sandbox). Default true; set 'false' to disable
   // masking for every repo without per-repo edits or a redeploy.
@@ -704,6 +708,8 @@ const DEFAULT_CONFIG: Record<string, string> = {
   [CONFIG_KEYS.REGISTRATION_MODE]: 'closed',
   [CONFIG_KEYS.EXTERNAL_SYNC_ENABLED]: 'true',
   [CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED]: 'true',
+  [CONFIG_KEYS.CROSS_TASK_PARK_ENABLED]: 'false',
+  [CONFIG_KEYS.CROSS_TASK_HOLDER_IDLE_MINUTES]: '60',
   [CONFIG_KEYS.SECRET_MASK_ENABLED]: 'true',
   [CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION]: 'true',
   [CONFIG_KEYS.GEMINI_PROJECT_SETTINGS_PROTECTION]: 'true',
