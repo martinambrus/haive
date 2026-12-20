@@ -1844,8 +1844,8 @@ grade is `invalid_output`, score 0; a primary test it lacks fails only the `prim
 criteria with `requiresPrimaryFix`; a test only in a criterion's structural `tests` leaves that criterion unmatched. A consumer
 must read `coverage.planDrift` as "not verified under the corrected plan". A corrected key that changes only
 `key.tests.verification.reference` (the canary overlay) is not drift: the overlay is not part of the plan hash.
-`replayJudgedRun` forwards the whole request to `replayRun`, so it refuses and regrades the same way; it still has no production
-caller (see "Open after C5").
+`replayJudgedRun` forwards the whole request to `replayRun`, so it refuses and regrades the same way; `bench replay` reaches it
+through `replayStoredRun` (see "Replay routing (C6-1)").
 
 Rollback of 5c-2d: revert it; nothing migrates and no schema or storage changes. A grade appended under `--plan-drift regrade`
 keeps its `coverage.planDrift` (an extra key of an existing field) and stays readable by the reverted code. After the revert a
@@ -2412,9 +2412,9 @@ The qualification is never taken from the caller: replay rebuilds it from the st
 is a location, not a result: a pass recorded in an earlier experiment is found only when the caller names it.
 
 A combined grade is `toGradeDto(grade)` with `coverage.judged = evidence`, identity `judgedGradeIdentity(base,
-evidence)` (`sha256(canonicalJson({schemaVersion: 1, base, judged: evidence}))`), and `supersedesPending: true`. The
-head computation in `replayRun` runs when `keyHash !== run.keyHash || supersedesPending`, so a combined grade under
-the run's own key supersedes the pending head; the grade store allows this (same run, same key hash, a different
+evidence)` (`sha256(canonicalJson({schemaVersion: 1, base, judged: evidence}))`), and `supersedesPending: true`. Since
+C6-1 every appended grade supersedes the head read before grading, so a combined grade under the run's own key
+supersedes the pending head; the grade store allows this (same run, same key hash, a different
 replay identity; a grade never supersedes itself). Replaying the same rows again is `unchanged`, retimed rows included
 (no wall-clock data is in the identity). A weights-only correction (`req.keyHash` of the pack with only weights
 changed) reuses the stored votes: same observation ids and `verdictSetSha256`, the same calibration key, new key
@@ -2431,24 +2431,49 @@ data; 44 mutations of `combine.ts`, all killed but three that no stored data can
 `benchmark-replay-judged.test.ts` (one control per design item 1-8, plus the stop codes with parity to plain replay,
 the Proxy rows port that counts reads, retimed rows, the slot-id pin).
 
-**Open after C5.**
+**Replay routing (C6-1).** `bench replay` calls `replayStoredRun` (`replay-routing.ts`), never `replayRun` directly.
+It refuses an unfinalized run (`run_not_finalized`), then reads the run's grades (`readReplayHead`, `replay-head.ts`):
+the head is the one grade of the requested grader version that no grade supersedes; more than one, or none while grades
+of that version exist, is `grade_head_ambiguous` (grades are immutable, so such a run cannot be replayed; a store
+written before C6-1 could hold one after a build bump, and this install held no grades when it shipped). The key is
+`--key-hash` when given (an older key is a deliberate rollback), else the head's, else the run's own. Every appended
+grade supersedes that head, and the append re-reads the heads under the run row lock (`appendGrade` with a guard,
+`FOR NO KEY UPDATE`, so a judge observation insert's key-share on `target_run_id` is not blocked): a head that moved
+since the read is `grade_head_changed`, never an overwrite (two identical replays racing: the loser refuses, a retry
+is `unchanged`). Replaying a grade that exists but is not the head returns `historical` and writes nothing.
 
-- Nothing calls `replayJudgedRun` in production. `bench replay` (`bench-commands.ts`) still calls plain `replayRun`:
-  C6 must route it through `replayJudgedRun` whenever judge rows exist, or `bench replay --key-hash K2` appends a
-  pending grade over a combined head (a final grade regresses to pending). Whoever routes it must keep passing
-  `planDrift` through (the request is forwarded whole today).
-- C6 must choose the key. A judged replay under the run's own key after a weights correction appends the old-key
-  combined grade over the corrected head; `unchanged` does not mean "this is the head".
-- C6 must replay with the `map`, `judgeOptions` and context admission used; nothing stores them, and a different one
-  reads `rejudge_required` for a healthy pair. A family map bump is `calibration_mismatch/family_map` for every pair.
-- `needs_judge` also covers refusals no judge call repairs (`corpus_invalid`, `not_calibratable`,
-  `author_family_unavailable`, `contestant_unknown`, `identity_refused`, `unqualified`): branch on `code`.
-- A human-authored pack has no author family and is refused (`author_family_unavailable`); the product decision is
-  pending.
-- The fixture store of the replay tests has no constraints and no jsonb round trip. The chain (pending, combined
-  superseding it, a plain K2 correction over the combined head, a judged replay under K1 over the K2 head, a race
-  of two replays) was run once against a scratch Postgres and passed; it is not a committed test, because a new
-  gated row needs a CI row. A DB-backed case next to `benchmark-runner-db.test.ts` is owed when C6 lands.
+Routing is by evidence, never by a fallback. No candidate slot declared for the run's slot and no `coverage.judged` in
+any stored grade: plain `replayRun`. Declared candidate slots (exactly two, distinct repeat indexes): both rows absent or never sent
+lets the grade decide once the judging policy below loads (a grade that needs no judge is written as the original run
+was graded, with the stored policy's grader options, so byte-identical to plain replay under default options; one that
+needs a judge refuses `no_observations`), one absent or never sent refuses `observation_missing`, unless the other row can no longer combine (a failed, timed-out, cancelled or unknown outcome, or sent without one), which is `observations_invalid`, a row that does not match its slot is
+`observations_invalid`. Without declared slots, the stored evidence must name exactly one observation pair, read by id
+(a vanished row is `observation_missing`). Every row must match the run, experiment, unit, pack, input, cohort and the
+cohort's `judge.policyHash`. The judging policy is the stored, hash-checked blob that `cohort.judge.policyHash` names
+(`loadJudgingPolicy`; absent is `judging_policy_missing`, unreadable or a family map whose hash is not
+`cohort.judge.familyMapHash` is `judging_policy_invalid`); grading uses its map, judge and grader options, corpus
+options, the context binding (`context_mismatch` when the unit context does not hash to the plan's `bindingHash`) and the candidate labels
+`[run.id, slotId]`, never a default. The candidate seed recipe (`CANDIDATE_SEED_RECIPE`) has one definition shared by
+planning and grading. A store or artifact port without the reads routing needs is `judge_store_unavailable`.
+
+A judged replay must end `combined` or `not_applicable` (`requireCombined`): any other state refuses with its code, and
+the `replayed` or refusal line carries `judged: {state, code}` and an `action` (`judgedReplayAction`, `grade.ts`):
+`complete`; `approved_unsent_slots_only` (`no_observations`, `observation_missing`: only the approved, still unsent
+slots may be sent); `new_approved_plan_required` (`prompt_changed`, `calibration_mismatch`, `context_mismatch`); or
+`refused` (`corpus_invalid`, `not_calibratable`, `author_family_unavailable`, `contestant_unknown`, `identity_refused`,
+`unqualified`, `calibration_unreadable`, `observations_invalid`, `not_pending`): no judge call repairs those. Decisions
+use codes, never messages. The `replayed` line also names `keyHash` and `headIdentity`. `planDrift` and
+`restoreBaseFromPack` reach both routes (one deps object). Replay still imports no executor, admission or broker: the
+closure scan in `benchmark-replay-judged.test.ts` lists `replay-routing.ts` as an entry.
+
+**Open after C6-1.**
+
+- A human-authored pack has no author family and is refused (`author_family_unavailable`), by owner decision
+  (2026-12-19).
+- The candidate labels `[run.id, slotId]` have no producer yet: G3-6's candidate judge request must send the same, or
+  every pair reads `prompt_changed`.
+- The fixture stores of the replay tests have no constraints and ignore the append guard. The real-Postgres chain
+  (pending, combined, a key correction, a rollback replay, two racing replays) is C6-2.
 - The worker does not bind the rows to the run's experiment (the `benchmark_judge_insert` trigger does).
 - Contestant and pack-author derivation duplicates `createCandidateBindingPort` (`judge-request.ts`): extract a leaf.
 - The calibration plan is blinded with the candidate's contestant identity, so a control excerpt that names that

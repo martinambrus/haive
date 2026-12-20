@@ -83,6 +83,7 @@ export type CombineInput = {
     rows: readonly JudgeObservationRow[];
   };
   identityEvidence: JudgePromptInput['identityEvidence'];
+  calibrationLabels?: readonly string[];
   contestantCli: string;
   expectedTargetRunId: string;
   map?: FamilyMap;
@@ -206,7 +207,10 @@ export function combineJudgedGrade(input: CombineInput): CombineResult {
       unitId: pending.unitId,
       unit: input.calibration.unit,
       config: config.data,
-      identityEvidence: input.identityEvidence,
+      identityEvidence:
+        input.calibrationLabels === undefined
+          ? input.identityEvidence
+          : { ...input.identityEvidence, runLabels: input.calibrationLabels },
       observations: input.calibration.rows,
       expectedKey: first.row.calibrationIdentity,
       map,

@@ -19,6 +19,7 @@ import {
   type FamilyMap,
   type JudgeOptions,
   type JudgedEvidence,
+  type CombineCode,
 } from '@haive/module-benchmarks/judge';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import type { JudgeObservationRow, JudgeStore } from '@haive/module-benchmarks/store';
@@ -28,6 +29,7 @@ import {
   type GradeInputLimits,
 } from './grade-inputs.js';
 import type { JudgedReplayRequest, ReplayGradeInput, ReplayGraded } from './replay.js';
+import { CANDIDATE_SEED_RECIPE, type JudgingPolicy } from './judging-policy.js';
 
 /** What `assembleRecorded` and `runProtectedVerification` both produce. `invalid` is the verifier
  * saying the candidate's own files made a verification impossible (overflow, unsafe tree). */
@@ -116,7 +118,50 @@ export function buildVerifierRecord(input: {
 }
 
 export type JudgedState = 'not_applicable' | 'needs_judge' | 'rejudge_required' | 'combined';
-export type JudgedOutcome = { state: JudgedState; code?: string };
+export type JudgedCode =
+  | CombineCode
+  | 'no_observations'
+  | 'observation_missing'
+  | 'calibration_unreadable'
+  | 'corpus_invalid'
+  | 'not_calibratable'
+  | 'contestant_unknown'
+  | 'author_family_unavailable'
+  | 'context_mismatch';
+export type JudgedOutcome =
+  | { state: 'not_applicable' | 'combined'; code?: never }
+  | { state: 'needs_judge' | 'rejudge_required'; code: JudgedCode };
+
+export function judgedReplayAction(
+  outcome: JudgedOutcome,
+): 'complete' | 'refused' | 'approved_unsent_slots_only' | 'new_approved_plan_required' {
+  if (outcome.state === 'combined' || outcome.state === 'not_applicable') return 'complete';
+  const code = outcome.code;
+  if (code === undefined) return 'refused';
+  switch (code) {
+    case 'no_observations':
+    case 'observation_missing':
+      return 'approved_unsent_slots_only';
+    case 'prompt_changed':
+    case 'calibration_mismatch':
+    case 'context_mismatch':
+      return 'new_approved_plan_required';
+    case 'corpus_invalid':
+    case 'not_calibratable':
+    case 'author_family_unavailable':
+    case 'contestant_unknown':
+    case 'identity_refused':
+    case 'unqualified':
+    case 'calibration_unreadable':
+    case 'observations_invalid':
+    case 'not_pending':
+      return 'refused';
+    default: {
+      const exhaustive: never = code;
+      return exhaustive;
+    }
+  }
+}
 /** The only two reads a judged replay makes; a port with anything else is not handed in. */
 export type JudgedRowsPort = Pick<JudgeStore, 'getObservation' | 'getObservationBySlot'>;
 
@@ -132,11 +177,15 @@ const REJUDGE_CODES: ReadonlySet<string> = new Set(['prompt_changed', 'calibrati
  * their calibration rows qualify, combines them. It reads rows and nothing else, and never throws for stored data. */
 export function createJudgedGrade(deps: {
   rows: JudgedRowsPort;
-  run: { id: string; servedModel: string | null; cli: string };
+  run: { id: string; servedModel: string | null; cli: string; slotId?: string };
   judge?: JudgedReplayRequest['judge'];
   map?: FamilyMap;
   judgeOptions?: JudgeOptions;
+  policy?: JudgingPolicy;
+  contextBindingHash?: string;
 }): { grade: (input: ReplayGradeInput) => Promise<ReplayGraded>; outcome(): JudgedOutcome } {
+  const map = deps.policy?.familyMap ?? deps.map;
+  const judgeOptions = deps.policy?.judgeOptions ?? deps.judgeOptions;
   let outcome: JudgedOutcome = { state: 'not_applicable' };
   const grade = async (input: ReplayGradeInput): Promise<ReplayGraded> => {
     outcome = { state: 'not_applicable' };
@@ -146,10 +195,14 @@ export function createJudgedGrade(deps: {
       input.unitId,
       input.output,
       (input.recorded ?? undefined) as RecordedResult | undefined,
+      deps.policy?.graderOptions,
     );
     const pending: ReplayGraded = { grade: toGradeDto(candidate), identity: candidate.identity };
     if (candidate.status !== 'needs_judge') return pending;
-    const stop = (code: string, state: JudgedState = 'needs_judge'): ReplayGraded => {
+    const stop = (
+      code: JudgedCode,
+      state: 'needs_judge' | 'rejudge_required' = 'needs_judge',
+    ): ReplayGraded => {
       outcome = { state, code };
       return pending;
     };
@@ -169,7 +222,10 @@ export function createJudgedGrade(deps: {
 
     let corpus;
     try {
-      corpus = readControlCorpus(input.pack);
+      corpus = readControlCorpus(
+        input.pack,
+        deps.policy ? { ...deps.policy.corpus, judge: deps.policy.judgeOptions } : {},
+      );
     } catch (err) {
       if (err instanceof CalibrationCorpusError) return stop('corpus_invalid');
       throw err;
@@ -177,12 +233,19 @@ export function createJudgedGrade(deps: {
     if (corpus === null || !Object.hasOwn(corpus.units, input.unitId))
       return stop('not_calibratable');
     const unit = calibrationUnit(corpus, input.unitId);
+    if (
+      deps.policy &&
+      deps.contextBindingHash !== undefined &&
+      sha256(canonicalJson({ context: unit.context, seedRecipe: CANDIDATE_SEED_RECIPE })) !==
+        deps.contextBindingHash
+    )
+      return stop('context_mismatch', 'rejudge_required');
 
     const servedModel = deps.run.servedModel;
     let family: CanonicalFamily;
     try {
       if (typeof servedModel !== 'string') return stop('contestant_unknown');
-      family = familyOf(servedModel, deps.map);
+      family = familyOf(servedModel, map);
     } catch {
       return stop('contestant_unknown');
     }
@@ -190,6 +253,7 @@ export function createJudgedGrade(deps: {
     const author =
       generator.kind === 'model' ? canonicalFamilySchema.safeParse(generator.family) : null;
     if (!author?.success) return stop('author_family_unavailable');
+    if (deps.policy && !deps.run.slotId) return stop('identity_refused');
 
     const calibrationExperiment = experimentId ?? rowA.experimentId;
     const calibrationRows: JudgeObservationRow[] = [];
@@ -208,12 +272,16 @@ export function createJudgedGrade(deps: {
       identityEvidence: {
         contestant: { servedModel, family },
         packAuthorFamily: author.data,
-        runLabels: [],
+        runLabels: deps.policy
+          ? [deps.run.id, deps.run.slotId!, ...deps.policy.labels.additional]
+          : [],
       },
       contestantCli: deps.run.cli,
       expectedTargetRunId: deps.run.id,
-      ...(deps.map ? { map: deps.map } : {}),
-      ...(deps.judgeOptions ? { judgeOptions: deps.judgeOptions } : {}),
+      ...(map ? { map } : {}),
+      ...(judgeOptions ? { judgeOptions } : {}),
+      ...(deps.policy ? { graderOptions: deps.policy.graderOptions } : {}),
+      ...(deps.policy ? { calibrationLabels: deps.policy.labels.calibration } : {}),
     });
     if (!res.ok)
       return stop(res.code, REJUDGE_CODES.has(res.code) ? 'rejudge_required' : 'needs_judge');

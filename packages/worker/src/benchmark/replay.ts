@@ -8,9 +8,17 @@ import {
   readPackDirectory,
   sha256,
 } from '@haive/module-benchmarks/pack-codec';
-import type { BenchmarkStore, GradeSummary } from '@haive/module-benchmarks/store';
+import type { BenchmarkStore } from '@haive/module-benchmarks/store';
 import { ArtifactRefusal, type ArtifactStore } from './artifacts.js';
-import { createJudgedGrade, type JudgedOutcome, type JudgedRowsPort } from './grade.js';
+import {
+  createJudgedGrade,
+  judgedReplayAction,
+  type JudgedCode,
+  type JudgedOutcome,
+  type JudgedRowsPort,
+} from './grade.js';
+import type { JudgingPolicy } from './judging-policy.js';
+import { assertReplayHead, headIdentity, readReplayHead, type ReplayHead } from './replay-head.js';
 import {
   applyMutationManifest,
   MutationRefusal,
@@ -25,6 +33,12 @@ import { readdirNoFollow } from '@haive/shared/fs-safe';
 import { snapshotCli } from './snapshot-cli.js';
 
 export type ReplayRefusalCode =
+  | JudgedCode
+  | 'grade_head_ambiguous'
+  | 'grade_head_changed'
+  | 'judging_policy_missing'
+  | 'judging_policy_invalid'
+  | 'judge_store_unavailable'
   | 'run_missing'
   | 'run_not_finalized'
   | 'artifact_missing'
@@ -44,7 +58,10 @@ export type ReplayRefusalCode =
 
 /** The code is the contract; the message is fixed display copy and never carries stored bytes. */
 export class ReplayRefusal extends Error {
-  constructor(readonly code: ReplayRefusalCode) {
+  constructor(
+    readonly code: ReplayRefusalCode,
+    readonly judged?: JudgedOutcome,
+  ) {
     super(`Replay refused: ${code}`);
     this.name = 'ReplayRefusal';
   }
@@ -68,6 +85,7 @@ export interface ReplayGraded {
 }
 
 export interface ReplayDeps {
+  headSnapshot?: { head: ReplayHead | null };
   store: Pick<BenchmarkStore, 'getRun' | 'getPack' | 'getGrade' | 'listGrades' | 'appendGrade'>;
   artifacts: Pick<ArtifactStore, 'getBundle' | 'putBundle' | 'packLocation'>;
   loadPack?: (location: { anchor: string; rel: string }) => Promise<Pack>;
@@ -110,7 +128,9 @@ export interface ReplayRequest {
 }
 
 export interface ReplayResult {
-  status: 'appended' | 'unchanged';
+  status: 'appended' | 'unchanged' | 'historical';
+  keyHash: string;
+  headIdentity: string | null;
   gradeIdentity: string;
   grade: Grade;
   trees: { base: string; pre: string; post: string | null } | null;
@@ -150,16 +170,16 @@ const keyPlanSha256 = (pack: Pack): string | null => {
   }
 };
 
-const newer = (a: GradeSummary, b: GradeSummary): boolean =>
-  a.createdAt !== b.createdAt ? a.createdAt > b.createdAt : a.replayIdentity > b.replayIdentity;
-
 export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<ReplayResult> {
   const run = await deps.store.getRun(req.runId);
   if (!run) throw new ReplayRefusal('run_missing');
   if (run.outcome === null || run.result === null) throw new ReplayRefusal('run_not_finalized');
   const result = run.result;
   if (result.artifactRef === null) throw new ReplayRefusal('artifact_missing');
-  const keyHash = req.keyHash ?? run.keyHash;
+  const { head } = await readReplayHead(deps.store, run.id, req.graderVersion);
+  if (deps.headSnapshot && headIdentity(head) !== headIdentity(deps.headSnapshot.head))
+    throw new ReplayRefusal('grade_head_changed');
+  const keyHash = req.keyHash ?? head?.keyHash ?? run.keyHash;
 
   let view: ReturnType<typeof openRunBundle>;
   try {
@@ -355,55 +375,21 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
   );
   const gradeJson = canonicalJson(grade);
 
-  let supersedes: {
-    runId: string;
-    graderVersion: string;
-    keyHash: string;
-    replayIdentity: string;
-  } | null = null;
-  if (keyHash !== run.keyHash || graded.supersedesPending === true) {
-    // The head of the correction chain: the newest grade of this run and grader version that no
-    // other grade supersedes, whatever key it was graded under.
-    const forVersion: GradeSummary[] = [];
-    const superseded = new Set<string>();
-    const chainKey = (version: string, key: string, identity: string) =>
-      `${version}\0${key}\0${identity}`;
-    let cursor: string | undefined;
-    do {
-      const page = await deps.store.listGrades(run.id, { limit: 100, cursor });
-      for (const g of page.items) {
-        if (g.graderVersion !== req.graderVersion) continue;
-        forVersion.push(g);
-        if (g.supersededGraderVersion !== null)
-          superseded.add(
-            chainKey(g.supersededGraderVersion, g.supersededKeyHash!, g.supersededReplayIdentity!),
-          );
-      }
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor !== undefined);
-    let latest: GradeSummary | null = null;
-    for (const g of forVersion)
-      if (
-        !superseded.has(chainKey(g.graderVersion, g.keyHash, g.replayIdentity)) &&
-        (latest === null || newer(g, latest))
-      )
-        latest = g;
-    if (latest)
-      supersedes = {
-        runId: run.id,
-        graderVersion: latest.graderVersion,
-        keyHash: latest.keyHash,
-        replayIdentity: latest.replayIdentity,
-      };
-  }
+  const supersedes = head ? { runId: run.id, ...head } : null;
 
   const settle = async (): Promise<ReplayResult | null> => {
     const existing = await deps.store.getGrade(run.id, req.graderVersion, keyHash, replayIdentity);
     if (!existing) return null;
     if (canonicalJson(existing.breakdown) !== gradeJson)
       throw new ReplayRefusal('identity_conflict');
+    await assertReplayHead(deps.store, run.id, req.graderVersion, head);
     return {
-      status: 'unchanged',
+      status:
+        head?.replayIdentity === replayIdentity && head.keyHash === keyHash
+          ? 'unchanged'
+          : 'historical',
+      keyHash,
+      headIdentity: head?.replayIdentity ?? null,
       gradeIdentity: replayIdentity,
       grade,
       trees,
@@ -469,9 +455,11 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
   }
   input.artifactRef = artifactRef;
   gradeInputSchema.parse(input);
+  await assertReplayHead(deps.store, run.id, req.graderVersion, head);
   try {
-    await deps.store.appendGrade(input);
+    await deps.store.appendGrade(input, { expectedHead: head });
   } catch (err) {
+    if (isStoreError(err, 'grade_head_changed')) throw new ReplayRefusal('grade_head_changed');
     if (!isStoreError(err, 'grade_exists')) throw err;
     const raced = await settle();
     if (!raced) throw err;
@@ -479,6 +467,8 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
   }
   return {
     status: 'appended',
+    keyHash,
+    headIdentity: replayIdentity,
     gradeIdentity: replayIdentity,
     grade,
     trees,
@@ -488,7 +478,14 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
 }
 
 export type JudgedReplayDeps = Omit<ReplayDeps, 'grade'> & {
-  judged: { rows: JudgedRowsPort; map?: FamilyMap; judgeOptions?: JudgeOptions };
+  judged: {
+    rows: JudgedRowsPort;
+    map?: FamilyMap;
+    judgeOptions?: JudgeOptions;
+    policy?: JudgingPolicy;
+    contextBindingHash?: string;
+    requireCombined?: boolean;
+  };
 };
 export type JudgedReplayRequest = ReplayRequest & {
   judge?: { observationIds: readonly [string, string]; calibrationExperimentId?: string };
@@ -507,11 +504,28 @@ export async function replayJudgedRun(
       id: req.runId,
       servedModel: run?.result?.servedModel ?? null,
       cli: snapshotCli(run?.snapshot.providerSnapshot),
+      ...(run?.slotId ? { slotId: run.slotId } : {}),
     },
     ...(req.judge ? { judge: req.judge } : {}),
     ...(deps.judged.map ? { map: deps.judged.map } : {}),
     ...(deps.judged.judgeOptions ? { judgeOptions: deps.judged.judgeOptions } : {}),
+    ...(deps.judged.policy ? { policy: deps.judged.policy } : {}),
+    ...(deps.judged.contextBindingHash
+      ? { contextBindingHash: deps.judged.contextBindingHash }
+      : {}),
   });
-  const result = await replayRun({ ...deps, grade: port.grade }, req);
+  const result = await replayRun(
+    {
+      ...deps,
+      grade: async (input) => {
+        const graded = await port.grade(input);
+        const outcome = port.outcome();
+        if (deps.judged.requireCombined && judgedReplayAction(outcome) !== 'complete')
+          throw new ReplayRefusal(outcome.code!, outcome);
+        return graded;
+      },
+    },
+    req,
+  );
   return { ...result, judged: port.outcome() };
 }

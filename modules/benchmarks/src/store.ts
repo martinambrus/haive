@@ -275,16 +275,41 @@ export class BenchmarkStore {
     }
     return mapped<RunRow>(rows)[0]!;
   }
-  async appendGrade(value: unknown): Promise<void> {
+  async appendGrade(
+    value: unknown,
+    guard?: {
+      expectedHead: Pick<GradeSummary, 'graderVersion' | 'keyHash' | 'replayIdentity'> | null;
+    },
+  ): Promise<void> {
     assertSafeData(value);
     const g = gradeInputSchema.parse(value);
     await this.sql
       .begin(async (tx) => {
         const run = mapped<RunRow>(
-          await tx`SELECT * FROM benchmark_runs WHERE id = ${g.runId} FOR SHARE`,
+          await tx`SELECT * FROM benchmark_runs WHERE id = ${g.runId} FOR NO KEY UPDATE`,
         )[0];
         if (!run) throw new BenchmarkStoreError('run_missing');
         if (run.outcome === null) throw new BenchmarkStoreError('grade_on_unfinalized_run');
+        if (guard) {
+          const heads = mapped<Pick<GradeSummary, 'graderVersion' | 'keyHash' | 'replayIdentity'>>(
+            await tx`SELECT h.grader_version, h.key_hash, h.replay_identity FROM benchmark_grades h
+            WHERE h.run_id = ${g.runId} AND h.grader_version = ${g.graderVersion}
+            AND NOT EXISTS (SELECT 1 FROM benchmark_grades s WHERE s.run_id = h.run_id
+              AND s.superseded_grader_version = h.grader_version
+              AND s.superseded_key_hash = h.key_hash
+              AND s.superseded_replay_identity = h.replay_identity)`,
+          );
+          const expected = guard.expectedHead;
+          if (
+            expected === null
+              ? heads.length !== 0
+              : heads.length !== 1 ||
+                heads[0]!.graderVersion !== expected.graderVersion ||
+                heads[0]!.keyHash !== expected.keyHash ||
+                heads[0]!.replayIdentity !== expected.replayIdentity
+          )
+            throw new BenchmarkStoreError('grade_head_changed');
+        }
         await tx`INSERT INTO benchmark_grades (run_id, grader_version, key_hash, replay_identity, pack_id, input_hash, status, score, breakdown, apply_build, grader_build, superseded_grader_version, superseded_key_hash, superseded_replay_identity, artifact_ref)
         VALUES (${g.runId}, ${g.graderVersion}, ${g.keyHash}, ${g.replayIdentity}, ${run.packId}, ${run.inputHash}, ${g.grade.status}, ${g.grade.score}, ${this.sql.json(JSON.parse(json(g.grade)))}::jsonb, ${g.applyBuild}, ${g.graderBuild}, ${g.supersedes?.graderVersion ?? null}, ${g.supersedes?.keyHash ?? null}, ${g.supersedes?.replayIdentity ?? null}, ${g.artifactRef})`;
       })

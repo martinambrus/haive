@@ -7,7 +7,15 @@ import {
   canonicalFamilySchema,
   judgeLimits,
 } from '@haive/module-benchmarks/judge';
-import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import {
+  canonicalJson,
+  JsonLimitError,
+  parseStrictJson,
+  sha256,
+} from '@haive/module-benchmarks/pack-codec';
+import { artifactRef, ArtifactRefusal, type ArtifactStore } from './artifacts.js';
+
+export const CANDIDATE_SEED_RECIPE = 'contestant-slot-v1';
 
 const bound = z.number().int().nonnegative().safe();
 const judgeOptionsSchema = z
@@ -71,3 +79,58 @@ export type JudgingPolicy = z.infer<typeof judgingPolicySchema>;
 
 export const judgingPolicyHash = (policy: JudgingPolicy): string =>
   sha256(canonicalJson(judgingPolicySchema.parse(policy)));
+
+export class JudgingPolicyRefusal extends Error {
+  constructor(readonly code: 'judging_policy_missing' | 'judging_policy_invalid') {
+    super(code);
+    this.name = 'JudgingPolicyRefusal';
+  }
+}
+
+export async function publishJudgingPolicy(
+  artifacts: Pick<ArtifactStore, 'putBlob'>,
+  policy: JudgingPolicy,
+): Promise<string> {
+  const normalized = judgingPolicySchema.parse(policy);
+  await artifacts.putBlob(Buffer.from(canonicalJson(normalized)));
+  return judgingPolicyHash(normalized);
+}
+
+export async function loadJudgingPolicy(
+  artifacts: Pick<ArtifactStore, 'getBlob'>,
+  hash: string,
+): Promise<JudgingPolicy> {
+  let bytes: Buffer;
+  try {
+    bytes = await artifacts.getBlob(artifactRef('blob', hash));
+  } catch (error) {
+    if (error instanceof ArtifactRefusal)
+      throw new JudgingPolicyRefusal(
+        error.code === 'missing' ? 'judging_policy_missing' : 'judging_policy_invalid',
+      );
+    throw error;
+  }
+  let value: unknown;
+  try {
+    value = parseStrictJson(bytes);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.constructor === Error ||
+        error instanceof SyntaxError ||
+        error instanceof JsonLimitError)
+    )
+      throw new JudgingPolicyRefusal('judging_policy_invalid');
+    throw error;
+  }
+  let policy: JudgingPolicy;
+  try {
+    policy = judgingPolicySchema.parse(value);
+  } catch (error) {
+    if (error instanceof z.ZodError) throw new JudgingPolicyRefusal('judging_policy_invalid');
+    throw error;
+  }
+  if (judgingPolicyHash(policy) !== hash || sha256(bytes) !== hash)
+    throw new JudgingPolicyRefusal('judging_policy_invalid');
+  return policy;
+}

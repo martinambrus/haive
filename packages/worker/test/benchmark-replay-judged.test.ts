@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -63,10 +63,29 @@ const with_ = (v: Record<string, Verdict>, patch: Record<string, Verdict>) => ({
 let BASE: Pack;
 let WEIGHT: Pack;
 let kit: JudgedKit;
-beforeAll(() => {
+let template: { root: string; runId: string; bundleRef: string };
+beforeAll(async () => {
   BASE = authoredPack();
   WEIGHT = authoredPack({ weight: 20 });
   kit = buildKit(BASE);
+  const root = await mkdtemp(path.join(os.tmpdir(), 'bench-replay-judged-template-'));
+  const artifacts = await ArtifactStore.open(root);
+  const runId = randomUUID();
+  const bundleRef = await publishRunBundle(artifacts, {
+    runId,
+    members: [
+      {
+        name: RUN_MEMBER.answer,
+        bytes: Buffer.from(JSON.stringify(ANSWER)),
+        mediaType: 'text/plain',
+        complete: true,
+      },
+    ],
+  });
+  template = { root, runId, bundleRef };
+});
+afterAll(async () => {
+  if (template) await rm(template.root, { recursive: true, force: true });
 });
 
 /** A rows port that answers the two reads, counts them and throws on anything else. */
@@ -99,19 +118,23 @@ type RunOptions = { cli?: string | null; name?: string; servedModel?: string | n
 
 async function world(packs: Pack[] = [BASE], answer: unknown = ANSWER, opts: RunOptions = {}) {
   const root = await tmp();
+  await cp(template.root, root, { recursive: true });
   const artifacts = await ArtifactStore.open(root);
-  const runId = randomUUID();
-  const bundleRef = await publishRunBundle(artifacts, {
-    runId,
-    members: [
-      {
-        name: RUN_MEMBER.answer,
-        bytes: Buffer.from(JSON.stringify(answer)),
-        mediaType: 'text/plain',
-        complete: true,
-      },
-    ],
-  });
+  const runId = template.runId;
+  const bundleRef =
+    answer === ANSWER
+      ? template.bundleRef
+      : await publishRunBundle(artifacts, {
+          runId,
+          members: [
+            {
+              name: RUN_MEMBER.answer,
+              bytes: Buffer.from(JSON.stringify(answer)),
+              mediaType: 'text/plain',
+              complete: true,
+            },
+          ],
+        });
   const primary = packs[0]!.manifest;
   const byKey = new Map(
     packs.map((pack) => [
@@ -920,7 +943,11 @@ describe('judged replay: zero calls', () => {
   };
   it('the relative import closure of replay.ts and grade.ts reaches no executor, broker or judge dispatcher', async () => {
     const dir = path.join(__dirname, '../src/benchmark');
-    const reached = await closure([path.join(dir, 'replay.ts'), path.join(dir, 'grade.ts')]);
+    const reached = await closure([
+      path.join(dir, 'replay.ts'),
+      path.join(dir, 'grade.ts'),
+      path.join(dir, 'replay-routing.ts'),
+    ]);
     expect(reached.length).toBeGreaterThan(5);
     expect(reached.filter((f) => forbidden.test(f))).toEqual([]);
   });

@@ -11,6 +11,7 @@ export type BenchmarkStoreErrorCode =
   | 'run_already_dispatched'
   | 'grade_on_unfinalized_run'
   | 'grade_exists'
+  | 'grade_head_changed'
   | 'judge_missing'
   | 'judge_slot_taken'
   | 'judge_slot_undeclared'

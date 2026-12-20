@@ -328,8 +328,13 @@ export class FakeStore {
   async getGrade(runId: string, graderVersion: string, keyHash: string, replayIdentity: string) {
     return this.grades.get([runId, graderVersion, keyHash, replayIdentity].join('|')) ?? null;
   }
-  async listGrades() {
-    return { items: [] as never[], nextCursor: null };
+  async listGrades(runId: string, query: { limit: number; cursor?: string }) {
+    const all = [...this.grades.values()].filter((g) => g.runId === runId);
+    const from = query.cursor ? Number(query.cursor) : 0;
+    return {
+      items: all.slice(from, from + query.limit),
+      nextCursor: from + query.limit < all.length ? String(from + query.limit) : null,
+    };
   }
   async appendGrade(value: unknown) {
     const g = gradeInputSchema.parse(value);
@@ -345,9 +350,9 @@ export class FakeStore {
       breakdown: g.grade,
       applyBuild: g.applyBuild,
       graderBuild: g.graderBuild,
-      supersededGraderVersion: null,
-      supersededKeyHash: null,
-      supersededReplayIdentity: null,
+      supersededGraderVersion: g.supersedes?.graderVersion ?? null,
+      supersededKeyHash: g.supersedes?.keyHash ?? null,
+      supersededReplayIdentity: g.supersedes?.replayIdentity ?? null,
       artifactRef: g.artifactRef,
       createdAt: this.stamp(),
     });

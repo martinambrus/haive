@@ -6,7 +6,6 @@ import type { RuntimeDocument } from './runtime-document.js';
 export type PlannedJudgeSlot = NonNullable<
   ExperimentInput['policy']['admission']
 >['judgeSlots'][number];
-export const CANDIDATE_SEED_RECIPE = 'contestant-slot-v1';
 
 export function declarePlanJudgeSlots(
   calibration: CalibrationPlan,
