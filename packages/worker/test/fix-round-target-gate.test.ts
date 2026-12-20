@@ -446,6 +446,7 @@ const withSteps = (legacyEligible: boolean, customEligible: boolean) => {
 };
 
 beforeEach(() => {
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
   vi.spyOn(configService, 'getFresh').mockResolvedValue('normal');
   h.state.providers = [
     {

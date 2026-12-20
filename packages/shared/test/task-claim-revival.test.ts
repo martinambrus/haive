@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Database, DbTx } from '@haive/database';
 import {
   withTaskClaimRevival,
@@ -7,6 +7,9 @@ import {
 } from '../src/task-claim-revival.js';
 import { configService } from '../src/config/config.service.js';
 
+beforeEach(() => {
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+});
 afterEach(() => vi.restoreAllMocks());
 it.each(['running', 'waiting_form', 'waiting_cli', 'waiting_pr', 'queued'])(
   'a live %s answer takes no admission, creation, claims or repository locks',
@@ -31,7 +34,7 @@ it.each(['running', 'waiting_form', 'waiting_cli', 'waiting_pr', 'queued'])(
     expect(work).toHaveBeenCalledOnce();
     expect(execute).not.toHaveBeenCalled();
     expect(claimRead).not.toHaveBeenCalled();
-    expect(gate).not.toHaveBeenCalled();
+    expect(gate).toHaveBeenCalledOnce();
   },
 );
 
@@ -137,4 +140,19 @@ it('nested transactions unwind to the owner before the single forced retry', asy
     'commit 2',
     'commit 1',
   ]);
+});
+
+it('claims off skips the safety net for a released live tenure and runs the callback once', async () => {
+  const gate = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+  const tx = liveTx(true);
+  const db = {
+    transaction: vi.fn(async (work: (tx: DbTx) => Promise<unknown>) => work(tx as unknown as DbTx)),
+  };
+  const work = vi.fn(async () => 'answered');
+  await expect(withClaimRevival(db as unknown as Database, 'task', work)).resolves.toBe('answered');
+  expect(work).toHaveBeenCalledOnce();
+  expect(db.transaction).toHaveBeenCalledOnce();
+  expect(gate).toHaveBeenCalledOnce();
+  expect(tx.query.taskClaimReleases.findFirst).not.toHaveBeenCalled();
+  expect(tx.query.taskClaims.findFirst).not.toHaveBeenCalled();
 });

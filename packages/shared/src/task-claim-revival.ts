@@ -64,6 +64,7 @@ export async function withTaskClaimRevival<T>(
       new Map([...(revivals.getStore() ?? []), [taskId, 'observed-live-unprepared']]),
       async () => {
         const result = await work();
+        if (!(await claimsEnabled())) return result;
         // No locks on the ordinary answer path. Catch an omitted guard when an ending's
         // hook has already released the current tenure, so it cannot remain live/released.
         const released = await tx.query.taskClaimReleases.findFirst({

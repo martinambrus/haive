@@ -37,6 +37,7 @@ const STEP = '11d-skill-sync';
 const app = new Hono<AppEnv>();
 app.route('/', taskRoutes);
 app.onError(errorHandler);
+vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
 vi.spyOn(configService, 'getFresh').mockResolvedValue('normal');
 
 beforeEach(() => {
