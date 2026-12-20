@@ -17,6 +17,7 @@ export interface PackOptions {
   penalties?: string[];
   facts?: Record<string, string>;
   weight?: number;
+  weights?: Record<string, number>;
   prefix?: string;
   version?: string;
   controlVersion?: string;
@@ -83,7 +84,7 @@ export function calibrationPack(o: PackOptions = {}): Pack {
   const pen = new Set(o.penalties ?? ['crit-d']);
   const criteria = IDS.map((id) => ({
     id,
-    weight: o.weight ?? 10,
+    weight: o.weights?.[id] ?? o.weight ?? 10,
     difficulty: 'easy',
     judged: {
       fact: o.facts?.[id] ?? `The summary states fact ${id}`,

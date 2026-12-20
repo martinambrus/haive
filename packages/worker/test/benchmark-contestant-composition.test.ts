@@ -24,7 +24,11 @@ import type { ObservationRequest } from '../src/benchmark/run.js';
 import type { SettledOutcome } from '../src/benchmark/settlement.js';
 import { example, provider, replaceReads, tree } from './support/benchmark-capture-example.js';
 import { removeTempDirs, tempDir } from './support/benchmark-bench-support.js';
-import { vendorWithPlan, verificationPack } from './support/benchmark-verification-pack.js';
+import {
+  removeVerificationTempDirs,
+  vendorWithPlan,
+  verificationPack,
+} from './support/benchmark-verification-pack.js';
 import { loadVerificationSource } from '../src/benchmark/verification-source.js';
 
 type Example = Awaited<ReturnType<typeof example>>;
@@ -137,6 +141,7 @@ beforeAll(async () => {
   implement = await example('07-phase-2-implement');
 });
 afterAll(removeTempDirs);
+afterEach(removeVerificationTempDirs);
 
 const ctxFor = (repoPath: string) => ({ repoPath, scopeHome: '/scope-home' });
 

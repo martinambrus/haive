@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { ObjectRef, Pack } from '@haive/module-benchmarks/contracts';
@@ -12,6 +12,18 @@ import {
 import { BOOT, BAR, FOO, HIDDEN, hex, ID_A, ID_B, ID_H } from './benchmark-verify-kit.js';
 
 const hash = sha256('runtime');
+const dirs: string[] = [];
+
+export async function verificationTempDir(label: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), `bench-vsrc-${label}-`));
+  dirs.push(dir);
+  return dir;
+}
+
+export async function removeVerificationTempDirs(): Promise<void> {
+  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+}
+
 const providerOf = () => ({
   id: randomUUID(),
   userId: randomUUID(),
@@ -54,7 +66,7 @@ export function runtimeOf(image: string, vendorSha256 = hash) {
 export async function vendorWithPlan(
   patch: Record<string, unknown> = {},
 ): Promise<{ vendorDir: string; plan: VerificationPlan }> {
-  const vendorDir = await mkdtemp(path.join(os.tmpdir(), 'bench-vsrc-vend-'));
+  const vendorDir = await verificationTempDir('vend');
   await mkdir(path.join(vendorDir, 'phpunit'), { recursive: true });
   await writeFile(path.join(vendorDir, 'autoload.php'), `<?php // ${hex(8)}\n`);
   const tree = await snapshotTree(vendorDir);

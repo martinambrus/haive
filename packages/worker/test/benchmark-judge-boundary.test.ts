@@ -20,7 +20,7 @@ const ALLOWED: Record<string, string[]> = {
     '../cli-adapters/types.js',
     '../queues/cli-exec/transport-policy-verify.js',
     './settlement.js',
-    './run.js',
+    './run.js:type',
   ],
   'judge-manifest.ts': [`${MB}/graders`, `${MB}/judge`, `${MB}/pack-codec`, './judge-exec.js'],
   'judge-evidence.ts': [`${MB}/judge`, `${MB}/pack-codec`, './judge-exec.js', './settlement.js'],
@@ -71,7 +71,7 @@ function scan(fileName: string, text: string): string[] {
   const allowed = new Set(ALLOWED[fileName]);
   const calls: Record<string, ts.CallExpression[]> = {};
   const spec = (s: string, typeOnly: boolean): void => {
-    const key = s === '@haive/shared' && typeOnly ? '@haive/shared:type' : s;
+    const key = typeOnly && allowed.has(`${s}:type`) ? `${s}:type` : s;
     if (FORBIDDEN_SPEC.test(s) && !(s === '../queues/cli-exec/transport-policy-verify.js'))
       out.push(`forbidden import ${s}`);
     else if (!allowed.has(key)) out.push(`unlisted import ${key}`);
@@ -82,7 +82,11 @@ function scan(fileName: string, text: string): string[] {
       const named = c?.namedBindings;
       const typeOnly =
         !!c?.isTypeOnly ||
-        (!!named && ts.isNamedImports(named) && named.elements.every((e) => e.isTypeOnly));
+        (!c?.name &&
+          !!named &&
+          ts.isNamedImports(named) &&
+          named.elements.length > 0 &&
+          named.elements.every((e) => e.isTypeOnly));
       spec((n.moduleSpecifier as ts.StringLiteral).text, typeOnly);
     }
     if (ts.isCallExpression(n)) {
@@ -187,6 +191,33 @@ describe('controls: the scanner bites on synthetic violations', () => {
 
   it('control: a clean synthetic source reports nothing', () => {
     expect(scan(adm, clean)).toEqual([]);
+  });
+
+  it.each([
+    "import type { ProofRefusalDetail } from './run.js';",
+    "import { type ProofRefusalDetail } from './run.js';",
+    "import type * as RunTypes from './run.js';",
+  ])('control: type-only run import passes: %s', (source) => {
+    expect(scan('judge-exec.ts', source)).toEqual([]);
+  });
+
+  it.each([
+    "import { runSlot } from './run.js';",
+    "import { type ProofRefusalDetail, runSlot } from './run.js';",
+    "import runSlot, { type ProofRefusalDetail } from './run.js';",
+    "import * as run from './run.js';",
+    "import './run.js';",
+    "import {} from './run.js';",
+    "const run = import('./run.js');",
+    "const run = require('./run.js');",
+  ])('control: value run import fails: %s', (source) => {
+    expect(scan('judge-exec.ts', source)).toContain('unlisted import ./run.js');
+  });
+
+  it('control: a shared default import stays a value import with type-only named specifiers', () => {
+    expect(
+      scan('judge-exec.ts', "import shared, { type CacheTtl } from '@haive/shared';"),
+    ).toContain('unlisted import @haive/shared');
   });
 
   it.each([
