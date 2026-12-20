@@ -141,5 +141,8 @@ export const taskClaimParks = pgTable(
     index('task_claim_parks_waiter_unresolved_idx')
       .on(table.waiterTaskId)
       .where(sql`${table.state} in ('waiting', 'resuming')`),
+    uniqueIndex('task_claim_parks_step_live_idx')
+      .on(table.taskStepId)
+      .where(sql`${table.state} in ('waiting', 'resuming')`),
   ],
 );

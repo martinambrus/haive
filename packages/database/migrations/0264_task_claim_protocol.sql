@@ -61,6 +61,8 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 CREATE INDEX IF NOT EXISTS task_claim_parks_waiter_unresolved_idx
   ON task_claim_parks (waiter_task_id) WHERE state IN ('waiting', 'resuming');
+CREATE UNIQUE INDEX IF NOT EXISTS task_claim_parks_step_live_idx
+  ON task_claim_parks (task_step_id) WHERE state IN ('waiting', 'resuming');
 
 ALTER TABLE task_steps ADD COLUMN IF NOT EXISTS claim_wait_id uuid;
 ALTER TABLE task_dag_plans ADD COLUMN IF NOT EXISTS execution_batch jsonb;
