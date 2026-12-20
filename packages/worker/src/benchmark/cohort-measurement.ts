@@ -62,6 +62,18 @@ export interface CohortMeasurement {
   runtimePins: { judge: { build: string; configSha256: string; egressHash: string } };
   attested: boolean;
 }
+const installationChecks = new WeakMap<InstallationInventory, () => Promise<void>>();
+const measurementInstallations = new WeakMap<CohortMeasurement, InstallationInventory>();
+export function measuredInstallation(measured: CohortMeasurement): InstallationInventory {
+  const inventory = measurementInstallations.get(measured);
+  if (!inventory) return unavailable();
+  return inventory;
+}
+export async function verifyInstallation(inventory: InstallationInventory): Promise<void> {
+  const check = installationChecks.get(inventory);
+  if (!check) return unavailable();
+  await check();
+}
 export const DEPENDENCY_MAX_BYTES = 16 * 1024 * 1024;
 const H = (x: unknown) => sha256(canonicalJson(x));
 const unavailable = (): never => {
@@ -77,12 +89,27 @@ export async function measureInstallation(
     readInventory('libraries', installation.executionMode, installation.libraries, limits),
     readInventory('benchmark-module', installation.executionMode, installation.module, limits),
   ]);
-  return {
+  const result = {
     executionMode: installation.executionMode,
     worker: worker.hash,
     libraries: libraries.hash,
     module: module.hash,
   };
+  installationChecks.set(result, async () => {
+    try {
+      const current = await resolveInstallation(limits);
+      if (H(current) !== H(installation)) throw new Error('changed');
+      await Promise.all([
+        worker.verifyUnchanged(),
+        libraries.verifyUnchanged(),
+        module.verifyUnchanged(),
+      ]);
+    } catch {
+      throw new CohortMeasurementRefusal('cohort_measurement_changed');
+    }
+  });
+  await verifyInstallation(result);
+  return result;
 }
 
 /** Offline measurement: capture facts come only from the validated selected preparation.
@@ -94,6 +121,7 @@ export async function measureCohort(
   rawRuntime: unknown,
   vendorDir: string,
   deps: CohortMeasurementDeps = {},
+  enforcement?: { judgeBuild: string; paid: boolean },
 ): Promise<CohortMeasurement> {
   try {
     validatePack(pack);
@@ -158,6 +186,15 @@ export async function measureCohort(
       return { inventories, build, sourceHashes, dependency };
     };
     const before = await take();
+    if (
+      enforcement?.paid &&
+      !(before.build.startsWith('commit:') && OBJECT_ID.test(before.build.slice(7)))
+    )
+      throw new CohortMeasurementRefusal('build_unattested');
+    if (enforcement !== undefined && before.build !== enforcement.judgeBuild)
+      throw new CohortMeasurementRefusal('cohort_measurement_mismatch', [
+        'runtime.judge.profile.build',
+      ]);
     if (H(before.sourceHashes) !== H(preparation.sourceHashes))
       throw new CohortMeasurementRefusal('cohort_measurement_mismatch', ['producer.sourceHash']);
     const { inventories, build } = before;
@@ -283,9 +320,18 @@ export async function measureCohort(
       deps.vendorLimits,
     );
     const result = buildCohort(derived.cohort);
-    const after = await take();
+    // One full stable byte inventory, then a cheap metadata/resolution witness.
+    if (!deps.inventory) await verifyInstallation(inventories);
+    const after = deps.inventory
+      ? await take()
+      : {
+          inventories,
+          build: await buildStamp(),
+          sourceHashes: await sources(sourceNames),
+          dependency: await dependencyHash(),
+        };
     if (H(before) !== H(after)) throw new CohortMeasurementRefusal('cohort_measurement_changed');
-    return {
+    const measurement: CohortMeasurement = {
       recipeVersion: COHORT_RECIPE.version,
       recipeHash: COHORT_RECIPE_HASH,
       cohort: result.cohort,
@@ -299,6 +345,8 @@ export async function measureCohort(
       },
       attested: build.startsWith('commit:') && OBJECT_ID.test(build.slice('commit:'.length)),
     };
+    if (!deps.inventory) measurementInstallations.set(measurement, inventories);
+    return measurement;
   } catch (error) {
     if (
       error instanceof CohortMeasurementRefusal ||

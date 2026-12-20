@@ -43,7 +43,9 @@ export type MeasurementRefusalCode =
   | 'cohort_measurement_changed'
   | 'cohort_recipe_unsupported'
   | 'cohort_measurement_mismatch'
-  | 'plan_invalid';
+  | 'plan_invalid'
+  | 'build_unattested'
+  | 'runtime_document_missing';
 export class CohortMeasurementRefusal extends Error {
   constructor(
     readonly code: MeasurementRefusalCode,
@@ -175,10 +177,11 @@ export async function readInventory(
   const limits = limitsOf(overrides);
   try {
     if (!targets.length) return unavailable();
-    const pass = async () => {
+    const pass = async (hashBytes = true) => {
       const entries: InventoryEntry[] = [];
       const stamps: string[] = [];
       let count = 0;
+      let files = 0;
       let bytes = 0;
       const walk = async (
         target: InventoryTarget,
@@ -212,6 +215,8 @@ export async function readInventory(
             );
           }
         } else if (info.kind === 'file') {
+          files++;
+          if (!hashBytes) return;
           const read = await readInstalled(
             target.anchor,
             rel,
@@ -230,9 +235,9 @@ export async function readInventory(
       };
       for (const target of [...targets].sort((a, b) => compare(a.logical, b.logical))) {
         if (!target.logical.split('/').every(safeName)) return unavailable();
-        const start = entries.length;
+        const start = files;
         await walk(target, target.rel, target.logical, 0);
-        if (entries.length === start) return unavailable();
+        if (files === start) return unavailable();
       }
       entries.sort((a, b) => compare(a.path, b.path));
       return { entries, stamps };
@@ -241,10 +246,23 @@ export async function readInventory(
     const second = await pass().catch(() => changed());
     const encoding = { entries: limits.entries * 2, jsonBytes: limits.jsonBytes };
     if (canonicalJson(first, encoding) !== canonicalJson(second, encoding)) return changed();
-    return {
+    const result = {
       entries: first.entries,
       hash: inventoryDigest(role, executionMode, first.entries, overrides),
+      // A file's ctime/inode/mode/size and every directory listing must still match.
+      // This witness is local to this measurement, never serialized or supplied by an operator.
+      async verifyUnchanged(): Promise<void> {
+        try {
+          const current = await pass(false);
+          if (canonicalJson(first.stamps, encoding) !== canonicalJson(current.stamps, encoding))
+            return changed();
+        } catch {
+          return changed();
+        }
+      },
     };
+    Object.defineProperty(result, 'verifyUnchanged', { enumerable: false });
+    return result;
   } catch (error) {
     if (error instanceof CohortMeasurementRefusal) throw error;
     return unavailable();
