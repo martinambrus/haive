@@ -371,7 +371,7 @@ export async function pollClaimPark(
       ? envelope.data.units
       : claimResumeSchema.parse(park.resumeState).units;
     await ctx.db.transaction(async (tx) => {
-      await fence(ctx, tx, row, source, park);
+      const { step } = await fence(ctx, tx, row, source, park);
       // Merge machinery owns waiting_cli rows. Claim identity and its stamp stay put,
       // even across a crash here; boot demotes/preserves, and the next poll restores pending.
       await tx
@@ -379,7 +379,7 @@ export async function pollClaimPark(
         .set({
           // A lifted hold's copy must not outlive it while the continuation runs; a merge
           // guidance row keeps its own copy.
-          ...(row.status === 'waiting_form'
+          ...(step.status === 'waiting_form'
             ? { status: 'waiting_form' }
             : { status: 'waiting_cli', statusMessage: CLAIM_PARK_MESSAGE }),
           updatedAt: new Date(),
@@ -387,6 +387,14 @@ export async function pollClaimPark(
           integrationWait: null,
         })
         .where(eq(schema.taskSteps.id, row.id));
+      // Like ordinary clarification resume, publish running before continuation
+      // work so boot can recover a crash during merge/fixer dispatch. The fence
+      // holds the live task through this write; unanswered guidance stays waiting_user.
+      if (step.status !== 'waiting_form')
+        await tx
+          .update(schema.tasks)
+          .set({ status: 'running', updatedAt: new Date() })
+          .where(taskWriteTarget(ctx.taskId, { epoch: ctx.epoch! }, true));
     });
     let result = await advanceClaimContinuation(ctx, park.id, units, params, seams);
     const after = await ctx.db.query.taskSteps.findFirst({

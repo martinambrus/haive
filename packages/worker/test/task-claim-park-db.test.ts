@@ -38,7 +38,7 @@ const apiCancelPath = new URL('../../api/src/lib/cancel-task.ts', import.meta.ur
 const apiStepsPath = new URL('../../api/src/routes/tasks/steps.ts', import.meta.url).pathname;
 const { supersedeLiveRuns } = await import(apiControlPath);
 const { cancelTaskRow } = await import(apiCancelPath);
-const { resetRowsForRerun } = await import(apiStepsPath);
+const { resetRowsForRerun, stepRoutes } = await import(apiStepsPath);
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import type { AdvanceStepParams } from '../src/step-engine/step-runner.js';
 import {
@@ -51,11 +51,8 @@ import { stepRegistry } from '../src/step-engine/registry.js';
 import { dagExecuteStep } from '../src/step-engine/steps/workflow/06c-dag-execute.js';
 
 // No queue, network, Docker or provider is reachable through this fixture.
-vi.mock('../../api/src/db.js', () => ({
-  getDb: () => {
-    throw new Error('Use supplied transaction');
-  },
-}));
+vi.mock('../../api/src/db.js', () => ({ getDb: () => handoffs.db }));
+vi.mock('../../api/src/redis.js', () => ({ getBullRedis: () => ({}) }));
 const url = process.env.TASK_CLAIM_PARK_TEST_URL;
 if (url && new URL(url).pathname !== '/task_claim_park_test')
   throw new Error('Use a dedicated task_claim_park_test database');
@@ -954,6 +951,129 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
     expect(dispatch).not.toHaveBeenCalled();
   });
 
+  it('real boot recovers an answered claim merge-guidance continuation interrupted mid-run', async () => {
+    await readyToMerge();
+    const identity = await row();
+    const ask = async () => {
+      await db
+        .update(schema.taskSteps)
+        .set({
+          status: 'waiting_form',
+          formSchema: {
+            title: 'Release sync needs guidance',
+            submitAction: 'clarify',
+            fields: [{ id: 'guidance', type: 'textarea', label: 'Which side?', required: true }],
+          },
+        })
+        .where(eq(schema.taskSteps.id, ctx.taskStepId));
+      return { status: 'conflicted' as const };
+    };
+    expect((await poll({ resolveMerge: ask })).status).toBe('parked');
+    const task = () => db.query.tasks.findFirst({ where: eq(schema.tasks.id, ctx.taskId) });
+    expect((await task())!.status).toBe('waiting_user');
+    // An unanswered form must keep waiting_user even inside the next continuation.
+    await poll({
+      resolveMerge: async () => {
+        expect((await task())!.status).toBe('waiting_user');
+        expect((await row()).status).toBe('waiting_form');
+        return { status: 'conflicted' as const };
+      },
+    });
+
+    // Mount the actual API route with fixture authentication. Its Hono constructor
+    // comes through the runtime import above, keeping API sources outside worker tsc.
+    const app = new stepRoutes.constructor();
+    app.use(
+      '*',
+      async (c: { set(key: string, value: string): void }, next: () => Promise<void>) => {
+        c.set('userId', owner);
+        await next();
+      },
+    );
+    app.route('/', stepRoutes);
+    const answered = await app.request(`/${ctx.taskId}/steps/06c-dag-execute/clarify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ answer: 'Keep the resolved version' }),
+    });
+    expect(answered.status).toBe(200);
+    expect((await row()).status).toBe('pending');
+    expect((await task())!.status).toBe('waiting_user');
+
+    let statusInside: string | undefined;
+    const invocationId = randomUUID();
+    await expect(
+      poll({
+        resolveMerge: async () => {
+          statusInside = (await task())!.status;
+          await db.insert(schema.cliInvocations).values({
+            id: invocationId,
+            taskId: ctx.taskId,
+            taskStepId: ctx.taskStepId,
+            cliProviderId: provider,
+            mode: 'cli',
+            prompt: 'Resume merge with the saved guidance',
+            startedAt: new Date(),
+          });
+          throw new Error('CRASH_GUIDANCE_CONTINUATION');
+        },
+      }),
+    ).rejects.toThrow('CRASH_GUIDANCE_CONTINUATION');
+    const before = await row();
+    expect(before.status).toBe('waiting_cli');
+    const journal = (await parked()).resumeState;
+    const resume = vi.fn(async () => {});
+    await reconcileOrphanedSteps(db, {
+      enqueueAdvance: resume,
+      queuedInvocationIds: async () => new Set(),
+    });
+    expect.soft(statusInside).toBe('running');
+    expect(resume).toHaveBeenCalledWith(ctx.taskId, owner, '06c-dag-execute', 0, 1);
+    expect(await task()).toMatchObject({ status: 'running', orchestrationEpoch: 1 });
+    expect(await row()).toMatchObject({
+      status: 'waiting_cli',
+      claimWaitId: identity.claimWaitId,
+      waitingStartedAt: identity.waitingStartedAt,
+      rerunGeneration: identity.rerunGeneration,
+      detectOutput: identity.detectOutput,
+      output: identity.output,
+    });
+    expect((await parked()).resumeState).toEqual(journal);
+    expect(
+      (await db.query.cliInvocations.findFirst({
+        where: eq(schema.cliInvocations.id, invocationId),
+      }))!.endedAt,
+    ).not.toBeNull();
+  });
+  it.each(['failed', 'cancelled'] as const)(
+    'a %s task winning before claim continuation pickup is never marked running',
+    async (status) => {
+      await readyToMerge();
+      await db
+        .update(schema.tasks)
+        .set({ status: 'waiting_user' })
+        .where(eq(schema.tasks.id, ctx.taskId));
+      const before = await row();
+      expect(
+        (
+          await poll({
+            hold: async () => {
+              // Stop/Cancel wins after the initial cancellation read, before the
+              // pre-continuation transaction takes its task fence.
+              await db.update(schema.tasks).set({ status }).where(eq(schema.tasks.id, ctx.taskId));
+              return null;
+            },
+          })
+        ).status,
+      ).toBe('superseded');
+      expect(
+        (await db.query.tasks.findFirst({ where: eq(schema.tasks.id, ctx.taskId) }))!.status,
+      ).toBe(status);
+      expect(await row()).toEqual(before);
+      expect(merge).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+    },
+  );
   it.each(['stale-generation', 'crash-after-applied'] as const)(
     'real boot reconciles a claim %s without a dangling marker',
     async (kind) => {
