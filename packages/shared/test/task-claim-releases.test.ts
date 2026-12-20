@@ -71,3 +71,12 @@ it('terminal requests return immediately and log only codes on failure', async (
   expect(JSON.stringify(warn.mock.calls)).not.toContain('private database text');
   expect(warn.mock.calls[0]?.[0]).toMatchObject({ code: 'CONNECTION_CLOSED' });
 });
+
+it('parking off skips the waiter query entirely', async () => {
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+  const selectDistinct = vi.fn(() => {
+    throw new Error('WAITER_QUERY_WHILE_OFF');
+  });
+  await claims.wakeTaskClaimWaiters({ selectDistinct } as unknown as Database, 'holder', vi.fn());
+  expect(selectDistinct).not.toHaveBeenCalled();
+});

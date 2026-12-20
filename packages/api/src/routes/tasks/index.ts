@@ -316,7 +316,7 @@ taskRoutes.get('/', async (c) => {
       conds.push(not(currentStepParkedSql()));
       // …and the paused half, which is also stored as `running`, so the three tokens name
       // disjoint sets.
-      conds.push(isNull(schema.tasks.pausedAt), isNull(schema.tasks.budgetParkedAt));
+      conds.push(isNull(schema.tasks.pausedAt));
       // …and the dead half, which keeps the status it died in but has nothing working on it.
       conds.push(isNull(schema.tasks.deadAt));
     }

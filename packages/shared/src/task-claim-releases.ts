@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { boundedLockWait, schema, type Database, type DbTx } from '@haive/database';
+import { claimParkingEnabled } from './task-claim-planning.js';
 import { claimsEnabled, CLAIM_WRITE_LIMITS, taskClaimsLockKey } from './task-claims.js';
 import { logger, safeErrorDetails } from './logger/index.js';
 import { MERGE_LANDED_EVENT, readLandedMerge } from './merge-left-open.js';
@@ -24,6 +25,7 @@ export async function wakeTaskClaimWaiters(
   holderTaskId: string,
   wake: (waiter: ClaimWaiterWake) => Promise<void>,
 ): Promise<void> {
+  if (!(await claimParkingEnabled())) return;
   const waiters = await db
     .selectDistinct({
       taskId: schema.tasks.id,
@@ -226,7 +228,7 @@ export async function recordTaskClaimRelease(db: Database, taskId: string): Prom
   });
   if (written && releaseWake) {
     try {
-      await wakeTaskClaimWaiters(db, taskId, releaseWake);
+      if (await claimParkingEnabled()) await wakeTaskClaimWaiters(db, taskId, releaseWake);
     } catch (error) {
       logger.warn(
         { code: safeErrorDetails(error).code ?? 'UNKNOWN' },
