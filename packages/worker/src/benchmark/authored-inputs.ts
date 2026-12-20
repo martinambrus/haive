@@ -134,6 +134,9 @@ function lintProse(text: string, context: AuthoredContext, allowedPaths: string[
     )
   )
     throw new Error('Protected prose leakage');
+  lintProtectedOverlap(text, context);
+}
+function lintProtectedOverlap(text: string, context: AuthoredContext) {
   const protectedBytes = Object.values(context.pack.manifest.key).map((ref) => {
     const bytes = context.pack.objects.get(ref.sha256);
     if (!bytes) throw new Error('Missing protected key object');
@@ -418,6 +421,7 @@ export function decodeAuthoring(
     ...Object.values(units).flatMap((u) => [u.summary, u.feedback, u.form.instructions ?? '']),
   ])
     lintProse(text, context, allowedPaths);
+  for (const node of a.plan) lintProtectedOverlap(node.body, context);
   return {
     version: a.version,
     packId: a.packId,
