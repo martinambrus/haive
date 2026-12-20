@@ -177,7 +177,7 @@ describe('production judge composition', () => {
     await expect(port.execute(w.req, {})).rejects.toMatchObject({ code: 'stores_unwired' });
     expect(w.events).toEqual([]);
     expect(w.calls).toEqual([]);
-    expect(await port.prove!(w.req, {})).toEqual({ ok: false, code: 'store_unreachable' });
+    expect(await port.prove!(w.req, {})).toEqual({ ok: false, code: 'prepare_failed' });
   });
 
   it('a failed store start refuses before lease acquisition or dispatch', async () => {

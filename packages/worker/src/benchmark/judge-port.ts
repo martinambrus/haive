@@ -223,12 +223,10 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         (e: unknown) => ({
           ok: false as const,
           code:
-            e instanceof JudgePortRefusal && e.code === 'stores_unwired'
-              ? 'store_unreachable'
-              : e instanceof JudgePortRefusal &&
-                  (PROOF_REFUSAL_DETAILS as readonly string[]).includes(e.code)
-                ? (e.code as ProofRefusalDetail)
-                : ('prepare_failed' as const),
+            e instanceof JudgePortRefusal &&
+            (PROOF_REFUSAL_DETAILS as readonly string[]).includes(e.code)
+              ? (e.code as ProofRefusalDetail)
+              : ('prepare_failed' as const),
         }),
       ),
     ]);
