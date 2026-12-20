@@ -3,6 +3,7 @@ import {
   IMPLEMENTATION_SUMMARY_OUTPUT_CONTRACT,
 } from '@haive/shared/step-outputs';
 import { eq } from 'drizzle-orm';
+import { readSuppliedClaimDrops, type ClaimDropEvidence } from '../../claim-drop-evidence.js';
 import { schema } from '@haive/database';
 import type { DagCoderContext, StepContext, StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
@@ -40,11 +41,19 @@ interface DagExecuteApply {
   /** Issues whose code was never merged: the replanner skipped them, or they ended
    *  unrecoverable. Optional — apply outputs are persisted, so a task that finished before
    *  this existed must still render. */
-  dropped?: { issueKey: string; resolution: string; reason: string | null }[];
+  dropped?: DroppedIssue[];
   /** Set whenever `dropped` is non-empty. Lifted verbatim by computeDegradedNote, which
    *  honours an explicit note BEFORE its llm/agentMining guard — so a dagExecute step can
    *  set one with no change to the runner. */
   degradedNote?: string;
+}
+
+interface DroppedIssue {
+  issueKey: string;
+  resolution: string;
+  reason: string | null;
+  disposition?: 'supplied_by_holder';
+  evidence?: ClaimDropEvidence;
 }
 
 function buildCoderPrompt(issue: DagCoderContext, upstreamDebt: string): string {
@@ -120,14 +129,17 @@ const DROPPED_REASON_CHARS = 160;
 /** Resolutions that mean "this issue's code is not in the branch". `skipped` is the
  *  replanner's CONTINUE/REDUCE_SCOPE/MODIFY_DAG path; `failed_unrecoverable` is an issue
  *  that reached the end still failed. Both are excluded from acceptedForMerge. */
-const DROPPED_RESOLUTIONS = ['skipped', 'failed_unrecoverable'];
+const DROPPED_RESOLUTIONS = [
+  'skipped',
+  'failed_unrecoverable',
+  'supplied_by_holder',
+  'claim_undelivered',
+];
 
-async function loadDroppedIssues(
-  ctx: StepContext,
-): Promise<{ issueKey: string; resolution: string; reason: string | null }[]> {
+async function loadDroppedIssues(ctx: StepContext): Promise<DroppedIssue[]> {
   const plan = await ctx.db.query.taskDagPlans.findFirst({
     where: eq(schema.taskDagPlans.taskId, ctx.taskId),
-    columns: { id: true },
+    columns: { id: true, taskStepId: true },
   });
   if (!plan) return [];
   const issues = await ctx.db
@@ -139,7 +151,7 @@ async function loadDroppedIssues(
     })
     .from(schema.taskDagIssues)
     .where(eq(schema.taskDagIssues.dagPlanId, plan.id));
-  return issues
+  const dropped: DroppedIssue[] = issues
     .filter((i) => i.resolution !== null && DROPPED_RESOLUTIONS.includes(i.resolution))
     .map((i) => ({
       issueKey: i.issueKey,
@@ -152,6 +164,16 @@ async function loadDroppedIssues(
           .replace(/\s+/g, ' ')
           .slice(0, DROPPED_REASON_CHARS) ?? null,
     }));
+  if (dropped.some((issue) => issue.resolution === 'supplied_by_holder')) {
+    const proofs = await readSuppliedClaimDrops(ctx.db, ctx.taskId, plan.taskStepId);
+    for (const issue of dropped.filter((issue) => issue.resolution === 'supplied_by_holder')) {
+      const proof = proofs.get(issue.issueKey);
+      if (!proof) throw new Error('Supplied-by-holder drop has no incorporated release evidence');
+      issue.disposition = 'supplied_by_holder';
+      issue.evidence = proof;
+    }
+  }
+  return dropped;
 }
 
 export const dagExecuteStep: StepDefinition<DagExecuteDetect, DagExecuteApply> = {
@@ -220,10 +242,11 @@ export const dagExecuteStep: StepDefinition<DagExecuteDetect, DagExecuteApply> =
         levels: detected.levelCount,
       };
     }
-    const named = dropped
+    const undelivered = dropped.filter((issue) => issue.disposition !== 'supplied_by_holder');
+    const named = undelivered
       .slice(0, DROPPED_ISSUES_NAMED)
       .map((d) => (d.reason ? `${d.issueKey} (${d.reason})` : d.issueKey));
-    const elided = dropped.length - named.length;
+    const elided = undelivered.length - named.length;
     return {
       summary: '',
       filesTouched: [],
@@ -231,11 +254,15 @@ export const dagExecuteStep: StepDefinition<DagExecuteDetect, DagExecuteApply> =
       issues: detected.issueCount,
       levels: detected.levelCount,
       dropped,
-      degradedNote:
-        `${dropped.length} of ${detected.issueCount} issue(s) were not implemented and their ` +
-        `work is not in the branch: ${named.join('; ')}` +
-        `${elided > 0 ? `, and ${elided} more` : ''}. The rest of the DAG was merged, so the ` +
-        `spec is only partly delivered.`,
+      ...(undelivered.length
+        ? {
+            degradedNote:
+              `${undelivered.length} of ${detected.issueCount} issue(s) were not implemented and their ` +
+              `work is not in the branch: ${named.join('; ')}` +
+              `${elided > 0 ? `, and ${elided} more` : ''}. The rest of the DAG was merged, so the ` +
+              `spec is only partly delivered.`,
+          }
+        : {}),
     };
   },
 };

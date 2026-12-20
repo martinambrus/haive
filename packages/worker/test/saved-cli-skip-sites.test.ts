@@ -92,7 +92,8 @@ describe('saved CLI skip call sites', () => {
     expect(resolveCalls).toEqual({
       'step-engine/step-runner.ts': 4,
       'step-engine/merge-resolver.ts': 1,
-      'step-engine/dag-executor.ts': 4,
+      'step-engine/dag-executor.ts': 3,
+      'step-engine/replanner-dispatch.ts': 1,
     });
   });
 
@@ -106,6 +107,7 @@ describe('saved CLI skip call sites', () => {
       'step-engine/step-runner.ts': 3,
       'step-engine/dag-executor.ts': 4,
       'step-engine/merge-resolver.ts': 1,
+      'step-engine/task-claim-continuation.ts': 1,
     });
   });
 });
