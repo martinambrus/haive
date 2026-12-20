@@ -5,6 +5,8 @@ import { decodeCaptureRuntime } from './payloads.js';
 import {
   canonicalizePlan,
   validateVerificationPlan,
+  VerifyRefusal,
+  type VerifyRefusalCode,
   type VerificationPlan,
 } from './verify-plan.js';
 import { VERIFIER_BUILD } from './verifier-member.js';
@@ -19,16 +21,20 @@ export const VERIFICATION_REFUSAL_CODES = [
   'verification_vendor_mismatch',
 ] as const;
 export type VerificationRefusalCode = (typeof VERIFICATION_REFUSAL_CODES)[number];
+export type VerificationInvalidDetail = VerifyRefusalCode | 'runtime_invalid';
 
 /** The code is the message; never plan, key or repository text. */
 export class VerificationSourceRefusal extends Error {
-  constructor(readonly code: VerificationRefusalCode) {
+  constructor(
+    readonly code: VerificationRefusalCode,
+    readonly detail?: VerificationInvalidDetail,
+  ) {
     super(code);
     this.name = 'VerificationSourceRefusal';
   }
 }
-const refuse = (code: VerificationRefusalCode): never => {
-  throw new VerificationSourceRefusal(code);
+const refuse = (code: VerificationRefusalCode, detail?: VerificationInvalidDetail): never => {
+  throw new VerificationSourceRefusal(code, detail);
 };
 
 export interface VerificationSource {
@@ -81,9 +87,13 @@ export function loadVerificationSource(pack: Pack): VerificationSource {
   let runtime: ReturnType<typeof decodeCaptureRuntime>;
   try {
     tests = getObject(pack.objects, pack.manifest.key.tests);
-    runtime = decodeCaptureRuntime(getObject(pack.objects, pack.manifest.inputs.runtime));
   } catch {
     return refuse('verification_invalid');
+  }
+  try {
+    runtime = decodeCaptureRuntime(getObject(pack.objects, pack.manifest.inputs.runtime));
+  } catch {
+    return refuse('verification_invalid', 'runtime_invalid');
   }
   if (!isRecord(tests)) return refuse('verification_invalid');
   if (!('verification' in tests)) return refuse('verification_missing');
@@ -101,8 +111,8 @@ export function loadVerificationSource(pack: Pack): VerificationSource {
   try {
     plan = validateVerificationPlan(section.plan);
     planSha256 = sha256(Buffer.from(canonicalizePlan(plan)));
-  } catch {
-    return refuse('verification_invalid');
+  } catch (err) {
+    return refuse('verification_invalid', err instanceof VerifyRefusal ? err.code : 'invalid_plan');
   }
   const reference = readOverlay(section.reference, plan);
 

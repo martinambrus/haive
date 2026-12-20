@@ -69,6 +69,30 @@ describe('loadVerificationSource', () => {
     );
   });
 
+  it.each([
+    ['invalid_plan', { schemaVersion: 2 }],
+    ['unsafe_path', { runner: 'tests/run.php' }],
+    ['path_collision', { restore: { 'a.php': 'a', 'A.php': 'b' } }],
+    ['unsafe_name', { commands: [{ id: 'bad name', argv: ['vendor/run.php'] }] }],
+    ['unknown_ref', { commands: [{ id: 'cmd', argv: ['missing.php'] }] }],
+    ['limit', { lint: Array.from({ length: 65 }, (_, i) => `f${i}.php`) }],
+  ] as const)('T871-B5: exposes fixed plan detail %s', async (detail, patch) => {
+    const { plan } = await vendorWithPlan();
+    const pack = verificationPack(makePack(), { plan: { ...plan, ...patch } });
+    expect(() => loadVerificationSource(pack)).toThrowError(
+      expect.objectContaining({ code: 'verification_invalid', detail }),
+    );
+  });
+
+  it('T871-B5: distinguishes a non-strict runtime without exposing its contents', async () => {
+    const { plan } = await vendorWithPlan();
+    const pack = verificationPack(makePack(), { plan });
+    pack.manifest.inputs.runtime = putObject(pack.objects, { image: plan.image });
+    expect(() => loadVerificationSource(pack)).toThrowError(
+      expect.objectContaining({ code: 'verification_invalid', detail: 'runtime_invalid' }),
+    );
+  });
+
   it('pins the closed code list', () => {
     expect([...VERIFICATION_REFUSAL_CODES]).toEqual([
       'verification_missing',
