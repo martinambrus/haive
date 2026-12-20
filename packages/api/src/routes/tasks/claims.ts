@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { and, eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import { readTaskClaims } from '@haive/shared/task-claims';
+import { readTaskClaims, readTaskClaimPark } from '@haive/shared/task-claims';
 import { z } from 'zod';
 import { proceedClaimPark } from '../../lib/task-claim-proceed.js';
 import { addBestEffort } from '../../lib/queue-bounded.js';
@@ -23,7 +23,11 @@ taskClaimRoutes.get('/:id/claims', async (c) => {
     columns: { id: true },
   });
   if (!task) return c.json({ error: 'Task not found' }, 404);
-  return c.json({ claims: await readTaskClaims(db, task.id, c.get('userId')) });
+  const [claims, park] = await Promise.all([
+    readTaskClaims(db, task.id, c.get('userId')),
+    readTaskClaimPark(db, task.id, c.get('userId')),
+  ]);
+  return c.json({ claims, park });
 });
 
 taskClaimRoutes.post('/:id/claims/proceed', async (c) => {

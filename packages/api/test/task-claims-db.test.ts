@@ -1,4 +1,4 @@
-import type { TaskClaimView } from '@haive/shared/task-claim-paths';
+import type { TaskClaimView, TaskClaimParkView } from '@haive/shared/task-claim-paths';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, sql } from 'drizzle-orm';
@@ -219,6 +219,7 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
     await claim(a, ['shared.ts'], [component]);
     await claim(b, ['shared.ts'], [component]);
     expect(await panel(a)).toEqual({
+      park: null,
       claims: [
         {
           expectedFiles: ['shared.ts'],
@@ -566,7 +567,7 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]!.actualFiles).toEqual([]);
     expect(await events(b)).toHaveLength(0);
-    expect(await panel(a)).toEqual({ claims: [] });
+    expect(await panel(a)).toEqual({ claims: [], park: null });
     h.enabled = true;
     await claim(await task(owner, 'onboarding'), ['a.ts']);
     expect(await db.select().from(schema.taskClaims)).toHaveLength(1);
@@ -577,7 +578,7 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
   });
 });
 
-describe.skipIf(!url)('claim Proceed (real PostgreSQL)', () => {
+describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () => {
   let db: Database;
   const owner = randomUUID(),
     foreign = randomUUID(),
@@ -600,6 +601,8 @@ describe.skipIf(!url)('claim Proceed (real PostgreSQL)', () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ parkId: id }),
     });
+  const readPark = async () =>
+    ((await (await app.request(`/${taskId}/claims`)).json()) as { park: TaskClaimParkView }).park;
   const park = () =>
     db.query.taskClaimParks.findFirst({ where: eq(schema.taskClaimParks.id, parkId) });
   const step = () => db.query.taskSteps.findFirst({ where: eq(schema.taskSteps.id, stepId) });
@@ -984,6 +987,69 @@ describe.skipIf(!url)('claim Proceed (real PostgreSQL)', () => {
       expect((await step())!.claimWaitId).toBe(releaseFirst ? parkId : null);
     },
   );
+  it('projects only paths, component names and the person boolean for a foreign holder', async () => {
+    const projected = await readPark();
+    expect(projected).toMatchObject({
+      id: parkId,
+      taskStepId: stepId,
+      units: [{ kind: 'single', key: 'spec' }],
+      thresholdMinutes: 60,
+      proceedAvailable: true,
+    });
+    expect(projected.holders).toEqual([
+      { overlappingFiles: ['shared.ts'], components: ['Parser'], waitingOnPerson: true },
+    ]);
+    const text = JSON.stringify(projected.holders);
+    for (const secret of [
+      holder,
+      foreign,
+      'FOREIGN PRIVATE TITLE',
+      '2026-',
+      'title',
+      'userId',
+      'taskId',
+      'waitStartedAt',
+    ])
+      expect(text).not.toContain(secret);
+    await db.update(schema.tasks).set({ userId: owner }).where(eq(schema.tasks.id, holder));
+    expect((await readPark()).holders[0]!.task).toEqual({
+      id: holder,
+      title: 'FOREIGN PRIVATE TITLE',
+    });
+  });
+
+  it('uses the database clock, ignores a submitted form, and keeps a failed holder unresolved', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+    try {
+      expect((await readPark()).holders[0]!.waitingOnPerson).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
+    await db
+      .update(schema.taskSteps)
+      .set({ waitingStartedAt: null })
+      .where(eq(schema.taskSteps.taskId, holder));
+    expect((await readPark()).holders[0]!.waitingOnPerson).toBe(false);
+    await db
+      .update(schema.tasks)
+      .set({ userId: owner, status: 'failed' })
+      .where(eq(schema.tasks.id, holder));
+    expect((await readPark()).holders[0]).toMatchObject({
+      task: { id: holder, notRunning: true },
+      waitingOnPerson: false,
+    });
+    const [edge] = await db
+      .select()
+      .from(schema.taskClaimDependencies)
+      .where(
+        and(
+          eq(schema.taskClaimDependencies.waiterTaskId, taskId),
+          eq(schema.taskClaimDependencies.unitKey, 'spec'),
+          eq(schema.taskClaimDependencies.planningGeneration, generation),
+        ),
+      );
+    expect(edge!.state).toBe('unresolved');
+  });
   it('rolls back park, dependencies and step when the required event cannot be written', async () => {
     const name = 'p6b_event_' + randomUUID().replaceAll('-', '');
     await db.execute(
@@ -1014,4 +1080,37 @@ describe.skipIf(!url)('claim Proceed (real PostgreSQL)', () => {
       await db.execute(sql.raw(`drop function ${name}()`));
     }
   });
+  it.each(['pointer', 'stamp', 'state', 'generation', 'terminal', 'dead'])(
+    'hides a stale park projection (%s)',
+    async (kind) => {
+      if (kind === 'pointer')
+        await db
+          .update(schema.taskSteps)
+          .set({ claimWaitId: null })
+          .where(eq(schema.taskSteps.id, stepId));
+      if (kind === 'stamp')
+        await db
+          .update(schema.taskSteps)
+          .set({ waitingStartedAt: null })
+          .where(eq(schema.taskSteps.id, stepId));
+      if (kind === 'state')
+        await db
+          .update(schema.taskClaimParks)
+          .set({ state: 'proceeded' })
+          .where(eq(schema.taskClaimParks.id, parkId));
+      if (kind === 'generation')
+        await db
+          .update(schema.taskClaimParks)
+          .set({ planningGeneration: randomUUID() })
+          .where(eq(schema.taskClaimParks.id, parkId));
+      if (kind === 'terminal')
+        await db.update(schema.tasks).set({ status: 'failed' }).where(eq(schema.tasks.id, taskId));
+      if (kind === 'dead')
+        await db
+          .update(schema.tasks)
+          .set({ deadAt: new Date() })
+          .where(eq(schema.tasks.id, taskId));
+      expect(await readPark()).toBeNull();
+    },
+  );
 });
