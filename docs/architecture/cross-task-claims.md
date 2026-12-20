@@ -112,7 +112,8 @@ empty list. Existing rows stay.
 
 Migration `0264` adds the rows partial parking will use; the plan's build order names the PRs
 that write them. The release ledger and the dependency rows have writers ("Releases" and
-"Planning dependencies" below); nothing reads them yet.
+"Planning dependencies" below); the release continuation reads them ("Release continuation"
+below).
 
 - `task_claim_dependencies`: one row per (waiter task, planning generation, unit, holder tenure).
   A unit is a DAG issue key or `spec` for single mode, so several holders per unit and old
@@ -220,6 +221,41 @@ before, apart from the two always-on changes at the end of this section.
   `estimated_files` as it reads DAG issue hints, keeping confirmed estimates.
 - Gated controls: `worker/test/task-claim-planning-db.test.ts` (concurrent planners, replan,
   repair, privacy canaries, override-to-single).
+
+## Release continuation
+
+`advanceClaimContinuation` (`worker/src/step-engine/task-claim-continuation.ts`) resumes a waiter
+after its holders release. No production code calls it yet: PR 6 wires it into the `claim` park.
+Its state is journalled in `task_claim_parks.resume_state` (`claimResumeSchema`,
+`shared/src/task-claim-continuation.ts`, version 1). Each phase is written before the work it
+guards and fenced on the park, the step's claim-wait pointer, the source step generation and the
+planner generation; a stale writer is refused.
+
+- **Switch:** with `CROSS_TASK_PARK_ENABLED` off no new journal starts (`disabled`), while a
+  journal whose merge is already recorded still settles. A failed config read holds: it is
+  neither an enable nor a disable.
+- **Sync:** the waiter syncs only when every releasing holder's landing commit is proven to
+  reach the pinned base (both names proven commit objects, then `isCommitAncestor`). An unknown
+  or unreachable landing commit holds with a visible reason, never throws. The merge intent is
+  journalled before Git runs; the pinned commit enters the waiter's own worktree through the
+  merge resolver in `integration` mode (`openClaimSync` in `git-merge.ts`), with no push and no
+  teardown. A replay that finds the merge already incorporated, or its conflict still open, runs
+  the same root-to-sandbox hand-back as `openMerge`. A refused integration sync releases the
+  merge-dir claim.
+- **Revisit:** one replanner dispatch per continuation returns keep, adjust or drop for every
+  deferred unit, outside failure replanning's budget. The journal keeps only the dispatch
+  envelope (ids, provider, prompt hash, timeout), never the CLI spec or its env: a replay
+  rebuilds the spec and refuses to enqueue when the rebuilt prompt hash differs. A killed,
+  cancelled, superseded or unanswered run is re-dispatched up to `MAX_CLAIM_REVISIT_RETRIES` (2)
+  per generation; an invalid reply (schema, a missing, duplicate or unknown unit, a NUL) fails
+  closed until Retry. `estimatedFiles` is normalised and capped at 200 paths.
+- **Another user's holder:** the revisit prompt names it by file paths and component names only
+  (no title, summary, commit message or id), inside fences.
+- **Drops:** `supplied_by_holder` is accepted only when the holder's work was merged, and its
+  evidence is recorded (`claim-drop-evidence.ts`); `undelivered` keeps its dependents blocked.
+- **Boot recovery:** `hasCliWork` counts a step whose `claim_wait_id` names a live park
+  (`waiting` or `resuming`) with a journal of the step's generation as CLI work, so a takeover
+  demotes the step rather than resetting it.
 
 ## Rollback
 
