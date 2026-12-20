@@ -317,6 +317,21 @@ const keepsAnswerAndCandidate = (r: Rig, done: Done) => {
 };
 
 describe('verification inside finish', () => {
+  it.each(['unreferenced', 'reference', 'candidate'] as const)(
+    'T871-B1: a docker throw in %s preserves the answer and grades unavailable',
+    async (lane) => {
+      const r = await rig({ reference: lane !== 'unreferenced' });
+      if (lane === 'reference') r.fake.canary = [{ throws: true }];
+      else r.fake.script = [{ throws: true }];
+      const done = await r.finish();
+      keepsAnswerAndCandidate(r, done);
+      expect(done.verifier ?? null).toBeNull();
+      expect(evidenceOf(done)).toMatchObject({ verdict: 'unavailable', reason: 'docker_failed' });
+      expect((await replay(done, r.p.plan)).grade.status).toBe('unavailable');
+      expect(await entries(r.verifyDir)).toEqual([]);
+    },
+  );
+
   it('ok: members written, plan hash bound, answer and candidate intact, replay grades it', async () => {
     const r = await rig();
     const done = await r.finish();

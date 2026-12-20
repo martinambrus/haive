@@ -1,6 +1,8 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { materializeVerification } from '../src/benchmark/protected-materialize.js';
+import { getObject, putObject } from '../src/benchmark/manifest-inputs.js';
+import { AUTHORING_REFUSAL_CODES } from '../src/benchmark/authoring-shared.js';
 import { VERIFIER_BUILD } from '../src/benchmark/verifier-member.js';
 import {
   loadVerificationSource,
@@ -31,12 +33,76 @@ const codeOf = (work: () => unknown): string => {
 };
 
 describe('loadVerificationSource', () => {
+  it.each([
+    'tests/FooTest.php',
+    'TESTS/footest.php/child',
+    'hidden/BarTest.php',
+    'hidden',
+    'HIDDEN/bartest.php/child',
+    'tests/extra.php',
+    'TeStS',
+    'vendor',
+    'VeNdOr/autoload.php',
+  ])('T871-B3: refuses an overlay the materializer drops: %s', async (rel) => {
+    const { plan } = await vendorWithPlan();
+    const pack = verificationPack(makePack(), {
+      plan,
+      reference: { overlay: { [rel]: 'synthetic' } },
+    });
+    expect(() => loadVerificationSource(pack)).toThrowError(
+      expect.objectContaining({ code: 'verification_overlay_conflict' }),
+    );
+  });
+
+  it('T871-B4: refuses a plan vendor hash inconsistent with captured runtime', async () => {
+    const { plan } = await vendorWithPlan();
+    const pack = verificationPack(makePack(), { plan });
+    const runtime = getObject(pack.objects, pack.manifest.inputs.runtime) as Record<
+      string,
+      unknown
+    >;
+    pack.manifest.inputs.runtime = putObject(pack.objects, {
+      ...runtime,
+      vendorSha256: sha256('different-vendor'),
+    });
+    expect(() => loadVerificationSource(pack)).toThrowError(
+      expect.objectContaining({ code: 'verification_runtime_vendor_mismatch' }),
+    );
+  });
+
+  it.each([
+    ['invalid_plan', { schemaVersion: 2 }],
+    ['unsafe_path', { runner: 'tests/run.php' }],
+    ['path_collision', { restore: { 'a.php': 'a', 'A.php': 'b' } }],
+    ['unsafe_name', { commands: [{ id: 'bad name', argv: ['vendor/run.php'] }] }],
+    ['unknown_ref', { commands: [{ id: 'cmd', argv: ['missing.php'] }] }],
+    ['limit', { lint: Array.from({ length: 65 }, (_, i) => `f${i}.php`) }],
+  ] as const)('T871-B5: exposes fixed plan detail %s', async (detail, patch) => {
+    const { plan } = await vendorWithPlan();
+    const pack = verificationPack(makePack(), { plan: { ...plan, ...patch } });
+    expect(() => loadVerificationSource(pack)).toThrowError(
+      expect.objectContaining({ code: 'verification_invalid', detail }),
+    );
+  });
+
+  it('T871-B5: distinguishes a non-strict runtime without exposing its contents', async () => {
+    const { plan } = await vendorWithPlan();
+    const pack = verificationPack(makePack(), { plan });
+    pack.manifest.inputs.runtime = putObject(pack.objects, { image: plan.image });
+    expect(() => loadVerificationSource(pack)).toThrowError(
+      expect.objectContaining({ code: 'verification_invalid', detail: 'runtime_invalid' }),
+    );
+  });
+
   it('pins the closed code list', () => {
+    expect(AUTHORING_REFUSAL_CODES).toContain('verification_runtime_vendor_mismatch');
     expect([...VERIFICATION_REFUSAL_CODES]).toEqual([
       'verification_missing',
       'verification_invalid',
       'verification_image_mismatch',
       'verification_hidden_mismatch',
+      'verification_overlay_conflict',
+      'verification_runtime_vendor_mismatch',
     ]);
   });
 

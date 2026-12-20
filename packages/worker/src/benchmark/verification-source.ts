@@ -5,27 +5,36 @@ import { decodeCaptureRuntime } from './payloads.js';
 import {
   canonicalizePlan,
   validateVerificationPlan,
+  VerifyRefusal,
+  type VerifyRefusalCode,
   type VerificationPlan,
 } from './verify-plan.js';
 import { VERIFIER_BUILD } from './verifier-member.js';
+import { droppedVerificationPath } from './verification-paths.js';
 
 export const VERIFICATION_REFUSAL_CODES = [
   'verification_missing',
   'verification_invalid',
   'verification_image_mismatch',
   'verification_hidden_mismatch',
+  'verification_overlay_conflict',
+  'verification_runtime_vendor_mismatch',
 ] as const;
 export type VerificationRefusalCode = (typeof VERIFICATION_REFUSAL_CODES)[number];
+export type VerificationInvalidDetail = VerifyRefusalCode | 'runtime_invalid';
 
 /** The code is the message; never plan, key or repository text. */
 export class VerificationSourceRefusal extends Error {
-  constructor(readonly code: VerificationRefusalCode) {
+  constructor(
+    readonly code: VerificationRefusalCode,
+    readonly detail?: VerificationInvalidDetail,
+  ) {
     super(code);
     this.name = 'VerificationSourceRefusal';
   }
 }
-const refuse = (code: VerificationRefusalCode): never => {
-  throw new VerificationSourceRefusal(code);
+const refuse = (code: VerificationRefusalCode, detail?: VerificationInvalidDetail): never => {
+  throw new VerificationSourceRefusal(code, detail);
 };
 
 export interface VerificationSource {
@@ -55,28 +64,36 @@ function textRecord(value: unknown): Record<string, string> | null {
   return out;
 }
 
-function readOverlay(value: unknown): { overlay: Record<string, string> } | null {
+function readOverlay(
+  value: unknown,
+  plan: VerificationPlan,
+): { overlay: Record<string, string> } | null {
   if (value === null) return null;
   if (!isRecord(value) || Object.keys(value).length !== 1 || !('overlay' in value))
     return refuse('verification_invalid');
   const overlay = textRecord(value.overlay) ?? refuse('verification_invalid');
   // The object read cap (getObject: jsonBytes, entries) already bounds the overlay.
-  for (const rel of Object.keys(overlay))
+  const isDropped = droppedVerificationPath(plan);
+  for (const rel of Object.keys(overlay)) {
     if (!pathSchema.safeParse(rel).success) refuse('verification_invalid');
+    if (isDropped(rel)) refuse('verification_overlay_conflict');
+  }
   return { overlay };
 }
 
 /** Reads the verification plan from the pack key; pure and synchronous, spends and creates nothing. */
 export function loadVerificationSource(pack: Pack): VerificationSource {
   let tests: unknown;
-  let runtimeImage: string;
+  let runtime: ReturnType<typeof decodeCaptureRuntime>;
   try {
     tests = getObject(pack.objects, pack.manifest.key.tests);
-    runtimeImage = decodeCaptureRuntime(
-      getObject(pack.objects, pack.manifest.inputs.runtime),
-    ).image;
   } catch {
     return refuse('verification_invalid');
+  }
+  try {
+    runtime = decodeCaptureRuntime(getObject(pack.objects, pack.manifest.inputs.runtime));
+  } catch {
+    return refuse('verification_invalid', 'runtime_invalid');
   }
   if (!isRecord(tests)) return refuse('verification_invalid');
   if (!('verification' in tests)) return refuse('verification_missing');
@@ -94,15 +111,17 @@ export function loadVerificationSource(pack: Pack): VerificationSource {
   try {
     plan = validateVerificationPlan(section.plan);
     planSha256 = sha256(Buffer.from(canonicalizePlan(plan)));
-  } catch {
-    return refuse('verification_invalid');
+  } catch (err) {
+    return refuse('verification_invalid', err instanceof VerifyRefusal ? err.code : 'invalid_plan');
   }
-  const reference = readOverlay(section.reference);
+  const reference = readOverlay(section.reference, plan);
 
   const hidden = 'hidden' in tests ? textRecord(tests.hidden) : {};
   if (hidden === null) return refuse('verification_invalid');
 
-  if (plan.image !== runtimeImage) return refuse('verification_image_mismatch');
+  if (plan.image !== runtime.image) return refuse('verification_image_mismatch');
+  if (plan.vendor.treeSha256 !== runtime.vendorSha256)
+    return refuse('verification_runtime_vendor_mismatch');
   const planKeys = Object.keys(plan.hidden);
   if (
     planKeys.length !== Object.keys(hidden).length ||

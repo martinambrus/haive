@@ -22,6 +22,7 @@ import {
 } from '../src/benchmark/protected-materialize.js';
 import { snapshotTree } from '../src/benchmark/mutation.js';
 import { VERIFY_ROLE, runProtectedVerification } from '../src/benchmark/protected-verify.js';
+import { buildVerifierMembers } from '../src/benchmark/verifier-member.js';
 import {
   BENCHMARK_LABEL,
   ResourceJournal,
@@ -315,6 +316,38 @@ const verbs = (fx: Fixture) => fx.fake.calls.map((c) => c[0]);
 const runs = (fx: Fixture) => fx.fake.calls.filter((c) => c[0] === 'run');
 
 describe('baseline', () => {
+  it('T871-B1: an abort keeps its reason when the docker port rejects', async () => {
+    const fx = await setup();
+    const controller = new AbortController();
+    const result = await go(fx, {
+      signal: controller.signal,
+      docker: async (args, options) => {
+        if (args[0] !== 'run') return fx.fake.port(args, options);
+        controller.abort();
+        throw new Error('aborted docker port');
+      },
+    });
+    expect(result).toMatchObject({ status: 'unavailable', reason: 'aborted' });
+    expect(result.evidence.cleanup).toBe('verified');
+    expect(result.evidence.retainScratch).toBe(false);
+  });
+
+  it('T871-B1: a docker throw is a verifier failure with no grader record', async () => {
+    const fx = await setup();
+    fx.fake.script = [{ throws: true }];
+    const result = await go(fx);
+    expect(result).toMatchObject({ status: 'unavailable', reason: 'docker_failed' });
+    expect(result.evidence.cleanup).toBe('verified');
+    expect(fx.fake.table.size).toBe(0);
+    const members = buildVerifierMembers({ result, files: [] });
+    expect(members.verifier).toBeNull();
+    expect(JSON.parse(members.verifierEvidence.toString())).toMatchObject({
+      verdict: 'unavailable',
+      reason: 'docker_failed',
+      recordSha256: null,
+    });
+  });
+
   it('runs suites then lint one at a time and records a clean pass', async () => {
     const fx = await setup();
     const r = await go(fx);
@@ -660,14 +693,18 @@ describe('kill and cleanup', () => {
     const r = await go(fx);
     expect(r.evidence.retainScratch).toBe(false);
   });
-  it('a port that throws or returns garbage yields unavailable ids, not a rejection', async () => {
+  it('a port that throws fails verification; garbage leaves unavailable ids', async () => {
     for (const behavior of [{ throws: true }, { garbage: true }]) {
       const fx = await setup();
       fx.fake.script = [behavior];
       const r = await go(fx);
-      expect(r.status).toBe('ok');
-      expect(statusOf(r, 'tests/FooTest.php::testA')).toEqual(['unavailable']);
-      expect(statusOf(r, 'hidden/BarTest.php::testH')).toEqual(['passed']);
+      if (behavior.throws)
+        expect(r).toMatchObject({ status: 'unavailable', reason: 'docker_failed' });
+      else {
+        expect(r.status).toBe('ok');
+        expect(statusOf(r, 'tests/FooTest.php::testA')).toEqual(['unavailable']);
+        expect(statusOf(r, 'hidden/BarTest.php::testH')).toEqual(['passed']);
+      }
     }
   });
   it('a port that throws on every call is unavailable (cleanup unverified), not a rejection', async () => {

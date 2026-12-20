@@ -523,7 +523,11 @@ const harnessFaults: HarnessFault[] = [
   { name: 'docker exit 125', script: () => [{ exit: 125 }] },
   { name: 'docker exit 126', script: () => [{ exit: 126 }] },
   { name: 'docker exit 127', script: () => [{ exit: 127 }] },
-  { name: 'a port that throws', script: () => [{ throws: true }] },
+  {
+    name: 'a port that throws',
+    script: () => [{ throws: true }],
+    unavailable: 'docker_failed',
+  },
   { name: 'a port that returns garbage', script: () => [{ garbage: true }] },
   ...(
     [

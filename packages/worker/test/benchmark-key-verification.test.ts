@@ -15,7 +15,10 @@ import { checkedDirIdentity, removeCheckedEmptyDir } from '../src/benchmark/auth
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { assertSafeData, readPackDirectory } from '@haive/module-benchmarks/pack-codec';
-import { loadVerificationSource } from '../src/benchmark/verification-source.js';
+import {
+  loadVerificationSource,
+  type VerificationInvalidDetail,
+} from '../src/benchmark/verification-source.js';
 import { SECTION_MAX_BYTES } from '../src/benchmark/key-verification.js';
 import {
   AUTHOR,
@@ -88,6 +91,30 @@ const HASHES = ['keyHash', 'previousKeyHash', 'planSha256', 'verifierHash'] as c
 // ---------------------------------------------------------------------------------------------
 
 describe('authoring kit', () => {
+  it.each(['restore', 'hidden', 'vendor'] as const)(
+    'T871-B3: writer refuses a materializer-owned overlay %s before publishing',
+    async (kind) => {
+      const ws = await workspace({
+        edit: (section) => {
+          const rel =
+            kind === 'vendor' ? 'vendor/autoload.php' : Object.keys(section.plan[kind])[0]!;
+          return { ...section, reference: { overlay: { [rel]: 'synthetic' } } };
+        },
+      });
+      await expectRefused(ws, 'verification_overlay_conflict');
+    },
+  );
+
+  it('T871-B4: writer refuses a section with a different vendor hash before publishing', async () => {
+    const ws = await workspace({
+      edit: (section) => ({
+        ...section,
+        plan: { ...section.plan, vendor: { path: 'vendor', treeSha256: 'a'.repeat(64) } },
+      }),
+    });
+    await expectRefused(ws, 'verification_runtime_vendor_mismatch');
+  });
+
   it('builds a sealed pack that is valid, publishable and readable', async () => {
     const ws = await workspace();
     const read = await readPackAt(ws.packDir);
@@ -290,11 +317,15 @@ const NAMES_LEFT = async (ws: Workspace) =>
     .filter((name) => name.startsWith('.'));
 
 /** K7 + K5 + K10: exit 3, the exact single line, nothing written anywhere under the root. */
-async function expectRefused(ws: Workspace, code: string): Promise<void> {
+async function expectRefused(
+  ws: Workspace,
+  code: string,
+  detail?: VerificationInvalidDetail,
+): Promise<void> {
   const before = await hashTree(ws.root);
   const got = await ws.run();
   expect(got.code).toBe(3);
-  expect(got.raw).toEqual([JSON.stringify({ result: 'refused', code })]);
+  expect(got.raw).toEqual([JSON.stringify({ result: 'refused', code, detail })]);
   expect(got.err).toEqual([]);
   expect(await hashTree(ws.root)).toBe(before);
   expect(await NAMES_LEFT(ws)).toEqual([]);
@@ -308,6 +339,7 @@ interface Scenario {
   name: string;
   /** `null`: the run must succeed. */
   code: string | null;
+  detail?: VerificationInvalidDetail;
   make: () => Promise<Workspace>;
 }
 
@@ -410,6 +442,7 @@ const REFUSALS: Scenario[] = [
   {
     name: 'plan is invalid',
     code: 'verification_invalid',
+    detail: 'invalid_plan',
     make: () => workspace({ edit: (s) => ({ ...s, plan: { ...s.plan, schemaVersion: 2 } }) }),
   },
   {
@@ -594,7 +627,7 @@ describe('bench key-verification', () => {
 
   describe('K7 refusals (K5 and K10 included: input and root untouched, nothing left beside out)', () => {
     it.each(REFUSALS.map((r) => [r.name, r] as const))('%s', async (_name, scenario) => {
-      await expectRefused(await scenario.make(), scenario.code!);
+      await expectRefused(await scenario.make(), scenario.code!, scenario.detail);
     });
   });
 
@@ -650,7 +683,9 @@ describe('bench key-verification', () => {
         }
         expect(got.code).toBe(scenario.code === null ? 0 : 3);
         if (scenario.code !== null)
-          expect(got.raw).toEqual([JSON.stringify({ result: 'refused', code: scenario.code })]);
+          expect(got.raw).toEqual([
+            JSON.stringify({ result: 'refused', code: scenario.code, detail: scenario.detail }),
+          ]);
         expect({
           stdout: findMarks(got.raw.join('\n')),
           stderr: findMarks(got.err.join('\n')),
@@ -670,7 +705,7 @@ describe('bench key-verification', () => {
       edit: (s) => ({ ...s, plan: { ...s.plan, schemaVersion: 2 } }),
     });
     await mkdir(empty.out);
-    await expectRefused(empty, 'verification_invalid');
+    await expectRefused(empty, 'verification_invalid', 'invalid_plan');
     expect(await readdir(empty.out)).toEqual([]);
   });
 });

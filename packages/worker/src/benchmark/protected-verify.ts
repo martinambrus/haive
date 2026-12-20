@@ -58,10 +58,10 @@ export type VerificationEvidence = {
 
 /** The health canary: the same protected plan run on the pack's reference tree before the candidate. */
 export type CanaryEvidence = {
-  /** `passed` only when every expected test reported `passed` from a completed container run;
-   * `failed` when a test ran and did not pass; `unavailable` when the harness produced no result. */
+  /** `passed` only when every test, lint and command passed from a completed container run;
+   * `failed` when a step ran and did not pass; `unavailable` when the harness produced no result. */
   status: 'passed' | 'failed' | 'unavailable';
-  /** A fixed code: `tests_not_passed`, `no_result`, or the unavailable reason of the reference run. */
+  /** A fixed code naming the failing lane, `no_result`, or the reference run's unavailable reason. */
   reason: string | null;
   invocations: VerificationEvidence[];
   cleanup: 'verified' | 'unverified';
@@ -325,6 +325,7 @@ async function runPlan(
         try {
           return sanePortResult(await docker(argv, { timeoutMs: runMs }));
         } catch {
+          stop = 'docker_failed';
           return { exitCode: null, timedOut: false, started: false, outputLimited: false };
         }
       })();
@@ -408,8 +409,8 @@ async function runPlan(
   } catch {
     treeVerified = false;
   }
-  if (stop !== null) return unavailable(stop);
   if (aborted) return unavailable('aborted');
+  if (stop !== null) return unavailable(stop);
 
   const assembled = assembleRecorded({
     plan: input.plan,
@@ -446,8 +447,7 @@ function canaryOf(run: ProtectedVerifyResult): CanaryEvidence {
   if (run.status !== 'ok') return { ...base, status: 'unavailable', reason: run.reason };
   const { tests, lint, commands } = run.recorded;
   // An outcome the harness could not produce proves nothing about it; a test that ran and did not
-  // pass says the reference is unhealthy. Only every test `passed` from a completed container run,
-  // with no lint or command missing, is a pass: a broken harness cannot produce that.
+  // pass says the reference is unhealthy. Every planned test, lint and command must pass.
   if (
     tests.length === 0 ||
     [...tests, ...lint, ...commands].some((o) => o.status === 'unavailable')
@@ -455,6 +455,10 @@ function canaryOf(run: ProtectedVerifyResult): CanaryEvidence {
     return { ...base, status: 'unavailable', reason: 'no_result' };
   if (tests.some((t) => t.status !== 'passed'))
     return { ...base, status: 'failed', reason: 'tests_not_passed' };
+  if (lint.some((t) => t.status !== 'passed'))
+    return { ...base, status: 'failed', reason: 'lint_not_passed' };
+  if (commands.some((t) => t.status !== 'passed'))
+    return { ...base, status: 'failed', reason: 'commands_not_passed' };
   return { ...base, status: 'passed', reason: null };
 }
 
@@ -515,6 +519,7 @@ export async function runProtectedVerification(
   });
   const canary = canaryOf(run);
   if (canary.cleanup === 'unverified') return ended('cleanup_unverified', canary);
+  if (canary.reason === 'docker_failed') return ended('docker_failed', canary);
   const result = await runPlan(input, { ...candidate, canaryPassed: canary.status === 'passed' });
   result.evidence.canary = canary;
   return result;

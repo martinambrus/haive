@@ -4,7 +4,10 @@ import { lstat, mkdir, readdir, readFile, stat, symlink, writeFile } from 'node:
 import path from 'node:path';
 import { INSTALL_LABEL } from '@haive/shared/naming';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { loadVerificationSource } from '../src/benchmark/verification-source.js';
+import {
+  loadVerificationSource,
+  type VerificationInvalidDetail,
+} from '../src/benchmark/verification-source.js';
 import { materializeVerification, snapshotVendor } from '../src/benchmark/protected-materialize.js';
 import { VERIFY_ROLE, runProtectedVerification } from '../src/benchmark/protected-verify.js';
 import { ResourceJournal, resolveIdentity } from '../src/benchmark/resource-owner.js';
@@ -83,7 +86,8 @@ afterEach(() => {
 // Helpers
 // ---------------------------------------------------------------------------------------------
 
-const refusedLine = (code: string) => JSON.stringify({ result: 'refused', code });
+const refusedLine = (code: string, detail?: VerificationInvalidDetail) =>
+  JSON.stringify({ result: 'refused', code, detail });
 const KEYS = ['result', 'ok', 'canary', 'candidate', 'cleanup'].sort();
 
 /** What the plan implies: the number of tests, and the number of invocations a lane runs. */
@@ -104,9 +108,14 @@ function reportLine(got: BenchRun, code: number): Record<string, any> {
   return line;
 }
 
-async function expectRefused(w: CanaryWorld, got: BenchRun, code: string): Promise<void> {
+async function expectRefused(
+  w: CanaryWorld,
+  got: BenchRun,
+  code: string,
+  detail?: VerificationInvalidDetail,
+): Promise<void> {
   expect(got.code).toBe(3);
-  expect(got.raw).toEqual([refusedLine(code)]);
+  expect(got.raw).toEqual([refusedLine(code, detail)]);
   expect(got.err).toEqual([]);
   expect(w.restoreCalls).toEqual([]);
   expect(w.dockerRuns()).toEqual([]);
@@ -183,6 +192,29 @@ async function driveLikeTheTool(w: CanaryWorld) {
 }
 
 describe('canary world', () => {
+  it('T871-B4: refuses a runtime vendor mismatch before Docker access', async () => {
+    const w = await canaryWorld({ runtimeVendorMismatch: true });
+    await expectRefused(w, await w.run(), 'verification_runtime_vendor_mismatch');
+    expect(w.fake.calls).toEqual([]);
+  });
+
+  it.each(['lint', 'command'] as const)(
+    'T871-B2: refuses a reference whose planned %s exits non-zero',
+    async (kind) => {
+      const w = await canaryWorld();
+      const at = w.plan.suites.length + (kind === 'command' ? w.plan.lint.length : 0);
+      w.fake.canary[at] = { exit: 1 };
+      const line = reportLine(await w.run(), 3);
+      expect(line.ok).toBe(false);
+      expect(line.canary).toMatchObject({
+        status: 'failed',
+        reason: kind === 'lint' ? 'lint_not_passed' : 'commands_not_passed',
+      });
+      expect(w.fake.table.size).toBe(0);
+      expect(await readdir(w.scratchRoot)).toEqual([]);
+    },
+  );
+
   it('builds a pack the loader reads, with the plan, hidden files, image and vendor pinned', async () => {
     const w = await canaryWorld();
     const read = await readPackAt(w.packDir);
@@ -375,8 +407,8 @@ describe('C2 to C5 verdicts', () => {
     expect(line.ok).toBe(false);
     expect(line.canary).toMatchObject({
       status: 'unavailable',
-      reason: 'no_result',
-      faulted: w.plan.suites.length,
+      reason: 'docker_failed',
+      faulted: 1,
     });
     expect(line.cleanup).toBe('verified');
   });
@@ -410,9 +442,9 @@ describe('C2 to C5 verdicts', () => {
 
 describe('C6 refusals: exit 3, the exact line, nothing restored, run or created', () => {
   const docker = { HAIVE_INSTALL_ID: LIVE_INSTALL, DOCKER_CONTEXT: 'elsewhere' };
-  const REFUSALS: [string, string, CanaryOptions][] = [
+  const REFUSALS: [string, string, CanaryOptions, VerificationInvalidDetail?][] = [
     ['verification_missing', 'no verification section', { section: 'missing' }],
-    ['verification_invalid', 'a plan the schema refuses', { section: 'invalid' }],
+    ['verification_invalid', 'a plan the schema refuses', { section: 'invalid' }, 'invalid_plan'],
     ['verification_image_mismatch', 'runtime image differs', { imageMismatch: true }],
     ['verification_hidden_mismatch', 'hidden files differ', { hiddenMismatch: true }],
     ['unit_unknown', 'unknown unit', { unit: 'nope-a' }],
@@ -428,9 +460,9 @@ describe('C6 refusals: exit 3, the exact line, nothing restored, run or created'
       { mutateVendor: (dir) => void writeFileSyncAt(dir) },
     ],
   ];
-  it.each(REFUSALS)('%s (%s)', async (code, _name, opts) => {
+  it.each(REFUSALS)('%s (%s)', async (code, _name, opts, detail) => {
     const w = await canaryWorld(opts);
-    await expectRefused(w, await w.run(), code);
+    await expectRefused(w, await w.run(), code, detail);
     expect(await readdir(w.vendorParent)).toEqual(['vendor']);
   });
 });

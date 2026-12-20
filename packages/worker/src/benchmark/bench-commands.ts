@@ -1190,7 +1190,10 @@ export async function runBenchCommand(argv: readonly string[], deps: BenchDeps):
     const code = refusalCode(error);
     if (code !== null) {
       const extra =
-        error instanceof RuntimePlanRefusal && error.detail !== undefined
+        (error instanceof RuntimePlanRefusal ||
+          error instanceof AuthoringRefusal ||
+          error instanceof VerificationSourceRefusal) &&
+        error.detail !== undefined
           ? { detail: error.detail }
           : error instanceof ReplayRefusal && error.judged
             ? { judged: error.judged, action: judgedReplayAction(error.judged) }

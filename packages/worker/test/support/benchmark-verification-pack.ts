@@ -24,12 +24,12 @@ const providerOf = () => ({
 });
 
 /** A runtime object `decodeCaptureRuntime` accepts, whose image (and verification image proof) is `image`. */
-export function runtimeOf(image: string) {
+export function runtimeOf(image: string, vendorSha256 = hash) {
   return {
     image,
     php: '8.3.0',
     composerLockSha256: hash,
-    vendorSha256: hash,
+    vendorSha256,
     composerPharSha256: hash,
     packages: [],
     vendorBytesTracked: false,
@@ -103,7 +103,11 @@ const ref = (objects: Map<string, Buffer>, value: unknown): ObjectRef => {
 /** `base` extended with `key.tests` and `inputs.runtime` objects; the manifest is not resealed (its hashes are not read). */
 export function verificationPack(base: Pack, opts: VerificationPackOptions): Pack {
   const objects = new Map(base.objects);
-  const plan = opts.plan as { image: string; hidden: Record<string, string> };
+  const plan = opts.plan as {
+    image: string;
+    hidden: Record<string, string>;
+    vendor?: { treeSha256: string };
+  };
   let hidden: unknown = { ...plan.hidden };
   if (opts.flipHiddenByte) {
     const [first] = Object.keys(plan.hidden);
@@ -126,7 +130,7 @@ export function verificationPack(base: Pack, opts: VerificationPackOptions): Pac
       ...base.manifest,
       inputs: {
         ...manifest.inputs,
-        runtime: ref(objects, runtimeOf(opts.runtimeImage ?? plan.image)),
+        runtime: ref(objects, runtimeOf(opts.runtimeImage ?? plan.image, plan.vendor?.treeSha256)),
       },
       key: { ...manifest.key, tests: ref(objects, opts.rawTests ?? tests) },
     } as unknown as Pack['manifest'],
