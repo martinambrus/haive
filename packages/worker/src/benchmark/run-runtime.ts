@@ -295,7 +295,6 @@ export async function openRunRuntime(
               limits: document.limits,
               verification: { vendorDir: input.vendorDir },
               contestant: async () => structuredClone(document.contestant),
-              priceDb: pricing.db,
               pricing,
               env,
             },

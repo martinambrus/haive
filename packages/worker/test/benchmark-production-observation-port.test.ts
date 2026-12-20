@@ -3,6 +3,9 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
+import type { LivePriceRow } from '@haive/shared';
+import { executedFrame } from './support/benchmark-judge-port-support.js';
+import type { ObservationPortOptions } from '../src/benchmark/observation-port.js';
 import type { Pack } from '@haive/module-benchmarks/contracts';
 import type { ExperimentRow, RunRow } from '@haive/module-benchmarks/store';
 import { installId } from '@haive/shared/naming';
@@ -79,7 +82,6 @@ const LIMITS: ObservationLimits = {
   helperCount: 2,
 };
 const ENV = { PATH: '/usr/bin:/bin', HAIVE_INSTALL_ID: 'live_a' } as NodeJS.ProcessEnv;
-const GATE = { autoUpdateEnabled: false, preferredFeed: null };
 
 interface FakeCollect {
   fn: NonNullable<ProductionPortDeps['collect']>;
@@ -119,15 +121,14 @@ function input(over: Partial<ProductionPortInput> = {}): ProductionPortInput {
     images: { ...IMAGES },
     limits: LIMITS,
     contestant: async () => ({}) as never,
-    priceDb: {} as never,
+    pricing: { chosen: async () => null },
     env: ENV,
     ...over,
   };
 }
 
-const gateDeps = (c: FakeCollect, extra: ProductionPortDeps = {}): ProductionPortDeps => ({
+const factoryDeps = (c: FakeCollect, extra: ProductionPortDeps = {}): ProductionPortDeps => ({
   collect: c.fn,
-  loadFeedGate: async () => GATE,
   ...extra,
 });
 
@@ -179,7 +180,7 @@ describe('A1 refusals before any docker call', () => {
   ];
   it.each(rows)('$label is $code with zero docker calls', async ({ over, code }) => {
     const c = fakeCollect();
-    const err = await refusal(input(over()), gateDeps(c));
+    const err = await refusal(input(over()), factoryDeps(c));
     expect(err.code).toBe(code);
     expect(err.message).toBe(code);
     expect(c.calls).toEqual([]);
@@ -188,13 +189,13 @@ describe('A1 refusals before any docker call', () => {
   it('does not echo a malformed install id, and an unset one still builds', async () => {
     const err = await refusal(
       input({ env: { ...ENV, HAIVE_INSTALL_ID: 'Bad-Id' } }),
-      gateDeps(fakeCollect()),
+      factoryDeps(fakeCollect()),
     );
     expect(err.message).not.toContain('Bad-Id');
     const { HAIVE_INSTALL_ID: _unset, ...bare } = ENV;
     const port = await createProductionObservationPort(
       input({ env: bare as NodeJS.ProcessEnv }),
-      gateDeps(fakeCollect()),
+      factoryDeps(fakeCollect()),
     );
     expect(typeof port.prove).toBe('function');
   });
@@ -211,7 +212,7 @@ describe('A1 refusals before any docker call', () => {
       const c = fakeCollect();
       const images = { ...IMAGES } as Record<string, string | undefined>;
       images[key] = make(images[key] as string);
-      const err = await refusal(input({ images: images as never }), gateDeps(c));
+      const err = await refusal(input({ images: images as never }), factoryDeps(c));
       expect([err.code, err.detail]).toEqual(['image_id_invalid', key]);
       expect(c.calls).toEqual([]);
     });
@@ -223,7 +224,7 @@ describe('A2 docker selection', () => {
     '%s is docker_unavailable with the resource refusal code and no spawn',
     async (name) => {
       const c = fakeCollect();
-      const err = await refusal(input({ env: { ...ENV, [name]: 'somewhere' } }), gateDeps(c));
+      const err = await refusal(input({ env: { ...ENV, [name]: 'somewhere' } }), factoryDeps(c));
       expect([err.code, err.detail]).toEqual(['docker_unavailable', 'docker_context_named']);
       expect(c.calls).toEqual([]);
     },
@@ -231,7 +232,7 @@ describe('A2 docker selection', () => {
 
   it('a context that is not default is docker_unavailable', async () => {
     const c = fakeCollect({ context: 'desktop-linux\n' });
-    const err = await refusal(input(), gateDeps(c));
+    const err = await refusal(input(), factoryDeps(c));
     expect(err.code).toBe('docker_unavailable');
     expect(c.calls.every((a) => a[0] === 'context')).toBe(true);
   });
@@ -243,7 +244,7 @@ describe('A3 image presence', () => {
       inspect: (image) =>
         image === IMAGES[key] ? { exitCode: 1, stdout: '' } : { exitCode: 0, stdout: `${image}\n` },
     });
-    const err = await refusal(input(), gateDeps(c));
+    const err = await refusal(input(), factoryDeps(c));
     expect([err.code, err.detail]).toEqual(['image_missing', key]);
     expect(vi.mocked(CredentialBroker)).not.toHaveBeenCalled();
   });
@@ -255,7 +256,7 @@ describe('A3 image presence', () => {
         stdout: image === IMAGES[key] ? `${id()}\n` : `${image}\n`,
       }),
     });
-    const err = await refusal(input(), gateDeps(c));
+    const err = await refusal(input(), factoryDeps(c));
     expect([err.code, err.detail]).toEqual(['image_missing', key]);
   });
 
@@ -263,15 +264,15 @@ describe('A3 image presence', () => {
     const c = fakeCollect({
       inspect: (image) => ({ exitCode: 0, stdout: `${image}\n`, timedOut: true }),
     });
-    expect((await refusal(input(), gateDeps(c))).code).toBe('image_missing');
+    expect((await refusal(input(), factoryDeps(c))).code).toBe('image_missing');
   });
 
-  it('the broker and the feed gate are not touched when an image is missing', async () => {
+  it('the broker and pricing are not touched when an image is missing', async () => {
     const c = fakeCollect({ inspect: () => ({ exitCode: 1, stdout: '' }) });
-    const gate = vi.fn(async () => GATE);
-    await refusal(input(), { collect: c.fn, loadFeedGate: gate });
+    const chosen = vi.fn(async () => null);
+    await refusal(input({ pricing: { chosen } }), { collect: c.fn });
     expect(vi.mocked(CredentialBroker)).not.toHaveBeenCalled();
-    expect(gate).not.toHaveBeenCalled();
+    expect(chosen).not.toHaveBeenCalled();
   });
 });
 
@@ -284,7 +285,7 @@ describe('A4 every seam is production', () => {
       JSON.stringify({ version: 1, entries: {} }),
       { mode: 0o600 },
     );
-    const opts = await buildProductionOptions(inp, gateDeps(c));
+    const opts = await buildProductionOptions(inp, factoryDeps(c));
     expect(opts.broker).toBeInstanceOf(CredentialBroker);
     await expect(opts.broker.check('cred_abcdefgh')).rejects.toMatchObject({
       code: 'ref_unknown',
@@ -309,15 +310,16 @@ describe('A4 every seam is production', () => {
     expect(opts.transport).toBe('claude-code');
     expect(opts.limits).toBe(inp.limits);
     expect(opts.restoreBase).toBeUndefined();
-    for (const f of [opts.startStores, opts.runChild, opts.prepare, opts.finish, opts.priceRows])
+    for (const f of [opts.startStores, opts.runChild, opts.prepare, opts.finish, opts.priceLookup])
       expect(typeof f).toBe('function');
-    expect(opts.priceGate).toEqual(GATE);
+    expect(opts.priceGate).toBeUndefined();
+    expect(opts.priceRows).toBeUndefined();
   });
 
   it('the factories are called with the production inputs', async () => {
     const c = fakeCollect();
     const inp = input();
-    const opts = await buildProductionOptions(inp, gateDeps(c));
+    const opts = await buildProductionOptions(inp, factoryDeps(c));
     expect(vi.mocked(createChildRunner)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(createChildRunner).mock.calls[0]![0]).toEqual({
       liveInstallId: installId(ENV),
@@ -339,13 +341,13 @@ describe('A4 every seam is production', () => {
     const vendorDir = tempDir('prod-port-vendor-');
     const opts = await buildProductionOptions(
       input({ verification: { vendorDir } }),
-      gateDeps(fakeCollect()),
+      factoryDeps(fakeCollect()),
     );
     const given = vi.mocked(createContestant).mock.calls[0]![0];
     expect(given.verification).toEqual({ vendorDir, docker: opts.docker });
 
     vi.mocked(createContestant).mockClear();
-    await buildProductionOptions(input(), gateDeps(fakeCollect()));
+    await buildProductionOptions(input(), factoryDeps(fakeCollect()));
     expect('verification' in vi.mocked(createContestant).mock.calls[0]![0]).toBe(false);
   });
 
@@ -369,7 +371,7 @@ describe('A4 every seam is production', () => {
     const timeouts = { proveMs: 5 };
     const opts = await buildProductionOptions(
       input(),
-      gateDeps(c, { options: { timeouts, readLimits: { outcomeOverheadBytes: 7 } } }),
+      factoryDeps(c, { options: { timeouts, readLimits: { outcomeOverheadBytes: 7 } } }),
     );
     expect(opts.timeouts).toBe(timeouts);
     expect(opts.readLimits).toEqual({ outcomeOverheadBytes: 7 });
@@ -377,40 +379,23 @@ describe('A4 every seam is production', () => {
 
   it('createProductionObservationPort returns a port', async () => {
     const c = fakeCollect();
-    const port = await createProductionObservationPort(input(), gateDeps(c));
+    const port = await createProductionObservationPort(input(), factoryDeps(c));
     expect(typeof port.preflight).toBe('function');
     expect(typeof port.prove).toBe('function');
   });
 });
 
 describe('A5 prices', () => {
-  it('priceRows delegates to loadLivePrices with the price db', async () => {
-    const c = fakeCollect();
-    const rows = [{ id: 'row' }] as never;
-    const live = vi.fn(async () => rows);
-    const inp = input();
-    const opts = await buildProductionOptions(inp, gateDeps(c, { loadLivePrices: live }));
-    expect(await opts.priceRows!('claude-code', 'model-x')).toBe(rows);
-    expect(live).toHaveBeenCalledWith(inp.priceDb, 'claude-code', 'model-x');
-  });
-
-  it('the gate is read for the transport adapter', async () => {
-    const c = fakeCollect();
-    const gate = vi.fn(async () => GATE);
-    const inp = input();
-    await buildProductionOptions(inp, { collect: c.fn, loadFeedGate: gate });
-    expect(gate).toHaveBeenCalledWith(inp.priceDb, egressProfile('claude-code').adapter);
-  });
-
-  it('a failing gate read is prices_unavailable', async () => {
-    const c = fakeCollect();
-    const err = await refusal(input(), {
-      collect: c.fn,
-      loadFeedGate: async () => {
-        throw new Error('connection refused to db.internal');
-      },
-    });
-    expect([err.code, err.message]).toEqual(['prices_unavailable', 'prices_unavailable']);
+  it('uses only the runtime pricing handle, without fallback rows or a fabricated gate', async () => {
+    const chosen = vi.fn(async () => ({ id: 'approved-row' }) as LivePriceRow);
+    const opts = await buildProductionOptions(
+      input({ pricing: { chosen } }),
+      factoryDeps(fakeCollect()),
+    );
+    expect(opts.priceRows).toBeUndefined();
+    expect(opts.priceGate).toBeUndefined();
+    expect(await opts.priceLookup!('claude-code', 'model-x')).toEqual({ id: 'approved-row' });
+    expect(chosen).toHaveBeenCalledWith('claude-code', 'model-x');
   });
 });
 
@@ -460,6 +445,7 @@ describe('A6 the port builds the docker probe runner', () => {
       credentialRef: 'cred_abcdefgh',
       leaseId: 'lease-1',
       ownedVolumes: [],
+      mounts: [],
       delivery: () => ({ env: {}, privateEnvNames: [] }),
       toJSON: () => ({ leaseId: 'lease-1' }),
     } as unknown as Lease;
@@ -487,7 +473,7 @@ describe('A6 the port builds the docker probe runner', () => {
       },
       ...extra,
     };
-    return { fake, probed, req, opts: opts as never };
+    return { fake, probed, req, opts: opts as unknown as ObservationPortOptions };
   }
 
   it('probeImageId without probe runs the probe container from the sandbox image', async () => {
@@ -500,6 +486,80 @@ describe('A6 the port builds the docker probe runner', () => {
     if (out.ok) await out.proof.release();
     expect(w.fake.isEmpty()).toBe(true);
   });
+
+  it.each([false, true])(
+    'production execute records runtime pricing (served key differs = %s)',
+    async (differs) => {
+      const w = world({});
+      for (const id of Object.values(IMAGES)) w.fake.addImage(id);
+      const pack = makePack();
+      const root = tempDir('production-price-evidence-');
+      await publishPack(pack, { parent: root, name: 'pack' }, { private: true });
+      const row = { id: 'approved-contestant', modelKey: 'judge-served-a' } as LivePriceRow;
+      const chosen = vi.fn(async (_provider: string, key: string) =>
+        key === row.modelKey ? row : null,
+      );
+      const close = vi.fn(async () => {});
+      const opts = await buildProductionOptions(
+        input({
+          artifacts: { root, packLocation: () => ({ anchor: root, rel: 'pack' }) },
+          store: {
+            getPack: async () =>
+              ({ manifest: pack.manifest, artifactRef: 'synthetic-pack' }) as never,
+          },
+          pricing: { chosen },
+        }),
+        {
+          docker: (args, opts) =>
+            w.fake.port(
+              args[0] === 'image' && args[2] === '--format'
+                ? [args[0], args[1]!, args[4]!, args[2], args[3]!]
+                : args,
+              opts,
+            ),
+          broker: w.opts.broker,
+          createContestant: () => ({
+            prepare: async (...args) => ({
+              ...(await w.opts.prepare(...args)),
+              provider: {
+                name: 'claude-code',
+                authMode: 'api_key',
+                cacheTtl: '5m',
+                modelKey: 'judge-served-a',
+              },
+            }),
+            finish: async () => ({}),
+          }),
+          startObservationStores: async () => ({ close, child: {} }) as never,
+          createChildRunner: () => async (frame, ctx) => {
+            if (!differs) return executedFrame(ctx.scopeDir, frame.names);
+            const { childOutput } = await import('./support/benchmark-judge-port-support.js');
+            const outcome = JSON.parse(childOutput('synthetic').doc);
+            outcome.modelIdentity.served = 'rerouted-model';
+            return executedFrame(ctx.scopeDir, frame.names, { doc: JSON.stringify(outcome) });
+          },
+          options: { restoreBase: w.opts.restoreBase, callLimits: { sleep: async () => {} } },
+        },
+      );
+      const port = createObservationPort(opts);
+      const proved = await port.prove!(w.req, {});
+      expect(proved.ok).toBe(true);
+      if (!proved.ok) throw new Error(proved.code);
+      try {
+        expect(chosen).not.toHaveBeenCalled();
+        const evidence = await port.execute(w.req, { proof: proved.proof });
+        expect(chosen).toHaveBeenCalledWith(
+          'claude-code',
+          differs ? 'rerouted-model' : 'judge-served-a',
+        );
+        expect(evidence.provider.chosen).toEqual(differs ? null : row);
+      } finally {
+        await proved.proof.release();
+      }
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(w.fake.isEmpty()).toBe(true);
+    },
+  );
 
   it('neither probe nor probeImageId throws probe_unwired', () => {
     const w = world({});

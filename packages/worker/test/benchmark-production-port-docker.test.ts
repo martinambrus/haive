@@ -194,7 +194,7 @@ async function buildWorld(
         cacheTtl: '5m',
         steeringRequested: false,
       }) as never,
-    priceDb: {} as never,
+    pricing: { chosen: async () => null },
     env: {
       PATH: process.env.PATH ?? '/usr/bin:/bin',
       LANG: process.env.LANG ?? 'C',
@@ -207,8 +207,6 @@ async function buildWorld(
   let reserved: (runId: string) => void = () => {};
   const port0 = await createProductionObservationPort(input, {
     createContestant: (d) => createContestant({ ...d, ...stub }),
-    loadFeedGate: async () => ({ autoUpdateEnabled: false, preferredFeed: null }),
-    loadLivePrices: async () => [],
     options: {
       timeouts: { proveMs: 200_000, finishMs: 60_000 },
       // The restored repository: 0700 directory, 0600 planted file (the exec row's measured shape).
@@ -579,9 +577,7 @@ describe.skipIf(!enabled)('benchmark production observation port against real do
       },
       true,
     )) as ProductionPortInput;
-    const err = await createProductionObservationPort(input, {
-      loadFeedGate: async () => ({ autoUpdateEnabled: false, preferredFeed: null }),
-    }).then(
+    const err = await createProductionObservationPort(input, {}).then(
       () => undefined,
       (e: unknown) => e,
     );

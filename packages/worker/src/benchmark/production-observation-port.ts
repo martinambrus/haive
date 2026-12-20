@@ -2,8 +2,6 @@ import path from 'node:path';
 import { installId } from '@haive/shared/naming';
 import type { Pack } from '@haive/module-benchmarks/contracts';
 import { canonicalJson, readPackDirectory } from '@haive/module-benchmarks/pack-codec';
-import type { CliProviderName } from '../cli-adapters/types.js';
-import { loadFeedGate, loadLivePrices } from '../queues/cli-exec/invocation-cost.js';
 import type { spawnAndCollect } from '../sandbox/docker-runner.js';
 import type { ArtifactStore } from './artifacts.js';
 import { createContestant, type ContestantProfile } from './contestant-composition.js';
@@ -75,8 +73,7 @@ export interface ProductionPortInput {
   /** The pinned vendor tree an isolated-once unit is verified against; absent, no unit is verified. */
   verification?: { vendorDir: string };
   contestant(req: ObservationRequest): Promise<ContestantProfile>;
-  priceDb: Parameters<typeof loadLivePrices>[0];
-  pricing?: Pick<RunPricing, 'chosen'>;
+  pricing: Pick<RunPricing, 'chosen'>;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -88,8 +85,6 @@ export interface ProductionPortDeps {
   createContestant?: typeof createContestant;
   startObservationStores?: typeof startObservationStores;
   createChildRunner?: typeof createChildRunner;
-  loadFeedGate?: typeof loadFeedGate;
-  loadLivePrices?: typeof loadLivePrices;
   /**
    * Overrides for the port's own tuning. `restoreBase` is never set by the factory (the port defaults
    * to `restoreBaseFromPack`); it is here only for the later docker row.
@@ -147,9 +142,8 @@ export async function buildProductionOptions(
     if (typeof images[key] !== 'string' || !IMAGE_ID.test(images[key]))
       throw new ProductionPortRefusal('image_id_invalid', key);
   }
-  let adapter: string;
   try {
-    adapter = egressProfile(input.transport).adapter;
+    egressProfile(input.transport);
   } catch {
     throw new ProductionPortRefusal('transport_unknown');
   }
@@ -191,14 +185,7 @@ export async function buildProductionOptions(
       throw new ProductionPortRefusal('image_missing', key);
   }
 
-  let priceGate: NonNullable<ObservationPortOptions['priceGate']>;
-  try {
-    priceGate = input.pricing
-      ? { autoUpdateEnabled: false, preferredFeed: null }
-      : await (deps.loadFeedGate ?? loadFeedGate)(input.priceDb, adapter as CliProviderName);
-  } catch {
-    throw new ProductionPortRefusal('prices_unavailable');
-  }
+  if (!input.pricing) throw new ProductionPortRefusal('prices_unavailable');
 
   const broker =
     deps.broker ??
@@ -216,7 +203,6 @@ export async function buildProductionOptions(
       ? { verification: { vendorDir: input.verification.vendorDir, docker } }
       : {}),
   });
-  const livePrices = deps.loadLivePrices ?? loadLivePrices;
 
   return {
     docker,
@@ -238,10 +224,7 @@ export async function buildProductionOptions(
         images: { postgres: images.postgres, redis: images.redis },
       }),
     runChild: (deps.createChildRunner ?? createChildRunner)({ liveInstallId }),
-    priceRows: (providerName, modelKey) =>
-      livePrices(input.priceDb, providerName as CliProviderName, modelKey),
-    priceGate,
-    ...(input.pricing ? { priceLookup: input.pricing.chosen } : {}),
+    priceLookup: input.pricing.chosen,
     ...deps.options,
   };
 }
