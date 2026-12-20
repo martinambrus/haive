@@ -5,13 +5,19 @@ import { resultEventSchema, type Grade } from '@haive/module-benchmarks/contract
 import { GRADER_VERSION } from '@haive/module-benchmarks/graders';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { SANDBOX_UID } from '../src/sandbox/sandbox-identity.js';
+import { BenchmarkStoreError } from '@haive/module-benchmarks/store';
 import { EXECUTION_PATHS } from '@haive/shared/schemas';
-import { ArtifactStore } from '../src/benchmark/artifacts.js';
-import { runBenchCommand, type BenchDeps } from '../src/benchmark/bench-commands.js';
+import { ArtifactRefusal, ArtifactStore } from '../src/benchmark/artifacts.js';
+import {
+  ParserUnavailable,
+  runBenchCommand,
+  type BenchDeps,
+} from '../src/benchmark/bench-commands.js';
 import { productionBenchDeps } from '../src/benchmark/bench-runtime.js';
 import { buildPlan } from '../src/benchmark/bench-plan.js';
 import * as runtimePlan from '../src/benchmark/runtime-plan.js';
 import * as replay from '../src/benchmark/replay.js';
+import * as controller from '../src/benchmark/run.js';
 import * as policy from '../src/benchmark/judging-policy.js';
 import { restoreBaseFromPack } from '../src/benchmark/pack-restore.js';
 import { RunRuntimeRefusal, type RunRuntime } from '../src/benchmark/run-runtime.js';
@@ -313,6 +319,71 @@ describe('bench run opens its approved runtime', () => {
     expect(await readdir(scratchRoot)).toEqual([]);
     expect(w.store.grades.size).toBe(0);
     expect(w.judgePort).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [new replay.ReplayRefusal('artifact_missing'), 'artifact_missing'],
+    [new ParserUnavailable(), 'parser_unavailable'],
+    [new ArtifactRefusal('missing', 'private artifact text'), 'missing'],
+    [new BenchmarkStoreError('grade_exists'), 'store_grade_exists'],
+  ] as const)('continues slot reporting after a typed grading refusal %s', async (error, code) => {
+    const w = await world();
+    const grade = vi.fn<NonNullable<replay.ReplayDeps['grade']>>((input) => {
+      const graded = replay.defaultGrade(input);
+      return { ...graded, grade: { ...graded.grade, status: 'graded', score: 1 } };
+    });
+    grade.mockRejectedValueOnce(error);
+    w.deps.replay = { grade };
+    const result = await invoke(w.args, w.deps);
+    expect(result.code).toBe(3);
+    const events = result.lines
+      .filter((line) => 'schemaVersion' in line)
+      .map((line) => resultEventSchema.parse(line));
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({
+      gradeState: 'unavailable',
+      gradeRef: null,
+      outcome: 'succeeded',
+    });
+    expect(events[1]).toMatchObject({
+      gradeState: 'graded',
+      gradeRef: expect.any(Object),
+      outcome: 'succeeded',
+    });
+    expect(result.lines).toContainEqual({
+      result: 'refused',
+      code,
+      experimentId: events[0]!.experimentId,
+      slotId: events[0]!.slotId,
+      runId: events[0]!.runId,
+    });
+    expect(grade).toHaveBeenCalledTimes(2);
+    expect(w.store.grades.size).toBe(1);
+    expect(w.close).toHaveBeenCalledOnce();
+    expect(w.judgePort).not.toHaveBeenCalled();
+  });
+
+  it('prints not_started after a typed grading refusal', async () => {
+    const w = await world();
+    const runSlots = controller.runSlots;
+    vi.spyOn(controller, 'runSlots').mockImplementation(async (...args) => ({
+      ...(await runSlots(...args)),
+      notStarted: ['held-slot'],
+    }));
+    w.deps.replay = {
+      grade: () => {
+        throw new ParserUnavailable();
+      },
+    };
+    const result = await invoke(w.args, w.deps);
+    expect(result.code).toBe(3);
+    expect(result.lines.at(-1)).toEqual({
+      result: 'not_started',
+      experimentId: expect.any(String),
+      slotIds: ['held-slot'],
+    });
+    expect(result.lines.filter((line) => line.gradeState === 'unavailable')).toHaveLength(2);
+    expect(w.close).toHaveBeenCalledOnce();
   });
 
   it('refuses a policy hash mismatch before the opener or a blob write', async () => {

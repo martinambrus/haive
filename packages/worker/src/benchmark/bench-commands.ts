@@ -509,55 +509,65 @@ async function resultEvent(
   const cell = exp.policy.cells.find((c) => c.id === slot.cellId)!;
   let gradeState: ResultEvent['gradeState'] = 'not_run';
   let gradeRef: ResultEvent['gradeRef'] = null;
+  let gradeRefusal: string | null = null;
   if (outcome === 'succeeded' && result !== null && result.exclusions.length === 0) {
-    const policy = plan.runtime?.judgingPolicy;
-    // With no observation pair this port computes only the native grade, using the approved options.
-    const nativeGrade = policy
-      ? createJudgedGrade({
-          rows: { getObservation: async () => null, getObservationBySlot: async () => null },
-          run: {
-            id: res.runId,
-            servedModel: result.servedModel,
-            cli: snapshotCli(cell.snapshot.providerSnapshot),
-            slotId,
-          },
-          policy,
-        }).grade
-      : undefined;
-    const graded = await withReplayDeps(
-      deps,
-      store,
-      artifacts,
-      (replayDeps) => replayRun(replayDeps, { runId: res.runId, graderVersion: GRADER_VERSION }),
-      nativeGrade,
-    );
-    gradeState = graded.grade.status;
-    gradeRef = {
-      runId: res.runId,
-      graderVersion: GRADER_VERSION,
-      keyHash: graded.keyHash,
-      replayIdentity: graded.gradeIdentity,
-    };
+    try {
+      const policy = plan.runtime?.judgingPolicy;
+      // With no observation pair this port computes only the native grade, using the approved options.
+      const nativeGrade = policy
+        ? createJudgedGrade({
+            rows: { getObservation: async () => null, getObservationBySlot: async () => null },
+            run: {
+              id: res.runId,
+              servedModel: result.servedModel,
+              cli: snapshotCli(cell.snapshot.providerSnapshot),
+              slotId,
+            },
+            policy,
+          }).grade
+        : undefined;
+      const graded = await withReplayDeps(
+        deps,
+        store,
+        artifacts,
+        (replayDeps) => replayRun(replayDeps, { runId: res.runId, graderVersion: GRADER_VERSION }),
+        nativeGrade,
+      );
+      gradeState = graded.grade.status;
+      gradeRef = {
+        runId: res.runId,
+        graderVersion: GRADER_VERSION,
+        keyHash: graded.keyHash,
+        replayIdentity: graded.gradeIdentity,
+      };
+    } catch (error) {
+      gradeRefusal = refusalCode(error);
+      if (gradeRefusal === null) throw error;
+      gradeState = 'unavailable';
+    }
   }
-  return resultEventSchema.parse({
-    schemaVersion: 1,
-    experimentId: exp.id,
-    runId: res.runId,
-    slotId,
-    packId: exp.packId,
-    inputHash: exp.inputHash,
-    keyHash: exp.keyHash,
-    fixtureId: cell.snapshot.fixtureId,
-    cohortHash: exp.cohortHash,
-    outcome: outcome ?? 'unknown',
-    exclusions: result?.exclusions ?? [],
-    usage: result?.usage ?? null,
-    cost: result?.cost ?? null,
-    wallMs: result?.durationMs ?? null,
-    gradeState,
-    gradeRef,
-    artifactRef: result?.artifactRef ?? null,
-  });
+  return {
+    event: resultEventSchema.parse({
+      schemaVersion: 1,
+      experimentId: exp.id,
+      runId: res.runId,
+      slotId,
+      packId: exp.packId,
+      inputHash: exp.inputHash,
+      keyHash: exp.keyHash,
+      fixtureId: cell.snapshot.fixtureId,
+      cohortHash: exp.cohortHash,
+      outcome: outcome ?? 'unknown',
+      exclusions: result?.exclusions ?? [],
+      usage: result?.usage ?? null,
+      cost: result?.cost ?? null,
+      wallMs: result?.durationMs ?? null,
+      gradeState,
+      gradeRef,
+      artifactRef: result?.artifactRef ?? null,
+    }),
+    gradeRefusal,
+  };
 }
 
 async function hasLiveDispatched(store: BenchStore, experimentId: string): Promise<boolean> {
@@ -658,9 +668,22 @@ async function run(ctx: Ctx): Promise<number> {
     });
     let code = 0;
     for (const { slotId, result } of results) {
-      if (result.status === 'finalized' || result.status === 'already_finalized')
-        out(await resultEvent(deps, artifacts, plan, store, exp, slotId, result));
-      else if (result.status === 'refused') {
+      if (result.status === 'finalized' || result.status === 'already_finalized') {
+        const { event, gradeRefusal } = await resultEvent(
+          deps,
+          artifacts,
+          plan,
+          store,
+          exp,
+          slotId,
+          result,
+        );
+        out(event);
+        if (gradeRefusal !== null) {
+          code = 3;
+          out(refusedLine(gradeRefusal, { experimentId: exp.id, slotId, runId: result.runId }));
+        }
+      } else if (result.status === 'refused') {
         code = 3;
         out(
           refusedLine(result.code, {
