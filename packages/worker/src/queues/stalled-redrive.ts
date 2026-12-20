@@ -1020,6 +1020,7 @@ export class StalledTaskSweeper {
   private timer: NodeJS.Timeout | null = null;
   private inFlight = false;
   private abandoning = false;
+  private reconcilingClaims = false;
   private readonly bundleOrphans: BundleOrphanSweeper;
 
   constructor(opts: StalledTaskSweeperOptions) {
@@ -1064,9 +1065,18 @@ export class StalledTaskSweeper {
       });
   }
 
+  // A bounded batch can still wait on many repositories; recovery never waits for it.
+  private startClaimReleasePass(): void {
+    if (this.reconcilingClaims) return;
+    this.reconcilingClaims = true;
+    reconcileTaskClaimReleasesBestEffort(this.db).finally(() => {
+      this.reconcilingClaims = false;
+    });
+  }
+
   /** Exposed for deterministic tests. */
   async sweep(): Promise<{ redriven: number }> {
-    await reconcileTaskClaimReleasesBestEffort(this.db);
+    this.startClaimReleasePass();
     try {
       await expireFixTestImages(this.db);
     } catch (err) {

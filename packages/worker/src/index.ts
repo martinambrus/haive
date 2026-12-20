@@ -152,7 +152,6 @@ async function main(): Promise<void> {
   // job died mid-execution, so neither hangs after a restart/crash/power loss.
   // Before any worker starts: a queued cli-exec job picked up first would read as an orphan
   // here while it runs, and a queued advance could flip a step this pass then resets.
-  await reconcileTaskClaimReleasesBestEffort(getDb());
   await reconcileOrphanedSteps(getDb()).catch((err) => {
     logger.warn({ err }, 'orphaned-step reconciliation on boot failed');
   });
@@ -160,6 +159,8 @@ async function main(): Promise<void> {
   await redriveStalledTasks(getDb(), defaultDeps, { staleMs: 0 }).catch((err) => {
     logger.warn({ err }, 'stalled-task redrive on boot failed');
   });
+
+  void reconcileTaskClaimReleasesBestEffort(getDb());
 
   await buildStamp;
   const repoWorker = startRepoWorker(repoStoragePath);
