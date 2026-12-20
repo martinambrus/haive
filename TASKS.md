@@ -1580,7 +1580,7 @@ status: open 2026-12-19 · kind: fix bundle (lows) · found: T867 authoring tool
 - (G3-4 review F2) the child's own boot (spawn, ready handshake, `openSqlRunner`, `verifyPrivateRedis`) runs inside `runChild`, after the dispatch stamp, on both ports: a child that cannot boot settles the observation `unknown`, never retried (no model call is made). PRE-EXISTING. Fix: start and verify the child before the stamp, inside the proof. Not in T871-E (the PR 1548 squash message lists it as item 2 in error); still open.
 - (G3-5 review N5/F1, #1544) the restored repository is not handed to the sandbox uid: `scope-repo.ts` ~:27-33 creates controller-owned 0700 directories, and the bind probe proves a single file, not directory traversal. PRE-EXISTING, consequential unless the controller runs as uid 1000 (documented as required). Fix: chown the restored tree to `SANDBOX_UID:SANDBOX_GID`, or probe a directory.
 
-### T872 · FNF[bench-recovery-pricing-followups] · benchmark leftovers found while shipping T871 (recovery, pricing, run command, authoring, runtime-pins) (+49)
+### T872 · FNF[bench-recovery-pricing-followups] · benchmark leftovers found while shipping T871 (recovery, pricing, run command, authoring, runtime-pins) (+56)
 
 status: open 2026-12-20 · kind: fix bundle (lows) · found: T871-E reviews (PR 1548), T871-B review (PR 1549), T871-G review (PR 1550), T871-D review (PR 1552), T871-C review (PR 1551), T871-A reviews (PR 1553), T871-H review (PR 1554) · priority: P3 · the E items refer to code merged with PR 1548 (36e1599bd); the A items to code merged with PR 1553 (ee7367a51)
 
@@ -1635,6 +1635,13 @@ status: open 2026-12-20 · kind: fix bundle (lows) · found: T871-E reviews (PR 
 - (T867 prereq A review, PR 1557) the key-calibration success test does not scan the logs for corpus or key text. Minor. Fix: add the scan the sibling writers have.
 - (T867 prereq A, PR 1557 round 1) `bench-commands.ts` `readJson` (~:383) and `readPackDirectory` (~:375) still anchor at the input's dirname, so a symlinked parent directory is followed (the four key-writer inputs now read link-free from `/` via `readHostFile`). PRE-EXISTING, minor. Fix: route them through `readHostFile` or an anchored pack reader.
 - (T867 prereq B review) `computeBuildStamp` (`build-stamp.ts` ~:27-31) climbs to any ancestor `.git`; carried into PR C (bound to the installation root), listed here only until C lands.
+- (T867 prereq C review) `readHostFile` (`manifest-inputs.ts` ~:236) refuses a hardlinked operator document (nlink above one) through the generic input-reading error, with no hint. PRE-EXISTING, minor. Fix: a distinct code or message.
+- (T867 prereq C review) the cohort check envelope (`cohort-check.ts` ~:16) accepts `attested` optionally and never compares it. PRE-EXISTING, minor. Fix: require and compare it, or drop it from the envelope.
+- (T867 prereq C review) the child gate runs after the slot's dispatch stamp (`run.ts` ~:488), so the first refused slot is finalized with an unknown outcome although nothing was sent. PRE-EXISTING, consequential for accounting. Fix: gate before the stamp, or settle a pre-send refusal as not sent.
+- (T867 prereq C review 2) `child_ready_timeout` neither stops later slots (`run.ts` ~:690 `STOPPING`) nor closes the judged chain (`bench-judged-chain.ts` ~:56), so a host where the scan systematically exceeds 600 s burns every remaining slot. No spend. Minor. Fix: stop after the second consecutive timeout.
+- (T867 prereq C review 2) `child_refused` is one bucket: the child's own code (store, reservation, egress, cohort) is dropped (`observation-port.ts` ~:862, `judge-port.ts` ~:724), so a transient refusal halts the run like cohort drift and the operator cannot tell which. Design, minor. Fix: carry the plain code as detail.
+- (T867 prereq C review 2) the `refused` branch of `runWithSignal` (`bench-commands.ts` ~:1003) prints no finalized `runId`, though a child refusal now leaves one. Minor.
+- (T867 prereq C review 2) `precheckStartup` (`startup-precheck.ts` ~:40) reports every precheck failure (spawn error, timeout, bad output) as `cohort_measurement_unavailable`, naming a scan that never ran. Minor. Fix: a distinct code.
 
 ### T873 · FNF[ci-flakes] · intermittent CI test failures on main (3 tests)
 
