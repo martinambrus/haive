@@ -167,6 +167,18 @@ export function createBenchJudgedChain(input: {
       throw new JudgeChainRefusal('observations_invalid');
     if (candidates.some((s) => s.calibrationIdentity !== planned.plan.key))
       throw new JudgeChainRefusal('calibration_mismatch');
+    const request = await buildCandidateJudgeRequest(bindings, {
+      experimentId: run.experimentId,
+      targetRunId: runId,
+      context,
+      seed: sha256(canonicalJson({ recipe: CANDIDATE_SEED_RECIPE, slotId: run.slotId })),
+      runLabels: [run.id, run.slotId, ...policy.labels.additional],
+      cellId: contestantSlot.cellId,
+      tally: new JudgeRefusalTally(),
+      map: policy.familyMap,
+      options: policy.judgeOptions,
+    });
+    if (!request.ok) throw new JudgeChainRefusal(request.code);
     let qualified = calibration.get(planned.plan.key);
     if (!qualified) {
       qualified = (async () => {
@@ -190,18 +202,6 @@ export function createBenchJudgedChain(input: {
       calibration.set(planned.plan.key, qualified);
     }
     await qualified;
-    const request = await buildCandidateJudgeRequest(bindings, {
-      experimentId: run.experimentId,
-      targetRunId: runId,
-      context,
-      seed: sha256(canonicalJson({ recipe: CANDIDATE_SEED_RECIPE, slotId: run.slotId })),
-      runLabels: [run.id, run.slotId, ...policy.labels.additional],
-      cellId: contestantSlot.cellId,
-      tally: new JudgeRefusalTally(),
-      map: policy.familyMap,
-      options: policy.judgeOptions,
-    });
-    if (!request.ok) throw new JudgeChainRefusal(request.code);
     const deps = await depsFor(run.experimentId);
     for (const slot of [...candidates].sort((a, b) => a.repeatIndex - b.repeatIndex)) {
       requireClean(

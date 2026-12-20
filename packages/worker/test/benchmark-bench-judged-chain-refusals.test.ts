@@ -14,6 +14,27 @@ vi.mock('@haive/module-benchmarks/pack-admission', async (original) => ({
 setupJudgedChain();
 
 describe('bench run terminal judged refusals', () => {
+  it('refuses an unblinded candidate before constructing a judge port or reserving calibration', async () => {
+    const w = await world();
+    const execute = vi.mocked(w.port.execute).getMockImplementation()!;
+    vi.mocked(w.port.execute).mockImplementation(async (req, opts) => {
+      const evidence = await execute(req, opts);
+      const answer = JSON.parse(evidence.answer!.toString());
+      answer.rationale = 'The anthropic contestant supplies this rationale.';
+      evidence.answer = Buffer.from(JSON.stringify(answer));
+      return evidence;
+    });
+    const result = await w.invoke();
+    expect(result.code).toBe(3);
+    expect(result.lines).toContainEqual(expect.objectContaining({ code: 'prompt_refused' }));
+    expect(w.judgePort).not.toHaveBeenCalled();
+    expect(w.judge.prove).not.toHaveBeenCalled();
+    expect(w.judge.execute).not.toHaveBeenCalled();
+    expect(w.judges.reserveObservation).not.toHaveBeenCalled();
+    expect(w.judges.rows.size).toBe(0);
+    expect(w.close).toHaveBeenCalledOnce();
+  });
+
   it('reports an unusable calibration observation as unqualified without candidate reservations', async () => {
     const w = await world();
     const execute = vi.mocked(w.judge.execute).getMockImplementation()!;

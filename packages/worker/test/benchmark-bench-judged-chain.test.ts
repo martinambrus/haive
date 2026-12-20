@@ -20,22 +20,25 @@ describe('bench run judged chain', () => {
     const w = await world();
     const qualification = vi.spyOn(calibrationGate, 'checkQualification');
     const buildRequest = requests.buildCandidateJudgeRequest;
-    vi.spyOn(requests, 'buildCandidateJudgeRequest').mockImplementation(async (...args) => {
-      expect(qualification).toHaveBeenCalledOnce();
-      expect(
-        [...w.judges.rows.values()].filter(
-          (r) => r.kind === 'calibration' && r.outcome === 'completed',
-        ),
-      ).toHaveLength(14);
-      expect(args[1].runLabels).toEqual([
-        args[1].targetRunId,
-        w.store.runs.get(args[1].targetRunId)!.slotId,
-      ]);
-      expect(args[1].context).toBe(w.calibration.basis.unit.context);
-      return buildRequest(...args);
-    });
+    const requestSpy = vi
+      .spyOn(requests, 'buildCandidateJudgeRequest')
+      .mockImplementation(async (...args) => {
+        if (requestSpy.mock.calls.length === 1) {
+          expect(qualification).not.toHaveBeenCalled();
+          expect(w.judgePort).not.toHaveBeenCalled();
+          expect(w.judges.rows.size).toBe(0);
+        }
+        expect(args[1].runLabels).toEqual([
+          args[1].targetRunId,
+          w.store.runs.get(args[1].targetRunId)!.slotId,
+        ]);
+        expect(args[1].context).toBe(w.calibration.basis.unit.context);
+        return buildRequest(...args);
+      });
     const result = await w.invoke();
     expect(result.code).toBe(0);
+    expect(requestSpy).toHaveBeenCalledTimes(2);
+    expect(qualification).toHaveBeenCalledOnce();
     expect(result.events).toHaveLength(2);
     const calibrationRows = [...w.judges.rows.values()].filter((r) => r.kind === 'calibration');
     expect(calibrationRows).toHaveLength(14);
