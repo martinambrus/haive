@@ -1108,6 +1108,7 @@ async function halt(
     if (beforeRecord) await beforeRecord(tx);
     const landedUnpushed =
       !state.pushed &&
+      state.mode !== 'integration' &&
       (state.phase === 'squashing' ||
         state.phase === 'pushing' ||
         state.mergeStage === 'base-sync');

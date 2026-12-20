@@ -4543,6 +4543,7 @@ export async function hasCliWork(
       and(
         eq(schema.taskClaimParks.taskStepId, taskStepId),
         eq(schema.taskSteps.claimWaitId, schema.taskClaimParks.id),
+        inArray(schema.taskClaimParks.state, ['waiting', 'resuming']),
         sql`${schema.taskClaimParks.resumeState}->'source'->>'stepGeneration' = ${schema.taskSteps.rerunGeneration}::text`,
       ),
     )

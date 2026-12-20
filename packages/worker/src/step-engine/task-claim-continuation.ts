@@ -122,10 +122,7 @@ async function fence(
     (expected && step.rerunGeneration !== expected.source.stepGeneration) ||
     step.round !== ctx.round ||
     step.claimWaitId !== park.id ||
-    !(
-      ['running', 'waiting_cli', 'waiting_form'].includes(step.status) ||
-      (step.status === 'pending' && step.waitingStartedAt !== null)
-    )
+    !['running', 'waiting_cli', 'waiting_form'].includes(step.status)
   )
     throw new StepSupersededError(ctx.taskStepId);
   const [task] = await tx
@@ -336,8 +333,21 @@ export async function advanceClaimContinuation(
       return undefined;
     }
   };
-  const contains =
-    seams.contains ?? ((old, next) => isCommitAncestor(ctx.workspacePath, old, next));
+  const contains = async (ancestor: string, descendant: string): Promise<boolean> => {
+    try {
+      if (seams.contains) return await seams.contains(ancestor, descendant);
+      // Even equal names need an object proof; isCommitAncestor alone short-circuits them.
+      if (
+        !(await revParse(ctx.workspacePath, `${ancestor}^{commit}`)) ||
+        !(await revParse(ctx.workspacePath, `${descendant}^{commit}`))
+      )
+        return false;
+      return await isCommitAncestor(ctx.workspacePath, ancestor, descendant);
+    } catch (err) {
+      ctx.logger.warn({ err }, 'claim continuation ancestry unavailable; retaining hold');
+      return false;
+    }
+  };
   const persist = async (
     after: ClaimResume,
     work?: (tx: DbTx) => Promise<void>,
@@ -450,6 +460,13 @@ export async function advanceClaimContinuation(
       await persist(initial);
     }
     let state: ClaimResume = journal!;
+    if (!state.applied && state.merge.status !== 'skipped') {
+      for (const release of state.releaseSet.filter((r) => r.outcome === 'landed'))
+        if (!release.landedCommit || !(await contains(release.landedCommit, state.baseCommit!)))
+          return hold(
+            'Holder landing is unavailable or does not reach the pinned base; retaining the hold.',
+          );
+    }
     if (!state.applied && !['merged', 'skipped'].includes(state.merge.status)) {
       let outcome: { status: 'merged' | 'conflicted' | 'refused'; detail?: string };
       // The production resolver must also close its directory claim and resolver

@@ -8,6 +8,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { createDatabase, schema, type Database } from '@haive/database';
 import { configService, logger } from '@haive/shared';
 import { advanceClaimContinuation } from '../src/step-engine/task-claim-continuation.js';
+import { StepSupersededError } from '../src/step-engine/step-ownership.js';
 import { hasCliWork } from '../src/queues/task-queue.js';
 import { dagExecuteStep } from '../src/step-engine/steps/workflow/06c-dag-execute.js';
 import type { StepContext } from '../src/step-engine/step-definition.js';
@@ -395,6 +396,38 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
     await expect(advance()).rejects.toThrow('CRASH');
     expect(await hasCliWork(db, ctx.taskStepId, 0, '06c-dag-execute')).toBe(true);
   });
+  it('refuses a pending parked step at the initial fence before any journal or merge', async () => {
+    await release(0);
+    await release(1);
+    await db
+      .update(schema.taskSteps)
+      .set({ status: 'pending', waitingStartedAt: new Date() })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+    await expect(advance()).rejects.toBeInstanceOf(StepSupersededError);
+    expect(await journal()).toBeNull();
+    expect(merge).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+  });
+  it.each(['released', 'proceeded', 'bypassed', 'superseded', 'generation'])(
+    'does not preserve CLI work for a settled or stale park: %s',
+    async (kind) => {
+      await release(0);
+      await release(1);
+      merge.mockRejectedValueOnce(new Error('CRASH'));
+      await expect(advance()).rejects.toThrow('CRASH');
+      if (kind === 'generation')
+        await db
+          .update(schema.taskSteps)
+          .set({ rerunGeneration: 1 })
+          .where(eq(schema.taskSteps.id, ctx.taskStepId));
+      else
+        await db
+          .update(schema.taskClaimParks)
+          .set({ state: kind as 'released' })
+          .where(eq(schema.taskClaimParks.id, park));
+      expect(await hasCliWork(db, ctx.taskStepId, 0, '06c-dag-execute')).toBe(false);
+    },
+  );
   it('settles an admitted merge while config is unreadable, preserving the hold without a revisit', async () => {
     await release(0);
     await release(1);
@@ -546,7 +579,7 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
                     : { deadAt: new Date() },
           )
           .where(eq(schema.tasks.id, ctx.taskId));
-      await expect(advance()).rejects.toThrow();
+      await expect(advance()).rejects.toBeInstanceOf(StepSupersededError);
       expect(
         (await db.query.cliInvocations.findFirst({ where: eq(schema.cliInvocations.id, id) }))!
           .consumedAt,
@@ -601,6 +634,7 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
       .from(schema.cliInvocations)
       .where(eq(schema.cliInvocations.taskStepId, ctx.taskStepId));
     expect(invocations).toHaveLength(1);
+    expect(merge).toHaveBeenCalledTimes(1);
     await finish();
     await Promise.all([advance(), advance()]);
     expect((await advance()).status).toBe('complete');
@@ -747,6 +781,34 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
     }
     expect((await advance()).status).toBe('complete');
   });
+  it.each(['unknown', 'unreachable'] as const)(
+    'holds for a real Git %s landing without writing intent or dispatching',
+    async (kind) => {
+      const { dir, data: pinned } = await repositoryTemplate.copy();
+      ctx = { ...ctx, repoPath: dir, workspacePath: dir };
+      params = { ...params, repoPath: dir, workspacePath: dir };
+      await release(0);
+      await release(1);
+      await db
+        .update(schema.taskClaimReleases)
+        .set({
+          landedCommit: kind === 'unknown' ? 'c'.repeat(40) : pinned,
+        })
+        .where(eq(schema.taskClaimReleases.repositoryId, repo));
+      if (kind === 'unreachable') await git(dir, ['update-ref', 'refs/heads/main', 'waiter']);
+      const result = await advanceClaimContinuation(ctx, park, units, params, {
+        prepareRevisit: prepare,
+      });
+      expect(result.status).toBe('held');
+      expect(result.reason).toContain('landing');
+      expect(await journal()).toBeNull();
+      expect(prepare).not.toHaveBeenCalled();
+      expect(
+        (await db.query.taskSteps.findFirst({ where: eq(schema.taskSteps.id, ctx.taskStepId) }))!
+          .statusMessage,
+      ).toContain('landing');
+    },
+  );
   // These representative cases exercise the actual resolver/core and SQL journal
   // together. The queue is a seam; no CLI, provider or external repository is used.
   it.each([
@@ -813,7 +875,7 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
             .set({ orchestrationEpoch: 1 })
             .where(eq(schema.tasks.id, ctx.taskId));
           resume.resolve();
-          await expect(running).rejects.toThrow('reset, skipped or stopped');
+          await expect(running).rejects.toBeInstanceOf(StepSupersededError);
           const step = await db.query.taskSteps.findFirst({
             where: eq(schema.taskSteps.id, ctx.taskStepId),
           });
@@ -862,6 +924,11 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
         expect((await journal()).merge.status).toBe('refused');
         expect(await revParse(integration, 'MERGE_HEAD')).toBeNull();
         expect(prepare).not.toHaveBeenCalled();
+        expect(
+          await db.query.mergeDirClaims.findFirst({
+            where: eq(schema.mergeDirClaims.taskStepId, ctx.taskStepId),
+          }),
+        ).toBeUndefined();
         return;
       }
       if (kind === 'conflicted') {
