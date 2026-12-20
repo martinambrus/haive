@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { materializeVerification } from '../src/benchmark/protected-materialize.js';
 import { getObject, putObject } from '../src/benchmark/manifest-inputs.js';
@@ -12,11 +12,16 @@ import {
 } from '../src/benchmark/verification-source.js';
 import { makePack, removeTempDirs } from './support/benchmark-bench-support.js';
 import { cleanupAll, BASE_CANDIDATE } from './support/benchmark-verify-kit.js';
-import { vendorWithPlan, verificationPack } from './support/benchmark-verification-pack.js';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import {
+  removeVerificationTempDirs,
+  vendorWithPlan,
+  verificationPack,
+  verificationTempDir,
+} from './support/benchmark-verification-pack.js';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+afterEach(removeVerificationTempDirs);
 afterAll(async () => {
   removeTempDirs();
   await cleanupAll();
@@ -129,7 +134,7 @@ describe('loadVerificationSource', () => {
     expect(source.image).toBe(plan.image);
     expect(source.reference).toEqual({ overlay: { 'src/x.php': 'y' } });
 
-    const candidate = await mkdtemp(path.join(os.tmpdir(), 'bench-vsrc-cand-'));
+    const candidate = await verificationTempDir('cand');
     for (const [rel, text] of Object.entries(BASE_CANDIDATE)) {
       await mkdir(path.dirname(path.join(candidate, rel)), { recursive: true });
       await writeFile(path.join(candidate, rel), text);
@@ -138,7 +143,7 @@ describe('loadVerificationSource', () => {
       candidateAnchor: candidate,
       vendorAnchor: vendorDir,
       plan,
-      scratchParent: await mkdtemp(path.join(os.tmpdir(), 'bench-vsrc-scr-')),
+      scratchParent: await verificationTempDir('scr'),
     } as never);
     expect(source.planSha256).toBe(mat.planSha256);
     await mat.release();
