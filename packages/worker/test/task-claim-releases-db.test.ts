@@ -5,6 +5,7 @@ import { createDatabase, schema, type Database } from '@haive/database';
 import { CONFIG_KEYS, configService } from '@haive/shared';
 import * as claims from '@haive/shared/task-claims';
 import { pollLockBarrier } from './support/benchmark-lock-barrier.js';
+import { markTaskRunningWithStep } from '../src/queues/task-queue.js';
 
 const url = process.env.TASK_CLAIM_RELEASES_TEST_URL;
 if (url && new URL(url).pathname !== '/task_claim_releases_test')
@@ -22,6 +23,7 @@ describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
       emailBlindIndex: owner,
       passwordHash: 'fixture',
     });
+    vi.spyOn(configService, 'getFresh').mockResolvedValue('normal');
     vi.spyOn(configService, 'getBoolean').mockImplementation(
       async (key) => key === CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED && enabled,
     );
@@ -388,6 +390,46 @@ describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
       ).toHaveLength(1);
     },
   );
+  it('the production task-write guard retries a failure committed after the live wrapper read', async () => {
+    const id = await task();
+    const old = await claim(id);
+    const other = createDatabase(url!);
+    let attempts = 0;
+    try {
+      await claims.withClaimRevival(db, id, async (tx) => {
+        attempts++;
+        if (attempts === 1) {
+          // The wrapper has observed running. Commit failed now, without its release hook,
+          // so only the production guard can detect the race before the task-write tier.
+          await other.update(schema.tasks).set({ status: 'failed' }).where(eq(schema.tasks.id, id));
+        }
+        await tx.insert(schema.taskEvents).values({
+          taskId: id,
+          eventType: 'fixture.production_guard_effect',
+          payload: { attempt: attempts },
+        });
+        expect(await markTaskRunningWithStep(tx, id, '07-phase-2-implement', 7)).toBe(true);
+      });
+    } finally {
+      await other.$client.end({ timeout: 5 });
+    }
+    expect(attempts).toBe(2);
+    expect(await releases(id)).toMatchObject([{ claimedAt: old.claimedAt }]);
+    expect(await releases(id)).toHaveLength(1);
+    expect((await claim(id)).claimedAt > old.claimedAt).toBe(true);
+    expect(await db.query.tasks.findFirst({ where: eq(schema.tasks.id, id) })).toMatchObject({
+      status: 'running',
+      currentStepId: '07-phase-2-implement',
+    });
+    const effects = await db.query.taskEvents.findMany({
+      where: and(
+        eq(schema.taskEvents.taskId, id),
+        eq(schema.taskEvents.eventType, 'fixture.production_guard_effect'),
+      ),
+    });
+    expect(effects).toHaveLength(1);
+    expect(effects).toMatchObject([{ payload: { attempt: 2 } }]);
+  });
   it('the safety net rolls back an unguarded revival of a tenure already released', async () => {
     const id = await task();
     const old = await claim(id);
