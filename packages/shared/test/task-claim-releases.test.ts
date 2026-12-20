@@ -46,12 +46,6 @@ describe('claim release outcome (Release table)', () => {
       ]),
     ).toEqual({ outcome: 'landed', landedCommit: null, landedBase: null });
   });
-  it.each(['keep', 'remove_only', 'closed PR', 'manual finalize', 'unproven merge'])(
-    '%s does not prove landing',
-    () => {
-      expect(claims.deriveTaskClaimRelease('completed', [])).toEqual(noLanding);
-    },
-  );
   it.each(['failed', 'cancelled'])(
     '%s takes the no-sync path even with landing evidence',
     (status) => {

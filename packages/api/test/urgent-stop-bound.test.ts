@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
+  release: vi.fn(),
   kill: vi.fn(async (_id: string) => 0),
   add: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   stop: vi.fn(async (_tx: unknown, _id: string, _opts: unknown) => ({
@@ -9,6 +10,10 @@ const h = vi.hoisted(() => ({
     failedAt: '2026-11-01T00:00:00.000Z',
   })),
   tasks: [] as Record<string, unknown>[],
+}));
+vi.mock('@haive/shared/task-claims', async (original) => ({
+  ...(await original<object>()),
+  requestTaskClaimRelease: h.release,
 }));
 vi.mock('../src/lib/sandbox-kill.js', () => ({ killTaskSandboxesOrThrow: h.kill }));
 vi.mock('../src/lib/task-control.js', () => ({ supersedeLiveRuns: h.stop }));
@@ -21,7 +26,7 @@ import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { deactivateUrgently, URGENT_STOP_CONCURRENCY } from '../src/modules/activation.js';
 
-function run(concurrency = 2) {
+function fixture() {
   const fake = createFakeDb({
     modules: schema.modules,
     moduleDrainTasks: schema.moduleDrainTasks,
@@ -29,6 +34,10 @@ function run(concurrency = 2) {
     taskEvents: schema.taskEvents,
   });
   fake.insert(schema.modules, { moduleId: 'alpha', name: 'Alpha' });
+  return fake;
+}
+function run(concurrency = 2) {
+  const fake = fixture();
   return deactivateUrgently(fake.db as never, 'alpha', '00000000-0000-4000-8000-0000000000a1', {
     concurrency,
   });
@@ -46,6 +55,7 @@ beforeEach(() => {
   h.kill.mockReset().mockResolvedValue(0);
   h.add.mockReset().mockResolvedValue({ id: 'job' });
   h.stop.mockClear();
+  h.release.mockReset();
 });
 afterEach(() => vi.useRealTimers());
 
@@ -106,4 +116,28 @@ describe('urgent stop bounds', () => {
     expect(Date.now()).toBe(2_000);
     expect(vi.getTimerCount()).toBe(0);
   });
+});
+
+it('urgent deactivation requests each release after that task stop commits', async () => {
+  const fake = fixture();
+  let inTransaction = false;
+  const transaction = fake.db.transaction.bind(fake.db);
+  vi.spyOn(fake.db, 'transaction').mockImplementation(async (...args) => {
+    inTransaction = true;
+    try {
+      return await transaction(...args);
+    } finally {
+      inTransaction = false;
+    }
+  });
+  const observations: unknown[] = [];
+  h.release.mockImplementation((pool, taskId) =>
+    observations.push({ pool, taskId, inTransaction }),
+  );
+  await deactivateUrgently(fake.db as never, 'alpha', '00000000-0000-4000-8000-0000000000a1', {
+    concurrency: 1,
+  });
+  expect(observations).toEqual(
+    h.tasks.map((task) => ({ pool: fake.db, taskId: task.id, inTransaction: false })),
+  );
 });

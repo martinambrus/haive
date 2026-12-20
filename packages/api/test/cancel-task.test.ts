@@ -67,6 +67,12 @@ function makeFakeTx(
   return { tx: tx as never, recorded };
 }
 
+const releases = vi.hoisted(() => vi.fn());
+vi.mock('@haive/shared/task-claims', async (original) => ({
+  ...(await original<object>()),
+  requestTaskClaimRelease: releases,
+}));
+
 const queueAdd = vi.fn(async () => undefined);
 
 vi.mock('../src/queues.js', () => ({
@@ -84,6 +90,7 @@ const {
 
 beforeEach(() => {
   queueAdd.mockClear();
+  releases.mockClear();
 });
 
 /** Queue-based tx fake. Each select() chain consumes the next response from
@@ -203,6 +210,14 @@ describe('cancelTaskRow', () => {
 });
 
 describe('enqueueCancelJob', () => {
+  it('requests a release through the pool getter only in the post-commit enqueue helper', async () => {
+    const { tx } = makeFakeTx();
+    await cancelTaskRow(tx, 'task-1', { by: 'user-1' }, []);
+    expect(releases).not.toHaveBeenCalled();
+    await enqueueCancelJob('task-1', 'user-1');
+    expect(releases).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 'task-1');
+  });
+
   it('adds a haive-task CANCEL job with idempotent retention settings', async () => {
     await enqueueCancelJob('task-1', 'user-1');
     expect(queueAdd).toHaveBeenCalledTimes(1);

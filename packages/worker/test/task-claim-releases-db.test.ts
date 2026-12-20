@@ -71,6 +71,116 @@ describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
           .where(eq(schema.tasks.id, id));
       }),
     );
+  const prUrl = 'https://forge.invalid/pr/1';
+  async function step(id: string, key: string, output: Record<string, unknown>) {
+    await db.insert(schema.taskSteps).values({
+      taskId: id,
+      stepId: key,
+      stepIndex: key.startsWith('12') ? 12 : 13,
+      title: 'ending fixture',
+      status: 'done',
+      output,
+    });
+  }
+  async function assertEnding(id: string, outcome = 'ended_without_landing') {
+    await end(id);
+    expect(await claims.recordTaskClaimRelease(db, id)).toBe(true);
+    expect(await releases(id)).toMatchObject([{ outcome }]);
+  }
+  async function pollObservation(id: string, state: string, offset: string) {
+    await db.execute(sql`update tasks set pr_state = ${state}, pr_url = ${prUrl},
+      pr_merged_at = (select claimed_at + ${offset}::interval from task_claims where task_id = ${id}::uuid)
+      where id = ${id}::uuid`);
+  }
+  it('keep leaves a completed cleanup step but no landing proof', async () => {
+    const id = await task();
+    await step(id, '12-worktree-cleanup', { action: 'keep', worktreeKept: true });
+    await assertEnding(id);
+  });
+  it('remove_only removes a worktree without landing', async () => {
+    const id = await task();
+    await step(id, '12-worktree-cleanup', { action: 'remove_only', worktreeRemoved: true });
+    await assertEnding(id);
+  });
+  it('closed PR finalization has a poll observation without a merge', async () => {
+    const id = await task();
+    await pollObservation(id, 'closed', '1 second');
+    await step(id, '13-pr-wait', { action: 'finalize', prUrl });
+    await assertEnding(id);
+  });
+  it('manual finalize of 13-pr-wait without any poll observation does not land', async () => {
+    const id = await task();
+    await db
+      .update(schema.tasks)
+      .set({ prUrl, prFinalizeMode: 'manual' })
+      .where(eq(schema.tasks.id, id));
+    await step(id, '13-pr-wait', { action: 'finalize', prUrl, merged: true });
+    await assertEnding(id);
+  });
+  it('unproven merge output and display copy never prove landing', async () => {
+    const id = await task();
+    await step(id, '12-worktree-cleanup', { action: 'merge_remove', merged: true });
+    await db
+      .update(schema.tasks)
+      .set({ errorMessage: 'merged successfully' })
+      .where(eq(schema.tasks.id, id));
+    await assertEnding(id);
+  });
+  it('SQL selects a current-tenure PR event even ahead of its event wall clock', async () => {
+    const id = await task();
+    const ahead = '2099-01-01 00:00:00.234567';
+    await db
+      .update(schema.taskClaims)
+      .set({ claimedAt: ahead })
+      .where(eq(schema.taskClaims.taskId, id));
+    await db.insert(schema.taskEvents).values({
+      taskId: id,
+      eventType: 'task.pr_merged',
+      payload: { version: 1, prUrl, claimTenure: ahead },
+    });
+    await assertEnding(id, 'landed');
+  });
+  it('SQL excludes a PR event tagged with a different tenure even when created later', async () => {
+    const id = await task();
+    await db.insert(schema.taskEvents).values({
+      taskId: id,
+      eventType: 'task.pr_merged',
+      payload: { version: 1, prUrl, claimTenure: '2000-01-01 00:00:00.000001' },
+    });
+    await assertEnding(id);
+  });
+  it('SQL admits an untagged legacy PR event after the claim', async () => {
+    const id = await task();
+    await db
+      .insert(schema.taskEvents)
+      .values({ taskId: id, eventType: 'task.pr_merged', payload: { version: 1, prUrl } });
+    await assertEnding(id, 'landed');
+  });
+  it('SQL excludes an untagged legacy PR event before the claim', async () => {
+    const id = await task();
+    await db.insert(schema.taskEvents).values({
+      taskId: id,
+      eventType: 'task.pr_merged',
+      createdAt: new Date('2000-01-01T00:00:00Z'),
+      payload: { version: 1, prUrl },
+    });
+    await assertEnding(id);
+  });
+  it('legacyPrMerged lands a poll observation after the current claim without an event', async () => {
+    const id = await task();
+    await pollObservation(id, 'merged', '1 microsecond');
+    await assertEnding(id, 'landed');
+  });
+  it('legacyPrMerged excludes a merge before the current claim', async () => {
+    const id = await task();
+    await pollObservation(id, 'merged', '-1 microsecond');
+    await assertEnding(id);
+  });
+  it('an open poll observation cannot land even with a later merged timestamp', async () => {
+    const id = await task();
+    await pollObservation(id, 'open', '1 second');
+    await assertEnding(id);
+  });
   it('double release has exactly one immutable row with full tenure precision', async () => {
     const id = await task();
     const before = await claim(id);

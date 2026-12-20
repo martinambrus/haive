@@ -1,6 +1,12 @@
 import { STOP_SETTLE_EVENTS } from '@haive/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const releases = vi.hoisted(() => vi.fn());
+vi.mock('@haive/shared/task-claims', async (original) => ({
+  ...(await original<object>()),
+  requestTaskClaimRelease: releases,
+}));
+
 const kill = vi.hoisted(() =>
   vi.fn(async (_taskId: string) => ({ killed: 0, killConfirmed: true })),
 );
@@ -251,4 +257,30 @@ it('a Stop clears the prior attempt usage stamp on the reopened row', async () =
     usageSevenDayPct: null,
     usageDailyPct: null,
   });
+});
+
+it('Stop requests claim release after the failure transaction commits', async () => {
+  const { fake } = setup();
+  releases.mockClear();
+  const commit = Promise.withResolvers<void>();
+  let committed = false;
+  const transaction = fake.db.transaction.bind(fake.db);
+  vi.spyOn(fake.db, 'transaction').mockImplementation(async (...args) => {
+    const result = await transaction(...args);
+    await commit.promise;
+    committed = true;
+    return result;
+  });
+  const observations: unknown[] = [];
+  releases.mockImplementation((pool, taskId) => observations.push({ pool, taskId, committed }));
+  const stopping = stopActiveCliInvocations(fake.db as never, TASK, { failTask: true });
+  try {
+    await Promise.resolve();
+    expect(releases).not.toHaveBeenCalled();
+  } finally {
+    commit.resolve();
+  }
+  await stopping;
+  expect(observations).toEqual([{ pool: fake.db, taskId: TASK, committed: true }]);
+  releases.mockReset();
 });
