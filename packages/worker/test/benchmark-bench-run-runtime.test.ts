@@ -1,0 +1,547 @@
+import path from 'node:path';
+import { readdir, rm, writeFile } from 'node:fs/promises';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { resultEventSchema, type Grade } from '@haive/module-benchmarks/contracts';
+import { GRADER_VERSION } from '@haive/module-benchmarks/graders';
+import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import { EXECUTION_PATHS } from '@haive/shared/schemas';
+import { ArtifactStore } from '../src/benchmark/artifacts.js';
+import { runBenchCommand, type BenchDeps } from '../src/benchmark/bench-commands.js';
+import { productionBenchDeps } from '../src/benchmark/bench-runtime.js';
+import { buildPlan } from '../src/benchmark/bench-plan.js';
+import * as runtimePlan from '../src/benchmark/runtime-plan.js';
+import * as replay from '../src/benchmark/replay.js';
+import * as policy from '../src/benchmark/judging-policy.js';
+import { restoreBaseFromPack } from '../src/benchmark/pack-restore.js';
+import { RunRuntimeRefusal, type RunRuntime } from '../src/benchmark/run-runtime.js';
+import { publishPack } from '../src/benchmark/publish-pack.js';
+import {
+  ACCOUNT,
+  FakePort,
+  FakeStore,
+  okEvidence,
+  removeTempDirs,
+  tempDir,
+} from './support/benchmark-bench-support.js';
+import { cleanToolUsage, CONTESTANT } from './support/benchmark-judge-evidence-fixture.js';
+import { removeRuntimeTemplate, runtimeFixture } from './support/benchmark-runtime-plan-fixture.js';
+
+const gates = vi.hoisted(() => ({ capture: true, grader: true }));
+vi.mock('@haive/module-benchmarks/graders', async (original) => ({
+  ...(await original<typeof import('@haive/module-benchmarks/graders')>()),
+  checkPackGraderReadiness: () => ({ graderReady: gates.grader }),
+}));
+vi.mock('@haive/module-benchmarks/pack-admission', async (original) => ({
+  ...(await original<typeof import('@haive/module-benchmarks/pack-admission')>()),
+  checkPackCaptureReadiness: () => ({ runnable: gates.capture }),
+}));
+
+let template: Awaited<ReturnType<typeof runtimeFixture>>;
+let source: string;
+let approved: Awaited<ReturnType<typeof runtimePlan.buildRuntimePlan>>;
+beforeAll(async () => {
+  template = await runtimeFixture();
+  approved = await runtimePlan.buildRuntimePlan(
+    template.pack,
+    template.input,
+    template.runtime,
+    template.vendorDir,
+  );
+  source = tempDir();
+  await publishPack(template.pack, { parent: source, name: 'pack' }, { private: true });
+  await writeFile(path.join(source, 'input.json'), canonicalJson(template.input));
+  await writeFile(path.join(source, 'runtime.json'), canonicalJson(template.runtime));
+});
+afterEach(() => {
+  gates.capture = gates.grader = true;
+  vi.restoreAllMocks();
+});
+afterAll(async () => {
+  await rm(template.vendorDir, { recursive: true, force: true });
+  await removeRuntimeTemplate();
+  removeTempDirs();
+});
+
+async function world(runtime = true) {
+  const built = runtime
+    ? structuredClone(approved)
+    : buildPlan(template.pack.manifest, template.input);
+  const root = tempDir();
+  const store = new FakeStore();
+  const port = new FakePort();
+  port.execute = vi.fn(async () => {
+    port.executeCalls += 1;
+    const evidence = okEvidence();
+    evidence.outcome!.modelIdentity = {
+      requested: CONTESTANT,
+      served: CONTESTANT,
+      billed: [],
+      source: 'stream-json',
+      match: 'exact',
+    };
+    evidence.outcome!.evidence!.models = [
+      { channel: 'served', model: CONTESTANT, source: 'stream-json' },
+    ];
+    evidence.outcome!.toolUsage = cleanToolUsage();
+    evidence.answer = Buffer.from(
+      JSON.stringify({
+        recommended: EXECUTION_PATHS[0],
+        rationale: 'A complete synthetic rationale.',
+        confidence: 'high',
+      }),
+    );
+    return evidence;
+  });
+  const close = vi.fn(async () => {});
+  const judges = {
+    getObservationBySlot: vi.fn(async () => null),
+    reserveObservation: vi.fn(),
+  };
+  const judgePort = vi.fn();
+  const handle = {
+    ...store.handle(),
+    port,
+    judges,
+    pricing: {},
+    judgePort,
+    close,
+  } as unknown as RunRuntime;
+  const openRunRuntime = vi.fn(async () => handle);
+  const openStore = vi.fn(async () => ({ ...store.handle(), judges: handle.judges }));
+  const loadReplay = vi.fn(productionBenchDeps().loadReplay!);
+  const deps: BenchDeps = { openStore, openRunRuntime, loadReplay };
+  const args = [
+    'run',
+    '--pack',
+    path.join(source, 'pack'),
+    '--input',
+    path.join(source, 'input.json'),
+    '--approved-plan-hash',
+    built.planHash,
+    '--account-ref',
+    ACCOUNT,
+    '--artifact-root',
+    root,
+    ...(runtime
+      ? ['--runtime', path.join(source, 'runtime.json'), '--vendor-dir', template.vendorDir]
+      : []),
+    '--registry-dir',
+    path.join(root, 'empty-registry'),
+  ];
+  return {
+    ...built,
+    root,
+    store,
+    port,
+    judges,
+    judgePort,
+    close,
+    openRunRuntime,
+    openStore,
+    loadReplay,
+    deps,
+    args,
+  };
+}
+async function invoke(args: string[], deps: BenchDeps) {
+  const lines: Record<string, unknown>[] = [];
+  const err: string[] = [];
+  const code = await runBenchCommand(args, {
+    ...deps,
+    stdout: (line) => lines.push(JSON.parse(line)),
+    stderr: (line) => err.push(line),
+  });
+  return { code, lines, err };
+}
+function replace(args: string[], flag: string, value: string) {
+  const copy = [...args];
+  copy[copy.indexOf(flag) + 1] = value;
+  return copy;
+}
+async function noWrites(w: Awaited<ReturnType<typeof world>>) {
+  expect(w.store.insertCalls).toBe(0);
+  expect(w.store.createCalls).toBe(0);
+  expect(w.store.runs.size).toBe(0);
+  expect(await readdir(w.root)).toEqual([]);
+}
+
+describe('bench run opens its approved runtime', () => {
+  it.each([
+    'plan_not_approved',
+    'account_ref_mismatch',
+    'capture_not_ready',
+    'grader_not_ready',
+    'unsafe_root',
+  ])('checks %s before the opener or any write', async (code) => {
+    const w = await world();
+    let args = w.args;
+    if (code === 'plan_not_approved') args = replace(args, '--approved-plan-hash', sha256('wrong'));
+    if (code === 'account_ref_mismatch') args = replace(args, '--account-ref', 'other');
+    if (code === 'capture_not_ready') gates.capture = false;
+    if (code === 'grader_not_ready') gates.grader = false;
+    if (code === 'unsafe_root') args = replace(args, '--artifact-root', 'relative');
+    expect(await invoke(args, w.deps)).toMatchObject({
+      code: 3,
+      lines: [{ result: 'refused', code }],
+    });
+    expect(w.openRunRuntime).not.toHaveBeenCalled();
+    expect(w.openStore).not.toHaveBeenCalled();
+    await noWrites(w);
+  });
+
+  it('uses the runtime store, passes locators and publishes the approved policy before creation', async () => {
+    const w = await world();
+    const create = vi.spyOn(w.store, 'createExperiment').mockImplementation(async (input) => {
+      const artifacts = await ArtifactStore.open(w.root);
+      const loaded = await policy.loadJudgingPolicy(artifacts, w.plan.cohort.judge.policyHash!);
+      expect(policy.judgingPolicyHash(loaded)).toBe(w.plan.cohort.judge.policyHash);
+      return FakeStore.prototype.createExperiment.call(w.store, input);
+    });
+    const result = await invoke(w.args, w.deps);
+    expect(result.code).toBe(0);
+    expect(create).toHaveBeenCalledOnce();
+    expect(w.openRunRuntime).toHaveBeenCalledExactlyOnceWith({
+      plan: w.plan,
+      planHash: w.planHash,
+      artifacts: expect.any(ArtifactStore),
+      registryDir: path.join(w.root, 'empty-registry'),
+      vendorDir: template.vendorDir,
+    });
+    expect(w.openStore).not.toHaveBeenCalled();
+    expect(w.close).toHaveBeenCalledOnce();
+    expect(w.judgePort).not.toHaveBeenCalled();
+    expect(w.judges.reserveObservation).not.toHaveBeenCalled();
+  });
+
+  it('an injected contestant port never opens the execution runtime', async () => {
+    const w = await world();
+    expect((await invoke(w.args, { ...w.deps, port: w.port })).code).toBe(0);
+    expect(w.openRunRuntime).not.toHaveBeenCalled();
+    expect(w.openStore).toHaveBeenCalledOnce();
+    expect(w.store.closeCalls).toBe(1);
+  });
+
+  it.each(['refused', 'thrown'])('closes exactly once after a slot is %s', async (mode) => {
+    const w = await world();
+    if (mode === 'thrown')
+      vi.spyOn(w.store, 'createExperiment').mockRejectedValue(
+        new Error('do not publish this value'),
+      );
+    else w.port.preflight = vi.fn(async () => ({ ok: false as const, code: 'blocked' }));
+    const result = await invoke(w.args, w.deps);
+    expect(result.code).toBe(mode === 'thrown' ? 1 : 3);
+    expect(w.close).toHaveBeenCalledOnce();
+    expect(w.port.execute).not.toHaveBeenCalled();
+    expect(w.judgePort).not.toHaveBeenCalled();
+  });
+
+  it('reports the closed opener code and secondary cleanup code before any durable write', async () => {
+    const w = await world();
+    const refusal = new RunRuntimeRefusal('preflight_refused', 'ref_unknown');
+    refusal.cleanupCode = 'cleanup_unverified';
+    w.openRunRuntime.mockRejectedValue(refusal);
+    expect(await invoke(w.args, w.deps)).toMatchObject({
+      code: 3,
+      lines: [
+        {
+          result: 'refused',
+          code: 'preflight_refused',
+          detail: 'ref_unknown',
+          cleanupCode: 'cleanup_unverified',
+        },
+      ],
+    });
+    expect(w.openStore).not.toHaveBeenCalled();
+    expect(w.close).not.toHaveBeenCalled();
+    expect(w.judgePort).not.toHaveBeenCalled();
+    // ArtifactStore.open may initialize its private layout; no pack, blob or journal is published.
+    expect(w.store.insertCalls).toBe(0);
+    expect(w.store.createCalls).toBe(0);
+    const artifacts = await ArtifactStore.open(w.root);
+    expect(await readdir(path.join(artifacts.root, 'packs'))).toEqual([]);
+    expect(await readdir(artifacts.root)).not.toContain('experiments');
+  });
+
+  it('reports cleanup separately without replacing successful slot events', async () => {
+    const w = await world();
+    w.close.mockRejectedValue(new Error('private cleanup text'));
+    const result = await invoke(w.args, w.deps);
+    expect(result.code).toBe(3);
+    expect(result.lines.at(-1)).toEqual({ result: 'refused', code: 'cleanup_unverified' });
+    const events = result.lines.filter((line) => 'schemaVersion' in line);
+    expect(events).toHaveLength(2);
+    expect(events.every((line) => line.outcome === 'succeeded')).toBe(true);
+    expect(w.close).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the primary refusal when cleanup also fails', async () => {
+    const w = await world();
+    w.port.preflight = vi.fn(async () => ({ ok: false as const, code: 'blocked' }));
+    w.close.mockRejectedValue(new Error('private cleanup text'));
+    const result = await invoke(w.args, w.deps);
+    expect(result.code).toBe(3);
+    expect(result.lines).toContainEqual(
+      expect.objectContaining({ code: 'preflight_refused', detail: 'blocked' }),
+    );
+    expect(result.lines.at(-1)).toEqual({ result: 'refused', code: 'cleanup_unverified' });
+    expect(w.close).toHaveBeenCalledOnce();
+  });
+
+  it('closes the runtime and removes replay scratch after a thrown native grader', async () => {
+    const w = await world();
+    const scratchRoot = tempDir();
+    w.deps.scratchRoot = scratchRoot;
+    w.deps.replay = {
+      grade: () => {
+        throw new Error('private grading text');
+      },
+    };
+    expect(await invoke(w.args, w.deps)).toMatchObject({
+      code: 1,
+      lines: [
+        expect.objectContaining({ result: 'experiment' }),
+        { result: 'failed', code: 'unexpected' },
+      ],
+    });
+    expect(w.close).toHaveBeenCalledOnce();
+    expect(await readdir(scratchRoot)).toEqual([]);
+    expect(w.store.grades.size).toBe(0);
+    expect(w.judgePort).not.toHaveBeenCalled();
+  });
+
+  it('refuses a policy hash mismatch before the opener or a blob write', async () => {
+    const w = await world();
+    const altered = structuredClone(w.plan);
+    altered.cohort.judge.policyHash = sha256('different');
+    vi.spyOn(runtimePlan, 'buildRuntimePlan').mockResolvedValue({ ...w, plan: altered });
+    const publish = vi.spyOn(policy, 'publishJudgingPolicy');
+    expect(await invoke(w.args, w.deps)).toMatchObject({
+      code: 3,
+      lines: [{ result: 'refused', code: 'judging_policy_invalid' }],
+    });
+    expect(publish).not.toHaveBeenCalled();
+    expect(w.openRunRuntime).not.toHaveBeenCalled();
+    await noWrites(w);
+  });
+
+  it.each([true, false])(
+    'refuses concurrency > 1 with a closed code (runtime=%s)',
+    async (runtime) => {
+      const w = await world(runtime);
+      expect(await invoke([...w.args, '--concurrency', '2'], w.deps)).toMatchObject({
+        code: 3,
+        lines: [{ result: 'refused', code: 'concurrency_unsupported' }],
+        err: [],
+      });
+      expect(w.openRunRuntime).not.toHaveBeenCalled();
+      expect(w.openStore).not.toHaveBeenCalled();
+      await noWrites(w);
+    },
+  );
+
+});
+
+describe('native grades and zero judge sends', () => {
+  it('uses the approved nondefault grader options and later replay appends nothing', async () => {
+    const w = await world();
+    const runtime = {
+      ...template.runtime,
+      judgingPolicy: { ...template.runtime.judgingPolicy, graderOptions: { maxClaimChars: 80 } },
+    };
+    const built = await runtimePlan.buildRuntimePlan(
+      template.pack,
+      template.input,
+      runtime,
+      template.vendorDir,
+    );
+    const runtimeFile = path.join(tempDir(), 'runtime.json');
+    await writeFile(runtimeFile, canonicalJson(runtime));
+    const args = replace(
+      replace(w.args, '--runtime', runtimeFile),
+      '--approved-plan-hash',
+      built.planHash,
+    );
+    const execute = w.port.execute;
+    w.port.execute = vi.fn(async () => {
+      const evidence = await execute();
+      evidence.answer = Buffer.from(
+        JSON.stringify({
+          recommended: EXECUTION_PATHS[0],
+          rationale: 'x'.repeat(100),
+          confidence: 'high',
+        }),
+      );
+      return evidence;
+    });
+    const result = await invoke(args, w.deps);
+    expect(result.code).toBe(0);
+    expect(
+      result.lines.slice(1).every((e) => e.gradeState === 'invalid_output' && e.gradeRef !== null),
+    ).toBe(true);
+    expect(w.store.grades.size).toBe(2);
+    const append = vi.spyOn(w.store, 'appendGrade');
+    const replayed = await invoke(
+      [
+        'replay',
+        '--run',
+        result.lines[1]!.runId as string,
+        '--grader-version',
+        GRADER_VERSION,
+        '--artifact-root',
+        w.root,
+      ],
+      w.deps,
+    );
+    expect(replayed.code).toBe(0);
+    expect(append).not.toHaveBeenCalled();
+    expect(w.judgePort).not.toHaveBeenCalled();
+  });
+
+  it('grades finalized and already-finalized slots natively, republishes policy and never sends again', async () => {
+    const w = await world();
+    const native = vi.spyOn(replay, 'replayRun');
+    const publish = vi.spyOn(policy, 'publishJudgingPolicy');
+    const first = await invoke(w.args, w.deps);
+    expect(first.code).toBe(0);
+    const events = first.lines.slice(1);
+    expect(events).toHaveLength(2);
+    expect(native).toHaveBeenCalledTimes(2);
+    for (const event of events) {
+      expect(resultEventSchema.safeParse(event).success).toBe(true);
+      expect(event).toMatchObject({
+        gradeState: 'not_run',
+        gradeRef: {
+          runId: event.runId,
+          graderVersion: GRADER_VERSION,
+          keyHash: template.pack.manifest.keyHash,
+          replayIdentity: expect.any(String),
+        },
+      });
+    }
+    expect(
+      [...w.store.grades.values()].every(
+        (g) => g.breakdown.coverage?.gradingStatus === 'needs_judge',
+      ),
+    ).toBe(true);
+    expect(native.mock.calls.every(([deps]) => deps.restoreBase === restoreBaseFromPack)).toBe(
+      true,
+    );
+    expect(w.loadReplay).toHaveBeenCalled();
+    const resumed = await invoke(
+      [...w.args, '--experiment', first.lines[0]!.experimentId as string],
+      w.deps,
+    );
+    expect(resumed.code).toBe(0);
+    expect(resumed.lines.slice(1)).toEqual(events);
+    expect(native).toHaveBeenCalledTimes(4);
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(w.store.grades.size).toBe(2);
+    expect(w.port.executeCalls).toBe(2);
+    expect(w.close).toHaveBeenCalledTimes(2);
+    const before = [...w.store.grades.values()];
+    const later = await invoke(
+      [
+        'replay',
+        '--run',
+        events[0]!.runId as string,
+        '--grader-version',
+        GRADER_VERSION,
+        '--artifact-root',
+        w.root,
+      ],
+      w.deps,
+    );
+    expect(later).toMatchObject({
+      code: 3,
+      lines: [{ code: 'no_observations', judged: { state: 'needs_judge' } }],
+    });
+    expect([...w.store.grades.values()]).toEqual(before);
+    expect(w.judgePort).not.toHaveBeenCalled();
+    expect(w.judges.reserveObservation).not.toHaveBeenCalled();
+  });
+
+  it('a plan without candidate slots later replays unchanged without appending', async () => {
+    const w = await world(false);
+    w.deps.port = w.port;
+    const first = await invoke(w.args, w.deps);
+    expect(first.code).toBe(0);
+    expect(w.store.grades.size).toBe(2);
+    const event = first.lines[1]!;
+    const append = vi.spyOn(w.store, 'appendGrade');
+    const result = await invoke(
+      [
+        'replay',
+        '--run',
+        event.runId as string,
+        '--grader-version',
+        GRADER_VERSION,
+        '--artifact-root',
+        w.root,
+      ],
+      w.deps,
+    );
+    expect(result.code).toBe(0);
+    expect(result.lines[0]!.gradeIdentity).toBe(
+      (event.gradeRef as { replayIdentity: string }).replayIdentity,
+    );
+    expect(append).not.toHaveBeenCalled();
+    expect(w.judgePort).not.toHaveBeenCalled();
+  });
+
+  it.each(['failed', 'excluded'])('does not grade a %s contestant', async (kind) => {
+    const w = await world();
+    const execute = w.port.execute;
+    w.port.execute = vi.fn(async () => {
+      const evidence = await execute();
+      if (kind === 'failed') evidence.outcome!.exitCode = 1;
+      else evidence.observedCliVersion = 'wrong-version';
+      return evidence;
+    });
+    const native = vi.spyOn(replay, 'replayRun');
+    const result = await invoke(w.args, w.deps);
+    expect(result.code).toBe(0);
+    expect(result.lines.slice(1)).toHaveLength(2);
+    expect(
+      result.lines.slice(1).every((e) => e.gradeState === 'not_run' && e.gradeRef === null),
+    ).toBe(true);
+    expect(native).not.toHaveBeenCalled();
+    expect(w.store.grades.size).toBe(0);
+    expect(w.judgePort).not.toHaveBeenCalled();
+    expect(w.judges.reserveObservation).not.toHaveBeenCalled();
+  });
+
+  it.each(['graded', 'invalid_output', 'unavailable'] as const)(
+    'reports native grade state %s and its stored identity',
+    async (status) => {
+      const w = await world();
+      const grade: Grade = {
+        schemaVersion: 1,
+        graderVersion: GRADER_VERSION,
+        status,
+        score: status === 'graded' ? 1 : status === 'invalid_output' ? 0 : null,
+        checks: [],
+        trapRecall: null,
+        precision: { value: null, provisional: true },
+        unmatchedClaims: [],
+        coverage: null,
+        touchedTests: [],
+      };
+      w.deps.replay = { grade: () => ({ grade, identity: sha256(status) }) };
+      const result = await invoke(w.args, w.deps);
+      expect(result.code).toBe(0);
+      for (const event of result.lines.slice(1)) {
+        expect(event.gradeState).toBe(status);
+        const ref = event.gradeRef as {
+          runId: string;
+          graderVersion: string;
+          keyHash: string;
+          replayIdentity: string;
+        };
+        expect(
+          await w.store.getGrade(ref.runId, ref.graderVersion, ref.keyHash, ref.replayIdentity),
+        ).not.toBeNull();
+      }
+      expect(w.judgePort).not.toHaveBeenCalled();
+    },
+  );
+});

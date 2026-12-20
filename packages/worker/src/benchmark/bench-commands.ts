@@ -8,6 +8,7 @@ import {
   type PackManifest,
   type Pack,
   type RunResult,
+  type ResultEvent,
 } from '@haive/module-benchmarks/contracts';
 import { checkPackGraderReadiness, GRADER_VERSION } from '@haive/module-benchmarks/graders';
 import { checkPackCaptureReadiness } from '@haive/module-benchmarks/pack-admission';
@@ -31,6 +32,7 @@ import { buildRuntimePlan } from './runtime-plan.js';
 import { RuntimePlanRefusal } from './runtime-document.js';
 import { VerificationSourceRefusal } from './verification-source.js';
 import { buildPlan, PlanRefusal } from './bench-plan.js';
+import type { BenchPlan } from './bench-plan.js';
 import { CohortRefusal, isExportable } from './cohort.js';
 import { readObject } from './manifest-inputs.js';
 import { restoreBaseFromPack } from './pack-restore.js';
@@ -39,9 +41,11 @@ import { publishPack } from './publish-pack.js';
 import { RuntimePinsRefusal, writeRuntimePins } from './runtime-pins.js';
 import type { DockerPort } from './resource-owner.js';
 import type { RunRuntime, RunRuntimeInput } from './run-runtime.js';
-import { ReplayRefusal, type PlanDriftMode, type ReplayDeps } from './replay.js';
+import { ReplayRefusal, replayRun, type PlanDriftMode, type ReplayDeps } from './replay.js';
 import { replayStoredRun, type StoredReplayDeps } from './replay-routing.js';
-import { judgedReplayAction } from './grade.js';
+import { createJudgedGrade, judgedReplayAction } from './grade.js';
+import { judgingPolicyHash, publishJudgingPolicy } from './judging-policy.js';
+import { snapshotCli } from './snapshot-cli.js';
 import {
   cancelExperiment,
   recoverExperiment,
@@ -119,6 +123,8 @@ export interface BenchDeps {
 export type BenchRefusalCode =
   | 'json_limit'
   | 'runtime_not_wired'
+  | 'concurrency_unsupported'
+  | 'judging_policy_invalid'
   | 'database_unavailable'
   | 'pack_unreadable'
   | 'pack_not_ready'
@@ -329,8 +335,7 @@ function parseArgs(command: Command, argv: readonly string[]) {
   for (const flag of spec.required) if (!values.has(flag)) throw new UsageError(spec.usage);
   if (
     (command === 'dry-plan' || command === 'run') &&
-    (values.has('runtime') !== values.has('vendor-dir') ||
-      (values.has('runtime') && Number(values.get('concurrency') ?? '1') !== 1))
+    values.has('runtime') !== values.has('vendor-dir')
   )
     throw new UsageError(spec.usage);
   return { values, switches };
@@ -481,6 +486,9 @@ const isUniqueViolation = (error: unknown) =>
 type ResolvedRun = Extract<RunSlotResult, { status: 'finalized' | 'already_finalized' }>;
 
 async function resultEvent(
+  deps: BenchDeps,
+  artifacts: ArtifactStore,
+  plan: BenchPlan,
   store: BenchStore,
   exp: ExperimentRow,
   slotId: string,
@@ -495,6 +503,38 @@ async function resultEvent(
   }
   const slot = exp.policy.slots.find((s) => s.id === slotId)!;
   const cell = exp.policy.cells.find((c) => c.id === slot.cellId)!;
+  let gradeState: ResultEvent['gradeState'] = 'not_run';
+  let gradeRef: ResultEvent['gradeRef'] = null;
+  if (outcome === 'succeeded' && result !== null && result.exclusions.length === 0) {
+    const policy = plan.runtime?.judgingPolicy;
+    // With no observation pair this port computes only the native grade, using the approved options.
+    const nativeGrade = policy
+      ? createJudgedGrade({
+          rows: { getObservation: async () => null, getObservationBySlot: async () => null },
+          run: {
+            id: res.runId,
+            servedModel: result.servedModel,
+            cli: snapshotCli(cell.snapshot.providerSnapshot),
+            slotId,
+          },
+          policy,
+        }).grade
+      : undefined;
+    const graded = await withReplayDeps(
+      deps,
+      store,
+      artifacts,
+      (replayDeps) => replayRun(replayDeps, { runId: res.runId, graderVersion: GRADER_VERSION }),
+      nativeGrade,
+    );
+    gradeState = graded.grade.status;
+    gradeRef = {
+      runId: res.runId,
+      graderVersion: GRADER_VERSION,
+      keyHash: graded.keyHash,
+      replayIdentity: graded.gradeIdentity,
+    };
+  }
   return resultEventSchema.parse({
     schemaVersion: 1,
     experimentId: exp.id,
@@ -510,8 +550,8 @@ async function resultEvent(
     usage: result?.usage ?? null,
     cost: result?.cost ?? null,
     wallMs: result?.durationMs ?? null,
-    gradeState: 'not_run',
-    gradeRef: null,
+    gradeState,
+    gradeRef,
     artifactRef: result?.artifactRef ?? null,
   });
 }
@@ -561,15 +601,20 @@ async function run(ctx: Ctx): Promise<number> {
     out(refusedLine('unsafe_root'));
     return 3;
   }
+  const concurrency = Number(values.get('concurrency') ?? '1');
+  if (concurrency !== 1) throw new BenchRefusal('concurrency_unsupported');
+  if (
+    plan.runtime &&
+    judgingPolicyHash(plan.runtime.judgingPolicy) !== plan.cohort.judge.policyHash
+  )
+    throw new BenchRefusal('judging_policy_invalid');
   if (!deps.port) {
-    out(refusedLine('runtime_not_wired'));
-    return 3;
+    if (!deps.openRunRuntime || !plan.runtime || !values.has('registry-dir'))
+      throw new BenchRefusal('runtime_not_wired');
   }
-  const port = deps.port;
   const artifacts = await openArtifacts(root);
   const phase = values.get('phase') ?? 'primary';
-  const concurrency = Number(values.get('concurrency') ?? '1');
-  return withHandle(deps, async ({ store }) => {
+  const execute = async ({ store }: BenchStoreHandle, port: ObservationPort) => {
     const journal = new RunJournal(artifacts.root);
     const given = values.get('experiment');
     let exp: ExperimentRow | null = null;
@@ -581,6 +626,7 @@ async function run(ctx: Ctx): Promise<number> {
       if (!(await journal.hasExperiment(exp.id)) && (await hasLiveDispatched(store, exp.id)))
         throw new BenchRefusal('root_mismatch');
     }
+    if (plan.runtime) await publishJudgingPolicy(artifacts, plan.runtime.judgingPolicy);
     await registerPack(store, artifacts, pack);
     if (!exp) exp = await store.createExperiment(experimentInput);
     await journal.markExperiment(exp.id);
@@ -607,7 +653,7 @@ async function run(ctx: Ctx): Promise<number> {
     let code = 0;
     for (const { slotId, result } of results) {
       if (result.status === 'finalized' || result.status === 'already_finalized')
-        out(await resultEvent(store, exp, slotId, result));
+        out(await resultEvent(deps, artifacts, plan, store, exp, slotId, result));
       else if (result.status === 'refused') {
         code = 3;
         out(
@@ -629,7 +675,40 @@ async function run(ctx: Ctx): Promise<number> {
       out({ result: 'not_started', experimentId: exp.id, slotIds: notStarted });
     }
     return code;
-  });
+  };
+  if (deps.port) return withHandle(deps, (handle) => execute(handle, deps.port!));
+  let runtime: RunRuntime;
+  try {
+    runtime = await deps.openRunRuntime!({
+      plan,
+      planHash,
+      artifacts,
+      registryDir: values.get('registry-dir')!,
+      vendorDir: values.get('vendor-dir')!,
+    });
+  } catch (error) {
+    const { RunRuntimeRefusal } = await import('./run-runtime.js');
+    if (!(error instanceof RunRuntimeRefusal)) throw error;
+    out(
+      refusedLine(error.code, {
+        ...(error.detail === undefined ? {} : { detail: error.detail }),
+        ...(error.cleanupCode === undefined ? {} : { cleanupCode: error.cleanupCode }),
+      }),
+    );
+    return 3;
+  }
+  let code = 3;
+  try {
+    code = await execute(runtime, runtime.port);
+  } finally {
+    try {
+      await runtime.close();
+    } catch {
+      out(refusedLine('cleanup_unverified'));
+      if (code === 0) code = 3;
+    }
+  }
+  return code;
 }
 
 async function status(ctx: Ctx): Promise<number> {
@@ -774,23 +853,36 @@ async function recover(ctx: Ctx): Promise<number> {
   });
 }
 
+async function withReplayDeps<T>(
+  deps: BenchDeps,
+  store: BenchStore,
+  artifacts: ArtifactStore,
+  use: (replayDeps: StoredReplayDeps) => Promise<T>,
+  grade?: ReplayDeps['grade'],
+): Promise<T> {
+  return withScratch(deps.scratchRoot ?? tmpdir(), async (scratchParent) => {
+    const replayDeps: StoredReplayDeps = {
+      store,
+      artifacts,
+      restoreBase: restoreBaseFromPack,
+      parseAnswer: () => {
+        throw new ParserUnavailable();
+      },
+      scratchParent,
+      builds: { apply: null, parser: 'unwired', grader: GRADER_VERSION },
+      ...(grade ? { grade } : {}),
+      ...(deps.loadReplay ? await deps.loadReplay() : {}),
+      ...deps.replay,
+    };
+    return use(replayDeps);
+  });
+}
+
 async function replay(ctx: Ctx): Promise<number> {
   const { deps, values, out } = ctx;
   const artifacts = await openArtifacts(values.get('artifact-root')!);
   return withHandle(deps, ({ store, judges }) =>
-    withScratch(deps.scratchRoot ?? tmpdir(), async (scratchParent) => {
-      const replayDeps: StoredReplayDeps = {
-        store,
-        artifacts,
-        restoreBase: restoreBaseFromPack,
-        parseAnswer: () => {
-          throw new ParserUnavailable();
-        },
-        scratchParent,
-        builds: { apply: null, parser: 'unwired', grader: GRADER_VERSION },
-        ...(deps.loadReplay ? await deps.loadReplay() : {}),
-        ...deps.replay,
-      };
+    withReplayDeps(deps, store, artifacts, async (replayDeps) => {
       const res = await replayStoredRun(
         { ...replayDeps, ...(judges ? { judges } : {}) },
         {

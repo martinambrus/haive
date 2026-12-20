@@ -50,7 +50,7 @@ async function bench(argv: string[], deps: BenchDeps) {
   const openRunRuntime = vi.fn();
   const code = await runBenchCommand(argv, {
     ...deps,
-    openRunRuntime,
+    openRunRuntime: argv[0] === 'run' && !deps.openRunRuntime ? undefined : openRunRuntime,
     stdout: (l) => out.push(l),
     stderr: (l) => err.push(l),
   });
@@ -124,9 +124,6 @@ describe('usage strictness', () => {
         [...base, '--vendor-dir', '/vendor'],
         [...base, '--runtime', 'relative', '--vendor-dir', '/vendor'],
         [...base, '--runtime', '/runtime', '--vendor-dir', 'relative'],
-        ...(command === 'run'
-          ? [[...base, '--runtime', '/runtime', '--vendor-dir', '/vendor', '--concurrency', '2']]
-          : []),
       ];
     }),
     ['run', '--pack', 'p', '--input', 'i'],
