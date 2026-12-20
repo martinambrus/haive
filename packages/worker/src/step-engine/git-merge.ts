@@ -132,6 +132,23 @@ function gitDetail(res: GitRunResult): string {
 export type MergeOpen =
   { kind: 'merged' } | { kind: 'conflict' } | { kind: 'refused'; detail: string };
 
+/** A journalled claim sync never repeats an incorporated merge, nor aborts its own
+ * open conflict on replay. An unrelated operation belongs to its original owner. */
+export async function openClaimSync(
+  dir: string,
+  pinned: string,
+  env: Record<string, string>,
+): Promise<MergeOpen> {
+  const head = await revParse(dir, 'HEAD');
+  const mergeHead = await revParse(dir, 'MERGE_HEAD');
+  if (mergeHead)
+    return mergeHead === pinned
+      ? { kind: 'conflict' }
+      : { kind: 'refused', detail: 'Another merge is open in the integration worktree' };
+  if (head && (await isCommitAncestor(dir, pinned, head))) return { kind: 'merged' };
+  return openMerge(dir, pinned, ['-m', 'Merge released claim base'], env);
+}
+
 /** Merge `ref` into the branch checked out in `dir`. A conflict leaves MERGE_HEAD naming `ref`; a
  *  merge git refused (local changes or an untracked file in the way, a ref it cannot resolve) leaves
  *  none, and exits with the same codes a conflict does. */

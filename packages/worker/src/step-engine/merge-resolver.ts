@@ -1,4 +1,5 @@
 import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { recordLandedMerge } from './landed-merge.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
 import path from 'node:path';
@@ -45,6 +46,7 @@ import {
   mergeCommitted,
   mergeOpenFor,
   openMerge,
+  openClaimSync,
   recordFixerLeftovers,
   relocateFixerChanges,
   revParse,
@@ -142,6 +144,37 @@ export type MergeResolved =
 
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
 
+const continuationWriteFence = new AsyncLocalStorage<(tx: Tx) => Promise<void>>();
+
+/** Direct resolver state/form writes need the same continuation ownership as Git
+ * sections. A section's transaction is reused through a savepoint, never a pool write. */
+function ownedMergeWrite<T>(db: DbHandle, write: (handle: DbHandle) => Promise<T>): Promise<T> {
+  const guard = continuationWriteFence.getStore();
+  if (!guard) return write(db);
+  return db.transaction(async (tx) => {
+    await guard(tx);
+    return write(tx);
+  });
+}
+
+async function consumeMergeRun(db: Database, id: string): Promise<void> {
+  const consume = (handle: DbHandle) =>
+    handle
+      .update(schema.cliInvocations)
+      .set({ consumedAt: new Date() })
+      .where(eq(schema.cliInvocations.id, id));
+  const guard = continuationWriteFence.getStore();
+  if (!guard) {
+    await consume(db);
+    return;
+  }
+  // Runs precede ordered step locks, as they do during Retry.
+  await db.transaction(async (tx) => {
+    await consume(tx);
+    await guard(tx);
+  });
+}
+
 // Structured signal the fix agent emits: either it resolved everything, or it is
 // unsure and wants the user to decide. Parsed leniently (fenced JSON + jsonrepair).
 const mergeFixResultSchema = z.object({
@@ -236,13 +269,15 @@ async function setStepStatusForm(
   formSchema: FormSchema,
   statusMessage: string,
 ): Promise<TaskStepRow> {
-  return updateOwnedStep(db, stepRowId, {
-    status: 'waiting_form',
-    formSchema,
-    statusMessage,
-    // Stamp with the park, as the step runner does, before an answer can see it.
-    waitingStartedAt: new Date(),
-  });
+  return ownedMergeWrite(db, (handle) =>
+    updateOwnedStep(handle, stepRowId, {
+      status: 'waiting_form',
+      formSchema,
+      statusMessage,
+      // Stamp with the park, as the step runner does, before an answer can see it.
+      waitingStartedAt: new Date(),
+    }),
+  );
 }
 
 async function parkForGuidance(
@@ -276,7 +311,7 @@ async function setStepStatus(
     endedAt?: Date;
   },
 ): Promise<TaskStepRow> {
-  return updateOwnedStep(db, stepRowId, patch);
+  return ownedMergeWrite(db, (handle) => updateOwnedStep(handle, stepRowId, patch));
 }
 
 export async function saveMergeState(
@@ -284,7 +319,9 @@ export async function saveMergeState(
   stepRowId: string,
   state: MergeResolveState,
 ): Promise<void> {
-  await updateOwnedStep(db, stepRowId, { mergeResolveState: state });
+  await ownedMergeWrite(db, (handle) =>
+    updateOwnedStep(handle, stepRowId, { mergeResolveState: state }),
+  );
 }
 
 function saveLandedState(
@@ -314,7 +351,10 @@ function inMergeDir<T>(
   return withMergeDirSection(
     db,
     { mergeDir, stepId: current.id, taskId: params.taskId, epoch: params.epoch },
-    fn,
+    async (tx) => {
+      await params.claimContinuationFence?.(tx);
+      return fn(tx);
+    },
   );
 }
 
@@ -984,16 +1024,21 @@ async function dispatchFixAgent(
   // dispatch. Surface that distinctly rather than throwing or reporting no_provider.
   let invId: string;
   try {
-    ({ id: invId } = await insertOwnedRun(db, current.id, {
-      taskId: params.taskId,
-      taskStepId: current.id,
-      cliProviderId: plan.providerId,
-      effort: plan.effort ?? null,
-      assignedAgentIds: plan.invocation?.spec.assignedAgentIds ?? [],
-      mode: 'cli',
-      prompt: plan.effectivePrompt ?? prompt,
-      truncationRetry: afterTruncation,
-    }));
+    ({ id: invId } = await insertOwnedRun(
+      db,
+      current.id,
+      {
+        taskId: params.taskId,
+        taskStepId: current.id,
+        cliProviderId: plan.providerId,
+        effort: plan.effort ?? null,
+        assignedAgentIds: plan.invocation?.spec.assignedAgentIds ?? [],
+        mode: 'cli',
+        prompt: plan.effectivePrompt ?? prompt,
+        truncationRetry: afterTruncation,
+      },
+      params.claimContinuationFence,
+    ));
   } catch (err) {
     if (isUniqueViolation(err)) return { kind: 'already_live' };
     throw err;
@@ -1025,14 +1070,17 @@ async function halt(
   message: string,
   beforeRecord?: (tx: DbHandle) => Promise<void>,
 ): Promise<TaskStepRow> {
-  const record = (conn: DbHandle) =>
-    setStepStatus(conn, current.id, {
+  const record = async (conn: Tx) => {
+    await params.claimMergeHalt?.(conn, scrubWorkerErrorPaths(message));
+    return setStepStatus(conn, current.id, {
       status: 'failed',
       errorMessage: scrubWorkerErrorPaths(message),
       endedAt: new Date(),
     });
+  };
   if (!state) {
     return db.transaction(async (tx) => {
+      await params.claimContinuationFence?.(tx);
       if (beforeRecord) await beforeRecord(tx);
       return record(tx);
     });
@@ -1188,7 +1236,12 @@ async function haltUnaborted(
  *  merge is cleanly skipped) so the runner falls through to apply; resolved:false
  *  parks the step (waiting_cli) or halts it (failed). */
 export const resolveMergePhase: typeof resolveMergePhaseInMove = (...args) =>
-  withProjectionMove(() => resolveMergePhaseInMove(...args));
+  withProjectionMove(() => {
+    const guard = args[4].claimContinuationFence;
+    return guard
+      ? continuationWriteFence.run(guard, () => resolveMergePhaseInMove(...args))
+      : resolveMergePhaseInMove(...args);
+  });
 
 async function resolveMergePhaseInMove(
   db: Database,
@@ -1319,8 +1372,9 @@ async function resolveMergePhaseInMove(
       baseBranch?: string | null;
       parentBranch?: string | null;
     };
-    const featureBranch = det.branchName ?? '';
-    const base = det.baseBranch ?? null;
+    const integration = params.claimIntegrationSync;
+    const featureBranch = integration?.pinnedCommit ?? det.branchName ?? '';
+    const base = integration?.branch ?? det.baseBranch ?? null;
     const parentBranch = det.parentBranch ?? null;
     // The merge lands on the recorded base, or the parent's current branch when no
     // base was recorded (older tasks) — the natural integration point.
@@ -1362,7 +1416,20 @@ async function resolveMergePhaseInMove(
     // checked out on the base branch (shares .git, so the merge commit persists) and
     // merge there.
     // The shared base worktree is created, and the base tip measured, under the merge-dir lock below.
-    if (base && parentBranch && parentBranch !== base) {
+    if (integration) {
+      const relative = relUnder(ctx.repoPath, ctx.workspacePath);
+      if (!relative) throw new Error('Claim sync requires the task integration worktree');
+      state = {
+        ...base0,
+        mode: 'integration',
+        phase: 'pending',
+        mergeStage: 'base-sync',
+        mergeDir: ctx.workspacePath,
+        sandboxMergeDir: path.posix.join(ctx.sandboxWorkdir, relative),
+        pushAfterMerge: false,
+        squashAfterMerge: false,
+      };
+    } else if (base && parentBranch && parentBranch !== base) {
       const wt = baseWorktreePaths(ctx, base);
       state = {
         ...base0,
@@ -1489,18 +1556,31 @@ async function resolveMergePhaseInMove(
       if (held) return { kind: 'held' as const, held, armed, adopted: {} };
       const adopted = staleOpen ? await takeStaleKept(armed.mergeDir, staleOpen) : {};
       armed = adoptKept(armed, adopted);
-      const cleared = await abortOtherMerge(armed.mergeDir, armed.featureBranch);
-      const stale = cleared.ok ? await abortMerge(armed.mergeDir) : cleared;
+      // An integration continuation owns a pinned commit and must retain its live
+      // conflict. Other merge steps keep their established abort/reopen behavior.
+      const cleared =
+        armed.mode === 'integration'
+          ? { ok: true as const }
+          : await abortOtherMerge(armed.mergeDir, armed.featureBranch);
+      const stale =
+        armed.mode === 'integration'
+          ? cleared
+          : cleared.ok
+            ? await abortMerge(armed.mergeDir)
+            : cleared;
       if (!stale.ok) return { kind: 'unaborted' as const, stale, armed, adopted };
       // Under the projection locks, so no sweep rewrites a file between this check and the merge.
       const again = await beforeOpen(tx, repositoryId, armed.mergeDir);
       if (again) return { kind: 'aside' as const, again, armed, staleOpen, adopted };
-      const opened = await openMerge(
-        armed.mergeDir,
-        armed.featureBranch,
-        ['-m', `Merge ${armed.featureBranch}`],
-        commitEnv,
-      );
+      const opened =
+        armed.mode === 'integration'
+          ? await openClaimSync(armed.mergeDir, armed.featureBranch, commitEnv)
+          : await openMerge(
+              armed.mergeDir,
+              armed.featureBranch,
+              ['-m', `Merge ${armed.featureBranch}`],
+              commitEnv,
+            );
       const settled =
         opened.kind === 'conflict'
           ? await settleOwnFiles(armed.mergeDir, armed.featureBranch, commitEnv)
@@ -1701,10 +1781,7 @@ async function resolveMergePhaseInMove(
       if ((runNeverAnswered(inv) && !fix) || truncatedOnce) {
         // A fixer that never answered, or was cut at the output limit, may have left the merge
         // half-resolved, so its edits are discarded and it is dispatched again without spending an attempt.
-        await db
-          .update(schema.cliInvocations)
-          .set({ consumedAt: new Date() })
-          .where(eq(schema.cliInvocations.id, inv.id));
+        await consumeMergeRun(db, inv.id);
         const refunded: MergeResolveState = {
           ...state,
           fixInvocationId: null,
@@ -1723,10 +1800,7 @@ async function resolveMergePhaseInMove(
         // remaining conflictRetries re-dispatching against a dead provider. "Retry with
         // AI" re-creates the conflict on demand once the provider is back.
         if (isFatalProviderFailure(inv.errorMessage)) {
-          await db
-            .update(schema.cliInvocations)
-            .set({ consumedAt: new Date() })
-            .where(eq(schema.cliInvocations.id, inv.id));
+          await consumeMergeRun(db, inv.id);
           const failedDir = state.mergeDir;
           const aborted = await section(failedDir, () => abortMerge(failedDir));
           const why = inv.errorMessage ?? 'fatal provider error';
@@ -1734,10 +1808,7 @@ async function resolveMergePhaseInMove(
           await settleGivenUp(db, current, params, state);
           return haltFailed(db, current, params, state, why, 'fatal provider error');
         }
-        await db
-          .update(schema.cliInvocations)
-          .set({ consumedAt: new Date() })
-          .where(eq(schema.cliInvocations.id, inv.id));
+        await consumeMergeRun(db, inv.id);
         // A fixer that crashed, timed out or failed on its own may have left a partial edit; a
         // superseded one that answered keeps its answer.
         const usable = inv.supersededAt != null || runFinishedCleanly(inv);
@@ -1745,14 +1816,17 @@ async function resolveMergePhaseInMove(
         if (usable && fix?.status === 'uncertain') {
           const question =
             fix.question?.trim() || 'The agent is unsure how to resolve this conflict.';
-          await recordMergeQuestion(db, params.taskId, current.id, question);
-          state = {
+          const awaiting: MergeResolveState = {
             ...state,
             fixInvocationId: null,
             phase: 'awaiting-guidance',
             pendingQuestion: { uncertainty: question, askedAt: new Date().toISOString() },
           };
-          await saveMergeState(db, current.id, state);
+          await ownedMergeWrite(db, async (handle) => {
+            await recordMergeQuestion(handle as Database, params.taskId, current.id, question);
+            await saveMergeState(handle, current.id, awaiting);
+          });
+          state = awaiting;
           return parkForGuidance(db, current, spec, state);
         }
         const completing = state;
