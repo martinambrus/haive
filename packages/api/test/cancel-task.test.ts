@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { schema } from '@haive/database';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { schema, type DbTx } from '@haive/database';
 
 /** Recorded shape of fluent drizzle calls. The fake tx below intercepts
  *  select/from/where + update/set/where + insert/values and writes them
@@ -127,6 +127,9 @@ afterEach(() => {
 });
 
 describe('cancelTaskRow', () => {
+  it('requires a transaction for atomic cancellation and claim supersession', () => {
+    expectTypeOf<Parameters<typeof cancelTaskRow>[0]>().toEqualTypeOf<DbTx>();
+  });
   it('updates status to cancelled and stamps completedAt + updatedAt', async () => {
     const fixedNow = new Date('2026-05-03T12:00:00Z');
     vi.useFakeTimers();

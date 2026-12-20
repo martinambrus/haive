@@ -54,7 +54,7 @@ const OPEN_STEP_STATUSES = ['pending', 'running', 'waiting_form', 'waiting_cli']
  *  the bulk update would lock it in scan order while a worker's claim of it, holding it, waits
  *  for the task row this transaction holds (40P01). The CANCEL job ends such a row. */
 export async function cancelTaskRow(
-  tx: DbOrTx,
+  tx: DbTx,
   taskId: string,
   opts: { by: string; reason?: string },
   lockedStepIds: string[],
@@ -112,7 +112,7 @@ export async function cancelTaskRow(
         ),
       )
       .returning({ id: schema.taskSteps.id, claimWaitId: schema.taskSteps.claimWaitId });
-    await supersedeClaimParks(tx as Parameters<typeof supersedeClaimParks>[0], taskId, ended);
+    await supersedeClaimParks(tx, taskId, ended);
   }
   await tx.insert(schema.taskEvents).values({
     taskId,
