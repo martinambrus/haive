@@ -18,6 +18,10 @@ const h = vi.hoisted(() => {
   /** What the transaction that reopens the task reads of it: its type, repository and status. */
   const taskRow = () => [{ type: 'workflow', repositoryId: null, status: state.taskStatus }];
   const tx = {
+    query: {
+      tasks: { findFirst: async () => taskRow()[0] },
+      taskClaims: { findFirst: async () => undefined },
+    },
     execute: async () => undefined,
     select: () => ({
       from: () => ({
@@ -36,6 +40,7 @@ const h = vi.hoisted(() => {
   const db = {
     transaction: async (fn: (handle: typeof tx) => unknown) => fn(tx),
     query: {
+      taskClaims: { findFirst: async () => undefined },
       tasks: {
         findFirst: async () => ({
           id: 'task-1',

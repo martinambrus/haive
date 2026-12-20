@@ -64,6 +64,7 @@ const setup = (over: Record<string, unknown> = {}, taskOwner = OWNER) => {
     modules: schema.modules,
     repositories: schema.repositories,
     tasks: schema.tasks,
+    taskClaims: schema.taskClaims,
     taskSteps: schema.taskSteps,
     taskEvents: schema.taskEvents,
     auditEvents: schema.auditEvents,

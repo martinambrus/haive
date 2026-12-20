@@ -120,6 +120,7 @@ function setup(
   const fake = createFakeDb({
     modules: schema.modules,
     tasks: schema.tasks,
+    taskClaims: schema.taskClaims,
     taskSteps: schema.taskSteps,
     taskEvents: schema.taskEvents,
     cliInvocations: schema.cliInvocations,

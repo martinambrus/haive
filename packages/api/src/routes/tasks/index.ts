@@ -1,3 +1,4 @@
+import { withClaimRevival } from '@haive/shared/task-claims';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { parseExecutionContract } from '@haive/shared/modularity';
 import { markdownReportPage } from './_markdown-report.js';
@@ -1740,7 +1741,7 @@ taskRoutes.post('/:id/action', async (c) => {
           .returning({ id: schema.tasks.id });
       // Bump the orchestration epoch so advance-step jobs enqueued before this retry are
       // dropped by the worker's epoch guard instead of running against the restarted task.
-      const resumeAudit = await db.transaction(async (tx) => {
+      const resumeAudit = await withClaimRevival(db, id, async (tx) => {
         await admitNewWork(tx);
         await refuseReviveBesideLive(tx, id);
         await supersedeLiveRuns(tx, id, { failTask: false });

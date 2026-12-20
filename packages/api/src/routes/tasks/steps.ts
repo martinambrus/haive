@@ -1,3 +1,4 @@
+import { withClaimRevival } from '@haive/shared/task-claims';
 import { stepRagQueryWindow } from './_rag-queries.js';
 import { guardResetRows, parseExecutionContract } from '@haive/shared/modularity';
 import { projectTaskStepOutputRoles } from '../../lib/step-output-roles.js';
@@ -681,7 +682,7 @@ export async function retryTaskAtStep(
     ...rows.filter((r) => !cascade.has(r.id) && isLive(r)),
   ];
   const now = new Date();
-  const moved = await db.transaction(async (tx) => {
+  const moved = await withClaimRevival(db, taskId, async (tx) => {
     await admitNewWork(tx);
     await refuseReviveBesideLive(tx, taskId);
     // Runs first and step rows after, the order a pass takes them in.
@@ -1237,7 +1238,7 @@ stepRoutes.post('/:id/steps/:stepId/submit', async (c) => {
     });
     return { accepted: true, answeredAt: now };
   };
-  const answer = await db.transaction(async (tx) => {
+  const answer = await withClaimRevival(db, id, async (tx) => {
     let written: Awaited<ReturnType<typeof writeAnswer>>;
     if (!(await admitAnswer(tx, id))) {
       written = await writeAnswer(tx);
@@ -1341,7 +1342,7 @@ stepRoutes.post('/:id/steps/:stepId/clarify', async (c) => {
 
     await appendTaskEvent(tx, id, step.id, 'step.clarified', { stepId });
   };
-  await db.transaction(async (tx) => {
+  await withClaimRevival(db, id, async (tx) => {
     // A live clarification continues its merge; only a failed task needs revival admission.
     if (!(await admitAnswer(tx, id))) return writeAnswer(tx);
     await refuseReviveBesideLive(tx, id);
@@ -1458,7 +1459,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
     );
 
     let newEpoch = 0;
-    const activatedMeanwhile = await db.transaction(async (tx) => {
+    const activatedMeanwhile = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
       const now = new Date();
@@ -1693,7 +1694,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       );
       let newEpoch = task.orchestrationEpoch;
       let retriedAgents = 0;
-      const activatedMeanwhile = await db.transaction(async (tx) => {
+      const activatedMeanwhile = await withClaimRevival(db, id, async (tx) => {
         await admitNewWork(tx);
         await refuseReviveBesideLive(tx, id);
         // Clear the step's OWN blocker before handing back to the worker; without it the marker
@@ -1891,7 +1892,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
     );
     const now = new Date();
     let resumedFromIteration = step.iterationCount;
-    const moved = await db.transaction(async (tx) => {
+    const moved = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
       // Supersede ONLY the failed pass's invocation (latest non-superseded,
@@ -2015,7 +2016,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       [step.id],
       step,
     );
-    const moved = await db.transaction(async (tx) => {
+    const moved = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
       // Supersede the failed pass's invocation, then preserve detect/form/values
@@ -2131,7 +2132,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       step,
     );
     const now = new Date();
-    const moved = await db.transaction(async (tx) => {
+    const moved = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
       // The clicked row joins the rows it resets in one id-ordered batch.
@@ -2582,7 +2583,7 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
     // CLI and re-running the step keeps its accrued work/idle/effort (same as retry).
     // computeFoldContribution avoids carrying an orphaned open run's span as work.
     const now = new Date();
-    redrive = await db.transaction(async (tx) => {
+    redrive = await withClaimRevival(db, id, async (tx) => {
       if (movesTask) await admitNewWork(tx);
       // The repository lock first, in the order the worker's revivals take it, before any row lock.
       if (movesTask) await refuseReviveBesideLive(tx, id);

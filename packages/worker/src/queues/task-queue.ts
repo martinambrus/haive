@@ -239,6 +239,7 @@ import {
 } from '../step-engine/step-ownership.js';
 import {
   admitReopen,
+  withClaimRevival,
   holdsNewWork,
   NewWorkHeld,
   MaintenanceStateUnreadable,
@@ -519,7 +520,7 @@ async function writeReviving(
     return false;
   };
   try {
-    const refused = await db.transaction(async (tx) => {
+    const refused = await withClaimRevival(db, taskId, async (tx) => {
       const { held } = await admitReopen(tx, taskId);
       const refusal = await refuseRevive(tx, taskId);
       if (refusal) return refusal;
@@ -3249,7 +3250,7 @@ export async function resolveFixLoopGate(
     let applied = false;
     let appliedEpoch = fence.epoch;
     try {
-      await db.transaction(async (tx) => {
+      await withClaimRevival(db, ctx.taskId, async (tx) => {
         if (fence.reviveFailed) {
           await admitReopen(tx, ctx.taskId);
           const refusal = await refuseRevive(tx, ctx.taskId);

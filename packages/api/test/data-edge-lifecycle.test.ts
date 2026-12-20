@@ -35,6 +35,7 @@ it.each(['Stop/Resume', 'step Retry', 'full task Retry'] as const)(
       stepCatalog: schema.stepCatalog,
       repositories: schema.repositories,
       tasks: schema.tasks,
+      taskClaims: schema.taskClaims,
       taskSteps: schema.taskSteps,
       taskEvents: schema.taskEvents,
       cliInvocations: schema.cliInvocations,

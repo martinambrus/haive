@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { createDatabase, schema, type Database } from '@haive/database';
 import { CONFIG_KEYS, configService } from '@haive/shared';
 import * as claims from '@haive/shared/task-claims';
@@ -111,11 +111,12 @@ describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
       );
     } finally {
       release.resolve();
+      await Promise.all([barrier, hook, sweep]);
     }
-    await Promise.all([barrier, hook, sweep]);
     expect(await releases(id)).toHaveLength(1);
   });
   it('repairs terminal commit followed by a crash before the hook, in bounded batches', async () => {
+    expect(claims.CLAIM_RELEASE_BATCH_SIZE).toBe(100);
     const ids = await Promise.all([task(), task()]);
     for (const id of ids) await end(id);
     expect(await releases(ids[0]!)).toHaveLength(0);
@@ -157,7 +158,8 @@ describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
     expect(await releases(id)).toHaveLength(0);
   });
   it('never reissues a released tenure after a clock step; one tenure has one holder across all rows', async () => {
-    const oldId = await task();
+    const oldId = await task(),
+      waiter = await task();
     const ahead = '2099-01-01 00:00:00.123456';
     await db.insert(schema.taskClaimReleases).values({
       repositoryId: repo,
@@ -165,17 +167,44 @@ describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
       holderTaskId: oldId,
       outcome: 'ended_without_landing',
     });
+    const dependency = {
+      waiterTaskId: waiter,
+      planningGeneration: randomUUID(),
+      unitKind: 'dag_issue' as const,
+      repositoryId: repo,
+      holderClaimedAt: ahead,
+      holderTaskId: oldId,
+    };
+    await db.insert(schema.taskClaimDependencies).values([
+      { ...dependency, unitKey: 'A' },
+      { ...dependency, unitKey: 'B' },
+    ]);
     await db.delete(schema.tasks).where(eq(schema.tasks.id, oldId));
     const id = await task();
     expect((await claim(id)).claimedAt).toBe('2099-01-01 00:00:00.123457');
     await end(id);
     await claims.recordTaskClaimRelease(db, id);
-    const duplicates = await db.execute(sql`select repository_id, claimed_at from (
+    const duplicates = () =>
+      db.execute(sql`select repository_id, claimed_at from (
       select repository_id, claimed_at, task_id as holder from task_claims
       union all select repository_id, claimed_at, holder_task_id from task_claim_releases
       union all select repository_id, holder_claimed_at, holder_task_id from task_claim_dependencies
     ) h group by repository_id, claimed_at having count(distinct holder) > 1`);
-    expect(duplicates).toHaveLength(0);
+    expect(await duplicates()).toHaveLength(0);
+    // The schema deliberately has no holder FK: prove this consistency control can fail
+    // before PR 4 begins writing several dependent units for a single tenure.
+    await db
+      .insert(schema.taskClaimDependencies)
+      .values({ ...dependency, unitKey: 'C', holderTaskId: id });
+    expect(await duplicates()).toHaveLength(1);
+    await db
+      .delete(schema.taskClaimDependencies)
+      .where(
+        and(
+          eq(schema.taskClaimDependencies.waiterTaskId, waiter),
+          eq(schema.taskClaimDependencies.unitKey, 'C'),
+        ),
+      );
     await db
       .delete(schema.taskClaimReleases)
       .where(eq(schema.taskClaimReleases.holderTaskId, oldId));

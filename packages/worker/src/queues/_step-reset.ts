@@ -18,6 +18,7 @@ import { computeFoldContribution } from '@haive/shared/timing';
 import { isProviderOutage } from './cli-exec/failure-class.js';
 import {
   admitReopen,
+  withClaimRevival,
   NewWorkHeld,
   refuseRevive,
   RevivalBusy,
@@ -372,7 +373,7 @@ export async function autoResumeFailedStep(
   if (!step) return false;
   let flipped: { epoch: number } | false = false;
   try {
-    flipped = await db.transaction(async (tx) => {
+    flipped = await withClaimRevival(db, taskId, async (tx) => {
       const { held, state } = await admitReopen(tx, taskId);
       if (held) throw new NewWorkHeld(state);
       const refusal = await refuseRevive(tx, taskId);

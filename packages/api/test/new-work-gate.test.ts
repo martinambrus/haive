@@ -181,6 +181,7 @@ function setup() {
     auditEvents: schema.auditEvents,
     modules: schema.modules,
     tasks: schema.tasks,
+    taskClaims: schema.taskClaims,
     taskEvents: schema.taskEvents,
     repositories: schema.repositories,
     cliProviders: schema.cliProviders,
@@ -399,6 +400,7 @@ describe('POST /tasks/:id/action', () => {
     const fake = createFakeDb({
       modules: schema.modules,
       tasks: schema.tasks,
+      taskClaims: schema.taskClaims,
       repositories: schema.repositories,
       taskSteps: schema.taskSteps,
       taskEvents: schema.taskEvents,
@@ -507,6 +509,7 @@ describe('POST /tasks/:id/steps/:stepId/action', () => {
     const fake = createFakeDb({
       modules: schema.modules,
       tasks: schema.tasks,
+      taskClaims: schema.taskClaims,
       repositories: schema.repositories,
       taskSteps: schema.taskSteps,
       taskEvents: schema.taskEvents,
@@ -724,6 +727,7 @@ describe('PATCH /tasks/:id/steps/:stepId/cli-provider', () => {
     const fake = createFakeDb({
       modules: schema.modules,
       tasks: schema.tasks,
+      taskClaims: schema.taskClaims,
       repositories: schema.repositories,
       taskSteps: schema.taskSteps,
       taskEvents: schema.taskEvents,
@@ -921,6 +925,7 @@ describe.each([
     const fake = createFakeDb({
       modules: schema.modules,
       tasks: schema.tasks,
+      taskClaims: schema.taskClaims,
       repositories: schema.repositories,
       taskSteps: schema.taskSteps,
       taskEvents: schema.taskEvents,
@@ -1165,6 +1170,7 @@ describe('the routes that start a background job', () => {
     repositories: schema.repositories,
     repoUploads: schema.repoUploads,
     tasks: schema.tasks,
+    taskClaims: schema.taskClaims,
     customBundles: schema.customBundles,
     customBundleUploads: schema.customBundleUploads,
     customBundleItems: schema.customBundleItems,
