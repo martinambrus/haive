@@ -1,3 +1,4 @@
+import * as sandboxFence from '../src/sandbox/cli-sandbox-fence.js';
 import { computeTaskTiming } from '@haive/shared/timing';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,8 +16,10 @@ import { foldCliParkOnResume, foldOrphanedCliParkOnBoot } from '../src/queues/cl
 import { redriveStalledTasks } from '../src/queues/stalled-redrive.js';
 import { resetStepAndDownstream } from '../src/queues/_step-reset.js';
 const handoffs = vi.hoisted(() => ({
+  db: undefined as unknown,
   jobs: [] as { name: string; data: unknown; options: Record<string, unknown> }[],
 }));
+vi.mock('../src/db.js', () => ({ getDb: () => handoffs.db }));
 vi.mock('../src/redis.js', () => ({ getBullRedis: () => ({}), getRedis: () => ({}) }));
 vi.mock('bullmq', async (original) => ({
   ...(await original<typeof import('bullmq')>()),
@@ -36,7 +39,7 @@ const { cancelTaskRow } = await import(apiCancelPath);
 const { resetRowsForRerun } = await import(apiStepsPath);
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import type { AdvanceStepParams } from '../src/step-engine/step-runner.js';
-import { reconcileOrphanedSteps, handleResult } from '../src/queues/task-queue.js';
+import { processTaskJob, reconcileOrphanedSteps, handleResult } from '../src/queues/task-queue.js';
 import { stepRegistry } from '../src/step-engine/registry.js';
 import { dagExecuteStep } from '../src/step-engine/steps/workflow/06c-dag-execute.js';
 
@@ -106,6 +109,7 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       .then((p) => p!);
   beforeAll(async () => {
     db = createDatabase(url!);
+    handoffs.db = db;
     await db.insert(schema.users).values({
       id: owner,
       emailEncrypted: 'fixture',
@@ -406,6 +410,10 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
     try {
       await park();
       const first = await parked();
+      await db.execute(
+        sql`update task_claim_parks set wait_started_at = date_trunc('milliseconds', clock_timestamp()) + interval '1 day' where id = ${first.id}::uuid`,
+      );
+      const later = (await parked()).waitStartedAt;
       await resetStepAndDownstream(db, ctx.taskId, '06c-dag-execute', 0, 0, false, [], null);
       ctx.epoch = 1;
       ctx.rerunGeneration = 1;
@@ -418,7 +426,9 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
         where: eq(schema.taskClaimParks.id, (await row()).claimWaitId!),
       });
       expect(second!.id).not.toBe(first.id);
-      expect(second!.waitStartedAt).not.toBe(first.waitStartedAt);
+      expect(new Date(second!.waitStartedAt + 'Z').getTime()).toBe(
+        new Date(later + 'Z').getTime() + 1,
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -964,6 +974,27 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       }
     },
   );
+  it('worker Cancel supersedes a marked park in its real step-sweep transaction', async () => {
+    await park();
+    const stopAfterSweep = vi
+      .spyOn(sandboxFence, 'supersedeTaskRuns')
+      .mockRejectedValueOnce(new Error('AFTER_CANCEL_SWEEP'));
+    try {
+      await expect(
+        processTaskJob({
+          name: 'cancel-task',
+          data: { taskId: ctx.taskId, userId: owner },
+          opts: {},
+          attemptsMade: 0,
+        } as Parameters<typeof processTaskJob>[0]),
+      ).rejects.toThrow('AFTER_CANCEL_SWEEP');
+      expect((await row()).claimWaitId).toBeNull();
+      expect((await row()).status).toBe('failed');
+      expect((await parked()).state).toBe('superseded');
+    } finally {
+      stopAfterSweep.mockRestore();
+    }
+  });
   it('two polls cannot duplicate a reservation or fold/wake a settled park twice', async () => {
     await park();
     await release(0);
