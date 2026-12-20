@@ -45,6 +45,10 @@ import {
 } from './support/benchmark-judged-replay-fixture.js';
 
 const dirs: string[] = [];
+let kit: ReturnType<typeof buildKit>;
+beforeAll(() => {
+  kit = buildKit(authoredPack());
+});
 afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
@@ -54,7 +58,6 @@ async function world(pack = authoredPack()) {
   dirs.push(root);
   const artifacts = await ArtifactStore.open(root);
   const packs = [pack, authoredPack({ weight: 20 })];
-  const kit = buildKit(authoredPack());
   const policy = judgingPolicySchema.parse({
     schemaVersion: 1,
     familyMap: FAMILY_MAP,
@@ -66,7 +69,7 @@ async function world(pack = authoredPack()) {
   await artifacts.putBlob(Buffer.from(canonicalJson(policy)));
   const runId = randomUUID();
   const pair = kit.candidates(runId, IDEAL);
-  const observations = [...pair, ...kit.calibration.values()].map((row) => ({
+  const observations = structuredClone([...pair, ...kit.calibration.values()]).map((row) => ({
     ...row,
     judgePolicyHash: policyHash,
   }));
@@ -247,6 +250,76 @@ describe('zero-call judged CLI replay', () => {
     expect(w.append).not.toHaveBeenCalled();
   });
 
+  it.each([0, 1])(
+    'treats resumable repeat %s as missing beside a completed repeat',
+    async (index) => {
+      const w = await world();
+      Object.assign(w.observations[index]!, {
+        dispatchedAt: null,
+        endedAt: null,
+        outcome: null,
+        result: null,
+      });
+      expect(await w.replay()).toMatchObject({
+        exit: 3,
+        line: {
+          result: 'refused',
+          code: 'observation_missing',
+          judged: { state: 'needs_judge', code: 'observation_missing' },
+          action: 'approved_unsent_slots_only',
+        },
+      });
+      expect(w.plain).not.toHaveBeenCalled();
+      expect(w.append).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['in_flight', 'failed', 'cancelled_unsent'] as const)(
+    'keeps a %s row distinct from a resumable reservation',
+    async (state) => {
+      const w = await world();
+      const row = w.observations[1]!;
+      if (state === 'in_flight') Object.assign(row, { endedAt: null, outcome: null, result: null });
+      else
+        Object.assign(row, {
+          ...(state === 'cancelled_unsent' ? { dispatchedAt: null } : {}),
+          outcome: state === 'failed' ? 'failed' : 'cancelled',
+          result: { ...row.result!, outcome: state === 'failed' ? 'failed' : 'cancelled' },
+        });
+      expect(await w.replay()).toMatchObject({
+        exit: 3,
+        line: { code: 'observations_invalid', action: 'refused' },
+      });
+      expect(w.plain).not.toHaveBeenCalled();
+      expect(w.append).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['repeatIndex', 'judgePolicyHash', 'targetRunId', 'kind'] as const)(
+    'checks %s binding before treating reservations as missing',
+    async (field) => {
+      const w = await world();
+      for (const row of w.observations.slice(0, 2))
+        Object.assign(row, { dispatchedAt: null, endedAt: null, outcome: null, result: null });
+      Object.assign(w.observations[0]!, {
+        [field]:
+          field === 'repeatIndex'
+            ? 1
+            : field === 'judgePolicyHash'
+              ? sha256('wrong-policy')
+              : field === 'kind'
+                ? 'calibration'
+                : randomUUID(),
+      });
+      expect(await w.replay()).toMatchObject({
+        exit: 3,
+        line: { code: 'observations_invalid' },
+      });
+      expect(w.plain).not.toHaveBeenCalled();
+      expect(w.append).not.toHaveBeenCalled();
+    },
+  );
+
   it('resolves validated combined-grade evidence when declared candidate slots are absent', async () => {
     const w = await world();
     expect((await w.replay()).exit).toBe(0);
@@ -271,25 +344,43 @@ describe('zero-call judged CLI replay', () => {
     expect(partial.append).not.toHaveBeenCalled();
   });
 
-  it('refuses declared but unsent candidate slots without naming or scheduling any call', async () => {
-    const w = await world();
-    w.observations.splice(0, 2);
-    expect(await w.replay()).toMatchObject({
-      exit: 3,
-      line: { code: 'no_observations', action: 'approved_unsent_slots_only' },
-    });
-    expect(w.plain).not.toHaveBeenCalled();
-    expect(w.append).not.toHaveBeenCalled();
-  });
+  it.each(['absent', 'reserved', 'mixed'] as const)(
+    'refuses declared but unsent %s candidate slots without naming or scheduling any call',
+    async (state) => {
+      const w = await world();
+      for (const row of w.observations.slice(0, 2))
+        Object.assign(row, { dispatchedAt: null, endedAt: null, outcome: null, result: null });
+      if (state === 'absent') w.observations.splice(0, 2);
+      if (state === 'mixed') w.observations.splice(0, 1);
+      expect(await w.replay()).toMatchObject({
+        exit: 3,
+        line: {
+          code: 'no_observations',
+          judged: { state: 'needs_judge', code: 'no_observations' },
+          action: 'approved_unsent_slots_only',
+        },
+      });
+      expect(w.plain).not.toHaveBeenCalled();
+      expect(w.append).not.toHaveBeenCalled();
+    },
+  );
 
-  it.each(['invalid_output', 'mechanical'] as const)(
-    'writes the same %s grade as plain replay when no candidate observation was sent',
-    async (kind) => {
+  it.each([
+    ['invalid_output', 'absent'],
+    ['invalid_output', 'reserved'],
+    ['mechanical', 'absent'],
+    ['mechanical', 'reserved'],
+  ] as const)(
+    'writes the same %s grade as plain replay with %s candidate observations',
+    async (kind, state) => {
       const w = await world(
         kind === 'mechanical' ? mechanicalPack(authoredPack()) : authoredPack(),
       );
       if (kind === 'invalid_output') w.deps.replay!.parseAnswer = () => null;
-      w.observations.splice(0, 2);
+      if (state === 'absent') w.observations.splice(0, 2);
+      else
+        for (const row of w.observations.slice(0, 2))
+          Object.assign(row, { dispatchedAt: null, endedAt: null, outcome: null, result: null });
       expect(await w.replay()).toMatchObject({
         exit: 0,
         line: { judged: { state: 'not_applicable' }, action: 'complete' },

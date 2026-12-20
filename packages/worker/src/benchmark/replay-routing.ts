@@ -69,14 +69,8 @@ export async function replayStoredRun(
     const rows = await Promise.all(
       slots.map((s) => judges.getObservationBySlot(run.experimentId, s.id)),
     );
-    if (rows.every((r) => r === null)) candidates = [];
-    else if (rows.some((r) => r === null))
-      throw new ReplayRefusal('observation_missing', {
-        state: 'needs_judge',
-        code: 'observation_missing',
-      });
-    else candidates = rows as JudgeObservationRow[];
-    for (const [index, row] of candidates.entries()) {
+    for (const [index, row] of rows.entries()) {
+      if (row === null) continue;
       const slot = slots[index]!;
       if (
         row.slotId !== slot.id ||
@@ -86,6 +80,7 @@ export async function replayStoredRun(
       )
         throw new ReplayRefusal('observations_invalid');
     }
+    candidates = rows.filter((r) => r !== null);
   } else {
     const pairs = new Map(evidenceIds.map((ids) => [JSON.stringify([...ids].sort()), ids]));
     if (pairs.size !== 1) throw new ReplayRefusal('observations_invalid');
@@ -108,6 +103,14 @@ export async function replayStoredRun(
       row.judgePolicyHash !== pins.data.policyHash
     )
       throw new ReplayRefusal('observations_invalid');
+  if (slots.length > 0) {
+    candidates = candidates.filter((row) => row.dispatchedAt !== null || row.outcome !== null);
+    if (candidates.length > 0 && candidates.length < slots.length)
+      throw new ReplayRefusal('observation_missing', {
+        state: 'needs_judge',
+        code: 'observation_missing',
+      });
+  }
   if (!deps.artifacts.getBlob) throw new ReplayRefusal('judging_policy_missing');
   let policy;
   try {

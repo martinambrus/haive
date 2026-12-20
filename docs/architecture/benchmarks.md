@@ -2443,10 +2443,10 @@ since the read is `grade_head_changed`, never an overwrite (two identical replay
 is `unchanged`). Replaying a grade that exists but is not the head returns `historical` and writes nothing.
 
 Routing is by evidence, never by a fallback. No candidate slot declared for the run's slot and no `coverage.judged` in
-any stored grade: plain `replayRun`. Declared candidate slots (exactly two, distinct repeat indexes): both rows absent
+any stored grade: plain `replayRun`. Declared candidate slots (exactly two, distinct repeat indexes): both rows absent or never sent
 lets the grade decide once the judging policy below loads (a grade that needs no judge is written as the original run
 was graded, with the stored policy's grader options, so byte-identical to plain replay under default options; one that
-needs a judge refuses `no_observations`), one absent refuses `observation_missing`, a row that does not match its slot is
+needs a judge refuses `no_observations`), one absent or never sent refuses `observation_missing`, a row that does not match its slot is
 `observations_invalid`. Without declared slots, the stored evidence must name exactly one observation pair, read by id
 (a vanished row is `observation_missing`). Every row must match the run, experiment, unit, pack, input, cohort and the
 cohort's `judge.policyHash`. The judging policy is the stored, hash-checked blob that `cohort.judge.policyHash` names
