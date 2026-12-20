@@ -62,7 +62,7 @@ describe('build-benchmark-retrieval', () => {
     assert.equal(args.at(-1), '/ctx');
   });
 
-  it('has a Dockerfile that copies one file and runs nothing', () => {
+  it('has a Dockerfile that creates a traversable app directory before the read-only copy', () => {
     assert.match(dockerfile, /^ARG NODE_IMAGE$/m);
     assert.match(dockerfile, /^FROM \$\{NODE_IMAGE\}$/m);
     assert.match(
@@ -74,11 +74,14 @@ describe('build-benchmark-retrieval', () => {
       'FROM',
       'ARG',
       'LABEL',
+      'RUN',
       'COPY',
       'USER',
       'ENTRYPOINT',
       'HEALTHCHECK',
     ]);
+    assert.match(dockerfile, /^RUN mkdir -p \/app && chmod 0755 \/app$/m);
+    assert.ok(dockerfile.indexOf('RUN mkdir') < dockerfile.indexOf('COPY --chown'));
     assert.match(
       dockerfile,
       /^COPY --chown=0:0 --chmod=0444 retrieval\.mjs \/app\/retrieval\.mjs$/m,

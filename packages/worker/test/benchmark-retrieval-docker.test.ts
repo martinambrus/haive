@@ -15,7 +15,11 @@ import {
   type DockerPort,
   type OwnerIdentity,
 } from '../src/benchmark/resource-owner.js';
-import { RETRIEVAL_ALIAS, RETRIEVAL_STORE_ALIAS } from '../src/benchmark/retrieval-config.js';
+import {
+  RETRIEVAL_ALIAS,
+  RETRIEVAL_STORE_ALIAS,
+  retrievalEnv,
+} from '../src/benchmark/retrieval-config.js';
 import {
   RetrievalScopeFailure,
   buildRetrievalScope,
@@ -29,8 +33,7 @@ import {
  * Never pulls or builds, never touches the dev stack. Every object it creates carries the owner
  * labels and a nondefault install label and is removed by its exact id. An enabled run without the
  * images FAILS: it never skips. The last case needs the real image the owner builds with
- * scripts/build-benchmark-retrieval.mjs; it is skipped without BENCHMARK_RETRIEVAL_IMAGE_ID and is
- * never run by the PR that adds it.
+ * scripts/build-benchmark-retrieval.mjs; it is skipped without BENCHMARK_RETRIEVAL_IMAGE_ID.
  */
 const enabled = process.env.BENCHMARK_RETRIEVAL_DOCKER_TEST === '1';
 const OWNER = 't867p6-test';
@@ -464,12 +467,87 @@ describe.skipIf(!enabled)('benchmark retrieval container against the local docke
     STEP_TIMEOUT_MS,
   );
 
-  // Never run by the PR that adds it: the owner builds scripts/build-benchmark-retrieval.mjs and
-  // sets the printed sha256 id. Only the id format is asserted here.
+  // Keep the image's declared user and entrypoint: root or a replacement command hides /app
+  // traversal failures. Serve mode opens no database connection until a request arrives.
   it.skipIf(!process.env.BENCHMARK_RETRIEVAL_IMAGE_ID)(
-    'real retrieval image id (owner-built, format only)',
-    () => {
-      expect(process.env.BENCHMARK_RETRIEVAL_IMAGE_ID).toMatch(IMAGE_ID_FORMAT);
+    'real retrieval image serves as its declared user under production hardening',
+    async () => {
+      const image = process.env.BENCHMARK_RETRIEVAL_IMAGE_ID!;
+      expect(image).toMatch(IMAGE_ID_FORMAT);
+      const config = await inspectJson(['image', 'inspect', image]);
+      expect(record(config.Config).User).toBe('65534:65534');
+      const env = retrievalEnv({
+        storeUrl: 'postgres://unused@127.0.0.1:5432/unused',
+        storePassword: randomBytes(24).toString('hex'),
+        signingKey: randomBytes(32).toString('hex'),
+        taskId: randomUUID(),
+        repositoryId: randomUUID(),
+        settings: { ...DEFAULT_RAG_SEARCH_CONFIG, lexicalOnly: true },
+      });
+      const labels = Object.entries(ownershipLabels(identity, 'real-retrieval')).flatMap(
+        ([k, v]) => ['--label', `${k}=${v}`],
+      );
+      const created = await port(
+        [
+          'create',
+          '--pull',
+          'never',
+          '--network',
+          'none',
+          '--name',
+          `${installId}-real-retrieval-${randomBytes(8).toString('hex')}`,
+          ...labels,
+          '--read-only',
+          '--cap-drop',
+          'ALL',
+          '--security-opt',
+          'no-new-privileges:true',
+          '--memory',
+          '512m',
+          '--cpus',
+          '1',
+          '--pids-limit',
+          '128',
+          '--tmpfs',
+          '/tmp:rw,noexec,nosuid,size=16m',
+          '--sysctl',
+          'net.ipv6.conf.all.disable_ipv6=1',
+          '--log-driver',
+          'json-file',
+          '--log-opt',
+          'max-size=1m',
+          '--log-opt',
+          'max-file=1',
+          ...Object.keys(env).flatMap((key) => ['-e', key]),
+          image,
+        ],
+        { env, timeoutMs: COMMAND_MS },
+      );
+      const id = created.stdout.trim();
+      expect(created.exitCode).toBe(0);
+      expect(id).toMatch(FULL_ID);
+      ledger.push({ kind: 'container', id });
+      expect((await dk(['start', id])).exitCode).toBe(0);
+      await until(async () => {
+        const logs = await dk(['logs', id]);
+        const listening = logs.stdout.split('\n').some((line) => {
+          try {
+            return JSON.parse(line).event === 'listening';
+          } catch {
+            return false;
+          }
+        });
+        if (listening) return true;
+        expect((await dk(['inspect', '--format', '{{.State.Running}}', id])).stdout.trim()).toBe(
+          'true',
+        );
+        return false;
+      }, 'the real entrypoint listens as uid 65534');
+      expect((await exec(id, 'id', '-u')).stdout.trim()).toBe('65534');
+      expect((await exec(id, 'stat', '-c', '%a', '/app')).stdout.trim()).toBe('755');
+      expect((await exec(id, 'stat', '-c', '%a', '/app/retrieval.mjs')).stdout.trim()).toBe('444');
+      measure('real-image-listening-as-declared-user', image);
     },
+    STEP_TIMEOUT_MS,
   );
 });
