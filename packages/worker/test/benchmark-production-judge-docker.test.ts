@@ -249,6 +249,7 @@ describe.skipIf(!enabled)(
                 readyMs: OBSERVATION_PORT_TIMEOUTS.childReadyMs,
                 cleanupMs: 30_000,
                 deadlineMs: 90_000,
+                onRunFrameSent: () => undefined,
               });
               for (const c of result.created) {
                 ledger.push({ kind: 'container', id: c.id });

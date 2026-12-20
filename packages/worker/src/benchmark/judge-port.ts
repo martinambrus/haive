@@ -107,6 +107,8 @@ export interface JudgePortOptions {
   /** Starts private stores before the lease; their handle closes after the child stops. */
   startStores?(input: StartStoresInput): Promise<ObservationStores>;
   timeouts?: Partial<Record<keyof typeof JUDGE_PORT_TIMEOUTS, number>>;
+  /** Milliseconds from a monotonic clock, used for the model span. */
+  monotonic?: () => number;
 }
 
 /** The code is the whole message: no secret and no child or docker text reaches it. */
@@ -379,6 +381,8 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
     handoff?: { ready(): void; decision: Promise<boolean> },
   ): Promise<JudgeExecEvidence> {
     if (!opts.runChild) throw new JudgePortRefusal('execute_unwired');
+    const now = opts.monotonic ?? (() => performance.now());
+    let startedAt: number | undefined;
     if (!opts.startStores) throw new JudgePortRefusal('stores_unwired');
     if (signal?.aborted) throw new JudgePortRefusal('aborted');
     const { profile } = req;
@@ -681,6 +685,9 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
             deadlineMs,
             readyMs: t.childReadyMs,
             cleanupMs: t.childCleanupMs,
+            onRunFrameSent: () => {
+              startedAt ??= now();
+            },
             home: scope.home,
             identity,
             stores: stores.child,
@@ -829,6 +836,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
       );
     const { parts, lease, snapshot } = done;
     if (!parts || !lease) throw new JudgePortRefusal('store_unreachable', 'recover_required');
+    if (startedAt === undefined) throw new JudgePortRefusal('child_run_timing_missing');
 
     // MEASURED: the journal's created entries and the scope cleanup's removals, by exact id.
     const removedNames = new Set(run.cleanup.report.removed.map((e) => e.name));
@@ -900,6 +908,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         ? await within(() => opts.priceLookup!(profile.adapter, modelKey, req), t.checkMs, signal)
         : null;
     return {
+      durationMs: Math.max(0, now() - startedAt),
       outcome: parts.outcome,
       observedCliVersion: observedCliVersionOf(parts.raw),
       effortDecision: null,

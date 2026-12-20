@@ -555,6 +555,7 @@ describe('A6 the port builds the docker probe runner', () => {
           }),
           startObservationStores: async () => ({ close, child: {} }) as never,
           createChildRunner: () => async (frame, ctx) => {
+            ctx.onRunFrameSent();
             if (!differs) return executedFrame(ctx.scopeDir, frame.names);
             const { childOutput } = await import('./support/benchmark-judge-port-support.js');
             const outcome = JSON.parse(childOutput('synthetic').doc);

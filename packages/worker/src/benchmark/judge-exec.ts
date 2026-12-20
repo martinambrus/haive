@@ -156,6 +156,8 @@ export interface JudgeIsolationFacts {
 }
 
 export interface JudgeExecEvidence {
+  /** The model span measured from the run-frame write, excluding child startup. */
+  durationMs?: number;
   /** Null when the runtime lost the call: settled as unknown with the envelope retained. */
   outcome: SettledOutcome | null;
   observedCliVersion: string | null;

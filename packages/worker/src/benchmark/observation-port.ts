@@ -190,6 +190,8 @@ export interface ObservationPortOptions {
       readyMs: number;
       /** The teardown reserve after the run window. */
       cleanupMs: number;
+      /** Called once after verified ready, when the run frame is written to the child. */
+      onRunFrameSent(): void;
       home: string;
       identity: OwnerIdentity;
       stores?: ChildStores;
@@ -771,7 +773,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     if (state.released) throw new Error('proof_released');
     if (state.executed) throw new Error('execute_twice');
     state.executed = true;
-    const startedAt = now();
+    let startedAt: number | undefined;
     const { scope, lease, prepared, inflight } = state;
     if (signal?.aborted) throw new GaveUp('child_aborted');
 
@@ -824,6 +826,9 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
           deadlineMs,
           readyMs: t.childReadyMs,
           cleanupMs: t.childCleanupMs,
+          onRunFrameSent: () => {
+            startedAt ??= now();
+          },
           home: scope.home,
           identity: state.identity,
           stores: state.stores?.child,
@@ -861,6 +866,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     if (result === null) throw new Error('child_result_invalid');
     if (result.status === 'refused') throw new ChildExecutionRefusal('child_refused');
     if (result.status !== 'executed') throw new Error(`child_${result.status}:${result.code}`);
+    if (startedAt === undefined) throw new Error('child_run_timing_missing');
     const executed = result.outcome!;
 
     const readOut = async (name: string, cap: number, want: ResultFile): Promise<Buffer> => {

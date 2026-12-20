@@ -77,6 +77,23 @@ const refusedBeforeSpend = (w: World) => {
 };
 
 describe('A exact bytes, one call', () => {
+  it('persists the port model duration rather than its startup-inclusive execute span', async () => {
+    const w = await world(({ clean }) => ({ ...clean, durationMs: 5_000 }));
+    expect(finalized(await run(w)).durationMs).toBe(5_000);
+  });
+
+  it('accepts a measured zero and falls back only for absent or invalid port durations', async () => {
+    for (const [durationMs, expected] of [
+      [0, 0],
+      [undefined, 7],
+      [-1, 7],
+      [Number.NaN, 7],
+    ] as const) {
+      const w = await world(({ clean }) => ({ ...clean, durationMs }));
+      expect(finalized(await run(w)).durationMs).toBe(expected);
+    }
+  });
+
   it('A1 happy candidate path: one preflight, one execute, exact bytes, ordered effects', async () => {
     const w = await world();
     const res = await run(w);

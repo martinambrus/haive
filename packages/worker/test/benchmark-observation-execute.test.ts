@@ -307,6 +307,7 @@ interface Over {
   timeouts?: ObservationPortOptions['timeouts'];
   readLimits?: ObservationPortOptions['readLimits'];
   monotonic?: () => number;
+  reportRunFrameSent?: boolean;
 }
 
 function world(over: Over = {}) {
@@ -359,8 +360,10 @@ function world(over: Over = {}) {
         cleanupMs: number;
       };
     }>,
-    impl: async (frame: RunFrame, ctx: { scopeDir: string }): Promise<ResultFrame> =>
-      executedFrame(ctx.scopeDir, frame.names),
+    impl: async (
+      frame: RunFrame,
+      ctx: Parameters<NonNullable<ObservationPortOptions['runChild']>>[1],
+    ): Promise<ResultFrame> => executedFrame(ctx.scopeDir, frame.names),
   };
   const prepared = (): PreparedContestant => ({
     spec: { command: 'claude', args: ['-p'], env: {} },
@@ -399,6 +402,7 @@ function world(over: Over = {}) {
     monotonic: over.monotonic,
     runChild: (frame, ctx) => {
       child.calls.push({ frame, ctx });
+      if (over.reportRunFrameSent !== false) ctx.onRunFrameSent();
       return child.impl(frame, ctx);
     },
     priceLookup: over.priceLookup,
@@ -1565,6 +1569,35 @@ describe('T867 5c-2c finish seams', () => {
     };
     const ev = await run(w);
     expect(ev.durationMs).toBe(5_000);
+  });
+
+  it('model duration excludes startup before the run frame is sent', async () => {
+    let clock = 0;
+    const w = world({ monotonic: () => clock, reportRunFrameSent: false });
+    w.child.impl = async (frame, ctx) => {
+      clock += 300_000;
+      ctx.onRunFrameSent();
+      clock += 5_000;
+      return executedFrame(ctx.scopeDir, frame.names);
+    };
+    expect((await run(w)).durationMs).toBe(5_000);
+  });
+
+  it('refuses model evidence without a run-frame-sent notification', async () => {
+    let clock = 0;
+    const w = world({ monotonic: () => clock, reportRunFrameSent: false });
+    w.child.impl = async (frame, ctx) => {
+      clock += 305_000;
+      return executedFrame(ctx.scopeDir, frame.names);
+    };
+    const proof = await proven(w);
+    try {
+      await expect(drive(w.port.execute(w.req, { proof }))).rejects.toThrow(
+        'child_run_timing_missing',
+      );
+    } finally {
+      await drive(proof.release());
+    }
   });
 });
 

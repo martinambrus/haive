@@ -543,7 +543,11 @@ export async function runJudgeObservation(
       // The call may have been sent: it settles unknown and is never retried.
       evidence = null;
     }
-    durationMs = Math.max(0, deps.monotonic() - t0);
+    const measured = evidence?.durationMs;
+    durationMs =
+      typeof measured === 'number' && Number.isFinite(measured) && measured >= 0
+        ? measured
+        : Math.max(0, deps.monotonic() - t0);
     endedAt = deps.now().toISOString();
   } finally {
     if (proof)

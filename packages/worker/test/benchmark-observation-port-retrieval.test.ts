@@ -360,6 +360,7 @@ function world(over: Over = {}) {
     },
     timeouts: TIMEOUTS,
     runChild: async (frame, ctx) => {
+      ctx.onRunFrameSent();
       calls.push({ frame, ctx });
       return executedFrame(ctx.scopeDir, frame.names);
     },

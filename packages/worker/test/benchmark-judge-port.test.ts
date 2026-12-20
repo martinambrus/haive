@@ -221,6 +221,26 @@ const HANG_DEADLINES = [
   CALL_LIMITS.cleanup.totalMs,
 ];
 
+it('judge model duration excludes startup before the run frame is sent', async () => {
+  let clock = 0;
+  const w = makeWorld({ monotonic: () => clock, reportRunFrameSent: false });
+  w.child.run = async (frame, ctx) => {
+    clock += 300_000;
+    ctx.onRunFrameSent();
+    clock += 5_000;
+    return executedFrame(ctx.scopeDir, frame.names);
+  };
+  const ev = await drive(w.execute());
+  expect(ev.durationMs).toBe(5_000);
+  expectClean(w, { finished: 1 });
+});
+
+it('refuses judge model evidence without a run-frame-sent notification', async () => {
+  const w = makeWorld({ reportRunFrameSent: false });
+  expect((await refusalOf(w)).code).toBe('child_run_timing_missing');
+  expectClean(w, { finished: 1 });
+});
+
 /**
  * Waits until the port is parked on the fake clock and on nothing else: no real fs-safe call (scope directory
  * creation, reads, removals) is in flight on two consecutive real turns, and a fake timer is armed (or `done`).

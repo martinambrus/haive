@@ -67,7 +67,7 @@ export function createChildRunner(opts: {
         recipeVersion: COHORT_RECIPE.version,
         recipeHash: COHORT_RECIPE_HASH,
       });
-      return (await child.send(frame)).frame;
+      return (await child.send(frame, ctx.onRunFrameSent)).frame;
     } finally {
       await child.stop();
     }

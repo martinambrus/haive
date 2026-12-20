@@ -154,6 +154,7 @@ const ctx = (over: Record<string, unknown> = {}) => ({
   home,
   identity,
   stores,
+  onRunFrameSent: vi.fn(),
   ...over,
 });
 const outcome = <T>(p: Promise<T>) => {
@@ -180,11 +181,45 @@ describe('createChildRunner', () => {
   );
   afterEach(() => vi.useRealTimers());
 
+  it('reports the run-frame write after verified ready, before the result', async () => {
+    const f = fakeCollect();
+    const onRunFrameSent = vi.fn(() => {
+      expect(f.written).toHaveLength(1);
+    });
+    const run = outcome(runner(f)(frame(), ctx({ onRunFrameSent })));
+    await tick(READY - 10);
+    expect(onRunFrameSent).not.toHaveBeenCalled();
+    f.chunk(readyLine);
+    await tick();
+    expect(onRunFrameSent).toHaveBeenCalledTimes(1);
+    expect(run.done).toBe(false);
+    f.chunk(`${JSON.stringify(result())}\n`);
+    f.finish({ exitCode: 0 });
+    await tick();
+    expect(run.error).toBeUndefined();
+    expect(onRunFrameSent).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not report a run frame when writing stdin throws', async () => {
+    const f = fakeCollect();
+    f.stdin.write.mockImplementation(() => {
+      throw new Error('closed');
+    });
+    const onRunFrameSent = vi.fn();
+    const run = outcome(runner(f)(frame(), ctx({ onRunFrameSent })));
+    await tick();
+    f.chunk(readyLine);
+    await tick(KILL_GRACE);
+    expect(run.error).toMatchObject({ code: 'child_run_exited' });
+    expect(onRunFrameSent).not.toHaveBeenCalled();
+  });
+
   it.each(['node', 'platform', 'arch', 'worker', 'libraries', 'module', 'missing', 'recipe'])(
     'refuses child %s drift without delivering a run frame',
     async (key) => {
       const f = fakeCollect();
-      const run = outcome(runner(f)(frame(), ctx()));
+      const onRunFrameSent = vi.fn();
+      const run = outcome(runner(f)(frame(), ctx({ onRunFrameSent })));
       await tick();
       const ready = JSON.parse(readyLine);
       if (['node', 'platform', 'arch'].includes(key))
@@ -196,6 +231,7 @@ describe('createChildRunner', () => {
       await tick(KILL_GRACE);
       expect(run.error).toBeDefined();
       expect(f.written).toEqual([]);
+      expect(onRunFrameSent).not.toHaveBeenCalled();
       expect(f.stdin.end).toHaveBeenCalled();
     },
   );
@@ -367,13 +403,15 @@ describe('createChildRunner', () => {
 
   it('K8: a child that never becomes ready ends at the ready budget', async () => {
     const f = fakeCollect();
-    const run = outcome(runner(f)(frame(), ctx()));
+    const onRunFrameSent = vi.fn();
+    const run = outcome(runner(f)(frame(), ctx({ onRunFrameSent })));
     await tick(READY - 1);
     expect(run.done).toBe(false);
     await tick(1);
     await tick(KILL_GRACE);
     expect(run.error).toMatchObject({ code: 'child_ready_timeout' });
     expect(f.state.aborted).toBe(true);
+    expect(onRunFrameSent).not.toHaveBeenCalled();
   });
 });
 

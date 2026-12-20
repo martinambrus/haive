@@ -232,7 +232,8 @@ export interface LaunchInput {
 export interface LaunchedChild {
   ready: Promise<ReadyFrame>;
   result: Promise<ChildResult>;
-  send(frame: RunFrame): Promise<ChildRunOutcome>;
+  /** Notifies the controller after the run frame is written successfully. */
+  send(frame: RunFrame, onRunFrameSent?: () => void): Promise<ChildRunOutcome>;
   stop(): Promise<ChildResult>;
 }
 
@@ -418,7 +419,7 @@ export function launchObservationChild(input: LaunchInput): LaunchedChild {
     exited = true;
   });
   let sendCalled = false;
-  const send = (runFrame: RunFrame): Promise<ChildRunOutcome> => {
+  const send = (runFrame: RunFrame, onRunFrameSent?: () => void): Promise<ChildRunOutcome> => {
     const refuse = (code: ChildRunErrorCode) => Promise.reject(new ChildRunError(code));
     if (sendCalled || !readyOk || exited || !stdin) return refuse('child_run_state');
     let line: string;
@@ -494,6 +495,7 @@ export function launchObservationChild(input: LaunchInput): LaunchedChild {
       };
       try {
         writable.write(`${line}\n`);
+        onRunFrameSent?.();
       } catch {
         fail('child_run_exited');
       }
