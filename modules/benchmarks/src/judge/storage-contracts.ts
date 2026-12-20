@@ -114,6 +114,7 @@ export const judgeResultSchema = z
     endedAt: z.iso.datetime(),
     durationMs: z.number().finite().nonnegative().nullable(),
     rawResponse: z.strictObject({ artifactRef: artifactRefSchema, sha256: hashSchema }).nullable(),
+    replyFenced: z.boolean().optional(),
     votes: z
       .array(
         z.strictObject({ criterionId: z.string().regex(/^q\d{4}$/), verdict: factVerdictSchema }),
