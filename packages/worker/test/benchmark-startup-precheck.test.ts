@@ -43,6 +43,20 @@ it('real precheck rejects usage and missing approval without a scan', async () =
   }
 }, 30000);
 
+it('real precheck resolves its loader from the installation, whatever the caller directory', async () => {
+  const outside = await mkdtemp(path.join(tmpdir(), 'bench-precheck-cwd-'));
+  const before = process.cwd();
+  const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  try {
+    process.chdir(outside);
+    expect(await precheckStartup(['run', '--unknown', 'x'])).toBe(2);
+  } finally {
+    process.chdir(before);
+    stderr.mockRestore();
+    await rm(outside, { recursive: true, force: true });
+  }
+}, 30000);
+
 it('real precheck rejects an unapproved hash and accepts only for a later measured admission', async () => {
   const s = await runtimeFixture();
   const root = await mkdtemp(path.join(tmpdir(), 'bench-preapproval-'));

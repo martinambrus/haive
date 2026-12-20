@@ -19,7 +19,8 @@ export async function precheckStartup(argv: readonly string[]): Promise<number> 
     );
     const { stdout } = await execFileAsync(
       process.execPath,
-      [...(source ? ['--import', 'tsx'] : []), entry, ...argv],
+      // The loader resolves from this installation, not from the caller's working directory.
+      [...(source ? ['--import', import.meta.resolve('tsx')] : []), entry, ...argv],
       {
         env: {
           PATH: process.env.PATH ?? '',
