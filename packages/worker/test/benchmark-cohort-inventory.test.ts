@@ -31,6 +31,16 @@ const read = (targets: Parameters<typeof readInventory>[2]) =>
   readInventory('test', 'source', targets);
 
 describe('cohort inventory recipe v1', () => {
+  it('states the ambient source-loader boundary without claiming to measure it', () => {
+    for (const boundary of [
+      'tsx',
+      'tsconfig',
+      'TSX_TSCONFIG_PATH',
+      'NODE_OPTIONS',
+      'Node executable bytes',
+    ])
+      expect(COHORT_RECIPE.sourceToolingBoundary).toContain(boundary);
+  });
   it('pins raw bytes, logical order and executable modes independently of relocation/enumeration', async () => {
     const a = await tree();
     const b = await tree(['b.js', 'a.js']);

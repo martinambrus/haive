@@ -19,6 +19,8 @@ export const COHORT_RECIPE = Object.freeze({
   workspace:
     'resolved @haive packages: dist, package.json; database migrations; dependency closure',
   dependencies: 'whole resolved runtime packages and assets; node_modules is a resolver boundary',
+  sourceToolingBoundary:
+    'source mode measures worker src and declared runtime dependencies only; excludes tsx and its loader/transpiler dependency closure, all tsconfig files (cwd/ancestor discovery, extends and TSX_TSCONFIG_PATH), loader caches, NODE_OPTIONS/preloads and the Node executable bytes; Node is identified only by process version/platform/arch; ambient loader/configuration is not installation-bounded',
   excluded: ['*.map', '*.d.ts', '*.d.mts', '*.d.cts', '*.tsbuildinfo'],
   roles: [
     'libraries',
