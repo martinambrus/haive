@@ -53,6 +53,22 @@ describe('loadVerificationSource', () => {
     );
   });
 
+  it('T871-B4: refuses a plan vendor hash inconsistent with captured runtime', async () => {
+    const { plan } = await vendorWithPlan();
+    const pack = verificationPack(makePack(), { plan });
+    const runtime = getObject(pack.objects, pack.manifest.inputs.runtime) as Record<
+      string,
+      unknown
+    >;
+    pack.manifest.inputs.runtime = putObject(pack.objects, {
+      ...runtime,
+      vendorSha256: sha256('different-vendor'),
+    });
+    expect(() => loadVerificationSource(pack)).toThrowError(
+      expect.objectContaining({ code: 'verification_vendor_mismatch' }),
+    );
+  });
+
   it('pins the closed code list', () => {
     expect([...VERIFICATION_REFUSAL_CODES]).toEqual([
       'verification_missing',
@@ -60,6 +76,7 @@ describe('loadVerificationSource', () => {
       'verification_image_mismatch',
       'verification_hidden_mismatch',
       'verification_overlay_conflict',
+      'verification_vendor_mismatch',
     ]);
   });
 

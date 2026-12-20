@@ -16,6 +16,7 @@ export const VERIFICATION_REFUSAL_CODES = [
   'verification_image_mismatch',
   'verification_hidden_mismatch',
   'verification_overlay_conflict',
+  'verification_vendor_mismatch',
 ] as const;
 export type VerificationRefusalCode = (typeof VERIFICATION_REFUSAL_CODES)[number];
 
@@ -77,12 +78,10 @@ function readOverlay(
 /** Reads the verification plan from the pack key; pure and synchronous, spends and creates nothing. */
 export function loadVerificationSource(pack: Pack): VerificationSource {
   let tests: unknown;
-  let runtimeImage: string;
+  let runtime: ReturnType<typeof decodeCaptureRuntime>;
   try {
     tests = getObject(pack.objects, pack.manifest.key.tests);
-    runtimeImage = decodeCaptureRuntime(
-      getObject(pack.objects, pack.manifest.inputs.runtime),
-    ).image;
+    runtime = decodeCaptureRuntime(getObject(pack.objects, pack.manifest.inputs.runtime));
   } catch {
     return refuse('verification_invalid');
   }
@@ -110,7 +109,9 @@ export function loadVerificationSource(pack: Pack): VerificationSource {
   const hidden = 'hidden' in tests ? textRecord(tests.hidden) : {};
   if (hidden === null) return refuse('verification_invalid');
 
-  if (plan.image !== runtimeImage) return refuse('verification_image_mismatch');
+  if (plan.image !== runtime.image) return refuse('verification_image_mismatch');
+  if (plan.vendor.treeSha256 !== runtime.vendorSha256)
+    return refuse('verification_vendor_mismatch');
   const planKeys = Object.keys(plan.hidden);
   if (
     planKeys.length !== Object.keys(hidden).length ||

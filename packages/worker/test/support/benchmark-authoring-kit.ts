@@ -50,6 +50,7 @@ export const PRIOR_LOG_DATE = '2026-01-02';
 export interface SealedPackOptions {
   /** The runtime object's image (what `plan.image` must equal). */
   image: string;
+  vendorSha256?: string;
   /** `key.tests.hidden`; default one marker-free hidden file. */
   hidden?: Record<string, string>;
   /** An existing `key.tests.verification` section, stored as given. */
@@ -72,6 +73,8 @@ export interface SealedPackOptions {
  * share option says otherwise.
  */
 export function sealedPack(opts: SealedPackOptions): Pack {
+  const verification = opts.verification as
+    { plan?: { vendor?: { treeSha256?: string } } } | undefined;
   const base = fixture();
   const objects = new Map<string, Buffer>();
   const data: ObjectRef = base.manifest.inputs.tasks[0]!;
@@ -118,7 +121,10 @@ export function sealedPack(opts: SealedPackOptions): Pack {
     inputs: {
       ...base.manifest.inputs,
       fixtures,
-      runtime: putObject(objects, runtimeOf(opts.image)),
+      runtime: putObject(
+        objects,
+        runtimeOf(opts.image, opts.vendorSha256 ?? verification?.plan?.vendor?.treeSha256),
+      ),
     },
     key: {
       facts: shared ? testsRef : putObject(objects, { facts: [marked('facts')] }),
@@ -285,6 +291,7 @@ export async function workspace(opts: WorkspaceOptions = {}): Promise<Workspace>
     ...opts.pack,
     image: opts.packImage ?? section.plan.image,
     hidden: opts.packHidden ?? section.plan.hidden,
+    vendorSha256: section.plan.vendor.treeSha256,
   });
   const packDir = await publishTo(path.join(root, 'pack'), pack);
   const sectionFile = path.join(root, 'section.json');

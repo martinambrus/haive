@@ -18,6 +18,7 @@ export const AUTHORING_REFUSAL_CODES = [
   'verification_image_mismatch',
   'verification_hidden_mismatch',
   'verification_overlay_conflict',
+  'verification_vendor_mismatch',
   'out_inside_repo',
   'out_not_empty',
   'out_unusable',

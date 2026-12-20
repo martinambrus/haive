@@ -102,6 +102,16 @@ describe('authoring kit', () => {
     },
   );
 
+  it('T871-B4: writer refuses a section with a different vendor hash before publishing', async () => {
+    const ws = await workspace({
+      edit: (section) => ({
+        ...section,
+        plan: { ...section.plan, vendor: { path: 'vendor', treeSha256: 'a'.repeat(64) } },
+      }),
+    });
+    await expectRefused(ws, 'verification_vendor_mismatch');
+  });
+
   it('builds a sealed pack that is valid, publishable and readable', async () => {
     const ws = await workspace();
     const read = await readPackAt(ws.packDir);

@@ -61,6 +61,7 @@ export interface CanaryOptions {
   /** `missing`: no verification section; `invalid`: a plan the schema refuses. */
   section?: 'missing' | 'invalid';
   imageMismatch?: boolean;
+  runtimeVendorMismatch?: boolean;
   hiddenMismatch?: boolean;
   imageAbsent?: boolean;
   /** The docker seam throws. */
@@ -190,6 +191,7 @@ export async function canaryWorld(opts: CanaryOptions = {}) {
         : { plan, reference };
   const pack: Pack = sealedPack({
     image: opts.imageMismatch ? newImage() : plan.image,
+    vendorSha256: opts.runtimeVendorMismatch ? hex(32) : vendorHash,
     hidden: opts.hiddenMismatch
       ? { ...plan.hidden, [hiddenKey]: `${plan.hidden[hiddenKey]}x` }
       : plan.hidden,
