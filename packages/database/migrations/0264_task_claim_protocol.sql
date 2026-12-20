@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS task_claim_dependencies (
   state text DEFAULT 'unresolved' NOT NULL,
   resolved_at timestamp,
   created_at timestamp DEFAULT now() NOT NULL,
+  resolved_by_park_id uuid,
   CONSTRAINT task_claim_dependencies_pk
     PRIMARY KEY (waiter_task_id, planning_generation, unit_kind, unit_key, repository_id, holder_claimed_at)
 );
@@ -63,6 +64,12 @@ CREATE INDEX IF NOT EXISTS task_claim_parks_waiter_unresolved_idx
   ON task_claim_parks (waiter_task_id) WHERE state IN ('waiting', 'resuming');
 CREATE UNIQUE INDEX IF NOT EXISTS task_claim_parks_step_live_idx
   ON task_claim_parks (task_step_id) WHERE state IN ('waiting', 'resuming');
+
+ALTER TABLE task_claim_dependencies ADD COLUMN IF NOT EXISTS resolved_by_park_id uuid;
+DO $$ BEGIN
+  ALTER TABLE task_claim_dependencies ADD CONSTRAINT task_claim_dependencies_resolved_by_park_id_task_claim_parks_id_fk
+    FOREIGN KEY (resolved_by_park_id) REFERENCES task_claim_parks(id) ON DELETE SET NULL;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 ALTER TABLE task_steps ADD COLUMN IF NOT EXISTS claim_wait_id uuid;
 ALTER TABLE task_dag_plans ADD COLUMN IF NOT EXISTS execution_batch jsonb;

@@ -43,7 +43,10 @@ describe('durable cross-task claim protocol', () => {
     expect(schema.taskClaimDependencies.holderClaimedAt.dataType).toBe('string');
     expect(references(schema.taskClaimDependencies)).toEqual([
       { columns: ['waiter_task_id'], table: 'tasks', onDelete: 'cascade' },
+      { columns: ['resolved_by_park_id'], table: 'task_claim_parks', onDelete: 'set null' },
     ]);
+    expect(columns(schema.taskClaimDependencies).at(-1)).toBe('resolved_by_park_id');
+    expect(schema.taskClaimDependencies.resolvedByParkId.notNull).toBe(false);
     // Neither a mutable DAG issue nor a deletable holder owns the dependency's evidence.
     expect(columns(schema.taskClaimDependencies)).toContain('holder_task_id');
     expect(config.checks).toEqual([]);

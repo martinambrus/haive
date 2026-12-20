@@ -65,6 +65,9 @@ export const taskClaimDependencies = pgTable(
       .default('unresolved'),
     resolvedAt: timestamp('resolved_at', { mode: 'string' }),
     createdAt: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
+    resolvedByParkId: uuid('resolved_by_park_id').references(() => taskClaimParks.id, {
+      onDelete: 'set null',
+    }),
   },
   (table) => [
     primaryKey({
