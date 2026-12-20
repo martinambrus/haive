@@ -377,9 +377,11 @@ export async function pollClaimPark(
       await tx
         .update(schema.taskSteps)
         .set({
+          // A lifted hold's copy must not outlive it while the continuation runs; a merge
+          // guidance row keeps its own copy.
           ...(row.status === 'waiting_form'
             ? { status: 'waiting_form' }
-            : { status: 'waiting_cli' }),
+            : { status: 'waiting_cli', statusMessage: CLAIM_PARK_MESSAGE }),
           updatedAt: new Date(),
           providerWaitProviderId: null,
           integrationWait: null,
