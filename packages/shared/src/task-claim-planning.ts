@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, ne, notInArray } from 'drizzle-orm';
 import { canonicalUuid, schema, type Database } from '@haive/database';
 import { CONFIG_KEYS, configService } from './config/config.service.js';
+import { boundPlannerClaims } from './task-claim-planner-context.js';
 import { boundClaimPaths, normalizeClaimPaths } from './task-claim-paths.js';
 
 export interface PlannerClaims {
@@ -57,7 +58,7 @@ export async function readPlannerClaims(db: Database, taskId: string): Promise<P
           ),
         )
     : [];
-  return {
+  return boundPlannerClaims({
     files: normalizeClaimPaths(
       rows.flatMap((r) => [
         ...boundClaimPaths(r.expected).files,
@@ -65,5 +66,5 @@ export async function readPlannerClaims(db: Database, taskId: string): Promise<P
       ]),
     ),
     components: [...new Set(nodes.map((n) => n.title))].sort(),
-  };
+  });
 }

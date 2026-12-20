@@ -9,6 +9,11 @@ import { repairSprintClaimBeforeImplementation } from '../src/step-engine/task-c
 import { advanceStep } from '../src/step-engine/step-runner.js';
 import { sprintPlanningStep } from '../src/step-engine/steps/workflow/06b-sprint-planning.js';
 import type { StepContext } from '../src/step-engine/step-definition.js';
+import {
+  buildPlannerClaimContext,
+  PLANNER_CLAIM_CONTEXT_LIMITS,
+} from '../src/step-engine/task-claim-planner-context.js';
+import { UNTRUSTED_OPEN, UNTRUSTED_CLOSE } from '@haive/shared/step/prompts';
 import { pollLockBarrier } from './support/benchmark-lock-barrier.js';
 
 const url = process.env.TASK_CLAIM_PLANNING_TEST_URL;
@@ -381,6 +386,40 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
     expect(
       await db.query.taskClaims.findFirst({ where: eq(schema.taskClaims.taskId, waiter.taskId) }),
     ).toBeUndefined();
+  });
+  it('persists only the bounded peer set used by the prompt', async () => {
+    const holder = await context(foreignOwner),
+      waiter = await context();
+    const files = Array.from(
+      { length: PLANNER_CLAIM_CONTEXT_LIMITS.maxEntries + 1 },
+      (_, i) => `peer-${String(i).padStart(3, '0')}.ts`,
+    );
+    await writeTaskClaim(db, { taskId: holder.taskId, expectedFiles: files, componentIds: [] });
+    const detected = {
+      taskBrief: 'own request',
+      spec: 'own spec',
+      specSummary: '',
+      gateFeedback: '',
+      planOrdering: '',
+      claimContext: undefined as any,
+    };
+    await sprintPlanningStep.llm!.prepare!({ ctx: waiter, detected } as never);
+    // Same persistence seam as the runner after prepare, including JSONB round-tripping.
+    await db
+      .update(schema.taskSteps)
+      .set({ detectOutput: detected })
+      .where(eq(schema.taskSteps.id, waiter.taskStepId));
+    const stored = await db.query.taskSteps.findFirst({
+      where: eq(schema.taskSteps.id, waiter.taskStepId),
+    });
+    const snapshot = (stored!.detectOutput as typeof detected).claimContext;
+    expect(snapshot.files).toHaveLength(PLANNER_CLAIM_CONTEXT_LIMITS.maxEntries);
+    const block = buildPlannerClaimContext(snapshot);
+    const payload = JSON.parse(
+      block.split(UNTRUSTED_OPEN + '\n')[1]!.split('\n' + UNTRUSTED_CLOSE)[0]!,
+    );
+    expect(snapshot).toEqual(payload);
+    expect(Buffer.byteLength(block)).toBeLessThanOrEqual(PLANNER_CLAIM_CONTEXT_LIMITS.maxBytes);
   });
   it('saved detect replay refreshes peers and never leaks foreign or same-owner identities', async () => {
     const holder = await context(foreignOwner),

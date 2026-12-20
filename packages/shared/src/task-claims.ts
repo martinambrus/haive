@@ -1,4 +1,9 @@
 export {
+  boundPlannerClaims,
+  buildPlannerClaimContext,
+  PLANNER_CLAIM_CONTEXT_LIMITS,
+} from './task-claim-planner-context.js';
+export {
   claimPlanningUnits,
   recordClaimDependencies,
   type ClaimPlanningUnit,
