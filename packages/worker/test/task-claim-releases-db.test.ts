@@ -322,6 +322,83 @@ describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
       await Promise.allSettled([first, ...(second ? [second] : [])]);
     }
   });
+  it('retries when a delayed revival takes the claims key live and Stop commits before its callback read', async () => {
+    const id = await task();
+    const old = await claim(id);
+    await end(id, 'failed');
+    const firstPrepared = Promise.withResolvers<void>();
+    const finishFirst = Promise.withResolvers<void>();
+    const secondRead = Promise.withResolvers<void>();
+    const resumeSecond = Promise.withResolvers<void>();
+    const first = db.transaction((tx) =>
+      claims.withTaskClaimRevival(tx, id, async () => {
+        firstPrepared.resolve();
+        await finishFirst.promise;
+        await tx.update(schema.tasks).set({ status: 'running' }).where(eq(schema.tasks.id, id));
+      }),
+    );
+    let second: Promise<void> | undefined;
+    let attempts = 0;
+    try {
+      await firstPrepared.promise;
+      // claimsEnabled is read after R2's failed-task and pre-lock claim reads.
+      vi.mocked(configService.getBoolean).mockImplementationOnce(async () => {
+        secondRead.resolve();
+        await resumeSecond.promise;
+        return true;
+      });
+      second = claims.withClaimRevival(db, id, async (tx) => {
+        attempts++;
+        if (attempts === 1) {
+          // R2 now holds the real claims key, but R1 left the task live. Stop takes
+          // no claims key and commits before the callback's production guard reads.
+          expect(await tx.query.tasks.findFirst({ where: eq(schema.tasks.id, id) })).toMatchObject({
+            status: 'running',
+          });
+          await end(id, 'failed');
+        }
+        await tx.insert(schema.taskEvents).values({
+          taskId: id,
+          eventType: 'fixture.locked_revival_effect',
+          payload: { attempt: attempts },
+        });
+        expect(await markTaskRunningWithStep(tx, id, '07-phase-2-implement', 7)).toBe(true);
+      });
+      await secondRead.promise;
+      finishFirst.resolve();
+      await first;
+      const middle = await claim(id);
+      expect(middle.claimedAt > old.claimedAt).toBe(true);
+      resumeSecond.resolve();
+      await second;
+      // Stop's detached hook runs late and sees a live task, so it cannot repair this.
+      expect(await claims.recordTaskClaimRelease(db, id)).toBe(false);
+      expect(attempts).toBe(2);
+      expect((await releases(id)).map((row) => row.claimedAt).sort()).toEqual([
+        old.claimedAt,
+        middle.claimedAt,
+      ]);
+      const current = await claim(id);
+      expect(current.claimedAt > middle.claimedAt).toBe(true);
+      expect((await releases(id)).some((row) => row.claimedAt === current.claimedAt)).toBe(false);
+      expect(await db.query.tasks.findFirst({ where: eq(schema.tasks.id, id) })).toMatchObject({
+        status: 'running',
+        currentStepId: '07-phase-2-implement',
+      });
+      const effects = await db.query.taskEvents.findMany({
+        where: and(
+          eq(schema.taskEvents.taskId, id),
+          eq(schema.taskEvents.eventType, 'fixture.locked_revival_effect'),
+        ),
+      });
+      expect(effects).toHaveLength(1);
+      expect(effects).toMatchObject([{ payload: { attempt: 2 } }]);
+    } finally {
+      finishFirst.resolve();
+      resumeSecond.resolve();
+      await Promise.allSettled([first, ...(second ? [second] : [])]);
+    }
+  });
   it.each([false, true])(
     'retries a live read raced by a failure (release hook committed: %s)',
     async (hookCommitted) => {

@@ -4,6 +4,7 @@ import {
   withTaskClaimRevival,
   withClaimRevival,
   assertClaimRevivalPrepared,
+  ClaimRevivalRaced,
 } from '../src/task-claim-revival.js';
 import { configService } from '../src/config/config.service.js';
 
@@ -66,7 +67,7 @@ it('marks a live fast path unprepared and the guard throws the dedicated race er
   ).rejects.toMatchObject({ name: 'ClaimRevivalRaced', taskId: 'task' });
 });
 
-it('forced mode skips the live guard, including nested helpers', async () => {
+it('forced mode permits no-claim work, including nested helpers', async () => {
   const tx = liveTx();
   const work = vi.fn(async () =>
     withTaskClaimRevival(tx as unknown as DbTx, 'task', async () => {
@@ -99,6 +100,21 @@ it('ordinary callback errors do not retry the transaction', async () => {
   });
   await expect(withClaimRevival(db as unknown as Database, 'task', work)).rejects.toBe(error);
   expect(db.transaction).toHaveBeenCalledOnce();
+});
+
+it('a second preparation race escapes after the single forced retry', async () => {
+  const tx = liveTx();
+  const db = {
+    transaction: vi.fn(async (work: (tx: DbTx) => Promise<unknown>) => work(tx as unknown as DbTx)),
+  };
+  const raced = new ClaimRevivalRaced('task');
+  const work = vi.fn(async () => {
+    throw raced;
+  });
+  await expect(withClaimRevival(db as unknown as Database, 'task', work)).rejects.toBe(raced);
+  expect(raced.retryExhausted).toBe(true);
+  expect(db.transaction).toHaveBeenCalledTimes(2);
+  expect(work).toHaveBeenCalledTimes(2);
 });
 
 it('nested transactions unwind to the owner before the single forced retry', async () => {

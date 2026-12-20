@@ -28,6 +28,9 @@ const revivals = new AsyncLocalStorage<
 
 /** Escape the entire transaction before taking claims locks in a fresh attempt. */
 export class ClaimRevivalRaced extends Error {
+  // Only the transaction owner marks exhaustion; nested wrappers must first unwind to it.
+  retryExhausted = false;
+
   constructor(readonly taskId: string) {
     super('A terminal transition raced claim revival preparation');
     this.name = 'ClaimRevivalRaced';
@@ -105,6 +108,21 @@ export async function withTaskClaimRevival<T>(
   });
   if (!claim) return prepared(taskId, work);
   await recordClaimReleaseIn(tx, taskId);
+  const released = await tx.query.taskClaimReleases.findFirst({
+    columns: { holderTaskId: true },
+    where: and(
+      eq(schema.taskClaimReleases.repositoryId, claim.repositoryId),
+      eq(schema.taskClaimReleases.claimedAt, claim.claimedAt),
+    ),
+  });
+  // Another revival may have left this tenure live before we acquired the claims key.
+  // Only a release prepares it, including a live tenure released while claims were off.
+  // Without one, a terminal read in work must unwind before retrying preparation.
+  if (!released)
+    return revivals.run(
+      new Map([...(revivals.getStore() ?? []), [taskId, 'observed-live-unprepared']]),
+      work,
+    );
   return prepared(taskId, async () => {
     const result = await work();
     // The existing work took ordered step locks and its task fence; the claim leaf goes LAST.
@@ -130,11 +148,18 @@ export async function withClaimRevival<T>(
 ): Promise<T> {
   // A nested helper must unwind its outer transaction, rather than retry after its row
   // locks. Only the owner of the observed-live preparation retries, once, after rollback.
+  // A second race on the forced run escapes, still retryable at the worker/API boundary.
   const nested = revivals.getStore()?.has(taskId);
   try {
     return await db.transaction((tx) => withTaskClaimRevival(tx, taskId, () => work(tx)));
   } catch (error) {
     if (nested || !(error instanceof ClaimRevivalRaced) || error.taskId !== taskId) throw error;
-    return db.transaction((tx) => withTaskClaimRevival(tx, taskId, () => work(tx), true));
+    try {
+      return await db.transaction((tx) => withTaskClaimRevival(tx, taskId, () => work(tx), true));
+    } catch (retryError) {
+      if (retryError instanceof ClaimRevivalRaced && retryError.taskId === taskId)
+        retryError.retryExhausted = true;
+      throw retryError;
+    }
   }
 }

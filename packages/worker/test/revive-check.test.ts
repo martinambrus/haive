@@ -8,7 +8,7 @@ import {
   readMaintenanceState,
   withClaimRevival,
 } from '../src/queues/_revive-check.js';
-import { assertClaimRevivalPrepared } from '@haive/shared/task-claims';
+import { assertClaimRevivalPrepared, ClaimRevivalRaced } from '@haive/shared/task-claims';
 
 const TASK = '00000000-0000-4000-8000-000000000001';
 
@@ -163,6 +163,24 @@ describe('unreadable revival state', () => {
     vi.spyOn(configService, 'getFresh').mockRejectedValue(new Error('unexpected store error'));
     expect(await readMaintenanceState(TASK)).toBe('unreadable');
   });
+});
+
+it('maps an exhausted claim revival race to the retryable busy hold', async () => {
+  const tx = {
+    query: { tasks: { findFirst: vi.fn(async () => undefined) } },
+  };
+  const transaction = vi.fn(async (work: (tx: DbTx) => Promise<unknown>) =>
+    work(tx as unknown as DbTx),
+  );
+  const raced = new ClaimRevivalRaced(TASK);
+  const work = vi.fn(async () => {
+    throw raced;
+  });
+  await expect(
+    withClaimRevival({ transaction } as unknown as Database, TASK, work),
+  ).rejects.toMatchObject({ name: 'RevivalBusy', cause: raced });
+  expect(transaction).toHaveBeenCalledTimes(2);
+  expect(work).toHaveBeenCalledTimes(2);
 });
 
 it.each([false, true])(

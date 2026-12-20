@@ -21,6 +21,7 @@ import {
   ONE_LIVE_UPGRADE_INDEX,
 } from '@haive/database';
 import { ConfigUnavailableError, logger } from '@haive/shared';
+import { ClaimRevivalRaced } from '@haive/shared/task-claims';
 import { UserPostgresDsnError } from '@haive/shared/egress';
 import { TaskBudgetExceededError } from '../lib/task-budget-exceeded.js';
 import { HttpError, type AppEnv } from '../context.js';
@@ -56,6 +57,10 @@ export const errorHandler: ErrorHandler<AppEnv> = (err, c) => {
   if (err instanceof ComposedLspWriteBusyError) {
     c.header('Retry-After', '1');
     return c.json({ error: err.message, code: err.code, retryable: true }, 503);
+  }
+  if (err instanceof ClaimRevivalRaced) {
+    logger.warn({ errorClass: err.name }, 'a request raced claim revival twice');
+    return c.json({ error: REPOSITORY_BUSY, code: null }, 409);
   }
   if (isLockNotAvailable(err)) {
     logger.warn({ code: '55P03' }, 'a request gave up waiting for a repository lock');

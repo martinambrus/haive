@@ -1,4 +1,7 @@
-import { withClaimRevival as withSharedClaimRevival } from '@haive/shared/task-claims';
+import {
+  ClaimRevivalRaced,
+  withClaimRevival as withSharedClaimRevival,
+} from '@haive/shared/task-claims';
 import { taskRootMergeBusy } from '@haive/shared/root-merge-busy';
 import { eq } from 'drizzle-orm';
 import {
@@ -139,7 +142,9 @@ export async function withClaimRevival<T>(
   try {
     return await withSharedClaimRevival(db, taskId, work);
   } catch (error) {
-    if (isLockNotAvailable(error)) throw new RevivalBusy(error);
+    // A nested helper leaves the first race intact so its transaction owner can retry.
+    if (isLockNotAvailable(error) || (error instanceof ClaimRevivalRaced && error.retryExhausted))
+      throw new RevivalBusy(error);
     throw error;
   }
 }
