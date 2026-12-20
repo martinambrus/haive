@@ -71,6 +71,12 @@ describe('approved runtime plan', () => {
   }
   const mismatches: [string, (s: Setup) => void][] = [
     [
+      'benchmark steering',
+      (s) => {
+        s.runtime.contestant.steeringRequested = true;
+      },
+    ],
+    [
       'transport adapter',
       (s) => {
         s.runtime.contestant.provider.name = 'codex';

@@ -34,6 +34,7 @@ export async function buildRuntimePlan(
 ): Promise<ReturnType<typeof buildPlan>> {
   const input = parsePlanInput(rawInput);
   const runtime = parseRuntimeDocument(rawRuntime);
+  if (runtime.contestant.steeringRequested) throw new RuntimePlanRefusal('runtime_mismatch');
   const { cohort } = buildCohort(input.cohort);
   const verification = loadVerificationSource(pack);
   if (cohort.images.verifier !== null && cohort.images.verifier !== verification.image)
