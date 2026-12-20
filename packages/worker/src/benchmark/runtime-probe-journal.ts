@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { readFileNoFollow, readdirNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
+import {
+  lstatNoFollow,
+  readFileNoFollow,
+  readdirNoFollow,
+  removeNoFollow,
+} from '@haive/shared/fs-safe';
 
 export const RUNTIME_PROBE_LIFETIME_MS = 30_000 + 65_000;
 
@@ -12,7 +17,15 @@ export const runtimeProbeSchema = z.strictObject({
 export type RuntimeProbe = z.infer<typeof runtimeProbeSchema>;
 export const runtimeProbeFile = (id: string): string => `.runtime-probe-${uuid.parse(id)}.json`;
 
-export async function listRuntimeProbes(root: string): Promise<RuntimeProbe[]> {
+export interface InvalidRuntimeProbe {
+  file: string;
+  modifiedAt: number | null;
+}
+
+export async function listRuntimeProbes(
+  root: string,
+  onInvalid?: (entry: InvalidRuntimeProbe) => void,
+): Promise<RuntimeProbe[]> {
   const entries = await readdirNoFollow(root, '', {
     strict: true,
     strictNames: true,
@@ -21,12 +34,21 @@ export async function listRuntimeProbes(root: string): Promise<RuntimeProbe[]> {
   const probes: RuntimeProbe[] = [];
   for (const entry of entries ?? []) {
     if (!entry.name.startsWith('.runtime-probe-')) continue;
-    const read = await readFileNoFollow(root, entry.name, { strict: true, maxBytes: 1024 });
-    if (!read || read.truncated) throw new Error('probe_journal_invalid');
-    const probe = runtimeProbeSchema.parse(JSON.parse(read.data.toString('utf8')));
-    if (entry.name !== runtimeProbeFile(probe.observationId))
-      throw new Error('probe_journal_invalid');
-    probes.push(probe);
+    let modifiedAt: number | null = null;
+    try {
+      const stat = await lstatNoFollow(root, entry.name, { strict: true });
+      if (!stat) continue;
+      modifiedAt = stat.stats.mtimeMs;
+      const read = await readFileNoFollow(root, entry.name, { strict: true, maxBytes: 1024 });
+      if (!read) continue;
+      if (read.truncated) throw new Error('probe_journal_invalid');
+      const probe = runtimeProbeSchema.parse(JSON.parse(read.data.toString('utf8')));
+      if (entry.name !== runtimeProbeFile(probe.observationId))
+        throw new Error('probe_journal_invalid');
+      probes.push(probe);
+    } catch {
+      onInvalid?.({ file: entry.name, modifiedAt });
+    }
   }
   return probes;
 }

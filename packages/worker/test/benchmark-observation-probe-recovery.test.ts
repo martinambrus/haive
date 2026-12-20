@@ -1,0 +1,160 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import { recoverExperimentResources } from '../src/benchmark/observation-recovery.js';
+import { runtimeProbeFile } from '../src/benchmark/runtime-probe-journal.js';
+import { removeTempDirs, tempDir } from './support/benchmark-bench-support.js';
+
+const faults = vi.hoisted(() => ({ reads: new Map<string, string>(), forget: new Set<string>() }));
+vi.mock('@haive/shared/fs-safe', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@haive/shared/fs-safe')>();
+  return {
+    ...actual,
+    readdirNoFollow: async (...args: Parameters<typeof actual.readdirNoFollow>) =>
+      (await actual.readdirNoFollow(...args))?.sort((a, b) => a.name.localeCompare(b.name)) ?? null,
+    readFileNoFollow: async (...args: Parameters<typeof actual.readFileNoFollow>) => {
+      const fault = faults.reads.get(args[1]);
+      if (fault === 'unreadable')
+        throw Object.assign(new Error('private-error-text'), { code: 'EACCES' });
+      if (fault === 'vanished') {
+        unlinkSync(path.join(args[0], args[1]));
+        return null;
+      }
+      return actual.readFileNoFollow(...args);
+    },
+    removeNoFollow: async (...args: Parameters<typeof actual.removeNoFollow>) => {
+      if (faults.forget.has(args[1])) throw new Error('private-error-text');
+      return actual.removeNoFollow(...args);
+    },
+  };
+});
+afterEach(() => {
+  faults.reads.clear();
+  faults.forget.clear();
+  removeTempDirs();
+});
+
+function world() {
+  const root = tempDir('bench-probe-recover-');
+  let nextId = 0;
+  const docker = vi.fn(async () => {
+    throw new Error('no Docker expected');
+  });
+  const run = () =>
+    recoverExperimentResources({
+      experimentId: randomUUID(),
+      runIds: [],
+      scopesParent: path.join(root, 'scopes'),
+      probeRoot: root,
+      docker,
+      liveInstallId: 'live_test',
+    });
+  const add = (data?: string, old = true) => {
+    const probe = {
+      experimentId: randomUUID(),
+      observationId: `00000000-0000-4000-8000-${String(++nextId).padStart(12, '0')}`,
+      startedAt: new Date(Date.now() - 96_000).toISOString(),
+    };
+    const file = runtimeProbeFile(probe.observationId);
+    writeFileSync(path.join(root, file), data ?? JSON.stringify(probe));
+    if (old) {
+      const date = new Date(Date.now() - 96_000);
+      utimesSync(path.join(root, file), date, date);
+    }
+    return { probe, file, exists: () => existsSync(path.join(root, file)) };
+  };
+  return { root, docker, run, add };
+}
+
+it.each(['unreadable', 'truncated', 'non_json', 'schema', 'name_mismatch'])(
+  'T871-D2 removes an old %s index by exact name and still recovers valid indexes',
+  async (kind) => {
+    const w = world();
+    const bad = w.add(
+      kind === 'truncated'
+        ? 'x'.repeat(1025)
+        : kind === 'non_json'
+          ? '{'
+          : kind === 'schema'
+            ? '{}'
+            : kind === 'name_mismatch'
+              ? JSON.stringify({
+                  experimentId: randomUUID(),
+                  observationId: randomUUID(),
+                  startedAt: new Date(0).toISOString(),
+                })
+              : undefined,
+    );
+    if (kind === 'unreadable') faults.reads.set(bad.file, kind);
+    const good = w.add();
+    const decoy = path.join(w.root, 'keep.json');
+    writeFileSync(decoy, '{}');
+    expect(await w.run()).toEqual({
+      complete: true,
+      checked: 2,
+      recovered: 1,
+      absent: 1,
+      problems: [],
+      credential: null,
+    });
+    expect(bad.exists()).toBe(false);
+    expect(good.exists()).toBe(false);
+    expect(existsSync(decoy)).toBe(true);
+    expect(w.docker).not.toHaveBeenCalled();
+  },
+);
+
+it('T871-D2 skips a file vanished between listing and reading', async () => {
+  const w = world();
+  const vanished = w.add();
+  faults.reads.set(vanished.file, 'vanished');
+  const good = w.add();
+  expect(await w.run()).toMatchObject({ complete: true, checked: 1, absent: 1, problems: [] });
+  expect(good.exists()).toBe(false);
+});
+
+it('T871-D2 keeps a young invalid index live while recovering other indexes', async () => {
+  const w = world();
+  const young = w.add('{', false);
+  const good = w.add();
+  expect(await w.run()).toEqual({
+    complete: false,
+    checked: 2,
+    absent: 1,
+    recovered: 0,
+    problems: [{ run: 'runtime_probe', status: 'unverified', code: 'recover_live' }],
+    credential: null,
+  });
+  expect(young.exists()).toBe(true);
+  expect(good.exists()).toBe(false);
+});
+
+it.each(['valid', 'invalid'])(
+  'T871-D2 a failed %s forget does not skip other indexes',
+  async (kind) => {
+    const w = world();
+    const bad = w.add(kind === 'invalid' ? '{' : undefined);
+    faults.forget.add(bad.file);
+    const good = w.add(kind === 'invalid' ? '{' : undefined);
+    const report = await w.run();
+    expect(report).toEqual({
+      complete: false,
+      checked: 2,
+      absent: kind === 'valid' ? 1 : 0,
+      recovered: kind === 'invalid' ? 1 : 0,
+      problems: [
+        {
+          run: kind === 'valid' ? bad.probe.observationId : 'runtime_probe',
+          status: 'failed',
+          code: 'probe_forget_failed',
+        },
+      ],
+      credential: null,
+    });
+    expect(bad.exists()).toBe(true);
+    expect(good.exists()).toBe(false);
+    expect(JSON.stringify(report)).not.toContain('private-error-text');
+    expect(JSON.stringify(report)).not.toContain(bad.file);
+  },
+);
