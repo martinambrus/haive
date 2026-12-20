@@ -4,6 +4,9 @@ import {
   prepareChildEnv,
 } from './isolated-runtime.js';
 import { resolveChildEntry } from './child-entry.js';
+import { verifyChildRuntime } from './cohort.js';
+import { COHORT_RECIPE, COHORT_RECIPE_HASH } from './cohort-inventory.js';
+import { measureInstallation } from './installation-measurement.js';
 import { scopeLayout } from './child-protocol.js';
 import type { ObservationPortOptions } from './observation-port.js';
 import type { spawnAndCollect } from '../sandbox/docker-runner.js';
@@ -11,6 +14,7 @@ import type { spawnAndCollect } from '../sandbox/docker-runner.js';
 /** Runs one frame in the isolated observation child, whose env and launch line never carry the lease. */
 export function createChildRunner(opts: {
   liveInstallId: string;
+  expectedRuntime?: import('./cohort-enforcement.js').CohortAdmission;
   collect?: typeof spawnAndCollect;
   resolveEntry?: typeof resolveChildEntry;
   killGraceMs?: number;
@@ -33,6 +37,10 @@ export function createChildRunner(opts: {
       repoStorageRoot: scopeLayout(ctx.home).repos,
       endpoints: stores.endpoints,
     });
+    const expected = opts.expectedRuntime ?? {
+      process: { node: process.versions.node, platform: process.platform, arch: process.arch },
+      inventory: await measureInstallation(),
+    };
     const child = launchObservationChild({
       installId: identity.installId,
       liveInstallId: opts.liveInstallId,
@@ -55,7 +63,12 @@ export function createChildRunner(opts: {
       ...(opts.killGraceMs !== undefined ? { killGraceMs: opts.killGraceMs } : {}),
     });
     try {
-      await child.ready;
+      const ready = await child.ready;
+      verifyChildRuntime(expected.process, ready, {
+        ...expected.inventory,
+        recipeVersion: COHORT_RECIPE.version,
+        recipeHash: COHORT_RECIPE_HASH,
+      });
       return (await child.send(frame)).frame;
     } finally {
       await child.stop();

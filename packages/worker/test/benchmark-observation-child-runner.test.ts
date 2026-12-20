@@ -10,6 +10,7 @@ import {
   type ResultFrame,
   type RunFrame,
 } from '../src/benchmark/child-protocol.js';
+import { COHORT_RECIPE, COHORT_RECIPE_HASH } from '../src/benchmark/cohort-inventory.js';
 import { resolveIdentity } from '../src/benchmark/resource-owner.js';
 import type { ChildStores } from '../src/benchmark/observation-stores.js';
 import { createChildRunner } from '../src/benchmark/observation-child-runner.js';
@@ -58,11 +59,24 @@ const result = (): ResultFrame => ({
   created: [{ name: 'c1', id: hex(32) }],
   cleaned: [],
 });
+const inventory = {
+  executionMode: 'source' as const,
+  worker: 'a'.repeat(64),
+  libraries: 'b'.repeat(64),
+  module: 'c'.repeat(64),
+};
+const expectedRuntime = { process: { node: '26.0.0', platform: 'linux', arch: 'x64' }, inventory };
+const readyInventory = {
+  ...inventory,
+  recipeVersion: COHORT_RECIPE.version,
+  recipeHash: COHORT_RECIPE_HASH,
+};
 const readyLine = `${JSON.stringify({
   kind: CHILD_READY_KIND,
   installId: identity.installId,
   pid: 4242,
   node: { version: 'v26.0.0', platform: 'linux', arch: 'x64' },
+  inventory: readyInventory,
 })}\n`;
 
 const stores: ChildStores = {
@@ -126,6 +140,7 @@ const entry = () => ({ entry: '/abs/child.ts', loader: 'tsx' as const });
 const runner = (f: ReturnType<typeof fakeCollect>) =>
   createChildRunner({
     liveInstallId: LIVE,
+    expectedRuntime,
     collect: f.collect,
     resolveEntry: entry,
     killGraceMs: KILL_GRACE,
@@ -164,6 +179,26 @@ describe('createChildRunner', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] }),
   );
   afterEach(() => vi.useRealTimers());
+
+  it.each(['node', 'platform', 'arch', 'worker', 'libraries', 'module', 'missing', 'recipe'])(
+    'refuses child %s drift without delivering a run frame',
+    async (key) => {
+      const f = fakeCollect();
+      const run = outcome(runner(f)(frame(), ctx()));
+      await tick();
+      const ready = JSON.parse(readyLine);
+      if (['node', 'platform', 'arch'].includes(key))
+        ready.node[key === 'node' ? 'version' : key] = 'changed';
+      else if (key === 'missing') delete ready.inventory;
+      else if (key === 'recipe') ready.inventory.recipeVersion = 'unsupported';
+      else ready.inventory[key] = 'd'.repeat(64);
+      f.chunk(JSON.stringify(ready) + '\n');
+      await tick(KILL_GRACE);
+      expect(run.error).toBeDefined();
+      expect(f.written).toEqual([]);
+      expect(f.stdin.end).toHaveBeenCalled();
+    },
+  );
 
   it('K1: the lease reaches the child only in the run frame on stdin', async () => {
     const f = fakeCollect();
@@ -298,6 +333,7 @@ describe('createChildRunner', () => {
       const controller = new AbortController();
       const run = createChildRunner({
         liveInstallId: LIVE,
+        expectedRuntime,
         collect: f.collect,
         resolveEntry: entry,
         killGraceMs: KILL_GRACE,

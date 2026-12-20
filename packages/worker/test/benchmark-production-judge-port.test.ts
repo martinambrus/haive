@@ -29,6 +29,16 @@ import {
   settled,
 } from './support/benchmark-judge-port-support.js';
 
+import { COHORT_RECIPE, COHORT_RECIPE_HASH } from '../src/benchmark/cohort-inventory.js';
+const childRuntime = {
+  process: { node: '26.0.0', platform: 'linux', arch: 'x64' },
+  inventory: {
+    executionMode: 'source' as const,
+    worker: 'a'.repeat(64),
+    libraries: 'b'.repeat(64),
+    module: 'c'.repeat(64),
+  },
+};
 const images = { postgres: `sha256:${hex(32)}`, redis: `sha256:${hex(32)}` };
 
 function world(
@@ -122,12 +132,17 @@ function world(
               installId: env.HAIVE_INSTALL_ID,
               pid: 123,
               node: { version: 'v26.0.0', platform: 'linux', arch: 'x64' },
+              inventory: {
+                ...childRuntime.inventory,
+                recipeVersion: COHORT_RECIPE.version,
+                recipeHash: COHORT_RECIPE_HASH,
+              },
             })}\n`,
           ),
         );
     });
   };
-  const input = { ...w.options, images };
+  const input = { ...w.options, images, childRuntime };
   const deps = {
     startObservationStores: start,
     child: {

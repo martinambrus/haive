@@ -155,7 +155,11 @@ const stripV = (s: string) => (s.startsWith('v') ? s.slice(1) : s);
 /** Checks the recorded runtime against the child's own ReadyFrame, never caller strings. */
 export function verifyChildRuntime(
   recorded: Cohort['process'],
-  ready: { node: { version: string; platform: string; arch: string } },
+  ready: {
+    node: { version: string; platform: string; arch: string };
+    inventory?: import('./child-protocol.js').ChildRuntimeInventory;
+  },
+  inventory?: import('./child-protocol.js').ChildRuntimeInventory,
 ): void {
   const node = (ready as { node?: Record<string, unknown> } | undefined)?.node;
   const bad: string[] = [];
@@ -167,7 +171,18 @@ export function verifyChildRuntime(
   field('node', node?.version, recorded.node);
   field('platform', node?.platform, recorded.platform);
   field('arch', node?.arch, recorded.arch);
-  if (bad.length) throw new CohortRefusal('runtime_mismatch', bad);
+  if (inventory) {
+    for (const key of [
+      'recipeVersion',
+      'recipeHash',
+      'executionMode',
+      'worker',
+      'libraries',
+      'module',
+    ] as const)
+      if (ready?.inventory?.[key] !== inventory[key]) bad.push(`runtime.inventory.${key}`);
+  }
+  if (bad.length) throw new CohortRefusal('runtime_mismatch', bad.sort());
 }
 
 /** Exportable only for the attested `commit:`/`release:` builds `haive_build` writes and immutable image ids. */

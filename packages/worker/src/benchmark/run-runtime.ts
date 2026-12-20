@@ -372,6 +372,7 @@ export async function openRunRuntime(
         () =>
           (deps.contestant ?? createProductionObservationPort)(
             {
+              childRuntime: input.admission,
               artifacts: input.artifacts,
               store: store.store,
               registryDir: input.registryDir,
@@ -430,6 +431,7 @@ export async function openRunRuntime(
         assertOpen();
         try {
           const judge = (deps.judge ?? createProductionJudgePort)({
+            childRuntime: input.admission,
             artifactRoot: input.artifacts.root,
             liveInstallId,
             experimentId,

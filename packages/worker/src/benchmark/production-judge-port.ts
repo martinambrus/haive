@@ -5,6 +5,7 @@ import { startObservationStores } from './observation-stores-production.js';
 
 export type ProductionJudgePortInput = Omit<JudgePortOptions, 'runChild' | 'startStores'> & {
   images: { postgres: string; redis: string };
+  childRuntime?: import('./cohort-enforcement.js').CohortAdmission;
 };
 
 export interface ProductionJudgePortDeps {
@@ -26,7 +27,7 @@ export function buildProductionJudgeOptions(
   input: ProductionJudgePortInput,
   deps: ProductionJudgePortDeps = {},
 ): JudgePortOptions {
-  const { images, ...options } = input;
+  const { images, childRuntime, ...options } = input;
   for (const key of ['postgres', 'redis'] as const) {
     if (!/^sha256:[0-9a-f]{64}$/.test(images?.[key] ?? '')) {
       throw new ProductionJudgePortRefusal('image_id_invalid', key);
@@ -40,7 +41,11 @@ export function buildProductionJudgeOptions(
         ...start,
         images: storeImages,
       }),
-    runChild: createChildRunner({ ...deps.child, liveInstallId: input.liveInstallId }),
+    runChild: createChildRunner({
+      ...deps.child,
+      liveInstallId: input.liveInstallId,
+      expectedRuntime: childRuntime,
+    }),
   };
 }
 

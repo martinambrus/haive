@@ -1,5 +1,6 @@
 import {
   CHILD_READY_KIND,
+  CHILD_RESULT_KIND,
   CHILD_REFUSED_KIND,
   CHILD_REFUSED_EXIT_CODE,
   scopeLayout,
@@ -43,8 +44,31 @@ export async function runObservationChild(
     return CHILD_REFUSED_EXIT_CODE;
   }
 
+  // The entry has already isolated env and stores. Measure this process's resolved
+  // installation, not a controller receipt, before advertising readiness.
+  await silenceChildLogs();
+  const { measureInstallation, verifyInstallation } = await import('./installation-measurement.js');
+  const { COHORT_RECIPE, COHORT_RECIPE_HASH, CohortMeasurementRefusal } =
+    await import('./cohort-inventory.js');
+  let inventory: Awaited<ReturnType<typeof measureInstallation>>;
+  try {
+    inventory = await measureInstallation();
+  } catch (error) {
+    await sql.end().catch(() => undefined);
+    frame({
+      kind: CHILD_REFUSED_KIND,
+      code:
+        error instanceof CohortMeasurementRefusal ? error.code : 'cohort_measurement_unavailable',
+    });
+    return CHILD_REFUSED_EXIT_CODE;
+  }
   frame({
     kind: CHILD_READY_KIND,
+    inventory: {
+      ...inventory,
+      recipeVersion: COHORT_RECIPE.version,
+      recipeHash: COHORT_RECIPE_HASH,
+    },
     installId: env.HAIVE_INSTALL_ID,
     observation: config.observation,
     pid: process.pid,
@@ -55,6 +79,20 @@ export async function runObservationChild(
   await runChildRunPhase({
     ...processRunIo(),
     execute: async (runFrame, signal) => {
+      try {
+        await verifyInstallation(inventory);
+      } catch (error) {
+        return {
+          kind: CHILD_RESULT_KIND,
+          status: 'refused',
+          code:
+            error instanceof CohortMeasurementRefusal
+              ? error.code
+              : 'cohort_measurement_unavailable',
+          created: [],
+          cleaned: [],
+        };
+      }
       await silenceChildLogs();
       const { runBenchmarkInvocation } = await import('./observation-executor.js');
       return runBenchmarkInvocation(runFrame, {

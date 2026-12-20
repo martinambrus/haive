@@ -49,12 +49,22 @@ export interface ChildLaunchConfig {
   redis: { nonce: string; runId: string; forbiddenPorts: number[] };
 }
 
+export interface ChildRuntimeInventory {
+  recipeVersion: string;
+  recipeHash: string;
+  executionMode: 'source' | 'dist';
+  worker: string;
+  libraries: string;
+  module: string;
+}
+
 export interface ReadyFrame {
   kind: typeof CHILD_READY_KIND;
   installId: string;
   pid: number;
   node: { version: string; platform: string; arch: string };
   observation?: string;
+  inventory?: ChildRuntimeInventory;
   /** Names only, never values. */
   envKeys?: string[];
   [extra: string]: unknown;
