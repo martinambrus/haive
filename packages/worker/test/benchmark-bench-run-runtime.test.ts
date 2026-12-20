@@ -231,6 +231,51 @@ async function noWrites(w: Awaited<ReturnType<typeof world>>) {
 }
 
 describe('bench run opens its approved runtime', () => {
+  it.each(['SIGINT', 'SIGTERM'] as const)(
+    'T871-5 honours %s mid-send and settles the stamped run without a resend',
+    async (name) => {
+      const w = await world();
+      let cancelled = false;
+      const release = vi.fn(async () => {});
+      Object.assign(w.port, {
+        prove: vi.fn(async () => ({ ok: true as const, proof: { release } })),
+      });
+      w.port.execute = vi.fn<controller.ObservationPort['execute']>(async (_req, opts) => {
+        const pending = new Promise<never>((_resolve, reject) => {
+          opts.signal!.addEventListener(
+            'abort',
+            () => {
+              cancelled = true;
+              reject(new DOMException('synthetic abort', 'AbortError'));
+            },
+            { once: true },
+          );
+        });
+        process.emit(name);
+        return pending;
+      });
+      const result = await invoke(w.args, w.deps);
+      expect(result.code).toBe(3);
+      expect(cancelled).toBe(true);
+      expect(w.port.execute).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+      const rows = [...w.store.runs.values()];
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.dispatchedAt).not.toBeNull();
+      expect(rows[0]!.outcome).not.toBeNull();
+      const events = result.lines
+        .filter((line) => 'schemaVersion' in line)
+        .map((line) => resultEventSchema.parse(line));
+      expect(events).toHaveLength(1);
+      expect(events[0]!.gradeState).toBe('not_run');
+      expect(result.lines.at(-1)).toMatchObject({
+        result: 'not_started',
+        slotIds: [w.plan.slots[1]!.id],
+      });
+      expect(w.close).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each(['plan', 'artifacts', 'opening'] as const)(
     'T871-4 refuses new work after a signal during %s',
     async (stage) => {
