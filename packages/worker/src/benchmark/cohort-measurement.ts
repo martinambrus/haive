@@ -2,7 +2,7 @@ import type { Pack } from '@haive/module-benchmarks/contracts';
 import { GRADER_VERSION } from '@haive/module-benchmarks/graders';
 import { canonicalJson, sha256, validatePack } from '@haive/module-benchmarks/pack-codec';
 import { cliAdapterRegistry } from '../cli-adapters/registry.js';
-import { computeBuildStamp } from '../build-stamp.js';
+import { computeBuildStamp, OBJECT_ID } from '../build-stamp.js';
 import { buildCohort, compareCohorts, type Cohort } from './cohort.js';
 import {
   COHORT_RECIPE,
@@ -296,7 +296,7 @@ export async function measureCohort(
           egressHash: derived.runtime.judge.profile.egressHash!,
         },
       },
-      attested: /^commit:(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(build),
+      attested: build.startsWith('commit:') && OBJECT_ID.test(build.slice('commit:'.length)),
     };
   } catch (error) {
     if (

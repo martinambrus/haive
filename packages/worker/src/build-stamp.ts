@@ -8,7 +8,7 @@ import { gitExec } from './repo/git-exec.js';
 
 const UNKNOWN = 'unknown';
 const DEFAULT_TIMEOUT_MS = 30_000;
-const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+export const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 let stamp: string | null = null;
 let started: Promise<string> | undefined;

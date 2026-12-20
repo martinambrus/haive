@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import {
   COHORT_RECIPE,
+  COHORT_RECIPE_HASH,
   inventoryDigest,
   readInventory,
   readInstallationFile,
@@ -32,6 +33,13 @@ const read = (targets: Parameters<typeof readInventory>[2]) =>
   readInventory('test', 'source', targets);
 
 describe('cohort inventory recipe v1', () => {
+  it('pins the versioned recipe identity', () => {
+    expect(COHORT_RECIPE.version).toBe('bench-cohort-v1');
+    expect(COHORT_RECIPE_HASH).toBe(
+      'd0d09951fdac8e0f2358ca809d24587a19aaae8ec6277e157b8430b067c74d8e',
+    );
+  });
+
   it('states the ambient source-loader boundary without claiming to measure it', () => {
     for (const boundary of [
       'tsx',
@@ -84,10 +92,11 @@ describe('cohort inventory recipe v1', () => {
   it('excludes only declared metadata and inventories runtime assets', async () => {
     const t = await tree();
     const before = await read(t.targets);
-    for (const name of ['a.js.map', 'a.d.ts', 'a.d.mts', 'a.d.cts', 'a.tsbuildinfo'])
-      await writeFile(path.join(t.root, name), 'metadata');
+    for (const pattern of COHORT_RECIPE.excluded)
+      await writeFile(path.join(t.root, `a${pattern.slice(1)}`), 'metadata');
     expect((await read(t.targets)).hash).toBe(before.hash);
-    await writeFile(path.join(t.root, 'query.sql'), 'select 1');
+    for (const name of ['query.sql', 'a.map.js', 'a.d.ts.js', 'a.tsbuildinfo.js'])
+      await writeFile(path.join(t.root, name), 'runtime asset');
     expect((await read(t.targets)).hash).not.toBe(before.hash);
   });
   it.each(['link', 'missing', 'unreadable', 'empty'])(

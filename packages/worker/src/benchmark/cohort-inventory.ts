@@ -95,7 +95,8 @@ const compare = (a: string, b: string): number => {
   for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i]! - y[i]!;
   return x.length - y.length;
 };
-const excluded = (name: string) => /(?:\.map|\.d\.[cm]?ts|\.tsbuildinfo)$/.test(name);
+const excluded = (name: string) =>
+  COHORT_RECIPE.excluded.some((pattern) => name.endsWith(pattern.slice(1)));
 const safeName = (name: string) =>
   name !== '' &&
   name !== '.' &&

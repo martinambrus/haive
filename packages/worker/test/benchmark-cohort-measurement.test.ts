@@ -113,6 +113,22 @@ describe('cohort measurement', () => {
     expect(m.cohort).toEqual(derived.cohort);
     expect(m.cohort.producer.build).not.toBe(`commit:${'b'.repeat(40)}`);
   });
+  it.each([40, 64])('attests a clean commit with a %i-character object id', async (length) => {
+    const s = await setup();
+    s.deps.buildStamp = async () => `commit:${'a'.repeat(length)}`;
+    expect((await measured(s)).attested).toBe(true);
+  });
+  it.each(['recipeVersion', 'recipeHash'] as const)(
+    'refuses an unsupported %s receipt',
+    async (key) => {
+      const s = await setup();
+      const result = await measured(s);
+      result[key] = 'unsupported';
+      expect(() => assertMeasuredCohort(result, { cohort: result.cohort })).toThrowError(
+        expect.objectContaining({ code: 'cohort_recipe_unsupported' }),
+      );
+    },
+  );
   it.each(['tree:dirty', 'release:1.0.0', 'unknown', 'commit:short'])(
     'emits %s as unattested',
     async (build) => {
