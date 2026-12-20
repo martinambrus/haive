@@ -362,7 +362,6 @@ export function createContestant(
           cacheTtl: profile.cacheTtl,
           modelKey: profile.provider.model,
         },
-        observedCliVersion: null,
         retrieval,
         preRunTree,
         ...(verification ? { verification } : {}),

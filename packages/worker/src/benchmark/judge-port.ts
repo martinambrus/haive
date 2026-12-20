@@ -52,6 +52,7 @@ import {
 } from './judge-exec.js';
 import { observationIdentity, SCOPES_DIR } from './observation-identity.js';
 import { parseOutcomeDocument } from './observation-outcome.js';
+import { observedCliVersionOf } from './observed-cli-version.js';
 import { OBSERVATION_PORT_TIMEOUTS, type ObservationPortOptions } from './observation-port.js';
 import type { ObservationStores, StartStoresInput } from './observation-stores.js';
 import {
@@ -140,27 +141,6 @@ export function judgeConfigSha256(spec: CliCommandSpec, promptSha256: string): s
   };
   for (const k of Object.keys(body)) if (body[k] === undefined) delete body[k];
   return sha256(canonicalJson(body));
-}
-
-const VERSION = /^[0-9A-Za-z._+-]{1,64}$/;
-
-/** The version of the first stream-json init line; structural fields only, never throws. */
-export function observedCliVersionOf(raw: Buffer): string | null {
-  for (const line of raw.toString('utf8').split('\n')) {
-    if (!line.startsWith('{')) continue;
-    let doc: unknown;
-    try {
-      doc = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (typeof doc !== 'object' || doc === null) continue;
-    const d = doc as Record<string, unknown>;
-    if (d.type !== 'system' || d.subtype !== 'init') continue;
-    const v = d.claude_code_version;
-    return typeof v === 'string' && VERSION.test(v) ? v : null;
-  }
-  return null;
 }
 
 /** A child's code is untrusted text: only a plain token reaches an error. */

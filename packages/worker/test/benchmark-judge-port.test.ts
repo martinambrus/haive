@@ -20,11 +20,11 @@ import {
 } from '../src/benchmark/judge-exec.js';
 import { verifyJudgeCleanup, verifyJudgeIsolation } from '../src/benchmark/judge-evidence.js';
 import { runJudgeObservation } from '../src/benchmark/judge-admission.js';
+import { observedCliVersionOf } from '../src/benchmark/observed-cli-version.js';
 import {
   JudgePortRefusal,
   judgeConfigSha256,
   judgeEgressHash,
-  observedCliVersionOf,
 } from '../src/benchmark/judge-port.js';
 import {
   ResourceJournal as ResourceJournalClass,

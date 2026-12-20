@@ -164,7 +164,7 @@ describe('prepare mapping (P1)', () => {
       cacheTtl: '5m',
       modelKey: provider.model,
     });
-    expect(prepared.observedCliVersion ?? null).toBeNull();
+    expect(prepared).not.toHaveProperty('observedCliVersion');
     expect(prepareUnit).toHaveBeenCalledTimes(1);
     expect(prepareUnit.mock.calls[0]).toEqual([
       { packId: triage.ref.packId, fixture: triage.ref.fixture, objects: triage.ref.objects },
