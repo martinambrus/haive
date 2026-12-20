@@ -2,6 +2,9 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+// Runs this Node executable (`process.execPath`) on the precheck entry, never git or a shell.
+const execFileAsync = promisify(execFile);
+
 /** A refusal-only, read-only process: it cannot give the controller an admission or a plan.
  * Keeping its module cache separate preserves the controller's measure-before-load epoch.
  * The controller repeats all reads, derivations and enforcing gates after its own scan. */
@@ -14,7 +17,7 @@ export async function precheckStartup(argv: readonly string[]): Promise<number> 
         import.meta.url,
       ),
     );
-    const { stdout } = await promisify(execFile)(
+    const { stdout } = await execFileAsync(
       process.execPath,
       [...(source ? ['--import', 'tsx'] : []), entry, ...argv],
       {
