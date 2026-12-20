@@ -10,6 +10,7 @@ import { isCancellation, within } from './bounded-wait.js';
 import { RUN_WAITS, type RunWaits } from './run-waits.js';
 import { buildCohort } from './cohort.js';
 import { verifyAdmission, type CohortAdmission } from './cohort-enforcement.js';
+import { CohortMeasurementRefusal, type MeasurementRefusalCode } from './cohort-inventory.js';
 import { BrokerRefusal, CredentialBroker, type BrokerRefusalCode } from './credential-broker.js';
 import { productionDockerPort } from './docker-context.js';
 import { allowlistIdentity, egressProfile } from './egress-profile.js';
@@ -42,6 +43,7 @@ export class RunRuntimeRefusal extends Error {
   constructor(
     readonly code: (typeof RUN_RUNTIME_CODES)[number],
     readonly detail?:
+      | MeasurementRefusalCode
       | BrokerRefusalCode
       | 'credentials_unavailable'
       | 'contestant'
@@ -285,6 +287,7 @@ export async function openRunRuntime(
       | {
           ok: false;
           code:
+            | MeasurementRefusalCode
             | BrokerRefusalCode
             | 'credentials_unavailable'
             | 'prices_unavailable'
@@ -293,6 +296,12 @@ export async function openRunRuntime(
         }
     > {
       assertOpen();
+      try {
+        await verifyAdmission(input.admission, plan, input.planHash);
+      } catch (error) {
+        if (error instanceof CohortMeasurementRefusal) return { ok: false, code: error.code };
+        throw error;
+      }
       for (const ref of [plan.providerRef, document.judge.profile.credentialRef]) {
         let detail: BrokerRefusalCode | 'credentials_unavailable' = 'credentials_unavailable';
         const check = await within(
