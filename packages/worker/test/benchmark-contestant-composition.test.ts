@@ -718,3 +718,23 @@ describe('verification pre-spend checks (R2)', () => {
     expect(fake).not.toHaveBeenCalled();
   });
 });
+
+it.each([undefined, 7, null])(
+  'refuses a legacy preparation with snapshotId %s',
+  async (snapshotId) => {
+    const ex = await example('00-triage');
+    replaceReads(ex.ref, {
+      ...ex.reads,
+      retrieval: {
+        ...ex.reads.retrieval,
+        settings: snapshotId === undefined ? {} : { snapshotId },
+      },
+      runtime: { ...ex.reads.runtime, ragMode: 'internal' },
+    });
+    expect(readPreparation(ex.ref).schemaVersion).toBeUndefined();
+    const { contestant, prepareUnit } = build(ex);
+    const e = await refusal(contestant.prepare(requestFor(ex), ctxFor('/repo')));
+    expect(prepareUnit).toHaveBeenCalledOnce();
+    expect(e.message).toBe('retrieval_material_invalid');
+  },
+);
