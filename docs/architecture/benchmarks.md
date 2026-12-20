@@ -2205,18 +2205,25 @@ authored before the strict shape reaches capture without a hand edit. Every valu
 - `composerLockSha256` must equal the sha256 of the pack's `composer.lock` (`lock_mismatch`). Package rows take their
   references from that lock and `contentSha256` from the old pin of the same package and version (`packages_mismatch`
   otherwise); `vendorBytesTracked` is false and `installPolicy` all false.
+- The vendor tree must be the lock's install (T871): `vendor/composer/installed.json` (Composer 1 array or Composer 2
+  `packages`) lists exactly the lock's `packages` plus `packages-dev`, name and version, no duplicate, missing or extra
+  entry, and its bytes are the file the tree hash covers; else `vendor_lock_mismatch` (also for a missing, linked or
+  unreadable installed.json). A `--no-dev` tree therefore refuses when the lock has dev packages, since the pins cover
+  the whole lock. MEASURED: each captured pack's own vendor tree matches its lock (28 of 28, 36 of 36); swapped trees
+  do not.
 
 The lock is read from the `inputs.files` entry, not the repository bundle: restoring the bundle needs a decoded capture
 state or the review commit in `key.facts`, and this tool never reads a key object (`lock_unreadable` when the lock is not
 in `inputs.files`). Both container runs go through the DockerPort with `--rm --pull never --network none --read-only
 --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 --memory 256m --user 65534:65534`, the label
-`haive.benchmark.owner=runtime-pins` and a `--cidfile`, removed by exact id after every run; images are inspected first
-(`image_absent`). `--out` must be absent or empty, absolute, outside the checkout, and not equal to or inside `--pack` or
-`--vendor-dir` (`out_unusable`; compared lexically on resolved paths). The pack is published with private modes; every
+`haive.benchmark.owner=runtime-pins` and a `--cidfile`, removed by exact id after every run; images are inspected first, and a failed inspect is followed by a
+`docker version` probe whose exit code tells a down daemon (`docker_unavailable`) from an absent image (`image_absent`). `--out` must be absent or empty, absolute, outside the checkout, and not equal to or inside `--pack` or
+`--vendor-dir` (`out_unusable`; compared lexically on resolved paths, then by device and inode of each input directory against
+`--out` and each of its existing ancestors, so an input spelled through a symlinked alias is caught). The pack is published with private modes; every
 other object and manifest field and `keyHash` are unchanged, and a rerun over its own output reproduces it. Success
 prints hashes, the php version and a package count; refusals exit 3 with `{"result":"refused","code"}` (also
 `already_captured`, `runtime_unreadable`, `docker_unavailable`, `docker_failed`, `out_inside_repo`, `out_not_empty`,
-`out_publish_failed`, `unsafe_tree`, `limit`, `pack_unreadable`). Seams: `BenchDeps.runtimePins {repoRoot, docker}`,
+`out_publish_failed`, `unsafe_tree`, `limit`, `pack_unreadable`, `vendor_lock_mismatch`). Seams: `BenchDeps.runtimePins {repoRoot, docker}`,
 `scratchRoot`, `vendorLimits`. Opt-in acceptance: `benchmark-runtime-pins-docker.test.ts`
 (`BENCHMARK_RUNTIME_PINS_DOCKER_TEST=1`, an image already present locally, default `composer:2`), not run in CI.
 Measured 2026-12-19 on php-reference-gemini-v1 and php-reference-claude-v1 with their built vendor trees: both pinned php 8.3.36;
