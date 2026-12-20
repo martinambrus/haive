@@ -4789,6 +4789,7 @@ async function requeueAbandonedOrphan(db: Database, taskStepId: string): Promise
       )
       .returning({ id: schema.taskSteps.id });
     if (!requeued) return;
+    await supersedeClaimParks(tx, row.taskId, [row]);
     // A run the row still has would resume it once it ends, stamped with the task's epoch at that
     // moment, and the other-step guard cannot refuse that while the current step is still pending.
     const now = new Date();

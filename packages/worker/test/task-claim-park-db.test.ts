@@ -987,6 +987,37 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       }
     },
   );
+  it.each(['running', 'waiting_cli'] as const)(
+    'real boot supersedes an abandoned %s claim park with its timing reset',
+    async (status) => {
+      await park();
+      // Synthetic legacy/corrupt shape: the normal claim fence keeps this task on
+      // its parked step. Exercise both production recovery callers nonetheless.
+      await db
+        .update(schema.taskSteps)
+        .set({ status })
+        .where(eq(schema.taskSteps.id, ctx.taskStepId));
+      await db
+        .update(schema.tasks)
+        .set({ currentStepId: '07-phase-2-implement' })
+        .where(eq(schema.tasks.id, ctx.taskId));
+      const resume = vi.fn(async () => {});
+      await reconcileOrphanedSteps(db, {
+        enqueueAdvance: resume,
+        queuedInvocationIds: async () => new Set(),
+      });
+      expect(await row()).toMatchObject({
+        status: 'pending',
+        claimWaitId: null,
+        waitingStartedAt: null,
+      });
+      expect((await parked()).state).toBe('superseded');
+      expect(
+        await db.query.tasks.findFirst({ where: eq(schema.tasks.id, ctx.taskId) }),
+      ).toMatchObject({ currentStepId: '07-phase-2-implement', orchestrationEpoch: 0 });
+      expect(resume.mock.calls.some((args: unknown[]) => args[0] === ctx.taskId)).toBe(false);
+    },
+  );
   it('worker Cancel supersedes a marked park in its real step-sweep transaction', async () => {
     await park();
     const stopAfterSweep = vi
