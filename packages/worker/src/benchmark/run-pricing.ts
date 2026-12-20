@@ -55,16 +55,18 @@ export function createRunPricing(db: Database, plan: BenchPlan, deps: RunPricing
       ? plan.admission.contestantEnvelope
       : runtime.admission[`${role}Envelope`];
     const ttl = contestant ? runtime.contestant.cacheTtl : '5m';
-    const rates = row
-      ? [row.rates, ...(row.rates.tiers ?? [])].flatMap((r) => [
-          r.inputRate,
-          r.outputRate,
-          r.cacheReadRate,
-          ttl === '1h' ? r.cacheWrite1hRate : r.cacheWriteRate,
-        ])
-      : [];
-    const usable =
-      rates.length > 0 && rates.every((r) => r !== null && Number.isFinite(r) && r >= 0);
+    const priceSets = row ? [row.rates, ...(row.rates.tiers ?? [])] : [];
+    const required = priceSets.flatMap((r) => [r.inputRate, r.outputRate]);
+    const rates = priceSets
+      .flatMap((r) => [
+        r.inputRate,
+        r.outputRate,
+        r.cacheReadRate,
+        ttl === '1h' ? r.cacheWrite1hRate : r.cacheWriteRate,
+      ])
+      .filter((r): r is number => r !== null);
+    const valid = (r: number | null) => r !== null && Number.isFinite(r) && r >= 0;
+    const usable = required.length > 0 && required.every(valid) && rates.every(valid);
     if (bounded && !usable) return { ok: false, code: 'prices_unavailable' };
     if (
       bounded &&

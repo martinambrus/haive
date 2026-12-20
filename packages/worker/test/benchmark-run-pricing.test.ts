@@ -96,13 +96,65 @@ describe('pre-send pricing and envelopes', () => {
       price: { state: 'known', chosen: { id: 'price-1' } },
     });
   });
-  it.each(['cacheReadRate', 'cacheWrite1hRate', 'inputRate', 'outputRate'] as const)(
+  it.each(['inputRate', 'outputRate'] as const)(
     'a missing %s is unknown, never a free bucket',
     async (key) => {
       const w = world();
       const base = w.rows.getMockImplementation()!;
       w.rows.mockImplementation(async (...args) =>
         (await base(...args)).map((r) => ({ ...r, rates: { ...r.rates, [key]: null } })),
+      );
+      expect(await w.pricing.check('contestant')).toEqual({
+        ok: false,
+        code: 'prices_unavailable',
+      });
+    },
+  );
+  it.each(['contestant', 'calibration', 'candidate'] as const)(
+    'accepts Ollama-shaped %s prices with unknown cache rates under a finite cap',
+    async (role) => {
+      const w = world();
+      const base = w.rows.getMockImplementation()!;
+      w.rows.mockImplementation(async (...args) =>
+        (await base(...args)).map((r) => ({
+          ...r,
+          rates: {
+            ...r.rates,
+            cacheReadRate: null,
+            cacheWriteRate: null,
+            cacheWrite1hRate: null,
+            tiers: [
+              {
+                ...rates,
+                aboveTokens: 10,
+                inclusive: false,
+                cacheReadRate: null,
+                cacheWriteRate: null,
+                cacheWrite1hRate: null,
+              },
+            ],
+          },
+        })),
+      );
+      expect(await w.pricing.check(role)).toMatchObject({
+        ok: true,
+        price: { state: 'known', chosen: { id: 'price-1' } },
+      });
+    },
+  );
+  it.each(['inputRate', 'outputRate'] as const)(
+    'refuses a missing tier %s under a finite cap',
+    async (key) => {
+      const w = world();
+      const base = w.rows.getMockImplementation()!;
+      w.rows.mockImplementation(async (...args) =>
+        (await base(...args)).map((r) => ({
+          ...r,
+          rates: {
+            ...r.rates,
+            tiers: [{ ...rates, aboveTokens: 10, inclusive: false, [key]: null }],
+          },
+        })),
       );
       expect(await w.pricing.check('contestant')).toEqual({
         ok: false,
