@@ -110,12 +110,15 @@ export interface BenchDeps {
   scratchRoot?: string;
   /** Raises or lowers the `vendor-hash` walk limits; a test injects small ones. */
   vendorLimits?: Partial<MutationLimits>;
-  /** Seams of `key-verification`, `key-plan-refs` and `verify-canary`; production leaves them out. */
+  /** Seams of `key-verification`, `key-plan-refs`, `key-calibration` and `verify-canary`; production leaves them out. */
   authoring?: {
     /** `--out` and `--detail-file` must lie outside it; defaults to this checkout. */
     repoRoot?: string;
     /** Read bound of the `--section` and `--map` files; defaults to `SECTION_MAX_BYTES` and `MAP_MAX_BYTES`. */
     sectionMaxBytes?: number;
+    /** Corpus and policy read bounds for key-calibration; each defaults to 512 KiB. */
+    corpusMaxBytes?: number;
+    policyMaxBytes?: number;
     /** The docker port `verify-canary` runs on; defaults to the production port. */
     docker?: () => Promise<DockerPort>;
     /** Restores a unit's base tree for `verify-canary`; defaults to `restoreBaseFromPack`. */
@@ -262,6 +265,13 @@ const SPECS: Record<
     switches: [],
     required: ['pack', 'section', 'out', 'author'],
   },
+  'key-calibration': {
+    usage:
+      'usage: bench key-calibration --pack <abs dir> --corpus <abs file> --out <abs new dir> --author <id> [--judging-policy <abs file>]',
+    values: ['pack', 'corpus', 'out', 'author', 'judging-policy'],
+    switches: [],
+    required: ['pack', 'corpus', 'out', 'author'],
+  },
   'key-plan-refs': {
     usage:
       'usage: bench key-plan-refs --pack <abs dir> --map <abs file> --out <abs dir> --author <id>',
@@ -312,6 +322,12 @@ const COMMAND_VALIDATORS: Partial<Record<Command, Record<string, (v: string) => 
     pack: (v) => path.isAbsolute(v),
     section: (v) => path.isAbsolute(v),
     out: (v) => path.isAbsolute(v),
+  },
+  'key-calibration': {
+    pack: (v) => path.isAbsolute(v),
+    corpus: (v) => path.isAbsolute(v),
+    out: (v) => path.isAbsolute(v),
+    'judging-policy': (v) => path.isAbsolute(v),
   },
   'key-plan-refs': {
     pack: (v) => path.isAbsolute(v),
@@ -1267,6 +1283,24 @@ async function keyPlanRefs({ deps, values, out }: Ctx): Promise<number> {
   return 0;
 }
 
+/** Writes an authored calibration corpus; prints only pack identity, hashes and counts. */
+async function keyCalibration({ deps, values, out }: Ctx): Promise<number> {
+  const { writeKeyCalibration } = await import('./key-calibration.js');
+  const report = await writeKeyCalibration({
+    pack: await readPack(values.get('pack')!),
+    corpusFile: values.get('corpus')!,
+    judgingPolicyFile: values.get('judging-policy'),
+    author: values.get('author')!,
+    now: (deps.now ?? (() => new Date()))(),
+    out: values.get('out')!,
+    repoRoot: deps.authoring?.repoRoot ?? CHECKOUT_ROOT,
+    corpusMaxBytes: deps.authoring?.corpusMaxBytes,
+    policyMaxBytes: deps.authoring?.policyMaxBytes,
+  });
+  out({ result: 'written', ...report });
+  return 0;
+}
+
 /** Runs the pack's plan on its reference and on the untouched base; prints codes and counts only. */
 async function verifyCanary({ deps, values, out }: Ctx): Promise<number> {
   const { runVerifyCanary } = await import('./verify-canary.js');
@@ -1301,6 +1335,7 @@ const HANDLERS: Record<Command, (ctx: Ctx) => Promise<number>> = {
   'vendor-hash': vendorHash,
   'key-verification': keyVerification,
   'key-plan-refs': keyPlanRefs,
+  'key-calibration': keyCalibration,
   'verify-canary': verifyCanary,
 };
 
