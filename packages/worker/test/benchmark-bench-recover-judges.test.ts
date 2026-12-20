@@ -343,3 +343,12 @@ it('T871-2 rejects an invalid cutoff before opening storage', async () => {
   expect(await x.bench(['--stamped-before', 'invalid'], { openStore })).toMatchObject({ code: 2 });
   expect(openStore).not.toHaveBeenCalled();
 });
+
+it('T871-D4 usage explains the UTC cutoff syntax and exit 3 for deferred resources', async () => {
+  const x = await world();
+  const result = await x.bench(['--stamped-before', 'invalid']);
+  expect(result.errors[0]).toContain('UTC ISO datetime');
+  expect(result.errors[0]).toContain('HH:mm:ss[.fraction]Z');
+  expect(result.errors[0]).toContain('offsets and local times are rejected');
+  expect(result.errors[0]).toContain('exit 3 while resources are deferred');
+});

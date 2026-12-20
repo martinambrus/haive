@@ -209,7 +209,7 @@ const SPECS: Record<
   },
   recover: {
     usage:
-      'usage: bench recover --experiment <uuid> [--cancel] [--stamped-before <ISO datetime>] [--account-ref <id>] [--judge-account-ref <id>] [--registry-dir <abs dir> --helper-image <sha256:id> (required with either account ref)] --artifact-root <abs dir> (without a cutoff, only with NO live controller for the experiment)',
+      'usage: bench recover --experiment <uuid> [--cancel] [--stamped-before <UTC ISO datetime: YYYY-MM-DDTHH:mm:ss[.fraction]Z; seconds required, arbitrary fractional-second precision; offsets and local times are rejected>] [--account-ref <id>] [--judge-account-ref <id>] [--registry-dir <abs dir> --helper-image <sha256:id> (required with either account ref)] --artifact-root <abs dir> (without a cutoff, only with NO live controller for the experiment; exit 3 while resources are deferred under --stamped-before)',
     values: [
       'experiment',
       'artifact-root',
@@ -964,7 +964,6 @@ async function recover(ctx: Ctx): Promise<number> {
         experimentId,
         runIds: index === 0 ? [...(await listRunIds(store, experimentId)), ...judgeIds] : [],
         scopesParent: path.join(artifacts.root, 'scopes'),
-        ...(stampedBefore === undefined ? {} : { stampedBefore }),
         ...(index === 0 ? { probeRoot: artifacts.root } : {}),
         ...(ref === undefined ? {} : { accountRef: ref, registryDir, helperImageId }),
       });
