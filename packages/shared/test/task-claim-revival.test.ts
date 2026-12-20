@@ -34,7 +34,8 @@ it.each(['running', 'waiting_form', 'waiting_cli', 'waiting_pr', 'queued'])(
     expect(work).toHaveBeenCalledOnce();
     expect(execute).not.toHaveBeenCalled();
     expect(claimRead).not.toHaveBeenCalled();
-    expect(gate).toHaveBeenCalledOnce();
+    // No release for the live tenure, so the ordinary answer never reads the switch.
+    expect(gate).not.toHaveBeenCalled();
   },
 );
 
@@ -153,6 +154,6 @@ it('claims off skips the safety net for a released live tenure and runs the call
   expect(work).toHaveBeenCalledOnce();
   expect(db.transaction).toHaveBeenCalledOnce();
   expect(gate).toHaveBeenCalledOnce();
-  expect(tx.query.taskClaimReleases.findFirst).not.toHaveBeenCalled();
+  expect(tx.query.taskClaimReleases.findFirst).toHaveBeenCalledOnce();
   expect(tx.query.taskClaims.findFirst).not.toHaveBeenCalled();
 });

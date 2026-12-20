@@ -64,9 +64,9 @@ export async function withTaskClaimRevival<T>(
       new Map([...(revivals.getStore() ?? []), [taskId, 'observed-live-unprepared']]),
       async () => {
         const result = await work();
-        if (!(await claimsEnabled())) return result;
         // No locks on the ordinary answer path. Catch an omitted guard when an ending's
         // hook has already released the current tenure, so it cannot remain live/released.
+        // The switch is read only then: with claims off the forced run could not rotate.
         const released = await tx.query.taskClaimReleases.findFirst({
           columns: { holderTaskId: true },
           where: sql`exists (select 1 from task_claims c inner join tasks t on t.id = c.task_id
@@ -75,7 +75,7 @@ export async function withTaskClaimRevival<T>(
             and c.claimed_at = ${schema.taskClaimReleases.claimedAt}
             and t.type = 'workflow' and t.status not in ('completed','cancelled','failed'))`,
         });
-        if (released) throw new ClaimRevivalRaced(taskId);
+        if (released && (await claimsEnabled())) throw new ClaimRevivalRaced(taskId);
         return result;
       },
     );
