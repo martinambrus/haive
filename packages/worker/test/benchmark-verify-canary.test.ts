@@ -183,6 +183,23 @@ async function driveLikeTheTool(w: CanaryWorld) {
 }
 
 describe('canary world', () => {
+  it.each(['lint', 'command'] as const)(
+    'T871-B2: refuses a reference whose planned %s exits non-zero',
+    async (kind) => {
+      const w = await canaryWorld();
+      const at = w.plan.suites.length + (kind === 'command' ? w.plan.lint.length : 0);
+      w.fake.canary[at] = { exit: 1 };
+      const line = reportLine(await w.run(), 3);
+      expect(line.ok).toBe(false);
+      expect(line.canary).toMatchObject({
+        status: 'failed',
+        reason: kind === 'lint' ? 'lint_not_passed' : 'commands_not_passed',
+      });
+      expect(w.fake.table.size).toBe(0);
+      expect(await readdir(w.scratchRoot)).toEqual([]);
+    },
+  );
+
   it('builds a pack the loader reads, with the plan, hidden files, image and vendor pinned', async () => {
     const w = await canaryWorld();
     const read = await readPackAt(w.packDir);
