@@ -443,6 +443,42 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
       await holder;
     }
   });
+  it('preserves every legacy event for three claims through rewrites and actual-file refresh', async () => {
+    const a = await task(),
+      b = await task(),
+      c = await task();
+    await claim(a, ['a.ts']);
+    await claim(b, ['a.ts', 'b.ts']);
+    await claim(c, ['a.ts', 'b.ts']);
+    const snapshot = async () =>
+      (await Promise.all([events(a), events(b), events(c)]))
+        .flat()
+        .map(({ id, taskId, eventType, payload }) => ({ id, taskId, eventType, payload }))
+        .sort((x, y) => x.id.localeCompare(y.id));
+    const before = await snapshot();
+    expect(before).toHaveLength(3);
+    // Rewrites visit the middle, earlier and later positions and must keep all event bytes.
+    await claim(b, ['a.ts', 'b.ts']);
+    await claim(a, ['a.ts']);
+    await claim(c, ['a.ts', 'b.ts']);
+    expect(await snapshot()).toEqual(before);
+    await refreshTaskClaim(db, a, ['b.ts'], new Date());
+    const after = await snapshot();
+    expect(after).toHaveLength(5);
+    expect(after).toEqual(expect.arrayContaining(before));
+    expect(after.filter((event) => !before.some((old) => old.id === event.id))).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          taskId: b,
+          payload: { version: 1, files: ['a.ts', 'b.ts'], readOnly: true },
+        }),
+        expect.objectContaining({
+          taskId: c,
+          payload: { version: 1, files: ['a.ts', 'b.ts'], readOnly: true },
+        }),
+      ]),
+    );
+  });
   it('does not expose another repository claim even when it names the same files', async () => {
     const otherRepo = randomUUID(),
       otherTask = randomUUID(),
