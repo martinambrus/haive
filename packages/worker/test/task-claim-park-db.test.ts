@@ -1056,6 +1056,32 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       expect(dispatch).toHaveBeenCalledTimes(1);
     },
   );
+  it.each(['pause', 'provider'] as const)(
+    'restores claim park copy after a %s hold lifts without a continuation reason',
+    async (kind) => {
+      await park();
+      const stamp = (await row()).waitingStartedAt;
+      expect(
+        (
+          await poll({
+            hold: async () => ({
+              message: 'Temporary hold',
+              pollMs: 30_000,
+              providerId: kind === 'provider' ? provider : undefined,
+            }),
+          })
+        ).status,
+      ).toBe('parked');
+      expect((await row()).statusMessage).toBe('Temporary hold');
+      expect((await row()).providerWaitProviderId).toBe(kind === 'provider' ? provider : null);
+      expect((await poll()).status).toBe('parked');
+      expect((await row()).statusMessage).toBe('Waiting for another task');
+      expect((await row()).providerWaitProviderId).toBeNull();
+      expect((await row()).waitingStartedAt).toEqual(stamp);
+      expect(merge).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+    },
+  );
   it.each(['stop', 'epoch'] as const)(
     'a %s before the claim poll starts prevents all continuation work',
     async (kind) => {

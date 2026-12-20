@@ -4293,7 +4293,13 @@ async function handleAdvanceStep(
         const pause = await resolvePause(db, ctx.taskId);
         if (pause) return { message: pauseParkMessage(pause), pollMs: PAUSE_POLL_MS };
         const provider = await providerHoldFor(db, ctx, stepDef, round, runIdx);
-        return provider ? { message: provider.message, pollMs: PROVIDER_HOLD_POLL_MS } : null;
+        return provider
+          ? {
+              message: provider.message,
+              pollMs: PROVIDER_HOLD_POLL_MS,
+              providerId: provider.providerId,
+            }
+          : null;
       },
       enqueueAdvance: (delayMs) =>
         enqueueAdvance(

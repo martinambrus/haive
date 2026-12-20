@@ -27,10 +27,11 @@ import type { AdvanceStepParams } from '../step-engine/step-runner.js';
 type Row = typeof schema.taskSteps.$inferSelect;
 type Park = typeof schema.taskClaimParks.$inferSelect;
 export const CLAIM_PARK_POLL_MS = 15_000;
+const CLAIM_PARK_MESSAGE = 'Waiting for another task';
 export class ClaimParkInputError extends Error {}
 type WriteResult = { status: 'parked' | 'disabled' | 'held' | 'superseded' };
 export interface ClaimParkPollSeams extends Partial<ClaimContinuationSeams> {
-  hold?(): Promise<{ message: string; pollMs: number } | null>;
+  hold?(): Promise<{ message: string; pollMs: number; providerId?: string } | null>;
   /** Ordinary ADVANCE only, after commit. Never recovery's epoch-wide dedup id. */
   enqueueAdvance(delayMs?: number): Promise<void>;
 }
@@ -253,7 +254,7 @@ export async function parkForClaims(
               carriedUserActiveMs: carry(step.carriedUserActiveMs, contribution.userActiveMs),
               integrationWait: null,
               providerWaitProviderId: null,
-              statusMessage: 'Waiting for another task',
+              statusMessage: CLAIM_PARK_MESSAGE,
               updatedAt: stamp,
             })
             .where(eq(schema.taskSteps.id, step.id));
@@ -350,7 +351,11 @@ export async function pollClaimPark(
         await fence(ctx, tx, row, source, park);
         await tx
           .update(schema.taskSteps)
-          .set({ updatedAt: new Date(), statusMessage: hold.message })
+          .set({
+            updatedAt: new Date(),
+            statusMessage: hold.message,
+            providerWaitProviderId: hold.providerId ?? null,
+          })
           .where(eq(schema.taskSteps.id, row.id));
       });
       await seams.enqueueAdvance(hold.pollMs);
@@ -519,7 +524,7 @@ export async function pollClaimPark(
         .set({
           ...(guidance ? { status: 'waiting_form' } : { status: 'pending' }),
           updatedAt: new Date(),
-          ...(result.reason ? { statusMessage: result.reason } : {}),
+          statusMessage: result.reason ?? CLAIM_PARK_MESSAGE,
         })
         .where(eq(schema.taskSteps.id, row.id));
       await tx
