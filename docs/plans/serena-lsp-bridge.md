@@ -1,5 +1,7 @@
 # Serena LSP bridge for CLIs without LSP
 
+> **Re-verified 2026-12-20: P0 and P1 shipped.** #1452 `d3c27c1e6`. P2 MCP wiring waits for the capacity and CLI acceptance gates.
+>
 > **P0 complete; P1 built, PR pending** 2026-12-15: round two passes check 1 with Serena
 > v2.1.0's `typescript` adapter and baked typescript-language-server; the vtsls adapter fails.
 > Codex navigation works; agy is undriven and Gemini needs login. See P0 results below.

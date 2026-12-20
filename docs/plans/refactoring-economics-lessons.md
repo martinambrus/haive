@@ -1,5 +1,7 @@
 # What "The Economic Benefit of Refactoring" offers Haive: what agents read, and refactors measured by it
 
+> **Re-verified 2026-12-20: P0 shipped and browser-checked.** `c73f39d0e`, view `ebec41a74`. P1 waits for owner decisions D2 and D3.
+>
 > Implementation review: 2026-11-12 against `3426c8c34`; corrections are folded into the relevant sections.
 > **In progress** 2026-11-28. P0 is built: the recording tranche (tally feeds, paths, versioned
 > records and a convergent backfill) and the statistics tranche (the "Files read" card; its browser

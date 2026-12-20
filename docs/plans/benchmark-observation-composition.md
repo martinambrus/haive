@@ -1,5 +1,7 @@
 # Benchmark observation composition (T867)
 
+> **Re-verified 2026-12-20: Shipped.** Composition and the production command wiring (#1524 `e97ab9e7b`, production judge launcher #1542 `c38ccfd47`, `bench run` integration #1547 `15ff704f8`). Real contestant and judge runs wait for the owner's approval.
+
 Status: approved 2026-12-18 (owner Q&A, all recommended options; design synthesized from two read-only analyses on main 93eea28bc). Progress: T868 shipped as #1514; PR 1 (replay half) shipped as #1513; PR 2 (seams) in review. Board T867 tracks the rest.
 
 ## Goal

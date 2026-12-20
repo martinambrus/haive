@@ -1,5 +1,7 @@
 # Translator: books of any size with one glossary and one style (T767)
 
+> **Re-verified 2026-12-20: Mostly shipped.** Batching, volumes and the term catalog's disclosure, approval, hydration and activation (module #31 `d4e1a50`, #45 `c2f2aa8`, #46 `1b63c1b`, #50 `8d9895e`). PR5 parked (reopen for a real book over 1,000 units or 25 MiB); whether PR4's amendment requirement was dropped is unsettled.
+>
 > Status: approved by the owner 2026-11-26; PR1 in work. Board: T767.
 > Evidence: a read-only Codex analysis of the module at c3c988d (kept locally, not in the repository); the file:line references below come from it and drift with the module.
 
