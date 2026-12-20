@@ -371,7 +371,7 @@ async function pendingCurrentRow(db: ReturnType<typeof getDb> | DbHandle, taskId
  *  (Stop), so is the pending row a running task points at; a Retry's settle passes false, since it
  *  would fail the row it has just reset. */
 async function failStuckSteps(
-  db: ReturnType<typeof getDb> | DbHandle,
+  db: DbHandle,
   taskId: string,
   by: string,
   now: Date,
@@ -412,7 +412,7 @@ async function failStuckSteps(
       ),
     )
     .returning({ id: schema.taskSteps.id, claimWaitId: schema.taskSteps.claimWaitId });
-  await supersedeClaimParks(db as DbHandle, taskId, failed);
+  await supersedeClaimParks(db, taskId, failed);
   return failed;
 }
 
