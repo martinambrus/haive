@@ -176,6 +176,8 @@ export interface JudgeProof {
   release(): Promise<void>;
 }
 
+export type JudgeCleanupCode = 'lease_finish_unverified' | 'recover_required';
+
 export interface JudgePort {
   /** Runtime, auth availability and transport acceptance; never a model call, never writes. */
   preflight(req: JudgePreflightRequest): Promise<{ ok: true } | { ok: false; code: string }>;
@@ -186,7 +188,10 @@ export interface JudgePort {
   prove?(
     req: JudgeExecRequest,
     opts: { signal?: AbortSignal },
-  ): Promise<{ ok: true; proof: JudgeProof } | { ok: false; code: ProofRefusalDetail }>;
+  ): Promise<
+    | { ok: true; proof: JudgeProof }
+    | { ok: false; code: ProofRefusalDetail; cleanupCode?: JudgeCleanupCode }
+  >;
   /** The single send: called only after the dispatch claim was won, never retried. */
   execute(
     req: JudgeExecRequest,

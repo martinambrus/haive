@@ -39,6 +39,7 @@ import {
   JUDGE_PROOF_RELEASE_MS,
   JudgeSpecRefusal,
   type JudgeExecEvidence,
+  type JudgeCleanupCode,
   type JudgeExecRequest,
   type JudgeGatewayNetwork,
   type JudgeIsolationFacts,
@@ -109,7 +110,10 @@ export interface JudgePortOptions {
 
 /** The code is the whole message: no secret and no child or docker text reaches it. */
 export class JudgePortRefusal extends Error {
-  constructor(readonly code: string) {
+  constructor(
+    readonly code: string,
+    readonly cleanupCode?: JudgeCleanupCode,
+  ) {
     super(code);
     this.name = 'JudgePortRefusal';
   }
@@ -202,7 +206,10 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
   async function prove(
     req: JudgeExecRequest,
     { signal }: { signal?: AbortSignal } = {},
-  ): Promise<{ ok: true; proof: JudgeProof } | { ok: false; code: ProofRefusalDetail }> {
+  ): Promise<
+    | { ok: true; proof: JudgeProof }
+    | { ok: false; code: ProofRefusalDetail; cleanupCode?: JudgeCleanupCode }
+  > {
     let snapshot: JudgeExecRequest;
     let binding: string;
     try {
@@ -232,6 +239,9 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         () => ({ ok: false as const, code: 'prepare_failed' as const }),
         (e: unknown) => ({
           ok: false as const,
+          ...(e instanceof JudgePortRefusal && e.cleanupCode !== undefined
+            ? { cleanupCode: e.cleanupCode }
+            : {}),
           code:
             e instanceof JudgePortRefusal &&
             (PROOF_REFUSAL_DETAILS as readonly string[]).includes(e.code)
@@ -781,7 +791,11 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
     disarm();
     if (run === null || !run.ok) throw new JudgePortRefusal('store_unreachable');
     const done = run.value;
-    if (done.code !== null) throw new JudgePortRefusal(done.code);
+    if (done.code !== null)
+      throw new JudgePortRefusal(
+        done.code,
+        done.lease && !done.leaseFinished ? 'lease_finish_unverified' : undefined,
+      );
     const { parts, lease, snapshot } = done;
     if (!parts || !lease) throw new JudgePortRefusal('store_unreachable');
 

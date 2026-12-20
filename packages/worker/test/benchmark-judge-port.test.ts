@@ -1683,3 +1683,30 @@ describe('C7 observedCliVersionOf', () => {
     expect(observedCliVersionOf(randomBytes(512))).toBeNull();
   });
 });
+describe('T871 refusal cleanup controls', () => {
+  it('T871-3 carries a failed lease finish on a child refusal', async () => {
+    const w = makeWorld({
+      childMode: 'bad-frame',
+      finishImpl: async () => ({ ok: false, reason: 'cleanup_unverified', retained: [] }),
+    });
+    expect(await refusalOf(w)).toMatchObject({
+      code: 'child_result_invalid',
+      cleanupCode: 'lease_finish_unverified',
+    });
+    expect(w.broker.finishCalls).toHaveLength(1);
+  });
+  it('T871-3 preserves a failed finish through the proof refusal', async () => {
+    const w = makeWorld({
+      lease: (base) => {
+        Object.defineProperty(base, 'mounts', { value: [] });
+        return base;
+      },
+      finishImpl: async () => ({ ok: false, reason: 'cleanup_unverified', retained: [] }),
+    });
+    expect(await drive(w.port.prove!(w.req, {}))).toMatchObject({
+      ok: false,
+      code: 'prepare_failed',
+      cleanupCode: 'lease_finish_unverified',
+    });
+  });
+});

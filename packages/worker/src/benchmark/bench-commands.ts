@@ -518,6 +518,7 @@ async function resultEvent(
   let gradeRef: ResultEvent['gradeRef'] = null;
   let gradeRefusal: string | null = closedRuntimeRefusal?.code ?? null;
   let gradeRefusalDetail = closedRuntimeRefusal?.detail;
+  let gradeCleanupCode: JudgeChainRefusal['cleanupCode'];
   let runtimeClosed = false;
   if (
     closedRuntimeRefusal === null &&
@@ -578,7 +579,10 @@ async function resultEvent(
         gradeRefusal = refusalCode(error);
         if (gradeRefusal === null) throw error;
         runtimeClosed = error instanceof JudgeChainRefusal && error.runtimeClosed;
-        if (error instanceof JudgeChainRefusal) gradeRefusalDetail = error.detail;
+        if (error instanceof JudgeChainRefusal) {
+          gradeRefusalDetail = error.detail;
+          gradeCleanupCode = error.cleanupCode;
+        }
       }
     }
   }
@@ -604,6 +608,7 @@ async function resultEvent(
     }),
     gradeRefusal,
     gradeRefusalDetail,
+    gradeCleanupCode,
     runtimeClosed,
   };
 }
@@ -746,17 +751,18 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
     let closedRuntimeRefusal: ClosedRuntimeRefusal | null = null;
     for (const { slotId, result } of results) {
       if (result.status === 'finalized' || result.status === 'already_finalized') {
-        const { event, gradeRefusal, gradeRefusalDetail, runtimeClosed } = await resultEvent(
-          deps,
-          artifacts,
-          plan,
-          store,
-          exp,
-          slotId,
-          result,
-          judgeChain,
-          closedRuntimeRefusal,
-        );
+        const { event, gradeRefusal, gradeRefusalDetail, gradeCleanupCode, runtimeClosed } =
+          await resultEvent(
+            deps,
+            artifacts,
+            plan,
+            store,
+            exp,
+            slotId,
+            result,
+            judgeChain,
+            closedRuntimeRefusal,
+          );
         out(event);
         if (gradeRefusal !== null) {
           code = 3;
@@ -766,6 +772,7 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
               slotId,
               runId: result.runId,
               ...(gradeRefusalDetail === undefined ? {} : { detail: gradeRefusalDetail }),
+              ...(gradeCleanupCode === undefined ? {} : { cleanupCode: gradeCleanupCode }),
             }),
           );
         }

@@ -26,6 +26,7 @@ import { CANDIDATE_SEED_RECIPE } from './judging-policy.js';
 import { readReplayHead } from './replay-head.js';
 import { ReplayRefusal, type ReplayRefusalCode } from './replay.js';
 import type { RunRuntime, RunRuntimeRefusal } from './run-runtime.js';
+import type { JudgeCleanupCode } from './judge-exec.js';
 
 type ChainCode =
   | JudgeRefusalCode
@@ -41,6 +42,7 @@ export class JudgeChainRefusal extends Error {
     readonly code: ChainCode,
     readonly runtimeClosed = false,
     readonly detail?: RunRuntimeRefusal['detail'],
+    readonly cleanupCode?: JudgeCleanupCode,
   ) {
     super(code);
     this.name = 'JudgeChainRefusal';
@@ -51,7 +53,8 @@ function requireClean(
   result: JudgeObservationResult,
   failure: 'observations_invalid' | 'unqualified' = 'observations_invalid',
 ): void {
-  if (result.status === 'refused') throw new JudgeChainRefusal(result.code);
+  if (result.status === 'refused')
+    throw new JudgeChainRefusal(result.code, false, undefined, result.cleanupCode);
   if (result.status === 'in_flight' || result.status === 'lost_claim')
     throw new JudgeChainRefusal('recovery_required');
   if (!result.result || result.result.outcome !== 'completed' || result.result.exclusions.length)
