@@ -4,7 +4,11 @@ import { eq, sql } from 'drizzle-orm';
 import { createDatabase, schema, type Database } from '../src/index.js';
 
 const url = process.env.TASK_CLAIM_PROTOCOL_TEST_URL;
-if (url && !new URL(url).pathname.startsWith('/task_claim_protocol_test'))
+// postgres.js lets a query parameter override the database, so a query string is refused too.
+if (
+  url &&
+  (!new URL(url).pathname.startsWith('/task_claim_protocol_test') || new URL(url).search !== '')
+)
   throw new Error('Use a dedicated task_claim_protocol_test database');
 
 // The GATED runner applies the migration corpus before running this file.
