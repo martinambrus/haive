@@ -2,6 +2,8 @@
 
 > **Built** 2026-12-20, zero spend (PRs #1538-#1547; leftovers #1548-#1553, board T871/T872). The first paid run waits for
 > the owner's approval. The status below is the plan as approved.
+> Blocked 2026-12-20 on two prerequisites (no judge calibration corpus in the gemini-v1 pack; caller-typed cohort fields):
+> `docs/plans/benchmark-g3-prereqs.md`.
 >
 > Status: approved 2026-12-19 night (owner Q&A: design and build zero spend overnight, recommendations auto-accepted).
 > Design from a Codex read-only map on main `de146aa5e` (`.claude/tmp/codex-run/SB-PREQ/t867/g3/design-1/last.txt`);

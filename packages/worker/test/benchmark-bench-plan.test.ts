@@ -38,6 +38,7 @@ describe('bench plan', () => {
       'vendor-hash',
       'key-verification',
       'key-plan-refs',
+      'key-calibration',
       'verify-canary',
     ]);
   });

@@ -12,6 +12,7 @@ const AUTHORING = [
   'authoring-shared.ts',
   'key-verification.ts',
   'key-plan-refs.ts',
+  'key-calibration.ts',
   'verify-canary.ts',
 ];
 const FORBIDDEN_IMPORT =
@@ -64,7 +65,12 @@ describe('authoring commands: source boundaries', () => {
 
   it('bench-commands reaches the authoring modules only through a dynamic import', () => {
     const { imports } = scan('bench-commands.ts');
-    for (const spec of ['./key-verification.js', './key-plan-refs.js', './verify-canary.js']) {
+    for (const spec of [
+      './key-verification.js',
+      './key-plan-refs.js',
+      './key-calibration.js',
+      './verify-canary.js',
+    ]) {
       const found = imports.filter((i) => i.spec === spec);
       expect(found.length, spec).toBeGreaterThan(0);
       expect(

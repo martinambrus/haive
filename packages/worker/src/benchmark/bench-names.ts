@@ -11,5 +11,6 @@ export const BENCH_COMMANDS = [
   'vendor-hash',
   'key-verification',
   'key-plan-refs',
+  'key-calibration',
   'verify-canary',
 ] as const;

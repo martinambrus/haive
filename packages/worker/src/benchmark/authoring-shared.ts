@@ -9,10 +9,14 @@ import {
   type FileIdentity,
 } from '@haive/shared/fs-safe';
 
-/** The fixed codes of `bench key-verification`, `bench verify-canary` and `bench key-plan-refs` (exit 3, `{"result":"refused","code"}`). */
+/** The fixed codes of `bench key-verification`, `bench verify-canary`, `bench key-plan-refs` and `bench key-calibration` (exit 3, `{"result":"refused","code"}`). */
 export const AUTHORING_REFUSAL_CODES = [
   'section_unreadable',
   'section_invalid',
+  'corpus_unreadable',
+  'corpus_invalid',
+  'policy_unreadable',
+  'policy_invalid',
   'pack_invalid',
   'verification_missing',
   'verification_invalid',

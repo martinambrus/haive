@@ -1133,9 +1133,9 @@ replay refuses it `artifact_incomplete`, since grading it would grade the trunca
 from the identity's refuses `apply_build_mismatch`. The controller never enqueues a task.
 `test/benchmark-runner-db.test.ts` (see [Testing](testing.md)) proves these against real Postgres and Redis.
 
-The eleven `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`) are `validate`, `dry-plan`, `run`, `status`,
+The thirteen `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`, names in `bench-names.ts`) are `validate`, `dry-plan`, `run`, `status`,
 `recover`, `replay` (`--key-hash`, `--plan-drift refuse|regrade`, default refuse), `credential register` (the owner-only registry writer, see "T867 PR 5b"), `runtime-pins` (see "Runtime pins" under protected PHP verification), `vendor-hash` (see
-"Vendor tree" under protected PHP verification), `key-verification` and `verify-canary` (see "Verification authoring" under protected PHP verification). A plan is one experiment for the cohort's one unit (`units`, when given, must name exactly it) and
+"Vendor tree" under protected PHP verification), `key-verification`, `key-plan-refs`, `key-calibration` and `verify-canary` (see "Verification authoring" under protected PHP verification). A plan is one experiment for the cohort's one unit (`units`, when given, must name exactly it) and
 the cohort must match that unit's manifest fixture and prompt hashes, else `cohort_mismatch`. `dry-plan` and `run` also take `--runtime <abs file> --vendor-dir <abs dir>` (both or neither; `run` also takes the absolute `--registry-dir` of the credential registry, and `--concurrency` must be 1: any other value refuses `concurrency_unsupported`), see "T867 G3-1" below. `run` applies both of `validate`'s gates (`capture_not_ready`, `grader_not_ready`) before it registers the pack, needs
 `--approved-plan-hash`, `--account-ref` equal to the plan's providerRef and an absolute `--artifact-root`, and
 otherwise opens the run runtime ("T867 G3-6a" below); without a runtime document it refuses `runtime_document_missing`, without `--registry-dir` `registry_dir_missing`, and without the production opener `runtime_not_wired` (exit 3, before any database write). Extra slots run
@@ -2179,6 +2179,21 @@ facts are untouched. A judge calibration corpus (`tests.controls.calibration`) i
 control scores are the oracle that nothing else moved. One correction-log entry `plan refs rebound to captured node ids by <author>`; out-dir rules, publishing and
 refusal shape are key-verification's. It prints `{ result: 'written', keyHash, previousKeyHash, inputHash, units, refsRebound, versionsChanged,
 controlOpsRewritten }`.
+
+`bench key-calibration --pack <abs dir> --corpus <abs file> --out <abs dir> --author <id> [--judging-policy <abs file>]` (T867 G3
+prerequisites, `docs/plans/benchmark-g3-prereqs.md`) writes an externally authored judge calibration corpus into a new pack. The corpus
+file is the strict `controls.calibration` shape ("Control corpus" below), at most 512 KiB, read link-free in every path component from `/` (as are `--section`, `--map` and `--judging-policy`). Every unit it names must be a
+manifest fixture and a grading-key unit (`unit_unknown`, the name never echoed); an authored subset is allowed and the other units stay
+`not_calibratable`. The replacement pack is built in memory and checked with the real `validatePack`, `readGradingKey`,
+`readControlCorpus` and `materializeUnit(key, unitId, calibrationUnit(corpus, unitId))` for every included unit, under the effective
+judging options (production defaults, or the `--judging-policy` file's `corpus` plus `judgeOptions`, the same composition the run uses).
+Only `tests.controls.calibration` changes (replaced whole); verification, coverage, ideals, rubric, facts, generator and inputs stay
+byte-identical, `inputHash` must not change and `keyHash` must. One correction entry `calibration corpus added|replaced by <author>`;
+only unreferenced objects are pruned; out-dir rules and private publishing are key-verification's. Refusals are codes only:
+`corpus_unreadable`, `corpus_invalid`, `policy_unreadable`, `policy_invalid`, `unit_unknown`, the shared pack and publication codes, and
+`controls_changed`, which here also means the real grader or a cross-control rule refused an authored control. It prints
+`{ result: 'written', packId, inputHash, previousKeyHash, keyHash, corpusHash, units, controls }`. It does not build judge prompts, so
+the policy's prompt and response byte limits are first exercised by runtime `dry-plan`, which stays the acceptance gate.
 
 `bench verify-canary --pack <abs dir> --unit <unitId> --vendor-dir <abs dir> [--detail-file <abs file>]` runs ONE production-shaped `runProtectedVerification`:
 candidate = the unit's untouched restored base, reference = a second restore plus the section's overlay, through the production docker port (`--pull never`,
