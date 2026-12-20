@@ -191,8 +191,8 @@ export function decodeAuthoring(
   const { pack } = context;
   if (!['public-authored', 'private-authored'].includes(pack.manifest.provenance))
     throw new Error('Only authored packs may be captured');
-  if (a.packId !== pack.manifest.packId || a.family !== pack.manifest.generator.family)
-    throw new Error('Wrong pack/author family');
+  if (a.packId !== pack.manifest.packId) throw new Error('Wrong pack identity');
+  if (a.family !== pack.manifest.generator.family) throw new Error('Wrong author family');
   if (
     a.repository.initial.commit !== pack.manifest.repository.commit ||
     a.repository.initial.gitTree !== pack.manifest.repository.tree
