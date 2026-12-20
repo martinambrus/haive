@@ -1,0 +1,336 @@
+// Real advisory-lock ordering and durable admission require PostgreSQL; variants use pure tests.
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { and, eq, sql } from 'drizzle-orm';
+import { createDatabase, schema, type Database } from '@haive/database';
+import { CONFIG_KEYS, configService } from '@haive/shared';
+import { taskClaimsLockKey, writeTaskClaim } from '@haive/shared/task-claims';
+import { repairSprintClaimBeforeImplementation } from '../src/step-engine/task-claims.js';
+import { sprintPlanningStep } from '../src/step-engine/steps/workflow/06b-sprint-planning.js';
+import type { StepContext } from '../src/step-engine/step-definition.js';
+import { pollLockBarrier } from './support/benchmark-lock-barrier.js';
+
+const url = process.env.TASK_CLAIM_PLANNING_TEST_URL;
+if (url && new URL(url).pathname !== '/task_claim_planning_test')
+  throw new Error('Use a dedicated task_claim_planning_test database');
+describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
+  let db: Database;
+  const owner = randomUUID(),
+    foreignOwner = randomUUID();
+  let repo: string;
+  let park = true,
+    enabled = true,
+    configFailed = false;
+  beforeAll(async () => {
+    db = createDatabase(url!);
+    for (const id of [owner, foreignOwner])
+      await db
+        .insert(schema.users)
+        .values({ id, emailEncrypted: 'fixture', emailBlindIndex: id, passwordHash: 'fixture' });
+    vi.spyOn(configService, 'getBoolean').mockImplementation(async (key) => {
+      if (configFailed) throw new Error('config unavailable');
+      return key === CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED
+        ? enabled
+        : key === CONFIG_KEYS.CROSS_TASK_PARK_ENABLED
+          ? park
+          : false;
+    });
+  });
+  beforeEach(async () => {
+    park = true;
+    enabled = true;
+    configFailed = false;
+    repo = randomUUID();
+    await db
+      .insert(schema.repositories)
+      .values({ id: repo, userId: owner, name: 'admission fixture', source: 'blank' });
+  });
+  afterAll(async () => {
+    vi.restoreAllMocks();
+    if (!db) return;
+    for (const id of [owner, foreignOwner])
+      await db.delete(schema.users).where(eq(schema.users.id, id));
+    await db.$client.end({ timeout: 5 });
+  });
+  async function context(userId = owner) {
+    const taskId = randomUUID(),
+      taskStepId = randomUUID();
+    await db.insert(schema.tasks).values({
+      id: taskId,
+      userId,
+      repositoryId: repo,
+      type: 'workflow',
+      title: userId === foreignOwner ? 'FOREIGN_TITLE_CANARY' : 'fixture',
+      description: 'FOREIGN_SPEC_CANARY',
+      status: 'running',
+      currentStepId: '06b-sprint-planning',
+    });
+    await db.insert(schema.taskSteps).values({
+      id: taskStepId,
+      taskId,
+      stepId: '06b-sprint-planning',
+      stepIndex: 6.2,
+      title: 'Planning',
+      status: 'running',
+    });
+    return {
+      db,
+      taskId,
+      taskStepId,
+      userId,
+      round: 0,
+      epoch: 0,
+      rerunGeneration: 0,
+      logger: { info: vi.fn(), warn: vi.fn() },
+      throwIfCancelled() {},
+    } as unknown as StepContext;
+  }
+  const args = (mode = 'dag', decision = 'proceed') => ({
+    detected: {} as never,
+    iteration: 0,
+    previousIterations: [],
+    formValues: { decision },
+    llmOutput: {
+      mode,
+      estimated_files: ['a.ts', 'b.ts'],
+      issues:
+        mode === 'dag'
+          ? [
+              { id: 'A', title: 'A', estimated_files: ['a.ts'] },
+              { id: 'B', title: 'B', estimated_files: ['b.ts'], depends_on: ['A'] },
+            ]
+          : [],
+      levels: mode === 'dag' ? [['A'], ['B']] : [],
+    },
+  });
+  const apply = (ctx: StepContext, mode = 'dag', decision = 'proceed') =>
+    sprintPlanningStep.apply(ctx, args(mode, decision));
+  const edges = (id: string) =>
+    db
+      .select()
+      .from(schema.taskClaimDependencies)
+      .where(eq(schema.taskClaimDependencies.waiterTaskId, id));
+  const claim = async (id: string) =>
+    (await db.select().from(schema.taskClaims).where(eq(schema.taskClaims.taskId, id)))[0]!;
+  const save = async (ctx: StepContext, output: unknown) => {
+    await db
+      .update(schema.taskSteps)
+      .set({ status: 'done', output: output as Record<string, unknown> })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+  };
+  async function implementation(ctx: StepContext, stepId = '06c-dag-execute') {
+    const taskStepId = randomUUID();
+    await db
+      .update(schema.tasks)
+      .set({ currentStepId: stepId })
+      .where(eq(schema.tasks.id, ctx.taskId));
+    await db.insert(schema.taskSteps).values({
+      id: taskStepId,
+      taskId: ctx.taskId,
+      stepId,
+      stepIndex: stepId === '06c-dag-execute' ? 6.5 : 7,
+      title: 'Implement',
+      status: 'running',
+    });
+    return { ...ctx, taskStepId };
+  }
+  it('serializes concurrent planners at a barrier, retaining every earlier tenure and never a cycle', async () => {
+    const first = await context(),
+      second = await context(),
+      third = await context();
+    const acquired = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    const blocker = db.transaction(async (tx) => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${taskClaimsLockKey(repo)},0))`,
+      );
+      acquired.resolve();
+      await release.promise;
+    });
+    await acquired.promise;
+    const pending: Promise<unknown>[] = [];
+    try {
+      for (const ctx of [first, second, third]) {
+        pending.push(apply(ctx));
+        const count = pending.length;
+        await pollLockBarrier(
+          async () => {
+            const rows = await db.execute(
+              sql`select count(*)::int as n from pg_locks where locktype='advisory' and not granted and database=(select oid from pg_database where datname=current_database())`,
+            );
+            return Number(rows[0]!.n) >= count;
+          },
+          { timeoutMs: 800 },
+        );
+      }
+    } finally {
+      release.resolve();
+      await blocker;
+    }
+    await Promise.all(pending);
+    expect(await edges(first.taskId)).toHaveLength(0);
+    expect(await edges(second.taskId)).toHaveLength(2);
+    expect(await edges(third.taskId)).toHaveLength(4);
+    const bad = await db.execute(
+      sql`select d.* from task_claim_dependencies d join task_claims w on w.task_id=d.waiter_task_id where d.repository_id=${repo}::uuid and d.holder_claimed_at>=w.claimed_at`,
+    );
+    expect(bad).toHaveLength(0);
+    const all = await edges(third.taskId);
+    for (const holder of [first, second])
+      expect(
+        new Set(all.filter((e) => e.holderTaskId === holder.taskId).map((e) => e.holderClaimedAt)),
+      ).toEqual(new Set([(await claim(holder.taskId)).claimedAt]));
+  });
+  it('replan supersedes only unresolved old generations, retains tenure and does not change internal depends_on', async () => {
+    const holder = await context(),
+      waiter = await context();
+    await apply(holder);
+    const a = await apply(waiter);
+    await save(waiter, a);
+    const before = (await claim(waiter.taskId)).claimedAt;
+    await db
+      .update(schema.taskSteps)
+      .set({ status: 'running', output: null, rerunGeneration: 1 })
+      .where(eq(schema.taskSteps.id, waiter.taskStepId));
+    const b = await apply({ ...waiter, rerunGeneration: 1 });
+    expect((a as any).claimAdmission.planningGeneration).not.toBe(
+      (b as any).claimAdmission.planningGeneration,
+    );
+    expect((await edges(waiter.taskId)).map((e) => e.state).sort()).toEqual([
+      'superseded',
+      'superseded',
+      'unresolved',
+      'unresolved',
+    ]);
+    expect((await claim(waiter.taskId)).claimedAt).toBe(before);
+    expect(
+      await db
+        .select({ deps: schema.taskDagIssues.dependsOn })
+        .from(schema.taskDagIssues)
+        .where(
+          and(
+            eq(schema.taskDagIssues.taskId, waiter.taskId),
+            eq(schema.taskDagIssues.issueKey, 'B'),
+          ),
+        ),
+    ).toEqual([{ deps: ['A'] }]);
+  });
+  it.each(['single', 'override'])('derives one whole-spec unit for %s mode', async (kind) => {
+    const holder = await context(),
+      waiter = await context();
+    await apply(holder);
+    await apply(
+      waiter,
+      kind === 'single' ? 'single' : 'dag',
+      kind === 'override' ? 'use_single_agent' : 'proceed',
+    );
+    expect(await edges(waiter.taskId)).toMatchObject([
+      { unitKind: 'single', unitKey: 'spec', overlapFiles: ['a.ts', 'b.ts'] },
+    ]);
+  });
+  it.each([true, false])(
+    'durably records a failed claim and repairs before implementation (park=%s)',
+    async (parkOn) => {
+      park = parkOn;
+      const holder = await context(),
+        waiter = await context();
+      await apply(holder);
+      await db.execute(
+        sql`create function refuse_admission_claim() returns trigger language plpgsql as $$ begin raise exception 'fixture refusal' using errcode='55P03'; end $$`,
+      );
+      await db.execute(
+        sql`create trigger refuse_admission_claim before insert on task_claims for each row execute function refuse_admission_claim()`,
+      );
+      let output: unknown;
+      try {
+        output = await apply(waiter);
+      } finally {
+        await db.execute(sql`drop trigger refuse_admission_claim on task_claims`);
+        await db.execute(sql`drop function refuse_admission_claim()`);
+      }
+      const stored = await db.query.taskSteps.findFirst({
+        where: eq(schema.taskSteps.id, waiter.taskStepId),
+      });
+      expect(stored?.output).toMatchObject({
+        claimAdmission: { state: 'unverified', claimWritten: false },
+      });
+      await save(waiter, output);
+      const ctx = await implementation(waiter);
+      await repairSprintClaimBeforeImplementation(ctx);
+      expect((await claim(waiter.taskId)).expectedFiles).toEqual(['a.ts', 'b.ts']);
+      expect(await edges(waiter.taskId)).toHaveLength(parkOn ? 2 : 0);
+      const repaired = await db.query.taskSteps.findFirst({
+        where: eq(schema.taskSteps.id, waiter.taskStepId),
+      });
+      expect(repaired?.output).toMatchObject({ claimAdmission: { claimWritten: true } });
+      const tenure = (await claim(waiter.taskId)).claimedAt;
+      await repairSprintClaimBeforeImplementation(ctx);
+      expect((await claim(waiter.taskId)).claimedAt).toBe(tenure);
+    },
+  );
+  it('saved detect replay refreshes peers and never leaks foreign or same-owner identities', async () => {
+    const holder = await context(foreignOwner),
+      waiter = await context();
+    await apply(holder, 'single');
+    const detected = {
+      taskBrief: 'own request',
+      spec: 'own spec',
+      specSummary: '',
+      gateFeedback: '',
+      planOrdering: '',
+      claimContext: { files: ['stale.ts'], components: [] },
+    };
+    const prep = () => sprintPlanningStep.llm!.prepare!({ ctx: waiter, detected } as never);
+    await prep();
+    const prompt = () => sprintPlanningStep.llm!.buildPrompt!({ detected } as never);
+    expect(prompt()).toContain('a.ts');
+    for (const canary of [holder.taskId, 'FOREIGN_TITLE_CANARY', 'FOREIGN_SPEC_CANARY', 'stale.ts'])
+      expect(prompt()).not.toContain(canary);
+    await writeTaskClaim(db, {
+      taskId: holder.taskId,
+      expectedFiles: ['fresh.ts'],
+      componentIds: [],
+    });
+    await prep();
+    expect(prompt()).toContain('fresh.ts');
+    expect(prompt()).not.toContain('"a.ts"');
+    park = false;
+    await prep();
+    const off = prompt();
+    delete (detected as any).claimContext;
+    expect(prompt()).toBe(off);
+    await apply(waiter);
+    expect(await edges(waiter.taskId)).toHaveLength(0);
+    enabled = false;
+    park = true;
+    await prep();
+    await apply(waiter);
+    expect(prompt()).toBe(off);
+    expect(await edges(waiter.taskId)).toHaveLength(0);
+  });
+  it('config failure is observable and never enables dependencies or reports an explicit disable', async () => {
+    const holder = await context(),
+      waiter = await context();
+    await apply(holder);
+    configFailed = true;
+    await apply(waiter);
+    expect(await edges(waiter.taskId)).toHaveLength(0);
+    expect(waiter.logger.warn).toHaveBeenCalled();
+  });
+  it('cancel retains unresolved evidence; repository delete cascades waiter tasks and their rows', async () => {
+    const holder = await context(),
+      waiter = await context();
+    await apply(holder);
+    await apply(waiter);
+    await db
+      .update(schema.tasks)
+      .set({ status: 'cancelled' })
+      .where(eq(schema.tasks.id, waiter.taskId));
+    expect(await edges(waiter.taskId)).toHaveLength(2);
+    await db.delete(schema.repositories).where(eq(schema.repositories.id, repo));
+    // tasks.repository_id is SET NULL: evidence remains until waiter deletion.
+    expect(await edges(waiter.taskId)).toHaveLength(2);
+    await db.delete(schema.tasks).where(eq(schema.tasks.id, waiter.taskId));
+    expect(await edges(waiter.taskId)).toHaveLength(0);
+  });
+});

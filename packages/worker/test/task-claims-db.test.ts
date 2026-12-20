@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
 import { createDatabase, hasPgCode, schema, type Database } from '@haive/database';
-import { configService } from '@haive/shared';
+import { CONFIG_KEYS, configService } from '@haive/shared';
 import { refreshTaskClaim, writeTaskClaim } from '@haive/shared/task-claims';
 const git = vi.hoisted(() => ({ run: vi.fn(), close: vi.fn() }));
 vi.mock('../src/repo/git-exec.js', () => ({ gitExec: git.run }));
@@ -31,7 +31,9 @@ describe.skipIf(!url)('06b claims (real PostgreSQL)', () => {
     await db
       .insert(schema.repositories)
       .values({ id: repo, userId: owner, name: 'claims worker fixture', source: 'blank' });
-    vi.spyOn(configService, 'getBoolean').mockImplementation(async () => h.enabled);
+    vi.spyOn(configService, 'getBoolean').mockImplementation(
+      async (key) => key === CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED && h.enabled,
+    );
   });
   beforeEach(async () => {
     h.enabled = true;

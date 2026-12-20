@@ -22,7 +22,7 @@ vi.mock('../src/step-engine/steps/onboarding/_helpers.js', () => ({
   loadPreviousStepOutput: async (_db: unknown, _task: string, step: string) =>
     step === '01-worktree-setup' ? h.setup() : h.spec(),
 }));
-import { configService } from '@haive/shared';
+import { CONFIG_KEYS, configService } from '@haive/shared';
 import {
   CLAIM_GIT_TIMEOUT_MS,
   refreshClaimActualFiles,
@@ -57,7 +57,9 @@ beforeEach(() => {
   h.claim.mockResolvedValue({ taskId: randomUUID() });
   h.spec.mockResolvedValue(null);
   h.setup.mockResolvedValue({ status: 'done', output: { baseBranch: 'main' } });
-  vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+  vi.spyOn(configService, 'getBoolean').mockImplementation(
+    async (key) => key === CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED,
+  );
 });
 
 it.each([new TaskCancelledError(), new StepSupersededError(randomUUID())])(

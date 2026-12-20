@@ -1,4 +1,10 @@
 export {
+  claimPlanningUnits,
+  recordClaimDependencies,
+  type ClaimPlanningUnit,
+  type SprintClaimAdmission,
+} from './task-claim-dependencies.js';
+export {
   readPlannerClaims,
   claimParkingEnabled,
   buildPlannerClaimContext,
@@ -158,6 +164,7 @@ async function mutateClaim(
   write: (tx: DbTx, repositoryId: string) => Promise<void>,
   beforeWrite: Guard | undefined,
   limits: ClaimWriteLimits,
+  afterWrite?: (tx: DbTx, repositoryId: string, hotspots: string[]) => Promise<void>,
 ) {
   if (!(await claimsEnabled())) return;
   const task = await db.query.tasks.findFirst({
@@ -201,6 +208,12 @@ async function mutateClaim(
     });
     if (!current) return;
     await boundedLockWait(tx, () => write(tx, repositoryId), limits.lateLockMs);
+    if (afterWrite)
+      await boundedLockWait(
+        tx,
+        () => afterWrite(tx, repositoryId, repo.hotspots),
+        limits.lateLockMs,
+      );
     // Foreign task event FKs must not wait indefinitely behind a concurrent task deletion.
     await boundedLockWait(
       tx,
@@ -222,6 +235,7 @@ export async function writeTaskClaim(
   input: ClaimInput,
   beforeWrite?: Guard,
   limits: Partial<ClaimWriteLimits> = {},
+  afterWrite?: (tx: DbTx, repositoryId: string, hotspots: string[]) => Promise<void>,
 ): Promise<void> {
   const maxFiles = limits.maxFiles ?? MAX_TASK_CLAIM_FILES;
   await mutateClaim(
@@ -255,6 +269,7 @@ export async function writeTaskClaim(
     },
     beforeWrite,
     { ...CLAIM_WRITE_LIMITS, ...limits },
+    afterWrite,
   );
 }
 

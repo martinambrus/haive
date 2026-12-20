@@ -1,4 +1,8 @@
-import { buildPlannerClaimContext, type PlannerClaims } from '@haive/shared/task-claims';
+import {
+  buildPlannerClaimContext,
+  type PlannerClaims,
+  type SprintClaimAdmission,
+} from '@haive/shared/task-claims';
 import { loadPlannerClaims, recordSprintClaim } from '../../task-claims.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
@@ -50,6 +54,7 @@ interface SprintPlanningApply {
   /** 'stub' when the planner produced output that could not be turned into a usable
    *  plan, so it fell back to single-agent. Surfaces a degraded note (DEGRADED_SOURCES). */
   source?: 'stub';
+  claimAdmission?: SprintClaimAdmission;
 }
 
 interface PrePlanningOutput {
@@ -537,15 +542,20 @@ export const sprintPlanningStep: StepDefinition<SprintPlanningDetect, SprintPlan
     let planId: string | null = null;
     let issueCount = 0;
     let levelCount = 0;
-    await recordSprintClaim(ctx, plan, async (db) => {
-      const planningCtx = { ...ctx, db };
-      if (mode === 'dag') {
-        planId = await persistPlan(planningCtx, plan, mode, autoResolve, reviewEnabled);
-        const counts = await fanOutDag(planningCtx, planId, plan);
-        issueCount = counts.issueCount;
-        levelCount = counts.levelCount;
-      }
-    });
+    const claimAdmission = await recordSprintClaim(
+      ctx,
+      plan,
+      async (db) => {
+        const planningCtx = { ...ctx, db };
+        if (mode === 'dag') {
+          planId = await persistPlan(planningCtx, plan, mode, autoResolve, reviewEnabled);
+          const counts = await fanOutDag(planningCtx, planId, plan);
+          issueCount = counts.issueCount;
+          levelCount = counts.levelCount;
+        }
+      },
+      mode,
+    );
 
     if (degraded) {
       ctx.logger.warn('sprint planner output unparseable — single-agent fallback (degraded)');
@@ -560,6 +570,7 @@ export const sprintPlanningStep: StepDefinition<SprintPlanningDetect, SprintPlan
       planId,
       issueCount,
       levelCount,
+      ...(claimAdmission ? { claimAdmission } : {}),
       ...(degraded ? { source: 'stub' as const } : {}),
     };
   },
