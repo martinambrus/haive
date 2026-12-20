@@ -322,10 +322,8 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
     expect((await parked()).waitStartedAt).toBe(p.waitStartedAt);
     expect(dispatch).not.toHaveBeenCalled();
   });
-  it('accepts the explicit claim_blocked result through the real queue handoff and schedules an ordinary tick', async () => {
-    stepRegistry.override(dagExecuteStep);
-    handoffs.jobs.length = 0;
-    const queueContext = {
+  const queueContext = () =>
+    ({
       taskId: ctx.taskId,
       userId: owner,
       workflowType: 'workflow',
@@ -345,8 +343,42 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       customSteps: {},
       fixLoop: null,
       deadAt: null,
-    } as Parameters<typeof handleResult>[1];
-    await handleResult(db, queueContext, '06c-dag-execute', {
+    }) as Parameters<typeof handleResult>[1];
+  it.each(['admission', 'edges'] as const)(
+    'fails claim_blocked with units missing from %s',
+    async (kind) => {
+      stepRegistry.override(dagExecuteStep);
+      handoffs.jobs.length = 0;
+      if (kind === 'edges')
+        await db
+          .delete(schema.taskClaimDependencies)
+          .where(eq(schema.taskClaimDependencies.waiterTaskId, ctx.taskId));
+      await handleResult(db, queueContext(), '06c-dag-execute', {
+        status: 'claim_blocked',
+        row: await row(),
+        units: kind === 'admission' ? [{ ...units[0]!, key: 'UNKNOWN' }] : units,
+      });
+      expect((await row()).status).toBe('failed');
+      expect((await row()).errorMessage).toContain('Claim park');
+      expect(handoffs.jobs).toHaveLength(0);
+    },
+  );
+  it('delays a disabled claim_blocked handoff', async () => {
+    stepRegistry.override(dagExecuteStep);
+    handoffs.jobs.length = 0;
+    enabled = false;
+    await handleResult(db, queueContext(), '06c-dag-execute', {
+      status: 'claim_blocked',
+      row: await row(),
+      units,
+    });
+    expect(handoffs.jobs).toHaveLength(1);
+    expect(handoffs.jobs[0]!.options.delay).toBe(15_000);
+  });
+  it('accepts the explicit claim_blocked result through the real queue handoff and schedules an ordinary tick', async () => {
+    stepRegistry.override(dagExecuteStep);
+    handoffs.jobs.length = 0;
+    await handleResult(db, queueContext(), '06c-dag-execute', {
       status: 'claim_blocked',
       row: await row(),
       units,

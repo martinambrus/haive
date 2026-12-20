@@ -27,6 +27,7 @@ import type { AdvanceStepParams } from '../step-engine/step-runner.js';
 type Row = typeof schema.taskSteps.$inferSelect;
 type Park = typeof schema.taskClaimParks.$inferSelect;
 export const CLAIM_PARK_POLL_MS = 15_000;
+export class ClaimParkInputError extends Error {}
 type WriteResult = { status: 'parked' | 'disabled' | 'held' | 'superseded' };
 export interface ClaimParkPollSeams extends Partial<ClaimContinuationSeams> {
   /** Ordinary ADVANCE only, after commit. Never recovery's epoch-wide dedup id. */
@@ -171,12 +172,12 @@ export async function parkForClaims(
   if (!source) return { status: 'superseded' };
   const units = deferred.map((u) => claimDeferredUnitSchema.parse(u));
   if (!units.length || new Set(units.map((u) => u.key)).size !== units.length)
-    throw new Error('Claim park requires distinct named units');
+    throw new ClaimParkInputError('Claim park requires distinct named units');
   try {
     return await ctx.db.transaction(async (tx) => {
       const { step, admission, repositoryId } = await fence(ctx, tx, row, source);
       if (units.some((u) => !admission.units.some((a) => a.kind === u.kind && a.key === u.key)))
-        throw new StepSupersededError(row.id);
+        throw new ClaimParkInputError('Claim park units are absent from the admitted plan');
       const edges = await tx
         .select()
         .from(schema.taskClaimDependencies)
@@ -189,7 +190,7 @@ export async function parkForClaims(
           ),
         );
       if (units.some((u) => !edges.some((d) => d.unitKind === u.kind && d.unitKey === u.key)))
-        throw new StepSupersededError(row.id);
+        throw new ClaimParkInputError('Claim park units have no unresolved dependency edges');
       const stillEnabled = await enabled(ctx);
       if (stillEnabled === undefined) return { status: 'held' as const };
       if (!stillEnabled) return { status: 'disabled' as const };

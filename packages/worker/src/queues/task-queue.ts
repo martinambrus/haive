@@ -1,4 +1,9 @@
-import { parkForClaims, pollClaimPark, CLAIM_PARK_POLL_MS } from './task-claim-park.js';
+import {
+  ClaimParkInputError,
+  parkForClaims,
+  pollClaimPark,
+  CLAIM_PARK_POLL_MS,
+} from './task-claim-park.js';
 import {
   assertClaimRevivalPrepared,
   requestTaskClaimRelease,
@@ -2428,7 +2433,14 @@ export async function handleResult(
         epoch: ctx.orchestrationEpoch,
       };
       const claimCtx = buildStepContext(params, result.row, new AbortController().signal, () => {});
-      const parked = await parkForClaims(claimCtx, result.row, result.units);
+      let parked;
+      try {
+        parked = await parkForClaims(claimCtx, result.row, result.units);
+      } catch (error) {
+        if (!(error instanceof ClaimParkInputError)) throw error;
+        await failStepTransition(db, ctx, result.row, error.message);
+        return;
+      }
       if (parked.status !== 'superseded')
         await enqueueAdvance(
           ctx.taskId,
@@ -2436,7 +2448,7 @@ export async function handleResult(
           stepId,
           result.row.round,
           ctx.orchestrationEpoch,
-          parked.status === 'disabled' ? undefined : { delayMs: CLAIM_PARK_POLL_MS },
+          { delayMs: CLAIM_PARK_POLL_MS },
         );
       return;
     }
