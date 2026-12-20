@@ -70,7 +70,7 @@ describe('guarded replay grade append', () => {
       await expect(w.store.appendGrade(w.input, { expectedHead: head })).rejects.toMatchObject({
         code: 'grade_head_changed',
       });
-      expect(w.statements[0]).toContain('FOR UPDATE');
+      expect(w.statements[0]).toContain('FOR NO KEY UPDATE');
       expect(w.statements.some((s) => s.includes('INSERT'))).toBe(false);
     },
   );
@@ -86,7 +86,8 @@ describe('guarded replay grade append', () => {
   it.each([null, head])('inserts against the matching snapshot %j', async (expectedHead) => {
     const w = fixture(expectedHead ? [expectedHead] : []);
     await expect(w.store.appendGrade(w.input, { expectedHead })).resolves.toBeUndefined();
-    expect(w.statements[0]).toContain('FOR UPDATE');
+    expect(w.statements[0]).toContain('FOR NO KEY UPDATE');
+    expect(w.statements[1]).toContain('SELECT h.grader_version, h.key_hash, h.replay_identity');
     expect(w.statements[1]).toContain('NOT EXISTS');
     expect(w.statements[2]).toContain('INSERT');
   });

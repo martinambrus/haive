@@ -286,13 +286,13 @@ export class BenchmarkStore {
     await this.sql
       .begin(async (tx) => {
         const run = mapped<RunRow>(
-          await tx`SELECT * FROM benchmark_runs WHERE id = ${g.runId} FOR UPDATE`,
+          await tx`SELECT * FROM benchmark_runs WHERE id = ${g.runId} FOR NO KEY UPDATE`,
         )[0];
         if (!run) throw new BenchmarkStoreError('run_missing');
         if (run.outcome === null) throw new BenchmarkStoreError('grade_on_unfinalized_run');
         if (guard) {
-          const heads = mapped<GradeSummary>(
-            await tx`SELECT h.* FROM benchmark_grades h
+          const heads = mapped<Pick<GradeSummary, 'graderVersion' | 'keyHash' | 'replayIdentity'>>(
+            await tx`SELECT h.grader_version, h.key_hash, h.replay_identity FROM benchmark_grades h
             WHERE h.run_id = ${g.runId} AND h.grader_version = ${g.graderVersion}
             AND NOT EXISTS (SELECT 1 FROM benchmark_grades s WHERE s.run_id = h.run_id
               AND s.superseded_grader_version = h.grader_version
