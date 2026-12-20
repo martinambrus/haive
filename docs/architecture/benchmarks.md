@@ -662,13 +662,17 @@ planning document: a seed-node body alone is not delivery. The seed plan has one
 one target, no cycles, unknown parents or children beneath the target. UUIDv5 identities use
 a fixed namespace, pack ID, semantic role and seed, independent of transport hashes and scratch.
 
-The 32 KiB author budget includes the JSON and unique document source bytes. Per-unit limits
+The 32 KiB author budget counts raw file bytes: the packet as read plus each unique document once
+(`authoringRawBytes`, refusal `Authored packet byte limit`). The stored seed has its own 32 KiB cap on
+its canonical JSON (`seedCanonicalBytes`, `Authored seed limit`), which document text escaped in JSON
+can reach before the raw budget does. Per-unit limits
 remain three overlay files/8 KiB, 2 KiB form JSON, 1 KiB summary plus feedback and eight plan
 nodes, with injectable bounds. JSON is bounded before recursive validation. Packet/document
 reads use held descriptors and refuse links, hard links, moving files and oversized files.
 Prose lint refuses family names, common trap/private/hidden-test markers and exact protected
 byte bodies/substantial paragraphs, including JSON-escaped excerpts, without parsing or
-returning protected objects. Known repository paths are exempted from the family-name scan.
+returning protected objects. Plan node titles get the full lint; plan node bodies, which are
+stored in the input-half state but never delivered (above), get only the protected-overlap check. Known repository paths are exempted from the family-name scan.
 These mechanical checks do not prove semantic neutrality or recognize arbitrary criterion IDs;
 the same-family author must still audit content for answer hints and private leakage.
 
@@ -745,7 +749,7 @@ skeleton, host path bindings and the names of the reads preparation will issue.
 - `triage`: `00-triage`.
 - `implement`: `07-phase-2-implement` with the spec-stage, gate-feedback, task-meta, env-template
   and plan-impact reads. A spec section over eight body lines refuses through the real
-  `condenseDocument`.
+  `condenseDocument` (a terminating newline is not a line).
 - `plan`: `01-plan-build`. The authored plan is seeded as every row `loadPlanSkeletons` returns;
   the target's version binds the expansion offer; `kbFiles` are sorted; the repository is named
   `benchmark-repository` because the authored seed carries no name.
@@ -1187,12 +1191,16 @@ print and compare the same hash:
 - Judge slots: one per calibration plan entry plus two seeded candidate slots per contestant slot (primary and extra
   phases, recipe name `contestant-slot-v1`). They count in the aggregate and judge call budgets and in the per-dimension
   reservations with exact decimal comparison (`plan-budget.ts`); an unbounded dimension still needs `allowUnbounded`.
+- The captured preparation image binds the run (T871): the input cohort's `images.agent` and the runtime document's
+  `images.sandbox` must both equal the pack's captured `preparationImageId`, else `runtime_mismatch`. That id is a
+  local image build id, so a rebuilt sandbox image or another host needs that exact image or a recapture.
 - Refusals: `runtime_invalid`, `runtime_mismatch`, `vendor_mismatch`, `verification_image_mismatch`,
   `judge_plan_refused` (with the eligibility or calibration code as `detail`), `author_family_unavailable`, and
   `json_limit` for a plan over the canonical size cap. `dry-plan` opens no store and builds no port.
 
-In runtime mode the input file's `admission`, `providerSnapshot`, `imageIdentity` and the cohort's agent image, limits,
-verifier, egress, tool-policy and judge pins are replaced by the derived values without comparison: read the effective
+In runtime mode the input file's `admission`, `providerSnapshot`, `imageIdentity` and the cohort's limits,
+verifier, egress, tool-policy and judge pins are replaced by the derived values without comparison (the agent image is
+compared first, above): read the effective
 plan `dry-plan` prints, not the input file. Not read at run time yet (G3-5 and G3-6 add the comparisons):
 `cohort.images.retrieval`, `cohort.compositionHash`, `transport.toolPolicyHash`, the judge pins, and the recipes the
 policy names. Run time reads a frozen snapshot's CLI through `snapshotCli` (`cli`, else `name`, else `unknown`), the
