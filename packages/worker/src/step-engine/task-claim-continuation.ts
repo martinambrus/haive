@@ -416,9 +416,11 @@ export async function advanceClaimContinuation(
           landedBase: release.landedBase,
         });
       }
-      const releases = [...releaseMap.values()].sort((a, b) =>
-        releaseSetIdentity([a]).localeCompare(releaseSetIdentity([b])),
-      );
+      const releases = [...releaseMap.values()].sort((a, b) => {
+        const left = releaseSetIdentity([a]),
+          right = releaseSetIdentity([b]);
+        return left < right ? -1 : left > right ? 1 : 0;
+      });
       const landed = releases.filter((r) => r.outcome === 'landed');
       let baseBranch: string | null = null,
         baseCommit: string | null = null;

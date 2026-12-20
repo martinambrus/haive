@@ -1,16 +1,9 @@
 import { z } from 'zod';
-import { normalizeClaimPaths, MAX_TASK_CLAIM_FILES } from './task-claim-paths.js';
+import { boundClaimPaths, normalizeClaimPaths, MAX_TASK_CLAIM_FILES } from './task-claim-paths.js';
 import { fencedAgentBlock } from './utils/fenced-agent-text.js';
 
 const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
-const paths = z
-  .array(z.string())
-  .max(MAX_TASK_CLAIM_FILES)
-  .refine(
-    (files) =>
-      JSON.stringify(normalizeClaimPaths(files)) === JSON.stringify([...new Set(files)].sort()),
-    'Expected repository-relative paths without omissions',
-  );
+const paths = z.array(z.string()).transform((files) => boundClaimPaths(files).files);
 export const claimDeferredUnitSchema = z
   .object({
     kind: z.enum(['dag_issue', 'single']),
@@ -91,7 +84,11 @@ export function releaseSetIdentity(releases: readonly ClaimReleaseEvidence[]): s
         landedCommit: release.landedCommit,
         landedBase: release.landedBase,
       }))
-      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+      .sort((a, b) => {
+        const left = JSON.stringify(a),
+          right = JSON.stringify(b);
+        return left < right ? -1 : left > right ? 1 : 0;
+      }),
   );
 }
 
@@ -181,6 +178,7 @@ export function buildClaimRevisitPrompt(
   units: readonly ClaimDeferredUnit[],
   holders: readonly ClaimRevisitHolder[],
   viewerUserId: string,
+  holderWorkMerged = true,
 ): string {
   const projected = holders.map((holder) => ({
     changedPaths: normalizeClaimPaths(holder.changedPaths).slice(0, MAX_TASK_CLAIM_FILES),
@@ -200,7 +198,10 @@ export function buildClaimRevisitPrompt(
     fencedAgentBlock(JSON.stringify({ units, holders: projected })),
     'Return exactly one decision for every deferred unit key, with no duplicate or unknown key.',
     'Keep existing scope, adjust its description and estimatedFiles, or drop it with a nonempty reason.',
-    'Use supplied_by_holder only when the incorporated holder work supplies that unit; otherwise use undelivered.',
+    "Use supplied_by_holder only when the holder's work was merged and supplies that unit; otherwise use undelivered.",
+    holderWorkMerged
+      ? 'Holder work was merged into this task.'
+      : 'No holder work was merged; use undelivered for any drop.',
     'Do not edit files. Return one JSON object, optionally inside one json code fence:',
     '{"decisions":[{"unitKey":"<key>","action":"keep"}]}',
     'adjust: {"unitKey":"<key>","action":"adjust","description":"...","estimatedFiles":["path"]}',

@@ -26,7 +26,6 @@ describe('claim continuation contract', () => {
       [keep('A'), { unitKey: 'B', action: 'drop', reason: 'provided' }],
       [keep('A'), { unitKey: 'B', action: 'drop', reason: '', disposition: 'undelivered' }],
       [keep('A'), { unitKey: 'B', action: 'adjust', estimatedFiles: ['b.ts'] }],
-      [keep('A'), { unitKey: 'B', action: 'adjust', description: 'x', estimatedFiles: ['../x'] }],
     ].map((decisions) => ({ decisions })),
   )('refuses incomplete, duplicate, unknown or invalid decisions %#', ({ decisions }) => {
     expect(() => validateRevisitDecision({ decisions }, units)).toThrow();
@@ -60,11 +59,81 @@ describe('claim continuation contract', () => {
     expect(releaseSetIdentity([a, b])).toBe(releaseSetIdentity([b, a]));
     expect(releaseSetIdentity([a])).not.toBe(releaseSetIdentity([b]));
   });
-  it('refuses unknown journal versions and unvalidated decisions at rest', () => {
+  it('refuses unknown journal versions', () => {
     expect(claimResumeSchema.safeParse({ version: 2 }).success).toBe(false);
-    expect(
-      claimResumeSchema.safeParse({ version: 1, decision: { decisions: [keep('X')] } }).success,
-    ).toBe(false);
+  });
+  it('reaches the persisted-decision refinement with a structurally valid journal', () => {
+    const release = {
+      repositoryId: randomUUID(),
+      holderTaskId: randomUUID(),
+      claimedAt: '2026-12-20 12:00:00.000001',
+      outcome: 'ended_without_landing',
+      landedCommit: null,
+      landedBase: null,
+    } as const;
+    const journal = {
+      version: 1,
+      source: { plannerStepId: randomUUID(), plannerGeneration: 0, stepGeneration: 0 },
+      releaseSet: [release],
+      releaseSetId: releaseSetIdentity([release]),
+      units,
+      baseBranch: null,
+      baseCommit: null,
+      merge: { status: 'skipped' },
+      revisit: {
+        invocationId: randomUUID(),
+        payload: null,
+        enqueued: true,
+        decision: { decisions: [keep('A'), keep('B')] },
+        failure: null,
+      },
+      applied: false,
+    };
+    expect(claimResumeSchema.safeParse(journal).success).toBe(true);
+    journal.revisit.decision.decisions = [keep('A'), keep('UNKNOWN')];
+    const result = claimResumeSchema.safeParse(journal);
+    expect(result.success).toBe(false);
+    if (!result.success)
+      expect(result.error.issues).toContainEqual({
+        code: 'custom',
+        message: 'Invalid persisted revisit decision',
+        path: [],
+      });
+  });
+  it('normalises, de-duplicates and sorts estimated files instead of refusing an adjustment', () => {
+    const result = validateRevisitDecision(
+      {
+        decisions: [
+          keep('A'),
+          {
+            unitKey: 'B',
+            action: 'adjust',
+            description: 'Revised',
+            estimatedFiles: ['z.ts', './b.ts', 'b.ts', 'src\\x.ts', '../escape', '/absolute'],
+          },
+        ],
+      },
+      units,
+    );
+    expect(result.decisions[1]).toMatchObject({ estimatedFiles: ['b.ts', 'src/x.ts', 'z.ts'] });
+  });
+  it('uses code-unit ordering for persisted release identity', () => {
+    const release = {
+      repositoryId: randomUUID(),
+      holderTaskId: randomUUID(),
+      claimedAt: '2026-12-20 12:00:00.000001',
+      outcome: 'landed',
+      landedCommit: 'a'.repeat(40),
+      landedBase: 'Z',
+    } as const;
+    const releases = [release, { ...release, landedBase: 'a' }];
+    const identity = releaseSetIdentity(releases);
+    expect(JSON.parse(identity).map((r: any) => r.landedBase)).toEqual(['Z', 'a']);
+  });
+  it('states that supplied_by_holder requires a merged holder landing', () => {
+    expect(buildClaimRevisitPrompt(units, [], randomUUID())).toContain(
+      "only when the holder's work was merged",
+    );
   });
   it('projects foreign holders before fencing; their title, summary, message and id never reach a prompt', () => {
     const holder = {
