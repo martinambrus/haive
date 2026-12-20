@@ -3,7 +3,7 @@ import {
   type InstallationInventory,
 } from '../src/benchmark/installation-measurement.js';
 import { OBSERVATION_PORT_TIMEOUTS } from '../src/benchmark/observation-port.js';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   mkdirSync,
@@ -16,6 +16,8 @@ import {
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_RAG_SEARCH_CONFIG } from '@haive/shared/rag';
+import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { INSTALL_LABEL } from '@haive/shared/naming';
 import type { Pack } from '@haive/module-benchmarks/contracts';
 
@@ -54,7 +56,16 @@ import { promptBytes, readPreparation } from '../src/benchmark/capture.js';
 import { publishPack } from '../src/benchmark/publish-pack.js';
 import { RUN_MEMBER, openRunBundle } from '../src/benchmark/run-bundle.js';
 import { RunJournal } from '../src/benchmark/run-journal.js';
-import { runSlot, type ObservationPort, type RunDeps } from '../src/benchmark/run.js';
+import { RECIPE_SOURCE_HASHES } from '../src/benchmark/recipe-hashes.js';
+import type { Lease } from '../src/benchmark/credential-broker.js';
+import type { RetrievalMaterial } from '../src/benchmark/observation-stores.js';
+import type { PreparedContestant } from '../src/benchmark/observation-port.js';
+import {
+  runSlot,
+  type ObservationPort,
+  type RunDeps,
+  type ObservationRequest,
+} from '../src/benchmark/run.js';
 import { spawnAndCollect } from '../src/sandbox/docker-runner.js';
 import { SANDBOX_UID } from '../src/sandbox/sandbox-identity.js';
 import { SANDBOX_WORKDIR } from '../src/sandbox/sandbox-runner.js';
@@ -69,7 +80,8 @@ import { FakeStore, makeCohort, makeInput, makePack } from './support/benchmark-
  * the real private Postgres and Redis start and migrate, and the real host child runs under tsx.
  * No model call, no real credential (the transport is gemini, env-delivered, the value is random),
  * no database of the dev stack (the controller uses a fake store). Retrieval is OFF in this row: its
- * image is a stand-in (alpine:3) that is only validated and inspected, never started. Never pulls
+ * image is a stand-in (alpine:3) that is only validated and inspected, never started. A separate
+ * prove/release row opts into the real retrieval image and launches no child or provider. Never pulls
  * or builds. The production port labels everything owner `bench` with a per-observation install
  * label, so isolation is proven by read-only label listings; the safety net removes only names the
  * recorder saw this row create, resolving containers and networks to exact ids. An enabled run without the images FAILS: it never skips.
@@ -94,7 +106,7 @@ const measured = (line: string) => {
 };
 const lines = (text: string) => text.split('\n').filter((l) => l !== '');
 
-// Setup scans once; each real child has its own production readiness window plus run/cleanup.
+// Real child rows scan once; each child has its own production readiness window plus run/cleanup.
 const CHILD_LIFECYCLE_MS = OBSERVATION_PORT_TIMEOUTS.childReadyMs + 300_000;
 let installation: InstallationInventory;
 let parent = '';
@@ -343,7 +355,9 @@ describe.skipIf(!enabled)('benchmark production observation port against real do
     }
     images = resolved as typeof images;
     // MEASURED (5a/5b rows): Docker Desktop binds a directory under the WSL home; /tmp is not one the daemon sees.
-    parent = mkdtempSync(join(homedir(), '.t867p5c-prodport-'));
+    parent = mkdtempSync(
+      join(process.env.BENCHMARK_DOCKER_ARTIFACT_PARENT ?? homedir(), '.t867p5c-prodport-'),
+    );
     chmodSync(parent, 0o700);
     const root = join(parent, 'artifacts');
     mkdirSync(root, { mode: 0o700 });
@@ -428,6 +442,140 @@ describe.skipIf(!enabled)('benchmark production observation port against real do
       if (parent) rmSync(parent, { recursive: true, force: true });
     }
   }, 120_000);
+
+  it.skipIf(!process.env.BENCHMARK_RETRIEVAL_IMAGE_ID)(
+    'proves and releases retrieval ON with the real retrieval image, without a child or provider',
+    async () => {
+      const image = process.env.BENCHMARK_RETRIEVAL_IMAGE_ID!;
+      expect(image).toMatch(IMAGE_ID);
+      const mark = recorder.calls.length;
+      const input = (await buildWorld({ sleepMs: 0, marker: '' }, true)) as ProductionPortInput;
+      const tree = { files: [], directories: [] };
+      const treeHash = sha256(canonicalJson(tree));
+      const material: RetrievalMaterial = {
+        corpus: {
+          version: 2,
+          recipe: {
+            version: 's4b-lexical-v1',
+            collectorSourceHash: RECIPE_SOURCE_HASHES.collector,
+            chunkerSourceHash: RECIPE_SOURCE_HASHES.chunker,
+            textConfig: 'haive_english_unaccent_v1',
+            postgresMajor: 18,
+          },
+          settings: { ...DEFAULT_RAG_SEARCH_CONFIG, lexicalOnly: true },
+        },
+        settings: { ...DEFAULT_RAG_SEARCH_CONFIG, lexicalOnly: true },
+        snapshot: {
+          role: 'initial',
+          commit: 'a'.repeat(40),
+          gitTree: 'b'.repeat(40),
+          sourceTreeHash: treeHash,
+          files: [],
+          chunks: [],
+        },
+        treeBefore: { ...tree, hash: treeHash },
+        repositoryId: randomUUID(),
+        lspAvailable: false,
+      };
+      const cohort = {
+        ...makeCohort(pack),
+        retrieval: {
+          snapshotHash: sha256(canonicalJson(material.snapshot)),
+          chunkerHash: RECIPE_SOURCE_HASHES.chunker,
+          indexHash: sha256(canonicalJson(material.corpus)),
+          textConfig: material.corpus.recipe.textConfig,
+        },
+      };
+      cohort.images.agent = images.sandbox;
+      cohort.transport.egressHash = allowlistIdentity(
+        egressProfile('claude-code'),
+        images.gateway,
+      ).hash;
+      cohort.implementation.limitsHash = limitsIdentity(LIMITS_BASE).hash;
+      const run = { id: randomUUID(), snapshot: { unitId: 'triage-a' } };
+      const req = {
+        experiment: {
+          id: randomUUID(),
+          cohort,
+          packId: pack.manifest.packId,
+          inputHash: pack.manifest.inputHash,
+          keyHash: pack.manifest.keyHash,
+        },
+        run,
+        snapshot: run.snapshot,
+        accountRef: 'cred_synthetic',
+        wallMs: LIMITS_BASE.timeoutMs,
+      } as unknown as ObservationRequest;
+      const lease = {
+        leaseId: 'synthetic-proof-only',
+        ownedVolumes: [],
+        mounts: [],
+      } as unknown as Lease;
+      const acquire = vi.fn(async () => lease);
+      const finish = vi.fn(async () => ({ ok: true as const, carried: false, generation: 0 }));
+      const child = vi.fn(async () => {
+        throw new Error('proof must not launch a child');
+      });
+      const prepared: PreparedContestant = {
+        spec: { command: 'node', args: [], env: {}, steerable: false },
+        prompts: { source: Buffer.from('synthetic'), final: Buffer.from('synthetic') },
+        delivery: null,
+        effortDecision: null,
+        provider: { name: null, authMode: 'api_key', cacheTtl: '5m', modelKey: null },
+        retrieval: material,
+      };
+      const port = await createProductionObservationPort(
+        { ...input, transport: 'claude-code', images: { ...images, retrieval: image } },
+        {
+          broker: { check: async () => {}, acquire, finish },
+          createContestant: () => ({ prepare: async () => prepared, finish: vi.fn() }),
+          createChildRunner: () => child,
+          options: {
+            timeouts: { proveMs: 200_000 },
+            restoreBase: async (_pack, _unit, scratchParent) => {
+              mkdirSync(join(scratchParent, 'repo'), { mode: 0o700 });
+              return { anchor: scratchParent, directory: 'repo', release: async () => {} };
+            },
+          },
+        },
+      );
+      const result = await port.prove!(req, {});
+      measured(
+        `retrieval ON proof: ${JSON.stringify({ ok: result.ok, ...(!result.ok ? { code: result.code } : {}) })}; image ${image}`,
+      );
+      try {
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        const calls = recorder.calls.slice(mark).filter((c) => c.cmd === 'docker');
+        const create = calls.find((c) => c.args[0] === 'create' && c.args.includes(image));
+        expect(create).toBeDefined();
+        const at = create!.args.indexOf('--name');
+        const name = create!.args[at + 1]!;
+        const inspected = await docker(['inspect', '--format', '{{json .}}', name]);
+        expect(inspected.exitCode).toBe(0);
+        const c = JSON.parse(inspected.stdout);
+        expect(c.Image).toBe(image);
+        expect(c.Config.User).toBe('65534:65534');
+        expect(c.HostConfig.ReadonlyRootfs).toBe(true);
+        expect(c.HostConfig.CapDrop).toEqual(['ALL']);
+        expect(c.State.Running).toBe(true);
+        expect(
+          (await docker(['exec', c.Id, 'node', '/app/retrieval.mjs', '--ready'])).exitCode,
+        ).toBe(0);
+        expect(acquire).toHaveBeenCalledTimes(1);
+      } finally {
+        if (result.ok) await result.proof.release();
+      }
+      expect(finish).toHaveBeenCalledTimes(1);
+      expect(child).not.toHaveBeenCalled();
+      const label = observationIdentity(
+        { experiment: req.experiment.id, observation: run.id },
+        LIVE,
+      ).installId;
+      expect(await labelListings(label)).toEqual({ containers: [], networks: [], volumes: [] });
+    },
+    300_000,
+  );
 
   it(
     'runs one slot end to end through the production factory against real docker with a stub CLI',

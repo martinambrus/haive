@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Bundles the benchmark retrieval entry on the host and builds its image from the node base named
 // by BENCHMARK_RETRIEVAL_BASE_IMAGE, printing the immutable id (sha256:<64 hex>). It never pulls.
+// An id-derived tag retains each image when a later build advances the temporary build tag.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -82,6 +83,10 @@ async function main() {
     docker(buildArgs(base, dir), ['ignore', 'inherit', 'inherit']);
     const id = imageId(
       docker(['image', 'inspect', BUILD_TAG, '--format', '{{.Id}}'], ['ignore', 'pipe', 'inherit']),
+    );
+    docker(
+      ['image', 'tag', id, `haive-benchmark-retrieval:${id.slice(7)}`],
+      ['ignore', 'ignore', 'inherit'],
     );
     process.stdout.write(`${id}\n`);
   } finally {
