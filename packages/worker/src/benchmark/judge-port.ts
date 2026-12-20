@@ -789,15 +789,20 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
       work,
     ).catch(() => null);
     disarm();
-    if (run === null || !run.ok) throw new JudgePortRefusal('store_unreachable');
+    if (run === null || !run.ok)
+      throw new JudgePortRefusal('store_unreachable', 'recover_required');
     const done = run.value;
     if (done.code !== null)
       throw new JudgePortRefusal(
         done.code,
-        done.lease && !done.leaseFinished ? 'lease_finish_unverified' : undefined,
+        run.cleanup.scratch !== 'removed'
+          ? 'recover_required'
+          : done.lease && !done.leaseFinished
+            ? 'lease_finish_unverified'
+            : undefined,
       );
     const { parts, lease, snapshot } = done;
-    if (!parts || !lease) throw new JudgePortRefusal('store_unreachable');
+    if (!parts || !lease) throw new JudgePortRefusal('store_unreachable', 'recover_required');
 
     // MEASURED: the journal's created entries and the scope cleanup's removals, by exact id.
     const removedNames = new Set(run.cleanup.report.removed.map((e) => e.name));

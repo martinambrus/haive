@@ -1,3 +1,4 @@
+import * as fsSafe from '@haive/shared/fs-safe';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readdirSync } from 'node:fs';
 import { getEventListeners } from 'node:events';
@@ -1708,5 +1709,26 @@ describe('T871 refusal cleanup controls', () => {
       code: 'prepare_failed',
       cleanupCode: 'lease_finish_unverified',
     });
+  });
+  it('T871-4 directs an unverified scratch cleanup to recovery using a fixed code', async () => {
+    const w = makeWorld();
+    const ensure = fsSafe.ensureDirNoFollow;
+    const create = vi.spyOn(fsSafe, 'ensureDirNoFollow').mockImplementation(async (...args) => {
+      if (args[1] === 'home') throw new Error('scratch setup');
+      return ensure(...args);
+    });
+    const remove = vi
+      .spyOn(fsSafe, 'removeNoFollow')
+      .mockRejectedValueOnce(new Error('private scratch'));
+    try {
+      expect(await refusalOf(w)).toMatchObject({
+        code: 'store_unreachable',
+        cleanupCode: 'recover_required',
+      });
+    } finally {
+      remove.mockRestore();
+      create.mockRestore();
+    }
+    expect(w.broker.finishCalls).toHaveLength(0);
   });
 });
