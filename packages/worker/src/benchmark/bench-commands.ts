@@ -1011,6 +1011,7 @@ async function runWithSignal(
             experimentId: exp.id,
             slotId,
             ...(result.detail ? { detail: result.detail } : {}),
+            ...(result.paths?.length ? { paths: result.paths } : {}),
           }),
         );
       } else if (result.status === 'in_flight') {

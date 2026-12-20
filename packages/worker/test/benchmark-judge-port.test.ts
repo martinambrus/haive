@@ -1,3 +1,4 @@
+import { ChildExecutionRefusal } from '../src/benchmark/child-execution-refusal.js';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readdirSync } from 'node:fs';
 import { getEventListeners } from 'node:events';
@@ -180,7 +181,7 @@ const sorted = (xs: readonly string[]): string[] => [...new Set(xs)].sort();
 async function refusalOf(w: World, signal?: AbortSignal): Promise<JudgePortRefusal> {
   const r = await drive(settled(w.execute(signal)));
   if (!('e' in r)) throw new Error('execute did not throw');
-  expect(r.e).toBeInstanceOf(JudgePortRefusal);
+  expect(r.e instanceof JudgePortRefusal || r.e instanceof ChildExecutionRefusal).toBe(true);
   return r.e as JudgePortRefusal;
 }
 
@@ -257,7 +258,7 @@ async function runWith(
 }
 const refusedWith = (r: Awaited<ReturnType<typeof runWith>>): JudgePortRefusal => {
   if (!('e' in r)) throw new Error('execute did not throw');
-  expect(r.e).toBeInstanceOf(JudgePortRefusal);
+  expect(r.e instanceof JudgePortRefusal || r.e instanceof ChildExecutionRefusal).toBe(true);
   return r.e as JudgePortRefusal;
 };
 const evidenceOf = (r: Awaited<ReturnType<typeof runWith>>): JudgeExecEvidence => {
@@ -1079,9 +1080,7 @@ describe('C3 exit paths: the lease is finished once when taken and never otherwi
       const w = makeWorld({ childMode: mode });
       const refusal = refusedWith(await runWith(w));
       expect(refusal.code).toMatch(
-        mode === 'failed'
-          ? /^child_failed:invocation_failed$/
-          : /^child_refused:mount_bind_arbitrary$/,
+        mode === 'failed' ? /^child_failed:invocation_failed$/ : /^child_refused$/,
       );
       const fed = w.child.results[0]!.created.map((c) => [c.name, c.id]);
       expect(fed).toEqual([[w.child.calls[0]!.frame.names.cli, expect.any(String)]]);

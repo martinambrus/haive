@@ -1,3 +1,5 @@
+import { CohortRefusal } from '../src/benchmark/cohort.js';
+import { ChildLaunchError } from '../src/benchmark/isolated-runtime.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 import { GRADER_VERSION } from '@haive/module-benchmarks/graders';
@@ -978,3 +980,18 @@ describe('F carry 40/42: the blind prompt wrapper', () => {
     expect(tally.counts()).toEqual({});
   });
 });
+
+it.each(['runtime_mismatch', 'child_refused', 'child_ready_timeout'] as const)(
+  'judge admission persists and reports %s without child text',
+  async (code) => {
+    const w = await world(() => {
+      throw code === 'runtime_mismatch'
+        ? new CohortRefusal(code, ['process.node'])
+        : new ChildLaunchError(code, 'private child text');
+    });
+    const result = await run(w);
+    expect(result).toMatchObject({ status: 'refused', code });
+    expect(resultOf(w).exclusions).toContain(code);
+    expect(JSON.stringify(result)).not.toContain('private child text');
+  },
+);

@@ -111,6 +111,15 @@ function fakeCollect(
 
 function input(over: Partial<ProductionPortInput> = {}): ProductionPortInput {
   return {
+    childRuntime: {
+      process: { node: process.versions.node, platform: process.platform, arch: process.arch },
+      inventory: {
+        executionMode: 'source',
+        worker: 'a'.repeat(64),
+        libraries: 'b'.repeat(64),
+        module: 'c'.repeat(64),
+      },
+    },
     artifacts: {
       root: tempDir('prod-port-root-'),
       packLocation: () => ({ anchor: '/', rel: 'x' }),
@@ -323,6 +332,7 @@ describe('A4 every seam is production', () => {
     expect(vi.mocked(createChildRunner)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(createChildRunner).mock.calls[0]![0]).toEqual({
       liveInstallId: installId(ENV),
+      expectedRuntime: inp.childRuntime,
     });
     const contestantArgs = vi.mocked(createContestant).mock.calls[0]![0];
     expect(typeof contestantArgs.loadPack).toBe('function');

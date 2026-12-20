@@ -5,12 +5,12 @@ import { startObservationStores } from './observation-stores-production.js';
 
 export type ProductionJudgePortInput = Omit<JudgePortOptions, 'runChild' | 'startStores'> & {
   images: { postgres: string; redis: string };
-  childRuntime?: import('./cohort-enforcement.js').CohortAdmission;
+  childRuntime: import('./cohort-enforcement.js').CohortAdmission;
 };
 
 export interface ProductionJudgePortDeps {
   startObservationStores?: typeof startObservationStores;
-  child?: Omit<Parameters<typeof createChildRunner>[0], 'liveInstallId'>;
+  child?: Omit<Parameters<typeof createChildRunner>[0], 'liveInstallId' | 'expectedRuntime'>;
 }
 
 export class ProductionJudgePortRefusal extends Error {

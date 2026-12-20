@@ -1,3 +1,5 @@
+import { CohortRefusal } from '../src/benchmark/cohort.js';
+import { ChildLaunchError } from '../src/benchmark/isolated-runtime.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
@@ -547,7 +549,7 @@ describe('E2 single send', () => {
 
 describe('E3 refusals', () => {
   it.each([
-    ['refused', 'mount_bind_arbitrary', 'child_refused:mount_bind_arbitrary'],
+    ['refused', 'mount_bind_arbitrary', 'child_refused'],
     ['failed', 'invocation_failed', 'child_failed:invocation_failed'],
   ] as const)('%s throws its code and still feeds the scope', async (status, code, message) => {
     const w = world();
@@ -1381,11 +1383,25 @@ describe('E8 runSlot with the real port', () => {
     expect(holding([...files, planted])).toEqual([planted]);
   });
 
+  it.each(['runtime_mismatch', 'child_refused', 'child_ready_timeout'] as const)(
+    'execute preserves %s without child text',
+    async (code) => {
+      const w = world();
+      w.child.impl = async () => {
+        throw code === 'runtime_mismatch'
+          ? new CohortRefusal(code, ['process.node'])
+          : new ChildLaunchError(code, 'private text');
+      };
+      expect(await thrown(w)).toBe(code);
+      expect(w.broker.finishCalls).toEqual([w.lease]);
+    },
+  );
+
   it('a refused child still finishes the lease once and finalizes the run without an artifact', async () => {
     const w = world();
     w.child.impl = async (frame) => refusedFrame(frame.names, 'refused', 'mount_bind_arbitrary');
     const { store, done } = await slot(w);
-    expect(done.status).toBe('finalized');
+    expect(done).toMatchObject({ status: 'refused', code: 'child_refused' });
     expect(w.broker.finishCalls).toEqual([w.lease]);
     expect(w.fake.isEmpty()).toBe(true);
     expect(readdirSync(w.scopes)).toEqual([]);

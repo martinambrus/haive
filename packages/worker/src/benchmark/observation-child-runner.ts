@@ -6,7 +6,7 @@ import {
 import { resolveChildEntry } from './child-entry.js';
 import { verifyChildRuntime } from './cohort.js';
 import { COHORT_RECIPE, COHORT_RECIPE_HASH } from './cohort-inventory.js';
-import { measureInstallation } from './installation-measurement.js';
+import { CohortMeasurementRefusal } from './cohort-inventory.js';
 import { scopeLayout } from './child-protocol.js';
 import type { ObservationPortOptions } from './observation-port.js';
 import type { spawnAndCollect } from '../sandbox/docker-runner.js';
@@ -14,11 +14,12 @@ import type { spawnAndCollect } from '../sandbox/docker-runner.js';
 /** Runs one frame in the isolated observation child, whose env and launch line never carry the lease. */
 export function createChildRunner(opts: {
   liveInstallId: string;
-  expectedRuntime?: import('./cohort-enforcement.js').CohortAdmission;
+  expectedRuntime: import('./cohort-enforcement.js').CohortAdmission;
   collect?: typeof spawnAndCollect;
   resolveEntry?: typeof resolveChildEntry;
   killGraceMs?: number;
 }): NonNullable<ObservationPortOptions['runChild']> {
+  if (!opts.expectedRuntime) throw new CohortMeasurementRefusal('cohort_measurement_unavailable');
   const resolveEntry = opts.resolveEntry ?? resolveChildEntry;
   return async (frame, ctx) => {
     const { stores } = ctx;
@@ -37,10 +38,7 @@ export function createChildRunner(opts: {
       repoStorageRoot: scopeLayout(ctx.home).repos,
       endpoints: stores.endpoints,
     });
-    const expected = opts.expectedRuntime ?? {
-      process: { node: process.versions.node, platform: process.platform, arch: process.arch },
-      inventory: await measureInstallation(),
-    };
+    const expected = opts.expectedRuntime;
     const child = launchObservationChild({
       installId: identity.installId,
       liveInstallId: opts.liveInstallId,

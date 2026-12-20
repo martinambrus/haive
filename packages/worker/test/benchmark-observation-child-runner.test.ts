@@ -376,3 +376,9 @@ describe('createChildRunner', () => {
     expect(f.state.aborted).toBe(true);
   });
 });
+
+it('requires the admitted child runtime before constructing a runner', () => {
+  expect(() => createChildRunner({ liveInstallId: LIVE } as never)).toThrow(
+    'cohort_measurement_unavailable',
+  );
+});

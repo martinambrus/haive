@@ -1,3 +1,4 @@
+import { ChildExecutionRefusal, childExecutionRefusal } from './child-execution-refusal.js';
 import { createHash } from 'node:crypto';
 import type { LivePriceRow } from '@haive/shared';
 import { benchmarkModelKey, benchmarkPrice } from './pricing.js';
@@ -166,6 +167,7 @@ const safeCode = (code: unknown): string =>
 
 /** What the work function hands back after its teardown. */
 interface Done {
+  childRefusal?: ChildExecutionRefusal | null;
   code: string | null;
   parts?: {
     outcome: SettledOutcome;
@@ -468,6 +470,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
       let lease: Lease | undefined;
       let stores: ObservationStores | undefined;
       let code: string | null = null;
+      let childRefusal: ChildExecutionRefusal | null = null;
       let parts: Done['parts'];
       let snapshot: JournalEntry[] = [];
       let leaseFinished = false;
@@ -705,7 +708,10 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
           ]);
         } catch (e) {
           childStop.abort();
-          throw e instanceof JudgePortRefusal ? e : new JudgePortRefusal('child_error');
+          throw (
+            childExecutionRefusal(e) ??
+            (e instanceof JudgePortRefusal ? e : new JudgePortRefusal('child_error'))
+          );
         } finally {
           clearTimeout(deadline);
           if (abortChild) signal?.removeEventListener('abort', abortChild);
@@ -715,6 +721,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         if (result.created.length > 1 || result.created.some((c) => c.name !== cliName)) {
           throw new JudgePortRefusal('child_result_invalid');
         }
+        if (result.status === 'refused') throw new ChildExecutionRefusal('child_refused');
         if (result.status !== 'executed') {
           throw new JudgePortRefusal(`child_${result.status}:${safeCode(result.code)}`);
         }
@@ -766,7 +773,8 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
           cli,
         };
       } catch (e) {
-        code = e instanceof JudgePortRefusal ? e.code : 'store_unreachable';
+        childRefusal = childExecutionRefusal(e);
+        code = childRefusal?.code ?? (e instanceof JudgePortRefusal ? e.code : 'store_unreachable');
       } finally {
         try {
           await settleWithin(inflight.idle(), t.releaseMs);
@@ -779,7 +787,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
           if (stores) await within(() => stores!.close(), t.releaseMs);
         }
       }
-      return { code, parts, snapshot, lease, leaseFinished };
+      return { code, childRefusal, parts, snapshot, lease, leaseFinished };
     };
 
     const run = await withObservationScope(
@@ -800,6 +808,16 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
     if (run === null || !run.ok)
       throw new JudgePortRefusal('store_unreachable', 'recover_required');
     const done = run.value;
+    if (done.childRefusal)
+      throw new ChildExecutionRefusal(
+        done.childRefusal.code,
+        done.childRefusal.paths,
+        run.cleanup.scratch !== 'removed'
+          ? 'recover_required'
+          : done.lease && !done.leaseFinished
+            ? 'lease_finish_unverified'
+            : undefined,
+      );
     if (done.code !== null)
       throw new JudgePortRefusal(
         done.code,

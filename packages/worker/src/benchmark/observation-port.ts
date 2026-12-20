@@ -1,3 +1,4 @@
+import { ChildExecutionRefusal, childExecutionRefusal } from './child-execution-refusal.js';
 import { createHash } from 'node:crypto';
 import type { AuthMode, CacheTtl, LivePriceRow } from '@haive/shared';
 import type { CliCommandSpec, CliProviderName } from '../cli-adapters/types.js';
@@ -851,12 +852,13 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       ]);
     } catch (e) {
       stop.abort();
-      throw e instanceof GaveUp ? e : new Error('child_error');
+      throw childExecutionRefusal(e) ?? (e instanceof GaveUp ? e : new Error('child_error'));
     } finally {
       clearTimeout(timer);
       if (onAbort) signal?.removeEventListener('abort', onAbort);
     }
     if (result === null) throw new Error('child_result_invalid');
+    if (result.status === 'refused') throw new ChildExecutionRefusal('child_refused');
     if (result.status !== 'executed') throw new Error(`child_${result.status}:${result.code}`);
     const executed = result.outcome!;
 

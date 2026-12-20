@@ -1,3 +1,8 @@
+import {
+  childExecutionRefusal,
+  type ChildExecutionRefusal,
+  type ChildExecutionCode,
+} from './child-execution-refusal.js';
 import type { AuthMode, CacheTtl, LivePriceRow } from '@haive/shared';
 import type { PackManifest, RunResult } from '@haive/module-benchmarks/contracts';
 import {
@@ -35,6 +40,7 @@ export type RunHookPoint =
   'after_reserve' | 'after_dispatch' | 'after_execute' | 'after_publish' | 'after_finalize';
 
 export type RunRefusalCode =
+  | ChildExecutionCode
   | 'experiment_missing'
   | 'experiment_not_open'
   | 'slot_undeclared'
@@ -160,7 +166,7 @@ export type RunSlotResult =
   | { status: 'already_finalized'; runId: string; result: RunResult | null }
   | { status: 'lost_claim'; runId: string }
   | { status: 'in_flight'; runId: string }
-  | { status: 'refused'; code: RunRefusalCode; detail?: string; runId?: string };
+  | { status: 'refused'; code: RunRefusalCode; detail?: string; runId?: string; paths?: string[] };
 
 export interface RunSlotInput {
   experimentId: string;
@@ -172,8 +178,10 @@ export interface RunSlotInput {
 
 const sameJson = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
 const storeCode = (e: unknown): string | null => (e instanceof BenchmarkStoreError ? e.code : null);
-const refused = (code: RunRefusalCode, extra: { detail?: string; runId?: string } = {}) =>
-  ({ status: 'refused', code, ...extra }) as const;
+const refused = (
+  code: RunRefusalCode,
+  extra: { detail?: string; runId?: string; paths?: string[] } = {},
+) => ({ status: 'refused', code, ...extra }) as const;
 const NO_PROVIDER = { name: null, authMode: 'api_key', cacheTtl: '5m', chosen: null } as const;
 
 async function defaultLoadPack(pack: PackRow, artifacts: ArtifactStore): Promise<PackManifest> {
@@ -467,6 +475,7 @@ export async function runSlot(deps: RunDeps, input: RunSlotInput): Promise<RunSl
 
   let stamped: RunRow;
   let ev: ObservationEvidence | null;
+  let childRefusal: ChildExecutionRefusal | null = null;
   let t0: number;
   let durationMs: number;
   let endedAt: string;
@@ -497,7 +506,8 @@ export async function runSlot(deps: RunDeps, input: RunSlotInput): Promise<RunSl
         req(stamped),
         proof ? { signal: input.signal, proof } : { signal: input.signal },
       );
-    } catch {
+    } catch (error) {
+      childRefusal = childExecutionRefusal(error);
       ev = null;
     }
     const measured = ev?.durationMs;
@@ -547,6 +557,10 @@ export async function runSlot(deps: RunDeps, input: RunSlotInput): Promise<RunSl
     },
     postModelFailure,
   });
+  if (childRefusal)
+    result.exclusions = [
+      ...new Set([...result.exclusions, childRefusal.code, ...childRefusal.paths]),
+    ].sort();
   await advance(deps, stamped, 'published', { bundleRef: result.artifactRef, intended: result });
   await deps.hooks?.at('after_publish');
 
@@ -554,6 +568,11 @@ export async function runSlot(deps: RunDeps, input: RunSlotInput): Promise<RunSl
   if (!fin.ok) return refused(fin.code, { runId: stamped.id });
   await advance(deps, stamped, 'finalized');
   await deps.hooks?.at('after_finalize');
+  if (childRefusal)
+    return refused(childRefusal.code, {
+      runId: stamped.id,
+      ...(childRefusal.paths.length ? { paths: childRefusal.paths } : {}),
+    });
   return { status: 'finalized', runId: stamped.id, result: fin.row.result! };
 }
 
@@ -669,6 +688,8 @@ export async function cancelExperiment(
 }
 
 const STOPPING = new Set<RunRefusalCode>([
+  'runtime_mismatch',
+  'child_refused',
   'admission_budget_exceeded',
   'admission_envelope_unknown',
   'experiment_not_open',

@@ -32,6 +32,15 @@ beforeAll(async () => {
     f.runtime.judge.profile.imageIdentity = image('8');
     const built = await buildRuntimePlan(f.pack, f.input, f.runtime, f.vendorDir);
     template = {
+      admission: {
+        process: built.plan.cohort.process,
+        inventory: {
+          executionMode: 'source',
+          worker: 'a'.repeat(64),
+          libraries: 'b'.repeat(64),
+          module: 'c'.repeat(64),
+        },
+      },
       plan: built.plan,
       planHash: built.planHash,
       artifacts: {

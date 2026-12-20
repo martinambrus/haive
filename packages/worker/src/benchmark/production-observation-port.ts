@@ -63,7 +63,7 @@ export interface ProductionPortImages {
 }
 
 export interface ProductionPortInput {
-  childRuntime?: import('./cohort-enforcement.js').CohortAdmission;
+  childRuntime: import('./cohort-enforcement.js').CohortAdmission;
   /** The caller's already-open artifact store; its root is the port's artifact root and a Docker-visible bind source. */
   artifacts: Pick<ArtifactStore, 'root' | 'packLocation'>;
   store: Pick<RunStore, 'getPack'>;

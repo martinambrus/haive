@@ -1,3 +1,4 @@
+import { measureInstallation } from '../src/benchmark/installation-measurement.js';
 import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
@@ -180,6 +181,10 @@ async function buildWorld(
     }) as never,
   };
   const input: ProductionPortInput = {
+    childRuntime: {
+      process: { node: process.versions.node, platform: process.platform, arch: process.arch },
+      inventory: await measureInstallation(),
+    },
     artifacts,
     store,
     registryDir,

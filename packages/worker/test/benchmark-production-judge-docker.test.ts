@@ -1,3 +1,4 @@
+import { measureInstallation } from '../src/benchmark/installation-measurement.js';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -146,7 +147,19 @@ describe.skipIf(!enabled)(
       const stdout: string[] = [];
       const launches: unknown[] = [];
       const options = buildProductionJudgeOptions(
-        { ...w.options, docker: port, images },
+        {
+          ...w.options,
+          docker: port,
+          images,
+          childRuntime: {
+            process: {
+              node: process.versions.node,
+              platform: process.platform,
+              arch: process.arch,
+            },
+            inventory: await measureInstallation(),
+          },
+        },
         {
           child: {
             collect: (cmd, args, opts) => {

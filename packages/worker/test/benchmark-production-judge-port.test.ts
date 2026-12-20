@@ -387,7 +387,14 @@ describe('production judge composition', () => {
             : w.req.limits.timeoutMs + w.timeouts.releaseMs + 5,
         );
       expect(await drive(result)).toMatchObject({
-        e: { code: kind === 'abort' ? 'child_aborted' : 'child_error' },
+        e: {
+          code:
+            kind === 'abort'
+              ? 'child_aborted'
+              : kind === 'ready-timeout'
+                ? 'child_ready_timeout'
+                : 'child_error',
+        },
       });
       expect(w.close).toHaveBeenCalledTimes(1);
       expect(w.events.indexOf('child.stop')).toBeLessThan(w.events.indexOf('stores.close'));
@@ -442,7 +449,7 @@ describe('production judge composition', () => {
       const w = world(status);
       const port = createProductionJudgePort(w.input, w.deps);
       await expect(drive(port.execute(w.req, {}))).rejects.toMatchObject({
-        code: `child_${status}:invocation_failed`,
+        code: status === 'refused' ? 'child_refused' : `child_${status}:invocation_failed`,
       });
       expect(w.calls).toHaveLength(1);
       expect(w.close).toHaveBeenCalledTimes(1);
