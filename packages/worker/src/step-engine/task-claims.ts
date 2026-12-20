@@ -271,8 +271,10 @@ export async function loadPlannerClaims(ctx: StepContext): Promise<PlannerClaims
     const claims = await readPlannerClaims(ctx.db, ctx.taskId);
     return claims.files.length || claims.components.length ? claims : undefined;
   } catch (err) {
-    ctx.throwIfCancelled();
-    ctx.logger.warn({ err }, 'cross-task planner claims unavailable; omitting advisory context');
+    // Constructed detect/prepare contexts may omit these observation-only services.
+    // The production step runner always supplies both.
+    ctx.throwIfCancelled?.();
+    ctx.logger?.warn({ err }, 'cross-task planner claims unavailable; omitting advisory context');
     return undefined;
   }
 }
