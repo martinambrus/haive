@@ -5,12 +5,15 @@ import { ownedCall, type OwnedCallLimits } from './owned-call.js';
 import { observationIdentity } from './observation-identity.js';
 import { withObservationScope } from './observation-scope.js';
 import { ownershipLabels, type DockerPort } from './resource-owner.js';
+import { within } from './bounded-wait.js';
+import {
+  forgetRuntimeProbe,
+  runtimeProbeFile,
+  type RuntimeProbe,
+} from './runtime-probe-journal.js';
+import { ROOT_CHECK_FORGET_MS, ROOT_CHECK_LIMITS } from './runtime-probe-limits.js';
 
-export const ROOT_CHECK_LIMITS = {
-  totalMs: 20_000,
-  commandTimeoutMs: 10_000,
-  cleanup: { commandTimeoutMs: 10_000, totalMs: 30_000 },
-};
+export { ROOT_CHECK_LIMITS } from './runtime-probe-limits.js';
 
 export class RuntimeRootRefusal extends Error {
   constructor(readonly code: 'bind_unavailable' | 'cleanup_unverified') {
@@ -33,6 +36,11 @@ export async function assertDaemonVisibleRoot(input: {
     { experiment: randomUUID(), observation: randomUUID() },
     input.liveInstallId,
   );
+  const probe: RuntimeProbe = {
+    experimentId: identity.experiment,
+    observationId: identity.observation,
+    startedAt: new Date().toISOString(),
+  };
   const result = await withObservationScope(
     {
       parent: input.root,
@@ -48,6 +56,17 @@ export async function assertDaemonVisibleRoot(input: {
         limits: input.limits ?? ROOT_CHECK_LIMITS,
       });
       try {
+        await call.stage(() =>
+          writeFileNoFollow(
+            input.root,
+            runtimeProbeFile(probe.observationId),
+            JSON.stringify(probe),
+            {
+              mode: 'create-exclusive',
+              fileMode: 0o600,
+            },
+          ),
+        );
         const marker = randomUUID();
         await call.stage(() =>
           writeFileNoFollow(scope.dir, 'visible', marker, {
@@ -106,6 +125,11 @@ export async function assertDaemonVisibleRoot(input: {
     },
   );
   if (result.cleanup.scratch !== 'removed') throw new RuntimeRootRefusal('cleanup_unverified');
+  const forgotten = await within(
+    () => forgetRuntimeProbe(input.root, probe),
+    input.limits?.commandTimeoutMs ?? ROOT_CHECK_FORGET_MS,
+  );
+  if (!forgotten.ok) throw new RuntimeRootRefusal('cleanup_unverified');
   if (!result.ok)
     throw result.error instanceof RuntimeRootRefusal
       ? result.error

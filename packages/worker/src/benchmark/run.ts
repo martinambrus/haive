@@ -559,6 +559,7 @@ export interface RecoveryReport {
   unknown: string[];
   skipped: string[];
   reconciled: string[];
+  live?: string[];
 }
 
 /** Journal entries whose run is already finalized are brought to phase finalized. */
@@ -579,13 +580,25 @@ async function reconcileJournal(deps: RunDeps, experimentId: string, out: string
 
 export async function recoverExperiment(
   deps: RunDeps,
-  input: { experimentId: string },
+  input: { experimentId: string; stampedBefore?: string },
 ): Promise<RecoveryReport> {
-  const report: RecoveryReport = { finalized: [], unknown: [], skipped: [], reconciled: [] };
+  const cutoff = input.stampedBefore === undefined ? null : Date.parse(input.stampedBefore);
+  if (cutoff !== null && !Number.isFinite(cutoff)) throw new Error('cutoff_invalid');
+  const report: RecoveryReport = {
+    finalized: [],
+    unknown: [],
+    skipped: [],
+    reconciled: [],
+    ...(cutoff === null ? {} : { live: [] }),
+  };
   await reconcileJournal(deps, input.experimentId, report.reconciled);
   for (const run of await deps.store.listUnfinalizedRuns(input.experimentId)) {
     if (run.dispatchedAt === null) {
       report.skipped.push(run.id);
+      continue;
+    }
+    if (cutoff !== null && Date.parse(run.dispatchedAt) >= cutoff) {
+      report.live!.push(run.id);
       continue;
     }
     const entry = await deps.journal.read(run.id);
@@ -629,8 +642,10 @@ export async function recoverExperiment(
 
 export async function cancelExperiment(
   deps: RunDeps,
-  input: { experimentId: string },
-): Promise<{ cancelled: number; finalized: number; unknown: number }> {
+  input: { experimentId: string; stampedBefore?: string },
+): Promise<{ cancelled: number; finalized: number; unknown: number; live?: string[] }> {
+  if (input.stampedBefore !== undefined && !Number.isFinite(Date.parse(input.stampedBefore)))
+    throw new Error('cutoff_invalid');
   try {
     await deps.store.finishExperiment(input.experimentId, 'cancelled');
   } catch (e) {
@@ -642,7 +657,12 @@ export async function cancelExperiment(
     if ((await cancelUnsent(deps, run)).ok) cancelled += 1;
   }
   const rec = await recoverExperiment(deps, input);
-  return { cancelled, finalized: rec.finalized.length, unknown: rec.unknown.length };
+  return {
+    cancelled,
+    finalized: rec.finalized.length,
+    unknown: rec.unknown.length,
+    ...(rec.live === undefined ? {} : { live: rec.live }),
+  };
 }
 
 const STOPPING = new Set<RunRefusalCode>([

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { installId } from '@haive/shared/naming';
-import { lstatNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
+import { lstatNoFollow, removeNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { OWNED_CLEANUP_TIMEOUT_MS, OWNED_LOCAL_DEADLINE_MS } from '../sandbox/owned-container.js';
 import { BrokerRefusal, CredentialBroker, type BrokerOutcome } from './credential-broker.js';
 import { productionDockerPort } from './docker-context.js';
@@ -11,6 +11,13 @@ import { JOURNAL_FILE, recoverObservationScope, scratchName } from './observatio
 import { StoreVerificationError } from './private-database.js';
 import { ResourceRefusal } from './resource-guards.js';
 import type { DockerPort } from './resource-owner.js';
+import {
+  forgetRuntimeProbe,
+  listRuntimeProbes,
+  RUNTIME_PROBE_LIFETIME_MS,
+  type InvalidRuntimeProbe,
+  type RuntimeProbeJournalLimits,
+} from './runtime-probe-journal.js';
 
 const UNVERIFIED = 'recover_unverified';
 
@@ -39,6 +46,7 @@ export interface RecoveryRequest {
   accountRef?: string;
   registryDir?: string;
   helperImageId?: string;
+  probeRoot?: string;
 }
 
 export interface RecoveryInput extends RecoveryRequest {
@@ -49,6 +57,7 @@ export interface RecoveryInput extends RecoveryRequest {
     commandTimeoutMs?: number;
     scopeMs?: number;
     cleanup?: { commandTimeoutMs?: number; totalMs?: number };
+    probeJournal?: RuntimeProbeJournalLimits & { lifetimeMs?: number };
   };
   recover?: typeof recoverObservationScope;
 }
@@ -169,6 +178,84 @@ export async function recoverExperimentResources(input: RecoveryInput): Promise<
     else if (outcome === 'recovered') report.recovered += 1;
     else report.problems.push({ run, ...outcome });
   }
+  if (input.probeRoot !== undefined)
+    try {
+      const root = input.probeRoot;
+      const lifetimeMs = input.limits?.probeJournal?.lifetimeMs ?? RUNTIME_PROBE_LIFETIME_MS;
+      const invalid: InvalidRuntimeProbe[] = [];
+      const probes = await withinDeadline(input.limits?.scopeMs ?? RECOVERY_SCOPE_MS, () =>
+        listRuntimeProbes(root, (entry) => invalid.push(entry), input.limits?.probeJournal),
+      );
+      for (const probe of probes) {
+        report.checked += 1;
+        if (Date.now() - Date.parse(probe.startedAt) <= lifetimeMs) {
+          report.problems.push({
+            run: probe.observationId,
+            status: 'unverified',
+            code: 'recover_live',
+          });
+          continue;
+        }
+        const outcome = await recoverScope(
+          {
+            ...input,
+            experimentId: probe.experimentId,
+            scopesParent: root,
+          },
+          probe.observationId,
+        );
+        if (outcome === 'absent' || outcome === 'recovered') {
+          try {
+            await withinDeadline(input.limits?.scopeMs ?? RECOVERY_SCOPE_MS, () =>
+              forgetRuntimeProbe(root, probe),
+            );
+            if (outcome === 'absent') report.absent += 1;
+            else report.recovered += 1;
+          } catch (e) {
+            report.problems.push({
+              run: probe.observationId,
+              status: 'failed',
+              code: isDeadline(e) ? DEADLINE : 'probe_forget_failed',
+            });
+          }
+        } else report.problems.push({ run: probe.observationId, ...outcome });
+      }
+      for (const entry of invalid) {
+        report.checked += 1;
+        if (entry.modifiedAt === null || !Number.isFinite(entry.modifiedAt)) {
+          report.problems.push({
+            run: 'runtime_probe',
+            status: 'failed',
+            code: 'probe_journal_invalid',
+          });
+        } else if (Date.now() - entry.modifiedAt <= lifetimeMs) {
+          report.problems.push({
+            run: 'runtime_probe',
+            status: 'unverified',
+            code: 'recover_live',
+          });
+        } else {
+          try {
+            await withinDeadline(input.limits?.scopeMs ?? RECOVERY_SCOPE_MS, () =>
+              removeNoFollow(root, entry.file),
+            );
+            report.recovered += 1;
+          } catch (e) {
+            report.problems.push({
+              run: 'runtime_probe',
+              status: 'failed',
+              code: isDeadline(e) ? DEADLINE : 'probe_forget_failed',
+            });
+          }
+        }
+      }
+    } catch (e) {
+      report.problems.push({
+        run: 'runtime_probe',
+        status: 'failed',
+        code: isDeadline(e) ? DEADLINE : 'probe_journal_invalid',
+      });
+    }
   if (input.accountRef !== undefined) {
     report.credential = await recoverCredential(input, input.accountRef);
   }

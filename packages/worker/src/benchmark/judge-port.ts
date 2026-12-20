@@ -39,6 +39,7 @@ import {
   JUDGE_PROOF_RELEASE_MS,
   JudgeSpecRefusal,
   type JudgeExecEvidence,
+  type JudgeCleanupCode,
   type JudgeExecRequest,
   type JudgeGatewayNetwork,
   type JudgeIsolationFacts,
@@ -109,7 +110,10 @@ export interface JudgePortOptions {
 
 /** The code is the whole message: no secret and no child or docker text reaches it. */
 export class JudgePortRefusal extends Error {
-  constructor(readonly code: string) {
+  constructor(
+    readonly code: string,
+    readonly cleanupCode?: JudgeCleanupCode,
+  ) {
     super(code);
     this.name = 'JudgePortRefusal';
   }
@@ -202,7 +206,10 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
   async function prove(
     req: JudgeExecRequest,
     { signal }: { signal?: AbortSignal } = {},
-  ): Promise<{ ok: true; proof: JudgeProof } | { ok: false; code: ProofRefusalDetail }> {
+  ): Promise<
+    | { ok: true; proof: JudgeProof }
+    | { ok: false; code: ProofRefusalDetail; cleanupCode?: JudgeCleanupCode }
+  > {
     let snapshot: JudgeExecRequest;
     let binding: string;
     try {
@@ -232,6 +239,9 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         () => ({ ok: false as const, code: 'prepare_failed' as const }),
         (e: unknown) => ({
           ok: false as const,
+          ...(e instanceof JudgePortRefusal && e.cleanupCode !== undefined
+            ? { cleanupCode: e.cleanupCode }
+            : {}),
           code:
             e instanceof JudgePortRefusal &&
             (PROOF_REFUSAL_DETAILS as readonly string[]).includes(e.code)
@@ -279,9 +289,11 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
 
   /** True only when the broker returned `ok: true`; a throw, hang, malformed or `ok: false` result is false. */
   const finishBounded = async (lease: Lease): Promise<boolean> => {
-    const r = await within(() => opts.broker.finish(lease), t.releaseMs);
-    if (!r.ok) return false;
-    return (r.value as BrokerOutcome | undefined)?.ok === true;
+    const r = await within(async () => {
+      const value = await opts.broker.finish(lease);
+      return (value as BrokerOutcome | undefined)?.ok === true;
+    }, t.releaseMs);
+    return r.ok && r.value;
   };
 
   /** Steps 1-3 of the preflight; also the guard of `execute`. */
@@ -457,6 +469,8 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
       let stores: ObservationStores | undefined;
       let code: string | null = null;
       let parts: Done['parts'];
+      let snapshot: JournalEntry[] = [];
+      let leaseFinished = false;
       try {
         const cliName = await stage('reservation_exhausted', () => scope.containers.reserve('cli'));
         const proven = await stage(
@@ -753,14 +767,18 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         };
       } catch (e) {
         code = e instanceof JudgePortRefusal ? e.code : 'store_unreachable';
+      } finally {
+        try {
+          await settleWithin(inflight.idle(), t.releaseMs);
+          snapshot = scope.journal.entries().filter((e) => e.status === 'created');
+        } catch {
+          code ??= 'store_unreachable';
+        } finally {
+          disarm();
+          if (lease) leaseFinished = await finishBounded(lease);
+          if (stores) await within(() => stores!.close(), t.releaseMs);
+        }
       }
-      // Work given up on first (a child may still hold the lease's volumes), then the created set is
-      // read, then the lease is finished once; the scope's cleanup by exact id follows the return.
-      await settleWithin(inflight.idle(), t.releaseMs);
-      disarm();
-      const snapshot = scope.journal.entries().filter((e) => e.status === 'created');
-      const leaseFinished = lease ? await finishBounded(lease) : false;
-      if (stores) await within(() => stores.close(), t.releaseMs);
       return { code, parts, snapshot, lease, leaseFinished };
     };
 
@@ -779,11 +797,20 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
       work,
     ).catch(() => null);
     disarm();
-    if (run === null || !run.ok) throw new JudgePortRefusal('store_unreachable');
+    if (run === null || !run.ok)
+      throw new JudgePortRefusal('store_unreachable', 'recover_required');
     const done = run.value;
-    if (done.code !== null) throw new JudgePortRefusal(done.code);
+    if (done.code !== null)
+      throw new JudgePortRefusal(
+        done.code,
+        run.cleanup.scratch !== 'removed'
+          ? 'recover_required'
+          : done.lease && !done.leaseFinished
+            ? 'lease_finish_unverified'
+            : undefined,
+      );
     const { parts, lease, snapshot } = done;
-    if (!parts || !lease) throw new JudgePortRefusal('store_unreachable');
+    if (!parts || !lease) throw new JudgePortRefusal('store_unreachable', 'recover_required');
 
     // MEASURED: the journal's created entries and the scope cleanup's removals, by exact id.
     const removedNames = new Set(run.cleanup.report.removed.map((e) => e.name));

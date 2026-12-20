@@ -16,6 +16,22 @@ const run = (w: Awaited<ReturnType<typeof world>>, signal?: AbortSignal) =>
 const rows = (w: Awaited<ReturnType<typeof world>>) => [...w.store.rows.values()];
 
 describe('judge proof before the stamp', () => {
+  it('T871-3 preserves cleanup codes in the admission refusal', async () => {
+    const w = await world();
+    Object.assign(w.port, {
+      prove: async () => ({
+        ok: false,
+        code: 'lease_unavailable',
+        cleanupCode: 'lease_finish_unverified',
+      }),
+    });
+    expect(await run(w)).toMatchObject({
+      status: 'refused',
+      code: 'proof_refused',
+      cleanupCode: 'lease_finish_unverified',
+    });
+    expect(w.port.executeCalls).toBe(0);
+  });
   it('refuses without sending and resumes the same reservation and request', async () => {
     const w = await world();
     const release = vi.fn(async () => undefined);

@@ -14,6 +14,23 @@ vi.mock('@haive/module-benchmarks/pack-admission', async (original) => ({
 setupJudgedChain();
 
 describe('bench run terminal judged refusals', () => {
+  it.each(['lease_finish_unverified', 'recover_required'] as const)(
+    'T871-3 carries %s from a judge proof refusal to CLI output',
+    async (cleanupCode) => {
+      const w = await world();
+      vi.mocked(w.judge.prove!).mockResolvedValue({
+        ok: false,
+        code: 'store_unreachable',
+        cleanupCode,
+      });
+      const result = await w.invoke();
+      expect(result.code).toBe(3);
+      expect(result.lines).toContainEqual(
+        expect.objectContaining({ result: 'refused', code: 'proof_refused', cleanupCode }),
+      );
+      expect(w.judge.execute).not.toHaveBeenCalled();
+    },
+  );
   it('refuses an unblinded candidate before constructing a judge port or reserving calibration', async () => {
     const w = await world();
     const execute = vi.mocked(w.port.execute).getMockImplementation()!;

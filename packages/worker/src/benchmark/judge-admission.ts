@@ -26,6 +26,7 @@ import {
   JUDGE_PROOF_RELEASE_MS,
   type JudgeEligibilityInput,
   type JudgePort,
+  type JudgeCleanupCode,
   type JudgeProfile,
   type JudgeProof,
 } from './judge-exec.js';
@@ -219,7 +220,13 @@ export type JudgeObservationResult =
   | { status: 'already_finalized'; observationId: string; result: JudgeResult | null }
   | { status: 'lost_claim'; observationId: string }
   | { status: 'in_flight'; observationId: string }
-  | { status: 'refused'; code: JudgeRefusalCode; detail?: string; observationId?: string };
+  | {
+      status: 'refused';
+      code: JudgeRefusalCode;
+      detail?: string;
+      observationId?: string;
+      cleanupCode?: JudgeCleanupCode;
+    };
 
 const sameJson = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
 export const byCriterion = (items: readonly JudgeItem[]): JudgeItem[] =>
@@ -229,7 +236,7 @@ export const byCriterion = (items: readonly JudgeItem[]): JudgeItem[] =>
 const storeCode = (e: unknown): string | null => (e instanceof BenchmarkStoreError ? e.code : null);
 const refused = (
   code: JudgeRefusalCode,
-  extra: { detail?: string; observationId?: string } = {},
+  extra: { detail?: string; observationId?: string; cleanupCode?: JudgeCleanupCode } = {},
 ): JudgeObservationResult => ({ status: 'refused', code, ...extra });
 
 /** One scratch-id set per deps object, so two runs through the same deps cannot share an id. */
@@ -484,7 +491,12 @@ export async function runJudgeObservation(
   let proof: JudgeProof | undefined;
   if (deps.port.prove) {
     const proven = await deps.port.prove(request, { signal: input.signal });
-    if (!proven.ok) return refused('proof_refused', { detail: proven.code, observationId: row.id });
+    if (!proven.ok)
+      return refused('proof_refused', {
+        detail: proven.code,
+        observationId: row.id,
+        ...(proven.cleanupCode === undefined ? {} : { cleanupCode: proven.cleanupCode }),
+      });
     proof = proven.proof;
   }
 

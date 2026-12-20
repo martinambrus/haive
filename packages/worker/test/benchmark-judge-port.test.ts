@@ -25,7 +25,11 @@ import {
   judgeEgressHash,
   observedCliVersionOf,
 } from '../src/benchmark/judge-port.js';
-import type { ResourceJournal } from '../src/benchmark/resource-owner.js';
+import {
+  ResourceJournal as ResourceJournalClass,
+  type ResourceJournal,
+} from '../src/benchmark/resource-owner.js';
+import * as fsSafe from '@haive/shared/fs-safe';
 import { PROOF_REFUSAL_DETAILS } from '../src/benchmark/run.js';
 import { NPM_CACHE_BASE_DIR } from '../src/sandbox/npm-cache.js';
 import { removeTempDirs } from './support/benchmark-bench-support.js';
@@ -1681,5 +1685,115 @@ describe('C7 observedCliVersionOf', () => {
     expect(observedCliVersionOf(raw(init(longest)))).toBe(longest);
     expect(() => observedCliVersionOf(randomBytes(512))).not.toThrow();
     expect(observedCliVersionOf(randomBytes(512))).toBeNull();
+  });
+});
+
+describe('T871 refusal cleanup controls', () => {
+  it('T871-3 carries a failed lease finish on a child refusal', async () => {
+    const w = makeWorld({
+      childMode: 'bad-frame',
+      finishImpl: async () => ({ ok: false, reason: 'cleanup_unverified', retained: [] }),
+    });
+    expect(await refusalOf(w)).toMatchObject({
+      code: 'child_result_invalid',
+      cleanupCode: 'lease_finish_unverified',
+    });
+    expect(w.broker.finishCalls).toHaveLength(1);
+  });
+  it('T871-3 preserves a failed finish through the proof refusal', async () => {
+    const w = makeWorld({
+      lease: (base) => {
+        Object.defineProperty(base, 'mounts', { value: [] });
+        return base;
+      },
+      finishImpl: async () => ({ ok: false, reason: 'cleanup_unverified', retained: [] }),
+    });
+    expect(await drive(w.port.prove!(w.req, {}))).toMatchObject({
+      ok: false,
+      code: 'prepare_failed',
+      cleanupCode: 'lease_finish_unverified',
+    });
+  });
+  it('T871-4 directs an unverified scratch cleanup to recovery using a fixed code', async () => {
+    const w = makeWorld();
+    const ensure = fsSafe.ensureDirNoFollow;
+    const create = vi.spyOn(fsSafe, 'ensureDirNoFollow').mockImplementation(async (...args) => {
+      if (args[1] === 'home') throw new Error('scratch setup');
+      return ensure(...args);
+    });
+    const remove = vi
+      .spyOn(fsSafe, 'removeNoFollow')
+      .mockRejectedValueOnce(new Error('private scratch'));
+    try {
+      expect(await refusalOf(w)).toMatchObject({
+        code: 'store_unreachable',
+        cleanupCode: 'recover_required',
+      });
+    } finally {
+      remove.mockRestore();
+      create.mockRestore();
+    }
+    expect(w.broker.finishCalls).toHaveLength(0);
+  });
+  it('T871-5 still finishes the lease and closes stores if the snapshot epilogue throws', async () => {
+    const w = makeWorld();
+    const original = w.options.startStores!;
+    w.options.startStores = async (input) => {
+      const stores = await original(input);
+      return {
+        ...stores,
+        close: async () => {
+          w.events.push('stores.close');
+          await stores.close();
+        },
+      };
+    };
+    const entries = vi.spyOn(ResourceJournalClass.prototype, 'entries');
+    const read = fsSafe.readFileNoFollow;
+    const out = vi.spyOn(fsSafe, 'readFileNoFollow').mockImplementation(async (...args) => {
+      const result = await read(...args);
+      if (String(args[1]).endsWith('outcome.json'))
+        entries.mockImplementationOnce(() => {
+          throw new Error('epilogue');
+        });
+      return result;
+    });
+    try {
+      expect(await refusalOf(w)).toMatchObject({ code: 'store_unreachable' });
+    } finally {
+      entries.mockRestore();
+      out.mockRestore();
+    }
+    expect(w.broker.finishCalls).toHaveLength(1);
+    expect(w.events.indexOf('finish')).toBeLessThan(w.events.indexOf('stores.close'));
+    expect(w.events.indexOf('stores.close')).toBeLessThan(
+      w.events.findIndex((e) => e.startsWith('docker:rm')),
+    );
+  });
+  it('T871-5 closes stores when inspecting a malformed finish result throws', async () => {
+    const w = makeWorld({
+      childMode: 'bad-frame',
+      finishImpl: async () =>
+        Object.defineProperty({}, 'ok', {
+          get() {
+            throw new Error('finish result');
+          },
+        }),
+    });
+    const start = w.options.startStores!;
+    w.options.startStores = async (input) => ({
+      ...(await start(input)),
+      close: async () => {
+        w.events.push('stores.close');
+      },
+    });
+    expect(await refusalOf(w)).toMatchObject({
+      code: 'child_result_invalid',
+      cleanupCode: 'lease_finish_unverified',
+    });
+    expect(w.events.indexOf('finish')).toBeLessThan(w.events.indexOf('stores.close'));
+    expect(w.events.indexOf('stores.close')).toBeLessThan(
+      w.events.findIndex((e) => e.startsWith('docker:rm')),
+    );
   });
 });
