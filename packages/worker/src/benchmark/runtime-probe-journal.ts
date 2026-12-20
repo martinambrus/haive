@@ -38,9 +38,9 @@ export async function listRuntimeProbes(
     try {
       const stat = await lstatNoFollow(root, entry.name, { strict: true });
       if (!stat) continue;
-      modifiedAt = stat.stats.mtimeMs;
       const read = await readFileNoFollow(root, entry.name, { strict: true, maxBytes: 1024 });
       if (!read) continue;
+      modifiedAt = stat.stats.mtimeMs;
       if (read.truncated) throw new Error('probe_journal_invalid');
       const probe = runtimeProbeSchema.parse(JSON.parse(read.data.toString('utf8')));
       if (entry.name !== runtimeProbeFile(probe.observationId))

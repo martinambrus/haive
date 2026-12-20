@@ -1,22 +1,31 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { recoverExperimentResources } from '../src/benchmark/observation-recovery.js';
 import { runtimeProbeFile } from '../src/benchmark/runtime-probe-journal.js';
 import { removeTempDirs, tempDir } from './support/benchmark-bench-support.js';
 
-const faults = vi.hoisted(() => ({ reads: new Map<string, string>(), forget: new Set<string>() }));
+const faults = vi.hoisted(() => ({
+  reads: new Map<string, string>(),
+  forget: new Set<string>(),
+  stats: new Set<string>(),
+}));
 vi.mock('@haive/shared/fs-safe', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@haive/shared/fs-safe')>();
   return {
     ...actual,
     readdirNoFollow: async (...args: Parameters<typeof actual.readdirNoFollow>) =>
       (await actual.readdirNoFollow(...args))?.sort((a, b) => a.name.localeCompare(b.name)) ?? null,
+    lstatNoFollow: async (...args: Parameters<typeof actual.lstatNoFollow>) => {
+      if (faults.stats.has(args[1]))
+        throw Object.assign(new Error('private-error-text'), { code: 'EIO' });
+      return actual.lstatNoFollow(...args);
+    },
     readFileNoFollow: async (...args: Parameters<typeof actual.readFileNoFollow>) => {
       const fault = faults.reads.get(args[1]);
-      if (fault === 'unreadable')
-        throw Object.assign(new Error('private-error-text'), { code: 'EACCES' });
+      if (fault && ['EACCES', 'EIO', 'EMFILE'].includes(fault))
+        throw Object.assign(new Error('private-error-text'), { code: fault });
       if (fault === 'vanished') {
         unlinkSync(path.join(args[0], args[1]));
         return null;
@@ -32,6 +41,7 @@ vi.mock('@haive/shared/fs-safe', async (importOriginal) => {
 afterEach(() => {
   faults.reads.clear();
   faults.forget.clear();
+  faults.stats.clear();
   removeTempDirs();
 });
 
@@ -67,7 +77,7 @@ function world() {
   return { root, docker, run, add };
 }
 
-it.each(['unreadable', 'truncated', 'non_json', 'schema', 'name_mismatch'])(
+it.each(['truncated', 'non_json', 'schema', 'name_mismatch'])(
   'T871-D2 removes an old %s index by exact name and still recovers valid indexes',
   async (kind) => {
     const w = world();
@@ -86,7 +96,6 @@ it.each(['unreadable', 'truncated', 'non_json', 'schema', 'name_mismatch'])(
                 })
               : undefined,
     );
-    if (kind === 'unreadable') faults.reads.set(bad.file, kind);
     const good = w.add();
     const decoy = path.join(w.root, 'keep.json');
     writeFileSync(decoy, '{}');
@@ -156,5 +165,40 @@ it.each(['valid', 'invalid'])(
     expect(good.exists()).toBe(false);
     expect(JSON.stringify(report)).not.toContain('private-error-text');
     expect(JSON.stringify(report)).not.toContain(bad.file);
+  },
+);
+
+it.each(['EACCES', 'EIO', 'EMFILE', 'directory', 'mtime'])(
+  'T871-F2-1 preserves an old index on %s and continues recovering other indexes',
+  async (kind) => {
+    const w = world();
+    const bad = w.add();
+    if (kind === 'directory') {
+      unlinkSync(path.join(w.root, bad.file));
+      mkdirSync(path.join(w.root, bad.file));
+      const old = new Date(Date.now() - 96_000);
+      utimesSync(path.join(w.root, bad.file), old, old);
+    } else if (kind === 'mtime') faults.stats.add(bad.file);
+    else faults.reads.set(bad.file, kind);
+    const good = w.add();
+    const report = await w.run();
+    expect(report).toEqual({
+      complete: false,
+      checked: 2,
+      recovered: 0,
+      absent: 1,
+      problems: [{ run: 'runtime_probe', status: 'failed', code: 'probe_journal_invalid' }],
+      credential: null,
+    });
+    expect(bad.exists()).toBe(true);
+    expect(good.exists()).toBe(false);
+    expect(w.docker).not.toHaveBeenCalled();
+    expect(JSON.stringify(report)).not.toContain('private-error-text');
+    expect(JSON.stringify(report)).not.toContain(bad.file);
+    if (!['directory', 'mtime'].includes(kind)) {
+      faults.reads.delete(bad.file);
+      expect(await w.run()).toMatchObject({ complete: true, checked: 1, absent: 1 });
+      expect(bad.exists()).toBe(false);
+    }
   },
 );
