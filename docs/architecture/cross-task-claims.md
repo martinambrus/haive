@@ -200,7 +200,9 @@ before, apart from the two always-on changes at the end of this section.
   same transaction when observation succeeds. The plan-only fallback skips dependency
   maintenance and persists an `unverified` admission; entry repair at 06c/07 supersedes
   earlier unresolved generations before dependencies can be trusted. This repair is required
-  with parking on and best effort with parking off, where no parking decision consumes them.
+  with parking on and best effort with parking off, where no parking decision consumes them: there
+  the supersede runs in a savepoint, so its failure keeps the claim write and leaves the rows
+  for the next 06b apply.
 - **Admission.** The 06b output carries `claimAdmission`: `verified` when the claim and its
   dependencies were written, `unverified` when the plan-only fallback lost the claim, a list
   compared (including an earlier live holder's expected or actual files) was cut to its cap,

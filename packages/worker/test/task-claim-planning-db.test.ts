@@ -311,6 +311,7 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
         ctx = await implementation(waiter);
         if (parkOn) await expect(repairSprintClaimBeforeImplementation(ctx)).rejects.toThrow();
         else await expect(repairSprintClaimBeforeImplementation(ctx)).resolves.toBeUndefined();
+        // Parking off: the failed best-effort supersede must not undo the claim write.
         expect(
           (
             await db.query.taskSteps.findFirst({
@@ -318,12 +319,24 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
             })
           )?.output,
         ).toMatchObject({
-          claimAdmission: { state: 'unverified', claimWritten: false },
+          claimAdmission: parkOn
+            ? { state: 'unverified', claimWritten: false }
+            : { claimWritten: true },
         });
+        if (!parkOn) {
+          await expect(
+            db.query.taskClaims.findFirst({ where: eq(schema.taskClaims.taskId, waiter.taskId) }),
+          ).resolves.toBeTruthy();
+          const kept = (await edges(waiter.taskId)).filter((edge) =>
+            prior.some((previous) => previous.planningGeneration === edge.planningGeneration),
+          );
+          expect(kept.map((e) => e.state).sort()).toEqual(['released', 'unresolved']);
+        }
       } finally {
         await db.execute(sql`drop trigger refuse_dependency_supersede on task_claim_dependencies`);
         await db.execute(sql`drop function refuse_dependency_supersede()`);
       }
+      if (!parkOn) return;
       await repairSprintClaimBeforeImplementation(ctx!);
       const old = (await edges(waiter.taskId)).filter((edge) =>
         prior.some((previous) => previous.planningGeneration === edge.planningGeneration),
@@ -337,9 +350,7 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
           })
         )?.output,
       ).toMatchObject({ claimAdmission: { claimWritten: true } });
-      expect((await edges(waiter.taskId)).filter((e) => e.state === 'unresolved')).toHaveLength(
-        parkOn ? 2 : 0,
-      );
+      expect((await edges(waiter.taskId)).filter((e) => e.state === 'unresolved')).toHaveLength(2);
     },
   );
   it.each(['single', 'override'])('derives one whole-spec unit for %s mode', async (kind) => {

@@ -440,7 +440,20 @@ export async function repairSprintClaimBeforeImplementation(ctx: StepContext): P
               hotspots,
             );
             if (coverage.incomplete) repair.state = 'unverified';
-          } else await supersedeClaimDependencies(tx, ctx.taskId, repair.planningGeneration);
+          } else {
+            // Best effort with parking off: the savepoint keeps a failed supersede from undoing
+            // the claim write; the next 06b apply retires those rows instead.
+            try {
+              await tx.transaction((savepoint) =>
+                supersedeClaimDependencies(savepoint, ctx.taskId, repair.planningGeneration),
+              );
+            } catch (err) {
+              ctx.logger.warn(
+                { err },
+                'cross-task earlier planning dependencies were not superseded',
+              );
+            }
+          }
           await tx
             .update(schema.taskSteps)
             .set({ output: { ...currentOutput, claimAdmission: repair } })
