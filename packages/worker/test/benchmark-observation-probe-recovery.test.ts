@@ -3,7 +3,10 @@ import { existsSync, mkdirSync, unlinkSync, utimesSync, writeFileSync } from 'no
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { recoverExperimentResources } from '../src/benchmark/observation-recovery.js';
-import { runtimeProbeFile } from '../src/benchmark/runtime-probe-journal.js';
+import {
+  RUNTIME_PROBE_LIFETIME_MS,
+  runtimeProbeFile,
+} from '../src/benchmark/runtime-probe-journal.js';
 import { removeTempDirs, tempDir } from './support/benchmark-bench-support.js';
 
 const faults = vi.hoisted(() => ({
@@ -64,12 +67,12 @@ function world() {
     const probe = {
       experimentId: randomUUID(),
       observationId: `00000000-0000-4000-8000-${String(++nextId).padStart(12, '0')}`,
-      startedAt: new Date(Date.now() - 96_000).toISOString(),
+      startedAt: new Date(Date.now() - RUNTIME_PROBE_LIFETIME_MS - 1).toISOString(),
     };
     const file = runtimeProbeFile(probe.observationId);
     writeFileSync(path.join(root, file), data ?? JSON.stringify(probe));
     if (old) {
-      const date = new Date(Date.now() - 96_000);
+      const date = new Date(Date.now() - RUNTIME_PROBE_LIFETIME_MS - 1);
       utimesSync(path.join(root, file), date, date);
     }
     return { probe, file, exists: () => existsSync(path.join(root, file)) };
@@ -176,7 +179,7 @@ it.each(['EACCES', 'EIO', 'EMFILE', 'directory', 'mtime'])(
     if (kind === 'directory') {
       unlinkSync(path.join(w.root, bad.file));
       mkdirSync(path.join(w.root, bad.file));
-      const old = new Date(Date.now() - 96_000);
+      const old = new Date(Date.now() - RUNTIME_PROBE_LIFETIME_MS - 1);
       utimesSync(path.join(w.root, bad.file), old, old);
     } else if (kind === 'mtime') faults.stats.add(bad.file);
     else faults.reads.set(bad.file, kind);
@@ -221,7 +224,7 @@ it('T871-F2-2 ignores every name outside the exact lowercase UUID index form', a
     const file = path.join(w.root, name);
     if (name.endsWith('directory')) mkdirSync(file);
     else writeFileSync(file, '{');
-    const old = new Date(Date.now() - 96_000);
+    const old = new Date(Date.now() - RUNTIME_PROBE_LIFETIME_MS - 1);
     utimesSync(file, old, old);
   }
   expect(await w.run()).toMatchObject({ complete: true, checked: 1, absent: 1, problems: [] });

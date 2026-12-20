@@ -10,6 +10,7 @@ import { productionBenchDeps } from '../src/benchmark/bench-runtime.js';
 import { buildRuntimePlan } from '../src/benchmark/runtime-plan.js';
 import type { BenchPlan } from '../src/benchmark/bench-plan.js';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import { ROOT_CHECK_LIMITS } from '../src/benchmark/runtime-bind-root.js';
 import { BrokerRefusal } from '../src/benchmark/credential-broker.js';
 import { buildCohort } from '../src/benchmark/cohort.js';
 import { allowlistIdentity, egressProfile } from '../src/benchmark/egress-profile.js';
@@ -640,4 +641,36 @@ describe('lazy command runtime', () => {
     expect(w.moduleClose).toHaveBeenCalledTimes(1);
     expect(w.pricingClose).toHaveBeenCalledTimes(1);
   });
+});
+
+it('T871-F2-3 caps the root check even when the injected opening timeout is larger', async () => {
+  const w = world();
+  w.deps.openMs = 1_000_000;
+  const entered = Promise.withResolvers<void>();
+  let signal: AbortSignal | undefined;
+  w.deps.checkArtifactRoot = async (input) => {
+    signal = input.signal;
+    entered.resolve();
+    await new Promise<void>(() => {});
+  };
+  vi.useFakeTimers();
+  let settled = false;
+  const opening = open(w).catch((error: unknown) => {
+    settled = true;
+    return error;
+  });
+  await entered.promise;
+  const bound =
+    ROOT_CHECK_LIMITS.totalMs +
+    2 * ROOT_CHECK_LIMITS.cleanup.totalMs +
+    ROOT_CHECK_LIMITS.commandTimeoutMs;
+  await vi.advanceTimersByTimeAsync(bound - 1);
+  expect(settled).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(settled).toBe(true);
+  expect(await opening).toMatchObject({ code: 'artifact_root_unavailable' });
+  expect(signal?.aborted).toBe(true);
+  expect(w.moduleClose).toHaveBeenCalledTimes(1);
+  expect(w.pricingClose).toHaveBeenCalledTimes(1);
+  expect(w.contestant).not.toHaveBeenCalled();
 });

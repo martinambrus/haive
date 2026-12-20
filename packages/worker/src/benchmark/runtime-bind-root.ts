@@ -11,12 +11,9 @@ import {
   runtimeProbeFile,
   type RuntimeProbe,
 } from './runtime-probe-journal.js';
+import { ROOT_CHECK_FORGET_MS, ROOT_CHECK_LIMITS } from './runtime-probe-limits.js';
 
-export const ROOT_CHECK_LIMITS = {
-  totalMs: 20_000,
-  commandTimeoutMs: 10_000,
-  cleanup: { commandTimeoutMs: 10_000, totalMs: 30_000 },
-};
+export { ROOT_CHECK_LIMITS } from './runtime-probe-limits.js';
 
 export class RuntimeRootRefusal extends Error {
   constructor(readonly code: 'bind_unavailable' | 'cleanup_unverified') {
@@ -130,7 +127,7 @@ export async function assertDaemonVisibleRoot(input: {
   if (result.cleanup.scratch !== 'removed') throw new RuntimeRootRefusal('cleanup_unverified');
   const forgotten = await within(
     () => forgetRuntimeProbe(input.root, probe),
-    input.limits?.commandTimeoutMs ?? ROOT_CHECK_LIMITS.commandTimeoutMs,
+    input.limits?.commandTimeoutMs ?? ROOT_CHECK_FORGET_MS,
   );
   if (!forgotten.ok) throw new RuntimeRootRefusal('cleanup_unverified');
   if (!result.ok)

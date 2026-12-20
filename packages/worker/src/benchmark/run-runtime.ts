@@ -20,7 +20,7 @@ import type { DockerPort } from './resource-owner.js';
 import type { ObservationPort, ObservationProof } from './run.js';
 import { createRunPricing, type RunPricing, type RunPricingDeps } from './run-pricing.js';
 import { assertDaemonVisibleRoot, RuntimeRootRefusal } from './runtime-bind-root.js';
-import { RUNTIME_PROBE_LIFETIME_MS } from './runtime-probe-journal.js';
+import { ROOT_CHECK_BOUND_MS, ROOT_CHECK_TEARDOWN_MS } from './runtime-probe-limits.js';
 
 export const RUN_RUNTIME_CODES = [
   'runtime_mismatch',
@@ -243,7 +243,7 @@ export async function openRunRuntime(
           throw e;
         }
       },
-      Math.min(openMs + 65_000, RUNTIME_PROBE_LIFETIME_MS),
+      Math.min(openMs + ROOT_CHECK_TEARDOWN_MS, ROOT_CHECK_BOUND_MS),
     );
     if (!visible.ok)
       throw new RunRuntimeRefusal(

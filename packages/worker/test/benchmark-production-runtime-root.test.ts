@@ -9,6 +9,11 @@ import { runBenchCommand } from '../src/benchmark/bench-commands.js';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { assertDaemonVisibleRoot, ROOT_CHECK_LIMITS } from '../src/benchmark/runtime-bind-root.js';
+import {
+  ROOT_CHECK_BOUND_MS,
+  ROOT_CHECK_FORGET_MS,
+  ROOT_CHECK_TEARDOWN_MS,
+} from '../src/benchmark/runtime-probe-limits.js';
 import { SANDBOX_UID, SANDBOX_GID } from '../src/sandbox/sandbox-identity.js';
 import { FakeEgressDocker } from './support/benchmark-egress-fake-docker.js';
 import { FakeStore, removeTempDirs, tempDir } from './support/benchmark-bench-support.js';
@@ -218,7 +223,10 @@ it('T871-7 leaves a probe at the cutoff untouched and recovers it later', async 
 
 it('T871-D1 leaves a fresh cross-experiment probe live and recovers it only after its lifetime', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
-  expect(RUNTIME_PROBE_LIFETIME_MS).toBe(95_000);
+  expect(ROOT_CHECK_FORGET_MS).toBe(10_000);
+  expect(ROOT_CHECK_TEARDOWN_MS).toBe(70_000);
+  expect(ROOT_CHECK_BOUND_MS).toBe(90_000);
+  expect(RUNTIME_PROBE_LIFETIME_MS).toBe(ROOT_CHECK_BOUND_MS + ROOT_CHECK_TEARDOWN_MS);
   const w = world();
   for (const nth of [1, 2])
     w.docker.hooks.push({ match: (a) => a[0] === 'rm', action: 'fail', nth });
@@ -245,7 +253,14 @@ it('T871-D1 leaves a fresh cross-experiment probe live and recovers it only afte
   expect(w.docker.calls).toHaveLength(before);
   expect(w.docker.containers).toHaveLength(1);
   expect(await listRuntimeProbes(w.root)).toEqual([probe]);
-  vi.setSystemTime(Date.now() + RUNTIME_PROBE_LIFETIME_MS);
+  vi.setSystemTime(Date.parse(probe!.startedAt) + ROOT_CHECK_BOUND_MS + 1);
+  expect(await recoverExperimentResources(input)).toMatchObject({
+    complete: false,
+    recovered: 0,
+    problems: [{ code: 'recover_live' }],
+  });
+  expect(w.docker.calls).toHaveLength(before);
+  vi.setSystemTime(Date.parse(probe!.startedAt) + RUNTIME_PROBE_LIFETIME_MS);
   expect(await recoverExperimentResources(input)).toMatchObject({
     complete: false,
     recovered: 0,

@@ -6,7 +6,7 @@ import {
   removeNoFollow,
 } from '@haive/shared/fs-safe';
 
-export const RUNTIME_PROBE_LIFETIME_MS = 30_000 + 65_000;
+export { RUNTIME_PROBE_LIFETIME_MS } from './runtime-probe-limits.js';
 
 const uuid = z.uuid().refine((id) => id === id.toLowerCase());
 export const runtimeProbeSchema = z.strictObject({
