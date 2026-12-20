@@ -1,7 +1,12 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { schema, type DbTx } from '@haive/database';
 import { CONFIG_KEYS, configService, type SprintPlan } from '@haive/shared';
-import { refreshTaskClaim, writeTaskClaim } from '@haive/shared/task-claims';
+import {
+  readPlannerClaims,
+  refreshTaskClaim,
+  writeTaskClaim,
+  type PlannerClaims,
+} from '@haive/shared/task-claims';
 import { openDirNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { loadTaskBaseBranch } from '../repo/task-worktree.js';
 import { gitExec } from '../repo/git-exec.js';
@@ -173,5 +178,16 @@ export async function refreshClaimActualFiles(
     if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
     ctx.throwIfCancelled();
     ctx.logger.warn({ err }, 'cross-task actual-file refresh failed; retaining previous cache');
+  }
+}
+
+/** Advisory observation follows the existing claims failure rule: log and omit on read failure. */
+export async function loadPlannerClaims(ctx: StepContext): Promise<PlannerClaims | undefined> {
+  try {
+    return await readPlannerClaims(ctx.db, ctx.taskId);
+  } catch (err) {
+    ctx.throwIfCancelled();
+    ctx.logger.warn({ err }, 'cross-task planner claims unavailable; omitting advisory context');
+    return undefined;
   }
 }

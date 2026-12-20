@@ -1,4 +1,5 @@
-import { recordSprintClaim } from '../../task-claims.js';
+import { buildPlannerClaimContext, type PlannerClaims } from '@haive/shared/task-claims';
+import { loadPlannerClaims, recordSprintClaim } from '../../task-claims.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import {
@@ -28,6 +29,7 @@ import { loadSeededPlanNodes, renderPlanOrderingConstraint } from './_plan-task-
 // as before. Re-planning = Retry this step (re-runs the planner).
 
 interface SprintPlanningDetect {
+  claimContext?: PlannerClaims;
   taskBrief?: string;
   specSummary: string;
   spec: string;
@@ -360,18 +362,26 @@ export const sprintPlanningStep: StepDefinition<SprintPlanningDetect, SprintPlan
       spec: (await resolveSpecView(ctx, { full: true })).text,
       gateFeedback: gateOutput.feedback ?? '',
       planOrdering: await loadPlanOrdering(ctx),
+      claimContext: await loadPlannerClaims(ctx),
     };
   },
 
   llm: {
-    prepare: async ({ ctx, detected }) => hydrateTaskBrief(ctx, detected as SprintPlanningDetect),
+    prepare: async ({ ctx, detected }) => {
+      const d = detected as SprintPlanningDetect;
+      await hydrateTaskBrief(ctx, d);
+      // Detection is persisted; refresh peers on every dispatch, including replay and disable.
+      d.claimContext = await loadPlannerClaims(ctx);
+    },
     requiredCapabilities: ['tool_use'],
     preForm: true,
     timeoutMs: 30 * 60 * 1000,
     buildPrompt: (args) => {
       const d = args.detected as SprintPlanningDetect;
+      const claims = buildPlannerClaimContext(d.claimContext);
       return [
         ...PLANNER_RULES,
+        ...(claims ? ['', claims] : []),
         '',
         ...(d.planOrdering
           ? [

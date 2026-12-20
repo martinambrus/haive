@@ -1,3 +1,10 @@
+export {
+  readPlannerClaims,
+  claimParkingEnabled,
+  buildPlannerClaimContext,
+  PLANNER_CLAIM_CONTEXT_LIMITS,
+  type PlannerClaims,
+} from './task-claim-planning.js';
 import { nextTaskClaimTenure } from './task-claim-revival.js';
 export {
   deriveTaskClaimRelease,
