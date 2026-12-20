@@ -844,6 +844,19 @@ describe('E6 evidence', () => {
     expect(observed.provider.chosen?.modelKey).toBe(MODEL);
   });
 
+  it('T871-G live gate treats a zero price as missing', async () => {
+    const row = priceRow('manual');
+    row.rates = {
+      inputRate: 0,
+      outputRate: 0,
+      cacheReadRate: 0,
+      cacheWriteRate: 0,
+      cacheWrite1hRate: 0,
+    };
+    const w = world({ priceLookup: async () => row });
+    expect((await run(w)).provider.chosen).toBeNull();
+  });
+
   it('maps every member and keeps the isolation facts free of names and paths', async () => {
     const w = world({ priceLookup: lookupPrices([priceRow('litellm')]) });
     const proof = await proven(w);

@@ -495,7 +495,20 @@ describe('A6 the port builds the docker probe runner', () => {
       const pack = makePack();
       const root = tempDir('production-price-evidence-');
       await publishPack(pack, { parent: root, name: 'pack' }, { private: true });
-      const row = { id: 'approved-contestant', modelKey: 'judge-served-a' } as LivePriceRow;
+      const row: LivePriceRow = {
+        id: 'approved-contestant',
+        modelKey: 'judge-served-a',
+        provider: 'claude-code',
+        source: 'manual',
+        effectiveFrom: new Date(0),
+        rates: {
+          inputRate: 0.00001,
+          outputRate: 0.00002,
+          cacheReadRate: 0.00001,
+          cacheWriteRate: 0.00001,
+          cacheWrite1hRate: 0.00001,
+        },
+      };
       const chosen = vi.fn(async (_provider: string, key: string) =>
         key === row.modelKey ? row : null,
       );

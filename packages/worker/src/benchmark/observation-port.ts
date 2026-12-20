@@ -4,7 +4,7 @@ import type { CliCommandSpec, CliProviderName } from '../cli-adapters/types.js';
 import type { Pack } from '@haive/module-benchmarks/contracts';
 import { canonicalJson } from '@haive/module-benchmarks/pack-codec';
 import { ensureDirNoFollow, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
-import { benchmarkModelKey } from './pricing.js';
+import { benchmarkModelKey, benchmarkPrice } from './pricing.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import type { OwnedSandboxResources } from '../sandbox/owned-resources.js';
 import {
@@ -886,7 +886,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
         t.checkMs,
         signal,
       );
-      if (price.ok) chosen = price.value;
+      if (price.ok) chosen = benchmarkPrice(price.value);
     }
     // The model's span ends here: finish (the verifier) is not model time.
     const durationMs = Math.max(0, now() - startedAt);

@@ -8,7 +8,7 @@ import {
 import type { BenchPlan } from './bench-plan.js';
 import { within } from './bounded-wait.js';
 import { coversTokenPrice } from './plan-budget.js';
-import { benchmarkModelKey } from './pricing.js';
+import { benchmarkModelKey, benchmarkPrice } from './pricing.js';
 
 export type PriceRole = 'contestant' | 'calibration' | 'candidate';
 export type PriceCheck =
@@ -47,9 +47,13 @@ export function createRunPricing(db: Database, plan: BenchPlan, deps: RunPricing
         provider as CliProviderName,
         key,
       );
-      return chooseLivePrice(
-        rows.filter((r) => r.modelKey === key && (r.provider === null || r.provider === provider)),
-        gate,
+      return benchmarkPrice(
+        chooseLivePrice(
+          rows.filter(
+            (r) => r.modelKey === key && (r.provider === null || r.provider === provider),
+          ),
+          gate,
+        ),
       );
     }, checkMs);
     stopped = true;

@@ -3,6 +3,7 @@ import { mkdirSync, readdirSync } from 'node:fs';
 import { getEventListeners } from 'node:events';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LivePriceRow } from '@haive/shared';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import type { CliCommandSpec } from '../src/cli-adapters/types.js';
 import type { Lease } from '../src/benchmark/credential-broker.js';
@@ -1453,6 +1454,26 @@ describe('default judge Docker probe', () => {
 });
 
 describe('C7 the evidence', () => {
+  it('T871-G judge live gate treats a zero price as missing', async () => {
+    const w = makeWorld();
+    const row: LivePriceRow = {
+      id: 'zero-price',
+      provider: 'claude-code',
+      modelKey: w.profile.servedModel,
+      source: 'manual',
+      effectiveFrom: new Date(0),
+      rates: {
+        inputRate: 0,
+        outputRate: 0,
+        cacheReadRate: 0,
+        cacheWriteRate: 0,
+        cacheWrite1hRate: 0,
+      },
+    };
+    w.options.priceLookup = async () => row;
+    expect((await drive(w.execute())).provider.chosen).toBeNull();
+  });
+
   it('T871-G judge live pricing uses the profile requested model when served is absent', async () => {
     const w = makeWorld();
     const lookup = vi.fn(async () => null);

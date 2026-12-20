@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { LivePriceRow } from '@haive/shared';
-import { benchmarkModelKey } from './pricing.js';
+import { benchmarkModelKey, benchmarkPrice } from './pricing.js';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { ensureDirNoFollow, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
 import type { CliCommandSpec } from '../cli-adapters/types.js';
@@ -862,7 +862,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         name: profile.adapter,
         authMode: BROKER_SPECS[parts.cli].mode,
         cacheTtl: '5m',
-        chosen: price?.ok ? price.value : null,
+        chosen: price?.ok ? benchmarkPrice(price.value) : null,
       },
       isolation,
     };

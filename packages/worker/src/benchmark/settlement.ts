@@ -15,7 +15,7 @@ import { assertSafeData } from '@haive/module-benchmarks/pack-codec';
 import type { EffortDecision } from '../cli-adapters/types.js';
 import type { ExecutionOutcome } from '../queues/cli-exec/invocation-contracts.js';
 import { calculateInvocationCost } from '../queues/cli-exec/invocation-completion.js';
-import { benchmarkModelKey } from './pricing.js';
+import { benchmarkModelKey, benchmarkPrice } from './pricing.js';
 
 /** The part of one supervised invocation's outcome that settlement reads. */
 export type SettledOutcome = Pick<
@@ -194,7 +194,7 @@ function measure(e: SettlementEvidence, o: SettledOutcome, verifiedExit: boolean
     tokenUsage: tu,
     requestUsage: o.requestUsage,
     cacheTtl: e.provider.cacheTtl,
-    chosen: e.provider.chosen,
+    chosen: benchmarkPrice(e.provider.chosen),
   });
   const billable = cost !== null && cost.source !== 'none' && cost.billable;
   const notional = cost !== null && cost.source !== 'none' && !cost.billable;

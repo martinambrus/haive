@@ -122,6 +122,26 @@ const zero = (r: RunResult) =>
   r.admissionUsage !== undefined && (r.admissionUsage.tokens === 0 || r.admissionUsage.usd === 0);
 
 describe('settlement table', () => {
+  it('T871-G a zero row settles through the missing-price path', () => {
+    const zeroRow = {
+      ...row,
+      rates: {
+        inputRate: 0,
+        outputRate: 0,
+        cacheReadRate: 0,
+        cacheWriteRate: 0,
+        cacheWrite1hRate: 0,
+      },
+    };
+    const input = ev();
+    const result = settle({ ...input, provider: { ...input.provider, chosen: zeroRow } });
+    expect(result).toEqual(settle({ ...input, provider: { ...input.provider, chosen: null } }));
+    expect(result.cost).toMatchObject({
+      cost: { source: 'none' },
+      billableUsd: null,
+      notionalUsd: null,
+    });
+  });
   const rows: [string, SettlementEvidence, string, 'zero' | 'absent' | 'present', string | null][] =
     [
       [

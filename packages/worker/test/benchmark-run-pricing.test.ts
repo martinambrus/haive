@@ -59,6 +59,77 @@ function world(unbounded = false) {
 }
 describe('pre-send pricing and envelopes', () => {
   it.each(['contestant', 'calibration', 'candidate'] as const)(
+    'T871-G unbounded zero %s price remains unknown and unapproved',
+    async (role) => {
+      const w = world(true);
+      const base = w.rows.getMockImplementation()!;
+      w.rows.mockImplementation(async (...args) =>
+        (await base(...args)).map((row) => ({
+          ...row,
+          rates: {
+            inputRate: 0,
+            outputRate: 0,
+            cacheReadRate: 0,
+            cacheWriteRate: 0,
+            cacheWrite1hRate: 0,
+          },
+        })),
+      );
+      expect(await w.pricing.check(role)).toEqual({
+        ok: true,
+        price: { state: 'unknown', chosen: null },
+      });
+      expect(
+        await w.pricing.chosen('ollama', role === 'contestant' ? 'model-a' : 'judge-a', role),
+      ).toBeNull();
+    },
+  );
+
+  it('T871-G refuses a selected zero manual row without falling through to a feed price', async () => {
+    const w = world();
+    w.gate.mockResolvedValue({ autoUpdateEnabled: true, preferredFeed: null });
+    const base = w.rows.getMockImplementation()!;
+    w.rows.mockImplementation(async (...args) => {
+      const [row] = await base(...args);
+      return [
+        {
+          ...row!,
+          id: 'zero-manual',
+          rates: {
+            inputRate: 0,
+            outputRate: 0,
+            cacheReadRate: 0,
+            cacheWriteRate: 0,
+            cacheWrite1hRate: 0,
+          },
+        },
+        { ...row!, id: 'positive-feed', source: 'litellm' },
+      ];
+    });
+    expect(await w.pricing.check('contestant')).toEqual({ ok: false, code: 'prices_unavailable' });
+  });
+
+  it.each(['contestant', 'calibration', 'candidate'] as const)(
+    'T871-G zero %s price is refused under a finite cap',
+    async (role) => {
+      const w = world();
+      const base = w.rows.getMockImplementation()!;
+      w.rows.mockImplementation(async (...args) =>
+        (await base(...args)).map((row) => ({
+          ...row,
+          rates: {
+            inputRate: 0,
+            outputRate: 0,
+            cacheReadRate: 0,
+            cacheWriteRate: 0,
+            cacheWrite1hRate: 0,
+          },
+        })),
+      );
+      expect(await w.pricing.check(role)).toEqual({ ok: false, code: 'prices_unavailable' });
+    },
+  );
+  it.each(['contestant', 'calibration', 'candidate'] as const)(
     'missing %s price is refused under a finite cap',
     async (role) => {
       const w = world();
@@ -231,7 +302,7 @@ describe('pre-send pricing and envelopes', () => {
     w.plan.admission.allowUnbounded = [];
     expect(await w.pricing.check('contestant')).toEqual({ ok: false, code: 'envelope_invalid' });
   });
-  it('known zero rates remain usable', async () => {
+  it('zero input and cache rates remain usable when the output rate is positive', async () => {
     const w = world();
     const base = w.rows.getMockImplementation()!;
     w.rows.mockImplementation(async (...args) =>
@@ -239,7 +310,7 @@ describe('pre-send pricing and envelopes', () => {
         ...r,
         rates: {
           inputRate: 0,
-          outputRate: 0,
+          outputRate: 0.00002,
           cacheReadRate: 0,
           cacheWriteRate: 0,
           cacheWrite1hRate: 0,
