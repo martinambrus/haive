@@ -57,7 +57,7 @@ export interface RecoveryInput extends RecoveryRequest {
     commandTimeoutMs?: number;
     scopeMs?: number;
     cleanup?: { commandTimeoutMs?: number; totalMs?: number };
-    probeJournal?: RuntimeProbeJournalLimits;
+    probeJournal?: RuntimeProbeJournalLimits & { lifetimeMs?: number };
   };
   recover?: typeof recoverObservationScope;
 }
@@ -181,13 +181,14 @@ export async function recoverExperimentResources(input: RecoveryInput): Promise<
   if (input.probeRoot !== undefined)
     try {
       const root = input.probeRoot;
+      const lifetimeMs = input.limits?.probeJournal?.lifetimeMs ?? RUNTIME_PROBE_LIFETIME_MS;
       const invalid: InvalidRuntimeProbe[] = [];
       const probes = await withinDeadline(input.limits?.scopeMs ?? RECOVERY_SCOPE_MS, () =>
         listRuntimeProbes(root, (entry) => invalid.push(entry), input.limits?.probeJournal),
       );
       for (const probe of probes) {
         report.checked += 1;
-        if (Date.now() - Date.parse(probe.startedAt) <= RUNTIME_PROBE_LIFETIME_MS) {
+        if (Date.now() - Date.parse(probe.startedAt) <= lifetimeMs) {
           report.problems.push({
             run: probe.observationId,
             status: 'unverified',
@@ -227,7 +228,7 @@ export async function recoverExperimentResources(input: RecoveryInput): Promise<
             status: 'failed',
             code: 'probe_journal_invalid',
           });
-        } else if (Date.now() - entry.modifiedAt <= RUNTIME_PROBE_LIFETIME_MS) {
+        } else if (Date.now() - entry.modifiedAt <= lifetimeMs) {
           report.problems.push({
             run: 'runtime_probe',
             status: 'unverified',

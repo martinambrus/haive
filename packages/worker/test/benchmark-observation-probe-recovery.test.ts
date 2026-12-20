@@ -47,6 +47,7 @@ vi.mock('@haive/shared/fs-safe', async (importOriginal) => {
   };
 });
 afterEach(() => {
+  vi.useRealTimers();
   faults.reads.clear();
   faults.forget.clear();
   faults.stats.clear();
@@ -69,16 +70,16 @@ function world() {
       liveInstallId: 'live_test',
       limits,
     });
-  const add = (data?: string, old = true) => {
+  const add = (data?: string, old = true, ageMs = RUNTIME_PROBE_LIFETIME_MS + 1) => {
     const probe = {
       experimentId: randomUUID(),
       observationId: `00000000-0000-4000-8000-${String(++nextId).padStart(12, '0')}`,
-      startedAt: new Date(Date.now() - RUNTIME_PROBE_LIFETIME_MS - 1).toISOString(),
+      startedAt: new Date(Date.now() - ageMs).toISOString(),
     };
     const file = runtimeProbeFile(probe.observationId);
     writeFileSync(path.join(root, file), data ?? JSON.stringify(probe));
     if (old) {
-      const date = new Date(Date.now() - RUNTIME_PROBE_LIFETIME_MS - 1);
+      const date = new Date(Date.now() - ageMs);
       utimesSync(path.join(root, file), date, date);
     }
     return { probe, file, exists: () => existsSync(path.join(root, file)) };
@@ -285,3 +286,34 @@ it('T871-F3 pins production limits and accepts an index exactly at both injected
   expect(index.exists()).toBe(false);
   expect(w.docker).not.toHaveBeenCalled();
 });
+
+it.each(['valid', 'invalid'] as const)(
+  'T871-F4 applies the injected lifetime to %s indexes',
+  async (kind) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const w = world();
+    const lifetimeMs = 100;
+    const data = kind === 'invalid' ? '{' : undefined;
+    const old = w.add(data, true, lifetimeMs + 1);
+    const young = w.add(data, true, lifetimeMs - 1);
+    const boundary = w.add(data, true, lifetimeMs);
+
+    expect(await w.run({ probeJournal: { lifetimeMs } })).toEqual({
+      complete: false,
+      checked: 3,
+      absent: kind === 'valid' ? 1 : 0,
+      recovered: kind === 'invalid' ? 1 : 0,
+      problems: [young, boundary].map((index) => ({
+        run: kind === 'valid' ? index.probe.observationId : 'runtime_probe',
+        status: 'unverified',
+        code: 'recover_live',
+      })),
+      credential: null,
+    });
+    expect(old.exists()).toBe(false);
+    expect(young.exists()).toBe(true);
+    expect(boundary.exists()).toBe(true);
+    expect(w.docker).not.toHaveBeenCalled();
+  },
+);
