@@ -476,6 +476,14 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
                   journal: scope.journal,
                   containers: scope.containers,
                   imageId: profile.imageIdentity,
+                  limits: {
+                    ...(opts.callLimits?.commandTimeoutMs === undefined
+                      ? {}
+                      : { commandTimeoutMs: opts.callLimits.commandTimeoutMs }),
+                    ...(opts.callLimits?.cleanup === undefined
+                      ? {}
+                      : { cleanup: opts.callLimits.cleanup }),
+                  },
                 }),
               signal: controller.signal,
               limits: opts.callLimits,

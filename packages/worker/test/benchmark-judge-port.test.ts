@@ -1409,6 +1409,48 @@ describe('refusals before any effect', () => {
   });
 });
 
+describe('default judge Docker probe', () => {
+  it('omits probe and runs the default with the same command and cleanup limits', async () => {
+    const w = makeWorld();
+    delete w.options.probe;
+    const calls: Array<[string, number | undefined]> = [];
+    let probeId: string | undefined;
+    const docker = w.options.docker;
+    w.options.docker = async (args, opts) => {
+      const probe = args[0] === 'create' && args.some((a) => a.startsWith('HAIVE_PROBE_CHECKS='));
+      if (probe || (probeId !== undefined && args.includes(probeId)))
+        calls.push([args[0]!, opts?.timeoutMs]);
+      const r = await docker(args, opts);
+      if (probe) probeId = r.stdout.trim();
+      return r;
+    };
+    w.fake.attach = (c) => {
+      const checks = c.flags.env.find((e) => e.startsWith('HAIVE_PROBE_CHECKS='))!.slice(19);
+      const outcome = (id: string, kind: string) =>
+        id.startsWith('pos-')
+          ? { tcp: 'open', dns: 'resolved', connect: 'http-200', get: 'http-200' }[kind]
+          : { tcp: 'closed', dns: 'unresolved', connect: 'http-403', get: 'http-403' }[kind];
+      return {
+        stdout:
+          checks
+            .split('\n')
+            .map((line) => {
+              const [id, kind] = line.split(' ');
+              return id + '\t' + outcome(id!, kind!);
+            })
+            .join('\n') + '\n',
+      };
+    };
+    const proof = await drive(w.port.prove!(w.req, {}));
+    expect(proof.ok).toBe(true);
+    if (proof.ok) await drive(proof.proof.release());
+    expect(calls).toContainEqual(['create', CALL_LIMITS.commandTimeoutMs]);
+    expect(calls).toContainEqual(['start', CALL_LIMITS.commandTimeoutMs]);
+    expect(calls).toContainEqual(['rm', CALL_LIMITS.cleanup.commandTimeoutMs]);
+    expect(w.child.calls).toEqual([]);
+  });
+});
+
 describe('C7 the evidence', () => {
   const frameOf = (w: World) => w.child.calls[0]!.frame;
 
