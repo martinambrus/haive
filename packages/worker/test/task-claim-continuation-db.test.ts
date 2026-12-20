@@ -12,7 +12,7 @@ import {
   MAX_CLAIM_REVISIT_RETRIES,
 } from '../src/step-engine/task-claim-continuation.js';
 import { StepSupersededError } from '../src/step-engine/step-ownership.js';
-import { hasCliWork, bootRecoveryAction } from '../src/queues/task-queue.js';
+import { hasCliWork, bootRecoveryAction, recoverParkedStep } from '../src/queues/task-queue.js';
 import { dagExecuteStep } from '../src/step-engine/steps/workflow/06c-dag-execute.js';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import type { AdvanceStepParams } from '../src/step-engine/step-runner.js';
@@ -513,6 +513,12 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
         expect((await advance({ revisitRetryLimit: 1 })).status).toBe('waiting_cli');
     }
     expect((await advance({ revisitRetryLimit: 1 })).status).toBe('held');
+    const heldId = (await journal()).revisit.invocationId;
+    const heldRun = await db.query.cliInvocations.findFirst({
+      where: eq(schema.cliInvocations.id, heldId),
+    });
+    expect(heldRun!.consumedAt).not.toBeNull();
+    expect(heldRun!.supersededAt).not.toBeNull();
     expect(enqueue).toHaveBeenCalledTimes(2);
     expect((await journal()).revisit.failure).toBeNull();
   });
@@ -568,6 +574,40 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
     const result = await advance({ prepareRevisit: changed });
     expect(result.status).toBe('held');
     expect(result.reason).toContain('prompt');
+    expect(enqueue).not.toHaveBeenCalled();
+    const id = (await journal()).revisit.invocationId;
+    await db
+      .update(schema.taskSteps)
+      .set({ status: 'waiting_cli' })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+    const wake = vi.fn(async () => {});
+    await recoverParkedStep(
+      db,
+      {
+        taskStepId: ctx.taskStepId,
+        taskId: ctx.taskId,
+        stepId: '06c-dag-execute',
+        round: 0,
+        userId: owner,
+        epoch: 0,
+        currentStepId: '06c-dag-execute',
+        currentRound: 0,
+      },
+      new Set(),
+      {
+        enqueueAdvance: wake,
+        queuedInvocationIds: async () => new Set(),
+        redriveRetryDelaysMs: [],
+      },
+    );
+    ctx.epoch = 1;
+    // Actual boot recovery must not turn a prompt hold into a new reservation/dispatch.
+    expect((await advance()).status).toBe('held');
+    const held = await db.query.cliInvocations.findFirst({
+      where: eq(schema.cliInvocations.id, id),
+    });
+    expect(held!.consumedAt).not.toBeNull();
+    expect(held!.supersededAt).not.toBeNull();
     expect(enqueue).not.toHaveBeenCalled();
   });
   it('honours the step timeout override for a release revisit', async () => {

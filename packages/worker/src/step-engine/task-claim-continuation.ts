@@ -327,7 +327,24 @@ export async function advanceClaimContinuation(
   if (journal && journal.source.plannerStepId !== source.id)
     throw new StepSupersededError(ctx.taskStepId);
   await ctx.db.transaction((tx) => fence(ctx, tx, park, source, journal ?? undefined));
-  const hold = async (reason: string): Promise<ClaimContinuationResult> => {
+  const hold = async (reason: string, reservationId?: string): Promise<ClaimContinuationResult> => {
+    if (reservationId && journal) {
+      // A permanent hold owns retirement in its journal transaction. Otherwise boot
+      // ends an unqueued reservation and the next tick retries the changed prompt,
+      // or the live-per-step index blocks all later work. Only explicit Retry opens it.
+      await persist(
+        { ...journal, revisit: { ...journal.revisit, holdReason: reason } },
+        async (tx) => {
+          await tx
+            .update(schema.cliInvocations)
+            .set({
+              consumedAt: sql`coalesce(${schema.cliInvocations.consumedAt}, clock_timestamp())`,
+              supersededAt: sql`coalesce(${schema.cliInvocations.supersededAt}, clock_timestamp())`,
+            })
+            .where(eq(schema.cliInvocations.id, reservationId));
+        },
+      );
+    }
     await ctx.db.transaction(async (tx) => {
       await fence(ctx, tx, park, source, journal ?? undefined);
       await tx
@@ -581,6 +598,11 @@ export async function advanceClaimContinuation(
     if (state.revisit.failure)
       return { status: 'failed', reason: state.revisit.failure, journal: state };
     if (state.applied) return completed(state);
+    if (state.revisit.holdReason) {
+      const parking = await enabled();
+      if (parking === false) return { status: 'disabled', journal: state };
+      return hold(state.revisit.holdReason);
+    }
     let prepared: PreparedRevisit | undefined;
     const prepare = async (): Promise<PreparedRevisit | null> => {
       const prompt =
@@ -693,6 +715,7 @@ export async function advanceClaimContinuation(
         if (retries >= (seams.revisitRetryLimit ?? MAX_CLAIM_REVISIT_RETRIES))
           return hold(
             'The release revisit infrastructure retry limit was reached; retaining the hold. Retry after restoring the provider.',
+            state.revisit.invocationId ?? undefined,
           );
         await persist(
           {
@@ -749,6 +772,7 @@ export async function advanceClaimContinuation(
           )
             return hold(
               'The rebuilt release revisit prompt differs from its reservation; retaining the hold.',
+              invocation.id,
             );
           // Preparation can race the kill switch, including during crash recovery.
           const stillEnabled = await enabled();

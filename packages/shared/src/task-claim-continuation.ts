@@ -135,6 +135,7 @@ export const claimResumeSchema = z
         enqueued: z.boolean(),
         decision: replannerRevisitOutputSchema.nullable(),
         failure: z.string().nullable(),
+        holdReason: z.string().optional(),
       })
       .strict(),
     applied: z.boolean(),
