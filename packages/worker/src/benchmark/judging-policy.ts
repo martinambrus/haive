@@ -7,7 +7,12 @@ import {
   canonicalFamilySchema,
   judgeLimits,
 } from '@haive/module-benchmarks/judge';
-import { canonicalJson, parseStrictJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import {
+  canonicalJson,
+  JsonLimitError,
+  parseStrictJson,
+  sha256,
+} from '@haive/module-benchmarks/pack-codec';
 import { artifactRef, ArtifactRefusal, type ArtifactStore } from './artifacts.js';
 
 export const CANDIDATE_SEED_RECIPE = 'contestant-slot-v1';
@@ -105,12 +110,27 @@ export async function loadJudgingPolicy(
       );
     throw error;
   }
+  let value: unknown;
   try {
-    const policy = judgingPolicySchema.parse(parseStrictJson(bytes));
-    if (judgingPolicyHash(policy) !== hash || sha256(bytes) !== hash)
+    value = parseStrictJson(bytes);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.constructor === Error ||
+        error instanceof SyntaxError ||
+        error instanceof JsonLimitError)
+    )
       throw new JudgingPolicyRefusal('judging_policy_invalid');
-    return policy;
-  } catch {
-    throw new JudgingPolicyRefusal('judging_policy_invalid');
+    throw error;
   }
+  let policy: JudgingPolicy;
+  try {
+    policy = judgingPolicySchema.parse(value);
+  } catch (error) {
+    if (error instanceof z.ZodError) throw new JudgingPolicyRefusal('judging_policy_invalid');
+    throw error;
+  }
+  if (judgingPolicyHash(policy) !== hash || sha256(bytes) !== hash)
+    throw new JudgingPolicyRefusal('judging_policy_invalid');
+  return policy;
 }
