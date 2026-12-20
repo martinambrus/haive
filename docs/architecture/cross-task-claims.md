@@ -298,7 +298,10 @@ deferred units wait on holders, and drive the continuation. A step reports its b
   only the row's id and marker, because it keeps the step's output and generation, so a `06b` row's
   dependency edges stay live. Slot-wait projections report a marked step as kind `claim` (list and
   detail agree). A merge-guidance answer re-offers the continuation as `pending` without closing the
-  park's stamp, and the stalled sweep re-drives such a row if its enqueue was lost.
+  park's stamp, and the stalled sweep re-drives such a row if its enqueue was lost. The poll that
+  picks the continuation up marks the task `running` in the same fenced transaction that moves the
+  step (an unanswered guidance form keeps the task `waiting_user`), so boot's orphan passes and the
+  stalled sweep, which select only `running` tasks, recover a continuation a crash interrupts.
 
 ## Rollback
 
