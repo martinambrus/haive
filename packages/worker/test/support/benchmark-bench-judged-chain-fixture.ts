@@ -1,8 +1,9 @@
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { rm, writeFile } from 'node:fs/promises';
 import { afterAll, afterEach, beforeAll, expect, vi } from 'vitest';
 import { resultEventSchema } from '@haive/module-benchmarks/contracts';
-import { canonicalJson } from '@haive/module-benchmarks/pack-codec';
+import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { EXECUTION_PATHS } from '@haive/shared/schemas';
 import { runBenchCommand, type BenchDeps } from '../../src/benchmark/bench-commands.js';
 import { productionBenchDeps } from '../../src/benchmark/bench-runtime.js';
@@ -81,11 +82,22 @@ function calibrationFixture() {
   return calibration;
 }
 
-export async function world() {
+export async function world(k = 2) {
+  const effective = structuredClone(built);
+  if (k === 3) {
+    effective.plan.slots.push({
+      ...effective.plan.slots[0]!,
+      id: randomUUID(),
+      runIndex: 2,
+    });
+    effective.planHash = sha256(canonicalJson(effective.plan));
+    effective.experimentInput.policy.slots = effective.plan.slots;
+    effective.experimentInput.policy.admission!.planHash = effective.planHash;
+  }
   const root = tempDir();
   const store = new FakeStore();
   const clock = new Clock();
-  const judges = new FakeJudgeStore(clock, built.experimentInput.policy);
+  const judges = new FakeJudgeStore(clock, effective.experimentInput.policy);
   const create = store.createExperiment.bind(store);
   vi.spyOn(store, 'createExperiment').mockImplementation(async (input) => {
     const exp = await create(input);
@@ -116,7 +128,7 @@ export async function world() {
       active--;
     }
   };
-  vi.spyOn(runtimePlan, 'buildRuntimePlan').mockResolvedValue(structuredClone(built));
+  vi.spyOn(runtimePlan, 'buildRuntimePlan').mockResolvedValue(structuredClone(effective));
   const port: Omit<FakePort, 'execute'> & Pick<ObservationPort, 'execute'> = new FakePort();
   port.execute = vi.fn<ObservationPort['execute']>(async (req) =>
     send('contestant:' + req.run!.slotId, async () => {
@@ -213,7 +225,7 @@ export async function world() {
     '--account-ref',
     ACCOUNT,
     '--approved-plan-hash',
-    built.planHash,
+    effective.planHash,
   ];
   const invoke = async (resume?: string) => {
     const lines: Record<string, unknown>[] = [];

@@ -499,21 +499,28 @@ async function resultEvent(
   slotId: string,
   res: ResolvedRun,
   judgeChain?: (runId: string) => Promise<void>,
+  closedRuntimeCode: string | null = null,
 ) {
   let result: RunResult | null = res.result;
   let outcome: RunResult['outcome'] | null = result?.outcome ?? null;
-  if (result === null) {
+  if (result === null && closedRuntimeCode === null) {
     const row = await store.getRun(res.runId);
     result = row?.result ?? null;
     outcome = row?.outcome ?? null;
   }
   const slot = exp.policy.slots.find((s) => s.id === slotId)!;
   const cell = exp.policy.cells.find((c) => c.id === slot.cellId)!;
-  let gradeState: ResultEvent['gradeState'] = 'not_run';
+  let gradeState: ResultEvent['gradeState'] =
+    closedRuntimeCode === null ? 'not_run' : 'unavailable';
   let gradeRef: ResultEvent['gradeRef'] = null;
-  let gradeRefusal: string | null = null;
+  let gradeRefusal: string | null = closedRuntimeCode;
   let runtimeClosed = false;
-  if (outcome === 'succeeded' && result !== null && result.exclusions.length === 0) {
+  if (
+    closedRuntimeCode === null &&
+    outcome === 'succeeded' &&
+    result !== null &&
+    result.exclusions.length === 0
+  ) {
     try {
       const { head, grades } = await readReplayHead(store, res.runId, GRADER_VERSION);
       if (head) {
@@ -730,6 +737,7 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
       signal,
     });
     let code = 0;
+    let closedRuntimeCode: string | null = null;
     for (const { slotId, result } of results) {
       if (result.status === 'finalized' || result.status === 'already_finalized') {
         const { event, gradeRefusal, runtimeClosed } = await resultEvent(
@@ -741,13 +749,14 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
           slotId,
           result,
           judgeChain,
+          closedRuntimeCode,
         );
         out(event);
         if (gradeRefusal !== null) {
           code = 3;
           out(refusedLine(gradeRefusal, { experimentId: exp.id, slotId, runId: result.runId }));
         }
-        if (runtimeClosed) break;
+        if (runtimeClosed) closedRuntimeCode = gradeRefusal;
       } else if (result.status === 'refused') {
         code = 3;
         out(

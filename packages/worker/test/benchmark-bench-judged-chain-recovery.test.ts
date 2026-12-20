@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { setupJudgedChain, world } from './support/benchmark-bench-judged-chain-fixture.js';
+import * as controller from '../src/benchmark/run.js';
 import { RunRuntimeRefusal } from '../src/benchmark/run-runtime.js';
 vi.mock('@haive/module-benchmarks/graders', async (original) => ({
   ...(await original<typeof import('@haive/module-benchmarks/graders')>()),
@@ -13,6 +14,76 @@ vi.mock('@haive/module-benchmarks/pack-admission', async (original) => ({
 setupJudgedChain();
 
 describe('bench run judged recovery', () => {
+  it.each(['finalized', 'refused', 'in_flight', 'lost_claim'] as const)(
+    'prints every later slot after runtime closure, including %s and not_started',
+    async (status) => {
+      const w = await world(3);
+      const runSlots = controller.runSlots;
+      vi.spyOn(controller, 'runSlots').mockImplementation(async (...args) => {
+        const report = await runSlots(...args);
+        expect(report.results).toHaveLength(3);
+        const second = report.results[1]!;
+        if (status !== 'finalized') {
+          if (second.result.status !== 'finalized') throw new Error('missing finalized run');
+          second.result =
+            status === 'refused'
+              ? { status, code: 'proof_refused', detail: 'lease_unavailable' }
+              : { status, runId: second.result.runId };
+        }
+        return { ...report, notStarted: ['held-slot'] };
+      });
+      const closedRead = vi.fn(() => {
+        throw new Error('closed store read');
+      });
+      w.judgePort.mockImplementation(async () => {
+        vi.spyOn(w.store, 'getRun').mockImplementation(closedRead);
+        vi.spyOn(w.store, 'listGrades').mockImplementation(closedRead);
+        vi.spyOn(w.store, 'getGrade').mockImplementation(closedRead);
+        throw new RunRuntimeRefusal('port_construction_failed');
+      });
+      const result = await w.invoke();
+      expect(result.code).toBe(3);
+      const runs = [...w.store.runs.values()];
+      for (const [index, run] of runs.entries()) {
+        if (index === 1 && status !== 'finalized') {
+          expect(result.lines).toContainEqual(
+            expect.objectContaining({
+              result: status === 'lost_claim' ? status : 'refused',
+              slotId: run.slotId,
+              ...(status === 'in_flight' ? { code: 'recovery_required', runId: run.id } : {}),
+              ...(status === 'refused'
+                ? { code: 'proof_refused', detail: 'lease_unavailable' }
+                : {}),
+            }),
+          );
+        } else {
+          expect(result.events).toContainEqual(
+            expect.objectContaining({
+              experimentId: run.experimentId,
+              slotId: run.slotId,
+              runId: run.id,
+              outcome: 'succeeded',
+              gradeState: index === 0 ? 'not_run' : 'unavailable',
+              gradeRef: index === 0 ? expect.any(Object) : null,
+            }),
+          );
+          expect(result.lines).toContainEqual({
+            result: 'refused',
+            code: 'port_construction_failed',
+            experimentId: run.experimentId,
+            slotId: run.slotId,
+            runId: run.id,
+          });
+        }
+      }
+      expect(result.lines.at(-1)).toMatchObject({ result: 'not_started', slotIds: ['held-slot'] });
+      expect(closedRead).not.toHaveBeenCalled();
+      expect(w.judgePort).toHaveBeenCalledOnce();
+      expect(w.close).toHaveBeenCalledOnce();
+      expect(w.judge.execute).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(['calibration', 'candidate'] as const)(
     'reports stamped unfinished %s work without re-sending it',
     async (kind) => {
