@@ -580,6 +580,34 @@ describe('T867 G3 prereq E: observed contestant CLI version', () => {
     expect(observed.observedCliVersion).toBe(pinned);
   });
 
+  it.each([
+    ['interleaved stderr', 'between', pinned],
+    ['a stderr init before the stdout init', 'before', pinned],
+    ['a stderr-only init', 'only', null],
+  ] as const)('stdout-only version evidence ignores %s', async (_name, placement, expected) => {
+    const outcome = streamed(placement === 'only' ? null : pinned);
+    const raw = outcome.evidence!.raw;
+    const stderr = {
+      stream: 'stderr' as const,
+      bytes: Buffer.from(
+        placement === 'between'
+          ? 'a warning\n'
+          : JSON.stringify({ type: 'system', subtype: 'init', claude_code_version: '9.9.9' }) +
+              '\n',
+      ),
+    };
+    raw.frames.splice(placement === 'between' ? 1 : 0, 0, stderr);
+    raw.retainedBytes += stderr.bytes.length;
+    raw.observedBytes += stderr.bytes.length;
+    const w = world();
+    w.child.impl = async (frame, ctx) => executedFrame(ctx.scopeDir, frame.names, { outcome });
+    const observed = await run(w);
+    expect(observed.observedCliVersion).toBe(expected);
+    expect(settlement(observed).exclusions).toEqual(
+      expected === null ? ['environment_unverifiable'] : [],
+    );
+  });
+
   it('policy, coverage and cleanup leave the production-shaped outcome eligible', async () => {
     const observed = await run(productionWorld(pinned));
     // Isolate every non-version gate, even on the unchanged code that drops the version.

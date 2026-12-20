@@ -153,7 +153,7 @@ interface Done {
   code: string | null;
   parts?: {
     outcome: SettledOutcome;
-    raw: Buffer;
+    stdout: Buffer;
     cliId: string;
     cliName: string;
     imageId: string;
@@ -750,7 +750,10 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         }
         parts = {
           outcome,
-          raw,
+          // Re-sliced from the digest-checked raw file, preserving stdout chunk order.
+          stdout: Buffer.concat(
+            outcome.evidence!.raw.frames.filter((f) => f.stream === 'stdout').map((f) => f.bytes),
+          ),
           cliId: created.id,
           cliName,
           imageId,
@@ -890,7 +893,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
     return {
       durationMs: Math.max(0, now() - startedAt),
       outcome: parts.outcome,
-      observedCliVersion: observedCliVersionOf(parts.raw),
+      observedCliVersion: observedCliVersionOf(parts.stdout),
       effortDecision: null,
       provider: {
         name: profile.adapter,

@@ -1477,6 +1477,37 @@ describe('default judge Docker probe', () => {
 });
 
 describe('C7 the evidence', () => {
+  it.each([
+    ['interleaved stderr', 'between', '2.1.0'],
+    ['a stderr init before the stdout init', 'before', '2.1.0'],
+    ['a stderr-only init', 'only', null],
+  ] as const)('stdout-only version evidence ignores %s', async (_name, placement, expected) => {
+    const w = makeWorld();
+    const output = childOutput('synthetic-cli');
+    const stdout =
+      placement === 'only' ? output.raw.subarray(Buffer.byteLength(initLine('2.1.0'))) : output.raw;
+    const frames = [
+      { stream: 'stdout', bytes: stdout.subarray(0, 17) },
+      { stream: 'stdout', bytes: stdout.subarray(17) },
+    ];
+    frames.splice(placement === 'between' ? 1 : 0, 0, {
+      stream: 'stderr',
+      bytes: Buffer.from(placement === 'between' ? 'a warning\n' : initLine('9.9.9')),
+    });
+    const raw = Buffer.concat(frames.map((f) => f.bytes));
+    const doc = JSON.parse(output.doc);
+    doc.evidence.raw = {
+      frames: frames.map((f) => ({ stream: f.stream, length: f.bytes.length })),
+      retainedBytes: raw.length,
+      observedBytes: raw.length,
+      complete: true,
+    };
+    w.child.outOpts = { raw, doc: JSON.stringify(doc) };
+    const ev = await drive(w.execute());
+    expect(ev.observedCliVersion).toBe(expected);
+    expectClean(w, { finished: 1 });
+  });
+
   it('T871-G judge live gate treats a zero price as missing', async () => {
     const w = makeWorld();
     const row: LivePriceRow = {

@@ -894,6 +894,10 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       executed.files.outcome,
     );
     const outcome = parseOutcomeDocument(doc.toString('utf8'), raw);
+    // These frames are re-sliced from the digest-checked raw file; stderr is not CLI init data.
+    const stdout = Buffer.concat(
+      outcome.evidence!.raw.frames.filter((f) => f.stream === 'stdout').map((f) => f.bytes),
+    );
 
     const { provider } = prepared;
     const modelKey = benchmarkModelKey(
@@ -975,7 +979,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     const evidence: ObservationEvidence = {
       durationMs,
       outcome,
-      observedCliVersion: observedCliVersionOf(raw),
+      observedCliVersion: observedCliVersionOf(stdout),
       effortDecision: prepared.effortDecision,
       prompts: prepared.prompts,
       delivery: prepared.delivery,
