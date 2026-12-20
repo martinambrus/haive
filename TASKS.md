@@ -1580,7 +1580,7 @@ status: open 2026-12-19 · kind: fix bundle (lows) · found: T867 authoring tool
 - (G3-4 review F2) the child's own boot (spawn, ready handshake, `openSqlRunner`, `verifyPrivateRedis`) runs inside `runChild`, after the dispatch stamp, on both ports: a child that cannot boot settles the observation `unknown`, never retried (no model call is made). PRE-EXISTING. Fix: start and verify the child before the stamp, inside the proof. Not in T871-E (the PR 1548 squash message lists it as item 2 in error); still open.
 - (G3-5 review N5/F1, #1544) the restored repository is not handed to the sandbox uid: `scope-repo.ts` ~:27-33 creates controller-owned 0700 directories, and the bind probe proves a single file, not directory traversal. PRE-EXISTING, consequential unless the controller runs as uid 1000 (documented as required). Fix: chown the restored tree to `SANDBOX_UID:SANDBOX_GID`, or probe a directory.
 
-### T872 · FNF[bench-recovery-pricing-followups] · benchmark leftovers found while shipping T871 (recovery, pricing, run command, authoring, runtime-pins) (+56)
+### T872 · FNF[bench-recovery-pricing-followups] · benchmark leftovers found while shipping T871 (recovery, pricing, run command, authoring, runtime-pins) (+60)
 
 status: open 2026-12-20 · kind: fix bundle (lows) · found: T871-E reviews (PR 1548), T871-B review (PR 1549), T871-G review (PR 1550), T871-D review (PR 1552), T871-C review (PR 1551), T871-A reviews (PR 1553), T871-H review (PR 1554) · priority: P3 · the E items refer to code merged with PR 1548 (36e1599bd); the A items to code merged with PR 1553 (ee7367a51)
 
@@ -1642,14 +1642,19 @@ status: open 2026-12-20 · kind: fix bundle (lows) · found: T871-E reviews (PR 
 - (T867 prereq C review 2) `child_refused` is one bucket: the child's own code (store, reservation, egress, cohort) is dropped (`observation-port.ts` ~:862, `judge-port.ts` ~:724), so a transient refusal halts the run like cohort drift and the operator cannot tell which. Design, minor. Fix: carry the plain code as detail.
 - (T867 prereq C review 2) the `refused` branch of `runWithSignal` (`bench-commands.ts` ~:1003) prints no finalized `runId`, though a child refusal now leaves one. Minor.
 - (T867 prereq C review 2) `precheckStartup` (`startup-precheck.ts` ~:40) reports every precheck failure (spawn error, timeout, bad output) as `cohort_measurement_unavailable`, naming a scan that never ran. Minor. Fix: a distinct code.
+- (T867 prereq C review 2, PR 1560) SIGINT cannot interrupt the startup installation scan (`startup-precheck.ts`, `observation-child-main.ts`): Ctrl-C during the 160-600 s scan waits for it to finish. Minor. Fix: forward the signal to the precheck and child before ready.
+- (T867 prereq C, PR 1560 Greptile sibling) the observation child is launched with a bare `--import tsx` and the caller's working directory in dev source mode, and its `env_poison` check requires exactly that execArgv, so the loader resolves from the caller's directory (the precheck now resolves it from the installation). PRE-EXISTING, dev source mode only, minor. Fix: resolve the loader with `import.meta.resolve('tsx')` and pin that in the check.
+- (T867 prereq C fix-3 review, PR 1560) `judge-admission.ts` ~:546 and `runSlot` fall back to a startup-inclusive elapsed time when evidence carries no valid `durationMs`; production ports reach it only on lost or failed calls (settled unknown), but an injected port returning successful evidence without a duration also lands there. Minor. Fix: refuse such evidence, or record the duration as unavailable.
+- (T867 prereq C fix-3 review, PR 1560) `onRunFrameSent` (`isolated-runtime.ts` ~:496) fires on write submission, not completion, and a callback that throws rejects the send as `child_run_exited` and stops a child whose frame was already written. No throwing production callback. Minor. Fix: isolate the callback in its own try, or fire it from the write callback.
 
-### T873 · FNF[ci-flakes] · intermittent CI test failures on main (3 tests)
+### T873 · FNF[ci-flakes] · intermittent CI test failures on main (4 tests)
 
 status: open 2026-12-20 · kind: fix bundle · found: CI runs on main and PR 1557 · priority: P2 (each costs a CI re-run; the first may be a real race)
 
 - `packages/worker/test/benchmark-run.test.ts` "(i) runSlots > never has more than min(concurrency, maxInFlight) executes in flight" hit its 20 s timeout on main (c5aa7ac9d, run 50597072386) and on PR 1557 (run 50617100014). The test is gated by promise arrivals with no timers, so a hang means a third slot never reached `execute` or `runSlots` never settled: check `runSlots` for a lost wake-up before treating it as load. PRE-EXISTING, consequential if real.
 - `packages/worker/test/benchmark-observation-verify.test.ts` "4 verification that hangs or throws > a hang past verifyMs" failed on main (4260a9fde, run 50600052001). PRE-EXISTING. Fix: fake timers or a wider margin, after reading the failure.
 - `test/git-url-redaction.test.ts` "bounds diagnostic scanning for successive ambiguous authorities ..." failed on main (ee7367a51, run 50602530819, Unit tests (other packages)). PRE-EXISTING; likely a wall-clock bound on a loaded runner. Fix: measure work, not time.
+- `packages/worker/test/lock-tier-order-db.test.ts` "approved pre-form continuation checkpoint > a stalled-recovered null-form continuation ..." (expected the queue called once, got 0) failed on gated shard 1 of PR 1560 (faee1b7ff, run 50638439887) whose diff does not touch it; main 9da008bea was green, three local runs on the PR branch passed, and the next head's CI passed. PRE-EXISTING. Fix: read the failure; likely a recovery sweep racing the assertion.
 
 ### T870 · FNF[translator-reply-fence] · translator refuses a JSON reply wrapped in a code fence, spending a paid attempt (+1)
 
@@ -1910,9 +1915,9 @@ status: open for items 2 and 3 (item 1 done 2026-12-18, #1498 `fe0280569`: all 2
 
 Item 2 note (2026-12-18): `task_events` has no sequence column, so a strict order needs a migration or a payload field (for example the pass number); not a light fix.
 
-### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+12)
+### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+17)
 
-status: open · slice 2 PR 3 MERGED 2026-12-20 (PR 1558, `9da008bea`, libs rebuilt at idle); items 2, 8, 9, 10 shipped in slice 2 PR 1 (PR 1555, b58b08f5f, 2026-12-20); items 1 and 5 ride with slice 2 PR 4; 3 and 4 are kept on purpose (plan settled defaults) · kind: fix · found: CTC-1 reviews 2026-12-13 (`.claude/tmp/codex-run/CTC-1/review.md`, `review-2.md`) · priority: P4
+status: open · slice 2 PR 3 MERGED 2026-12-20 (PR 1558, `9da008bea`, libs rebuilt at idle); items 2, 8, 9, 10 shipped in slice 2 PR 1 (PR 1555, b58b08f5f, 2026-12-20); items 1 and 4 ride with slice 2 PR 4 (corrected from 1 and 5; 5 stays open); 3 and 4 are kept on purpose (plan settled defaults) · kind: fix · found: CTC-1 reviews 2026-12-13 (`.claude/tmp/codex-run/CTC-1/review.md`, `review-2.md`) · priority: P4
 
 Slice 1 of `docs/plans/cross-task-claims.md` (read-only claims, PR #1432; topic `docs/architecture/cross-task-claims.md`). Items 1-5 and 8-10 bear on slice 2 and ride with it; 6-7 are PRE-EXISTING.
 
@@ -1929,6 +1934,11 @@ Slice 1 of `docs/plans/cross-task-claims.md` (read-only claims, PR #1432; topic 
 - (slice 2 PR 3) `forge/types.ts` ~:50: the PR model carries no merge commit SHA, so a release from a forge merge cannot name the landed commit. PRE-EXISTING, minor. Fix: add the merge SHA to the forge PR type and its pollers.
 - (slice 2 PR 3 review-6, PR 1558) the locked revival branch for a tenure with no release (`task-claim-revival.ts` ~:121-125) runs the work unprepared but has no after-work check like the live path's safety net: work that revives a terminal task without calling `assertClaimRevivalPrepared` leaves a live, unreleased, unrotated tenure. No worse than before the fix (it was marked prepared and also not rotated); unverified whether any path skips the guard. Minor. Fix: run the same release check after the work, or assert the guard was called.
 - (slice 2 PR 3 review-4, PR 1558) the revival guard helper is duplicated in api `routes/tasks/steps.ts` ~:220-232 and worker `queues/task-queue.ts` ~:549-561. Minor. Fix: one shared helper.
+- (slice 2 PR 4 review) revival gives a task a new, later tenure but nothing re-derives its planning dependencies (only 06b apply and the 06c/07 entry repair call `recordClaimDependencies`); a task revived past 07 has no edges to holders that arrived between its tenures. Design, for slice 2 PRs 5-7.
+- (slice 2 PR 4 review) `refreshClaimActualFiles` still returns at the missing-claim check (`worker/src/step-engine/task-claims.ts` ~:217), so a claim lost after the 06c/07 entry repair stays lost until the next entry. PRE-EXISTING, minor.
+- (slice 2 PR 4 review) `normalizeClaimPaths` (`shared/src/task-claim-paths.ts` ~:22-43) has no per-path length cap; `overlap_files`, `claimAdmission.units[].files` and the planner context are bounded by count only, and the planner-context loop re-renders once per skipped oversize value. PRE-EXISTING, minor. Fix: a per-path byte cap at normalization.
+- (slice 2 PR 4 review-2) the entry repair, the one gating write when parking is on, uses the observation bounds (repository key 1 s, late waits 250 ms) and one immediate retry, so two lock timeouts in a row fail 06c/07 until the user retries. Matters only with parking on under contention. Fix before enabling (slice 2 PR 8): longer bounds or a backoff for repair.
+- (slice 2 PR 4 fix-2) the stored 06b invocation prompt keeps the planner's peer context (file paths and component names, the panel's data class) after the kill switch is turned off; the step row no longer does. Minor. Fix if wanted: redact the claims block from stored prompts.
 
 ### T813 · FNF[ACW] · auto-compact window leftovers after #1430 (+6)
 
