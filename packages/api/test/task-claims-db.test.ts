@@ -20,13 +20,27 @@ import type { AppEnv } from '../src/context.js';
 const url = process.env.TASK_CLAIMS_TEST_URL;
 if (url && !new URL(url).pathname.startsWith('/task_claims_test'))
   throw new Error('Use a dedicated task_claims_test database');
-const h = vi.hoisted(() => ({ db: undefined as unknown, userId: '', enabled: true }));
+const h = vi.hoisted(() => ({
+  db: undefined as unknown,
+  userId: '',
+  enabled: true,
+  jobs: [] as unknown[],
+  enqueueFailed: false,
+}));
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
 vi.mock('../src/middleware/auth.js', () => ({
   requireAuth: async (c: { set: (k: string, v: string) => void }, next: () => unknown) => {
     c.set('userId', h.userId);
     await next();
   },
+}));
+vi.mock('../src/queues.js', () => ({
+  getTaskQueue: () => ({
+    add: async (...args: unknown[]) => {
+      if (h.enqueueFailed) throw new Error('queue offline');
+      h.jobs.push(args);
+    },
+  }),
 }));
 import { taskClaimRoutes } from '../src/routes/tasks/claims.js';
 
@@ -560,5 +574,444 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
   it('refuses another user reading the target task', async () => {
     const id = await task(foreign);
     expect((await app.request(`/${id}/claims`)).status).toBe(404);
+  });
+});
+
+describe.skipIf(!url)('claim Proceed (real PostgreSQL)', () => {
+  let db: Database;
+  const owner = randomUUID(),
+    foreign = randomUUID(),
+    repo = randomUUID(),
+    component = randomUUID();
+  let taskId: string,
+    planner: string,
+    stepId: string,
+    parkId: string,
+    generation: string,
+    holder: string;
+  const stamp = '2026-12-20 11:00:00.123';
+  const units = [
+    { kind: 'single', key: 'spec', description: 'Our work', estimatedFiles: ['shared.ts'] },
+  ];
+  const app = new Hono<AppEnv>().route('/', taskClaimRoutes).onError(errorHandler);
+  const proceed = (id = parkId, task = taskId) =>
+    app.request(`/${task}/claims/proceed`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ parkId: id }),
+    });
+  const park = () =>
+    db.query.taskClaimParks.findFirst({ where: eq(schema.taskClaimParks.id, parkId) });
+  const step = () => db.query.taskSteps.findFirst({ where: eq(schema.taskSteps.id, stepId) });
+  beforeAll(async () => {
+    db = createDatabase(url!);
+    h.db = db;
+    h.userId = owner;
+    await db.insert(schema.users).values(
+      [owner, foreign].map((id) => ({
+        id,
+        emailEncrypted: randomUUID(),
+        emailBlindIndex: id,
+        passwordHash: randomUUID(),
+      })),
+    );
+    await db
+      .insert(schema.repositories)
+      .values({ id: repo, userId: owner, name: 'proceed fixture', source: 'blank' });
+    await db.insert(schema.planNodes).values({
+      id: component,
+      repositoryId: repo,
+      title: 'Parser',
+      kind: 'component',
+      path: `${component}/`,
+    });
+    vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+    vi.spyOn(configService, 'get').mockResolvedValue('60');
+  });
+  afterAll(async () => {
+    vi.restoreAllMocks();
+    if (!db) return;
+    await db.delete(schema.repositories).where(eq(schema.repositories.id, repo));
+    await db.delete(schema.users).where(eq(schema.users.id, owner));
+    await db.delete(schema.users).where(eq(schema.users.id, foreign));
+    await db.$client.end({ timeout: 5 });
+  });
+  beforeEach(async () => {
+    h.userId = owner;
+    h.db = db;
+    h.jobs = [];
+    h.enqueueFailed = false;
+    await db.delete(schema.tasks).where(eq(schema.tasks.repositoryId, repo));
+    taskId = randomUUID();
+    planner = randomUUID();
+    stepId = randomUUID();
+    parkId = randomUUID();
+    generation = randomUUID();
+    holder = randomUUID();
+    await db.insert(schema.tasks).values([
+      {
+        id: taskId,
+        userId: owner,
+        repositoryId: repo,
+        type: 'workflow',
+        title: 'waiter',
+        status: 'running',
+        currentStepId: '07-phase-2-implement',
+        currentRound: 0,
+      },
+      {
+        id: holder,
+        userId: foreign,
+        repositoryId: repo,
+        type: 'workflow',
+        title: 'FOREIGN PRIVATE TITLE',
+        status: 'waiting_user',
+        currentStepId: 'gate',
+        currentRound: 0,
+      },
+    ]);
+    await db.insert(schema.taskSteps).values([
+      {
+        id: planner,
+        taskId,
+        stepId: '06b-sprint-planning',
+        stepIndex: 6.2,
+        title: 'plan',
+        status: 'done',
+        output: {
+          claimAdmission: {
+            version: 1,
+            planningGeneration: generation,
+            sourceGeneration: 0,
+            state: 'verified',
+            claimWritten: true,
+            units: [],
+          },
+        },
+      },
+      {
+        id: stepId,
+        taskId,
+        stepId: '07-phase-2-implement',
+        stepIndex: 7,
+        title: 'implement',
+        status: 'pending',
+        claimWaitId: parkId,
+        waitingStartedAt: new Date(stamp.replace(' ', 'T') + 'Z'),
+        carriedIdleMs: 17,
+        output: { retained: true },
+        statusMessage: 'obsolete copy',
+      },
+      {
+        taskId: holder,
+        stepId: 'gate',
+        stepIndex: 8,
+        title: 'holder gate',
+        status: 'waiting_form',
+        waitingStartedAt: new Date('2026-01-01T00:00:00Z'),
+      },
+    ]);
+    await db.insert(schema.taskClaimParks).values({
+      id: parkId,
+      waiterTaskId: taskId,
+      taskStepId: stepId,
+      planningGeneration: generation,
+      waitStartedAt: stamp,
+      resumeState: {
+        version: 1,
+        phase: 'parked',
+        source: { plannerStepId: planner, plannerGeneration: 0, stepGeneration: 0 },
+        units,
+      },
+    });
+    await db.insert(schema.taskClaims).values({
+      taskId: holder,
+      repositoryId: repo,
+      claimedAt: '2026-01-01 00:00:00.000001',
+      expectedFiles: ['shared.ts'],
+      componentIds: [component],
+    });
+    await db.insert(schema.taskClaimDependencies).values([
+      {
+        waiterTaskId: taskId,
+        planningGeneration: generation,
+        unitKind: 'single',
+        unitKey: 'spec',
+        repositoryId: repo,
+        holderTaskId: holder,
+        holderClaimedAt: '2026-01-01 00:00:00.000001',
+        overlapFiles: ['shared.ts'],
+      },
+      {
+        waiterTaskId: taskId,
+        planningGeneration: generation,
+        unitKind: 'single',
+        unitKey: 'other',
+        repositoryId: repo,
+        holderTaskId: holder,
+        holderClaimedAt: '2026-01-01 00:00:00.000001',
+        overlapFiles: ['other.ts'],
+      },
+      {
+        waiterTaskId: taskId,
+        planningGeneration: randomUUID(),
+        unitKind: 'single',
+        unitKey: 'spec',
+        repositoryId: repo,
+        holderTaskId: holder,
+        holderClaimedAt: '2026-01-01 00:00:00.000001',
+        overlapFiles: ['old.ts'],
+      },
+      {
+        waiterTaskId: holder,
+        planningGeneration: randomUUID(),
+        unitKind: 'single',
+        unitKey: 'spec',
+        repositoryId: repo,
+        holderTaskId: taskId,
+        holderClaimedAt: '2026-01-01 00:00:00.000002',
+        overlapFiles: ['holder.ts'],
+      },
+    ]);
+  });
+  it('refuses another owner and invalid body', async () => {
+    h.userId = foreign;
+    expect((await proceed()).status).toBe(404);
+    h.userId = owner;
+    expect((await proceed('bad')).status).toBe(400);
+    expect((await proceed(parkId, randomUUID())).status).toBe(404);
+  });
+  it.each([
+    'state',
+    'pointer',
+    'stamp',
+    'generation',
+    'plannerGeneration',
+    'stepGeneration',
+    'currentStep',
+    'terminal',
+    'dead',
+  ])('refuses a stale %s with stable code', async (kind) => {
+    if (kind === 'state')
+      await db
+        .update(schema.taskClaimParks)
+        .set({ state: 'superseded' })
+        .where(eq(schema.taskClaimParks.id, parkId));
+    if (kind === 'pointer')
+      await db
+        .update(schema.taskSteps)
+        .set({ claimWaitId: randomUUID() })
+        .where(eq(schema.taskSteps.id, stepId));
+    if (kind === 'stamp')
+      await db
+        .update(schema.taskSteps)
+        .set({ waitingStartedAt: null })
+        .where(eq(schema.taskSteps.id, stepId));
+    if (kind === 'generation')
+      await db
+        .update(schema.taskClaimParks)
+        .set({ planningGeneration: randomUUID() })
+        .where(eq(schema.taskClaimParks.id, parkId));
+    if (kind === 'plannerGeneration')
+      await db
+        .update(schema.taskSteps)
+        .set({ rerunGeneration: 1 })
+        .where(eq(schema.taskSteps.id, planner));
+    if (kind === 'stepGeneration')
+      await db
+        .update(schema.taskSteps)
+        .set({ rerunGeneration: 1 })
+        .where(eq(schema.taskSteps.id, stepId));
+    if (kind === 'currentStep')
+      await db
+        .update(schema.tasks)
+        .set({ currentStepId: 'elsewhere' })
+        .where(eq(schema.tasks.id, taskId));
+    if (kind === 'terminal')
+      await db.update(schema.tasks).set({ status: 'failed' }).where(eq(schema.tasks.id, taskId));
+    if (kind === 'dead')
+      await db.update(schema.tasks).set({ deadAt: new Date() }).where(eq(schema.tasks.id, taskId));
+    const res = await proceed();
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: 'claim_park_stale' });
+    expect(h.jobs).toEqual([]);
+  });
+  it('refuses resuming with its own code', async () => {
+    await db
+      .update(schema.taskClaimParks)
+      .set({ state: 'resuming' })
+      .where(eq(schema.taskClaimParks.id, parkId));
+    const res = await proceed();
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: 'claim_park_resuming' });
+  });
+  it('settles once, scopes dependencies, keeps released and holder rows, and replays without writes', async () => {
+    const releasedHolder = randomUUID();
+    await db.insert(schema.taskClaimDependencies).values({
+      waiterTaskId: taskId,
+      planningGeneration: generation,
+      unitKind: 'single',
+      unitKey: 'spec',
+      repositoryId: repo,
+      holderTaskId: releasedHolder,
+      holderClaimedAt: '2026-01-01 00:00:00.000003',
+      state: 'released',
+      resolvedAt: '2026-01-02 00:00:00',
+      overlapFiles: [],
+    });
+    const holderBefore = await db.query.tasks.findFirst({ where: eq(schema.tasks.id, holder) });
+    const edgesBefore = await db.select().from(schema.taskClaimDependencies);
+    const response = await proceed();
+    expect(response.status).toBe(200);
+    expect(await park()).toMatchObject({
+      state: 'proceeded',
+      proceededBy: owner,
+      proceededAt: expect.any(String),
+    });
+    expect(await step()).toMatchObject({
+      status: 'pending',
+      claimWaitId: null,
+      waitingStartedAt: null,
+      statusMessage: null,
+      output: { retained: true },
+    });
+    expect((await step())!.carriedIdleMs).toBeGreaterThan(17);
+    const edges = await db.select().from(schema.taskClaimDependencies);
+    expect(edges.filter((d) => d.state === 'proceeded')).toHaveLength(1);
+    expect(edges.find((d) => d.state === 'proceeded')).toMatchObject({
+      resolvedByParkId: parkId,
+      resolvedAt: expect.any(String),
+    });
+    for (const old of edgesBefore.filter(
+      (d) =>
+        d.waiterTaskId === holder ||
+        d.state === 'released' ||
+        d.unitKey === 'other' ||
+        d.planningGeneration !== generation,
+    ))
+      expect(edges).toContainEqual(old);
+    expect(await db.query.tasks.findFirst({ where: eq(schema.tasks.id, holder) })).toEqual(
+      holderBefore,
+    );
+    expect(h.jobs).toHaveLength(1);
+    const events = await db.query.taskEvents.findMany({
+      where: eq(schema.taskEvents.taskId, taskId),
+    });
+    expect(events).toHaveLength(1);
+    expect(JSON.stringify(events)).not.toContain(holder);
+    const before = { park: await park(), step: await step(), edges, events };
+    const replay = await proceed();
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual(await response.json());
+    expect({
+      park: await park(),
+      step: await step(),
+      edges: await db.select().from(schema.taskClaimDependencies),
+      events: await db.query.taskEvents.findMany({ where: eq(schema.taskEvents.taskId, taskId) }),
+    }).toEqual(before);
+    expect(h.jobs).toHaveLength(1);
+  });
+  it('keeps the committed pending handoff when enqueue fails', async () => {
+    h.enqueueFailed = true;
+    expect((await proceed()).status).toBe(200);
+    expect(await step()).toMatchObject({
+      status: 'pending',
+      claimWaitId: null,
+      waitingStartedAt: null,
+    });
+  });
+  it.each([true, false])(
+    'serializes release continuation and Proceed at a real row-lock barrier (release first=%s)',
+    async (releaseFirst) => {
+      // Hold the exact ordered step lock; observe the competing request blocked in PG,
+      // then commit the winning transition. No sleeps or timing-based ordering.
+      let unlock!: () => void, ready!: () => void;
+      const acquired = new Promise<void>((r) => {
+        ready = r;
+      });
+      const gate = new Promise<void>((r) => {
+        unlock = r;
+      });
+      const winning = db.transaction(async (tx) => {
+        await tx.execute(
+          sql`select id from task_steps where task_id = ${taskId}::uuid order by id for no key update`,
+        );
+        ready();
+        await gate;
+        if (releaseFirst)
+          await tx
+            .update(schema.taskClaimParks)
+            .set({ state: 'resuming' })
+            .where(eq(schema.taskClaimParks.id, parkId));
+      });
+      await acquired;
+      const pending = proceed();
+      try {
+        const deadline = performance.now() + 5000;
+        let blocked = false;
+        while (performance.now() < deadline) {
+          const result = await db.execute(
+            sql`select exists(select 1 from pg_stat_activity where datname = current_database() and cardinality(pg_blocking_pids(pid)) > 0) as blocked`,
+          );
+          if (result[0]?.blocked) {
+            blocked = true;
+            break;
+          }
+        }
+        expect(blocked).toBe(true);
+      } finally {
+        unlock();
+        await winning;
+      }
+      const res = await pending;
+      expect(res.status).toBe(releaseFirst ? 409 : 200);
+      if (!releaseFirst) {
+        const result = await db.transaction(async (tx) => {
+          await tx.execute(
+            sql`select id from task_steps where task_id = ${taskId}::uuid order by id for no key update`,
+          );
+          return tx
+            .update(schema.taskClaimParks)
+            .set({ state: 'resuming' })
+            .where(
+              and(eq(schema.taskClaimParks.id, parkId), eq(schema.taskClaimParks.state, 'waiting')),
+            )
+            .returning();
+        });
+        expect(result).toHaveLength(0);
+      }
+      expect((await park())!.state).toBe(releaseFirst ? 'resuming' : 'proceeded');
+      expect((await step())!.claimWaitId).toBe(releaseFirst ? parkId : null);
+    },
+  );
+  it('rolls back park, dependencies and step when the required event cannot be written', async () => {
+    const name = 'p6b_event_' + randomUUID().replaceAll('-', '');
+    await db.execute(
+      sql.raw(
+        `create function ${name}() returns trigger language plpgsql as $$ begin if NEW.task_id = '${taskId}'::uuid and NEW.event_type = 'task.claim_proceeded' then raise exception using errcode = 'P0001', message = 'fixture event refused'; end if; return NEW; end $$`,
+      ),
+    );
+    await db.execute(
+      sql.raw(
+        `create trigger ${name} before insert on task_events for each row execute function ${name}()`,
+      ),
+    );
+    const before = {
+      park: await park(),
+      step: await step(),
+      edges: await db.select().from(schema.taskClaimDependencies),
+    };
+    try {
+      expect((await proceed()).status).toBe(500);
+      expect({
+        park: await park(),
+        step: await step(),
+        edges: await db.select().from(schema.taskClaimDependencies),
+      }).toEqual(before);
+      expect(h.jobs).toEqual([]);
+    } finally {
+      await db.execute(sql.raw(`drop trigger ${name} on task_events`));
+      await db.execute(sql.raw(`drop function ${name}()`));
+    }
   });
 });

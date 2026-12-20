@@ -1,4 +1,9 @@
-export { claimParkEnvelopeSchema, supersedeClaimParks } from './task-claim-park.js';
+export {
+  claimParkEnvelopeSchema,
+  supersedeClaimParks,
+  foldClaimParkWait,
+  claimParkSourceMatches,
+} from './task-claim-park.js';
 export * from './task-claim-continuation.js';
 export {
   boundPlannerClaims,

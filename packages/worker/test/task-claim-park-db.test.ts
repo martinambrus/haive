@@ -1424,4 +1424,128 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
     expect(enqueue).toHaveBeenCalledTimes(1);
     expect((await row()).claimWaitId).toBeNull();
   });
+  it('Proceed settles the park and a stale poll cannot overwrite it; lost enqueue is redriven', async () => {
+    await park();
+    const stale = await row();
+    const id = stale.claimWaitId!;
+    const helper = new URL('../../api/src/lib/task-claim-proceed.ts', import.meta.url).pathname;
+    const { proceedClaimPark } = await import(helper);
+    expect(await proceedClaimPark(db, ctx.taskId, owner, id)).toMatchObject({
+      result: { parkId: id, state: 'proceeded' },
+    });
+    expect(await pollClaimPark(ctx, stale, params, seams())).toEqual({ status: 'superseded' });
+    expect(merge).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+    await db
+      .update(schema.taskSteps)
+      .set({ updatedAt: new Date(Date.now() - 600_000) })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+    await db
+      .update(schema.tasks)
+      .set({ updatedAt: new Date(0) })
+      .where(eq(schema.tasks.id, ctx.taskId));
+    const wake = vi.fn(async () => {});
+    await redriveStalledTasks(
+      db,
+      {
+        enqueueAdvance: wake,
+        enqueueStart: async () => {},
+        failTask: async () => false,
+        queuedTaskJobs: async () => ({ starts: new Set(), steps: new Set() }),
+        queuedInvocationIds: async () => new Set(),
+        stepHeld: () => false,
+        redriveRetryDelaysMs: [],
+      },
+      { staleMs: 120_000 },
+    );
+    expect(wake).toHaveBeenCalled();
+    expect(await row()).toMatchObject({
+      status: 'pending',
+      claimWaitId: null,
+      waitingStartedAt: null,
+    });
+  });
+  it.each([true, false])(
+    'the actual release poll and Proceed serialize at the PostgreSQL step barrier (release first=%s)',
+    async (releaseFirst) => {
+      await park();
+      await release(0);
+      await release(1);
+      const stale = await row(),
+        id = stale.claimWaitId!;
+      const helper = new URL('../../api/src/lib/task-claim-proceed.ts', import.meta.url).pathname;
+      const { proceedClaimPark } = await import(helper);
+      let unlock!: () => void,
+        entered!: () => void,
+        held = false;
+      const gate = new Promise<void>((r) => {
+        unlock = r;
+      });
+      const acquired = new Promise<void>((r) => {
+        entered = r;
+      });
+      const gatedDb = new Proxy(db, {
+        get(target, key) {
+          if (key === 'transaction')
+            return (work: Parameters<Database['transaction']>[0]) =>
+              target.transaction(async (tx) => {
+                const result = await work(tx);
+                const p = await tx.query.taskClaimParks.findFirst({
+                  where: eq(schema.taskClaimParks.id, id),
+                });
+                if (!held && p?.state === (releaseFirst ? 'resuming' : 'proceeded')) {
+                  held = true;
+                  entered();
+                  await gate;
+                }
+                return result;
+              });
+          const value = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const gatedCtx = { ...ctx, db: gatedDb };
+      const first = releaseFirst
+        ? pollClaimPark(gatedCtx, stale, params, seams())
+        : proceedClaimPark(gatedDb, ctx.taskId, owner, id);
+      await acquired;
+      const second = releaseFirst
+        ? proceedClaimPark(db, ctx.taskId, owner, id)
+        : pollClaimPark(ctx, stale, params, seams());
+      // Attach rejection handling before letting the winning transaction commit.
+      const outcomes = Promise.allSettled([first, second]);
+      try {
+        const deadline = performance.now() + 5000;
+        let blocked = false;
+        while (performance.now() < deadline) {
+          const rows = await db.execute(
+            sql`select exists(select 1 from pg_stat_activity where datname = current_database() and cardinality(pg_blocking_pids(pid)) > 0) as blocked`,
+          );
+          if (rows[0]?.blocked) {
+            blocked = true;
+            break;
+          }
+        }
+        expect(blocked).toBe(true);
+      } finally {
+        unlock();
+      }
+      const [winner, loser] = await outcomes;
+      expect(winner.status).toBe('fulfilled');
+      if (releaseFirst) {
+        expect(loser).toMatchObject({
+          status: 'rejected',
+          reason: { code: 'claim_park_resuming' },
+        });
+        expect((await row()).claimWaitId).toBe(id);
+        expect((await parked()).state).toBe('resuming');
+      } else {
+        expect(loser).toMatchObject({ status: 'fulfilled', value: { status: 'superseded' } });
+        expect((await row()).claimWaitId).toBeNull();
+        expect((await parked()).state).toBe('proceeded');
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(merge).not.toHaveBeenCalled();
+      }
+    },
+  );
 });

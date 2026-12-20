@@ -9,6 +9,7 @@ import {
   type DbTx,
 } from '@haive/database';
 import {
+  foldClaimParkWait,
   claimDeferredUnitSchema,
   claimParkEnvelopeSchema,
   claimParkingEnabled,
@@ -274,24 +275,6 @@ export async function parkForClaims(
   }
 }
 
-/** Close the identity exactly once. Generic CLI folds deliberately leave claim stamps
- * alone. A prior started span keeps its work; a pre-run wait goes to carried idle. */
-async function fold(tx: DbTx, id: string) {
-  const ms = sql`greatest(0, floor(extract(epoch from (now() - ${schema.taskSteps.waitingStartedAt})) * 1000))`;
-  const preRun = sql`${schema.taskSteps.startedAt} IS NULL`;
-  await tx
-    .update(schema.taskSteps)
-    .set({
-      idleMs: sql`${schema.taskSteps.idleMs} + case when ${preRun} then 0 else least(2147483647 - ${schema.taskSteps.idleMs}, ${ms})::int end`,
-      carriedIdleMs: sql`${schema.taskSteps.carriedIdleMs} + case when ${preRun} then least(2147483647 - ${schema.taskSteps.carriedIdleMs}, ${ms})::int else 0 end`,
-      waitingStartedAt: null,
-      claimWaitId: null,
-      statusMessage: null,
-      updatedAt: new Date(),
-    })
-    .where(eq(schema.taskSteps.id, id));
-}
-
 // Queue workers serialize step advances. This also keeps direct concurrent poll callers
 // from rebuilding/enqueueing one reserved invocation twice in the same process. Database
 // journal CAS and the durable invocation job id protect separate/replayed processes.
@@ -493,7 +476,7 @@ export async function pollClaimPark(
             },
             LATE_LOCK_WAIT_MS,
           );
-        await fold(tx, row.id);
+        await foldClaimParkWait(tx, row.id);
         await tx
           .update(schema.taskSteps)
           .set(
