@@ -1267,8 +1267,9 @@ grades. Without a head the run gets its native grade: `replayRun` with the appro
 - for a pending grade (needs a judge), `not_run` with a non-null ref.
 
 A typed grading refusal marks that slot `unavailable`, adds a refusal line naming experiment, slot and run, and the
-loop goes on (exit 3); an untyped error propagates. No judge call is made (G3-6b). A later `bench replay` of a pending
-run with declared candidate slots refuses `no_observations` (C6-1); a plan without candidate slots replays `unchanged`.
+loop goes on (exit 3); an untyped error propagates. A pending grade goes to the judged chain ("T867 G3-6b" below). A
+`bench replay` of a pending run with declared candidate slots and no judge rows refuses `no_observations` (C6-1); a plan
+without candidate slots replays `unchanged`.
 
 Open after G3-6a:
 
@@ -1278,6 +1279,51 @@ Open after G3-6a:
 - a resume needs a live runtime;
 - a signal before the slots start (plan load, artifact root, the runtime's own bounded open) is read only when the
   slots start, so the experiment is still created; there is no second-signal escape.
+
+## T867 G3-6b: the judged chain in `bench run`
+
+`createBenchJudgedChain` (`bench-judged-chain.ts`) runs for each slot whose native grade is pending, after all contestant
+slots ran, serially, with the command's abort signal. It skips a slot, making no judge call:
+
+- with no runtime document, no stored head, or a head that is not a pending `needs_judge` grade;
+- for a failed or excluded run, or one with no candidate slots;
+- when an approved unsent slot cannot help: the chain first probes `replayStoredRun`, and goes on only when the
+  refusal's action is `approved_unsent_slots_only`; any other result returns or rethrows.
+
+A stamped unfinished calibration or candidate row refuses `recovery_required` before the probe and before any send
+(`bench recover` owns it).
+
+The order is:
+
+1. bind the target run;
+2. plan the calibration and check the candidate context binding against `cohort.judge.bindingHash`;
+3. check the two candidate slots and their calibration identity;
+4. build the candidate request. Its labels are `[run.id, slotId, ...labels.additional]`, its context is the calibration
+   unit's neutral context, and its seed is `sha256({recipe: CANDIDATE_SEED_RECIPE, slotId})`, shared by both repeats.
+   It is built before any calibration call, so a request that refuses on the candidate's own content (`prompt_refused`,
+   `labels_unbounded`) spends nothing;
+5. calibration through admission (`runCalibrationUnit`) and `checkQualification`, once per calibration key per command.
+   The key does not depend on the contestant, so all slots share it; a rejected calibration refuses every later slot
+   that reaches it the same way;
+6. the two candidate observations (`runJudgeObservation`), in repeat order;
+7. `replayStoredRun` for the combined grade.
+
+Finalized calibration and candidate rows are reused on resume with no send. A reserved but unsent row is sent once.
+The result event then reports the combined head (status `graded`).
+
+A chain refusal keeps the pending native grade and its ref in the event and adds a refusal line (code, plus `detail` for
+a runtime refusal). A judge-port construction failure closes the whole runtime: later finalized slots print their events as `unavailable`
+with that refusal and no grading; refused, in-flight and lost-claim entries keep their own lines.
+
+An abort stops new judge sends. A calibration slot finalized unsent by the abort is never re-sent, so that experiment
+cannot qualify again (see the calibration notes below); a new experiment is the way out.
+
+Open after G3-6b:
+
+- the calibration memo carries the first contestant's `family_excluded` to a second contestant of another family. This
+  needs divergent served models, since the plan has one contestant;
+- a fresh pending slot that runs the whole chain restores the base from the pack three times (native grade, probe,
+  final replay).
 
 The per-PR notes below that say `bench run` refuses `runtime_not_wired` describe the state when each landed.
 
@@ -1729,7 +1775,7 @@ Rollback. Revert the PR commits: nothing migrates, no schema changes, and the ne
 
 ## T867 PR 7: judge port
 
-The production `JudgePort`: `createJudgePort(options)` in `judge-port.ts`. Its only importer is `production-judge-port.ts` (G3-4), whose `createProductionJudgePort` is called only by the G3-5 run runtime (`run-runtime.ts`, `judgePort(experimentId)`), which `bench run` opens since G3-6a without calling `judgePort` (G3-6b adds the judged chain); `productionBenchDeps()` carries no judge key (all pinned in `benchmark-judge-port-pins.test.ts`, next to the existing `bench-commands` pin). The port reuses the 5a and 5b machinery and adds two things to it: the judge profile's egress pin and a repo-less sandbox.
+The production `JudgePort`: `createJudgePort(options)` in `judge-port.ts`. Its only importer is `production-judge-port.ts` (G3-4), whose `createProductionJudgePort` is called only by the G3-5 run runtime (`run-runtime.ts`, `judgePort(experimentId)`), which `bench run` opens since G3-6a and whose `judgePort` the G3-6b judged chain calls; `productionBenchDeps()` carries no judge key (all pinned in `benchmark-judge-port-pins.test.ts`, next to the existing `bench-commands` pin). The port reuses the 5a and 5b machinery and adds two things to it: the judge profile's egress pin and a repo-less sandbox.
 
 Options. `artifactRoot`, `liveInstallId`, `experimentId` (one port serves one experiment: `JudgeExecRequest` carries the judge observation id and slot but no experiment id, and the owner identity needs both), `docker`, `broker` (only `check`, `acquire`, `finish`), `gatewayImageId`, `probe`, `sandbox: { caps, tmpfsBytes }`, optional `callLimits`, `outcomeMaxBytes` (default `JUDGE_OUTCOME_MAX_BYTES`, 1 MiB), `timeouts`, `startStores` and `runChild`. `runChild` is the observation port's seam (`ObservationPortOptions['runChild']`: frame plus `signal`, `scopeDir`, the run window `deadlineMs`, `readyMs`, `cleanupMs`, `home`, `identity` and the child's `stores`). A port without `runChild` refuses `execute` with `execute_unwired`, and one without `startStores` with `stores_unwired`, both before any effect; `prove` reports either as `prepare_failed` (a wiring omission, not a store failure). `JUDGE_PORT_TIMEOUTS` (check 10 s, prove 300 s, lease 120 s, release 60 s, hold 300 s, and the child's `childReadyMs` 60 s and `childCleanupMs` 30 s taken from `OBSERVATION_PORT_TIMEOUTS`) is volatile tuning pinned by one test.
 
@@ -2531,8 +2577,8 @@ closure scan in `benchmark-replay-judged.test.ts` lists `replay-routing.ts` as a
 
 - A human-authored pack has no author family and is refused (`author_family_unavailable`), by owner decision
   (2026-12-19).
-- The candidate labels `[run.id, slotId]` have no producer yet: G3-6's candidate judge request must send the same, or
-  every pair reads `prompt_changed`.
+- The candidate labels `[run.id, slotId]` are produced since G3-6b by the judged chain's candidate request (see "T867
+  G3-6b"); any other producer must send the same, or every pair reads `prompt_changed`.
 - The fixture stores of the replay tests have no constraints and ignore the append guard. The real-Postgres chain
   is covered since C6-2 by `benchmark-replay-judged-db.test.ts` (see testing.md). Still untested: a head that
   moves between routing and replay (the `headSnapshot` check in `replay.ts`), and the race of two replays with one

@@ -1,0 +1,70 @@
+import { describe, expect, it, vi } from 'vitest';
+import { setupJudgedChain, world } from './support/benchmark-bench-judged-chain-fixture.js';
+import { ReplayRefusal } from '../src/benchmark/replay.js';
+import * as routing from '../src/benchmark/replay-routing.js';
+vi.mock('@haive/module-benchmarks/graders', async (original) => ({
+  ...(await original<typeof import('@haive/module-benchmarks/graders')>()),
+  checkPackGraderReadiness: () => ({ graderReady: true }),
+}));
+vi.mock('@haive/module-benchmarks/pack-admission', async (original) => ({
+  ...(await original<typeof import('@haive/module-benchmarks/pack-admission')>()),
+  checkPackCaptureReadiness: () => ({ runnable: true }),
+}));
+
+setupJudgedChain();
+
+describe('bench run terminal judged refusals', () => {
+  it('refuses an unblinded candidate before constructing a judge port or reserving calibration', async () => {
+    const w = await world();
+    const execute = vi.mocked(w.port.execute).getMockImplementation()!;
+    vi.mocked(w.port.execute).mockImplementation(async (req, opts) => {
+      const evidence = await execute(req, opts);
+      const answer = JSON.parse(evidence.answer!.toString());
+      answer.rationale = 'The anthropic contestant supplies this rationale.';
+      evidence.answer = Buffer.from(JSON.stringify(answer));
+      return evidence;
+    });
+    const result = await w.invoke();
+    expect(result.code).toBe(3);
+    expect(result.lines).toContainEqual(expect.objectContaining({ code: 'prompt_refused' }));
+    expect(w.judgePort).not.toHaveBeenCalled();
+    expect(w.judge.prove).not.toHaveBeenCalled();
+    expect(w.judge.execute).not.toHaveBeenCalled();
+    expect(w.judges.reserveObservation).not.toHaveBeenCalled();
+    expect(w.judges.rows.size).toBe(0);
+    expect(w.close).toHaveBeenCalledOnce();
+  });
+
+  it('reports an unusable calibration observation as unqualified without candidate reservations', async () => {
+    const w = await world();
+    const execute = vi.mocked(w.judge.execute).getMockImplementation()!;
+    vi.mocked(w.judge.execute).mockImplementation(async (req, opts) => {
+      const evidence = await execute(req, opts);
+      evidence.outcome!.exitCode = 1;
+      return evidence;
+    });
+    const result = await w.invoke();
+    expect(result.code).toBe(3);
+    expect(result.lines).toContainEqual(expect.objectContaining({ code: 'unqualified' }));
+    expect(w.judge.execute).toHaveBeenCalledOnce();
+    expect([...w.judges.rows.values()].every((r) => r.kind === 'calibration')).toBe(true);
+  });
+  it.each([
+    'corpus_invalid',
+    'not_calibratable',
+    'author_family_unavailable',
+    'contestant_unknown',
+    'identity_refused',
+    'unqualified',
+  ] as const)('does not send for terminal replay refusal %s', async (code) => {
+    const w = await world();
+    vi.spyOn(routing, 'replayStoredRun').mockRejectedValue(
+      new ReplayRefusal(code, { state: 'needs_judge', code }),
+    );
+    const result = await w.invoke();
+    expect(result.code).toBe(3);
+    expect(result.lines).toContainEqual(expect.objectContaining({ code }));
+    expect(w.judge.execute).not.toHaveBeenCalled();
+    expect(w.judges.rows.size).toBe(0);
+  });
+});

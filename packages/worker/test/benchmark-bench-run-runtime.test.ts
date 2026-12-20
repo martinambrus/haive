@@ -70,9 +70,28 @@ afterAll(async () => {
   removeTempDirs();
 });
 
-async function world(runtime = true) {
+async function world(runtime = true, nativeOnly = false, declareCandidates = false) {
+  if (runtime && nativeOnly) {
+    const build = runtimePlan.buildRuntimePlan;
+    vi.spyOn(runtimePlan, 'buildRuntimePlan').mockImplementation(async (...args) => {
+      const result = await build(...args);
+      if (declareCandidates) return result;
+      result.plan.judgeSlots = result.plan.judgeSlots!.filter((s) => s.kind !== 'candidate');
+      result.experimentInput.policy.admission!.judgeSlots = result.plan.judgeSlots;
+      result.planHash = sha256(canonicalJson(result.plan));
+      result.experimentInput.policy.admission!.planHash = result.planHash;
+      return result;
+    });
+  }
   const built = runtime
-    ? structuredClone(approved)
+    ? nativeOnly
+      ? await runtimePlan.buildRuntimePlan(
+          template.pack,
+          template.input,
+          template.runtime,
+          template.vendorDir,
+        )
+      : structuredClone(approved)
     : buildPlan(template.pack.manifest, template.input);
   const root = tempDir();
   const store = new FakeStore();
@@ -116,13 +135,41 @@ async function world(runtime = true) {
     close,
   } as unknown as RunRuntime;
   const openRunRuntime = vi.fn(async () => handle);
-  const openStore = vi.fn(async () => ({ ...store.handle(), judges: handle.judges }));
+  const openStore = vi.fn(async () => {
+    const stored = store.handle();
+    return {
+      ...stored,
+      judges: handle.judges,
+      close: () => stored.close(),
+    };
+  });
   const loadReplay = vi.fn(productionBenchDeps().loadReplay!);
   const deps: BenchDeps = {
     openStore,
     openRunRuntime,
     loadReplay,
     controllerUid: () => SANDBOX_UID,
+    ...(nativeOnly
+      ? {}
+      : {
+          replay: {
+            grade: () => ({
+              identity: sha256('deterministic-runtime-control'),
+              grade: {
+                schemaVersion: 1 as const,
+                graderVersion: GRADER_VERSION,
+                status: 'graded' as const,
+                score: 100,
+                checks: [],
+                trapRecall: null,
+                precision: { value: null, provisional: false },
+                unmatchedClaims: [],
+                coverage: null,
+                touchedTests: [],
+              },
+            }),
+          },
+        }),
   };
   const args = [
     'run',
@@ -504,8 +551,21 @@ describe('bench run opens its approved runtime', () => {
 });
 
 describe('native grades and zero judge sends', () => {
+  it('native-only controls enter the runtime and close its handle', async () => {
+    const w = await world(true, true);
+    expect(w.deps.port).toBeUndefined();
+    expect(w.plan.judgeSlots!.some((slot) => slot.kind === 'candidate')).toBe(false);
+    const result = await invoke(w.args, w.deps);
+    expect(result.code).toBe(0);
+    expect(w.openRunRuntime).toHaveBeenCalledOnce();
+    expect(w.openStore).not.toHaveBeenCalled();
+    expect(w.close).toHaveBeenCalledOnce();
+    expect(w.judgePort).not.toHaveBeenCalled();
+    expect(w.judges.reserveObservation).not.toHaveBeenCalled();
+  });
+
   it('uses the approved nondefault grader options and later replay appends nothing', async () => {
-    const w = await world();
+    const w = await world(true, true, true);
     const runtime = {
       ...template.runtime,
       judgingPolicy: { ...template.runtime.judgingPolicy, graderOptions: { maxClaimChars: 80 } },
@@ -559,8 +619,8 @@ describe('native grades and zero judge sends', () => {
     expect(w.judgePort).not.toHaveBeenCalled();
   });
 
-  it('grades finalized slots natively, reuses stored heads on resume and republishes policy', async () => {
-    const w = await world();
+  it('grades runtime slots without candidates natively, reuses heads and republishes policy', async () => {
+    const w = await world(true, true);
     const native = vi.spyOn(replay, 'replayRun');
     const publish = vi.spyOn(policy, 'publishJudgingPolicy');
     const first = await invoke(w.args, w.deps);
@@ -614,8 +674,13 @@ describe('native grades and zero judge sends', () => {
       w.deps,
     );
     expect(later).toMatchObject({
-      code: 3,
-      lines: [{ code: 'no_observations', judged: { state: 'needs_judge' } }],
+      code: 0,
+      lines: [
+        {
+          result: 'replayed',
+          gradeIdentity: (events[0]!.gradeRef as { replayIdentity: string }).replayIdentity,
+        },
+      ],
     });
     expect([...w.store.grades.values()]).toEqual(before);
     expect(w.judgePort).not.toHaveBeenCalled();
@@ -623,7 +688,7 @@ describe('native grades and zero judge sends', () => {
   });
 
   it('resumes graded slots under a new empty artifact root without replay, restore or scratch', async () => {
-    const w = await world();
+    const w = await world(true, true);
     const first = await invoke(w.args, w.deps);
     expect(first.code).toBe(0);
     const events = first.lines.slice(1);
@@ -660,7 +725,7 @@ describe('native grades and zero judge sends', () => {
   });
 
   it('retries native grading only for a resumed slot whose earlier grading refused without a head', async () => {
-    const w = await world();
+    const w = await world(true, true);
     const grade = vi.fn(replay.defaultGrade);
     grade.mockImplementationOnce(() => {
       throw new ParserUnavailable();
@@ -695,7 +760,7 @@ describe('native grades and zero judge sends', () => {
   it.each([true, false])(
     'reports a superseding stored head or a per-slot ambiguous-head refusal (supersedes: %s)',
     async (supersedes) => {
-      const w = await world();
+      const w = await world(true, true);
       const first = await invoke(w.args, w.deps);
       expect(first.code).toBe(0);
       const pending = [...w.store.grades.values()][0]!;
@@ -751,7 +816,7 @@ describe('native grades and zero judge sends', () => {
   );
 
   it('a plan without candidate slots later replays unchanged without appending', async () => {
-    const w = await world(false);
+    const w = await world(false, true);
     w.deps.port = w.port;
     const first = await invoke(w.args, w.deps);
     expect(first.code).toBe(0);
@@ -779,7 +844,7 @@ describe('native grades and zero judge sends', () => {
   });
 
   it.each(['failed', 'excluded'])('does not grade a %s contestant', async (kind) => {
-    const w = await world();
+    const w = await world(true, true);
     const execute = w.port.execute;
     w.port.execute = vi.fn<controller.ObservationPort['execute']>(async (req, opts) => {
       const evidence = await execute(req, opts);
@@ -803,7 +868,7 @@ describe('native grades and zero judge sends', () => {
   it.each(['graded', 'invalid_output', 'unavailable'] as const)(
     'reports native grade state %s and its stored identity',
     async (status) => {
-      const w = await world();
+      const w = await world(true, true);
       const grade: Grade = {
         schemaVersion: 1,
         graderVersion: GRADER_VERSION,
