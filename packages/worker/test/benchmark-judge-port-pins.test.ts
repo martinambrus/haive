@@ -165,15 +165,19 @@ describe('C6 the judge port has only its production factory caller', () => {
     expect(symbol.test('const p = createJudgePort(opts);')).toBe(true);
   });
 
-  it('only runtime planning and the production judge factory import judge-port', () => {
+  it('planning and measurement import only their named pure judge helpers', () => {
     const others = sources.filter((f) => f !== JUDGE_PORT);
     expect(referencing(others, importerPattern('judge-port'))).toEqual([
+      path.join(BENCH, 'cohort-measurement.ts'),
       path.join(BENCH, 'production-judge-port.ts'),
-      path.join(BENCH, 'runtime-plan.ts'),
+      path.join(BENCH, 'runtime-cohort.ts'),
     ]);
-    expect(importedFrom(read(path.join(BENCH, 'runtime-plan.ts')), './judge-port.js')).toEqual([
+    expect(importedFrom(read(path.join(BENCH, 'runtime-cohort.ts')), './judge-port.js')).toEqual([
       'judgeEgressHash',
     ]);
+    expect(
+      importedFrom(read(path.join(BENCH, 'cohort-measurement.ts')), './judge-port.js'),
+    ).toEqual(['judgeConfigSha256']);
     expect(referencing(others, /\bcreateJudgePort\b/)).toEqual([
       path.join(BENCH, 'production-judge-port.ts'),
     ]);

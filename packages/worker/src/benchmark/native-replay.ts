@@ -14,7 +14,8 @@ import type { ReplayDeps, ReplayFixture } from './replay.js';
  * Names the native parse behaviour in the replay identity (`builds.parser`). Bump it with any
  * change to what `parseNativeAnswer` returns; the pin test fails until both move together.
  */
-export const NATIVE_PARSER_BUILD = 'native-parsers-v2';
+export { NATIVE_PARSER_BUILD } from './native-parser-build.js';
+import { NATIVE_PARSER_BUILD } from './native-parser-build.js';
 
 /**
  * The native step parser is the acceptance test; the value handed to the strict grader is the

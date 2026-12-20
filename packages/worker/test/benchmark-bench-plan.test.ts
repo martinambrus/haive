@@ -25,9 +25,10 @@ describe('bench plan', () => {
     );
   });
 
-  it('lists the twelve commands', () => {
+  it('lists the fourteen commands', () => {
     expect([...BENCH_COMMANDS]).toEqual([
       'validate',
+      'cohort',
       'dry-plan',
       'run',
       'status',

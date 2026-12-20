@@ -1,7 +1,8 @@
 # Benchmark G3 approval prerequisites: calibration corpus and measured cohort (T867)
 
 > Status: approved 2026-12-20 (owner Q&A decisions 33 and 34; recommendations auto-accepted). Zero spend throughout.
-> Progress: PR A (`bench key-calibration`) in review; PR B building.
+> Progress: PR A (`bench key-calibration`) merged 2026-12-20 (PR 1557, `97651569f`); PR B (`bench cohort`) in its PR;
+> the `implement-a` corpus authored by agy and accepted by `bench key-calibration` outside the repo; PR C briefed.
 > Design from a Codex read-only map on main `de295921d` (`.claude/tmp/codex-run/SB-PREQ/t867/prereq/design-1/last.txt`).
 > The first paid plan (`docs/plans/benchmark-g3-run.md`) waits on both.
 
@@ -39,6 +40,7 @@ shown to use the same code.
 | A | `bench key-calibration --pack --corpus --out --author [--judging-policy]`: strict corpus file, real `readControlCorpus` + `materializeUnit` for every included unit, capture- and grader-ready output, one correction entry, resealed key (inputHash unchanged), private no-replace publication, codes-only refusals. | high |
 | B | `bench cohort` emit (`--pack --unit --runtime --vendor-dir`) and check (`--check-plan`): the measurement recipe per field (design map table), shared runtime-cohort derivation extracted from `buildRuntimePlan`, recipe version and hash in the receipt. No run gate yet. | xhigh |
 | C | Enforcement: `dry-plan` verifies measured fields before the approval hash; `run` measures and compares before any store, experiment, reservation or port; preflight rechecks on resume; the child's ReadyFrame runtime facts checked by `verifyChildRuntime` before its run frame; judge build compared before calibration identities. | xhigh |
+| R | Re-capture (added 2026-12-20): both captured packs fail source equality on main, because four of the 53 Haive worker files they record changed after capture commit `204d2c73` (PR 1540, PR 1551, PR 1555). After C lands, re-capture the sealed captured pack at one pinned commit (`bench capture --pack <sealed pack> --upstream <authoring.json> --producer-build commit:<sha>`, then `--check`); capture keeps the key and its corrections when seeds and pins are unchanged, and makes no model calls. Any later merge touching those files stales it again, so the paid run executes from the same pinned commit. | session |
 | D | agy authors the `implement-a` corpus (Claude never reads it); `bench key-calibration` writes a new captured pack; capture `--check`, `bench validate`, the canary and runtime `dry-plan` pass; the pack lands in a PR left open for owner review (decision 26). Then `bench cohort` and `dry-plan` produce the plan hash for approval. | owner |
 
 A and B are independent and may build in parallel; C follows B.

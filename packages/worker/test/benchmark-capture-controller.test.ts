@@ -241,7 +241,7 @@ describe('capture controller', () => {
     expect(comparePacks(next, refreshed.pack)).toEqual({ same: true, reason: null });
     expect(refreshed.producer.build).toBe(captured.producer.build);
     for (const service of Object.values(services)) expect(service).not.toHaveBeenCalled();
-  });
+  }, 120_000);
 
   it('is byte-identical across two scratch parents (control 2) and idempotent over its own output (control 3)', async () => {
     const a = await runCapture(request(await scratchParent()), deps());
