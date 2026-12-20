@@ -19,6 +19,8 @@ import {
   taskClaimsLockKey,
   readTaskClaims,
   readTaskClaimPark,
+  claimResumeSchema,
+  releaseSetIdentity,
 } from '@haive/shared/task-claims';
 import { configService } from '@haive/shared';
 import { errorHandler } from '../src/middleware/error-handler.js';
@@ -803,16 +805,14 @@ describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () 
   });
   it('orders holders by tenure rather than dependency insertion order', async () => {
     const earlier = randomUUID();
-    await db
-      .insert(schema.tasks)
-      .values({
-        id: earlier,
-        userId: owner,
-        repositoryId: repo,
-        type: 'workflow',
-        title: 'Earlier holder',
-        status: 'running',
-      });
+    await db.insert(schema.tasks).values({
+      id: earlier,
+      userId: owner,
+      repositoryId: repo,
+      type: 'workflow',
+      title: 'Earlier holder',
+      status: 'running',
+    });
     await db.insert(schema.taskClaimDependencies).values({
       waiterTaskId: taskId,
       planningGeneration: generation,
@@ -863,6 +863,92 @@ describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () 
       overlappingFilesTruncated: true,
     });
   });
+  it.each(['waiting_cli', 'waiting_form'] as const)(
+    'Proceed accepts a waiting park whose step is %s',
+    async (status) => {
+      await db
+        .update(schema.taskSteps)
+        .set({
+          status,
+          formSchema:
+            status === 'waiting_form'
+              ? { title: 'Merge guidance', fields: [], submitAction: 'clarify' }
+              : null,
+        })
+        .where(eq(schema.taskSteps.id, stepId));
+      const response = await proceed();
+      expect(response.status).toBe(200);
+      expect(await step()).toMatchObject({
+        status: 'pending',
+        claimWaitId: null,
+        waitingStartedAt: null,
+        formSchema: null,
+      });
+      expect(h.jobs).toHaveLength(1);
+      expect((await park())?.state).toBe('proceeded');
+    },
+  );
+  it('projects a resuming continuation journal with no Proceed action', async () => {
+    const releaseSet = [
+      {
+        repositoryId: repo,
+        holderTaskId: holder,
+        claimedAt: '2026-01-01 00:00:00.000001',
+        outcome: 'ended_without_landing' as const,
+        landedCommit: null,
+        landedBase: null,
+      },
+    ];
+    const journal = claimResumeSchema.parse({
+      version: 1,
+      source: { plannerStepId: planner, plannerGeneration: 0, stepGeneration: 0 },
+      releaseSet,
+      releaseSetId: releaseSetIdentity(releaseSet),
+      units,
+      baseBranch: null,
+      baseCommit: null,
+      merge: { status: 'skipped' },
+      revisit: {
+        invocationId: null,
+        payload: null,
+        enqueued: false,
+        decision: null,
+        failure: null,
+      },
+      applied: false,
+    });
+    await db
+      .update(schema.taskClaimParks)
+      .set({ state: 'resuming', resumeState: journal })
+      .where(eq(schema.taskClaimParks.id, parkId));
+    expect(await readPark()).toMatchObject({
+      id: parkId,
+      state: 'resuming',
+      proceedAvailable: false,
+      units: [{ kind: 'single', key: 'spec' }],
+    });
+    expect((await readPark()).holders).toHaveLength(1);
+  });
+  it.each([
+    [59, false],
+    [60, true],
+  ] as const)(
+    'projects a waiting_pr holder at %s minutes as waitingOnPerson=%s',
+    async (minutes, expected) => {
+      await db
+        .update(schema.tasks)
+        .set({ status: 'waiting_pr' })
+        .where(eq(schema.tasks.id, holder));
+      await db
+        .update(schema.taskSteps)
+        .set({
+          status: 'waiting_form',
+          waitingStartedAt: sql`clock_timestamp()::timestamp - ${minutes} * interval '1 minute'`,
+        })
+        .where(eq(schema.taskSteps.taskId, holder));
+      expect((await readPark()).holders[0]?.waitingOnPerson).toBe(expected);
+    },
+  );
   it('refuses another owner and invalid body', async () => {
     h.userId = foreign;
     expect((await proceed()).status).toBe(404);

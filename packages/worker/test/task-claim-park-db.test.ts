@@ -3,6 +3,7 @@ import { pauseParkMessage, resolvePause } from '../src/orchestrator/pause.js';
 import * as sandboxFence from '../src/sandbox/cli-sandbox-fence.js';
 import { computeTaskTiming } from '@haive/shared/timing';
 import { randomUUID } from 'node:crypto';
+import { DelayedError } from 'bullmq';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, sql } from 'drizzle-orm';
 import { createDatabase, lockStepRows, schema, type Database } from '@haive/database';
@@ -49,6 +50,7 @@ import {
 } from '../src/queues/task-queue.js';
 import { stepRegistry } from '../src/step-engine/registry.js';
 import { dagExecuteStep } from '../src/step-engine/steps/workflow/06c-dag-execute.js';
+import { phase2ImplementStep } from '../src/step-engine/steps/workflow/07-phase-2-implement.js';
 
 // No queue, network, Docker or provider is reachable through this fixture.
 vi.mock('../../api/src/db.js', () => ({ getDb: () => handoffs.db }));
@@ -1424,6 +1426,114 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
     expect(enqueue).toHaveBeenCalledTimes(1);
     expect((await row()).claimWaitId).toBeNull();
   });
+  it.each([true, false])(
+    'the leftover claim poll and Proceed advance execute apply once (poll first=%s)',
+    async (pollFirst) => {
+      stepRegistry.override(dagExecuteStep);
+      stepRegistry.override(phase2ImplementStep);
+      await db
+        .update(schema.repositories)
+        .set({ storagePath: '/fixture' })
+        .where(eq(schema.repositories.id, repository));
+      await db
+        .update(schema.tasks)
+        .set({
+          cliProviderId: provider,
+          runListSnapshot: ['06c-dag-execute', '07-phase-2-implement'],
+        })
+        .where(eq(schema.tasks.id, ctx.taskId));
+      handoffs.jobs.length = 0;
+      await handleResult(
+        db,
+        { ...queueContext(), runListSnapshot: ['06c-dag-execute', '07-phase-2-implement'] },
+        '06c-dag-execute',
+        { status: 'claim_blocked', row: await row(), units },
+      );
+      const delayed = handoffs.jobs[0]!;
+      const parkedId = (await parked()).id;
+      expect(delayed.options).toMatchObject({
+        delay: 15000,
+        deduplication: { id: `claim-poll-${parkedId}-0` },
+      });
+      const helper = new URL('../../api/src/lib/task-claim-proceed.ts', import.meta.url).pathname;
+      const { proceedClaimPark } = await import(helper);
+      const { advance } = await proceedClaimPark(db, ctx.taskId, owner, parkedId);
+      expect(advance).not.toBeNull();
+      const apiAdvance = { name: 'advance-step', data: advance, options: {} };
+      let entered!: () => void, release!: () => void;
+      const applying = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const finishApply = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const apply = vi.fn(async () => {
+        entered();
+        await finishApply;
+        return { counted: true };
+      });
+      stepRegistry.override({
+        metadata: { ...dagExecuteStep.metadata, requiresCli: false },
+        detect: async () => ({}),
+        form: () => null,
+        apply,
+      });
+      const job = (payload: typeof apiAdvance | typeof delayed) =>
+        ({
+          name: payload.name,
+          data: payload.data,
+          opts: payload.options,
+          attemptsMade: 0,
+          timestamp: Date.now(),
+          moveToDelayed: vi.fn(async () => {}),
+        }) as unknown as Parameters<typeof processTaskJob>[0];
+      const [first, second] = (pollFirst ? [delayed, apiAdvance] : [apiAdvance, delayed]).map(job);
+      const running = processTaskJob(first!);
+      try {
+        await Promise.race([
+          applying,
+          running.then(() => {
+            throw new Error('Production advance exited before apply');
+          }),
+        ]);
+        await expect(processTaskJob(second!, 'fixture-token')).rejects.toBeInstanceOf(DelayedError);
+        expect(second!.moveToDelayed).toHaveBeenCalledOnce();
+      } finally {
+        release();
+      }
+      try {
+        await running;
+        await processTaskJob(second!);
+        expect(apply).toHaveBeenCalledOnce();
+        expect(await row()).toMatchObject({
+          status: 'done',
+          claimWaitId: null,
+          waitingStartedAt: null,
+          output: { counted: true },
+        });
+        expect((await parked()).state).toBe('proceeded');
+        expect(
+          await db.query.tasks.findFirst({ where: eq(schema.tasks.id, ctx.taskId) }),
+        ).toMatchObject({
+          status: 'running',
+          currentStepId: '07-phase-2-implement',
+          orchestrationEpoch: 0,
+        });
+        const events = await db
+          .select()
+          .from(schema.taskEvents)
+          .where(
+            and(
+              eq(schema.taskEvents.taskStepId, ctx.taskStepId),
+              eq(schema.taskEvents.eventType, 'step.done'),
+            ),
+          );
+        expect(events).toHaveLength(1);
+      } finally {
+        stepRegistry.override(dagExecuteStep);
+      }
+    },
+  );
   it('Proceed settles the park and a stale poll cannot overwrite it; lost enqueue is redriven', async () => {
     await park();
     const stale = await row();
