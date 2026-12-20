@@ -37,7 +37,7 @@ describe('authored packet held-descriptor reads', () => {
   });
   it('bounds a packet before allocating its body', async () => {
     await expect(
-      loadAuthoring(scratch, 'authoring.json', packet.pack, { authoringBytes: 4 }),
+      loadAuthoring(scratch, 'authoring.json', packet.pack, { authoringRawBytes: 4 }),
     ).rejects.toThrow('oversize');
   });
   it('counts the packet bytes read, not its canonical size, in the combined budget', async () => {
@@ -53,11 +53,11 @@ describe('authored packet held-descriptor reads', () => {
     const exact = pretty.length + documentBytes;
     expect(Buffer.byteLength(canonicalJson(packet.authoring))).toBeLessThan(pretty.length);
     await expect(
-      loadAuthoring(scratch, 'pretty.json', packet.pack, { authoringBytes: exact - 1 }),
+      loadAuthoring(scratch, 'pretty.json', packet.pack, { authoringRawBytes: exact - 1 }),
     ).rejects.toThrow();
     expect(
-      (await loadAuthoring(scratch, 'pretty.json', packet.pack, { authoringBytes: exact })).tasks.c
-        .title,
+      (await loadAuthoring(scratch, 'pretty.json', packet.pack, { authoringRawBytes: exact })).tasks
+        .c.title,
     ).toBe('Task C');
   });
 });

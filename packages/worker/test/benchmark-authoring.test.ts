@@ -129,7 +129,7 @@ describe('portable authored-input loader', () => {
     p.documents.set('kb/index-background.md', Buffer.alloc(20, 0xff));
     expect(() =>
       decodeAuthoring(p.authoring, p, {
-        authoringBytes: Buffer.byteLength(canonicalJson(p.authoring)) + 4,
+        authoringRawBytes: Buffer.byteLength(canonicalJson(p.authoring)) + 4,
       }),
     ).toThrow(/byte limit/);
   });
@@ -210,22 +210,25 @@ describe('portable authored-input loader', () => {
   it('enforces injectable byte/file/form/summary/plan budgets before recursive decoding', () => {
     const p = authoredPacket();
     expect(CAPTURE_LIMITS).toMatchObject({
-      authoringBytes: 32768,
+      authoringRawBytes: 32768,
+      seedCanonicalBytes: 32768,
       overlayBytes: 8192,
       overlayFiles: 3,
-      formBytes: 2048,
+      formCanonicalBytes: 2048,
       summaryBytes: 1024,
       planNodes: 8,
     });
     for (const limits of [
-      { authoringBytes: 10 },
+      { authoringRawBytes: 10 },
       { overlayBytes: 10 },
       { overlayFiles: 1 },
       { planNodes: 1 },
     ])
       expect(() => decodeAuthoring(p.authoring, p, limits)).toThrow(/limit/i);
     p.authoring.units['implement-a']!.form = { instructions: 'too long' };
-    expect(() => decodeAuthoring(p.authoring, p, { formBytes: 3 })).toThrow(/form.*limit/i);
+    expect(() => decodeAuthoring(p.authoring, p, { formCanonicalBytes: 3 })).toThrow(
+      /form.*limit/i,
+    );
     p.authoring.units['implement-a']!.summary = 'too long';
     expect(() => decodeAuthoring(p.authoring, p, { summaryBytes: 3 })).toThrow(/summary.*limit/i);
     const deep: Record<string, unknown> = {};
@@ -311,8 +314,8 @@ describe('portable authored-input loader', () => {
       const exact =
         Buffer.byteLength(canonicalJson(p.authoring)) +
         [...sources].reduce((n, s) => n + p.documents.get(s)!.length, 0);
-      expect(() => decodeAuthoring(p.authoring, p, { authoringBytes: exact })).not.toThrow();
-      expect(() => decodeAuthoring(p.authoring, p, { authoringBytes: exact - 1 })).toThrow(
+      expect(() => decodeAuthoring(p.authoring, p, { authoringRawBytes: exact })).not.toThrow();
+      expect(() => decodeAuthoring(p.authoring, p, { authoringRawBytes: exact - 1 })).toThrow(
         /byte limit/,
       );
     });
