@@ -55,7 +55,9 @@ export async function buildRuntimePlan(
       withRetrievalDelivery(
         {
           command: adapter.defaultExecutable,
-          args: resolved?.stamp.expected.groups.map(({ flag }) => flag) ?? [],
+          // Values too: delivery checks every argument of the prepared argv, not only flags.
+          args:
+            resolved?.stamp.expected.groups.flatMap(({ flag, values }) => [flag, ...values]) ?? [],
           env: {},
         },
         { url: RETRIEVAL_URL, token: DRY_DELIVERY_TOKEN },

@@ -1175,10 +1175,11 @@ print and compare the same hash:
 - The contestant's effort level and source come from the adapter's own `resolvePolicy` and `effortDecision`, the rule
   preparation enforces, so a plan whose effort preparation would refuse is refused here (`runtime_mismatch`).
   With retrieval on, plan time runs the port's own dry delivery (`withRetrievalDelivery` with `RETRIEVAL_URL` and
-  `DRY_DELIVERY_TOKEN`) over the resolved policy's flags and refuses any delivery refusal the same way: a CLI whose MCP
-  configuration is not a bind with CLI arguments (codex, gemini, antigravity: `delivery_unsupported`) and a policy
-  that resolves to a flag delivery owns (`--strict-mcp-config` from `mcp: 'none'` or `toolsOff: true`:
-  `delivery_conflict`). The owner never approves a plan the port would refuse.
+  `DRY_DELIVERY_TOKEN`) over the resolved policy's argv groups (flags and values) and refuses any delivery refusal the
+  same way: a CLI whose MCP configuration is not a bind with CLI arguments (codex, gemini, antigravity:
+  `delivery_unsupported`) and a policy that resolves to a flag delivery owns (`--strict-mcp-config` from `mcp: 'none'`
+  or `toolsOff: true`: `delivery_conflict`). Only the policy groups are checked: the port also sees the rest of the
+  prepared argv.
 - The judging policy is hashed canonically (`judgingPolicyHash`) into `cohort.judge.policyHash` and every declared judge
   slot. The cohort gains `images.retrieval` and `compositionHash`; both are optional in `cohortSchema`, so legacy cohorts
   and plans hash exactly as before (pinned by `bench-plan.test.ts`), and required for runtime plans.

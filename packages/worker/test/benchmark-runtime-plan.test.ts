@@ -1,6 +1,6 @@
 import { appendFile, cp, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { experimentInputSchema } from '@haive/module-benchmarks/contracts';
 import { buildRuntimePlan } from '../src/benchmark/runtime-plan.js';
@@ -463,6 +463,33 @@ describe('approved runtime plan', () => {
     await expect(buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir)).rejects.toMatchObject({
       code: 'runtime_mismatch',
     });
+  });
+
+  it('checks policy argument values the way delivery checks the prepared argv', async () => {
+    const s = await setup();
+    enableRetrieval(s);
+    const adapter = cliAdapterRegistry.get(s.runtime.contestant.provider.name as CliProviderName);
+    const real = adapter.resolvePolicy.bind(adapter);
+    const spy = vi.spyOn(adapter, 'resolvePolicy').mockImplementation((...args) => {
+      const resolved = real(...args)!;
+      const groups = [
+        ...resolved.stamp.expected.groups,
+        { flag: '--model', values: ['mcp-config'] },
+      ];
+      return {
+        ...resolved,
+        stamp: { ...resolved.stamp, expected: { ...resolved.stamp.expected, groups } },
+      };
+    });
+    try {
+      await expect(buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir)).rejects.toMatchObject(
+        {
+          code: 'runtime_mismatch',
+        },
+      );
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it.each(retrievalConflicts)('still plans retrieval-off with %s', async (_label, policy) => {
