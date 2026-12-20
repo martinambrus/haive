@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { TASK_JOB_NAMES } from '@haive/shared';
 import { and, eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { readTaskClaims, readTaskClaimPark } from '@haive/shared/task-claims';
@@ -48,7 +49,7 @@ taskClaimRoutes.post('/:id/claims/proceed', async (c) => {
   if (advance)
     await addBestEffort(
       () =>
-        getTaskQueue().add('advance-step', advance, {
+        getTaskQueue().add(TASK_JOB_NAMES.ADVANCE_STEP, advance, {
           attempts: 3,
           backoff: { type: 'exponential', delay: 5000 },
           removeOnComplete: true,

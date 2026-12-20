@@ -39,7 +39,7 @@ export function TaskClaims({
   const [revision, setRevision] = useState(0);
   const dialogVersion = useRef(0);
   useEffect(() => {
-    let active = true;
+    let mounted = true;
     let busy = false;
     const load = () => {
       if (busy) return;
@@ -49,7 +49,7 @@ export function TaskClaims({
           `/tasks/${encodeURIComponent(taskId)}/claims`,
         )
         .then((data) => {
-          if (active)
+          if (mounted)
             setSnapshot({
               taskId,
               claims: Array.isArray(data.claims) ? data.claims : [],
@@ -57,7 +57,7 @@ export function TaskClaims({
             });
         })
         .catch(() => {
-          if (active) setSnapshot(null);
+          // Retain the last snapshot until a successful refetch replaces it.
         })
         .finally(() => {
           busy = false;
@@ -66,7 +66,7 @@ export function TaskClaims({
     load();
     const timer = setInterval(load, 30_000);
     return () => {
-      active = false;
+      mounted = false;
       clearInterval(timer);
     };
   }, [taskId, revision, liveStep?.claimWaitId, liveStep?.claimParkState]);
@@ -95,7 +95,6 @@ export function TaskClaims({
         parkId: dialogParkId,
       });
       setDialogParkId(null);
-      setSnapshot(null);
       setRevision((n) => n + 1);
       void onProceed?.();
     } catch (cause) {

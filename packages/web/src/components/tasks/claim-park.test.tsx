@@ -191,3 +191,27 @@ it('discloses that a holder has more overlapping paths', async () => {
   render(<TaskClaims taskId="waiter" />);
   await screen.findByText(/and more/);
 });
+
+it('keeps the previous snapshot visible until the post-Proceed refetch lands', async () => {
+  h.get.mockResolvedValueOnce({ claims: [], park: park() });
+  let finish!: (value: unknown) => void;
+  h.get.mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  h.post.mockResolvedValue({ state: 'proceeded' });
+  const refreshed = vi.fn();
+  render(<TaskClaims taskId="waiter" onProceed={refreshed} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Proceed anyway' }));
+  fireEvent.click(
+    within(screen.getByRole('dialog')).getByRole('button', { name: 'Proceed anyway' }),
+  );
+  await waitFor(() => expect(refreshed).toHaveBeenCalledOnce());
+  expect(screen.getByRole('region', { name: 'Waiting for overlapping work' })).toBeTruthy();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await act(async () => {
+    finish({ claims: [], park: null });
+  });
+  expect(screen.queryByRole('region', { name: 'Waiting for overlapping work' })).toBeNull();
+});
