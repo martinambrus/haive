@@ -1237,16 +1237,16 @@ async function haltUnaborted(
   );
 }
 
-/** Merge the feature branch into its base with an LLM conflict-resolution loop.
- *  Returns resolved:true once the merge commits (or the action is not a merge / the
- *  merge is cleanly skipped) so the runner falls through to apply; resolved:false
- *  parks the step (waiting_cli) or halts it (failed). */
 class ForeignIntegrationMerge extends Error {
   constructor(readonly state: MergeResolveState) {
     super('Another merge is open; the pinned integration merge was not changed.');
   }
 }
 
+/** Merge the feature branch into its base with an LLM conflict-resolution loop.
+ *  Returns resolved:true once the merge commits (or the action is not a merge / the
+ *  merge is cleanly skipped) so the runner falls through to apply; resolved:false
+ *  parks the step (waiting_cli) or halts it (failed). */
 export const resolveMergePhase: typeof resolveMergePhaseInMove = (...args) =>
   withProjectionMove(() => {
     const guard = args[4].claimContinuationFence;
