@@ -33,6 +33,7 @@ export async function replayStoredRun(
 ): Promise<ReplayResult | JudgedReplayResult> {
   const run = await deps.store.getRun(req.runId);
   if (!run) throw new ReplayRefusal('run_missing');
+  if (run.outcome === null || run.result === null) throw new ReplayRefusal('run_not_finalized');
   const { head, grades } = await readReplayHead(deps.store, run.id, req.graderVersion);
   const replayDeps = { ...deps, headSnapshot: { head } };
   const experiment = await deps.store.getExperiment(run.experimentId);
@@ -65,9 +66,13 @@ export async function replayStoredRun(
     const rows = await Promise.all(
       slots.map((s) => judges.getObservationBySlot(run.experimentId, s.id)),
     );
-    if (rows.every((r) => r === null)) throw new ReplayRefusal('no_observations');
-    if (rows.some((r) => r === null)) throw new ReplayRefusal('observation_missing');
-    candidates = rows as JudgeObservationRow[];
+    if (rows.every((r) => r === null)) candidates = [];
+    else if (rows.some((r) => r === null))
+      throw new ReplayRefusal('observation_missing', {
+        state: 'needs_judge',
+        code: 'observation_missing',
+      });
+    else candidates = rows as JudgeObservationRow[];
     for (const [index, row] of candidates.entries()) {
       const slot = slots[index]!;
       if (
@@ -124,6 +129,11 @@ export async function replayStoredRun(
         requireCombined: true,
       },
     },
-    { ...req, judge: { observationIds: [candidates[0]!.id, candidates[1]!.id] } },
+    {
+      ...req,
+      ...(candidates.length === 2
+        ? { judge: { observationIds: [candidates[0]!.id, candidates[1]!.id] as const } }
+        : {}),
+    },
   );
 }

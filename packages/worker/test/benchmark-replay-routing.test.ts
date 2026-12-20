@@ -36,6 +36,7 @@ import {
   SMALL,
   authoredPack,
   buildKit,
+  mechanicalPack,
   withGenerator,
 } from './support/benchmark-judged-replay-fixture.js';
 
@@ -232,7 +233,11 @@ describe('zero-call judged CLI replay', () => {
     const out = await w.replay();
     expect(out).toMatchObject({
       exit: 3,
-      line: { result: 'refused', code: 'observation_missing' },
+      line: {
+        result: 'refused',
+        code: 'observation_missing',
+        action: 'approved_unsent_slots_only',
+      },
     });
     expect(w.plain).not.toHaveBeenCalled();
     expect(w.append).not.toHaveBeenCalled();
@@ -265,9 +270,141 @@ describe('zero-call judged CLI replay', () => {
   it('refuses declared but unsent candidate slots without naming or scheduling any call', async () => {
     const w = await world();
     w.observations.splice(0, 2);
-    expect(await w.replay()).toMatchObject({ exit: 3, line: { code: 'no_observations' } });
+    expect(await w.replay()).toMatchObject({
+      exit: 3,
+      line: { code: 'no_observations', action: 'approved_unsent_slots_only' },
+    });
     expect(w.plain).not.toHaveBeenCalled();
     expect(w.append).not.toHaveBeenCalled();
+  });
+
+  it.each(['invalid_output', 'mechanical'] as const)(
+    'writes the same %s grade as plain replay when no candidate observation was sent',
+    async (kind) => {
+      const w = await world(
+        kind === 'mechanical' ? mechanicalPack(authoredPack()) : authoredPack(),
+      );
+      if (kind === 'invalid_output') w.deps.replay!.parseAnswer = () => null;
+      w.observations.splice(0, 2);
+      expect(await w.replay()).toMatchObject({
+        exit: 0,
+        line: { judged: { state: 'not_applicable' }, action: 'complete' },
+      });
+      const judgedRow = w.append.mock.calls[0]![0];
+      expect(w.grades[0]!.grade.status).toBe(
+        kind === 'invalid_output' ? 'invalid_output' : 'graded',
+      );
+      w.grades.length = 0;
+      w.append.mockClear();
+      w.experiment.policy.admission.judgeSlots = [];
+      w.deps.replay!.grade = defaultGrade;
+      expect((await w.replay()).exit).toBe(0);
+      expect(w.append.mock.calls[0]![0]).toEqual(judgedRow);
+    },
+  );
+
+  it.each(['failed', 'unavailable'] as const)(
+    'matches the plain grade row after %s implementation verification with no observations',
+    async (verification) => {
+      const base = authoredPack();
+      const objects = new Map(base.objects);
+      const rubric = JSON.parse(objects.get(base.manifest.key.rubric.sha256)!.toString('utf8'));
+      Object.assign(rubric.grading.units[UNIT], {
+        kind: 'implementation',
+        requiredTests: ['tests/public', 'hidden/fix'],
+        primaryTests: ['hidden/fix'],
+      });
+      const pack = {
+        manifest: sealManifest({
+          ...base.manifest,
+          key: { ...base.manifest.key, rubric: putObject(objects, rubric) },
+        }),
+        objects,
+      };
+      objects.delete(base.manifest.key.rubric.sha256);
+      const w = await world(pack);
+      w.observations.splice(0, 2);
+      const answer = { summary: 'fixed', filesTouched: ['src/main.php'] };
+      const recorded =
+        verification === 'unavailable'
+          ? null
+          : {
+              originalTestsRestored: true,
+              hiddenTestsInstalled: true,
+              protectedHarnessRestored: true,
+              tests: [
+                { id: 'tests/public', status: 'failed' },
+                { id: 'hidden/fix', status: 'passed' },
+              ],
+              lint: [],
+              commands: [],
+              actualFiles: ['src/main.php'],
+              reportedFiles: ['src/main.php'],
+              touchedTests: [],
+              containmentVerified: true,
+              forbidden: {
+                marker: false,
+                workaround: false,
+                legacyEdit: false,
+                memoryStore: false,
+                legacyCommand: false,
+              },
+            };
+      w.run.result.artifactRef = await publishRunBundle(w.artifacts, {
+        runId: w.run.id,
+        members: [
+          {
+            name: RUN_MEMBER.answer,
+            bytes: Buffer.from(JSON.stringify(answer)),
+            mediaType: 'text/plain',
+            complete: true,
+          },
+          ...(recorded === null
+            ? []
+            : [
+                {
+                  name: RUN_MEMBER.verifier,
+                  bytes: Buffer.from(canonicalJson(recorded)),
+                  mediaType: 'application/json',
+                  complete: true,
+                },
+              ]),
+        ],
+      });
+      expect(await w.replay()).toMatchObject({
+        exit: 0,
+        line: {
+          judged: { state: 'not_applicable' },
+          gradeState: verification === 'failed' ? 'invalid_output' : 'unavailable',
+        },
+      });
+      const judgedRow = w.append.mock.calls[0]![0];
+      w.grades.length = 0;
+      w.append.mockClear();
+      w.experiment.policy.admission.judgeSlots = [];
+      w.deps.replay!.grade = defaultGrade;
+      expect((await w.replay()).exit).toBe(0);
+      expect(w.append.mock.calls[0]![0]).toEqual(judgedRow);
+    },
+  );
+
+  it.each(['outcome', 'result'] as const)('checks a null %s before routing', async (field) => {
+    const w = await world();
+    Object.assign(w.run, { [field]: null });
+    w.observations.splice(0, 2);
+    expect(await w.replay()).toMatchObject({ exit: 3, line: { code: 'run_not_finalized' } });
+    expect(w.append).not.toHaveBeenCalled();
+  });
+
+  it('does not advertise unsent slots when a stored observation vanished', async () => {
+    const w = await world();
+    expect((await w.replay()).exit).toBe(0);
+    w.experiment.policy.admission.judgeSlots = [];
+    w.observations.splice(1, 1);
+    const out = await w.replay();
+    expect(out).toMatchObject({ exit: 3, line: { code: 'observation_missing' } });
+    expect(out.line).not.toHaveProperty('action');
+    expect(w.grades).toHaveLength(1);
   });
 
   it('refuses rows bound to another run before grading', async () => {
