@@ -586,11 +586,12 @@ describe('verification pre-spend checks (R2)', () => {
       'verification_invalid',
       'verification_image_mismatch',
       'verification_hidden_mismatch',
+      'verification_overlay_conflict',
       'verification_image_absent',
       'verification_vendor_mismatch',
     ])
       expect(CONTESTANT_REFUSAL_CODES).toContain(c);
-    expect(CONTESTANT_REFUSAL_CODES).toHaveLength(16);
+    expect(CONTESTANT_REFUSAL_CODES).toHaveLength(17);
   });
 
   it.each([
@@ -606,6 +607,11 @@ describe('verification pre-spend checks (R2)', () => {
       'verification_image_mismatch',
     ],
     ['a hidden mismatch', { flipHiddenByte: true }, 'verification_hidden_mismatch'],
+    [
+      'a dropped reference overlay',
+      { reference: { overlay: { 'vendor/ignored.php': 'synthetic' } } },
+      'verification_overlay_conflict',
+    ],
   ])('%s refuses with its code and never calls docker', async (_n, packOpts, expected) => {
     const w = await wired(packOpts);
     expect(await code(w)).toBe(expected);

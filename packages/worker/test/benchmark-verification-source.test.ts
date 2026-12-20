@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { materializeVerification } from '../src/benchmark/protected-materialize.js';
+import { getObject, putObject } from '../src/benchmark/manifest-inputs.js';
 import { VERIFIER_BUILD } from '../src/benchmark/verifier-member.js';
 import {
   loadVerificationSource,
@@ -31,12 +32,34 @@ const codeOf = (work: () => unknown): string => {
 };
 
 describe('loadVerificationSource', () => {
+  it.each([
+    'tests/FooTest.php',
+    'TESTS/footest.php/child',
+    'hidden/BarTest.php',
+    'hidden',
+    'HIDDEN/bartest.php/child',
+    'tests/extra.php',
+    'TeStS',
+    'vendor',
+    'VeNdOr/autoload.php',
+  ])('T871-B3: refuses an overlay the materializer drops: %s', async (rel) => {
+    const { plan } = await vendorWithPlan();
+    const pack = verificationPack(makePack(), {
+      plan,
+      reference: { overlay: { [rel]: 'synthetic' } },
+    });
+    expect(() => loadVerificationSource(pack)).toThrowError(
+      expect.objectContaining({ code: 'verification_overlay_conflict' }),
+    );
+  });
+
   it('pins the closed code list', () => {
     expect([...VERIFICATION_REFUSAL_CODES]).toEqual([
       'verification_missing',
       'verification_invalid',
       'verification_image_mismatch',
       'verification_hidden_mismatch',
+      'verification_overlay_conflict',
     ]);
   });
 

@@ -65,6 +65,7 @@ export const CONTESTANT_REFUSAL_CODES = [
   'verification_invalid',
   'verification_image_mismatch',
   'verification_hidden_mismatch',
+  'verification_overlay_conflict',
   'verification_image_absent',
   'verification_vendor_mismatch',
 ] as const;

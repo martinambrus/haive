@@ -8,12 +8,14 @@ import {
   type VerificationPlan,
 } from './verify-plan.js';
 import { VERIFIER_BUILD } from './verifier-member.js';
+import { droppedVerificationPath } from './verification-paths.js';
 
 export const VERIFICATION_REFUSAL_CODES = [
   'verification_missing',
   'verification_invalid',
   'verification_image_mismatch',
   'verification_hidden_mismatch',
+  'verification_overlay_conflict',
 ] as const;
 export type VerificationRefusalCode = (typeof VERIFICATION_REFUSAL_CODES)[number];
 
@@ -55,14 +57,20 @@ function textRecord(value: unknown): Record<string, string> | null {
   return out;
 }
 
-function readOverlay(value: unknown): { overlay: Record<string, string> } | null {
+function readOverlay(
+  value: unknown,
+  plan: VerificationPlan,
+): { overlay: Record<string, string> } | null {
   if (value === null) return null;
   if (!isRecord(value) || Object.keys(value).length !== 1 || !('overlay' in value))
     return refuse('verification_invalid');
   const overlay = textRecord(value.overlay) ?? refuse('verification_invalid');
   // The object read cap (getObject: jsonBytes, entries) already bounds the overlay.
-  for (const rel of Object.keys(overlay))
+  const isDropped = droppedVerificationPath(plan);
+  for (const rel of Object.keys(overlay)) {
     if (!pathSchema.safeParse(rel).success) refuse('verification_invalid');
+    if (isDropped(rel)) refuse('verification_overlay_conflict');
+  }
   return { overlay };
 }
 
@@ -97,7 +105,7 @@ export function loadVerificationSource(pack: Pack): VerificationSource {
   } catch {
     return refuse('verification_invalid');
   }
-  const reference = readOverlay(section.reference);
+  const reference = readOverlay(section.reference, plan);
 
   const hidden = 'hidden' in tests ? textRecord(tests.hidden) : {};
   if (hidden === null) return refuse('verification_invalid');

@@ -88,6 +88,20 @@ const HASHES = ['keyHash', 'previousKeyHash', 'planSha256', 'verifierHash'] as c
 // ---------------------------------------------------------------------------------------------
 
 describe('authoring kit', () => {
+  it.each(['restore', 'hidden', 'vendor'] as const)(
+    'T871-B3: writer refuses a materializer-owned overlay %s before publishing',
+    async (kind) => {
+      const ws = await workspace({
+        edit: (section) => {
+          const rel =
+            kind === 'vendor' ? 'vendor/autoload.php' : Object.keys(section.plan[kind])[0]!;
+          return { ...section, reference: { overlay: { [rel]: 'synthetic' } } };
+        },
+      });
+      await expectRefused(ws, 'verification_overlay_conflict');
+    },
+  );
+
   it('builds a sealed pack that is valid, publishable and readable', async () => {
     const ws = await workspace();
     const read = await readPackAt(ws.packDir);

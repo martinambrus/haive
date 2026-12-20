@@ -9,6 +9,7 @@ import {
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
 import { sha256 } from '@haive/module-benchmarks/pack-codec';
+import { droppedVerificationPath } from './verification-paths.js';
 import {
   MutationRefusal,
   snapshotTree,
@@ -160,24 +161,10 @@ export async function materializeVerification(input: {
   if (vendor.hash !== plan.vendor.treeSha256) throw new MaterializeRefusal('vendor_mismatch');
   await assertRealDirectory(input.scratchParent);
 
-  const restoreFolded = new Set(Object.keys(plan.restore).map(fold));
   const hiddenFolded = new Set(Object.keys(plan.hidden).map(fold));
   const protectedFolded = plan.protectedDirs.map(fold);
-  const planned = [...restoreFolded, ...hiddenFolded];
   const underProtected = (folded: string) => protectedFolded.some((dir) => isUnder(folded, dir));
-  // The path itself or any ancestor directory of it: a file below a planned file path cannot exist.
-  const plannedOrBelow = (folded: string) => {
-    for (let at = folded.indexOf('/'); at >= 0; at = folded.indexOf('/', at + 1))
-      if (restoreFolded.has(folded.slice(0, at)) || hiddenFolded.has(folded.slice(0, at)))
-        return true;
-    return restoreFolded.has(folded) || hiddenFolded.has(folded);
-  };
-  const isDropped = (rel: string) => {
-    const folded = fold(rel);
-    return folded.split('/')[0] === 'vendor' || underProtected(folded) || plannedOrBelow(folded);
-  };
-  // A candidate FILE standing where a planned path needs a directory would block the write.
-  const fileBlocks = (folded: string) => planned.some((target) => target.startsWith(`${folded}/`));
+  const isDropped = droppedVerificationPath(plan);
 
   const sourceByPath = new Map(source.files.map((file) => [file.path, file]));
   const touched: Materialized['touched'] = [];
@@ -192,20 +179,15 @@ export async function materializeVerification(input: {
       touched.push({ path: file.path, kind: 'added' });
 
   touched.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const keepFiles = source.files.filter(
-    (file) => !isDropped(file.path) && !fileBlocks(fold(file.path)),
-  );
-  const keepDirs = source.directories.filter((dir) => {
-    const folded = fold(dir);
-    return folded.split('/')[0] !== 'vendor' && !underProtected(folded) && !plannedOrBelow(folded);
-  });
+  const keepFiles = source.files.filter((file) => !isDropped(file.path));
+  const keepDirs = source.directories.filter((dir) => !isDropped(dir, 'directory'));
   // A dropped file is still the candidate's own evidence: lint reads these bytes, never the copy.
   const droppedFiles = source.files
     .filter(
       (file) =>
         file.path.endsWith('.php') &&
         fold(file.path).split('/')[0] !== 'vendor' &&
-        (isDropped(file.path) || fileBlocks(fold(file.path))),
+        isDropped(file.path),
     )
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const expected = new Map<string, { sha256: string; mode: '100644' | '100755' }>();
