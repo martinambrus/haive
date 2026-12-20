@@ -21,7 +21,11 @@ import * as scratch from '../src/benchmark/scratch.js';
 import * as controller from '../src/benchmark/run.js';
 import * as policy from '../src/benchmark/judging-policy.js';
 import { restoreBaseFromPack } from '../src/benchmark/pack-restore.js';
-import { RunRuntimeRefusal, type RunRuntime } from '../src/benchmark/run-runtime.js';
+import {
+  RunRuntimeRefusal,
+  type RunRuntime,
+  type RunRuntimeInput,
+} from '../src/benchmark/run-runtime.js';
 import { publishPack } from '../src/benchmark/publish-pack.js';
 import {
   ACCOUNT,
@@ -134,7 +138,7 @@ async function world(runtime = true, nativeOnly = false, declareCandidates = fal
     judgePort,
     close,
   } as unknown as RunRuntime;
-  const openRunRuntime = vi.fn(async () => handle);
+  const openRunRuntime = vi.fn(async (_input: RunRuntimeInput) => handle);
   const openStore = vi.fn(async () => {
     const stored = store.handle();
     return {
@@ -227,6 +231,71 @@ async function noWrites(w: Awaited<ReturnType<typeof world>>) {
 }
 
 describe('bench run opens its approved runtime', () => {
+  it.each(['plan', 'artifacts', 'opening'] as const)(
+    'T871-4 refuses new work after a signal during %s',
+    async (stage) => {
+      const w = await world();
+      if (stage === 'plan') {
+        const build = runtimePlan.buildRuntimePlan;
+        vi.spyOn(runtimePlan, 'buildRuntimePlan').mockImplementation(async (...args) => {
+          const result = await build(...args);
+          process.emit('SIGTERM');
+          return result;
+        });
+      }
+      if (stage === 'artifacts') {
+        const open = ArtifactStore.open;
+        vi.spyOn(ArtifactStore, 'open').mockImplementation(async (...args) => {
+          const result = await open(...args);
+          process.emit('SIGINT');
+          return result;
+        });
+      }
+      if (stage === 'opening') {
+        const open = w.openRunRuntime.getMockImplementation()!;
+        w.openRunRuntime.mockImplementation(async () => {
+          process.emit('SIGTERM');
+          return open({} as RunRuntimeInput);
+        });
+      }
+      const result = await invoke(w.args, w.deps);
+      expect(result.code).toBe(3);
+      expect(w.store.insertCalls).toBe(0);
+      expect(w.store.createCalls).toBe(0);
+      expect(w.port.execute).not.toHaveBeenCalled();
+      expect(w.openRunRuntime).toHaveBeenCalledTimes(stage === 'opening' ? 1 : 0);
+      expect(w.close).toHaveBeenCalledTimes(stage === 'opening' ? 1 : 0);
+      if (stage === 'opening')
+        expect(w.openRunRuntime.mock.calls[0]![0]).toMatchObject({
+          signal: expect.any(AbortSignal),
+        });
+    },
+  );
+
+  it.each(['SIGINT', 'SIGTERM'] as const)(
+    'T871-4 a second %s asks cleanup before exit 130',
+    async (name) => {
+      const w = await world();
+      const before = { SIGINT: process.listeners('SIGINT'), SIGTERM: process.listeners('SIGTERM') };
+      const exits: number[] = [];
+      vi.spyOn(process, 'exit').mockImplementation((code) => {
+        expect(w.close).toHaveBeenCalledOnce();
+        exits.push(Number(code));
+        throw new Error('synthetic-exit');
+      });
+      w.port.execute = vi.fn(async () => {
+        process.emit(name);
+        process.emit(name === 'SIGINT' ? 'SIGTERM' : 'SIGINT');
+        return okEvidence();
+      });
+      await invoke(w.args, w.deps);
+      expect(exits).toEqual([130]);
+      expect(w.close).toHaveBeenCalledOnce();
+      expect(process.listeners('SIGINT')).toEqual(before.SIGINT);
+      expect(process.listeners('SIGTERM')).toEqual(before.SIGTERM);
+    },
+  );
+
   it.each(['grader', 'grade_read', 'run_read', 'grade_append'] as const)(
     'T871-3 reports later slots after unexpected %s failure',
     async (stage) => {
@@ -343,7 +412,7 @@ describe('bench run opens its approved runtime', () => {
     const open = w.openRunRuntime.getMockImplementation()!;
     w.openRunRuntime.mockImplementation(async () => {
       expect(w.store.closeCalls).toBe(1);
-      return open();
+      return open({} as RunRuntimeInput);
     });
     expect(
       (await invoke([...w.args, '--experiment', first.lines[0]!.experimentId as string], w.deps))
@@ -393,6 +462,7 @@ describe('bench run opens its approved runtime', () => {
       artifacts: expect.any(ArtifactStore),
       registryDir: path.join(w.root, 'empty-registry'),
       vendorDir: template.vendorDir,
+      signal: expect.any(AbortSignal),
     });
     expect(w.openStore).not.toHaveBeenCalled();
     expect(w.close).toHaveBeenCalledOnce();

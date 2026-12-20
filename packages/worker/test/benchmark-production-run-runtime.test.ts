@@ -10,7 +10,7 @@ import { productionBenchDeps } from '../src/benchmark/bench-runtime.js';
 import { buildRuntimePlan } from '../src/benchmark/runtime-plan.js';
 import type { BenchPlan } from '../src/benchmark/bench-plan.js';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
-import { ROOT_CHECK_LIMITS } from '../src/benchmark/runtime-bind-root.js';
+import { ROOT_CHECK_LIMITS, RuntimeRootRefusal } from '../src/benchmark/runtime-bind-root.js';
 import { BrokerRefusal } from '../src/benchmark/credential-broker.js';
 import { buildCohort } from '../src/benchmark/cohort.js';
 import { allowlistIdentity, egressProfile } from '../src/benchmark/egress-profile.js';
@@ -145,6 +145,124 @@ async function open(w: ReturnType<typeof world>) {
 }
 
 describe('lazy command runtime', () => {
+  it('T871-4 preserves root-probe cleanup failure when startup is aborted', async () => {
+    const w = world();
+    const controller = new AbortController();
+    Object.assign(w.input, { signal: controller.signal });
+    let entered!: () => void;
+    const reached = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    w.deps.checkArtifactRoot = async ({ signal }) => {
+      entered();
+      await new Promise<void>((resolve) =>
+        signal!.addEventListener('abort', () => resolve(), { once: true }),
+      );
+      throw new RuntimeRootRefusal('cleanup_unverified');
+    };
+    const opening = open(w);
+    await reached;
+    controller.abort();
+    await expect(opening).rejects.toMatchObject({
+      name: 'AbortError',
+      cleanupCode: 'cleanup_unverified',
+    });
+    expect(w.moduleClose).toHaveBeenCalledOnce();
+    expect(w.pricingClose).toHaveBeenCalledOnce();
+    expect(w.contestant).not.toHaveBeenCalled();
+  });
+
+  it.each(['preaborted', 'pricing', 'module', 'root', 'broker', 'prices', 'contestant'] as const)(
+    'T871-4 closes partial runtime on abort during %s',
+    async (stage) => {
+      const w = world();
+      const controller = new AbortController();
+      Object.assign(w.input, { signal: controller.signal });
+      if (stage === 'preaborted') controller.abort();
+      if (stage === 'pricing')
+        w.openPricing.mockImplementationOnce(async () => {
+          controller.abort();
+          return { db: w.db, close: w.pricingClose };
+        });
+      if (stage === 'module') {
+        const handle = await w.openStore();
+        w.openStore.mockClear();
+        w.openStore.mockImplementationOnce(async () => {
+          controller.abort();
+          return handle;
+        });
+      }
+      if (stage === 'root')
+        w.checkArtifactRoot.mockImplementationOnce(async () => {
+          controller.abort();
+        });
+      if (stage === 'broker')
+        w.broker.check.mockImplementationOnce(async () => {
+          controller.abort();
+          return {} as never;
+        });
+      if (stage === 'prices')
+        w.rows.mockImplementationOnce(async () => {
+          controller.abort();
+          return [];
+        });
+      if (stage === 'contestant')
+        w.contestant.mockImplementationOnce(async () => {
+          controller.abort();
+          return w.raw;
+        });
+      const result = await open(w).then(
+        async (runtime) => {
+          await runtime.close();
+          return runtime;
+        },
+        (error: unknown) => error,
+      );
+      expect(result).toMatchObject({ name: 'AbortError' });
+      expect(w.pricingClose).toHaveBeenCalledTimes(stage === 'preaborted' ? 0 : 1);
+      expect(w.moduleClose).toHaveBeenCalledTimes(
+        ['preaborted', 'pricing'].includes(stage) ? 0 : 1,
+      );
+      expect(w.raw.execute).not.toHaveBeenCalled();
+    },
+  );
+
+  it('T871-4 aborts a blocked module open promptly and closes its late handle', async () => {
+    const w = world();
+    const controller = new AbortController();
+    Object.assign(w.input, { signal: controller.signal });
+    const handle = await w.openStore();
+    let resolve!: (value: BenchStoreHandle) => void;
+    let entered!: () => void;
+    const reached = new Promise<void>((r) => {
+      entered = r;
+    });
+    w.openStore.mockImplementationOnce(() => {
+      entered();
+      return new Promise((r) => {
+        resolve = r;
+      });
+    });
+    vi.useFakeTimers();
+    const opening = open(w);
+    await reached;
+    controller.abort();
+    const outcome = opening.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    let stopped = false;
+    void outcome.then(() => {
+      stopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stopped).toBe(true);
+    expect(await outcome).toMatchObject({ name: 'AbortError' });
+    expect(w.pricingClose).toHaveBeenCalledOnce();
+    resolve(handle);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.moduleClose).toHaveBeenCalledOnce();
+    expect(w.selectDocker).not.toHaveBeenCalled();
+  });
+
   it('pins the closed run runtime refusal codes', async () => {
     const { RUN_RUNTIME_CODES } = await import('../src/benchmark/run-runtime.js');
     expect([...RUN_RUNTIME_CODES]).toEqual([
