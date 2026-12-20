@@ -52,3 +52,13 @@ it('hides verification tree measurements while retaining unknown events', () => 
     ]),
   ).toEqual([{ eventType: 'verification.future_action' }]);
 });
+
+it('keeps PR merge bookkeeping available only through the events API', () => {
+  const events = [
+    { eventType: 'task.pr_merged', payload: { version: 1 } },
+    { eventType: 'task.pr_merged', payload: { version: 2 } },
+    { eventType: 'task.completed', payload: {} },
+  ];
+  expect(activityEvents(events)).toEqual([events[2]]);
+  expect(events).toHaveLength(3);
+});
