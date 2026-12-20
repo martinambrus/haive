@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { canonicalModelKey, type LivePriceRow } from '@haive/shared';
+import type { LivePriceRow } from '@haive/shared';
+import { costModelKey } from '../queues/cli-exec/invocation-cost.js';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { ensureDirNoFollow, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
 import type { CliCommandSpec } from '../cli-adapters/types.js';
@@ -91,7 +92,11 @@ export interface JudgePortOptions {
   broker: Pick<CredentialBroker, 'check' | 'acquire' | 'finish'>;
   gatewayImageId: string;
   probe?: ProbeRunner;
-  priceLookup?(providerName: string, modelKey: string): Promise<LivePriceRow | null>;
+  priceLookup?(
+    providerName: string,
+    modelKey: string,
+    req: JudgeExecRequest,
+  ): Promise<LivePriceRow | null>;
   sandbox: { caps: OwnedSandboxResources['caps']; tmpfsBytes: number };
   callLimits?: ProvenEgressLimits;
   outcomeMaxBytes?: number;
@@ -832,10 +837,10 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         ),
       },
     };
-    const modelKey = canonicalModelKey(parts.outcome.modelIdentity?.served ?? profile.servedModel);
+    const modelKey = costModelKey(parts.outcome.modelIdentity, profile.servedModel);
     const price =
       opts.priceLookup && modelKey !== null
-        ? await within(() => opts.priceLookup!(profile.adapter, modelKey), t.checkMs, signal)
+        ? await within(() => opts.priceLookup!(profile.adapter, modelKey, req), t.checkMs, signal)
         : null;
     return {
       outcome: parts.outcome,

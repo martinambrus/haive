@@ -7,6 +7,7 @@ import {
   CHILD_RESULT_KIND,
   type RunFrame,
 } from '../src/benchmark/child-protocol.js';
+import { createRunPricing } from '../src/benchmark/run-pricing.js';
 import { createJudgePort } from '../src/benchmark/judge-port.js';
 import { verifyJudgeCleanup, verifyJudgeIsolation } from '../src/benchmark/judge-evidence.js';
 import { ownedContainerName, ownershipLabels } from '../src/benchmark/resource-owner.js';
@@ -146,6 +147,54 @@ describe('production judge composition', () => {
     vi.useRealTimers();
     removeTempDirs();
   });
+
+  it.each([false, true])(
+    'judge evidence keeps only the approved price (served key differs = %s)',
+    async (differs) => {
+      const w = world();
+      const servedModel = differs ? 'approved-other' : 'judge-served-a';
+      const row: LivePriceRow = {
+        id: 'approved-judge',
+        provider: 'claude-code',
+        modelKey: servedModel,
+        source: 'manual',
+        effectiveFrom: new Date(0),
+        rates: {
+          inputRate: 0.00001,
+          outputRate: 0.00002,
+          cacheReadRate: 0.00001,
+          cacheWriteRate: 0.00001,
+          cacheWrite1hRate: 0.00001,
+        },
+      };
+      const rows = vi.fn(async () => [row]);
+      const pricing = createRunPricing(
+        {} as never,
+        {
+          admission: { aggregate: { usd: 10 }, judge: { usd: 10 }, allowUnbounded: [] },
+          runtime: {
+            judge: { profile: { adapter: 'claude-code', servedModel } },
+            admission: { candidateEnvelope: { usd: 1, tokens: 100 } },
+          },
+        } as never,
+        {
+          loadLivePrices: rows,
+          loadFeedGate: async () => ({ autoUpdateEnabled: false, preferredFeed: null }),
+        },
+      );
+      expect((await pricing.check('candidate')).ok).toBe(true);
+      rows.mockResolvedValue([]);
+      const lookup = vi.fn(async (provider: string, model: string) =>
+        pricing.chosen(provider, model, 'candidate'),
+      );
+      const port = createProductionJudgePort({ ...w.input, priceLookup: lookup }, w.deps);
+      const evidence = await drive(port.execute(w.req, {}));
+      expect(lookup).toHaveBeenCalledWith('claude-code', 'judge-served-a', w.req);
+      expect(evidence.provider.chosen).toEqual(differs ? null : row);
+      expect(rows).toHaveBeenCalledTimes(1);
+      expect(w.fake.isEmpty()).toBe(true);
+    },
+  );
 
   it('records the application price lookup in judge evidence, preserving unknown on failure', async () => {
     const row = { id: 'synthetic-price' } as LivePriceRow;

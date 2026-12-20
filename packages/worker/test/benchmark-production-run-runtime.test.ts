@@ -98,7 +98,9 @@ function world(edit?: (plan: BenchPlan) => void) {
       Promise.resolve(undefined as never),
     ),
   };
-  const contestant = vi.fn(async () => raw);
+  const contestant = vi.fn(
+    async (_input: Parameters<NonNullable<RunRuntimeDeps['contestant']>>[0]) => raw,
+  );
   const judge = vi.fn((_input: Parameters<NonNullable<RunRuntimeDeps['judge']>>[0]) => raw);
   const deps: RunRuntimeDeps = {
     openPricing,
@@ -182,6 +184,42 @@ describe('lazy command runtime', () => {
       w.docker.mock.calls.every(([args]) => args[0] === 'image' && args[1] === 'inspect'),
     ).toBe(true);
     expect(w.broker.acquire).not.toHaveBeenCalled();
+    await r.close();
+  });
+
+  it('binds contestant and each judge role to their approved price row', async () => {
+    const w = world();
+    const base = w.rows.getMockImplementation()!;
+    let n = 0;
+    w.rows.mockImplementation(async (...args) =>
+      (await base(...args)).map((row) => ({ ...row, id: 'approved-' + ++n })),
+    );
+    const r = await open(w);
+    const contestantPricing = w.contestant.mock.calls[0]![0].pricing!;
+    const contestant = w.input.plan.runtime!.contestant;
+    expect(
+      (await contestantPricing.chosen(contestant.provider.name, contestant.provider.model!))?.id,
+    ).toBe('approved-1');
+    await r.judgePort(randomUUID());
+    const lookup = w.judge.mock.calls[0]![0].priceLookup!;
+    w.rows.mockResolvedValue([]);
+    const profile = w.input.plan.runtime!.judge.profile;
+    for (const [kind, id] of [
+      ['calibration', 'approved-2'],
+      ['candidate', 'approved-3'],
+    ] as const) {
+      const slot = w.input.plan.judgeSlots!.find((s) => s.kind === kind)!;
+      expect(
+        (await lookup(profile.adapter, profile.servedModel, { slotId: slot.id } as never))?.id,
+      ).toBe(id);
+      expect(
+        await lookup(profile.adapter, 'rerouted-model', { slotId: slot.id } as never),
+      ).toBeNull();
+    }
+    expect(
+      await lookup(profile.adapter, profile.servedModel, { slotId: 'unknown-slot' } as never),
+    ).toBeNull();
+    expect(w.rows).toHaveBeenCalledTimes(3);
     await r.close();
   });
 

@@ -23,7 +23,11 @@ function world(unbounded = false) {
       allowUnbounded: unbounded ? ['usd'] : [],
     },
     runtime: {
-      contestant: { provider: { name: 'ollama' }, servedModel: 'Model-A', cacheTtl: '1h' },
+      contestant: {
+        provider: { name: 'ollama', model: 'Model-A' },
+        servedModel: 'Model-A',
+        cacheTtl: '1h',
+      },
       judge: { profile: { adapter: 'ollama', servedModel: 'judge-a' } },
       admission: {
         calibrationEnvelope: { tokens: 100, usd: 1 },
@@ -71,6 +75,50 @@ describe('pre-send pricing and envelopes', () => {
       });
     },
   );
+  it.each(['contestant', 'calibration', 'candidate'] as const)(
+    'evidence keeps the %s approved row after the live feed changes',
+    async (role) => {
+      const w = world();
+      const checked = await w.pricing.check(role);
+      expect(checked.ok).toBe(true);
+      const model = role === 'contestant' ? 'model-a' : 'judge-a';
+      const calls = w.rows.mock.calls.length;
+      w.rows.mockResolvedValue([]);
+      const chosen = await w.pricing.chosen('ollama', model, role);
+      expect(chosen?.id).toBe('price-1');
+      expect(w.rows).toHaveBeenCalledTimes(calls);
+      expect(await w.pricing.chosen('ollama', 'other-model', role)).toBeNull();
+      expect(await w.pricing.chosen('gemini', model, role)).toBeNull();
+      expect(w.rows).toHaveBeenCalledTimes(calls);
+    },
+  );
+  it('pre-send uses the same requested-model fallback as contestant evidence', async () => {
+    const w = world();
+    w.plan.runtime!.contestant.provider.model = 'Requested-Alias';
+    await w.pricing.check('contestant');
+    expect(w.rows.mock.calls[0]![2]).toBe('requested-alias');
+    expect(await w.pricing.chosen('ollama', 'requested-alias')).toMatchObject({ id: 'price-1' });
+    expect(await w.pricing.chosen('ollama', 'model-a')).toBeNull();
+  });
+  it('keeps calibration and candidate approvals separate and copies their rates', async () => {
+    const w = world();
+    await w.pricing.check('calibration');
+    const base = w.rows.getMockImplementation()!;
+    w.rows.mockImplementation(async (...args) =>
+      (await base(...args)).map((r) => ({ ...r, id: 'candidate-price' })),
+    );
+    await w.pricing.check('candidate');
+    const calibration = await w.pricing.chosen('ollama', 'judge-a', 'calibration');
+    expect(calibration?.id).toBe('price-1');
+    expect((await w.pricing.chosen('ollama', 'judge-a', 'candidate'))?.id).toBe('candidate-price');
+    calibration!.rates.inputRate = 999;
+    expect((await w.pricing.chosen('ollama', 'judge-a', 'calibration'))?.rates.inputRate).toBe(
+      rates.inputRate,
+    );
+    w.rows.mockResolvedValue([]);
+    await w.pricing.check('calibration');
+    expect(await w.pricing.chosen('ollama', 'judge-a', 'calibration')).toBeNull();
+  });
   it('unbounded USD without acknowledgement still refuses', async () => {
     const w = world(true);
     w.plan.admission.allowUnbounded = [];

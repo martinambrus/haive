@@ -351,7 +351,10 @@ export async function openRunRuntime(
             gatewayImageId: images.gateway,
             images: { postgres: images.postgres, redis: images.redis },
             sandbox: { caps: document.judge.caps, tmpfsBytes: document.judge.tmpfsBytes },
-            priceLookup: pricing.chosen,
+            priceLookup: async (provider, model, req) => {
+              const role = plan.judgeSlots?.find((slot) => slot.id === req.slotId)?.kind;
+              return role ? pricing.chosen(provider, model, role) : null;
+            },
           });
           return {
             preflight: async (req) => {
