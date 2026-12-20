@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   buildPlannerClaimContext,
   PLANNER_CLAIM_CONTEXT_LIMITS,
-} from '../src/task-claim-planning.js';
-import { UNTRUSTED_OPEN, UNTRUSTED_CLOSE } from '../src/step/prompts.js';
+} from '../src/step-engine/task-claim-planner-context.js';
+import { UNTRUSTED_OPEN, UNTRUSTED_CLOSE } from '@haive/shared/step/prompts';
 
 describe('planner claims projection', () => {
   it('pins production budgets and bounds the complete rendered block by count and UTF-8 bytes', () => {
@@ -16,6 +16,18 @@ describe('planner claims projection', () => {
     expect(block).toContain('b.ts');
     expect(block).not.toContain('c.ts');
     expect(Buffer.byteLength(block)).toBeLessThanOrEqual(900);
+    // Same envelope, but four Unicode characters add seven bytes over one ASCII path.
+    // A character-count implementation would admit this block and violate the byte budget.
+    const ascii = buildPlannerClaimContext({ files: ['a'], components: [] });
+    expect(
+      buildPlannerClaimContext(
+        { files: ['é'.repeat(4)], components: [] },
+        {
+          maxEntries: 2,
+          maxBytes: Buffer.byteLength(ascii) + 4,
+        },
+      ),
+    ).toBe('');
     expect(
       buildPlannerClaimContext(
         { files: ['é'.repeat(80)], components: [] },

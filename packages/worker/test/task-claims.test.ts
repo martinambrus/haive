@@ -9,7 +9,8 @@ const h = vi.hoisted(() => ({
   spec: vi.fn(),
   setup: vi.fn(),
 }));
-vi.mock('@haive/shared/task-claims', () => ({
+vi.mock('@haive/shared/task-claims', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@haive/shared/task-claims')>()),
   refreshTaskClaim: h.refresh,
   writeTaskClaim: h.write,
 }));

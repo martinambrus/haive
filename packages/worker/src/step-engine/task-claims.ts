@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, isNull, sql } from 'drizzle-orm';
-import { schema, type DbTx } from '@haive/database';
-import { CONFIG_KEYS, configService, type SprintPlan } from '@haive/shared';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { lockStepRows, schema, type DbTx } from '@haive/database';
+import { CONFIG_KEYS, configService, sprintPlanSchema, type SprintPlan } from '@haive/shared';
 import {
   readPlannerClaims,
   claimParkingEnabled,
@@ -12,6 +12,7 @@ import {
   writeTaskClaim,
   type PlannerClaims,
 } from '@haive/shared/task-claims';
+import { boundClaimPaths } from '@haive/shared/task-claim-paths';
 import { openDirNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { loadTaskBaseBranch } from '../repo/task-worktree.js';
 import { gitExec } from '../repo/git-exec.js';
@@ -89,27 +90,44 @@ export async function recordSprintClaim(
   } catch (err) {
     observationFailed(err);
   }
-  if (parking) {
+  const prepareAdmission = async () => {
     const source = await ctx.db.query.taskSteps.findFirst({
       where: eq(schema.taskSteps.id, ctx.taskStepId),
       columns: { output: true },
     });
     const prior = (source?.output as { claimAdmission?: SprintClaimAdmission } | null)
       ?.claimAdmission;
+    const units = claimPlanningUnits(plan, effectiveMode);
     admission = {
       version: 1,
       planningGeneration:
-        prior?.sourceGeneration === (ctx.rerunGeneration ?? 0)
+        prior?.sourceGeneration === (ctx.rerunGeneration ?? 0) &&
+        JSON.stringify(prior.units) === JSON.stringify(units)
           ? prior.planningGeneration
           : randomUUID(),
       sourceGeneration: ctx.rerunGeneration ?? 0,
       state: 'unverified',
       claimWritten: false,
-      units: claimPlanningUnits(plan, effectiveMode),
+      units,
     };
-  }
+  };
+  if (parking) await prepareAdmission();
   const publish = async (tx: DbTx) => {
     if (!admission) return;
+    if (parking) {
+      // The unverified fallback publishes its new generation atomically with the plan,
+      // too. This is a leaf write after the owned step/task fence; it acquires no key.
+      await tx
+        .update(schema.taskClaimDependencies)
+        .set({ state: 'superseded', resolvedAt: sql`clock_timestamp()` })
+        .where(
+          and(
+            eq(schema.taskClaimDependencies.waiterTaskId, ctx.taskId),
+            sql`${schema.taskClaimDependencies.planningGeneration} <> ${admission.planningGeneration}::uuid`,
+            eq(schema.taskClaimDependencies.state, 'unresolved'),
+          ),
+        );
+    }
     await tx
       .update(schema.taskSteps)
       .set({
@@ -144,13 +162,15 @@ export async function recordSprintClaim(
         : [],
     };
     if (admission) {
-      input.expectedFiles = admission.units.flatMap((unit) => unit.files);
       await writeTaskClaim(ctx.db, input, persistFenced, {}, async (tx, repositoryId, hotspots) => {
         await recordClaimDependencies(tx, ctx.taskId, repositoryId, admission!, hotspots);
         admission!.claimWritten = true;
-        admission!.state = admission!.units.every((unit) => !unit.incomplete)
-          ? 'verified'
-          : 'unverified';
+        admission!.state =
+          admission!.units.length > 0 &&
+          admission!.units.every((unit) => !unit.incomplete) &&
+          !boundClaimPaths(admission!.units.flatMap((unit) => unit.files)).truncated
+            ? 'verified'
+            : 'unverified';
         await publish(tx);
       });
     } else await writeTaskClaim(ctx.db, input, persistFenced);
@@ -167,7 +187,13 @@ export async function recordSprintClaim(
   }
   // A disable or repository/task change between admission reads must not silently skip planning.
   // The fallback has no observation lock timeout; ownership refusals still roll it back.
-  if (!persisted) await ctx.db.transaction(persistFenced);
+  if (!persisted) {
+    // Even observation-only fallback must survive a crash with a durable repair input.
+    if (!admission) await prepareAdmission();
+    admission!.claimWritten = false;
+    admission!.state = 'unverified';
+    await ctx.db.transaction(persistFenced);
+  }
   return admission;
 }
 
@@ -238,10 +264,135 @@ export async function refreshClaimActualFiles(
 /** Advisory observation follows the existing claims failure rule: log and omit on read failure. */
 export async function loadPlannerClaims(ctx: StepContext): Promise<PlannerClaims | undefined> {
   try {
-    return await readPlannerClaims(ctx.db, ctx.taskId);
+    const claims = await readPlannerClaims(ctx.db, ctx.taskId);
+    return claims.files.length || claims.components.length ? claims : undefined;
   } catch (err) {
     ctx.throwIfCancelled();
     ctx.logger.warn({ err }, 'cross-task planner claims unavailable; omitting advisory context');
     return undefined;
+  }
+}
+
+/** Before any implementation pipeline, including persisted detect replay. A missing claim
+ * is retried using durable bounded planning inputs; no implementation dispatch can overtake
+ * a failed enforced admission. The master observation switch still disables all this work. */
+export async function repairSprintClaimBeforeImplementation(ctx: StepContext): Promise<void> {
+  // Match slice-1 observation on an unreadable config: visible warning, no implicit toggle.
+  let parking: boolean;
+  try {
+    if (!(await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true))) return;
+    parking = await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_PARK_ENABLED, false);
+  } catch (err) {
+    ctx.throwIfCancelled();
+    ctx.logger.warn(
+      { err },
+      'cross-task admission config unreadable; retaining unverified admission',
+    );
+    return;
+  }
+  try {
+    const source = await ctx.db.query.taskSteps.findFirst({
+      where: and(
+        eq(schema.taskSteps.taskId, ctx.taskId),
+        eq(schema.taskSteps.stepId, '06b-sprint-planning'),
+      ),
+      orderBy: (steps, { desc }) => [desc(steps.round)],
+    });
+    if (!source || source.status !== 'done') return; // quick_bugfix/legacy workflows have no planner.
+    const output = source.output as { mode?: string; claimAdmission?: SprintClaimAdmission } | null;
+    const existing = await ctx.db.query.taskClaims.findFirst({
+      where: eq(schema.taskClaims.taskId, ctx.taskId),
+      columns: { taskId: true },
+    });
+    let admission = output?.claimAdmission;
+    if (existing && (!admission || admission.claimWritten)) return;
+    if (!admission) {
+      // Legacy plan-only fallback: recover DAG estimates when present. A single-mode plan
+      // without retained hints remains explicitly unverified rather than inventing coverage.
+      const stored = await ctx.db.query.taskDagPlans.findFirst({
+        where: eq(schema.taskDagPlans.taskStepId, source.id),
+        columns: { planJson: true },
+      });
+      const parsed = sprintPlanSchema.safeParse(stored?.planJson ?? { mode: 'single' });
+      const plan = parsed.success ? parsed.data : sprintPlanSchema.parse({ mode: 'single' });
+      admission = {
+        version: 1,
+        planningGeneration: randomUUID(),
+        sourceGeneration: source.rerunGeneration ?? 0,
+        state: 'unverified',
+        claimWritten: false,
+        units: claimPlanningUnits(plan, output?.mode === 'dag' ? 'dag' : 'single'),
+      };
+    }
+    const repair = { ...admission, claimWritten: true };
+    repair.state =
+      repair.units.length > 0 &&
+      repair.units.every((unit) => !unit.incomplete) &&
+      !boundClaimPaths(repair.units.flatMap((unit) => unit.files)).truncated
+        ? 'verified'
+        : 'unverified';
+    let written = false;
+    const spec = await loadPreviousStepOutput(ctx.db, ctx.taskId, '04-phase-0b-pre-planning');
+    const named = (spec?.output as { affectedComponents?: { named?: unknown } } | null)
+      ?.affectedComponents?.named;
+    const componentIds = Array.isArray(named)
+      ? named.flatMap((node) =>
+          node && typeof node === 'object' && typeof node.id === 'string' ? [node.id] : [],
+        )
+      : [];
+    await writeTaskClaim(
+      ctx.db,
+      {
+        taskId: ctx.taskId,
+        expectedFiles: repair.units.flatMap((unit) => unit.files),
+        expectedFilesTruncated: repair.units.some(
+          (unit) => unit.incomplete && unit.files.length > 0,
+        ),
+        componentIds,
+      },
+      async (tx) => {
+        // Retry/Stop take one ordered step batch, then the task fence. Never invert it.
+        await lockStepRows(
+          tx,
+          and(
+            eq(schema.taskSteps.taskId, ctx.taskId),
+            inArray(schema.taskSteps.id, [source.id, ctx.taskStepId]),
+          ),
+        );
+        const current = await tx.query.taskSteps.findFirst({
+          where: eq(schema.taskSteps.id, source.id),
+        });
+        const currentAdmission = (
+          current?.output as { claimAdmission?: SprintClaimAdmission } | null
+        )?.claimAdmission;
+        if (
+          !current ||
+          current.status !== 'done' ||
+          current.rerunGeneration !== source.rerunGeneration ||
+          currentAdmission?.planningGeneration !== output?.claimAdmission?.planningGeneration
+        )
+          throw new StepSupersededError(source.id);
+        await guardClaimWrite(ctx, tx);
+      },
+      {},
+      async (tx, repositoryId, hotspots) => {
+        if (parking) await recordClaimDependencies(tx, ctx.taskId, repositoryId, repair, hotspots);
+        await tx
+          .update(schema.taskSteps)
+          .set({ output: { ...output, claimAdmission: repair } })
+          .where(eq(schema.taskSteps.id, source.id));
+        written = true;
+      },
+    );
+    if (!written && parking)
+      throw new Error('Claim admission could not be verified before implementation');
+  } catch (err) {
+    if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
+    ctx.throwIfCancelled();
+    ctx.logger.warn(
+      { err },
+      'cross-task missing-claim repair failed; admission remains unverified',
+    );
+    if (parking) throw err;
   }
 }

@@ -17,7 +17,12 @@ const REQUEST = 'Install admin_toolbar only. Preserve existing permissions.';
 function context() {
   const findFirst = vi.fn(async () => ({ title: 'Install one module', description: REQUEST }));
   return {
-    ctx: { db: { query: { tasks: { findFirst } } }, taskId: 'task' } as unknown as StepContext,
+    ctx: {
+      db: { query: { tasks: { findFirst } } },
+      taskId: 'task',
+      logger: { warn: vi.fn() },
+      throwIfCancelled() {},
+    } as unknown as StepContext,
     findFirst,
   };
 }

@@ -7,8 +7,6 @@ export {
 export {
   readPlannerClaims,
   claimParkingEnabled,
-  buildPlannerClaimContext,
-  PLANNER_CLAIM_CONTEXT_LIMITS,
   type PlannerClaims,
 } from './task-claim-planning.js';
 import { nextTaskClaimTenure } from './task-claim-revival.js';
@@ -153,7 +151,13 @@ async function recordOverlaps(
   }
 }
 
-type ClaimInput = { taskId: string; expectedFiles: string[]; componentIds: string[] };
+type ClaimInput = {
+  taskId: string;
+  expectedFiles: string[];
+  componentIds: string[];
+  /** Recovery may have only the retained bounded files, but must keep their omission visible. */
+  expectedFilesTruncated?: boolean;
+};
 type Guard = (tx: DbTx) => Promise<void>;
 
 /** Repository key -> repository KEY SHARE -> caller's owned step/task -> claim/event rows.
@@ -242,10 +246,8 @@ export async function writeTaskClaim(
     db,
     input.taskId,
     async (tx, repositoryId) => {
-      const { files: expectedFiles, truncated: expectedFilesTruncated } = boundClaimPaths(
-        input.expectedFiles,
-        maxFiles,
-      );
+      const { files: expectedFiles, truncated } = boundClaimPaths(input.expectedFiles, maxFiles);
+      const expectedFilesTruncated = input.expectedFilesTruncated === true || truncated;
       const componentIds = [...new Set(input.componentIds.map(canonicalUuid))].sort();
       await tx
         .insert(schema.taskClaims)

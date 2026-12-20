@@ -1,8 +1,5 @@
-import {
-  buildPlannerClaimContext,
-  type PlannerClaims,
-  type SprintClaimAdmission,
-} from '@haive/shared/task-claims';
+import { buildPlannerClaimContext } from '../../task-claim-planner-context.js';
+import { type PlannerClaims, type SprintClaimAdmission } from '@haive/shared/task-claims';
 import { loadPlannerClaims, recordSprintClaim } from '../../task-claims.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';

@@ -6,6 +6,7 @@ import { createDatabase, schema, type Database } from '@haive/database';
 import { CONFIG_KEYS, configService } from '@haive/shared';
 import { taskClaimsLockKey, writeTaskClaim } from '@haive/shared/task-claims';
 import { repairSprintClaimBeforeImplementation } from '../src/step-engine/task-claims.js';
+import { advanceStep } from '../src/step-engine/step-runner.js';
 import { sprintPlanningStep } from '../src/step-engine/steps/workflow/06b-sprint-planning.js';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { pollLockBarrier } from './support/benchmark-lock-barrier.js';
@@ -268,9 +269,140 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
       expect((await claim(waiter.taskId)).claimedAt).toBe(tenure);
     },
   );
+  it('retains the omission flag when repairing already-bounded admission inputs', async () => {
+    const waiter = await context();
+    const output = await apply(waiter, 'single');
+    const admission = (output as any).claimAdmission;
+    admission.units = [{ kind: 'single', key: 'spec', files: ['a.ts'], incomplete: true }];
+    admission.claimWritten = false;
+    admission.state = 'unverified';
+    await save(waiter, output);
+    await db.delete(schema.taskClaims).where(eq(schema.taskClaims.taskId, waiter.taskId));
+    await repairSprintClaimBeforeImplementation(await implementation(waiter));
+    expect(await claim(waiter.taskId)).toMatchObject({
+      expectedFiles: ['a.ts'],
+      expectedFilesTruncated: true,
+    });
+    const source = await db.query.taskSteps.findFirst({
+      where: eq(schema.taskSteps.id, waiter.taskStepId),
+    });
+    expect(source?.output).toMatchObject({
+      claimAdmission: { state: 'unverified', claimWritten: true },
+    });
+  });
+  it.each(['06c-dag-execute', '07-phase-2-implement'])(
+    'repairs before %s enters its pipeline, even with saved detection',
+    async (stepId) => {
+      const holder = await context(),
+        waiter = await context();
+      await apply(holder);
+      const output = await apply(waiter);
+      await save(waiter, output);
+      await db.delete(schema.taskClaims).where(eq(schema.taskClaims.taskId, waiter.taskId));
+      const ctx = await implementation(waiter, stepId);
+      await db
+        .update(schema.taskSteps)
+        .set({ detectOutput: { saved: true } })
+        .where(eq(schema.taskSteps.id, ctx.taskStepId));
+      let ran = false;
+      const result = await advanceStep({
+        db,
+        taskId: ctx.taskId,
+        userId: owner,
+        epoch: 0,
+        round: 0,
+        repoPath: '/fixture',
+        workspacePath: '/fixture',
+        cliProviderId: null,
+        moduleDeactivation: null,
+        stepDef: {
+          metadata: {
+            id: stepId,
+            workflowType: 'workflow',
+            index: stepId.startsWith('06c') ? 6.5 : 7,
+            title: 'fixture',
+            description: 'fixture',
+            requiresCli: false,
+          },
+          detect: async () => {
+            throw new Error('saved detection must be reused');
+          },
+          apply: async () => {
+            expect((await claim(waiter.taskId)).expectedFiles).toEqual(['a.ts', 'b.ts']);
+            ran = true;
+            return { ok: true };
+          },
+        },
+      });
+      expect(result.status).toBe('done');
+      expect(ran).toBe(true);
+    },
+  );
+  it('refuses repair overtaken by an upstream reset while waiting for the repository key', async () => {
+    const waiter = await context();
+    await save(waiter, await apply(waiter));
+    await db.delete(schema.taskClaims).where(eq(schema.taskClaims.taskId, waiter.taskId));
+    const ctx = await implementation(waiter);
+    const acquired = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    const blocker = db.transaction(async (tx) => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${taskClaimsLockKey(repo)},0))`,
+      );
+      acquired.resolve();
+      await release.promise;
+    });
+    await acquired.promise;
+    const repairing = repairSprintClaimBeforeImplementation(ctx);
+    const refused = expect(repairing).rejects.toThrow('reset, skipped or stopped');
+    try {
+      await pollLockBarrier(
+        async () => {
+          const rows = await db.execute(
+            sql`select 1 from pg_locks where locktype='advisory' and not granted and database=(select oid from pg_database where datname=current_database())`,
+          );
+          return rows.length > 0;
+        },
+        { timeoutMs: 800 },
+      );
+      await db
+        .update(schema.taskSteps)
+        .set({ status: 'pending', output: null, rerunGeneration: 1 })
+        .where(eq(schema.taskSteps.id, waiter.taskStepId));
+      await db
+        .update(schema.tasks)
+        .set({ orchestrationEpoch: 1 })
+        .where(eq(schema.tasks.id, waiter.taskId));
+    } finally {
+      release.resolve();
+      await blocker;
+    }
+    await refused;
+    expect(
+      await db.query.taskClaims.findFirst({ where: eq(schema.taskClaims.taskId, waiter.taskId) }),
+    ).toBeUndefined();
+  });
   it('saved detect replay refreshes peers and never leaks foreign or same-owner identities', async () => {
     const holder = await context(foreignOwner),
-      waiter = await context();
+      waiter = await context(),
+      sameOwner = await context();
+    await db.insert(schema.taskSteps).values({
+      taskId: holder.taskId,
+      stepId: '04-phase-0b-pre-planning',
+      stepIndex: 4,
+      title: 'Spec',
+      status: 'done',
+      output: { spec: 'FOREIGN_SPEC_CANARY', summary: 'FOREIGN_SUMMARY_CANARY' },
+    });
+    await db
+      .update(schema.tasks)
+      .set({ title: 'SAME_OWNER_TITLE_CANARY', description: 'SAME_OWNER_SPEC_CANARY' })
+      .where(eq(schema.tasks.id, sameOwner.taskId));
+    await writeTaskClaim(db, {
+      taskId: sameOwner.taskId,
+      expectedFiles: ['same-owner.ts'],
+      componentIds: [],
+    });
     await apply(holder, 'single');
     const detected = {
       taskBrief: 'own request',
@@ -284,7 +416,17 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
     await prep();
     const prompt = () => sprintPlanningStep.llm!.buildPrompt!({ detected } as never);
     expect(prompt()).toContain('a.ts');
-    for (const canary of [holder.taskId, 'FOREIGN_TITLE_CANARY', 'FOREIGN_SPEC_CANARY', 'stale.ts'])
+    expect(prompt()).toContain('same-owner.ts');
+    for (const canary of [
+      holder.taskId,
+      'FOREIGN_TITLE_CANARY',
+      'FOREIGN_SPEC_CANARY',
+      'FOREIGN_SUMMARY_CANARY',
+      sameOwner.taskId,
+      'SAME_OWNER_TITLE_CANARY',
+      'SAME_OWNER_SPEC_CANARY',
+      'stale.ts',
+    ])
       expect(prompt()).not.toContain(canary);
     await writeTaskClaim(db, {
       taskId: holder.taskId,
