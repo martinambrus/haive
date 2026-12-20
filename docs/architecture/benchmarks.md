@@ -1764,8 +1764,8 @@ check 10 s, the lease acquire 120 s, the lease finish and each local release ste
   a plain copy of the lease env, the repo bind at the workdir, the lease's auth mounts, the lease's volumes added to the owned
   volumes, the limits. `runChild` is raced against `limits.timeoutMs` plus the 60 s release grace and the caller's abort
   (`child_deadline`, `child_aborted`; the child call is told to stop); a throw is `child_error`, a result the codec rejects
-  `child_result_invalid`, a refused or failed child `child_refused:<code>` or `child_failed:<code>`; no child text is ever
-  echoed. The child's created and cleaned containers are fed to the scope for every valid result, a late one included. For an
+  `child_result_invalid`, a refused child the plain `child_refused` (its code is not carried, see "T867 G3 prerequisite C"), a failed one
+  `child_failed:<code>`; no child text is ever echoed. The child's created and cleaned containers are fed to the scope for every valid result, a late one included. For an
   executed result the two out files are read through `@haive/shared/fs-safe` (strict, size caps), compared with the child's
   byte count and sha256 (`out_digest_mismatch`, `out_too_large`, `out_unreadable`) and `parseOutcomeDocument`
   (`observation-outcome.ts`, the inverse of the executor's `outcomeDocument`) rebuilds the settled outcome. It checks every
