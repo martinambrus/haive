@@ -26,7 +26,8 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
   let repo: string;
   let park = true,
     enabled = true,
-    configFailed = false;
+    configFailed = false,
+    parkReadFailed = false;
   beforeAll(async () => {
     db = createDatabase(url!);
     for (const id of [owner, foreignOwner])
@@ -34,7 +35,8 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
         .insert(schema.users)
         .values({ id, emailEncrypted: 'fixture', emailBlindIndex: id, passwordHash: 'fixture' });
     vi.spyOn(configService, 'getBoolean').mockImplementation(async (key) => {
-      if (configFailed) throw new Error('config unavailable');
+      if (configFailed || (parkReadFailed && key === CONFIG_KEYS.CROSS_TASK_PARK_ENABLED))
+        throw new Error('config unavailable');
       return key === CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED
         ? enabled
         : key === CONFIG_KEYS.CROSS_TASK_PARK_ENABLED
@@ -46,6 +48,7 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
     park = true;
     enabled = true;
     configFailed = false;
+    parkReadFailed = false;
     repo = randomUUID();
     await db
       .insert(schema.repositories)
@@ -488,6 +491,30 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
     await apply(waiter);
     expect(prompt()).toBe(off);
     expect(await edges(waiter.taskId)).toHaveLength(0);
+  });
+  it('repairs admission after only the PARK config read failed while CLAIMS writes succeeded', async () => {
+    const holder = await context(),
+      waiter = await context();
+    await apply(holder);
+    parkReadFailed = true;
+    const output = await apply(waiter);
+    expect(await claim(waiter.taskId)).toBeDefined();
+    expect(await edges(waiter.taskId)).toHaveLength(0);
+    const source = await db.query.taskSteps.findFirst({
+      where: eq(schema.taskSteps.id, waiter.taskStepId),
+    });
+    expect(source?.output).toMatchObject({
+      claimAdmission: { state: 'unverified', claimWritten: false },
+    });
+    expect(output).toMatchObject({ claimAdmission: { state: 'unverified', claimWritten: false } });
+    await save(waiter, output);
+    parkReadFailed = false;
+    await repairSprintClaimBeforeImplementation(await implementation(waiter));
+    expect(await edges(waiter.taskId)).toHaveLength(2);
+    expect(
+      (await db.query.taskSteps.findFirst({ where: eq(schema.taskSteps.id, waiter.taskStepId) }))
+        ?.output,
+    ).toMatchObject({ claimAdmission: { claimWritten: true } });
   });
   it('config failure is observable and never enables dependencies or reports an explicit disable', async () => {
     const holder = await context(),

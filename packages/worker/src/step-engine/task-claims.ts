@@ -70,6 +70,7 @@ export async function recordSprintClaim(
   };
   let task;
   let parking = false;
+  let parkingUnknown = false;
   let admission: SprintClaimAdmission | undefined;
   try {
     if (await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true)) {
@@ -88,6 +89,7 @@ export async function recordSprintClaim(
   try {
     parking = await claimParkingEnabled();
   } catch (err) {
+    parkingUnknown = true;
     observationFailed(err);
   }
   const prepareAdmission = async () => {
@@ -111,7 +113,7 @@ export async function recordSprintClaim(
       units,
     };
   };
-  if (parking) await prepareAdmission();
+  if (parking || parkingUnknown) await prepareAdmission();
   const publish = async (tx: DbTx) => {
     if (!admission) return;
     if (parking) {
@@ -161,7 +163,7 @@ export async function recordSprintClaim(
           })
         : [],
     };
-    if (admission) {
+    if (admission && parking) {
       await writeTaskClaim(ctx.db, input, persistFenced, {}, async (tx, repositoryId, hotspots) => {
         await recordClaimDependencies(tx, ctx.taskId, repositoryId, admission!, hotspots);
         admission!.claimWritten = true;
@@ -286,7 +288,7 @@ export async function repairSprintClaimBeforeImplementation(ctx: StepContext): P
     ctx.throwIfCancelled();
     ctx.logger.warn(
       { err },
-      'cross-task admission config unreadable; retaining unverified admission',
+      'cross-task admission config unreadable; skipping repair until config recovers',
     );
     return;
   }
