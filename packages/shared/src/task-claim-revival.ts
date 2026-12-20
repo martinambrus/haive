@@ -34,9 +34,14 @@ export async function withTaskClaimRevival<T>(
   if (revivals.getStore()?.has(taskId)) return work();
   const task = await tx.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
-    columns: { type: true, repositoryId: true },
+    columns: { type: true, repositoryId: true, status: true },
   });
-  if (task?.type !== 'workflow' || !task.repositoryId) return work();
+  if (
+    task?.type !== 'workflow' ||
+    !task.repositoryId ||
+    !['completed', 'cancelled', 'failed'].includes(task.status)
+  )
+    return work();
   const claim = await tx.query.taskClaims.findFirst({
     where: eq(schema.taskClaims.taskId, taskId),
     columns: { repositoryId: true, claimedAt: true },

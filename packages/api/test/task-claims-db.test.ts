@@ -5,6 +5,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { createDatabase, hasPgCode, schema, type Database } from '@haive/database';
 import { Hono } from 'hono';
 import {
+  withTaskClaimRevival,
   writeTaskClaim,
   refreshTaskClaim,
   CLAIM_OVERLAP_EVENT,
@@ -13,6 +14,7 @@ import {
   readTaskClaims,
 } from '@haive/shared/task-claims';
 import { configService } from '@haive/shared';
+import { errorHandler } from '../src/middleware/error-handler.js';
 import type { AppEnv } from '../src/context.js';
 
 const url = process.env.TASK_CLAIMS_TEST_URL;
@@ -377,6 +379,42 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
     expect(await events(b)).toHaveLength(1);
     await db.update(schema.tasks).set({ status: 'failed' }).where(eq(schema.tasks.id, a));
     expect((await panel(b)).claims).toEqual([]);
+  });
+  it('an API revival behind the claims key answers repository busy and stays terminal', async () => {
+    const id = await task();
+    await claim(id, ['a.ts']);
+    await db.update(schema.tasks).set({ status: 'failed' }).where(eq(schema.tasks.id, id));
+    const api = new Hono<AppEnv>();
+    api.onError(errorHandler);
+    api.post('/revive', async (c) => {
+      await db.transaction((tx) =>
+        withTaskClaimRevival(tx, id, async () => {
+          await tx.update(schema.tasks).set({ status: 'running' }).where(eq(schema.tasks.id, id));
+        }),
+      );
+      return c.json({ ok: true });
+    });
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = db.transaction(async (tx) => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${taskClaimsLockKey(repo)}, 0))`,
+      );
+      held.resolve();
+      await release.promise;
+    });
+    await held.promise;
+    try {
+      const res = await api.request('/revive', { method: 'POST' });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: 'The repository is busy, try again', code: null });
+      expect((await db.query.tasks.findFirst({ where: eq(schema.tasks.id, id) }))?.status).toBe(
+        'failed',
+      );
+    } finally {
+      release.resolve();
+      await holder;
+    }
   });
   it('shares the advisory key across UUID spellings and rolls back a bounded lock refusal', async () => {
     expect(CLAIM_WRITE_LIMITS).toEqual({ repositoryLockMs: 1000, lateLockMs: 250, maxFiles: 200 });

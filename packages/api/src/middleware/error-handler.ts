@@ -14,11 +14,17 @@ import { HTTPException } from 'hono/http-exception';
 import { routePath } from 'hono/route';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { ZodError } from 'zod';
-import { hasPgCode, isUniqueViolationOf, ONE_LIVE_UPGRADE_INDEX } from '@haive/database';
+import {
+  isLockNotAvailable,
+  hasPgCode,
+  isUniqueViolationOf,
+  ONE_LIVE_UPGRADE_INDEX,
+} from '@haive/database';
 import { ConfigUnavailableError, logger } from '@haive/shared';
 import { UserPostgresDsnError } from '@haive/shared/egress';
 import { TaskBudgetExceededError } from '../lib/task-budget-exceeded.js';
 import { HttpError, type AppEnv } from '../context.js';
+import { REPOSITORY_BUSY } from '../lib/repository-busy.js';
 import { isUuid } from '../lib/uuid.js';
 
 const INVALID_TEXT_REPRESENTATION = '22P02';
@@ -50,6 +56,10 @@ export const errorHandler: ErrorHandler<AppEnv> = (err, c) => {
   if (err instanceof ComposedLspWriteBusyError) {
     c.header('Retry-After', '1');
     return c.json({ error: err.message, code: err.code, retryable: true }, 503);
+  }
+  if (isLockNotAvailable(err)) {
+    logger.warn({ code: '55P03' }, 'a request gave up waiting for a repository lock');
+    return c.json({ error: REPOSITORY_BUSY, code: null }, 409);
   }
   if (hasPgCode(err, '40P01')) {
     c.header('Retry-After', '1');

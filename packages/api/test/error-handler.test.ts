@@ -231,3 +231,13 @@ describe('a configuration outage', () => {
     expect(logged).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('bounded repository lock timeout', () => {
+  it.each([false, true])('answers busy for 55P03 (wrapped: %s)', async (wrapped) => {
+    const driver = Object.assign(new Error('private lock detail'), { code: '55P03' });
+    const err = wrapped ? new Error('query failed', { cause: driver }) : driver;
+    const res = await appThrowing(err).request('/');
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'The repository is busy, try again', code: null });
+  });
+});
