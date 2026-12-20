@@ -172,60 +172,75 @@ describe('lazy command runtime', () => {
     expect(w.contestant).not.toHaveBeenCalled();
   });
 
-  it.each(['preaborted', 'pricing', 'module', 'root', 'broker', 'prices', 'contestant'] as const)(
-    'T871-4 closes partial runtime on abort during %s',
-    async (stage) => {
-      const w = world();
-      const controller = new AbortController();
-      Object.assign(w.input, { signal: controller.signal });
-      if (stage === 'preaborted') controller.abort();
-      if (stage === 'pricing')
-        w.openPricing.mockImplementationOnce(async () => {
-          controller.abort();
-          return { db: w.db, close: w.pricingClose };
-        });
-      if (stage === 'module') {
-        const handle = await w.openStore();
-        w.openStore.mockClear();
-        w.openStore.mockImplementationOnce(async () => {
-          controller.abort();
-          return handle;
-        });
-      }
-      if (stage === 'root')
-        w.checkArtifactRoot.mockImplementationOnce(async () => {
-          controller.abort();
-        });
-      if (stage === 'broker')
-        w.broker.check.mockImplementationOnce(async () => {
-          controller.abort();
-          return {} as never;
-        });
-      if (stage === 'prices')
-        w.rows.mockImplementationOnce(async () => {
-          controller.abort();
-          return [];
-        });
-      if (stage === 'contestant')
-        w.contestant.mockImplementationOnce(async () => {
-          controller.abort();
-          return w.raw;
-        });
-      const result = await open(w).then(
-        async (runtime) => {
-          await runtime.close();
-          return runtime;
-        },
-        (error: unknown) => error,
-      );
-      expect(result).toMatchObject({ name: 'AbortError' });
-      expect(w.pricingClose).toHaveBeenCalledTimes(stage === 'preaborted' ? 0 : 1);
-      expect(w.moduleClose).toHaveBeenCalledTimes(
-        ['preaborted', 'pricing'].includes(stage) ? 0 : 1,
-      );
-      expect(w.raw.execute).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    'preaborted',
+    'pricing',
+    'module',
+    'docker_selection',
+    'image_inspect',
+    'root',
+    'broker',
+    'prices',
+    'contestant',
+  ] as const)('T871-4 closes partial runtime on abort during %s', async (stage) => {
+    const w = world();
+    const controller = new AbortController();
+    Object.assign(w.input, { signal: controller.signal });
+    if (stage === 'preaborted') controller.abort();
+    if (stage === 'pricing')
+      w.openPricing.mockImplementationOnce(async () => {
+        controller.abort();
+        return { db: w.db, close: w.pricingClose };
+      });
+    if (stage === 'module') {
+      const handle = await w.openStore();
+      w.openStore.mockClear();
+      w.openStore.mockImplementationOnce(async () => {
+        controller.abort();
+        return handle;
+      });
+    }
+    if (stage === 'docker_selection')
+      w.selectDocker.mockImplementationOnce(async () => {
+        controller.abort();
+        return w.docker;
+      });
+    if (stage === 'image_inspect')
+      w.docker.mockImplementationOnce(async () => {
+        controller.abort();
+        return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
+      });
+    if (stage === 'root')
+      w.checkArtifactRoot.mockImplementationOnce(async () => {
+        controller.abort();
+      });
+    if (stage === 'broker')
+      w.broker.check.mockImplementationOnce(async () => {
+        controller.abort();
+        return {} as never;
+      });
+    if (stage === 'prices')
+      w.rows.mockImplementationOnce(async () => {
+        controller.abort();
+        return [];
+      });
+    if (stage === 'contestant')
+      w.contestant.mockImplementationOnce(async () => {
+        controller.abort();
+        return w.raw;
+      });
+    const result = await open(w).then(
+      async (runtime) => {
+        await runtime.close();
+        return runtime;
+      },
+      (error: unknown) => error,
+    );
+    expect(result).toMatchObject({ name: 'AbortError' });
+    expect(w.pricingClose).toHaveBeenCalledTimes(stage === 'preaborted' ? 0 : 1);
+    expect(w.moduleClose).toHaveBeenCalledTimes(['preaborted', 'pricing'].includes(stage) ? 0 : 1);
+    expect(w.raw.execute).not.toHaveBeenCalled();
+  });
 
   it('T871-4 aborts a blocked module open promptly and closes its late handle', async () => {
     const w = world();
@@ -261,6 +276,52 @@ describe('lazy command runtime', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(w.moduleClose).toHaveBeenCalledOnce();
     expect(w.selectDocker).not.toHaveBeenCalled();
+  });
+
+  it('T871-fix-2 lets the ports handle a post-open abort and still refuses closed access', async () => {
+    const w = world();
+    const controller = new AbortController();
+    Object.assign(w.input, { signal: controller.signal });
+    const release = vi.fn(async () => {});
+    w.raw.prove.mockImplementation(async (_req, opts) => {
+      expect(opts.signal.aborted).toBe(true);
+      return { ok: true, proof: { release } };
+    });
+    w.raw.execute.mockImplementation(async (_req, opts) => {
+      (opts as { signal: AbortSignal }).signal.throwIfAborted();
+      throw new Error('abort not forwarded');
+    });
+    const r = await open(w);
+    const experimentId = randomUUID();
+    const request = {
+      accountRef: w.input.plan.providerRef,
+      experiment: { id: experimentId, cohort: w.input.plan.cohort },
+    } as never;
+    controller.abort();
+    const judge = await r.judgePort(experimentId);
+    expect(await r.port.preflight(request)).toEqual({ ok: true });
+    expect(
+      await judge.preflight({
+        profile: w.input.plan.runtime!.judge.profile,
+        repeatIndex: 0,
+        observationId: null,
+      }),
+    ).toEqual({ ok: true });
+    await r.port.prove!(request, {});
+    await judge.prove!(request, {});
+    await expect(r.port.execute(request, {})).rejects.toBe(controller.signal.reason);
+    await expect(judge.execute(request, {})).rejects.toBe(controller.signal.reason);
+    await r.close();
+    expect(release).toHaveBeenCalledTimes(2);
+    expect(w.moduleClose).toHaveBeenCalledOnce();
+    expect(w.pricingClose).toHaveBeenCalledOnce();
+    await expect(r.judgePort(experimentId)).rejects.toMatchObject({ code: 'runtime_closed' });
+    await expect(r.port.preflight(request)).rejects.toMatchObject({ code: 'runtime_closed' });
+    await expect(r.port.prove!(request, {})).rejects.toMatchObject({ code: 'runtime_closed' });
+    await expect(r.port.execute(request, {})).rejects.toMatchObject({ code: 'runtime_closed' });
+    await expect(judge.preflight(request)).rejects.toMatchObject({ code: 'runtime_closed' });
+    await expect(judge.prove!(request, {})).rejects.toMatchObject({ code: 'runtime_closed' });
+    await expect(judge.execute(request, {})).rejects.toMatchObject({ code: 'runtime_closed' });
   });
 
   it('pins the closed run runtime refusal codes', async () => {

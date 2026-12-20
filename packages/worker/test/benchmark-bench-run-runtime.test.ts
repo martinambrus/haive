@@ -22,7 +22,9 @@ import * as controller from '../src/benchmark/run.js';
 import * as policy from '../src/benchmark/judging-policy.js';
 import { restoreBaseFromPack } from '../src/benchmark/pack-restore.js';
 import {
+  openRunRuntime,
   RunRuntimeRefusal,
+  type RunRuntimeDeps,
   type RunRuntime,
   type RunRuntimeInput,
 } from '../src/benchmark/run-runtime.js';
@@ -150,7 +152,8 @@ async function world(runtime = true, nativeOnly = false, declareCandidates = fal
   const loadReplay = vi.fn(productionBenchDeps().loadReplay!);
   const deps: BenchDeps = {
     openStore,
-      loadReplay,
+    openRunRuntime,
+    loadReplay,
     controllerUid: () => SANDBOX_UID,
     ...(nativeOnly
       ? {}
@@ -200,7 +203,8 @@ async function world(runtime = true, nativeOnly = false, declareCandidates = fal
     judges,
     judgePort,
     close,
-      openStore,
+    openRunRuntime,
+    openStore,
     loadReplay,
     deps,
     args,
@@ -226,6 +230,62 @@ async function noWrites(w: Awaited<ReturnType<typeof world>>) {
   expect(w.store.createCalls).toBe(0);
   expect(w.store.runs.size).toBe(0);
   expect(await readdir(w.root)).toEqual([]);
+}
+
+async function realRuntime(w: Awaited<ReturnType<typeof world>>) {
+  const pricingClose = vi.fn(async () => {});
+  const judge = {
+    preflight: vi.fn(async () => ({ ok: true as const })),
+    execute: vi.fn(),
+  };
+  const broker = { check: vi.fn(async () => ({}) as never), acquire: vi.fn(), finish: vi.fn() };
+  const runtimeDeps: RunRuntimeDeps = {
+    openPricing: async () => ({ db: {} as never, close: pricingClose }),
+    openStore: async () => ({
+      ...w.store.handle(),
+      judges: {
+        ...w.judges,
+        markObservationDispatched: vi.fn(),
+        finalizeObservation: vi.fn(),
+        listUnfinalizedObservations: vi.fn(async () => []),
+      },
+      close: w.close,
+    }),
+    selectDocker: async () => async (args) => ({
+      exitCode: 0,
+      stdout: args.at(-1)! + '\n',
+      stderr: '',
+      timedOut: false,
+    }),
+    checkArtifactRoot: async () => {},
+    broker,
+    pricing: {
+      loadFeedGate: async () => ({ autoUpdateEnabled: false, preferredFeed: null }),
+      loadLivePrices: async (_db, provider, modelKey) => [
+        {
+          id: 'synthetic-price',
+          provider,
+          modelKey,
+          source: 'manual',
+          effectiveFrom: new Date(0),
+          rates: {
+            inputRate: 0.00001,
+            outputRate: 0.00001,
+            cacheReadRate: 0.00001,
+            cacheWriteRate: 0.00001,
+            cacheWrite1hRate: 0.00001,
+          },
+        },
+      ],
+    },
+    contestant: async () => w.port,
+    judge: () => {
+      w.judgePort();
+      return judge;
+    },
+  };
+  w.openRunRuntime.mockImplementation((input) => openRunRuntime(input, runtimeDeps));
+  return { pricingClose, judge, broker };
 }
 
 describe('bench run opens its approved runtime', () => {
@@ -293,6 +353,119 @@ describe('bench run opens its approved runtime', () => {
       expect(w.port.execute).not.toHaveBeenCalled();
     },
   );
+
+  it.each([false, true])(
+    'T871-fix-2 reports finalized slots after a signal with judged=%s',
+    async (judged) => {
+      const w = await world(true, judged, judged);
+      const runtime = await realRuntime(w);
+      const finalize = w.store.finalizeRun.bind(w.store);
+      vi.spyOn(w.store, 'finalizeRun').mockImplementation(async (...args) => {
+        const row = await finalize(...args);
+        if (w.store.runs.size === 2) process.emit('SIGTERM');
+        return row;
+      });
+      const result = await invoke(w.args, w.deps);
+      expect(result.code).toBe(3);
+      const events = result.lines
+        .filter((line) => 'schemaVersion' in line)
+        .map((line) => resultEventSchema.parse(line));
+      expect(events).toHaveLength(2);
+      expect(events.map((event) => event.runId)).toEqual([...w.store.runs.keys()]);
+      expect(events.every((event) => event.outcome === 'succeeded')).toBe(true);
+      expect(result.lines.filter((line) => line.code === 'aborted')).toEqual(
+        judged
+          ? events.map((event) => ({
+              result: 'refused',
+              code: 'aborted',
+              experimentId: event.experimentId,
+              slotId: event.slotId,
+              runId: event.runId,
+            }))
+          : [],
+      );
+      expect(w.port.execute).toHaveBeenCalledTimes(2);
+      expect(runtime.judge.execute).not.toHaveBeenCalled();
+      expect(w.judges.reserveObservation).not.toHaveBeenCalled();
+      expect(w.close).toHaveBeenCalledOnce();
+      expect(runtime.pricingClose).toHaveBeenCalledOnce();
+      expect(runtime.broker.acquire).not.toHaveBeenCalled();
+    },
+  );
+
+  it('T871-fix-2 cancels an unsent slot when signalled before real runtime preflight', async () => {
+    const w = await world();
+    const runtime = await realRuntime(w);
+    w.deps.loadPack = async (row) => {
+      process.emit('SIGINT');
+      return row.manifest;
+    };
+    const result = await invoke(w.args, w.deps);
+    expect(result.code).toBe(3);
+    const events = result.lines
+      .filter((line) => 'schemaVersion' in line)
+      .map((line) => resultEventSchema.parse(line));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ outcome: 'cancelled', gradeState: 'not_run' });
+    expect(result.lines.some((line) => line.code === 'controller_error')).toBe(false);
+    expect(result.lines.at(-1)).toMatchObject({
+      result: 'not_started',
+      slotIds: [w.plan.slots[1]!.id],
+    });
+    const rows = [...w.store.runs.values()];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ outcome: 'cancelled', dispatchedAt: null });
+    expect(w.port.execute).not.toHaveBeenCalled();
+    expect(w.close).toHaveBeenCalledOnce();
+    expect(runtime.pricingClose).toHaveBeenCalledOnce();
+  });
+
+  it('T871-fix-2 forwards mid-send abort through the real runtime wrapper', async () => {
+    const w = await world();
+    const runtime = await realRuntime(w);
+    const release = vi.fn(async () => {});
+    Object.assign(w.port, {
+      prove: vi.fn(async (_req: unknown, opts: { signal: AbortSignal }) => {
+        expect(opts.signal.aborted).toBe(false);
+        return { ok: true as const, proof: { release } };
+      }),
+    });
+    let aborted = false;
+    w.port.execute = vi.fn(async (_req, opts) => {
+      const pending = new Promise<never>((_resolve, reject) => {
+        opts.signal!.addEventListener(
+          'abort',
+          () => {
+            aborted = true;
+            reject(opts.signal!.reason);
+          },
+          { once: true },
+        );
+      });
+      process.emit('SIGTERM');
+      return pending;
+    });
+    const result = await invoke(w.args, w.deps);
+    expect(result.code).toBe(3);
+    const events = result.lines
+      .filter((line) => 'schemaVersion' in line)
+      .map((line) => resultEventSchema.parse(line));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ outcome: 'unknown', gradeState: 'not_run' });
+    expect([...w.store.runs.values()][0]).toMatchObject({
+      outcome: 'unknown',
+      dispatchedAt: expect.any(String),
+    });
+    expect(result.lines.at(-1)).toMatchObject({
+      result: 'not_started',
+      slotIds: [w.plan.slots[1]!.id],
+    });
+    expect(aborted).toBe(true);
+    expect(w.port.execute).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+    expect(w.close).toHaveBeenCalledOnce();
+    expect(runtime.pricingClose).toHaveBeenCalledOnce();
+  });
 
   it.each(['SIGINT', 'SIGTERM'] as const)(
     'T871-5 honours %s mid-send and settles the stamped run without a resend',

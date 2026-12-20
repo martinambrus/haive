@@ -141,7 +141,6 @@ export async function openRunRuntime(
     signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const assertOpen = () => {
     if (closed) throw new RunRuntimeRefusal('runtime_closed');
-    controller.signal.throwIfAborted();
   };
   const close = (): Promise<void> =>
     (closing ??= (async () => {
@@ -277,7 +276,7 @@ export async function openRunRuntime(
         helperImageId: images.helper,
       });
     const pricing = createRunPricing(pricingHandle.db, plan, deps.pricing);
-    async function preflight(): Promise<
+    async function preflight(signal?: AbortSignal): Promise<
       | { ok: true }
       | {
           ok: false;
@@ -302,14 +301,14 @@ export async function openRunRuntime(
             }
           },
           openMs,
-          controller.signal,
+          signal,
         );
-        controller.signal.throwIfAborted();
+        signal?.throwIfAborted();
         if (!check.ok) return { ok: false, code: detail };
       }
       for (const role of ['contestant', 'calibration', 'candidate'] as const) {
-        const checked = await within(() => pricing.check(role), openMs, controller.signal);
-        controller.signal.throwIfAborted();
+        const checked = await within(() => pricing.check(role), openMs, signal);
+        signal?.throwIfAborted();
         if (!checked.ok) return { ok: false, code: 'prices_unavailable', role };
         const check = checked.value;
         if (!check.ok) return { ok: false, code: check.code, role };
@@ -317,7 +316,7 @@ export async function openRunRuntime(
       return { ok: true };
     }
     // Both accounts and every role are checked before even constructing the contestant port.
-    const checked = await preflight();
+    const checked = await preflight(controller.signal);
     if (!checked.ok) {
       if (checked.code === 'prices_unavailable' || checked.code === 'envelope_invalid') {
         throw new RunRuntimeRefusal(checked.code, checked.role);
