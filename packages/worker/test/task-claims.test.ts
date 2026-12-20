@@ -164,7 +164,7 @@ it.each(['disabled', 'non-workflow'])(
 
 describe('malformed named components', () => {
   it.each([null, 'bad', 1, { id: 'bad' }, [null, 1, 'bad', {}, { id: null }]])(
-    'still writes a claim for named=%j',
+    'still writes a claim for named=%j (case %#)',
     async (named) => {
       h.spec.mockResolvedValue({ output: { affectedComponents: { named } } });
       await recordSprintClaim(

@@ -80,12 +80,13 @@ async function recordOverlaps(
   maxFiles: number,
 ) {
   const claims = await liveClaims(tx, repositoryId, maxFiles);
-  const id = canonicalUuid(taskId);
-  const index = claims.findIndex((claim) => claim.taskId === id);
+  const mutatedId = canonicalUuid(taskId);
+  const index = claims.findIndex((claim) => claim.taskId === mutatedId);
   const mutated = claims[index];
   if (!mutated) return;
   // Observe this mutation against its peers, preserving the claimed_at direction:
   // the later expected files meet the earlier expected + actual files.
+  // A hotspot edit or revived claim is observed only when one member of a pair is next written.
   for (let peerIndex = 0; peerIndex < claims.length; peerIndex++) {
     if (peerIndex === index) continue;
     const peer = claims[peerIndex]!;
