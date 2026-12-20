@@ -1,0 +1,34 @@
+import { z } from 'zod';
+import { readFileNoFollow, readdirNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
+
+const uuid = z.uuid().refine((id) => id === id.toLowerCase());
+export const runtimeProbeSchema = z.strictObject({
+  experimentId: uuid,
+  observationId: uuid,
+  startedAt: z.iso.datetime(),
+});
+export type RuntimeProbe = z.infer<typeof runtimeProbeSchema>;
+export const runtimeProbeFile = (id: string): string => `.runtime-probe-${uuid.parse(id)}.json`;
+
+export async function listRuntimeProbes(root: string): Promise<RuntimeProbe[]> {
+  const entries = await readdirNoFollow(root, '', {
+    strict: true,
+    strictNames: true,
+    maxEntries: 1024,
+  });
+  const probes: RuntimeProbe[] = [];
+  for (const entry of entries ?? []) {
+    if (!entry.name.startsWith('.runtime-probe-')) continue;
+    const read = await readFileNoFollow(root, entry.name, { strict: true, maxBytes: 1024 });
+    if (!read || read.truncated) throw new Error('probe_journal_invalid');
+    const probe = runtimeProbeSchema.parse(JSON.parse(read.data.toString('utf8')));
+    if (entry.name !== runtimeProbeFile(probe.observationId))
+      throw new Error('probe_journal_invalid');
+    probes.push(probe);
+  }
+  return probes;
+}
+
+export async function forgetRuntimeProbe(root: string, probe: RuntimeProbe): Promise<void> {
+  await removeNoFollow(root, runtimeProbeFile(probe.observationId));
+}

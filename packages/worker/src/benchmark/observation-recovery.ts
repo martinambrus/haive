@@ -11,6 +11,7 @@ import { JOURNAL_FILE, recoverObservationScope, scratchName } from './observatio
 import { StoreVerificationError } from './private-database.js';
 import { ResourceRefusal } from './resource-guards.js';
 import type { DockerPort } from './resource-owner.js';
+import { forgetRuntimeProbe, listRuntimeProbes } from './runtime-probe-journal.js';
 
 const UNVERIFIED = 'recover_unverified';
 
@@ -39,6 +40,9 @@ export interface RecoveryRequest {
   accountRef?: string;
   registryDir?: string;
   helperImageId?: string;
+  stampedBefore?: string;
+  probeRoot?: string;
+  probeExperimentId?: string;
 }
 
 export interface RecoveryInput extends RecoveryRequest {
@@ -162,6 +166,11 @@ export async function recoverExperimentResources(input: RecoveryInput): Promise<
     problems: [],
     credential: null,
   };
+  const cutoff = input.stampedBefore === undefined ? null : Date.parse(input.stampedBefore);
+  if (cutoff !== null && !Number.isFinite(cutoff)) {
+    report.problems.push({ run: 'runtime_probe', status: 'failed', code: 'cutoff_invalid' });
+    return report;
+  }
   for (const run of input.runIds) {
     report.checked += 1;
     const outcome = await recoverScope(input, run);
@@ -169,6 +178,47 @@ export async function recoverExperimentResources(input: RecoveryInput): Promise<
     else if (outcome === 'recovered') report.recovered += 1;
     else report.problems.push({ run, ...outcome });
   }
+  if (input.probeRoot !== undefined)
+    try {
+      const root = input.probeRoot;
+      const probes = await withinDeadline(input.limits?.scopeMs ?? RECOVERY_SCOPE_MS, () =>
+        listRuntimeProbes(root),
+      );
+      for (const probe of probes) {
+        if (input.probeExperimentId !== undefined && probe.experimentId !== input.probeExperimentId)
+          continue;
+        report.checked += 1;
+        if (cutoff !== null && Date.parse(probe.startedAt) >= cutoff) {
+          report.problems.push({
+            run: probe.observationId,
+            status: 'unverified',
+            code: 'recover_live',
+          });
+          continue;
+        }
+        const outcome = await recoverScope(
+          {
+            ...input,
+            experimentId: probe.experimentId,
+            scopesParent: root,
+          },
+          probe.observationId,
+        );
+        if (outcome === 'absent' || outcome === 'recovered') {
+          await withinDeadline(input.limits?.scopeMs ?? RECOVERY_SCOPE_MS, () =>
+            forgetRuntimeProbe(root, probe),
+          );
+          if (outcome === 'absent') report.absent += 1;
+          else report.recovered += 1;
+        } else report.problems.push({ run: probe.observationId, ...outcome });
+      }
+    } catch (e) {
+      report.problems.push({
+        run: 'runtime_probe',
+        status: 'failed',
+        code: isDeadline(e) ? DEADLINE : 'probe_journal_invalid',
+      });
+    }
   if (input.accountRef !== undefined) {
     report.credential = await recoverCredential(input, input.accountRef);
   }

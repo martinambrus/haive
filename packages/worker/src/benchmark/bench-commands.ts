@@ -41,6 +41,8 @@ import { publishPack } from './publish-pack.js';
 import { RuntimePinsRefusal, writeRuntimePins } from './runtime-pins.js';
 import type { DockerPort } from './resource-owner.js';
 import type { RunRuntime, RunRuntimeInput } from './run-runtime.js';
+import { listRuntimeProbes } from './runtime-probe-journal.js';
+import { within } from './bounded-wait.js';
 import { ReplayRefusal, replayRun, type PlanDriftMode, type ReplayDeps } from './replay.js';
 import { headIdentity, readReplayHead } from './replay-head.js';
 import { replayStoredRun, type StoredReplayDeps } from './replay-routing.js';
@@ -899,7 +901,35 @@ async function recover(ctx: Ctx): Promise<number> {
   const journal = new RunJournal(artifacts.root);
   return withHandle(deps, async ({ store, judges }) => {
     const experiment = await store.getExperiment(experimentId);
-    if (!experiment) throw new BenchRefusal('experiment_missing');
+    if (!experiment) {
+      const probes = await within(() => listRuntimeProbes(artifacts.root), 10_000);
+      if (!probes.ok || !probes.value.some((p) => p.experimentId === experimentId))
+        throw new BenchRefusal('experiment_missing');
+      if (!deps.recoverResources) throw new BenchRefusal('runtime_not_wired');
+      const refs =
+        stampedBefore === undefined
+          ? [...new Set([accountRef, judgeAccountRef].filter((r): r is string => r !== undefined))]
+          : [];
+      let complete = !(hasRef && stampedBefore !== undefined);
+      for (const [index, ref] of (refs.length ? refs : [undefined]).entries()) {
+        const report = await deps.recoverResources({
+          ...recoveryInput,
+          runIds: [],
+          scopesParent: path.join(artifacts.root, 'scopes'),
+          ...(index === 0 ? { probeRoot: artifacts.root, probeExperimentId: experimentId } : {}),
+          ...(ref === undefined ? {} : { accountRef: ref, registryDir, helperImageId }),
+        });
+        out({
+          result: 'resources',
+          experimentId,
+          role: 'runtime',
+          ...report,
+          ...(hasRef && stampedBefore !== undefined ? { resourcesDeferred: true } : {}),
+        });
+        complete = complete && report.complete;
+      }
+      return complete ? 0 : 3;
+    }
     const judgeSlots = experiment.policy.admission?.judgeSlots ?? [];
     if (judgeSlots.length > 0 && !judges) throw new BenchRefusal('runtime_not_wired');
     // before any write: a root that never served the experiment would finalize its stamped runs unknown
@@ -964,6 +994,8 @@ async function recover(ctx: Ctx): Promise<number> {
         experimentId,
         runIds: index === 0 ? [...(await listRunIds(store, experimentId)), ...judgeIds] : [],
         scopesParent: path.join(artifacts.root, 'scopes'),
+        ...(stampedBefore === undefined ? {} : { stampedBefore }),
+        ...(index === 0 ? { probeRoot: artifacts.root } : {}),
         ...(ref === undefined ? {} : { accountRef: ref, registryDir, helperImageId }),
       });
       const { checked, absent, recovered, problems, credential } = report;

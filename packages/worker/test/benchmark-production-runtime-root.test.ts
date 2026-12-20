@@ -1,9 +1,14 @@
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { recoverExperimentResources } from '../src/benchmark/observation-recovery.js';
+import { listRuntimeProbes } from '../src/benchmark/runtime-probe-journal.js';
+import { runBenchCommand } from '../src/benchmark/bench-commands.js';
 import { readFileSync, readdirSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { assertDaemonVisibleRoot, ROOT_CHECK_LIMITS } from '../src/benchmark/runtime-bind-root.js';
 import { SANDBOX_UID, SANDBOX_GID } from '../src/sandbox/sandbox-identity.js';
 import { FakeEgressDocker } from './support/benchmark-egress-fake-docker.js';
-import { removeTempDirs, tempDir } from './support/benchmark-bench-support.js';
+import { FakeStore, removeTempDirs, tempDir } from './support/benchmark-bench-support.js';
 
 afterEach(removeTempDirs);
 function world(mode: 'shared' | 'different' | 'missing' = 'shared') {
@@ -85,10 +90,117 @@ describe('daemon-visible artifact root', () => {
       code: 'cleanup_unverified',
     });
     expect(w.docker.containers).toHaveLength(1);
-    expect(readdirSync(w.root)).toHaveLength(1);
+    expect(readdirSync(w.root)).toHaveLength(2);
     const id = w.docker.created[0]!.id;
     w.docker.hooks.length = 0;
     await w.docker.port(['rm', '-f', '-v', id]);
     expect(w.docker.containers).toEqual([]);
   });
+});
+
+it('T871-7 makes a leaked root probe discoverable by resource recovery', async () => {
+  const w = world();
+  for (const nth of [1, 2])
+    w.docker.hooks.push({ match: (a) => a[0] === 'rm', action: 'fail', nth });
+  await expect(assertDaemonVisibleRoot(w.input)).rejects.toMatchObject({
+    code: 'cleanup_unverified',
+  });
+  const id = w.docker.created[0]!.id;
+  w.docker.hooks.length = 0;
+  const report = await recoverExperimentResources({
+    experimentId: randomUUID(),
+    runIds: [],
+    scopesParent: path.join(w.root, 'scopes'),
+    probeRoot: w.root,
+    docker: w.docker.port,
+    liveInstallId: 'live_test',
+  });
+  expect(report).toMatchObject({ complete: true, checked: 1, recovered: 1 });
+  expect(w.docker.containers).toEqual([]);
+  expect(w.docker.calls.filter((a) => a[0] === 'rm').map((a) => a.at(-1))).toContain(id);
+});
+
+it('T871-7 persists the probe identity and container intent before Docker creates it', async () => {
+  const w = world();
+  await assertDaemonVisibleRoot({
+    ...w.input,
+    docker: async (args, opts) => {
+      if (args[0] === 'create') {
+        const [probe] = await listRuntimeProbes(w.root);
+        expect(probe).toBeDefined();
+        const dir = `obs-${probe!.observationId.replace(/-/g, '').slice(0, 20)}`;
+        const entries = JSON.parse(readFileSync(path.join(w.root, dir, 'journal.json'), 'utf8'));
+        expect(entries).toContainEqual(
+          expect.objectContaining({ name: args[args.indexOf('--name') + 1], status: 'intended' }),
+        );
+      }
+      return w.docker.port(args, opts);
+    },
+  });
+  expect(await listRuntimeProbes(w.root)).toEqual([]);
+});
+
+it('T871-7 recovers a leaked probe through bench recover before an experiment exists', async () => {
+  const w = world();
+  for (const nth of [1, 2])
+    w.docker.hooks.push({ match: (a) => a[0] === 'rm', action: 'fail', nth });
+  await expect(assertDaemonVisibleRoot(w.input)).rejects.toMatchObject({
+    code: 'cleanup_unverified',
+  });
+  const [probe] = await listRuntimeProbes(w.root);
+  w.docker.hooks.length = 0;
+  const lines: unknown[] = [];
+  const store = new FakeStore();
+  expect(
+    await runBenchCommand(
+      ['recover', '--experiment', probe!.experimentId, '--artifact-root', w.root],
+      {
+        openStore: async () => store.handle(),
+        recoverResources: (req) =>
+          recoverExperimentResources({ ...req, docker: w.docker.port, liveInstallId: 'live_test' }),
+        stdout: (line) => lines.push(JSON.parse(line)),
+      },
+    ),
+  ).toBe(0);
+  expect(lines).toEqual([
+    expect.objectContaining({
+      result: 'resources',
+      role: 'runtime',
+      complete: true,
+      checked: 1,
+      recovered: 1,
+    }),
+  ]);
+  expect(w.docker.containers).toEqual([]);
+  expect(await listRuntimeProbes(w.root)).toEqual([]);
+});
+
+it('T871-7 leaves a probe at the cutoff untouched and recovers it later', async () => {
+  const w = world();
+  for (const nth of [1, 2])
+    w.docker.hooks.push({ match: (a) => a[0] === 'rm', action: 'fail', nth });
+  await expect(assertDaemonVisibleRoot(w.input)).rejects.toMatchObject({
+    code: 'cleanup_unverified',
+  });
+  const [probe] = await listRuntimeProbes(w.root);
+  w.docker.hooks.length = 0;
+  const input = {
+    experimentId: randomUUID(),
+    runIds: [],
+    scopesParent: path.join(w.root, 'scopes'),
+    probeRoot: w.root,
+    docker: w.docker.port,
+    liveInstallId: 'live_test',
+  };
+  const before = w.docker.calls.length;
+  expect(
+    await recoverExperimentResources({ ...input, stampedBefore: probe!.startedAt }),
+  ).toMatchObject({
+    complete: false,
+    problems: [{ run: probe!.observationId, code: 'recover_live' }],
+  });
+  expect(w.docker.calls).toHaveLength(before);
+  expect(w.docker.containers).toHaveLength(1);
+  expect(await recoverExperimentResources(input)).toMatchObject({ complete: true, recovered: 1 });
+  expect(w.docker.containers).toEqual([]);
 });
