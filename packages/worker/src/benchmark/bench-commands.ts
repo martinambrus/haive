@@ -39,7 +39,7 @@ import { VerificationSourceRefusal } from './verification-source.js';
 import { buildPlan, PlanRefusal, type BenchPlan } from './bench-plan.js';
 import { createBenchJudgedChain, JudgeChainRefusal } from './bench-judged-chain.js';
 import { CohortRefusal, isExportable } from './cohort.js';
-import { readObject } from './manifest-inputs.js';
+import { readHostFile } from './manifest-inputs.js';
 import { restoreBaseFromPack } from './pack-restore.js';
 import type { RecoveryRequest, ResourceRecovery } from './observation-recovery.js';
 import { publishPack } from './publish-pack.js';
@@ -391,10 +391,10 @@ async function readPack(file: string): Promise<Pack> {
   }
 }
 
-async function readJson(file: string): Promise<unknown> {
+async function readJson(file: string, maxBytes = 1024 * 1024): Promise<unknown> {
   try {
-    const { data } = await readObject(path.dirname(file), path.basename(file), 1024 * 1024);
-    return JSON.parse(data.toString('utf8')) as unknown;
+    const { data } = await readHostFile(file, maxBytes);
+    return parseStrictJson(data, { jsonBytes: maxBytes });
   } catch {
     throw new BenchRefusal('input_unreadable');
   }
@@ -452,8 +452,7 @@ async function cohort({ deps, values, out }: Ctx): Promise<number> {
     throw new RangeError('Invalid cohort document limit');
   const document = async (file: string, plan: boolean): Promise<unknown> => {
     try {
-      const { data } = await readObject(path.dirname(file), path.basename(file), maxBytes);
-      return parseStrictJson(data, { jsonBytes: maxBytes });
+      return await readJson(file, maxBytes);
     } catch {
       if (plan) throw new CohortMeasurementRefusal('plan_invalid');
       throw new BenchRefusal('input_unreadable');

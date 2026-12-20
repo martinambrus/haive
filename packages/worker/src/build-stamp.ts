@@ -25,10 +25,14 @@ function objectId(output: string): string {
   return id;
 }
 
-async function checkoutTop(startDir: string): Promise<string | null> {
+async function checkoutTop(startDir: string, installationRoot: string): Promise<string | null> {
+  const boundary = path.resolve(installationRoot);
+  const relative = path.relative(boundary, path.resolve(startDir));
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
+    return null;
   for (let dir = path.resolve(startDir); ; dir = path.dirname(dir)) {
     if (await exists(path.join(dir, '.git'))) return dir;
-    if (path.dirname(dir) === dir) return null;
+    if (dir === boundary || path.dirname(dir) === dir) return null;
   }
 }
 
@@ -95,13 +99,15 @@ async function gitStamp(top: string, env: NodeJS.ProcessEnv, deadline: number): 
 
 export async function computeBuildStamp(opts: {
   startDir: string;
+  /** Stop here even when an unrelated parent is a Git repository. Defaults to startDir. */
+  installationRoot?: string;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
 }): Promise<string> {
   try {
     const env = opts.env ?? process.env;
     const deadline = Date.now() + (opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-    const top = await checkoutTop(opts.startDir);
+    const top = await checkoutTop(opts.startDir, opts.installationRoot ?? opts.startDir);
     if (top !== null) return await gitStamp(top, env, deadline);
     const version = env.HAIVE_VERSION;
     return version && !isDevVersion(version) ? `release:${version}` : UNKNOWN;
@@ -111,13 +117,14 @@ export async function computeBuildStamp(opts: {
 }
 
 export function initBuildStamp(): Promise<string> {
-  started ??= computeBuildStamp({ startDir: path.dirname(fileURLToPath(import.meta.url)) }).then(
-    (value) => {
-      stamp = value;
-      logger.info({ buildStamp: value }, 'haive build stamp');
-      return value;
-    },
-  );
+  started ??= computeBuildStamp({
+    startDir: path.dirname(fileURLToPath(import.meta.url)),
+    installationRoot: fileURLToPath(new URL('../../..', import.meta.url)),
+  }).then((value) => {
+    stamp = value;
+    logger.info({ buildStamp: value }, 'haive build stamp');
+    return value;
+  });
   return started;
 }
 
