@@ -44,7 +44,7 @@ export function buildProductionJudgeOptions(
   };
 }
 
-/** Composed by the future command runtime, after it has the experiment identity and guarded Docker port. */
+/** G3-6 calls this through the command-scoped runtime with the experiment identity and guarded Docker port. */
 export function createProductionJudgePort(
   input: ProductionJudgePortInput,
   deps: ProductionJudgePortDeps = {},

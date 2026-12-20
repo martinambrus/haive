@@ -229,10 +229,7 @@ export async function buildProductionOptions(
   };
 }
 
-/**
- * No production caller yet: the G3 command of a later PR builds the port here; `productionBenchDeps` stays port-less.
- * The price gate is read once when the options are built, so a port that outlives a change of the admin's feed switch must be rebuilt to see it.
- */
+/** G3-6 calls this through the command-scoped runtime after approval and account checks. */
 export async function createProductionObservationPort(
   input: ProductionPortInput,
   deps: ProductionPortDeps = {},

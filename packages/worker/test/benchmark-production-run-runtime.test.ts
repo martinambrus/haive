@@ -139,6 +139,23 @@ async function open(w: ReturnType<typeof world>) {
 }
 
 describe('lazy command runtime', () => {
+  it('pins the closed run runtime refusal codes', async () => {
+    const { RUN_RUNTIME_CODES } = await import('../src/benchmark/run-runtime.js');
+    expect([...RUN_RUNTIME_CODES]).toEqual([
+      'runtime_mismatch',
+      'database_unavailable',
+      'docker_unavailable',
+      'image_missing',
+      'artifact_root_unavailable',
+      'preflight_refused',
+      'prices_unavailable',
+      'envelope_invalid',
+      'port_construction_failed',
+      'runtime_closed',
+      'cleanup_unverified',
+    ]);
+  });
+
   it('only adds an inert opener to production dependencies', () => {
     const deps = productionBenchDeps();
     expect(typeof deps.openRunRuntime).toBe('function');
@@ -403,28 +420,25 @@ describe('lazy command runtime', () => {
     'missing %s price refuses before execution',
     async (role) => {
       const w = world();
+      expect(w.input.plan.admission.aggregate.usd).not.toBeNull();
       if (role === 'contestant') w.rows.mockResolvedValue([]);
       else {
         const base = w.rows.getMockImplementation()!;
-        w.rows.mockImplementation(async (db, provider, model) =>
-          model === w.input.plan.runtime!.judge.profile.servedModel.toLowerCase()
-            ? []
-            : base(db, provider, model),
-        );
-        if (role === 'candidate') {
-          w.input.plan.admission.aggregate.usd = null;
-          w.input.plan.admission.judge.usd = null;
-          w.input.plan.admission.allowUnbounded = ['usd'];
-          w.input.planHash = sha256(canonicalJson(w.input.plan));
-        }
+        let judgeReads = 0;
+        w.rows.mockImplementation(async (db, provider, model) => {
+          if (
+            model === w.input.plan.runtime!.judge.profile.servedModel.toLowerCase() &&
+            ++judgeReads === (role === 'calibration' ? 1 : 2)
+          )
+            return [];
+          return base(db, provider, model);
+        });
       }
-      if (role === 'candidate') {
-        const r = await open(w);
-        const result = await r.pricing.check('candidate');
-        expect(result).toMatchObject({ ok: true, price: { state: 'unknown', chosen: null } });
-        await r.close();
-      } else
-        await expect(open(w)).rejects.toMatchObject({ code: 'prices_unavailable', detail: role });
+      await expect(open(w)).rejects.toMatchObject({ code: 'prices_unavailable', detail: role });
+      expect(w.contestant).not.toHaveBeenCalled();
+      expect(w.judge).not.toHaveBeenCalled();
+      expect(w.moduleClose).toHaveBeenCalledTimes(1);
+      expect(w.pricingClose).toHaveBeenCalledTimes(1);
       expect(w.raw.execute).not.toHaveBeenCalled();
     },
   );
@@ -469,6 +483,10 @@ describe('lazy command runtime', () => {
       code: 'preflight_refused',
       detail: 'ref_unknown',
     });
+    expect(w.contestant).not.toHaveBeenCalled();
+    expect(w.judge).not.toHaveBeenCalled();
+    expect(w.moduleClose).toHaveBeenCalledTimes(1);
+    expect(w.pricingClose).toHaveBeenCalledTimes(1);
     expect(w.raw.execute).not.toHaveBeenCalled();
   });
 
@@ -502,6 +520,10 @@ describe('lazy command runtime', () => {
         code: 'preflight_refused',
         detail: 'ref_unknown',
       });
+      expect(w.contestant).not.toHaveBeenCalled();
+      expect(w.judge).not.toHaveBeenCalled();
+      expect(w.moduleClose).toHaveBeenCalledTimes(1);
+      expect(w.pricingClose).toHaveBeenCalledTimes(1);
       expect(w.broker.acquire).not.toHaveBeenCalled();
       expect(w.raw.execute).not.toHaveBeenCalled();
     },

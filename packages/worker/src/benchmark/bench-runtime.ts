@@ -41,7 +41,7 @@ async function openProductionStore(): Promise<BenchStoreHandle> {
   }
 }
 
-/** No observation port: `run` refuses with `runtime_not_wired` until a real one is wired. `recover` also frees an observation's resources. */
+/** G3-6 calls the lazy runtime opener after approval and account checks; recover also frees observation resources. */
 export function productionBenchDeps(): BenchDeps {
   return {
     openRunRuntime: async (input) => (await import('./run-runtime.js')).openRunRuntime(input),
