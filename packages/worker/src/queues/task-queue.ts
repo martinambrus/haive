@@ -52,8 +52,6 @@ import {
 } from 'drizzle-orm';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import {
-  boundedLockWait,
-  LATE_LOCK_WAIT_MS,
   isUniqueViolationOf,
   lockStepRows,
   ONE_LIVE_UPGRADE_INDEX,
