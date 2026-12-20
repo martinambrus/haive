@@ -1,7 +1,11 @@
 import path from 'node:path';
 import { readdirSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CHILD_READY_KIND, type RunFrame } from '../src/benchmark/child-protocol.js';
+import {
+  CHILD_READY_KIND,
+  CHILD_RESULT_KIND,
+  type RunFrame,
+} from '../src/benchmark/child-protocol.js';
 import { createJudgePort } from '../src/benchmark/judge-port.js';
 import {
   buildProductionJudgeOptions,
@@ -23,8 +27,11 @@ import {
 
 const images = { postgres: `sha256:${hex(32)}`, redis: `sha256:${hex(32)}` };
 
-function world(mode: 'ok' | 'hang' | 'no-ready' = 'ok') {
-  const w = judgeWorld();
+function world(
+  mode: 'ok' | 'hang' | 'no-ready' | 'refused' | 'failed' = 'ok',
+  over: Parameters<typeof judgeWorld>[0] = {},
+) {
+  const w = judgeWorld(over);
   const calls: Parameters<typeof spawnAndCollect>[] = [];
   const frames: RunFrame[] = [];
   const close = vi.fn(async () => {
@@ -77,6 +84,18 @@ function world(mode: 'ok' | 'hang' | 'no-ready' = 'ok') {
           const frame = JSON.parse(line) as RunFrame;
           frames.push(frame);
           w.events.push('child.send');
+          if (mode === 'refused' || mode === 'failed') {
+            opts.onStdoutChunk?.(
+              `${JSON.stringify({
+                kind: CHILD_RESULT_KIND,
+                status: mode,
+                code: 'invocation_failed',
+                created: [],
+                cleaned: [],
+              })}\n`,
+            );
+            finish();
+          }
           if (mode === 'ok') {
             void executedFrame(path.dirname(env.HOME!), frame.names).then((result) => {
               w.events.push('child.result');
@@ -254,6 +273,67 @@ describe('production judge composition', () => {
     expect(await drive(pending)).toEqual({ ok: false, code: 'store_unreachable' });
     expect(later.close).toHaveBeenCalledTimes(1);
     expect(later.calls).toEqual([]);
+  });
+
+  it('closes stores exactly once after a lease failure following store start', async () => {
+    const w = world('ok', {
+      acquireImpl: async () => {
+        throw new Error('lease_refused');
+      },
+    });
+    const port = createProductionJudgePort(w.input, w.deps);
+    expect(await drive(port.prove!(w.req, {}))).toEqual({ ok: false, code: 'lease_unavailable' });
+    expect(w.start).toHaveBeenCalledTimes(1);
+    expect(w.events.indexOf('stores.start')).toBeLessThan(w.events.indexOf('acquire'));
+    expect(w.calls).toEqual([]);
+    expect(w.close).toHaveBeenCalledTimes(1);
+    expect(readdirSync(w.scopes)).toEqual([]);
+  });
+
+  it.each(['refused', 'failed'] as const)(
+    'closes stores exactly once after a non-executed child result: %s',
+    async (status) => {
+      const w = world(status);
+      const port = createProductionJudgePort(w.input, w.deps);
+      await expect(drive(port.execute(w.req, {}))).rejects.toMatchObject({
+        code: `child_${status}:invocation_failed`,
+      });
+      expect(w.calls).toHaveLength(1);
+      expect(w.close).toHaveBeenCalledTimes(1);
+      expect(w.events.indexOf('child.stop')).toBeLessThan(w.events.indexOf('stores.close'));
+      expect(readdirSync(w.scopes)).toEqual([]);
+    },
+  );
+
+  it('closes stores exactly once after unused proof hold expiry', async () => {
+    const w = world();
+    const port = createProductionJudgePort(w.input, w.deps);
+    const proof = await drive(port.prove!(w.req, {}));
+    if (!proof.ok) throw new Error(proof.code);
+    await vi.advanceTimersByTimeAsync(w.timeouts.holdMs);
+    await expect(drive(port.execute(w.req, { proof: proof.proof }))).rejects.toMatchObject({
+      code: 'proof_released',
+    });
+    await drive(proof.proof.release());
+    expect(w.calls).toEqual([]);
+    expect(w.close).toHaveBeenCalledTimes(1);
+    expect(readdirSync(w.scopes)).toEqual([]);
+  });
+
+  it('closes stores exactly once after a late abort following the proof', async () => {
+    const w = world();
+    const controller = new AbortController();
+    const port = createProductionJudgePort(w.input, w.deps);
+    const proof = await drive(port.prove!(w.req, { signal: controller.signal }));
+    if (!proof.ok) throw new Error(proof.code);
+    controller.abort();
+    await expect(drive(port.execute(w.req, { proof: proof.proof }))).rejects.toMatchObject({
+      code: 'proof_released',
+    });
+    await drive(proof.proof.release());
+    expect(w.calls).toEqual([]);
+    expect(w.close).toHaveBeenCalledTimes(1);
+    expect(readdirSync(w.scopes)).toEqual([]);
   });
 
   it('bounds a store start that hangs before the proof and closes its late handle', async () => {
