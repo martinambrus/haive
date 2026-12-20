@@ -1,3 +1,5 @@
+import { CohortRefusal } from '../src/benchmark/cohort.js';
+import { ChildLaunchError } from '../src/benchmark/isolated-runtime.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 import { GRADER_VERSION } from '@haive/module-benchmarks/graders';
@@ -75,6 +77,23 @@ const refusedBeforeSpend = (w: World) => {
 };
 
 describe('A exact bytes, one call', () => {
+  it('persists the port model duration rather than its startup-inclusive execute span', async () => {
+    const w = await world(({ clean }) => ({ ...clean, durationMs: 5_000 }));
+    expect(finalized(await run(w)).durationMs).toBe(5_000);
+  });
+
+  it('accepts a measured zero and falls back only for absent or invalid port durations', async () => {
+    for (const [durationMs, expected] of [
+      [0, 0],
+      [undefined, 7],
+      [-1, 7],
+      [Number.NaN, 7],
+    ] as const) {
+      const w = await world(({ clean }) => ({ ...clean, durationMs }));
+      expect(finalized(await run(w)).durationMs).toBe(expected);
+    }
+  });
+
   it('A1 happy candidate path: one preflight, one execute, exact bytes, ordered effects', async () => {
     const w = await world();
     const res = await run(w);
@@ -978,3 +997,18 @@ describe('F carry 40/42: the blind prompt wrapper', () => {
     expect(tally.counts()).toEqual({});
   });
 });
+
+it.each(['runtime_mismatch', 'child_refused', 'child_ready_timeout'] as const)(
+  'judge admission persists and reports %s without child text',
+  async (code) => {
+    const w = await world(() => {
+      throw code === 'runtime_mismatch'
+        ? new CohortRefusal(code, ['process.node'])
+        : new ChildLaunchError(code, 'private child text');
+    });
+    const result = await run(w);
+    expect(result).toMatchObject({ status: 'refused', code });
+    expect(resultOf(w).exclusions).toContain(code);
+    expect(JSON.stringify(result)).not.toContain('private child text');
+  },
+);

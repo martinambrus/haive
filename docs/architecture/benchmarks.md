@@ -1136,9 +1136,9 @@ from the identity's refuses `apply_build_mismatch`. The controller never enqueue
 The fourteen `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`, names in `bench-names.ts`) are `validate`, `cohort` (see "T867 G3 prerequisite B" below), `dry-plan`, `run`, `status`,
 `recover`, `replay` (`--key-hash`, `--plan-drift refuse|regrade`, default refuse), `credential register` (the owner-only registry writer, see "T867 PR 5b"), `runtime-pins` (see "Runtime pins" under protected PHP verification), `vendor-hash` (see
 "Vendor tree" under protected PHP verification), `key-verification`, `key-plan-refs`, `key-calibration` and `verify-canary` (see "Verification authoring" under protected PHP verification). A plan is one experiment for the cohort's one unit (`units`, when given, must name exactly it) and
-the cohort must match that unit's manifest fixture and prompt hashes, else `cohort_mismatch`. `dry-plan` and `run` also take `--runtime <abs file> --vendor-dir <abs dir>` (both or neither; `run` also takes the absolute `--registry-dir` of the credential registry, and `--concurrency` must be 1: any other value refuses `concurrency_unsupported`), see "T867 G3-1" below. `run` applies both of `validate`'s gates (`capture_not_ready`, `grader_not_ready`) before it registers the pack, needs
+the cohort must match that unit's manifest fixture and prompt hashes, else `cohort_mismatch`. `dry-plan` and `run` also require `--runtime <abs file> --vendor-dir <abs dir>` (a missing one is a usage error, exit 2, before the startup scan; `run` also takes the absolute `--registry-dir` of the credential registry, and `--concurrency` must be 1: any other value refuses `concurrency_unsupported`), see "T867 G3-1" below. `run` applies both of `validate`'s gates (`capture_not_ready`, `grader_not_ready`) before it registers the pack, needs
 `--approved-plan-hash`, `--account-ref` equal to the plan's providerRef and an absolute `--artifact-root`, and
-otherwise opens the run runtime ("T867 G3-6a" below); without a runtime document it refuses `runtime_document_missing`, without `--registry-dir` `registry_dir_missing`, and without the production opener `runtime_not_wired` (exit 3, before any database write). Extra slots run
+otherwise opens the run runtime ("T867 G3-6a" below); without `--registry-dir` `registry_dir_missing`, and without the production opener `runtime_not_wired` (exit 3, before any database write). Extra slots run
 only with `--phase extra|all`. An experiment is resumed with `--experiment <uuid>`; the first stdout line
 (`{"result":"experiment",...}`) names it, before any slot runs. Exit codes: 0 done, 1 failure, 2 usage, 3 refusal.
 `run` marks the experiment in the artifact root (`experiments/<uuid>`, private, apart from the journal entries) before any slot runs; `recover` refuses `root_mismatch` (exit 3, before it writes anything) under a root without that marker, because it would finalize the stamped runs `unknown` while their entries sit in the other root. Resuming with `--experiment` under a root without the marker refuses `root_mismatch` the same way (exit 3, before the marker or any row is written) while any of the experiment's runs is dispatched and not finalized, since its journal entry may sit only in the other root; with every run finalized or undispatched, the resume marks the new root. The marker only proves the root served the experiment, not that it is live. `bench-names.ts` holds the command list with no imports, so the capture entry (`cli.ts`) reads it without loading the controller; a boundary test walks its static imports. `recover` clears the controller staging first and is safe only with no live controller. `replay` makes no model, auth or network call. PR F wires the native parser (see S3 PR F); a unit without one still refuses `parser_unavailable`.
@@ -1252,7 +1252,8 @@ Plan time also refuses, since G3-5: a runtime document with `contestant.steering
 - `concurrency_unsupported` for any `--concurrency` other than 1 (sends stay serial: the broker refuses `lock_held`
   across refs, and each role's price snapshot is the last approved);
 - `judging_policy_invalid` when the runtime's judging policy does not hash to `cohort.judge.policyHash`;
-- `runtime_document_missing` without a runtime document, `registry_dir_missing` without `--registry-dir`, and
+- `runtime_document_missing` when no runtime document reaches the plan (the CLI already refuses a missing `--runtime` as
+  a usage error), `registry_dir_missing` without `--registry-dir`, and
   `runtime_not_wired` without the production opener;
 - `controller_uid_mismatch` unless the controller runs as the sandbox uid (`SANDBOX_UID`, read through the
   `controllerUid` seam; the restored repository is never handed to another uid).
@@ -1345,8 +1346,8 @@ The per-PR notes below that say `bench run` refuses `runtime_not_wired` describe
 
 `bench cohort --pack <abs dir> --unit <id> --runtime <abs file> --vendor-dir <abs dir> [--check-plan <abs dry-plan.json>]`
 (plan `docs/plans/benchmark-g3-prereqs.md`) MEASURES the cohort instead of taking it on the caller's word. It is offline
-and zero spend: no database, registry, provider, docker, install or build. It gates nothing yet; enforcement in
-`dry-plan`, `run`, preflight and the child is PR C.
+and zero spend: no database, registry, provider, docker, install or build. It gates nothing itself; the gates in
+"T867 G3 prerequisite C" below enforce the same measurement.
 
 - Recipe `bench-cohort-v1` (`COHORT_RECIPE` in `cohort-inventory.ts`, its hash `COHORT_RECIPE_HASH` pinned by a test).
   An inventory digest `I(role)` hashes `{recipeVersion, role, executionMode, entries}`, entries sorted by logical POSIX
@@ -1377,6 +1378,45 @@ and zero spend: no database, registry, provider, docker, install or build. It ga
   and the shared input, pack, runtime and vendor codes.
 - Cost: one real installation scan takes about 84 s on the dev host. `benchmark-cohort-installed.test.ts` runs it only
   with `BENCHMARK_COHORT_INSTALLATION_TEST=1`.
+
+## T867 G3 prerequisite C: cohort enforcement
+
+A paid run is approved by its `dry-plan` hash, so `dry-plan`, `run`, both preflights and every observation child refuse
+unless what they run measures equal to what was approved (plan `docs/plans/benchmark-g3-prereqs.md`). Codes and field
+paths only, never values or filesystem paths.
+
+- Arguments first: `bin.ts` runs an offline precheck (`bench-commands.ts`) before any scan, so a usage error (exit 2) or
+  `plan_not_approved` costs nothing. `dry-plan` and `run` require `--runtime` and `--vendor-dir`.
+- Controller epoch: for `run` and `dry-plan`, `bin.ts` measures the installation (`primeInstallation`,
+  `installation-measurement.ts`) before it loads any execution module; a control pins that order. Refusals:
+  `cohort_measurement_unavailable`, `cohort_measurement_changed`.
+- `dry-plan` measures the cohort and runtime pins and compares them with the effective plan before it hashes; a
+  mismatch (`cohort_measurement_mismatch` with sorted field paths) or an unattested build (`build_unattested`) gets no
+  approval hash.
+- `run` and resume re-measure before artifacts open and before any store, experiment, reservation, lease or port, and
+  again just before `openArtifacts`; the judge build is compared before calibration identities. Refusals:
+  `cohort_measurement_changed`, `build_unattested`.
+- Both role preflights (`run-runtime.ts`) re-check the installation witness, a fresh build stamp and the lockfile bytes
+  before each reservation, lease and send: `preflight_refused` with the measurement code as detail.
+- Child: the child measures its own installation before `ready` and sends the inventory in the ready frame; the
+  controller (`observation-child-runner.ts`) compares process facts and inventory with the admitted runtime
+  (`expectedRuntime` is required) before it writes the run frame, and the child re-checks its witness before the executor
+  runs. A child refusal reaches the run record as a plain code (`runtime_mismatch`, `child_refused`,
+  `child_ready_timeout`) with allowed field paths, and `runtime_mismatch` or `child_refused` stops every later slot. The
+  gate sits after the slot's dispatch stamp, so the refused slot itself is finalized with an unknown outcome. This is
+  drift detection, not tamper proof: the child reports its own measurement.
+- Witness: one full scan per run or resume, then cheap re-checks that re-resolve the dependency closure and re-list every
+  walked directory and file, comparing `dev:ino:mode:size:mtime`, plus `ctime` and link count for files with one link.
+  A pnpm-store file shared by several installs (link count above one) skips `ctime` and link count, since another
+  worktree's install changes both without touching the bytes; a file measured as shared keeps that policy.
+- Cost (measured on the dev host under load): about 159 s per full scan and 11 s per witness; one scan plus seven
+  witnesses per run or resume, and one scan plus one witness per child, so `childReadyMs` is 600 s (the run window
+  starts after `ready`; one child took over 300 s to be ready at load average 22 on 16 cores).
+- Build stamps: `computeBuildStamp` looks for `.git` only up to the installation root that cohort measurement and
+  capture attestation share, never above it and never stopping at the caller's start directory.
+- Documents: plan, runtime and dry-plan files are read by one strict reader (`readHostFile`, link-free from `/`, one
+  link, size bound; `parseStrictJson` refuses duplicate keys). `BenchDeps.cohort` serves `bench cohort` only and never
+  an enforcing path.
 
 ## T867 PR 3: child run protocol
 
@@ -1725,8 +1765,8 @@ check 10 s, the lease acquire 120 s, the lease finish and each local release ste
   a plain copy of the lease env, the repo bind at the workdir, the lease's auth mounts, the lease's volumes added to the owned
   volumes, the limits. `runChild` is raced against `limits.timeoutMs` plus the 60 s release grace and the caller's abort
   (`child_deadline`, `child_aborted`; the child call is told to stop); a throw is `child_error`, a result the codec rejects
-  `child_result_invalid`, a refused or failed child `child_refused:<code>` or `child_failed:<code>`; no child text is ever
-  echoed. The child's created and cleaned containers are fed to the scope for every valid result, a late one included. For an
+  `child_result_invalid`, a refused child the plain `child_refused` (its code is not carried, see "T867 G3 prerequisite C"), a failed one
+  `child_failed:<code>`; no child text is ever echoed. The child's created and cleaned containers are fed to the scope for every valid result, a late one included. For an
   executed result the two out files are read through `@haive/shared/fs-safe` (strict, size caps), compared with the child's
   byte count and sha256 (`out_digest_mismatch`, `out_too_large`, `out_unreadable`) and `parseOutcomeDocument`
   (`observation-outcome.ts`, the inverse of the executor's `outcomeDocument`) rebuilds the settled outcome. It checks every
@@ -1838,7 +1878,7 @@ Rollback. Revert the PR commits: nothing migrates, no schema changes, and the ne
 
 The production `JudgePort`: `createJudgePort(options)` in `judge-port.ts`. Its only importer is `production-judge-port.ts` (G3-4), whose `createProductionJudgePort` is called only by the G3-5 run runtime (`run-runtime.ts`, `judgePort(experimentId)`), which `bench run` opens since G3-6a and whose `judgePort` the G3-6b judged chain calls; `productionBenchDeps()` carries no judge key (all pinned in `benchmark-judge-port-pins.test.ts`, next to the existing `bench-commands` pin). The port reuses the 5a and 5b machinery and adds two things to it: the judge profile's egress pin and a repo-less sandbox.
 
-Options. `artifactRoot`, `liveInstallId`, `experimentId` (one port serves one experiment: `JudgeExecRequest` carries the judge observation id and slot but no experiment id, and the owner identity needs both), `docker`, `broker` (only `check`, `acquire`, `finish`), `gatewayImageId`, `probe`, `sandbox: { caps, tmpfsBytes }`, optional `callLimits`, `outcomeMaxBytes` (default `JUDGE_OUTCOME_MAX_BYTES`, 1 MiB), `timeouts`, `startStores` and `runChild`. `runChild` is the observation port's seam (`ObservationPortOptions['runChild']`: frame plus `signal`, `scopeDir`, the run window `deadlineMs`, `readyMs`, `cleanupMs`, `home`, `identity` and the child's `stores`). A port without `runChild` refuses `execute` with `execute_unwired`, and one without `startStores` with `stores_unwired`, both before any effect; `prove` reports either as `prepare_failed` (a wiring omission, not a store failure). `JUDGE_PORT_TIMEOUTS` (check 10 s, prove 300 s, lease 120 s, release 60 s, hold 300 s, and the child's `childReadyMs` 60 s and `childCleanupMs` 30 s taken from `OBSERVATION_PORT_TIMEOUTS`) is volatile tuning pinned by one test.
+Options. `artifactRoot`, `liveInstallId`, `experimentId` (one port serves one experiment: `JudgeExecRequest` carries the judge observation id and slot but no experiment id, and the owner identity needs both), `docker`, `broker` (only `check`, `acquire`, `finish`), `gatewayImageId`, `probe`, `sandbox: { caps, tmpfsBytes }`, optional `callLimits`, `outcomeMaxBytes` (default `JUDGE_OUTCOME_MAX_BYTES`, 1 MiB), `timeouts`, `startStores` and `runChild`. `runChild` is the observation port's seam (`ObservationPortOptions['runChild']`: frame plus `signal`, `scopeDir`, the run window `deadlineMs`, `readyMs`, `cleanupMs`, `home`, `identity` and the child's `stores`). A port without `runChild` refuses `execute` with `execute_unwired`, and one without `startStores` with `stores_unwired`, both before any effect; `prove` reports either as `prepare_failed` (a wiring omission, not a store failure). `JUDGE_PORT_TIMEOUTS` (check 10 s, prove 300 s, lease 120 s, release 60 s, hold 300 s, and the child's `childReadyMs` 600 s and `childCleanupMs` 30 s taken from `OBSERVATION_PORT_TIMEOUTS`) is volatile tuning pinned by one test.
 
 Production launcher (G3-4). `buildProductionJudgeOptions(input)` (`production-judge-port.ts`) takes the port options without `runChild` and `startStores` plus `images: { postgres, redis }` (each an image id, else `ProductionJudgePortRefusal('image_id_invalid', role)`), and sets both after the caller's options, so a caller cannot replace them: `startStores` is `startObservationStores` with those images, `runChild` is the contestant's own `createChildRunner` (one launcher, one executor, one stdin frame protocol). The judge's private Postgres and Redis start inside the proof, after the frame self-check and before the lease, on their own published loopback ports, never on the sandbox network or in its mounts; their URLs reach only the child (its env and stdin launch line), never the judge CLI's argv, env or files, and the lease still travels only in the stdin run frame. Every exit after a start closes the stores once, bounded by `releaseMs` (a start that outlives its stage is closed when it settles). The outer child deadline is `childReadyMs + deadlineMs + childCleanupMs`; the run window inside the child stays `limits.timeoutMs + releaseMs`. Only the judge sandbox container counts toward the single-call fact; a store container whose removal is unverified fails the evidence as a cleanup leak, not as `not_single_call`. The isolation facts in the judge evidence (mounts, steering, MCP inventory, scratch, config digest) are still derived from the guarded frame and spec rather than measured at container start.
 
@@ -1875,7 +1915,7 @@ Probe. `ObservationPortOptions.probe` is optional and `probeImageId` is new. A g
 
 Stores. `startStores` is always supplied by the factory, retrieval or not: `startObservationStores` (`observation-stores-production.ts`) starts a private Postgres (provisioned, migrated, no journal row of its own, `disposableServer`) and a private Redis through the scope's journal, with 127.0.0.1:5432 and :6379 forbidden to the child. Its errors are `ObservationStoresError` with the codes `stores_aborted`, `stores_failed`, `stores_closed`. `close()` is idempotent and bounded (`STORES_CLOSE_MS`). The port starts the stores after the egress proof and closes them after the retrieval teardown and before the restore release.
 
-Child. `createChildRunner({liveInstallId})` (`observation-child-runner.ts`) launches `observation-child` (the `.ts` under tsx in dev and tests, the built `.js` otherwise) as a host child on the private stores' urls and endpoints. The lease reaches it only in the stdin `run` frame; its env and launch line never carry it. The child gets three budgets: startup (`childReadyMs`, 60 s), the run window (`deadlineMs` = `timeoutMs + releaseMs`, which starts when the child is ready, through `isolated-runtime.ts` `runWindowMs`, so a slow start never shortens it) and cleanup (`childCleanupMs`, 30 s); a child that never becomes ready ends `child_ready_timeout`. The port's outer race (`child_deadline`) and the retrieval token cover startup + run + cleanup. `child.stop()` always runs; it waits `killGraceMs`, so a `runChild` rejection lands at the end of its span plus the grace.
+Child. `createChildRunner({liveInstallId})` (`observation-child-runner.ts`) launches `observation-child` (the `.ts` under tsx in dev and tests, the built `.js` otherwise) as a host child on the private stores' urls and endpoints. The lease reaches it only in the stdin `run` frame; its env and launch line never carry it. The child gets three budgets: startup (`childReadyMs`, 600 s), the run window (`deadlineMs` = `timeoutMs + releaseMs`, which starts when the child is ready, through `isolated-runtime.ts` `runWindowMs`, so a slow start never shortens it) and cleanup (`childCleanupMs`, 30 s); a child that never becomes ready ends `child_ready_timeout`. The port's outer race (`child_deadline`) and the retrieval token cover startup + run + cleanup. `child.stop()` always runs; it waits `killGraceMs`, so a `runChild` rejection lands at the end of its span plus the grace.
 
 Contestant. `createContestant({loadPack, contestant, ...})` (`contestant-composition.ts`) gives `prepare` and `finish`. Prepare builds the spec from the frozen run (plan spec without `cwd`; delivery is the canonical JSON of that spec), refuses with a closed code set (`CONTESTANT_REFUSAL_CODES`: prompt, model, CLI version and effort mismatches, `plan_not_cli`, `retrieval_material_invalid` and others) and, for a unit that retrieves, derives the `RetrievalMaterial` from the frozen read set (`ragMcpWired(reads.runtime.ragMode ?? CAPTURE_RAG_MODE)`, the corpus settings and the unit's decoded snapshot, `lspAvailable` from `reads.runtime.lsp`; a missing, absent or
 misshapen snapshot object is `retrieval_material_invalid`). For an `isolated-once` unit it snapshots the repository tree before the run and returns it on the prepared value, which the port hands back to `finish` (no state outlives the observation). After prepare, and before any docker object, the port refuses `prepare_failed` when the prepared spec's transport is not the selected one (`codex-app-server` versus `codex-exec`, the one pair that shares an adapter). `finish` returns the answer (the outcome's raw output), and for `isolated-once` units a candidate (base, result, blobs of the files whose path, hash or mode changed) plus, without a verification value, the pinned `VERIFIER_UNWIRED_RECORD` published `complete: false`, so replay refuses to grade a run whose verifier never ran (the wired path and its six refusal codes are in the 5c-2c section). `finishMs` (900 s, volatile) bounds `finish` and `verifyMs` (600 s, volatile) the verification inside it; a failed or late finish publishes the answer, parse, apply, verifier and verifier-evidence members incomplete.
@@ -1940,7 +1980,9 @@ Failure isolation. A throw, a hang, the deadline, an abort or a missing scope co
 replay refuse the whole run) and the evidence says `unavailable` with one of `VERIFICATION_EVIDENCE_REASON`
 (`verification_failed`, `scope_unavailable`, `candidate_unreadable`). The paid answer and the candidate members are published
 as before. Verification minutes are not model time: the port stamps `ObservationEvidence.durationMs` just before `finish`
-(injectable `monotonic`, default `performance.now`) and `runSlot` stores that value.
+(injectable `monotonic`, default `performance.now`) and `runSlot` stores that value. The span starts when the run frame is
+written to the child (`onRunFrameSent`), so the child's startup installation scan is not model time either; a runner
+that never reports the write yields no evidence. The judge port measures its span the same way.
 
 Role-limited cleanup. `cleanupJournalled(journal, docker, { role })` settles only the entries of that role. The supervisor
 shares the observation scope's journal and cleans only role `verify`; the gateway, the networks and every other container

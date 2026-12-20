@@ -10,6 +10,7 @@ import {
   type ResultFrame,
   type RunFrame,
 } from '../src/benchmark/child-protocol.js';
+import { COHORT_RECIPE, COHORT_RECIPE_HASH } from '../src/benchmark/cohort-inventory.js';
 import { resolveIdentity } from '../src/benchmark/resource-owner.js';
 import type { ChildStores } from '../src/benchmark/observation-stores.js';
 import { createChildRunner } from '../src/benchmark/observation-child-runner.js';
@@ -58,11 +59,24 @@ const result = (): ResultFrame => ({
   created: [{ name: 'c1', id: hex(32) }],
   cleaned: [],
 });
+const inventory = {
+  executionMode: 'source' as const,
+  worker: 'a'.repeat(64),
+  libraries: 'b'.repeat(64),
+  module: 'c'.repeat(64),
+};
+const expectedRuntime = { process: { node: '26.0.0', platform: 'linux', arch: 'x64' }, inventory };
+const readyInventory = {
+  ...inventory,
+  recipeVersion: COHORT_RECIPE.version,
+  recipeHash: COHORT_RECIPE_HASH,
+};
 const readyLine = `${JSON.stringify({
   kind: CHILD_READY_KIND,
   installId: identity.installId,
   pid: 4242,
   node: { version: 'v26.0.0', platform: 'linux', arch: 'x64' },
+  inventory: readyInventory,
 })}\n`;
 
 const stores: ChildStores = {
@@ -126,6 +140,7 @@ const entry = () => ({ entry: '/abs/child.ts', loader: 'tsx' as const });
 const runner = (f: ReturnType<typeof fakeCollect>) =>
   createChildRunner({
     liveInstallId: LIVE,
+    expectedRuntime,
     collect: f.collect,
     resolveEntry: entry,
     killGraceMs: KILL_GRACE,
@@ -139,6 +154,7 @@ const ctx = (over: Record<string, unknown> = {}) => ({
   home,
   identity,
   stores,
+  onRunFrameSent: vi.fn(),
   ...over,
 });
 const outcome = <T>(p: Promise<T>) => {
@@ -164,6 +180,61 @@ describe('createChildRunner', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] }),
   );
   afterEach(() => vi.useRealTimers());
+
+  it('reports the run-frame write after verified ready, before the result', async () => {
+    const f = fakeCollect();
+    const onRunFrameSent = vi.fn(() => {
+      expect(f.written).toHaveLength(1);
+    });
+    const run = outcome(runner(f)(frame(), ctx({ onRunFrameSent })));
+    await tick(READY - 10);
+    expect(onRunFrameSent).not.toHaveBeenCalled();
+    f.chunk(readyLine);
+    await tick();
+    expect(onRunFrameSent).toHaveBeenCalledTimes(1);
+    expect(run.done).toBe(false);
+    f.chunk(`${JSON.stringify(result())}\n`);
+    f.finish({ exitCode: 0 });
+    await tick();
+    expect(run.error).toBeUndefined();
+    expect(onRunFrameSent).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not report a run frame when writing stdin throws', async () => {
+    const f = fakeCollect();
+    f.stdin.write.mockImplementation(() => {
+      throw new Error('closed');
+    });
+    const onRunFrameSent = vi.fn();
+    const run = outcome(runner(f)(frame(), ctx({ onRunFrameSent })));
+    await tick();
+    f.chunk(readyLine);
+    await tick(KILL_GRACE);
+    expect(run.error).toMatchObject({ code: 'child_run_exited' });
+    expect(onRunFrameSent).not.toHaveBeenCalled();
+  });
+
+  it.each(['node', 'platform', 'arch', 'worker', 'libraries', 'module', 'missing', 'recipe'])(
+    'refuses child %s drift without delivering a run frame',
+    async (key) => {
+      const f = fakeCollect();
+      const onRunFrameSent = vi.fn();
+      const run = outcome(runner(f)(frame(), ctx({ onRunFrameSent })));
+      await tick();
+      const ready = JSON.parse(readyLine);
+      if (['node', 'platform', 'arch'].includes(key))
+        ready.node[key === 'node' ? 'version' : key] = 'changed';
+      else if (key === 'missing') delete ready.inventory;
+      else if (key === 'recipe') ready.inventory.recipeVersion = 'unsupported';
+      else ready.inventory[key] = 'd'.repeat(64);
+      f.chunk(JSON.stringify(ready) + '\n');
+      await tick(KILL_GRACE);
+      expect(run.error).toBeDefined();
+      expect(f.written).toEqual([]);
+      expect(onRunFrameSent).not.toHaveBeenCalled();
+      expect(f.stdin.end).toHaveBeenCalled();
+    },
+  );
 
   it('K1: the lease reaches the child only in the run frame on stdin', async () => {
     const f = fakeCollect();
@@ -298,6 +369,7 @@ describe('createChildRunner', () => {
       const controller = new AbortController();
       const run = createChildRunner({
         liveInstallId: LIVE,
+        expectedRuntime,
         collect: f.collect,
         resolveEntry: entry,
         killGraceMs: KILL_GRACE,
@@ -331,12 +403,20 @@ describe('createChildRunner', () => {
 
   it('K8: a child that never becomes ready ends at the ready budget', async () => {
     const f = fakeCollect();
-    const run = outcome(runner(f)(frame(), ctx()));
+    const onRunFrameSent = vi.fn();
+    const run = outcome(runner(f)(frame(), ctx({ onRunFrameSent })));
     await tick(READY - 1);
     expect(run.done).toBe(false);
     await tick(1);
     await tick(KILL_GRACE);
     expect(run.error).toMatchObject({ code: 'child_ready_timeout' });
     expect(f.state.aborted).toBe(true);
+    expect(onRunFrameSent).not.toHaveBeenCalled();
   });
+});
+
+it('requires the admitted child runtime before constructing a runner', () => {
+  expect(() => createChildRunner({ liveInstallId: LIVE } as never)).toThrow(
+    'cohort_measurement_unavailable',
+  );
 });

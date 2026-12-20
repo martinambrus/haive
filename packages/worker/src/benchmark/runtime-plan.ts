@@ -11,6 +11,7 @@ export async function buildRuntimePlan(
   rawRuntime: unknown,
   vendorDir: string,
   vendorLimits?: Partial<MutationLimits>,
+  verify?: (effective: Pick<import('./bench-plan.js').BenchPlan, 'cohort' | 'runtime'>) => void,
 ): Promise<ReturnType<typeof buildPlan>> {
   const input = parsePlanInput(rawInput);
   const { cohort, runtime, calibration, policyHash, judging } = await deriveRuntimeCohort(
@@ -20,6 +21,7 @@ export async function buildRuntimePlan(
     vendorDir,
     vendorLimits,
   );
+  verify?.({ cohort, runtime });
   const provider = runtime.contestant.provider;
   const effective = {
     ...input,

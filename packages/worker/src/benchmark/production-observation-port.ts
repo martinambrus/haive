@@ -63,6 +63,7 @@ export interface ProductionPortImages {
 }
 
 export interface ProductionPortInput {
+  childRuntime: import('./cohort-enforcement.js').CohortAdmission;
   /** The caller's already-open artifact store; its root is the port's artifact root and a Docker-visible bind source. */
   artifacts: Pick<ArtifactStore, 'root' | 'packLocation'>;
   store: Pick<RunStore, 'getPack'>;
@@ -223,7 +224,10 @@ export async function buildProductionOptions(
         ...start,
         images: { postgres: images.postgres, redis: images.redis },
       }),
-    runChild: (deps.createChildRunner ?? createChildRunner)({ liveInstallId }),
+    runChild: (deps.createChildRunner ?? createChildRunner)({
+      liveInstallId,
+      expectedRuntime: input.childRuntime,
+    }),
     priceLookup: input.pricing.chosen,
     ...deps.options,
   };

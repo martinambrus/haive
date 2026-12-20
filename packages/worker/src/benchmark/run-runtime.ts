@@ -9,6 +9,8 @@ import { openProductionModuleStore } from './bench-runtime.js';
 import { isCancellation, within } from './bounded-wait.js';
 import { RUN_WAITS, type RunWaits } from './run-waits.js';
 import { buildCohort } from './cohort.js';
+import { verifyAdmission, type CohortAdmission } from './cohort-enforcement.js';
+import { CohortMeasurementRefusal, type MeasurementRefusalCode } from './cohort-inventory.js';
 import { BrokerRefusal, CredentialBroker, type BrokerRefusalCode } from './credential-broker.js';
 import { productionDockerPort } from './docker-context.js';
 import { allowlistIdentity, egressProfile } from './egress-profile.js';
@@ -41,6 +43,7 @@ export class RunRuntimeRefusal extends Error {
   constructor(
     readonly code: (typeof RUN_RUNTIME_CODES)[number],
     readonly detail?:
+      | MeasurementRefusalCode
       | BrokerRefusalCode
       | 'credentials_unavailable'
       | 'contestant'
@@ -55,6 +58,7 @@ export class RunRuntimeRefusal extends Error {
   }
 }
 export interface RunRuntimeInput {
+  admission?: CohortAdmission;
   plan: BenchPlan;
   planHash: string;
   artifacts: Pick<ArtifactStore, 'root' | 'packLocation'>;
@@ -118,6 +122,7 @@ export async function openRunRuntime(
   } catch {
     throw new RunRuntimeRefusal('runtime_mismatch');
   }
+  await verifyAdmission(input.admission, plan, input.planHash);
   const document = runtime!;
   const openMs = deps.openMs ?? input.waits?.openMs ?? RUN_WAITS.openMs;
   const closeMs = deps.closeMs ?? input.waits?.closeMs ?? RUN_WAITS.closeMs;
@@ -282,6 +287,7 @@ export async function openRunRuntime(
       | {
           ok: false;
           code:
+            | MeasurementRefusalCode
             | BrokerRefusalCode
             | 'credentials_unavailable'
             | 'prices_unavailable'
@@ -290,6 +296,12 @@ export async function openRunRuntime(
         }
     > {
       assertOpen();
+      try {
+        await verifyAdmission(input.admission, plan, input.planHash);
+      } catch (error) {
+        if (error instanceof CohortMeasurementRefusal) return { ok: false, code: error.code };
+        throw error;
+      }
       for (const ref of [plan.providerRef, document.judge.profile.credentialRef]) {
         let detail: BrokerRefusalCode | 'credentials_unavailable' = 'credentials_unavailable';
         const check = await within(
@@ -360,6 +372,7 @@ export async function openRunRuntime(
         () =>
           (deps.contestant ?? createProductionObservationPort)(
             {
+              childRuntime: input.admission!,
               artifacts: input.artifacts,
               store: store.store,
               registryDir: input.registryDir,
@@ -418,6 +431,7 @@ export async function openRunRuntime(
         assertOpen();
         try {
           const judge = (deps.judge ?? createProductionJudgePort)({
+            childRuntime: input.admission!,
             artifactRoot: input.artifacts.root,
             liveInstallId,
             experimentId,

@@ -1,3 +1,4 @@
+import './support/benchmark-enforcement-fake.js';
 import { randomUUID } from 'node:crypto';
 import { rm, writeFile } from 'node:fs/promises';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -31,6 +32,15 @@ beforeAll(async () => {
     f.runtime.judge.profile.imageIdentity = image('8');
     const built = await buildRuntimePlan(f.pack, f.input, f.runtime, f.vendorDir);
     template = {
+      admission: {
+        process: built.plan.cohort.process,
+        inventory: {
+          executionMode: 'source',
+          worker: 'a'.repeat(64),
+          libraries: 'b'.repeat(64),
+          module: 'c'.repeat(64),
+        },
+      },
       plan: built.plan,
       planHash: built.planHash,
       artifacts: {

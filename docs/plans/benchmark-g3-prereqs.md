@@ -1,8 +1,9 @@
 # Benchmark G3 approval prerequisites: calibration corpus and measured cohort (T867)
 
 > Status: approved 2026-12-20 (owner Q&A decisions 33 and 34; recommendations auto-accepted). Zero spend throughout.
-> Progress: PR A (`bench key-calibration`) merged 2026-12-20 (PR 1557, `97651569f`); PR B (`bench cohort`) in its PR;
-> the `implement-a` corpus authored by agy and accepted by `bench key-calibration` outside the repo; PR C briefed.
+> Progress: PR A (`bench key-calibration`) merged 2026-12-20 (PR 1557, `97651569f`); PR B (`bench cohort`) merged
+> (PR 1559, `eccb53d7e`); PR C (enforcement) in its PR; the `implement-a` corpus authored by agy and accepted by
+> `bench key-calibration` outside the repo.
 > Design from a Codex read-only map on main `de295921d` (`.claude/tmp/codex-run/SB-PREQ/t867/prereq/design-1/last.txt`).
 > The first paid plan (`docs/plans/benchmark-g3-run.md`) waits on both.
 

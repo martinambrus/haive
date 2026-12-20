@@ -36,10 +36,10 @@ import { RUN_WAITS, type RunWaits } from './run-waits.js';
 import { buildRuntimePlan } from './runtime-plan.js';
 import { RuntimePlanRefusal } from './runtime-document.js';
 import { VerificationSourceRefusal } from './verification-source.js';
-import { buildPlan, PlanRefusal, type BenchPlan } from './bench-plan.js';
+import { parsePlanInput, PlanRefusal, type BenchPlan } from './bench-plan.js';
 import { createBenchJudgedChain, JudgeChainRefusal } from './bench-judged-chain.js';
-import { CohortRefusal, isExportable } from './cohort.js';
-import { readObject } from './manifest-inputs.js';
+import { CohortRefusal, buildCohort, isExportable } from './cohort.js';
+import { readHostFile } from './manifest-inputs.js';
 import { restoreBaseFromPack } from './pack-restore.js';
 import type { RecoveryRequest, ResourceRecovery } from './observation-recovery.js';
 import { publishPack } from './publish-pack.js';
@@ -198,14 +198,14 @@ const SPECS: Record<
   },
   'dry-plan': {
     usage:
-      'usage: bench dry-plan --pack <dir> --input <file> [--runtime <abs file> --vendor-dir <abs dir>]',
+      'usage: bench dry-plan --pack <dir> --input <file> --runtime <abs file> --vendor-dir <abs dir>',
     values: ['pack', 'input', 'runtime', 'vendor-dir'],
     switches: [],
-    required: ['pack', 'input'],
+    required: ['pack', 'input', 'runtime', 'vendor-dir'],
   },
   run: {
     usage:
-      'usage: bench run --pack <dir> --input <file> --approved-plan-hash <hash> --account-ref <id> --artifact-root <abs dir> [--experiment <uuid>] [--phase primary|extra|all] [--concurrency 1] [--runtime <abs file> --vendor-dir <abs dir>] [--registry-dir <abs dir>] (a second signal exits 130 without cleanup; a send in flight then needs bench recover)',
+      'usage: bench run --pack <dir> --input <file> --approved-plan-hash <hash> --account-ref <id> --artifact-root <abs dir> [--experiment <uuid>] [--phase primary|extra|all] [--concurrency 1] --runtime <abs file> --vendor-dir <abs dir> [--registry-dir <abs dir>] (a second signal exits 130 without cleanup; a send in flight then needs bench recover)',
     values: [
       'pack',
       'input',
@@ -220,7 +220,15 @@ const SPECS: Record<
       'registry-dir',
     ],
     switches: [],
-    required: ['pack', 'input', 'approved-plan-hash', 'account-ref', 'artifact-root'],
+    required: [
+      'pack',
+      'input',
+      'approved-plan-hash',
+      'account-ref',
+      'artifact-root',
+      'runtime',
+      'vendor-dir',
+    ],
   },
   status: {
     usage: 'usage: bench status --experiment <uuid>',
@@ -391,10 +399,10 @@ async function readPack(file: string): Promise<Pack> {
   }
 }
 
-async function readJson(file: string): Promise<unknown> {
+async function readJson(file: string, maxBytes = 1024 * 1024): Promise<unknown> {
   try {
-    const { data } = await readObject(path.dirname(file), path.basename(file), 1024 * 1024);
-    return JSON.parse(data.toString('utf8')) as unknown;
+    const { data } = await readHostFile(file, maxBytes);
+    return parseStrictJson(data, { jsonBytes: maxBytes });
   } catch {
     throw new BenchRefusal('input_unreadable');
   }
@@ -452,8 +460,7 @@ async function cohort({ deps, values, out }: Ctx): Promise<number> {
     throw new RangeError('Invalid cohort document limit');
   const document = async (file: string, plan: boolean): Promise<unknown> => {
     try {
-      const { data } = await readObject(path.dirname(file), path.basename(file), maxBytes);
-      return parseStrictJson(data, { jsonBytes: maxBytes });
+      return await readJson(file, maxBytes);
     } catch {
       if (plan) throw new CohortMeasurementRefusal('plan_invalid');
       throw new BenchRefusal('input_unreadable');
@@ -516,29 +523,42 @@ async function validate({ values, out, base }: Ctx): Promise<number> {
   return 0;
 }
 
-async function loadPlan(ctx: Ctx) {
+async function loadPlan(ctx: Ctx, paid = false) {
   const pack = await readPack(path.resolve(ctx.base, ctx.values.get('pack')!));
-  const input = await readJson(path.resolve(ctx.base, ctx.values.get('input')!));
+  const input = parsePlanInput(await readJson(path.resolve(ctx.base, ctx.values.get('input')!)));
   const runtimeFile = ctx.values.get('runtime');
-  if (runtimeFile) {
-    const runtime = await readJson(runtimeFile);
-    return {
-      pack,
-      ...(await buildRuntimePlan(
-        pack,
-        input,
-        runtime,
-        ctx.values.get('vendor-dir')!,
-        ctx.deps.vendorLimits,
-      )),
-    };
-  }
-  return { pack, ...buildPlan(pack.manifest, input) };
+  const { measureForPlan, verifyEffectivePlan, admitPlan } =
+    await import('./cohort-enforcement.js');
+  // Legacy cohorts remain readable by buildPlan/replay, but cannot create a paid approval.
+  const runtime = runtimeFile ? await readJson(runtimeFile) : undefined;
+  const measured = await measureForPlan(
+    pack,
+    buildCohort(input.cohort).cohort.fixture.unitId,
+    runtime,
+    ctx.values.get('vendor-dir')!,
+    paid,
+    ctx.deps.vendorLimits,
+  );
+  const built = await buildRuntimePlan(
+    pack,
+    input,
+    runtime,
+    ctx.values.get('vendor-dir')!,
+    ctx.deps.vendorLimits,
+    (effective) => verifyEffectivePlan(measured, effective),
+  );
+  return { pack, ...built, measured, admission: admitPlan(measured, built.plan, built.planHash) };
 }
 
 async function dryPlan(ctx: Ctx): Promise<number> {
-  const { plan, planHash } = await loadPlan(ctx);
-  ctx.out({ plan, planHash, exportable: isExportable(plan.cohort) });
+  const loaded = await loadPlan(ctx);
+  const { plan, planHash, measured } = loaded;
+  ctx.out({
+    plan,
+    ...(measured.attested ? { planHash } : { code: 'build_unattested' }),
+    attested: measured.attested,
+    exportable: measured.attested && isExportable(plan.cohort),
+  });
   return 0;
 }
 
@@ -821,8 +841,11 @@ async function runWithSignal(
       throw new BenchRefusal('database_unavailable');
     }
   };
-  const { pack, plan, planHash, experimentInput } = await loadPlan(ctx);
+  const loaded = await loadPlan(ctx, true);
+  const { pack, plan, planHash, experimentInput, admission } = loaded;
   signal.throwIfAborted();
+  const { verifyAdmission } = await import('./cohort-enforcement.js');
+  await verifyAdmission(admission, plan, planHash);
   if (values.get('approved-plan-hash') !== planHash) {
     out(refusedLine('plan_not_approved'));
     return 3;
@@ -858,6 +881,7 @@ async function runWithSignal(
     if ((deps.controllerUid ?? (() => process.getuid?.()))() !== SANDBOX_UID)
       throw new BenchRefusal('controller_uid_mismatch');
   }
+  await verifyAdmission(admission, plan, planHash);
   const artifacts = await openArtifacts(root);
   signal.throwIfAborted();
   const phase = values.get('phase') ?? 'primary';
@@ -991,6 +1015,7 @@ async function runWithSignal(
             experimentId: exp.id,
             slotId,
             ...(result.detail ? { detail: result.detail } : {}),
+            ...(result.paths?.length ? { paths: result.paths } : {}),
           }),
         );
       } else if (result.status === 'in_flight') {
@@ -1010,6 +1035,7 @@ async function runWithSignal(
   let runtime: RunRuntime;
   try {
     runtime = await deps.openRunRuntime!({
+      admission,
       plan,
       planHash,
       artifacts,
@@ -1427,7 +1453,11 @@ function refusalCode(error: unknown): string | null {
   return null;
 }
 
-export async function runBenchCommand(argv: readonly string[], deps: BenchDeps): Promise<number> {
+async function commandContext(
+  argv: readonly string[],
+  deps: BenchDeps,
+  handle: (ctx: Ctx) => Promise<number>,
+): Promise<number> {
   const stdout = deps.stdout ?? ((line) => void process.stdout.write(`${line}\n`));
   const stderr = deps.stderr ?? ((line) => void process.stderr.write(`${line}\n`));
   const command = argv[0] as Command;
@@ -1441,7 +1471,7 @@ export async function runBenchCommand(argv: readonly string[], deps: BenchDeps):
       base,
       out: (obj) => stdout(JSON.stringify(obj)),
     };
-    return await HANDLERS[command](ctx);
+    return await handle(ctx);
   } catch (error) {
     if (error instanceof UsageError) {
       stderr(error.message);
@@ -1466,4 +1496,37 @@ export async function runBenchCommand(argv: readonly string[], deps: BenchDeps):
     stdout(JSON.stringify({ result: 'failed', code: 'unexpected' }));
     return 1;
   }
+}
+
+export async function runBenchCommand(argv: readonly string[], deps: BenchDeps): Promise<number> {
+  return commandContext(argv, deps, (ctx) => HANDLERS[argv[0] as Command](ctx));
+}
+
+/** Refuses usage and a non-approved plan offline, but grants no execution authority.
+ * Called only in the disposable precheck process, never in the measured controller. */
+export async function precheckBenchCommand(
+  argv: readonly string[],
+  deps: Pick<BenchDeps, 'stdout' | 'stderr' | 'cwd'> = {},
+): Promise<number> {
+  return commandContext(argv, deps, async (ctx) => {
+    if (argv[0] !== 'run') return 0;
+    const approval = ctx.values.get('approved-plan-hash')!;
+    if (!hashSchema.safeParse(approval).success) throw new BenchRefusal('plan_not_approved');
+    let computed: string;
+    try {
+      const pack = await readPack(path.resolve(ctx.base, ctx.values.get('pack')!));
+      const input = parsePlanInput(
+        await readJson(path.resolve(ctx.base, ctx.values.get('input')!)),
+      );
+      const runtime = await readJson(ctx.values.get('runtime')!);
+      computed = (await buildRuntimePlan(pack, input, runtime, ctx.values.get('vendor-dir')!))
+        .planHash;
+    } catch {
+      // A failure to derive is not an approval verdict. Preserve measured refusal precedence,
+      // in particular judge build drift before calibration. The controller will fail closed.
+      return 0;
+    }
+    if (computed !== approval) throw new BenchRefusal('plan_not_approved');
+    return 0;
+  });
 }

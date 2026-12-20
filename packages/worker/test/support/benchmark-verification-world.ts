@@ -431,6 +431,7 @@ export async function verificationWorld(opts: WorldOptions = {}) {
     timeouts: { ...TIMEOUTS, ...opts.timeouts },
     monotonic: () => clock,
     runChild: async (frame, ctx) => {
+      ctx.onRunFrameSent();
       childCalls.push(frame);
       const repo = frame.repo;
       if (!repo) throw new Error('the frame carries no repository');

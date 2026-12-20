@@ -1,3 +1,5 @@
+import { CohortRefusal } from '../src/benchmark/cohort.js';
+import { ChildLaunchError } from '../src/benchmark/isolated-runtime.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
@@ -305,6 +307,7 @@ interface Over {
   timeouts?: ObservationPortOptions['timeouts'];
   readLimits?: ObservationPortOptions['readLimits'];
   monotonic?: () => number;
+  reportRunFrameSent?: boolean;
 }
 
 function world(over: Over = {}) {
@@ -357,8 +360,10 @@ function world(over: Over = {}) {
         cleanupMs: number;
       };
     }>,
-    impl: async (frame: RunFrame, ctx: { scopeDir: string }): Promise<ResultFrame> =>
-      executedFrame(ctx.scopeDir, frame.names),
+    impl: async (
+      frame: RunFrame,
+      ctx: Parameters<NonNullable<ObservationPortOptions['runChild']>>[1],
+    ): Promise<ResultFrame> => executedFrame(ctx.scopeDir, frame.names),
   };
   const prepared = (): PreparedContestant => ({
     spec: { command: 'claude', args: ['-p'], env: {} },
@@ -397,6 +402,7 @@ function world(over: Over = {}) {
     monotonic: over.monotonic,
     runChild: (frame, ctx) => {
       child.calls.push({ frame, ctx });
+      if (over.reportRunFrameSent !== false) ctx.onRunFrameSent();
       return child.impl(frame, ctx);
     },
     priceLookup: over.priceLookup,
@@ -547,7 +553,7 @@ describe('E2 single send', () => {
 
 describe('E3 refusals', () => {
   it.each([
-    ['refused', 'mount_bind_arbitrary', 'child_refused:mount_bind_arbitrary'],
+    ['refused', 'mount_bind_arbitrary', 'child_refused'],
     ['failed', 'invocation_failed', 'child_failed:invocation_failed'],
   ] as const)('%s throws its code and still feeds the scope', async (status, code, message) => {
     const w = world();
@@ -1381,11 +1387,25 @@ describe('E8 runSlot with the real port', () => {
     expect(holding([...files, planted])).toEqual([planted]);
   });
 
+  it.each(['runtime_mismatch', 'child_refused', 'child_ready_timeout'] as const)(
+    'execute preserves %s without child text',
+    async (code) => {
+      const w = world();
+      w.child.impl = async () => {
+        throw code === 'runtime_mismatch'
+          ? new CohortRefusal(code, ['process.node'])
+          : new ChildLaunchError(code, 'private text');
+      };
+      expect(await thrown(w)).toBe(code);
+      expect(w.broker.finishCalls).toEqual([w.lease]);
+    },
+  );
+
   it('a refused child still finishes the lease once and finalizes the run without an artifact', async () => {
     const w = world();
     w.child.impl = async (frame) => refusedFrame(frame.names, 'refused', 'mount_bind_arbitrary');
     const { store, done } = await slot(w);
-    expect(done.status).toBe('finalized');
+    expect(done).toMatchObject({ status: 'refused', code: 'child_refused' });
     expect(w.broker.finishCalls).toEqual([w.lease]);
     expect(w.fake.isEmpty()).toBe(true);
     expect(readdirSync(w.scopes)).toEqual([]);
@@ -1549,6 +1569,35 @@ describe('T867 5c-2c finish seams', () => {
     };
     const ev = await run(w);
     expect(ev.durationMs).toBe(5_000);
+  });
+
+  it('model duration excludes startup before the run frame is sent', async () => {
+    let clock = 0;
+    const w = world({ monotonic: () => clock, reportRunFrameSent: false });
+    w.child.impl = async (frame, ctx) => {
+      clock += 300_000;
+      ctx.onRunFrameSent();
+      clock += 5_000;
+      return executedFrame(ctx.scopeDir, frame.names);
+    };
+    expect((await run(w)).durationMs).toBe(5_000);
+  });
+
+  it('refuses model evidence without a run-frame-sent notification', async () => {
+    let clock = 0;
+    const w = world({ monotonic: () => clock, reportRunFrameSent: false });
+    w.child.impl = async (frame, ctx) => {
+      clock += 305_000;
+      return executedFrame(ctx.scopeDir, frame.names);
+    };
+    const proof = await proven(w);
+    try {
+      await expect(drive(w.port.execute(w.req, { proof }))).rejects.toThrow(
+        'child_run_timing_missing',
+      );
+    } finally {
+      await drive(proof.release());
+    }
   });
 });
 

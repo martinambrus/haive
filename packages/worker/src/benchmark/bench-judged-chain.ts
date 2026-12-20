@@ -54,7 +54,12 @@ function requireClean(
   failure: 'observations_invalid' | 'unqualified' = 'observations_invalid',
 ): void {
   if (result.status === 'refused')
-    throw new JudgeChainRefusal(result.code, false, undefined, result.cleanupCode);
+    throw new JudgeChainRefusal(
+      result.code,
+      result.code === 'runtime_mismatch' || result.code === 'child_refused',
+      undefined,
+      result.cleanupCode,
+    );
   if (result.status === 'in_flight' || result.status === 'lost_claim')
     throw new JudgeChainRefusal('recovery_required');
   if (!result.result || result.result.outcome !== 'completed' || result.result.exclusions.length)

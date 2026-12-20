@@ -266,6 +266,8 @@ export interface JudgeWorldOver {
   lease?: (base: Lease) => Lease;
   withoutRunChild?: boolean;
   childMode?: ChildMode;
+  monotonic?: () => number;
+  reportRunFrameSent?: boolean;
 }
 
 export const SHORT_PROMPT = 'Synthetic judge prompt: decide each fact. Return JSON only.';
@@ -354,7 +356,11 @@ export function judgeWorld(over: JudgeWorldOver = {}) {
     }>,
     /** Replace to script a call; the default follows `mode`. */
     run: undefined as
-      undefined | ((frame: RunFrame, ctx: { scopeDir: string }) => Promise<ResultFrame>),
+      | undefined
+      | ((
+          frame: RunFrame,
+          ctx: Parameters<NonNullable<JudgePortOptions['runChild']>>[1],
+        ) => Promise<ResultFrame>),
     outOpts: {} as OutOpts,
     /** Every frame the child returned, in order. */
     results: [] as ResultFrame[],
@@ -394,6 +400,7 @@ export function judgeWorld(over: JudgeWorldOver = {}) {
     callLimits: { ...CALL_LIMITS, ...over.callLimits },
     outcomeMaxBytes: over.outcomeMaxBytes ?? OUTCOME_MAX,
     timeouts: { ...TIMEOUTS, ...over.timeouts },
+    monotonic: over.monotonic,
     startStores: async () => ({
       postgres: { id: hex(32), name: 'private-pg' },
       provisionRetrieval: async () => {
@@ -417,6 +424,7 @@ export function judgeWorld(over: JudgeWorldOver = {}) {
       ? {}
       : {
           runChild: (frame, ctx) => {
+            if (over.reportRunFrameSent !== false) ctx.onRunFrameSent();
             child.calls.push({
               frame,
               ctx,

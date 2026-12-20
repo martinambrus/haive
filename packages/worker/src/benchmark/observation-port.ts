@@ -1,3 +1,4 @@
+import { ChildExecutionRefusal, childExecutionRefusal } from './child-execution-refusal.js';
 import { createHash } from 'node:crypto';
 import type { AuthMode, CacheTtl, LivePriceRow } from '@haive/shared';
 import type { CliCommandSpec, CliProviderName } from '../cli-adapters/types.js';
@@ -96,8 +97,9 @@ export const OBSERVATION_PORT_TIMEOUTS = {
   finishMs: 900_000,
   /** The verification inside finish, bounded through `FinishScope.bounded`. VOLATILE: must stay below `finishMs`. */
   verifyMs: 600_000,
-  /** The isolated child's startup budget: it must be ready within this, and the run window starts after it. */
-  childReadyMs: 60_000,
+  /** Startup includes a full installation scan before ready (about 160 s measured under load, over 300 s at load
+   * average 22 on 16 cores); the run window starts afterwards. VOLATILE tuning. */
+  childReadyMs: 600_000,
   /** The isolated child's teardown reserve after its run window. */
   childCleanupMs: 30_000,
 } as const;
@@ -188,6 +190,8 @@ export interface ObservationPortOptions {
       readyMs: number;
       /** The teardown reserve after the run window. */
       cleanupMs: number;
+      /** Called once after verified ready, when the run frame is written to the child. */
+      onRunFrameSent(): void;
       home: string;
       identity: OwnerIdentity;
       stores?: ChildStores;
@@ -769,7 +773,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     if (state.released) throw new Error('proof_released');
     if (state.executed) throw new Error('execute_twice');
     state.executed = true;
-    const startedAt = now();
+    let startedAt: number | undefined;
     const { scope, lease, prepared, inflight } = state;
     if (signal?.aborted) throw new GaveUp('child_aborted');
 
@@ -822,6 +826,9 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
           deadlineMs,
           readyMs: t.childReadyMs,
           cleanupMs: t.childCleanupMs,
+          onRunFrameSent: () => {
+            startedAt ??= now();
+          },
           home: scope.home,
           identity: state.identity,
           stores: state.stores?.child,
@@ -851,13 +858,15 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       ]);
     } catch (e) {
       stop.abort();
-      throw e instanceof GaveUp ? e : new Error('child_error');
+      throw childExecutionRefusal(e) ?? (e instanceof GaveUp ? e : new Error('child_error'));
     } finally {
       clearTimeout(timer);
       if (onAbort) signal?.removeEventListener('abort', onAbort);
     }
     if (result === null) throw new Error('child_result_invalid');
+    if (result.status === 'refused') throw new ChildExecutionRefusal('child_refused');
     if (result.status !== 'executed') throw new Error(`child_${result.status}:${result.code}`);
+    if (startedAt === undefined) throw new Error('child_run_timing_missing');
     const executed = result.outcome!;
 
     const readOut = async (name: string, cap: number, want: ResultFile): Promise<Buffer> => {

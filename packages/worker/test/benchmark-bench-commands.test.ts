@@ -1,3 +1,4 @@
+import { enforcementFake, legacyRuntimeArgs } from './support/benchmark-enforcement-fake.js';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -65,6 +66,7 @@ async function setup(
   const pack = makePack(packMutate);
   const dir = tempDir();
   await publishPack(pack, { parent: dir, name: 'pack' }, { private: true });
+  const runtimeArgs = legacyRuntimeArgs(dir);
   const input = makeInput(pack, inputOver);
   writeFileSync(path.join(dir, 'input.json'), JSON.stringify(input));
   let planHash = sha256('unplannable');
@@ -83,6 +85,7 @@ async function setup(
       path.join(dir, 'pack'),
       '--input',
       path.join(dir, 'input.json'),
+      ...runtimeArgs,
       ...extra,
     ],
   };
@@ -107,6 +110,16 @@ describe('usage strictness', () => {
       'a second signal exits 130 without cleanup; a send in flight then needs bench recover',
     );
   });
+
+  it.each(['dry-plan', 'run'])(
+    '%s advertises required runtime and vendor arguments',
+    async (command) => {
+      const result = await bench([command], {});
+      expect(result.code).toBe(2);
+      expect(result.err.join('\n')).toContain('--runtime <abs file> --vendor-dir <abs dir>');
+      expect(result.err.join('\n')).not.toContain('[--runtime');
+    },
+  );
 
   it('advertises the supported serial concurrency', async () => {
     const result = await bench(['run'], {});
@@ -256,16 +269,21 @@ describe('validate', () => {
 });
 
 describe('dry-plan', () => {
-  it('is byte-identical twice, matches buildPlan and never opens a store', async () => {
+  it('production rejects a runtime-less dry-plan with usage before opening a store', async () => {
     const s = await setup();
     const openStore = vi.fn();
-    const a = await bench(['dry-plan', ...s.args()], { openStore });
-    const b = await bench(['dry-plan', ...s.args()], { openStore });
-    expect(a.code).toBe(0);
-    expect(a.out).toEqual(b.out);
-    expect(a.lines[0]!.planHash).toBe(s.planHash);
-    expect(a.lines[0]!.exportable).toBe(true);
-    expect(openStore).not.toHaveBeenCalled();
+    enforcementFake.real = true;
+    try {
+      const args = s.args();
+      args.splice(args.indexOf('--runtime'), 4);
+      const result = await bench(['dry-plan', ...args], { openStore });
+      expect(result.code).toBe(2);
+      expect(result.lines).toEqual([]);
+      expect(result.err[0]).toMatch(/^usage: bench dry-plan /);
+      expect(openStore).not.toHaveBeenCalled();
+    } finally {
+      enforcementFake.real = false;
+    }
   });
 
   it('changes the hash with the input and reports local-only cohorts', async () => {

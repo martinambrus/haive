@@ -13,6 +13,7 @@ const envelopeSchema = z.strictObject({
   plan: z.record(z.string(), z.unknown()),
   planHash: hashSchema,
   exportable: z.boolean(),
+  attested: z.boolean().optional(),
 });
 
 /** Rebuild the entire dry-plan envelope, including its cell snapshots, slots and effective runtime.

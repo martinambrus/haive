@@ -62,6 +62,7 @@ if (url && new URL(url).pathname !== '/benchmark_runtime_test')
 const OWNER = 's3d1-test';
 const IMAGE = 'redis:8.4-alpine';
 const MINUTE = 120_000;
+const CHILD_LIFECYCLE_MS = 660_000;
 const dbPolicy = { forbidden: [], resolve: async () => [] as string[] };
 
 const newIdentity = (): OwnerIdentity =>
@@ -663,8 +664,8 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
                   },
                 }),
               deadlines: planObservationDeadlines({
-                totalMs: 100_000,
-                readyMs: 60_000,
+                totalMs: 640_000,
+                readyMs: 600_000,
                 cleanupMs: 20_000,
               }),
             });
@@ -741,7 +742,7 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
         expect(after.db).toEqual({ database: 0, role: 0 });
         expect(after.containers).toEqual([]);
       },
-      MINUTE,
+      CHILD_LIFECYCLE_MS,
     );
 
     it(
@@ -764,7 +765,7 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
         expect(after.db).toEqual({ database: 0, role: 0 });
         expect(after.containers).toEqual([]);
       },
-      MINUTE,
+      CHILD_LIFECYCLE_MS,
     );
 
     it(
@@ -798,7 +799,7 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
           }
         }
       },
-      MINUTE,
+      CHILD_LIFECYCLE_MS,
     );
 
     const frameLine = (
@@ -866,7 +867,7 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
         });
         expect(kinds(stdout)).toEqual([CHILD_READY_KIND, CHILD_RESULT_KIND]);
       },
-      MINUTE,
+      CHILD_LIFECYCLE_MS,
     );
 
     it(
@@ -907,7 +908,7 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
           expect(exchanged?.exit.stderrTail).not.toContain(poison);
         }
       },
-      MINUTE * 3,
+      CHILD_LIFECYCLE_MS * 3,
     );
 
     it(
@@ -935,7 +936,7 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
         expect(leaks(lease, seen)).toEqual([]);
         expect(leaks(marker, [...seen, ['planted', `x${marker}x`]])).toEqual(['planted']);
       },
-      MINUTE,
+      CHILD_LIFECYCLE_MS,
     );
 
     it(
@@ -947,7 +948,7 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
         expect(stopped).toMatchObject({ exitCode: 0, outputLimited: false, timedOut: false });
         expect(kinds(exchanged!)).toEqual([CHILD_READY_KIND]);
       },
-      MINUTE,
+      CHILD_LIFECYCLE_MS,
     );
 
     it(
@@ -1013,7 +1014,7 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
           await cleanupJournalled(journal, docker);
         }
       },
-      MINUTE,
+      CHILD_LIFECYCLE_MS,
     );
 
     it(
@@ -1061,7 +1062,7 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
           await listingFor(docker, ['ps', '-a', '-q', '--no-trunc', '--filter', `id=${id}`]),
         ).toEqual([]);
       },
-      MINUTE,
+      CHILD_LIFECYCLE_MS,
     );
   });
 });

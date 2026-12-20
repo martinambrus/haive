@@ -43,7 +43,9 @@ export type MeasurementRefusalCode =
   | 'cohort_measurement_changed'
   | 'cohort_recipe_unsupported'
   | 'cohort_measurement_mismatch'
-  | 'plan_invalid';
+  | 'plan_invalid'
+  | 'build_unattested'
+  | 'runtime_document_missing';
 export class CohortMeasurementRefusal extends Error {
   constructor(
     readonly code: MeasurementRefusalCode,
@@ -103,18 +105,29 @@ const safeName = (name: string) =>
   name !== '..' &&
   !/[\\/:\x00-\x1f\x7f]/.test(name) &&
   name.isWellFormed();
-const stamp = (
-  s: Awaited<ReturnType<NonNullable<Awaited<ReturnType<typeof openFileNoFollow>>>['stat']>>,
-) => [s.dev, s.ino, s.mode, s.size, s.mtimeMs, s.ctimeMs, s.nlink].join(':');
+type FileStat = Awaited<
+  ReturnType<NonNullable<Awaited<ReturnType<typeof openFileNoFollow>>>['stat']>
+>;
+const sharedFile = (s: FileStat) => s.isFile() && s.nlink > 1;
+const stamp = (s: FileStat, shared = sharedFile(s)) =>
+  [...[s.dev, s.ino, s.mode, s.size, s.mtimeMs], ...(shared ? [] : [s.ctimeMs, s.nlink])].join(':');
 
 /** Bounded descriptor read with before/after identity, bytes and permission checks.
- * pnpm store hardlinks are regular installed files: their link count and inode are part of
- * the stability witness. Symbolic links below an approved package anchor always refuse. */
-async function readInstalled(anchor: string, rel: string, maxBytes: number, retain: boolean) {
+ * Store hardlink churn changes ctime and nlink without changing executable bytes.
+ * A file measured as shared keeps that policy even if external links are removed.
+ * Symbolic links below an approved package anchor always refuse. */
+async function readInstalled(
+  anchor: string,
+  rel: string,
+  maxBytes: number,
+  retain: boolean,
+  shared?: boolean,
+) {
   const fh = await openFileNoFollow(anchor, rel, 'read', { strict: true });
   if (!fh) return unavailable();
   try {
     const before = await fh.stat();
+    shared ??= sharedFile(before);
     if (!(before.mode & 0o444) || before.size > maxBytes) return unavailable();
     const data = retain ? Buffer.alloc(before.size) : null;
     const chunk = Buffer.alloc(Math.min(64 * 1024, before.size));
@@ -127,14 +140,14 @@ async function readInstalled(anchor: string, rel: string, maxBytes: number, reta
       if (data) chunk.copy(data, at, 0, read.bytesRead);
       at += read.bytesRead;
     }
-    if (stamp(before) !== stamp(await fh.stat())) return changed();
+    if (stamp(before, shared) !== stamp(await fh.stat(), shared)) return changed();
     const named = await lstatNoFollow(anchor, rel, { strict: true });
-    if (!named || stamp(before) !== stamp(named.stats)) return changed();
+    if (!named || stamp(before, shared) !== stamp(named.stats, shared)) return changed();
     return {
       data,
       sha256: digest.digest('hex'),
       bytes: before.size,
-      stamp: stamp(before),
+      stamp: stamp(before, shared),
       mode: (before.mode & 0o111 ? '100755' : '100644') as InventoryEntry['mode'],
     };
   } finally {
@@ -175,10 +188,12 @@ export async function readInventory(
   const limits = limitsOf(overrides);
   try {
     if (!targets.length) return unavailable();
-    const pass = async () => {
+    const sharedFiles = new Map<string, boolean>();
+    const pass = async (hashBytes = true) => {
       const entries: InventoryEntry[] = [];
       const stamps: string[] = [];
       let count = 0;
+      let files = 0;
       let bytes = 0;
       const walk = async (
         target: InventoryTarget,
@@ -189,7 +204,9 @@ export async function readInventory(
         if (++count > limits.entries || depth > limits.depth) return unavailable();
         const info = await lstatNoFollow(target.anchor, rel, { strict: true });
         if (!info || !(info.stats.mode & 0o444)) return unavailable();
-        stamps.push(`${logical}:${stamp(info.stats)}`);
+        if (!sharedFiles.has(logical)) sharedFiles.set(logical, sharedFile(info.stats));
+        const shared = sharedFiles.get(logical)!;
+        stamps.push(`${logical}:${stamp(info.stats, shared)}`);
         if (info.kind === 'directory') {
           const listing = await readdirNoFollow(target.anchor, rel, {
             strict: true,
@@ -212,13 +229,16 @@ export async function readInventory(
             );
           }
         } else if (info.kind === 'file') {
+          files++;
+          if (!hashBytes) return;
           const read = await readInstalled(
             target.anchor,
             rel,
             Math.min(limits.fileBytes, limits.bytes - bytes),
             false,
+            shared,
           );
-          if (read.stamp !== stamp(info.stats)) return changed();
+          if (read.stamp !== stamp(info.stats, shared)) return changed();
           bytes += read.bytes;
           entries.push({
             path: logical,
@@ -230,9 +250,9 @@ export async function readInventory(
       };
       for (const target of [...targets].sort((a, b) => compare(a.logical, b.logical))) {
         if (!target.logical.split('/').every(safeName)) return unavailable();
-        const start = entries.length;
+        const start = files;
         await walk(target, target.rel, target.logical, 0);
-        if (entries.length === start) return unavailable();
+        if (files === start) return unavailable();
       }
       entries.sort((a, b) => compare(a.path, b.path));
       return { entries, stamps };
@@ -241,10 +261,24 @@ export async function readInventory(
     const second = await pass().catch(() => changed());
     const encoding = { entries: limits.entries * 2, jsonBytes: limits.jsonBytes };
     if (canonicalJson(first, encoding) !== canonicalJson(second, encoding)) return changed();
-    return {
+    const result = {
       entries: first.entries,
       hash: inventoryDigest(role, executionMode, first.entries, overrides),
+      // File identity/mode/size/mtime and every directory listing must still match.
+      // Single-link files also retain ctime and nlink.
+      // This witness is local to this measurement, never serialized or supplied by an operator.
+      async verifyUnchanged(): Promise<void> {
+        try {
+          const current = await pass(false);
+          if (canonicalJson(first.stamps, encoding) !== canonicalJson(current.stamps, encoding))
+            return changed();
+        } catch {
+          return changed();
+        }
+      },
     };
+    Object.defineProperty(result, 'verifyUnchanged', { enumerable: false });
+    return result;
   } catch (error) {
     if (error instanceof CohortMeasurementRefusal) throw error;
     return unavailable();
@@ -253,7 +287,7 @@ export async function readInventory(
 
 export const EXECUTION_MODE: ExecutionMode = import.meta.url.endsWith('.ts') ? 'source' : 'dist';
 const WORKER_ROOT = fileURLToPath(new URL('../..', import.meta.url));
-export const INSTALLATION_ROOT = path.resolve(WORKER_ROOT, '../..');
+export { INSTALLATION_ROOT } from '../installation-root.js';
 interface InstalledPackage {
   name: string;
   dependencies?: Record<string, string>;

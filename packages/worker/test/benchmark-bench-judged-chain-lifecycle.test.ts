@@ -1,3 +1,4 @@
+import './support/benchmark-enforcement-fake.js';
 import { describe, expect, it, vi } from 'vitest';
 import { setupJudgedChain, world } from './support/benchmark-bench-judged-chain-fixture.js';
 import * as controller from '../src/benchmark/run.js';

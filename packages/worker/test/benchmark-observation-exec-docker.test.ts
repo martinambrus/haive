@@ -530,8 +530,8 @@ describe.skipIf(!enabled)('benchmark executor additions against real docker', ()
             },
           }),
         deadlines: planObservationDeadlines({
-          totalMs: 150_000,
-          readyMs: 60_000,
+          totalMs: 690_000,
+          readyMs: 600_000,
           cleanupMs: 30_000,
         }),
       });
@@ -686,5 +686,5 @@ describe.skipIf(!enabled)('benchmark executor additions against real docker', ()
       await drop('container', id);
     }
     for (const volume of v.volumes) await drop('volume', volume);
-  }, 300_000);
+  }, 750_000);
 });

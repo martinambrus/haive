@@ -1,3 +1,8 @@
+import {
+  childExecutionRefusal,
+  type ChildExecutionRefusal,
+  type ChildExecutionCode,
+} from './child-execution-refusal.js';
 import { GRADER_VERSION, type JudgeItem } from '@haive/module-benchmarks/graders';
 import {
   assertJudgeEligible,
@@ -57,6 +62,7 @@ export type JudgeHookPoint =
   'after_reserve' | 'after_dispatch' | 'after_execute' | 'after_publish' | 'after_finalize';
 
 export type JudgeRefusalCode =
+  | ChildExecutionCode
   | 'experiment_missing'
   | 'experiment_not_open'
   | 'slot_undeclared'
@@ -503,6 +509,7 @@ export async function runJudgeObservation(
 
   let stamped: JudgeObservationRow;
   let evidence: Awaited<ReturnType<JudgePort['execute']>> | null;
+  let childRefusal: ChildExecutionRefusal | null = null;
   let durationMs: number;
   let endedAt: string;
   try {
@@ -531,11 +538,16 @@ export async function runJudgeObservation(
         request,
         proof ? { signal: input.signal, proof } : { signal: input.signal },
       );
-    } catch {
+    } catch (error) {
+      childRefusal = childExecutionRefusal(error);
       // The call may have been sent: it settles unknown and is never retried.
       evidence = null;
     }
-    durationMs = Math.max(0, deps.monotonic() - t0);
+    const measured = evidence?.durationMs;
+    durationMs =
+      typeof measured === 'number' && Number.isFinite(measured) && measured >= 0
+        ? measured
+        : Math.max(0, deps.monotonic() - t0);
     endedAt = deps.now().toISOString();
   } finally {
     if (proof)
@@ -586,12 +598,21 @@ export async function runJudgeObservation(
     },
     { reply: deps.replyLimits },
   );
+  if (childRefusal)
+    result.exclusions = [
+      ...new Set([...result.exclusions, childRefusal.code, ...childRefusal.paths]),
+    ].sort();
   const scratch = evidence?.isolation?.scratch;
   if (scratch) for (const id of [scratch.cwd, scratch.home, scratch.session]) used.add(id);
 
   const fin = await finalize(deps, stamped.id, result);
   if (!fin.ok) return fin.refusal;
   await deps.hooks?.at('after_finalize');
+  if (childRefusal)
+    return refused(childRefusal.code, {
+      observationId: stamped.id,
+      ...(childRefusal.cleanupCode ? { cleanupCode: childRefusal.cleanupCode } : {}),
+    });
   return { status: 'finalized', observationId: stamped.id, result: fin.row.result! };
 }
 

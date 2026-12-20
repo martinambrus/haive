@@ -1,3 +1,5 @@
+import { CohortRefusal } from '../src/benchmark/cohort.js';
+import { ChildLaunchError } from '../src/benchmark/isolated-runtime.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -1543,3 +1545,32 @@ describe('T867 prove seam', () => {
     });
   });
 });
+
+it.each(['runtime_mismatch', 'child_refused', 'child_ready_timeout'] as const)(
+  'persists %s from execute and halts systematic child refusals',
+  async (code) => {
+    const port = new FakePort({
+      execute: async () => {
+        throw code === 'runtime_mismatch'
+          ? new CohortRefusal(code, ['process.node'])
+          : new ChildLaunchError(code, 'private child text must not escape');
+      },
+    });
+    const w = world(port);
+    const result = await runSlots(await deps(w), {
+      ...input(w),
+      slotIds: ['slot-1', 'slot-2'],
+      concurrency: 1,
+    });
+    expect(result.results[0]!.result).toMatchObject({ status: 'refused', code });
+    if (code !== 'child_ready_timeout') {
+      expect(result.notStarted).toEqual(['slot-2']);
+      expect(port.executeCalls).toBe(1);
+    }
+    const saved = only(w)[0]!;
+    expect(saved.result!.exclusions).toContain(code);
+    expect(JSON.stringify(result)).not.toContain('private child text');
+    if (code === 'runtime_mismatch')
+      expect(result.results[0]!.result).toHaveProperty('paths', ['process.node']);
+  },
+);

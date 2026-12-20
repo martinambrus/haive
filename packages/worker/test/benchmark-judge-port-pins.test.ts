@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
 import { productionBenchDeps } from '../src/benchmark/bench-runtime.js';
 import { JUDGE_OUTCOME_MAX_BYTES, JUDGE_PORT_TIMEOUTS } from '../src/benchmark/judge-port.js';
+import { OBSERVATION_PORT_TIMEOUTS } from '../src/benchmark/observation-port.js';
 
 const WORKER = fileURLToPath(new URL('..', import.meta.url));
 const ROOT = path.resolve(WORKER, '../..');
@@ -360,9 +361,10 @@ describe('C6 what the judge port depends on', () => {
       leaseMs: 120_000,
       holdMs: 300_000,
       releaseMs: 60_000,
-      childReadyMs: 60_000,
+      childReadyMs: 600_000,
       childCleanupMs: 30_000,
     });
+    expect(JUDGE_PORT_TIMEOUTS.childReadyMs).toBe(OBSERVATION_PORT_TIMEOUTS.childReadyMs);
     expect(JUDGE_OUTCOME_MAX_BYTES).toBe(1024 * 1024);
   });
 });

@@ -9,6 +9,7 @@ import { JUDGE_TRANSPORTS } from '../src/benchmark/judge-exec.js';
 // no direct SDK, no provider fallback. A new import must extend an allow-list here on purpose.
 const MB = '@haive/module-benchmarks';
 const ALLOWED: Record<string, string[]> = {
+  'child-execution-refusal.ts': ['./judge-exec.js:type'],
   'judge-exec.ts': [
     'zod',
     '@haive/shared:type',
@@ -25,6 +26,7 @@ const ALLOWED: Record<string, string[]> = {
   'judge-manifest.ts': [`${MB}/graders`, `${MB}/judge`, `${MB}/pack-codec`, './judge-exec.js'],
   'judge-evidence.ts': [`${MB}/judge`, `${MB}/pack-codec`, './judge-exec.js', './settlement.js'],
   'judge-admission.ts': [
+    './child-execution-refusal.js',
     `${MB}/graders`,
     `${MB}/judge`,
     `${MB}/pack-codec`,

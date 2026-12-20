@@ -90,7 +90,7 @@ async function scriptRepo(): Promise<string> {
 }
 
 const stamp = (startDir: string, over: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}) =>
-  computeBuildStamp({ startDir, env, ...over });
+  computeBuildStamp({ startDir, installationRoot: root, env, ...over });
 
 const commitStamp = async (dir: string): Promise<string> =>
   `commit:${await git(dir, 'rev-parse', 'HEAD')}`;
@@ -168,6 +168,14 @@ describe('computeBuildStamp in a checkout', { timeout: 30_000 }, () => {
     const unborn = await stamp(dir);
     await git(dir, 'add', '-A');
     expect(unborn).toBe(`tree:${await git(dir, 'write-tree')}`);
+  });
+
+  it('does not attest an installation from an unrelated ancestor repository', async () => {
+    const parent = await bornRepo();
+    const installationRoot = join(parent, 'installed');
+    await put(installationRoot, { 'packages/worker/src/index.ts': 'runtime' });
+    const value = await computeBuildStamp({ startDir: installationRoot, installationRoot, env });
+    expect(value).toBe('unknown');
   });
 
   it('answers the same from a subdirectory as from the top', async () => {

@@ -1,3 +1,8 @@
+import {
+  measureInstallation,
+  type InstallationInventory,
+} from '../src/benchmark/installation-measurement.js';
+import { OBSERVATION_PORT_TIMEOUTS } from '../src/benchmark/observation-port.js';
 import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
@@ -67,7 +72,7 @@ import { FakeStore, makeCohort, makeInput, makePack } from './support/benchmark-
  * image is a stand-in (alpine:3) that is only validated and inspected, never started. Never pulls
  * or builds. The production port labels everything owner `bench` with a per-observation install
  * label, so isolation is proven by read-only label listings; the safety net removes only names the
- * recorder saw this row create, by exact name. An enabled run without the images FAILS: it never skips.
+ * recorder saw this row create, resolving containers and networks to exact ids. An enabled run without the images FAILS: it never skips.
  */
 const enabled = process.env.BENCHMARK_PRODUCTION_PORT_DOCKER_TEST === '1';
 const IMAGE_ID = /^sha256:[a-f0-9]{64}$/;
@@ -89,6 +94,9 @@ const measured = (line: string) => {
 };
 const lines = (text: string) => text.split('\n').filter((l) => l !== '');
 
+// Setup scans once; each real child has its own production readiness window plus run/cleanup.
+const CHILD_LIFECYCLE_MS = OBSERVATION_PORT_TIMEOUTS.childReadyMs + 300_000;
+let installation: InstallationInventory;
 let parent = '';
 let images: Record<keyof typeof REFS, string>;
 let pack: Pack;
@@ -180,6 +188,10 @@ async function buildWorld(
     }) as never,
   };
   const input: ProductionPortInput = {
+    childRuntime: {
+      process: { node: process.versions.node, platform: process.platform, arch: process.arch },
+      inventory: installation,
+    },
     artifacts,
     store,
     registryDir,
@@ -208,7 +220,11 @@ async function buildWorld(
   const port0 = await createProductionObservationPort(input, {
     createContestant: (d) => createContestant({ ...d, ...stub }),
     options: {
-      timeouts: { proveMs: 200_000, finishMs: 60_000 },
+      timeouts: {
+        proveMs: 200_000,
+        finishMs: 60_000,
+        childReadyMs: OBSERVATION_PORT_TIMEOUTS.childReadyMs,
+      },
       // The restored repository: 0700 directory, 0600 planted file (the exec row's measured shape).
       restoreBase: async (_pack, _unit, scratchParent) => {
         const dir = join(scratchParent, 'repo');
@@ -310,6 +326,10 @@ const createdNames = (): { kind: 'container' | 'network' | 'volume'; name: strin
 
 describe.skipIf(!enabled)('benchmark production observation port against real docker', () => {
   beforeAll(async () => {
+    installation = await measureInstallation();
+  }, OBSERVATION_PORT_TIMEOUTS.childReadyMs + 60_000);
+
+  beforeAll(async () => {
     const resolved = {} as Record<string, string>;
     for (const [key, ref] of Object.entries(REFS)) {
       const r = await docker(['image', 'inspect', '--format', '{{.Id}}', ref], 15_000);
@@ -386,14 +406,21 @@ describe.skipIf(!enabled)('benchmark production observation port against real do
 
   afterAll(async () => {
     try {
-      // Safety net: only names the recorder saw this process create, by exact name, then proven absent.
+      // Safety net: resolve only names this process created, then remove containers/networks by id.
       const left: string[] = [];
       for (const { kind, name } of createdNames()) {
-        const probe = await docker([kind, 'inspect', name]);
+        const probe = await docker([
+          kind,
+          'inspect',
+          ...(kind === 'volume' ? [] : ['--format', '{{.Id}}']),
+          name,
+        ]);
         if (probe.exitCode !== 0) continue;
-        left.push(`${kind}:${name}`);
-        await docker(kind === 'container' ? ['rm', '-f', '-v', name] : [kind, 'rm', name]);
-        expect((await docker([kind, 'inspect', name])).exitCode).not.toBe(0);
+        const id = kind === 'volume' ? name : probe.stdout.trim();
+        if (kind !== 'volume') expect(id).toMatch(/^[a-f0-9]{64}$/);
+        left.push(`${kind}:${id}`);
+        await docker(kind === 'container' ? ['rm', '-f', '-v', id] : [kind, 'rm', id]);
+        expect((await docker([kind, 'inspect', id])).exitCode).not.toBe(0);
       }
       measured(`safety net removed (should be none): ${JSON.stringify(left)}`);
       expect(left).toEqual([]);
@@ -402,214 +429,226 @@ describe.skipIf(!enabled)('benchmark production observation port against real do
     }
   }, 120_000);
 
-  it('runs one slot end to end through the production factory against real docker with a stub CLI', async () => {
-    const marker = `stub-${randomBytes(8).toString('hex')}`;
-    const mark = recorder.calls.length;
-    const w = (await buildWorld({ sleepMs: 6000, marker })) as World;
-    const stop = { done: false };
-    const windows: { per: Record<string, string[]>; sandbox: string[] }[] = [];
-    // The stub script (so the sandbox's argv) carries this run's marker; no other container's argv does.
-    const sandboxByName = new Map<string, boolean>();
-    let watcher: Promise<void> | undefined;
-    w.onReserved((runId) => {
+  it(
+    'runs one slot end to end through the production factory against real docker with a stub CLI',
+    async () => {
+      const marker = `stub-${randomBytes(8).toString('hex')}`;
+      const mark = recorder.calls.length;
+      const w = (await buildWorld({ sleepMs: 6000, marker })) as World;
+      const stop = { done: false };
+      const windows: { per: Record<string, string[]>; sandbox: string[] }[] = [];
+      // The stub script (so the sandbox's argv) carries this run's marker; no other container's argv does.
+      const sandboxByName = new Map<string, boolean>();
+      let watcher: Promise<void> | undefined;
+      w.onReserved((runId) => {
+        const label = observationIdentity(
+          { experiment: w.experimentId, observation: runId },
+          LIVE,
+        ).installId;
+        // Back-to-back read-only docker calls: each real call is the turn, bounded by a wall-clock deadline.
+        watcher = (async () => {
+          const t0 = performance.now();
+          while (!stop.done && performance.now() - t0 < CHILD_LIFECYCLE_MS) {
+            const ls = await docker([
+              'network',
+              'ls',
+              '--format',
+              '{{.Name}}',
+              '--filter',
+              `label=${INSTALL_LABEL}=${label}`,
+            ]);
+            const per: Record<string, string[]> = {};
+            for (const name of lines(ls.stdout)) {
+              const r = await docker([
+                'network',
+                'inspect',
+                '--format',
+                '{{range .Containers}}{{.Name}}\n{{end}}',
+                name,
+              ]);
+              if (r.exitCode === 0) per[name] = lines(r.stdout).sort();
+            }
+            const union = [...new Set(Object.values(per).flat())].sort();
+            for (const n of union) {
+              if (sandboxByName.has(n)) continue;
+              const a = await docker(['inspect', '--format', '{{json .Args}}', n]);
+              // A vanished container is not classified and is retried next sample unless it is gone.
+              if (a.exitCode === 0) sandboxByName.set(n, a.stdout.includes(marker));
+            }
+            // Only the samples taken while the sandbox is a member count.
+            const sandbox = union.filter((n) => sandboxByName.get(n) === true);
+            if (sandbox.length > 0) windows.push({ per, sandbox });
+          }
+        })();
+      });
+
+      const result = await runSlot(w.deps, w.input);
+      stop.done = true;
+      await watcher;
+      if (result.status !== 'finalized') measured(`not finalized: ${JSON.stringify(result)}`);
+      expect(result.status).toBe('finalized');
+      if (result.status !== 'finalized') return;
+      const calls = recorder.calls.slice(mark);
+
+      const contextShown = (await docker(['context', 'show'])).stdout.trim();
+      measured(
+        `docker context show: ${contextShown}; productionDockerPort accepted it (the factory built the port from it)`,
+      );
+      // The sandbox is identified by the stub marker in its argv. Among the samples that contain it, the
+      // most frequent member set of the internal network is the steady one; the gateway is the member
+      // that is also on the upstream network in the same sample.
+      const inName = (per: Record<string, string[]>) =>
+        Object.keys(per).find((n) => n.includes('-egress-in-'));
+      const upName = (per: Record<string, string[]>) =>
+        Object.keys(per).find((n) => n.includes('-egress-up-'));
+      const counts = new Map<string, { n: number; w: (typeof windows)[number] }>();
+      for (const x of windows) {
+        const members = x.per[inName(x.per) ?? ''] ?? [];
+        if (members.length < 2 || !members.some((m) => x.sandbox.includes(m))) continue;
+        const key = members.join('|');
+        counts.set(key, { n: (counts.get(key)?.n ?? 0) + 1, w: x });
+      }
+      const steady = [...counts.values()].sort((x, y) => y.n - x.n)[0];
+      expect(steady).toBeDefined();
+      const per = steady!.w.per;
+      const internal = per[inName(per)!]!;
+      const upstream = per[upName(per) ?? ''] ?? [];
+      const sandboxMember = steady!.w.sandbox.filter((n) => internal.includes(n));
+      measured(
+        `observation network ${inName(per)} members while the sandbox ran: ${JSON.stringify(internal)} (${steady!.n} of ${windows.length} samples); upstream network ${upName(per)} members: ${JSON.stringify(upstream)}; the sandbox member was identified by the stub marker in its argv: ${JSON.stringify(sandboxMember)}`,
+      );
+      measured(`prove took ${Math.round(w.proveMs() ?? -1)} ms`);
+      measured(`gateway image id used: ${images.gateway}`);
+      measured(
+        `result outcome: ${result.result.outcome}; exclusions ${JSON.stringify(result.result.exclusions)}`,
+      );
+      const bundleEarly = await artifacts.getBundle(result.result.artifactRef!);
+      const evidenceDoc = (await bundleEarly.member(RUN_MEMBER.evidence))!.toString('utf8');
+      measured(`evidence member: ${evidenceDoc}`);
+      // Exactly the gateway (also on the upstream network) and the sandbox; the retrieval container is absent.
+      expect(internal).toHaveLength(2);
+      expect(upstream).toHaveLength(1);
+      expect(sandboxMember).toHaveLength(1);
+      expect(internal).toContain(upstream[0]);
+      expect([...internal].sort()).toEqual([sandboxMember[0]!, upstream[0]!].sort());
+      expect(sandboxMember[0]).not.toBe(upstream[0]);
+      expect(internal.some((n) => n.includes('retrieval'))).toBe(false);
+
+      const bundle = await artifacts.getBundle(result.result.artifactRef!);
+      const view = openRunBundle(bundle);
+      const members = bundle.manifest.members.map((m) => `${m.name}:${m.complete}`);
+      measured(`bundle members: ${JSON.stringify(members)}`);
+      const answer = (await view.answer())!.toString('utf8');
+      const report = JSON.parse(answer.split('\n').find((l) => l.startsWith('{'))!) as Record<
+        string,
+        unknown
+      >;
+      measured(`stub report from inside the sandbox: ${JSON.stringify(report)}`);
+      expect(answer).toContain(marker);
+      expect(report).toMatchObject({
+        uid: SANDBOX_UID,
+        cwd: SANDBOX_WORKDIR,
+        planted: 'planted-by-controller',
+        write: 'ok',
+        credential: 'present',
+      });
+      // The stub exited 0 but reports no token usage or served model, so the settlement cannot call it a
+      // known success: failed, with the unverifiable-environment exclusion (settlement.ts rows 9-10).
+      expect(JSON.parse(evidenceDoc)).toMatchObject({ exitCode: 0, termination: 'exit' });
+      expect(result.result.outcome).toBe('failed');
+      expect(result.result.exclusions).toContain('environment_unverifiable');
+      // An isolated-once unit: the verifier member is the pinned unwired record, published incomplete.
+      expect((await view.verifier())!.toString('utf8')).toBe(VERIFIER_UNWIRED_RECORD);
+      expect(view.isComplete(RUN_MEMBER.verifier)).toBe(false);
+      expect(view.isComplete(RUN_MEMBER.answer)).toBe(true);
+      const isolation = JSON.parse(
+        (await bundle.member(RUN_MEMBER.isolation))!.toString('utf8'),
+      ) as Record<string, unknown>;
+      expect(isolation.image).toBe(images.sandbox);
+      expect('retrieval' in isolation).toBe(false);
+      expect(view.isComplete(RUN_MEMBER.isolation)).toBe(true);
+
+      // The run id is the observation id: the install label of every object the observation owned.
       const label = observationIdentity(
-        { experiment: w.experimentId, observation: runId },
+        { experiment: w.experimentId, observation: result.runId },
         LIVE,
       ).installId;
-      // Back-to-back read-only docker calls: each real call is the turn, bounded by a wall-clock deadline.
-      watcher = (async () => {
-        const t0 = performance.now();
-        while (!stop.done && performance.now() - t0 < 200_000) {
-          const ls = await docker([
-            'network',
-            'ls',
-            '--format',
-            '{{.Name}}',
-            '--filter',
-            `label=${INSTALL_LABEL}=${label}`,
-          ]);
-          const per: Record<string, string[]> = {};
-          for (const name of lines(ls.stdout)) {
-            const r = await docker([
-              'network',
-              'inspect',
-              '--format',
-              '{{range .Containers}}{{.Name}}\n{{end}}',
-              name,
-            ]);
-            if (r.exitCode === 0) per[name] = lines(r.stdout).sort();
-          }
-          const union = [...new Set(Object.values(per).flat())].sort();
-          for (const n of union) {
-            if (sandboxByName.has(n)) continue;
-            const a = await docker(['inspect', '--format', '{{json .Args}}', n]);
-            // A vanished container is not classified and is retried next sample unless it is gone.
-            if (a.exitCode === 0) sandboxByName.set(n, a.stdout.includes(marker));
-          }
-          // Only the samples taken while the sandbox is a member count.
-          const sandbox = union.filter((n) => sandboxByName.get(n) === true);
-          if (sandbox.length > 0) windows.push({ per, sandbox });
-        }
-      })();
-    });
+      const left = await labelListings(label);
+      measured(`label listings after the run for ${label}: ${JSON.stringify(left)}`);
+      expect(left).toEqual({ containers: [], networks: [], volumes: [] });
 
-    const result = await runSlot(w.deps, w.input);
-    stop.done = true;
-    await watcher;
-    if (result.status !== 'finalized') measured(`not finalized: ${JSON.stringify(result)}`);
-    expect(result.status).toBe('finalized');
-    if (result.status !== 'finalized') return;
-    const calls = recorder.calls.slice(mark);
+      // The credential value is in no artifact file, no recorded argv and no recorded env.
+      const planted = join(artifacts.root, 'scan-control.txt');
+      writeFileSync(planted, secretValue);
+      expect(leaksIn(artifacts.root, secretValue)).toEqual([planted]);
+      rmSync(planted);
+      expect(leaksIn(artifacts.root, secretValue)).toEqual([]);
+      const argvText = JSON.stringify(calls.map((c) => c.args));
+      const envText = JSON.stringify(calls.map((c) => c.env));
+      expect(argvText.includes(secretValue)).toBe(false);
+      expect(envText.includes(secretValue)).toBe(false);
+      expect(`${argvText}${secretValue}`.includes(secretValue)).toBe(true);
+      measured(
+        `recorded spawns: ${calls.length} (docker ${calls.filter((c) => c.cmd === 'docker').length}, other ${JSON.stringify([...new Set(calls.filter((c) => c.cmd !== 'docker').map((c) => c.cmd))])}); secret absent from every argv and env`,
+      );
+      measured(
+        `the bound artifact root ${artifacts.root.replace(homedir(), '~')} (under the WSL home) worked`,
+      );
+    },
+    CHILD_LIFECYCLE_MS,
+  );
 
-    const contextShown = (await docker(['context', 'show'])).stdout.trim();
-    measured(
-      `docker context show: ${contextShown}; productionDockerPort accepted it (the factory built the port from it)`,
-    );
-    // The sandbox is identified by the stub marker in its argv. Among the samples that contain it, the
-    // most frequent member set of the internal network is the steady one; the gateway is the member
-    // that is also on the upstream network in the same sample.
-    const inName = (per: Record<string, string[]>) =>
-      Object.keys(per).find((n) => n.includes('-egress-in-'));
-    const upName = (per: Record<string, string[]>) =>
-      Object.keys(per).find((n) => n.includes('-egress-up-'));
-    const counts = new Map<string, { n: number; w: (typeof windows)[number] }>();
-    for (const x of windows) {
-      const members = x.per[inName(x.per) ?? ''] ?? [];
-      if (members.length < 2 || !members.some((m) => x.sandbox.includes(m))) continue;
-      const key = members.join('|');
-      counts.set(key, { n: (counts.get(key)?.n ?? 0) + 1, w: x });
-    }
-    const steady = [...counts.values()].sort((x, y) => y.n - x.n)[0];
-    expect(steady).toBeDefined();
-    const per = steady!.w.per;
-    const internal = per[inName(per)!]!;
-    const upstream = per[upName(per) ?? ''] ?? [];
-    const sandboxMember = steady!.w.sandbox.filter((n) => internal.includes(n));
-    measured(
-      `observation network ${inName(per)} members while the sandbox ran: ${JSON.stringify(internal)} (${steady!.n} of ${windows.length} samples); upstream network ${upName(per)} members: ${JSON.stringify(upstream)}; the sandbox member was identified by the stub marker in its argv: ${JSON.stringify(sandboxMember)}`,
-    );
-    measured(`prove took ${Math.round(w.proveMs() ?? -1)} ms`);
-    measured(`gateway image id used: ${images.gateway}`);
-    measured(
-      `result outcome: ${result.result.outcome}; exclusions ${JSON.stringify(result.result.exclusions)}`,
-    );
-    const bundleEarly = await artifacts.getBundle(result.result.artifactRef!);
-    const evidenceDoc = (await bundleEarly.member(RUN_MEMBER.evidence))!.toString('utf8');
-    measured(`evidence member: ${evidenceDoc}`);
-    // Exactly the gateway (also on the upstream network) and the sandbox; the retrieval container is absent.
-    expect(internal).toHaveLength(2);
-    expect(upstream).toHaveLength(1);
-    expect(sandboxMember).toHaveLength(1);
-    expect(internal).toContain(upstream[0]);
-    expect([...internal].sort()).toEqual([sandboxMember[0]!, upstream[0]!].sort());
-    expect(sandboxMember[0]).not.toBe(upstream[0]);
-    expect(internal.some((n) => n.includes('retrieval'))).toBe(false);
+  it(
+    'refuses a missing image before creating any docker object',
+    async () => {
+      const mark = recorder.calls.length;
+      const input = (await buildWorld(
+        {
+          sleepMs: 0,
+          marker: '',
+          images: { retrieval: `sha256:${randomBytes(32).toString('hex')}` },
+        },
+        true,
+      )) as ProductionPortInput;
+      const err = await createProductionObservationPort(input, {}).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(ProductionPortRefusal);
+      expect((err as ProductionPortRefusal).code).toBe('image_missing');
+      expect((err as ProductionPortRefusal).detail).toBe('retrieval');
+      const seen = recorder.calls
+        .slice(mark)
+        .filter((c) => c.cmd === 'docker')
+        .map((c) => c.args[0]);
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.every((a) => a === 'image' || a === 'context')).toBe(true);
+      measured(`refusal docker verbs: ${JSON.stringify([...new Set(seen)])}`);
+    },
+    CHILD_LIFECYCLE_MS,
+  );
 
-    const bundle = await artifacts.getBundle(result.result.artifactRef!);
-    const view = openRunBundle(bundle);
-    const members = bundle.manifest.members.map((m) => `${m.name}:${m.complete}`);
-    measured(`bundle members: ${JSON.stringify(members)}`);
-    const answer = (await view.answer())!.toString('utf8');
-    const report = JSON.parse(answer.split('\n').find((l) => l.startsWith('{'))!) as Record<
-      string,
-      unknown
-    >;
-    measured(`stub report from inside the sandbox: ${JSON.stringify(report)}`);
-    expect(answer).toContain(marker);
-    expect(report).toMatchObject({
-      uid: SANDBOX_UID,
-      cwd: SANDBOX_WORKDIR,
-      planted: 'planted-by-controller',
-      write: 'ok',
-      credential: 'present',
-    });
-    // The stub exited 0 but reports no token usage or served model, so the settlement cannot call it a
-    // known success: failed, with the unverifiable-environment exclusion (settlement.ts rows 9-10).
-    expect(JSON.parse(evidenceDoc)).toMatchObject({ exitCode: 0, termination: 'exit' });
-    expect(result.result.outcome).toBe('failed');
-    expect(result.result.exclusions).toContain('environment_unverifiable');
-    // An isolated-once unit: the verifier member is the pinned unwired record, published incomplete.
-    expect((await view.verifier())!.toString('utf8')).toBe(VERIFIER_UNWIRED_RECORD);
-    expect(view.isComplete(RUN_MEMBER.verifier)).toBe(false);
-    expect(view.isComplete(RUN_MEMBER.answer)).toBe(true);
-    const isolation = JSON.parse(
-      (await bundle.member(RUN_MEMBER.isolation))!.toString('utf8'),
-    ) as Record<string, unknown>;
-    expect(isolation.image).toBe(images.sandbox);
-    expect('retrieval' in isolation).toBe(false);
-    expect(view.isComplete(RUN_MEMBER.isolation)).toBe(true);
-
-    // The run id is the observation id: the install label of every object the observation owned.
-    const label = observationIdentity(
-      { experiment: w.experimentId, observation: result.runId },
-      LIVE,
-    ).installId;
-    const left = await labelListings(label);
-    measured(`label listings after the run for ${label}: ${JSON.stringify(left)}`);
-    expect(left).toEqual({ containers: [], networks: [], volumes: [] });
-
-    // The credential value is in no artifact file, no recorded argv and no recorded env.
-    const planted = join(artifacts.root, 'scan-control.txt');
-    writeFileSync(planted, secretValue);
-    expect(leaksIn(artifacts.root, secretValue)).toEqual([planted]);
-    rmSync(planted);
-    expect(leaksIn(artifacts.root, secretValue)).toEqual([]);
-    const argvText = JSON.stringify(calls.map((c) => c.args));
-    const envText = JSON.stringify(calls.map((c) => c.env));
-    expect(argvText.includes(secretValue)).toBe(false);
-    expect(envText.includes(secretValue)).toBe(false);
-    expect(`${argvText}${secretValue}`.includes(secretValue)).toBe(true);
-    measured(
-      `recorded spawns: ${calls.length} (docker ${calls.filter((c) => c.cmd === 'docker').length}, other ${JSON.stringify([...new Set(calls.filter((c) => c.cmd !== 'docker').map((c) => c.cmd))])}); secret absent from every argv and env`,
-    );
-    measured(
-      `the bound artifact root ${artifacts.root.replace(homedir(), '~')} (under the WSL home) worked`,
-    );
-  }, 240_000);
-
-  it('refuses a missing image before creating any docker object', async () => {
-    const mark = recorder.calls.length;
-    const input = (await buildWorld(
-      {
-        sleepMs: 0,
-        marker: '',
-        images: { retrieval: `sha256:${randomBytes(32).toString('hex')}` },
-      },
-      true,
-    )) as ProductionPortInput;
-    const err = await createProductionObservationPort(input, {}).then(
-      () => undefined,
-      (e: unknown) => e,
-    );
-    expect(err).toBeInstanceOf(ProductionPortRefusal);
-    expect((err as ProductionPortRefusal).code).toBe('image_missing');
-    expect((err as ProductionPortRefusal).detail).toBe('retrieval');
-    const seen = recorder.calls
-      .slice(mark)
-      .filter((c) => c.cmd === 'docker')
-      .map((c) => c.args[0]);
-    expect(seen.length).toBeGreaterThan(0);
-    expect(seen.every((a) => a === 'image' || a === 'context')).toBe(true);
-    measured(`refusal docker verbs: ${JSON.stringify([...new Set(seen)])}`);
-  }, 120_000);
-
-  it('a run cut at the deadline leaves nothing', async () => {
-    const marker = `stub-${randomBytes(8).toString('hex')}`;
-    const limits = { ...LIMITS_BASE, timeoutMs: 8000 };
-    const w = (await buildWorld({ limits, sleepMs: 120_000, marker })) as World;
-    const result = await runSlot(w.deps, w.input);
-    if (result.status !== 'finalized') measured(`not finalized: ${JSON.stringify(result)}`);
-    expect(result.status).toBe('finalized');
-    if (result.status !== 'finalized') return;
-    measured(`deadline run outcome: ${result.result.outcome}`);
-    const label = observationIdentity(
-      { experiment: w.experimentId, observation: result.runId },
-      LIVE,
-    ).installId;
-    const left = await labelListings(label);
-    measured(`label listings after the deadline run for ${label}: ${JSON.stringify(left)}`);
-    expect(left).toEqual({ containers: [], networks: [], volumes: [] });
-    expect(result.result.outcome).toBe('timed_out');
-    expect(leaksIn(artifacts.root, secretValue)).toEqual([]);
-  }, 240_000);
+  it(
+    'a run cut at the deadline leaves nothing',
+    async () => {
+      const marker = `stub-${randomBytes(8).toString('hex')}`;
+      const limits = { ...LIMITS_BASE, timeoutMs: 8000 };
+      const w = (await buildWorld({ limits, sleepMs: 120_000, marker })) as World;
+      const result = await runSlot(w.deps, w.input);
+      if (result.status !== 'finalized') measured(`not finalized: ${JSON.stringify(result)}`);
+      expect(result.status).toBe('finalized');
+      if (result.status !== 'finalized') return;
+      measured(`deadline run outcome: ${result.result.outcome}`);
+      const label = observationIdentity(
+        { experiment: w.experimentId, observation: result.runId },
+        LIVE,
+      ).installId;
+      const left = await labelListings(label);
+      measured(`label listings after the deadline run for ${label}: ${JSON.stringify(left)}`);
+      expect(left).toEqual({ containers: [], networks: [], volumes: [] });
+      expect(result.result.outcome).toBe('timed_out');
+      expect(leaksIn(artifacts.root, secretValue)).toEqual([]);
+    },
+    CHILD_LIFECYCLE_MS,
+  );
 });
