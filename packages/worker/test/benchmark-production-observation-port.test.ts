@@ -312,8 +312,8 @@ describe('A4 every seam is production', () => {
     expect(opts.restoreBase).toBeUndefined();
     for (const f of [opts.startStores, opts.runChild, opts.prepare, opts.finish, opts.priceLookup])
       expect(typeof f).toBe('function');
-    expect(opts.priceGate).toBeUndefined();
-    expect(opts.priceRows).toBeUndefined();
+    expect(opts).not.toHaveProperty('priceGate');
+    expect(opts).not.toHaveProperty('priceRows');
   });
 
   it('the factories are called with the production inputs', async () => {
@@ -392,8 +392,8 @@ describe('A5 prices', () => {
       input({ pricing: { chosen } }),
       factoryDeps(fakeCollect()),
     );
-    expect(opts.priceRows).toBeUndefined();
-    expect(opts.priceGate).toBeUndefined();
+    expect(opts).not.toHaveProperty('priceRows');
+    expect(opts).not.toHaveProperty('priceGate');
     expect(await opts.priceLookup!('claude-code', 'model-x')).toEqual({ id: 'approved-row' });
     expect(chosen).toHaveBeenCalledWith('claude-code', 'model-x');
   });
