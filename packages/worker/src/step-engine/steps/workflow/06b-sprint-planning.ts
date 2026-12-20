@@ -262,13 +262,18 @@ async function fanOutDag(
  *  on the prior tasks that ACTUALLY changed those files — a hard file-overlap signal the
  *  00b estimate could only predict. Overwrites the current estimate on the task row
  *  (tasks.ai_estimated_time_hours) and records the delta; leaves the user's CONFIRMED
- *  estimated_time_hours untouched. Best-effort and no-op unless the planner decomposed
- *  (single-mode file hints are not used here) AND enough prior tasks overlap — a metadata
+ *  estimated_time_hours untouched. Best-effort and no-op unless the planner supplied
+ *  file hints AND enough prior tasks overlap — a metadata
  *  refinement must never fail the planning step. */
 async function refineEstimateFromPlan(ctx: StepContext, plan: SprintPlan): Promise<void> {
   try {
     const predictedFiles = Array.from(
-      new Set(plan.issues.flatMap((i) => i.estimated_files ?? []).filter((p) => p.length > 0)),
+      new Set(
+        (plan.mode === 'single'
+          ? (plan.estimated_files ?? [])
+          : plan.issues.flatMap((i) => i.estimated_files ?? [])
+        ).filter((p) => p.length > 0),
+      ),
     );
     if (predictedFiles.length === 0) return;
     const task = await ctx.db.query.tasks.findFirst({
@@ -560,7 +565,7 @@ export const sprintPlanningStep: StepDefinition<SprintPlanningDetect, SprintPlan
     ctx.logger.info({ mode, planId, issueCount, levelCount, degraded }, 'sprint plan recorded');
     // Sharpen the pre-flight effort estimate now that the plan names the files the task
     // will touch: anchor on prior tasks that actually changed those files. Best-effort,
-    // dag-only in practice (single-mode file hints are not used here). Never fails the step.
+    // Includes single-mode hints. Never fails the step.
     await refineEstimateFromPlan(ctx, plan);
     return {
       mode,
