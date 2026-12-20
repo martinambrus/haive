@@ -4,7 +4,7 @@
     "kind": "model",
     "model": "gemini-4-neon-high"
   },
-  "inputHash": "4694180a3ae8ca1b6c8937d2b4076e127380e3bb0e4a29baaa2836e300e7b5a9",
+  "inputHash": "9619035e8d305f1a5a923ccf01d8405158759c314993a295b314444a18e6bc0c",
   "inputs": {
     "files": [
       {
@@ -192,7 +192,7 @@
         },
         "environment": {
           "bytes": 231,
-          "sha256": "d718e14799519e7c87c4e7778f2d85efd8cacec7488a0c1ce53f73f261e82e06"
+          "sha256": "030334c8b3c8f7e1fac99d0a882bf5aa16d07bca2c8046a40b9f65eb6ff9a133"
         },
         "finalPrompt": {
           "bytes": 3371,
@@ -204,7 +204,7 @@
         },
         "preparation": {
           "bytes": 15715,
-          "sha256": "f3de9bf3346f80c5c5794fb44561edbfb610ff6090f355049642a658f89d7510"
+          "sha256": "348b1a4746dfb0fd017f9aece470b1fd3639d27f8a92509f0072860d957cf8c8"
         },
         "retrievalSnapshot": {
           "bytes": 76124,
@@ -217,7 +217,7 @@
           "sha256": "b0f48066b2a3898e8bc4e0383b3d360b92fb764fef85d8d1416ff45d65a66ff7"
         },
         "stepId": "00-triage",
-        "stepSourceHash": "c4583a6da1abf79fe0237a65c5f0f7a90eb65d41e893e7b952bdabf5aa36d1fd",
+        "stepSourceHash": "bc46457262644a87a6dad6d5ac5f19df98acc56e180fa41c0af4c766fc999a98",
         "unitId": "triage-a",
         "upstream": {
           "bytes": 921,
@@ -233,7 +233,7 @@
         },
         "environment": {
           "bytes": 231,
-          "sha256": "d718e14799519e7c87c4e7778f2d85efd8cacec7488a0c1ce53f73f261e82e06"
+          "sha256": "030334c8b3c8f7e1fac99d0a882bf5aa16d07bca2c8046a40b9f65eb6ff9a133"
         },
         "finalPrompt": {
           "bytes": 3623,
@@ -245,7 +245,7 @@
         },
         "preparation": {
           "bytes": 16219,
-          "sha256": "41aee95ad58f3b64f4baa9b416d8f07b992c70ba4d0cb8c21b6c6d4daf96b4dc"
+          "sha256": "72144c93f09a18d460dd78b4ec6b3aa6a847de43a33f74ca12ed2f1242ef669c"
         },
         "retrievalSnapshot": {
           "bytes": 76124,
@@ -258,7 +258,7 @@
           "sha256": "02c56fc4313655b646652b88b3c170e636a351c0da3ccf63a95fc7cda5dd1029"
         },
         "stepId": "00-triage",
-        "stepSourceHash": "c4583a6da1abf79fe0237a65c5f0f7a90eb65d41e893e7b952bdabf5aa36d1fd",
+        "stepSourceHash": "bc46457262644a87a6dad6d5ac5f19df98acc56e180fa41c0af4c766fc999a98",
         "unitId": "triage-b",
         "upstream": {
           "bytes": 1173,
@@ -274,7 +274,7 @@
         },
         "environment": {
           "bytes": 231,
-          "sha256": "d718e14799519e7c87c4e7778f2d85efd8cacec7488a0c1ce53f73f261e82e06"
+          "sha256": "030334c8b3c8f7e1fac99d0a882bf5aa16d07bca2c8046a40b9f65eb6ff9a133"
         },
         "finalPrompt": {
           "bytes": 2990,
@@ -286,7 +286,7 @@
         },
         "preparation": {
           "bytes": 14918,
-          "sha256": "fb223e2cc76f82920c5023d8f9e7c54a647c3dfe6fc60ff57ba91293af510d7f"
+          "sha256": "d3234ce293b99dedb481cbd37ea84fb11da1038576a0a64b3ff8788e61d545aa"
         },
         "retrievalSnapshot": {
           "bytes": 76124,
@@ -299,7 +299,7 @@
           "sha256": "fe0292aa9d538a6322b7628b310e03616df5d1572271c63a5bf3650dfbe66b08"
         },
         "stepId": "00-triage",
-        "stepSourceHash": "c4583a6da1abf79fe0237a65c5f0f7a90eb65d41e893e7b952bdabf5aa36d1fd",
+        "stepSourceHash": "bc46457262644a87a6dad6d5ac5f19df98acc56e180fa41c0af4c766fc999a98",
         "unitId": "triage-c",
         "upstream": {
           "bytes": 540,
@@ -315,7 +315,7 @@
         },
         "environment": {
           "bytes": 231,
-          "sha256": "d718e14799519e7c87c4e7778f2d85efd8cacec7488a0c1ce53f73f261e82e06"
+          "sha256": "030334c8b3c8f7e1fac99d0a882bf5aa16d07bca2c8046a40b9f65eb6ff9a133"
         },
         "finalPrompt": {
           "bytes": 11696,
@@ -327,7 +327,7 @@
         },
         "preparation": {
           "bytes": 19477,
-          "sha256": "f8d3c7a61801210620bdba099af04c58038bcd80380416a846e0df1966af0479"
+          "sha256": "99092434533a394b59182ce141169776a3293f3308ef966b5a35df399509f886"
         },
         "retrievalSnapshot": {
           "bytes": 76124,
@@ -340,7 +340,7 @@
           "sha256": "cb64ed4dbe7b757beaf5380455acb16d78faad6615d7cfd0f1ae3f0373ca7f50"
         },
         "stepId": "07-phase-2-implement",
-        "stepSourceHash": "c4583a6da1abf79fe0237a65c5f0f7a90eb65d41e893e7b952bdabf5aa36d1fd",
+        "stepSourceHash": "bc46457262644a87a6dad6d5ac5f19df98acc56e180fa41c0af4c766fc999a98",
         "unitId": "implement-a",
         "upstream": {
           "bytes": 2209,
@@ -356,7 +356,7 @@
         },
         "environment": {
           "bytes": 231,
-          "sha256": "d718e14799519e7c87c4e7778f2d85efd8cacec7488a0c1ce53f73f261e82e06"
+          "sha256": "030334c8b3c8f7e1fac99d0a882bf5aa16d07bca2c8046a40b9f65eb6ff9a133"
         },
         "finalPrompt": {
           "bytes": 12047,
@@ -368,7 +368,7 @@
         },
         "preparation": {
           "bytes": 19089,
-          "sha256": "288cb89065da7cc1da3d1ea534029f7cdd29ab097ef64e04ddbb8f0fe5297723"
+          "sha256": "92d114f9c57d5d760498bfa58d4c1b6f19d85ce39aa59a8f82570982c97c02ad"
         },
         "retrievalSnapshot": {
           "bytes": 76124,
@@ -381,7 +381,7 @@
           "sha256": "ee75b4ff9b99655b1cfd65df348b298eaff71c39f6b81fcba264e866f4c3d954"
         },
         "stepId": "07-phase-2-implement",
-        "stepSourceHash": "c4583a6da1abf79fe0237a65c5f0f7a90eb65d41e893e7b952bdabf5aa36d1fd",
+        "stepSourceHash": "bc46457262644a87a6dad6d5ac5f19df98acc56e180fa41c0af4c766fc999a98",
         "unitId": "implement-b",
         "upstream": {
           "bytes": 1424,
@@ -397,7 +397,7 @@
         },
         "environment": {
           "bytes": 231,
-          "sha256": "d718e14799519e7c87c4e7778f2d85efd8cacec7488a0c1ce53f73f261e82e06"
+          "sha256": "030334c8b3c8f7e1fac99d0a882bf5aa16d07bca2c8046a40b9f65eb6ff9a133"
         },
         "finalPrompt": {
           "bytes": 16359,
@@ -409,7 +409,7 @@
         },
         "preparation": {
           "bytes": 18436,
-          "sha256": "3a38927944b91b221aed883bbbade70044d0726e2410c7eb5146f35ca5bf309e"
+          "sha256": "5e72058369bbfff3e27b79151b0495245f2bd9a7c30bdd107ad577fd43ecbf4d"
         },
         "retrievalSnapshot": {
           "bytes": 77820,
@@ -422,7 +422,7 @@
           "sha256": "acdb796019bbd34e6c500f5482ff0eb5a973075f85376e7aaa450b8bfdfebaa4"
         },
         "stepId": "01-plan-build",
-        "stepSourceHash": "c4583a6da1abf79fe0237a65c5f0f7a90eb65d41e893e7b952bdabf5aa36d1fd",
+        "stepSourceHash": "bc46457262644a87a6dad6d5ac5f19df98acc56e180fa41c0af4c766fc999a98",
         "unitId": "plan-expand-c",
         "upstream": {
           "bytes": 2178,
@@ -438,7 +438,7 @@
         },
         "environment": {
           "bytes": 231,
-          "sha256": "d718e14799519e7c87c4e7778f2d85efd8cacec7488a0c1ce53f73f261e82e06"
+          "sha256": "030334c8b3c8f7e1fac99d0a882bf5aa16d07bca2c8046a40b9f65eb6ff9a133"
         },
         "finalPrompt": {
           "bytes": 20507,
@@ -450,7 +450,7 @@
         },
         "preparation": {
           "bytes": 19947,
-          "sha256": "84b7f335f5fb5d2e800745a912edc6c095ceb599b509c02cc2164edcfb9546b7"
+          "sha256": "1c1a58bbdeaafef19d231df95a89d05e4b47b2b09e05dc641d74ca21b88bec34"
         },
         "retrievalSnapshot": {
           "bytes": 85096,
@@ -463,7 +463,7 @@
           "sha256": "f345ecb47bdb291253d4a6ea32785f6c54e4db333c639dc044d92b17363b16f4"
         },
         "stepId": "08c-code-review",
-        "stepSourceHash": "c4583a6da1abf79fe0237a65c5f0f7a90eb65d41e893e7b952bdabf5aa36d1fd",
+        "stepSourceHash": "bc46457262644a87a6dad6d5ac5f19df98acc56e180fa41c0af4c766fc999a98",
         "unitId": "peer-review-c",
         "upstream": {
           "bytes": 1959,
@@ -500,8 +500,8 @@
   },
   "key": {
     "correctionLog": {
-      "bytes": 353,
-      "sha256": "e8982773ce82c8c4143a8b576f78a62d7cf8b76ef5b44ee75563e2aa7d7ea08b"
+      "bytes": 522,
+      "sha256": "fdb9de1fc25ebfd05453a693c447a829a4aed5b39675ecac4d7a02ce47073ade"
     },
     "facts": {
       "bytes": 51177,
@@ -516,11 +516,11 @@
       "sha256": "cfe6f1bfd8768ed6dc77bf5500dfa38edb6c622a2c796577cc3066d19c50848e"
     },
     "tests": {
-      "bytes": 163039,
-      "sha256": "8a96fc513fff97d7d93faec7556c7cb8fdf1fde33cfa21edfe288fe50b95a89b"
+      "bytes": 199911,
+      "sha256": "293a4d08c5999d1ce748d6b952acb5a5dc315641ef92bc640d86038dcab631ba"
     }
   },
-  "keyHash": "b711871b91347d843e0f0b881081f709f4781543dc32b191da5a3aabba3d0ca1",
+  "keyHash": "15624d7c7296ad065a42f518bf0f45c360a3cf69f0508e82aa3e61aedec5ea00",
   "packId": "php-reference-gemini-v1",
   "provenance": "public-authored",
   "repository": {
