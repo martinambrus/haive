@@ -157,7 +157,7 @@ it('T871-7 persists the probe identity and container intent before Docker create
   expect(await listRuntimeProbes(w.root)).toEqual([]);
 });
 
-it('T871-7 recovers a leaked probe through bench recover before an experiment exists', async () => {
+it('T871-D3 refuses a probe UUID with no stored experiment and leaves its resources alone', async () => {
   const w = world();
   for (const nth of [1, 2])
     w.docker.hooks.push({ match: (a) => a[0] === 'rm', action: 'fail', nth });
@@ -165,7 +165,6 @@ it('T871-7 recovers a leaked probe through bench recover before an experiment ex
     code: 'cleanup_unverified',
   });
   const [probe] = await listRuntimeProbes(w.root);
-  await ageProbe(w.root);
   w.docker.hooks.length = 0;
   const lines: unknown[] = [];
   const store = new FakeStore();
@@ -179,18 +178,11 @@ it('T871-7 recovers a leaked probe through bench recover before an experiment ex
         stdout: (line) => lines.push(JSON.parse(line)),
       },
     ),
-  ).toBe(0);
-  expect(lines).toEqual([
-    expect.objectContaining({
-      result: 'resources',
-      role: 'runtime',
-      complete: true,
-      checked: 1,
-      recovered: 1,
-    }),
-  ]);
-  expect(w.docker.containers).toEqual([]);
-  expect(await listRuntimeProbes(w.root)).toEqual([]);
+  ).toBe(3);
+  expect(lines).toEqual([{ result: 'refused', code: 'experiment_missing' }]);
+  expect(w.docker.containers).toHaveLength(1);
+  expect(await listRuntimeProbes(w.root)).toHaveLength(1);
+  await w.docker.port(['rm', '-f', '-v', w.docker.created[0]!.id]);
 });
 
 it('T871-7 leaves a probe at the cutoff untouched and recovers it later', async () => {

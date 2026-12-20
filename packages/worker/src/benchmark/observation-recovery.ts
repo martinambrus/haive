@@ -47,7 +47,6 @@ export interface RecoveryRequest {
   helperImageId?: string;
   stampedBefore?: string;
   probeRoot?: string;
-  probeExperimentId?: string;
 }
 
 export interface RecoveryInput extends RecoveryRequest {
@@ -191,8 +190,6 @@ export async function recoverExperimentResources(input: RecoveryInput): Promise<
         listRuntimeProbes(root, (entry) => invalid.push(entry)),
       );
       for (const probe of probes) {
-        if (input.probeExperimentId !== undefined && probe.experimentId !== input.probeExperimentId)
-          continue;
         report.checked += 1;
         if (
           Date.now() - Date.parse(probe.startedAt) <= RUNTIME_PROBE_LIFETIME_MS ||
