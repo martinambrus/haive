@@ -100,6 +100,14 @@ const runArgs = (s: Awaited<ReturnType<typeof setup>>, extra: string[] = [], has
 ];
 
 describe('usage strictness', () => {
+  it('T871-fix-3 warns that a second signal exits without cleanup and needs recovery', async () => {
+    const result = await bench(['run'], {});
+    expect(result.code).toBe(2);
+    expect(result.err.join('\n')).toContain(
+      'a second signal exits 130 without cleanup; a send in flight then needs bench recover',
+    );
+  });
+
   it('advertises the supported serial concurrency', async () => {
     const result = await bench(['run'], {});
     expect(result.code).toBe(2);

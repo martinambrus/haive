@@ -187,7 +187,7 @@ const SPECS: Record<
   },
   run: {
     usage:
-      'usage: bench run --pack <dir> --input <file> --approved-plan-hash <hash> --account-ref <id> --artifact-root <abs dir> [--experiment <uuid>] [--phase primary|extra|all] [--concurrency 1] [--runtime <abs file> --vendor-dir <abs dir>] [--registry-dir <abs dir>]',
+      'usage: bench run --pack <dir> --input <file> --approved-plan-hash <hash> --account-ref <id> --artifact-root <abs dir> [--experiment <uuid>] [--phase primary|extra|all] [--concurrency 1] [--runtime <abs file> --vendor-dir <abs dir>] [--registry-dir <abs dir>] (a second signal exits 130 without cleanup; a send in flight then needs bench recover)',
     values: [
       'pack',
       'input',
