@@ -152,8 +152,8 @@ compared directly and Google contestants are excluded. `benchmarks/packs/README.
 pack's generator, role and validation commands.
 
 The runnable (captured) forms live in `benchmarks/captured/<packId>/` (T867, owner decision 2026-12-19): each is the
-authored pack with strict runtime pins, captured by `bench capture`, plus for gemini-v1 the agy-authored verification
-plan as a key correction. The authored packs and their tests stay untouched. The capture inputs (`upstream/<packId>/`,
+authored pack with strict runtime pins, captured by `bench capture`, plus a verification plan as a key correction
+(gemini-v1 authored through agy, claude-v1 by a fresh `claude -p` run of its own family). The authored packs and their tests stay untouched. The capture inputs (`upstream/<packId>/`,
 `runtime-evidence.json`) are tracked beside them, so `bench capture --check` re-runs from the repository; the
 directory is tool output, prettier-ignored, and its README records the producer commit and the commands.
 

@@ -10,10 +10,10 @@ Never format or hand-edit it (it is in `.prettierignore`; pack objects are `-tex
 change is made by re-running the tools and committing their output, and a key change only through
 `bench key-verification` or another sealed correction that appends to the key's correction log.
 
-| Pack                       | From                                       | Verification plan                                 |
-| -------------------------- | ------------------------------------------ | ------------------------------------------------- |
-| `php-reference-gemini-v1/` | `benchmarks/packs/php-reference-gemini-v1` | yes, authored by `gemini-4-neon-high` through agy |
-| `php-reference-claude-v1/` | `benchmarks/packs/php-reference-claude-v1` | not yet (waits for an Anthropic author)           |
+| Pack                       | From                                       | Verification plan                                     |
+| -------------------------- | ------------------------------------------ | ----------------------------------------------------- |
+| `php-reference-gemini-v1/` | `benchmarks/packs/php-reference-gemini-v1` | yes, authored by `gemini-4-neon-high` through agy     |
+| `php-reference-claude-v1/` | `benchmarks/packs/php-reference-claude-v1` | yes, authored by `claude-opus-5-5` through `claude -p` |
 
 `php-reference-v1` is not captured yet: its plan waits for an OpenAI author.
 
@@ -40,6 +40,12 @@ change is made by re-running the tools and committing their output, and a key ch
    forced: the root is the unit's only plan ref and the tool requires it to equal the captured target id, so no
    author chooses anything (owner decision 2026-12-19). Grader readiness, the gemini-v1 verification plan and
    `bench capture --check` are unchanged.
+5. claude-v1 only: `bench key-verification --author claude-p-opus-5-5` added the verification plan (one
+   correction-log entry; new `keyHash`, same `inputHash`). The author was a fresh `claude -p` run (`claude-opus-5-5`,
+   no session context, no subagents, no web tools, no MCP servers) in a workspace holding only the pack, the
+   restored bases, the vendor tree and the section guide. `bench verify-canary` passed for both `isolated-once`
+   units: the reference passes every expected test and lint path, and the untouched base fails at least one expected
+   test. No Claude judge reviewed it, since a judge of the pack's own family is excluded; the owner reviews it.
 
 ## Checking them
 
