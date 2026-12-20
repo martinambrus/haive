@@ -17,6 +17,7 @@ import { productionBenchDeps } from '../src/benchmark/bench-runtime.js';
 import { buildPlan } from '../src/benchmark/bench-plan.js';
 import * as runtimePlan from '../src/benchmark/runtime-plan.js';
 import * as replay from '../src/benchmark/replay.js';
+import * as scratch from '../src/benchmark/scratch.js';
 import * as controller from '../src/benchmark/run.js';
 import * as policy from '../src/benchmark/judging-policy.js';
 import { restoreBaseFromPack } from '../src/benchmark/pack-restore.js';
@@ -558,7 +559,7 @@ describe('native grades and zero judge sends', () => {
     expect(w.judgePort).not.toHaveBeenCalled();
   });
 
-  it('grades finalized and already-finalized slots natively, republishes policy and never sends again', async () => {
+  it('grades finalized slots natively, reuses stored heads on resume and republishes policy', async () => {
     const w = await world();
     const native = vi.spyOn(replay, 'replayRun');
     const publish = vi.spyOn(policy, 'publishJudgingPolicy');
@@ -594,7 +595,7 @@ describe('native grades and zero judge sends', () => {
     );
     expect(resumed.code).toBe(0);
     expect(resumed.lines.slice(1)).toEqual(events);
-    expect(native).toHaveBeenCalledTimes(4);
+    expect(native).toHaveBeenCalledTimes(2);
     expect(publish).toHaveBeenCalledTimes(2);
     expect(w.store.grades.size).toBe(2);
     expect(w.port.executeCalls).toBe(2);
@@ -620,6 +621,134 @@ describe('native grades and zero judge sends', () => {
     expect(w.judgePort).not.toHaveBeenCalled();
     expect(w.judges.reserveObservation).not.toHaveBeenCalled();
   });
+
+  it('resumes graded slots under a new empty artifact root without replay, restore or scratch', async () => {
+    const w = await world();
+    const first = await invoke(w.args, w.deps);
+    expect(first.code).toBe(0);
+    const events = first.lines.slice(1);
+    const grades = [...w.store.grades.values()];
+    const other = tempDir();
+    expect(await readdir(other)).toEqual([]);
+    const native = vi.spyOn(replay, 'replayRun');
+    const scratchUse = vi.spyOn(scratch, 'withScratch');
+    const append = vi.spyOn(w.store, 'appendGrade');
+    const restoreBase = vi.fn(restoreBaseFromPack);
+    w.deps.replay = { restoreBase };
+    w.loadReplay.mockClear();
+    const resumed = await invoke(
+      [
+        ...replace(w.args, '--artifact-root', other),
+        '--experiment',
+        first.lines[0]!.experimentId as string,
+      ],
+      w.deps,
+    );
+    expect(resumed).toMatchObject({
+      code: 0,
+      lines: [expect.objectContaining({ result: 'experiment', created: false }), ...events],
+    });
+    expect(native).not.toHaveBeenCalled();
+    expect(scratchUse).not.toHaveBeenCalled();
+    expect(restoreBase).not.toHaveBeenCalled();
+    expect(w.loadReplay).not.toHaveBeenCalled();
+    expect(append).not.toHaveBeenCalled();
+    expect([...w.store.grades.values()]).toEqual(grades);
+    expect(w.port.executeCalls).toBe(2);
+    expect(w.close).toHaveBeenCalledTimes(2);
+    expect(w.judgePort).not.toHaveBeenCalled();
+  });
+
+  it('retries native grading only for a resumed slot whose earlier grading refused without a head', async () => {
+    const w = await world();
+    const grade = vi.fn(replay.defaultGrade);
+    grade.mockImplementationOnce(() => {
+      throw new ParserUnavailable();
+    });
+    w.deps.replay = { grade };
+    const first = await invoke(w.args, w.deps);
+    expect(first.code).toBe(3);
+    const events = first.lines
+      .filter((line) => 'schemaVersion' in line)
+      .map((line) => resultEventSchema.parse(line));
+    expect(events[0]).toMatchObject({ gradeState: 'unavailable', gradeRef: null });
+    expect(w.store.grades.size).toBe(1);
+    const native = vi.spyOn(replay, 'replayRun');
+    grade.mockClear();
+    const resumed = await invoke(
+      [...w.args, '--experiment', first.lines[0]!.experimentId as string],
+      w.deps,
+    );
+    expect(resumed.code).toBe(0);
+    expect(resumed.lines[1]).toMatchObject({
+      runId: events[0]!.runId,
+      gradeRef: expect.any(Object),
+    });
+    expect(resumed.lines[2]).toEqual(events[1]);
+    expect(native).toHaveBeenCalledOnce();
+    expect(grade).toHaveBeenCalledOnce();
+    expect(w.store.grades.size).toBe(2);
+    expect(w.port.executeCalls).toBe(2);
+    expect(w.judgePort).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'reports a superseding stored head or a per-slot ambiguous-head refusal (supersedes: %s)',
+    async (supersedes) => {
+      const w = await world();
+      const first = await invoke(w.args, w.deps);
+      expect(first.code).toBe(0);
+      const pending = [...w.store.grades.values()][0]!;
+      const identity = {
+        runId: pending.runId,
+        graderVersion: pending.graderVersion,
+        keyHash: pending.keyHash,
+        replayIdentity: pending.replayIdentity,
+      };
+      const head = { ...identity, replayIdentity: sha256('combined-grade') };
+      await w.store.appendGrade({
+        ...head,
+        grade: { ...pending.breakdown, status: 'graded', score: 1 },
+        applyBuild: pending.applyBuild,
+        graderBuild: pending.graderBuild,
+        supersedes: supersedes ? identity : null,
+        artifactRef: null,
+      });
+      const listGrades = w.store.listGrades.bind(w.store);
+      vi.spyOn(w.store, 'listGrades').mockImplementation((id, query) =>
+        listGrades(id, { ...query, limit: 1 }),
+      );
+      const native = vi.spyOn(replay, 'replayRun');
+      const scratchUse = vi.spyOn(scratch, 'withScratch');
+      const append = vi.spyOn(w.store, 'appendGrade');
+      const resumed = await invoke(
+        [...w.args, '--experiment', first.lines[0]!.experimentId as string],
+        w.deps,
+      );
+      expect(resumed.code).toBe(supersedes ? 0 : 3);
+      expect(resumed.lines[1]).toMatchObject({
+        runId: pending.runId,
+        gradeState: supersedes ? 'graded' : 'unavailable',
+        gradeRef: supersedes ? head : null,
+      });
+      if (!supersedes)
+        expect(resumed.lines[2]).toEqual({
+          result: 'refused',
+          code: 'grade_head_ambiguous',
+          experimentId: first.lines[0]!.experimentId,
+          slotId: first.lines[1]!.slotId,
+          runId: pending.runId,
+        });
+      expect(resumed.lines.at(-1)).toEqual(first.lines[2]);
+      expect(native).not.toHaveBeenCalled();
+      expect(scratchUse).not.toHaveBeenCalled();
+      expect(append).not.toHaveBeenCalled();
+      expect(w.store.grades.size).toBe(3);
+      expect(w.port.executeCalls).toBe(2);
+      expect(w.close).toHaveBeenCalledTimes(2);
+      expect(w.judgePort).not.toHaveBeenCalled();
+    },
+  );
 
   it('a plan without candidate slots later replays unchanged without appending', async () => {
     const w = await world(false);

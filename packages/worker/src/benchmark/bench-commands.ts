@@ -41,6 +41,7 @@ import { RuntimePinsRefusal, writeRuntimePins } from './runtime-pins.js';
 import type { DockerPort } from './resource-owner.js';
 import type { RunRuntime, RunRuntimeInput } from './run-runtime.js';
 import { ReplayRefusal, replayRun, type PlanDriftMode, type ReplayDeps } from './replay.js';
+import { headIdentity, readReplayHead } from './replay-head.js';
 import { replayStoredRun, type StoredReplayDeps } from './replay-routing.js';
 import { createJudgedGrade, judgedReplayAction } from './grade.js';
 import { judgingPolicyHash, publishJudgingPolicy } from './judging-policy.js';
@@ -511,34 +512,41 @@ async function resultEvent(
   let gradeRefusal: string | null = null;
   if (outcome === 'succeeded' && result !== null && result.exclusions.length === 0) {
     try {
-      const policy = plan.runtime?.judgingPolicy;
-      // With no observation pair this port computes only the native grade, using the approved options.
-      const nativeGrade = policy
-        ? createJudgedGrade({
-            rows: { getObservation: async () => null, getObservationBySlot: async () => null },
-            run: {
-              id: res.runId,
-              servedModel: result.servedModel,
-              cli: snapshotCli(cell.snapshot.providerSnapshot),
-              slotId,
-            },
-            policy,
-          }).grade
-        : undefined;
-      const graded = await withReplayDeps(
-        deps,
-        store,
-        artifacts,
-        (replayDeps) => replayRun(replayDeps, { runId: res.runId, graderVersion: GRADER_VERSION }),
-        nativeGrade,
-      );
-      gradeState = graded.grade.status;
-      gradeRef = {
-        runId: res.runId,
-        graderVersion: GRADER_VERSION,
-        keyHash: graded.keyHash,
-        replayIdentity: graded.gradeIdentity,
-      };
+      const { head, grades } = await readReplayHead(store, res.runId, GRADER_VERSION);
+      if (head) {
+        gradeState = grades.find((g) => headIdentity(g) === headIdentity(head))!.status;
+        gradeRef = { runId: res.runId, ...head };
+      } else {
+        const policy = plan.runtime?.judgingPolicy;
+        // With no observation pair this port computes only the native grade, using the approved options.
+        const nativeGrade = policy
+          ? createJudgedGrade({
+              rows: { getObservation: async () => null, getObservationBySlot: async () => null },
+              run: {
+                id: res.runId,
+                servedModel: result.servedModel,
+                cli: snapshotCli(cell.snapshot.providerSnapshot),
+                slotId,
+              },
+              policy,
+            }).grade
+          : undefined;
+        const graded = await withReplayDeps(
+          deps,
+          store,
+          artifacts,
+          (replayDeps) =>
+            replayRun(replayDeps, { runId: res.runId, graderVersion: GRADER_VERSION }),
+          nativeGrade,
+        );
+        gradeState = graded.grade.status;
+        gradeRef = {
+          runId: res.runId,
+          graderVersion: GRADER_VERSION,
+          keyHash: graded.keyHash,
+          replayIdentity: graded.gradeIdentity,
+        };
+      }
     } catch (error) {
       gradeRefusal = refusalCode(error);
       if (gradeRefusal === null) throw error;
