@@ -3,6 +3,7 @@ import { schema, type DbTx } from '@haive/database';
 import { CONFIG_KEYS, configService, type SprintPlan } from '@haive/shared';
 import { refreshTaskClaim, writeTaskClaim } from '@haive/shared/task-claims';
 import { openDirNoFollow, relUnder } from '@haive/shared/fs-safe';
+import { loadTaskBaseBranch } from '../repo/task-worktree.js';
 import { gitExec } from '../repo/git-exec.js';
 import { loadPreviousStepOutput } from './steps/onboarding/_helpers.js';
 import { taskWriteTarget, StepSupersededError } from './step-ownership.js';
@@ -135,8 +136,7 @@ export async function refreshClaimActualFiles(
     const dir = await openDirNoFollow(ctx.repoPath, prefix);
     let files: string[];
     try {
-      const setup = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
-      const base = (setup?.output as { baseBranch?: string } | null)?.baseBranch;
+      const base = await loadTaskBaseBranch(ctx.db, ctx.taskId);
       if (!base) throw new Error('Claim base unavailable');
       const cwd = `/proc/self/fd/${dir.fd}`;
       const run = (args: string[]) =>

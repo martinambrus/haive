@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   close: vi.fn(),
   claim: vi.fn(),
   spec: vi.fn(),
+  setup: vi.fn(),
 }));
 vi.mock('@haive/shared/task-claims', () => ({
   refreshTaskClaim: h.refresh,
@@ -18,7 +19,8 @@ vi.mock('@haive/shared/fs-safe', () => ({
 }));
 vi.mock('../src/repo/git-exec.js', () => ({ gitExec: h.git }));
 vi.mock('../src/step-engine/steps/onboarding/_helpers.js', () => ({
-  loadPreviousStepOutput: h.spec,
+  loadPreviousStepOutput: async (_db: unknown, _task: string, step: string) =>
+    step === '01-worktree-setup' ? h.setup() : h.spec(),
 }));
 import { configService } from '@haive/shared';
 import {
@@ -36,6 +38,7 @@ const context = () =>
     db: {
       transaction: vi.fn(async () => {}),
       query: {
+        taskSteps: { findFirst: h.setup },
         taskClaims: { findFirst: h.claim },
         tasks: {
           findFirst: async () => ({
@@ -52,7 +55,8 @@ const context = () =>
 beforeEach(() => {
   vi.clearAllMocks();
   h.claim.mockResolvedValue({ taskId: randomUUID() });
-  h.spec.mockResolvedValue({ output: { baseBranch: 'main' } });
+  h.spec.mockResolvedValue(null);
+  h.setup.mockResolvedValue({ status: 'done', output: { baseBranch: 'main' } });
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
 });
 
@@ -190,5 +194,29 @@ describe('malformed named components', () => {
       expect.objectContaining({ componentIds: [id] }),
       expect.any(Function),
     );
+  });
+});
+
+describe('claim base-branch validation', () => {
+  it.each([
+    { status: 'skipped', output: { baseBranch: 'main' } },
+    { status: 'done', output: { baseBranch: 'HEAD' } },
+    { status: 'done', output: { baseBranch: '--all' } },
+    { status: 'done', output: { baseBranch: 1 } },
+    { status: 'done', output: null },
+    undefined,
+  ])('retains the cache without Git for setup %j', async (setup) => {
+    h.setup.mockResolvedValue(setup);
+    await refreshClaimActualFiles(context());
+    expect(h.git).not.toHaveBeenCalled();
+    expect(h.refresh).not.toHaveBeenCalled();
+    expect(h.close).toHaveBeenCalled();
+  });
+  it('retains the cache and closes the descriptor when the setup read fails', async () => {
+    h.setup.mockRejectedValueOnce(new Error('setup read failed'));
+    await refreshClaimActualFiles(context());
+    expect(h.git).not.toHaveBeenCalled();
+    expect(h.refresh).not.toHaveBeenCalled();
+    expect(h.close).toHaveBeenCalled();
   });
 });

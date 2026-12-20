@@ -3,8 +3,15 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { eq, sql } from 'drizzle-orm';
 import { createDatabase, hasPgCode, schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
-import { writeTaskClaim } from '@haive/shared/task-claims';
-import { recordSprintClaim } from '../src/step-engine/task-claims.js';
+import { refreshTaskClaim, writeTaskClaim } from '@haive/shared/task-claims';
+const git = vi.hoisted(() => ({ run: vi.fn(), close: vi.fn() }));
+vi.mock('../src/repo/git-exec.js', () => ({ gitExec: git.run }));
+vi.mock('@haive/shared/fs-safe', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@haive/shared/fs-safe')>()),
+  openDirNoFollow: async () => ({ fd: 42, close: git.close }),
+  relUnder: () => '.haive/worktrees/task',
+}));
+import { refreshClaimActualFiles, recordSprintClaim } from '../src/step-engine/task-claims.js';
 import { sprintPlanningStep } from '../src/step-engine/steps/workflow/06b-sprint-planning.js';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 const url = process.env.TASK_CLAIMS_WORKER_TEST_URL;
@@ -299,6 +306,70 @@ describe.skipIf(!url)('06b claims (real PostgreSQL)', () => {
       (await db.select().from(schema.taskClaims).where(eq(schema.taskClaims.taskId, id)))[0]!
         .expectedFiles,
     ).toEqual(['src/dag.ts']);
+  });
+  it('uses the latest setup round and keeps cached files and timestamp for refused bases', async () => {
+    const id = await task();
+    const setupId = randomUUID();
+    await writeTaskClaim(db, { taskId: id, expectedFiles: [], componentIds: [] });
+    await db.insert(schema.taskSteps).values([
+      {
+        taskId: id,
+        stepId: '01-worktree-setup',
+        stepIndex: 1,
+        title: 'Old setup',
+        round: 0,
+        status: 'done',
+        output: { baseBranch: 'old-base' },
+      },
+      {
+        id: setupId,
+        taskId: id,
+        stepId: '01-worktree-setup',
+        stepIndex: 1,
+        title: 'New setup',
+        round: 2,
+        status: 'done',
+        output: { baseBranch: 'new-base' },
+      },
+    ]);
+    const ctx = {
+      db,
+      taskId: id,
+      repoPath: '/fixture',
+      workspacePath: '/fixture/.haive/worktrees/task',
+      logger: { warn: vi.fn() },
+      throwIfCancelled() {},
+    } as unknown as StepContext;
+    const read = async () =>
+      (await db.select().from(schema.taskClaims).where(eq(schema.taskClaims.taskId, id)))[0]!;
+    // The failed Git read reveals the selected base without invoking a write fence.
+    git.run.mockRejectedValue(new Error('git read refused'));
+    await refreshTaskClaim(db, id, ['cached.ts'], new Date('2026-01-01T00:00:00Z'));
+    const before = await read();
+    await refreshClaimActualFiles(ctx);
+    expect(await read()).toMatchObject({
+      actualFiles: before.actualFiles,
+      actualFilesReadAt: before.actualFilesReadAt,
+    });
+    expect(git.run.mock.calls[0]![0]).toEqual([
+      'merge-base',
+      '--end-of-options',
+      'HEAD',
+      'new-base',
+    ]);
+    for (const setup of [
+      { status: 'skipped', output: { baseBranch: 'old-base' } },
+      { status: 'done', output: { baseBranch: 'HEAD' } },
+    ] as const) {
+      await db.update(schema.taskSteps).set(setup).where(eq(schema.taskSteps.id, setupId));
+      git.run.mockClear();
+      await refreshClaimActualFiles(ctx);
+      expect(git.run).not.toHaveBeenCalled();
+      expect(await read()).toMatchObject({
+        actualFiles: before.actualFiles,
+        actualFilesReadAt: before.actualFilesReadAt,
+      });
+    }
   });
   it('rolls back a claim with a rejected planning write and preserves planning with the switch off', async () => {
     const id = await task();
