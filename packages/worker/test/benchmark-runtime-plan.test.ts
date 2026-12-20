@@ -3,6 +3,8 @@ import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { experimentInputSchema } from '@haive/module-benchmarks/contracts';
+import { decodeCaptureRuntime } from '../src/benchmark/payloads.js';
+import { getObject } from '../src/benchmark/manifest-inputs.js';
 import { buildRuntimePlan } from '../src/benchmark/runtime-plan.js';
 import { runtimeDocumentSchema } from '../src/benchmark/runtime-document.js';
 import { loadVerificationSource } from '../src/benchmark/verification-source.js';
@@ -414,15 +416,17 @@ describe('approved runtime plan', () => {
     });
   });
 
-  it('changes approval for every image, limit, profile, account, budget and policy change', async () => {
+  it('changes approval for every admissible image, limit, profile, account, budget and policy change', async () => {
     const s = await setup();
     const hash = (runtime: unknown) =>
       buildRuntimePlan(s.pack, s.input, runtime, s.vendorDir).then((r) => r.planHash);
     const original = await hash(s.runtime);
     const edits: ((r: typeof s.runtime) => void)[] = [
-      ...Object.keys(s.runtime.images).map((k) => (r: typeof s.runtime) => {
-        r.images[k as keyof typeof r.images] = image('1');
-      }),
+      ...Object.keys(s.runtime.images)
+        .filter((k) => k !== 'sandbox')
+        .map((k) => (r: typeof s.runtime) => {
+          r.images[k as keyof typeof r.images] = image('1');
+        }),
       (r) => {
         r.limits.caps.memoryMb++;
       },
@@ -671,4 +675,24 @@ describe('approved runtime plan', () => {
       expect(runtimeDocumentSchema.safeParse(raw).success).toBe(false);
     }
   });
+});
+
+describe('capture preparation image admission', () => {
+  it.each(['cohort', 'runtime', 'both'])(
+    'refuses a %s image differing from preparation',
+    async (which) => {
+      const s = await setup();
+      const captured = decodeCaptureRuntime(
+        getObject(s.pack.objects, s.pack.manifest.inputs.runtime),
+      );
+      const preparationImage = captured.capture.preparationImageId;
+      s.input.cohort.images.agent = preparationImage;
+      s.runtime.images.sandbox = preparationImage;
+      if (which !== 'runtime') s.input.cohort.images.agent = image('1');
+      if (which !== 'cohort') s.runtime.images.sandbox = image('1');
+      await expect(buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir)).rejects.toMatchObject(
+        { code: 'runtime_mismatch', message: 'runtime_mismatch' },
+      );
+    },
+  );
 });
