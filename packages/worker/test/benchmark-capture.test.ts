@@ -1333,7 +1333,9 @@ describe('S4b first capture and strict v2 replay', () => {
     const { ref } = await first();
     const payload = getObject(ref.objects, ref.fixture.preparation) as Record<string, unknown>;
     expect(decodePreparation(payload).diagnostics).toEqual([]);
-    expect(() => decodePreparation(payload, { formBytes: 1 })).toThrow('Frozen form limit');
+    expect(() => decodePreparation(payload, { formCanonicalBytes: 1 })).toThrow(
+      'Frozen form limit',
+    );
     for (const required of Object.keys(payload)) {
       const missing = { ...payload };
       delete missing[required];

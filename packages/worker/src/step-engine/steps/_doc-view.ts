@@ -22,7 +22,9 @@ export function condenseDocument(text: string, opts: { headLines?: number } = {}
   const out: string[] = [];
   let bodyKept = 0;
   let dropped = false;
-  for (const line of text.split('\n')) {
+  const lines = text.split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  for (const line of lines) {
     if (/^#{1,6}\s/.test(line)) {
       out.push(line);
       bodyKept = 0;

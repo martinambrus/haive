@@ -51,6 +51,8 @@ import {
   type LoadedAuthoring,
 } from '../src/benchmark/authored-inputs.js';
 import { capturePreparedDispatch, promptBytes } from '../src/benchmark/capture.js';
+import * as corpusExport from '../src/benchmark/corpus-export.js';
+import { emptySnapshot } from './support/benchmark-corpus-objects.js';
 import { deriveTriage } from '../src/benchmark/derive/triage.js';
 import type { UnitDerivation } from '../src/benchmark/derive/types.js';
 import { captureBenchmarkUnit, dispatchProfile } from '../src/benchmark/prepare-unit.js';
@@ -510,3 +512,40 @@ describe('per-snapshot corpus objects', () => {
     expect(objectHashes(read)).toEqual(objectHashes(pack));
   }, 240_000);
 });
+
+it('enforces injected JSON limits at snapshot insertion independently of the exporter', async () => {
+  const content = 'x'.repeat(6000);
+  const snapshot = {
+    ...emptySnapshot(sha256('tree')),
+    files: [{ path: 'a.php', sha256: sha256(content), bytes: content.length, sourceType: 'code' }],
+    chunks: [
+      {
+        id: 'chunk-0',
+        sourcePath: 'a.php',
+        sectionId: 'file',
+        chunkIndex: 0,
+        sourceType: 'code',
+        content,
+        chunkHash: sha256(content),
+        metadata: {},
+      },
+    ],
+  };
+  const exporter = vi
+    .spyOn(corpusExport, 'exportLexicalSnapshot')
+    .mockResolvedValue(snapshot as never);
+  const captureUnit = vi.fn(async () => {
+    throw new Error('capture reached');
+  });
+  const parent = await scratchParent();
+  try {
+    await expect(
+      runCapture(request(parent), deps({ limits: { jsonBytes: 4096 }, captureUnit })),
+    ).rejects.toThrow('JSON byte limit');
+    expect(exporter).toHaveBeenCalled();
+    expect(captureUnit).not.toHaveBeenCalled();
+    expect(await readdir(parent)).toEqual([]);
+  } finally {
+    exporter.mockRestore();
+  }
+}, 120_000);

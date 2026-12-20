@@ -147,7 +147,7 @@ export function decodePreparation(
         try {
           canonicalJson(input.readSet.form, {
             ...limits,
-            jsonBytes: limits.formBytes ?? CAPTURE_LIMITS.formBytes,
+            jsonBytes: limits.formCanonicalBytes ?? CAPTURE_LIMITS.formCanonicalBytes,
           });
         } catch {
           throw new Error('Frozen form limit');

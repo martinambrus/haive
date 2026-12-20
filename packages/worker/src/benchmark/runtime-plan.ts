@@ -6,6 +6,8 @@ import type { CliProviderName } from '../cli-adapters/types.js';
 import { TransportPolicyRefusal } from '../cli-adapters/transport-policy.js';
 import { buildPlan, parsePlanInput } from './bench-plan.js';
 import { buildCohort } from './cohort.js';
+import { getObject } from './manifest-inputs.js';
+import { decodeCaptureRuntime } from './payloads.js';
 import { allowlistIdentity, egressProfile } from './egress-profile.js';
 import { planJudgeCalibration } from './judge-calibration.js';
 import { declarePlanJudgeSlots } from './judge-plan-slots.js';
@@ -40,6 +42,11 @@ export async function buildRuntimePlan(
     throw new RuntimePlanRefusal('runtime_mismatch');
   const { cohort } = buildCohort(input.cohort);
   const verification = loadVerificationSource(pack);
+  const preparationImage = decodeCaptureRuntime(
+    getObject(pack.objects, pack.manifest.inputs.runtime),
+  ).capture.preparationImageId;
+  if (cohort.images.agent !== preparationImage || runtime.images.sandbox !== preparationImage)
+    throw new RuntimePlanRefusal('runtime_mismatch');
   if (cohort.images.verifier !== null && cohort.images.verifier !== verification.image)
     throw new RuntimePlanRefusal('verification_image_mismatch');
   const vendor = await snapshotVendor(vendorDir, vendorLimits);

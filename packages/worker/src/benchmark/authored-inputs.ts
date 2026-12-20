@@ -134,6 +134,9 @@ function lintProse(text: string, context: AuthoredContext, allowedPaths: string[
     )
   )
     throw new Error('Protected prose leakage');
+  lintProtectedOverlap(text, context);
+}
+function lintProtectedOverlap(text: string, context: AuthoredContext) {
   const protectedBytes = Object.values(context.pack.manifest.key).map((ref) => {
     const bytes = context.pack.objects.get(ref.sha256);
     if (!bytes) throw new Error('Missing protected key object');
@@ -163,23 +166,26 @@ function budget(value: unknown, jsonBytes: number, label: string, limits: Captur
     throw new Error(`${label} limit`);
   }
 }
-function preflight(value: unknown, limits: CaptureLimits): Authoring {
+function preflight(value: unknown, limits: CaptureLimits) {
   const cap = { ...CAPTURE_LIMITS, ...limits };
   if (Object.values(cap).some((n) => !Number.isSafeInteger(n) || n < 0))
     throw new Error('Invalid capture limits');
-  if (Buffer.isBuffer(value) && value.length > cap.authoringBytes)
+  if (Buffer.isBuffer(value) && value.length > cap.authoringRawBytes)
     throw new Error('Authoring byte limit');
   const input = boundedPayload(value, limits);
-  budget(input, cap.authoringBytes, 'Authoring byte', limits);
+  const rawBytes = Buffer.isBuffer(value)
+    ? value.length
+    : Buffer.byteLength(canonicalJson(input, limits));
+  if (rawBytes > cap.authoringRawBytes) throw new Error('Authoring byte limit');
   const a = authoringSchema.parse(input);
   if (a.plan.length > cap.planNodes) throw new Error('Seed plan node limit');
   for (const u of Object.values(a.units)) {
     if (u.overlay.length > cap.overlayFiles) throw new Error('Overlay file limit');
-    budget(u.form, cap.formBytes, 'Authored form', limits);
+    budget(u.form, cap.formCanonicalBytes, 'Authored form', limits);
     if (Buffer.byteLength(u.summary) + Buffer.byteLength(u.feedback) > cap.summaryBytes)
       throw new Error('Authored summary/feedback limit');
   }
-  return a;
+  return { authoring: a, rawBytes };
 }
 
 export function decodeAuthoring(
@@ -187,12 +193,12 @@ export function decodeAuthoring(
   context: AuthoredContext,
   limits: CaptureLimits = {},
 ) {
-  const a = preflight(value, limits);
+  const { authoring: a, rawBytes } = preflight(value, limits);
   const { pack } = context;
   if (!['public-authored', 'private-authored'].includes(pack.manifest.provenance))
     throw new Error('Only authored packs may be captured');
-  if (a.packId !== pack.manifest.packId || a.family !== pack.manifest.generator.family)
-    throw new Error('Wrong pack/author family');
+  if (a.packId !== pack.manifest.packId) throw new Error('Wrong pack identity');
+  if (a.family !== pack.manifest.generator.family) throw new Error('Wrong author family');
   if (
     a.repository.initial.commit !== pack.manifest.repository.commit ||
     a.repository.initial.gitTree !== pack.manifest.repository.tree
@@ -236,7 +242,7 @@ export function decodeAuthoring(
   }
   const documents: Record<string, string> = {};
   const documentSources = new Set<string>();
-  let documentBytes = Buffer.byteLength(canonicalJson(a));
+  let documentBytes = rawBytes;
   const sources = new Set([
     ...Object.values(a.documents),
     ...Object.values(a.units).flatMap((u) => Object.values(u.documents ?? {})),
@@ -255,8 +261,8 @@ export function decodeAuthoring(
       documentBytes += bytes.length;
       documentSources.add(source);
     }
-    if (documentBytes > (limits.authoringBytes ?? CAPTURE_LIMITS.authoringBytes))
-      throw new Error('Authored seed/document byte limit');
+    if (documentBytes > (limits.authoringRawBytes ?? CAPTURE_LIMITS.authoringRawBytes))
+      throw new Error('Authored packet byte limit');
     documents[source] = utf8(bytes);
   }
   const resolve = (u: Authoring['units'][CaptureUnitId], path: string) => {
@@ -277,7 +283,12 @@ export function decodeAuthoring(
     plan: a.plan,
   };
   boundedPayload(seedBody, limits);
-  budget(seedBody, limits.authoringBytes ?? CAPTURE_LIMITS.authoringBytes, 'Authored seed', limits);
+  budget(
+    seedBody,
+    limits.seedCanonicalBytes ?? CAPTURE_LIMITS.seedCanonicalBytes,
+    'Authored seed',
+    limits,
+  );
   for (const u of Object.values(a.units)) for (const path of u.overlay) resolve(u, path);
   const usedGlobal = new Set(
     Object.values(a.units).flatMap((u) =>
@@ -406,10 +417,11 @@ export function decodeAuthoring(
   for (const text of [
     ...Object.values(tasks).flatMap((t) => [t.title, t.description, t.category ?? '']),
     ...Object.values(documents),
-    ...a.plan.flatMap((n) => [n.title, n.body]),
+    ...a.plan.map((n) => n.title),
     ...Object.values(units).flatMap((u) => [u.summary, u.feedback, u.form.instructions ?? '']),
   ])
     lintProse(text, context, allowedPaths);
+  for (const node of a.plan) lintProtectedOverlap(node.body, context);
   return {
     version: a.version,
     packId: a.packId,
@@ -435,9 +447,9 @@ export async function loadAuthoring(
 ) {
   pathSchema.parse(rel);
   const bytes = (
-    await readObject(anchor, rel, limits.authoringBytes ?? CAPTURE_LIMITS.authoringBytes)
+    await readObject(anchor, rel, limits.authoringRawBytes ?? CAPTURE_LIMITS.authoringRawBytes)
   ).data;
-  const a = preflight(bytes, limits);
+  const { authoring: a } = preflight(bytes, limits);
   const documents = new Map<string, Buffer>();
   let documentBytes = bytes.length;
   for (const source of new Set([
@@ -445,7 +457,8 @@ export async function loadAuthoring(
     ...Object.values(a.units).flatMap((u) => Object.values(u.documents ?? {})),
   ])) {
     const file = pathSchema.parse(posix.join(posix.dirname(rel), source));
-    const remaining = (limits.authoringBytes ?? CAPTURE_LIMITS.authoringBytes) - documentBytes;
+    const remaining =
+      (limits.authoringRawBytes ?? CAPTURE_LIMITS.authoringRawBytes) - documentBytes;
     const data = (
       await readObject(
         anchor,
@@ -456,5 +469,5 @@ export async function loadAuthoring(
     documents.set(source, data);
     documentBytes += data.length;
   }
-  return decodeAuthoring(a, { pack, documents }, limits);
+  return decodeAuthoring(bytes, { pack, documents }, limits);
 }

@@ -27,6 +27,7 @@ import {
   type TreeSnapshot,
 } from '../src/benchmark/manifest-inputs.js';
 import type { FixtureRef } from '../src/benchmark/capture.js';
+import { appendCapturedFixture } from '../src/benchmark/assemble-pack.js';
 import { readPreparation } from '../src/benchmark/capture.js';
 import {
   decodeCaptureRuntime,
@@ -665,4 +666,47 @@ describe('selectedTreeVerifier (real Git bundle)', () => {
     ).rejects.toThrow('Selected commit/tree mismatch');
     expect(await readdir(parent)).toEqual([]);
   });
+});
+
+it('enforces injected JSON limits when reading a replacement snapshot', async () => {
+  const b = build();
+  const pack = await assemble(b);
+  const ref = b.refs[0]!;
+  const preparation = readPreparation(ref);
+  const f = preparation.treeBefore.files.find((f) => f.path === '.haive/spec.md')!;
+  const content = 'x'.repeat(100_000);
+  const snapshot = {
+    ...emptySnapshot(preparation.treeBefore.hash, {
+      role: 'initial',
+      commit: 'a'.repeat(40),
+      gitTree: 'b'.repeat(40),
+    }),
+    files: [{ path: f.path, sha256: f.sha256, bytes: f.bytes, sourceType: 'code' }],
+    chunks: [
+      {
+        id: 'chunk-0',
+        sourcePath: f.path,
+        sectionId: 'file',
+        chunkIndex: 0,
+        sourceType: 'code',
+        content,
+        chunkHash: sha256(content),
+        metadata: {},
+      },
+    ],
+  };
+  const objects = new Map(ref.objects);
+  const retrievalSnapshot = putObject(objects, snapshot);
+  const replacement = { ...ref, objects, fixture: { ...ref.fixture, retrievalSnapshot } };
+  const jsonBytes = Math.max(...[...pack.objects.values()].map((b) => b.length)) + 1;
+  expect(retrievalSnapshot.bytes).toBeGreaterThan(jsonBytes);
+  await expect(
+    appendCapturedFixture(pack, replacement, { verifySelectedTree: b.verifySelectedTree }),
+  ).resolves.toBeDefined();
+  await expect(
+    appendCapturedFixture(pack, replacement, {
+      verifySelectedTree: b.verifySelectedTree,
+      limits: { jsonBytes },
+    }),
+  ).rejects.toThrow('JSON byte limit');
 });

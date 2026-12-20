@@ -17,10 +17,11 @@ import {
 } from '@haive/module-benchmarks/contracts';
 
 export const CAPTURE_LIMITS = Object.freeze({
-  authoringBytes: 32 * 1024,
+  authoringRawBytes: 32 * 1024,
+  seedCanonicalBytes: 32 * 1024,
   overlayBytes: 8 * 1024,
   overlayFiles: 3,
-  formBytes: 2 * 1024,
+  formCanonicalBytes: 2 * 1024,
   summaryBytes: 1024,
   planNodes: 8,
   sourceFiles: PACK_LIMITS.sourceFiles,
@@ -311,7 +312,8 @@ export function decodeCaptureState(value: unknown, limits: CaptureLimits = {}): 
     }
   };
   if (object(input)) {
-    if (input.authored !== undefined) budgetJson(input.authored, cap.authoringBytes, 'seed byte');
+    if (input.authored !== undefined)
+      budgetJson(input.authored, cap.seedCanonicalBytes, 'seed byte');
     if (
       object(input.authored) &&
       Array.isArray(input.authored.plan) &&
@@ -332,7 +334,7 @@ export function decodeCaptureState(value: unknown, limits: CaptureLimits = {}): 
               ) > cap.overlayBytes)
           )
             throw new Error('Authored overlay limit');
-          if (unit.form !== undefined) budgetJson(unit.form, cap.formBytes, 'form');
+          if (unit.form !== undefined) budgetJson(unit.form, cap.formCanonicalBytes, 'form');
           if (
             (typeof unit.summary === 'string' ? Buffer.byteLength(unit.summary) : 0) +
               (typeof unit.feedback === 'string' ? Buffer.byteLength(unit.feedback) : 0) >

@@ -131,10 +131,11 @@ for (const [name, sample, decode, required] of [
 describe('capture-specific budgets and integrity', () => {
   it('pins conservative production bounds', () => {
     expect(CAPTURE_LIMITS).toMatchObject({
-      authoringBytes: 32768,
+      authoringRawBytes: 32768,
+      seedCanonicalBytes: 32768,
       overlayBytes: 8192,
       overlayFiles: 3,
-      formBytes: 2048,
+      formCanonicalBytes: 2048,
       summaryBytes: 1024,
       planNodes: 8,
       sourceFiles: 40,
@@ -145,10 +146,10 @@ describe('capture-specific budgets and integrity', () => {
     const s = state();
     s.units.unit.overlay = [{ path: '.haive/spec.md', mode: '100644', content: 'abcd' }] as never;
     expect(() => decodeCaptureState(s, { overlayBytes: 3 })).toThrow('overlay');
-    expect(() => decodeCaptureState(s, { authoringBytes: 3 })).toThrow('seed byte');
+    expect(() => decodeCaptureState(s, { seedCanonicalBytes: 3 })).toThrow('seed byte');
     expect(() => decodeCaptureState(s, { overlayFiles: 0 })).toThrow('overlay');
     s.units.unit.form = { instructions: 'abcd' };
-    expect(() => decodeCaptureState(s, { formBytes: 3 })).toThrow('form');
+    expect(() => decodeCaptureState(s, { formCanonicalBytes: 3 })).toThrow('form');
     s.units.unit.summary = 'abcd';
     expect(() => decodeCaptureState(s, { summaryBytes: 3 })).toThrow('summary');
     s.authored.plan = [{}] as never;
@@ -277,4 +278,13 @@ describe('capture-specific budgets and integrity', () => {
     expect(() => assertCorpusSnapshot(c, { hash: sha256('wrong'), files })).toThrow('snapshot');
     expect(() => assertCorpusSnapshot(c, { hash, files: [] })).toThrow('source');
   });
+});
+
+it('refuses decoded snapshot file bytes that disagree with the verified checkout', () => {
+  const decoded = decodeLexicalSnapshot(snapshot());
+  expect(() => assertCorpusSnapshot(decoded, { hash, files })).not.toThrow();
+  const wrong = files.map((f) => ({ ...f, bytes: f.bytes + 1 }));
+  expect(() => assertCorpusSnapshot(decoded, { hash, files: wrong })).toThrow(
+    'Mixed/missing corpus snapshot or source',
+  );
 });

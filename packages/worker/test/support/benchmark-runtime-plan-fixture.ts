@@ -6,7 +6,7 @@ import { getObject } from '../../src/benchmark/manifest-inputs.js';
 import { calibrationPack } from './benchmark-judge-calibration-fixture.js';
 import { CONTESTANT, familyMap, judgeProfile } from './benchmark-judge-evidence-fixture.js';
 import { makeInput } from './benchmark-bench-support.js';
-import { vendorWithPlan, verificationPack } from './benchmark-verification-pack.js';
+import { runtimeOf, vendorWithPlan, verificationPack } from './benchmark-verification-pack.js';
 
 export const image = (n: string) => 'sha256:' + n.repeat(64);
 
@@ -28,6 +28,16 @@ export async function runtimeFixture() {
   const vendor = { vendorDir, plan };
   const base = calibrationPack();
   const pack = verificationPack(base, { plan: vendor.plan });
+  const capturedRuntime = runtimeOf(vendor.plan.image, vendor.plan.vendor.treeSha256);
+  capturedRuntime.capture.preparationImageId = image('b');
+  capturedRuntime.capture.inspectedImageIds.push(image('b'));
+  const runtimeBytes = Buffer.from(canonicalJson(capturedRuntime));
+  const runtimeRef = { sha256: sha256(runtimeBytes), bytes: runtimeBytes.length };
+  pack.objects.set(runtimeRef.sha256, runtimeBytes);
+  pack.manifest = {
+    ...pack.manifest,
+    inputs: { ...pack.manifest.inputs, runtime: runtimeRef },
+  };
   const tests = {
     ...(getObject(pack.objects, pack.manifest.key.tests) as Record<string, unknown>),
     controls: (getObject(base.objects, base.manifest.key.tests) as Record<string, unknown>)
@@ -53,6 +63,7 @@ export async function runtimeFixture() {
   visit(pack.manifest);
   for (const hash of pack.objects.keys()) if (!referenced.has(hash)) pack.objects.delete(hash);
   const input = makeInput(pack, { requestedModel: CONTESTANT });
+  input.cohort.images.agent = image('b');
   const runtime = {
     schemaVersion: 1,
     images: {
