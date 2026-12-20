@@ -1917,7 +1917,7 @@ status: open for items 2 and 3 (item 1 done 2026-12-18, #1498 `fe0280569`: all 2
 
 Item 2 note (2026-12-18): `task_events` has no sequence column, so a strict order needs a migration or a payload field (for example the pass number); not a light fix.
 
-### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+37)
+### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+39)
 
 status: open · slice 2 PR 6a (claim park and recovery) building in Codex 2026-12-20; PR 6 split into 6a (park, poll, drain, `claim` wait kind, Stop/Cancel/Retry, boot) and 6b (Proceed anyway, holder-idle threshold, UI) · slice 2 PR 5 MERGED 2026-12-20 (PR 1563, `239a28bd7`, libs rebuilt at idle; release sync + revisit continuation, `CROSS_TASK_PARK_ENABLED` off, no production caller; 3 Sonnet xhigh reviews, 2 Codex fix rounds) · slice 2 PR 4 MERGED 2026-12-20 (PR 1561, `e3134884d`, libs rebuilt at idle): items 1 and 4 shipped there · slice 2 PR 3 MERGED 2026-12-20 (PR 1558, `9da008bea`, libs rebuilt at idle); items 2, 8, 9, 10 shipped in slice 2 PR 1 (PR 1555, b58b08f5f, 2026-12-20); items 1 and 4 ride with slice 2 PR 4 (corrected from 1 and 5; 5 stays open); 3 and 4 are kept on purpose (plan settled defaults) · kind: fix · found: CTC-1 reviews 2026-12-13 (`.claude/tmp/codex-run/CTC-1/review.md`, `review-2.md`) · priority: P4
 
@@ -1961,6 +1961,8 @@ Slice 1 of `docs/plans/cross-task-claims.md` (read-only claims, PR #1432; topic 
 - (slice 2 PR 5 review-3, PR 7) a positional `includeIssueFailures = true` default on the outcome loader: make the argument required or named.
 - (slice 2 PR 5 review-3, PR 7) the pending phase's `noteAbortedByNext` path has no claim-sync wording or control.
 - (slice 2 PR 5 review-3, PR 7) `dag-outcomes.ts` ~:82 counts an undelivered drop with the failures but the summary line does not name it.
+- (slice 2 PR 6a review-2, PR 7) a release wake that lands while the park's poll job is active is replaced by that poll's own 15 s successor (BullMQ keeps one stored next job per dedup id; `enqueueClaimParkPoll`, `shared/src/task-claim-park.ts` ~:108-130), so the park waits up to one poll period. Latency only, nothing lost. Fix: promote after the active job completes, or keep the earliest delay.
+- (slice 2 PR 6a review-2, PR 7) the cancel check points inside `advanceClaimContinuation` (`task-claim-continuation.ts` ~:402/524/609) and the integration `section` (`merge-resolver.ts` ~:1287/1293) have no control that fails when they are removed (continuation and resolver tests use a no-op `throwIfCancelled`). Fix: a cancelling seam in those tests.
 
 ### T813 · FNF[ACW] · auto-compact window leftovers after #1430 (+6)
 
