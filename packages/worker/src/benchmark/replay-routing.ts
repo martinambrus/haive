@@ -105,11 +105,14 @@ export async function replayStoredRun(
       throw new ReplayRefusal('observations_invalid');
   if (slots.length > 0) {
     candidates = candidates.filter((row) => row.dispatchedAt !== null || row.outcome !== null);
-    if (candidates.length > 0 && candidates.length < slots.length)
+    if (candidates.length > 0 && candidates.length < slots.length) {
+      if (candidates.some((row) => row.outcome !== 'completed'))
+        throw new ReplayRefusal('observations_invalid');
       throw new ReplayRefusal('observation_missing', {
         state: 'needs_judge',
         code: 'observation_missing',
       });
+    }
   }
   if (!deps.artifacts.getBlob) throw new ReplayRefusal('judging_policy_missing');
   let policy;

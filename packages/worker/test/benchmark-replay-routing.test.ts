@@ -295,6 +295,40 @@ describe('zero-call judged CLI replay', () => {
     },
   );
 
+  it.each(
+    (['failed', 'timed_out', 'cancelled', 'unknown', 'sent_without_outcome'] as const).flatMap(
+      (state) => (['absent', 'reserved'] as const).map((missing) => [state, missing] as const),
+    ),
+  )('refuses a %s row when its companion is %s', async (state, missing) => {
+    const w = await world();
+    const retained = w.observations[0]!;
+    if (state === 'sent_without_outcome')
+      Object.assign(retained, { endedAt: null, outcome: null, result: null });
+    else
+      Object.assign(retained, {
+        outcome: state,
+        result: { ...retained.result!, outcome: state },
+      });
+    if (missing === 'absent') w.observations.splice(1, 1);
+    else
+      Object.assign(w.observations[1]!, {
+        dispatchedAt: null,
+        endedAt: null,
+        outcome: null,
+        result: null,
+      });
+    const out = await w.replay();
+    expect(out).toMatchObject({
+      exit: 3,
+      line: { result: 'refused', code: 'observations_invalid' },
+    });
+    expect(out.line).not.toHaveProperty('judged');
+    expect(out.line).not.toHaveProperty('action');
+    expect(w.plain).not.toHaveBeenCalled();
+    expect(w.append).not.toHaveBeenCalled();
+    expect(w.grades).toHaveLength(0);
+  });
+
   it.each(['repeatIndex', 'judgePolicyHash', 'targetRunId', 'kind'] as const)(
     'checks %s binding before treating reservations as missing',
     async (field) => {
