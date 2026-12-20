@@ -403,6 +403,51 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
       expect(ran).toBe(true);
     },
   );
+  it('preserves planner output changed while repair waits for the repository key', async () => {
+    const waiter = await context();
+    await save(waiter, await apply(waiter));
+    await db.delete(schema.taskClaims).where(eq(schema.taskClaims.taskId, waiter.taskId));
+    const ctx = await implementation(waiter);
+    const acquired = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    const blocker = db.transaction(async (tx) => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${taskClaimsLockKey(repo)},0))`,
+      );
+      acquired.resolve();
+      await release.promise;
+    });
+    await acquired.promise;
+    const repairing = repairSprintClaimBeforeImplementation(ctx);
+    try {
+      await pollLockBarrier(
+        async () => {
+          const rows = await db.execute(
+            sql`select 1 from pg_locks where locktype='advisory' and not granted and database=(select oid from pg_database where datname=current_database())`,
+          );
+          return rows.length > 0;
+        },
+        { timeoutMs: 800 },
+      );
+      await db
+        .update(schema.taskSteps)
+        .set({
+          output: sql`jsonb_set(${schema.taskSteps.output},'{concurrentNote}','"keep this edit"'::jsonb)`,
+        })
+        .where(eq(schema.taskSteps.id, waiter.taskStepId));
+    } finally {
+      release.resolve();
+      await blocker;
+    }
+    await repairing;
+    const stored = await db.query.taskSteps.findFirst({
+      where: eq(schema.taskSteps.id, waiter.taskStepId),
+    });
+    expect(stored?.output).toMatchObject({
+      concurrentNote: 'keep this edit',
+      claimAdmission: { claimWritten: true },
+    });
+  });
   it('refuses repair overtaken by an upstream reset while waiting for the repository key', async () => {
     const waiter = await context();
     await save(waiter, await apply(waiter));

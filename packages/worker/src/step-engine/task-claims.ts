@@ -350,6 +350,7 @@ export async function repairSprintClaimBeforeImplementation(ctx: StepContext): P
           ? 'verified'
           : 'unverified';
       let written = false;
+      let currentOutput: Record<string, unknown> | null = null;
       const spec = await loadPreviousStepOutput(ctx.db, ctx.taskId, '04-phase-0b-pre-planning');
       const named = (spec?.output as { affectedComponents?: { named?: unknown } } | null)
         ?.affectedComponents?.named;
@@ -390,6 +391,7 @@ export async function repairSprintClaimBeforeImplementation(ctx: StepContext): P
             currentAdmission?.planningGeneration !== output?.claimAdmission?.planningGeneration
           )
             throw new StepSupersededError(source.id);
+          currentOutput = current.output as Record<string, unknown> | null;
           await guardClaimWrite(ctx, tx);
         },
         {},
@@ -398,7 +400,7 @@ export async function repairSprintClaimBeforeImplementation(ctx: StepContext): P
             await recordClaimDependencies(tx, ctx.taskId, repositoryId, repair, hotspots);
           await tx
             .update(schema.taskSteps)
-            .set({ output: { ...output, claimAdmission: repair } })
+            .set({ output: { ...currentOutput, claimAdmission: repair } })
             .where(eq(schema.taskSteps.id, source.id));
           written = true;
         },
