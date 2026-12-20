@@ -146,7 +146,8 @@ export type BenchRefusalCode =
   | 'experiment_missing'
   | 'plan_mismatch'
   | 'root_mismatch'
-  | 'parser_unavailable';
+  | 'parser_unavailable'
+  | 'grading_failed';
 
 /** The code is the contract; the message is fixed display copy. */
 export class BenchRefusal extends Error {
@@ -759,8 +760,9 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
     let closedRuntimeRefusal: ClosedRuntimeRefusal | null = null;
     for (const { slotId, result } of results) {
       if (result.status === 'finalized' || result.status === 'already_finalized') {
-        const { event, gradeRefusal, gradeRefusalDetail, gradeCleanupCode, runtimeClosed } =
-          await resultEvent(
+        let reported: Awaited<ReturnType<typeof resultEvent>>;
+        try {
+          reported = await resultEvent(
             deps,
             artifacts,
             plan,
@@ -771,6 +773,23 @@ async function runWithSignal(ctx: Ctx, signal: AbortSignal): Promise<number> {
             judgeChain,
             closedRuntimeRefusal,
           );
+        } catch (error) {
+          if (signal.aborted || (error instanceof Error && error.name === 'AbortError'))
+            throw error;
+          reported = await resultEvent(
+            deps,
+            artifacts,
+            plan,
+            store,
+            exp,
+            slotId,
+            result,
+            undefined,
+            { code: refusalCode(error) ?? 'grading_failed' },
+          );
+        }
+        const { event, gradeRefusal, gradeRefusalDetail, gradeCleanupCode, runtimeClosed } =
+          reported;
         out(event);
         if (gradeRefusal !== null) {
           code = 3;

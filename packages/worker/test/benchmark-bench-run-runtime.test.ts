@@ -227,6 +227,62 @@ async function noWrites(w: Awaited<ReturnType<typeof world>>) {
 }
 
 describe('bench run opens its approved runtime', () => {
+  it.each(['grader', 'grade_read', 'run_read', 'grade_append'] as const)(
+    'T871-3 reports later slots after unexpected %s failure',
+    async (stage) => {
+      const w = await world();
+      const error = new Error('private-grading-value');
+      if (stage === 'grader') {
+        const grade = vi.fn(w.deps.replay!.grade!);
+        grade.mockRejectedValueOnce(error);
+        w.deps.replay = { grade };
+      }
+      if (stage === 'grade_read') vi.spyOn(w.store, 'listGrades').mockRejectedValueOnce(error);
+      if (stage === 'grade_append') vi.spyOn(w.store, 'appendGrade').mockRejectedValueOnce(error);
+      if (stage === 'run_read') {
+        const runSlots = controller.runSlots;
+        vi.spyOn(controller, 'runSlots').mockImplementation(async (...args) => {
+          const ran = await runSlots(...args);
+          const first = ran.results[0]!.result;
+          if (first.status === 'finalized') first.result = null as never;
+          vi.spyOn(w.store, 'getRun').mockRejectedValueOnce(error);
+          return ran;
+        });
+      }
+      const result = await invoke(w.args, w.deps);
+      expect(result.code).toBe(3);
+      const events = result.lines
+        .filter((line) => 'schemaVersion' in line)
+        .map((line) => resultEventSchema.parse(line));
+      expect(events).toHaveLength(2);
+      expect(events[0]).toMatchObject({ gradeState: 'unavailable', gradeRef: null });
+      expect(events[1]).toMatchObject({ gradeState: 'graded', outcome: 'succeeded' });
+      expect(result.lines).toContainEqual({
+        result: 'refused',
+        code: 'grading_failed',
+        experimentId: events[0]!.experimentId,
+        slotId: events[0]!.slotId,
+        runId: events[0]!.runId,
+      });
+      expect(JSON.stringify(result)).not.toContain('private-grading-value');
+      expect(w.port.execute).toHaveBeenCalledTimes(2);
+      expect(w.close).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('T871-3 never turns a grading AbortError into grading_failed', async () => {
+    const w = await world();
+    w.deps.replay = {
+      grade: () => {
+        throw new DOMException('private-abort', 'AbortError');
+      },
+    };
+    const result = await invoke(w.args, w.deps);
+    expect(result.code).not.toBe(0);
+    expect(result.lines.some((line) => line.code === 'grading_failed')).toBe(false);
+    expect(w.close).toHaveBeenCalledOnce();
+  });
+
   it.each(['runtime_document_missing', 'registry_dir_missing', 'runtime_not_wired'] as const)(
     'T871-2 distinguishes %s before any handle or artifact write',
     async (code) => {
@@ -427,13 +483,10 @@ describe('bench run opens its approved runtime', () => {
         throw new Error('private grading text');
       },
     };
-    expect(await invoke(w.args, w.deps)).toMatchObject({
-      code: 1,
-      lines: [
-        expect.objectContaining({ result: 'experiment' }),
-        { result: 'failed', code: 'unexpected' },
-      ],
-    });
+    const result = await invoke(w.args, w.deps);
+    expect(result.code).toBe(3);
+    expect(result.lines.filter((line) => line.gradeState === 'unavailable')).toHaveLength(2);
+    expect(result.lines.filter((line) => line.code === 'grading_failed')).toHaveLength(2);
     expect(w.close).toHaveBeenCalledOnce();
     expect(await readdir(scratchRoot)).toEqual([]);
     expect(w.store.grades.size).toBe(0);
