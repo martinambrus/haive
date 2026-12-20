@@ -1,10 +1,11 @@
+import { pauseParkMessage, resolvePause } from '../src/orchestrator/pause.js';
 import * as sandboxFence from '../src/sandbox/cli-sandbox-fence.js';
 import { computeTaskTiming } from '@haive/shared/timing';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, sql } from 'drizzle-orm';
 import { createDatabase, lockStepRows, schema, type Database } from '@haive/database';
-import { configService, logger } from '@haive/shared';
+import { CONFIG_KEYS, configService, logger } from '@haive/shared';
 import {
   recordTaskClaimRelease,
   setTaskClaimReleaseWake,
@@ -39,7 +40,12 @@ const { cancelTaskRow } = await import(apiCancelPath);
 const { resetRowsForRerun } = await import(apiStepsPath);
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import type { AdvanceStepParams } from '../src/step-engine/step-runner.js';
-import { processTaskJob, reconcileOrphanedSteps, handleResult } from '../src/queues/task-queue.js';
+import {
+  providerHoldFor,
+  processTaskJob,
+  reconcileOrphanedSteps,
+  handleResult,
+} from '../src/queues/task-queue.js';
 import { stepRegistry } from '../src/step-engine/registry.js';
 import { dagExecuteStep } from '../src/step-engine/steps/workflow/06c-dag-execute.js';
 
@@ -60,6 +66,7 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
   let ctx: StepContext, params: AdvanceStepParams;
   let planner: string, generation: string, repository: string;
   let holders: { taskId: string; claimedAt: string }[];
+  let globalPaused = false;
   let enabled = true,
     configFailed = false,
     incorporated = false;
@@ -119,7 +126,8 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
     await db
       .insert(schema.cliProviders)
       .values({ id: provider, userId: owner, name: 'codex', label: 'fixture' });
-    vi.spyOn(configService, 'getBoolean').mockImplementation(async () => {
+    vi.spyOn(configService, 'getBoolean').mockImplementation(async (key) => {
+      if (key === CONFIG_KEYS.GLOBAL_PAUSE) return globalPaused;
       if (configFailed) throw new Error('configuration unavailable');
       return enabled;
     });
@@ -135,6 +143,7 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
   });
   beforeEach(async () => {
     enabled = true;
+    globalPaused = false;
     configFailed = false;
     incorporated = false;
     enqueue.mockReset();
@@ -999,6 +1008,105 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       stopAfterSweep.mockRestore();
     }
   });
+  async function readyToMerge() {
+    await park();
+    await release(0);
+    await release(1);
+    await db
+      .update(schema.taskClaimReleases)
+      .set({ outcome: 'landed', landedCommit: 'b'.repeat(40), landedBase: 'main' })
+      .where(eq(schema.taskClaimReleases.repositoryId, repository));
+  }
+  const claimHold = async () => {
+    const pause = await resolvePause(db, ctx.taskId);
+    if (pause) return { message: pauseParkMessage(pause), pollMs: 30_000 };
+    const provider = await providerHoldFor(db, queueContext(), dagExecuteStep, 0, 0);
+    return provider ? { message: provider.message, pollMs: 30_000 } : null;
+  };
+  it.each(['task', 'global', 'provider'] as const)(
+    'a %s hold prevents claim merge and journal writes, then resumes',
+    async (kind) => {
+      await readyToMerge();
+      const before = await parked();
+      const stamp = (await row()).waitingStartedAt;
+      if (kind === 'task')
+        await db
+          .update(schema.tasks)
+          .set({ pausedAt: new Date() })
+          .where(eq(schema.tasks.id, ctx.taskId));
+      if (kind === 'global') globalPaused = true;
+      if (kind === 'provider')
+        await db
+          .update(schema.cliProviders)
+          .set({ enabled: false })
+          .where(eq(schema.cliProviders.id, provider));
+      expect((await poll({ hold: claimHold })).status).toBe('parked');
+      expect(merge).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+      expect((await parked()).resumeState).toEqual(before.resumeState);
+      expect((await row()).waitingStartedAt).toEqual(stamp);
+      await db.update(schema.tasks).set({ pausedAt: null }).where(eq(schema.tasks.id, ctx.taskId));
+      globalPaused = false;
+      await db
+        .update(schema.cliProviders)
+        .set({ enabled: true })
+        .where(eq(schema.cliProviders.id, provider));
+      await poll({ hold: claimHold });
+      expect(merge).toHaveBeenCalledTimes(1);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    },
+  );
+  it.each(['stop', 'epoch'] as const)(
+    'a %s before the claim poll starts prevents all continuation work',
+    async (kind) => {
+      await readyToMerge();
+      const before = (await parked()).resumeState;
+      await db
+        .update(schema.tasks)
+        .set(kind === 'stop' ? { status: 'failed' } : { orchestrationEpoch: 1 })
+        .where(eq(schema.tasks.id, ctx.taskId));
+      expect((await poll()).status).toBe('superseded');
+      expect(merge).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+      expect((await parked()).resumeState).toEqual(before);
+    },
+  );
+  it.each(['stop', 'epoch'] as const)(
+    'a %s interrupts an in-flight claim continuation before its next merge phase',
+    async (kind) => {
+      await readyToMerge();
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const entered = Promise.withResolvers<StepContext>();
+      const resume = Promise.withResolvers<void>();
+      let writes = 0;
+      const running = poll({
+        resolveMerge: async (_state: ClaimResume, live: StepContext) => {
+          entered.resolve(live);
+          await resume.promise;
+          live.throwIfCancelled();
+          writes++;
+          return { status: 'merged' as const };
+        },
+      });
+      try {
+        const live = await entered.promise;
+        await db
+          .update(schema.tasks)
+          .set(kind === 'stop' ? { status: 'failed' } : { orchestrationEpoch: 1 })
+          .where(eq(schema.tasks.id, ctx.taskId));
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await vi.waitFor(() => expect(live.signal.aborted).toBe(true));
+        resume.resolve();
+        expect((await running).status).toBe('superseded');
+        expect(writes).toBe(0);
+      } finally {
+        resume.resolve();
+        await running.catch(() => {});
+        vi.useRealTimers();
+      }
+    },
+  );
   it('two polls cannot duplicate a reservation or fold/wake a settled park twice', async () => {
     await park();
     await release(0);

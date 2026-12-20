@@ -57,6 +57,7 @@ export interface ClaimContinuationSeams {
   contains(ancestor: string, descendant: string): Promise<boolean>;
   resolveMerge(
     journal: ClaimResume,
+    context: StepContext,
   ): Promise<{ status: 'merged' | 'conflicted' | 'refused'; detail?: string }>;
   prepareRevisit(prompt: string): Promise<PreparedRevisit>;
   /** Crash injection at committed boundaries; never supplied by a production caller. */
@@ -398,6 +399,7 @@ export async function advanceClaimContinuation(
     work?: (tx: DbTx) => Promise<void>,
     afterFence?: (tx: DbTx) => Promise<void>,
   ) => {
+    ctx.throwIfCancelled();
     await publish(ctx, park, source, journal, after, work, afterFence);
     journal = after;
   };
@@ -519,13 +521,14 @@ export async function advanceClaimContinuation(
           );
     }
     if (!state.applied && !['merged', 'skipped'].includes(state.merge.status)) {
+      ctx.throwIfCancelled();
       let outcome: { status: 'merged' | 'conflicted' | 'refused'; detail?: string };
       // The production resolver must also close its directory claim and resolver
       // state after a commit-before-ack crash. Its pinned open path proves ancestry
       // without issuing another merge. A seam models that settlement as one result.
       if (seams.resolveMerge && (await contains(state.baseCommit!, 'HEAD')))
         outcome = { status: 'merged' };
-      else if (seams.resolveMerge) outcome = await seams.resolveMerge(state);
+      else if (seams.resolveMerge) outcome = await seams.resolveMerge(state, ctx);
       else {
         const current = await ctx.db.query.taskSteps.findFirst({
           where: eq(schema.taskSteps.id, ctx.taskStepId),
@@ -603,6 +606,7 @@ export async function advanceClaimContinuation(
               }
             : { status: 'conflicted' };
       }
+      ctx.throwIfCancelled();
       // The resolver returning success is insufficient without Git ancestry proof.
       if (outcome.status === 'merged' && !(await contains(state.baseCommit!, 'HEAD')))
         return hold('The pinned base is not incorporated; retaining the hold.');

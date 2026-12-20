@@ -30,6 +30,7 @@ export const CLAIM_PARK_POLL_MS = 15_000;
 export class ClaimParkInputError extends Error {}
 type WriteResult = { status: 'parked' | 'disabled' | 'held' | 'superseded' };
 export interface ClaimParkPollSeams extends Partial<ClaimContinuationSeams> {
+  hold?(): Promise<{ message: string; pollMs: number } | null>;
   /** Ordinary ADVANCE only, after commit. Never recovery's epoch-wide dedup id. */
   enqueueAdvance(delayMs?: number): Promise<void>;
 }
@@ -299,7 +300,38 @@ export async function pollClaimPark(
   if (polling.has(row.claimWaitId)) return { status: 'parked' };
   const parkId = row.claimWaitId;
   polling.add(parkId);
+  const inherited = ctx;
+  const controller = new AbortController();
+  const signal = AbortSignal.any([ctx.signal, controller.signal]);
+  ctx = {
+    ...ctx,
+    signal,
+    throwIfCancelled() {
+      inherited.throwIfCancelled();
+      if (signal.aborted) throw new StepSupersededError(row.id);
+    },
+  };
+  const checkCancelled = async () => {
+    const task = await ctx.db.query.tasks.findFirst({
+      where: eq(schema.tasks.id, ctx.taskId),
+      columns: { status: true, orchestrationEpoch: true },
+    });
+    if (
+      !task ||
+      ['failed', 'cancelled', 'completed'].includes(task.status) ||
+      (ctx.epoch != null && task.orchestrationEpoch !== ctx.epoch)
+    )
+      controller.abort();
+  };
+  const timer = setInterval(() => {
+    void checkCancelled().catch((err) =>
+      ctx.logger.warn({ err, taskId: ctx.taskId }, 'claim cancel poll failed'),
+    );
+  }, 2_000);
+  timer.unref();
   try {
+    await checkCancelled();
+    ctx.throwIfCancelled();
     const park = await ctx.db.query.taskClaimParks.findFirst({
       where: eq(schema.taskClaimParks.id, parkId),
     });
@@ -311,6 +343,19 @@ export async function pollClaimPark(
       orderBy: [desc(schema.taskSteps.round)],
     });
     if (!park || !source) return { status: 'superseded' };
+    const hold = await seams.hold?.();
+    ctx.throwIfCancelled();
+    if (hold) {
+      await ctx.db.transaction(async (tx) => {
+        await fence(ctx, tx, row, source, park);
+        await tx
+          .update(schema.taskSteps)
+          .set({ updatedAt: new Date(), statusMessage: hold.message })
+          .where(eq(schema.taskSteps.id, row.id));
+      });
+      await seams.enqueueAdvance(hold.pollMs);
+      return { status: 'parked' };
+    }
     const envelope = claimParkEnvelopeSchema.safeParse(park.resumeState);
     const units = envelope.success
       ? envelope.data.units
@@ -488,6 +533,7 @@ export async function pollClaimPark(
     if (error instanceof StepSupersededError) return { status: 'superseded' };
     throw error;
   } finally {
+    clearInterval(timer);
     polling.delete(parkId);
   }
 }

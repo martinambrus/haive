@@ -4107,9 +4107,8 @@ async function handleAdvanceStep(
   // one returns, so a held task never reaches the admission gate. Deliberately AFTER the
   // terminal/epoch/other-active/duplicate guards — a stale or duplicate advance must still be
   // dropped rather than converted into a second park loop.
-  // A claim's pending shape retains an admitted step's continuation. Apply the
-  // existing boundary rule: pause/provider holds govern fresh work after its wake,
-  // while a recorded sync can still settle and switch-off can drain the park.
+  // Claim polls retain their stamp and take these same pause/provider gates below,
+  // before the continuation can merge or publish its journal.
   const fresh = existing == null || (existing.status === 'pending' && !existing.claimWaitId);
   // A newly reachable dormant tail is a skip, so it must not introduce a pause/provider hold.
   const dormantInsight =
@@ -4290,6 +4289,12 @@ async function handleAdvanceStep(
     };
     const claimCtx = buildStepContext(params, existing, new AbortController().signal, () => {});
     await pollClaimPark(claimCtx, existing, params, {
+      hold: async () => {
+        const pause = await resolvePause(db, ctx.taskId);
+        if (pause) return { message: pauseParkMessage(pause), pollMs: PAUSE_POLL_MS };
+        const provider = await providerHoldFor(db, ctx, stepDef, round, runIdx);
+        return provider ? { message: provider.message, pollMs: PROVIDER_HOLD_POLL_MS } : null;
+      },
       enqueueAdvance: (delayMs) =>
         enqueueAdvance(
           ctx.taskId,

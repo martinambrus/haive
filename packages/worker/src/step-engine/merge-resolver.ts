@@ -1284,11 +1284,13 @@ async function resolveMergePhaseInMove(
   const section = <T>(mergeDir: string, fn: (tx: Tx) => Promise<T>) =>
     state?.mode === 'integration' && state.phase === 'resolving'
       ? inMergeDir(db, current, params, mergeDir, async (tx) => {
+          ctx.throwIfCancelled();
           // Check inside every directory section, before relocation, abort or commit.
           const head = await revParse(mergeDir, 'MERGE_HEAD');
           const pinned = params.claimIntegrationSync?.pinnedCommit ?? state!.featureBranch;
           if (head !== null && head !== (await revParse(mergeDir, `${pinned}^{commit}`)))
             throw new ForeignIntegrationMerge(state!);
+          ctx.throwIfCancelled();
           return fn(tx);
         })
       : inMergeDir(db, current, params, mergeDir, fn);
