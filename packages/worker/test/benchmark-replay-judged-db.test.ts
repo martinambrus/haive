@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
-import http from 'node:http';
-import https from 'node:https';
+import http, { get as httpGet, request as httpRequest } from 'node:http';
+import https, { get as httpsGet, request as httpsRequest } from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import postgres from 'postgres';
@@ -40,6 +40,35 @@ import {
 } from './support/benchmark-judged-replay-fixture.js';
 
 const forbiddenImports = vi.hoisted(() => ({ count: 0 }));
+const network = vi.hoisted(() => {
+  const refuse = () => {
+    throw new Error('external access forbidden');
+  };
+  return {
+    httpRequest: vi.fn(refuse),
+    httpGet: vi.fn(refuse),
+    httpsRequest: vi.fn(refuse),
+    httpsGet: vi.fn(refuse),
+  };
+});
+vi.mock('node:http', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:http') & { default: typeof http }>();
+  return {
+    ...actual,
+    request: network.httpRequest,
+    get: network.httpGet,
+    default: { ...actual.default, request: network.httpRequest, get: network.httpGet },
+  };
+});
+vi.mock('node:https', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:https') & { default: typeof https }>();
+  return {
+    ...actual,
+    request: network.httpsRequest,
+    get: network.httpsGet,
+    default: { ...actual.default, request: network.httpsRequest, get: network.httpsGet },
+  };
+});
 vi.mock('bullmq', () => {
   forbiddenImports.count++;
   throw new Error('queue import forbidden');
@@ -125,7 +154,7 @@ describe.skipIf(!url)('judged replay against real Postgres', () => {
     await ensureSchema(ctx);
     store = new BenchmarkStore(pg);
     judges = new JudgeStore(pg);
-    packs = [authoredPack(), authoredPack({ weight: 20 })];
+    packs = [authoredPack(), authoredPack({ weights: { 'crit-a': 30 } })];
     kit = buildKit(packs[0]!);
     for (const pack of packs) await store.insertPack(pack, packRef(pack.manifest.keyHash));
   }, 60_000);
@@ -133,6 +162,7 @@ describe.skipIf(!url)('judged replay against real Postgres', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     expect(forbiddenImports.count).toBe(0);
+    for (const stub of Object.values(network)) expect(stub).not.toHaveBeenCalled();
   });
 
   afterAll(async () => {
@@ -154,14 +184,23 @@ describe.skipIf(!url)('judged replay against real Postgres', () => {
     }
   });
 
-  async function world(options: { missingPolicy?: boolean } = {}) {
+  async function world(options: { missingPolicy?: boolean; maxContextChars?: number } = {}) {
     const root = await mkdtemp(path.join(os.tmpdir(), 'benchmark-replay-judged-db-'));
     roots.push(root);
     const artifacts = await ArtifactStore.open(root);
     artifactStores.push(artifacts);
+    const storedPolicy = judgingPolicySchema.parse({
+      ...policy,
+      judgeOptions: {
+        ...policy.judgeOptions,
+        ...(options.maxContextChars === undefined
+          ? {}
+          : { maxContextChars: options.maxContextChars }),
+      },
+    });
     const policyHash = options.missingPolicy
       ? sha256(randomUUID())
-      : await publishJudgingPolicy(artifacts, policy);
+      : await publishJudgingPolicy(artifacts, storedPolicy);
     // Slot ids are declared before Postgres assigns the run id.
     const plannedPair = kit.candidates(randomUUID(), IDEAL);
     const planned = [...kit.calibration.values(), ...plannedPair];
@@ -271,9 +310,18 @@ describe.skipIf(!url)('judged replay against real Postgres', () => {
         ...(state === 'failed' ? { votes: null, identity: null, rawResponse: null } : {}),
       });
     }
-    async function evidence(second: 'completed' | 'unsent' | 'failed' = 'completed') {
+    async function evidence(
+      companion: 'completed' | 'unsent' | 'failed' = 'completed',
+      companionIndex: 0 | 1 = 1,
+      votes = IDEAL,
+    ) {
       for (const row of kit.calibration.values()) await persist(row, 'completed');
-      return [await persist(pair[0], 'completed'), await persist(pair[1], second)];
+      const voted = kit.candidates(run.id, votes);
+      for (const [index, row] of pair.entries()) row.result = voted[index]!.result;
+      return [
+        await persist(pair[0], companionIndex === 0 ? companion : 'completed'),
+        await persist(pair[1], companionIndex === 1 ? companion : 'completed'),
+      ];
     }
     const replay = (keyHash?: string) =>
       replayStoredRun(deps, { ...req, ...(keyHash ? { keyHash } : {}) });
@@ -295,11 +343,17 @@ describe.skipIf(!url)('judged replay against real Postgres', () => {
 
   it('chains pending K1, combined K1 and corrected K2, keeping the head unless K1 is explicit', async () => {
     const w = await world();
-    await w.evidence();
+    const observations = await w.evidence('completed', 1, {
+      ...IDEAL,
+      'crit-a': 'not_established',
+    });
     const k1 = await w.replay();
     const k2 = await w.replay(packs[1]!.manifest.keyHash);
     expect(k1).toMatchObject({ status: 'appended', judged: { state: 'combined' } });
     expect(k2).toMatchObject({ status: 'appended', judged: { state: 'combined' } });
+    expect(k1.grade.score).toBeCloseTo(200 / 3);
+    expect(k2.grade.score).toBe(40);
+    expect(k2.grade.score).not.toBe(k1.grade.score);
     const storedK1 = await store.getGrade(w.run.id, GRADER_VERSION, k1.keyHash, k1.gradeIdentity);
     const storedK2 = await store.getGrade(w.run.id, GRADER_VERSION, k2.keyHash, k2.gradeIdentity);
     expect(storedK1).toMatchObject({
@@ -310,6 +364,13 @@ describe.skipIf(!url)('judged replay against real Postgres', () => {
       supersededKeyHash: k1.keyHash,
       supersededReplayIdentity: k1.gradeIdentity,
     });
+    expect(storedK1!.breakdown.score).toBeCloseTo(200 / 3);
+    expect(storedK2!.breakdown.score).toBe(40);
+    const evidenceK1 = storedK1!.breakdown.coverage!.judged as unknown as JudgedEvidence;
+    const evidenceK2 = storedK2!.breakdown.coverage!.judged as unknown as JudgedEvidence;
+    expect(evidenceK1.observationIds).toEqual(observations.map((row) => row.id));
+    expect(evidenceK2.observationIds).toEqual(evidenceK1.observationIds);
+    expect(evidenceK2.verdictSetSha256).toBe(evidenceK1.verdictSetSha256);
     expect(await w.replay()).toMatchObject({
       status: 'unchanged',
       keyHash: packs[1]!.manifest.keyHash,
@@ -381,13 +442,15 @@ describe.skipIf(!url)('judged replay against real Postgres', () => {
   });
 
   it.each([
-    ['unsent', 'observation_missing'],
-    ['failed', 'observations_invalid'],
+    ['unsent', 0, 'observation_missing'],
+    ['unsent', 1, 'observation_missing'],
+    ['failed', 0, 'observations_invalid'],
+    ['failed', 1, 'observations_invalid'],
   ] as const)(
-    'refuses partial evidence with a %s companion without a plain append',
-    async (state, code) => {
+    'refuses partial evidence with a %s companion at repeat %i without a plain append',
+    async (state, index, code) => {
       const w = await world();
-      await w.evidence(state);
+      await w.evidence(state, index);
       const before = (await w.grades()).items;
       const plain = vi.fn(() => {
         throw new Error('plain fallback forbidden');
@@ -406,11 +469,19 @@ describe.skipIf(!url)('judged replay against real Postgres', () => {
     const experiment = await store.getExperiment(w.run.experimentId);
     expect(experiment!.cohort.judge).toMatchObject({ policyHash: w.policyHash });
     expect(await loadJudgingPolicy(w.artifacts, w.policyHash)).toEqual(policy);
-    expect(policy.judgeOptions.maxContextChars).toBe(SMALL.maxContextChars);
     const read = vi.spyOn(w.artifacts, 'getBlob');
     await w.evidence();
     expect(await w.replay()).toMatchObject({ judged: { state: 'combined' } });
     expect(read).toHaveBeenCalledWith(`artifact:blob:sha256:${w.policyHash}`);
+  });
+
+  it('enforces the stored policy context limit when replaying the corpus', async () => {
+    const w = await world({ maxContextChars: kit.unit.context.length - 1 });
+    await w.evidence();
+    const before = (await w.grades()).items;
+    await expect(w.replay()).rejects.toMatchObject({ code: 'corpus_invalid' });
+    expect((await w.grades()).items).toEqual(before);
+    expect(before).toHaveLength(1);
   });
 
   it('refuses a missing policy blob without appending', async () => {
@@ -474,13 +545,23 @@ describe.skipIf(!url)('judged replay against real Postgres', () => {
     };
     const spies = [
       vi.spyOn(globalThis, 'fetch').mockImplementation(refuse),
-      vi.spyOn(http, 'request').mockImplementation(refuse),
-      vi.spyOn(http, 'get').mockImplementation(refuse),
-      vi.spyOn(https, 'request').mockImplementation(refuse),
-      vi.spyOn(https, 'get').mockImplementation(refuse),
+      ...Object.values(network),
     ];
     expect(await w.replay()).toMatchObject({ status: 'appended', judged: { state: 'combined' } });
     for (const spy of spies) expect(spy).not.toHaveBeenCalled();
     expect(forbiddenImports.count).toBe(0);
+  });
+
+  it('controls: HTTP stubs refuse both named and default exports', () => {
+    expect(httpRequest).toBe(http.request);
+    expect(httpGet).toBe(http.get);
+    expect(httpsRequest).toBe(https.request);
+    expect(httpsGet).toBe(https.get);
+    for (const call of [httpRequest, httpGet, httpsRequest, httpsGet])
+      expect(() => call('http://127.0.0.1')).toThrow('external access forbidden');
+    for (const stub of Object.values(network)) {
+      expect(stub).toHaveBeenCalledOnce();
+      stub.mockClear();
+    }
   });
 });
