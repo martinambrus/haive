@@ -42,7 +42,7 @@ interface DagExecuteApply {
    *  unrecoverable. Optional — apply outputs are persisted, so a task that finished before
    *  this existed must still render. */
   dropped?: DroppedIssue[];
-  /** Set whenever `dropped` is non-empty. Lifted verbatim by computeDegradedNote, which
+  /** Set when a dropped issue was not supplied by its holder. Lifted verbatim by computeDegradedNote, which
    *  honours an explicit note BEFORE its llm/agentMining guard — so a dagExecute step can
    *  set one with no change to the runner. */
   degradedNote?: string;
