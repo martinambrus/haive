@@ -15,7 +15,8 @@ import { users } from './auth.js';
 import { repositories } from './repos.js';
 import { tasks, taskSteps } from './tasks.js';
 
-/** Observation only: liveness comes from tasks.status, with no release bookkeeping. */
+/** Observation only: liveness comes from tasks.status; this row carries no release state.
+ * Releases live in task_claim_releases. */
 export const taskClaims = pgTable(
   'task_claims',
   {
@@ -39,10 +40,10 @@ export const taskClaims = pgTable(
   ],
 );
 
-/** Storage contract only (0264); admission and resolution arrive in PRs 4–8.
+/** Storage contract only (0264); admission and resolution arrive with claim parking.
  * A generation is a UUID allocated for one committed 06b apply, retained on recovery,
  * replaced on a new plan publication. It is not a task epoch or mutable DAG plan id.
- * PR 4 records it in 06b output even for unverified or dependency-free admission.
+ * 06b admission records it in 06b output even for unverified or dependency-free admission.
  * Unit keys are DAG issue keys, or 'spec' for kind 'single' (no synthetic DAG row).
  * Holder ids and tenure are immutable values: deleting/reviving a holder must not
  * remove the waiter's history or retarget it to the holder's next claim. */
@@ -90,7 +91,7 @@ export const taskClaimDependencies = pgTable(
   ],
 );
 
-/** PR 3 inserts once per tenure with ON CONFLICT DO NOTHING. No FK to the
+/** The release reconciler inserts once per tenure with ON CONFLICT DO NOTHING. No FK to the
  * mutable task_claims row or holder task: old outcomes survive revival/deletion.
  * landedBase names the proven destination ref; landedCommit pins what landed.
  * Both are nullable for a no-landing outcome or evidence not yet available. */
@@ -108,7 +109,7 @@ export const taskClaimReleases = pgTable(
   (table) => [primaryKey({ columns: [table.repositoryId, table.claimedAt] })],
 );
 
-/** PRs 5/6 own continuation and park/Proceed publication. resumeState is an
+/** Release sync/revisit and the claim park own publication. resumeState is an
  * opaque journal for release-set identity, pinned base, merge, invocation and
  * validated revisit decisions; its versioned shape belongs to those consumers.
  * Keep the original wait stamp through polls; a new wait gets a new identity.

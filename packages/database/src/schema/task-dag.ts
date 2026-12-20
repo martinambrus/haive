@@ -97,7 +97,7 @@ export const taskDagPlans = pgTable(
       .default(sql`'{}'::jsonb`),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
-    /** PR 7's durable runnable-batch journal, separate from logical level checkpoints
+    /** Partial DAG execution's durable runnable-batch journal, separate from logical level checkpoints
      * and failure-replanner budgets. NULL retains the original level executor. */
     executionBatch: jsonb('execution_batch').$type<Record<string, unknown>>(),
   },
