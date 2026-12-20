@@ -47,6 +47,15 @@ change is made by re-running the tools and committing their output, and a key ch
    units: the reference passes every expected test and lint path, and the untouched base fails at least one expected
    test. No Claude judge reviewed it, since a judge of the pack's own family is excluded; the owner reviews it.
 
+5. gemini-v1 only (2026-12-20, T867 G3): re-captured with producer build
+   `commit:16e0a560fe189137648fd11dd0fa98350807bcad`, because four of the Haive files a capture records had changed
+   since `204d2c73` (capture keeps the key and its corrections; new `inputHash`). Then
+   `bench key-calibration --author agy-gemini-4-neon-high` added a judge calibration corpus for `implement-a` (7
+   controls, written by `gemini-4-neon-high` through agy outside this repository; one correction-log entry, new
+   `keyHash`, same `inputHash`). `bench capture --check` is fresh at that commit, `bench validate` is ready, and
+   `bench verify-canary` passed again for `implement-a` and `implement-b`. A paid run executes from a checkout of
+   that same commit: a later change to a recorded file stales the pack on main.
+
 ## Checking them
 
 From a checkout of the producer commit, with both local images present (`docker image inspect` by the ids in
@@ -55,11 +64,12 @@ From a checkout of the producer commit, with both local images present (`docker 
 ```sh
 pnpm -s bench capture --pack "$PWD/benchmarks/captured/<packId>" \
   --upstream "$PWD/benchmarks/captured/upstream/<packId>/authoring.json" \
-  --producer-build commit:204d2c73bce17a3a363dab40a7fef42ded4dc710 \
+  --producer-build commit:<producer commit> \
   --runtime-evidence "$PWD/benchmarks/captured/runtime-evidence.json" --check
 ```
 
-It prints `{"result":"fresh"}`. The preparation image is a local build id, so the check reproduces only on a
+The producer commit is `16e0a560fe189137648fd11dd0fa98350807bcad` for gemini-v1 and
+`204d2c73bce17a3a363dab40a7fef42ded4dc710` for claude-v1. It prints `{"result":"fresh"}`. The preparation image is a local build id, so the check reproduces only on a
 host holding that image (T871). The canary needs the vendor tree: `bench verify-canary --pack <abs pack dir>
 --unit <unitId> --vendor-dir <abs vendor dir>`.
 
