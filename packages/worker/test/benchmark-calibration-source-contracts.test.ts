@@ -1,3 +1,5 @@
+import postgres from 'postgres';
+import { rethrowAdmissionError } from '../../../modules/benchmarks/dist/store-errors.js';
 import { describe, expect, it } from 'vitest';
 import * as contracts from '@haive/module-benchmarks/contracts';
 import { canonicalJson } from '@haive/module-benchmarks/pack-codec';
@@ -143,5 +145,22 @@ describe('calibration source contract', () => {
     expect(sql).toContain(`NOT BETWEEN 1 AND ${ceiling}`);
   });
 
-
+  it('maps PB006 separately from judge binding errors and rethrows unknown faults', () => {
+    const error = new postgres.PostgresError({
+      code: 'PB006',
+      message: 'synthetic refusal',
+    } as never);
+    expect(() => rethrowAdmissionError(error)).toThrowError(
+      expect.objectContaining({ code: 'calibration_source_invalid' }),
+    );
+    const binding = new postgres.PostgresError({
+      code: 'PB004',
+      message: 'synthetic refusal',
+    } as never);
+    expect(() => rethrowAdmissionError(binding)).toThrowError(
+      expect.objectContaining({ code: 'judge_binding_mismatch' }),
+    );
+    const fault = new TypeError('synthetic fault');
+    expect(() => rethrowAdmissionError(fault)).toThrow(fault);
+  });
 });

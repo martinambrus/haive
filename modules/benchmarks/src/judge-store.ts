@@ -73,6 +73,7 @@ export type CalibrationSetRead =
       code:
         | 'request_invalid'
         | 'source_missing'
+        | 'source_policy_invalid'
         | 'calibration_limit'
         | 'calibration_timeout'
         | 'control_set_missing'
@@ -147,7 +148,7 @@ export class JudgeStore {
           )[0];
           if (!experiment) return { ok: false, code: 'source_missing' };
           const policy = experimentPolicySchema.safeParse(experiment.policy);
-          if (!policy.success) return { ok: false, code: 'control_set_mismatch' };
+          if (!policy.success) return { ok: false, code: 'source_policy_invalid' };
           const declared =
             policy.data.admission?.judgeSlots.filter(
               (s) =>

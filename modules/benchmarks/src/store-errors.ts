@@ -17,6 +17,7 @@ export type BenchmarkStoreErrorCode =
   | 'judge_slot_undeclared'
   | 'judge_sibling_mismatch'
   | 'judge_binding_mismatch'
+  | 'calibration_source_invalid'
   | 'judge_already_finalized'
   | 'judge_already_dispatched'
   | 'judge_not_dispatched'
@@ -37,6 +38,7 @@ const admissionErrors: Readonly<Record<string, BenchmarkStoreErrorCode | undefin
   PB003: 'judge_slot_undeclared',
   PB004: 'judge_binding_mismatch',
   PB005: 'experiment_not_open',
+  PB006: 'calibration_source_invalid',
 };
 /** Only SQLSTATEs/constraint names are decisions; database text is display copy. */
 export function rethrowAdmissionError(error: unknown): never {

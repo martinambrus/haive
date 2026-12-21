@@ -19,22 +19,22 @@ BEGIN
     (scope - ARRAY['packId','inputHash','keyHash','unitId','qualificationKey','judgePolicyHash','bindingHash','familyMapVersion','familyMapHash','judgeConfigHash']) <> '{}'::jsonb OR
     NOT coalesce(d->>'evidenceDigest' ~ '^[a-f0-9]{64}$', false) OR
     jsonb_typeof(d->'observationIds') IS DISTINCT FROM 'array' THEN
-    RAISE EXCEPTION USING ERRCODE = 'PB004', MESSAGE = 'calibration source declaration invalid';
+    RAISE EXCEPTION USING ERRCODE = 'PB006', MESSAGE = 'calibration source declaration invalid';
   END IF;
   FOREACH field IN ARRAY ARRAY['inputHash','keyHash','qualificationKey','judgePolicyHash','bindingHash','familyMapHash','judgeConfigHash'] LOOP
     IF NOT coalesce(scope->>field ~ '^[a-f0-9]{64}$', false) THEN
-      RAISE EXCEPTION USING ERRCODE = 'PB004', MESSAGE = 'calibration source scope invalid';
+      RAISE EXCEPTION USING ERRCODE = 'PB006', MESSAGE = 'calibration source scope invalid';
     END IF;
   END LOOP;
   -- Frozen SQL mirror of CALIBRATION_OBSERVATION_LIMIT (ALL_CONTROL_KINDS x 2), pinned by a contract test.
   IF jsonb_array_length(d->'observationIds') NOT BETWEEN 1 AND 20 OR
     EXISTS (SELECT 1 FROM jsonb_array_elements(d->'observationIds') v WHERE jsonb_typeof(v) <> 'string') THEN
-    RAISE EXCEPTION USING ERRCODE = 'PB004', MESSAGE = 'calibration source observations invalid';
+    RAISE EXCEPTION USING ERRCODE = 'PB006', MESSAGE = 'calibration source observations invalid';
   END IF;
   SELECT array_agg(v::uuid ORDER BY n) INTO ids
     FROM jsonb_array_elements_text(d->'observationIds') WITH ORDINALITY AS a(v,n);
   IF (SELECT count(DISTINCT id) FROM unnest(ids) id) <> cardinality(ids) THEN
-    RAISE EXCEPTION USING ERRCODE = 'PB004', MESSAGE = 'calibration source observations duplicated';
+    RAISE EXCEPTION USING ERRCODE = 'PB006', MESSAGE = 'calibration source observations duplicated';
   END IF;
   SELECT * INTO source FROM benchmark_experiments WHERE id = (d->>'experimentId')::uuid;
   IF NOT FOUND OR source.id = NEW.id OR
@@ -45,7 +45,7 @@ BEGIN
     source.policy->'judgeExecution' IS NULL OR source.policy->'judgeExecution' = 'null'::jsonb OR
     source.policy->'judgeExecution' IS DISTINCT FROM d->'execution' OR
     (NEW.policy ? 'judgeExecution' AND NEW.policy->'judgeExecution' IS DISTINCT FROM d->'execution') THEN
-    RAISE EXCEPTION USING ERRCODE = 'PB004', MESSAGE = 'calibration source experiment mismatch';
+    RAISE EXCEPTION USING ERRCODE = 'PB006', MESSAGE = 'calibration source experiment mismatch';
   END IF;
   IF source.cohort->'judge'->>'policyHash' IS DISTINCT FROM scope->>'judgePolicyHash' OR
     source.cohort->'judge'->>'bindingHash' IS DISTINCT FROM scope->>'bindingHash' OR
@@ -55,7 +55,7 @@ BEGIN
     NEW.cohort->'judge'->>'bindingHash' IS DISTINCT FROM scope->>'bindingHash' OR
     NEW.cohort->'judge'->>'calibrationHash' IS DISTINCT FROM scope->>'qualificationKey' OR
     NEW.cohort->'judge'->>'familyMapHash' IS DISTINCT FROM scope->>'familyMapHash' THEN
-    RAISE EXCEPTION USING ERRCODE = 'PB004', MESSAGE = 'calibration source cohort mismatch';
+    RAISE EXCEPTION USING ERRCODE = 'PB006', MESSAGE = 'calibration source cohort mismatch';
   END IF;
   IF jsonb_typeof(NEW.policy->'admission'->'judgeSlots') IS DISTINCT FROM 'array' OR EXISTS (
     SELECT 1 FROM jsonb_array_elements(NEW.policy->'admission'->'judgeSlots') s
@@ -63,7 +63,7 @@ BEGIN
       s->>'calibrationIdentity' IS DISTINCT FROM scope->>'qualificationKey' OR
       s->>'judgePolicyHash' IS DISTINCT FROM scope->>'judgePolicyHash'
   ) THEN
-    RAISE EXCEPTION USING ERRCODE = 'PB004', MESSAGE = 'calibration source declared slots mismatch';
+    RAISE EXCEPTION USING ERRCODE = 'PB006', MESSAGE = 'calibration source declared slots mismatch';
   END IF;
   SELECT count(*) INTO declared FROM jsonb_array_elements(source.policy->'admission'->'judgeSlots') s
     WHERE s->>'kind' = 'calibration' AND s->>'unitId' = scope->>'unitId' AND
@@ -88,11 +88,11 @@ BEGIN
     (SELECT count(DISTINCT (o.control_id,o.fact_order)) FROM benchmark_judge_observations o WHERE o.id = ANY(ids)) <> selected OR
     (SELECT count(*) FROM benchmark_judge_observations o WHERE o.experiment_id = source.id AND
       o.kind = 'calibration' AND o.unit_id = scope->>'unitId' AND o.calibration_identity = scope->>'qualificationKey') <> selected THEN
-    RAISE EXCEPTION USING ERRCODE = 'PB004', MESSAGE = 'calibration source observations incomplete';
+    RAISE EXCEPTION USING ERRCODE = 'PB006', MESSAGE = 'calibration source observations incomplete';
   END IF;
   RETURN NEW;
 EXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range THEN
-  RAISE EXCEPTION USING ERRCODE = 'PB004', MESSAGE = 'calibration source declaration invalid';
+  RAISE EXCEPTION USING ERRCODE = 'PB006', MESSAGE = 'calibration source declaration invalid';
 END $$;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'benchmark_calibration_source_insert' AND tgrelid = 'benchmark_experiments'::regclass) THEN

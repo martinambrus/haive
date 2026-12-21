@@ -254,6 +254,61 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
     );
   });
 
+  it.each(['excluded', 'cancelled'] as const)(
+    'refuses a finalized %s calibration row',
+    async (variant) => {
+      const e = await create(policy([judgeSlot('unclean-' + variant)]));
+      const o = await reserve(e.id, 'unclean-' + variant);
+      await judge().markObservationDispatched(o.id);
+      const result = judgeResult(variant === 'cancelled' ? 'cancelled' : 'completed');
+      if (variant === 'excluded') result.exclusions.push('truncated' as never);
+      await judge().finalizeObservation(o.id, result);
+      expect(
+        await judge().readCalibrationSet({
+          experimentId: e.id,
+          unitId: 'triage-a',
+          calibrationIdentity: judgeSlot().calibrationIdentity,
+        }),
+      ).toEqual({ ok: false, code: 'observation_unclean' });
+    },
+  );
+  it('refuses a retained row whose slot differs from its declared slot', async () => {
+    const slot = judgeSlot('before-slot-drift');
+    const e = await create(policy([slot]));
+    const o = await reserve(e.id, slot.id);
+    await judge().markObservationDispatched(o.id);
+    await judge().finalizeObservation(o.id, judgeResult());
+    // Model an inconsistent retained row: normal writes cannot change an immutable policy.
+    // Only the scratch fixture bypasses the transition trigger, atomically re-enabling it.
+    const changed = structuredClone(e.policy);
+    changed.admission!.judgeSlots[0]!.id = 'after-slot-drift';
+    await pg.begin(async (tx) => {
+      await tx`ALTER TABLE benchmark_experiments DISABLE TRIGGER benchmark_experiment_transition`;
+      await tx`UPDATE benchmark_experiments SET policy = ${tx.json(changed)} WHERE id = ${e.id}`;
+      await tx`ALTER TABLE benchmark_experiments ENABLE TRIGGER benchmark_experiment_transition`;
+    });
+    expect(
+      await judge().readCalibrationSet({
+        experimentId: e.id,
+        unitId: slot.unitId,
+        calibrationIdentity: slot.calibrationIdentity,
+      }),
+    ).toEqual({ ok: false, code: 'control_set_mismatch' });
+  });
+  it('distinguishes an unparsable source policy from a mismatched control set', async () => {
+    const e = await create();
+    const id = randomUUID();
+    await pg`INSERT INTO benchmark_experiments
+      SELECT (jsonb_populate_record(NULL::benchmark_experiments, to_jsonb(e) || ${pg.json({ id, policy: { ...e.policy, futureUnknownField: true } })})).*
+      FROM benchmark_experiments e WHERE id = ${e.id}`;
+    expect(
+      await judge().readCalibrationSet({
+        experimentId: id,
+        unitId: 'triage-a',
+        calibrationIdentity: judgeSlot().calibrationIdentity,
+      }),
+    ).toEqual({ ok: false, code: 'source_policy_invalid' });
+  });
   it('reads every possible control in both orders at the default row ceiling', async () => {
     const slots = ALL_KINDS.flatMap((kind) =>
       ['seeded', 'reversed'].map((order) => ({
@@ -322,10 +377,21 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
       true,
     );
     const policy = {
-      ...storePolicy([]),
+      ...storePolicy([
+        {
+          ...f.experiment.policy.admission.judgeSlots[0]!,
+          id: 'reuse-candidate',
+          kind: 'candidate',
+          repeatIndex: 0 as const,
+          order: 'seeded' as const,
+          targetSlotId: 'contestant-1',
+          controlId: null,
+        },
+      ]),
       calibrationSource: f.source,
       judgeExecution: f.source.execution,
     };
+    policy.cells[0]!.snapshot = { ...policy.cells[0]!.snapshot, unitId: f.source.scope.unitId };
     const before = await judge().getAdmissionLedger(source.id);
     const consumer = await store.createExperiment({
       packId: source.packId,
@@ -372,6 +438,8 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
         p.admission.judgeSlots.push({
           ...f.experiment.policy.admission.judgeSlots[0],
           kind: 'candidate',
+          repeatIndex: 0 as const,
+          order: 'seeded' as const,
           targetSlotId: 'contestant-1',
           controlId: null,
           calibrationIdentity: hash('drift'),
@@ -393,9 +461,15 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
     for (const edit of edits) {
       const p = structuredClone(policy);
       edit(p);
-      await expect(raw(p)).rejects.toMatchObject({ code: 'PB004' });
+      await expect(raw(p)).rejects.toMatchObject({ code: 'PB006' });
     }
-    await expect(raw(policy, {})).rejects.toMatchObject({ code: 'PB004' });
+    await expect(raw(policy, {})).rejects.toMatchObject({ code: 'PB006' });
+    // Exercise the existing SQLSTATE mapper through its compiled sibling module.
+    const { rethrowAdmissionError } =
+      await import('../../../modules/benchmarks/dist/store-errors.js');
+    await expect(raw(policy, {}).catch(rethrowAdmissionError)).rejects.toMatchObject({
+      code: 'calibration_source_invalid',
+    });
   });
 
   it('refuses 0002 checksum edits and migration forks before any DDL', async () => {
