@@ -21,6 +21,7 @@ import {
 import { assertSafeData, canonicalJson, validatePack, sha256 } from './pack-codec.js';
 
 import { BenchmarkStoreError, rethrowAdmissionError } from './store-errors.js';
+import { readReportSnapshot, type ReportReadOptions } from './report-store.js';
 export { BenchmarkStoreError, type BenchmarkStoreErrorCode } from './store-errors.js';
 export { JudgeStore, type JudgeObservationRow, type AdmissionLedgerRow } from './judge-store.js';
 
@@ -169,6 +170,10 @@ export class BenchmarkStore {
       this.maxSlots === EXPERIMENT_SLOT_LIMIT
         ? defaultExperimentSchema
         : experimentInputSchema.extend({ policy: createExperimentPolicySchema(this.maxSlots) });
+  }
+  /** Reporting is bounded and repeatable-read/read-only, including judge rows and decimal ledger exposure. */
+  readReportSnapshot(experimentIds: readonly string[], options?: ReportReadOptions) {
+    return readReportSnapshot(this.sql, experimentIds, options);
   }
   async insertPack(pack: Pack, artifactRef: string): Promise<void> {
     const valid = validatePack(pack);
