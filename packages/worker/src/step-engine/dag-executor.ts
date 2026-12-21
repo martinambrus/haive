@@ -1,3 +1,9 @@
+import {
+  batchIssues,
+  selectClaimBatch,
+  settleClaimBatch,
+  type DagClaimBatch,
+} from './dag-claim-batches.js';
 import { readSuppliedClaimDrops } from './claim-drop-evidence.js';
 import { prepareReplannerDispatch } from './replanner-dispatch.js';
 import { finishObservedTestCapture } from './steps/workflow/_fix-test-settlement.js';
@@ -163,14 +169,14 @@ import type {
 import { gitRun } from '../repo/git-exec.js';
 import { isWorktreeRegistered } from '../repo/git-workspace.js';
 
-// Drives the persisted DAG (Phase 3) one dependency level per ADVANCE_STEP
-// re-entry. All decisions are a pure function of the task_dag_* rows so a crash
+// Drives the persisted DAG (Phase 3) by logical level, or by runnable batch
+// when partial claim parking is enabled. Decisions come from task_dag_* rows so a crash
 // + redelivery resumes correctly — the same contract as resolveAgentMiningPhase.
 // Per level: create N sibling worktrees -> dispatch one coder per issue (bounded
 // by the cli-exec queue) -> waiting_cli barrier -> ingest results -> commit +
 // merge each branch into the integration branch -> cleanup worktrees ->
-// checkpoint -> advance. The current level is derived as the lowest level whose
-// checkpoint_at is null (never a mutable scalar).
+// checkpoint -> advance. The default cursor is the lowest uncheckpointed level.
+// Partial execution journals its selected subset and checkpoints only complete levels.
 
 export type DagResolved =
   { resolved: true; current: TaskStepRow } | { resolved: false; result: AdvanceStepResult };
@@ -2086,6 +2092,7 @@ const MAX_REPLANNER_INVOCATIONS = 2;
 const REPLAN_FAIL_RATIO = 0.8;
 
 interface EscalationArgs extends ReviewArgs {
+  batchIssueIds?: readonly string[];
   plan: DagPlanRow;
 }
 
@@ -2877,7 +2884,7 @@ async function applyReplannerDecision(
 }
 
 async function reReadLevelIssues(ea: EscalationArgs): Promise<DagIssueRow[]> {
-  return (await ea.db
+  const issues = (await ea.db
     .select()
     .from(schema.taskDagIssues)
     .where(
@@ -2886,6 +2893,7 @@ async function reReadLevelIssues(ea: EscalationArgs): Promise<DagIssueRow[]> {
         eq(schema.taskDagIssues.level, ea.level.level),
       ),
     )) as DagIssueRow[];
+  return ea.batchIssueIds ? batchIssues(issues, ea.batchIssueIds) : issues;
 }
 
 const recordsFailures = (step: StepDefinition) =>
@@ -2921,6 +2929,7 @@ export async function blockUnavailableDependencies(
   planId: string,
   level: number,
   includeIssueFailures = true,
+  selectedIssueIds?: readonly string[],
 ) {
   const all = await db
     .select()
@@ -2976,7 +2985,8 @@ export async function blockUnavailableDependencies(
       const by = ((issue.dependsOn ?? []) as string[]).filter((key) => unavailable.has(key));
       if (by.length === 0) continue;
       unavailable.add(issue.issueKey);
-      if (issue.level === level) blocked.push({ issue, by });
+      if (issue.level === level && (!selectedIssueIds || selectedIssueIds.includes(issue.id)))
+        blocked.push({ issue, by });
       changed = true;
     }
   }
@@ -3191,6 +3201,7 @@ export async function resolveDagPhase(
   current: TaskStepRow,
   ctx: StepContext,
   params: AdvanceStepParams,
+  partialClaims = false,
 ): Promise<DagResolved> {
   const spec = stepDef.dagExecute!;
   if (!params.providers || !params.deps) {
@@ -3282,22 +3293,44 @@ export async function resolveDagPhase(
   // iteration re-reads the rows, so a crash resumes from the persisted state.
   // eslint-disable-next-line no-constant-condition
   while (true) {
+    ctx.throwIfCancelled?.();
     // Re-read the plan each iteration — the escalation phase mutates plan fields
     // (replannerInvocationId, replannerInvocations, debtAggregate) in the DB, so
     // a stale in-memory copy would loop forever on a 'reloop'.
     const plan = (await db.query.taskDagPlans.findFirst({
       where: eq(schema.taskDagPlans.taskId, ctx.taskId),
+      ...(partialClaims ? {} : { columns: { executionBatch: false as const } }),
     })) as DagPlanRow;
     const levels = (await db
       .select()
       .from(schema.taskDagLevels)
       .where(eq(schema.taskDagLevels.dagPlanId, plan.id))
       .orderBy(asc(schema.taskDagLevels.level))) as DagLevelRow[];
-    const curLevel = levels.find((l) => l.checkpointedAt === null);
+    let curLevel = levels.find((l) => l.checkpointedAt === null);
     if (!curLevel) {
       // All levels checkpointed → DAG complete; apply finalizes the step.
       return { resolved: true, current };
     }
+
+    let claimBatch: DagClaimBatch | undefined;
+    if (partialClaims) {
+      const selection = await selectClaimBatch(db, ctx, current, plan, levels);
+      if (selection.kind === 'blocked') {
+        return {
+          resolved: false,
+          result: { status: 'claim_blocked', row: current, units: selection.units },
+        };
+      }
+      curLevel = selection.level;
+      claimBatch = selection.batch;
+      if (selection.kind === 'checkpoint') {
+        await settleClaimBatch(db, ctx, current, plan, claimBatch, curLevel);
+        await refreshClaimActualFiles(ctx);
+        continue;
+      }
+    }
+    const selectedIssues = (rows: DagIssueRow[]) =>
+      claimBatch ? batchIssues(rows, claimBatch.issueIds, () => ctx.throwIfCancelled()) : rows;
 
     // Claim drops constrain both policies; ordinary failure/replanner skips keep
     // their opt-in propagation. Block before creating any dependent worktree.
@@ -3308,6 +3341,7 @@ export async function resolveDagPhase(
       plan.id,
       curLevel.level,
       recordsFailures(stepDef),
+      claimBatch?.issueIds,
     );
     let issues = await db
       .select()
@@ -3319,16 +3353,19 @@ export async function resolveDagPhase(
         ),
       );
 
+    issues = selectedIssues(issues);
     // Release-revisit drops have no coder worktree. Supplied scope was proven
     // incorporated before publication; undelivered scope blocks its dependents above.
     issues = issues.filter(
       (issue) => !['supplied_by_holder', 'claim_undelivered'].includes(issue.resolution ?? ''),
     );
     if (issues.length === 0) {
-      await db
-        .update(schema.taskDagLevels)
-        .set({ phase: 'checkpointed', checkpointedAt: new Date(), updatedAt: new Date() })
-        .where(eq(schema.taskDagLevels.id, curLevel.id));
+      if (claimBatch) await settleClaimBatch(db, ctx, current, plan, claimBatch, curLevel);
+      else
+        await db
+          .update(schema.taskDagLevels)
+          .set({ phase: 'checkpointed', checkpointedAt: new Date(), updatedAt: new Date() })
+          .where(eq(schema.taskDagLevels.id, curLevel.id));
       await refreshClaimActualFiles(ctx);
       continue;
     }
@@ -3851,15 +3888,17 @@ export async function resolveDagPhase(
       await ensureArchivesExpanded(db, ctx.taskId);
       const reviewAttachmentsNotice = await augmentPromptWithAttachments(db, ctx.taskId, '');
       const reReadLevel = async () =>
-        (await db
-          .select()
-          .from(schema.taskDagIssues)
-          .where(
-            and(
-              eq(schema.taskDagIssues.dagPlanId, plan.id),
-              eq(schema.taskDagIssues.level, curLevel.level),
-            ),
-          )) as DagIssueRow[];
+        selectedIssues(
+          (await db
+            .select()
+            .from(schema.taskDagIssues)
+            .where(
+              and(
+                eq(schema.taskDagIssues.dagPlanId, plan.id),
+                eq(schema.taskDagIssues.level, curLevel.level),
+              ),
+            )) as DagIssueRow[],
+        );
 
       const review = await resolveReviewPhase({
         db,
@@ -3910,6 +3949,7 @@ export async function resolveDagPhase(
         specView: reviewSpecView,
         attachmentsNotice: reviewAttachmentsNotice,
         plan,
+        batchIssueIds: claimBatch?.issueIds,
       });
       if (escalation.status === 'waiting') {
         return { resolved: false, result: { status: 'waiting_cli', row: escalation.row } };
@@ -3992,15 +4032,19 @@ export async function resolveDagPhase(
 
     // (F) Cleanup worktrees + checkpoint, then advance to the next level.
     await cleanupLevelWorktrees(ctx, issues);
-    await db
-      .update(schema.taskDagLevels)
-      .set({
-        phase: 'checkpointed',
-        checkpointedAt: new Date(),
-        mergeState: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(schema.taskDagLevels.id, curLevel.id));
+    const checkpointed = claimBatch
+      ? await settleClaimBatch(db, ctx, current, plan, claimBatch, curLevel)
+      : true;
+    if (!claimBatch)
+      await db
+        .update(schema.taskDagLevels)
+        .set({
+          phase: 'checkpointed',
+          checkpointedAt: new Date(),
+          mergeState: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.taskDagLevels.id, curLevel.id));
 
     // Aggregate accumulated debt by severity across the whole DAG (for the summary).
     const debtRows = (await db
@@ -4021,7 +4065,9 @@ export async function resolveDagPhase(
       .set({ debtAggregate: agg, updatedAt: new Date() })
       .where(eq(schema.taskDagPlans.id, plan.id));
 
-    await refreshClaimActualFiles(ctx);
-    ctx.logger.info({ level: curLevel.level, planId: plan.id }, 'dag level checkpointed');
+    if (checkpointed) {
+      await refreshClaimActualFiles(ctx);
+      ctx.logger.info({ level: curLevel.level, planId: plan.id }, 'dag level checkpointed');
+    }
   }
 }
