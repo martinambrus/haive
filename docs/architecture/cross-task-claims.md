@@ -302,6 +302,33 @@ deferred units wait on holders, and drive the continuation. A step reports its b
   picks the continuation up marks the task `running` in the same fenced transaction that moves the
   step (an unanswered guidance form keeps the task `waiting_user`), so boot's orphan passes and the
   stalled sweep, which select only `running` tasks, recover a continuation a crash interrupts.
+- **Proceed anyway:** `POST /tasks/:id/claims/proceed` with the park's exact `parkId`
+  (`api/src/lib/task-claim-proceed.ts`). Only the waiter's owner can act; another user's task reads
+  as 404. One transaction locks the step rows, the task, the park and its dependency rows in the
+  order Stop and Retry use, marks the park and its dependency rows `proceeded` (who, when), folds
+  the park's wait into the step, re-offers the step as `pending`, marks the task `running` and
+  writes `task.claim_proceeded`. The holder's claim is never touched. A repeat by the same user
+  returns the same answer and writes nothing; a `resuming` park (its continuation already picked
+  up), a dead, completed, cancelled or failed task, and a step no longer parked are refused. The
+  advance is queued after commit, best effort, and the stalled sweep recovers a lost enqueue; with
+  the park's leftover delayed poll the step still runs once (both orders are pinned in
+  `task-claim-park-db.test.ts`). Nothing reads the `proceeded` dependency state yet: partial DAG
+  execution (slice 2 PR 7) must treat it like `bypassed`.
+- **A holder waiting on a person** (`holderWaitingOnPerson`, `shared/src/task-claim-holder-idle.ts`):
+  the holder task is `waiting_user` or `waiting_pr`, its current step is `waiting_form` with a
+  `waiting_started_at` stamp at least `CROSS_TASK_HOLDER_IDLE_MINUTES` old (global config, default
+  60, measured on the database clock in the same statement), and it is not paused, budget-parked,
+  dead, on a provider hold or an integration wait. A holder parked on a claim of its own is never
+  counted, even with a merge-guidance form open: its stamp is the park's identity, not the form's
+  open time.
+- **Projection:** `GET /tasks/:id/claims` returns `{ claims, park }`; `readTaskClaimPark` is null with
+  the kill switch off. The park lists its holders in a fixed order with the overlapping paths
+  (truncated, and flagged when they are) and whether each waits on a person. A holder that belongs
+  to another user is shown without its task id or title. The task page renders `claimParkBanner`
+  (`web/src/lib/step-banners.ts`): the park's own copy (`CLAIM_PARK_MESSAGE`), plus the hold's words
+  when the park is paused or held; "Proceed anyway" is offered while the park is `waiting` and is the
+  primary action when a holder waits on a person. List, header and filters keep a needs-input status
+  for a claim row whose step has a form waiting.
 
 ## Rollback
 
