@@ -1009,6 +1009,10 @@ exposure, remaining budget and unresolved grades, with contestant and judge subt
    all-k-success counts for reliability; do not present a two-run estimate of p raised to k
    as an established reliability probability. Include median tokens, cost and wall time
    with priced coverage, and correctness beside any grade-per-token ratio.
+   **As built (T867 B1, `bench report`):** floor = the pilot range `R_p` with `s_p` shown, 95% t at
+   df 3 (3.182), both means' uncertainty in a difference, missing data counted per kind and never
+   scored; formulas in [Benchmarks](../architecture/benchmarks.md) "T867 B1". No pooling or bootstrap
+   yet (one fixture).
 
 **Check.** A/A floors are recorded per step before any comparison is published; every published
 difference names the floor it exceeds. A dry plan counts contestant, calibration and judge slots;

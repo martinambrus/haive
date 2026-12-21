@@ -3,6 +3,8 @@
 > Status: approved 2026-12-21 under the owner's overnight rule (decisions 42, 44 and 45: recommendations auto-accepted; zero
 > spend). Design from a Codex read-only map on main `ca01f84c7` (`.claude/tmp/codex-run/SB-PREQ/t867/report/codex-1/last.txt`).
 > B1 (`bench report`) is built first; A1/A2 (calibration reuse) follow. No paid call happens in any PR.
+> B1 built 2026-12-21 with `bench composition` added (a saved dry plan cannot reproduce the composition hash), a
+> `unit_mismatch` reason and a third gated CI leg. A1/A2 not started.
 
 ## Why
 
