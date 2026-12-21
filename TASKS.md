@@ -1917,7 +1917,7 @@ status: open for items 2 and 3 (item 1 done 2026-12-18, #1498 `fe0280569`: all 2
 
 Item 2 note (2026-12-18): `task_events` has no sequence column, so a strict order needs a migration or a payload field (for example the pass number); not a light fix.
 
-### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+44)
+### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+49)
 
 status: open · slice 2 PR 6a MERGED 2026-12-21 (#1567, `a0c9a21fd`, deployed; build + 3 fix rounds, the third for a Greptile recovery P1, 4 Sonnet xhigh reviews); PR 6b (Proceed anyway, holder-idle threshold, park UI) built by Codex, in review; PR 6 split into 6a (park, poll, drain, `claim` wait kind, Stop/Cancel/Retry, boot) and 6b (Proceed anyway, holder-idle threshold, UI) · slice 2 PR 5 MERGED 2026-12-20 (PR 1563, `239a28bd7`, libs rebuilt at idle; release sync + revisit continuation, `CROSS_TASK_PARK_ENABLED` off, no production caller; 3 Sonnet xhigh reviews, 2 Codex fix rounds) · slice 2 PR 4 MERGED 2026-12-20 (PR 1561, `e3134884d`, libs rebuilt at idle): items 1 and 4 shipped there · slice 2 PR 3 MERGED 2026-12-20 (PR 1558, `9da008bea`, libs rebuilt at idle); items 2, 8, 9, 10 shipped in slice 2 PR 1 (PR 1555, b58b08f5f, 2026-12-20); items 1 and 4 ride with slice 2 PR 4 (corrected from 1 and 5; 5 stays open); 3 and 4 are kept on purpose (plan settled defaults) · kind: fix · found: CTC-1 reviews 2026-12-13 (`.claude/tmp/codex-run/CTC-1/review.md`, `review-2.md`) · priority: P4
 
@@ -1968,6 +1968,11 @@ Slice 1 of `docs/plans/cross-task-claims.md` (read-only claims, PR #1432; topic 
 - (slice 2 PR 6b review-1, PR 7) dependency state `proceeded` has no reader: only the api writes it. PR 7 must treat it like `bypassed` (`worker/src/queues/task-claim-park.ts` ~:431-456) when it re-derives the units to run.
 - (slice 2 PR 6b review-1) the holder person-wait measure compares `clock_timestamp()` with `waiting_started_at` stamps the worker writes from its JS clock (`task-queue.ts` ~:764/:2862/:3396) or `now()`; only matters under host/database clock skew. Minor.
 - (slice 2 PR 6b review-1, PRE-EXISTING) `foldClaimParkWait` (`shared/src/task-claim-park.ts` ~:134) subtracts a naive `timestamp` column from `clock_timestamp()`, so the cast uses the session TimeZone and is right only while sessions run in UTC; same class as the other `now() - waiting_started_at` folds. Minor.
+- (slice 2 PR 6b review-2) a holder parked on a claim with an open merge-guidance form is not counted as waiting on a person (false negative, kept on purpose): its `waiting_started_at` is the park's identity stamp and is never re-stamped when the form opens (`merge-resolver.ts` ~:277-281, `steps.ts` ~:1370), so there is no clock for the form itself. Fix: a form-open stamp for claim rows, then count them from it (`shared/src/task-claim-holder-idle.ts`). Minor.
+- (slice 2 PR 6b review-2) a failed claims refetch keeps the last snapshot indefinitely (`web/src/components/tasks/task-claims.tsx` ~:59-61); the park banner is fenced by the live step, but "Other in-flight work" can stay stale with no indicator. Fix: a stale marker after a failed refetch. Minor.
+- (slice 2 PR 6b review-2) the final task write in `api/src/lib/task-claim-proceed.ts` ~:170-182 has an `inArray` status guard that is unreachable behind the earlier refusal and untested. Fix: drop it or pin it with a test. Minor.
+- (slice 2 PR 6b review-2) `worker/test/task-claim-park-db.test.ts` imports api source by file URL three times (~:1458, :1541, :1586). Fix: move the shared Proceed core into `@haive/shared` or test it from the api package. Minor.
+- (slice 2 PR 6b review-2) with `CROSS_TASK_CLAIMS_ENABLED` off, `GET /claims` hides the park (`task-claim-park-view.ts` ~:21) but `withClaimParkStates`/`claimParkStateSql` still give the list and header the `claim` badge, and `POST /claims/proceed` does not check the switch (`claims.ts` ~:38-62), until the next poll drains the park. Transient. Fix: gate the badge SQL on the switch (Proceed while draining is harmless). Minor.
 
 ### T813 · FNF[ACW] · auto-compact window leftovers after #1430 (+6)
 
