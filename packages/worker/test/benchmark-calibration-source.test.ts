@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as judge from '@haive/module-benchmarks/judge';
 import { canonicalJson, sealManifest, sha256 } from '@haive/module-benchmarks/pack-codec';
 import {
   calibrationEvidenceDigest,
@@ -190,7 +191,7 @@ describe('pinned calibration source', () => {
       );
       empty.expected['crit-a'] = 'established';
     });
-    refused(f, 'qualification_input_invalid');
+    refused(f, 'corpus_control_shape_invalid');
   });
   it('requires source execution evidence, complete declared slots, and source cohort identities', () => {
     const a = fixture();
@@ -265,5 +266,56 @@ describe('pinned calibration source', () => {
     else Object.assign(r, { [field]: field === 'factOrder' ? 'seeded' : 'different' });
     expect(calibrationEvidenceDigest(f.rows)).not.toBe(f.source.evidenceDigest);
   });
-
+  it.each(['assertJudgeEligible', 'readControlCorpus', 'qualify'] as const)(
+    'propagates a TypeError from %s',
+    (method) => {
+      const f = fixture();
+      const fault = new TypeError('injected programming fault');
+      const spy = vi.spyOn(judge, method).mockImplementation(() => {
+        throw fault;
+      });
+      try {
+        expect(() => check(f)).toThrow(fault);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+  it.each([
+    [new judge.CalibrationCorpusError('corpus_malformed'), 'corpus_corpus_malformed'],
+    [new judge.CalibrationGateInputError('config_invalid'), 'gate_config_invalid'],
+    [new judge.CalibrationGateInputError('plan_invalid'), 'gate_plan_invalid'],
+  ] as const)('preserves the typed refusal code %s', (error, code) => {
+    const f = fixture();
+    const spy = vi.spyOn(judge, 'qualify').mockImplementation(() => {
+      throw error;
+    });
+    try {
+      refused(f, code);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it('passes caller corpus options through, including a tighter answer bound', () => {
+    const f = fixture();
+    Object.assign(f.target, { corpusOptions: { maxAnswerBytes: 1 } });
+    refused(f, 'corpus_corpus_malformed');
+    Object.assign(f.target, { corpusOptions: { maxAnswerBytes: 128 * 1024 } });
+    expect(check(f).ok).toBe(true);
+  });
+  it('refuses a source experiment whose stored execution differs from the declaration', () => {
+    const f = fixture();
+    f.experiment.policy.judgeExecution.tmpfsBytes++;
+    refused(f, 'execution_mismatch');
+  });
+  it.each(['source_invalid', 'target_invalid', 'row_invalid'] as const)(
+    'names invalid inputs: %s',
+    (code) => {
+      const f = fixture();
+      if (code === 'source_invalid') f.source.schemaVersion = 2 as never;
+      if (code === 'target_invalid') f.target.config.servedModel = '';
+      if (code === 'row_invalid') f.rows[0]!.request.finalPromptSha256 = 'bad';
+      refused(f, code);
+    },
+  );
 });

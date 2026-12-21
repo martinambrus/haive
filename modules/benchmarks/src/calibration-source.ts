@@ -11,6 +11,10 @@ import { canonicalJson, sha256 } from './pack-codec.js';
 import { readGradingKey, type GraderOptions } from './graders/index.js';
 import {
   assertJudgeEligible,
+  JudgeEligibilityError,
+  CalibrationCorpusError,
+  CalibrationGateInputError,
+  type CorpusOptions,
   calibrationSlotId,
   calibrationSlotsFor,
   calibrationUnit,
@@ -50,7 +54,9 @@ export type CalibrationSourceCode =
   | 'observation_unclean'
   | 'qualification_failed'
   | 'qualification_input_invalid'
-  | 'evidence_mismatch';
+  | 'evidence_mismatch'
+  | `corpus_${string}`
+  | `gate_${string}`;
 export type CalibrationSourceResult =
   | { ok: false; code: CalibrationSourceCode }
   | { ok: true; observationIds: string[]; evidenceDigest: string; source: CalibrationSource };
@@ -144,10 +150,17 @@ export interface CalibrationSourceTarget {
   map?: FamilyMap;
   judgeOptions?: JudgeOptions;
   graderOptions?: GraderOptions;
+  corpusOptions?: CorpusOptions;
 }
 const same = (a: unknown, b: unknown): boolean => canonicalJson(a) === canonicalJson(b);
 const uuid = z.uuid();
 const fail = (code: CalibrationSourceCode): CalibrationSourceResult => ({ ok: false, code });
+function qualificationRefusal(error: unknown): CalibrationSourceResult {
+  // Retain only typed codes, never corpus/request/response bodies or error text.
+  if (error instanceof CalibrationCorpusError) return fail(`corpus_${error.code}`);
+  if (error instanceof CalibrationGateInputError) return fail(`gate_${error.code}`);
+  throw error;
+}
 
 /** Pure scope/completeness checks around the ONE existing qualification gate. No cached pass,
  * discovery, paid fallback, clock expiry, store mutation or full-cohort equality. */
@@ -180,13 +193,14 @@ export function validateCalibrationSource(input: {
       target.pack.manifest.generator.family !== target.eligibility.packAuthorFamily
     )
       return fail('family_ineligible');
-  } catch {
-    return fail('family_ineligible');
+  } catch (error) {
+    if (error instanceof JudgeEligibilityError) return fail('family_ineligible');
+    throw error;
   }
   let key, unit, positions, currentQualificationKey;
   try {
     key = readGradingKey(target.pack);
-    const corpus = readControlCorpus(target.pack);
+    const corpus = readControlCorpus(target.pack, target.corpusOptions);
     if (!corpus) return fail('qualification_input_invalid');
     unit = calibrationUnit(corpus, target.unitId);
     positions = calibrationSlotsFor(unit);
@@ -197,8 +211,8 @@ export function validateCalibrationSource(input: {
         ...(target.graderOptions ? { graderOptions: target.graderOptions } : {}),
       }),
     });
-  } catch {
-    return fail('qualification_input_invalid');
+  } catch (error) {
+    return qualificationRefusal(error);
   }
   const scope = source.scope;
   const p = target.pack.manifest;
@@ -334,8 +348,7 @@ export function validateCalibrationSource(input: {
     const evidenceDigest = calibrationEvidenceDigest(rows);
     if (evidenceDigest !== source.evidenceDigest) return fail('evidence_mismatch');
     return { ok: true, source, observationIds: [...source.observationIds], evidenceDigest };
-  } catch {
-    // Never surface corpus, verdict or request bodies in refusals.
-    return fail('qualification_input_invalid');
+  } catch (error) {
+    return qualificationRefusal(error);
   }
 }
