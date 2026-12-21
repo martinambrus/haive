@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { applyMigrations, loadMigrations } from '@haive/module-benchmarks/ensure-schema';
 import teardown from '@haive/module-benchmarks/teardown';
 import * as stores from '@haive/module-benchmarks/store';
+import { experimentPolicySchema } from '@haive/module-benchmarks/contracts';
 import { toGradeDto, limits } from '@haive/module-benchmarks/graders';
 import { sealManifest } from '@haive/module-benchmarks/pack-codec';
 import { fixture, hash } from './support/benchmark-fixture.js';
@@ -15,6 +16,11 @@ import {
   contestantResult,
 } from './support/benchmark-judge-fixture.js';
 import type { ModuleSchemaContext } from '@haive/shared/module-db';
+import {
+  calibrationEvidenceDigest,
+  validateCalibrationSource,
+} from '@haive/module-benchmarks/calibration-source';
+import { sourceFixture } from './support/benchmark-calibration-source-fixture.js';
 import { waitForRowLock } from './support/benchmark-lock-barrier.js';
 
 const url = process.env.BENCHMARK_JUDGE_STORE_TEST_URL;
@@ -147,12 +153,15 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
     if (pg) await pg.end({ timeout: 5 });
   });
 
-  it('applies additive 0002 and reads 0001-era rows with unchanged pending grade status', async () => {
-    expect((await loadMigrations()).map((m) => m.version)).toEqual(['0001', '0002']);
+  it('applies additive 0002/0003 and reads 0001-era rows with unchanged pending grade status', async () => {
+    expect((await loadMigrations()).map((m) => m.version)).toEqual(['0001', '0002', '0003']);
     expect((await pg`SELECT to_regclass('benchmark_judge_observations') AS name`)[0]!.name).toBe(
       'benchmark_judge_observations',
     );
     const [row] = await pg`SELECT id FROM benchmark_experiments WHERE cohort->>'era' = '0001'`;
+    const stored = (await store.getExperiment(row!.id))!;
+    expect(experimentPolicySchema.parse(stored.policy)).toEqual(stored.policy);
+    expect(Object.hasOwn(stored.policy, 'calibrationSource')).toBe(false);
     const [run] = (await store.listRuns(row!.id, { limit: 1 })).items;
     expect((await store.getRun(run!.id))!.result!.outcome).toBe('succeeded');
     const grades = await store.listGrades(run!.id, { limit: 1 });
@@ -244,6 +253,117 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
     );
   });
 
+  it('binds declared reuse sources on insert without creating reservations or changing legacy policy bytes', async () => {
+    const f = sourceFixture();
+    await store.insertPack(f.target.pack, 'artifact:synthetic-calibration-source');
+    f.experiment.policy.admission.aggregate = { calls: 100, tokens: 100_000, usd: 100 };
+    f.experiment.policy.admission.judge = { calls: 100, tokens: 100_000, usd: 100 };
+    const source = await store.createExperiment({
+      packId: f.source.scope.packId,
+      inputHash: f.source.scope.inputHash,
+      keyHash: f.source.scope.keyHash,
+      cohort: f.experiment.cohort,
+      policy: f.experiment.policy,
+    });
+    for (const row of f.rows) {
+      const reserved = await judge().reserveObservation({
+        experimentId: source.id,
+        slotId: row.slotId,
+        targetRunId: null,
+        request: row.request,
+      });
+      await judge().markObservationDispatched(reserved.id);
+      await judge().finalizeObservation(reserved.id, row.result);
+    }
+    const loaded = await judge().readCalibrationSet({
+      experimentId: source.id,
+      unitId: f.target.unitId,
+      calibrationIdentity: f.source.scope.qualificationKey,
+    });
+    if (!loaded.ok) throw new Error(loaded.code);
+    f.source.experimentId = source.id;
+    f.source.observationIds = loaded.rows.map((r) => r.id);
+    f.source.evidenceDigest = calibrationEvidenceDigest(loaded.rows);
+    expect(validateCalibrationSource({ ...f, experiment: source, rows: loaded.rows }).ok).toBe(
+      true,
+    );
+    const policy = {
+      ...storePolicy([]),
+      calibrationSource: f.source,
+      judgeExecution: f.source.execution,
+    };
+    const before = await judge().getAdmissionLedger(source.id);
+    const consumer = await store.createExperiment({
+      packId: source.packId,
+      inputHash: source.inputHash,
+      keyHash: source.keyHash,
+      cohort: { ...source.cohort, contestantEffort: 'different' },
+      policy,
+    });
+    expect((await store.getExperiment(consumer.id))!.policy).toEqual(policy);
+    expect(await judge().getAdmissionLedger(consumer.id)).toEqual([]);
+    expect(await judge().getAdmissionLedger(source.id)).toEqual(before);
+    const raw = (p: unknown, cohort = consumer.cohort) => pg`INSERT INTO benchmark_experiments
+      SELECT (jsonb_populate_record(NULL::benchmark_experiments, to_jsonb(e) || ${pg.json({ id: randomUUID(), policy: p, cohort })})).*
+      FROM benchmark_experiments e WHERE id = ${consumer.id}`;
+    const edits: ((p: any) => void)[] = [
+      (p) => {
+        p.calibrationSource.schemaVersion = 2;
+      },
+      (p) => {
+        p.calibrationSource.experimentId = randomUUID();
+      },
+      (p) => {
+        p.calibrationSource.observationIds.pop();
+      },
+      (p) => {
+        p.calibrationSource.observationIds[1] = p.calibrationSource.observationIds[0];
+      },
+      (p) => {
+        p.calibrationSource.observationIds[0] = randomUUID();
+      },
+      (p) => {
+        p.calibrationSource.observationIds.reverse();
+      },
+      (p) => {
+        p.calibrationSource.execution.tmpfsBytes++;
+      },
+      (p) => {
+        p.calibrationSource.provenance.keyHash = hash('drift');
+      },
+      (p) => {
+        p.admission.judgeSlots.push(f.experiment.policy.admission.judgeSlots[0]);
+      },
+      (p) => {
+        p.admission.judgeSlots.push({
+          ...f.experiment.policy.admission.judgeSlots[0],
+          kind: 'candidate',
+          targetSlotId: 'contestant-1',
+          controlId: null,
+          calibrationIdentity: hash('drift'),
+        });
+      },
+      ...[
+        'packId',
+        'inputHash',
+        'keyHash',
+        'unitId',
+        'qualificationKey',
+        'judgePolicyHash',
+        'bindingHash',
+        'familyMapHash',
+      ].map((field) => (p: any) => {
+        p.calibrationSource.scope[field] = hash('drift');
+      }),
+    ];
+    for (const edit of edits) {
+      const p = structuredClone(policy);
+      edit(p);
+      await expect(raw(p)).rejects.toMatchObject({ code: 'PB004' });
+    }
+    await expect(raw(policy, {})).rejects.toMatchObject({ code: 'PB004' });
+  });
+
   it('refuses 0002 checksum edits and migration forks before any DDL', async () => {
     const migrations = await loadMigrations();
     await applyMigrations(ctx, migrations);
@@ -258,7 +378,7 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
       await expect(
         applyMigrations(ctx, [
           ...migrations,
-          { version: '0003', sql: 'CREATE TABLE benchmark_never_created(id int)' },
+          { version: '0004', sql: 'CREATE TABLE benchmark_never_created(id int)' },
         ]),
       ).rejects.toThrow(/fork/i);
       expect((await pg`SELECT to_regclass('benchmark_never_created') AS name`)[0]!.name).toBeNull();
