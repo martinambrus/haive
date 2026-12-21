@@ -6,6 +6,7 @@ import {
   REPORT_LIMITS,
 } from '@haive/module-benchmarks/report';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import { gradeTriage, toGradeDto } from '@haive/module-benchmarks/graders';
 import { judgeRequestManifestSchema, judgeResultSchema } from '@haive/module-benchmarks/judge';
 import type { JudgeObservationRow } from '@haive/module-benchmarks/store';
 import { judgeResult, requestManifest } from './support/benchmark-judge-fixture.js';
@@ -121,6 +122,44 @@ describe('benchmark report eligibility and identities', () => {
     const c = calculateReport(f.spec, f.snapshot).cells.find((c) => c.experimentId === f.a.exp.id)!;
     expect(c).toMatchObject({ n: 2, mean: 20 });
     expect(c.contributors).toHaveLength(2);
+  });
+  it('includes a wrong-route triage zero the grader finished without a judge', () => {
+    const f = reportFixture();
+    const key = {
+      keyHash: 'k'.repeat(64),
+      previousKeyHash: null,
+      version: 1,
+      units: {
+        'triage-a': {
+          route: 'full_workflow',
+          criteria: [
+            {
+              id: 'q0001',
+              weight: 10,
+              difficulty: 'easy',
+              judged: { fact: 'synthetic fact' },
+              penalty: false,
+            },
+          ],
+        },
+      },
+    };
+    const dto = toGradeDto(
+      gradeTriage(key as never, 'triage-a', {
+        recommended: 'quick_bugfix',
+        rationale: 'synthetic rationale',
+        confidence: 'high',
+      }),
+    );
+    expect(dto).toMatchObject({ status: 'graded', score: 0 });
+    const g = f.snapshot.grades.find(
+      (g) => g.runId === f.snapshot.runs.find((r) => r.experimentId === f.a.exp.id)!.id,
+    )!;
+    g.score = 0;
+    g.breakdown = { ...dto, graderVersion: g.graderVersion } as never;
+    const c = calculateReport(f.spec, f.snapshot).cells.find((c) => c.experimentId === f.a.exp.id)!;
+    expect(c).toMatchObject({ n: 2, mean: 40 });
+    expect(c.excluded.unresolved).toBe(0);
   });
   it('refuses ambiguous grade heads with a typed code', () => {
     const f = reportFixture();

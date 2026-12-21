@@ -79,6 +79,10 @@ function eligibility(
   if (g.status === 'not_run' || coverage.gradingStatus === 'needs_judge') return 'pending';
   if (g.status === 'unavailable' || g.score === null) return 'unavailable';
   const items = array(coverage.judgeItems).map(record);
+  // A final zero the grader fixed (multiplier 0, e.g. a wrong triage route) asks no judge:
+  // no verdict can change it, so its unjudged criteria are not unresolved.
+  if (g.status === 'graded' && g.score === 0 && coverage.multiplier === 0 && !items.length)
+    return 'eligible';
   const verdicts = new Map(
     array(coverage.verdicts).map((v) => {
       const item = record(v);

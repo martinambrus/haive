@@ -2756,7 +2756,7 @@ the commands in `worker/src/benchmark/report.ts`, `runtime-composition.ts` and `
   judge replies, verdicts, criteria text and key objects never leave the module.
 - A cell is one experiment's unit configuration. A run's grade head is resolved as replay resolves it (one shared
   `resolveGradeHead`); an ambiguous head refuses. Eligible grades: complete graded runs, `invalid_output` as score 0,
-  native finals. Pending, unavailable, unresolved, excluded and missing grades are counted per kind, never scored.
+  native finals, and a zero the grader fixed (`multiplier` 0, a wrong triage route), which asks no judge. Pending, unavailable, unresolved, excluded and missing grades are counted per kind, never scored.
 - Compatibility: two cells compare only when their plans differ in effort and design fields alone (k, slots, limits,
   admission, judge slots). Effort moves `transport.toolPolicyHash` and the cohort's `compositionHash`; a hash is dropped
   only after its preimage matched, so the report needs the retained plan and the composition of both experiments. A
