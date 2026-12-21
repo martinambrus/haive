@@ -98,7 +98,22 @@ export async function resetDagCurrentLevelForRetry(
     )
     .orderBy(schema.taskDagLevels.level)
     .limit(1);
-  const curLevel = levelRows[0];
+  let curLevel = levelRows[0];
+  if (!curLevel && activeLevelId) {
+    // A prior executor may have checkpointed the journalled level. Retry still
+    // owns the lowest unfinished level even before batch adoption runs again.
+    [curLevel] = await tx
+      .select({ id: schema.taskDagLevels.id, level: schema.taskDagLevels.level })
+      .from(schema.taskDagLevels)
+      .where(
+        and(
+          eq(schema.taskDagLevels.dagPlanId, plan.id),
+          isNull(schema.taskDagLevels.checkpointedAt),
+        ),
+      )
+      .orderBy(schema.taskDagLevels.level)
+      .limit(1);
+  }
   if (!curLevel) return 0; // all levels checkpointed → nothing to re-run
 
   const stuck = await tx
