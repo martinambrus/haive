@@ -464,6 +464,34 @@ function forbidDeferredTrees() {
   });
 }
 describe('partial DAG claim batches', () => {
+  it.each([
+    { name: 'unknown key', rows: [issue('A', { dependsOn: ['UNKNOWN'] })] },
+    { name: 'self dependency', rows: [issue('A', { dependsOn: ['A'] })] },
+    {
+      name: 'cycle',
+      rows: [issue('A', { dependsOn: ['B'] }), issue('B', { level: 1, dependsOn: ['A'] })],
+    },
+    { name: 'same-level dependency', rows: [issue('A'), issue('B', { dependsOn: ['A'] })] },
+    {
+      name: 'later-level dependency',
+      rows: [issue('A', { dependsOn: ['B'] }), issue('B', { level: 1 })],
+    },
+  ])('D2 still executes a plan with $name', async ({ rows }) => {
+    const h = fixture(rows);
+    const first = await selectClaimBatch(
+      h.db,
+      h.ctx as never,
+      h.step as never,
+      h.plan as never,
+      h.levels as never,
+    );
+    expect(first).toMatchObject({
+      kind: 'batch',
+      batch: { issueIds: rows.filter((r) => r.level === 0).map((r) => r.id) },
+    });
+    expect(await h.run()).toMatchObject({ resolved: true });
+    expect(h.rows.every((r) => r.mergeStatus === 'clean')).toBe(true);
+  });
   it.each(['missing', 'unverified'])('D1 %s admission uses the level executor', async (state) => {
     const h = fixture([issue('A')]);
     deferred(h, 'A');

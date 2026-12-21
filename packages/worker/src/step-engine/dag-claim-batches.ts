@@ -288,7 +288,9 @@ export async function selectClaimBatch(
       (!deferred.has(issue.issueKey) || admitted(issue)) &&
       ((issue.dependsOn ?? []) as string[]).every((key) => {
         const dependency = byKey.get(key);
-        return dependency && dependencySettled(dependency);
+        // Planning hints historically did not gate the level executor. Only a
+        // real prerequisite in an earlier level can defer this issue.
+        return !dependency || dependency.level >= issue.level || dependencySettled(dependency);
       }),
   );
   const level = levels.find(
