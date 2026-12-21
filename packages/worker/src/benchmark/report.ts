@@ -75,7 +75,7 @@ export function renderBenchmarkReport(report: BenchmarkReport, json: boolean): s
       `Model ${c.model ?? 'unknown'}; served ${c.servedModels.join(', ') || 'unknown'}; CLI ${c.cli ?? 'unknown'} ${c.cliVersion ?? 'unknown'}; effort ${c.effort} (${c.effortSource})`,
       `Pack ${c.pack.packId}; input ${c.pack.inputHash}; key ${c.pack.keyHash}; cohort ${c.cohortHash}`,
       `Recorded effort ${JSON.stringify(c.actualEffort)}; coverage ${c.actualEffortCoverage.known}/${c.actualEffortCoverage.observations}; served-model coverage ${c.servedModelCoverage.known}/${c.servedModelCoverage.observations}`,
-      `Score ${fmt(c.mean)}; eligible ${c.n}/${c.planned}; interval ${c.interval ? `[${fmt(c.interval.lower)}, ${fmt(c.interval.upper)}]` : 'insufficient variance evidence or compatibility evidence'}`,
+      `Score ${fmt(c.mean)}; eligible ${c.n}/${c.planned}; interval ${c.interval ? `[${fmt(c.interval.lower)}, ${fmt(c.interval.upper)}]` : `unavailable: ${c.intervalReasons.join(', ')}`}`,
       `Excluded ${JSON.stringify(c.excluded)}; outcomes ${JSON.stringify(c.outcomes)}`,
       `Contributing grades ${JSON.stringify(c.contributors)}`,
       `Grade heads ${JSON.stringify(c.gradeHeads)}`,
@@ -88,7 +88,7 @@ export function renderBenchmarkReport(report: BenchmarkReport, json: boolean): s
     );
   }
   lines.push(
-    `\nPilot ${report.pilot.experimentId ?? 'missing'}: ${report.pilot.status}; n=${report.pilot.n}; s_p=${fmt(report.pilot.sampleSd)}; R_p=${fmt(report.pilot.range)}; df=3; t=3.182`,
+    `\nPilot ${report.pilot.experimentId ?? 'missing'}: ${report.pilot.status}; n=${report.pilot.n}; s_p=${fmt(report.pilot.sampleSd)}; R_p=${fmt(report.pilot.range)}; df=3; t=3.182; reasons=${report.pilot.reasons.join(', ') || 'none'}`,
   );
   for (const d of report.comparisons)
     lines.push(

@@ -406,6 +406,7 @@ export function calculateReport(
           planned: slots.length,
           mean: mean(scores),
           interval: null as ReportInterval | null,
+          intervalReasons: [] as (ComparisonReason | 'insufficient_variance_evidence')[],
           excluded,
           outcomes,
           contributors: eligible.map(({ run, grade }) => ({
@@ -522,6 +523,7 @@ export function calculateReport(
   const pilot = {
     experimentId: spec.pilotExperimentId,
     status: available ? 'available' : 'insufficient variance evidence',
+    reasons: [] as ComparisonReason[],
     n: pilotScores.length,
     sampleSd: available ? sd : null,
     range: available ? Math.max(...pilotScores) - Math.min(...pilotScores) : null,
@@ -565,10 +567,20 @@ export function calculateReport(
     lower: center - 3.182 * se,
     upper: center + 3.182 * se,
   });
-  if (available && pilotCell)
-    for (const c of cells)
-      if (c.n > 0 && c.n === c.planned && !cellReasons(c, pilotCell).length)
-        c.interval = interval(c.mean!, sd! / Math.sqrt(c.n));
+  for (const c of cells) {
+    if (!available) c.intervalReasons.push('insufficient_variance_evidence');
+    if (c.n === 0 || c.n !== c.planned) c.intervalReasons.push('incomplete_arm');
+    if (pilotCell) c.intervalReasons.push(...cellReasons(c, pilotCell));
+    c.intervalReasons = [...new Set(c.intervalReasons)].sort();
+    if (!c.intervalReasons.length) c.interval = interval(c.mean!, sd! / Math.sqrt(c.n));
+  }
+  const armCells = cells.filter((c) => spec.arms.includes(c.experimentId));
+  if (available && !armCells.some((c) => c.interval !== null)) {
+    pilot.status = 'insufficient compatibility evidence';
+    pilot.reasons = [...new Set(armCells.flatMap((c) => c.intervalReasons))]
+      .filter((r): r is ComparisonReason => r !== 'insufficient_variance_evidence')
+      .sort();
+  }
   const comparisons: {
     a: string;
     b: string;
