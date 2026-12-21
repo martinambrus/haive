@@ -217,7 +217,7 @@ describe('pinned calibration source', () => {
         r.result!.identity!.servedModel = 'other';
       },
       (r: (typeof f.rows)[0]) => {
-        r.request.excerpts[0]!.excerptSha256 = sha256('excerpt');
+        r.request.artifactRef = 'artifact:different-request';
       },
     ]) {
       const rows = structuredClone(f.rows);
@@ -227,4 +227,43 @@ describe('pinned calibration source', () => {
     f.source.evidenceDigest = sha256('unapproved');
     refused(f, 'evidence_mismatch');
   });
+  it('ignores additive row columns, timestamps, excerpt spans and result telemetry in the digest', () => {
+    const f = fixture();
+    const rows = structuredClone(f.rows);
+    Object.assign(rows[0]!, {
+      futureColumn: 'additive',
+      createdAt: '2027-01-01T00:00:00.000Z',
+      dispatchedAt: '2027-01-01T00:00:01.000Z',
+      endedAt: '2027-01-01T00:00:02.000Z',
+    });
+    rows[0]!.request.excerpts[0]!.spans[0]!.sourceStartByte++;
+    rows[0]!.result!.endedAt = '2027-01-01T00:00:02.000Z';
+    rows[0]!.result!.durationMs = 42;
+    expect(calibrationEvidenceDigest(rows)).toBe(f.source.evidenceDigest);
+  });
+  it.each([
+    'id',
+    'slotId',
+    'controlId',
+    'factOrder',
+    'calibrationIdentity',
+    'judgePolicyHash',
+    'dispatch',
+    'outcome',
+    'responseArtifact',
+    'responseHash',
+    'resultIdentity',
+  ])('pins projected digest constituent: %s', (field) => {
+    const f = fixture();
+    const r = f.rows[0]!;
+    if (field === 'dispatch') r.request.dispatch.build = 'another-build';
+    else if (field === 'outcome') r.result!.outcome = 'failed';
+    else if (field === 'responseArtifact')
+      r.result!.rawResponse!.artifactRef = 'artifact:another-response';
+    else if (field === 'responseHash') r.result!.rawResponse!.sha256 = sha256('another-response');
+    else if (field === 'resultIdentity') r.result!.identity!.servedModel = 'another-model';
+    else Object.assign(r, { [field]: field === 'factOrder' ? 'seeded' : 'different' });
+    expect(calibrationEvidenceDigest(f.rows)).not.toBe(f.source.evidenceDigest);
+  });
+
 });
