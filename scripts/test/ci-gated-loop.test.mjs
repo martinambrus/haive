@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { GATED_BUDGET } from '../lib/ci-gated-budget.mjs';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -304,13 +305,13 @@ describe('the real gated loop shard selection', () => {
   it('assigns each row exactly once and preserves list order within each shard', (t) => {
     const rows = listPattern.exec(fullScript)[1].split('\n');
     const seen = [];
-    for (const shard of [1, 2]) {
+    for (let shard = 1; shard <= GATED_BUDGET.shards; shard++) {
       const out = runGated(t, 'pass', fullScript, {
         GATED_SHARD: String(shard),
-        GATED_SHARDS: '2',
+        GATED_SHARDS: String(GATED_BUDGET.shards),
       });
       assert.equal(out.status, 0, out.output);
-      const expected = rows.filter((_, index) => index % 2 === shard - 1);
+      const expected = rows.filter((_, index) => index % GATED_BUDGET.shards === shard - 1);
       const calls = out.calls.trim().split('\n');
       assert.equal(calls.length, expected.length);
       for (const [index, row] of expected.entries()) {
