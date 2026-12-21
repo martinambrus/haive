@@ -74,7 +74,15 @@ it('discloses omitted paths beside each truncated file list', async () => {
   });
   const view = createRenderer(() => <TaskClaims taskId={taskId} />);
   await view.flush();
-  expect(textOf(view.tree()).match(/Additional paths omitted/g)).toHaveLength(2);
+  const lists = findAll(view.tree(), (host) => host.props.className === 'mt-2 text-sm');
+  expect(lists).toHaveLength(2);
+  for (const [index, label] of ['Expected files', 'Actual files (cached)'].entries()) {
+    expect(textOf(lists[index]!)).toContain(label);
+    expect(textOf(lists[index]!)).toContain(
+      'Additional paths omitted; this list includes these paths and more.',
+    );
+    expect(textOf(lists[index]!)).not.toContain('may overlap');
+  }
 });
 
 it.each([true, false])(
@@ -99,6 +107,10 @@ it.each([true, false])(
     await view.flush();
     expect(textOf(view.tree()).includes('Additional paths omitted')).toBe(overlapIncomplete);
     expect(textOf(view.tree()).includes('Overlapping files')).toBe(overlapIncomplete);
+    if (overlapIncomplete)
+      expect(textOf(view.tree())).toContain(
+        'Additional paths omitted; this list includes these paths and more.',
+      );
   },
 );
 

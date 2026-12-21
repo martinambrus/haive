@@ -301,7 +301,7 @@ function ClaimList({
         ))}
       </ul>
       {truncated && (
-        <MarkdownView body="Additional paths omitted; these paths and more may overlap. This list and its overlap check are incomplete." />
+        <MarkdownView body="Additional paths omitted; this list includes these paths and more." />
       )}
     </div>
   );
