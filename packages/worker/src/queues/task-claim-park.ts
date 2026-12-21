@@ -1,3 +1,4 @@
+import { CLAIM_PARK_MESSAGE } from '@haive/shared/task-claim-paths';
 import { computeStepContribution } from '@haive/shared/timing';
 import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import {
@@ -28,7 +29,6 @@ import type { AdvanceStepParams } from '../step-engine/step-runner.js';
 type Row = typeof schema.taskSteps.$inferSelect;
 type Park = typeof schema.taskClaimParks.$inferSelect;
 export const CLAIM_PARK_POLL_MS = 15_000;
-const CLAIM_PARK_MESSAGE = 'Waiting for another task';
 export class ClaimParkInputError extends Error {}
 type WriteResult = { status: 'parked' | 'disabled' | 'held' | 'superseded' };
 export interface ClaimParkPollSeams extends Partial<ClaimContinuationSeams> {

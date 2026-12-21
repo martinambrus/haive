@@ -111,6 +111,9 @@ export function createClaimHotspotsSchema(
 }
 export const claimHotspotsSchema = createClaimHotspotsSchema();
 
+/** Default display copy for a claim park, shared by its writer and UI. */
+export const CLAIM_PARK_MESSAGE = 'Waiting for another task';
+
 /** Privacy-bounded park projection. Foreign holders have no task identity or clock. */
 export interface TaskClaimParkView {
   id: string;

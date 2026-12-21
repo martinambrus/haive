@@ -1,3 +1,4 @@
+import { CLAIM_PARK_MESSAGE } from '../task-claim-paths.js';
 import { describe, it, expect } from 'vitest';
 import { deriveSlotWait, STALE_PARK_MS, type SlotWaitStep } from './slot-wait.js';
 
@@ -67,7 +68,7 @@ describe('deriveSlotWait', () => {
     expect(derive({}, [{ ...claimed, waitingStartedAt: null }])).toBeNull();
     expect(derive({}, [{ ...claimed, claimParkState: 'proceeded' }])).toBeNull();
     expect(derive({}, [{ ...claimed, claimParkState: null }])).toBeNull();
-    expect(derive({}, [step({ statusMessage: 'Waiting for another task' })])?.kind).toBe('runtime');
+    expect(derive({}, [step({ statusMessage: CLAIM_PARK_MESSAGE })])?.kind).toBe('runtime');
     expect(derive({}, [{ ...claimed, providerWaitProviderId: 'off' }])?.kind).toBe('provider');
   });
 

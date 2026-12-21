@@ -1,4 +1,4 @@
-import type { TaskClaimParkView } from '@haive/shared/task-claim-paths';
+import { CLAIM_PARK_MESSAGE, type TaskClaimParkView } from '@haive/shared/task-claim-paths';
 import { taskMayRunWithoutRepository } from '@haive/shared/task-scratch';
 import {
   leftCommittedMerges,
@@ -562,7 +562,7 @@ export function claimParkBanner(
   const primary = park.proceedAvailable && park.holders.some((holder) => holder.waitingOnPerson);
   const hold = opts.paused
     ? PAUSED_WAIT_TEXT
-    : opts.statusMessage && opts.statusMessage !== 'Waiting for another task'
+    : opts.statusMessage && opts.statusMessage !== CLAIM_PARK_MESSAGE
       ? opts.statusMessage
       : null;
   const text = primary

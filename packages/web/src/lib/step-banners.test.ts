@@ -1,3 +1,4 @@
+import { CLAIM_PARK_MESSAGE } from '@haive/shared/task-claim-paths';
 import { describe, it, expect } from 'vitest';
 import {
   checkoutPreparationBanner,
@@ -915,7 +916,7 @@ describe('claim park hold copy', () => {
   it('keeps the claim structure authoritative and suppresses duplicate runtime banners', async () => {
     const { claimParkBanner } = await import('./step-banners');
     expect(claimParkBanner(null, { statusMessage: 'Old hold', paused: true })).toBeNull();
-    expect(claimParkBanner(live, { statusMessage: 'Waiting for another task' })?.text).toBe(
+    expect(claimParkBanner(live, { statusMessage: CLAIM_PARK_MESSAGE })?.text).toBe(
       claimParkBanner(live)?.text,
     );
     expect(

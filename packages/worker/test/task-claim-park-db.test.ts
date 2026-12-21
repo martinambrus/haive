@@ -1,3 +1,4 @@
+import { CLAIM_PARK_MESSAGE } from '@haive/shared/task-claim-paths';
 import * as claimContinuation from '../src/step-engine/task-claim-continuation.js';
 import { pauseParkMessage, resolvePause } from '../src/orchestrator/pause.js';
 import * as sandboxFence from '../src/sandbox/cli-sandbox-fence.js';
@@ -1249,7 +1250,7 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       expect((await row()).statusMessage).toBe('Temporary hold');
       expect((await row()).providerWaitProviderId).toBe(kind === 'provider' ? provider : null);
       expect((await poll()).status).toBe('parked');
-      expect((await row()).statusMessage).toBe('Waiting for another task');
+      expect((await row()).statusMessage).toBe(CLAIM_PARK_MESSAGE);
       expect((await row()).providerWaitProviderId).toBeNull();
       expect((await row()).waitingStartedAt).toEqual(stamp);
       expect(merge).not.toHaveBeenCalled();
@@ -1346,7 +1347,7 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
           claimWaitId: before.id,
           waitingStartedAt: stamp,
           providerWaitProviderId: null,
-          statusMessage: 'Waiting for another task',
+          statusMessage: CLAIM_PARK_MESSAGE,
         });
         successor(15_000);
       } finally {
