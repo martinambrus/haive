@@ -59,11 +59,14 @@ const isStuckFailed = or(
  * Pass the caller's transaction handle so the whole retry is one atomic unit. Returns the
  * number of issues reset. With partialClaims off the original projection and
  * level selection are retained; the batch journal is neither read nor written.
+ * A late caller holding step/task rows passes writeBatchJournal=false: it may
+ * reopen issues, but only executor adoption can repair the journal in plan-first order.
  */
 export async function resetDagCurrentLevelForRetry(
   tx: DbHandle,
   taskId: string,
   partialClaims = false,
+  writeBatchJournal = true,
 ): Promise<number> {
   const plan = await tx.query.taskDagPlans.findFirst({
     where: eq(schema.taskDagPlans.taskId, taskId),
@@ -132,7 +135,7 @@ export async function resetDagCurrentLevelForRetry(
   const now = new Date();
   // A failure settled in a mixed logical level may have been journalled before
   // the claim park. Explicit Retry reopens it, so it must leave the settled set.
-  if (batch && Array.isArray(batch.settledIssueIds)) {
+  if (writeBatchJournal && batch && Array.isArray(batch.settledIssueIds)) {
     await tx
       .update(schema.taskDagPlans)
       .set({

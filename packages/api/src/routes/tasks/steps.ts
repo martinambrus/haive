@@ -372,7 +372,9 @@ export async function resetRowsForRerun(
   // DAG level: resetting task_steps alone leaves task_dag_issues failed_unrecoverable, so
   // resolveDagPhase re-derives the same failure and the step re-halts identically. No-op when
   // the task has no DAG / no stuck issue.
-  await resetDagCurrentLevelForRetry(tx, taskId, opts.partialClaims ?? false);
+  // A late reset already holds step/task rows. The executor adopts reopened
+  // settled issues; it is the next writer that can safely take the plan first.
+  await resetDagCurrentLevelForRetry(tx, taskId, opts.partialClaims ?? false, !opts.rowsHeld);
   const locked = opts.rowsHeld ? rows : await lockStepRows(tx, eq(schema.taskSteps.taskId, taskId));
   // The caller's unlocked read can predate a span entry's guard skip; this read is current.
   if (opts.refuseGuardOwnedSkipId) {

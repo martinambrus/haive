@@ -464,6 +464,24 @@ function forbidDeferredTrees() {
   });
 }
 describe('partial DAG claim batches', () => {
+  it('D5 adopts a Retry whose held-row reset left reopened issues in the settled journal', async () => {
+    const h = fixture([issue('A')]);
+    h.plan.executionBatch = {
+      version: 1,
+      stepRowId: 'step',
+      plannerStepId: 'planner',
+      plannerGeneration: 0,
+      planningGeneration: 'generation',
+      levelId: null,
+      issueIds: [],
+      settledIssueIds: ['A'],
+    };
+    Object.assign(h.rows[0]!, { outcome: 'pending', mergeStatus: null });
+    expect(await h.run()).toMatchObject({ result: { status: 'waiting_cli' } });
+    expect(h.plan.executionBatch.issueIds).toEqual(['A']);
+    expect(h.plan.executionBatch.settledIssueIds).toEqual([]);
+    expect(h.enqueued).toHaveLength(1);
+  });
   it('D3 keeps the per-level cancellation check in the level executor', async () => {
     const h = fixture([issue('A'), issue('B', { level: 1 })]);
     h.ctx.throwIfCancelled = () => {

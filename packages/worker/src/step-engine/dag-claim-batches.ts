@@ -215,6 +215,18 @@ export async function selectClaimBatch(
     .select()
     .from(schema.taskDagIssues)
     .where(eq(schema.taskDagIssues.dagPlanId, plan.id));
+  // A late Retry holds step/task rows already and cannot write backwards to the
+  // plan tier. Adopt its reopened rows here, under the usual plan-first fence.
+  const reopened = new Set(
+    all
+      .filter((issue) => issue.outcome === 'pending' || issue.outcome === 'running')
+      .map((issue) => issue.id),
+  );
+  const retained = batch.settledIssueIds.filter((id) => !reopened.has(id));
+  if (retained.length !== batch.settledIssueIds.length) {
+    batch = { ...batch, settledIssueIds: retained };
+    await publishClaimBatch(db, ctx, current, plan, batch);
+  }
   // Parking can be disabled while a batch is active. The original executor may
   // checkpoint that level before a later enable/restart; adopt its durable
   // checkpoint rather than replaying the old selection or rejecting recovery.

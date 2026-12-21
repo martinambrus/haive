@@ -1984,6 +1984,67 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
         .executionBatch,
     ).toEqual(active.batch);
   });
+  it('D5 a held-row late reset cannot invert the batch publisher lock order', async () => {
+    const h = await partialDag();
+    const active = await h.select();
+    if (active.kind === 'blocked') throw new Error('batch');
+    await db
+      .update(schema.taskDagIssues)
+      .set({ outcome: 'failed_unrecoverable', resolution: 'failed_unrecoverable' })
+      .where(eq(schema.taskDagIssues.id, active.batch.issueIds[0]!));
+    const snapshot = await row();
+    const held = Promise.withResolvers<void>(),
+      finishReset = Promise.withResolvers<void>();
+    const reset = db.transaction(async (tx) => {
+      await lockStepRows(tx, eq(schema.taskSteps.taskId, ctx.taskId));
+      await tx
+        .select({ id: schema.tasks.id })
+        .from(schema.tasks)
+        .where(eq(schema.tasks.id, ctx.taskId))
+        .for('no key update');
+      held.resolve();
+      await finishReset.promise;
+      await resetRowsForRerun(tx, ctx.taskId, [snapshot], new Date(), {
+        rowsHeld: true,
+        partialClaims: true,
+        executionContract: null,
+      });
+    });
+    await held.promise;
+    const publication = publishClaimBatch(db, ctx, snapshot, h.plan, {
+      ...active.batch,
+      issueIds: [],
+    });
+    const outcomes = Promise.allSettled([reset, publication]);
+    try {
+      await pollLockBarrier(
+        async () => {
+          const waiting = await db.execute(
+            sql`select count(*)::int as n from pg_locks where locktype='transactionid' and not granted`,
+          );
+          return Number(waiting[0]!.n) > 0;
+        },
+        { timeoutMs: 1000 },
+      );
+    } finally {
+      finishReset.resolve();
+    }
+    const [resetResult, published] = await outcomes;
+    expect(resetResult.status).toBe('fulfilled');
+    expect(published).toMatchObject({
+      status: 'rejected',
+      reason: { name: 'StepSupersededError' },
+    });
+    expect(
+      (await db.query.taskDagPlans.findFirst({ where: eq(schema.taskDagPlans.id, h.plan.id) }))!
+        .executionBatch,
+    ).toEqual(active.batch);
+    expect(
+      (await db.query.taskDagIssues.findFirst({
+        where: eq(schema.taskDagIssues.id, active.batch.issueIds[0]!),
+      }))!.outcome,
+    ).toBe('pending');
+  });
   it('Retry reopens a settled failure in a logical level that still waits on claims', async () => {
     const h = await partialDag();
     const first = await h.select();
