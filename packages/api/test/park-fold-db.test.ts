@@ -385,6 +385,18 @@ describe.skipIf(!url)('the park wait folded by a Retry re-offer and by a Stop, o
       await db.update(schema.tasks).set({ status }).where(eq(schema.tasks.id, task.id));
       await db
         .update(schema.taskSteps)
+        .set({ status: 'pending' })
+        .where(eq(schema.taskSteps.id, claimed.id));
+      await db
+        .update(schema.taskClaimParks)
+        .set({ state: 'waiting' })
+        .where(eq(schema.taskClaimParks.id, claimed.claimWaitId!));
+      expect((await claimDetail()).task.slotWait?.kind).toBe('claim');
+      expect((await claimListing()).tasks.find((t) => t.id === task.id)?.slotWait?.kind).toBe(
+        'claim',
+      );
+      await db
+        .update(schema.taskSteps)
         .set({ status: 'waiting_form' })
         .where(eq(schema.taskSteps.id, claimed.id));
       await db

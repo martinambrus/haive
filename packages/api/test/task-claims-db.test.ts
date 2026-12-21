@@ -964,7 +964,9 @@ describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () 
     'plannerGeneration',
     'stepGeneration',
     'currentStep',
-    'terminal',
+    'failed',
+    'completed',
+    'cancelled',
     'dead',
   ])('refuses a stale %s with stable code', async (kind) => {
     if (kind === 'state')
@@ -1002,8 +1004,8 @@ describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () 
         .update(schema.tasks)
         .set({ currentStepId: 'elsewhere' })
         .where(eq(schema.tasks.id, taskId));
-    if (kind === 'terminal')
-      await db.update(schema.tasks).set({ status: 'failed' }).where(eq(schema.tasks.id, taskId));
+    if (kind === 'failed' || kind === 'completed' || kind === 'cancelled')
+      await db.update(schema.tasks).set({ status: kind }).where(eq(schema.tasks.id, taskId));
     if (kind === 'dead')
       await db.update(schema.tasks).set({ deadAt: new Date() }).where(eq(schema.tasks.id, taskId));
     const res = await proceed();
