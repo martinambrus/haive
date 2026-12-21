@@ -26,6 +26,31 @@ const batchSchema = z
   .strict();
 export type DagClaimBatch = z.infer<typeof batchSchema>;
 
+/** A committed batch owns the executor choice until this plan is replaced. */
+export async function hasPersistedClaimBatch(ctx: StepContext): Promise<boolean> {
+  const plan = await ctx.db.query.taskDagPlans.findFirst({
+    where: eq(schema.taskDagPlans.taskId, ctx.taskId),
+    columns: { taskStepId: true, executionBatch: true },
+  });
+  const parsed = batchSchema.safeParse(plan?.executionBatch);
+  return (
+    parsed.success &&
+    parsed.data.stepRowId === ctx.taskStepId &&
+    parsed.data.plannerStepId === plan?.taskStepId
+  );
+}
+
+function continuesBatch(plan: Plan, batch: DagClaimBatch): boolean {
+  const prior = batchSchema.safeParse(plan.executionBatch);
+  return (
+    prior.success &&
+    prior.data.stepRowId === batch.stepRowId &&
+    prior.data.plannerStepId === batch.plannerStepId &&
+    prior.data.plannerGeneration === batch.plannerGeneration &&
+    prior.data.planningGeneration === batch.planningGeneration
+  );
+}
+
 /** Include only this persisted batch and any children a split adds to it. */
 export function batchIssues(
   issues: Issue[],
@@ -102,10 +127,11 @@ export async function publishClaimBatch(
       source?.status !== 'done' ||
       source.taskId !== ctx.taskId ||
       source.rerunGeneration !== batch.plannerGeneration ||
-      admission?.planningGeneration !== batch.planningGeneration ||
-      admission.sourceGeneration !== source.rerunGeneration ||
-      !admission.claimWritten ||
-      admission.state !== 'verified' ||
+      (admission != null &&
+        (admission.planningGeneration !== batch.planningGeneration ||
+          admission.sourceGeneration !== source.rerunGeneration)) ||
+      (!continuesBatch(plan, batch) &&
+        (!admission?.claimWritten || admission.state !== 'verified')) ||
       ctx.epoch == null ||
       ctx.taskStepId !== current.id ||
       ctx.rerunGeneration !== current.rerunGeneration
@@ -149,36 +175,40 @@ export async function selectClaimBatch(
   });
   const admission = (source?.output as { claimAdmission?: SprintClaimAdmission } | null)
     ?.claimAdmission;
+  const persisted = plan.executionBatch == null ? null : batchSchema.parse(plan.executionBatch);
   if (
     !source ||
     source.id !== plan.taskStepId ||
     source.status !== 'done' ||
-    !admission ||
-    admission.state !== 'verified' ||
-    !admission.claimWritten ||
-    admission.sourceGeneration !== source.rerunGeneration
+    (!persisted &&
+      (!admission ||
+        admission.state !== 'verified' ||
+        !admission.claimWritten ||
+        admission.sourceGeneration !== source.rerunGeneration))
   )
     throw new Error(
       'DAG claim admission is unverified; repair or explicitly bypass before implementation',
     );
   let batch: DagClaimBatch =
-    plan.executionBatch == null
+    persisted == null
       ? {
           version: 1,
           stepRowId: current.id,
           plannerStepId: source.id,
           plannerGeneration: source.rerunGeneration,
-          planningGeneration: admission.planningGeneration,
+          planningGeneration: admission!.planningGeneration,
           levelId: null,
           issueIds: [],
           settledIssueIds: [],
         }
-      : batchSchema.parse(plan.executionBatch);
+      : persisted;
   if (
     batch.stepRowId !== current.id ||
     batch.plannerStepId !== source.id ||
     batch.plannerGeneration !== source.rerunGeneration ||
-    batch.planningGeneration !== admission.planningGeneration
+    (admission != null &&
+      (batch.planningGeneration !== admission.planningGeneration ||
+        admission.sourceGeneration !== source.rerunGeneration))
   )
     throw new StepSupersededError(current.id);
   const all = await db
@@ -236,7 +266,7 @@ export async function selectClaimBatch(
     .where(
       and(
         eq(schema.taskClaimDependencies.waiterTaskId, ctx.taskId),
-        eq(schema.taskClaimDependencies.planningGeneration, admission.planningGeneration),
+        eq(schema.taskClaimDependencies.planningGeneration, batch.planningGeneration),
         eq(schema.taskClaimDependencies.unitKind, 'dag_issue'),
         eq(schema.taskClaimDependencies.state, 'unresolved'),
       ),

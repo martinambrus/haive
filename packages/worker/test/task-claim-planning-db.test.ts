@@ -309,8 +309,7 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
         ]);
         await save(waiter, output);
         ctx = await implementation(waiter);
-        if (parkOn) await expect(repairSprintClaimBeforeImplementation(ctx)).rejects.toThrow();
-        else await expect(repairSprintClaimBeforeImplementation(ctx)).resolves.toBeUndefined();
+        await expect(repairSprintClaimBeforeImplementation(ctx)).resolves.toBeUndefined();
         // Parking off: the failed best-effort supersede must not undo the claim write.
         expect(
           (

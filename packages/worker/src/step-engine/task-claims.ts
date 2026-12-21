@@ -5,7 +5,6 @@ import {
   CONFIG_KEYS,
   configService,
   rethrowIfConfigUnavailable,
-  sprintPlanSchema,
   type SprintPlan,
 } from '@haive/shared';
 import {
@@ -26,6 +25,7 @@ import { gitExec } from '../repo/git-exec.js';
 import { loadPreviousStepOutput } from './steps/onboarding/_helpers.js';
 import { taskWriteTarget, StepSupersededError } from './step-ownership.js';
 import { TaskCancelledError, type StepContext } from './step-definition.js';
+import { hasPersistedClaimBatch } from './dag-claim-batches.js';
 
 /** A short observation write still belongs to the current step attempt. */
 async function guardClaimWrite(ctx: StepContext, tx: DbTx): Promise<void> {
@@ -325,8 +325,11 @@ export async function repairSprintClaimBeforeImplementation(
   // Match slice-1 observation on an unreadable config: visible warning, no implicit toggle.
   let parking: boolean;
   try {
-    if (!(await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true))) return;
+    const journalled = await hasPersistedClaimBatch(ctx);
+    if (!(await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true)))
+      return journalled ? true : undefined;
     parking = await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_PARK_ENABLED, false);
+    if (journalled) return true;
   } catch (err) {
     ctx.throwIfCancelled();
     ctx.logger.warn(
@@ -348,6 +351,7 @@ export async function repairSprintClaimBeforeImplementation(
     );
   };
   for (let attempt = 0; ; attempt++) {
+    let verifiedBeforeRepair = false;
     try {
       if (!(await hasClaimTarget())) return;
       const source = await ctx.db.query.taskSteps.findFirst({
@@ -366,25 +370,23 @@ export async function repairSprintClaimBeforeImplementation(
         where: eq(schema.taskClaims.taskId, ctx.taskId),
         columns: { taskId: true },
       });
-      let admission = output?.claimAdmission;
-      if (existing && (!admission || admission.claimWritten)) return parking ? true : undefined;
+      const admission = output?.claimAdmission;
       if (!admission) {
-        // Legacy plan-only fallback: recover DAG estimates when present. A single-mode plan
-        // without retained hints remains explicitly unverified rather than inventing coverage.
-        const stored = await ctx.db.query.taskDagPlans.findFirst({
-          where: eq(schema.taskDagPlans.taskStepId, source.id),
-          columns: { planJson: true },
-        });
-        const parsed = sprintPlanSchema.safeParse(stored?.planJson ?? { mode: 'single' });
-        const plan = parsed.success ? parsed.data : sprintPlanSchema.parse({ mode: 'single' });
-        admission = {
-          version: 1,
-          planningGeneration: randomUUID(),
-          sourceGeneration: source.rerunGeneration ?? 0,
-          state: 'unverified',
-          claimWritten: false,
-          units: claimPlanningUnits(plan, output?.mode === 'dag' ? 'dag' : 'single'),
-        };
+        ctx.logger.warn(
+          { taskId: ctx.taskId, taskStepId: ctx.taskStepId },
+          'cross-task admission missing; using the level executor',
+        );
+        return;
+      }
+      verifiedBeforeRepair = admission.state === 'verified';
+      if (existing && admission.claimWritten) {
+        if (parking && admission.state === 'verified') return true;
+        if (parking)
+          ctx.logger.warn(
+            { taskId: ctx.taskId, taskStepId: ctx.taskStepId },
+            'cross-task admission unverified; using the level executor',
+          );
+        return;
       }
       const repair = { ...admission, claimWritten: true };
       repair.state =
@@ -477,7 +479,12 @@ export async function repairSprintClaimBeforeImplementation(
         (await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true))
       )
         throw new Error('Claim admission could not be verified before implementation');
-      return parking ? true : undefined;
+      if (parking && repair.state !== 'verified')
+        ctx.logger.warn(
+          { taskId: ctx.taskId, taskStepId: ctx.taskStepId },
+          'cross-task admission unverified after repair; using the level executor',
+        );
+      return parking && written && repair.state === 'verified' ? true : undefined;
     } catch (err) {
       if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
       ctx.throwIfCancelled();
@@ -486,10 +493,10 @@ export async function repairSprintClaimBeforeImplementation(
         continue;
       }
       ctx.logger.warn(
-        { err },
+        { err, taskId: ctx.taskId, taskStepId: ctx.taskStepId },
         'cross-task missing-claim repair failed; admission remains unverified',
       );
-      if (parking) throw err;
+      if (parking && verifiedBeforeRepair) throw err;
       return;
     }
   }

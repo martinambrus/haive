@@ -9,7 +9,8 @@ vi.mock('./steps/workflow/_fix-attempts.js', async (original) => ({
 }));
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { schema } from '@haive/database';
-import { logger } from '@haive/shared';
+import { configService, logger } from '@haive/shared';
+import { repairSprintClaimBeforeImplementation } from './task-claims.js';
 import { resolveDagPhase, resolveEscalationPhase } from './dag-executor.js';
 import { resolveTaskDispatch } from '../orchestrator/dispatcher.js';
 import { gitRun } from '../repo/git-exec.js';
@@ -23,7 +24,10 @@ import {
   completeMergeHostSide,
 } from './git-merge.js';
 // Claim Git/SQL and cancellation have dedicated controls; these contexts model DAG outcomes.
-vi.mock('./task-claims.js', () => ({ refreshClaimActualFiles: vi.fn() }));
+vi.mock('./task-claims.js', async (original) => ({
+  ...(await original<typeof import('./task-claims.js')>()),
+  refreshClaimActualFiles: vi.fn(),
+}));
 vi.mock('./claim-drop-evidence.js', () => ({ readSuppliedClaimDrops: vi.fn() }));
 
 vi.mock('./steps/workflow/_fix-test-store.js', () => ({
@@ -255,6 +259,9 @@ function fixture(rows: Row[], review = false) {
         get: (_, name) => ({
           findFirst: async (opts: any) => {
             if (name === 'taskDagPlans') return plan;
+            if (name === 'taskClaims') return { taskId: 'task' };
+            if (name === 'tasks')
+              return { ...tables.get(schema.tasks)![0], type: 'workflow', repositoryId: 'repo' };
             if (name === 'cliInvocations') return invocations.find((i) => matches(opts.where, i));
             if (name === 'taskSteps') return [step, planner].find((r) => matches(opts.where, r));
             return undefined;
@@ -410,6 +417,7 @@ function fixture(rows: Row[], review = false) {
   };
 }
 beforeEach(() => {
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
   integrationFixture.path = '/repo/integration';
   vi.mocked(readSuppliedClaimDrops).mockReset().mockResolvedValue(new Map());
   vi.mocked(resolveTaskDispatch).mockReset().mockResolvedValue(dispatch());
@@ -456,6 +464,45 @@ function forbidDeferredTrees() {
   });
 }
 describe('partial DAG claim batches', () => {
+  it.each(['missing', 'unverified'])('D1 %s admission uses the level executor', async (state) => {
+    const h = fixture([issue('A')]);
+    deferred(h, 'A');
+    if (state === 'missing') delete h.planner.output.claimAdmission;
+    else h.planner.output.claimAdmission.state = 'unverified';
+    h.ctx.logger = logger.child({});
+    const warn = vi.spyOn(h.ctx.logger, 'warn').mockImplementation(() => {});
+    const partial = (await repairSprintClaimBeforeImplementation(h.ctx as never)) === true;
+    expect(partial).toBe(false);
+    expect(await h.run(partial)).toMatchObject({ resolved: true });
+    expect(h.plan.executionBatch).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: 'task', taskStepId: 'step' }),
+      expect.any(String),
+    );
+  });
+  it.each(['missing', 'unverified', 'disabled'])(
+    'D1 a persisted batch keeps partial mode with %s admission or switch',
+    async (state) => {
+      const h = fixture([issue('A', pending), issue('B')]);
+      deferred(h, 'A');
+      await selectClaimBatch(
+        h.db,
+        h.ctx as never,
+        h.step as never,
+        h.plan as never,
+        h.levels as never,
+      );
+      if (state === 'missing') delete h.planner.output.claimAdmission;
+      else if (state === 'unverified') h.planner.output.claimAdmission.state = 'unverified';
+      else vi.mocked(configService.getBoolean).mockResolvedValue(false);
+      const partial = (await repairSprintClaimBeforeImplementation(h.ctx as never)) === true;
+      expect(partial).toBe(true);
+      forbidDeferredTrees();
+      expect(await h.run(partial)).toMatchObject({ result: { status: 'claim_blocked' } });
+      expect(h.rows[0]).toMatchObject(pending);
+      expect(h.rows[1]!.mergeStatus).toBe('clean');
+    },
+  );
   for (const review of [false, true])
     it(`runs free siblings and independent later work before parking; review=${review}`, async () => {
       const h = fixture(

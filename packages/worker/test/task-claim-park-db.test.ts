@@ -2000,10 +2000,24 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
     expect(replay.batch.issueIds).toEqual([id]);
   });
 
-  it.each([false, true])(
-    '06c runner forwards verified parking state to the executor (enabled=%s)',
-    async (parking) => {
+  it.each([
+    { parking: false, admission: 'verified', partial: false },
+    { parking: true, admission: 'verified', partial: true },
+    { parking: true, admission: 'missing', partial: false },
+    { parking: true, admission: 'unverified', partial: false },
+  ])(
+    'D1 06c runner chooses partial=$partial for parking=$parking admission=$admission',
+    async ({ parking, admission, partial }) => {
       enabled = parking;
+      if (admission !== 'verified') {
+        const source = (await db.query.taskSteps.findFirst({
+          where: eq(schema.taskSteps.id, planner),
+        }))!;
+        const output = source.output as Record<string, any>;
+        if (admission === 'missing') delete output.claimAdmission;
+        else output.claimAdmission.state = 'unverified';
+        await db.update(schema.taskSteps).set({ output }).where(eq(schema.taskSteps.id, planner));
+      }
       await db
         .insert(schema.taskClaims)
         .values({ taskId: ctx.taskId, repositoryId: repository, expectedFiles: ['a.ts', 'b.ts'] });
@@ -2024,7 +2038,7 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
           }),
         ).toMatchObject({ status: 'waiting_cli' });
         expect(executor).toHaveBeenCalledOnce();
-        expect(executor.mock.calls[0]![5]).toBe(parking);
+        expect(executor.mock.calls[0]![5]).toBe(partial);
       } finally {
         executor.mockRestore();
       }
