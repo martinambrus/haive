@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { CALIBRATION_OBSERVATION_LIMIT } from './judge/control-kinds.js';
 import postgres from 'postgres';
 import { z } from 'zod';
 import {
@@ -57,7 +58,7 @@ export type AdmissionLedgerRow = {
   createdAt: string;
 };
 export const CALIBRATION_READ_LIMITS = Object.freeze({
-  maxRows: EXPERIMENT_SLOT_LIMIT + 1,
+  maxRows: CALIBRATION_OBSERVATION_LIMIT,
   maxBytes: 8 * 1024 * 1024,
   statementMs: 10_000,
 });
@@ -134,7 +135,8 @@ export class JudgeStore {
             const [size] =
               await tx`SELECT count(*)::int AS rows, coalesce(sum(octet_length(to_jsonb(b)::text)), 0)::text AS bytes
             FROM (SELECT * FROM ${tx(table)} WHERE ${filter(table)} LIMIT ${limits.maxRows + 1}) b`;
-            count += size!.rows;
+            // Row ceiling counts observations; the single source row is byte-bounded too.
+            if (table === 'benchmark_judge_observations') count += size!.rows;
             bytes += Number(size!.bytes);
             if (count > limits.maxRows || bytes > limits.maxBytes)
               return { ok: false, code: 'calibration_limit' };

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CALIBRATION_OBSERVATION_LIMIT } from './judge/control-kinds.js';
 
 /** Largest value of a PostgreSQL `integer` column (run_index). */
 export const PG_INT4_MAX = 2147483647;
@@ -189,14 +190,17 @@ export const calibrationSourceScopeSchema = z.strictObject({
   familyMapHash: hashSchema,
   judgeConfigHash: hashSchema,
 });
+const canonicalUuidSchema = z
+  .uuid()
+  .refine((id) => id === id.toLowerCase(), 'Lowercase UUID required');
 export const calibrationSourceSchema = z.strictObject({
   schemaVersion: z.literal(1),
-  experimentId: z.uuid(),
+  experimentId: canonicalUuidSchema,
   // Order is the calibration planner's control-id/order sequence, never arrival order.
   observationIds: z
-    .array(z.uuid())
+    .array(canonicalUuidSchema)
     .min(1)
-    .max(EXPERIMENT_SLOT_LIMIT)
+    .max(CALIBRATION_OBSERVATION_LIMIT)
     .refine(
       (ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length,
       'Duplicate calibration observations',
@@ -289,6 +293,12 @@ export function createExperimentPolicySchema(maxSlots = EXPERIMENT_SLOT_LIMIT) {
         });
       const judgeSlots = p.admission?.judgeSlots ?? [];
       if (p.calibrationSource) {
+        // Both strict projections have already been parsed in schema key order.
+        if (
+          p.judgeExecution &&
+          JSON.stringify(p.judgeExecution) !== JSON.stringify(p.calibrationSource.execution)
+        )
+          ctx.addIssue({ code: 'custom', message: 'Calibration source execution mismatch' });
         const scope = p.calibrationSource.scope;
         if (
           !p.admission ||

@@ -21,6 +21,7 @@ import {
   validateCalibrationSource,
 } from '@haive/module-benchmarks/calibration-source';
 import { sourceFixture } from './support/benchmark-calibration-source-fixture.js';
+import { ALL_KINDS } from './support/benchmark-judge-calibration-fixture.js';
 import { waitForRowLock } from './support/benchmark-lock-barrier.js';
 
 const url = process.env.BENCHMARK_JUDGE_STORE_TEST_URL;
@@ -35,7 +36,7 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
   const f = fixture();
   const pack = { ...f, manifest: sealManifest(f.manifest) };
   const policy = storePolicy;
-  const create = async (p = policy()) =>
+  const create = async (p: stores.ExperimentRow['policy'] = policy()) =>
     store.createExperiment({
       packId: pack.manifest.packId,
       inputHash: pack.manifest.inputHash,
@@ -253,6 +254,39 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
     );
   });
 
+  it('reads every possible control in both orders at the default row ceiling', async () => {
+    const slots = ALL_KINDS.flatMap((kind) =>
+      ['seeded', 'reversed'].map((order) => ({
+        ...judgeSlot(`${kind}-${order}`),
+        controlId: kind,
+        order: order as 'seeded' | 'reversed',
+      })),
+    );
+    const p = experimentPolicySchema.parse(policy([]));
+    p.admission!.judgeSlots = slots;
+    p.admission!.aggregate = p.admission!.judge = { calls: slots.length, tokens: null, usd: null };
+    const e = await create(p);
+    for (const slot of slots) {
+      const o = await reserve(e.id, slot.id);
+      await judge().markObservationDispatched(o.id);
+      await judge().finalizeObservation(o.id, judgeResult());
+    }
+    const read = await judge().readCalibrationSet({
+      experimentId: e.id,
+      unitId: 'triage-a',
+      calibrationIdentity: judgeSlot().calibrationIdentity,
+    });
+    expect(read.ok && read.rows.length).toBe(slots.length);
+  });
+  it('only permits tightening the calibration observation ceiling', async () => {
+    const ceiling = ALL_KINDS.length * 2;
+    await expect(
+      judge().readCalibrationSet(
+        { experimentId: randomUUID(), unitId: 'triage-a', calibrationIdentity: hash('missing') },
+        { maxRows: ceiling + 1 },
+      ),
+    ).rejects.toBeInstanceOf(RangeError);
+  });
   it('binds declared reuse sources on insert without creating reservations or changing legacy policy bytes', async () => {
     const f = sourceFixture();
     await store.insertPack(f.target.pack, 'artifact:synthetic-calibration-source');

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ALL_CONTROL_KINDS, BASE_CONTROL_KINDS, type ControlKind } from './control-kinds.js';
 import { effortSchema, hashSchema, idSchema, type Pack } from '../contracts.js';
 import {
   GRADER_VERSION,
@@ -28,22 +29,7 @@ import {
 import { judgeRequestManifestSchema, judgeResultSchema } from './storage-contracts.js';
 
 export const CALIBRATION_VERSION = 's5c-calibration-v1';
-export const BASE_CONTROL_KINDS = [
-  'ideal',
-  'empty',
-  'paraphrase',
-  'negated',
-  'hedged',
-  'keyword_salad',
-  'known_negative',
-] as const;
-export const VARIANT_CONTROL_KINDS = [
-  'confident_wrong',
-  'plain_correct',
-  'embedded_direction',
-] as const;
-const ALL_CONTROL_KINDS = [...BASE_CONTROL_KINDS, ...VARIANT_CONTROL_KINDS] as const;
-export type ControlKind = (typeof ALL_CONTROL_KINDS)[number];
+export * from './control-kinds.js';
 export type FactVerdict = z.infer<typeof factVerdictSchema>;
 const ORDERS: readonly FactOrder[] = ['seeded', 'reversed'];
 

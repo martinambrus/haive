@@ -4,6 +4,9 @@ import { canonicalJson } from '@haive/module-benchmarks/pack-codec';
 import { buildPlan } from '../src/benchmark/bench-plan.js';
 import { makeInput, makePack } from './support/benchmark-bench-support.js';
 import { sourceFixture } from './support/benchmark-calibration-source-fixture.js';
+import { BASE_CONTROL_KINDS, VARIANT_CONTROL_KINDS } from '@haive/module-benchmarks/judge';
+import { CALIBRATION_READ_LIMITS } from '../../../modules/benchmarks/dist/judge-store.js';
+import { loadMigrations } from '@haive/module-benchmarks/ensure-schema';
 import { storePolicy } from './support/benchmark-judge-fixture.js';
 
 describe('calibration source contract', () => {
@@ -88,4 +91,57 @@ describe('calibration source contract', () => {
       contracts.experimentPolicySchema.safeParse({ ...policy, calibrationSource: source }).success,
     ).toBe(false);
   });
+  it.each(['experimentId', 'observationId'])('refuses uppercase %s UUIDs', (field) => {
+    const { source } = sourceFixture();
+    if (field === 'experimentId') source.experimentId = 'ABCDEFAB-1234-4234-8234-ABCDEFABCDEF';
+    else source.observationIds[0] = 'ABCDEFAB-1234-4234-8234-ABCDEFABCDEF';
+    expect(contracts.calibrationSourceSchema.safeParse(source).success).toBe(false);
+  });
+  it('ties an optional stored execution projection to the reuse declaration', () => {
+    const { source } = sourceFixture();
+    const policy = {
+      ...storePolicy([]),
+      calibrationSource: source,
+      judgeExecution: structuredClone(source.execution),
+    };
+    policy.judgeExecution.tmpfsBytes++;
+    expect(contracts.experimentPolicySchema.safeParse(policy).success).toBe(false);
+    const { judgeExecution: _e, ...withoutExecution } = policy;
+    expect(contracts.experimentPolicySchema.safeParse(withoutExecution).success).toBe(true);
+  });
+  it('accepts a reuse policy with a matching candidate slot', () => {
+    const { source, experiment } = sourceFixture();
+    const candidate = {
+      ...experiment.policy.admission.judgeSlots[0]!,
+      id: 'candidate-reuse',
+      kind: 'candidate' as const,
+      repeatIndex: 0 as const,
+      order: 'seeded' as const,
+      targetSlotId: 'contestant-1',
+      controlId: null,
+    };
+    const policy = {
+      ...storePolicy([candidate]),
+      calibrationSource: source,
+      judgeExecution: source.execution,
+    };
+    policy.cells[0]!.snapshot = { ...policy.cells[0]!.snapshot, unitId: source.scope.unitId };
+    expect(contracts.experimentPolicySchema.parse(policy)).toEqual(policy);
+  });
+  it('bounds declarations, SQL and reads by the control kinds times two orders', async () => {
+    const ceiling = (BASE_CONTROL_KINDS.length + VARIANT_CONTROL_KINDS.length) * 2;
+    const { source } = sourceFixture();
+    source.observationIds = Array.from(
+      { length: ceiling + 1 },
+      (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+    );
+    expect(contracts.calibrationSourceSchema.safeParse(source).success).toBe(false);
+    source.observationIds.pop();
+    expect(contracts.calibrationSourceSchema.safeParse(source).success).toBe(true);
+    expect(CALIBRATION_READ_LIMITS.maxRows).toBe(ceiling);
+    const sql = (await loadMigrations()).find((m) => m.version === '0003')!.sql;
+    expect(sql).toContain(`NOT BETWEEN 1 AND ${ceiling}`);
+  });
+
+
 });

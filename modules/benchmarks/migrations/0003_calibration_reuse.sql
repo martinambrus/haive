@@ -26,7 +26,8 @@ BEGIN
       RAISE EXCEPTION USING ERRCODE = 'PB004', MESSAGE = 'calibration source scope invalid';
     END IF;
   END LOOP;
-  IF jsonb_array_length(d->'observationIds') NOT BETWEEN 1 AND 4096 OR
+  -- Frozen SQL mirror of CALIBRATION_OBSERVATION_LIMIT (ALL_CONTROL_KINDS x 2), pinned by a contract test.
+  IF jsonb_array_length(d->'observationIds') NOT BETWEEN 1 AND 20 OR
     EXISTS (SELECT 1 FROM jsonb_array_elements(d->'observationIds') v WHERE jsonb_typeof(v) <> 'string') THEN
     RAISE EXCEPTION USING ERRCODE = 'PB004', MESSAGE = 'calibration source observations invalid';
   END IF;

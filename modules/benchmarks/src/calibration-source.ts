@@ -10,6 +10,7 @@ import {
 import { canonicalJson, sha256 } from './pack-codec.js';
 import { readGradingKey, type GraderOptions } from './graders/index.js';
 import {
+  CALIBRATION_OBSERVATION_LIMIT,
   assertJudgeEligible,
   JudgeEligibilityError,
   CalibrationCorpusError,
@@ -133,7 +134,7 @@ export function calibrationEvidenceDigest(rows: readonly JudgeObservationRow[]):
       { schemaVersion: 1, observations: identities },
       {},
       {
-        '/observations': 4096,
+        '/observations': CALIBRATION_OBSERVATION_LIMIT,
       },
     ),
   );
