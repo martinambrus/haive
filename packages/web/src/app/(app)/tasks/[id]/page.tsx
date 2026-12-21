@@ -2348,7 +2348,8 @@ export default function TaskDetailPage() {
           key={task.id}
           taskId={task.id}
           onProceed={reload}
-          paused={globalPaused || task.pauseLocked === true}
+          // pauseLocked marks only an administrator's lock; pausedAt is the pause itself.
+          paused={globalPaused || task.pauseLocked === true || task.pausedAt != null}
           liveStep={
             steps.find((s) => s.stepId === task.currentStepId && s.round === task.currentRound) ??
             null
