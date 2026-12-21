@@ -30,6 +30,8 @@ export function holderWaitingOnPerson(
     !holder.deadAt &&
     ['waiting_user', 'waiting_pr'].includes(holder.status) &&
     step?.status === 'waiting_form' &&
+    // A claim's stamp times the park, not a guidance form opened inside it.
+    !step.claimWaitId &&
     step.waitingStartedAt !== null &&
     !step.providerWaitProviderId &&
     !step.integrationWait?.causes.length &&

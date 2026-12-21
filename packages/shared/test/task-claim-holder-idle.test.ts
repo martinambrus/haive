@@ -75,10 +75,11 @@ describe('holder human wait, fixed database clock', () => {
 });
 
 it.each(['waiting_user', 'waiting_pr'])(
-  'counts claim guidance as a person wait (%s) but excludes a pending claim park',
+  'excludes newly opened claim guidance after a two-hour park (%s) and a pending park',
   (status) => {
-    const guidance = { ...holder(), status, step: { ...holder().step, claimWaitId: 'park' } };
-    expect(holderWaitingOnPerson(guidance, nowMs, 60)).toBe(true);
+    // Guidance opened a second ago; its stamp still identifies the two-hour-old park.
+    const guidance = { ...holder(120), status, step: { ...holder(120).step, claimWaitId: 'park' } };
+    expect(holderWaitingOnPerson(guidance, nowMs, 60)).toBe(false);
     expect(
       holderWaitingOnPerson(
         { ...guidance, step: { ...guidance.step, status: 'pending' } },
