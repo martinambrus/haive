@@ -2,9 +2,11 @@
 export const BENCH_COMMANDS = [
   'validate',
   'cohort',
+  'composition',
   'dry-plan',
   'run',
   'status',
+  'report',
   'recover',
   'replay',
   'credential',

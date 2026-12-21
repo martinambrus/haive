@@ -1,9 +1,13 @@
 import type { GradeSummary } from '@haive/module-benchmarks/store';
 import { ReplayRefusal, type ReplayDeps } from './replay.js';
+import {
+  resolveGradeHead,
+  GradeHeadAmbiguous,
+  gradeHeadIdentity as headIdentity,
+} from '@haive/module-benchmarks/report';
 
 export type ReplayHead = Pick<GradeSummary, 'graderVersion' | 'keyHash' | 'replayIdentity'>;
-export const headIdentity = (head: ReplayHead | null): string | null =>
-  head === null ? null : `${head.graderVersion}\0${head.keyHash}\0${head.replayIdentity}`;
+export { headIdentity };
 
 export async function readReplayHead(
   store: ReplayDeps['store'],
@@ -17,26 +21,13 @@ export async function readReplayHead(
     grades.push(...page.items);
     cursor = page.nextCursor ?? undefined;
   } while (cursor !== undefined);
-  const superseded = new Set(
-    grades
-      .filter((g) => g.supersededGraderVersion !== null)
-      .map((g) =>
-        headIdentity({
-          graderVersion: g.supersededGraderVersion!,
-          keyHash: g.supersededKeyHash!,
-          replayIdentity: g.supersededReplayIdentity!,
-        }),
-      ),
-  );
-  const current = grades.filter(
-    (g) => g.graderVersion === graderVersion && !superseded.has(headIdentity(g)),
-  );
-  if (
-    current.length > 1 ||
-    (current.length === 0 && grades.some((g) => g.graderVersion === graderVersion))
-  )
-    throw new ReplayRefusal('grade_head_ambiguous');
-  const first = current[0];
+  let first: GradeSummary | null;
+  try {
+    first = resolveGradeHead(grades, graderVersion);
+  } catch (error) {
+    if (error instanceof GradeHeadAmbiguous) throw new ReplayRefusal('grade_head_ambiguous');
+    throw error;
+  }
   return {
     head: first
       ? {

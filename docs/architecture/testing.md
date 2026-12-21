@@ -75,7 +75,7 @@ or run `node scripts/gen-modules.mjs` once from the repository root.
 
 Unit tests run in their own matrix job, separate from lint and typecheck: `@haive/worker` as two vitest shards
 and one shared job for all other packages. Each job lists its 15 slowest files in the job summary; the list is
-report only, because a timing gate on shared runners would flake. Env-gated real-store tests run in the `postgres-gated` matrix (two legs, each with its own Postgres, pgvector and
+report only, because a timing gate on shared runners would flake. Env-gated real-store tests run in the `postgres-gated` matrix (three legs, each with its own Postgres, pgvector and
 Redis), reported under the **Postgres-gated tests** check by the aggregate job `postgres-gated-result`, or in the step
 their exemption names. `scripts/test/ci-gated-list.test.mjs` checks every column of a row (package, file, variable,
 database, server) against the file's own guard; the admin-URL suites with no database-name predicate are listed in

@@ -171,11 +171,11 @@ describe('C6 the judge port has only its production factory caller', () => {
     expect(referencing(others, importerPattern('judge-port'))).toEqual([
       path.join(BENCH, 'cohort-measurement.ts'),
       path.join(BENCH, 'production-judge-port.ts'),
-      path.join(BENCH, 'runtime-cohort.ts'),
+      path.join(BENCH, 'runtime-composition.ts'),
     ]);
-    expect(importedFrom(read(path.join(BENCH, 'runtime-cohort.ts')), './judge-port.js')).toEqual([
-      'judgeEgressHash',
-    ]);
+    expect(
+      importedFrom(read(path.join(BENCH, 'runtime-composition.ts')), './judge-port.js'),
+    ).toEqual(['judgeEgressHash']);
     expect(
       importedFrom(read(path.join(BENCH, 'cohort-measurement.ts')), './judge-port.js'),
     ).toEqual(['judgeConfigSha256']);

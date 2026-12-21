@@ -6,7 +6,7 @@ export const GATED_BUDGET = {
   slowRunnerFactor: 1.5,
   marginSeconds: 600,
   rowHeadroom: 13, // ceil(the former list-wide 25 rows / 2 shards)
-  shards: 2, // ceil(176 rows * 10 seconds / a 900-second target)
+  shards: 3, // ceil(207 rows * 10 seconds / a 900-second target)
   targetShardSeconds: 900,
 };
 

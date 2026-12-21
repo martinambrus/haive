@@ -1138,9 +1138,9 @@ replay refuses it `artifact_incomplete`, since grading it would grade the trunca
 from the identity's refuses `apply_build_mismatch`. The controller never enqueues a task.
 `test/benchmark-runner-db.test.ts` (see [Testing](testing.md)) proves these against real Postgres and Redis.
 
-The fourteen `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`, names in `bench-names.ts`) are `validate`, `cohort` (see "T867 G3 prerequisite B" below), `dry-plan`, `run`, `status`,
+The sixteen `bench` commands (`bench-commands.ts`, plan in `bench-plan.ts`, names in `bench-names.ts`) are `validate`, `cohort` (see "T867 G3 prerequisite B" below), `dry-plan`, `run`, `status`,
 `recover`, `replay` (`--key-hash`, `--plan-drift refuse|regrade`, default refuse), `credential register` (the owner-only registry writer, see "T867 PR 5b"), `runtime-pins` (see "Runtime pins" under protected PHP verification), `vendor-hash` (see
-"Vendor tree" under protected PHP verification), `key-verification`, `key-plan-refs`, `key-calibration` and `verify-canary` (see "Verification authoring" under protected PHP verification). A plan is one experiment for the cohort's one unit (`units`, when given, must name exactly it) and
+"Vendor tree" under protected PHP verification), `key-verification`, `key-plan-refs`, `key-calibration` and `verify-canary` (see "Verification authoring" under protected PHP verification), `composition` and `report` (see "T867 B1" at the end). A plan is one experiment for the cohort's one unit (`units`, when given, must name exactly it) and
 the cohort must match that unit's manifest fixture and prompt hashes, else `cohort_mismatch`. `dry-plan` and `run` also require `--runtime <abs file> --vendor-dir <abs dir>` (a missing one is a usage error, exit 2, before the startup scan; `run` also takes the absolute `--registry-dir` of the credential registry, and `--concurrency` must be 1: any other value refuses `concurrency_unsupported`), see "T867 G3-1" below. `run` applies both of `validate`'s gates (`capture_not_ready`, `grader_not_ready`) before it registers the pack, needs
 `--approved-plan-hash`, `--account-ref` equal to the plan's providerRef and an absolute `--artifact-root`, and
 otherwise opens the run runtime ("T867 G3-6a" below); without `--registry-dir` `registry_dir_missing`, and without the production opener `runtime_not_wired` (exit 3, before any database write). Extra slots run
@@ -2738,3 +2738,44 @@ closure scan in `benchmark-replay-judged.test.ts` lists `replay-routing.ts` as a
   the calibration row ids.
 
 Rollback: revert the commits. No migration, no stored state and no production caller exist.
+
+## T867 B1: `bench report` and `bench composition`
+
+Plan: [Benchmark comparison report](../plans/benchmark-report.md). Pure calculation in `@haive/module-benchmarks`
+(`src/report.ts`, `report-compatibility.ts`, `report-contracts.ts`, `grade-head.ts`); one bounded read in `report-store.ts`;
+the commands in `worker/src/benchmark/report.ts`, `runtime-composition.ts` and `bench-commands.ts`.
+
+- `bench report --spec <file> [--json]` reads stored experiments only. It never opens the run runtime, a credential,
+  docker, replay or a provider. The spec is strict JSON: `schemaVersion: 1`, `axis: "effort"`, `arms` (1-8 experiment
+  ids), `pilotExperimentId` (or null), `graderVersion` (`GRADER_VERSION`, now `s5a-v4`), optional `keyHash`,
+  `historicalGrades`, `floor: "pilot_range"`, `confidence: 0.95`, and `retainedPlans` (each `experimentId` with the saved
+  dry plan inline as `plan` or as `planFile` relative to the spec, plus an optional `composition`). Every spec error is
+  `report_spec_invalid` (exit 3), whatever its cause.
+- The read is one `repeatable read read only` transaction with a statement timeout; a sizing pass (`LIMIT maxRows + 1`
+  and a byte sum) refuses `report_limit` before the detail pass. Output carries ids, counts, scores and hashes only;
+  judge replies, verdicts, criteria text and key objects never leave the module.
+- A cell is one experiment's unit configuration. A run's grade head is resolved as replay resolves it (one shared
+  `resolveGradeHead`); an ambiguous head refuses. Eligible grades: complete graded runs, `invalid_output` as score 0,
+  native finals, and a zero the grader fixed (`multiplier` 0, a wrong triage route), which asks no judge. Pending, unavailable, unresolved, excluded and missing grades are counted per kind, never scored.
+- Compatibility: two cells compare only when their plans differ in effort and design fields alone (k, slots, limits,
+  admission, judge slots). Effort moves `transport.toolPolicyHash` and the cohort's `compositionHash`; a hash is dropped
+  only after its preimage matched, so the report needs the retained plan and the composition of both experiments. A
+  saved dry plan lacks two of the composition's inputs (`verifier.planSha256`, `vendorTreeHash`): without a supplied
+  composition the cells are descriptive and the comparison names `composition_evidence_missing`. Different packs,
+  builds, judges, calibration keys, models, CLIs, units (`unit_mismatch`) or account refs refuse with a named reason.
+- `bench composition --pack <dir> --runtime <abs file> --vendor-dir <abs dir>` prints that document and its hash through
+  the code dry-plan and `cohort` use (`deriveRuntimeComposition`); no database, docker, provider or registry. Paste its
+  `composition` into the spec. MEASURED 2026-12-21: on run 6's and the A/A pilot's runtime files it reproduced both
+  stored `compositionHash` values exactly.
+- Pilot floor: a planned-4 experiment with four eligible grades gives `s_p` (sample SD, divisor 3) and `R_p` (range).
+  A cell interval is `mean ± 3.182 * s_p / sqrt(n)`, a difference `D ± 3.182 * s_p * sqrt(1/n_A + 1/n_B)` (t at 0.975,
+  df 3), only for cells compatible with the pilot. `|D| <= R_p` reads "no difference detected at this budget"; a larger
+  one is named exploratory. A missing, partial or zero-variance pilot reads "insufficient variance evidence"; a missing
+  interval names its reasons (`intervalReasons`).
+- Usage, cost and duration are medians over dispatched calls, failures included, with known/attempted coverage per
+  metric; billable and notional spend stay apart. Calibration observations are counted once per report.
+- FIRST REAL REPORT (2026-12-21): run 6 (low, k=2) against the A/A pilot (medium, k=4) on implement-a compared as
+  effort-only, every one of the six runs scored 100, so `s_p` was 0 and no interval exists. implement-a does not
+  separate these efforts for Sonnet 5.5; a usable floor needs a unit below the ceiling.
+
+Rollback: revert the commits. No migration and no stored state; the third gated leg goes with the revert.

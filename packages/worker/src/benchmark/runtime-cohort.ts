@@ -10,7 +10,6 @@ import { getObject } from './manifest-inputs.js';
 import { decodeCaptureRuntime } from './payloads.js';
 import { allowlistIdentity, egressProfile } from './egress-profile.js';
 import { planJudgeCalibration } from './judge-calibration.js';
-import { judgeEgressHash } from './judge-port.js';
 import { CANDIDATE_SEED_RECIPE, judgingPolicyHash } from './judging-policy.js';
 import type { MutationLimits } from './mutation.js';
 import { limitsIdentity } from './observation-limits.js';
@@ -23,6 +22,7 @@ import {
   withRetrievalDelivery,
 } from './retrieval-delivery.js';
 import { loadVerificationSource } from './verification-source.js';
+import { applyJudgeEgress, composeRuntime } from './runtime-composition.js';
 import { snapshotCli } from './snapshot-cli.js';
 
 /** The single runtime-cohort derivation used by planning and offline measurement.
@@ -107,15 +107,7 @@ export async function deriveRuntimeCohort(
   )
     throw new RuntimePlanRefusal('runtime_mismatch');
 
-  if (runtime.judge.profile.adapter !== egressProfile(runtime.judge.profile.transport).adapter)
-    throw new RuntimePlanRefusal('runtime_mismatch');
-  const judgeEgress = judgeEgressHash(runtime.judge.profile.transport, runtime.images.gateway);
-  if (
-    runtime.judge.profile.egressHash !== undefined &&
-    runtime.judge.profile.egressHash !== judgeEgress
-  )
-    throw new RuntimePlanRefusal('runtime_mismatch');
-  runtime.judge.profile.egressHash = judgeEgress;
+  applyJudgeEgress(runtime);
   const author = canonicalFamilySchema.safeParse(pack.manifest.generator.family);
   if (pack.manifest.generator.kind !== 'model' || !author.success)
     throw new RuntimePlanRefusal('author_family_unavailable');
@@ -170,17 +162,6 @@ export async function deriveRuntimeCohort(
     familyMapHash: runtime.judgingPolicy.familyMap.sha256,
     bindingHash: sha256(canonicalJson(judging)),
   };
-  cohort.compositionHash = sha256(
-    canonicalJson({
-      schemaVersion: 1,
-      runtime,
-      verifier: {
-        image: verification.image,
-        planSha256: verification.planSha256,
-        verifierHash: verification.verifierHash,
-        vendorTreeHash: vendor.hash,
-      },
-    }),
-  );
+  cohort.compositionHash = composeRuntime(runtime, verification, vendor.hash).compositionHash;
   return { cohort, runtime, calibration: calibration.plan, policyHash, judging, effort };
 }

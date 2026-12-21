@@ -26,7 +26,7 @@ A hung smoke or step costs its limit in place of its usual time, so each job's l
 largest hang. The former combined `smokes` job is now two independent jobs: `smokes` retains the check name
 **End-to-end smokes** (api/worker/migration smokes and Redis scripts), and `postgres-gated` adds **Postgres-gated tests**.
 The latter owns the ordered GATED list (115 rows at the split on 2026-11-01). Since T742 it is a matrix of
-`GATED_BUDGET.shards` legs (`shard: [1, 2]`, fail-fast off): leg `k` of `n` runs rows `k`, `k + n`, `k + 2n`, ... in list
+`GATED_BUDGET.shards` legs (`shard: [1, 2, 3]` since T867 B1 took the list to 207 rows, fail-fast off): leg `k` of `n` runs rows `k`, `k + n`, `k + 2n`, ... in list
 order, serially, with its own Postgres, pgvector and Redis, so every row runs exactly once. The **Postgres-gated tests**
 check name now belongs to the aggregate job `postgres-gated-result`, which runs `always()` and passes only when
 `needs.postgres-gated.result` is `success`, so a failed, cancelled or skipped leg fails it.

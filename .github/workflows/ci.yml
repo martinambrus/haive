@@ -486,11 +486,11 @@ jobs:
     runs-on: ubuntu-latest
     # Limits and shard count are pinned against scripts/lib/ci-gated-budget.mjs, which holds the
     # model and the headroom; the tests in scripts/test/ name the minutes to raise.
-    timeout-minutes: 32
+    timeout-minutes: 26
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     services:
       postgres:
         image: postgres:18-alpine
@@ -592,7 +592,7 @@ jobs:
       # Setup, including module builds, ends at migrate; a failed setup never runs the list.
       - name: Postgres-gated tests
         if: ${{ !cancelled() && steps.migrate.conclusion == 'success' }}
-        timeout-minutes: 29
+        timeout-minutes: 21
         env:
           GATED_SHARD: ${{ matrix.shard }}
           GATED_SHARDS: ${{ strategy.job-total }}
@@ -654,6 +654,7 @@ jobs:
           done <<'GATED'
           worker test/benchmark-store-db.test.ts BENCHMARK_STORE_TEST_URL benchmark_store_test pg
           worker test/benchmark-judge-store-db.test.ts BENCHMARK_JUDGE_STORE_TEST_URL benchmark_judge_store_test pg
+          worker test/benchmark-report-db.test.ts BENCHMARK_REPORT_TEST_URL benchmark_report_test pg
           worker test/benchmark-judge-exec-db.test.ts BENCHMARK_JUDGE_EXEC_TEST_URL benchmark_judge_exec_test pg
           worker test/benchmark-runtime-db.test.ts BENCHMARK_RUNTIME_TEST_URL benchmark_runtime_test pg
           worker test/benchmark-runner-db.test.ts BENCHMARK_RUNNER_TEST_URL benchmark_runner_test pg
