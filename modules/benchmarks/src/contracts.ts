@@ -146,6 +146,67 @@ export const snapshotSchema = z.strictObject({
   imageIdentity: z.string().max(256).nullable(),
 });
 export const EXPERIMENT_SLOT_LIMIT = 4096;
+/** Execution facts outside the qualification key. Retain on fresh source policies;
+ * historical policies without this evidence cannot supply an exact reuse hit. */
+const positive = z.number().int().positive().safe();
+const imageIdentity = z.string().regex(/^sha256:[a-f0-9]{64}$/);
+export const judgeExecutionProjectionSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  transport: z.enum([
+    'claude-code',
+    'ollama-claude',
+    'codex-exec',
+    'codex-app-server',
+    'antigravity',
+    'gemini',
+  ]),
+  images: z.strictObject({
+    gateway: imageIdentity,
+    sandbox: imageIdentity,
+    retrieval: imageIdentity,
+    helper: imageIdentity,
+    postgres: imageIdentity,
+    redis: imageIdentity,
+  }),
+  limits: z.strictObject({ timeoutMs: positive, maxOutputBytes: positive }),
+  caps: z.strictObject({
+    memoryMb: positive,
+    cpus: z.number().finite().positive(),
+    pidsLimit: positive,
+  }),
+  tmpfsBytes: positive,
+});
+export type JudgeExecutionProjection = z.infer<typeof judgeExecutionProjectionSchema>;
+export const calibrationSourceScopeSchema = z.strictObject({
+  packId: idSchema,
+  inputHash: hashSchema,
+  keyHash: hashSchema,
+  unitId: idSchema,
+  qualificationKey: hashSchema,
+  judgePolicyHash: hashSchema,
+  bindingHash: hashSchema,
+  familyMapVersion: z.string().min(1).max(256),
+  familyMapHash: hashSchema,
+  judgeConfigHash: hashSchema,
+});
+export const calibrationSourceSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  experimentId: z.uuid(),
+  // Order is the calibration planner's control-id/order sequence, never arrival order.
+  observationIds: z
+    .array(z.uuid())
+    .min(1)
+    .max(EXPERIMENT_SLOT_LIMIT)
+    .refine(
+      (ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length,
+      'Duplicate calibration observations',
+    ),
+  evidenceDigest: hashSchema,
+  scope: calibrationSourceScopeSchema,
+  provenance: z.strictObject({ keyHash: hashSchema }),
+  execution: judgeExecutionProjectionSchema,
+});
+export type CalibrationSource = z.infer<typeof calibrationSourceSchema>;
 /** Null usage/envelopes are unknown. A finite cap requires a known reservation envelope. */
 export const admissionUsageSchema = z.strictObject({
   tokens: z.number().int().nonnegative().safe().nullable(),
@@ -200,6 +261,9 @@ export function createExperimentPolicySchema(maxSlots = EXPERIMENT_SLOT_LIMIT) {
         wallMs: z.number().int().positive().safe(),
       }),
       graderVersion: idSchema,
+      // No defaults: absence preserves every legacy policy's parsed bytes.
+      judgeExecution: judgeExecutionProjectionSchema.optional(),
+      calibrationSource: calibrationSourceSchema.optional(),
       admission: z
         .strictObject({
           schemaVersion: z.literal(1),
@@ -224,6 +288,20 @@ export function createExperimentPolicySchema(maxSlots = EXPERIMENT_SLOT_LIMIT) {
           message: 'Invalid or duplicate experiment cells/slots/budget',
         });
       const judgeSlots = p.admission?.judgeSlots ?? [];
+      if (p.calibrationSource) {
+        const scope = p.calibrationSource.scope;
+        if (
+          !p.admission ||
+          judgeSlots.some(
+            (s) =>
+              s.kind === 'calibration' ||
+              s.unitId !== scope.unitId ||
+              s.calibrationIdentity !== scope.qualificationKey ||
+              s.judgePolicyHash !== scope.judgePolicyHash,
+          )
+        )
+          ctx.addIssue({ code: 'custom', message: 'Calibration source slot binding mismatch' });
+      }
       if (
         new Set(judgeSlots.map((s) => s.id)).size !== judgeSlots.length ||
         judgeSlots.some((s) => {
