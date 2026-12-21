@@ -130,6 +130,10 @@ export async function resetStepAndDownstream(
   const guarded =
     executionContract != null && parseExecutionContract(executionContract).guardedSpans.length > 0;
 
+  const partialClaims = await claimParkingEnabled().catch((error: unknown) => {
+    rethrowIfConfigUnavailable(error);
+    return false;
+  });
   let newEpoch = 0;
   let extraReset = 0;
   try {
@@ -161,14 +165,7 @@ export async function resetStepAndDownstream(
       // task_dag_issues rows failed_unrecoverable, so resolveDagPhase re-derives the wedge and
       // the step re-halts with the identical error. Reset the current level's stuck issues too.
       // No-op when the task has no DAG / no stuck issue. Keep in sync with the API retry site.
-      await resetDagCurrentLevelForRetry(
-        tx,
-        taskId,
-        await claimParkingEnabled().catch((error: unknown) => {
-          rethrowIfConfigUnavailable(error);
-          return false;
-        }),
-      );
+      await resetDagCurrentLevelForRetry(tx, taskId, partialClaims);
       // The rows the loop writes, in id order: the loop takes them in the order of an unordered read,
       // while the api's writers (a Stop, a repository delete) take theirs by id. After the sweeps,
       // since a pass holds a run and then wants its step row.

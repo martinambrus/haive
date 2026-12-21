@@ -17,7 +17,7 @@ import { DelayedError } from 'bullmq';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { createDatabase, lockStepRows, schema, type Database } from '@haive/database';
-import { CONFIG_KEYS, configService, logger } from '@haive/shared';
+import { CONFIG_KEYS, ConfigUnavailableError, configService, logger } from '@haive/shared';
 import {
   recordTaskClaimRelease,
   setTaskClaimReleaseWake,
@@ -1911,7 +1911,10 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       } else {
         const current = await row();
         await db.transaction((tx) =>
-          resetRowsForRerun(tx, ctx.taskId, [current], new Date(), { executionContract: null }),
+          resetRowsForRerun(tx, ctx.taskId, [current], new Date(), {
+            executionContract: null,
+            partialClaims: true,
+          }),
         );
         ctx = { ...ctx, rerunGeneration: 1 };
       }
@@ -2041,6 +2044,44 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
         expect(executor.mock.calls[0]![5]).toBe(partial);
       } finally {
         executor.mockRestore();
+      }
+    },
+  );
+  it.each([false, true])(
+    'D3 config outage with journal=%s chooses the compatible executor or defers',
+    async (journalled) => {
+      if (journalled) await (await partialDag()).select();
+      const current = await row();
+      const executor = vi.spyOn(dagExecutor, 'resolveDagPhase').mockResolvedValue({
+        resolved: false,
+        result: { status: 'waiting_cli', row: current },
+      });
+      const read = vi.mocked(configService.getBoolean);
+      const original = read.getMockImplementation()!;
+      read.mockImplementation(async (key, fallback) => {
+        if (key === CONFIG_KEYS.CROSS_TASK_PARK_ENABLED) throw new ConfigUnavailableError('get');
+        return original(key, fallback);
+      });
+      try {
+        expect(
+          await advanceStep({
+            ...params,
+            db,
+            epoch: 0,
+            moduleDeactivation: null,
+            stepDef: dagExecuteStep,
+          }),
+        ).toMatchObject(
+          journalled ? { status: 'deferred', delayMs: 15_000 } : { status: 'waiting_cli' },
+        );
+        if (journalled) expect(executor).not.toHaveBeenCalled();
+        else {
+          expect(executor).toHaveBeenCalledOnce();
+          expect(executor.mock.calls[0]![5]).toBe(false);
+        }
+      } finally {
+        executor.mockRestore();
+        read.mockImplementation(original);
       }
     },
   );

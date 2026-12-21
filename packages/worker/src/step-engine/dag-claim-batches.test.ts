@@ -464,6 +464,15 @@ function forbidDeferredTrees() {
   });
 }
 describe('partial DAG claim batches', () => {
+  it('D3 keeps the per-level cancellation check in the level executor', async () => {
+    const h = fixture([issue('A'), issue('B', { level: 1 })]);
+    h.ctx.throwIfCancelled = () => {
+      if (h.checkpoints.length) throw new Error('CANCELLED_BETWEEN_LEVELS');
+    };
+    await expect(h.run(false)).rejects.toThrow('CANCELLED_BETWEEN_LEVELS');
+    expect(h.rows[0]!.mergeStatus).toBe('clean');
+    expect(h.rows[1]!.mergeStatus).toBeNull();
+  });
   it.each([
     { name: 'unknown key', rows: [issue('A', { dependsOn: ['UNKNOWN'] })] },
     { name: 'self dependency', rows: [issue('A', { dependsOn: ['A'] })] },

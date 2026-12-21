@@ -8,10 +8,43 @@ vi.mock('../src/queues.js', () => ({ getTaskQueue: () => ({ add: async () => und
 import { LATE_LOCK_WAIT_MS, schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { refusingWhenLocked, resetRowsForRerun } from '../src/routes/tasks/steps.js';
+import { ConfigUnavailableError, configService } from '@haive/shared';
 
 const TASK = '00000000-0000-4000-8000-000000000001';
 
 describe('resetting rows for a re-run', () => {
+  it('D3 uses the supplied park switch without reading config inside the reset transaction', async () => {
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      cliInvocations: schema.cliInvocations,
+      taskStepAgentMinings: schema.taskStepAgentMinings,
+      taskDagPlans: schema.taskDagPlans,
+    });
+    fake.insert(schema.tasks, { id: TASK });
+    const step = fake.insert(schema.taskSteps, {
+      taskId: TASK,
+      stepId: '06c-dag-execute',
+      status: 'failed',
+    });
+    const read = vi
+      .spyOn(configService, 'getBoolean')
+      .mockRejectedValue(new ConfigUnavailableError('get'));
+    try {
+      await expect(
+        fake.db.transaction((tx) =>
+          resetRowsForRerun(tx as never, TASK, [step as never], new Date(), {
+            executionContract: null,
+            partialClaims: true,
+          } as never),
+        ),
+      ).resolves.toEqual([]);
+      expect(read).not.toHaveBeenCalled();
+      expect(fake.rows(schema.taskSteps)[0]!.status).toBe('pending');
+    } finally {
+      read.mockRestore();
+    }
+  });
   it('ends what a pass recorded for a row after the first sweep and before the row was taken', async () => {
     const fake = createFakeDb({
       tasks: schema.tasks,

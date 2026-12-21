@@ -188,6 +188,7 @@ import {
   type StepLoopPassRecord,
 } from './step-definition.js';
 import { resolveDagPhase } from './dag-executor.js';
+import { hasPersistedClaimBatch } from './dag-claim-batches.js';
 import { loadDagOutcomeCounts } from './dag-outcomes.js';
 import { learnedLadderBaseMs } from './dispatch-timeout.js';
 import { resolveMergePhase } from './merge-resolver.js';
@@ -4084,9 +4085,15 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       try {
         partialDagClaims = (await repairSprintClaimBeforeImplementation(ctx)) === true;
       } catch (error) {
-        if (error instanceof ConfigUnavailableError)
+        if (!(error instanceof ConfigUnavailableError)) throw error;
+        // A paid batch must keep its executor and hold until configuration
+        // recovers. A plan with no journal retains pre-parking execution.
+        if (meta.id === '06c-dag-execute' && (await hasPersistedClaimBatch(ctx)))
           return { status: 'deferred', row: current, delayMs: 15_000 };
-        throw error;
+        ctx.logger.warn(
+          { err: error, taskId, taskStepId: current.id },
+          'cross-task admission config unavailable without a batch; continuing implementation',
+        );
       }
     }
     await assertRequiredRoleInputs(ctx, stepDef);
