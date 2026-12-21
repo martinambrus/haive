@@ -2,16 +2,25 @@ import { rm } from 'node:fs/promises';
 import { afterAll, expect, it } from 'vitest';
 import { calculateReport, canonicalReport } from '@haive/module-benchmarks/report';
 import { buildRuntimePlan } from '../src/benchmark/runtime-plan.js';
-import { loadVerificationSource } from '../src/benchmark/verification-source.js';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import { runBenchCommand } from '../src/benchmark/bench-commands.js';
+import { publishPack } from '../src/benchmark/publish-pack.js';
+import { removeTempDirs, tempDir } from './support/benchmark-bench-support.js';
 import { removeRuntimeTemplate, runtimeFixture } from './support/benchmark-runtime-plan-fixture.js';
 import { reportFixture } from './support/benchmark-report-fixture.js';
 
-afterAll(removeRuntimeTemplate);
+afterAll(async () => {
+  await removeRuntimeTemplate();
+  removeTempDirs();
+});
 it('compares real synthetic runtime plans with effort-derived hashes and k=2/k=4 designs', async () => {
   const runtime = await runtimeFixture();
   try {
     const f = reportFixture();
-    const verification = loadVerificationSource(runtime.pack);
+    const dir = tempDir();
+    await publishPack(runtime.pack, { parent: dir, name: 'pack' }, { private: true });
     f.spec.retainedPlans = [];
     for (const [arm, effort, k] of [
       [f.a, 'low', 2],
@@ -42,19 +51,39 @@ it('compares real synthetic runtime plans with effort-derived hashes and k=2/k=4
         r.result!.servedModel = document.contestant.servedModel;
         f.snapshot.grades.find((g) => g.runId === r.id)!.keyHash = arm.exp.keyHash;
       }
+      const runtimeFile = path.join(dir, 'runtime.json');
+      await writeFile(runtimeFile, JSON.stringify(document));
+      const output: string[] = [];
+      expect(
+        await runBenchCommand(
+          [
+            'composition',
+            '--pack',
+            path.join(dir, 'pack'),
+            '--runtime',
+            runtimeFile,
+            '--vendor-dir',
+            runtime.vendorDir,
+          ],
+          { stdout: (line) => output.push(line) },
+        ),
+      ).toBe(0);
+      expect(output).toHaveLength(1);
+      const { composition, compositionHash } = JSON.parse(output[0]!);
+      expect(compositionHash).toBe(sha256(canonicalJson(composition)));
+      expect(compositionHash).toBe(built.plan.cohort.compositionHash);
+      expect(Object.keys(composition).sort()).toEqual(['runtime', 'schemaVersion', 'verifier']);
+      expect(Object.keys(composition.verifier).sort()).toEqual([
+        'image',
+        'planSha256',
+        'vendorTreeHash',
+        'verifierHash',
+      ]);
+      expect(composition.runtime).toEqual(built.plan.runtime);
       f.spec.retainedPlans.push({
         experimentId: arm.exp.id,
         plan: JSON.parse(JSON.stringify(built.plan)),
-        composition: {
-          schemaVersion: 1,
-          runtime: JSON.parse(JSON.stringify(built.plan.runtime)),
-          verifier: {
-            image: verification.image,
-            planSha256: verification.planSha256,
-            verifierHash: verification.verifierHash,
-            vendorTreeHash: verification.plan.vendor.treeSha256,
-          },
-        },
+        composition,
       });
     }
     const report = calculateReport(f.spec, f.snapshot);

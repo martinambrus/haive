@@ -1004,11 +1004,12 @@ describe('source boundaries of the new files', () => {
   });
 
   it('keeps the command list in one place', () => {
-    expect(BENCH_COMMANDS).toHaveLength(15);
+    expect(BENCH_COMMANDS).toHaveLength(16);
     expect(canonicalJson(BENCH_COMMANDS)).toBe(
       canonicalJson([
         'validate',
         'cohort',
+        'composition',
         'dry-plan',
         'run',
         'status',

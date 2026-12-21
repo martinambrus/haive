@@ -185,6 +185,12 @@ const SPECS: Record<
   Command,
   { usage: string; values: string[]; switches: string[]; required: string[] }
 > = {
+  composition: {
+    usage: 'usage: bench composition --pack <dir> --runtime <abs file> --vendor-dir <abs dir>',
+    values: ['pack', 'runtime', 'vendor-dir'],
+    switches: [],
+    required: ['pack', 'runtime', 'vendor-dir'],
+  },
   report: {
     usage: 'usage: bench report --spec <file> [--json]',
     values: ['spec'],
@@ -507,6 +513,15 @@ async function cohort({ deps, values, out }: Ctx): Promise<number> {
       attested: measured.attested,
     });
   } else out({ result: 'measured', ...measured });
+  return 0;
+}
+
+/** Prints the composition preimage and its identity without opening an execution resource. */
+async function composition({ values, out, base, deps }: Ctx): Promise<number> {
+  const { deriveRuntimeComposition } = await import('./runtime-composition.js');
+  const pack = await readPack(path.resolve(base, values.get('pack')!));
+  const runtime = await readJson(values.get('runtime')!);
+  out(await deriveRuntimeComposition(pack, runtime, values.get('vendor-dir')!, deps.vendorLimits));
   return 0;
 }
 
@@ -1439,6 +1454,7 @@ async function verifyCanary({ deps, values, out }: Ctx): Promise<number> {
 
 const HANDLERS: Record<Command, (ctx: Ctx) => Promise<number>> = {
   cohort,
+  composition,
   validate,
   'dry-plan': dryPlan,
   run,
