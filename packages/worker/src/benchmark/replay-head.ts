@@ -1,10 +1,13 @@
 import type { GradeSummary } from '@haive/module-benchmarks/store';
 import { ReplayRefusal, type ReplayDeps } from './replay.js';
-import { resolveGradeHead, GradeHeadAmbiguous } from '@haive/module-benchmarks/report';
+import {
+  resolveGradeHead,
+  GradeHeadAmbiguous,
+  gradeHeadIdentity as headIdentity,
+} from '@haive/module-benchmarks/report';
 
 export type ReplayHead = Pick<GradeSummary, 'graderVersion' | 'keyHash' | 'replayIdentity'>;
-export const headIdentity = (head: ReplayHead | null): string | null =>
-  head === null ? null : `${head.graderVersion}\0${head.keyHash}\0${head.replayIdentity}`;
+export { headIdentity };
 
 export async function readReplayHead(
   store: ReplayDeps['store'],
