@@ -1,4 +1,5 @@
 import { tmpdir } from 'node:os';
+import { ReportRefusal } from '@haive/module-benchmarks/report';
 import path from 'node:path';
 import { z } from 'zod';
 import {
@@ -76,7 +77,8 @@ export { BENCH_COMMANDS };
 
 export type BenchStore = RunStore &
   ReplayDeps['store'] &
-  Pick<BenchmarkStore, 'insertPack' | 'createExperiment' | 'listRuns'>;
+  Pick<BenchmarkStore, 'insertPack' | 'createExperiment' | 'listRuns'> &
+  Partial<Pick<BenchmarkStore, 'readReportSnapshot'>>;
 
 export interface BenchStoreHandle {
   store: BenchStore;
@@ -183,6 +185,12 @@ const SPECS: Record<
   Command,
   { usage: string; values: string[]; switches: string[]; required: string[] }
 > = {
+  report: {
+    usage: 'usage: bench report --spec <file> [--json]',
+    values: ['spec'],
+    switches: ['json'],
+    required: ['spec'],
+  },
   cohort: {
     usage:
       'usage: bench cohort --pack <abs dir> --unit <id> --runtime <abs file> --vendor-dir <abs dir> [--check-plan <abs dry-plan.json>]',
@@ -1126,6 +1134,22 @@ async function status(ctx: Ctx): Promise<number> {
   });
 }
 
+async function report(ctx: Ctx): Promise<number> {
+  const { readReportSpec, readBenchmarkReport, renderBenchmarkReport } =
+    await import('./report.js');
+  const spec = await readReportSpec(path.resolve(ctx.base, ctx.values.get('spec')!));
+  return withHandle(ctx.deps, async (handle) => {
+    if (!handle.store.readReportSnapshot) throw new BenchRefusal('database_unavailable');
+    const result = await readBenchmarkReport(
+      { readReportSnapshot: handle.store.readReportSnapshot.bind(handle.store) },
+      spec,
+    );
+    const stdout = ctx.deps.stdout ?? ((line: string) => void process.stdout.write(`${line}\n`));
+    stdout(renderBenchmarkReport(result, ctx.switches.has('json')));
+    return 0;
+  });
+}
+
 async function recover(ctx: Ctx): Promise<number> {
   const { deps, values, out } = ctx;
   const experimentId = values.get('experiment')!;
@@ -1419,6 +1443,7 @@ const HANDLERS: Record<Command, (ctx: Ctx) => Promise<number>> = {
   'dry-plan': dryPlan,
   run,
   status,
+  report,
   recover,
   replay,
   credential,
@@ -1432,6 +1457,7 @@ const HANDLERS: Record<Command, (ctx: Ctx) => Promise<number>> = {
 
 /** The stable `code` of a typed refusal, never its message. */
 function refusalCode(error: unknown): string | null {
+  if (error instanceof ReportRefusal) return error.code;
   if (error instanceof JsonLimitError) return 'json_limit' satisfies BenchRefusalCode;
   if (error instanceof BenchmarkStoreError) return `store_${error.code}`;
   if (

@@ -1004,7 +1004,7 @@ describe('source boundaries of the new files', () => {
   });
 
   it('keeps the command list in one place', () => {
-    expect(BENCH_COMMANDS).toHaveLength(14);
+    expect(BENCH_COMMANDS).toHaveLength(15);
     expect(canonicalJson(BENCH_COMMANDS)).toBe(
       canonicalJson([
         'validate',
@@ -1012,6 +1012,7 @@ describe('source boundaries of the new files', () => {
         'dry-plan',
         'run',
         'status',
+        'report',
         'recover',
         'replay',
         'credential',

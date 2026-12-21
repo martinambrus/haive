@@ -5,6 +5,7 @@ export const BENCH_COMMANDS = [
   'dry-plan',
   'run',
   'status',
+  'report',
   'recover',
   'replay',
   'credential',
