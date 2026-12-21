@@ -539,6 +539,7 @@ export function calculateReport(
     b: (typeof cells)[number],
   ): ComparisonReason[] => {
     const out = new Set(comparisonReasons(expFor(a.experimentId), expFor(b.experimentId), spec));
+    if (a.unitId !== b.unitId) out.add('unit_mismatch');
     if (
       a.model !== b.model ||
       json(a.servedModels) !== json(b.servedModels) ||

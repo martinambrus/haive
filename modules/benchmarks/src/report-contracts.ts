@@ -91,6 +91,7 @@ export type ComparisonReason =
   | 'build_mismatch'
   | 'judge_mismatch'
   | 'calibration_key_mismatch'
+  | 'unit_mismatch'
   | 'model_mismatch'
   | 'cli_mismatch'
   | 'configuration_mismatch'
