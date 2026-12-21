@@ -1172,6 +1172,7 @@ const MAX_REVIEW_ITERS = 5;
 const STUCK_LIMIT = 3;
 
 interface ReviewArgs {
+  batchIssueIds?: readonly string[];
   db: Database;
   issues: DagIssueRow[];
   level: DagLevelRow;
@@ -2073,7 +2074,8 @@ export async function resolveReviewPhase(
         eq(schema.taskDagIssues.level, ra.level.level),
       ),
     )) as DagIssueRow[];
-  const stillReviewing = fresh.filter(
+  const selected = ra.batchIssueIds ? batchIssues(fresh, ra.batchIssueIds) : fresh;
+  const stillReviewing = selected.filter(
     (i) =>
       (i.outcome === 'completed' || i.outcome === 'completed_with_debt') && i.resolution === null,
   );
@@ -2092,7 +2094,6 @@ const MAX_REPLANNER_INVOCATIONS = 2;
 const REPLAN_FAIL_RATIO = 0.8;
 
 interface EscalationArgs extends ReviewArgs {
-  batchIssueIds?: readonly string[];
   plan: DagPlanRow;
 }
 
@@ -3902,6 +3903,7 @@ export async function resolveDagPhase(
 
       const review = await resolveReviewPhase({
         db,
+        batchIssueIds: claimBatch?.issueIds,
         issues,
         level: curLevel,
         current,

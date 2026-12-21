@@ -464,6 +464,25 @@ function forbidDeferredTrees() {
   });
 }
 describe('partial DAG claim batches', () => {
+  it('Connected: a completed unreviewed issue outside the batch cannot hold its review barrier', async () => {
+    const h = fixture([issue('A', { ...pending, outcome: 'completed' }), issue('B')], true);
+    deferred(h, 'A');
+    forbidDeferredTrees();
+    expect(await h.run()).toMatchObject({ result: { status: 'waiting_cli' } });
+    expect(h.runs).toMatchObject([{ role: 'reviewer', dagIssueId: 'B' }]);
+    Object.assign(h.invocations[0]!, {
+      startedAt: new Date(),
+      endedAt: new Date(),
+      exitCode: 0,
+      supersededAt: null,
+      consumedAt: null,
+      parsedOutput: { verdict: 'approve', criteria_results: [], issues: [] },
+    });
+    expect(await h.run()).toMatchObject({ result: { status: 'claim_blocked' } });
+    expect(h.rows[1]).toMatchObject({ resolution: 'approved', mergeStatus: 'clean' });
+    expect(h.rows[0]!.resolution).toBeNull();
+    expect(h.enqueued).toHaveLength(1);
+  });
   it('D5 adopts a Retry whose held-row reset left reopened issues in the settled journal', async () => {
     const h = fixture([issue('A')]);
     h.plan.executionBatch = {
