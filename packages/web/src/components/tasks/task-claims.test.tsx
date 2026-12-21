@@ -109,7 +109,7 @@ it.each([true, false])(
     expect(textOf(view.tree()).includes('Overlapping files')).toBe(overlapIncomplete);
     if (overlapIncomplete)
       expect(textOf(view.tree())).toContain(
-        'Additional paths omitted; this list includes these paths and more.',
+        'Additional paths omitted; these paths and more may overlap. This list and its overlap check are incomplete.',
       );
   },
 );

@@ -189,7 +189,9 @@ it('discloses that a holder has more overlapping paths', async () => {
     park: { ...projected, holders: [{ ...projected.holders[0], overlappingFilesTruncated: true }] },
   });
   render(<TaskClaims taskId="waiter" />);
-  await screen.findByText('Additional paths omitted; this list includes these paths and more.');
+  await screen.findByText(
+    'Additional paths omitted; these paths and more may overlap. This list and its overlap check are incomplete.',
+  );
 });
 
 it('keeps the previous snapshot visible until the post-Proceed refetch lands', async () => {

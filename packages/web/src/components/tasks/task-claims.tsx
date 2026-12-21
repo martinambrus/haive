@@ -153,6 +153,7 @@ export function TaskClaims({
                   label="Overlapping files"
                   values={holder.overlappingFiles}
                   truncated={holder.overlappingFilesTruncated}
+                  overlap
                 />
                 <ClaimList label="Components" values={holder.components} />
                 {holder.task?.notRunning && (
@@ -270,6 +271,7 @@ export function TaskClaims({
                   label="Overlapping files"
                   values={claim.overlappingFiles}
                   truncated={claim.overlapIncomplete}
+                  overlap
                 />
                 <ClaimList label="Shared components" values={claim.sharedComponents} />
               </li>
@@ -284,10 +286,13 @@ function ClaimList({
   label,
   values,
   truncated,
+  overlap,
 }: {
   label: string;
   values: string[];
   truncated?: boolean;
+  /** An overlap list: a truncated input also leaves the overlap check itself incomplete. */
+  overlap?: boolean;
 }) {
   if (!values.length && !truncated) return null;
   return (
@@ -301,7 +306,13 @@ function ClaimList({
         ))}
       </ul>
       {truncated && (
-        <MarkdownView body="Additional paths omitted; this list includes these paths and more." />
+        <MarkdownView
+          body={
+            overlap
+              ? 'Additional paths omitted; these paths and more may overlap. This list and its overlap check are incomplete.'
+              : 'Additional paths omitted; this list includes these paths and more.'
+          }
+        />
       )}
     </div>
   );
