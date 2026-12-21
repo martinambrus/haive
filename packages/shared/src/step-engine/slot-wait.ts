@@ -40,6 +40,7 @@ export interface SlotWaitStep {
   /** Non-null only while the worker has parked on this disabled explicit CLI. */
   providerWaitProviderId?: string | null;
   claimWaitId?: string | null;
+  claimParkState?: string | null;
   waitingStartedAt: Date | string | null;
   statusMessage: string | null;
   updatedAt: Date | string | null;
@@ -114,7 +115,7 @@ export function deriveSlotWait(args: {
 }): SlotWait | null {
   // Only a live task can be queued. A Stopped/cancelled/failed task can leave a parked row
   // behind (its step is not always reset), and that must never read as "waiting for a slot".
-  if (args.taskStatus !== 'running') return null;
+  if (!['running', 'waiting_user', 'waiting_pr'].includes(args.taskStatus)) return null;
   // A paused task is held on purpose, not starved of capacity — and it wears BOTH park
   // signatures: the pause park writes the same `pending` + waiting_started_at row the runtime
   // park does, and a CLI job deferred at pickup leaves the same unstarted invocation an agent
@@ -130,17 +131,34 @@ export function deriveSlotWait(args: {
   const since = toIso(row.waitingStartedAt);
   const updated = toMs(row.updatedAt);
 
+  if (
+    row.claimWaitId &&
+    since !== null &&
+    ['waiting', 'resuming'].includes(row.claimParkState ?? '') &&
+    ['pending', 'running', 'waiting_cli'].includes(row.status)
+  ) {
+    return {
+      kind: row.providerWaitProviderId
+        ? 'provider'
+        : row.integrationWait?.causes.length
+          ? 'integration'
+          : 'claim',
+      since,
+      stepId: row.stepId,
+      message: row.statusMessage,
+      stale: updated !== null && args.nowMs - updated > STALE_PARK_MS,
+    };
+  }
+  if (args.taskStatus !== 'running' || row.claimWaitId) return null;
   if (row.status === 'pending' && since !== null) {
     return {
       kind: row.providerWaitProviderId
         ? 'provider'
         : row.integrationWait?.causes.length
           ? 'integration'
-          : row.claimWaitId
-            ? 'claim'
-            : isModuleStepId(row.stepId)
-              ? 'module'
-              : 'runtime',
+          : isModuleStepId(row.stepId)
+            ? 'module'
+            : 'runtime',
       since,
       stepId: row.stepId,
       message: row.statusMessage,

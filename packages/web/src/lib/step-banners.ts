@@ -1,3 +1,4 @@
+import { CLAIM_PARK_MESSAGE, type TaskClaimParkView } from '@haive/shared/task-claim-paths';
 import { taskMayRunWithoutRepository } from '@haive/shared/task-scratch';
 import {
   leftCommittedMerges,
@@ -73,6 +74,7 @@ export const QUEUED_WAIT_TEXT =
 /** The step fields the banner rules read. Dates accept a `Date` or an ISO string. */
 export interface StepBannerRow {
   status: string;
+  claimWaitId?: string | null;
   stepId?: string;
   mergeResolveState?: { phase: string; baseBranch: string; pushed?: boolean } | null;
   statusMessage: string | null;
@@ -101,7 +103,7 @@ export function parkBanner(
   step: StepBannerRow,
   opts: { taskEnded: boolean; paused?: boolean; dead?: boolean },
 ): { text: string } | null {
-  if (opts.taskEnded || opts.dead) return null;
+  if (opts.taskEnded || opts.dead || step.claimWaitId) return null;
   if (step.status !== 'pending') return null;
   if (step.waitingStartedAt == null) return null;
   // Paused overrides the stored queue line. The park marker is still the thing that proves the
@@ -543,4 +545,30 @@ export function checkoutPreparationBanner(repo: {
     waiting,
     text: `${reasons[repo.checkoutSessionReason] ?? 'Session suspension needs repair.'} (${repo.checkoutSessionReason}) ${waiting ? 'Retrying within the 30-minute preparation deadline.' : 'Automatic retries ended. Repair the cause and Retry.'} The checkout has not moved.`,
   };
+}
+
+/** The API projects only the structurally current claim park. This rule owns
+ * prominence; stored messages supply hold words only after that structural gate. */
+export function claimParkBanner(
+  park:
+    | (Pick<TaskClaimParkView, 'proceedAvailable'> & { state: string } & {
+        holders: readonly { waitingOnPerson: boolean }[];
+      })
+    | null
+    | undefined,
+  opts: { paused?: boolean; statusMessage?: string | null } = {},
+): { text: string; primary: boolean } | null {
+  if (!park || !['waiting', 'resuming'].includes(park.state)) return null;
+  const primary = park.proceedAvailable && park.holders.some((holder) => holder.waitingOnPerson);
+  const hold = opts.paused
+    ? PAUSED_WAIT_TEXT
+    : opts.statusMessage && opts.statusMessage !== CLAIM_PARK_MESSAGE
+      ? opts.statusMessage
+      : null;
+  const text = primary
+    ? 'Deferred work overlaps another task. A holder has been waiting on a person past the configured threshold.'
+    : park.state === 'resuming'
+      ? 'The claim park is resuming after a release.'
+      : 'Deferred work is waiting for overlapping work in another task.';
+  return { primary, text: hold ? `${text} ${hold}` : text };
 }

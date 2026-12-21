@@ -1,4 +1,8 @@
-import { assertClaimRevivalPrepared, withClaimRevival } from '@haive/shared/task-claims';
+import {
+  assertClaimRevivalPrepared,
+  withClaimRevival,
+  withClaimParkStates,
+} from '@haive/shared/task-claims';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { parseExecutionContract } from '@haive/shared/modularity';
 import { markdownReportPage } from './_markdown-report.js';
@@ -291,7 +295,10 @@ taskRoutes.get('/', async (c) => {
     // Derived state, not a task status: a task queued behind a capacity cap stays `running`
     // (see deriveSlotWait), so this token cannot be expanded into a status IN (...) list —
     // expandTaskStatusFilter returns null for it by design.
-    conds.push(eq(schema.tasks.status, 'running'), currentStepParkedSql());
+    conds.push(
+      inArray(schema.tasks.status, ['running', 'waiting_user', 'waiting_pr']),
+      currentStepParkedSql(),
+    );
     // A paused task's park is indistinguishable from a capacity park in SQL, so subtract it
     // here exactly as deriveSlotWait does in the badge — otherwise "Waiting for slot" and
     // "Paused" would both claim the same rows. With the global switch on, nothing is waiting
@@ -385,7 +392,7 @@ taskRoutes.get('/', async (c) => {
   // the listing's 3s poll keeps running tasks current.
   const now = Date.now();
   const taskIds = rows.map((r) => r.id);
-  const stepRows = taskIds.length
+  const rawStepRows = taskIds.length
     ? await db
         .select({
           taskId: schema.taskSteps.taskId,
@@ -427,6 +434,7 @@ taskRoutes.get('/', async (c) => {
           asc(schema.taskSteps.stepIndex),
         )
     : [];
+  const stepRows = await withClaimParkStates(db, rawStepRows);
   // Steps whose CLI job is enqueued but not yet picked up — the agent-slot half of the wait.
   const queuedInvocationStepIds = await findQueuedInvocationStepIds(db, taskIds);
   const adminPausedIds = await findAdminPausedTaskIds(
@@ -1240,7 +1248,7 @@ taskRoutes.get('/:id', async (c) => {
     with: { repository: { columns: TASK_REPOSITORY_COLUMNS } },
   });
   if (!task) throw new HttpError(404, 'Task not found');
-  const stepRows = await db
+  const rawStepRows = await db
     .select()
     .from(schema.taskSteps)
     .where(eq(schema.taskSteps.taskId, id))
@@ -1258,6 +1266,7 @@ taskRoutes.get('/:id', async (c) => {
       asc(schema.taskSteps.createdAt),
       asc(schema.taskSteps.stepIndex),
     );
+  const stepRows = await withClaimParkStates(db, rawStepRows);
   const flags = await loadTaskStepFlags(db, task);
   const enriched = await enrichStepsWithCliPreferences(
     db,

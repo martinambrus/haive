@@ -1,3 +1,4 @@
+import { claimParkStateSql } from '@haive/shared/task-claims';
 import { loadStepRagQueryCounts } from './_rag-queries.js';
 import {
   composedLspAllowedSet,
@@ -849,8 +850,9 @@ export function currentStepParkedSql() {
       AND ts.step_id = ${schema.tasks.currentStepId}
       AND ts.round = ${schema.tasks.currentRound}
       AND (
-        (ts.status = 'pending' AND ts.waiting_started_at IS NOT NULL)
-        OR (ts.status IN ('waiting_cli', 'running') AND EXISTS (
+        (ts.status IN ('pending', 'running', 'waiting_cli') AND ${claimParkStateSql({ id: sql`ts.id`, taskId: sql`ts.task_id`, claimWaitId: sql`ts.claim_wait_id`, waitingStartedAt: sql`ts.waiting_started_at`, rerunGeneration: sql`ts.rerun_generation` })} IS NOT NULL)
+        OR (${schema.tasks.status} = 'running' AND ts.claim_wait_id IS NULL AND ts.status = 'pending' AND ts.waiting_started_at IS NOT NULL)
+        OR (${schema.tasks.status} = 'running' AND ts.claim_wait_id IS NULL AND ts.status IN ('waiting_cli', 'running') AND EXISTS (
           SELECT 1 FROM ${schema.cliInvocations} ci
           WHERE ci.task_step_id = ts.id
             AND ci.started_at IS NULL

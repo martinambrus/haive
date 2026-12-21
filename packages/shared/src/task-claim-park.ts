@@ -128,3 +128,61 @@ export async function enqueueClaimParkPoll(
     }
   }
 }
+
+/** Close the claim wait exactly once while holding the step row. Pre-run waits
+ * go to carried idle; an open work span keeps its work and folds only idle. */
+export async function foldClaimParkWait(tx: DbTx, id: string): Promise<void> {
+  const ms = sql`greatest(0, floor(extract(epoch from (clock_timestamp() - ${schema.taskSteps.waitingStartedAt})) * 1000))`;
+  const preRun = sql`${schema.taskSteps.startedAt} IS NULL`;
+  await tx
+    .update(schema.taskSteps)
+    .set({
+      idleMs: sql`${schema.taskSteps.idleMs} + case when ${preRun} then 0 else least(2147483647 - ${schema.taskSteps.idleMs}, ${ms})::int end`,
+      carriedIdleMs: sql`${schema.taskSteps.carriedIdleMs} + case when ${preRun} then least(2147483647 - ${schema.taskSteps.carriedIdleMs}, ${ms})::int else 0 end`,
+      waitingStartedAt: null,
+      claimWaitId: null,
+      statusMessage: null,
+      updatedAt: sql`clock_timestamp()`,
+    })
+    .where(eq(schema.taskSteps.id, id));
+}
+
+/** The current plan and step generations must still own the parked work. */
+export function claimParkSourceMatches(
+  park: typeof schema.taskClaimParks.$inferSelect,
+  step: typeof schema.taskSteps.$inferSelect,
+  planner: typeof schema.taskSteps.$inferSelect | undefined,
+): boolean {
+  const parsed = claimParkEnvelopeSchema.safeParse(park.resumeState);
+  // Release journals retain the exact same source and unit fields.
+  const source = parsed.success
+    ? parsed.data.source
+    : (
+        park.resumeState as {
+          source?: { plannerStepId?: string; plannerGeneration?: number; stepGeneration?: number };
+        } | null
+      )?.source;
+  const admission = (
+    planner?.output as {
+      claimAdmission?: {
+        version?: number;
+        planningGeneration?: string;
+        sourceGeneration?: number;
+        state?: string;
+        claimWritten?: boolean;
+      };
+    } | null
+  )?.claimAdmission;
+  return (
+    !!planner &&
+    planner.status === 'done' &&
+    admission?.version === 1 &&
+    admission.state === 'verified' &&
+    admission.claimWritten === true &&
+    admission.planningGeneration === park.planningGeneration &&
+    admission.sourceGeneration === planner.rerunGeneration &&
+    source?.plannerStepId === planner.id &&
+    source.plannerGeneration === planner.rerunGeneration &&
+    source.stepGeneration === step.rerunGeneration
+  );
+}

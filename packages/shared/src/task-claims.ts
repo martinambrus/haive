@@ -1,4 +1,9 @@
-export { claimParkEnvelopeSchema, supersedeClaimParks } from './task-claim-park.js';
+export {
+  claimParkEnvelopeSchema,
+  supersedeClaimParks,
+  foldClaimParkWait,
+  claimParkSourceMatches,
+} from './task-claim-park.js';
 export * from './task-claim-continuation.js';
 export {
   boundPlannerClaims,
@@ -403,3 +408,14 @@ export async function readTaskClaims(
 }
 
 export { enqueueClaimParkPoll } from './task-claim-park.js';
+
+export {
+  holderWaitingOnPerson,
+  holderIdleThresholdMinutes,
+  readHolderPersonWaits,
+} from './task-claim-holder-idle.js';
+export {
+  readTaskClaimPark,
+  claimParkStateSql,
+  withClaimParkStates,
+} from './task-claim-park-view.js';

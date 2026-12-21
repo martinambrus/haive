@@ -110,3 +110,24 @@ export function createClaimHotspotsSchema(
     .transform((paths) => [...new Set(paths)].sort());
 }
 export const claimHotspotsSchema = createClaimHotspotsSchema();
+
+/** Default display copy for a claim park, shared by its writer and UI. */
+export const CLAIM_PARK_MESSAGE = 'Waiting for another task';
+
+/** Privacy-bounded park projection. Foreign holders have no task identity or clock. */
+export interface TaskClaimParkView {
+  id: string;
+  taskStepId: string;
+  state: 'waiting' | 'resuming';
+  units: { kind: 'dag_issue' | 'single'; key: string }[];
+  waitStartedAt: string;
+  holders: {
+    task?: { id: string; title: string; notRunning?: boolean };
+    overlappingFiles: string[];
+    overlappingFilesTruncated: boolean;
+    components: string[];
+    waitingOnPerson: boolean;
+  }[];
+  thresholdMinutes: number;
+  proceedAvailable: boolean;
+}

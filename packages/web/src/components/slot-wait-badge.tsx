@@ -1,11 +1,13 @@
 'use client';
 
+import { CLAIM_PARK_MESSAGE } from '@haive/shared/task-claim-paths';
+
 import { Badge } from '@/components/ui';
 import { formatDuration } from '@/lib/format-duration';
 import type { SlotWait } from '@/lib/api-client';
 
 const KIND_LABEL: Record<SlotWait['kind'], string> = {
-  claim: 'Waiting for another task',
+  claim: CLAIM_PARK_MESSAGE,
   runtime: 'runtime slot',
   agent: 'agent slot',
   module: 'module setup',
@@ -14,7 +16,7 @@ const KIND_LABEL: Record<SlotWait['kind'], string> = {
 };
 
 const KIND_TITLE: Record<SlotWait['kind'], string> = {
-  claim: 'Waiting for another task',
+  claim: CLAIM_PARK_MESSAGE,
   runtime: 'Queued for a free runtime slot',
   agent: 'Queued for a free agent slot',
   module: "Waiting for its module's setup to finish",

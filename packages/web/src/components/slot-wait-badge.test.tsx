@@ -1,3 +1,4 @@
+import { CLAIM_PARK_MESSAGE } from '@haive/shared/task-claim-paths';
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Badge } from '@/components/ui';
@@ -41,7 +42,7 @@ describe('SlotWaitBadge', () => {
   });
 
   it.each([
-    ['claim', 'Waiting for another task'],
+    ['claim', CLAIM_PARK_MESSAGE],
     ['runtime', 'waiting: runtime slot'],
     ['agent', 'waiting: agent slot'],
     ['module', 'waiting: module setup'],
@@ -51,7 +52,7 @@ describe('SlotWaitBadge', () => {
   });
 
   it.each([
-    ['claim', 'Waiting for another task'],
+    ['claim', CLAIM_PARK_MESSAGE],
     ['runtime', 'Queued for a free runtime slot'],
     ['agent', 'Queued for a free agent slot'],
     ['module', "Waiting for its module's setup to finish"],
