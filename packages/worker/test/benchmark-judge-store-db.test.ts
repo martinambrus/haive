@@ -470,6 +470,17 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
     await expect(raw(policy, {}).catch(rethrowAdmissionError)).rejects.toMatchObject({
       code: 'calibration_source_invalid',
     });
+    const missing = structuredClone(policy);
+    missing.calibrationSource!.experimentId = randomUUID();
+    await expect(
+      store.createExperiment({
+        packId: source.packId,
+        inputHash: source.inputHash,
+        keyHash: source.keyHash,
+        cohort: consumer.cohort,
+        policy: missing,
+      }),
+    ).rejects.toMatchObject({ name: 'BenchmarkStoreError', code: 'calibration_source_invalid' });
   });
 
   it('refuses 0002 checksum edits and migration forks before any DDL', async () => {
