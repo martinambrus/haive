@@ -59,6 +59,10 @@
     "./judge": {
       "types": "./dist/judge/index.d.ts",
       "import": "./dist/judge/index.js"
+    },
+    "./calibration-source": {
+      "types": "./dist/calibration-source.d.ts",
+      "import": "./dist/calibration-source.js"
     }
   },
   "files": [
