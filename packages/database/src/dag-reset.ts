@@ -27,7 +27,7 @@ const isStuckFailed = or(
  * the worker `resetStepAndDownstream`) reset `task_steps` and supersede `cli_invocations`
  * but leave `task_dag_issues` untouched, so `resolveDagPhase` re-derives the SAME failed
  * state on re-run and the step re-wedges with the identical "DAG ... failure" error. This
- * resets the current (lowest non-checkpointed) level's UNRECOVERABLE issues back to
+ * resets the current (active batch, otherwise lowest non-checkpointed) level's failures back to
  * `pending` so step (B) re-dispatches them from a clean slate.
  *
  * Scope is deliberately narrow:
@@ -57,14 +57,32 @@ const isStuckFailed = or(
  * it only ever acts on a genuinely wedged (or in-cascade) DAG.
  *
  * Pass the caller's transaction handle so the whole retry is one atomic unit. Returns the
- * number of issues reset.
+ * number of issues reset. With partialClaims off the original projection and
+ * level selection are retained; the batch journal is neither read nor written.
  */
-export async function resetDagCurrentLevelForRetry(tx: DbHandle, taskId: string): Promise<number> {
+export async function resetDagCurrentLevelForRetry(
+  tx: DbHandle,
+  taskId: string,
+  partialClaims = false,
+): Promise<number> {
   const plan = await tx.query.taskDagPlans.findFirst({
     where: eq(schema.taskDagPlans.taskId, taskId),
-    columns: { id: true },
+    columns: partialClaims ? { id: true, executionBatch: true } : { id: true },
   });
   if (!plan) return 0; // not a DAG task
+
+  // A partial DAG can be running a later independent level while an earlier
+  // level waits on claims. Retry owns that active persisted batch, not the wait.
+  const batch = partialClaims
+    ? (plan as { executionBatch?: Record<string, unknown> | null }).executionBatch
+    : null;
+  const activeLevelId =
+    batch &&
+    Array.isArray(batch.issueIds) &&
+    batch.issueIds.length > 0 &&
+    typeof batch.levelId === 'string'
+      ? batch.levelId
+      : null;
 
   // Current level = the lowest level not yet checkpointed (mirrors resolveDagPhase's
   // `levels.find(l => l.checkpointedAt === null)` over an asc-ordered scan).
@@ -72,7 +90,11 @@ export async function resetDagCurrentLevelForRetry(tx: DbHandle, taskId: string)
     .select({ id: schema.taskDagLevels.id, level: schema.taskDagLevels.level })
     .from(schema.taskDagLevels)
     .where(
-      and(eq(schema.taskDagLevels.dagPlanId, plan.id), isNull(schema.taskDagLevels.checkpointedAt)),
+      and(
+        eq(schema.taskDagLevels.dagPlanId, plan.id),
+        isNull(schema.taskDagLevels.checkpointedAt),
+        activeLevelId ? eq(schema.taskDagLevels.id, activeLevelId) : undefined,
+      ),
     )
     .orderBy(schema.taskDagLevels.level)
     .limit(1);
@@ -93,6 +115,22 @@ export async function resetDagCurrentLevelForRetry(tx: DbHandle, taskId: string)
   if (ids.length === 0) return 0;
 
   const now = new Date();
+  // A failure settled in a mixed logical level may have been journalled before
+  // the claim park. Explicit Retry reopens it, so it must leave the settled set.
+  if (batch && Array.isArray(batch.settledIssueIds)) {
+    await tx
+      .update(schema.taskDagPlans)
+      .set({
+        executionBatch: {
+          ...batch,
+          settledIssueIds: batch.settledIssueIds.filter(
+            (id: unknown) => typeof id === 'string' && !ids.includes(id),
+          ),
+        },
+        updatedAt: now,
+      })
+      .where(eq(schema.taskDagPlans.id, plan.id));
+  }
   await tx
     .update(schema.taskDagIssues)
     .set({

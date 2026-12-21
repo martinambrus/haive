@@ -3329,6 +3329,14 @@
   },
   {
     "file": "packages/worker/src/queues/task-queue.ts",
+    "symbol": "hasCliWork",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "06c-dag-execute",
+    "count": 1,
+    "reason": "Physical DAG boot recovery recognizes its own persisted batch before any CLI reservation; no role output is consumed."
+  },
+  {
+    "file": "packages/worker/src/queues/task-queue.ts",
     "symbol": "handleResult",
     "context": "EqualsEqualsEqualsToken",
     "value": "08-phase-5-verify",

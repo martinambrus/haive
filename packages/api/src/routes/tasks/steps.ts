@@ -1,5 +1,6 @@
 import {
   assertClaimRevivalPrepared,
+  claimParkingEnabled,
   withClaimRevival,
   supersedeClaimParks,
 } from '@haive/shared/task-claims';
@@ -49,6 +50,7 @@ import {
 import { computeFoldContribution } from '@haive/shared/timing';
 import {
   clarifyStepRequestSchema,
+  rethrowIfConfigUnavailable,
   logger,
   MERGE_CLARIFICATION_ANSWERED_EVENT,
   setCliProviderRequestSchema,
@@ -360,7 +362,14 @@ export async function resetRowsForRerun(
   // DAG level: resetting task_steps alone leaves task_dag_issues failed_unrecoverable, so
   // resolveDagPhase re-derives the same failure and the step re-halts identically. No-op when
   // the task has no DAG / no stuck issue.
-  await resetDagCurrentLevelForRetry(tx, taskId);
+  await resetDagCurrentLevelForRetry(
+    tx,
+    taskId,
+    await claimParkingEnabled().catch((error: unknown) => {
+      rethrowIfConfigUnavailable(error);
+      return false;
+    }),
+  );
   const locked = opts.rowsHeld ? rows : await lockStepRows(tx, eq(schema.taskSteps.taskId, taskId));
   // The caller's unlocked read can predate a span entry's guard skip; this read is current.
   if (opts.refuseGuardOwnedSkipId) {
@@ -590,7 +599,14 @@ async function lockRowsForMove(
     leftActive.map((r) => r.id),
     now,
   );
-  await resetDagCurrentLevelForRetry(tx, taskId);
+  await resetDagCurrentLevelForRetry(
+    tx,
+    taskId,
+    await claimParkingEnabled().catch((error: unknown) => {
+      rethrowIfConfigUnavailable(error);
+      return false;
+    }),
+  );
   await lockStepRows(tx, eq(schema.taskSteps.taskId, taskId));
 }
 

@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { isLockNotAvailable, lockStepRows, schema, type DbTx } from '@haive/database';
-import { CONFIG_KEYS, configService, sprintPlanSchema, type SprintPlan } from '@haive/shared';
+import {
+  CONFIG_KEYS,
+  configService,
+  rethrowIfConfigUnavailable,
+  sprintPlanSchema,
+  type SprintPlan,
+} from '@haive/shared';
 import {
   TASK_CLAIM_TERMINAL_STATUSES,
   readPlannerClaims,
@@ -313,7 +319,9 @@ export async function loadPlannerClaims(ctx: StepContext): Promise<PlannerClaims
 /** Before any implementation pipeline, including persisted detect replay. A missing claim
  * is retried using durable bounded planning inputs; no implementation dispatch can overtake
  * a failed enforced admission. The master observation switch still disables all this work. */
-export async function repairSprintClaimBeforeImplementation(ctx: StepContext): Promise<void> {
+export async function repairSprintClaimBeforeImplementation(
+  ctx: StepContext,
+): Promise<true | void> {
   // Match slice-1 observation on an unreadable config: visible warning, no implicit toggle.
   let parking: boolean;
   try {
@@ -325,6 +333,7 @@ export async function repairSprintClaimBeforeImplementation(ctx: StepContext): P
       { err },
       'cross-task admission config unreadable; skipping repair until config recovers',
     );
+    rethrowIfConfigUnavailable(err);
     return;
   }
   const hasClaimTarget = async () => {
@@ -358,7 +367,7 @@ export async function repairSprintClaimBeforeImplementation(ctx: StepContext): P
         columns: { taskId: true },
       });
       let admission = output?.claimAdmission;
-      if (existing && (!admission || admission.claimWritten)) return;
+      if (existing && (!admission || admission.claimWritten)) return parking ? true : undefined;
       if (!admission) {
         // Legacy plan-only fallback: recover DAG estimates when present. A single-mode plan
         // without retained hints remains explicitly unverified rather than inventing coverage.
@@ -468,7 +477,7 @@ export async function repairSprintClaimBeforeImplementation(ctx: StepContext): P
         (await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true))
       )
         throw new Error('Claim admission could not be verified before implementation');
-      return;
+      return parking ? true : undefined;
     } catch (err) {
       if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
       ctx.throwIfCancelled();

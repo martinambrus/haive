@@ -1,4 +1,9 @@
-import { assertClaimRevivalPrepared, supersedeClaimParks } from '@haive/shared/task-claims';
+import { rethrowIfConfigUnavailable } from '@haive/shared';
+import {
+  assertClaimRevivalPrepared,
+  supersedeClaimParks,
+  claimParkingEnabled,
+} from '@haive/shared/task-claims';
 import { guardResetRows, parseExecutionContract } from '@haive/shared/modularity';
 import { and, desc, eq, gt, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import {
@@ -156,7 +161,14 @@ export async function resetStepAndDownstream(
       // task_dag_issues rows failed_unrecoverable, so resolveDagPhase re-derives the wedge and
       // the step re-halts with the identical error. Reset the current level's stuck issues too.
       // No-op when the task has no DAG / no stuck issue. Keep in sync with the API retry site.
-      await resetDagCurrentLevelForRetry(tx, taskId);
+      await resetDagCurrentLevelForRetry(
+        tx,
+        taskId,
+        await claimParkingEnabled().catch((error: unknown) => {
+          rethrowIfConfigUnavailable(error);
+          return false;
+        }),
+      );
       // The rows the loop writes, in id order: the loop takes them in the order of an unordered read,
       // while the api's writers (a Stop, a repository delete) take theirs by id. After the sweeps,
       // since a pass holds a run and then wants its step row.
