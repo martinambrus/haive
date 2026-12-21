@@ -165,6 +165,85 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
       breakdown: { coverage: { gradingStatus: 'needs_judge' } },
     });
   });
+  it('reads the complete calibration identity in one bounded read-only snapshot', async () => {
+    const slots = [judgeSlot('read-cal-a'), { ...judgeSlot('read-cal-b'), controlId: 'empty' }];
+    const e = await create(policy(slots));
+    const request = {
+      experimentId: e.id,
+      unitId: 'triage-a',
+      calibrationIdentity: slots[0]!.calibrationIdentity,
+    };
+    await expect(judge().readCalibrationSet(request)).resolves.toMatchObject({
+      ok: false,
+      code: 'control_set_incomplete',
+    });
+    const a = await reserve(e.id, slots[0]!.id);
+    const b = await reserve(e.id, slots[1]!.id);
+    await expect(judge().readCalibrationSet(request)).resolves.toMatchObject({
+      ok: false,
+      code: 'observation_undispatched',
+    });
+    await judge().markObservationDispatched(a.id);
+    await judge().finalizeObservation(a.id, judgeResult());
+    await judge().markObservationDispatched(b.id);
+    const facts: unknown[] = [];
+    const during = await judge().readCalibrationSet(request, {
+      onSnapshot: async (tx) => {
+        facts.push(
+          ...(await tx`SELECT current_setting('transaction_read_only') AS ro, current_setting('transaction_isolation') AS isolation`),
+        );
+        await expect(
+          tx.savepoint((t) => t`UPDATE benchmark_experiments SET status = 'cancelled' WHERE false`),
+        ).rejects.toMatchObject({ code: '25006' });
+        await judge().finalizeObservation(b.id, judgeResult());
+      },
+    });
+    expect(during).toMatchObject({ ok: false, code: 'observation_unfinalized' });
+    expect(facts).toEqual([{ ro: 'on', isolation: 'repeatable read' }]);
+    const before =
+      await pg`SELECT (SELECT count(*) FROM benchmark_judge_observations)::int AS observations, (SELECT count(*) FROM benchmark_call_reservations)::int AS reservations`;
+    const loaded = await judge().readCalibrationSet(request);
+    expect(loaded).toMatchObject({ ok: true, experiment: { id: e.id, policy: e.policy } });
+    if (!loaded.ok) throw new Error(loaded.code);
+    expect(loaded.rows.map((r) => r.id)).toEqual([b.id, a.id]); // empty then ideal
+    expect(
+      await pg`SELECT (SELECT count(*) FROM benchmark_judge_observations)::int AS observations, (SELECT count(*) FROM benchmark_call_reservations)::int AS reservations`,
+    ).toEqual(before);
+    let detail = false;
+    for (const bound of [{ maxRows: 1 }, { maxBytes: 16 }]) {
+      expect(
+        await judge().readCalibrationSet(request, {
+          ...bound,
+          onSnapshot: async () => {
+            detail = true;
+          },
+        }),
+      ).toEqual({ ok: false, code: 'calibration_limit' });
+    }
+    expect(detail).toBe(false);
+    expect(
+      await judge().readCalibrationSet(request, {
+        statementMs: 1,
+        onSnapshot: async (tx) => {
+          await tx`SELECT pg_sleep(0.05)`;
+        },
+      }),
+    ).toMatchObject({ ok: false, code: 'calibration_timeout' });
+    expect(
+      await judge().readCalibrationSet({ ...request, experimentId: randomUUID() }),
+    ).toMatchObject({ ok: false, code: 'source_missing' });
+    expect(
+      await judge().readCalibrationSet({ ...request, calibrationIdentity: hash('missing') }),
+    ).toMatchObject({ ok: false, code: 'control_set_missing' });
+    expect(await judge().readCalibrationSet({ ...request, experimentId: 'bad' })).toMatchObject({
+      ok: false,
+      code: 'request_invalid',
+    });
+    await expect(judge().readCalibrationSet(request, { maxRows: 0 })).rejects.toBeInstanceOf(
+      RangeError,
+    );
+  });
+
   it('refuses 0002 checksum edits and migration forks before any DDL', async () => {
     const migrations = await loadMigrations();
     await applyMigrations(ctx, migrations);

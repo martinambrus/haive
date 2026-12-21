@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import postgres from 'postgres';
 import { z } from 'zod';
-import { EXPERIMENT_SLOT_LIMIT, idSchema, type ExperimentInput } from './contracts.js';
+import {
+  EXPERIMENT_SLOT_LIMIT,
+  hashSchema,
+  idSchema,
+  experimentPolicySchema,
+  type ExperimentInput,
+} from './contracts.js';
+import type { ExperimentRow } from './store.js';
 import { assertSafeData, canonicalJson } from './pack-codec.js';
 import { BenchmarkStoreError, rethrowAdmissionError } from './store-errors.js';
 import { makeJudgeReplySchema } from './judge/contracts.js';
@@ -49,6 +56,37 @@ export type AdmissionLedgerRow = {
   outcome: string | null;
   createdAt: string;
 };
+export const CALIBRATION_READ_LIMITS = Object.freeze({
+  maxRows: EXPERIMENT_SLOT_LIMIT + 1,
+  maxBytes: 8 * 1024 * 1024,
+  statementMs: 10_000,
+});
+export type CalibrationReadOptions = { [K in keyof typeof CALIBRATION_READ_LIMITS]?: number } & {
+  /** Trusted test observer after sizing established the snapshot, never a CLI option. */
+  onSnapshot?: (tx: postgres.TransactionSql) => Promise<void>;
+};
+export type CalibrationSetRead =
+  | { ok: true; experiment: ExperimentRow; rows: JudgeObservationRow[] }
+  | {
+      ok: false;
+      code:
+        | 'request_invalid'
+        | 'source_missing'
+        | 'calibration_limit'
+        | 'calibration_timeout'
+        | 'control_set_missing'
+        | 'control_set_incomplete'
+        | 'control_set_duplicate'
+        | 'control_set_mismatch'
+        | 'observation_undispatched'
+        | 'observation_unfinalized'
+        | 'observation_unclean';
+    };
+const calibrationReadSchema = z.strictObject({
+  experimentId: z.uuid(),
+  unitId: idSchema,
+  calibrationIdentity: hashSchema,
+});
 function mapped<T>(rows: Record<string, unknown>[]): T[] {
   return rows.map((row) =>
     Object.fromEntries(
@@ -63,6 +101,104 @@ function mapped<T>(rows: Record<string, unknown>[]): T[] {
  * execution qualification and artifact publication. This class grants none of them. */
 export class JudgeStore {
   constructor(private readonly sql: postgres.Sql) {}
+  /** Bounded location read only: qualification and pinned digest verification belong to
+   * validateCalibrationSource. A missing row never becomes a smaller successful group. */
+  async readCalibrationSet(
+    value: unknown,
+    options: CalibrationReadOptions = {},
+  ): Promise<CalibrationSetRead> {
+    const limits = { ...CALIBRATION_READ_LIMITS, ...options };
+    for (const key of ['maxRows', 'maxBytes', 'statementMs'] as const)
+      if (
+        !Number.isSafeInteger(limits[key]) ||
+        limits[key] < 1 ||
+        limits[key] > CALIBRATION_READ_LIMITS[key]
+      )
+        throw new RangeError('Invalid calibration read limit');
+    const parsed = calibrationReadSchema.safeParse(value);
+    if (!parsed.success) return { ok: false, code: 'request_invalid' };
+    const { experimentId, unitId, calibrationIdentity } = parsed.data;
+    try {
+      return (await this.sql.begin(
+        'isolation level repeatable read read only',
+        async (tx): Promise<CalibrationSetRead> => {
+          await tx`SELECT set_config('statement_timeout', ${String(limits.statementMs)}, true)`;
+          const tables = ['benchmark_experiments', 'benchmark_judge_observations'] as const;
+          const filter = (table: (typeof tables)[number]) =>
+            table === 'benchmark_experiments'
+              ? tx`id = ${experimentId}`
+              : tx`experiment_id = ${experimentId} AND kind = 'calibration' AND unit_id = ${unitId} AND calibration_identity = ${calibrationIdentity}`;
+          let count = 0,
+            bytes = 0;
+          for (const table of tables) {
+            const [size] =
+              await tx`SELECT count(*)::int AS rows, coalesce(sum(octet_length(to_jsonb(b)::text)), 0)::text AS bytes
+            FROM (SELECT * FROM ${tx(table)} WHERE ${filter(table)} LIMIT ${limits.maxRows + 1}) b`;
+            count += size!.rows;
+            bytes += Number(size!.bytes);
+            if (count > limits.maxRows || bytes > limits.maxBytes)
+              return { ok: false, code: 'calibration_limit' };
+          }
+          await options.onSnapshot?.(tx);
+          const experiment = mapped<ExperimentRow>(
+            await tx`SELECT * FROM benchmark_experiments WHERE id = ${experimentId}`,
+          )[0];
+          if (!experiment) return { ok: false, code: 'source_missing' };
+          const policy = experimentPolicySchema.safeParse(experiment.policy);
+          if (!policy.success) return { ok: false, code: 'control_set_mismatch' };
+          const declared =
+            policy.data.admission?.judgeSlots.filter(
+              (s) =>
+                s.kind === 'calibration' &&
+                s.unitId === unitId &&
+                s.calibrationIdentity === calibrationIdentity,
+            ) ?? [];
+          const rows = mapped<JudgeObservationRow>(
+            await tx`SELECT * FROM benchmark_judge_observations
+          WHERE ${filter('benchmark_judge_observations')}
+          ORDER BY control_id COLLATE "C", fact_order COLLATE "C", id LIMIT ${limits.maxRows + 1}`,
+          );
+          if (!declared.length && !rows.length) return { ok: false, code: 'control_set_missing' };
+          if (rows.length < declared.length) return { ok: false, code: 'control_set_incomplete' };
+          if (rows.length !== declared.length) return { ok: false, code: 'control_set_mismatch' };
+          if (new Set(rows.map((r) => `${r.controlId}/${r.factOrder}`)).size !== rows.length)
+            return { ok: false, code: 'control_set_duplicate' };
+          for (const row of rows) {
+            const slot = declared.find((s) => s.id === row.slotId);
+            if (
+              !slot ||
+              slot.controlId !== row.controlId ||
+              slot.order !== row.factOrder ||
+              slot.repeatIndex !== 0 ||
+              row.repeatIndex !== 0 ||
+              slot.judgePolicyHash !== row.judgePolicyHash ||
+              row.targetRunId !== null ||
+              row.packId !== experiment.packId ||
+              row.inputHash !== experiment.inputHash ||
+              row.keyHash !== experiment.keyHash ||
+              row.cohortHash !== experiment.cohortHash
+            )
+              return { ok: false, code: 'control_set_mismatch' };
+            if (row.dispatchedAt === null) return { ok: false, code: 'observation_undispatched' };
+            if (row.outcome === null || row.result === null || row.endedAt === null)
+              return { ok: false, code: 'observation_unfinalized' };
+            if (
+              !judgeResultSchema.safeParse(row.result).success ||
+              row.outcome !== 'completed' ||
+              row.result.outcome !== 'completed' ||
+              row.result.exclusions.length
+            )
+              return { ok: false, code: 'observation_unclean' };
+          }
+          return { ok: true, experiment, rows };
+        },
+      )) as CalibrationSetRead;
+    } catch (error) {
+      if (error instanceof postgres.PostgresError && error.code === '57014')
+        return { ok: false, code: 'calibration_timeout' };
+      throw error;
+    }
+  }
   async reserveObservation(value: unknown): Promise<JudgeObservationRow> {
     assertSafeData(value);
     const input = reserveJudgeObservationSchema.parse(value);
