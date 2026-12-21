@@ -554,6 +554,21 @@ describe('approved runtime plan', () => {
     expect(result.plan.runtime!.contestant.transportPolicy).toMatchObject(policy);
   });
 
+  it('refuses a runtime conflict before reading the vendor tree', async () => {
+    const s = await setup();
+    const other = await setup();
+    await appendFile(path.join(other.vendorDir, 'autoload.php'), '// changed\n');
+    s.runtime.contestant.steeringRequested = true;
+    await expect(
+      buildRuntimePlan(s.pack, s.input, s.runtime, other.vendorDir),
+    ).rejects.toMatchObject({ code: 'runtime_mismatch' });
+    s.runtime.contestant.steeringRequested = false;
+    s.input.cohort.images.verifier = image('1') as never;
+    await expect(
+      buildRuntimePlan(s.pack, s.input, s.runtime, other.vendorDir),
+    ).rejects.toMatchObject({ code: 'verification_image_mismatch' });
+  });
+
   it('refuses vendor content or verifier image mismatches', async () => {
     const s = await setup();
     const other = await setup();
