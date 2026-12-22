@@ -323,10 +323,11 @@ export async function loadPlannerClaims(ctx: StepContext): Promise<PlannerClaims
 export async function repairSprintClaimBeforeImplementation(
   ctx: StepContext,
 ): Promise<true | void> {
+  // Outside the try: a failed read must not pass for "no batch" and switch executors mid-run.
+  const journalled = await hasPersistedClaimBatch(ctx);
   // Match slice-1 observation on an unreadable config: visible warning, no implicit toggle.
   let parking: boolean;
   try {
-    const journalled = await hasPersistedClaimBatch(ctx);
     if (!(await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true)))
       return journalled ? true : undefined;
     parking = await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_PARK_ENABLED, false);
@@ -338,7 +339,7 @@ export async function repairSprintClaimBeforeImplementation(
       'cross-task admission config unreadable; skipping repair until config recovers',
     );
     rethrowIfConfigUnavailable(err);
-    return;
+    return journalled ? true : undefined;
   }
   const hasClaimTarget = async () => {
     const task = await ctx.db.query.tasks.findFirst({

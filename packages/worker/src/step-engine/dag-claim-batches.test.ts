@@ -554,6 +554,25 @@ describe('partial DAG claim batches', () => {
       expect.any(String),
     );
   });
+  it('D1 an unreadable batch journal fails the advance instead of switching executors', async () => {
+    const h = fixture([issue('A')]);
+    const query = h.db.query as unknown as Record<string, unknown>;
+    h.ctx.db = {
+      query: new Proxy(query, {
+        get: (target, name: string) =>
+          name === 'taskDagPlans'
+            ? {
+                findFirst: async () => {
+                  throw new Error('CONNECTION_LOST');
+                },
+              }
+            : target[name],
+      }),
+    } as never;
+    await expect(repairSprintClaimBeforeImplementation(h.ctx as never)).rejects.toThrow(
+      'CONNECTION_LOST',
+    );
+  });
   it.each(['missing', 'unverified', 'disabled'])(
     'D1 a persisted batch keeps partial mode with %s admission or switch',
     async (state) => {
