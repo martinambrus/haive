@@ -56,6 +56,11 @@ change is made by re-running the tools and committing their output, and a key ch
    `bench verify-canary` passed again for `implement-a` and `implement-b`. A paid run executes from a checkout of
    that same commit: a later change to a recorded file stales the pack on main.
 
+6. Both packs (2026-12-22): `bench key-plan-refs --author mechanical-root-binding` run again with the identity map,
+   because the tool now records every node the captured prompt shows with its version (`existing` 1 to 4 nodes in
+   gemini-v1, 0 to 8 in claude-v1), so a plan that links to a shown sibling is no longer refused. One correction-log
+   entry, new `keyHash`, same `inputHash`; criteria, controls and the calibration corpus are unchanged.
+
 ## Checking them
 
 From a checkout of the producer commit, with both local images present (`docker image inspect` by the ids in
