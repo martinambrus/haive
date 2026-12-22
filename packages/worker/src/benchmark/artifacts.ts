@@ -40,8 +40,8 @@ class SecondName extends ArtifactRefusal {
   }
 }
 /** How often, and how far apart, a publisher reads such a blob again before it lets the refusal stand. */
-const CLAIM_PAUSES = 500;
-const CLAIM_PAUSE_MS = 10;
+export const CLAIM_PAUSES = 500;
+export const CLAIM_PAUSE_MS = 10;
 
 export interface ArtifactLimits {
   blobBytes: number;
@@ -127,9 +127,10 @@ type SyncDirectory = (anchor: string, rel: string) => Promise<void>;
 export interface ArtifactStoreOptions {
   /** Flushes a directory to disk; injected by tests, `syncDirectoryNoFollow` in production. */
   syncDirectory?: SyncDirectory;
-  /** Smaller bounds for a test; production uses `ARTIFACT_LIMITS` and `MAX_STAGING_ENTRIES`. */
+  /** Smaller bounds for a test; production uses `ARTIFACT_LIMITS`, `MAX_STAGING_ENTRIES` and `CLAIM_PAUSES`. */
   limits?: Partial<ArtifactLimits>;
   maxStagingEntries?: number;
+  claimPauses?: number;
   /** The wait between two reads of a blob another publisher still holds; injected by tests. */
   claimPause?: () => Promise<unknown>;
 }
@@ -143,6 +144,7 @@ export class ArtifactStore {
     private readonly syncDirectory: SyncDirectory,
     private readonly limits: ArtifactLimits,
     private readonly maxStagingEntries: number,
+    private readonly claimPauses: number,
     private readonly claimPause: () => Promise<unknown>,
   ) {
     this.manifestSchema = makeBundleManifestSchema(limits);
@@ -195,6 +197,7 @@ export class ArtifactStore {
       opts.syncDirectory ?? syncDirectoryNoFollow,
       { ...ARTIFACT_LIMITS, ...opts.limits },
       opts.maxStagingEntries ?? MAX_STAGING_ENTRIES,
+      opts.claimPauses ?? CLAIM_PAUSES,
       opts.claimPause ?? (() => sleep(CLAIM_PAUSE_MS)),
     );
     return store;
@@ -368,7 +371,7 @@ export class ArtifactStore {
         if (err instanceof ArtifactRefusal && err.code === 'missing') return false;
         // `renameNoFollow` claims a name by link then unlink: a live publisher of the same bytes drops
         // its second name at once.
-        if (!(err instanceof SecondName) || pauses >= CLAIM_PAUSES) throw err;
+        if (!(err instanceof SecondName) || pauses >= this.claimPauses) throw err;
         await this.claimPause();
       }
     }

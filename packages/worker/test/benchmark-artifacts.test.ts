@@ -19,6 +19,8 @@ import { sha256 } from '@haive/module-benchmarks/pack-codec';
 import { visitCredentials } from '@haive/shared/credential-scan';
 import {
   ARTIFACT_LIMITS,
+  CLAIM_PAUSES,
+  CLAIM_PAUSE_MS,
   MAX_STAGING_ENTRIES,
   ArtifactRefusal,
   ArtifactStore,
@@ -202,12 +204,15 @@ describe('blobs', () => {
   it('refuses a blob whose second name stays, as a crash between link and unlink leaves it', async () => {
     const root = tempDir();
     let pauses = 0;
-    const store = await ArtifactStore.open(root, { claimPause: async () => void pauses++ });
+    const store = await ArtifactStore.open(root, {
+      claimPauses: 3,
+      claimPause: async () => void pauses++,
+    });
     stores.push(store);
     await store.putBlob(Buffer.from('raced'));
     linkSync(blobFile(root, sha256('raced')), path.join(root, 'staging', 'leftover'));
     await expect(store.putBlob(Buffer.from('raced'))).rejects.toMatchObject({ code: 'corrupt' });
-    expect(pauses).toBeGreaterThan(0);
+    expect(pauses).toBe(3);
   });
   it('waits out a publisher that claims the name between its check and its claim', async () => {
     const root = tempDir();
@@ -254,6 +259,7 @@ describe('blobs', () => {
       members: 4096,
     });
     expect(MAX_STAGING_ENTRIES).toBe(65536);
+    expect([CLAIM_PAUSES, CLAIM_PAUSE_MS]).toEqual([500, 10]);
   });
   it('refuses one byte over the blob limit and accepts exactly the limit', async () => {
     const store = await ArtifactStore.open(tempDir(), { limits: { blobBytes: 8 } });
