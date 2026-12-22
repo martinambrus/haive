@@ -234,4 +234,20 @@ describe('reuse through bench commands and admission', () => {
     expect(w.judges.reserveObservation).not.toHaveBeenCalled();
     expect(w.judge.execute).not.toHaveBeenCalled();
   });
+  it('rechecks source between contestant preflight and run reservation', async () => {
+    const w = await reuseWorld();
+    const preflight = w.port.preflight.bind(w.port);
+    vi.spyOn(w.port, 'preflight').mockImplementation(async () => {
+      w.read.mockResolvedValue({ ok: false, code: 'source_missing' } as never);
+      return preflight();
+    });
+    const ran = await w.call(w.args);
+    expect(ran.code).toBe(3);
+    expect(ran.lines).toContainEqual(
+      expect.objectContaining({ result: 'refused', detail: 'source_missing' }),
+    );
+    expect(w.store.runs.size).toBe(0);
+    expect(w.port.execute).not.toHaveBeenCalled();
+    expect(w.judges.reserveObservation).not.toHaveBeenCalled();
+  });
 });
