@@ -40,16 +40,16 @@
   },
   "packageManager": "pnpm@10.34.5",
   "devDependencies": {
-    "@playwright/test": "^1.66.0",
-    "@types/node": "^26.6.11",
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
     "husky": "^9.1.7",
-    "lint-staged": "^17.6.3",
+    "lint-staged": "^17.7.0",
     "postgres": "^4.2.0",
-    "prettier": "^3.10.2",
-    "tsx": "^4.23.15",
-    "turbo": "^2.11.13",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "turbo": "^2.11.17",
     "typescript": "^5.7.3",
-    "vite": "^8.4.2",
+    "vite": "^8.4.4",
     "vitest": "^5.1.2"
   },
   "lint-staged": {
