@@ -11,11 +11,20 @@ import { CLAIM_PARK_MESSAGE } from '@haive/shared/task-claim-paths';
 import * as claimContinuation from '../src/step-engine/task-claim-continuation.js';
 import { pauseParkMessage, resolvePause } from '../src/orchestrator/pause.js';
 import * as sandboxFence from '../src/sandbox/cli-sandbox-fence.js';
+import * as dispatcher from '../src/orchestrator/dispatcher.js';
+import * as gitExec from '../src/repo/git-exec.js';
+import * as gitMerge from '../src/step-engine/git-merge.js';
+import * as leftOpenMerge from '../src/step-engine/left-open-merge.js';
+import * as branchRevert from '../src/project-state/branch-revert.js';
+import * as dependencyPolicy from '../src/step-engine/steps/workflow/_dependency-policy.js';
+import * as gitlinks from '../src/step-engine/steps/workflow/_gitlink-registration.js';
+import * as sandboxKill from '../src/sandbox/sandbox-kill.js';
+import * as worktreePermissions from '../src/repo/worktree-permissions.js';
 import { computeTaskTiming } from '@haive/shared/timing';
 import { randomUUID } from 'node:crypto';
 import { DelayedError } from 'bullmq';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { createDatabase, lockStepRows, schema, type Database } from '@haive/database';
 import { CONFIG_KEYS, ConfigUnavailableError, configService, logger } from '@haive/shared';
 import {
@@ -1825,6 +1834,137 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       }),
     ]);
     expect(output.degradedNote).toBeUndefined();
+  });
+  it('drives resolveDagPhase through the claim park, both releases and the resume to completion', async () => {
+    const h = await partialDag();
+    stepRegistry.override(dagExecuteStep);
+    await db
+      .update(schema.taskDagIssues)
+      .set({ outcome: 'pending' })
+      .where(
+        and(
+          eq(schema.taskDagIssues.dagPlanId, h.plan.id),
+          eq(schema.taskDagIssues.issueKey, 'FREE'),
+        ),
+      );
+    await db
+      .update(schema.taskSteps)
+      .set({ output: { baseBranch: 'main', worktreePath: '/fixture', branchName: 'feature' } })
+      .where(
+        and(
+          eq(schema.taskSteps.taskId, ctx.taskId),
+          eq(schema.taskSteps.stepId, '01-worktree-setup'),
+        ),
+      );
+    // No agent, Git or Docker: the executor, its SQL, the queue park and the continuation are real.
+    const spies = [
+      vi.spyOn(dispatcher, 'resolveTaskDispatch').mockResolvedValue({
+        mode: 'cli',
+        providerId: provider,
+        invocation: { kind: 'cli', spec: {} },
+      } as never),
+      vi.spyOn(gitExec, 'gitRun').mockImplementation(async (_cwd, args) => ({
+        code: args.includes('diff-tree') ? 1 : 0,
+        stdout: args.includes('show') ? `${String(args.at(-1)).split('--').at(-1)}: done` : '',
+        stderr: '',
+      })),
+      vi.spyOn(leftOpenMerge, 'peekOpenMerge').mockResolvedValue(null),
+      vi.spyOn(branchRevert, 'putBackProjections').mockResolvedValue([]),
+      vi.spyOn(dependencyPolicy, 'assertDependencyCommitSafe').mockResolvedValue(),
+      vi.spyOn(gitlinks, 'unregisteredGitlinks').mockResolvedValue([]),
+      vi.spyOn(sandboxKill, 'killCliSandboxesForTask').mockResolvedValue(undefined as never),
+      vi
+        .spyOn(worktreePermissions, 'ensureSandboxWritableTree')
+        .mockResolvedValue(undefined as never),
+    ];
+    const opened = vi.spyOn(gitMerge, 'openMerge').mockResolvedValue({ kind: 'merged' } as never);
+    const issues = () =>
+      db.select().from(schema.taskDagIssues).where(eq(schema.taskDagIssues.dagPlanId, h.plan.id));
+    const drive = async () => {
+      for (let pass = 0; pass < 12; pass++) {
+        const result = await dagExecutor.resolveDagPhase(
+          db,
+          dagExecuteStep,
+          await row(),
+          ctx,
+          params,
+          true,
+        );
+        if (result.resolved || result.result.status !== 'waiting_cli') return result;
+        const open = await db
+          .select()
+          .from(schema.cliInvocations)
+          .where(
+            and(
+              eq(schema.cliInvocations.taskStepId, ctx.taskStepId),
+              isNull(schema.cliInvocations.endedAt),
+            ),
+          );
+        const members = await issues();
+        for (const invocation of open) {
+          const member = members.find((issue) => issue.cliInvocationId === invocation.id)!;
+          await db
+            .update(schema.cliInvocations)
+            .set({
+              startedAt: new Date(),
+              endedAt: new Date(),
+              exitCode: 0,
+              parsedOutput: {
+                issue_id: member.issueKey,
+                outcome: 'completed',
+                files_modified: [`${member.issueKey}.ts`],
+                debt_items: [],
+                concerns: '',
+              },
+            })
+            .where(eq(schema.cliInvocations.id, invocation.id));
+        }
+      }
+      throw new Error('DAG did not reach a barrier');
+    };
+    try {
+      const blocked = await drive();
+      expect(blocked).toMatchObject({
+        resolved: false,
+        result: { status: 'claim_blocked', units: [{ key: 'A' }, { key: 'B' }] },
+      });
+      if (blocked.resolved) throw new Error('park');
+      for (const issue of await issues())
+        if (['A', 'B', 'DEPENDENT'].includes(issue.issueKey))
+          expect(issue).toMatchObject({
+            outcome: 'pending',
+            worktreePath: null,
+            cliInvocationId: null,
+          });
+      expect(dispatch).toHaveBeenCalledTimes(2);
+      await handleResult(db, queueContext(), '06c-dag-execute', blocked.result);
+      expect((await row()).claimWaitId).toBe((await parked()).id);
+      await release(0);
+      await release(1);
+      expect(await poll()).toMatchObject({ status: 'parked' });
+      await finish();
+      expect(await poll()).toMatchObject({ status: 'woken' });
+      // Ordinary pickup opens the reoffered step before the next executor pass.
+      await db
+        .update(schema.taskSteps)
+        .set({ status: 'running' })
+        .where(eq(schema.taskSteps.id, ctx.taskStepId));
+      expect(await drive()).toMatchObject({ resolved: true });
+      expect(
+        (await issues()).map((i) => `${i.issueKey}:${i.outcome}:${i.mergeStatus}`).sort(),
+      ).toEqual(['A', 'B', 'DEPENDENT', 'FREE', 'LATER'].map((key) => `${key}:completed:clean`));
+      const levels = await db
+        .select()
+        .from(schema.taskDagLevels)
+        .where(eq(schema.taskDagLevels.dagPlanId, h.plan.id));
+      expect(levels.every((level) => level.checkpointedAt !== null)).toBe(true);
+      // Five coders and the one revisit; every issue merged once.
+      expect(dispatch).toHaveBeenCalledTimes(6);
+      expect(new Set(opened.mock.calls.map((call) => call[1])).size).toBe(5);
+      expect(opened).toHaveBeenCalledTimes(5);
+    } finally {
+      for (const spy of [...spies, opened]) spy.mockRestore();
+    }
   });
   it('batch publication rolls back on Stop, epoch/generation loss and required checkpoint failure', async () => {
     const h = await partialDag();
