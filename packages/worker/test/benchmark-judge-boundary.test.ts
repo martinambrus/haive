@@ -33,6 +33,7 @@ const ALLOWED: Record<string, string[]> = {
     `${MB}/store`,
     './artifacts.js',
     './bounded-wait.js',
+    './calibration-source.js:type',
     './judge-exec.js',
     './judge-evidence.js',
     './judge-manifest.js',

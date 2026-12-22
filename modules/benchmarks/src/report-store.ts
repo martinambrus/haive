@@ -51,7 +51,14 @@ export async function readReportSnapshot(
         ? tx`id IN ${tx(ids)}`
         : table === 'benchmark_grades'
           ? tx`run_id IN (SELECT id FROM benchmark_runs WHERE experiment_id IN ${tx(ids)})`
-          : tx`experiment_id IN ${tx(ids)}`;
+          : table === 'benchmark_judge_observations'
+            ? tx`(experiment_id IN ${tx(ids)} OR (kind = 'calibration' AND EXISTS (
+                SELECT 1 FROM benchmark_experiments e
+                WHERE e.id IN ${tx(ids)}
+                  AND e.policy #>> '{calibrationSource,experimentId}' = benchmark_judge_observations.experiment_id::text
+                  AND (e.policy #> '{calibrationSource,observationIds}') ? benchmark_judge_observations.id::text
+              )))`
+            : tx`experiment_id IN ${tx(ids)}`;
     let rows = 0,
       bytes = 0;
     for (const table of tables) {

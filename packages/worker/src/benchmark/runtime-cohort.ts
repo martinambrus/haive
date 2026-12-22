@@ -163,5 +163,13 @@ export async function deriveRuntimeCohort(
     bindingHash: sha256(canonicalJson(judging)),
   };
   cohort.compositionHash = composeRuntime(runtime, verification, vendor.hash).compositionHash;
-  return { cohort, runtime, calibration: calibration.plan, policyHash, judging, effort };
+  return {
+    cohort,
+    runtime,
+    calibration: calibration.plan,
+    policyHash,
+    judging,
+    effort,
+    eligibility,
+  };
 }

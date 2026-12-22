@@ -1,4 +1,18 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { ArtifactStore } from '../src/benchmark/artifacts.js';
+import { loadCalibrationSource } from '../src/benchmark/calibration-source.js';
+import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import {
+  calibrationUnit,
+  planCalibrationUnit,
+  readControlCorpus,
+  familyOf,
+} from '@haive/module-benchmarks/judge';
+import { readGradingKey } from '@haive/module-benchmarks/graders';
+import { calculateReport } from '@haive/module-benchmarks/report';
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { applyMigrations, loadMigrations } from '@haive/module-benchmarks/ensure-schema';
@@ -354,133 +368,221 @@ describe.skipIf(!url)('judge store SQL invariants', () => {
       cohort: f.experiment.cohort,
       policy: f.experiment.policy,
     });
-    for (const row of f.rows) {
-      const reserved = await judge().reserveObservation({
-        experimentId: source.id,
-        slotId: row.slotId,
-        targetRunId: null,
-        request: row.request,
-      });
-      await judge().markObservationDispatched(reserved.id);
-      await judge().finalizeObservation(reserved.id, row.result);
-    }
-    const loaded = await judge().readCalibrationSet({
-      experimentId: source.id,
+    const root = await mkdtemp(path.join(tmpdir(), 'bench-reuse-db-'));
+    const artifacts = await ArtifactStore.open(root);
+    const controls = planCalibrationUnit({
+      key: readGradingKey(f.target.pack),
       unitId: f.target.unitId,
-      calibrationIdentity: f.source.scope.qualificationKey,
-    });
-    if (!loaded.ok) throw new Error(loaded.code);
-    f.source.experimentId = source.id;
-    f.source.observationIds = loaded.rows.map((r) => r.id);
-    f.source.evidenceDigest = calibrationEvidenceDigest(loaded.rows);
-    expect(validateCalibrationSource({ ...f, experiment: source, rows: loaded.rows }).ok).toBe(
-      true,
-    );
-    const policy = {
-      ...storePolicy([
-        {
-          ...f.experiment.policy.admission.judgeSlots[0]!,
-          id: 'reuse-candidate',
-          kind: 'candidate',
-          repeatIndex: 0 as const,
-          order: 'seeded' as const,
-          targetSlotId: 'contestant-1',
-          controlId: null,
+      unit: calibrationUnit(readControlCorpus(f.target.pack)!, f.target.unitId),
+      identityEvidence: {
+        contestant: {
+          servedModel: f.target.eligibility.contestant.servedModel,
+          family: familyOf(f.target.eligibility.contestant.servedModel),
         },
-      ]),
-      calibrationSource: f.source,
-      judgeExecution: f.source.execution,
-    };
-    policy.cells[0]!.snapshot = { ...policy.cells[0]!.snapshot, unitId: f.source.scope.unitId };
-    const before = await judge().getAdmissionLedger(source.id);
-    const consumer = await store.createExperiment({
-      packId: source.packId,
-      inputHash: source.inputHash,
-      keyHash: source.keyHash,
-      cohort: { ...source.cohort, contestantEffort: 'different' },
-      policy,
+        packAuthorFamily: f.target.eligibility.packAuthorFamily,
+        runLabels: [],
+      },
+      judgeOptions: f.target.judgeOptions,
     });
-    expect((await store.getExperiment(consumer.id))!.policy).toEqual(policy);
-    expect(await judge().getAdmissionLedger(consumer.id)).toEqual([]);
-    expect(await judge().getAdmissionLedger(source.id)).toEqual(before);
-    const raw = (p: unknown, cohort = consumer.cohort) => pg`INSERT INTO benchmark_experiments
-      SELECT (jsonb_populate_record(NULL::benchmark_experiments, to_jsonb(e) || ${pg.json({ id: randomUUID(), policy: p, cohort })})).*
-      FROM benchmark_experiments e WHERE id = ${consumer.id}`;
-    const edits: ((p: any) => void)[] = [
-      (p) => {
-        p.calibrationSource.schemaVersion = 2;
-      },
-      (p) => {
-        p.calibrationSource.experimentId = randomUUID();
-      },
-      (p) => {
-        p.calibrationSource.observationIds.pop();
-      },
-      (p) => {
-        p.calibrationSource.observationIds[1] = p.calibrationSource.observationIds[0];
-      },
-      (p) => {
-        p.calibrationSource.observationIds[0] = randomUUID();
-      },
-      (p) => {
-        p.calibrationSource.observationIds.reverse();
-      },
-      (p) => {
-        p.calibrationSource.execution.tmpfsBytes++;
-      },
-      (p) => {
-        p.calibrationSource.provenance.keyHash = hash('drift');
-      },
-      (p) => {
-        p.admission.judgeSlots.push(f.experiment.policy.admission.judgeSlots[0]);
-      },
-      (p) => {
-        p.admission.judgeSlots.push({
-          ...f.experiment.policy.admission.judgeSlots[0],
-          kind: 'candidate',
-          repeatIndex: 0 as const,
-          order: 'seeded' as const,
-          targetSlotId: 'contestant-1',
-          controlId: null,
-          calibrationIdentity: hash('drift'),
+    try {
+      for (const row of f.rows) {
+        const entry = controls.entries.find(
+          (e) => e.controlId === row.controlId && e.order === row.factOrder,
+        )!;
+        row.request.artifactRef = await artifacts.putBlob(Buffer.from(entry.built.prompt));
+        const response = Buffer.from(canonicalJson({ verdicts: row.result!.votes }));
+        row.result!.rawResponse = {
+          artifactRef: await artifacts.putBlob(response),
+          sha256: sha256(response),
+        };
+        const reserved = await judge().reserveObservation({
+          experimentId: source.id,
+          slotId: row.slotId,
+          targetRunId: null,
+          request: row.request,
         });
-      },
-      ...[
-        'packId',
-        'inputHash',
-        'keyHash',
-        'unitId',
-        'qualificationKey',
-        'judgePolicyHash',
-        'bindingHash',
-        'familyMapHash',
-      ].map((field) => (p: any) => {
-        p.calibrationSource.scope[field] = hash('drift');
-      }),
-    ];
-    for (const edit of edits) {
-      const p = structuredClone(policy);
-      edit(p);
-      await expect(raw(p)).rejects.toMatchObject({ code: 'PB006' });
-    }
-    await expect(raw(policy, {})).rejects.toMatchObject({ code: 'PB006' });
-    // Exercise the existing SQLSTATE mapper through its compiled sibling module.
-    const { rethrowAdmissionError } =
-      await import('../../../modules/benchmarks/dist/store-errors.js');
-    await expect(raw(policy, {}).catch(rethrowAdmissionError)).rejects.toMatchObject({
-      code: 'calibration_source_invalid',
-    });
-    const missing = structuredClone(policy);
-    missing.calibrationSource!.experimentId = randomUUID();
-    await expect(
-      store.createExperiment({
+        await judge().markObservationDispatched(reserved.id);
+        await judge().finalizeObservation(reserved.id, row.result);
+      }
+      const loaded = await judge().readCalibrationSet({
+        experimentId: source.id,
+        unitId: f.target.unitId,
+        calibrationIdentity: f.source.scope.qualificationKey,
+      });
+      if (!loaded.ok) throw new Error(loaded.code);
+      f.source.experimentId = source.id;
+      f.source.observationIds = loaded.rows.map((r) => r.id);
+      f.source.evidenceDigest = calibrationEvidenceDigest(loaded.rows);
+      expect(validateCalibrationSource({ ...f, experiment: source, rows: loaded.rows }).ok).toBe(
+        true,
+      );
+      const policy = {
+        ...storePolicy(
+          ([0, 1] as const).map((repeatIndex) => ({
+            ...f.experiment.policy.admission.judgeSlots[0]!,
+            id: 'reuse-candidate-' + repeatIndex,
+            kind: 'candidate',
+            repeatIndex,
+            order: 'seeded' as const,
+            targetSlotId: 'contestant-1',
+            controlId: null,
+          })) as never,
+        ),
+        calibrationSource: f.source,
+        judgeExecution: f.source.execution,
+      };
+      policy.cells[0]!.snapshot = { ...policy.cells[0]!.snapshot, unitId: f.source.scope.unitId };
+      const before = await judge().getAdmissionLedger(source.id);
+      const consumer = await store.createExperiment({
         packId: source.packId,
         inputHash: source.inputHash,
         keyHash: source.keyHash,
-        cohort: consumer.cohort,
-        policy: missing,
-      }),
-    ).rejects.toMatchObject({ name: 'BenchmarkStoreError', code: 'calibration_source_invalid' });
+        cohort: { ...source.cohort, contestantEffort: 'different' },
+        policy,
+      });
+      expect((await store.getExperiment(consumer.id))!.policy).toEqual(policy);
+      expect(await judge().getAdmissionLedger(consumer.id)).toEqual([]);
+      expect(await judge().getAdmissionLedger(source.id)).toEqual(before);
+      const selected = await loadCalibrationSource(judge(), {
+        source: f.source,
+        target: f.target,
+        artifacts,
+      });
+      expect(selected.source.evidenceDigest).toBe(f.source.evidenceDigest);
+      const snapshot = await store.readReportSnapshot([consumer.id]);
+      expect(snapshot.experiments.map((e) => e.id)).toEqual([consumer.id]);
+      expect(snapshot.observations).toHaveLength(14);
+      const report = calculateReport(
+        {
+          schemaVersion: 1,
+          axis: 'effort',
+          arms: [consumer.id],
+          pilotExperimentId: null,
+          graderVersion: policy.graderVersion,
+          floor: 'pilot_range',
+          confidence: 0.95,
+        },
+        snapshot,
+      );
+      expect(report.cells[0]!.calibration).toMatchObject({
+        sourceExperimentId: source.id,
+        declared: 14,
+        observations: 14,
+        completedClean: 14,
+      });
+      expect(report.calibration.observations).toBe(14);
+      await expect(store.readReportSnapshot([consumer.id], { maxRows: 2 })).rejects.toThrow(
+        'report_limit',
+      );
+      const run = await store.reserveRun(consumer.id, 'contestant-1');
+      await store.finalizeRun(run.id, contestantResult);
+      for (const slot of policy.admission.judgeSlots) {
+        const admitted = await judge().reserveObservation({
+          experimentId: consumer.id,
+          slotId: slot.id,
+          targetRunId: run.id,
+          request: loaded.rows[0]!.request,
+        });
+        const claims = await Promise.allSettled([
+          judge().markObservationDispatched(admitted.id),
+          judge().markObservationDispatched(admitted.id),
+        ]);
+        expect(claims.filter((c) => c.status === 'fulfilled')).toHaveLength(1);
+        expect(
+          (claims.find((c) => c.status === 'rejected') as PromiseRejectedResult).reason,
+        ).toMatchObject({ code: 'judge_already_dispatched' });
+        const result = structuredClone(loaded.rows[0]!.result!);
+        result.identity!.repeatIndex = slot.repeatIndex;
+        await judge().finalizeObservation(admitted.id, result);
+      }
+      expect(await judge().getAdmissionLedger(source.id)).toEqual(before);
+      const consumerLedger = await judge().getAdmissionLedger(consumer.id);
+      expect(consumerLedger).toHaveLength(3);
+      expect(consumerLedger.filter((r) => r.family === 'judge')).toHaveLength(2);
+      await store.finishExperiment(consumer.id, 'completed');
+      expect((await store.getExperiment(consumer.id))!.status).toBe('completed');
+      const raw = (p: unknown, cohort = consumer.cohort) => pg`INSERT INTO benchmark_experiments
+      SELECT (jsonb_populate_record(NULL::benchmark_experiments, to_jsonb(e) || ${pg.json({ id: randomUUID(), policy: p, cohort })})).*
+      FROM benchmark_experiments e WHERE id = ${consumer.id}`;
+      const edits: ((p: any) => void)[] = [
+        (p) => {
+          p.calibrationSource.schemaVersion = 2;
+        },
+        (p) => {
+          p.calibrationSource.experimentId = randomUUID();
+        },
+        (p) => {
+          p.calibrationSource.observationIds.pop();
+        },
+        (p) => {
+          p.calibrationSource.observationIds[1] = p.calibrationSource.observationIds[0];
+        },
+        (p) => {
+          p.calibrationSource.observationIds[0] = randomUUID();
+        },
+        (p) => {
+          p.calibrationSource.observationIds.reverse();
+        },
+        (p) => {
+          p.calibrationSource.execution.tmpfsBytes++;
+        },
+        (p) => {
+          p.calibrationSource.provenance.keyHash = hash('drift');
+        },
+        (p) => {
+          p.admission.judgeSlots.push(f.experiment.policy.admission.judgeSlots[0]);
+        },
+        (p) => {
+          p.admission.judgeSlots.push({
+            ...f.experiment.policy.admission.judgeSlots[0],
+            kind: 'candidate',
+            repeatIndex: 0 as const,
+            order: 'seeded' as const,
+            targetSlotId: 'contestant-1',
+            controlId: null,
+            calibrationIdentity: hash('drift'),
+          });
+        },
+        ...[
+          'packId',
+          'inputHash',
+          'keyHash',
+          'unitId',
+          'qualificationKey',
+          'judgePolicyHash',
+          'bindingHash',
+          'familyMapHash',
+        ].map((field) => (p: any) => {
+          p.calibrationSource.scope[field] = hash('drift');
+        }),
+      ];
+      for (const edit of edits) {
+        const p = structuredClone(policy);
+        edit(p);
+        await expect(raw(p)).rejects.toMatchObject({ code: 'PB006' });
+      }
+      await expect(raw(policy, {})).rejects.toMatchObject({ code: 'PB006' });
+      // Exercise the existing SQLSTATE mapper through its compiled sibling module.
+      const { rethrowAdmissionError } =
+        await import('../../../modules/benchmarks/dist/store-errors.js');
+      await expect(raw(policy, {}).catch(rethrowAdmissionError)).rejects.toMatchObject({
+        code: 'calibration_source_invalid',
+      });
+      const missing = structuredClone(policy);
+      missing.calibrationSource!.experimentId = randomUUID();
+      await expect(
+        store.createExperiment({
+          packId: source.packId,
+          inputHash: source.inputHash,
+          keyHash: source.keyHash,
+          cohort: consumer.cohort,
+          policy: missing,
+        }),
+      ).rejects.toMatchObject({ name: 'BenchmarkStoreError', code: 'calibration_source_invalid' });
+    } finally {
+      await artifacts.close();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('refuses 0002 checksum edits and migration forks before any DDL', async () => {

@@ -5,7 +5,8 @@
 > B1 (`bench report`) is built first; A1/A2 (calibration reuse) follow. No paid call happens in any PR.
 > B1 built 2026-12-21 with `bench composition` added (a saved dry plan cannot reproduce the composition hash), a
 > `unit_mismatch` reason and a third gated CI leg; merged #1569. A1 built 2026-12-21 (contracts, validator, bounded
-> read, migration `0003`; see benchmarks.md "T867 A1"). A2 not started.
+> read, migration `0003`; see benchmarks.md "T867 A1"); merged #1570. A2 built 2026-12-22 (see benchmarks.md "T867 A2").
+> B2 not started.
 
 ## Why
 

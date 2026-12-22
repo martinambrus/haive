@@ -488,7 +488,11 @@ export type JudgedReplayDeps = Omit<ReplayDeps, 'grade'> & {
   };
 };
 export type JudgedReplayRequest = ReplayRequest & {
-  judge?: { observationIds: readonly [string, string]; calibrationExperimentId?: string };
+  judge?: {
+    observationIds: readonly [string, string];
+    calibrationExperimentId?: string;
+    calibrationSource?: import('@haive/module-benchmarks/contracts').CalibrationSource;
+  };
 };
 export type JudgedReplayResult = ReplayResult & { judged: JudgedOutcome };
 

@@ -1,7 +1,13 @@
 import type { Pack } from '@haive/module-benchmarks/contracts';
 import { GRADER_VERSION } from '@haive/module-benchmarks/graders';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
-import type { ArtifactStore } from './artifacts.js';
+import {
+  CalibrationReuseRefusal,
+  loadCalibrationSource,
+  judgeExecutionProjection,
+  type CalibrationReader,
+} from './calibration-source.js';
+import { ArtifactStore } from './artifacts.js';
 import type { BenchPlan } from './bench-plan.js';
 import { judgedReplayAction } from './grade.js';
 import {
@@ -29,6 +35,7 @@ import type { RunRuntime, RunRuntimeRefusal } from './run-runtime.js';
 import type { JudgeCleanupCode } from './judge-exec.js';
 
 type ChainCode =
+  | CalibrationReuseRefusal['code']
   | JudgeRefusalCode
   | CalibrationPlanCode
   | BindingRefusalCode
@@ -72,6 +79,7 @@ export function createBenchJudgedChain(input: {
   planHash: string;
   pack: Pack;
   artifacts: ArtifactStore;
+  calibrationArtifactRoot?: string;
   signal: AbortSignal;
   now: () => Date;
   monotonic: () => number;
@@ -82,6 +90,53 @@ export function createBenchJudgedChain(input: {
   const bindings = createCandidateBindingPort(runtime.store, document?.judgingPolicy.familyMap);
   const calibration = new Map<string, { family: string; result: Promise<void> }>();
   const usedScratch = new Set<string>();
+  /** Re-reads, qualifies and authenticates the pinned source; a source that no longer holds throws. */
+  const requireSource = async (
+    ...[experiment, eligibility]: Parameters<
+      NonNullable<JudgeAdmissionDeps['validateCalibrationSource']>
+    >
+  ): Promise<void> => {
+    const source = experiment.policy.calibrationSource;
+    if (!source || canonicalJson(source) !== canonicalJson(plan.calibrationSource))
+      throw new CalibrationReuseRefusal('source_choice_mismatch');
+    if (!input.calibrationArtifactRoot)
+      throw new CalibrationReuseRefusal('calibration_artifacts_required');
+    const reader = runtime.judges as typeof runtime.judges & Partial<CalibrationReader>;
+    if (!reader.readCalibrationSet)
+      throw new CalibrationReuseRefusal('calibration_store_unavailable');
+    const policy = document!.judgingPolicy;
+    const target = {
+      pack,
+      unitId: source.scope.unitId,
+      profile: document!.judge.profile,
+      eligibility,
+      map: policy.familyMap,
+      judgeOptions: policy.judgeOptions,
+      graderOptions: policy.graderOptions,
+      corpusOptions: { ...policy.corpus, judge: policy.judgeOptions },
+    };
+    const planned = planJudgeCalibration(target);
+    if (!planned.ok) throw new CalibrationReuseRefusal('qualification_input_invalid');
+    const artifacts = await ArtifactStore.openReadOnly(input.calibrationArtifactRoot);
+    try {
+      await loadCalibrationSource(
+        { readCalibrationSet: reader.readCalibrationSet.bind(reader) },
+        {
+          source,
+          artifacts,
+          target: {
+            ...target,
+            config: planned.plan.config,
+            judgePolicyHash: plan.cohort.judge.policyHash!,
+            bindingHash: plan.cohort.judge.bindingHash!,
+            execution: judgeExecutionProjection(document!),
+          },
+        },
+      );
+    } finally {
+      await artifacts.close();
+    }
+  };
   let admission: Promise<JudgeAdmissionDeps> | undefined;
   const depsFor = (experimentId: string) =>
     (admission ??= (async () => {
@@ -104,6 +159,15 @@ export function createBenchJudgedChain(input: {
         usedScratch,
         now: input.now,
         monotonic: input.monotonic,
+        validateCalibrationSource: async (...args) => {
+          try {
+            await requireSource(...args);
+            return null;
+          } catch (error) {
+            if (error instanceof CalibrationReuseRefusal) return error.code;
+            throw error;
+          }
+        },
       };
     })());
   return async (runId) => {
@@ -195,7 +259,11 @@ export function createBenchJudgedChain(input: {
       try {
         await memo.result;
       } catch (error) {
-        if (!(error instanceof JudgeChainRefusal) || error.code !== 'family_excluded') throw error;
+        // A family refusal is this contestant's alone; a reused source answers it as ineligible.
+        const familyOnly =
+          (error instanceof JudgeChainRefusal && error.code === 'family_excluded') ||
+          (error instanceof CalibrationReuseRefusal && error.code === 'family_ineligible');
+        if (!familyOnly) throw error;
         memo = undefined;
       }
     }
@@ -203,6 +271,10 @@ export function createBenchJudgedChain(input: {
     if (!qualified) {
       qualified = (async () => {
         const deps = await depsFor(run.experimentId);
+        if (experiment?.policy.calibrationSource) {
+          await requireSource(experiment, eligibility);
+          return;
+        }
         const report = await runCalibrationUnit(deps, {
           experimentId: run.experimentId,
           approvedPlanHash: planHash,

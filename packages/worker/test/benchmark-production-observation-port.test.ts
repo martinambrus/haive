@@ -636,10 +636,11 @@ describe('A7 only the lazy command runtime composes execution', () => {
     expect(hits).toEqual([path.join(src, 'benchmark/run-runtime.ts')]);
   });
 
-  it('productionBenchDeps adds only the lazy opener and keeps no port', () => {
+  it('productionBenchDeps exposes lazy run and source-read openers without a port', () => {
     const prod = productionBenchDeps();
     expect(Object.keys(prod).sort()).toEqual([
       'loadReplay',
+      'openCalibrationStore',
       'openRunRuntime',
       'openStore',
       'readSecret',
