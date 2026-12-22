@@ -458,6 +458,21 @@ describe('bench key-plan-refs', () => {
     expect(gradeCandidate(keyOf(after), PLAN, stale).status).toBe('invalid_output');
   });
 
+  it('accepts a link to a node the prompt shows and the rubric never named', async () => {
+    const ws = await workspace();
+    const cite = (toRef: string) => ({
+      ops: [
+        created('new-x', TARGET, 'src/a.php'),
+        { op: 'link', fromRef: 'new-x', toRef, kind: 'affects' },
+      ],
+    });
+    expect((await ws.run()).code).toBe(0);
+    const key = keyOf(await readPackAt(ws.out));
+    expect(gradeCandidate(key, PLAN, cite(OTHER)).status).not.toBe('invalid_output');
+    expect(gradeCandidate(key, PLAN, cite(`node:${OTHER}`)).status).not.toBe('invalid_output');
+    expect(gradeCandidate(key, PLAN, cite(randomUUID())).status).toBe('invalid_output');
+  });
+
   it('writes a sealed key correction: same input, new key, one more log entry, ready controls', async () => {
     const ws = await workspace();
     const got = await ws.run();
@@ -500,7 +515,7 @@ describe('bench key-plan-refs', () => {
     expect(next.units[PLAN]!.plan).toEqual({
       ...old.units[PLAN]!.plan,
       parentRef: TARGET,
-      existing: { [COMP]: CAPTURED_VERSION },
+      existing: { [TARGET]: 3, [COMP]: CAPTURED_VERSION, [OTHER]: 2 },
     });
     expect(next.units[PLAN]!.criteria).toEqual(old.units[PLAN]!.criteria);
     expect(next.units[TRIAGE]).toEqual(old.units[TRIAGE]);

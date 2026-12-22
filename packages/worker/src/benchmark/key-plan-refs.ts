@@ -226,11 +226,12 @@ export async function writeKeyPlanRefs(input: KeyPlanRefsInput): Promise<KeyPlan
       if (refs[unit.plan.parentRef] !== plan.targetId)
         throw new AuthoringRefusal('root_not_target');
 
-      const newExisting: Record<string, number> = {};
+      if (plan.versions.size !== plan.shown.size) throw new AuthoringRefusal('pack_invalid');
+      // Every shown node, not only those the rubric names: a patch may link to any ref its prompt gives.
+      const newExisting: Record<string, number> = Object.fromEntries(plan.versions);
       for (const ref of Object.keys(unit.plan.existing)) {
         const version = plan.versions.get(refs[ref]!);
         if (version === undefined) throw new AuthoringRefusal('pack_invalid');
-        newExisting[refs[ref]!] = version;
         if (version !== unit.plan.existing[ref]) counts.versionsChanged++;
       }
       const rawUnit = record(units[unitId]);
