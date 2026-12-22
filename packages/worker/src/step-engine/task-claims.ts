@@ -322,9 +322,11 @@ export async function loadPlannerClaims(ctx: StepContext): Promise<PlannerClaims
  * a failed enforced admission. The master observation switch still disables all this work. */
 export async function repairSprintClaimBeforeImplementation(
   ctx: StepContext,
+  // Only the DAG step row can own a batch journal.
+  mayHoldBatch = true,
 ): Promise<true | void> {
   // Outside the try: a failed read must not pass for "no batch" and switch executors mid-run.
-  const journalled = await hasPersistedClaimBatch(ctx);
+  const journalled = mayHoldBatch && (await hasPersistedClaimBatch(ctx));
   // Match slice-1 observation on an unreadable config: visible warning, no implicit toggle.
   let parking: boolean;
   try {
