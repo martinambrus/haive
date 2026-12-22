@@ -7,6 +7,19 @@ import type { Database } from './index.js';
 // atomic. A full Database is also assignable, so callers may pass either.
 type DbHandle = Parameters<Parameters<Database['transaction']>[0]>[0];
 
+/** A plan that has journalled a claim batch keeps partial mode whatever the switches say now, as
+ *  the executor does, so a Retry has to reset in that mode too. */
+export async function hasDagBatchJournal(
+  db: Database | DbHandle,
+  taskId: string,
+): Promise<boolean> {
+  const plan = await db.query.taskDagPlans.findFirst({
+    where: eq(schema.taskDagPlans.taskId, taskId),
+    columns: { executionBatch: true },
+  });
+  return plan?.executionBatch != null;
+}
+
 /** An issue is a stuck-failed state a retry should re-attempt iff review/escalation gave
  *  up on it (`resolution = 'failed_unrecoverable'`, whatever its outcome — a review-failed
  *  issue codes fine but is blocked), OR the coder failed before any resolution was recorded

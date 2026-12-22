@@ -41,6 +41,7 @@ import {
   isLockNotAvailable,
   lockStepRows,
   resetDagCurrentLevelForRetry,
+  hasDagBatchJournal,
   CLOSED_GAP_INTO_IDLE_MS,
   CLEAR_STEP_USAGE_STAMP,
   OPEN_WAIT_INTO_IDLE_MS,
@@ -50,7 +51,6 @@ import {
 import { computeFoldContribution } from '@haive/shared/timing';
 import {
   clarifyStepRequestSchema,
-  rethrowIfConfigUnavailable,
   logger,
   MERGE_CLARIFICATION_ANSWERED_EVENT,
   setCliProviderRequestSchema,
@@ -318,11 +318,8 @@ function throwGuardOwnedSkip(): never {
 }
 
 /** Read once before the action owns any reset rows. An outage refuses before locking. */
-async function readClaimResetMode(): Promise<boolean> {
-  return claimParkingEnabled().catch((error: unknown) => {
-    rethrowIfConfigUnavailable(error);
-    return false;
-  });
+async function readClaimResetMode(db: ReturnType<typeof getDb>, taskId: string): Promise<boolean> {
+  return (await claimParkingEnabled().catch(() => false)) || (await hasDagBatchJournal(db, taskId));
 }
 
 export async function resetRowsForRerun(
@@ -730,7 +727,7 @@ export async function retryTaskAtStep(
     ...rows.filter((r) => !cascade.has(r.id) && isLive(r)),
   ];
   const now = new Date();
-  const partialClaims = await readClaimResetMode();
+  const partialClaims = await readClaimResetMode(db, taskId);
   const moved = await withClaimRevival(db, taskId, async (tx) => {
     await admitNewWork(tx);
     await refuseReviveBesideLive(tx, taskId);
@@ -1517,7 +1514,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
     );
 
     let newEpoch = 0;
-    const partialClaims = await readClaimResetMode();
+    const partialClaims = await readClaimResetMode(db, id);
     const activatedMeanwhile = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
@@ -1762,7 +1759,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       );
       let newEpoch = task.orchestrationEpoch;
       let retriedAgents = 0;
-      const partialClaims = await readClaimResetMode();
+      const partialClaims = await readClaimResetMode(db, id);
       const activatedMeanwhile = await withClaimRevival(db, id, async (tx) => {
         await admitNewWork(tx);
         await refuseReviveBesideLive(tx, id);
@@ -1966,7 +1963,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
     );
     const now = new Date();
     let resumedFromIteration = step.iterationCount;
-    const partialClaims = await readClaimResetMode();
+    const partialClaims = await readClaimResetMode(db, id);
     const moved = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
@@ -2092,7 +2089,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       [step.id],
       step,
     );
-    const partialClaims = await readClaimResetMode();
+    const partialClaims = await readClaimResetMode(db, id);
     const moved = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
@@ -2210,7 +2207,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       step,
     );
     const now = new Date();
-    const partialClaims = await readClaimResetMode();
+    const partialClaims = await readClaimResetMode(db, id);
     const moved = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
@@ -2663,7 +2660,7 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
     // CLI and re-running the step keeps its accrued work/idle/effort (same as retry).
     // computeFoldContribution avoids carrying an orphaned open run's span as work.
     const now = new Date();
-    const partialClaims = await readClaimResetMode();
+    const partialClaims = await readClaimResetMode(db, id);
     redrive = await withClaimRevival(db, id, async (tx) => {
       if (movesTask) await admitNewWork(tx);
       // The repository lock first, in the order the worker's revivals take it, before any row lock.

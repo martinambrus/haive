@@ -1,4 +1,3 @@
-import { rethrowIfConfigUnavailable } from '@haive/shared';
 import {
   assertClaimRevivalPrepared,
   supersedeClaimParks,
@@ -15,6 +14,7 @@ import {
   ONE_LIVE_UPGRADE_INDEX,
   schema,
   resetDagCurrentLevelForRetry,
+  hasDagBatchJournal,
   CLOSED_GAP_INTO_IDLE_MS,
   type Database,
   type DbTx,
@@ -130,10 +130,9 @@ export async function resetStepAndDownstream(
   const guarded =
     executionContract != null && parseExecutionContract(executionContract).guardedSpans.length > 0;
 
-  const partialClaims = await claimParkingEnabled().catch((error: unknown) => {
-    rethrowIfConfigUnavailable(error);
-    return false;
-  });
+  // An unreadable config resets as before claim parking; a journalled plan stays partial either way.
+  const partialClaims =
+    (await claimParkingEnabled().catch(() => false)) || (await hasDagBatchJournal(db, taskId));
   let newEpoch = 0;
   let extraReset = 0;
   try {
