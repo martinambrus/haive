@@ -5153,7 +5153,7 @@
   },
   {
     "file": "packages/worker/src/step-engine/steps/workflow/_impl-changes.ts",
-    "symbol": "implementationSupplied.implement",
+    "symbol": "holdersSuppliedAll.implement",
     "context": "loadPreviousStepOutput",
     "value": "07-phase-2-implement",
     "count": 1,

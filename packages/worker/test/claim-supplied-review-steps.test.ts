@@ -1,4 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StepContext, StepDefinition } from '../src/step-engine/step-definition.js';
 
 // A waiter whose holders delivered everything has no change of its own (cross-task claims): the
@@ -50,11 +54,39 @@ const dag = (...resolutions: (string | null)[]) => {
   issues = resolutions.map((resolution) => ({ resolution }));
 };
 
+let tree = '';
+const git = (...args: string[]) =>
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+    cwd: tree,
+    stdio: 'pipe',
+  });
+const commit = (file: string) => {
+  writeFileSync(join(tree, file), `${file}\n`);
+  git('add', file);
+  git('commit', '-q', '-m', file);
+};
+const useTree = (worktreePath: string) =>
+  outputs.set('01-worktree-setup', {
+    worktreePath,
+    sandboxWorktreePath: '/workspace',
+    baseBranch: 'main',
+  });
+
 beforeEach(() => {
   issues = [];
   outputs.clear();
-  outputs.set('01-worktree-setup', { worktreePath: '/w', sandboxWorktreePath: '/workspace' });
+  // The task's branch after its sync: the holder's work came in from the local base branch.
+  tree = mkdtempSync(join(tmpdir(), 'claim-supplied-'));
+  git('init', '-q', '-b', 'main');
+  commit('base.ts');
+  git('checkout', '-q', '-b', 'task');
+  git('checkout', '-q', 'main');
+  commit('holder.ts');
+  git('checkout', '-q', 'task');
+  git('merge', '-q', '--no-ff', '-m', 'sync', 'main');
+  useTree(tree);
 });
+afterEach(() => rmSync(tree, { recursive: true, force: true }));
 
 describe('review steps and a task whose holders delivered its work', () => {
   it.each([
@@ -86,6 +118,25 @@ describe('review steps and a task whose holders delivered its work', () => {
     ],
   ])('runs them when %s', async (_name, arrange) => {
     arrange();
+    expect(await ran()).toEqual(steps.map(() => true));
+  });
+
+  it.each([
+    ['uncommitted', () => writeFileSync(join(tree, 'late.test.ts'), 'x\n')],
+    ['committed', () => commit('late.test.ts')],
+    ['deleted', () => git('rm', '-q', 'base.ts')],
+  ])('runs them once a later step left %s work of its own', async (_name, change) => {
+    done('claim_supplied');
+    change();
+    expect(await ran()).toEqual(steps.map(() => true));
+    outputs.delete('07-phase-2-implement');
+    dag(supplied);
+    expect(await ran()).toEqual(steps.map(() => true));
+  });
+
+  it('runs them when the change cannot be read', async () => {
+    done('claim_supplied');
+    useTree(join(tree, 'gone'));
     expect(await ran()).toEqual(steps.map(() => true));
   });
 });

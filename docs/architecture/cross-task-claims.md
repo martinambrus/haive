@@ -384,10 +384,11 @@ the same condition as partial mode (claims and parking on, a `verified` admissio
   the merge recorded dispatches nothing and ends the step with `source: 'claim_supplied'`. `undelivered` fails
   the step. A drop holds only for the pass that waited, so Retry implements the work; Retry with AI keeps
   the pass and fails again.
-- **Nothing to review:** when holders supplied all the work (that source, or every DAG issue
-  `supplied_by_holder`), `implementationSupplied` skips `07a`, `07b`, `08c`, `08c2` and `08d`: they refuse an empty
-  change set. An undelivered issue or any later implementation brings them back. Gate 2 is then the only
-  human check.
+- **Nothing to review:** `implementationSupplied` skips `07a`, `07b`, `08c`, `08c2` and `08d` while holders supplied all
+  the work (that source, or every DAG issue `supplied_by_holder`) and the task has no change of its own, because
+  they refuse an empty change set. It reads the change at each step, so work a later step writes (`08b`'s tests, an
+  applied `08e` insight) is reviewed, and a change that cannot be read is not skipped. Gate 2 is the only human
+  check of a task that skips them all.
 
 ## Rollback
 

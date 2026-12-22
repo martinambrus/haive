@@ -380,10 +380,22 @@ async function changedLineNotes(
   return diff === null ? {} : parseChangedLineRanges(diff);
 }
 
-/** True when holders delivered all this task was asked to build and no later pass built
- * anything (cross-task claims). It then has no change of its own: the review steps refuse an
- * empty change set, and the simplifier would fill it with code this task did not write. */
+/** True when holders delivered all this task was asked to build and the task has no change of its
+ * own (cross-task claims): the review steps refuse an empty change set, and the simplifier would
+ * fill it with code this task did not write. The change is read each time, because a step after
+ * the implementation (08b's tests, an applied 08e insight) can write work that needs a review; one
+ * that cannot be read counts as a change. The holder's code never does: it came in from the
+ * local base branch, which the change is measured against. */
 export async function implementationSupplied(ctx: StepContext): Promise<boolean> {
+  if (!(await holdersSuppliedAll(ctx))) return false;
+  const worktree = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
+  const path = (worktree?.output as { worktreePath?: string } | null)?.worktreePath;
+  if (!path) return false;
+  const change = await collectImplementationFiles(ctx, path);
+  return change.files.length === 0 && !change.scanError;
+}
+
+async function holdersSuppliedAll(ctx: StepContext): Promise<boolean> {
   const implement = await loadPreviousStepOutput(ctx.db, ctx.taskId, '07-phase-2-implement');
   const source = (implement?.output as { source?: string } | null)?.source;
   if (source) return source === 'claim_supplied';

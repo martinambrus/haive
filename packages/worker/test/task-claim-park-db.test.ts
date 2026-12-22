@@ -21,7 +21,11 @@ import * as gitlinks from '../src/step-engine/steps/workflow/_gitlink-registrati
 import * as sandboxKill from '../src/sandbox/sandbox-kill.js';
 import * as worktreePermissions from '../src/repo/worktree-permissions.js';
 import { computeTaskTiming } from '@haive/shared/timing';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DelayedError } from 'bullmq';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
@@ -1917,6 +1921,31 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
     ]);
     expect(output.degradedNote).toBeUndefined();
   });
+  /** Points the task at a real, clean checkout, runs `body`, and removes it. */
+  async function inCleanTree(body: (tree: string) => Promise<void>) {
+    const tree = mkdtempSync(join(tmpdir(), 'claim-park-tree-'));
+    try {
+      const git = (...args: string[]) =>
+        execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+          cwd: tree,
+          stdio: 'pipe',
+        });
+      git('init', '-q', '-b', 'main');
+      git('commit', '-q', '--allow-empty', '-m', 'base');
+      await db
+        .update(schema.taskSteps)
+        .set({ output: { baseBranch: 'main', worktreePath: tree } })
+        .where(
+          and(
+            eq(schema.taskSteps.taskId, ctx.taskId),
+            eq(schema.taskSteps.stepId, '01-worktree-setup'),
+          ),
+        );
+      await body(tree);
+    } finally {
+      rmSync(tree, { recursive: true, force: true });
+    }
+  }
   /** The real DAG executor over a three-level plan, with agents and Git stubbed. */
   async function dagWorld() {
     const h = await partialDag();
@@ -2143,9 +2172,11 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       expect(await phase4ValidateStep.shouldRun!(ctx)).toBe(true);
       await db
         .update(schema.taskDagIssues)
-        .set({ resolution: 'supplied_by_holder' })
+        .set({ resolution: 'supplied_by_holder', filesModified: [] })
         .where(eq(schema.taskDagIssues.dagPlanId, h.plan.id));
-      expect(await phase4ValidateStep.shouldRun!(ctx)).toBe(false);
+      await inCleanTree(async () => {
+        expect(await phase4ValidateStep.shouldRun!(ctx)).toBe(false);
+      });
     } finally {
       restore();
     }
@@ -2844,9 +2875,15 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       // The revisit is the only run the step ever had.
       expect(await runs()).toHaveLength(1);
       expect(dispatch).not.toHaveBeenCalled();
-      // Nothing of its own changed, so the steps that refuse an empty change set are skipped.
-      for (const step of [phase4ValidateStep, codeReviewStep])
-        expect(await step.shouldRun!(ctx)).toBe(false);
+      // Nothing of its own changed, so the steps that refuse an empty change set are skipped,
+      // until a later step writes something.
+      await inCleanTree(async (tree) => {
+        for (const step of [phase4ValidateStep, codeReviewStep])
+          expect(await step.shouldRun!(ctx)).toBe(false);
+        writeFileSync(join(tree, 'late.test.ts'), 'x\n');
+        for (const step of [phase4ValidateStep, codeReviewStep])
+          expect(await step.shouldRun!(ctx)).toBe(true);
+      });
     });
     it('accepts a single-agent waiter whose holders all kept: no merge, one run on the current base', async () => {
       await parkSingle();
