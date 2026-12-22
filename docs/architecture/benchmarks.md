@@ -415,7 +415,11 @@ Criteria declare structural evidence, a neutral judged fact, or both. Structural
 checks measure paths, identifiers, line overlap, normalized snippets, shared severity
 coercion, routes, plan operations/dependencies/code links, protected test/command
 outcomes and forbidden tree effects. Judged facts receive no automatic textual
-credit. Known negatives are judged penalty items; allowed review extras have weight
+credit. In a plan unit the judge alone decides a judged criterion (owner decision 49, 2026-12-22): its
+`code-links` and the keyed dependencies, which are matched through links, are reported as the checks
+`code-links:<criterion>` and `keyed-dependencies` and change neither the score nor what the judge is asked. The
+plan-expand prompt wants a link only where a file already implements a node, so a plan for unbuilt work that
+followed it could score 0 at most. A plan criterion with no judged fact is still decided by its links. Known negatives are judged penalty items; allowed review extras have weight
 zero and never hide another criterion at the same location. Unknown facts stay
 untriaged. Review reports structural precision over distinct non-neutral findings;
 allowed extras are neutral and unmatched claims exclude matched criteria/extras.

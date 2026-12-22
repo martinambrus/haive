@@ -212,7 +212,11 @@ export function gradePlan(
         ),
     )
     .map((c) => c.id);
+  // The prompt asks for a link only where a file already implements the node, so an honest plan for
+  // unbuilt work has none: where the judge reads the fact, links are reported and do not score.
+  const judged = unit.criteria.filter((c) => c.judged && c.structural);
   checks.push(
+    ...judged.map((c) => ({ id: `code-links:${c.id}`, passed: matched.includes(c.id) })),
     { id: 'keyed-dependencies', passed: dependencies },
     { id: 'disposable-applier', measured: false },
   );
@@ -221,6 +225,6 @@ export function gradePlan(
     excerpts,
     answer: raw,
     unmatchedClaims: nodes.map((n) => n.body ?? ''),
-    multiplier: dependencies ? 1 : 0.8,
+    reportOnly: new Set(judged.map((c) => c.id)),
   });
 }

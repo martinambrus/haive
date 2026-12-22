@@ -579,7 +579,7 @@ describe('Claude-generated pack: adversarial controls', () => {
     expect(oracle(unproven, positives('implement-a')).score).toBeNull();
   });
 
-  it('refuses a plan whose links leave the allowed code paths or drop a dependency', () => {
+  it('refuses a plan whose links leave the allowed code paths and only reports a dropped dependency', () => {
     const plan = copy(ideals['plan-expand-c']) as { ops: Record<string, unknown>[] };
     const outside = copy(plan);
     (outside.ops[1]!.codeLinks as { repoPath: string }[])[0]!.repoPath = 'src/Elsewhere.php';
@@ -590,6 +590,7 @@ describe('Claude-generated pack: adversarial controls', () => {
       gradeCandidate(key, 'plan-expand-c', unlinked),
       positives('plan-expand-c'),
     );
-    expect(grade.score).toBeCloseTo(80, 10);
+    expect(grade.checks.find((c) => c.id === 'keyed-dependencies')?.passed).toBe(false);
+    expect(grade.score).toBe(100);
   });
 });

@@ -209,10 +209,10 @@ describe('Gemini-authored pack grading readiness and fact hygiene', () => {
           const grade = gradeCandidate(key, unitId, minimal);
           expect(
             grade.judgeItems.some((item) => item.criterionId === criterion.id),
-            `${unitId}/${criterion.id} minimal patch failed code-links gate`,
+            `${unitId}/${criterion.id} minimal patch never reached the judge`,
           ).toBe(true);
 
-          // Negative control: linking an unrelated allowed path does not reach the judge
+          // A plan's links are reported, not a gate: an unrelated link still reaches the judge
           const unrelatedPath = unit.codePaths!.find((p) => !gate.paths.includes(p))!;
           expect(unrelatedPath).toBeDefined();
           const negPatch = {
@@ -239,8 +239,11 @@ describe('Gemini-authored pack grading readiness and fact hygiene', () => {
           const negGrade = gradeCandidate(key, unitId, negPatch);
           expect(
             negGrade.judgeItems.some((item) => item.criterionId === criterion.id),
-            `${unitId}/${criterion.id} unrelated code-link unexpectedly reached judge`,
-          ).toBe(false);
+            `${unitId}/${criterion.id} unrelated code-link kept the fact from the judge`,
+          ).toBe(true);
+          expect(negGrade.checks.find((c) => c.id === `code-links:${criterion.id}`)?.passed).toBe(
+            false,
+          );
         } else if (gate?.kind === 'review') {
           exercisedGateKinds.add('review');
           const minimal = {

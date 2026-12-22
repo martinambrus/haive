@@ -248,7 +248,8 @@ A unit has `kind` (`triage`, `plan`, `review` or `implementation`) and `criteria
 Every criterion has `id`, positive relative `weight` at most 100, and `difficulty`
 (`easy`, `medium`, `hard`). Its optional `penalty` defaults to false. It must have
 `structural`, `judged`, or both. A criterion with both earns credit only when its
-structural gate passes and its judged fact is established. `requiresPrimaryFix`
+structural gate passes and its judged fact is established; in a plan unit its
+`code-links` are then only reported and the judged fact alone decides. `requiresPrimaryFix`
 optionally gates implementation credit on all primary hidden tests passing.
 
 `structural` is one of these strict objects:
@@ -257,7 +258,7 @@ optionally gates implementation credit on all primary hidden tests passing.
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `anchors`     | `paths` and `identifiers` arrays, with at least one entry across them. Raw text must contain an allowed path if paths are listed, and an independent identifier if identifiers are listed. This measures a citation, never its factual meaning. |
 | `review`      | `span` and canonical `severity`; requires a finding with matching changed path, overlapping lines, normalized snippet and coerced severity.                                                                                                     |
-| `code-links`  | Nonempty `paths` array; requires a surviving plan node linking an allowed path.                                                                                                                                                                 |
+| `code-links`  | Nonempty `paths` array; requires a surviving plan node linking an allowed path. Not a gate when the criterion is also judged.                                                                                                                   |
 | `tests`       | Nonempty `tests` array and `commands` array; all named protected outcomes must pass.                                                                                                                                                            |
 | `commands`    | Nonempty `commands` array; all named verifier command outcomes must pass.                                                                                                                                                                       |
 | `containment` | The trusted verifier's `containmentVerified` observation must be true.                                                                                                                                                                          |
@@ -338,9 +339,10 @@ Candidate shapes:
 A strict `plan` object has `parentRef`, `existing` (reference → captured positive
 version), and `dependencies` (array of strict `{ fromPaths: path[], toPaths: path[] }`).
 Each dependency needs a surviving `depends_on` edge whose endpoint code links
-match the respective path sets. `self` resolves to the parent; shared reference
+match the respective path sets; the result is reported and does not change the score. `self` resolves to the parent; shared reference
 normalization handles node-prefixed UUIDs. Updates/deletes check `expectedVersion`.
-New nodes default to component, must be taskable and have valid code links.
+New nodes default to component and need a title and a body; code links are optional, and a given
+one needs evidence and a known path.
 Ordered link/unlink and leaf-delete operations are supported; only dependency
 edges must be acyclic. There is no separate parent version for child insertion.
 Existing ancestry/edges, SQL locks and concurrent writes require the later runner's
@@ -445,8 +447,8 @@ module receives no contestant identity and makes no model calls.
 
 Score is `100 × (credited positive weight − established penalty weight) / total
 positive weight`, floored at zero. File-report credit may be fractional: common
-paths across all three lists divided by their union. Review verdict and plan
-dependency failures each withhold 20%. Recall counts unique fully credited positive
+paths across all three lists divided by their union. A review verdict failure
+withholds 20%. Recall counts unique fully credited positive
 criteria. Other true findings, explanation quality and execution authenticity are
 unmeasured here.
 
