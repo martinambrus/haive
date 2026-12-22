@@ -347,12 +347,14 @@ deferred units wait on holders, and drive the continuation. A step reports its b
   `claim_blocked` with the deferred issues.
 - **Journal:** `task_dag_plans.execution_batch` holds the step row, the planner row and generations, the running
   batch and the settled issues. It is committed before the first worktree. `publishClaimBatch` writes it in one
-  transaction, plan row first, then step rows in id order, then the task, fenced on status, round, generations,
+  transaction, plan row first, then step rows in id order, then the task, and a level row last (a late reset holds step
+  and task rows when it writes the level), fenced on status, round, generations,
   epoch and owner. A level is checkpointed only when all its issues are settled; review, escalation and dependency
   blocking see only the batch and the children a split adds to it. Replanning deletes the plan row, so no
   journal outlives its plan.
 - **Retry:** `resetDagCurrentLevelForRetry` resets the running batch's level, else the lowest unfinished one, and takes the reopened
-  issues out of the settled set. It follows the executor's mode: partial when parking is on or the plan has a journal
+  issues out of the settled set. A settled issue's worktree path is cleared, because settling removed the worktree while the
+  level stayed open; the executor then creates it again. It follows the executor's mode: partial when parking is on or the plan has a journal
   (`hasDagBatchJournal`). A late reset that already holds step rows leaves the journal alone; the next selection adopts
   the reopened issues.
 - **Boot recovery:** `hasCliWork` counts a `06c` step with a journalled batch as CLI work, which covers a crash between the

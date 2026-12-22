@@ -190,6 +190,16 @@ export async function resetDagCurrentLevelForRetry(
     })
     .where(inArray(schema.taskDagIssues.id, ids));
 
+  // A settled batch's worktrees are gone although its level is still open. The executor
+  // creates only missing paths, so a reopened issue must not keep the removed one.
+  const settled: unknown[] = Array.isArray(batch?.settledIssueIds) ? batch.settledIssueIds : [];
+  const removed = ids.filter((id) => settled.includes(id));
+  if (removed.length > 0)
+    await tx
+      .update(schema.taskDagIssues)
+      .set({ worktreePath: null, sandboxWorktreePath: null })
+      .where(inArray(schema.taskDagIssues.id, removed));
+
   // Drop per-attempt agent history for the reset issues (see doc comment: a stale
   // consumed reviewer run would wedge the fresh review).
   await tx.delete(schema.dagAgentRuns).where(inArray(schema.dagAgentRuns.dagIssueId, ids));

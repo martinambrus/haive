@@ -78,7 +78,8 @@ const claimDrop = (issue: Issue) =>
 const admitted = (issue: Issue) => issue.worktreePath !== null || issue.cliInvocationId !== null;
 
 /** Required journal and checkpoint writes share the same ownership transaction.
- * DAG rows precede the ordered step batch, matching Retry; the task is last. */
+ * The plan row precedes the ordered step batch, matching Retry, then the task. The level
+ * write comes last: a late reset already holds step and task rows when it writes the level. */
 export async function publishClaimBatch(
   db: Database,
   ctx: StepContext,
@@ -101,7 +102,6 @@ export async function publishClaimBatch(
       )
       .returning({ id: schema.taskDagPlans.id });
     if (!written) throw new StepSupersededError(current.id);
-    if (work) await work(tx);
     await lockStepRows(
       tx,
       and(
@@ -151,6 +151,7 @@ export async function publishClaimBatch(
       )
       .for('share');
     if (!task) throw new StepSupersededError(current.id);
+    if (work) await work(tx);
   });
 }
 
