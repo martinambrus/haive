@@ -238,9 +238,9 @@ describe('reuse through bench commands and admission', () => {
   it('rechecks source between contestant preflight and run reservation', async () => {
     const w = await reuseWorld();
     const preflight = w.port.preflight.bind(w.port);
-    vi.spyOn(w.port, 'preflight').mockImplementation(async () => {
+    vi.spyOn(w.port, 'preflight').mockImplementation(async (req) => {
       w.read.mockResolvedValue({ ok: false, code: 'source_missing' } as never);
-      return preflight();
+      return preflight(req);
     });
     const ran = await w.call(w.args);
     expect(ran.code).toBe(3);

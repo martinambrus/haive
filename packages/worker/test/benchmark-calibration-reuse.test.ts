@@ -233,14 +233,12 @@ describe('calibration reuse wiring controls', () => {
     f.source.evidenceDigest = calibrationEvidenceDigest(f.rows);
     const kit = buildKit(f.target.pack);
     const runId = randomUUID();
-    const observations = kit
-      .candidates(runId, IDEAL)
-      .map((row) => ({
-        ...row,
-        packId: f.source.scope.packId,
-        inputHash: f.source.scope.inputHash,
-        judgePolicyHash: f.source.scope.judgePolicyHash,
-      }));
+    const observations = kit.candidates(runId, IDEAL).map((row) => ({
+      ...row,
+      packId: f.source.scope.packId,
+      inputHash: f.source.scope.inputHash,
+      judgePolicyHash: f.source.scope.judgePolicyHash,
+    }));
     const input = {
       pending: kit.pending,
       observations,
