@@ -438,6 +438,7 @@ describe('run', () => {
     const prod = productionBenchDeps();
     expect(Object.keys(prod).sort()).toEqual([
       'loadReplay',
+      'openCalibrationStore',
       'openRunRuntime',
       'openStore',
       'readSecret',

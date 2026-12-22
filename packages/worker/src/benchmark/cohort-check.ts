@@ -12,6 +12,7 @@ export const COHORT_DOCUMENT_MAX_BYTES = 1024 * 1024;
 const envelopeSchema = z.strictObject({
   plan: z.record(z.string(), z.unknown()),
   planHash: hashSchema,
+  calibration: z.unknown().optional(),
   exportable: z.boolean(),
   attested: z.boolean().optional(),
 });
@@ -32,6 +33,7 @@ export async function readCohortPlan(
     const cell = plan.cells[0]!.snapshot;
     const input = {
       schemaVersion: plan.schemaVersion,
+      ...(plan.calibrationSource ? { calibrationSource: plan.calibrationSource } : {}),
       cohort: plan.cohort,
       providerRef: plan.providerRef,
       requestedModel: cell.requestedModel,

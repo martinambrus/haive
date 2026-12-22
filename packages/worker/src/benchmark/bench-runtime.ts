@@ -46,6 +46,13 @@ export function productionBenchDeps(): BenchDeps {
   return {
     openRunRuntime: async (input) => (await import('./run-runtime.js')).openRunRuntime(input),
     openStore: openProductionStore,
+    openCalibrationStore: async () => {
+      const handle = await openProductionStore();
+      return {
+        readCalibrationSet: handle.judges!.readCalibrationSet!.bind(handle.judges),
+        close: handle.close,
+      };
+    },
     loadReplay: async () => (await import('./native-replay.js')).nativeReplayDeps(),
     recoverResources: async (input) =>
       (await import('./observation-recovery.js')).recoverProductionResources(input),

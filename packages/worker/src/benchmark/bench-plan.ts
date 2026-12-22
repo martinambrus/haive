@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import {
+  calibrationSourceSchema,
+  type CalibrationSource,
+  type JudgeExecutionProjection,
   admissionCapsSchema,
   admissionUsageSchema,
   experimentInputSchema,
@@ -38,6 +41,7 @@ const UNBOUNDED = ['tokens', 'usd'] as const;
 
 export const planInputSchema = z.strictObject({
   schemaVersion: z.literal(1),
+  calibrationSource: calibrationSourceSchema.optional(),
   cohort: z.unknown(),
   providerRef: idSchema,
   requestedModel: snapshotSchema.shape.requestedModel,
@@ -67,6 +71,8 @@ export type RuntimePlanBinding = {
   document: RuntimeDocument;
   judgeSlots: PlannedJudgeSlot[];
   judging: { context: string; seedRecipe: string };
+  judgeExecution?: JudgeExecutionProjection;
+  calibrationSource?: CalibrationSource;
 };
 
 export type BenchPlan = {
@@ -84,6 +90,7 @@ export type BenchPlan = {
     contestantEnvelope: PlanInput['admission']['contestantEnvelope'];
     allowUnbounded: ('tokens' | 'usd')[];
   };
+  calibrationSource?: CalibrationSource;
   runtime?: RuntimeDocument;
   judgeSlots?: PlannedJudgeSlot[];
   judging?: RuntimePlanBinding['judging'];
@@ -103,6 +110,12 @@ export function buildPlan(
   runtime?: RuntimePlanBinding,
 ): { plan: BenchPlan; planHash: string; experimentInput: ExperimentInput } {
   const input = parsePlanInput(rawInput);
+  if (
+    input.calibrationSource &&
+    (!runtime?.calibrationSource ||
+      canonicalJson(input.calibrationSource) !== canonicalJson(runtime.calibrationSource))
+  )
+    throw new PlanRefusal('invalid_plan');
   let built: { cohort: Cohort; hash: string };
   try {
     built = buildCohort(input.cohort);
@@ -205,6 +218,7 @@ export function buildPlan(
 
   const plan: BenchPlan = {
     schemaVersion: 1,
+    ...(runtime?.calibrationSource ? { calibrationSource: runtime.calibrationSource } : {}),
     pack,
     cohort,
     cohortHash: built.hash,
@@ -224,6 +238,8 @@ export function buildPlan(
     ...pack,
     cohort: JSON.parse(canonicalJson(cohort)) as Record<string, never>,
     policy: {
+      ...(runtime?.judgeExecution ? { judgeExecution: runtime.judgeExecution } : {}),
+      ...(runtime?.calibrationSource ? { calibrationSource: runtime.calibrationSource } : {}),
       cells,
       slots,
       limits: input.limits,

@@ -138,7 +138,29 @@ export class ArtifactStore {
     };
   }
 
+  static async openReadOnly(
+    root: string,
+    opts: ArtifactStoreOptions = {},
+  ): Promise<Pick<ArtifactStore, 'getBlob' | 'getBundle' | 'close'>> {
+    const store = await ArtifactStore.openChecked(root, opts);
+    return {
+      getBlob: store.getBlob.bind(store),
+      getBundle: store.getBundle.bind(store),
+      close: store.close.bind(store),
+    };
+  }
+
   static async open(root: string, opts: ArtifactStoreOptions = {}): Promise<ArtifactStore> {
+    const store = await ArtifactStore.openChecked(root, opts);
+    for (const dir of ['blobs/sha256', 'staging', 'journal', 'packs'])
+      await store.ensureDurableDir(dir);
+    return store;
+  }
+
+  private static async openChecked(
+    root: string,
+    opts: ArtifactStoreOptions,
+  ): Promise<ArtifactStore> {
     if (typeof root !== 'string' || !path.isAbsolute(root))
       throw new ArtifactRefusal('unsafe_root');
     const absolute = path.resolve(root);
@@ -159,8 +181,6 @@ export class ArtifactStore {
       { ...ARTIFACT_LIMITS, ...opts.limits },
       opts.maxStagingEntries ?? MAX_STAGING_ENTRIES,
     );
-    for (const dir of ['blobs/sha256', 'staging', 'journal', 'packs'])
-      await store.ensureDurableDir(dir);
     return store;
   }
 

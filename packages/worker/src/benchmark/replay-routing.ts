@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { hashSchema } from '@haive/module-benchmarks/contracts';
+import { calibrationSourceSchema, hashSchema } from '@haive/module-benchmarks/contracts';
 import type { BenchmarkStore, JudgeObservationRow } from '@haive/module-benchmarks/store';
 import type { JudgedRowsPort } from './grade.js';
 import { loadJudgingPolicy, JudgingPolicyRefusal } from './judging-policy.js';
@@ -40,6 +40,11 @@ export async function replayStoredRun(
   const replayDeps = { ...deps, headSnapshot: { head } };
   if (!deps.store.getExperiment) throw new ReplayRefusal('judge_store_unavailable');
   const experiment = await deps.store.getExperiment(run.experimentId);
+  const declaredSource = experiment?.policy.calibrationSource;
+  const parsedSource =
+    declaredSource === undefined ? undefined : calibrationSourceSchema.safeParse(declaredSource);
+  if (parsedSource && !parsedSource.success) throw new ReplayRefusal('calibration_unreadable');
+  const calibrationSource = parsedSource?.success ? parsedSource.data : undefined;
   const slots = (experiment?.policy.admission?.judgeSlots ?? []).filter(
     (s) => s.kind === 'candidate' && s.targetSlotId === run.slotId,
   );
@@ -145,7 +150,14 @@ export async function replayStoredRun(
     {
       ...req,
       ...(candidates.length === 2
-        ? { judge: { observationIds: [candidates[0]!.id, candidates[1]!.id] as const } }
+        ? {
+            judge: {
+              observationIds: [candidates[0]!.id, candidates[1]!.id] as const,
+              ...(calibrationSource
+                ? { calibrationExperimentId: calibrationSource.experimentId, calibrationSource }
+                : {}),
+            },
+          }
         : {}),
     },
   );

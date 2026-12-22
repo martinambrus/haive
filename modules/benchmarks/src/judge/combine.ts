@@ -6,6 +6,8 @@ import {
   type GradingKey,
   type JudgeVerdict,
 } from '../graders/index.js';
+import { calibrationSourceSchema, type CalibrationSource } from '../contracts.js';
+import { calibrationEvidenceDigest } from '../calibration-evidence.js';
 import type { JudgeObservationRow } from '../judge-store.js';
 import { canonicalJson, sha256 } from '../pack-codec.js';
 import {
@@ -60,6 +62,9 @@ export type JudgedEvidence = {
     corpusVersion: string;
     requests: number;
     pass: boolean;
+    sourceExperimentId?: string;
+    observationIds?: string[];
+    evidenceDigest?: string;
   };
   judge: {
     configuration: JudgeRequestManifest['dispatch'];
@@ -81,6 +86,7 @@ export type CombineInput = {
     key: GradingKey;
     unit: CalibrationUnit;
     rows: readonly JudgeObservationRow[];
+    source?: CalibrationSource;
   };
   identityEvidence: JudgePromptInput['identityEvidence'];
   calibrationLabels?: readonly string[];
@@ -229,6 +235,35 @@ export function combineJudgedGrade(input: CombineInput): CombineResult {
   if (!qualification.keyMatches) return refuse('calibration_mismatch');
   if (!qualification.qualified) return refuse('unqualified', qualification.gate.failures[0]?.code);
 
+  const source = input.calibration.source;
+  if (source) {
+    if (!calibrationSourceSchema.safeParse(source).success)
+      return refuse('calibration_mismatch', 'source_evidence');
+    const rows = input.calibration.rows;
+    if (
+      source.scope.qualificationKey !== first.row.calibrationIdentity ||
+      source.scope.packId !== first.row.packId ||
+      source.scope.inputHash !== first.row.inputHash ||
+      source.scope.unitId !== pending.unitId ||
+      source.scope.judgePolicyHash !== first.row.judgePolicyHash ||
+      source.scope.judgeConfigHash !== sha256(canonicalJson(config.data)) ||
+      source.observationIds.length !== rows.length ||
+      rows.some(
+        (r) =>
+          r.experimentId !== source.experimentId ||
+          r.packId !== source.scope.packId ||
+          r.inputHash !== source.scope.inputHash ||
+          r.keyHash !== source.scope.keyHash ||
+          r.unitId !== source.scope.unitId ||
+          r.judgePolicyHash !== source.scope.judgePolicyHash,
+      ) ||
+      new Set(rows.map((r) => r.id)).size !== rows.length ||
+      source.observationIds.some((id) => !rows.some((r) => r.id === id)) ||
+      calibrationEvidenceDigest(rows) !== source.evidenceDigest
+    )
+      return refuse('calibration_mismatch', 'source_evidence');
+  }
+
   let built: BuiltJudgePrompt;
   try {
     built = buildJudgePrompt(
@@ -314,6 +349,13 @@ export function combineJudgedGrade(input: CombineInput): CombineResult {
         corpusVersion: qualification.gate.corpusVersion,
         requests: qualification.gate.requests,
         pass: qualification.gate.pass,
+        ...(source
+          ? {
+              sourceExperimentId: source.experimentId,
+              observationIds: [...source.observationIds],
+              evidenceDigest: source.evidenceDigest,
+            }
+          : {}),
       },
       judge: {
         configuration: structuredClone(first.request.dispatch),

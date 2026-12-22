@@ -22,6 +22,7 @@ import {
   type JudgeObservationRow,
   type JudgeStore,
 } from '@haive/module-benchmarks/store';
+import type { CalibrationReuseCode } from './calibration-source.js';
 import { ArtifactRefusal, type ArtifactStore } from './artifacts.js';
 import { settleWithin } from './bounded-wait.js';
 import {
@@ -62,6 +63,7 @@ export type JudgeHookPoint =
   'after_reserve' | 'after_dispatch' | 'after_execute' | 'after_publish' | 'after_finalize';
 
 export type JudgeRefusalCode =
+  | CalibrationReuseCode
   | ChildExecutionCode
   | 'experiment_missing'
   | 'experiment_not_open'
@@ -190,6 +192,11 @@ export interface JudgeAdmissionDeps {
   /** Only `putBlob`: the request prompt and the raw reply are published as content-addressed blobs. */
   artifacts: Pick<ArtifactStore, 'putBlob'>;
   port: JudgePort;
+  /** Required for a stored reuse policy; must re-read, qualify and authenticate its pinned source. */
+  validateCalibrationSource?: (
+    experiment: ExperimentRow,
+    eligibility: JudgeEligibilityInput,
+  ) => Promise<void>;
   /** Default: the shipped C1 FAMILY_MAP. */
   familyMap?: FamilyMap;
   now(): Date;
@@ -432,6 +439,20 @@ export async function runJudgeObservation(
   }
   if (reserved && !sameReservation(reserved)) return refused('conflict');
 
+  const checkSource = async (): Promise<JudgeObservationResult | null> => {
+    if (!exp.policy.calibrationSource || slot.kind !== 'candidate') return null;
+    if (!deps.validateCalibrationSource) return refused('calibration_store_unavailable');
+    try {
+      await deps.validateCalibrationSource(exp, input.eligibility);
+    } catch (error) {
+      const { CalibrationReuseRefusal } = await import('./calibration-source.js');
+      if (error instanceof CalibrationReuseRefusal) return refused(error.code);
+      throw error;
+    }
+    return null;
+  };
+  const sourceRefusal = await checkSource();
+  if (sourceRefusal) return sourceRefusal;
   if (input.signal?.aborted) return refused('aborted');
   const pre = await deps.port.preflight({
     profile,
@@ -441,6 +462,8 @@ export async function runJudgeObservation(
   if (input.signal?.aborted && !reserved) return refused('aborted');
   if (!pre.ok && !input.signal?.aborted) return refused('preflight_refused', { detail: pre.code });
 
+  const lateSourceRefusal = await checkSource();
+  if (lateSourceRefusal) return lateSourceRefusal;
   if (!reserved) {
     try {
       reserved = await deps.judges.reserveObservation({

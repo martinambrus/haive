@@ -34,6 +34,12 @@ import { CohortMeasurementRefusal } from './cohort-inventory.js';
 import type { CohortMeasurementDeps } from './cohort-measurement.js';
 import { isCancellation, within } from './bounded-wait.js';
 import { RUN_WAITS, type RunWaits } from './run-waits.js';
+import type { CalibrationSourceTarget } from '@haive/module-benchmarks/calibration-source';
+import {
+  CalibrationReuseRefusal,
+  loadCalibrationSource,
+  type CalibrationReader,
+} from './calibration-source.js';
 import { buildRuntimePlan } from './runtime-plan.js';
 import { RuntimePlanRefusal } from './runtime-document.js';
 import { VerificationSourceRefusal } from './verification-source.js';
@@ -82,7 +88,7 @@ export type BenchStore = RunStore &
 
 export interface BenchStoreHandle {
   store: BenchStore;
-  judges?: JudgeStorePort & Partial<Pick<JudgeStore, 'getObservation'>>;
+  judges?: JudgeStorePort & Partial<Pick<JudgeStore, 'getObservation' | 'readCalibrationSet'>>;
   getAdmissionLedger(experimentId: string): Promise<AdmissionLedgerRow[]>;
   close(): Promise<void>;
 }
@@ -91,6 +97,7 @@ export interface BenchDeps {
   /** Trusted measurement ports for synthetic cohort controls; production measures its own installation. */
   cohort?: CohortMeasurementDeps & { documentMaxBytes?: number };
   openStore?: () => Promise<BenchStoreHandle>;
+  openCalibrationStore?: () => Promise<CalibrationReader & { close(): Promise<void> }>;
   /** G3-6 calls this only after approval and account checks; other commands never open execution. */
   openRunRuntime?: (input: RunRuntimeInput) => Promise<RunRuntime>;
   runWaits?: RunWaits;
@@ -212,14 +219,21 @@ const SPECS: Record<
   },
   'dry-plan': {
     usage:
-      'usage: bench dry-plan --pack <dir> --input <file> --runtime <abs file> --vendor-dir <abs dir>',
-    values: ['pack', 'input', 'runtime', 'vendor-dir'],
+      'usage: bench dry-plan --pack <dir> --input <file> --runtime <abs file> --vendor-dir <abs dir> [--calibration-source <uuid> --calibration-artifact-root <abs dir>]',
+    values: [
+      'pack',
+      'input',
+      'runtime',
+      'vendor-dir',
+      'calibration-source',
+      'calibration-artifact-root',
+    ],
     switches: [],
     required: ['pack', 'input', 'runtime', 'vendor-dir'],
   },
   run: {
     usage:
-      'usage: bench run --pack <dir> --input <file> --approved-plan-hash <hash> --account-ref <id> --artifact-root <abs dir> [--experiment <uuid>] [--phase primary|extra|all] [--concurrency 1] --runtime <abs file> --vendor-dir <abs dir> [--registry-dir <abs dir>] (a second signal exits 130 without cleanup; a send in flight then needs bench recover)',
+      'usage: bench run --pack <dir> --input <file> --approved-plan-hash <hash> --account-ref <id> --artifact-root <abs dir> [--experiment <uuid>] [--phase primary|extra|all] [--concurrency 1] --runtime <abs file> --vendor-dir <abs dir> [--registry-dir <abs dir>] [--calibration-source <uuid> --calibration-artifact-root <abs dir>] (a second signal exits 130 without cleanup; a send in flight then needs bench recover)',
     values: [
       'pack',
       'input',
@@ -232,6 +246,8 @@ const SPECS: Record<
       'runtime',
       'vendor-dir',
       'registry-dir',
+      'calibration-source',
+      'calibration-artifact-root',
     ],
     switches: [],
     required: [
@@ -393,9 +409,25 @@ function parseArgs(command: Command, argv: readonly string[]) {
         throw new UsageError(spec.usage);
       const check = COMMAND_VALIDATORS[command]?.[name] ?? VALIDATORS[name];
       if (check && !check(value)) throw new UsageError(spec.usage);
-      values.set(name, name === 'experiment' || name === 'run' ? value.toLowerCase() : value);
+      values.set(
+        name,
+        name === 'experiment' || name === 'run' || name === 'calibration-source'
+          ? value.toLowerCase()
+          : value,
+      );
     } else throw new UsageError(spec.usage);
   }
+  if (
+    values.has('calibration-source') &&
+    (!uuid.safeParse(values.get('calibration-source')).success ||
+      !values.has('calibration-artifact-root'))
+  )
+    throw new UsageError(spec.usage);
+  if (
+    values.has('calibration-artifact-root') &&
+    !path.isAbsolute(values.get('calibration-artifact-root')!)
+  )
+    throw new UsageError(spec.usage);
   for (const flag of spec.required) if (!values.has(flag)) throw new UsageError(spec.usage);
   if (
     (command === 'dry-plan' || command === 'run') &&
@@ -441,6 +473,47 @@ type Ctx = {
 async function openHandle(deps: BenchDeps): Promise<BenchStoreHandle> {
   if (!deps.openStore) throw new BenchRefusal('database_unavailable');
   return deps.openStore();
+}
+
+/** Bounds the source-only handle lifecycle, including a handle that opens after timeout. */
+async function withCalibrationHandle<T>(
+  deps: BenchDeps,
+  use: (reader: CalibrationReader) => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  let abandoned = false;
+  let failure: { error: unknown } | undefined;
+  const pending = (async () => {
+    const handle = deps.openCalibrationStore
+      ? await deps.openCalibrationStore()
+      : await openHandle(deps);
+    try {
+      if (abandoned) throw new BenchRefusal('database_unavailable');
+      signal?.throwIfAborted();
+      const reader = 'readCalibrationSet' in handle ? handle : handle.judges;
+      if (!reader?.readCalibrationSet)
+        throw new CalibrationReuseRefusal('calibration_store_unavailable');
+      return await use({ readCalibrationSet: reader.readCalibrationSet.bind(reader) });
+    } finally {
+      const closed = await within(
+        () => handle.close(),
+        deps.runWaits?.closeMs ?? RUN_WAITS.closeMs,
+      );
+      if (!closed.ok) throw new BenchRefusal('database_unavailable');
+    }
+  })();
+  const guarded = pending.catch((error: unknown) => {
+    failure = { error };
+    throw error;
+  });
+  const result = await within(() => guarded, deps.runWaits?.openMs ?? RUN_WAITS.openMs, signal);
+  if (failure) throw failure.error;
+  if (!result.ok) {
+    abandoned = true;
+    signal?.throwIfAborted();
+    throw new BenchRefusal('database_unavailable');
+  }
+  return result.value;
 }
 
 async function openArtifacts(root: string): Promise<ArtifactStore> {
@@ -546,7 +619,7 @@ async function validate({ values, out, base }: Ctx): Promise<number> {
   return 0;
 }
 
-async function loadPlan(ctx: Ctx, paid = false) {
+async function loadPlan(ctx: Ctx, paid = false, signal?: AbortSignal) {
   const pack = await readPack(path.resolve(ctx.base, ctx.values.get('pack')!));
   const input = parsePlanInput(await readJson(path.resolve(ctx.base, ctx.values.get('input')!)));
   const runtimeFile = ctx.values.get('runtime');
@@ -562,6 +635,39 @@ async function loadPlan(ctx: Ctx, paid = false) {
     paid,
     ctx.deps.vendorLimits,
   );
+  const selection = ctx.values.get('calibration-source') ?? input.calibrationSource;
+  if (
+    input.calibrationSource &&
+    typeof selection === 'string' &&
+    selection !== input.calibrationSource.experimentId
+  )
+    throw new CalibrationReuseRefusal('source_choice_mismatch');
+  let calibrationTarget: CalibrationSourceTarget | undefined;
+  let selectedRows: Awaited<ReturnType<typeof loadCalibrationSource>>['rows'] = [];
+  const sourceRoot = ctx.values.get('calibration-artifact-root');
+  if (selection && !sourceRoot) throw new CalibrationReuseRefusal('calibration_artifacts_required');
+  const resolveSource = selection
+    ? async (target: CalibrationSourceTarget) => {
+        calibrationTarget = target;
+        const artifacts = await ArtifactStore.openReadOnly(sourceRoot!);
+        try {
+          const loaded = await withCalibrationHandle(
+            ctx.deps,
+            (reader) =>
+              loadCalibrationSource(reader, {
+                source: input.calibrationSource ?? selection,
+                target,
+                artifacts,
+              }),
+            signal,
+          );
+          selectedRows = loaded.rows;
+          return loaded.source;
+        } finally {
+          await artifacts.close();
+        }
+      }
+    : undefined;
   const built = await buildRuntimePlan(
     pack,
     input,
@@ -569,8 +675,38 @@ async function loadPlan(ctx: Ctx, paid = false) {
     ctx.values.get('vendor-dir')!,
     ctx.deps.vendorLimits,
     (effective) => verifyEffectivePlan(measured, effective),
+    resolveSource,
   );
-  return { pack, ...built, measured, admission: admitPlan(measured, built.plan, built.planHash) };
+  // Rebuilds use the pinned choice, never discovery or a fresh fallback.
+  const revalidateCalibration = async () => {
+    if (!built.plan.calibrationSource) return;
+    if (!calibrationTarget || !sourceRoot)
+      throw new CalibrationReuseRefusal('calibration_artifacts_required');
+    const artifacts = await ArtifactStore.openReadOnly(sourceRoot);
+    try {
+      await withCalibrationHandle(
+        ctx.deps,
+        (reader) =>
+          loadCalibrationSource(reader, {
+            source: built.plan.calibrationSource!,
+            target: calibrationTarget!,
+            artifacts,
+          }),
+        signal,
+      );
+    } finally {
+      await artifacts.close();
+    }
+  };
+  return {
+    pack,
+    ...built,
+    measured,
+    calibrationTarget,
+    selectedRows,
+    revalidateCalibration,
+    admission: admitPlan(measured, built.plan, built.planHash),
+  };
 }
 
 async function dryPlan(ctx: Ctx): Promise<number> {
@@ -578,6 +714,29 @@ async function dryPlan(ctx: Ctx): Promise<number> {
   const { plan, planHash, measured } = loaded;
   ctx.out({
     plan,
+    ...(plan.calibrationSource
+      ? {
+          calibration: {
+            mode: 'reused',
+            sourceExperimentId: plan.calibrationSource.experimentId,
+            observationIds: plan.calibrationSource.observationIds,
+            evidenceDigest: plan.calibrationSource.evidenceDigest,
+            controls: new Set(loaded.selectedRows.map((r) => r.controlId)).size,
+            callsAvoided: plan.calibrationSource.observationIds.length,
+            newEnvelopes: {
+              contestant: plan.slots.map((s) => ({
+                slotId: s.id,
+                envelope: plan.admission.contestantEnvelope,
+              })),
+              judge: plan.judgeSlots,
+            },
+            ceilings: { aggregate: plan.admission.aggregate, judge: plan.admission.judge },
+            endedAt: loaded.selectedRows.map((r) => r.endedAt),
+            limitation:
+              'An unchanged served-model alias does not establish unchanged upstream weights.',
+          },
+        }
+      : {}),
     ...(measured.attested ? { planHash } : { code: 'build_unattested' }),
     attested: measured.attested,
     exportable: measured.attested && isExportable(plan.cohort),
@@ -864,7 +1023,7 @@ async function runWithSignal(
       throw new BenchRefusal('database_unavailable');
     }
   };
-  const loaded = await loadPlan(ctx, true);
+  const loaded = await loadPlan(ctx, true, signal);
   const { pack, plan, planHash, experimentInput, admission } = loaded;
   signal.throwIfAborted();
   const { verifyAdmission } = await import('./cohort-enforcement.js');
@@ -905,6 +1064,7 @@ async function runWithSignal(
       throw new BenchRefusal('controller_uid_mismatch');
   }
   await verifyAdmission(admission, plan, planHash);
+  await loaded.revalidateCalibration();
   const artifacts = await openArtifacts(root);
   signal.throwIfAborted();
   const phase = values.get('phase') ?? 'primary';
@@ -941,7 +1101,18 @@ async function runWithSignal(
       store,
       journal,
       artifacts,
-      port,
+      port: plan.calibrationSource
+        ? {
+            ...port,
+            execute: port.execute.bind(port),
+            async preflight(request) {
+              await loaded.revalidateCalibration();
+              const result = await port.preflight(request);
+              await loaded.revalidateCalibration();
+              return result;
+            },
+          }
+        : port,
       loadPack: deps.loadPack,
       now: deps.now ?? (() => new Date()),
       monotonic: deps.monotonic ?? (() => performance.now()),
@@ -954,6 +1125,7 @@ async function runWithSignal(
           planHash,
           pack,
           artifacts,
+          calibrationArtifactRoot: values.get('calibration-artifact-root'),
           signal,
           now: runDeps.now,
           monotonic: runDeps.monotonic,
@@ -1129,6 +1301,15 @@ async function status(ctx: Ctx): Promise<number> {
       result: 'status',
       experimentId: id,
       experimentStatus: exp.status,
+      calibration: exp.policy.calibrationSource
+        ? {
+            mode: 'reused',
+            sourceExperimentId: exp.policy.calibrationSource.experimentId,
+            observationIds: exp.policy.calibrationSource.observationIds,
+            evidenceDigest: exp.policy.calibrationSource.evidenceDigest,
+            callsAvoided: exp.policy.calibrationSource.observationIds.length,
+          }
+        : { mode: 'fresh', sourceExperimentId: exp.id },
       planHash: exp.policy.admission?.planHash ?? null,
       slots: exp.policy.slots.length,
       runs,
@@ -1477,6 +1658,7 @@ function refusalCode(error: unknown): string | null {
   if (error instanceof JsonLimitError) return 'json_limit' satisfies BenchRefusalCode;
   if (error instanceof BenchmarkStoreError) return `store_${error.code}`;
   if (
+    error instanceof CalibrationReuseRefusal ||
     error instanceof CohortMeasurementRefusal ||
     error instanceof BenchRefusal ||
     error instanceof PlanRefusal ||
@@ -1560,6 +1742,7 @@ export async function precheckBenchCommand(
       const input = parsePlanInput(
         await readJson(path.resolve(ctx.base, ctx.values.get('input')!)),
       );
+      if (ctx.values.has('calibration-source') || input.calibrationSource) return 0;
       const runtime = await readJson(ctx.values.get('runtime')!);
       computed = (await buildRuntimePlan(pack, input, runtime, ctx.values.get('vendor-dir')!))
         .planHash;

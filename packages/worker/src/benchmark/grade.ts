@@ -268,7 +268,12 @@ export function createJudgedGrade(deps: {
     const res = combineJudgedGrade({
       pending: candidate,
       observations: [rowA, rowB],
-      calibration: { key, unit, rows: calibrationRows },
+      calibration: {
+        key,
+        unit,
+        rows: calibrationRows,
+        ...(judge.calibrationSource ? { source: judge.calibrationSource } : {}),
+      },
       identityEvidence: {
         contestant: { servedModel, family },
         packAuthorFamily: author.data,

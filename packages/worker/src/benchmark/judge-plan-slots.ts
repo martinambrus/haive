@@ -12,12 +12,15 @@ export function declarePlanJudgeSlots(
   contestantSlots: { id: string }[],
   runtime: RuntimeDocument,
   judgePolicyHash: string,
+  reuseCalibration = false,
 ): PlannedJudgeSlot[] {
   return [
-    ...declareCalibrationSlots(calibration, {
-      judgePolicyHash,
-      envelope: runtime.admission.calibrationEnvelope,
-    }),
+    ...(reuseCalibration
+      ? []
+      : declareCalibrationSlots(calibration, {
+          judgePolicyHash,
+          envelope: runtime.admission.calibrationEnvelope,
+        })),
     ...contestantSlots.flatMap((slot) =>
       ([0, 1] as const).map((repeatIndex) =>
         judgeSlotSchema.parse({

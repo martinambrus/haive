@@ -294,8 +294,19 @@ export function calculateReport(
     snapshot.grades.filter((g) => runs.some((r) => r.id === g.runId)),
     (g) => `${g.runId}\0${gradeHeadIdentity(g)}`,
   );
+  const sources = experiments.flatMap((e) =>
+    e.policy.calibrationSource ? [e.policy.calibrationSource] : [],
+  );
   const observations = unique(
-    snapshot.observations.filter((o) => selectedIds.includes(o.experimentId)),
+    snapshot.observations.filter(
+      (o) =>
+        selectedIds.includes(o.experimentId) ||
+        (o.kind === 'calibration' &&
+          sources.some(
+            (source) =>
+              source.experimentId === o.experimentId && source.observationIds.includes(o.id),
+          )),
+    ),
     (o) => o.id,
   );
   const ledger = unique(
@@ -370,7 +381,18 @@ export function calculateReport(
         const calibrationSlots = (exp.policy.admission?.judgeSlots ?? []).filter(
           (s) => s.kind === 'calibration' && s.unitId === cell.snapshot.unitId,
         );
-        const calibration = cellObservations.filter((o) => o.kind === 'calibration');
+        const source =
+          exp.policy.calibrationSource?.scope.unitId === cell.snapshot.unitId
+            ? exp.policy.calibrationSource
+            : undefined;
+        const calibration = source
+          ? observations.filter(
+              (o) =>
+                o.kind === 'calibration' &&
+                o.experimentId === source.experimentId &&
+                source.observationIds.includes(o.id),
+            )
+          : cellObservations.filter((o) => o.kind === 'calibration');
         const judged = currentGrades.map((g) => record(record(g.breakdown.coverage).judged));
         return {
           id: sha256(json({ experimentId: exp.id, cohortHash: exp.cohortHash, cell })),
@@ -477,12 +499,19 @@ export function calculateReport(
             ),
           },
           calibration: {
-            provenance: 'reconstructed same-experiment declarations',
-            sourceExperimentId: exp.id,
+            provenance: source
+              ? 'pinned cross-experiment source'
+              : 'reconstructed same-experiment declarations',
+            sourceExperimentId: source?.experimentId ?? exp.id,
+            ...(source ? { evidenceDigest: source.evidenceDigest } : {}),
             qualification: 'recorded combined-grade evidence; not recomputed',
-            declared: calibrationSlots.length,
+            declared: source?.observationIds.length ?? calibrationSlots.length,
             observations: calibration.length,
-            controls: new Set(calibrationSlots.map((s) => s.controlId)).size,
+            controls: new Set(
+              source
+                ? calibration.map((o) => o.controlId)
+                : calibrationSlots.map((s) => s.controlId),
+            ).size,
             completedClean: calibration.filter(
               (o) =>
                 o.outcome === 'completed' && o.dispatchedAt && o.result?.exclusions.length === 0,

@@ -34,6 +34,7 @@ import {
 } from './benchmark-judge-evidence-fixture.js';
 import { runtimeFixture, removeRuntimeTemplate } from './benchmark-runtime-plan-fixture.js';
 
+const realBuildRuntimePlan = buildRuntimePlan;
 let template: Awaited<ReturnType<typeof runtimeFixture>>;
 let built: Awaited<ReturnType<typeof buildRuntimePlan>>;
 let source: string;
@@ -242,6 +243,8 @@ export async function world(k = 2) {
   };
   return {
     root,
+    args,
+    buildRuntimePlan: realBuildRuntimePlan,
     store,
     judges,
     judge,

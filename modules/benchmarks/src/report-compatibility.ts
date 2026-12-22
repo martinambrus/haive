@@ -36,6 +36,7 @@ export function reportPlanEvidence(
     !same(p.pack, { packId: exp.packId, inputHash: exp.inputHash, keyHash: exp.keyHash }) ||
     !same(p.cells, exp.policy.cells) ||
     !same(p.slots, exp.policy.slots) ||
+    !same(p.calibrationSource, exp.policy.calibrationSource) ||
     !same(p.limits, exp.policy.limits) ||
     p.graderVersion !== exp.policy.graderVersion ||
     !same(p.judgeSlots ?? [], exp.policy.admission.judgeSlots) ||
@@ -94,6 +95,7 @@ export function reportPlanEvidence(
         'limits',
         'admission',
         'judgeSlots',
+        'calibrationSource',
       ]),
       cohort: projectedCohort,
       runtime: projectedRuntime,
