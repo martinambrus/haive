@@ -2591,8 +2591,8 @@ binding returns it; only the served model is compared), and the run contracts ca
 calibration slot that finalized unsent (`cancelled`, an operator abort after the reservation) or is stamped
 without a result is never re-sent, so that unit cannot qualify in that experiment; a new experiment is the way
 out. The default stop reacts to a call that is not a clean observation, not to a wrong verdict, so a judge that
-fails the first control still pays for the remaining requests. Cross-experiment reuse needs the caller to load
-the rows (`JudgeStore` has no list-by-identity read). The binding port reads at most `MAX_GRADE_PAGES` (10, injectable as `maxGradePages`) grade pages and labels an
+fails the first control still pays for the remaining requests. Cross-experiment reuse loads the rows through
+`JudgeStore.readCalibrationSet` (T867 A1). The binding port reads at most `MAX_GRADE_PAGES` (10, injectable as `maxGradePages`) grade pages and labels an
 unknown run cli `unknown`. C5 (the judged-grade combiner and zero-call replay) is built, see S5c C5; C6 wires it.
 
 Rollback: revert the commits. No migration, no stored state and no production caller exist.
@@ -2779,3 +2779,38 @@ the commands in `worker/src/benchmark/report.ts`, `runtime-composition.ts` and `
   separate these efforts for Sonnet 5.5; a usable floor needs a unit below the ceiling.
 
 Rollback: revert the commits. No migration and no stored state; the third gated leg goes with the revert.
+
+## T867 A1: calibration source contracts
+
+Plan: [Benchmark comparison report](../plans/benchmark-report.md) section A. A1 adds the contracts, the read and the
+validation that let a later plan reuse one experiment's finalized calibration instead of re-paying it; nothing dispatches,
+plans or admits reuse yet (A2 wires it).
+
+- `contracts.ts`: an experiment policy may carry an optional, versioned `calibrationSource` (source experiment, its ordered
+  calibration observation ids, an evidence digest, the qualification scope and the judge execution projection) and a
+  `judgeExecution` projection. Both are absent on every existing policy, which parses and hashes as before (the pinned plan
+  hash is unchanged). Ids must be lower case. A reuse policy declares no calibration slot, and its `judgeExecution` must
+  equal the declaration's. At most `CALIBRATION_OBSERVATION_LIMIT` (20, every control kind in both fact orders) ids.
+- `@haive/module-benchmarks/calibration-source` (pure): `validateCalibrationSource` refuses with a named
+  `CalibrationSourceCode` unless the pack, input, key hash, unit, qualification key, policy, binding, family map, judge
+  config, execution projection and current family eligibility all match, the set is the complete control set of ONE
+  experiment (each slot dispatched once, finalized, clean) and the existing gate (`qualify`) passes on it. Corpus and gate
+  input errors map by their `code`; any other throw propagates. `calibrationEvidenceDigest` hashes a NAMED projection of each
+  row (ids, slot, control, order, identities, request and result identity fields), so a column the store gains later or a
+  timestamp never changes a pinned digest. The digest covers recorded evidence, not artifact availability: A2 must
+  authenticate the blobs before it admits reuse.
+- `JudgeStore.readCalibrationSet` reads one source group in a `repeatable read read only` transaction with a statement
+  timeout and a sizing pass; limits can only be tightened. It returns the complete group the source policy declared or a
+  refusal code (`source_policy_invalid` for an unparsable stored policy); that the group is the pack's full control set is
+  the validator's check.
+- Module migration `0003_calibration_reuse.sql` adds one insert trigger on `benchmark_experiments`: a policy without
+  `calibrationSource` returns at once; a declared one must name finalized, clean source rows matching its scope, order and
+  count, else SQLSTATE `PB006` (`calibration_source_invalid` in `store-errors.ts`). It reads only immutable rows (finalized
+  observations and source policies cannot change), so concurrent inserts cannot interfere. A data-only restore that loads
+  experiments before their observations with triggers enabled would refuse reuse experiments; a full `pg_dump` restore
+  creates triggers after the data.
+- Not yet: the report counts calibration only from an experiment's own rows, so a reuse consumer will show none until A2;
+  a declaration covers one unit.
+
+Rollback: revert the code. `0003` stays applied (roll forward, never edit an applied module migration): with no policy
+carrying `calibrationSource` its trigger returns at once, so older code is unaffected.

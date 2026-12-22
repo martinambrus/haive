@@ -54,10 +54,27 @@ export const FAMILY_MAP: FamilyMap = Object.freeze({
   models,
   sha256: sha256(canonicalJson({ version, models })),
 });
+/** Data refusals are distinct from caller/programming faults. Messages remain display copy. */
+export class JudgeEligibilityError extends Error {
+  constructor(
+    readonly code:
+      | 'map_hash_invalid'
+      | 'model_unknown'
+      | 'mixed_models'
+      | 'amp_identity'
+      | 'judge_family_disallowed'
+      | 'family_collision',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'JudgeEligibilityError';
+  }
+}
 export function familyOf(servedModel: string, map: FamilyMap = FAMILY_MAP): CanonicalFamily {
   if (map.sha256 !== sha256(canonicalJson({ version: map.version, models: map.models })))
-    throw new Error('Changed family map hash');
-  if (!Object.hasOwn(map.models, servedModel)) throw new Error('Unknown served model');
+    throw new JudgeEligibilityError('map_hash_invalid', 'Changed family map hash');
+  if (!Object.hasOwn(map.models, servedModel))
+    throw new JudgeEligibilityError('model_unknown', 'Unknown served model');
   return canonicalFamilySchema.parse(map.models[servedModel]);
 }
 const modelEvidenceSchema = z.strictObject({
@@ -82,9 +99,9 @@ export function familyFromEvidence(
   const evidence = modelEvidenceSchema.parse(raw);
   const family = familyOf(evidence.servedModel, map);
   if (evidence.observedModels.some((m) => m !== evidence.servedModel))
-    throw new Error('Mixed served models in transcript');
+    throw new JudgeEligibilityError('mixed_models', 'Mixed served models in transcript');
   if (evidence.cli.toLowerCase() === 'amp' && family !== 'openai')
-    throw new Error('Amp requires OpenAI served identity');
+    throw new JudgeEligibilityError('amp_identity', 'Amp requires OpenAI served identity');
   return family;
 }
 export const ALLOWED_JUDGE_FAMILIES = Object.freeze([
@@ -100,8 +117,11 @@ export function assertJudgeEligible(raw: unknown, map: FamilyMap = FAMILY_MAP): 
   const input = judgeEligibilitySchema.parse(raw);
   const judge = familyFromEvidence(input.judge, map);
   if (!ALLOWED_JUDGE_FAMILIES.some((family) => family === judge))
-    throw new Error('Not an allowed judge family');
+    throw new JudgeEligibilityError('judge_family_disallowed', 'Not an allowed judge family');
   if (judge === familyFromEvidence(input.contestant, map) || judge === input.packAuthorFamily)
-    throw new Error('Judge family must differ from contestant and pack author');
+    throw new JudgeEligibilityError(
+      'family_collision',
+      'Judge family must differ from contestant and pack author',
+    );
   return judge;
 }

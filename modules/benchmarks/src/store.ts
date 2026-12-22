@@ -192,7 +192,14 @@ export class BenchmarkStore {
     const cohort = json(input.cohort);
     const rows = await this
       .sql`INSERT INTO benchmark_experiments (id, pack_id, input_hash, key_hash, cohort, cohort_hash, policy)
-      VALUES (${randomUUID()}, ${input.packId}, ${input.inputHash}, ${input.keyHash}, ${this.sql.json(JSON.parse(cohort))}::jsonb, ${sha256(cohort)}, ${this.sql.json(JSON.parse(json(input.policy, { '/slots': this.maxSlots, '/admission/judgeSlots': this.maxSlots })))}::jsonb) RETURNING *`;
+      VALUES (${randomUUID()}, ${input.packId}, ${input.inputHash}, ${input.keyHash}, ${this.sql.json(JSON.parse(cohort))}::jsonb, ${sha256(cohort)}, ${this.sql.json(JSON.parse(json(input.policy, { '/slots': this.maxSlots, '/admission/judgeSlots': this.maxSlots })))}::jsonb) RETURNING *`.catch(
+      (error: unknown) => {
+        // Only the 0003 source guard raises on this insert; other errors pass unchanged.
+        if (error instanceof postgres.PostgresError && error.code === 'PB006')
+          throw new BenchmarkStoreError('calibration_source_invalid');
+        throw error;
+      },
+    );
     return mapped<ExperimentRow>(rows)[0]!;
   }
   async reserveRun(experimentId: string, slotId: string): Promise<RunRow> {
