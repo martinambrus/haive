@@ -1661,7 +1661,7 @@ status: open 2026-12-20 · kind: fix bundle (lows) · found: T871-E reviews (PR 
 
 ### T873 · FNF[ci-flakes] · intermittent CI test failures on main (4 tests)
 
-status: open 2026-12-20 · kind: fix bundle · found: CI runs on main and PR 1557 · priority: P2 (each costs a CI re-run; the first may be a real race)
+status: CLAIMED 2026-12-22 21:25Z (session 138428b6, /sonnet-sonnet, branch fix/t873-ci-flakes) · open 2026-12-20 · kind: fix bundle · found: CI runs on main and PR 1557 · priority: P2 (each costs a CI re-run; the first may be a real race)
 
 - `packages/worker/test/benchmark-run.test.ts` "(i) runSlots > never has more than min(concurrency, maxInFlight) executes in flight" hit its 20 s timeout on main (c5aa7ac9d, run 50597072386) and on PR 1557 (run 50617100014). The test is gated by promise arrivals with no timers, so a hang means a third slot never reached `execute` or `runSlots` never settled: check `runSlots` for a lost wake-up before treating it as load. PRE-EXISTING, consequential if real.
 - `packages/worker/test/benchmark-observation-verify.test.ts` "4 verification that hangs or throws > a hang past verifyMs" failed on main (4260a9fde, run 50600052001). PRE-EXISTING. Fix: fake timers or a wider margin, after reading the failure. Again on PR 1568 (ca2eba126, run 50701005185, which does not touch benchmarks): line 201 `reached(() => w.rmWaiting() > 0)` threw "the awaited point was never reached" (`test/support/real-io.ts` 10 s real-time deadline), so the abandoned verify work's role-filtered cleanup did not reach docker rm within 10 s on a loaded runner; 690 other files passed.
