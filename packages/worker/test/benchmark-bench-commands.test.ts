@@ -643,6 +643,8 @@ describe('status, recover, replay', () => {
       stampedUnfinalized: 0,
       planHash: w.s.planHash,
     });
+    // An experiment without judge calibration claims neither fresh nor reused calibration.
+    expect(r.lines[0]).not.toHaveProperty('calibration');
     const outcomes = r.lines[0]!.outcomes as Record<string, number>;
     expect(Object.values(outcomes).reduce((a, b) => a + b, 0)).toBe(2);
     expect(r.lines[0]!.ledger).toEqual([

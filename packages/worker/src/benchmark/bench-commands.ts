@@ -1301,15 +1301,19 @@ async function status(ctx: Ctx): Promise<number> {
       result: 'status',
       experimentId: id,
       experimentStatus: exp.status,
-      calibration: exp.policy.calibrationSource
+      ...(exp.policy.calibrationSource
         ? {
-            mode: 'reused',
-            sourceExperimentId: exp.policy.calibrationSource.experimentId,
-            observationIds: exp.policy.calibrationSource.observationIds,
-            evidenceDigest: exp.policy.calibrationSource.evidenceDigest,
-            callsAvoided: exp.policy.calibrationSource.observationIds.length,
+            calibration: {
+              mode: 'reused',
+              sourceExperimentId: exp.policy.calibrationSource.experimentId,
+              observationIds: exp.policy.calibrationSource.observationIds,
+              evidenceDigest: exp.policy.calibrationSource.evidenceDigest,
+              callsAvoided: exp.policy.calibrationSource.observationIds.length,
+            },
           }
-        : { mode: 'fresh', sourceExperimentId: exp.id },
+        : exp.policy.admission?.judgeSlots?.some((s) => s.kind === 'calibration')
+          ? { calibration: { mode: 'fresh', sourceExperimentId: exp.id } }
+          : {}),
       planHash: exp.policy.admission?.planHash ?? null,
       slots: exp.policy.slots.length,
       runs,
