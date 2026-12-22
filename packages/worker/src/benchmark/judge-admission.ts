@@ -192,11 +192,12 @@ export interface JudgeAdmissionDeps {
   /** Only `putBlob`: the request prompt and the raw reply are published as content-addressed blobs. */
   artifacts: Pick<ArtifactStore, 'putBlob'>;
   port: JudgePort;
-  /** Required for a stored reuse policy; must re-read, qualify and authenticate its pinned source. */
+  /** Required for a stored reuse policy; re-reads, qualifies and authenticates its pinned source
+   *  and answers its refusal code, or null while the source still holds. */
   validateCalibrationSource?: (
     experiment: ExperimentRow,
     eligibility: JudgeEligibilityInput,
-  ) => Promise<void>;
+  ) => Promise<CalibrationReuseCode | null>;
   /** Default: the shipped C1 FAMILY_MAP. */
   familyMap?: FamilyMap;
   now(): Date;
@@ -442,14 +443,8 @@ export async function runJudgeObservation(
   const checkSource = async (): Promise<JudgeObservationResult | null> => {
     if (!exp.policy.calibrationSource || slot.kind !== 'candidate') return null;
     if (!deps.validateCalibrationSource) return refused('calibration_store_unavailable');
-    try {
-      await deps.validateCalibrationSource(exp, input.eligibility);
-    } catch (error) {
-      const { CalibrationReuseRefusal } = await import('./calibration-source.js');
-      if (error instanceof CalibrationReuseRefusal) return refused(error.code);
-      throw error;
-    }
-    return null;
+    const code = await deps.validateCalibrationSource(exp, input.eligibility);
+    return code === null ? null : refused(code);
   };
   const sourceRefusal = await checkSource();
   if (sourceRefusal) return sourceRefusal;

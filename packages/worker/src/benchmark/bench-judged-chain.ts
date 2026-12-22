@@ -90,6 +90,53 @@ export function createBenchJudgedChain(input: {
   const bindings = createCandidateBindingPort(runtime.store, document?.judgingPolicy.familyMap);
   const calibration = new Map<string, { family: string; result: Promise<void> }>();
   const usedScratch = new Set<string>();
+  /** Re-reads, qualifies and authenticates the pinned source; a source that no longer holds throws. */
+  const requireSource = async (
+    ...[experiment, eligibility]: Parameters<
+      NonNullable<JudgeAdmissionDeps['validateCalibrationSource']>
+    >
+  ): Promise<void> => {
+    const source = experiment.policy.calibrationSource;
+    if (!source || canonicalJson(source) !== canonicalJson(plan.calibrationSource))
+      throw new CalibrationReuseRefusal('source_choice_mismatch');
+    if (!input.calibrationArtifactRoot)
+      throw new CalibrationReuseRefusal('calibration_artifacts_required');
+    const reader = runtime.judges as typeof runtime.judges & Partial<CalibrationReader>;
+    if (!reader.readCalibrationSet)
+      throw new CalibrationReuseRefusal('calibration_store_unavailable');
+    const policy = document!.judgingPolicy;
+    const target = {
+      pack,
+      unitId: source.scope.unitId,
+      profile: document!.judge.profile,
+      eligibility,
+      map: policy.familyMap,
+      judgeOptions: policy.judgeOptions,
+      graderOptions: policy.graderOptions,
+      corpusOptions: { ...policy.corpus, judge: policy.judgeOptions },
+    };
+    const planned = planJudgeCalibration(target);
+    if (!planned.ok) throw new CalibrationReuseRefusal('qualification_input_invalid');
+    const artifacts = await ArtifactStore.openReadOnly(input.calibrationArtifactRoot);
+    try {
+      await loadCalibrationSource(
+        { readCalibrationSet: reader.readCalibrationSet.bind(reader) },
+        {
+          source,
+          artifacts,
+          target: {
+            ...target,
+            config: planned.plan.config,
+            judgePolicyHash: plan.cohort.judge.policyHash!,
+            bindingHash: plan.cohort.judge.bindingHash!,
+            execution: judgeExecutionProjection(document!),
+          },
+        },
+      );
+    } finally {
+      await artifacts.close();
+    }
+  };
   let admission: Promise<JudgeAdmissionDeps> | undefined;
   const depsFor = (experimentId: string) =>
     (admission ??= (async () => {
@@ -112,46 +159,13 @@ export function createBenchJudgedChain(input: {
         usedScratch,
         now: input.now,
         monotonic: input.monotonic,
-        validateCalibrationSource: async (experiment, eligibility) => {
-          const source = experiment.policy.calibrationSource;
-          if (!source || canonicalJson(source) !== canonicalJson(plan.calibrationSource))
-            throw new CalibrationReuseRefusal('source_choice_mismatch');
-          if (!input.calibrationArtifactRoot)
-            throw new CalibrationReuseRefusal('calibration_artifacts_required');
-          const reader = runtime.judges as typeof runtime.judges & Partial<CalibrationReader>;
-          if (!reader.readCalibrationSet)
-            throw new CalibrationReuseRefusal('calibration_store_unavailable');
-          const policy = document!.judgingPolicy;
-          const target = {
-            pack,
-            unitId: source.scope.unitId,
-            profile: document!.judge.profile,
-            eligibility,
-            map: policy.familyMap,
-            judgeOptions: policy.judgeOptions,
-            graderOptions: policy.graderOptions,
-            corpusOptions: { ...policy.corpus, judge: policy.judgeOptions },
-          };
-          const planned = planJudgeCalibration(target);
-          if (!planned.ok) throw new CalibrationReuseRefusal('qualification_input_invalid');
-          const artifacts = await ArtifactStore.openReadOnly(input.calibrationArtifactRoot);
+        validateCalibrationSource: async (...args) => {
           try {
-            await loadCalibrationSource(
-              { readCalibrationSet: reader.readCalibrationSet.bind(reader) },
-              {
-                source,
-                artifacts,
-                target: {
-                  ...target,
-                  config: planned.plan.config,
-                  judgePolicyHash: plan.cohort.judge.policyHash!,
-                  bindingHash: plan.cohort.judge.bindingHash!,
-                  execution: judgeExecutionProjection(document!),
-                },
-              },
-            );
-          } finally {
-            await artifacts.close();
+            await requireSource(...args);
+            return null;
+          } catch (error) {
+            if (error instanceof CalibrationReuseRefusal) return error.code;
+            throw error;
           }
         },
       };
@@ -254,7 +268,7 @@ export function createBenchJudgedChain(input: {
       qualified = (async () => {
         const deps = await depsFor(run.experimentId);
         if (experiment?.policy.calibrationSource) {
-          await deps.validateCalibrationSource!(experiment, eligibility);
+          await requireSource(experiment, eligibility);
           return;
         }
         const report = await runCalibrationUnit(deps, {
