@@ -1978,6 +1978,7 @@ Slice 1 of `docs/plans/cross-task-claims.md` (read-only claims, PR #1432; topic 
 - (slice 2 PR 7 review-1 D7) in partial mode the replanner's 80% failure ratio (`dag-executor.ts` ~:3155-3159) is over the batch, not the level, so one failing issue with its siblings deferred spends a replanner invocation. Decide and document.
 - (slice 2 PR 7 review-1, latent) Retry reopens a failure only in the lowest unfinished or active level (`database/src/dag-reset.ts` ~:89-113); under the opt-in `record-and-continue` policy a partial run can have checkpointed a later level whose dependents were blocked by that failure, and a Retry that repairs it never re-runs them. No built-in workflow opts in.
 - (slice 2 PR 7 review-1, PRE-EXISTING) the sprint plan's `depends_on` and `levels` are never validated (`shared/src/schemas/dag.ts` ~:21-55, `06b-sprint-planning.ts` ~:228-260): unknown ids, cycles and same-or-later-level dependencies pass. PR 7's executor now ignores such edges; validate at 06b so the plan is right at the source.
+- (slice 2 PR 7 driver, PR 1580, theoretical) `api/src/routes/tasks/steps.ts` ~:633: the second reset inside `moveTaskToStep` can write `task_dag_plans.execution_batch` while step rows are held, only if a new stuck failure lands between the two resets of one transaction; PostgreSQL would abort one side and the action can be repeated. NEW in 1580, parking or a batch journal only. Fix: pass `rowsHeld`-style no-journal-write for that second reset. Low.
 
 ### T813 · FNF[ACW] · auto-compact window leftovers after #1430 (+6)
 
