@@ -1251,6 +1251,10 @@ describe.skipIf(!url)(
                 .update(schema.tasks)
                 .set({ updatedAt: T0 })
                 .where(eq(schema.tasks.id, f.taskId));
+              await db
+                .update(schema.taskSteps)
+                .set({ updatedAt: T0 })
+                .where(eq(schema.taskSteps.id, S.id));
               await redriveStalledTasks(
                 db,
                 {
@@ -1379,6 +1383,10 @@ describe.skipIf(!url)(
                   .update(schema.tasks)
                   .set({ updatedAt: T0 })
                   .where(eq(schema.tasks.id, f.taskId));
+                await db
+                  .update(schema.taskSteps)
+                  .set({ updatedAt: T0 })
+                  .where(eq(schema.taskSteps.id, S.id));
                 await redriveStalledTasks(
                   db,
                   {
